@@ -48,6 +48,7 @@ import {
   revisionDirectoryName,
   windowsLongPathsEnabled,
 } from "./environment-paths.js";
+import { assertEnvironmentMutationAllowed } from "./execution-resource-fences.js";
 // [windows-desktop] win-64 binary name (.exe), conda interpreter layout
 // and rename retry live in the platform adaptation layer ().
 import { environmentInterpreterPath, environmentShellPath, environmentShellUtilityPath, micromambaBinaryName, packageInstallGuidance, renameReplace, starterPackages } from "./platform/index.js";
@@ -138,6 +139,8 @@ export type ProvisionerExecutor = (
 export type ProvisionerInstaller = (destination: string) => Promise<void>;
 
 export interface EnvironmentStoreConfig {
+  /** Runner-private ledger whose resource fences also guard startup repairs. */
+  executionLedgerPath?: string;
   allowedChannels: string[];
   enabled: boolean;
   packageCacheDir?: string;
@@ -524,7 +527,7 @@ export class EnvironmentStore {
   private setupComponents: ScientificEnvironmentSetup["components"];
   private setupPromise?: Promise<ScientificEnvironmentSetup>;
   private mutationTail: Promise<void> = Promise.resolve();
-  private readonly runtimeAccess = new EnvironmentAccess();
+  private readonly runtimeAccess: EnvironmentAccess;
   private lastSetupError?: string;
   private starterUpgradeNotice?: string;
   private readonly proxyContext = new AsyncLocalStorage<NetworkProxy>();
@@ -540,6 +543,7 @@ export class EnvironmentStore {
     provisioner?: ProvisionerExecutor,
     provisionerInstaller?: ProvisionerInstaller,
   ) {
+    this.runtimeAccess = new EnvironmentAccess(id => this.assertMutationAllowed(id));
     this.catalogPath = resolve(config.root, "catalog.json");
     this.revisionsRoot = resolve(config.root, "revisions");
     this.snapshotsRoot = resolve(config.root, "snapshots");
@@ -1109,8 +1113,13 @@ export class EnvironmentStore {
     return result;
   }
 
+  private assertMutationAllowed(id: string): void {
+    if (this.config.executionLedgerPath) assertEnvironmentMutationAllowed(this.config.executionLedgerPath, id);
+  }
+
   private async bootstrapStarter(language: ScientificLanguage): Promise<void> {
     const id = `starter-${language}`;
+    this.assertMutationAllowed(id);
     let lastError: unknown;
     for (let attempt = 1; attempt <= STARTER_BOOTSTRAP_ATTEMPTS; attempt++) {
       // A failed create leaves a half-populated prefix behind; conda records
@@ -1506,6 +1515,7 @@ export class EnvironmentStore {
    * marking it failed when the upgrade cannot run (see the caller). */
   private async upgradeStarterPackages(language: ScientificLanguage, bestEffort = false): Promise<void> {
     const environment = this.requiredEnvironment(`starter-${language}`);
+    this.assertMutationAllowed(environment.id);
     const previousRevision = this.currentRevision(environment.id);
     const installedNames = new Set(previousRevision.packages
       .filter((value) => !value.includes(":"))
