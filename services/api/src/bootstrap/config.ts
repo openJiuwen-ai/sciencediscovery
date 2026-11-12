@@ -41,6 +41,11 @@ import {
   loadScienceFlowExecutionConfig,
   type ScienceFlowExecutionSettings,
 } from "../scienceflow/execution-config.js";
+import {
+  loadScienceFlowRuntimeConfig,
+  SCIENCE_FLOW_RUNTIME_CONFIG_ENV,
+  type ScienceFlowRuntimeSettings,
+} from "../scienceflow/runtime-config.js";
 
 /** The packaged application's build identity, as the desktop shell forwards it
  *  through `SD_BUILD_*`. Every string is optional because an old payload can
@@ -126,6 +131,12 @@ export interface ServerConfig {
    * preflight then answer 503 while stored plans stay readable.
    */
   scienceFlowExecution?: ScienceFlowExecutionSettings;
+  /**
+   * Admin-trusted runtime bindings for the explicit ScienceFlow identity check.
+   * Absent when `SCIENCE_AGENT_SCIENCEFLOW_RUNTIME_CONFIG_PATH` is unset; the
+   * check then answers 503 while stored results stay readable.
+   */
+  scienceFlowRuntime?: ScienceFlowRuntimeSettings;
   usageExchangeRates?: {
     enabled: boolean;
     sourceUrl: string;
@@ -177,6 +188,28 @@ function parseBooleanFlag(value: string | undefined, fallback: boolean): boolean
   if (["1", "true", "yes", "on"].includes(normalized)) return true;
   if (["0", "false", "no", "off"].includes(normalized)) return false;
   throw new Error("Boolean environment flags must be one of true/false, yes/no, on/off, or 1/0");
+}
+
+/**
+ * Every profile that opts into the runtime identity check must name a binding
+ * the runtime configuration actually defines. The message is static: it names
+ * the file, never a profile or a binding id.
+ */
+function assertRuntimeBindingsExist(
+  execution: ScienceFlowExecutionSettings | undefined,
+  runtime: ScienceFlowRuntimeSettings | undefined,
+): void {
+  if (execution === undefined) return;
+  const missing = execution.profiles.some(
+    (profile) =>
+      profile.runtimeBindingId !== undefined &&
+      runtime?.has(profile.runtimeBindingId) !== true,
+  );
+  if (missing) {
+    throw new Error(
+      `${SCIENCE_FLOW_RUNTIME_CONFIG_ENV}: every profile runtimeBindingId must name a configured binding`,
+    );
+  }
 }
 
 export function loadServerConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
@@ -280,6 +313,12 @@ export function loadServerConfig(env: NodeJS.ProcessEnv = process.env): ServerCo
   // Independent of the reader: a server may serve plans, existing-run
   // snapshots, both, or neither. Also loaded once, so a change needs a restart.
   const scienceFlowExecution = loadScienceFlowExecutionConfig(env, repositoryRoot);
+  // The runtime binding table is separate from the execution profiles: a profile
+  // opts into the identity check by naming one binding. A profile that names a
+  // binding this file does not define is a configuration error for the whole
+  // server, never a silently unchecked plan.
+  const scienceFlowRuntime = loadScienceFlowRuntimeConfig(env, repositoryRoot);
+  assertRuntimeBindingsExist(scienceFlowExecution, scienceFlowRuntime);
   return {
     authToken: authToken.token,
     authTokenSource: authToken.source,
@@ -310,6 +349,7 @@ export function loadServerConfig(env: NodeJS.ProcessEnv = process.env): ServerCo
     sampleSession: parseBooleanFlag(env.SCIENCE_AGENT_SAMPLE_SESSION, true),
     ...(scienceFlowReader === undefined ? {} : { scienceFlowReader }),
     ...(scienceFlowExecution === undefined ? {} : { scienceFlowExecution }),
+    ...(scienceFlowRuntime === undefined ? {} : { scienceFlowRuntime }),
     sshConfigPath: resolve(env.SCIENCE_AGENT_SSH_CONFIG_PATH?.trim() || resolve(homedir(), ".ssh/config")),
     staticDir: resolve(repositoryRoot, env.SCIENCE_AGENT_WEB_DIR?.trim() || "apps/desktop/dist"),
     workspaceUpload: {
