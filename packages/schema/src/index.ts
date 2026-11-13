@@ -58,4 +58,5 @@ export * from "./web.js";
 export * from "./proxy.js";
 export * from "./tool-graph-registry.js";
 export * from "./scienceflow.js";
+export * from "./scienceflow-input-bundle.js";
 export * from "@sciencediscovery/external-urls";
