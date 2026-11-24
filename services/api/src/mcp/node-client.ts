@@ -29,9 +29,10 @@
  */
 
 import { createHash } from "node:crypto";
-import { statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { delimiter, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { repositoryRoot } from "../bootstrap/config.js";
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
@@ -636,6 +637,17 @@ export class McpNodeClient {
         // the parent carries it (set by packagedEnv on darwin; absent on
         // win32 dev — no-op there).
         if (process.env.PYTHONDONTWRITEBYTECODE) env.PYTHONDONTWRITEBYTECODE = process.env.PYTHONDONTWRITEBYTECODE;
+        // [D3 P3-4, W12 third strike] The frozen dispatcher's __file__ lives
+        // inside the onedir's _internal/, so external_urls.py's parent-walk
+        // no longer reaches the repository root where config/external-urls.json
+        // ships (the venv rail's editable link used to provide that hop). The
+        // spawn cwd is not the repo root either. Hand the bundled servers the
+        // absolute config path so the URL authority works from any layout.
+        if (bundledPython && !env.SCIENCE_AGENT_EXTERNAL_URLS_PATH) {
+          const configured = process.env.SCIENCE_AGENT_EXTERNAL_URLS_PATH?.trim();
+          const candidate = configured ?? resolve(repositoryRoot, "config", "external-urls.json");
+          if (existsSync(candidate)) env.SCIENCE_AGENT_EXTERNAL_URLS_PATH = resolve(candidate);
+        }
         const transport = new StdioClientTransport({
           args: server.args,
           command,
