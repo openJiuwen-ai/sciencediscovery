@@ -188,7 +188,11 @@ test.describe("专家", () => {
       await form.getByLabel("提问示例 1", { exact: true }).fill("检查这个数据集");
       await form.getByRole("button", { name: "保存", exact: true }).click();
       await expect(detail(page)).toContainText("检查这个数据集");
-      expect(writeCall(mock, "POST", "/api/specialists")).toMatchObject({ name: "新建测试专家", promptExamples: ["检查这个数据集"], instructions: "报告异常及证据。", runtime: { kind: "native" }, enabledSkillIds: [], connectorIds: [] });
+      // The mode is written explicitly, and an untouched runtime is omitted so
+      // the stored object keeps it.
+      const created = writeCall(mock, "POST", "/api/specialists");
+      expect(created).toMatchObject({ capabilityAccess: "all", name: "新建测试专家", promptExamples: ["检查这个数据集"], instructions: "报告异常及证据。", enabledSkillIds: [], connectorIds: [] });
+      expect(created && "runtime" in created).toBe(false);
       await detail(page).getByRole("button", { name: "返回", exact: true }).click();
       await expect(settings.locator(".specialist-card")).toHaveCount(1);
     });
@@ -206,7 +210,10 @@ test.describe("专家", () => {
       await expect(drawer.getByRole("tab")).toHaveText(["全部技能", "我的技能", "官方技能"]);
       await drawer.getByRole("checkbox", { name: /文献检索/u }).check();
       await drawer.getByRole("button", { name: "取消", exact: true }).click();
-      await expect(form.getByRole("button", { name: "保存", exact: true })).toBeDisabled();
+      // Nothing was confirmed, so the editor still lists no skill. A specific
+      // selection with nothing listed stays saveable and is written as specific,
+      // so the empty state is explained instead of blocking 保存.
+      await expect(form.getByText(/未选择任何技能或 MCP 服务/u)).toBeVisible();
       await form.getByRole("button", { name: /配置技能/u }).click();
       await expect(drawer.getByRole("checkbox", { name: /文献检索/u })).not.toBeChecked();
       await drawer.getByRole("checkbox", { name: /文献检索/u }).check();
@@ -221,8 +228,31 @@ test.describe("专家", () => {
       await form.getByLabel("运行配置", { exact: true }).selectOption("codex");
       await form.getByLabel("模型", { exact: true }).fill("test-model");
       await form.getByRole("button", { name: "保存", exact: true }).click();
-      expect(writeCall(mock, "PUT", "/api/specialists/specialist-1")).toMatchObject({ enabledSkillIds: ["skill-1"], connectorIds: ["connector-1"], runtime: { kind: "codex", model: "test-model" } });
+      const saved = writeCall(mock, "PUT", "/api/specialists/specialist-1");
+      expect(saved).toMatchObject({ capabilityAccess: "specific", enabledSkillIds: ["skill-1"], connectorIds: ["connector-1"], runtime: { kind: "codex", model: "test-model" } });
       await expect(detail(page)).toContainText("PubMed");
+    });
+  });
+
+  test("keeps an explicit specific selection with nothing listed", async ({ page, journey }) => {
+    const mock = await installMockApi(page, data({ capabilityAccess: "specific" }));
+    await openSettings(page, "专家"); await openDetail(page);
+    await journey.step("1. Reopen a specific role that lists nothing", "The stored mode survives instead of collapsing to full access.", async () => {
+      await detail(page).getByRole("button", { name: "编辑", exact: true }).click();
+      const form = editor(page);
+      await expect(form.getByRole("radio", { name: /指定可用能力/u })).toBeChecked();
+      await expect(form.getByRole("radio", { name: /使用全部能力/u })).not.toBeChecked();
+      await form.getByLabel("描述", { exact: true }).fill("只使用自己的来源");
+      await form.getByRole("button", { name: "保存", exact: true }).click();
+      const saved = writeCall(mock, "PUT", "/api/specialists/specialist-1");
+      expect(saved).toMatchObject({ capabilityAccess: "specific", connectorIds: [], enabledSkillIds: [] });
+      expect(saved && "runtime" in saved).toBe(false);
+      await expect(detail(page)).toContainText("只使用自己的来源");
+      // The page the user lands on must read the saved mode too: the list and
+      // the detail used to infer "all capabilities" from the empty lists.
+      await expect(detail(page).getByText("不使用能力", { exact: true })).toBeVisible();
+      await expect(detail(page)).toContainText("未选择任何技能或 MCP 服务：该专家将不使用这些能力。");
+      await expect(detail(page)).not.toContainText("使用主智能体的全部技能和连接器");
     });
   });
 
@@ -250,6 +280,11 @@ test.describe("专家", () => {
       await openDetail(page); await detail(page).getByRole("button", { name: "编辑", exact: true }).click();
       const form = editor(page); await form.getByLabel("专家名称", { exact: true }).fill("晶体专家改");
       await form.getByRole("button", { name: "保存", exact: true }).click();
+      // A legacy record stores no mode: the form writes the one it resolved,
+      // and a name-only edit does not rewrite the untouched runtime.
+      const renamed = writeCall(mock, "PUT", "/api/specialists/specialist-1");
+      expect(renamed).toMatchObject({ capabilityAccess: "all", name: "晶体专家改" });
+      expect(renamed && "runtime" in renamed).toBe(false);
       await detail(page).getByRole("button", { name: "「晶体专家改」的操作", exact: true }).click();
       await detail(page).getByRole("menuitem", { name: "删除", exact: true }).click();
       const confirm = page.getByRole("dialog", { name: "删除专家「晶体专家改」？", exact: true });

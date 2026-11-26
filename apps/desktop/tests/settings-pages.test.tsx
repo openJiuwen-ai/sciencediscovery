@@ -706,6 +706,27 @@ describe("the specialist form", () => {
     assert.match(markup, /disabled=""[^>]*>保存<\/button>/);
   });
 
+  it("keeps a repair control for a stale skill in full access", () => {
+    const markup = form({ ...existing, capabilityAccess: "all", enabledSkillIds: ["removed-skill"] });
+    assert.ok(markup.includes(TEXT.settings.system.specialists.unavailableSkill("removed-skill")));
+    assert.ok(markup.includes(`${TEXT.settings.system.specialists.remove} removed-skill`));
+    assert.ok(markup.includes(TEXT.settings.system.specialists.unavailableCapabilitiesHint));
+    assert.match(markup, /disabled=""[^>]*>保存<\/button>/);
+  });
+
+  it("keeps an explicit specific selection with nothing listed specific", () => {
+    const markup = form({ ...existing, capabilityAccess: "specific" });
+    const copy = TEXT.settings.system.specialists;
+    const radioFor = (label: string) => markup.match(
+      new RegExp(`<button[^>]*role="radio"[^>]*>(?:(?!</button>)[\\s\\S])*?${label}`, "u"),
+    )?.[0] ?? "";
+    assert.match(radioFor(copy.orSpecific), /aria-checked="true"/, "specific is not selected for an explicitly specific record");
+    assert.match(radioFor(copy.fullAccess), /aria-checked="false"/, "full access is still selected for a specific record");
+    assert.ok(markup.includes(copy.emptySpecific), "the empty specific selection is not explained");
+    assert.ok(markup.includes(copy.configureSkills), "specific must keep its configuration entry");
+    assert.doesNotMatch(markup, /disabled=""[^>]*>保存<\/button>/, "保存 rejected a specific role with nothing listed");
+  });
+
   it("shows the counters and placeholders the design asks for", () => {
     const markup = form().replaceAll("<!-- -->", "");
     assert.ok(markup.includes("0/500"), "the description counter is missing");
@@ -1221,6 +1242,97 @@ describe("the sandbox network disclosure", () => {
       assert.ok(english.includes("Under Full access approval mode these requests are approved without a card"));
       assert.ok(english.includes("temporary allowlist of exactly those hosts"));
     } finally { setLanguage(previous); }
+  });
+});
+
+/**
+ * The stored mode decides what the run uses, so it has to decide the badge and
+ * the capabilities section too. Reading the lists' lengths instead showed a
+ * role saved as specific-with-nothing as all-capabilities (the opposite of its
+ * run) and a role saved as all-with-ids as if it listed only those ids.
+ */
+describe("the specialists page reads the stored capability mode", () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+  const role = (patch: Partial<Specialist>): Specialist => ({
+    capabilityAccess: "specific",
+    connectorIds: [],
+    createdAt: "2026-01-01T00:00:00.000Z",
+    description: "只读自己的来源",
+    enabledSkillIds: [],
+    id: "specialist-1",
+    instructions: "先读再答。",
+    name: "来源审查员",
+    runtime: { kind: "native" },
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    ...patch,
+  });
+
+  async function paint(
+    listed: Specialist,
+    options: { connectors?: ConnectorManifest[]; skills?: SkillDescriptor[] } = {},
+  ): Promise<{ renderer: ReactTestRenderer; restore: () => void }> {
+    // The detail page registers an Escape listener, which this harness has to
+    // stand in for; the stub is restored once the renderer is unmounted.
+    const previous = (globalThis as { document?: unknown }).document;
+    (globalThis as { document?: unknown }).document = { addEventListener() {}, removeEventListener() {} };
+    const stub = new StubClient().reply([listed]).reply(options.connectors ?? []).reply(options.skills ?? []);
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<SpecialistsSettings client={stub.asClient()} onConfirm={noConfirm} />);
+    });
+    return { renderer, restore: () => { (globalThis as { document?: unknown }).document = previous; } };
+  }
+
+  async function openDetail(renderer: ReactTestRenderer, name: string): Promise<void> {
+    await act(async () => {
+      const open = renderer.root.findAllByType("button").find(
+        node => node.props["aria-label"] === TEXT.settings.system.specialists.view(name),
+      );
+      assert.ok(open, "the card has no open control");
+      open.props.onClick();
+    });
+  }
+
+  it("shows a specific role with nothing listed as using none", async () => {
+    const { renderer, restore } = await paint(role({ capabilityAccess: "specific" }));
+    try {
+      const copy = TEXT.settings.system.specialists;
+      const list = JSON.stringify(renderer.toJSON());
+      assert.ok(list.includes(copy.noCapabilities), "an empty specific role is not marked as using none");
+      assert.ok(!list.includes(copy.allCapabilities), "an empty specific role still claims all capabilities");
+      await openDetail(renderer, "来源审查员");
+      const detail = JSON.stringify(renderer.toJSON());
+      assert.ok(detail.includes(copy.emptySpecific), "the detail does not say the role uses none");
+      assert.ok(!detail.includes(copy.fullAccessHint), "the detail still claims the session's full capabilities");
+    } finally {
+      await act(async () => renderer.unmount());
+      restore();
+    }
+  });
+
+  it("shows an all role with its own list as inheriting them and adding these", async () => {
+    const { renderer, restore } = await paint(
+      role({ capabilityAccess: "all", connectorIds: ["mcp-a"], enabledSkillIds: ["skill-a"] }),
+      {
+        connectors: [{ displayName: "检索 MCP", id: "mcp-a" } as ConnectorManifest],
+        skills: [{ description: "检索文献", id: "skill-a", name: "文献检索" } as SkillDescriptor],
+      },
+    );
+    try {
+      const copy = TEXT.settings.system.specialists;
+      const list = JSON.stringify(renderer.toJSON());
+      assert.ok(list.includes(copy.allCapabilities), "an all role is not marked as using all capabilities");
+      await openDetail(renderer, "来源审查员");
+      const detail = JSON.stringify(renderer.toJSON());
+      assert.ok(detail.includes(copy.fullAccessHint), "the detail drops the inherited capability statement");
+      assert.ok(detail.includes(copy.allAddsOwn), "the detail does not say its lists are additions");
+      assert.ok(detail.includes("文献检索"), "the detail does not render the role's own skills");
+      assert.ok(detail.includes("检索 MCP"), "the detail does not render the role's own connectors");
+    } finally {
+      await act(async () => renderer.unmount());
+      restore();
+    }
   });
 });
 

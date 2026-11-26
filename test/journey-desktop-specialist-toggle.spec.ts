@@ -58,8 +58,8 @@ test.describe("Desktop Specialist management", { tag: ["@isolation:global", "@fi
     test(`${locale}: manage Specialist cards and trial drafts`, { tag: "@mocked" }, async ({ page, journey }) => {
       test.setTimeout(240_000);
       const zh = locale === "zh-CN";
-      const w = zh ? { settings: "设置", specialists: "专家", add: "新增专家", edit: "编辑", editTitle: "编辑专家", details: "专家详情", name: "专家名称", description: "描述", instructions: "指令", save: "保存", back: "返回", search: "搜索", specific: "指定可用能力", configureSkills: "配置技能", configureMcp: "配置 MCP 服务", confirm: "确定", cancel: "取消", remove: "删除", try: "去试试", enableAll: "一键启用", disableAll: "一键关闭" }
-        : { settings: "Settings", specialists: "Specialists", add: "Add specialist", edit: "Edit", editTitle: "Edit specialist", details: "Specialist details", name: "Name", description: "Description", instructions: "Instructions", save: "Save", back: "Back", search: "Search", specific: "Choose available capabilities", configureSkills: "Configure skills", configureMcp: "Configure MCP services", confirm: "Confirm", cancel: "Cancel", remove: "Delete", try: "Try it", enableAll: "Enable all", disableAll: "Disable all" };
+      const w = zh ? { settings: "设置", specialists: "专家", add: "新增专家", edit: "编辑", editTitle: "编辑专家", details: "专家详情", name: "专家名称", description: "描述", instructions: "指令", save: "保存", back: "返回", search: "搜索", specific: "指定可用能力", emptySpecific: "未选择任何技能或 MCP 服务：该专家将不使用这些能力。", configureSkills: "配置技能", configureMcp: "配置 MCP 服务", confirm: "确定", cancel: "取消", remove: "删除", try: "去试试", enableAll: "一键启用", disableAll: "一键关闭" }
+        : { settings: "Settings", specialists: "Specialists", add: "Add specialist", edit: "Edit", editTitle: "Edit specialist", details: "Specialist details", name: "Name", description: "Description", instructions: "Instructions", save: "Save", back: "Back", search: "Search", specific: "Choose available capabilities", emptySpecific: "No skills or MCP services selected: this role will use none.", configureSkills: "Configure skills", configureMcp: "Configure MCP services", confirm: "Confirm", cancel: "Cancel", remove: "Delete", try: "Try it", enableAll: "Enable all", disableAll: "Disable all" };
       const suffix = randomUUID().slice(0, 8), name = `UI-${locale}-${suffix} Specialist`, example = "Check this research dataset before analysing it.";
       const model = await scriptedModel([{ text: "No call expected" }]);
       let fixture: JourneyFixture | undefined, created: Specialist | undefined, ownedSkillId: string | undefined, inboxId: string | undefined;
@@ -103,7 +103,12 @@ test.describe("Desktop Specialist management", { tag: ["@isolation:global", "@fi
           await form.getByRole("button", { name: new RegExp(w.configureSkills, "u") }).click();
           let drawer = page.getByRole("dialog", { name: w.configureSkills, exact: true });
           await drawer.getByRole("searchbox", { name: w.search, exact: true }).fill(`ui-skill-${suffix}`); await drawer.getByRole("checkbox", { name: `ui-skill-${suffix}`, exact: true }).check();
-          await drawer.getByRole("button", { name: w.cancel, exact: true }).click(); await expect(form.getByRole("button", { name: w.save, exact: true })).toBeDisabled();
+          // A specific role may be saved with nothing listed - that explicit
+          // state means "none", so a cancelled drawer leaves 保存 enabled and
+          // the unchecked skill is not applied.
+          await drawer.getByRole("button", { name: w.cancel, exact: true }).click();
+          await expect(form.getByRole("button", { name: w.save, exact: true })).toBeEnabled();
+          await expect(form.getByText(w.emptySpecific, { exact: true })).toBeVisible();
           await form.getByRole("button", { name: new RegExp(w.configureSkills, "u") }).click(); drawer = page.getByRole("dialog", { name: w.configureSkills, exact: true });
           await drawer.getByRole("searchbox", { name: w.search, exact: true }).fill(`ui-skill-${suffix}`); await drawer.getByRole("checkbox", { name: `ui-skill-${suffix}`, exact: true }).check(); await drawer.getByRole("button", { name: w.confirm, exact: true }).click();
           await form.getByRole("button", { name: new RegExp(w.configureMcp, "u") }).click(); drawer = page.getByRole("dialog", { name: w.configureMcp, exact: true });
