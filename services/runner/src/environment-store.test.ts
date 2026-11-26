@@ -15,10 +15,12 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64", "sandbox:bubblewrap"] });
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { chmod, mkdir, readFile, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { loadRunnerConfig } from "./server.js";
 
 
 import { PathBudgetExceededError } from "./environment-paths.js";
@@ -271,6 +273,122 @@ test("a too-deep custom data directory fails before any provisioning command", a
     return true;
   });
   assert.equal(commands.length, 0, "the path budget is checked before micromamba runs");
+});
+
+test("execution resource fences guard startup starter repairs and fresh bootstrap before provisioner writes", async context => {
+  const { store, root, provisionerPath, executor, commands } = await fixture(context);
+  await store.initialize();
+  await store.setupManagedEnvironments();
+  const ledger = resolve(root, "execution-fences.sqlite");
+  const db = new DatabaseSync(ledger);
+  db.exec("CREATE TABLE executions (id TEXT, record TEXT); CREATE TABLE execution_resources (execution TEXT, environment TEXT)");
+  db.prepare("INSERT INTO executions VALUES (?, ?)").run("legacy", JSON.stringify({ state: "unknown" }));
+  db.close();
+  const before = commands.length;
+  const reloaded = new EnvironmentStore({
+    allowedChannels: ["conda-forge"], enabled: true, provisionerPath,
+    root: resolve(root, "envs"), runnerVersion: "test", executionLedgerPath: ledger,
+  }, executor);
+  await reloaded.initialize();
+  assert.equal(reloaded.setup.state, "failed");
+  assert.equal(commands.length, before, "startup must not repair an environment whose execution is unverified");
+  const fresh = new EnvironmentStore({
+    allowedChannels: ["conda-forge"], enabled: true, provisionerPath,
+    root: resolve(root, "blocked-envs"), runnerVersion: "test", executionLedgerPath: ledger,
+  }, executor);
+  await fresh.initialize();
+  await assert.rejects(fresh.setupManagedEnvironments(), /execution still owns this environment/);
+  assert.equal(commands.length, before, "bootstrap must not create or install over a quarantined environment");
+});
+
+test("a runtime check reservation fences package changes until it is provably empty", async (context) => {
+  const { executor, provisionerPath, root, commands } = await fixture(context);
+  const ledger = resolve(root, "runtime-fences.sqlite");
+  const db = new DatabaseSync(ledger);
+  db.exec("CREATE TABLE executions (id TEXT, record TEXT); CREATE TABLE execution_resources (execution TEXT, environment TEXT)");
+  db.close();
+  const store = new EnvironmentStore({
+    allowedChannels: ["conda-forge"], enabled: true, provisionerPath,
+    root: resolve(root, "envs"), runnerVersion: "test", executionLedgerPath: ledger,
+  }, executor);
+  await store.initialize();
+  await store.setupManagedEnvironments();
+  const task = await store.createTask("runtime-check-fence", "python");
+  await store.install(task.id, ["scanpy=1.10"], ["conda-forge"]);
+  assert.equal(store.runtimeCheckBoundary(task.id), undefined);
+
+  // An unproven probe termination is recorded in memory and in the ledger.
+  store.reserveRuntimeCheck(task.id, "unproven");
+  assert.equal(store.runtimeCheckBoundary(task.id), "unproven");
+  const before = commands.length;
+  await assert.rejects(store.install(task.id, ["other=1"]), /execution still owns this environment/);
+  await assert.rejects(store.deleteTask(task.id), /execution still owns this environment/);
+  assert.equal(commands.length, before, "no provisioner write may run behind the fence");
+  assert.ok(store.list().some((environment) => environment.id === task.id), "the runtime is not deleted");
+
+  // A restarted process reads the same row from the ledger; package changes
+  // are still refused before any provisioner call.
+  const restarted = new EnvironmentStore({
+    allowedChannels: ["conda-forge"], enabled: true, provisionerPath,
+    root: resolve(root, "envs"), runnerVersion: "test", executionLedgerPath: ledger,
+  }, executor);
+  await restarted.initialize();
+  assert.equal(restarted.runtimeCheckBoundary(task.id), "unproven");
+  await assert.rejects(restarted.install(task.id, ["other=1"]), /execution still owns this environment/);
+  assert.equal(commands.length, before);
+
+  // Only a proven-empty boundary clears its own row; afterwards the same
+  // operation succeeds, so the fence is not a permanent block.
+  store.releaseRuntimeCheckReservation(task.id);
+  assert.equal(store.runtimeCheckBoundary(task.id), undefined);
+  assert.equal(restarted.runtimeCheckBoundary(task.id), undefined, "the durable row is gone too");
+  const installed = await store.install(task.id, ["other=1"], ["conda-forge"]);
+  assert.ok(installed.packages.some((item) => item.startsWith("other=1")));
+});
+
+test("a corrupt runtime check reservation fails closed and is never deleted", async (context) => {
+  const { executor, provisionerPath, root, commands } = await fixture(context);
+  const ledger = resolve(root, "corrupt-runtime-fences.sqlite");
+  const db = new DatabaseSync(ledger);
+  db.exec("CREATE TABLE executions (id TEXT, record TEXT); CREATE TABLE execution_resources (execution TEXT, environment TEXT)");
+  db.exec("CREATE TABLE runtime_check_reservations (environment TEXT PRIMARY KEY, record TEXT NOT NULL)");
+  db.prepare("INSERT INTO runtime_check_reservations (environment, record) VALUES (?, ?)").run("starter-python", "{");
+  db.close();
+  const store = new EnvironmentStore({
+    allowedChannels: ["conda-forge"], enabled: true, provisionerPath,
+    root: resolve(root, "envs"), runnerVersion: "test", executionLedgerPath: ledger,
+  }, executor);
+  const before = commands.length;
+  await store.initialize();
+  // A malformed row names no safe environment: a fresh bootstrap must not run
+  // a provisioner command, so the starter is never created over it.
+  assert.equal(store.runtimeCheckBoundary("starter-python"), "corrupt");
+  await assert.rejects(store.setupManagedEnvironments(), /execution still owns this environment/);
+  assert.equal(commands.length, before);
+  store.releaseRuntimeCheckReservation("starter-python");
+  assert.equal(store.runtimeCheckBoundary("starter-python"), "corrupt", "a corrupt row is not erased");
+  assert.equal(store.setup.state, "failed");
+});
+
+test("a runtime check reservation that cannot be persisted still fences this process", async (context) => {
+  const { executor, provisionerPath, root, commands } = await fixture(context);
+  // The parent does not exist, so the mutation gate itself allows changes and
+  // the durable write is the part that fails.
+  const unwritableLedger = resolve(root, "missing-ledger-directory", "ledger.sqlite");
+  const store = new EnvironmentStore({
+    allowedChannels: ["conda-forge"], enabled: true, provisionerPath,
+    root: resolve(root, "envs"), runnerVersion: "test", executionLedgerPath: unwritableLedger,
+  }, executor);
+  await store.initialize();
+  await store.setupManagedEnvironments();
+  const task = await store.createTask("runtime-check-persist-failure", "python");
+  await store.install(task.id, ["scanpy=1.10"], ["conda-forge"]);
+  const before = commands.length;
+  assert.throws(() => store.reserveRuntimeCheck(task.id, "unproven"));
+  // The durable write failed, but the in-process fence was installed first.
+  assert.equal(store.runtimeCheckBoundary(task.id), "unproven");
+  await assert.rejects(store.install(task.id, ["other=1"]), /execution still owns this environment/);
+  assert.equal(commands.length, before);
 });
 
 test("scientific environments accept micromamba's package-list envelope", async (context) => {
@@ -1167,7 +1285,6 @@ test("managed provisioner selects pinned Linux and macOS releases", async (conte
   );
   assert.deepEqual(requestedUrls, [arm64.url]);
 });
-
 
 test("runtime pip defaults to the configured mirror and explicit sources still win", async (context) => {
   const old = process.env.SCIENCE_AGENT_PYPI_INDEX;
