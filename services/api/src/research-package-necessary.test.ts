@@ -83,6 +83,9 @@ async function fixture() {
     evolveCandidates: {} as never,
     memoryGraphClient: { snapshotRevision: async () => "" } as never,
     memoryGraphEnabled: () => false,
+    // This fixture has no Idea Tree research; the empty list keeps the complete
+    // profiles from adding the #1542 export omission.
+    ideaResearch: { command: async () => ({ items: [] }), restore: async () => undefined, cleanup: async () => undefined } as never,
     provenanceRecorder: { cas: {
       exists: (hash: string) => cas.exists(hash),
       read: (hash: string) => cas.read(hash),

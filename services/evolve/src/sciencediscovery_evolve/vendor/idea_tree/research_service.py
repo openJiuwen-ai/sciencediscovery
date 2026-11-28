@@ -64,6 +64,12 @@ class Command(BaseModel):
     settings: Settings = Field(default_factory=Settings)
     modelId: str = ''
     llm: dict = Field(default_factory=dict)
+    # A research restored from an importable package: the `research` part of a
+    # `get` answer plus its tree. Only `operation='import'` reads it.
+    snapshot: dict = Field(default_factory=dict)
+    # A package needs the supplied materials, which the ordinary tree view hides.
+    # Opt-in per read so list/frames/live clients keep their small answer.
+    includeMaterials: bool = False
 
 
 router = APIRouter(prefix='/idea-tree/research', dependencies=[Depends(require_internal_token)])
@@ -164,9 +170,8 @@ def reconcile_orphaned_researches():
     return settled
 
 
-def research_view(s):
-    """The research's own state, without the tree (and without the tree's revision)."""
-    return {k: copy.deepcopy(v) for k, v in s.items() if k not in ['nodes', 'materials', 'revision']}
+OBJECTIVE_LIMIT = 16000
+MATERIALS_LIMIT = 32000
 
 
 def backfill_research_summaries():
@@ -196,10 +201,179 @@ def backfill_research_summaries():
     return written
 
 
-def view(s):
+def research_view(s, include_materials=False):
+    """The research's own state, without the tree (and without the tree's revision).
+
+    `materials` is the supplied source text the engine feeds into ideate,
+    aggregate and propagate. It is hidden from the ordinary view because it can
+    be long, but an exported package needs it: without it a restored or continued
+    research would silently lose the input it was created with. The opt-in has no
+    silent length filter — a record that predates the create bound must reach the
+    importer's explicit rejection, not disappear on the way out.
+    """
+    view = {k: copy.deepcopy(v) for k, v in s.items() if k not in ['nodes', 'materials', 'revision']}
+    if include_materials:
+        materials = s.get('materials')
+        if isinstance(materials, str):
+            view['materials'] = materials
+    return view
+
+
+def view(s, include_materials=False):
     """A command's answer: the research and the whole tree, heavy fields included."""
     engine = IdeaTreeEngine(s, store(), {})
-    return dict(research=research_view(s), graph=engine.graph())
+    return dict(research=research_view(s, include_materials), graph=engine.graph())
+
+
+# Statuses an imported research may keep. A package can be written while the
+# source research is still running, but a restored record must never claim a run
+# this process is not driving: `running`/`pausing` become `interrupted`.
+IMPORT_READY_STATUSES = ('paused', 'interrupted', 'completed', 'ended', 'budget_exhausted')
+IMPORT_RUNNING_REASON = 'Imported research snapshot; the source run was not resumed'
+
+
+def imported_node(raw):
+    """One carried tree node, validated and repaired to the shape the engine reads.
+
+    A package is untrusted input. The node keeps every field the source had —
+    status, score, assessments (`stages`), insights — except the derived `result`
+    string, which is a serialisation of `stages` and would only duplicate it in
+    the restored record. Defaults come from `node()` so a package written by an
+    older or newer exporter still yields a tree the engine can read.
+    """
+    if not isinstance(raw, dict) or not isinstance(raw.get('id'), str) or not raw['id']:
+        raise ValueError('Invalid research node')
+    parent = raw.get('parentId')
+    if parent is not None and not isinstance(parent, str):
+        raise ValueError('Invalid research node parent')
+    hypothesis = raw.get('hypothesis')
+    kind = raw.get('kind')
+    depth = raw.get('depth')
+    if not isinstance(hypothesis, str) or not isinstance(kind, str):
+        raise ValueError('Invalid research node content')
+    if isinstance(depth, bool) or not isinstance(depth, int) or depth < 0:
+        raise ValueError('Invalid research node depth')
+    if 'status' in raw and not isinstance(raw['status'], str):
+        raise ValueError('Invalid research node status')
+    if 'score' in raw and raw['score'] is not None and (isinstance(raw['score'], bool) or not isinstance(raw['score'], (int, float))):
+        raise ValueError('Invalid research node score')
+    restored = node(raw['id'], parent, hypothesis, kind, depth)
+    for key, value in raw.items():
+        if key == 'result':
+            continue
+        if key in ('stages',) and not isinstance(value, dict):
+            continue
+        if key in ('insightRecords', 'subagentIds') and not isinstance(value, list):
+            continue
+        # The carried child list is a cache of parentId, not authority. It is
+        # derived from the validated parent links in imported_state so a package
+        # cannot claim a tree the engine's traversals would cycle or strand on.
+        if key == 'childrenIds':
+            continue
+        restored[key] = copy.deepcopy(value)
+    return restored
+
+
+def imported_state(project, session, snapshot):
+    """Build the record an imported research is stored as, without starting it.
+
+    The API has already remapped the project, Session and research identifiers;
+    this function is the engine-side guard that the carried tree is well formed
+    and the write goes through `ResearchStore` instead of the API touching the
+    engine's data directory. Imported snapshots are observations: a `running`
+    source becomes `interrupted`, and a requested-but-unfinished stop is dropped.
+    """
+    if not isinstance(snapshot, dict):
+        raise ValueError('Research snapshot is required')
+    research = snapshot.get('research')
+    graph = snapshot.get('graph')
+    if not isinstance(research, dict) or not isinstance(graph, dict):
+        raise ValueError('Invalid research snapshot')
+    identifier = research.get('id')
+    if not isinstance(identifier, str) or not identifier:
+        raise ValueError('Invalid research id')
+    nodes = graph.get('nodes')
+    if not isinstance(nodes, list) or not nodes:
+        raise ValueError('Invalid research tree')
+    restored_nodes = [imported_node(raw) for raw in nodes]
+    identifiers = [item['id'] for item in restored_nodes]
+    if len(set(identifiers)) != len(identifiers):
+        raise ValueError('Duplicate research node')
+    roots = [item for item in restored_nodes if item['parentId'] is None]
+    if len(roots) != 1:
+        raise ValueError('Invalid research tree root')
+    by_id = {item['id']: item for item in restored_nodes}
+    children = {identifier: [] for identifier in identifiers}
+    for item in restored_nodes:
+        parent = item['parentId']
+        if parent is None:
+            continue
+        if parent == item['id'] or parent not in by_id:
+            raise ValueError('Invalid research tree parent')
+        children[parent].append(item['id'])
+    # Every node is reachable from the single root exactly once. Because every
+    # non-root has one parent, this rejects cycles, self-parents and nodes
+    # disconnected behind another root; the children lists are then rebuilt from
+    # the same authoritative parent links.
+    reachable = 0
+    pending = [roots[0]['id']]
+    seen = set()
+    while pending:
+        node_id = pending.pop()
+        if node_id in seen:
+            raise ValueError('Invalid research tree reachability')
+        seen.add(node_id)
+        reachable += 1
+        pending.extend(children[node_id])
+    if reachable != len(restored_nodes):
+        raise ValueError('Invalid research tree reachability')
+    for item in restored_nodes:
+        item['childrenIds'] = children[item['id']]
+    if not isinstance(research.get('settings'), dict):
+        raise ValueError('Invalid research settings')
+    objective = research.get('objective')
+    if not isinstance(objective, str):
+        raise ValueError('Invalid research objective')
+    if len(objective) > OBJECTIVE_LIMIT:
+        raise ValueError(f'Research objective exceeds {OBJECTIVE_LIMIT} characters')
+    materials = research.get('materials', '')
+    if materials is None:
+        materials = ''
+    if not isinstance(materials, str):
+        raise ValueError('Invalid research materials')
+    if len(materials) > MATERIALS_LIMIT:
+        raise ValueError(f'Research materials exceed {MATERIALS_LIMIT} characters')
+    source_status = research.get('status')
+    status = source_status if source_status in IMPORT_READY_STATUSES else 'interrupted'
+    reason = research.get('reason') if status == source_status else IMPORT_RUNNING_REASON
+    state = copy.deepcopy(research)
+    state.update(id=identifier, projectId=project, sessionId=session, status=status,
+                 reason=reason if isinstance(reason, str) else None, nodes=restored_nodes,
+                 materials=materials)
+    state['settings'] = Settings(**{**Settings().model_dump(), **research['settings']}).model_dump()
+    state.pop('revision', None)
+    state.pop('pendingStop', None)
+    state.setdefault('createdAt', now())
+    state.setdefault('phase', 'complete')
+    state.setdefault('round', 0)
+    state.setdefault('batch', [])
+    state.setdefault('batchCompleted', 0)
+    state.setdefault('tokens', 0)
+    state.setdefault('usageKnown', True)
+    state.setdefault('currentNodeId', None)
+    state.setdefault('modelId', '')
+    if not isinstance(state.get('activities'), list):
+        state['activities'] = []
+    for activity in state['activities']:
+        if isinstance(activity, dict) and activity.get('status') == 'running':
+            activity.update(status='stopped', finishedAt=now(),
+                            error='Imported research snapshot; the source run was not resumed')
+    if identifier in _running:
+        raise HTTPException(409, 'Research is already running')
+    if store().path(project, session, identifier).exists():
+        raise HTTPException(409, 'Research already exists')
+    store().save(state)
+    return view(state)
 
 
 def start(s, llm):
@@ -243,6 +417,16 @@ async def command(c: Command):
             return dict(deleted=True)
         if c.operation == 'defaults':
             return dict(prompts=DEFAULTS, criteria=CRITERIA)
+        if c.operation == 'revisions':
+            # `active` is decided by the live run registry, not by a persisted
+            # status: a settled orphan was reconciled at boot, and an active
+            # research's own checkpoint saves must not move the export revision.
+            items = store().revisions(c.projectId, c.sessionId)
+            for item in items:
+                item['active'] = item['id'] in _running
+            return dict(items=items)
+        if c.operation == 'import':
+            return imported_state(c.projectId, c.sessionId, c.snapshot)
         if c.operation == 'list':
             # The desktop re-lists every few seconds while a research is live. Read
             # only the persisted projections (or the in-memory state of a research
@@ -274,7 +458,7 @@ async def command(c: Command):
             return view(s)
         s = state_for(c.projectId, c.sessionId, c.researchId)
         if c.operation == 'get':
-            return view(s)
+            return view(s, c.includeMaterials)
         if c.operation == 'continue':
             if s['status'] == 'budget_exhausted':
                 raise HTTPException(409, 'Research exhausted its token budget; increase the token limit and start a new research')

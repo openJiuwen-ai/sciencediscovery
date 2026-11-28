@@ -1325,6 +1325,186 @@ class ResearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(saved['activities'][0]['error'], 'provider unavailable')
 
 
+    async def test_revisions_reports_stat_fingerprints_without_a_tree(self):
+        # The export preview needs a cheap research change signal; parsing every
+        # tree there would make a preview cost as much as the export itself.
+        from unittest.mock import patch
+        from sciencediscovery_evolve.vendor.idea_tree import research_service as service
+        self.store.save(self.state)
+        with patch.object(service, '_store', self.store), \
+                patch.object(service, 'view', side_effect=AssertionError('revisions must not build a tree')):
+            result = await service.command(service.Command(projectId='p', sessionId='s', operation='revisions'))
+        self.assertEqual([item['id'] for item in result['items']], ['research-test'])
+        item = result['items'][0]
+        self.assertEqual(set(item), {'id', 'size', 'mtimeNs', 'ctimeNs', 'active'})
+        self.assertFalse(item['active'])
+        self.assertGreater(item['size'], 0)
+        with patch.object(service, '_store', self.store), \
+                patch.object(service, '_running', {'research-test': (None, None)}):
+            active = await service.command(service.Command(projectId='p', sessionId='s', operation='revisions'))
+        self.assertTrue(active['items'][0]['active'], 'the live run registry decides active, not a stale file status')
+
+    async def test_get_can_carry_materials_only_when_asked(self):
+        from unittest.mock import patch
+        from sciencediscovery_evolve.vendor.idea_tree import research_service as service
+        self.store.save(self.state)
+        with patch.object(service, '_store', self.store), patch.object(service, '_running', {}):
+            plain = await service.command(service.Command(projectId='p', sessionId='s', researchId='research-test', operation='get'))
+            carried = await service.command(service.Command(projectId='p', sessionId='s', researchId='research-test',
+                                                             operation='get', includeMaterials=True))
+        self.assertNotIn('materials', plain['research'], 'the ordinary view keeps its small answer')
+        self.assertEqual(carried['research']['materials'], 'Supplied material')
+
+    async def test_export_keeps_materials_past_the_create_bound_instead_of_dropping_them(self):
+        # The view must not silently truncate legacy data; the import is where the
+        # create bound is enforced and can answer a clear refusal.
+        from sciencediscovery_evolve.vendor.idea_tree import research_service as service
+        self.state['materials'] = 'm' * 32001
+        carried = service.view(self.state, include_materials=True)
+        self.assertEqual(carried['research']['materials'], 'm' * 32001)
+
+    async def test_import_enforces_the_create_bounds_for_objective_and_materials(self):
+        from unittest.mock import patch
+        from sciencediscovery_evolve.vendor.idea_tree import research_service as service
+        from fastapi import HTTPException
+        base = service.view(self.state, include_materials=True)
+        at_limit = {**base, 'research': {**base['research'], 'id': 'research-at-limit',
+                                          'objective': 'o' * 16000, 'materials': 'm' * 32000}}
+        over_objective = {**base, 'research': {**base['research'], 'id': 'research-over-objective',
+                                                'objective': 'o' * 16001, 'materials': ''}}
+        over_materials = {**base, 'research': {**base['research'], 'id': 'research-over-materials',
+                                                'objective': 'short', 'materials': 'm' * 32001}}
+        with patch.object(service, '_store', self.store), patch.object(service, '_running', {}):
+            restored = await service.command(service.Command(projectId='p', sessionId='s', operation='import', snapshot=at_limit))
+            self.assertEqual(restored['research']['id'], 'research-at-limit')
+            self.assertEqual(self.store.read('p', 's', 'research-at-limit')['materials'], 'm' * 32000)
+            for snapshot, identifier in ((over_objective, 'research-over-objective'), (over_materials, 'research-over-materials')):
+                with self.assertRaises(HTTPException) as refused:
+                    await service.command(service.Command(projectId='p', sessionId='s', operation='import', snapshot=snapshot))
+                self.assertEqual(refused.exception.status_code, 400)
+                self.assertFalse(self.store.path('p', 's', identifier).exists())
+
+    async def test_import_saves_a_remapped_research_with_its_tree(self):
+        # Issue #1542: a complete package carries the research `get` answer, and the
+        # import writes it through ResearchStore under remapped project/Session ids.
+        # The tree keeps its candidates, assessments and scores; `result` (a
+        # serialisation of `stages`) is the only derived field that is dropped.
+        from unittest.mock import patch
+        from sciencediscovery_evolve.vendor.idea_tree import research_service as service
+        self.state['nodes'].append(node('c1', 'ROOT', 'Candidate one', 'candidate', 1))
+        self.state['nodes'][0]['childrenIds'] = ['c1']
+        self.state['nodes'][1].update(status='done', score=8,
+                                      stages={'activity': {'text': 'Independent assessment', 'score': 8}})
+        self.state.update(status='completed', round=2)
+        carried = service.view(self.state, include_materials=True)
+        self.assertIsNotNone(carried['graph']['nodes'][1]['result'])
+        self.assertEqual(carried['research']['materials'], 'Supplied material')
+        with patch.object(service, '_store', self.store), patch.object(service, '_running', {}):
+            restored = await service.command(service.Command(projectId='p2', sessionId='s2', operation='import',
+                                                              snapshot=carried))
+        self.assertEqual(restored['research']['id'], 'research-test')
+        self.assertEqual(restored['research']['projectId'], 'p2')
+        self.assertEqual(restored['research']['sessionId'], 's2')
+        self.assertEqual(restored['research']['status'], 'completed')
+        saved = self.store.read('p2', 's2', 'research-test')
+        self.assertEqual([item['id'] for item in saved['nodes']], ['ROOT', 'c1'])
+        self.assertEqual(saved['nodes'][1]['score'], 8)
+        self.assertEqual(saved['nodes'][1]['stages'], {'activity': {'text': 'Independent assessment', 'score': 8}})
+        self.assertNotIn('result', saved['nodes'][1])
+        self.assertEqual(saved['materials'], 'Supplied material', 'the source materials survive the roundtrip')
+        self.assertEqual(saved['revision'], 1, 'the imported record starts its own revision sequence')
+
+    async def test_import_of_a_running_source_settles_interrupted_and_starts_nothing(self):
+        # A package can be written mid-run. The restored record must not claim a run
+        # this process is not driving, and the import must never schedule one.
+        from unittest.mock import patch
+        from sciencediscovery_evolve.vendor.idea_tree import research_service as service
+        self.state.update(status='running', reason=None)
+        with patch.object(service, '_store', self.store), patch.object(service, '_running', {}), \
+                patch.object(service, 'start', side_effect=AssertionError('import must not start a run')):
+            restored = await service.command(service.Command(projectId='p2', sessionId='s2', operation='import',
+                                                              snapshot=service.view(self.state)))
+        self.assertEqual(restored['research']['status'], 'interrupted')
+        self.assertIn('not resumed', restored['research']['reason'])
+        self.assertEqual(service._running, {})
+
+    async def test_import_refuses_a_malformed_or_colliding_snapshot(self):
+        from unittest.mock import patch
+        from sciencediscovery_evolve.vendor.idea_tree import research_service as service
+        from fastapi import HTTPException
+        carried = service.view(self.state)
+        with patch.object(service, '_store', self.store), patch.object(service, '_running', {}):
+            with self.assertRaises(HTTPException) as malformed:
+                await service.command(service.Command(projectId='p2', sessionId='s2', operation='import',
+                                                       snapshot={'research': carried['research'], 'graph': {'nodes': []}}))
+            self.assertEqual(malformed.exception.status_code, 400)
+            self.assertFalse(self.store.path('p2', 's2', 'research-test').exists())
+            await service.command(service.Command(projectId='p2', sessionId='s2', operation='import', snapshot=carried))
+            with self.assertRaises(HTTPException) as collision:
+                await service.command(service.Command(projectId='p2', sessionId='s2', operation='import', snapshot=carried))
+            self.assertEqual(collision.exception.status_code, 409)
+
+    async def test_import_requires_one_reachable_root_and_rebuilds_children(self):
+        # A package is untrusted input. parentId is authoritative; a carried
+        # childrenIds that disagrees with it is stale, and a cycle, self-parent,
+        # second root or disconnected node must be refused before anything is
+        # written, because the engine's traversals assume a single connected tree.
+        from unittest.mock import patch
+        from sciencediscovery_evolve.vendor.idea_tree import research_service as service
+        from fastapi import HTTPException
+        base = service.view(self.state, include_materials=True)
+        root = base['graph']['nodes'][0]
+
+        def snapshot(identifier, nodes):
+            return {'research': {**base['research'], 'id': identifier}, 'graph': {**base['graph'], 'nodes': nodes}}
+
+        cycle = [
+            {**root, 'childrenIds': []},
+            {**root, 'id': 'a', 'parentId': 'b', 'depth': 1, 'childrenIds': ['b']},
+            {**root, 'id': 'b', 'parentId': 'a', 'depth': 2, 'childrenIds': ['a']},
+        ]
+        disconnected = [
+            {**root, 'childrenIds': ['a']},
+            {**root, 'id': 'a', 'parentId': 'ROOT', 'depth': 1, 'childrenIds': []},
+            {**root, 'id': 'orphan', 'parentId': None, 'depth': 0, 'childrenIds': []},
+        ]
+        stale_children = [
+            {**root, 'childrenIds': []},
+            {**root, 'id': 'c1', 'parentId': 'ROOT', 'depth': 1, 'childrenIds': ['ghost']},
+        ]
+        self_parent = [
+            {**root, 'childrenIds': []},
+            {**root, 'id': 'self', 'parentId': 'self', 'depth': 1, 'childrenIds': []},
+        ]
+        duplicate_ids = [
+            {**root, 'childrenIds': ['dup']},
+            {**root, 'id': 'dup', 'parentId': 'ROOT', 'depth': 1, 'childrenIds': []},
+            {**root, 'id': 'dup', 'parentId': 'ROOT', 'depth': 1, 'childrenIds': []},
+        ]
+        multiple_roots = [
+            {**root, 'childrenIds': []},
+            {**root, 'id': 'root2', 'parentId': None, 'depth': 0, 'childrenIds': []},
+        ]
+        with patch.object(service, '_store', self.store), patch.object(service, '_running', {}):
+            for identifier, nodes in (
+                ('research-cycle', cycle),
+                ('research-disconnected', disconnected),
+                ('research-self-parent', self_parent),
+                ('research-duplicate-ids', duplicate_ids),
+                ('research-multiple-roots', multiple_roots),
+            ):
+                with self.assertRaises(HTTPException) as refused:
+                    await service.command(service.Command(projectId='p3', sessionId='s3', operation='import',
+                                                           snapshot=snapshot(identifier, nodes)))
+                self.assertEqual(refused.exception.status_code, 400)
+                self.assertFalse(self.store.path('p3', 's3', identifier).exists())
+            await service.command(service.Command(projectId='p3', sessionId='s3', operation='import',
+                                                   snapshot=snapshot('research-stale', stale_children)))
+        saved = self.store.read('p3', 's3', 'research-stale')
+        by_id = {item['id']: item for item in saved['nodes']}
+        self.assertEqual(by_id['ROOT']['childrenIds'], ['c1'], 'children are derived from parentId')
+        self.assertEqual(by_id['c1']['childrenIds'], [], 'a stale carried child is not trusted')
+
 def test_transport_leaves_temperature_to_the_provider(monkeypatch):
     # Kimi answers 400 "invalid temperature: only 1 is allowed" to any other value.
     sent = []

@@ -12,6 +12,7 @@ import type { AddressInfo } from "node:net";
 import type { TestContext } from "node:test";
 import { RESEARCH_PACKAGE_MAX_BYTES, RESEARCH_PACKAGE_MAX_MAX_BYTES, createResearchPackage, importResearchPackage, estimateResearchPackageBytes, researchPackageArchiveBytes, sha256, type ResearchPackageExportProfile } from "@sciencediscovery/research-package";
 import { createApiServer, closeApiServer } from "./http/index.js";
+import { IDEA_RESEARCH_EXPORT_OMISSION } from "./research-snapshots.js";
 import type { ApiServerDependencies } from "./http/index.js";
 import { ApiStatusError } from "./http/api-status-error.js";
 import { ResearchExportPreviews } from "./research-export-previews.js";
@@ -819,7 +820,8 @@ test("import restores provenance, task logs and graph routing through repeat exp
     assert.equal(records.sessions[0]?.runEvents[0]?.streams.length, 2);
     const next = await project();
     const receipt = await (await request(`/api/projects/${next.id}/research-package/import?sessionId=${next.firstSession.id}`, { method: "POST", body: exported })).json() as { omissions: string[] };
-    assert.ok(receipt.omissions.every((item) => item.includes("revision payloads") || item.includes("Notebook execution")), receipt.omissions.join("\n"));
+    assert.ok(receipt.omissions.every((item) => item.includes("revision payloads") || item.includes("Notebook execution")
+      || item === IDEA_RESEARCH_EXPORT_OMISSION), receipt.omissions.join("\n"));
     const restored = await inspect(next.firstSession.id);
     assert.notEqual(restored.artifactId, initial.artifactId);
     assert.notEqual(restored.executionId, initial.executionId);
