@@ -81,9 +81,18 @@ async function render(researchSnapshot: Record<string, unknown>): Promise<Return
   return view;
 }
 
-function alerts(view: ReturnType<typeof create>) {
+/**
+ * The warning sentence is the live region, and only it: the disclosure that can
+ * hold hundreds of identifiers sits beside it, because an assertive `role="alert"`
+ * around the list would re-announce the whole banner every time it is expanded.
+ */
+function degradedAlert(view: ReturnType<typeof create>) {
   return view.root.findAllByProps({ role: "alert" })
-    .filter((node) => typeof node.props.className === "string" && node.props.className.includes("research-package-degraded"));
+    .find((node) => node.props.children === t.degradedCopy);
+}
+
+function degradedBlock(view: ReturnType<typeof create>) {
+  return view.root.findByProps({ className: "research-package-degraded" });
 }
 
 function continueButton(view: ReturnType<typeof create>) {
@@ -97,18 +106,21 @@ test("a degraded copy says what it lost, names every declared item, and stays co
   ];
   const view = await render(snapshot({ continuationAvailable: true, continuationDowngraded: true, missingImmutableEvidence: declared }));
   try {
-    const found = alerts(view);
-    assert.equal(found.length, 1, "the degraded copy shows exactly one alert");
-    const alert = found[0]!;
-    assert.ok(alert.findAllByProps({ className: "research-package-notice" })
-      .some((node) => node.props.children === t.degradedCopy), "the alert states that this is not a complete copy");
+    const alerts = view.root.findAllByProps({ role: "alert" });
+    assert.equal(alerts.length, 1, "the degraded copy shows exactly one alert");
+    const alert = degradedAlert(view)!;
+    assert.ok(alert, "the alert states that this is not a complete copy");
+    assert.equal(alert.findAllByType("li").length, 0, "the live region holds no list, so expanding cannot re-announce it");
+    assert.equal(alert.findAllByType("details").length, 0, "the live region holds no disclosure either");
 
-    const items = alert.findAllByType("li");
+    const block = degradedBlock(view);
+    const items = block.findAllByType("li");
     assert.equal(items.length, 2, "exactly the two declared omissions are rendered");
     assert.deepEqual(items.map((item) => item.props.children), declared, "each item is named, in the order the receipt declares it");
-    assert.equal(alert.findAllByType("details").length, 0, "a short list stays visible instead of hiding behind a click");
-    assert.ok(alert.findAllByProps({ className: "research-package-notice" })
+    assert.equal(block.findAllByType("details").length, 0, "a short list stays visible instead of hiding behind a click");
+    assert.ok(block.findAllByProps({ className: "research-package-notice" })
       .some((node) => node.props.children === t.degradedMissing), "the list is introduced by its own label");
+    assert.equal(block.findAllByProps({ role: "alert" }).length, 1, "the warning sentence stays inside the block");
 
     assert.equal(continueButton(view)?.props.disabled, false, "a degraded copy may still be continued");
   } finally {
@@ -124,7 +136,7 @@ test("a whole copy shows no degraded alert", async () => {
   ]) {
     const view = await render(whole);
     try {
-      assert.equal(alerts(view).length, 0, `a whole copy is not warned about: ${JSON.stringify(whole)}`);
+      assert.equal(view.root.findAllByProps({ role: "alert" }).length, 0, `a whole copy is not warned about: ${JSON.stringify(whole)}`);
       assert.equal(continueButton(view)?.props.disabled, false, "a whole copy may be continued");
     } finally {
       act(() => { view.unmount(); });
@@ -137,11 +149,12 @@ test("hundreds of declared omissions stay disclosed and every one stays named in
     `version:agent-state:sha256:${String(index).padStart(4, "0")}:unavailable source object`);
   const view = await render(snapshot({ continuationAvailable: true, continuationDowngraded: true, missingImmutableEvidence: declared }));
   try {
-    const alert = alerts(view)[0]!;
-    assert.ok(alert, "the degraded copy is still announced");
+    const alert = degradedAlert(view);
+    assert.ok(alert, "the degraded copy is still announced, in one sentence");
+    assert.equal(alert.findAllByType("li").length, 0, "expanding the disclosure does not mutate the live region");
     assert.equal(continueButton(view)?.props.disabled, false, "271 omissions do not disable the continuation");
 
-    const details = alert.findAllByType("details");
+    const details = degradedBlock(view).findAllByType("details");
     assert.equal(details.length, 1, "an unbounded block is not put in the panel");
     assert.ok(!details[0]!.props.open, "the 271-item block does not bury the panel");
     assert.deepEqual(details[0]!.findAllByType("summary")[0]!.props.children, t.degradedMissingCount(declared.length),

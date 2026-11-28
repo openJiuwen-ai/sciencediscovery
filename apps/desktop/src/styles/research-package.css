@@ -201,7 +201,9 @@
    spaces to break on: wrap anywhere and keep the action button at its own width. A
    short list stays in the panel; a long one is disclosed behind its count so a
    package declaring hundreds of omissions cannot bury the panel, and every item
-   stays named in full once expanded. */
+   stays named in full once expanded. The count bounds only the closed state, so the
+   open list gets its own scroll area: 271 identifiers are ~5800 px tall, and the app
+   column cannot grow past the viewport without pushing the composer off screen. */
 .research-package-resume > div { min-width: 0; }
 .research-package-resume > button { flex: 0 0 auto; }
 .research-package-degraded { margin-top: 8px; }
@@ -209,6 +211,9 @@
 .research-package-degraded li { overflow-wrap: anywhere; }
 .research-package-degraded-evidence > summary { color: var(--text-secondary); cursor: pointer; font-size: 12px; font-weight: 600; list-style-position: inside; }
 .research-package-degraded-evidence > summary:hover { color: var(--text); }
+.research-package-degraded-evidence > ul { max-height: min(40vh, 320px); overflow-y: auto; overscroll-behavior: contain; }
+.research-package-degraded-evidence > ul:focus-visible { outline: 2px solid var(--accent, #2563eb); outline-offset: 2px; }
+.research-package-degraded-evidence > summary:focus-visible { outline: 2px solid var(--accent, #2563eb); outline-offset: 2px; }
 .research-package-dialog.is-import { width: min(700px, calc(100vw - 32px)); }
 .research-package-dialog.is-import .modal-body { padding-bottom: 24px; }
 .research-package-dialog.is-import .research-dialog-lede { font-size: 13px; margin-bottom: 20px; }
