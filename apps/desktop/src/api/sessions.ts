@@ -24,6 +24,7 @@ import type {
   SessionArtifactOutput,
   SessionDetail,
   SessionListState,
+  SendMessageRequest,
   SessionRun,
   Subagent,
   UpdateSessionRequest,
@@ -127,6 +128,26 @@ export function getSessionSettings(client: ApiClient, sessionId: string): Promis
  *  recent run. */
 export function listRuns(client: ApiClient, sessionId: string): Promise<SessionRun[]> {
   return client.request<SessionRun[]>(`/api/sessions/${encodeURIComponent(sessionId)}/runs`);
+}
+
+/**
+ * Queue one more message for a Session and return the run the server stored.
+ *
+ * The route answers as soon as the run is queued — the run itself starts when
+ * the one ahead of it finishes — so this is what lets a follow-up be accepted
+ * while a run is active without opening a second event stream: the caller
+ * renders the returned run as a queued row and follows its events once the
+ * wire belongs to it (`GET /runs/:id/events` replays from the start).
+ */
+export function submitRun(
+  client: ApiClient,
+  sessionId: string,
+  body: SendMessageRequest,
+): Promise<SessionRun> {
+  return client.request<SessionRun>(`/api/sessions/${encodeURIComponent(sessionId)}/runs`, {
+    body: JSON.stringify(body),
+    method: "POST",
+  });
 }
 
 /**

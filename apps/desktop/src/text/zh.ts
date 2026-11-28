@@ -395,6 +395,21 @@ export const ZH = {
     ideaTreePlaceholder: "请描述要研究的问题和判断依据",
     send: "发送",
     stop: "停止",
+    /** 本轮进行中的发送按钮：消息不会打断这一轮，而是排在它后面。 */
+    queueSend: "加入队列",
+    queueSendHint: "这一轮还在进行：这条消息会排队，本轮结束后自动发送。“停止”只停止正在进行的这一轮。",
+    /** 输入框上方的排队行：它证明消息已经被服务端收下。 */
+    queuedRuns: "排队中的运行",
+    queued: "排队中",
+    queuedAfterRun: "已排队，本轮结束后发送",
+    withdrawQueuedRun: "撤回这条排队消息",
+    withdrawingQueuedRun: "正在撤回…",
+    /** 撤回的三种回执：真的取消了、已经开跑、已经结束。 */
+    queuedCancelled: "已撤回排队中的消息",
+    /** 撤回撞上了开跑：服务端在同一个请求里已经请求停止它，再让人去点“停止”
+     *  只是把同一次停止又发一遍。 */
+    queuedStarted: "这条消息已经开始运行，撤回时已经请求停止它。",
+    queuedFinished: "这条消息已经结束，无需撤回。",
     /** 设计命令上的 ✕：对话框给的是建议，改主意的人要能把它去掉再说话。 */
     clearCommand: "移除指令",
     modelSelect: "选择模型",

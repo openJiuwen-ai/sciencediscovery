@@ -50,6 +50,7 @@ import { ApiClient, isAbortError, isAuthFailure } from "../api/client.js";
 import { getHealth, getSettings, listModels, listProviders, setGlobalModel } from "../api/models.js";
 import {
   cancelCurrentRun,
+  cancelRun,
   createProject as createProjectRequest,
   createSession,
   deleteProject as deleteProjectRequest,
@@ -66,6 +67,7 @@ import {
   readArtifactVersion,
   readWorkspaceFile,
   restoreSession as restoreSessionRequest,
+  submitRun,
   type DocumentBytes,
   renameProject as renameProjectRequest,
   updateSession,
@@ -100,6 +102,7 @@ import type {
   SessionRun,
   SessionRunStatus,
   SessionReviewerSpecialistSettings,
+  RunStreamEvent,
   WorkbenchSearchResponse,
   WorkbenchSearchResult,
   WorkspaceFile,
@@ -113,9 +116,9 @@ import { foldRunRecords, replayRun, type RunReplay } from "../run-stream/replay.
 import { TEXT } from "../text.js";
 import { inheritForSession, newSessionRequest } from "./approval-mode-preference.js";
 
-/** A run in one of these states has not finished. `blocked` counts: the model
- *  is waiting on a permission decision, so the turn is still open. */
-const ACTIVE_RUN_STATUSES: readonly SessionRunStatus[] = ["blocked", "queued", "running"];
+/** A run in one of these states is actually executing, so it — not a run queued
+ *  behind it — is what the composer's 停止 stops and what its live stream shows. */
+const EXECUTING_RUN_STATUSES: readonly SessionRunStatus[] = ["blocked", "running"];
 
 export type BootState = "auth" | "loading" | "offline" | "ready" | "setup";
 export type Connection = "degraded" | "offline" | "online";
@@ -183,6 +186,10 @@ export interface WorkspaceState {
   outputs: SessionArtifactOutput[];
   panelFiles: WorkspaceFile[];
   pendingMessage?: PendingMessage;
+  /** A queued follow-up the server refused, handed back to the composer so the
+   *  sentence is not lost with the toast: the draft it was typed as, and a nonce
+   *  because the same text can fail twice. */
+  draftRestore?: { nonce: number; text: string };
   /** What the model form needs to build a provider: the server's presets
    *  (which carry the protocol and variant) and the saved providers (which it
    *  updates instead of duplicating). */
@@ -190,6 +197,11 @@ export interface WorkspaceState {
   /** The Projects the user made, oldest first. The inbox is not here. */
   projects: Project[];
   providers: ModelProvider[];
+  /** The follow-ups waiting behind the run on screen, oldest first. Each is
+   *  drawn as a row with its own ✕; 停止 does not touch them. */
+  queuedRuns: SessionRun[];
+  /** Runs whose withdrawal is in flight, so their ✕ cannot be pressed twice. */
+  cancellingQueuedRunIds: ReadonlySet<string>;
   /** The inbox's Sessions, newest first — the sidebar's 会话 section. */
   recent: Session[];
   /** Every review of the open session's report-shaped versions, oldest first.
@@ -238,6 +250,10 @@ export interface WorkspaceActions {
   clearAttachments: () => void;
   /** Answer one authorization request raised by the running turn. */
   decidePermission: (requestId: string, decision: PermissionDecision) => Promise<void>;
+  /** Withdraw one queued follow-up before it starts. 停止 is the active run's
+   *  control and leaves it alone; the server refuses once the run has started,
+   *  and the toast says so instead of pretending it was withdrawn. */
+  cancelQueuedRun: (run: SessionRun) => Promise<void>;
   /** Reversible: moves the Session to 设置 → 会话管理 and makes it read-only
    *  there, so it does not ask first. */
   archiveSession: (session: Session) => Promise<void>;
@@ -338,8 +354,53 @@ export interface WorkspaceHandle {
   state: WorkspaceState;
 }
 
-function isActiveRun(status: SessionRunStatus): boolean {
-  return ACTIVE_RUN_STATUSES.includes(status);
+function isExecutingRunStatus(status: SessionRunStatus): boolean {
+  return EXECUTING_RUN_STATUSES.includes(status);
+}
+
+/**
+ * The run this window should follow when it opens a Session: the one actually
+ * executing, else the one waiting to start. The order matters — a queued
+ * follow-up must never be preferred over the run it is waiting behind, or the
+ * transcript would show the wait instead of the answer.
+ */
+function liveRunOf(runs: SessionRun[]): SessionRun | undefined {
+  return runs.find((run) => isExecutingRunStatus(run.status))
+    ?? runs.find((run) => run.status === "queued");
+}
+
+/**
+ * Merge the runs a read returned into the runs this window is still waiting to
+ * attach to.
+ *
+ * The list is not "queued rows": it is every run of the Session that has not
+ * finished and that no wire has been opened for yet. The server promotes a
+ * queued run to `running` the moment the run ahead of it ends — often before
+ * this read lands — so selecting on `queued` alone would drop the follow-up
+ * that is exactly the one to follow. Attached runs are excluded through
+ * `followed`, and terminal ones have nothing left to stream.
+ *
+ * The read is the authority for every run it names. A run missing from it was
+ * submitted while the read was in flight — the server cannot have left it out
+ * for any other reason — so it stays until the next read.
+ */
+function mergeUnattachedRuns(
+  runs: readonly SessionRun[],
+  held: readonly SessionRun[],
+  followed: ReadonlySet<string>,
+): SessionRun[] {
+  const byId = new Map(runs.map((run) => [run.id, run]));
+  const keep = (run: SessionRun) => !isTerminalRunStatus(run.status) && !followed.has(run.id);
+  const merged = held.flatMap((entry) => {
+    const known = byId.get(entry.id);
+    if (known === undefined) return keep(entry) ? [entry] : [];
+    return keep(known) ? [known] : [];
+  });
+  for (const run of runs) {
+    if (keep(run) && !merged.some((entry) => entry.id === run.id)) merged.push(run);
+  }
+  return merged.sort((left, right) => left.queueOrder - right.queueOrder
+    || left.createdAt.localeCompare(right.createdAt));
 }
 
 function errorMessage(reason: unknown): string {
@@ -452,11 +513,38 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   const [selectedModelId, setSelectedModelId] = useState<string>();
   const [run, setRun] = useState<RunStreamState>(emptyRunStream);
   const [running, setRunning] = useState(false);
+  /** The runs of the open Session this window still has to attach to: the
+   *  follow-ups the server queued behind the run on screen, plus any run it
+   *  already promoted to `running` before this window read the list. A queued
+   *  one is drawn as a row with its own ✕ and is withdrawn from there, never by
+   *  停止; a promoted one is followed at once and never drawn. */
+  const [unattachedRuns, setUnattachedRuns] = useState<SessionRun[]>([]);
+  const unattachedRunsRef = useRef<SessionRun[]>([]);
+  const commitUnattachedRuns = useCallback((next: SessionRun[]) => {
+    unattachedRunsRef.current = next;
+    setUnattachedRuns(next);
+  }, []);
+  const updateUnattachedRuns = useCallback((update: (current: SessionRun[]) => SessionRun[]) => {
+    commitUnattachedRuns(update(unattachedRunsRef.current));
+  }, [commitUnattachedRuns]);
+  const [cancellingQueuedRunIds, setCancellingQueuedRunIds] = useState<ReadonlySet<string>>(new Set());
+  const cancellingQueuedRunIdsRef = useRef<ReadonlySet<string>>(new Set());
+  /** The withdrawal in flight for each queued run, so its ✕ is disabled while
+   *  the request is on the wire — mirroring `cancellingQueuedRunIds`. */
+  const setCancellingQueuedRun = useCallback((runId: string, cancelling: boolean) => {
+    const next = new Set(cancellingQueuedRunIdsRef.current);
+    if (cancelling) next.add(runId);
+    else next.delete(runId);
+    cancellingQueuedRunIdsRef.current = next;
+    setCancellingQueuedRunIds(next);
+  }, []);
   const pendingConfigurationRefresh = useRef<DesktopConfigurationRequest | undefined>(undefined);
   const configurationRefreshEpoch = useRef(0);
   const configurationRetryTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const followedConfigurationRuns = useRef(new Set<string>());
   const [pendingMessage, setPendingMessage] = useState<PendingMessage>();
+  const [draftRestore, setDraftRestore] = useState<{ nonce: number; text: string }>();
+  const draftRestoreSeq = useRef(0);
   const [replays, setReplays] = useState<RunReplay[]>([]);
   const [outputs, setOutputs] = useState<SessionArtifactOutput[]>([]);
   const [panelFiles, setPanelFiles] = useState<WorkspaceFile[]>([]);
@@ -522,6 +610,24 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
    *  coordinator's own copy of one has been read back. */
   const optimisticCheckpoints = useRef(new Set<string>());
   const abortRef = useRef<AbortController | undefined>(undefined);
+  /** The queue drain running for each Session. Keyed by Session: a drain of one
+   *  conversation must not stop another from attaching to its own follow-up,
+   *  and two loops must never follow the same run into the same `run` state. */
+  const drains = useRef(new Map<string, Promise<void>>());
+  /** The runs this window has already opened a wire for, per Session. A read
+   *  can still report one of them as unfinished for a moment after its stream
+   *  ended; without this the drain would follow it a second time. */
+  const followedRunsBySession = useRef(new Map<string, Set<string>>());
+  const noteFollowedRun = useCallback((target: string, runId: string) => {
+    const followed = followedRunsBySession.current.get(target) ?? new Set<string>();
+    followed.add(runId);
+    followedRunsBySession.current.set(target, followed);
+  }, []);
+  const releaseFollowedRun = useCallback((target: string, runId: string) => {
+    followedRunsBySession.current.get(target)?.delete(runId);
+  }, []);
+  const followedRuns = useCallback((target: string): ReadonlySet<string> =>
+    followedRunsBySession.current.get(target) ?? new Set<string>(), []);
   const runRef = useRef<RunStreamState>(emptyRunStream());
   /** Rebuilt runs, per Session. A finished run's events never change, and
    *  reading them is one request per run: a Session the user comes back to
@@ -1392,6 +1498,12 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
           if (sessionRef.current === target) {
             setDetail(fresh);
             setSelectedModelId(fresh.modelId);
+            // The list read above is also the attachment list's authority: a
+            // follow-up this window has not opened a wire for yet is listed —
+            // whether the server still calls it `queued` or has already promoted
+            // it to `running` — while one it already followed, or that finished,
+            // is not.
+            updateUnattachedRuns((current) => mergeUnattachedRuns(runs, current, followedRuns(target)));
             // A send that started while these reads were in flight has already
             // closed the finished run and opened its own; resetting here would
             // erase the stream it is writing.
@@ -1412,26 +1524,50 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       // the queue it leaves behind is what tells the poll below to keep going.
       await Promise.all([refreshSessionLists(), refreshPanel(target), refreshReviewer(target)]);
     },
-    [buildReplays, client, commitReplays, refreshPanel, refreshReviewer, refreshSessionLists, report, resetRun],
+    [buildReplays, client, commitReplays, followedRuns, refreshPanel, refreshReviewer, refreshSessionLists, report, resetRun, updateUnattachedRuns],
   );
 
   /** Follow an already-existing run. `live` marks it as unfinished, which is
-   *  what puts the composer into 停止 state. */
+   *  what puts the composer into 停止 state — once it is actually executing.
+   *  `executing` says whether it already is: a queued follow-up is followed
+   *  while it waits, and its own `run.started` frame is what shows 停止, so the
+   *  button never offers to stop a run the server has not begun. */
   const follow = useCallback(
-    async (target: string, runId: string, live: boolean, quiet = false) => {
+    async (
+      target: string,
+      runId: string,
+      live: boolean,
+      quiet = false,
+      executing = live,
+    ): Promise<"completed" | "interrupted" | "cancelled" | "denied"> => {
       const controller = new AbortController();
       const view = viewEpoch.current;
       let outcome: "completed" | "interrupted" | "cancelled" | "denied" = "interrupted";
       abortRef.current = controller;
       if (live) {
-        runningRef.current = true;
-        setRunning(true);
+        runningRef.current = executing;
+        setRunning(executing);
       }
+      /** Keep 停止 in step with the run this wire owns: a queued run that starts
+       *  makes it the active one, and a terminal one is already handled by the
+       *  finally below. */
+      const trackRunning = (status: SessionRunStatus | undefined) => {
+        if (!live || status === undefined) return;
+        const executes = isExecutingRunStatus(status);
+        if (executes === runningRef.current) return;
+        runningRef.current = executes;
+        setRunning(executes);
+      };
       try {
         const receive = applyEvent(target);
         await subscribeRunEvents(client, target, runId, 0, (event, sequence) => {
           if (view !== viewEpoch.current || controller.signal.aborted) return;
-          if (event?.type === "run.status" && isTerminalRunStatus(event.status)) outcome = "completed";
+          if (event?.type === "run.queued") trackRunning(event.run.status);
+          if (event?.type === "run.started") trackRunning("running");
+          if (event?.type === "run.status") {
+            if (isTerminalRunStatus(event.status)) outcome = "completed";
+            trackRunning(event.status);
+          }
           receive(event, sequence);
         }, controller.signal, {
           // One low-key notice for the whole stream, and only when something
@@ -1463,6 +1599,137 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     },
     [applyEvent, client, onAuthRejected, toast, updateRun],
   );
+
+  /** Re-read the runs this window may still have to attach to, without
+   *  touching the live one: a withdrawal, a promotion to `running`, or a run
+   *  this window already followed is confirmed by the server's own list. */
+  const refreshUnattachedRuns = useCallback(async (target: string) => {
+    try {
+      const runs = await listRuns(client, target);
+      if (sessionRef.current === target) {
+        updateUnattachedRuns((current) => mergeUnattachedRuns(runs, current, followedRuns(target)));
+      }
+    } catch {
+      // The row already carries the server's answer to the withdrawal; a failed
+      // read is not a second problem to report.
+    }
+  }, [client, followedRuns, updateUnattachedRuns]);
+
+  /** The run this Session's drain should attach to next: the oldest one it has
+   *  not followed yet and that has not finished, whether the server still calls
+   *  it `queued` or has already promoted it to `running`. */
+  const nextUnattachedRun = useCallback((target: string): SessionRun | undefined =>
+    unattachedRunsRef.current
+      .filter((run) => run.sessionId === target
+        && !isTerminalRunStatus(run.status)
+        && !followedRuns(target).has(run.id))
+      .toSorted((left, right) => left.queueOrder - right.queueOrder)[0], [followedRuns]);
+
+  /**
+   * Follow the runs this Session has not attached to yet.
+   *
+   * The server stores a queued run and starts it by itself, so the client's job
+   * is to attach to each in turn: drop it from the waiting list, open its event
+   * stream from the start (the replay covers whatever was written before the
+   * wire existed) and settle once it ends. A run the server already promoted to
+   * `running` is included — selecting only `queued` rows would lose exactly the
+   * follow-up that is now executing.
+   *
+   * `alreadySettled` says whether the caller has just landed the previous run
+   * in the transcript. When it has not — `openSession` follows an executing run
+   * and returns without settling — the drain settles first, because `resetRun`
+   * is about to clear the stream state that is currently the only place that
+   * run's answer exists.
+   *
+   * Nothing is followed while another wire owns the stream: the drain runs after
+   * that wire ends, which is also when the server starts the next run.
+   */
+  const advanceRuns = useCallback(async (target: string, alreadySettled = false): Promise<void> => {
+    if (sessionRef.current !== target) return;
+    const draining = drains.current.get(target);
+    if (draining !== undefined) return draining;
+    // The body starts on a microtask, after the guard above has been set: run
+    // inline it could finish — with nothing to follow — before the map entry is
+    // written, and the leftover resolved promise would make every later drain a
+    // no-op.
+    const task = Promise.resolve().then(async () => {
+      let settled = alreadySettled;
+      try {
+        while (sessionRef.current === target) {
+          // A send or a follow owns the run state right now; it hands over when
+          // its own wire ends.
+          if (abortRef.current !== undefined) return;
+          if (nextUnattachedRun(target) === undefined) return;
+          if (!settled) {
+            await settle(target);
+            if (sessionRef.current !== target) return;
+            // A send may have opened its own wire while the read was in flight;
+            // the drain waits for it like it does for any other.
+            if (abortRef.current !== undefined) return;
+          }
+          settled = false;
+          // Asked again: the settle above replaces the list with the run read.
+          const next = nextUnattachedRun(target);
+          if (next === undefined) return;
+          // The row (if it was still one) has done its job: from here the run is
+          // in the transcript.
+          updateUnattachedRuns((current) => current.filter((entry) => entry.id !== next.id));
+          noteFollowedRun(target, next.id);
+          resetRun();
+          const outcome = await follow(target, next.id, true, false, isExecutingRunStatus(next.status));
+          if (outcome !== "completed") {
+            // A wire that ended without its run's terminal frame leaves the run
+            // open: let a later drain try it again rather than spinning on a
+            // stream that keeps failing.
+            releaseFollowedRun(target, next.id);
+            return;
+          }
+          if (sessionRef.current !== target) return;
+          await settle(target);
+          settled = true;
+        }
+      } finally {
+        drains.current.delete(target);
+      }
+    });
+    drains.current.set(target, task);
+    return task;
+  }, [follow, nextUnattachedRun, noteFollowedRun, releaseFollowedRun, resetRun, settle, updateUnattachedRuns]);
+
+  /**
+   * Withdraw one queued follow-up.
+   *
+   * The server decides what the withdrawal means: a run still queued is
+   * cancelled, one that already finished needs nothing, and one that started
+   * while the request was in flight is answered 202 after — or alongside — the
+   * run's own stop being requested. The toast says which happened; it never
+   * points at 停止 for a stop that was just sent.
+   */
+  const cancelQueuedRun = useCallback(async (run: SessionRun) => {
+    if (run.sessionId !== sessionRef.current || run.status !== "queued"
+      || cancellingQueuedRunIdsRef.current.has(run.id)) return;
+    setCancellingQueuedRun(run.id, true);
+    try {
+      const cancelled = await cancelRun(client, run.sessionId, run.id);
+      if (sessionRef.current === run.sessionId) {
+        updateUnattachedRuns((current) => current
+          .map((entry) => entry.id === run.id ? cancelled : entry)
+          .filter((entry) => entry.status === "queued"));
+      }
+      if (isExecutingRunStatus(cancelled.status)) {
+        toast(TEXT.composer.queuedStarted, "info");
+      } else if (cancelled.status === "cancelled") {
+        toast(TEXT.composer.queuedCancelled, "info");
+      } else if (isTerminalRunStatus(cancelled.status)) {
+        toast(TEXT.composer.queuedFinished, "info");
+      }
+      if (sessionRef.current === run.sessionId) await refreshUnattachedRuns(run.sessionId);
+    } catch (reason) {
+      if (sessionRef.current === run.sessionId) report(reason);
+    } finally {
+      setCancellingQueuedRun(run.id, false);
+    }
+  }, [client, refreshUnattachedRuns, report, setCancellingQueuedRun, toast, updateUnattachedRuns]);
 
   /** Saving a card does not send the prompt again. The server owns continuation;
    * this client only reads its run and follows it, once the previous wire ends. */
@@ -1499,11 +1766,14 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         rememberBounded(detailsBySession.current, target, fresh);
         setDetail(fresh);
         commitReplays(target, batch);
+        updateUnattachedRuns((current) => mergeUnattachedRuns(runs, current, followedRuns(target)));
         resetRun();
-        const live = runs.filter(entry => isActiveRun(entry.status)).at(-1);
+        const live = liveRunOf(runs);
         if (live && !followedConfigurationRuns.current.has(live.id)) {
           followedConfigurationRuns.current.add(live.id);
-          void follow(target, live.id, true, retry).then(outcome => {
+          noteFollowedRun(target, live.id);
+          updateUnattachedRuns((current) => current.filter((entry) => entry.id !== live.id));
+          void follow(target, live.id, true, retry, isExecutingRunStatus(live.status)).then(outcome => {
             if (target !== sessionRef.current || view !== viewEpoch.current || sent !== sendEpoch.current) return;
             // Deduplicate completed runs, not broken subscriptions. EOF without
             // a terminal event is also a disconnect, even if fetch succeeded.
@@ -1530,7 +1800,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         scheduleRetry();
       }
     })();
-  }, [buildReplays, client, commitReplays, follow, refreshModels, refreshPanel, refreshSessionLists, report, resetRun]);
+  }, [buildReplays, client, commitReplays, follow, followedRuns, noteFollowedRun, refreshModels, refreshPanel, refreshSessionLists, report, resetRun, updateUnattachedRuns]);
 
   useEffect(() => {
     const pending = pendingConfigurationRefresh.current;
@@ -1541,7 +1811,14 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   const send = useCallback(
     async (content: string) => {
       const text = content.trim();
-      if (text === "" || runningRef.current) return;
+      if (text === "") return;
+      // A run already holds this Session's live stream — or a follow-up is still
+      // waiting behind it. The message joins that queue through
+      // `POST /sessions/:id/runs` instead of taking the stream over: resetting
+      // the run state here would erase the answer that is still arriving.
+      const queuedBehindActiveRun = runningRef.current || abortRef.current !== undefined
+        || unattachedRunsRef.current.some((run) => run.sessionId === sessionRef.current
+          && !isTerminalRunStatus(run.status));
       // Any settle still reading belongs to the turn before this message; it
       // must not write its snapshot — or clear this pending message — over it.
       sendEpoch.current += 1;
@@ -1551,8 +1828,9 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       configurationRefreshEpoch.current += 1;
       // Shown from the press, before the Session exists: the composer clears
       // its box on submit, and a message that disappears for the length of a
-      // create request reads as a press that was dropped.
-      setPendingMessage({ content: text });
+      // create request reads as a press that was dropped. A queued follow-up
+      // needs no such row — an existing Session's server answer is its receipt.
+      if (!queuedBehindActiveRun) setPendingMessage({ content: text });
       const session = await ensureSession();
       if (session === undefined) {
         setPendingMessage(undefined);
@@ -1566,6 +1844,35 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         setPendingMessage(undefined);
         return;
       }
+      if (queuedBehindActiveRun) {
+        // The run is the receipt: the server stored the message and will start
+        // it when the run on screen ends. Until then it is a row, not a turn —
+        // the web surface draws queued runs the same way.
+        try {
+          const run = await submitRun(client, session, { content: text });
+          if (sessionRef.current !== session) return;
+          if (!isTerminalRunStatus(run.status)) {
+            updateUnattachedRuns((current) => mergeUnattachedRuns([run], current, followedRuns(session)));
+          }
+          // The tray was what this message carried: its uploads are in the
+          // workspace now, so the cards have done their job here too.
+          commitAttachments((current) => current.filter((item) => item.status !== "uploaded"));
+          // The run ahead of it may have ended while the request was in flight,
+          // leaving nothing to carry this one's events: the drain attaches when
+          // no wire is open. Otherwise the owner hands over once it ends.
+          if (abortRef.current === undefined) await advanceRuns(session);
+        } catch (reason) {
+          if (sessionRef.current === session) {
+            // The server did not take the message, so the composer clears its box
+            // for nothing. Hand the sentence back — the toast alone would leave the
+            // reader retyping what they just wrote.
+            draftRestoreSeq.current += 1;
+            setDraftRestore({ nonce: draftRestoreSeq.current, text });
+            report(reason);
+          }
+        }
+        return;
+      }
       resetRun();
       // The tray was what this message carried. The files it managed to send
       // are in the session's workspace now, and the card has done its job; a
@@ -1576,8 +1883,16 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       setRunning(true);
       const controller = new AbortController();
       abortRef.current = controller;
+      const receive = applyEvent(session);
+      /** The run this wire owns, marked the moment its id appears: a read that
+       *  still calls it unfinished must not make the drain follow it again. */
+      const receiveOwned = (event: RunStreamEvent | null, sequence?: number) => {
+        if (event?.type === "run.queued" || event?.type === "run.status") noteFollowedRun(session, event.run.id);
+        if (event?.type === "run.started") noteFollowedRun(session, event.runId);
+        receive(event, sequence);
+      };
       try {
-        await streamMessage(client, session, { content: text }, applyEvent(session), controller.signal, {
+        await streamMessage(client, session, { content: text }, receiveOwned, controller.signal, {
           // One low-key notice for the whole stream, and only when something
           // was actually missing: the run went on, so this is not an error.
           onSkippedFrames: (count) => toast(TEXT.conversation.malformedFrames(count), "info"),
@@ -1599,10 +1914,30 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
           setRunning(false);
           updateRun(closeRunStream);
           await settle(session);
+          // A follow-up queued behind this run starts as soon as the server
+          // sees it end — often before the read above lands. Following it is
+          // what puts its answer in the transcript rather than leaving it a row
+          // forever; the settle just made, so the drain does not repeat it.
+          await advanceRuns(session, true);
         }
       }
     },
-    [applyEvent, client, commitAttachments, ensureSession, onAuthRejected, report, resetRun, settle, toast, updateRun],
+    [
+      advanceRuns,
+      applyEvent,
+      client,
+      commitAttachments,
+      ensureSession,
+      followedRuns,
+      noteFollowedRun,
+      onAuthRejected,
+      report,
+      resetRun,
+      settle,
+      toast,
+      updateUnattachedRuns,
+      updateRun,
+    ],
   );
 
   /**
@@ -1696,8 +2031,18 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     // fire it for whichever Session is open by then.
     panelRefresh.current?.cancel();
     panelRefreshTarget.current = undefined;
+    // The waiting rows belong to the Session being left. The runs behind them
+    // keep going on the server and are listed again by its own read. The drain
+    // for that Session is left to finish on its own — its follow was just
+    // aborted, and it checks that Session is still the open one before writing.
+    commitUnattachedRuns([]);
+    setCancellingQueuedRunIds(new Set());
+    cancellingQueuedRunIdsRef.current = new Set();
+    // A restored draft belongs to the Session it failed in; the next composer
+    // must not adopt another conversation's sentence.
+    setDraftRestore(undefined);
     resetRun();
-  }, [commitAttachments, publishArtifacts, resetRun]);
+  }, [commitAttachments, commitUnattachedRuns, publishArtifacts, resetRun]);
 
   /** Clear the view back to an empty draft, writing nothing. Used by 新增会话
    *  before it creates, and by a deletion that removed the open Session (there
@@ -1811,10 +2156,26 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         // back for as long as that run takes. A session may be left mid-run —
         // the run keeps going on the server, and coming back to it resumes the
         // follow below.
-        const live = runs.filter((entry) => isActiveRun(entry.status)).at(-1);
+        //
+        // This read also says which runs still need a wire: a follow-up this
+        // window queued earlier (or one another surface did) is listed as
+        // `queued`, and one the server has already promoted is listed as
+        // `running`. The executing one is followed below; the rest is the
+        // drain's work once that run ends.
+        commitUnattachedRuns(mergeUnattachedRuns(runs, [], followedRuns(id)));
+        const live = liveRunOf(runs);
         const rebuilt = buildReplays(id, runs).then((batch) => commitReplays(id, batch));
-        if (live !== undefined) await follow(id, live.id, true);
+        if (live !== undefined && isExecutingRunStatus(live.status)) {
+          noteFollowedRun(id, live.id);
+          updateUnattachedRuns((current) => current.filter((entry) => entry.id !== live.id));
+          await follow(id, live.id, true, false, true);
+        }
         await rebuilt;
+        // Whatever is still waiting behind that run is followed from here — the
+        // run listing may also be a lone queued one, which has no wire yet. This
+        // path has not settled the run that just ended, so the drain does it
+        // before clearing the stream state its answer lives in.
+        void advanceRuns(id);
       } catch (reason) {
         // A failure for a Session the user has already left is not theirs to
         // see: the one they are on reports its own.
@@ -1823,7 +2184,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         report(reason);
       }
     },
-    [buildReplays, clearSession, client, commitReplays, follow, refreshPanel, refreshReviewer, report],
+    [advanceRuns, buildReplays, clearSession, client, commitReplays, commitUnattachedRuns, follow, followedRuns, noteFollowedRun, refreshPanel, refreshReviewer, report, updateUnattachedRuns],
   );
 
   /**
@@ -2632,6 +2993,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
 
   const actions: WorkspaceActions = useMemo(
     () => ({
+      cancelQueuedRun,
       clearAttachments,
       closeTab,
       confirmAction,
@@ -2773,6 +3135,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       uploadFiles,
     }),
     [
+      cancelQueuedRun,
       clearAttachments,
       closeTab,
       confirmAction,
@@ -2813,6 +3176,10 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     ],
   );
 
+  // Only the runs still waiting are drawn; one the server already promoted is
+  // about to be followed and has no row of its own.
+  const waitingRuns = unattachedRuns.filter((entry) => entry.status === "queued");
+
   const state: WorkspaceState = {
     activeProject,
     activeProjectId,
@@ -2830,9 +3197,12 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     outputs,
     panelFiles,
     pendingMessage,
+    draftRestore,
     presets,
     projects,
     providers,
+    queuedRuns: waitingRuns,
+    cancellingQueuedRunIds,
     recent,
     replays,
     reviews,

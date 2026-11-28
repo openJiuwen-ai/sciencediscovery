@@ -393,6 +393,21 @@ export const EN: Text = {
     ideaTreePlaceholder: "Describe the question to research and how to judge it",
     send: "Send",
     stop: "Stop",
+    /** The send button while a run is going: the message queues behind it. */
+    queueSend: "Add to queue",
+    queueSendHint: "This run is still going: the message is queued and is sent when it finishes. Stop cancels only the active run.",
+    /** The queued row above the input; it is the server's receipt. */
+    queuedRuns: "Queued runs",
+    queued: "Queued",
+    queuedAfterRun: "Queued — sends when this run finishes",
+    withdrawQueuedRun: "Withdraw queued message",
+    withdrawingQueuedRun: "Withdrawing…",
+    /** What a withdrawal actually did: cancelled, already started, already done. */
+    queuedCancelled: "Queued message withdrawn",
+    /** The withdraw raced the run's start: the server has already asked it to
+     *  stop as part of this request, so offering 停止 would ask for a second one. */
+    queuedStarted: "This message had already started; the withdrawal also asked the server to stop it.",
+    queuedFinished: "This message has already finished; there is nothing to withdraw.",
     /** The ✕ on the design command token; the dialog only suggested it. */
     clearCommand: "Remove command",
     modelSelect: "Choose a model",

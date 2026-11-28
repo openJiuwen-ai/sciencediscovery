@@ -298,6 +298,92 @@
   padding-bottom: 8px;
   border-bottom: 1px solid var(--border-soft);
 }
+/* ── the queued follow-ups ─────────────────────────────────────────────── */
+/* Messages the server accepted while a run is active. They are rows rather
+   than transcript turns because they have not been sent yet, and each carries
+   its own ✕: 停止 is the active run's control and leaves these alone. */
+.composer-queued {
+  padding: 10px 12px 0;
+}
+.composer:not(.is-landing) .composer-queued {
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.composer-queued-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 2px 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.composer-queued-head span {
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-soft);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.composer-queued ul {
+  display: grid;
+  gap: 6px;
+  max-height: 132px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+}
+.composer-queued li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 8px 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-soft);
+  font-size: 12px;
+}
+.composer-queued-state {
+  flex: 0 0 auto;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.composer-queued li p {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.composer-queued-withdraw {
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-faint);
+}
+.composer-queued-withdraw:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+.composer-queued-withdraw:disabled {
+  opacity: .5;
+  cursor: default;
+}
+.composer-queued-withdraw svg {
+  width: 10px;
+  height: 10px;
+}
+
 /* model selector pill (replaces previous icons) */
 .composer-model-pill {
   display: inline-flex;
@@ -411,6 +497,9 @@
   color: #fff;
 }
 .send-button-icon.is-stop:hover { background: var(--danger); }
+/* The stop glyph is a square. The send button's 45° turn above is for the paper
+   plane, and it turned this one into a diamond while both controls are drawn. */
+.send-button-icon.is-stop svg { transform: none; }
 .stop-glyph {
   width: 10px;
   height: 10px;

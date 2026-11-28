@@ -276,6 +276,10 @@ export interface MockState {
   projectSettings: JsonRecord;
   projects: ProjectRecord[];
   providers: Record<string, unknown>[];
+  /** Follow-ups the composer queued through `POST .../runs`, keyed by Session.
+   *  A withdrawal rewrites the row's status, so the same read the app makes after
+   *  one no longer lists it as waiting. */
+  queuedRuns: Record<string, JsonRecord[]>;
   /** Every registered Runner, the local entry included. The local one is not a
    *  remote host and is added by the fixture rather than by a spec. */
   runners: JsonRecord[];
@@ -405,6 +409,7 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
     },
     projects: [...(options.projects ?? [DEFAULT_PROJECT])],
     providers: [],
+    queuedRuns: {},
     reviewer: {
       reviews: structuredClone(options.reviewer?.reviews ?? []),
       sessionSettings: structuredClone(options.reviewer?.sessionSettings ?? {}),
@@ -980,7 +985,31 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
 
       const runs = /^\/api\/sessions\/([^/]+)\/runs$/.exec(path);
       if (runs && method === "GET") {
-        return json(route, 200, (options.runsBySession?.[runs[1]!] ?? []).map((entry) => entry.run));
+        return json(route, 200, [
+          ...(options.runsBySession?.[runs[1]!] ?? []).map((entry) => entry.run),
+          ...(state.queuedRuns[runs[1]!] ?? []),
+        ]);
+      }
+      if (runs && method === "POST") {
+        // Queue one more message behind whatever the Session is doing, the way
+        // the route does: the answer is the stored run, and its row is listed
+        // by the next `GET .../runs` until it starts.
+        const sessionId = runs[1]!;
+        const input = JSON.parse(body ?? "{}") as { content?: string };
+        const queued = state.queuedRuns[sessionId] ?? [];
+        const run = {
+          annotationIds: [],
+          createdAt: CREATED_AT,
+          id: `queued-run-${queued.length + 1}`,
+          prompt: input.content ?? "",
+          queueOrder: (options.runsBySession?.[sessionId]?.length ?? 0) + queued.length + 1,
+          references: [],
+          sessionId,
+          settingsSnapshot: { enabledConnectorIds: [], enabledSkillIds: [], modelId: DEFAULT_MODEL.id },
+          status: "queued",
+        };
+        state.queuedRuns[sessionId] = [...queued, run];
+        return json(route, 201, run);
       }
 
       const runEvents = /^\/api\/sessions\/([^/]+)\/runs\/([^/]+)\/events$/.exec(path);
@@ -1206,7 +1235,18 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
       }
 
       const cancel = /^\/api\/sessions\/([^/]+)\/runs\/([^/]+)\/cancel$/.exec(path);
-      if (cancel && method === "POST") return json(route, 200, { cancelled: true });
+      if (cancel && method === "POST") {
+        const [sessionId, runId] = [cancel[1]!, cancel[2]!];
+        const queued = state.queuedRuns[sessionId] ?? [];
+        const entry = queued.find((candidate) => candidate.id === runId);
+        if (entry !== undefined) {
+          // The route answers with the run's status at the time of the request;
+          // a cancelled queued run is no longer waiting.
+          entry.status = "cancelled";
+          return json(route, 200, entry);
+        }
+        return json(route, 200, { cancelled: true });
+      }
 
       /* -- 审查专家 -------------------------------------------------------- */
 

@@ -1568,6 +1568,10 @@ export function App({ initialToken }: Props) {
     onSelectSpecialist: (specialistId) => void actions.selectSpecialist(specialistId),
     onSend: sendMessage,
     onStop: () => void actions.stop(),
+    onCancelQueuedRun: (run) => void actions.cancelQueuedRun(run),
+    cancellingQueuedRunIds: state.cancellingQueuedRunIds,
+    draftRestore: state.draftRestore,
+    queuedRuns: state.queuedRuns,
     onUpload: (files) => void upload(files),
     // No name when the next conversation goes into no Project: the strip then
     // shows its invitation to choose one, which is what the inbox means from

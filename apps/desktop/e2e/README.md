@@ -66,6 +66,7 @@ never be counted as mock evidence.
 | `failure-cards.spec.ts` | timeout cards, keyboard diagnostics, narrow layout, persisted replay, repeated failures, recovery and language switch |
 | `failed-skill-cards.spec.ts` | a skipped bundled skill stays visible as a failed card in 设置 › 技能, and is offered by neither the `/` palette nor the specialist picker, in Chinese and English |
 | `conversation.spec.ts` | compose, Enter vs Shift+Enter, SSE answer, persisted transcript |
+| `queued-composer.spec.ts` | a follow-up typed while a run is active queues behind it (#1549), withdraws from its own row, and is followed — even when the server already promoted it — so its answer streams in |
 | `sessions.spec.ts` | rename and delete, both proved across a reload |
 | `settings.spec.ts` | default model and interface language surviving a reload |
 | `workspace.spec.ts` | file picker upload, and the health-reported size ceiling |

@@ -22,6 +22,7 @@ import type {
   ModelProvider,
   Project,
   ReviewerSpecialistLevel,
+  SessionRun,
   SkillDescriptor,
   Specialist,
 } from "../api/types.js";
@@ -118,6 +119,18 @@ interface Props {
   /** Why this conversation cannot send at all — an archived Session is
    *  read-only. A reason rather than a flag, so the placeholder can say it. */
   readOnlyReason?: string;
+  /** The follow-ups waiting behind the active run, oldest first. Each is drawn
+   *  as a row with its own ✕: 停止 stops the run on screen, while a queued
+   *  message is withdrawn only from its own row. */
+  queuedRuns?: readonly SessionRun[];
+  /** Runs whose withdrawal is in flight, so the row's ✕ cannot be pressed
+   *  twice. */
+  cancellingQueuedRunIds?: ReadonlySet<string>;
+  onCancelQueuedRun?: (run: SessionRun) => void;
+  /** A queued follow-up the server refused, to be put back in the input: the
+   *  submit cleared the box, and the sentence is the reader's. The nonce says
+   *  which failure this is, so the same text failing twice still lands. */
+  draftRestore?: { nonce: number; text: string };
   /** The welcome page's arrangement: the card floats, and a grey strip under
    *  it carries the project and the permission mode. */
   landing?: boolean;
@@ -960,6 +973,58 @@ export function ModelMenu({
 }
 
 /**
+ * The follow-ups the server has queued behind the run on screen.
+ *
+ * They are rows rather than transcript messages because they have not been sent
+ * yet: the server stored them (`POST /sessions/:id/runs`) and will start them
+ * when the active run ends. The ✕ is per run and withdraws only that one —
+ * 停止 is the active run's control, and it leaves these alone.
+ */
+export function QueuedRunsPanel({
+  cancellingRunIds = new Set<string>(),
+  onCancel,
+  runs,
+}: {
+  cancellingRunIds?: ReadonlySet<string>;
+  onCancel?: (run: SessionRun) => void;
+  runs: readonly SessionRun[];
+}) {
+  if (runs.length === 0) return null;
+  return (
+    <section aria-label={TEXT.composer.queuedRuns} className="composer-queued">
+      <div className="composer-queued-head">
+        <strong>{TEXT.composer.queued}</strong>
+        <span>{runs.length}</span>
+      </div>
+      <ul>
+        {runs.map((run) => {
+          const cancelling = cancellingRunIds.has(run.id);
+          const label = cancelling ? TEXT.composer.withdrawingQueuedRun : TEXT.composer.withdrawQueuedRun;
+          return (
+            <li key={run.id}>
+              <span className="composer-queued-state">{TEXT.composer.queuedAfterRun}</span>
+              <p title={run.prompt}>{run.prompt}</p>
+              {onCancel === undefined ? null : (
+                <button
+                  aria-label={label}
+                  className="composer-queued-withdraw"
+                  disabled={cancelling}
+                  onClick={() => onCancel(run)}
+                  title={label}
+                  type="button"
+                >
+                  <CloseGlyph />
+                </button>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
+/**
  * The composer, as the handoff draws it: one rounded card, the input over a
  * footer of 上传, 会话设置, the model and 发送.
  *
@@ -1002,9 +1067,13 @@ export function Composer({
   onSend,
   onStop,
   onUpload,
+  onCancelQueuedRun,
+  cancellingQueuedRunIds,
+  draftRestore,
   projectName,
   projects,
   providers = [],
+  queuedRuns = [],
   reviewLevel,
   running,
   seed,
@@ -1111,7 +1180,11 @@ export function Composer({
   /** The stored name is the server's; the pill shows it in the interface's
    *  language. */
   const selectedName = selected ? providerName(selected.name) : undefined;
-  const canSend = text.trim() !== "" && !running && jwBlocked === undefined
+  /** A run being active does not take the input away any more: what the user
+   *  writes becomes a queued run behind it (`POST /sessions/:id/runs`), which is
+   *  what the web surface has always done. Only the reasons that make the
+   *  Session unable to accept a message at all still gate the send. */
+  const canSend = text.trim() !== "" && jwBlocked === undefined
     && readOnlyReason === undefined && selected !== undefined;
 
   // Grow with the content up to the CSS max-height, then scroll. Done by hand
@@ -1205,6 +1278,17 @@ export function Composer({
     return () => document.removeEventListener("pointerdown", dismiss);
   }, [menu]);
 
+  // A queued submit the server refused: put the sentence back. Only an empty
+  // box takes it — text typed since the failure is the reader's newer draft,
+  // and replacing it would lose a message they can see.
+  const restoredDraft = useRef(0);
+  useEffect(() => {
+    if (draftRestore === undefined || draftRestore.nonce === restoredDraft.current) return;
+    restoredDraft.current = draftRestore.nonce;
+    setText((current) => current === "" ? draftRestore.text : current);
+    area.current?.focus();
+  }, [draftRestore]);
+
   const sendDraft = (content: string, selectedCommand?: string, direction?: EvolveDirectionInput) => {
     // `false` means the shell took the draft somewhere else — the Idea Tree card
     // asks for parameters before the command leaves (#1277). The draft stays,
@@ -1279,6 +1363,11 @@ export function Composer({
           onRetry={onRetryAttachment}
         />
       ) : null}
+      <QueuedRunsPanel
+        cancellingRunIds={cancellingQueuedRunIds}
+        onCancel={onCancelQueuedRun}
+        runs={queuedRuns}
+      />
       <div className="composer-input" ref={row}>
         {tag ? (
           <span className="composer-tag">
@@ -1310,7 +1399,7 @@ export function Composer({
           </button>
         </span>}
         <textarea
-          disabled={running || jwBlocked !== undefined || readOnlyReason !== undefined}
+          disabled={jwBlocked !== undefined || readOnlyReason !== undefined}
           id="composer-textarea"
           onChange={(event) => setText(event.target.value)}
           onKeyDown={(event) => {
@@ -1509,7 +1598,7 @@ export function Composer({
         {running ? (
           <button
             aria-label={TEXT.composer.stop}
-            className="send-button-icon"
+            className="send-button-icon is-stop"
             onClick={onStop}
             title={TEXT.composer.stopHint}
             type="button"
@@ -1518,18 +1607,19 @@ export function Composer({
               <rect fill="currentColor" height="10" rx="2" width="10" x="7" y="7" />
             </svg>
           </button>
-        ) : (
-          <button
-            aria-label={TEXT.composer.send}
-            className="send-button-icon"
-            disabled={!canSend}
-            onClick={submit}
-            title={TEXT.composer.send}
-            type="button"
-          >
-            <span aria-hidden="true" className="send-glyph" />
-          </button>
-        )}
+        ) : null}
+        {/* While a run is on screen this is the queue control: the message is
+            stored behind that run, not sent into it, so 停止 keeps one job. */}
+        <button
+          aria-label={running ? TEXT.composer.queueSend : TEXT.composer.send}
+          className="send-button-icon"
+          disabled={!canSend}
+          onClick={submit}
+          title={running ? TEXT.composer.queueSendHint : TEXT.composer.send}
+          type="button"
+        >
+          <span aria-hidden="true" className="send-glyph" />
+        </button>
       </div>
 
       {landing ? (
