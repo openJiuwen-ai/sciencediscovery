@@ -52,6 +52,9 @@ async function snapshotsFor(root: string, store: SessionStore) {
     evolveCandidates: {} as never,
     memoryGraphClient: { snapshotRevision: async () => "" } as never,
     memoryGraphEnabled: () => false,
+    // This fixture has no Idea Tree research; the empty list keeps the complete
+    // profiles from adding the #1542 export omission.
+    ideaResearch: { command: async () => ({ items: [] }), restore: async () => undefined, cleanup: async () => undefined } as never,
     provenanceRecorder: { cas: { stream: async function* () {}, read: async () => Buffer.alloc(0) } } as never,
   }, async () => true);
 }

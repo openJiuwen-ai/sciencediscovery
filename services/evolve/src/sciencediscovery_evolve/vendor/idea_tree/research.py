@@ -249,6 +249,25 @@ class ResearchStore:
             records.append(state)
         return sorted(records, key=lambda s: s['createdAt'], reverse=True)
 
+    def revisions(self, project: str, session: str) -> list[dict]:
+        """A stat-only fingerprint of this Session's research files.
+
+        The export preview needs to know that research changed without building
+        every tree: a `list`/`get` answer is the package payload, and measuring a
+        preview with it made the preview cost as much as the export. Each save
+        replaces the JSON file, so size plus both timestamps move with every
+        durable checkpoint while this read parses nothing.
+        """
+        directory = self.path(project, session, 'unused').parent
+        items = []
+        for path in sorted(directory.glob('*.json')):
+            try:
+                info = path.stat()
+            except OSError:
+                continue
+            items.append(dict(id=path.stem, size=info.st_size, mtimeNs=str(info.st_mtime_ns), ctimeNs=str(info.st_ctime_ns)))
+        return items
+
 
 def node(identifier: str, parent: str | None, hypothesis: str, kind: str, depth: int) -> dict:
     return dict(id=identifier, parentId=parent, hypothesis=hypothesis, kind=kind, depth=depth,

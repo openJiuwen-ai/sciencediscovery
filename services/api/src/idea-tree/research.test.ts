@@ -90,6 +90,73 @@ function researchView(status: string, id = "research-1") {
   };
 }
 
+test("an imported research is written through the engine without requiring a writable Session", async () => {
+  // An import restores research into an imported read-only snapshot by design, so
+  // the import path must not go through `assertSessionWritable` like a user command.
+  const sent: any[] = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (_url: unknown, init: { body: string }) => {
+    sent.push(JSON.parse(init.body));
+    return { ok: true, json: async () => researchView("completed") } as never;
+  }) as never;
+  let writableChecks = 0;
+  const client = createIdeaResearchClient({
+    url: "http://127.0.0.1:1",
+    apiOrigin: "http://127.0.0.1:2",
+    store: {
+      getSession: () => ({ id: "s1", projectId: "p1" }),
+      assertSessionWritable: () => { writableChecks += 1; throw new Error("Session is read-only"); },
+    } as never,
+    tokens: { issue: () => "t", revoke: () => undefined } as never,
+  });
+  try {
+    const view = researchView("completed");
+    await client.restore("s1", {
+      research: { ...view.research, id: "research-imported" },
+      graph: { ...view.graph, treeId: "research-imported" },
+    });
+    assert.equal(writableChecks, 0, "the import is not a user command and must not require a writable Session");
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].operation, "import");
+    assert.equal(sent[0].projectId, "p1");
+    assert.equal(sent[0].sessionId, "s1");
+    assert.equal(sent[0].snapshot.research.id, "research-imported");
+  } finally {
+    client.close();
+    globalThis.fetch = original;
+  }
+});
+
+test("research revisions are a read-only stat query", async () => {
+  // The preview needs the revision digest on a Session that may be read-only;
+  // this operation never starts or changes a research.
+  const sent: Array<{ operation: string; sessionId: string }> = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (_url: unknown, init: { body: string }) => {
+    sent.push(JSON.parse(init.body));
+    return { ok: true, json: async () => ({ items: [{ id: "research-1", size: 10, mtimeNs: "1", ctimeNs: "1" }] }) } as never;
+  }) as never;
+  let writableChecks = 0;
+  const client = createIdeaResearchClient({
+    url: "http://127.0.0.1:1",
+    apiOrigin: "http://127.0.0.1:2",
+    store: {
+      getSession: () => ({ id: "s1", projectId: "p1" }),
+      assertSessionWritable: () => { writableChecks += 1; throw new Error("Session is read-only"); },
+    } as never,
+    tokens: { issue: () => "t", revoke: () => undefined } as never,
+  });
+  try {
+    const result = await client.command("s1", "revisions");
+    assert.equal(writableChecks, 0);
+    assert.deepEqual(sent.map((payload) => [payload.operation, payload.sessionId]), [["revisions", "s1"]]);
+    assert.equal(result.items[0].id, "research-1");
+  } finally {
+    client.close();
+    globalThis.fetch = original;
+  }
+});
+
 /** Send one continue and keep the engine payloads and issued model grants. */
 async function continueAttempt(status: string) {
   const sent: Array<{ operation: string }> = [];

@@ -96,6 +96,9 @@ class PreviewRevisionScope {
 /** Scope key the package builder sets when its reconcile actually wrote evidence. */
 export const PREVIEW_EVIDENCE_MUTATED = "previewEvidenceMutated";
 
+/** Scope key set when an Idea Tree research read failed during the build. */
+export const PREVIEW_RESEARCH_UNREADABLE = "previewResearchUnreadable";
+
 const serviceClosed = () => new ApiStatusError(503, "Export preview service is closed", "EXPORT_PREVIEW_SERVICE_CLOSED");
 
 /** Bounded metadata cache and serial work queue; never retain an export payload. */
@@ -252,6 +255,7 @@ export class ResearchExportPreviews {
           return ready;
         }
         requestScope.delete(PREVIEW_EVIDENCE_MUTATED);
+        requestScope.delete(PREVIEW_RESEARCH_UNREADABLE);
         const result = await this.calculate(options, current, signal, requestScope);
         signal.throwIfAborted();
         await this.assertCanCalculate(options, deferWhileRunning, undefined, request);
@@ -270,6 +274,15 @@ export class ResearchExportPreviews {
           request.adopt(latest);
           await setImmediate();
           continue;
+        }
+        if (requestScope.get(PREVIEW_RESEARCH_UNREADABLE) === true) {
+          // The engine answered `revisions` but `list`/`get` failed, so this
+          // preview declares an omission it may not need. Returning it is honest
+          // for this request, but caching it under the unchanged revision would
+          // keep serving the false omission after a transient recovers.
+          if (this.entries.get(key) === work) this.entries.delete(key);
+          if (this.entries.get(currentKey) === work) this.entries.delete(currentKey);
+          return result;
         }
         // The snapshot and the result agree: no post-build walk is needed. An
         // external change during the build is picked up by the next poll, which
