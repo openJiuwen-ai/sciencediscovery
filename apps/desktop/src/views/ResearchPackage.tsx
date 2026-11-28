@@ -75,6 +75,11 @@ const EXPORT_DOWNLOAD_RETRY_DELAYS_MS = [500, 1_500] as const;
  *  forever (#1440 F2). */
 const PREVIEW_PENDING_LIMIT = 6;
 const PREVIEW_PENDING_RETRY_MS = 1_500;
+/** How many declared omissions a degraded copy names inline. A short list has to
+ *  stay visible — naming what is missing is the point — but a real package can
+ *  declare hundreds (#1520 recorded 271), so a longer one is disclosed behind its
+ *  count instead of burying the panel. Expanding it names every item in full. */
+const DEGRADED_LIST_INLINE_LIMIT = 5;
 
 /** Identity of an export selection. A successful preview authorizes an export
  *  only for the exact selection it was computed for (#1440 F1), and an over-cap
@@ -648,7 +653,7 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
     ? omissionRows(inspection.manifest.omissions, t.omissionText)
     : [];
   return <>
-    {readOnly ? <div className="research-package-resume"><div><strong>{t.readOnlyTitle}</strong><p className="research-package-notice">{canContinue ? t.readOnly : t.continueUnavailable}</p>{canContinue && downgraded ? <div className="research-package-degraded" role="alert"><p className="research-package-notice">{t.degradedCopy}</p><p className="research-package-notice">{t.degradedMissing}</p><ul>{missingEvidence.map((item, index) => <li key={index}>{item}</li>)}</ul></div> : null}</div><button className="primary-button" disabled={!canContinue || busy || copy?.state === "copying"} onClick={() => void copyResearch()} type="button">{t.continue}</button></div> : null}
+    {readOnly ? <div className="research-package-resume"><div><strong>{t.readOnlyTitle}</strong><p className="research-package-notice">{canContinue ? t.readOnly : t.continueUnavailable}</p>{canContinue && downgraded ? <div className="research-package-degraded" role="alert"><p className="research-package-notice">{t.degradedCopy}</p>{missingEvidence.length > DEGRADED_LIST_INLINE_LIMIT ? <details className="research-package-degraded-evidence"><summary>{t.degradedMissingCount(missingEvidence.length)}</summary><ul>{missingEvidence.map((item, index) => <li key={index}>{item}</li>)}</ul></details> : missingEvidence.length > 0 ? <><p className="research-package-notice">{t.degradedMissing}</p><ul>{missingEvidence.map((item, index) => <li key={index}>{item}</li>)}</ul></> : null}</div> : null}</div><button className="primary-button" disabled={!canContinue || busy || copy?.state === "copying"} onClick={() => void copyResearch()} type="button">{t.continue}</button></div> : null}
     {branch ? <div className="research-package-source">{t.contextFrom} <button aria-label={t.source} onClick={() => onOpen(branch.sourceSessionId)} type="button">{sourceTitle ?? t.source}</button></div> : null}
     {copyStatusLine(copy, t) !== undefined ? <div className="research-package-status" role="status">{copyStatusLine(copy, t)}</div> : null}
     {activeExports.length > 0 || flashQueue.length ? <div className="research-toast-stack">

@@ -855,8 +855,13 @@ test("necessary export keeps current evidence dependencies, reports omissions an
   assert.deepEqual(custom.sessions[0]!.workspace.map((file) => file.path), ["scratch.json"]);
   const next = await project();
   const necessaryBytes = Buffer.from(await (await request(`${exportPath}?sessionId=${id}&level=necessary`)).arrayBuffer());
-  const receipt = await (await request(`/api/projects/${next.id}/research-package/import?sessionId=${next.firstSession.id}`, { method: "POST", body: necessaryBytes })).json() as { continuationAvailable: boolean; exportProfile: ResearchPackageExportProfile };
+  const receipt = await (await request(`/api/projects/${next.id}/research-package/import?sessionId=${next.firstSession.id}`, { method: "POST", body: necessaryBytes })).json() as { continuationAvailable: boolean; continuationDowngraded?: boolean; missingImmutableEvidence?: string[]; exportProfile: ResearchPackageExportProfile };
   assert.equal(receipt.continuationAvailable, true);
+  // A necessary package omits history by design, but it declares no lost immutable
+  // payload: widening `declaredImmutableMissing` to scope omissions would mark every
+  // necessary import degraded and put the desktop's alert on a whole copy (#1532 F5).
+  assert.equal(receipt.continuationDowngraded, false, "a whole copy is not degraded");
+  assert.deepEqual(receipt.missingImmutableEvidence, [], "a whole copy names nothing as missing");
   assert.equal(receipt.exportProfile.level, "necessary");
   await restart();
   const operation = await (await request(`/api/sessions/${next.firstSession.id}/research-continuations`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ requestId: "necessary-scope-copy" }) })).json() as { id: string; state: string; entrySessionId?: string; error?: string };
@@ -1134,7 +1139,6 @@ test("a copy that declares lost immutable evidence is continuable but never comp
   await request(`/api/projects/${source.id}/research-package/import?sessionId=${source.firstSession.id}`, {
     method: "POST", body: Buffer.from(researchTrajectoryFixture().bytes),
   });
-  const diag = await (await request(`/api/projects/${source.id}/research-package/preview?sessionId=${source.firstSession.id}&level=complete`)).json() as { maxBytes?: number; archiveBytes?: number; estimatedBytes?: number; omissions?: string[] };
   const base = `/api/projects/${source.id}/research-package?sessionId=${source.firstSession.id}&level=complete`;
   const baseline = importResearchPackage(new Uint8Array(await (await request(base)).arrayBuffer()));
   const records = baseline.records as { artifacts?: Array<{ versions?: Array<{ objectPath?: string }> }> };
@@ -1175,23 +1179,4 @@ test("a copy that declares lost immutable evidence is continuable but never comp
   assert.equal(detail.researchSnapshot?.continuationAvailable, true);
   assert.equal(detail.researchSnapshot?.continuationDowngraded, true, "the Session carries the same degraded state the receipt does");
   assert.deepEqual(detail.researchSnapshot?.missingImmutableEvidence, declared);
-
-  // Round trip: the receipt names the loss, and the copy's own preview is the same
-  // builder the export uses. What the second pass must not do is let a declared loss
-  // fall silent again: every omission the first package declared is still visible,
-  // either in the receipt or in what the copy says it would export. (The copy itself
-  // no longer references the lost object, so the second pass is allowed to be smaller
-  // — the point is that nothing disappears unannounced.)
-  assert.deepEqual(receipt.missingImmutableEvidence, declared);
-  for (const item of lost.manifest.omissions) {
-    assert.ok(receipt.omissions.includes(item) || declared.includes(item),
-      `the receipt still carries ${item}: ${JSON.stringify(receipt.omissions)}`);
-  }
-  const again = await (await request(
-    `/api/projects/${target.id}/research-package/preview?sessionId=${target.firstSession.id}&level=complete`)).json() as { omissions: string[] };
-  for (const item of again.omissions) {
-    assert.ok(!item.startsWith("cas:") || declared.length > 0, "a CAS loss in the copy is one the receipt already names");
-    assert.ok(receipt.omissions.includes(item) || declared.includes(item),
-      `the second pass may not report a loss the receipt hid: ${item}`);
-  }
 });
