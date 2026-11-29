@@ -44,6 +44,7 @@ import type {
 import { commitsOnEnter } from "../app/ime-enter.js";
 import { TEXT } from "../text.js";
 import { claimsEscape } from "./dialog-escape.js";
+import { modelTestFailure } from "./model-test-failure.js";
 import { providerName } from "./provider-name.js";
 import { ListSelect, type ListChoice } from "./settings/ListSelect.js";
 
@@ -77,7 +78,7 @@ interface Props {
   trailingAction?: ReactNode;
 }
 
-type Verdict = { kind: "fail" | "ok" | "testing"; message: string };
+type Verdict = { detail?: string; kind: "fail" | "ok" | "testing"; message: string };
 
 type Protocol = NonNullable<CreateModelProviderRequest["apiProtocol"]>;
 
@@ -470,11 +471,6 @@ function ModelComboBox({
   );
 }
 
-function failureMessage(test: ModelConnectivityTestResult): string {
-  if (test.message.trim() !== "") return test.message;
-  return TEXT.wizard.testCategories[test.category] ?? TEXT.errors.generic;
-}
-
 /**
  * The one place a model gets configured.
  *
@@ -666,7 +662,7 @@ export function ModelForm({
       setVerdict(
         test.ok
           ? { kind: "ok", message: TEXT.wizard.testOk(test.latencyMs) }
-          : { kind: "fail", message: failureMessage(test) },
+          : { kind: "fail", ...modelTestFailure(test) },
       );
       setTestPassed(test.ok);
       setVerified(test.ok ? { ...saved, latencyMs: test.latencyMs } : undefined);
@@ -706,7 +702,7 @@ export function ModelForm({
         if (!test.ok) {
           // Saved but unusable. It stays in the list: the fix is correcting this
           // form (which will now find and update that record), not starting over.
-          setVerdict({ kind: "fail", message: failureMessage(test) });
+          setVerdict({ kind: "fail", ...modelTestFailure(test) });
           setTestPassed(false);
           return;
         }
@@ -887,6 +883,13 @@ export function ModelForm({
         >
           <div>
             {verdict.message}
+            {/* The category decides the line above; the API's own sentence
+              follows it whenever it names something more specific, because one
+              category covers more than one cause. Visible, not a tooltip: a
+              tooltip is not reachable by keyboard and not available on touch. */}
+            {verdict.detail === undefined ? null : (
+              <small className="test-result-detail">{verdict.detail}</small>
+            )}
             {verdict.kind === "ok" ? (
               <small className="test-result-note">{TEXT.wizard.basicCheckNotice}</small>
             ) : null}
