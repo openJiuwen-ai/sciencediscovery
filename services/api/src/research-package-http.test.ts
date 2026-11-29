@@ -1148,7 +1148,7 @@ test("an export whose records.json would exceed the importer's metadata bound is
     assert.equal(response.status, 413);
     const refused = await response.json() as { code: string; error: string };
     assert.equal(refused.code, "RESEARCH_PACKAGE_METADATA_TOO_LARGE");
-    assert.match(refused.error, /64\.0 MiB/u);
+    assert.match(refused.error, /64 MiB/u);
     assert.match(refused.error, /full trajectory turned off/u);
     assert.match(refused.error, /necessary export level/u);
   }

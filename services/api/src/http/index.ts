@@ -1635,7 +1635,8 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
             // metadata bound makes a package this build cannot reopen, and no cap
             // acknowledgement can make it readable (#1539).
             if ((sized.recordsBytes ?? 0) > RESEARCH_PACKAGE_MAX_METADATA_BYTES)
-              return sendError(response, 413, researchPackageMetadataTooLargeMessage(sized.recordsBytes ?? 0),
+              return sendError(response, 413, researchPackageMetadataTooLargeMessage(sized.recordsBytes ?? 0,
+                body.level === "complete" && body.includeFullTrajectory === true),
                 RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE);
             if ((sized.archiveBytes ?? 0) > sizeCap)
               return sendError(response, 413, RESEARCH_PACKAGE_TOO_LARGE_MESSAGE, "RESEARCH_PACKAGE_TOO_LARGE");
@@ -1755,7 +1756,8 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
             // metadata bound makes a package this build cannot reopen, and no cap
             // acknowledgement can make it readable (#1539).
             if ((sized.recordsBytes ?? 0) > RESEARCH_PACKAGE_MAX_METADATA_BYTES)
-              return sendError(response, 413, researchPackageMetadataTooLargeMessage(sized.recordsBytes ?? 0),
+              return sendError(response, 413, researchPackageMetadataTooLargeMessage(sized.recordsBytes ?? 0,
+                level === "complete" && includeFullTrajectory),
                 RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE);
             if ((sized.archiveBytes ?? 0) > sizeCap)
               return sendError(response, 413, RESEARCH_PACKAGE_TOO_LARGE_MESSAGE, "RESEARCH_PACKAGE_TOO_LARGE");
