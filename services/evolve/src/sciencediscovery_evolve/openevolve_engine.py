@@ -587,10 +587,15 @@ class _Reporter:
             cancelled = self._cancelled.pop(program.iteration, "")
             inspiration_iteration = self._inspiration_by_iteration.pop(program.iteration, None)
             self._parent_id_by_iteration.pop(program.iteration, None)
-        if not cancelled and is_cancelled(metrics):
+        if not cancelled and not empty and is_cancelled(metrics):
             # The domain marked this evaluation: it never ran, whatever the
             # framework's empty metrics say.
             cancelled = cancelled_reason(metrics) or self._cancellation_reason()
+        if empty:
+            # A recorded call failure keeps its own classification even if the
+            # run stops a moment later: `note_failure` already published it, and
+            # relabelling it as a cancellation would drop it from `failures`.
+            cancelled = ""
         error = cancelled_text(cancelled) if cancelled else (empty or program.error)
         if cancelled:
             with self._lock:
