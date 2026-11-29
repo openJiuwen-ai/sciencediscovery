@@ -49,6 +49,7 @@ import { PREVIEW_EVIDENCE_MUTATED, PREVIEW_RESEARCH_UNREADABLE, ResearchExportPr
 import { ResearchPackageExports, type ResearchPackageExportOptions } from "./research-package-exports.js";
 import { sessionTrajectory } from "./trajectory.js";
 import { emptyPackageTrajectory, importedTrajectoryAccess, remapPackageTrajectory, validatePackageTrajectory, writePackageTrajectory, type PackageTrajectory } from "./research-package-trajectory.js";
+import { inlineTrajectoryRecords, rejoinTrajectoryMembers, splitTrajectoryMembers, trajectoryMemberPath } from "./research-package-members.js";
 import { casHashes, versionRefs, remapRunEvent, remapRunStreamId, remapReferences, remapMessages, exportHistory, ResearchPackageIds, restoreHistory, restoreEvidenceItems, remapMemorySnapshot, remapWorkspaceProvenance, type PackageHistory } from "./research-package-history.js";
 
 type ResearchEngine = ReturnType<typeof createPlatformServices>["ideaResearch"];
@@ -1181,19 +1182,23 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
       }
       preview.payloadBytes = payload;
     }
+    // The details leave `records.json` here, after every count and measurement that
+    // describes the package has been taken from the records themselves.
+    const split = splitTrajectoryMembers(selectedSessionRecords);
     return {
       source: { projectId, title: project.name, sessionIds: sessions.map((item) => item.id) },
       packageKind: "evidence",
       exportProfile,
       records: {
         exportLevel: level, exportProfile,
-        project: { ...project, settingsOverrides: undefined }, sessions: selectedSessionRecords, artifacts: selectedArtifacts,
+        project: { ...project, settingsOverrides: undefined }, sessions: split.records, artifacts: selectedArtifacts,
         environmentRevisions, versionObjects: [...versionObjects.values()],
         ...(packagedIdeaResearch.length ? { ideaResearch: { sessions: packagedIdeaResearch } } : {}),
         ...(evolveRuns.runs.length ? { evolve: { runs: evolveRuns.runs, candidates: evolveCandidateSources } } : {}),
         ...(packageMemoryGraph ? { memoryGraph: packageMemoryGraph } : {}),
         ...(memoryGraphSummary ? { memoryGraphSummary } : {}),
       },
+      trajectoryMembers: split.members,
       objects: [...objects.values()],
       omissions: [
         ...omissions,
@@ -1331,18 +1336,22 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
           }
           if (!prior) packageNames.set(key, { id: artifact.id, name });
         }
+        // Schema 2 keeps a Session's details in `trajectory/…` members; put them back
+        // before anything validates, writes or remaps them, so the whole restore path
+        // keeps seeing one self-contained trajectory (schema 1 is returned untouched).
+        const importedRecords = rejoinTrajectoryMembers(imported.records, imported.trajectoryMembers);
         snapshot = { operationId, role, state: "importing", createdAt, sessionIds: restoredSessionIds,
           packageChecksum: imported.receipt.packageChecksum, sourceSnapshotSessionId: options.sourceSessionId,
           exportLevel: imported.manifest.exportProfile?.level,
           historyLimited: imported.manifest.exportProfile ? !imported.manifest.exportProfile.capabilities.fullTrajectory : undefined,
-          scientificMemorySummary: (imported.records as { memoryGraphSummary?: ScientificMemorySummary }).memoryGraphSummary };
+          scientificMemorySummary: (importedRecords as { memoryGraphSummary?: ScientificMemorySummary }).memoryGraphSummary };
         if (sessionId) await store.setResearchSnapshots([{ sessionId, snapshot }]);
         if (sessionId && await sessionHasResearchHistory(sessionId)) {
           // No imported records have been written yet; preserve a used session as-is.
           await store.clearResearchSnapshot(sessionId, operationId);
           throw new SessionStoreHttpError("Research package import is only available for a new empty session", 409);
         }
-        const packageRecords = imported.records as {
+        const packageRecords = importedRecords as {
           sessions?: Array<{ session?: { id?: string }; runs?: SessionRun[]; subagents?: PackageHistory["subagents"]; trajectory?: PackageTrajectory; workspace?: Array<{ path: string; objectPath?: string }> }>;
           memoryGraph?: MemoryGraphSnapshot;
           memoryGraphSummary?: ScientificMemorySummary;
@@ -1371,10 +1380,15 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
         }
         const root = resolve(store.dataDir, "projects", project.id, "research-packages", imported.receipt.packageChecksum, operationId);
         await mkdir(resolve(root, "objects"), { recursive: true });
-        await writeFile(resolve(root, "manifest.json"), `${JSON.stringify(imported.manifest, null, 2)}\n`, { flag: "wx" }).catch((error: NodeJS.ErrnoException) => {
+        // This directory holds the joined inline copy, not the package as shipped: its
+        // records carry the details and no pointers. Its manifest says schema 1 and lists
+        // no members, so the two files agree with each other and with validateFiles.
+        const copyManifest = { ...imported.manifest, schemaVersion: 1 as const,
+          inventory: imported.manifest.inventory.filter((entry) => entry.kind !== "trajectory") };
+        await writeFile(resolve(root, "manifest.json"), `${JSON.stringify(copyManifest, null, 2)}\n`, { flag: "wx" }).catch((error: NodeJS.ErrnoException) => {
           if (error.code !== "EEXIST") throw error;
         });
-        await writeFile(resolve(root, "records.json"), jsonBytes(imported.records), { flag: "wx" }).catch((error: NodeJS.ErrnoException) => {
+        await writeFile(resolve(root, "records.json"), jsonBytes(inlineTrajectoryRecords(importedRecords)), { flag: "wx" }).catch((error: NodeJS.ErrnoException) => {
           if (error.code !== "EEXIST") throw error;
         });
         await writeFile(resolve(root, "README.md"), imported.readme, { flag: "wx" }).catch((error: NodeJS.ErrnoException) => {
@@ -1412,7 +1426,7 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
         };
         type PackageArtifactVersion = ScientificArtifactVersion & { objectPath?: string };
         type PackageArtifact = ScientificArtifact & { versions?: PackageArtifactVersion[] };
-        const records = imported.records as {
+        const records = importedRecords as {
           sessions?: PackageSessionRecord[];
           artifacts?: PackageArtifact[];
           environmentRevisions?: EnvironmentRevision[];
@@ -1843,7 +1857,12 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
           if (records.memoryGraph && !(captured.records as { memoryGraph?: MemoryGraphSnapshot }).memoryGraph) {
             throw new Error("无法核对已恢复的科学记忆，请检查图谱服务后重新导入。");
           }
-          verifyResearchCopy(imported.records, captured.records, ids, targetBySource, projectId, evolveRunIdMap);
+          // `captured` is a build input, so its trajectory is already split; the copy it
+          // freezes is written from the rejoined records. Compare like with like, or a
+          // schema-1 snapshot fails and a schema-2 one compares two empty arrays.
+          const capturedInline = rejoinTrajectoryMembers(captured.records,
+            new Map((captured.trajectoryMembers ?? []).map((member) => [trajectoryMemberPath(member), member])));
+          verifyResearchCopy(importedRecords, capturedInline, ids, targetBySource, projectId, evolveRunIdMap);
           // Internal capture preserves every restored record; it must not relabel a necessary package as complete.
           const sourceProfile = imported.manifest.exportProfile;
           // The internal frozen snapshot is not a download: it is what a continuation

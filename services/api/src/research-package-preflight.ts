@@ -153,14 +153,20 @@ export function researchPackageUnpackBudget(capacity: PackageCapacity, ceiling: 
 
 /** Derive the restore's size from a parsed package's inventory. */
 export function restoreSizeOf(inventory: ReadonlyArray<{ kind: string; sizeBytes: number }>, recordsBytes: number): PackageRestoreSize {
-  let unpackedBytes = 0; let largestObjectBytes = 0;
+  let unpackedBytes = 0; let largestObjectBytes = 0; let trajectoryBytes = 0;
   for (const entry of inventory) {
     if (entry.kind === "object") {
       unpackedBytes += entry.sizeBytes;
       largestObjectBytes = Math.max(largestObjectBytes, entry.sizeBytes);
+    } else if (entry.kind === "trajectory") {
+      // A schema-2 package keeps the trajectory in members, but the restore writes
+      // `records.json` from the joined records — the payload lands back inside the
+      // record. Charging only `records.json` would check a 2 MiB file against a
+      // restore that then holds and writes 700 MiB (#1539 review 2).
+      trajectoryBytes += entry.sizeBytes;
     } else if (entry.kind === "records") continue;
   }
-  return { unpackedBytes, largestObjectBytes, recordsBytes };
+  return { unpackedBytes, largestObjectBytes, recordsBytes: recordsBytes + trajectoryBytes };
 }
 
 /** The disk refusal both the checks and the streamed parse's budget answer with. */
