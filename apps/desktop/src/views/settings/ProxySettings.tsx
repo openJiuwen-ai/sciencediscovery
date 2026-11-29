@@ -32,21 +32,32 @@ function kindLabel(kind: ProxyServer["kind"]) {
 }
 
 /** The seeded route that reads the desktop process's proxy environment
- *  variables. Its stored name is editable data, so only the display of this
- *  fixed id is localized and nothing is written back to the record. Mirrors
- *  ENVIRONMENT_PROXY_SERVER_ID in services/api/src/store/catalog.ts. */
+ *  variables. Its id and seeded name mirror `environmentProxyServer()` in
+ *  services/api/src/store/catalog.ts; they stay local here because importing
+ *  that value would pull the schema barrel into the desktop bundle. */
 const ENVIRONMENT_PROXY_SERVER_ID = "environment";
+const ENVIRONMENT_PROXY_SEED_NAME = "Environment variables";
 
-function serverName(server: ProxyServer, text: typeof TEXT.settings.system.proxies): string {
-  return server.id === ENVIRONMENT_PROXY_SERVER_ID ? text.environmentName : server.name;
+/** The seeded record stays editable, so its localized name is only a display
+ *  default: once the stored kind or name differs from what the API seeds, that
+ *  value is the user's choice and is shown as stored. */
+function isSeededEnvironmentProxy(server: ProxyServer): boolean {
+  return server.id === ENVIRONMENT_PROXY_SERVER_ID
+    && server.kind === "environment"
+    && server.name === ENVIRONMENT_PROXY_SEED_NAME;
 }
 
-/** `name · kind`, except where the built-in route's localized name already is
- *  its kind and the caption would repeat the same words. */
+function serverName(server: ProxyServer, text: typeof TEXT.settings.system.proxies): string {
+  return isSeededEnvironmentProxy(server) ? text.environmentName : server.name;
+}
+
+/** `name · kind`. Only the seeded route's localized name is its own kind, so
+ *  only there is the repeated caption dropped; a user-created route whose name
+ *  happens to match its kind keeps it. */
 function serverLabel(server: ProxyServer, text: typeof TEXT.settings.system.proxies): string {
   const name = serverName(server, text);
   const kind = kindLabel(server.kind);
-  return name === kind ? name : `${name} · ${kind}`;
+  return isSeededEnvironmentProxy(server) && name === kind ? name : `${name} · ${kind}`;
 }
 
 function PolicySelect({ settings, value, disabled, label, inherit = true, onChange }: {
@@ -115,7 +126,8 @@ export function ProxySettings({ client, onConfirm }: { client: ApiClient; onConf
         {!settings.servers.length ? <p className="settings-empty">{text.empty}</p> : settings.servers.map(server => {
           const name = serverName(server, text);
           const kind = kindLabel(server.kind);
-          return <Row key={server.id} title={name} hint={name === kind ? undefined : kind}>
+          const seeded = isSeededEnvironmentProxy(server);
+          return <Row key={server.id} title={name} hint={seeded && name === kind ? undefined : kind}>
             <div className="row-inline-control"><button className="secondary-button" type="button" disabled={disabled} onClick={() => setEditing({ server })}>{common.edit}</button>
               <button className="danger-button" type="button" disabled={disabled} aria-label={`${name} · ${common.remove}`}
                 onClick={() => onConfirm({ title: text.deleteTitle(name), body: extra.deleteBody, eyebrow: text.serversHeading, accept: common.remove,

@@ -97,6 +97,27 @@ function proxyClient(settings = proxy()) { return new Client(call => {
   if (call.path === "/api/mcp/proxy-policies") return { policies: {} };
   return {};
 }); }
+/** A proxy registry whose built-in record has been renamed or re-kinded, which
+ *  the settings UI must show as stored instead of as the seeded default. */
+function proxyVariant(name: string, kind: ProxySettingsDetails["servers"][number]["kind"]) {
+  const settings = proxy();
+  const seeded = settings.servers[0]; assert.ok(seeded);
+  settings.servers[0] = { ...seeded, kind, name };
+  return settings;
+}
+/** What the proxy pane renders: default-policy option texts, server row titles
+ *  and whether merely displaying them wrote anything back. */
+async function proxyLabels(settings: ProxySettingsDetails) {
+  const client = proxyClient(settings);
+  const view = await mount(<ProxySettings client={client} onConfirm={noConfirm} />);
+  try {
+    return {
+      labels: optionLabels(view, TEXT.settings.system.proxies.default),
+      titles: rowTitles(view),
+      writes: writes(client).length,
+    };
+  } finally { await close(view); }
+}
 
 test("quota edits keep empty input local, preserve other fields and notify upload preflight", async () => {
   let current = { ...quotas }; const saved: SystemQuotaSettings[] = [];
@@ -391,25 +412,46 @@ test("install-source presets follow the interface language instead of component 
   } finally { setLanguage("zh-CN"); }
 });
 
-test("the built-in proxy route shows a localized name without rewriting stored names", async () => {
-  const settings = proxy(); const client = proxyClient(settings);
+test("the seeded proxy route is localized only while its stored name and kind still match", async () => {
   const proxies = () => TEXT.settings.system.proxies;
-  const chinese = await mount(<ProxySettings client={client} onConfirm={noConfirm} />);
   try {
-    assert.deepEqual(optionLabels(chinese, proxies().default), [proxies().none, "环境变量", "Custom · 自定义 URL"]);
-    assert.ok(rowTitles(chinese).includes("环境变量"), "the built-in row title is localized");
-    assert.ok(rowTitles(chinese).includes("Custom"), "a user-editable name stays untouched");
-    assert.ok(!markup(chinese).includes(settings.servers[0]?.name ?? "missing"), "the stored built-in name is not rendered in Chinese");
-    assert.equal(writes(client).length, 0, "displaying a name must not rewrite the record");
-  } finally { await close(chinese); }
-  setLanguage("en");
-  try {
-    const english = await mount(<ProxySettings client={client} onConfirm={noConfirm} />);
-    try {
-      assert.deepEqual(optionLabels(english, proxies().default), [proxies().none, "Environment variables", "Custom · Custom URL"]);
-      assert.ok(rowTitles(english).includes("Environment variables"));
-      assert.ok(rowTitles(english).includes("Custom"));
-    } finally { await close(english); }
+    const seededZh = await proxyLabels(proxy());
+    assert.deepEqual(seededZh.labels, [proxies().none, "环境变量", `Custom · ${proxies().kindCustom}`]);
+    assert.ok(seededZh.titles.includes("环境变量"), "the untouched seed shows the localized name");
+    assert.ok(!seededZh.titles.includes("Environment variables"), "the seeded English name is not rendered in Chinese");
+    assert.ok(seededZh.titles.includes("Custom"), "another record keeps its editable name");
+    assert.equal(seededZh.writes, 0, "displaying a name must not rewrite the record");
+
+    const renamedZh = await proxyLabels(proxyVariant("公司代理", "environment"));
+    assert.deepEqual(renamedZh.labels, [proxies().none, `公司代理 · ${proxies().kindEnvironment}`, `Custom · ${proxies().kindCustom}`]);
+    assert.ok(renamedZh.titles.includes("公司代理"), "a renamed built-in keeps its stored name");
+    assert.ok(!renamedZh.titles.includes("环境变量"), "a renamed built-in is never overridden by the display default");
+    assert.equal(renamedZh.writes, 0);
+
+    const kindZh = await proxyLabels(proxyVariant("Environment variables", "system"));
+    assert.deepEqual(kindZh.labels, [proxies().none, `Environment variables · ${proxies().kindSystem}`, `Custom · ${proxies().kindCustom}`]);
+    assert.ok(kindZh.titles.includes("Environment variables"), "a changed kind keeps the stored name");
+    assert.equal(kindZh.writes, 0);
+
+    const namedLikeKind = proxy();
+    const custom = namedLikeKind.servers[1]; assert.ok(custom);
+    namedLikeKind.servers[1] = { ...custom, kind: "environment", name: "环境变量" };
+    const userNamedZh = await proxyLabels(namedLikeKind);
+    assert.ok(userNamedZh.labels.includes("环境变量 · 环境变量"), "a user-created route keeps its kind caption");
+
+    setLanguage("en");
+    const seededEn = await proxyLabels(proxy());
+    assert.deepEqual(seededEn.labels, [proxies().none, "Environment variables", `Custom · ${proxies().kindCustom}`]);
+    assert.ok(seededEn.titles.includes("Environment variables"));
+    assert.equal(seededEn.writes, 0);
+
+    const renamedEn = await proxyLabels(proxyVariant("Corp proxy", "environment"));
+    assert.deepEqual(renamedEn.labels, [proxies().none, `Corp proxy · ${proxies().kindEnvironment}`, `Custom · ${proxies().kindCustom}`]);
+    assert.ok(renamedEn.titles.includes("Corp proxy"));
+
+    const kindEn = await proxyLabels(proxyVariant("Environment variables", "system"));
+    assert.deepEqual(kindEn.labels, [proxies().none, `Environment variables · ${proxies().kindSystem}`, `Custom · ${proxies().kindCustom}`]);
+    assert.ok(kindEn.titles.includes("Environment variables"));
   } finally { setLanguage("zh-CN"); }
 });
 

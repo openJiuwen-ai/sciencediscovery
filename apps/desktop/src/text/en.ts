@@ -2051,6 +2051,8 @@ export const EN: Text = {
         kindCustom: "Custom URL",
         kindEnvironment: "Environment variables",
         kindSystem: "System settings",
+        // Same words as kindEnvironment on purpose: serverLabel drops the repeated
+        // "name · kind" caption only while these two strings agree.
         environmentName: "Environment variables",
         url: "Proxy URL",
         urlHint: "For example http://proxy.example.test:8080",
