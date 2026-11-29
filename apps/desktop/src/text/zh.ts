@@ -707,6 +707,8 @@ export const ZH = {
     interrupted: "已中断",
     truncatedThinking: "思考过程较长，这里是其中一部分。",
     truncatedBody: "内容较长，这里是其中一部分。",
+    /** #1583: a tool-using turn stopped on a promise and was continued once. */
+    autoContinued: "检测到本轮未继续执行，已自动继续一次",
     droppedEvents: (count: number) => `有 ${count} 条更早的事件未能重放，以下是可恢复的部分。`,
     unknownEvents: (count: number) => `有 ${count} 个本版本不认识的事件被跳过。`,
     /** 运行中发来的、读不出来的更新：运行本身继续了，但这一轮可能缺一段。

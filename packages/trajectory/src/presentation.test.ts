@@ -4,7 +4,7 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 
-import { contentSections, internalEntry, recordGroups, timelineEnd, timelineRows, timelineScale, visibleKinds } from "./presentation.js";
+import { contentSections, entryTitle, internalEntry, recordGroups, timelineEnd, timelineRows, timelineScale, visibleKinds } from "./presentation.js";
 import type { TrajectoryEntry, TrajectoryIndex, TrajectoryKind } from "./index.js";
 
 const entry = (values: Partial<TrajectoryEntry> = {}): TrajectoryEntry => ({ id: "e", agentId: "main:s", kind: "lifecycle", label: "event", timestamp: null, ...values });
@@ -22,6 +22,13 @@ test("hide every lifecycle and state category, but retain model and tool evidenc
       assert.equal(internalEntry(entry({ agentId, kind, status: "failed" })), false);
     }
   }
+});
+
+test("a preamble continuation is titled as itself, not as a context overflow", () => {
+  const continuation = entry({ eventType: "preamble_continuation" });
+  assert.equal(entryTitle(continuation, true), "自动继续一次");
+  assert.equal(entryTitle(continuation, false), "Automatic turn continuation");
+  assert.equal(entryTitle(entry({ eventType: "context_recovery" }), false), "Context overflow recovery");
 });
 
 test("main and child trajectories show final responses only, keeping thinking", () => {

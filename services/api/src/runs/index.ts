@@ -2535,6 +2535,9 @@ async function executeAgentRun(
       });
     }
     if (event.type === "turn_truncated") turnTruncated = true;
+    if (event.type === "turn_continued") {
+      void publish({ type: "turn.continued", ...(event.stalled ? { stalled: true } : {}) });
+    }
     if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta") {
       assistantText += event.assistantMessageEvent.delta;
       void publish({

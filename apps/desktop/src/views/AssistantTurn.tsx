@@ -694,6 +694,12 @@ export const AssistantTurns = memo(function AssistantTurns({
     sessionId,
   };
   const pending = pendingPermissions(run.permissions);
+  // A continuation that actually happened is one visible line, deliberately
+  // outside the fold: folding it with the tools would hide both the extra cost
+  // and the fact that the first turn produced no result (#1583).
+  const continued = run.continuedTurns !== undefined && run.continuedTurns > 0
+    ? <div className="status-strip continuation-note" role="status">{TEXT.conversation.autoContinued}</div>
+    : null;
   // A run still going always shows its line, even before it has thought
   // anything: that line is what says the run exists.
   const fold = live || hasMiddleContent(run, shown);
@@ -705,6 +711,7 @@ export const AssistantTurns = memo(function AssistantTurns({
   if (!fold && shown === undefined && !showFinal) {
     return (
       <>
+        {continued}
         <RunStatusLine run={run} />
         {!live && usage ? <div className="answer-tools">{usage}</div> : null}
         {run.terminal ? (
@@ -746,6 +753,7 @@ export const AssistantTurns = memo(function AssistantTurns({
               </div>
             </details>
           ) : null}
+          {continued}
           {shown === undefined ? null : (
             <AnswerBlock
               actions={!live}

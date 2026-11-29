@@ -244,6 +244,14 @@ export function reduceRunStream(
     case "run.history.truncated":
       return { ...advanced, droppedEvents: advanced.droppedEvents + event.droppedEvents };
 
+    case "turn.continued": {
+      // The first event is the continuation itself; a later one carrying
+      // `stalled` only records that its one extra invocation also stopped on a
+      // preamble. It must not draw a second line.
+      if (event.stalled) return { ...advanced, continuationStalled: true };
+      return { ...advanced, continuedTurns: (advanced.continuedTurns ?? 0) + 1 };
+    }
+
     case "evolve_run.created":
       // The transcript draws nothing here, but the run cards at its foot do,
       // and the list is not polled until something is running. Counting the
