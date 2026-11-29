@@ -92,6 +92,10 @@ test("a session's evolve runs travel with their event log and come back under th
   assert.equal(back?.createdAt, "2026-08-19T00:00:03.000Z", "the run keeps its own timestamp, not the import time");
   assert.equal((await target.readEvents("run-1")).length, 1, "the search tree survives the trip");
   assert.equal(back?.goal.statement, run.goal.statement);
+  // The copy records where it came from, even though its id happened to be free
+  // here: it is still a record of the package, not a search this installation ran.
+  assert.equal(back?.sourceRunId, "run-1");
+  assert.equal(back?.origin, "snapshot");
 });
 
 test("a run that was still executing at export time is restored as stopped", async (context) => {
@@ -130,6 +134,11 @@ test("repeated imports preserve separate session runs and their events", async (
   assert.equal((await target.readRun(secondId))?.sessionId, "second");
   assert.deepEqual(await target.readEvents(secondId), packed.runs[0]!.events);
   assert.equal((await target.readRun("run-1"))?.sessionId, "first", "the first import keeps its run");
+  // Both copies point at the run the package carried, not at each other: a third
+  // import of the same package is still one provenance, two rows.
+  assert.equal((await target.readRun("run-1"))?.sourceRunId, "run-1");
+  assert.equal((await target.readRun(secondId))?.sourceRunId, "run-1");
+  assert.equal((await target.readRun(secondId))?.origin, "snapshot");
 });
 
 test("a malformed evolve record degrades to an omission instead of failing the import", async (context) => {

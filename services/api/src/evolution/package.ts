@@ -187,6 +187,11 @@ export async function restoreEvolveRuns(
         ...(startedAt ? { startedAt } : {}),
         ...(finishedAt ? { finishedAt } : {}),
         ...(error ? { error } : {}),
+        // The package's own id names what this row is a copy of, whether or not the
+        // id was free here: an imported run never ran in this installation, and the
+        // cross-Session views must not read it as one of this installation's runs.
+        sourceRunId: id,
+        origin: "snapshot",
         status: isEvolveRunActive(status) ? "stopped" : status,
         tokens: Number.isInteger(run?.tokens) ? Number(run?.tokens) : 0,
       });
