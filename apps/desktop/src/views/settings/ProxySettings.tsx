@@ -31,6 +31,24 @@ function kindLabel(kind: ProxyServer["kind"]) {
   return kind === "custom_url" ? text.kindCustom : kind === "environment" ? text.kindEnvironment : text.kindSystem;
 }
 
+/** The seeded route that reads the desktop process's proxy environment
+ *  variables. Its stored name is editable data, so only the display of this
+ *  fixed id is localized and nothing is written back to the record. Mirrors
+ *  ENVIRONMENT_PROXY_SERVER_ID in services/api/src/store/catalog.ts. */
+const ENVIRONMENT_PROXY_SERVER_ID = "environment";
+
+function serverName(server: ProxyServer, text: typeof TEXT.settings.system.proxies): string {
+  return server.id === ENVIRONMENT_PROXY_SERVER_ID ? text.environmentName : server.name;
+}
+
+/** `name · kind`, except where the built-in route's localized name already is
+ *  its kind and the caption would repeat the same words. */
+function serverLabel(server: ProxyServer, text: typeof TEXT.settings.system.proxies): string {
+  const name = serverName(server, text);
+  const kind = kindLabel(server.kind);
+  return name === kind ? name : `${name} · ${kind}`;
+}
+
 function PolicySelect({ settings, value, disabled, label, inherit = true, onChange }: {
   settings: ProxySettingsDetails; value: ProxyPolicy; disabled: boolean; label: string; inherit?: boolean;
   onChange: (policy: ProxyPolicy) => void;
@@ -39,7 +57,7 @@ function PolicySelect({ settings, value, disabled, label, inherit = true, onChan
   const options: { value: ProxyPolicy; label: string }[] = [
     ...(inherit ? [{ value: "inherit" as const, label: text.inherit }] : []),
     { value: "none", label: text.none },
-    ...settings.servers.map(server => ({ value: `proxy:${server.id}` as const, label: `${server.name} · ${kindLabel(server.kind)}` })),
+    ...settings.servers.map(server => ({ value: `proxy:${server.id}` as const, label: serverLabel(server, text) })),
   ];
   return <Select label={label} value={value} disabled={disabled} options={options}
     onChange={next => { const option = options.find(item => item.value === next); if (option) onChange(option.value); }} />;
@@ -94,12 +112,16 @@ export function ProxySettings({ client, onConfirm }: { client: ApiClient; onConf
       <Group heading={text.serversHeading} actions={
         <button className="secondary-button" type="button" disabled={disabled} onClick={() => setEditing({})}>{text.add}</button>
       }>
-        {!settings.servers.length ? <p className="settings-empty">{text.empty}</p> : settings.servers.map(server => <Row key={server.id} title={server.name} hint={kindLabel(server.kind)}>
-          <div className="row-inline-control"><button className="secondary-button" type="button" disabled={disabled} onClick={() => setEditing({ server })}>{common.edit}</button>
-            <button className="danger-button" type="button" disabled={disabled} aria-label={`${server.name} · ${common.remove}`}
-              onClick={() => onConfirm({ title: text.deleteTitle(server.name), body: extra.deleteBody, eyebrow: text.serversHeading, accept: common.remove,
-                onAccept: async () => { await run(() => deleteProxyServer(client, server.id)); } })}>{common.remove}</button></div>
-        </Row>)}
+        {!settings.servers.length ? <p className="settings-empty">{text.empty}</p> : settings.servers.map(server => {
+          const name = serverName(server, text);
+          const kind = kindLabel(server.kind);
+          return <Row key={server.id} title={name} hint={name === kind ? undefined : kind}>
+            <div className="row-inline-control"><button className="secondary-button" type="button" disabled={disabled} onClick={() => setEditing({ server })}>{common.edit}</button>
+              <button className="danger-button" type="button" disabled={disabled} aria-label={`${name} · ${common.remove}`}
+                onClick={() => onConfirm({ title: text.deleteTitle(name), body: extra.deleteBody, eyebrow: text.serversHeading, accept: common.remove,
+                  onAccept: async () => { await run(() => deleteProxyServer(client, server.id)); } })}>{common.remove}</button></div>
+          </Row>;
+        })}
       </Group>
       <WriteStatus state={write} />
       <ProxyModules key={settings.servers.map(server => server.id).join(":")} client={client} settings={settings} />

@@ -20,7 +20,7 @@ import { ApiClient } from "../src/api/client.js";
 import { runnerEnvironmentApi } from "../src/api/settings.js";
 import type { Environment, ProxySettingsDetails, ScientificEnvironmentSetup, SystemQuotaSettings, RunnerTarget, UpdateWebSettingsRequest, WebSettingsDetails } from "../src/api/types.js";
 import type { ConfirmRequest } from "../src/app/use-workspace.js";
-import { TEXT } from "../src/text.js";
+import { setLanguage, TEXT } from "../src/text.js";
 import { QuotaSettings } from "../src/views/settings/QuotaSettings.js";
 import { WebSearchSettings } from "../src/views/settings/WebSearchSettings.js";
 import { EnvironmentSources, RunnerEnvironmentPane } from "../src/views/settings/EnvironmentSettings.js";
@@ -29,7 +29,7 @@ import { ProxySettings } from "../src/views/settings/ProxySettings.js";
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from "./support/dom-renderer.js";
 
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
-Object.defineProperty(globalThis, "document", { configurable: true, writable: true, value: { addEventListener() {}, removeEventListener() {} } });
+Object.defineProperty(globalThis, "document", { configurable: true, writable: true, value: { addEventListener() {}, documentElement: { lang: "" }, removeEventListener() {} } });
 Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, writable: true, value: true });
 
 type Call = { path: string; method: string; body: unknown };
@@ -58,6 +58,13 @@ async function mount(element: React.ReactElement): Promise<ReactTestRenderer> {
   await act(async () => { view = create(element); }); assert.ok(view); return view;
 }
 async function close(view: ReactTestRenderer) { await act(async () => view.unmount()); }
+/** The visible option texts of one select, in rendered order. */
+function optionLabels(view: ReactTestRenderer, label: string) {
+  return view.root.findByProps({ "aria-label": label }).findAllByType("option").map(node => node.children.join(""));
+}
+function rowTitles(view: ReactTestRenderer) {
+  return view.root.findAllByType("strong").map(node => node.children.join(""));
+}
 const quotas: SystemQuotaSettings = { maxConcurrentSubagents: 4, runnerMaxOutputBytes: 1024 ** 3, runnerMaxWorkspaceBytes: 10 * 1024 ** 3, uploadMaxFileBytes: 1024 ** 3, uploadMaxRequestBytes: 10 * 1024 ** 3 };
 function web(): WebSettingsDetails { return {
   backend: "jiuwenswarm", deepseekEnabled: false, fetchProvider: "jina", searchCacheTtlSeconds: 789, fetchCacheTtlSeconds: 456,
@@ -80,7 +87,7 @@ function runner(id: string, name = id, connected = true): RunnerTarget {
 }
 const environment = (name: string): Environment => ({ id: name, name, kind: "task", language: "python", currentRevisionId: "rev", createdAt: "", updatedAt: "" });
 function proxy(): ProxySettingsDetails { return { defaultPolicy: "none", noProxy: "localhost", servers: [
-  { id: "env", kind: "environment", name: "Environment", hasUrl: false, createdAt: "", updatedAt: "" },
+  { id: "environment", kind: "environment", name: "Environment variables", hasUrl: false, createdAt: "", updatedAt: "" },
   { id: "custom", kind: "custom_url", name: "Custom", hasUrl: true, url: `http://user:${randomUUID()}@proxy.example.test:8080`, createdAt: "", updatedAt: "" },
 ] }; }
 function proxyClient(settings = proxy()) { return new Client(call => {
@@ -251,8 +258,8 @@ test("proxy defaults preserve bypass settings and Swarm has no misleading Web pr
   try {
     assert.ok(markup(view).includes(TEXT.settings.system.migrated.proxy.swarmNote));
     assert.equal(view.root.findAllByProps({ "aria-label": TEXT.settings.system.migrated.proxy.web }).length, 0);
-    await act(async () => { handler(view.root.findByProps({ "aria-label": TEXT.settings.system.proxies.default }), "onChange", { target: { value: "proxy:env" } }); });
-    assert.deepEqual(writes(client)[0]?.body, { defaultPolicy: "proxy:env" });
+    await act(async () => { handler(view.root.findByProps({ "aria-label": TEXT.settings.system.proxies.default }), "onChange", { target: { value: "proxy:environment" } }); });
+    assert.deepEqual(writes(client)[0]?.body, { defaultPolicy: "proxy:environment" });
   } finally { await close(view); }
 });
 
@@ -295,8 +302,8 @@ test("MCP proxy overrides deduplicate server IDs and preserve other policies", a
   try {
     const selectors = view.root.findAllByType("select").filter(node => String(node.props["aria-label"]).startsWith(TEXT.settings.system.migrated.proxy.mcp));
     assert.equal(selectors.length, 1); const selector = selectors[0]; assert.ok(selector);
-    await act(async () => { handler(selector, "onChange", { target: { value: "proxy:env" } }); });
-    assert.deepEqual(writes(client)[0]?.body, { policies: { other: "none", shared: "proxy:env" } });
+    await act(async () => { handler(selector, "onChange", { target: { value: "proxy:environment" } }); });
+    assert.deepEqual(writes(client)[0]?.body, { policies: { other: "none", shared: "proxy:environment" } });
   } finally { await close(view); }
 });
 
@@ -364,6 +371,46 @@ test("package source selections save quietly, reject unsupported presets and rep
     await act(async () => { handler(view.root.findByProps({ "aria-label": text.conda }), "onChange", { target: { value: "ustc" } }); });
     assert.match(markup(view), /package source write refused/);
   } finally { await close(view); }
+});
+
+test("install-source presets follow the interface language instead of component literals", async () => {
+  const client = new Client(() => ({ condaSource: "tsinghua", pipSource: "upstream" }));
+  const sources = () => TEXT.settings.system.migrated.environments;
+  const chinese = await mount(<EnvironmentSources client={client} />);
+  try {
+    assert.deepEqual(optionLabels(chinese, sources().conda), ["官方源", "清华 TUNA", "中科大 USTC"]);
+    assert.deepEqual(optionLabels(chinese, sources().pip), ["官方源", "清华 TUNA", "中科大 USTC", "华为云"]);
+  } finally { await close(chinese); }
+  setLanguage("en");
+  try {
+    const english = await mount(<EnvironmentSources client={client} />);
+    try {
+      assert.deepEqual(optionLabels(english, sources().conda), ["Official upstream", "Tsinghua TUNA", "USTC"]);
+      assert.deepEqual(optionLabels(english, sources().pip), ["Official upstream", "Tsinghua TUNA", "USTC", "Huawei Cloud"]);
+    } finally { await close(english); }
+  } finally { setLanguage("zh-CN"); }
+});
+
+test("the built-in proxy route shows a localized name without rewriting stored names", async () => {
+  const settings = proxy(); const client = proxyClient(settings);
+  const proxies = () => TEXT.settings.system.proxies;
+  const chinese = await mount(<ProxySettings client={client} onConfirm={noConfirm} />);
+  try {
+    assert.deepEqual(optionLabels(chinese, proxies().default), [proxies().none, "环境变量", "Custom · 自定义 URL"]);
+    assert.ok(rowTitles(chinese).includes("环境变量"), "the built-in row title is localized");
+    assert.ok(rowTitles(chinese).includes("Custom"), "a user-editable name stays untouched");
+    assert.ok(!markup(chinese).includes(settings.servers[0]?.name ?? "missing"), "the stored built-in name is not rendered in Chinese");
+    assert.equal(writes(client).length, 0, "displaying a name must not rewrite the record");
+  } finally { await close(chinese); }
+  setLanguage("en");
+  try {
+    const english = await mount(<ProxySettings client={client} onConfirm={noConfirm} />);
+    try {
+      assert.deepEqual(optionLabels(english, proxies().default), [proxies().none, "Environment variables", "Custom · Custom URL"]);
+      assert.ok(rowTitles(english).includes("Environment variables"));
+      assert.ok(rowTitles(english).includes("Custom"));
+    } finally { await close(english); }
+  } finally { setLanguage("zh-CN"); }
 });
 
 test("proxy connectivity uses the selected route and bypass list without reporting a settings save", async () => {
