@@ -14,6 +14,7 @@ import type { IdeaTreeGraph, IdeaTreeNode } from "@sciencediscovery/schema";
 
 import { LocaleProvider } from "../src/i18n/index.js";
 import {
+  centerIdeaTreeViewport,
   chooseIdeaTreeOrientation,
   fitIdeaTreeViewport,
   IDEA_TREE_STATUS_COLORS,
@@ -158,6 +159,62 @@ test("Idea Tree fit centres the tree inside the canvas", () => {
   assert.ok(Math.abs(view.y + centreY * view.zoom - size.height / 2) < 1e-6);
   assert.ok((Math.max(...xs) - Math.min(...xs)) * view.zoom <= size.width);
   assert.ok((Math.max(...ys) - Math.min(...ys)) * view.zoom <= size.height);
+});
+
+test("Idea Tree centring puts the layout centre at the canvas centre for a zoom", () => {
+  const positions = new Map([["a", { x: 10, y: 20 }], ["b", { x: 110, y: 70 }]]);
+  const size = { height: 400, width: 600 };
+  const view = centerIdeaTreeViewport(positions, size, 2);
+  assert.equal(view.zoom, 2);
+  assert.ok(Math.abs(view.x + 60 * 2 - size.width / 2) < 1e-6, `x ${view.x}`);
+  assert.ok(Math.abs(view.y + 45 * 2 - size.height / 2) < 1e-6, `y ${view.y}`);
+});
+
+test("Idea Tree re-centres on a flipped layout at the reader's zoom", async () => {
+  // Same tree, same size, only the layout direction differs: the canvas must keep
+  // the zoom and centre the new layout, not keep the old viewport (which left the
+  // drawing off-screen, #1563 F3).
+  const wide = {
+    ...graph,
+    edges: [
+      { ordinal: 0, source: "ROOT", target: "1", type: "child" as const },
+      { ordinal: 0, source: "ROOT", target: "2", type: "child" as const },
+      { ordinal: 1, source: "2", target: "2.1", type: "child" as const },
+      { ordinal: 2, source: "2", target: "2.2", type: "child" as const },
+      { ordinal: 3, source: "2", target: "2.3", type: "child" as const },
+      { ordinal: 4, source: "2", target: "2.4", type: "child" as const },
+    ],
+    nodes: [
+      graph.nodes[0]!,
+      node("1", 1, "ROOT", []),
+      node("2", 1, "ROOT", ["2.1", "2.2", "2.3", "2.4"]),
+      node("2.1", 2, "2", []),
+      node("2.2", 2, "2", []),
+      node("2.3", 2, "2", []),
+      node("2.4", 2, "2", []),
+    ],
+  };
+  const size = { height: 640, width: 900 };
+  assert.equal(chooseIdeaTreeOrientation(graph, size), "top-down", "the fixture starts top-down");
+  assert.equal(chooseIdeaTreeOrientation(wide, size), "left-right", "the flipped fixture is left-right");
+
+  const canvas = (value: IdeaTreeGraph) => createElement(LocaleProvider, { initialLocale: "en" as const },
+    createElement(IdeaTreeCanvas, { graph: value, onSelect: () => undefined }));
+  const transformOf = (renderer: ReactTestRenderer) => renderer.root
+    .findAll((entry) => entry.type === "g" && typeof entry.props.transform === "string" && entry.props.transform.includes("scale("))[0]!
+    .props.transform as string;
+  let renderer!: ReactTestRenderer;
+  await act(async () => { renderer = create(canvas(graph)); });
+  await act(async () => {
+    renderer.root.findAll((entry) => entry.type === "button" && entry.props["aria-label"] === "Zoom in")[0]!.props.onClick();
+  });
+  const zoomed = transformOf(renderer);
+  const zoom = Number(/scale\(([0-9.]+)\)/u.exec(zoomed)![1]!);
+
+  await act(async () => { renderer.update(canvas(wide)); });
+  const expected = centerIdeaTreeViewport(layoutIdeaTree(wide, "left-right"), size, zoom);
+  const actual = transformOf(renderer);
+  assert.equal(actual, `translate(${expected.x} ${expected.y}) scale(${expected.zoom})`);
 });
 
 test("Idea Tree keeps the reader's zoom when new data arrives", async () => {
