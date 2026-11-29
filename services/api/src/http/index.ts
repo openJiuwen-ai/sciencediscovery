@@ -1617,7 +1617,8 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
             // #1539 A1: `records.json` is the entry the importer reads whole. Refusing the
             // same quantity here keeps the exporter from writing a package this build
             // cannot import; `allowOverCap` covers the archive cap only, never this bound.
-            const metadataRefusal = researchPackageMetadataRefusal(sized.recordsBytes ?? 0);
+            const metadataRefusal = researchPackageMetadataRefusal(sized.recordsBytes ?? 0,
+              body.level === "complete" && body.includeFullTrajectory === true);
             if (metadataRefusal) return sendError(response, metadataRefusal.status, metadataRefusal.message, metadataRefusal.code);
             try {
               assertResearchPackageExportCapacity(await measurePackageCapacity(store.dataDir), sized.archiveBytes ?? 0);
@@ -1736,7 +1737,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
             // #1539 A1: `records.json` is the entry the importer reads whole. Refusing the
             // same quantity here keeps the exporter from writing a package this build
             // cannot import; `allowOverCap` covers the archive cap only, never this bound.
-            const metadataRefusal = researchPackageMetadataRefusal(sized.recordsBytes ?? 0);
+            const metadataRefusal = researchPackageMetadataRefusal(sized.recordsBytes ?? 0, includeFullTrajectory);
             if (metadataRefusal) return sendError(response, metadataRefusal.status, metadataRefusal.message, metadataRefusal.code);
             // The archive streams straight into the response: with the 5 GiB default the old
             // path held payload + tar + gzip and then copied the archive again for the body,
