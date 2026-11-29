@@ -456,6 +456,31 @@ export interface SkillLibraryVersionSkill {
   version: string;
 }
 
+/** One immutable file in a published library version's skill package. */
+export interface SkillLibraryVersionSkillFile {
+  hash: string;
+  path: string;
+  size: number;
+}
+
+/** A published version's skill package, resolved from the hash recorded in that version. */
+export interface SkillLibraryVersionSkillPackage {
+  files: SkillLibraryVersionSkillFile[];
+  libraryId: string;
+  skill: SkillLibraryVersionSkill;
+  versionContentHash: string;
+  versionId: string;
+}
+
+/** One readable file from a published version's skill package. */
+export interface SkillLibraryVersionSkillFileContent {
+  content: string;
+  encoding: "base64" | "utf8";
+  hash: string;
+  path: string;
+  size: number;
+}
+
 export interface SkillLibraryVersion {
   author: {
     id?: string;

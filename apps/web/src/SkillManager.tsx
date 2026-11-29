@@ -22,6 +22,7 @@ import type {
   SkillLibraryDiff,
   SkillLibraryUpdateProposal,
   SkillLibraryVersion,
+  SkillLibraryVersionSkillFileContent,
   SkillDescriptor,
   SkillReviewDraftSummary,
 } from "@sciencediscovery/schema";
@@ -649,13 +650,22 @@ function SkillLibraryManager({
   const [status, setStatus] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [selectedProposalIds, setSelectedProposalIds] = useState<Set<string>>(() => new Set());
+  const [sourceSkillId, setSourceSkillId] = useState<string>();
+  const [sourceFile, setSourceFile] = useState<SkillLibraryVersionSkillFileContent>();
+  const [sourceFiles, setSourceFiles] = useState<string[]>([]);
+  const [sourceBusy, setSourceBusy] = useState(false);
 
   const selectedLibrary = libraries.find((library) => library.id === selectedId);
   const selectedVersion = versions.find((version) => version.id === selectedVersionId) ?? versions[versions.length - 1];
-  const selectedLibraryProposals = proposals.filter((proposal) => proposal.libraryId === selectedId && proposal.status === "pending");
-  const selectedPendingProposalIds = selectedLibraryProposals
+  const selectedLibraryProposals = proposals.filter((proposal) => proposal.libraryId === selectedId);
+  const selectedPendingProposals = selectedLibraryProposals.filter((proposal) => proposal.status === "pending");
+  const selectedPendingProposalIds = selectedPendingProposals
     .map((proposal) => proposal.id)
     .filter((proposalId) => selectedProposalIds.has(proposalId));
+  const publishedProposalCount = proposals.filter((proposal) => proposal.status === "published").length;
+  const proposalStatusLabel = (proposalStatus: SkillLibraryUpdateProposal["status"]): string =>
+    proposalStatus === "pending" ? t("skillLibrary.statusPending")
+      : proposalStatus === "published" ? t("skillLibrary.statusPublished") : t("skillLibrary.statusRejected");
 
   useEffect(() => {
     let active = true;
@@ -699,6 +709,14 @@ function SkillLibraryManager({
     });
     return () => { active = false; };
   }, [client, libraries, onError, selectedId]);
+
+  useEffect(() => {
+    // The source view belongs to one version: selecting another version must
+    // not keep showing bytes from the previous one.
+    setSourceSkillId(undefined);
+    setSourceFile(undefined);
+    setSourceFiles([]);
+  }, [selectedId, selectedVersionId]);
 
   async function refresh(selectId = selectedId): Promise<void> {
     const nextLibraries = await client.listSkillLibraries();
@@ -822,7 +840,9 @@ function SkillLibraryManager({
       if (result.result.conflicts.length) {
         setStatus(result.result.conflicts.map((conflict) => conflict.message).join(" "));
       } else {
-        setStatus(t("skillLibrary.proposalPublished", { proposal: proposalId.slice(0, 8), version: result.result.version?.id.slice(0, 8) ?? "" }));
+        setStatus(result.result.version
+          ? t("skillLibrary.proposalPublished", { proposal: proposalId.slice(0, 8), version: result.result.version.id.slice(0, 8) })
+          : t("skillLibrary.proposalAlreadyPublished", { proposal: proposalId.slice(0, 8), version: result.proposal.publishedVersionId?.slice(0, 8) ?? "" }));
         await refresh(result.proposal.libraryId);
       }
     } catch (reason) {
@@ -844,7 +864,9 @@ function SkillLibraryManager({
       if (result.result.conflicts.length) {
         setStatus(result.result.conflicts.map((conflict) => conflict.message).join(" "));
       } else {
-        setStatus(t("skillLibrary.proposalsPublished", { count: result.proposals.length, version: result.result.version?.id.slice(0, 8) ?? "" }));
+        setStatus(result.result.version
+          ? t("skillLibrary.proposalsPublished", { count: result.proposals.length, version: result.result.version.id.slice(0, 8) })
+          : t("skillLibrary.proposalsAlreadyPublished", { count: result.proposals.length }));
         setSelectedProposalIds(new Set());
         await refresh(result.proposals[0]?.libraryId);
       }
@@ -882,6 +904,38 @@ function SkillLibraryManager({
     }
   }
 
+  async function viewSkillSource(skillId: string): Promise<void> {
+    if (!selectedLibrary || !selectedVersion) return;
+    setSourceSkillId(skillId);
+    setSourceBusy(true);
+    setStatus(undefined);
+    try {
+      const skillPackage = await client.getSkillLibraryVersionSkill(selectedLibrary.id, selectedVersion.id, skillId);
+      setSourceFiles(skillPackage.files.map((file) => file.path));
+      setSourceFile(await client.getSkillLibraryVersionSkillFile(selectedLibrary.id, selectedVersion.id, skillId, "SKILL.md"));
+    } catch (reason) {
+      const message = reason instanceof Error ? reason.message : t("skillLibrary.error.loadSkillSource");
+      setStatus(message);
+      setSourceSkillId(undefined);
+      onError(reason instanceof Error ? reason : message);
+    } finally {
+      setSourceBusy(false);
+    }
+  }
+
+  function downloadSkillSource(): void {
+    if (!sourceFile || !sourceSkillId) return;
+    const bytes = sourceFile.encoding === "base64"
+      ? Uint8Array.from(atob(sourceFile.content), (character) => character.charCodeAt(0))
+      : sourceFile.content;
+    const url = URL.createObjectURL(new Blob([bytes], { type: "text/markdown;charset=utf-8" }));
+    const anchor = document.createElement("a");
+    anchor.download = `${sourceSkillId}-SKILL.md`;
+    anchor.href = url;
+    anchor.click();
+    URL.revokeObjectURL(url);
+  }
+
   return <div className="skill-library-manager">
     <section className="skill-manager-hero skill-library-hero">
       <div><span className="eyebrow">{t("skillLibrary.eyebrow")}</span><h3>{t("skillLibrary.title")}</h3></div>
@@ -891,6 +945,7 @@ function SkillLibraryManager({
           <span><strong>{libraries.length}</strong><small>{t("skillLibrary.statLibraries")}</small></span>
           <span><strong>{versions.length}</strong><small>{t("skillLibrary.statVersions")}</small></span>
           <span className={proposals.some((proposal) => proposal.status === "pending") ? "has-pending" : undefined}><strong>{proposals.filter((proposal) => proposal.status === "pending").length}</strong><small>{t("skillLibrary.statProposals")}</small></span>
+          <span><strong>{publishedProposalCount}</strong><small>{t("skillLibrary.statPublishedProposals")}</small></span>
         </div>
       </div>
     </section>
@@ -921,6 +976,21 @@ function SkillLibraryManager({
           <section className="skill-library-section">
             <h5>{t("skillLibrary.statVersions")}</h5>
             {versions.length ? <div className="skill-version-list">{versions.map((version) => <button className={version.id === selectedVersionId ? "active" : ""} key={version.id} onClick={() => setSelectedVersionId(version.id)} type="button"><strong>{version.id.slice(0, 8)}</strong><small>{t("skillLibrary.skillsAndHash", { count: version.skills.length, hash: version.contentHash.slice(0, 12) })}</small></button>)}</div> : <p className="skill-empty">{t("skillLibrary.noVersions")}</p>}
+            {selectedVersion ? <div className="skill-library-version-skills">
+              <div className="skill-library-version-skills-heading"><strong>{t("skillLibrary.versionSkillsHeading", { version: selectedVersion.id.slice(0, 8) })}</strong><small>{t("skillLibrary.versionSkillCount", { count: selectedVersion.skills.length })}</small></div>
+              {selectedVersion.skills.length ? <ul>{selectedVersion.skills.map((versionSkill) => <li key={versionSkill.id}>
+                <div><strong>{versionSkill.id}</strong><small>{versionSkill.description}</small></div>
+                <button aria-label={t("skillLibrary.viewSkillSourceAria", { id: versionSkill.id })} className="secondary-button" disabled={busy || sourceBusy} onClick={() => void viewSkillSource(versionSkill.id)} type="button">{sourceBusy && sourceSkillId === versionSkill.id ? t("common.loading") : t("skillLibrary.viewSkillSource")}</button>
+              </li>)}</ul> : <p className="skill-empty">{t("skillLibrary.versionNoSkills")}</p>}
+            </div> : null}
+            {sourceFile && sourceSkillId ? <div aria-label={t("skillLibrary.skillSourceAria", { id: sourceSkillId })} className="skill-library-source">
+              <header><strong>{sourceSkillId} · SKILL.md</strong><div>
+                <button className="secondary-button" disabled={sourceBusy} onClick={downloadSkillSource} type="button">{t("skillLibrary.downloadSkillSource")}</button>
+                <button className="secondary-button" onClick={() => { setSourceSkillId(undefined); setSourceFile(undefined); setSourceFiles([]); }} type="button">{t("skillLibrary.closeSkillSource")}</button>
+              </div></header>
+              {sourceFiles.length > 1 ? <p>{t("skillLibrary.skillPackageFiles", { count: sourceFiles.length })}: {sourceFiles.join(", ")}</p> : null}
+              <pre>{sourceFile.content}</pre>
+            </div> : null}
           </section>
           <form className="skill-library-section" onSubmit={(event) => void commitVersion(event)}>
             <h5>{t("skillLibrary.commitHeading")}</h5>
@@ -929,15 +999,17 @@ function SkillLibraryManager({
             <button className="primary-button" disabled={busy} type="submit">{dryRun ? t("skillLibrary.previewCommit") : t("skillLibrary.publishVersion")}</button>
           </form>
           <section className="skill-library-section">
-            <h5>{t("skillLibrary.pendingProposals")}</h5>
+            <h5>{t("skillLibrary.proposalsHeading")}</h5>
+            <p className="skill-library-proposals-summary">{t("skillLibrary.proposalsSummary", { pending: selectedPendingProposals.length, published: selectedLibraryProposals.filter((proposal) => proposal.status === "published").length, rejected: selectedLibraryProposals.filter((proposal) => proposal.status === "rejected").length })}</p>
             {selectedLibraryProposals.length ? <>
-              <div className="skill-library-proposal-toolbar">
-                <label className="skill-library-checkbox"><input checked={selectedPendingProposalIds.length === selectedLibraryProposals.length} onChange={(event) => setSelectedProposalIds(event.target.checked ? new Set(selectedLibraryProposals.map((proposal) => proposal.id)) : new Set())} type="checkbox" /><span>{t("skillLibrary.selectAll")}</span></label>
+              {selectedPendingProposals.length ? <div className="skill-library-proposal-toolbar">
+                <label className="skill-library-checkbox"><input checked={selectedPendingProposalIds.length === selectedPendingProposals.length} onChange={(event) => setSelectedProposalIds(event.target.checked ? new Set(selectedPendingProposals.map((proposal) => proposal.id)) : new Set())} type="checkbox" /><span>{t("skillLibrary.selectAll")}</span></label>
                 <button className="primary-button" disabled={busy || !selectedPendingProposalIds.length} onClick={() => void publishSelectedProposals()} type="button">{t("skillLibrary.publishSelected")}</button>
-              </div>
+              </div> : null}
               <div className="skill-version-list">
-              {selectedLibraryProposals.map((proposal) => <article className="skill-library-proposal" key={proposal.id}>
-                <header><label className="skill-library-checkbox"><input checked={selectedProposalIds.has(proposal.id)} onChange={(event) => toggleProposalSelection(proposal.id, event.target.checked)} type="checkbox" /><strong>{proposal.id.slice(0, 8)}</strong></label><small>{t("skillLibrary.proposalStatusChanges", { count: diffCount(proposal.result.diff), status: proposal.status })}</small></header>
+              {selectedLibraryProposals.map((proposal) => <article className={`skill-library-proposal ${proposal.status}`} key={proposal.id}>
+                <header><label className="skill-library-checkbox">{proposal.status === "pending" ? <input checked={selectedProposalIds.has(proposal.id)} onChange={(event) => toggleProposalSelection(proposal.id, event.target.checked)} type="checkbox" /> : null}<strong>{proposal.id.slice(0, 8)}</strong></label><small>{t("skillLibrary.proposalStatusChanges", { count: diffCount(proposal.result.diff), status: proposalStatusLabel(proposal.status) })}</small></header>
+                {proposal.status === "published" ? <button className="skill-library-proposal-version" disabled={!proposal.publishedVersionId} onClick={() => { if (proposal.publishedVersionId) setSelectedVersionId(proposal.publishedVersionId); }} type="button">{t("skillLibrary.proposalPublishedVersion", { version: proposal.publishedVersionId?.slice(0, 8) ?? "" })}</button> : null}
                 <p>{proposal.rationale}</p>
                 <div className="skill-library-diff" aria-label={t("skillLibrary.proposalDiffAria", { id: proposal.id })}>
                   {(["added", "modified", "deleted"] as const).map((kind) => <div key={kind}><strong>{kind}</strong>{proposal.result.diff[kind].length ? <ul>{proposal.result.diff[kind].map((entry) => <li key={`${proposal.id}-${kind}-${entry.skillId}`}>{entry.skillId}</li>)}</ul> : <p>{t("skillLibrary.none")}</p>}</div>)}
@@ -947,7 +1019,7 @@ function SkillLibraryManager({
                   <button className="primary-button" disabled={busy || Boolean(proposal.result.conflicts.length)} onClick={() => void publishProposal(proposal.id)} type="button">{t("skillLibrary.publish")}</button>
                 </div> : null}
               </article>)}
-            </div></> : <p className="skill-empty">{t("skillLibrary.noPendingProposals")}</p>}
+            </div></> : <p className="skill-empty">{t("skillLibrary.noProposals")}</p>}
           </section>
           <section className="skill-library-section">
             <h5>{t("skillLibrary.diffRollbackHeading")}</h5>

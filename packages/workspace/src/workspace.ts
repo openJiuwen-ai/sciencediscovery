@@ -2181,7 +2181,7 @@ export function createSkillTools(options: Pick<WorkspaceToolOptions, "skills" | 
       proposalIds: Type.Array(Type.String({ minLength: 1 }), { minItems: 1, maxItems: 50 }),
     });
     const publishSkillLibraryUpdate: AgentTool<typeof publishSkillLibraryUpdateParameters> = {
-      description: "Publish one or more pending Skill Library self-evolution proposals after user permission is granted. Multiple proposals must belong to the same writable library and are merged into one new library version.",
+      description: "Publish one or more Skill Library self-evolution proposals after user permission is granted. Multiple proposals must belong to the same writable library; every still-pending proposal is merged into one new immutable library version. Proposals that are already published are satisfied and report the version that already contains them, so retrying a lost response is safe; when every proposal is already published no new version is created. Rejected or unknown proposal ids are errors that name the id and its status. Returns the library version id for each proposal.",
       execute: async (toolCallId, params, signal) => {
         const result = await options.publishSkillLibraryUpdate!({ proposalIds: params.proposalIds }, signal, toolCallId);
         return {
@@ -2190,6 +2190,11 @@ export function createSkillTools(options: Pick<WorkspaceToolOptions, "skills" | 
             diagnostics: result.result.diagnostics,
             diff: result.result.diff,
             proposalIds: result.proposals.map((proposal) => proposal.id),
+            proposals: result.proposals.map((proposal) => ({
+              id: proposal.id,
+              publishedVersionId: proposal.publishedVersionId,
+              status: proposal.status,
+            })),
             publishedVersionId: result.result.version?.id,
           }, null, 2) }],
           details: result,

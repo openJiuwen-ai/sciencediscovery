@@ -305,7 +305,7 @@ import {
 } from "@sciencediscovery/specialist";
 import { SkillLibraryCatalog, SkillLibraryCatalogError } from "../skill-library-catalog.js";
 import { ModelCatalogStore } from "../model-catalog.js";
-import { handleSkillLibraryRequest } from "./skill-libraries.js";
+import { handleSkillLibraryRequest, skillLibraryErrorStatus } from "./skill-libraries.js";
 import {
   createEvidenceReferenceTracer,
   isReviewerReportCandidate,
@@ -5200,6 +5200,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       }
       const code = (error as NodeJS.ErrnoException).code;
       const message = error instanceof Error ? error.message : "Request failed";
+      const skillLibraryStatus = skillLibraryErrorStatus(error);
       // A `.sdresearch` upload the parser refused is the caller's file: the
       // status and the sentence the dialog shows follow that file, not the
       // generic 500 an unclassified fault gets (#1540).
@@ -5256,9 +5257,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       // A package the caller handed over is wrong, whatever wording the
       // validator chose: the code is the stable signal, not its prose.
       else if (code === "SKILL_VALIDATION") sendError(response, 400, message);
-      else if (code === "SKILL_LIBRARY_NOT_FOUND") sendError(response, 404, message);
-      else if (code === "SKILL_LIBRARY_CONFLICT") sendError(response, 409, message);
-      else if (code === "SKILL_LIBRARY_VALIDATION") sendError(response, 400, message);
+      else if (skillLibraryStatus !== undefined) sendError(response, skillLibraryStatus, message);
       else if (code === "INVALID_WEB_SETTINGS") sendError(response, 400, message);
       // `normalizeSandboxNetworkSettings` tags every rejection with this code,
       // so the status follows the code rather than the prose of a message a
