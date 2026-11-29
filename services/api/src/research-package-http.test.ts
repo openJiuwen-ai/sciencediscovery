@@ -1157,7 +1157,6 @@ test("an export whose records.json would exceed the importer's metadata bound is
   // blanket refusal of complete exports.
   sizedRecordsBytes = RESEARCH_PACKAGE_MAX_METADATA_BYTES;
   const accepted = await rawRequest(`${base}/exports`, { method: "POST", body: JSON.stringify(body) });
-  const accepted = await rawRequest(`${base}/exports`, { method: "POST", body: JSON.stringify(body) });
   assert.equal(accepted.status, 202);
 });
 
