@@ -18,7 +18,9 @@
 export const RESEARCH_PACKAGE_INVALID_CODE = "RESEARCH_PACKAGE_INVALID";
 export const RESEARCH_PACKAGE_TRUNCATED_CODE = "RESEARCH_PACKAGE_TRUNCATED";
 /** The archive itself is within its cap, but one entry inside it is not. */
-export const RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE = "RESEARCH_PACKAGE_TOO_LARGE";
+/** One condition, one code: "over the metadata bound" is not "over the archive cap",
+ *  and the two have different remedies. */
+export const RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE = "RESEARCH_PACKAGE_METADATA_TOO_LARGE";
 
 export interface ResearchPackageRefusal {
   status: 400 | 413;

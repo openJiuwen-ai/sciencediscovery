@@ -1270,7 +1270,9 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
         // The metadata half of the same selection (#1539). `records.json` is read
         // whole by the importer, so it is bounded separately from the archive: an
         // export over that bound would be a package this build cannot reopen.
-        recordsBytes: jsonByteLength(input.records),
+        // What the writer will actually serialise: the skeleton plus the trajectory
+        // details it inlines when the selection asks for them (#1539 review).
+        recordsBytes: jsonByteLength(input.records) + preview.additionalRecordBytes,
         files: sessionId ? (await (preview.workspaceListings
           ? previewWorkspaceListing(preview.workspaceListings, store, sessionId)
           : listWorkspaceFiles(store, sessionId, true))).map((file) => ({ ...file, selected: selectedPaths.has(file.path) })) : [],

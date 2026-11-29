@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import type { AddressInfo } from "node:net";
 import type { TestContext } from "node:test";
-import { RESEARCH_PACKAGE_MAX_BYTES, RESEARCH_PACKAGE_MAX_MAX_BYTES, RESEARCH_PACKAGE_MAX_METADATA_BYTES, createResearchPackage, importResearchPackage, estimateResearchPackageBytes, researchPackageArchiveBytes, sha256, type ResearchPackageExportProfile } from "@sciencediscovery/research-package";
+import { RESEARCH_PACKAGE_MAX_BYTES, RESEARCH_PACKAGE_MAX_MAX_BYTES, RESEARCH_PACKAGE_MAX_METADATA_BYTES, createResearchPackage, importResearchPackage, estimateResearchPackageBytes, researchPackageArchiveBytes, sha256, type ResearchPackageExportProfile, jsonByteLength } from "@sciencediscovery/research-package";
 import { createApiServer, closeApiServer } from "./http/index.js";
 import { IDEA_RESEARCH_EXPORT_OMISSION } from "./research-snapshots.js";
 import type { ApiServerDependencies } from "./http/index.js";
@@ -133,7 +133,7 @@ test("incremental previews match exported evidence and profile sizes", async (co
     const query = `sessionId=${target.firstSession.id}&level=${level}&includeFullTrajectory=${Number(trajectory)}&includeFullMemoryGraph=${Number(memory)}`;
     const base = `/api/projects/${target.id}/research-package`;
     const preview = await (await request(`${base}/preview?${query}`)).json() as {
-      estimatedBytes: number; maxBytes?: number; archiveBytes?: number; downloadBytes?: number };
+      estimatedBytes: number; maxBytes?: number; archiveBytes?: number; downloadBytes?: number; recordsBytes?: number };
     const download = await (await request(`${base}?${query}`)).arrayBuffer();
     const exported = importResearchPackage(new Uint8Array(download));
     const exportedInput = {
@@ -163,6 +163,11 @@ test("incremental previews match exported evidence and profile sizes", async (co
     assert.ok(preview.downloadBytes! > download.byteLength * 0.5
       && preview.downloadBytes! < download.byteLength * 2,
       `${query}: estimate ${preview.downloadBytes} actual ${download.byteLength} tar ${preview.archiveBytes}`);
+    // #1539 review: `records.json` is what the importer reads whole, and the preview
+    // has to report the bytes the writer actually serialises - skeleton plus the
+    // trajectory detail it inlines. Comparing against the exported package's own
+    // records is the assertion that fails when `additionalRecordBytes` is dropped.
+    assert.equal(preview.recordsBytes, jsonByteLength(exported.records), query);
     // A package this fixture just exported cannot be over its own cap: a mismatch
     // here would mean the dialog refuses work the server would happily do.
     assert.ok(preview.archiveBytes! <= preview.maxBytes!, query);
