@@ -13,9 +13,14 @@
 // limitations under the License.
 
 import assert from "node:assert/strict";
-import { test } from "node:test";
 
+import { createTest } from "../../../test/support/tagged/compat.mjs";
 import { isEvolveRunLive } from "./evolution.js";
+
+// Declared through the repository harness so the UT slice plans, audits and runs
+// this file: `category:ut` is what `nodeSourcesForCategories(["ut"])` selects, and
+// a direct `node:test` import is rejected by `test/support/tagged/audit-node.mjs`.
+const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 
 test("a run restored from a package is never a live search, whatever status it carries", () => {
   // A run this installation started is live while its status is not terminal.
