@@ -69,6 +69,7 @@
 | `run.completed` | 已持久化的消息优先于拼装的 delta；流式块被封口 |
 | `run.failed`、`run.cancelled` | 失败码与取消原因显示在 run 状态行 |
 | `run.history.truncated` | 提示更早的事件无法重放 |
+| `turn.continued` | 工具轮次停在开场白后自动继续一次时的一条可见提示；后续 `stalled` 记录不再增加第二行 |
 | `tool.started`、`tool.completed` | 「工具调用」卡片，按调用发生时所在的回答下标插进回答块之间 |
 | `permission.required`、`permission.resolved` | 带三个按钮的「需要权限」卡片，按 `request.id` 归并，因此重发来的快照不会把决定撤销掉 |
 | `artifact.*`、`plan.*`、`subagent.*`、`agent.*`、`session.updated` | 有意延后；单独计数，不计入「未知事件」 |

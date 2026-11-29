@@ -35,13 +35,14 @@ function turn(overrides: Partial<AssistantTurn> = {}): AssistantTurn {
   return { responses: [], subagents: [], thinking: "", thinkingTruncated: false, tools: [], turn: 1, ...overrides };
 }
 
-function render(run: Partial<RunStreamState>): string {
+function render(run: Partial<RunStreamState>, usage?: React.ReactNode): string {
   return renderToStaticMarkup(
     <AssistantTurns
       client={client}
       onDecide={() => Promise.resolve()}
       run={{ ...emptyRunStream(), modelName: "m", runId: "r1", ...run }}
       sessionId="s1"
+      usage={usage}
     />,
   );
 }
@@ -152,6 +153,44 @@ describe("a run folds into one line", () => {
     });
     assert.match(html, /用时 32 分 32 秒/);
     assert.doesNotMatch(html, /正在规划下一步/);
+  });
+
+  it("shows one continuation line outside the fold, with the combined turn footer", () => {
+    // #1583: the extra invocation is not a second turn, so the elapsed span and
+    // the usage figure describe both invocations together. The line itself must
+    // stay visible rather than disappear into the folded run.
+    const startedAt = Date.parse("2026-01-01T00:00:00.000Z");
+    const html = render({
+      continuedTurns: 1,
+      finishedAt: startedAt + 172_000,
+      startedAt,
+      terminal: true,
+      turns: [turn({
+        responses: [
+          { content: "Let me inspect it programmatically before computing anything.", responseId: "preamble", settled: true, truncated: false },
+          { content: "The revenue column totals 1,234,567.", responseId: "answer", settled: true, truncated: false },
+        ],
+        tools: [{ after: 0, id: "c1", trace: { id: "c1", name: "read_file", status: "completed" } }],
+        turn: 1,
+      })],
+    }, <span>用量 1,234 tok</span>);
+    const fold = html.indexOf('<details class="msg-collapse run-fold"');
+    const note = html.indexOf("检测到本轮未继续执行，已自动继续一次");
+    assert.equal(html.match(/检测到本轮未继续执行，已自动继续一次/gu)?.length, 1);
+    assert.ok(fold !== -1 && note > closesAt(html, fold), "the continuation line sits outside the fold");
+    assert.match(html, /用时 2 分 52 秒/u);
+    assert.match(html, /用量 1,234 tok/u);
+  });
+
+  it("draws no continuation line when the run did not continue, or for a stalled outcome", () => {
+    const base = {
+      finishedAt: 2,
+      startedAt: 1,
+      terminal: true,
+      turns: [turn({ responses: [{ content: "an answer", responseId: "a", settled: true, truncated: false }] })],
+    };
+    assert.doesNotMatch(render(base), /检测到本轮未继续执行/u);
+    assert.doesNotMatch(render({ ...base, continuationStalled: true }), /检测到本轮未继续执行/u);
   });
 
   it("falls back to the status word when the run has no measured span", () => {

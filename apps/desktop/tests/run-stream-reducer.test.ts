@@ -643,3 +643,25 @@ test("thinking paragraphs split into steps on a blank line only", () => {
   ]);
   assert.deepEqual(thinkingSteps("   "), []);
 });
+
+
+test("a preamble continuation is counted once, and its stalled outcome draws no second line", () => {
+  // The API sends one `turn.continued` when the extra invocation starts, and
+  // another with `stalled` when that invocation also stopped on a preamble.
+  // Only the first is a line in the transcript; the second is the record that
+  // the one continuation did not finish the task (#1583).
+  const state = fold([
+    { type: "turn.continued" } as RunStreamEvent,
+    { type: "turn.continued", stalled: true } as RunStreamEvent,
+    { type: "turn.continued", stalled: true } as RunStreamEvent,
+  ]);
+  assert.equal(state.continuedTurns, 1);
+  assert.equal(state.continuationStalled, true);
+  assert.equal(state.unknownEvents, 0);
+});
+
+test("a run without a continuation carries no continuation state", () => {
+  const state = fold([responseStarted("r1"), delta("an answer", "r1")]);
+  assert.equal(state.continuedTurns, 0);
+  assert.equal(state.continuationStalled, undefined);
+});

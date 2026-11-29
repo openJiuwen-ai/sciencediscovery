@@ -40,6 +40,7 @@ export {
   type ToolDispatcher,
   type TurnLifecycle,
 } from "./runtime.js";
+export { isPreambleWithoutAnswer } from "./preamble.js";
 export {
   DEFAULT_MAX_PARALLEL_TOOL_CALLS,
   resolveMaxParallelToolCalls,

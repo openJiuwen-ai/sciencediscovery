@@ -511,8 +511,14 @@ export interface AgentEventEvidence {
 export type RunStreamEvent = { evidence?: AgentEventEvidence } & (
   | { type: "mcp.readiness"; summary: string; agentId?: string }
   /** Evidence with no chat equivalent. Bodies remain in immutable CAS objects. */
-  | { type: "agent.record"; name: "context.captured" | "state.committed" | "model.completed" | "context_recovery";
+  | { type: "agent.record"; name: "context.captured" | "state.committed" | "model.completed" | "context_recovery" | "preamble_continuation";
       payloadRef?: { pool: "agent-state"; digest: `sha256:${string}`; size: number; mediaType: string } }
+  /**
+   * A tool-using turn stopped on a preamble and was continued once (#1583).
+   * The transcript draws one line for it; `stalled` means the continuation also
+   * stopped on a preamble and no further invocation followed.
+   */
+  | { type: "turn.continued"; stalled?: boolean }
   /**
    * One model turn's provider-reported usage, persisted as it arrives.
    *

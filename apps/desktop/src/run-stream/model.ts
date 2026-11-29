@@ -96,6 +96,12 @@ export interface PermissionEntry {
  */
 export interface RunStreamState {
   cancelledReason?: string;
+  /** The automatic preamble continuation also stopped on a preamble. Recorded
+   *  so a reader can tell the one continuation did not finish the task. */
+  continuationStalled?: boolean;
+  /** How many automatic preamble continuations this run performed (max 1).
+   *  The transcript draws one visible line when this is non-zero. */
+  continuedTurns?: number;
   /** Number of earlier events the server could not replay. Non-zero means the
    *  transcript below is genuinely incomplete and must say so. */
   droppedEvents: number;
@@ -173,6 +179,7 @@ export interface RunStreamState {
 
 export function emptyRunStream(): RunStreamState {
   return {
+    continuedTurns: 0,
     droppedEvents: 0,
     evolveRunsCreated: 0,
     ideaResearchesCreated: 0,

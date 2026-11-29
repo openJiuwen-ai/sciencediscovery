@@ -24,6 +24,7 @@ export interface RuntimeComposition<TMessage extends RuntimeMessage, TModelInput
   waitController: ExternalWaitController;
   turnLifecycle?: TurnLifecycle<TMessage, TModelInput, TUsage>;
   outputRecovery?: AgentLoopOptions<TMessage, TModelInput, TUsage>["outputRecovery"];
+  preambleRecovery?: AgentLoopOptions<TMessage, TModelInput, TUsage>["preambleRecovery"];
   suspendAfterTurn?: AgentLoopOptions<TMessage, TModelInput, TUsage>["suspendAfterTurn"];
   accumulateUsage?: AgentLoopOptions<TMessage, TModelInput, TUsage>["accumulateUsage"];
 }
@@ -40,6 +41,7 @@ export function composeRuntime<TMessage extends RuntimeMessage, TModelInput, TUs
     .withWaitController(composition.waitController)
     .withTurnLifecycle(composition.turnLifecycle)
     .withOutputRecovery(composition.outputRecovery)
+    .withPreambleRecovery(composition.preambleRecovery)
     .withSuspendAfterTurn(composition.suspendAfterTurn)
     .withAccumulateUsage(composition.accumulateUsage)
     .withMaxModelTurns(composition.maxModelTurns)

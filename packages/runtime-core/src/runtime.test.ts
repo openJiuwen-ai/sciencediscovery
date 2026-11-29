@@ -17,6 +17,7 @@ const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux",
 import assert from "node:assert/strict";
 
 
+import { isPreambleWithoutAnswer } from "./preamble.js";
 import { AgentLoop, ExternalWaitController, RuntimeBuilder, reduceRunState, type RunEvent, type RuntimeMessage } from "./runtime.js";
 
 interface Input { history: RuntimeMessage[] }
@@ -624,4 +625,243 @@ test("a recovery attempt settles even when it fails or is cancelled", async () =
     assert.notEqual(lifecycle[0]!.responseId, lifecycle[2]!.responseId);
     assert.equal(loop.snapshot().phase, cancel ? "cancelled" : "failed");
   }
+});
+
+
+/** The reported failing turn (#1583): two tool calls, then a promise of work. */
+const REPORTED_PREAMBLE = "I'll start by inspecting the workspace to see the uploaded file. "
+  + "The file is there, so the columns can be summed. "
+  + "Let me inspect it programmatically before computing anything.";
+
+/** The 2m52s control turn's exact text was not published in the report, so this
+ *  is a representative answer of that shape: it names the file it delivered and
+ *  states the computed result instead of promising one. */
+const CONTROL_DELIVERED_REPORT = "sales.csv 共 20 行 4 个数值列。各列的总和与均值已计算完成，结果如下："
+  + "\n- revenue: 总和 1,234,567，均值 61,728.35"
+  + "\n报告已写入 report.md（数据说明、统计结果、结论三节），分析脚本为 analysis.py。";
+
+test("the preamble predicate accepts the reported stop and rejects delivered answers", () => {
+  const fixtures: Array<{ expected: boolean; name: string; text: string }> = [
+    { expected: true, name: "reported failing turn", text: REPORTED_PREAMBLE },
+    { expected: true, name: "the literal reported excerpt with an ellipsis", text: "I'll start by inspecting the workspace to see the uploaded file. … Let me inspect it programmatically before computing anything." },
+    { expected: true, name: "an announced next step", text: "I'll start by inspecting the workspace." },
+    { expected: true, name: "a Chinese announced next step", text: "我先读取刚上传的 sales.csv，然后再计算每一列的总和。" },
+    { expected: true, name: "a multi-sentence Chinese preamble without spaces after 。", text: "sales.csv 在这个目录下。我来读取这个文件，然后计算每一列的总和与均值。" },
+    { expected: true, name: "a list marker before the intention", text: "- Let me inspect it programmatically before computing anything." },
+    { expected: true, name: "markdown emphasis around the intention", text: "**Let me inspect it programmatically before computing anything.**" },
+    { expected: true, name: "a Chinese list bullet with emphasis", text: "- **我来读取这个文件，然后计算每一列的总和与均值。**" },
+    { expected: false, name: "2m52s control answer that delivered report.md", text: CONTROL_DELIVERED_REPORT },
+    { expected: false, name: "prose answer that already delivered its result", text: "The file has 20 rows. The revenue column totals 1,234,567 and averages 61,728.35." },
+    { expected: false, name: "short factual answer", text: "There are 20 rows." },
+    { expected: false, name: "answer naming the produced file", text: "I saved the summary to report.md." },
+    { expected: false, name: "clarifying question", text: "Should I include the tax column?" },
+    { expected: false, name: "polite closing", text: "Let me know if you'd like the report expanded." },
+    { expected: false, name: "a decision already taken", text: "I will use another repair without changing settings." },
+    { expected: false, name: "a delivered result behind a list marker", text: "- I saved the summary to report.md." },
+    { expected: false, name: "a decimal is not a sentence boundary", text: "Version 3.14 is the answer." },
+    { expected: false, name: "empty text", text: "   " },
+  ];
+  for (const fixture of fixtures) {
+    assert.equal(isPreambleWithoutAnswer(fixture.text), fixture.expected, fixture.name);
+  }
+});
+
+test("a tool-using turn that stops on a preamble is continued once inside the same turn", async () => {
+  let calls = 0;
+  const events: RunEvent<{ tokens: number }>[] = [];
+  const recoveries: Array<{ attempt: number; reason: string }> = [];
+  const loop = new AgentLoop<RuntimeMessage, Input, { tokens: number }>({
+    accumulateUsage: (previous, next) => ({ tokens: (previous?.tokens ?? 0) + next.tokens }),
+    maxModelTurns: 2,
+    contextAssembler: {
+      async assemble({ history, recovery }) {
+        if (recovery) recoveries.push({ attempt: recovery.attempt, reason: recovery.reason });
+        return { history: [...history], modelInput: { history: [...history] } };
+      },
+    },
+    modelClient: {
+      async invoke() {
+        calls += 1;
+        if (calls === 1) {
+          return {
+            assistantMessage: { role: "assistant", content: "reading" },
+            toolCalls: [{ id: "read", name: "read_file", args: { path: "sales.csv" } }],
+            usage: { tokens: 3 },
+          };
+        }
+        if (calls === 2) {
+          return {
+            assistantMessage: { role: "assistant", content: REPORTED_PREAMBLE },
+            toolCalls: [],
+            usage: { tokens: 5 },
+          };
+        }
+        return {
+          assistantMessage: { role: "assistant", content: "The revenue column totals 1,234,567." },
+          toolCalls: [],
+          usage: { tokens: 7 },
+        };
+      },
+    },
+    toolDispatcher: {
+      async execute() {
+        return { content: "20 rows", isError: false, message: { role: "tool", content: "20 rows" } };
+      },
+    },
+    eventSink: (event) => events.push(event),
+    preambleRecovery: {
+      eligible: ({ turn, usedTool }) => usedTool
+        && isPreambleWithoutAnswer(String(turn.assistantMessage.content)),
+      feedback: () => ({ role: "user", content: "continue with the work, not the plan" }),
+    },
+  });
+  const result = await loop.run([{ role: "user", content: "sum the CSV and write report.md" }], new AbortController().signal, () => undefined);
+
+  assert.equal(calls, 3, "one tool turn, one preamble, one continuation");
+  assert.equal(result.turns, 2, "the continuation stays inside the second turn");
+  assert.deepEqual(result.usage, { tokens: 15 }, "both invocations count toward the run's usage");
+  assert.deepEqual(recoveries, [{ attempt: 1, reason: "preamble" }]);
+  assert.equal(events.filter((event) => event.type === "turn_start").length, 2,
+    "no extra turn_start is emitted for the continuation");
+  assert.equal(events.filter((event) => event.type === "completed")[0]?.preamblePersisted, undefined);
+  assert.equal(result.history.at(-1)?.content, "The revenue column totals 1,234,567.");
+});
+
+test("a preamble continuation cut at the output limit is recovered instead of failing", async () => {
+  let calls = 0;
+  const feedbacks: string[] = [];
+  const events: RunEvent<never>[] = [];
+  const loop = new AgentLoop<RuntimeMessage, Input, never>({
+    maxModelTurns: 2,
+    contextAssembler: { async assemble({ history }) { return { history: [...history], modelInput: { history: [...history] } }; } },
+    modelClient: {
+      async invoke() {
+        calls += 1;
+        if (calls === 1) {
+          return { assistantMessage: { role: "assistant", content: "" }, toolCalls: [{ id: "read", name: "read_file", args: {} }] };
+        }
+        if (calls === 2) {
+          return { assistantMessage: { role: "assistant", content: REPORTED_PREAMBLE }, toolCalls: [] };
+        }
+        if (calls === 3) {
+          return { assistantMessage: { role: "assistant", content: "Here is the first half" }, toolCalls: [], truncated: true };
+        }
+        return { assistantMessage: { role: "assistant", content: "The revenue column totals 1,234,567." }, toolCalls: [] };
+      },
+    },
+    toolDispatcher: { async execute() { return { content: "ok", isError: false, message: { role: "tool", content: "ok" } }; } },
+    eventSink: (event) => events.push(event),
+    outputRecovery: {
+      maxRecoveries: 2,
+      feedback: (_turn, attempt) => { feedbacks.push(`output ${attempt}`); return { role: "user", content: `output ${attempt}` }; },
+    },
+    preambleRecovery: {
+      eligible: ({ turn, usedTool }) => usedTool
+        && isPreambleWithoutAnswer(String(turn.assistantMessage.content)),
+      feedback: () => { feedbacks.push("preamble"); return { role: "user", content: "preamble" }; },
+    },
+  });
+  const result = await loop.run([{ role: "user", content: "sum the CSV" }], new AbortController().signal, () => undefined);
+
+  assert.equal(calls, 4, "the cut-off continuation gets one output-limit recovery");
+  assert.deepEqual(feedbacks, ["preamble", "output 1"], "the two recoveries keep their own feedback");
+  assert.equal(result.history.at(-1)?.content, "The revenue column totals 1,234,567.");
+  assert.equal(events.filter((event) => event.type === "completed")[0]?.truncated, undefined,
+    "the recovered continuation is a complete answer");
+});
+
+test("a second preamble ends the run and is recorded without chaining", async () => {
+  let calls = 0;
+  const events: RunEvent<never>[] = [];
+  const loop = new AgentLoop<RuntimeMessage, Input, never>({
+    maxModelTurns: 2,
+    contextAssembler: { async assemble({ history }) { return { history: [...history], modelInput: { history: [...history] } }; } },
+    modelClient: {
+      async invoke() {
+        calls += 1;
+        if (calls === 1) {
+          return {
+            assistantMessage: { role: "assistant", content: "" },
+            toolCalls: [{ id: "read", name: "read_file", args: {} }],
+          };
+        }
+        return { assistantMessage: { role: "assistant", content: REPORTED_PREAMBLE }, toolCalls: [] };
+      },
+    },
+    toolDispatcher: { async execute() { return { content: "ok", isError: false, message: { role: "tool", content: "ok" } }; } },
+    eventSink: (event) => events.push(event),
+    preambleRecovery: {
+      eligible: ({ turn, usedTool }) => usedTool
+        && isPreambleWithoutAnswer(String(turn.assistantMessage.content)),
+      feedback: () => ({ role: "user", content: "continue" }),
+    },
+  });
+  const result = await loop.run([{ role: "user", content: "do the task" }], new AbortController().signal, () => undefined);
+
+  assert.equal(calls, 3, "the continuation is attempted exactly once");
+  assert.equal(result.history.at(-1)?.content, REPORTED_PREAMBLE, "the second preamble is kept as the outcome");
+  assert.equal(events.filter((event) => event.type === "completed")[0]?.preamblePersisted, true,
+    "the stalled continuation is recorded on the completed event");
+});
+
+test("a preamble continuation is not re-earned after its invocation uses tools", async () => {
+  let calls = 0;
+  const events: RunEvent<never>[] = [];
+  const loop = new AgentLoop<RuntimeMessage, Input, never>({
+    maxModelTurns: 3,
+    contextAssembler: { async assemble({ history }) { return { history: [...history], modelInput: { history: [...history] } }; } },
+    modelClient: {
+      async invoke() {
+        calls += 1;
+        if (calls === 1) {
+          return { assistantMessage: { role: "assistant", content: "" }, toolCalls: [{ id: "first", name: "read_file", args: {} }] };
+        }
+        if (calls === 2) {
+          return { assistantMessage: { role: "assistant", content: REPORTED_PREAMBLE }, toolCalls: [] };
+        }
+        if (calls === 3) {
+          return { assistantMessage: { role: "assistant", content: "" }, toolCalls: [{ id: "second", name: "read_file", args: {} }] };
+        }
+        return { assistantMessage: { role: "assistant", content: REPORTED_PREAMBLE }, toolCalls: [] };
+      },
+    },
+    toolDispatcher: { async execute() { return { content: "ok", isError: false, message: { role: "tool", content: "ok" } }; } },
+    eventSink: (event) => events.push(event),
+    preambleRecovery: {
+      eligible: ({ turn, usedTool }) => usedTool
+        && isPreambleWithoutAnswer(String(turn.assistantMessage.content)),
+      feedback: () => ({ role: "user", content: "continue" }),
+    },
+  });
+  const result = await loop.run([{ role: "user", content: "do the task" }], new AbortController().signal, () => undefined);
+
+  assert.equal(calls, 4, "the later preamble is terminal; the run has already spent its continuation");
+  assert.equal(result.history.at(-1)?.content, REPORTED_PREAMBLE);
+});
+
+test("a text-only turn with no tool does not trigger the preamble continuation", async () => {
+  let calls = 0;
+  const events: RunEvent<never>[] = [];
+  const loop = new AgentLoop<RuntimeMessage, Input, never>({
+    maxModelTurns: 1,
+    contextAssembler: { async assemble({ history }) { return { history: [...history], modelInput: { history: [...history] } }; } },
+    modelClient: {
+      async invoke() {
+        calls += 1;
+        return { assistantMessage: { role: "assistant", content: REPORTED_PREAMBLE }, toolCalls: [] };
+      },
+    },
+    toolDispatcher: { async execute() { throw new Error("not called"); } },
+    eventSink: (event) => events.push(event),
+    preambleRecovery: {
+      // Even a permissive predicate cannot fire without a tool: the #953
+      // empty-turn recovery path and this one must not overlap.
+      eligible: () => true,
+      feedback: () => ({ role: "user", content: "continue" }),
+    },
+  });
+  await loop.run([{ role: "user", content: "answer" }], new AbortController().signal, () => undefined);
+
+  assert.equal(calls, 1);
+  assert.equal(events.some((event) => event.type === "context_recovery" && event.reason === "preamble"), false);
 });
