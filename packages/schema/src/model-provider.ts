@@ -85,6 +85,20 @@ export interface UpdateModelProviderRequest {
   tokenOptional?: boolean;
 }
 
+/**
+ * A connectivity probe for the values typed into the add-model form.
+ *
+ * The provider fields are the same ones a save would send, so the probe asks
+ * the endpoint the question the saved profile would ask. `model` names the
+ * candidate profile and `consent` states that the synthetic requests may cost
+ * tokens. Nothing is persisted, which is what lets a dialog be closed without
+ * leaving a provider or a profile behind.
+ */
+export interface TestModelConnectionRequest extends CreateModelProviderRequest {
+  consent?: boolean;
+  model?: string;
+}
+
 /** Capability facts the provider's own listing endpoint reported. They take
  *  precedence over the curated catalog because they come from the live API. */
 export interface RemoteModelFacts {

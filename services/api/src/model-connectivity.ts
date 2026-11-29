@@ -15,7 +15,7 @@
 import { completeChatRequest, normalizeUsage, carriedRequestFields, rejectedRequestFields, ModelRequestError, streamModelTurn, isAnthropicEndpoint, type ModelEndpoint, type ModelTurn } from "@sciencediscovery/model";
 import { request, type Dispatcher } from "undici";
 import { Readable } from "node:stream";
-import { MODEL_API_VARIANTS, DEFAULT_MODEL_API_VARIANT, type ModelApiProtocol, type ModelCompatibilityOutcome, type ModelConnectivityTestCategory, type ModelConnectivityTestResult, type ModelProfile, type ResolvedProxy } from "@sciencediscovery/schema";
+import { lookupModelCatalog, MODEL_API_VARIANTS, DEFAULT_MODEL_API_VARIANT, type ModelApiProtocol, type ModelApiVariant, type ModelCompatibilityOutcome, type ModelConnectivityTestCategory, type ModelConnectivityTestResult, type ModelProfile, type ModelProviderPresetId, type ResolvedProxy } from "@sciencediscovery/schema";
 
 interface ModelConnectivityTestOptions {
   allowMissingToken?: boolean;
@@ -70,6 +70,28 @@ function failure(error: unknown, signal: AbortSignal): ModelCompatibilityOutcome
   return { category: "invalid_response", ok: false, message: "No valid capability evidence; inspect the configured endpoint and retry explicitly" };
 }
 const unknown = (): ModelCompatibilityOutcome => ({ category: "invalid_response", ok: false, message: "Not measured; support is unknown" });
+
+/**
+ * The wire variant a draft probe must use for a model that is not saved yet.
+ *
+ * `materializeProviderModel` gives a saved profile the model catalog's declared
+ * variant when the provider's protocol supports it, not the provider/preset
+ * variant. The draft probe has to resolve it the same way, or a passing probe
+ * could describe a different request than the profile the 保存 shortcut then
+ * trusts it to have verified (for example `kimi-k3` on the Moonshot preset:
+ * the preset says `deepseek`, the catalog says `kimi-k3`).
+ */
+export function draftModelVariant(
+  apiProtocol: ModelApiProtocol,
+  providerVariant: ModelApiVariant,
+  model: string,
+  presetId?: ModelProviderPresetId,
+): ModelApiVariant {
+  const catalogVariant = lookupModelCatalog(model, presetId)?.apiVariant;
+  return catalogVariant && MODEL_API_VARIANTS[apiProtocol].includes(catalogVariant)
+    ? catalogVariant
+    : providerVariant;
+}
 
 export async function testModelConnectivity(options: ModelConnectivityTestOptions): Promise<ModelConnectivityTestResult> {
   const started = Date.now();

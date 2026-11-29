@@ -151,6 +151,22 @@ function lastWriteCall(mock: Mock, method: string, path: string | RegExp) {
   return call?.body === undefined ? undefined : JSON.parse(call.body) as Record<string, unknown>;
 }
 
+/** The writes that would leave a provider or a model behind.
+ *
+ *  The draft probe and the model listing are POSTs under `/api/providers` that
+ *  save nothing, so they are not writes here: what a closed dialog must not
+ *  leave is a provider record, a provider update or a profile. Asserting on
+ *  the recorded calls — rather than only on the visible rows — is what catches
+ *  a write that the catalog refresh happens to hide. */
+function providerOrModelWrites(mock: Mock) {
+  return mock.calls.filter((call) => {
+    if (call.method === "GET") return false;
+    if (call.path === "/api/providers") return true;
+    if (call.path === "/api/providers/preview-models" || call.path === "/api/providers/test-connection") return false;
+    return /^\/api\/providers\/[^/]+(\/models)?$/u.test(call.path);
+  });
+}
+
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(
     ([key, value]) => localStorage.setItem(key, value),
@@ -1373,16 +1389,165 @@ test.describe("模型", () => {
     await modal.getByRole("button", { name: "测试连接" }).click();
     await expect(modal.locator(".test-result")).toContainText("✓ 基础检查通过（12 ms）");
 
+    // The passing probe tested the draft, not a saved profile: it wrote
+    // nothing, and it carried the values typed into the form.
+    expect(providerOrModelWrites(mock)).toEqual([]);
+    expect(writeCall(mock, "POST", "/api/providers/test-connection")).toMatchObject({
+      baseUrl: "https://gateway.example/v1",
+      model: "deepseek-chat",
+    });
+
     await modal.getByRole("button", { name: "保存", exact: true }).click();
     await expect(modal).toBeHidden();
     await expect(dialog.locator(".model-row").filter({ hasText: "deepseek-chat" })).toBeVisible();
     await expect(dialog.locator(".model-row").filter({ hasText: "deepseek-chat" })).toContainText("主模型");
 
-    expect(mock.calls.some((call) => call.method === "POST" && call.path === "/api/providers")).toBe(true);
+    // 保存 still writes the profile the draft probe did not, and the probe is
+    // not repeated: the shortcut trusts the draft answer rather than
+    // `verified.profile.id`, which no longer exists.
+    expect(mock.calls.filter((call) => call.method === "POST" && /^\/api\/models\/[^/]+\/test$/u.test(call.path))).toEqual([]);
+    expect(
+      mock.calls.some((call) => call.method === "POST" && call.path === "/api/providers"),
+    ).toBe(true);
     expect(
       mock.calls.some((call) => call.method === "POST" && /^\/api\/providers\/[^/]+\/models$/u.test(call.path)),
     ).toBe(true);
     expect(writeCall(mock, "PUT", "/api/settings")).toMatchObject({ modelId: "model-2" });
+  });
+
+  test("a reused provider keeps its proxy policy in the draft probe and the save", async ({ page }) => {
+    const mock = await installMockApi(page, {
+      models: MODELS,
+      providers: [{
+        baseUrl: "https://gateway.example/v1",
+        hasApiToken: true,
+        id: "provider-proxy",
+        name: "Existing gateway",
+        proxyPolicy: "none",
+        tokenOptional: false,
+      }],
+    });
+    const dialog = await openSettings(page, "模型");
+
+    await dialog.getByRole("button", { name: "添加模型" }).click();
+    const modal = page.getByRole("dialog", { name: "添加模型" });
+    await modal.getByLabel("基础URL").fill("https://gateway.example/v1");
+    await modal.getByLabel("API key").fill("sk-test");
+    await modal.getByPlaceholder("例如 deepseek-chat").fill("proxy-model");
+    await modal.getByRole("button", { name: "测试连接" }).click();
+    await expect(modal.locator(".test-result")).toContainText("✓ 基础检查通过");
+
+    // The probe must resolve the route the reused provider already saves. The
+    // form's body used to omit proxyPolicy, so the probe resolved "inherit"
+    // while the save kept the provider's "none".
+    expect(writeCall(mock, "POST", "/api/providers/test-connection")).toMatchObject({
+      proxyPolicy: "none",
+    });
+
+    await modal.getByRole("button", { name: "保存", exact: true }).click();
+    await expect(modal).toBeHidden();
+
+    // 保存 reuses that provider with the same policy, and the passing draft
+    // means the shortcut sends no saved-profile test.
+    expect(writeCall(mock, "PUT", "/api/providers/provider-proxy")).toMatchObject({
+      proxyPolicy: "none",
+    });
+    expect(mock.calls.some((call) => call.method === "POST" && /^\/api\/models\/[^/]+\/test$/u.test(call.path))).toBe(false);
+    expect(mock.state.providers[0]).toMatchObject({ id: "provider-proxy", proxyPolicy: "none" });
+  });
+
+  test("测试连接 probes the draft, so 取消 leaves no provider or model behind", async ({ page }) => {
+    const mock = await installMockApi(page, {
+      modelTest: { category: "network", message: "Could not connect to model provider", ok: false },
+      models: MODELS,
+    });
+    const dialog = await openSettings(page, "模型");
+    const modelsBefore = mock.state.models.map((entry) => entry.id);
+
+    await dialog.getByRole("button", { name: "添加模型" }).click();
+    const modal = page.getByRole("dialog", { name: "添加模型" });
+    await modal.getByLabel("基础URL").fill("http://127.0.0.1:9/v1");
+    await modal.getByLabel("API key").fill("sk-ghost");
+    await modal.getByPlaceholder("例如 deepseek-chat").fill("probe-cancel");
+    await modal.getByRole("button", { name: "测试连接" }).click();
+    await expect(modal.locator(".test-result")).toContainText("Could not connect to model provider");
+
+    // The failed probe still carried the typed values, which is the only
+    // reason this journey proves anything: a button that did nothing would
+    // also produce no write.
+    await modal.getByRole("button", { name: "取消", exact: true }).click();
+    await expect(modal).toBeHidden();
+    expect(providerOrModelWrites(mock)).toEqual([]);
+    expect(writeCall(mock, "POST", "/api/providers/test-connection")).toMatchObject({
+      baseUrl: "http://127.0.0.1:9/v1",
+      model: "probe-cancel",
+    });
+    expect(mock.state.models.map((entry) => entry.id)).toEqual(modelsBefore);
+    expect(mock.state.providers).toEqual([]);
+    await expect(dialog.locator(".model-row").filter({ hasText: "probe-cancel" })).toHaveCount(0);
+  });
+
+  test("测试连接 then X or Escape leaves no provider or model behind", async ({ page }) => {
+    const mock = await installMockApi(page, { models: MODELS });
+    const dialog = await openSettings(page, "模型");
+
+    const openAndProbe = async (model: string) => {
+      await dialog.getByRole("button", { name: "添加模型" }).click();
+      const modal = page.getByRole("dialog", { name: "添加模型" });
+      await modal.getByLabel("基础URL").fill("https://probe.example/v1");
+      await modal.getByLabel("API key").fill("sk-ghost");
+      await modal.getByPlaceholder("例如 deepseek-chat").fill(model);
+      await modal.getByRole("button", { name: "测试连接" }).click();
+      await expect(modal.locator(".test-result")).toContainText("✓ 基础检查通过");
+      return modal;
+    };
+
+    const withX = await openAndProbe("probe-x");
+    await withX.getByRole("button", { name: "关闭设置", exact: true }).click();
+    await expect(withX).toBeHidden();
+    expect(providerOrModelWrites(mock)).toEqual([]);
+
+    const withEscape = await openAndProbe("probe-escape");
+    await page.keyboard.press("Escape");
+    await expect(withEscape).toBeHidden();
+    expect(providerOrModelWrites(mock)).toEqual([]);
+
+    // Both probes went to the draft route, and the catalog still has the one
+    // model it started with.
+    expect(mock.calls.filter((call) => call.path === "/api/providers/test-connection")).toHaveLength(2);
+    expect(mock.state.models).toHaveLength(1);
+    expect(mock.state.providers).toEqual([]);
+  });
+
+  test("a save that fails after a passing probe keeps the form open with the reason", async ({ page }) => {
+    const mock = await installMockApi(page, {
+      fail: { method: "POST", message: "provider store is unavailable", path: "/api/providers", status: 503 },
+      models: MODELS,
+    });
+    const dialog = await openSettings(page, "模型");
+
+    await dialog.getByRole("button", { name: "添加模型" }).click();
+    const modal = page.getByRole("dialog", { name: "添加模型" });
+    await modal.getByLabel("基础URL").fill("https://gateway.example/v1");
+    await modal.getByLabel("API key").fill("sk-test");
+    await modal.getByPlaceholder("例如 deepseek-chat").fill("deepseek-chat");
+    await modal.getByRole("button", { name: "测试连接" }).click();
+    await expect(modal.locator(".test-result")).toContainText("✓ 基础检查通过");
+
+    await modal.getByRole("button", { name: "保存", exact: true }).click();
+
+    // The reader sees why the save did not land, the form stays open so the
+    // values are not lost, and no default was written for a profile that does
+    // not exist. The primary line is the localized 保存失败 sentence; the
+    // server's English sentence is the smaller detail underneath it.
+    await expect(modal).toBeVisible();
+    const failure = modal.locator(".test-result");
+    await expect(failure).toContainText("保存失败");
+    await expect(failure).toContainText("provider store is unavailable");
+    const lines = (await failure.innerText()).trim().split(/\n+/u);
+    expect(lines[0]).toBe("保存失败，请重试。");
+    expect(lines.slice(1).join(" ")).toContain("provider store is unavailable");
+    expect(mock.calls.some((call) => call.method === "PUT" && call.path === "/api/settings")).toBe(false);
   });
 
   test("a fetched model list opens over the dialog and scrolls to every entry", async ({ page }) => {
@@ -1535,6 +1700,10 @@ test.describe("模型", () => {
         .locator(".test-result.is-fail > div")
         .evaluate((node) => getComputedStyle(node, "::before").content),
     ).toBe('"✕ "');
+    // An explicit 保存 of a failing configuration keeps the record it wrote:
+    // correcting the form updates that profile instead of starting over.
+    expect(mock.state.providers).toHaveLength(1);
+    expect(mock.state.models.map((entry) => entry.model)).toEqual(["qwen-max", "bad-model"]);
     expect(mock.calls.some((call) => call.method === "PUT" && call.path === "/api/settings")).toBe(false);
   });
 
