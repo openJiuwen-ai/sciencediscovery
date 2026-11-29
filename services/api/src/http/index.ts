@@ -19,6 +19,7 @@ import { randomUUID } from "node:crypto";
 import { matchesManualModelDestination } from "./manual-model-destination.js";
 import { testProxyConnectivity } from "../proxy-connectivity.js";
 import { createResearchSnapshots, type ImportedPackageSource } from "../research-snapshots.js";
+import { researchPackageMetadataRefusal } from "../research-package-metadata.js";
 import { assertResearchPackageExportCapacity, assertResearchPackageResponseExportCapacity, assertResearchPackageRestoreCapacity, assertResearchPackageUploadCapacity, measureResearchPackageCapacity, researchPackageBudgetRefusal, researchPackageUnpackBudget, restoreSizeOf, type PackageCapacity } from "../research-package-preflight.js";
 import { isEvidenceSessionReadOnly } from "@sciencediscovery/schema";
 import { handleExecutionReadiness } from "./execution-readiness.js";
@@ -1613,6 +1614,11 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
               body.level === "complete" && body.includeFullMemoryGraph === true);
             if ((sized.archiveBytes ?? 0) > sizeCap)
               return sendError(response, 413, RESEARCH_PACKAGE_TOO_LARGE_MESSAGE, "RESEARCH_PACKAGE_TOO_LARGE");
+            // #1539 A1: `records.json` is the entry the importer reads whole. Refusing the
+            // same quantity here keeps the exporter from writing a package this build
+            // cannot import; `allowOverCap` covers the archive cap only, never this bound.
+            const metadataRefusal = researchPackageMetadataRefusal(sized.recordsBytes ?? 0);
+            if (metadataRefusal) return sendError(response, metadataRefusal.status, metadataRefusal.message, metadataRefusal.code);
             try {
               assertResearchPackageExportCapacity(await measurePackageCapacity(store.dataDir), sized.archiveBytes ?? 0);
             } catch (error) {
@@ -1727,6 +1733,11 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
               includeFullTrajectory, includeFullMemoryGraph);
             if ((sized.archiveBytes ?? 0) > sizeCap)
               return sendError(response, 413, RESEARCH_PACKAGE_TOO_LARGE_MESSAGE, "RESEARCH_PACKAGE_TOO_LARGE");
+            // #1539 A1: `records.json` is the entry the importer reads whole. Refusing the
+            // same quantity here keeps the exporter from writing a package this build
+            // cannot import; `allowOverCap` covers the archive cap only, never this bound.
+            const metadataRefusal = researchPackageMetadataRefusal(sized.recordsBytes ?? 0);
+            if (metadataRefusal) return sendError(response, metadataRefusal.status, metadataRefusal.message, metadataRefusal.code);
             // The archive streams straight into the response: with the 5 GiB default the old
             // path held payload + tar + gzip and then copied the archive again for the body,
             // which OOMed the API on a package the cap allowed (#1211 F2).

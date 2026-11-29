@@ -12,6 +12,10 @@ export type ResearchExportPreview = {
   maxBytes?: number;
   /** The exact uncompressed tar size this selection would produce, which is what a refusal is based on. */
   archiveBytes?: number;
+  /** The bytes `records.json` will occupy, which is the entry the importer reads whole (#1539). */
+  recordsBytes?: number;
+  /** The importer's metadata bound; a selection above it is refused before anything is written (#1539). */
+  metadataMaxBytes?: number;
 };
 export type DefaultExportPreviews = {
   revision: string;

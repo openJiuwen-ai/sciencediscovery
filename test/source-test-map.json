@@ -1512,6 +1512,18 @@
       ]
     },
     {
+      "source": "services/api/src/research-package-metadata.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/research-package-metadata.test.ts",
+          "layer": "ut",
+          "complexity": "C1"
+        }
+      ]
+    },
+    {
       "source": "services/api/src/http/execution-readiness.ts",
       "risk": "P1",
       "owner": "api",

@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import type { AddressInfo } from "node:net";
 import type { TestContext } from "node:test";
-import { RESEARCH_PACKAGE_MAX_BYTES, RESEARCH_PACKAGE_MAX_MAX_BYTES, createResearchPackage, importResearchPackage, estimateResearchPackageBytes, researchPackageArchiveBytes, sha256, type ResearchPackageExportProfile } from "@sciencediscovery/research-package";
+import { RESEARCH_PACKAGE_MAX_BYTES, RESEARCH_PACKAGE_MAX_MAX_BYTES, RESEARCH_PACKAGE_MAX_METADATA_BYTES, jsonByteLength, createResearchPackage, importResearchPackage, estimateResearchPackageBytes, researchPackageArchiveBytes, sha256, type ResearchPackageExportProfile } from "@sciencediscovery/research-package";
 import { createApiServer, closeApiServer } from "./http/index.js";
 import type { ApiServerDependencies } from "./http/index.js";
 import { ApiStatusError } from "./http/api-status-error.js";
@@ -131,7 +131,7 @@ test("incremental previews match exported evidence and profile sizes", async (co
     const query = `sessionId=${target.firstSession.id}&level=${level}&includeFullTrajectory=${Number(trajectory)}&includeFullMemoryGraph=${Number(memory)}`;
     const base = `/api/projects/${target.id}/research-package`;
     const preview = await (await request(`${base}/preview?${query}`)).json() as {
-      estimatedBytes: number; maxBytes?: number; archiveBytes?: number };
+      estimatedBytes: number; maxBytes?: number; archiveBytes?: number; recordsBytes?: number; metadataMaxBytes?: number };
     const exported = importResearchPackage(new Uint8Array(await (await request(`${base}?${query}`)).arrayBuffer()));
     const exportedInput = {
       source: exported.manifest.source, records: exported.records, readme: Buffer.from(exported.readme).toString(),
@@ -143,6 +143,10 @@ test("incremental previews match exported evidence and profile sizes", async (co
     // the exporter refuses on (which is not the same number as the estimate above).
     assert.equal(preview.maxBytes, RESEARCH_PACKAGE_MAX_BYTES, query);
     assert.equal(preview.archiveBytes, researchPackageArchiveBytes(exportedInput), query);
+    // #1539 A1: the dialog now carries the entry the importer bounds and that bound,
+    // so a selection the export would refuse is visible before the click.
+    assert.equal(preview.recordsBytes, jsonByteLength(exportedInput.records as object), query);
+    assert.equal(preview.metadataMaxBytes, RESEARCH_PACKAGE_MAX_METADATA_BYTES, query);
     // A package this fixture just exported cannot be over its own cap: a mismatch
     // here would mean the dialog refuses work the server would happily do.
     assert.ok(preview.archiveBytes! <= preview.maxBytes!, query);

@@ -27,6 +27,11 @@ const TAR_BLOCK = 512;
 const TAR_MAX_ENTRY_BYTES = 8 * 1024 * MIB - 1;
 /** Bound for the entries that are read whole during a streamed import. */
 const MAX_METADATA_BYTES = 64 * MIB;
+/**
+ * The importer's metadata bound, exported so an exporter can refuse the same
+ * quantity before it writes a package the importer would reject (#1539).
+ */
+export const RESEARCH_PACKAGE_MAX_METADATA_BYTES = MAX_METADATA_BYTES;
 
 /**
  * One cap for every side of a research package: the uncompressed tar on export,
