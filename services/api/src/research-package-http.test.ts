@@ -1157,7 +1157,37 @@ test("an export whose records.json would exceed the importer's metadata bound is
   // blanket refusal of complete exports.
   sizedRecordsBytes = RESEARCH_PACKAGE_MAX_METADATA_BYTES;
   const accepted = await rawRequest(`${base}/exports`, { method: "POST", body: JSON.stringify(body) });
+  const accepted = await rawRequest(`${base}/exports`, { method: "POST", body: JSON.stringify(body) });
   assert.equal(accepted.status, 202);
+});
+
+test("a necessary export is never told to turn off a trajectory it never had", async (context) => {
+  // F8: the remedy follows the level, not a generic 413. `includeFullTrajectory` is
+  // only honoured for `complete`, so naming that control for a `necessary` export
+  // tells the user to undo a checkbox they never set.
+  const { rawRequest, project } = await fixture(context);
+  const target = await project();
+  const sessionId = target.firstSession.id;
+  const base = `/api/projects/${target.id}/research-package`;
+  context.mock.method(ResearchExportPreviews.prototype, "get", async () => ({
+    revision: "sized", estimatedBytes: 1024, estimateKind: "uncompressed" as const,
+    files: [], omissions: [], maxBytes: RESEARCH_PACKAGE_MAX_BYTES, archiveBytes: 1024,
+    recordsBytes: RESEARCH_PACKAGE_MAX_METADATA_BYTES + 1,
+  }));
+
+  const responses = [
+    await rawRequest(`${base}/exports`, { method: "POST", body: JSON.stringify({
+      level: "necessary", sessionId, revision: "sized", includeFullTrajectory: true,
+    }) }),
+    await rawRequest(`${base}?level=necessary&sessionId=${sessionId}&includeFullTrajectory=1`),
+  ];
+  for (const response of responses) {
+    assert.equal(response.status, 413);
+    const refused = await response.json() as { code: string; error: string };
+    assert.equal(refused.code, "RESEARCH_PACKAGE_METADATA_TOO_LARGE");
+    assert.doesNotMatch(refused.error, /full trajectory turned off/u, refused.error);
+    assert.match(refused.error, /narrower selection/u);
+  }
 });
 
 test("the streamed export is not refused when only the data volume is short", async (context) => {
