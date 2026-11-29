@@ -27,6 +27,7 @@ import pytest
 
 pytestmark = pytest.mark.science_tags(category='ut', os='linux', arch=('amd64', 'arm64'))
 
+from sciencediscovery_evolve.cancellation import BUDGET, CAUSE_TEXT, StopGate
 from sciencediscovery_evolve.judge_domain import grader, judge_domain
 from sciencediscovery_evolve.text_candidate import extract_text
 
@@ -209,3 +210,26 @@ def test_the_longest_block_wins_so_an_explanation_is_not_adopted() -> None:
              "```\nthis is the complete new body, much longer, and the one to adopt.\n```")
     candidate, _summary = extract_text(reply)
     assert "complete new body" in candidate
+
+
+def test_a_stop_during_grading_is_unevaluated_not_a_bad_candidate() -> None:
+    # A judge interrupted by a stop has no gradings to take a median of. Saying
+    # "not enough usable grades" files it as a candidate that scored badly;
+    # #1468 asks for it to be recorded as never evaluated, with the cause.
+    gate = StopGate()
+    gate.stop("", BUDGET)
+
+    def grade(_candidate: str, _seed: int) -> Optional[float]:
+        return None
+
+    built = judge_domain(
+        scorecard=CARD, rubric=RUBRIC, grade=grade,
+        statement="Make this piece better", baseline_text="first draft",
+        should_stop=gate,
+    )
+    valid, metrics, error = built.evaluate("candidate", (0, 1, 2, 3))
+
+    assert not valid
+    assert metrics["cancelled"] is True
+    assert metrics["cancelReason"] == CAUSE_TEXT[BUDGET]
+    assert error.startswith("not evaluated: cancelled by")

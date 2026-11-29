@@ -29,11 +29,21 @@ import math
 import os
 import tempfile
 import threading
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import events
 from .candidates import CandidateStore
+from .cancellation import (
+    CAUSE_TEXT,
+    cancelled_reason,
+    cancelled_text,
+    is_cancelled,
+    relax_stop,
+    stop_allows_finalization,
+    stop_reason_of,
+)
 from .completion import CompletionUnavailable, CompletionUsage, completion_for
 from .engine import RunSpec
 from .measurement import Dataset, missing_candidate_runtime
@@ -203,6 +213,7 @@ class OpenEvolveEngine:
                 statement=str(spec.statement or ""),
                 baseline_text=spec.baseline_code,
                 baseline=baseline,
+                should_stop=should_stop,
             )
         elif mode == "npu_job":
             from .npu_job import NpuJobError, npu_client_from_spec, npu_domain
@@ -254,7 +265,7 @@ class OpenEvolveEngine:
         strategy = OpenEvolveStrategy(domain)
         store = CandidateStore(self._store_root)
         usage = _Usage()
-        reporter = _Reporter(spec, archive, domain, store, usage, emit)
+        reporter = _Reporter(spec, archive, domain, store, usage, emit, should_stop)
         archive.on_event = reporter.on_event
 
         complete = self._model_call(spec, usage, reporter, should_stop)
@@ -358,12 +369,17 @@ class OpenEvolveEngine:
                 archive = reporter.archive
                 if archive is not None:
                     archive.candidate_limit = 0
+                # Nothing was asked, so nothing failed. Without this the empty
+                # reply below becomes "the model returned an empty reply", and
+                # the node is filed as a candidate that did not run (#1468).
+                reporter.note_cancelled(iteration)
                 return "", ""
 
             # HTTP retry policy is shared with PUCT in completion_for. A valid
             # empty/capped reply must not be paid for again unchanged here.
             reply = complete(prompt, lambda spent: reporter.note_usage(iteration, spent),
-                             lambda reason: reporter.note_failure(iteration, reason))
+                             lambda reason: reporter.note_failure(iteration, reason),
+                             lambda reason: reporter.note_cancelled(iteration, reason))
             code, summary = extract_program_reply(reply)
             if not code.strip():
                 spent = usage.of(iteration)
@@ -394,6 +410,7 @@ class _Reporter:
         store: CandidateStore,
         usage: _Usage,
         emit: Emit,
+        should_stop: Optional[Callable[[], bool]] = None,
     ) -> None:
         self.spec = spec
         self.archive = archive
@@ -419,6 +436,16 @@ class _Reporter:
         # place that knows which.
         self._stop_reason = ""
         self._planned = spec.expansions
+        # Why the run is ending travels on the gate: a token budget and a person
+        # pressing stop want opposite things from `finish`, and the framework's
+        # own `stop_reason` cannot tell them apart.
+        self.should_stop = should_stop
+        #: Calls abandoned by a stop, and the nodes they produced. Kept out of
+        #: `_empty` and out of `failures` on purpose: the call produced nothing
+        #: and nothing about it failed.
+        self._cancelled: Dict[int, str] = {}
+        self._cancelled_nodes: set[int] = set()
+        self._cancelled_reasons: Dict[int, str] = {}
         self._lock = threading.Lock()
 
     def note_usage(self, iteration: int, spent: CompletionUsage) -> None:
@@ -440,10 +467,44 @@ class _Reporter:
             iteration=iteration,
         ))
 
+    def note_cancelled(self, iteration: int, reason: str = "") -> None:
+        """The call was abandoned because the run was stopped.
+
+        A third outcome next to "the model answered" and "the call failed":
+        nothing came back and nothing failed. Recorded here so `_node` does not
+        have to infer it from an empty string, which is how a budget stop was
+        reported as a model that had nothing to say (#1468).
+        """
+        with self._lock:
+            self._cancelled.setdefault(
+                iteration, str(reason or "").strip() or self._cancellation_reason(),
+            )
+
+    def _cancellation_reason(self) -> str:
+        """Why the run is stopping, in words; a neutral sentence when the
+        predicate is a plain flag with no cause attached."""
+        return stop_reason_of(self.should_stop) or CAUSE_TEXT[""]
+
+    def _is_stopped(self) -> bool:
+        """The stop flag itself, ignoring the bounded relaxation `finish` uses
+        for one held-out evaluation: a relaxed evaluation must not make the run
+        look un-stopped to everything else."""
+        gate = self.should_stop
+        if gate is None:
+            return False
+        return bool(getattr(gate, "is_set", gate)())
+
     def note_empty(self, iteration: int, reason: str = "") -> None:
         """Empty reply. Emit once; skip if note_failure already emitted."""
         with self._lock:
-            if iteration in self._empty:
+            if iteration in self._empty or iteration in self._cancelled:
+                # Already explained by the call that never came back, or by the
+                # stop that abandoned it. Neither is an empty model reply.
+                return
+            if self._is_stopped():
+                # The run is ending; this candidate will never be measured, so
+                # calling it an empty reply would blame the model for the stop.
+                self._cancelled[iteration] = self._cancellation_reason()
                 return
             if reason:
                 self._empty[iteration] = reason
@@ -523,10 +584,19 @@ class _Reporter:
 
         with self._lock:
             empty = self._empty.pop(program.iteration, "")
+            cancelled = self._cancelled.pop(program.iteration, "")
             inspiration_iteration = self._inspiration_by_iteration.pop(program.iteration, None)
             self._parent_id_by_iteration.pop(program.iteration, None)
-        error = empty or program.error
-        if not valid:
+        if not cancelled and is_cancelled(metrics):
+            # The domain marked this evaluation: it never ran, whatever the
+            # framework's empty metrics say.
+            cancelled = cancelled_reason(metrics) or self._cancellation_reason()
+        error = cancelled_text(cancelled) if cancelled else (empty or program.error)
+        if cancelled:
+            with self._lock:
+                self._cancelled_nodes.add(program.iteration)
+                self._cancelled_reasons[program.iteration] = cancelled
+        elif not valid:
             self.failures.append(error or "the candidate produced no score")
         else:
             self.scored += 1
@@ -541,6 +611,13 @@ class _Reporter:
             program_id=program.program_id,
             inspiration_indexes=[inspiration_iteration] if inspiration_iteration is not None else None,
         ))
+        if cancelled:
+            # A classified event the clients already read: `expanded` carries no
+            # category, and a node nobody measured must not borrow the
+            # `candidate-failed` label (#1468).
+            self.emit(events.merged(
+                program.iteration, False, cancelled_text(cancelled), category="cancelled",
+            ))
         if valid:
             # The event's `criteria` is the documented normalised half, so a
             # criterion named `score` is published instead of being filtered
@@ -584,6 +661,10 @@ class _Reporter:
         # the summary says "made 1 of 8", and without this field the account of
         # why is unrecoverable.
         self._stop_reason = reason
+        if self._is_stopped():
+            # The framework counts rollouts, so a token-budget stop still calls
+            # its ending `max_iters`. The gate knows which budget ran out.
+            self._stop_reason = self._cancellation_reason()
         self._planned = planned
 
         if error:
@@ -626,17 +707,18 @@ class _Reporter:
         if status != "failed" and self.archive is not None and self.archive.best_id is not None:
             best = self.archive.best()
             if best.valid and self.domain.test_shards:
-                try:
-                    valid, metrics, error = self.domain.evaluate(
-                        best.code, self.domain.test_shards,
-                    )
-                    if valid:
-                        best_test_score = float(metrics.get(SCORE_KEY) or 0.0)
-                    else:
-                        self.emit(events.log("warn", f"best candidate failed on test shards: {error}"))
-                except Exception as exc:
-                    self.emit(events.log("warn", f"test-shard evaluation failed: {exc}"))
+                best_test_score, stopped = self._final_held_out(best)
+                if stopped:
+                    # A stop that landed while the held-out evaluation was
+                    # running: the run did not finish, and saying so is what the
+                    # terminal event was missing (#1468).
+                    status = "stopped"
+                    self._stop_reason = stopped
 
+        if self._is_stopped() and not self._stop_reason:
+            # `finish` also runs on paths that never saw the framework's outcome;
+            # the gate is the only thing that knows why the run is ending.
+            self._stop_reason = self._cancellation_reason()
         best_index: Optional[int] = None
         if self.archive is not None and self.archive.best_id is not None:
             best_index = self.archive.best().iteration
@@ -654,6 +736,68 @@ class _Reporter:
             self.spec.search_id, status, nodes,
             self.archive.migrations if self.archive is not None else 0,
         )
+
+    def _final_held_out(self, best: Any) -> Tuple[Optional[float], str]:
+        """The winner's held-out score, or an honest absence and its cause.
+
+        A token or cost budget has already paid for this candidate: one bounded
+        evaluation on the held-out shards spends wall time and no tokens, and
+        its number is the only evidence in the run the search never optimised
+        against. A stop that arrives *during* that evaluation is obeyed. Either
+        way an interrupted evaluation is "not evaluated", never a candidate
+        that failed — which is the sentence that lost this number (#1468).
+        """
+        reason = self._cancellation_reason()
+        if self._is_stopped() and not stop_allows_finalization(self.should_stop):
+            self._note_not_evaluated(reason)
+            return None, reason
+
+        relaxed = self._is_stopped()
+        stopped = ""
+        for attempt in (1, 2):
+            context = relax_stop(self.should_stop) if relaxed else nullcontext()
+            try:
+                with context:
+                    valid, metrics, error = self.domain.evaluate(
+                        best.code, self.domain.test_shards,
+                    )
+                    if valid:
+                        return float(metrics.get(SCORE_KEY) or 0.0), stopped
+            except Exception as exc:  # noqa: BLE001 - a stop is not a fault
+                recorded = stopped or (self._cancellation_reason() if self._is_stopped() else "")
+                if not recorded:
+                    self.emit(events.log("warn", f"test-shard evaluation failed: {exc}"))
+                    return None, ""
+                self._note_not_evaluated(recorded)
+                return None, recorded
+
+            # The domain's own marker is the signal: a genuine invalid result is
+            # a candidate failure even if the run stopped a moment earlier.
+            marked = cancelled_reason(metrics) if is_cancelled(metrics) else ""
+            if not marked and self._is_stopped() and not str(error or "").strip():
+                marked = self._cancellation_reason()
+            if not marked:
+                self.emit(events.log("warn", f"best candidate failed on test shards: {error}"))
+                return None, ""
+            if attempt == 1 and stop_allows_finalization(self.should_stop):
+                # The budget stop landed mid-evaluation: one bounded retry.
+                stopped = marked
+                relaxed = True
+                continue
+            self._note_not_evaluated(marked)
+            return None, marked
+
+        reason = self._cancellation_reason()
+        self._note_not_evaluated(reason)
+        return None, reason
+
+    def _note_not_evaluated(self, reason: str) -> None:
+        """One sentence, used by every path that has no held-out score."""
+        self.emit(events.log(
+            "warn",
+            f"the best candidate was {cancelled_text(reason)}; no held-out score is "
+            "reported. This is an unevaluated candidate, not a candidate that failed",
+        ))
 
     def _depth_of(self, program: Any) -> int:
         """Generations between the root and ``program``, read off its parent chain.
