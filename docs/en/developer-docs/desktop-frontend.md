@@ -69,7 +69,7 @@ The 最近 list holds every Session rather than stopping at a fixed count: it ta
 | `run.completed` | the persisted message wins over the assembled deltas; the streamed blocks are sealed |
 | `run.failed`, `run.cancelled` | failure code and cancellation reason in the run status line |
 | `run.history.truncated` | a note that earlier events could not be replayed |
-| `turn.continued` | one visible line when a tool-using turn stopped on a preamble and was continued once; a later `stalled` record adds no second line |
+| `turn.continued` | one visible line when a tool-using turn stopped on a preamble and was continued once; when the continuation also stops on a preamble, a second distinct line says it still produced no result |
 | `tool.started`, `tool.completed` | a 工具调用 card, woven between the answer blocks at the index the call was made from |
 | `permission.required`, `permission.resolved` | a 需要权限 card with three answers, keyed by request id so a redelivered snapshot cannot undo a decision |
 | `artifact.*`, `plan.*`, `subagent.*`, `agent.*`, `session.updated` | deliberately deferred; counted in a separate set so they do not inflate the unknown-event counter |

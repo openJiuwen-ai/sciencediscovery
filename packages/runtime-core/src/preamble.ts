@@ -26,6 +26,12 @@
  * positive would spend an extra paid invocation on an answer that was already
  * complete. Both fixtures from the report that motivated this predicate are in
  * `runtime.test.ts`.
+ *
+ * Known limit: a complete answer whose last sentence is a later promise
+ * ("I'll check the file for you.", "I'll verify that tomorrow") matches the
+ * next-action shape. The caller's one-continuation bound caps the cost; a
+ * longer verb list will not remove the ambiguity, and tightening it needs a
+ * semantic check rather than another pattern.
  */
 
 /** A longer reply is an answer even when its last sentence looks like a plan:

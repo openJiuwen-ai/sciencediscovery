@@ -97,6 +97,8 @@ test("native loop continues a tool-using turn that stopped on a preamble", async
     assert.equal(result.finalMessages.at(-1)?.content,
       "sales.csv has 20 rows. The revenue column totals 1,234,567; report.md contains the summary.");
     assert.deepEqual(continuedEvents(events), [{}], "the transcript gets one continuation line");
+    assert.match(JSON.stringify(calls[2]!.history), /\[Automatic continuation 1\/1\]/,
+      "the synthetic continuation is marked like the output-limit recovery");
     assert.match(JSON.stringify(calls[2]!.history), /only announced the next step/,
       "the continuation is asked for the result, not another plan");
     assert.equal(events.filter((event) => event.type === "turn_start").length, 2,
