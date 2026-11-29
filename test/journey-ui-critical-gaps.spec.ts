@@ -5,7 +5,7 @@ import { expect, type Page } from "@playwright/test";
 import { test } from "./helpers/e2e.ts";
 import { apiBaseUrl, authorizationHeader } from "./e2e-auth.js";
 import { DESKTOP_ORIGIN, seedDesktopOrigin, startDesktopEntry, stopDesktopEntry, waitForNewRun } from "./helpers/desktop-evolve.ts";
-import { cleanupJourney, createProjectAndSession, openProjectSession, scriptedModel, sendUserMessage, sessionExecutionRuns, waitForRunTerminal, type JourneyFixture } from "./helpers/journeys.ts";
+import { cleanupJourney, createProjectAndSession, openProjectSession, revealSidebarControl, scriptedModel, sendUserMessage, sessionExecutionRuns, waitForRunTerminal, type JourneyFixture } from "./helpers/journeys.ts";
 import { unavailableRunner } from "./fixtures/unavailable-runner.mjs";
 
 test.use({ locale: "zh-CN" });
@@ -360,7 +360,8 @@ test.describe("Critical UI recovery journeys", { tag: ["@category:e2e", "@os:lin
       const hash = await artifactEvidence(originalId);
       const saved = info.outputPath("round-trip.sdresearch");
       await journey.step("Export the actual package", "The backend produces a package that the Desktop UI downloads.", async () => {
-        await page.getByRole("button", { name: "会话菜单", exact: true }).click();
+        const sourceRow = page.locator(".side-row.side-sub").filter({ hasText: source.session.title }).first();
+        await revealSidebarControl(sourceRow, sourceRow.getByRole("button", { name: "会话菜单", exact: true }));
         await page.getByRole("menuitem", { name: "导出会话", exact: true }).click();
         const dialog = page.getByRole("dialog", { name: "导出会话", exact: true });
         await dialog.getByRole("button", { name: /^完整导出/ }).click();
