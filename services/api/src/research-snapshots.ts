@@ -22,7 +22,7 @@ import { setImmediate } from "node:timers/promises";
 import { RefStore, VersionStore, withWorkspaceMutation, type ObjectRef } from "@sciencediscovery/cas";
 import { researchPackagePlugin } from "@sciencediscovery/research-package/plugin";
 import { exportEvolveRuns, restoreEvolveRuns, MAX_RUNS } from "./evolution/package.js";
-import { RESEARCH_PACKAGE_MAX_BYTES, RESEARCH_PACKAGE_MAX_MAX_BYTES, estimateResearchPackageBytes, jsonBytes, jsonByteLength, jsonDigest, researchPackageArchiveBytes, sha256, writeResearchPackage, type ExportInput, type ImportedResearchPackage, type ResearchPackageCounts, type ResearchPackageExportProfile } from "@sciencediscovery/research-package";
+import { RESEARCH_PACKAGE_MAX_BYTES, RESEARCH_PACKAGE_MAX_MAX_BYTES, RESEARCH_PACKAGE_MAX_METADATA_BYTES, estimateResearchPackageBytes, jsonBytes, jsonByteLength, jsonDigest, researchPackageArchiveBytes, sha256, writeResearchPackage, type ExportInput, type ImportedResearchPackage, type ResearchPackageCounts, type ResearchPackageExportProfile } from "@sciencediscovery/research-package";
 import { contextBlocks, type TrajectoryDetail, type TrajectoryEntry } from "@sciencediscovery/trajectory";
 import type { MemoryGraphSnapshot } from "@sciencediscovery/memory";
 import type { ArtifactAnnotation, ArtifactOriginMeta, ArtifactReviewRun, ChatMessage, EnvironmentRevision, ResearchSnapshot, ReviewRun, ReviewerAuditTask, ReviewFeedback, ScientificArtifact, ScientificArtifactVersion, ScientificMemorySummary, Session, SessionRun, SessionRunEvent, WorkspaceFileProvenance } from "@sciencediscovery/schema";
@@ -197,6 +197,16 @@ function trimTrajectory(trajectory: PackageTrajectory, runs: Set<string>): Packa
   const untimed = (trajectory.index.untimedEntries ?? trajectory.index.historicalEntries ?? []).filter((entry) => selectedIds.has(entry.id));
   return { index: { ...trajectory.index, entries: trajectory.index.entries.filter((entry) => selectedIds.has(entry.id)), untimedEntries: untimed, historicalEntries: untimed,
     warnings: [...trajectory.index.warnings, "必要导出仅包含最近模型输入、最终输出和相关工具摘要；不包含完整思考及事件流。"] }, details, runIds: [...runs] };
+}
+
+/**
+ * The trajectory of a package that carries none: the shape the complete export
+ * writes when the full trajectory is not requested (`entries` and `details` stay
+ * 1:1 at zero). Kept in one place so the size fallback below and the option-off
+ * path cannot drift apart (#1539 A2).
+ */
+function withoutTrajectory(trajectory: PackageTrajectory): PackageTrajectory {
+  return { ...trajectory, index: { ...trajectory.index, entries: [], untimedEntries: [], historicalEntries: [] }, details: [], runIds: trajectory.runIds };
 }
 
 /** How many per-entry trajectory omissions a receipt may carry before it is summarised. */
@@ -431,7 +441,9 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
   const integrityRefusal = () => new SessionStoreHttpError(
     "证据包中有对象与其地址不符（CAS integrity failure），导出已中止；请修复存储后重试。", 409);
 
-  const buildResearchPackageInput = async (projectId: string, sessionId?: string, level: "necessary" | "complete" = "necessary", selectedFiles?: Set<string>, cohort?: Set<string>, preview?: PreviewSizing, includeFullTrajectory = true, includeFullMemoryGraph = true, signal: AbortSignal = new AbortController().signal, options: { streamObjects?: boolean } = {}): Promise<ExportInput> => {
+  /** The input a caller writes, plus the one fact a caller may need to repeat to the user. */
+  type BuiltExportInput = ExportInput & { trajectoryOmittedForSize: boolean };
+  const buildResearchPackageInput = async (projectId: string, sessionId?: string, level: "necessary" | "complete" = "necessary", selectedFiles?: Set<string>, cohort?: Set<string>, preview?: PreviewSizing, includeFullTrajectory = true, includeFullMemoryGraph = true, signal: AbortSignal = new AbortController().signal, options: { streamObjects?: boolean } = {}): Promise<BuiltExportInput> => {
     signal.throwIfAborted();
     const previewObjectSizes = preview?.objectSizes;
     const stage = packageStageLogger({ projectId, sessionId, level, mode: previewObjectSizes ? "preview" : "export" });
@@ -750,7 +762,7 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
       if (level === "complete") {
         const completeTrajectory = includeFullTrajectory
           ? await hydrateTrajectory(record, [...record.trajectory.index.entries, ...(record.trajectory.index.untimedEntries ?? [])])
-          : { ...record.trajectory, index: { ...record.trajectory.index, entries: [], untimedEntries: [], historicalEntries: [] }, details: [], runIds: record.trajectory.runIds };
+          : withoutTrajectory(record.trajectory);
         selectedSessionRecords.push({ ...record, ...filterFiles(selectedFiles ?? new Set(record.workspace.map((file) => file.path))),
           trajectory: completeTrajectory });
         continue;
@@ -832,23 +844,29 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
     const memoryGraphSummary = packageMemoryGraph ? undefined : summarizeScientificMemory(filteredMemoryGraph) ?? inheritedMemorySummary;
     if (level === "complete" && !includeFullMemoryGraph && memoryGraphSummary) omissions.push("科学记忆以摘要形式保留；完整科学记忆节点和关系未包含在本包中。");
     if (level === "complete" && includeFullMemoryGraph && !filteredMemoryGraph && inheritedMemorySummary) omissions.push("来源只有科学记忆摘要，无法从摘要恢复完整节点和关系。");
-    const included = countExport(selectedSessionRecords, selectedArtifacts, packageMemoryGraph);
     const totalArtifacts = level === "complete" ? packagedArtifacts : scopedArtifacts;
     const total = countExport(sessionRecords, totalArtifacts, availableMemoryGraph);
     if (memoryGraphSummary) { total.memoryNodes = memoryGraphSummary.nodeCount; total.memoryEdges = memoryGraphSummary.relationshipCount; }
-    const omitted = Object.fromEntries(Object.entries(total).map(([key, value]) => [key, Math.max(0, value - included[key as keyof ResearchPackageCounts])])) as unknown as ResearchPackageCounts;
     const inheritedLimitations = sessions.some((session) => session.researchSnapshot?.exportLevel === "necessary" || session.researchSnapshot?.historyLimited);
     const fullHistory = level === "complete" && !inheritedLimitations;
-    const exportProfile: ResearchPackageExportProfile = { level, included, omitted, capabilities: {
-      historicalVersions: fullHistory, fullTrajectory: fullHistory && includeFullTrajectory, fullExecutionHistory: fullHistory, fullMemoryGraph: fullHistory && Boolean(packageMemoryGraph), continuation: true,
-    } };
-    const countLabels: Record<keyof ResearchPackageCounts, string> = { sessions: "会话", messages: "消息", artifacts: "产物", artifactVersions: "产物版本", workspaceFiles: "工作区文件", executionRuns: "执行记录", runs: "任务", runEvents: "原始运行事件", trajectoryEvents: "轨迹事件", fileRevisions: "文件修订", memoryNodes: "科学记忆节点", memoryEdges: "科学记忆关系" };
-    for (const [kind, count] of Object.entries(omitted)) if (count) omissions.push(`导出范围省略${countLabels[kind as keyof ResearchPackageCounts]}：${count}。`);
+    /** What one set of session records contributes, declared as the profile the manifest and clients read. */
+    const buildProfile = (records: ExportSessionRecord[], trajectoryDropped: boolean): ResearchPackageExportProfile => {
+      const included = countExport(records, selectedArtifacts, packageMemoryGraph);
+      const omitted = Object.fromEntries(Object.entries(total).map(([key, value]) => [key, Math.max(0, value - included[key as keyof ResearchPackageCounts])])) as unknown as ResearchPackageCounts;
+      return { level, included, omitted, capabilities: {
+        historicalVersions: fullHistory, fullTrajectory: fullHistory && includeFullTrajectory && !trajectoryDropped,
+        fullExecutionHistory: fullHistory, fullMemoryGraph: fullHistory && Boolean(packageMemoryGraph), continuation: true,
+      } };
+    };
     if (inheritedLimitations) omissions.push("来源包含必要导入的研究记录；完整导出仅包含当前已有内容，无法补回原包省略的历史。");
     if (level === "necessary") omissions.push("必要导出保留当前结果及依赖证据；不包含完整历史版本、思考分片和原始事件流。直接溯源引用的执行代码和日志保留原文，其余历史执行默认不带。继续研究仅复制本包已有内容。");
     const usedEnvironments = new Set(selectedSessionRecords.flatMap((record) => [...(record.executionRuns ?? []), ...(record.shellExecutions ?? []).flatMap((row) => row.result ? [row.result] : [])].flatMap((run) => run.environmentRevisionId ? [run.environmentRevisionId] : [])));
     const environmentRevisions = store.listEnvironmentRevisions().filter((revision) => usedEnvironments.has(revision.id));
-    stage("summarize", summarizeStarted, { includedEvents: included.runEvents, omittedEvents: omitted.runEvents, environmentRevisions: environmentRevisions.length });
+    // The counts this stage reports are the ones the package would carry before the
+    // metadata-bound fallback; the fallback's own numbers are logged with the sizing
+    // stage below, so a size-driven drop never hides behind "summarize".
+    const preliminaryProfile = buildProfile(selectedSessionRecords, false);
+    stage("summarize", summarizeStarted, { includedEvents: preliminaryProfile.included.runEvents, omittedEvents: preliminaryProfile.omitted.runEvents, environmentRevisions: environmentRevisions.length });
     const sizingStarted = performance.now();
     // A workspace file whose current revision has no `contentHash` has no address in a
     // preview: its bytes are already booked in `unpinnedObjectBytes`, and the export
@@ -921,18 +939,55 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
     }
     stage("cas-sizing", sizingStarted, { objects: objects.size,
       ...(previewObjectSizes ? { bytes: [...previewObjectSizes.values()].reduce((total, size) => total + size, 0) } : {}) });
+    // The complete scope, as the manifest and records will declare it. Built before the
+    // archive so the metadata-bound fallback below can rebuild it from the same inputs.
+    const recordsPayload = (profile: ResearchPackageExportProfile) => ({
+      exportLevel: level, exportProfile: profile,
+      project: { ...project, settingsOverrides: undefined }, sessions: selectedSessionRecords, artifacts: selectedArtifacts,
+      environmentRevisions, versionObjects: [...versionObjects.values()],
+      ...(evolveRuns.runs.length ? { evolve: { runs: evolveRuns.runs, candidates: evolveCandidateSources } } : {}),
+      ...(packageMemoryGraph ? { memoryGraph: packageMemoryGraph } : {}),
+      ...(memoryGraphSummary ? { memoryGraphSummary } : {}),
+    });
+    let exportProfile = buildProfile(selectedSessionRecords, false);
+    let records = recordsPayload(exportProfile);
+    let trajectoryOmittedForSize = false;
+    // A preview's records skeleton keeps `details: []` and books the detail bytes in
+    // `additionalRecordBytes`, which is what that number is for; an export has the
+    // details in `records` and books nothing extra. Both quantities therefore describe
+    // the same file, and the fallback fires on both sides at the same size.
+    const recordBytes = () => jsonByteLength(records) + (preview?.additionalRecordBytes ?? 0);
+    const fullTrajectoryBytes = recordBytes();
+    // #1539 A2: an export the same build cannot import is not an export. When the
+    // records the user asked for would exceed the importer's metadata bound, drop the
+    // full trajectory instead of failing, and say so in the manifest, the profile and
+    // the omission list — never silently (#1542). The bound is the importer's own
+    // constant, so the two sides cannot drift apart.
+    if (level === "complete" && includeFullTrajectory && fullTrajectoryBytes > RESEARCH_PACKAGE_MAX_METADATA_BYTES) {
+      trajectoryOmittedForSize = true;
+      for (const record of selectedSessionRecords) record.trajectory = withoutTrajectory(record.trajectory);
+      // The preview books trajectory detail bytes in `additionalRecordBytes` because its
+      // records skeleton keeps `[]`; a dropped trajectory contributes none of them.
+      if (preview) preview.additionalRecordBytes = 0;
+      exportProfile = buildProfile(selectedSessionRecords, true);
+      records = recordsPayload(exportProfile);
+      omissions.push(`完整轨迹已被省略：包含完整轨迹时 records.json 为 ${fullTrajectoryBytes} 字节，超过导入端 ${RESEARCH_PACKAGE_MAX_METADATA_BYTES} 字节（64 MiB）的元数据上限，因此本包不含完整轨迹。`);
+      const remainingBytes = recordBytes();
+      // Dropping the trajectory is the only concession A2 makes. If the rest of the
+      // records still does not fit, producing the file would hand back the unimportable
+      // package this issue is about, so refuse it with the measured size instead.
+      if (remainingBytes > RESEARCH_PACKAGE_MAX_METADATA_BYTES)
+        throw new SessionStoreHttpError(`省略完整轨迹后 records.json 仍有 ${remainingBytes} 字节，超过导入端 ${RESEARCH_PACKAGE_MAX_METADATA_BYTES} 字节的元数据上限，无法生成可导入的证据包。`, 413);
+    }
+    const countLabels: Record<keyof ResearchPackageCounts, string> = { sessions: "会话", messages: "消息", artifacts: "产物", artifactVersions: "产物版本", workspaceFiles: "工作区文件", executionRuns: "执行记录", runs: "任务", runEvents: "原始运行事件", trajectoryEvents: "轨迹事件", fileRevisions: "文件修订", memoryNodes: "科学记忆节点", memoryEdges: "科学记忆关系" };
+    for (const [kind, count] of Object.entries(exportProfile.omitted)) if (count) omissions.push(`导出范围省略${countLabels[kind as keyof ResearchPackageCounts]}：${count}。`);
+    if (trajectoryOmittedForSize) apiLog.warn("research-package.trajectory-omitted", { projectId, sessionId, level, fullTrajectoryBytes, remainingBytes: recordBytes() });
     return {
       source: { projectId, title: project.name, sessionIds: sessions.map((item) => item.id) },
       packageKind: "evidence",
       exportProfile,
-      records: {
-        exportLevel: level, exportProfile,
-        project: { ...project, settingsOverrides: undefined }, sessions: selectedSessionRecords, artifacts: selectedArtifacts,
-        environmentRevisions, versionObjects: [...versionObjects.values()],
-        ...(evolveRuns.runs.length ? { evolve: { runs: evolveRuns.runs, candidates: evolveCandidateSources } } : {}),
-        ...(packageMemoryGraph ? { memoryGraph: packageMemoryGraph } : {}),
-        ...(memoryGraphSummary ? { memoryGraphSummary } : {}),
-      },
+      records,
+      trajectoryOmittedForSize,
       objects: [...objects.values()],
       omissions: [
         ...omissions,
@@ -989,6 +1044,7 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
           ? previewWorkspaceListing(preview.workspaceListings, store, sessionId)
           : listWorkspaceFiles(store, sessionId, true))).map((file) => ({ ...file, selected: selectedPaths.has(file.path) })) : [],
         exportProfile: input.exportProfile, omissions: [...(input.omissions ?? [])],
+        ...(input.trajectoryOmittedForSize ? { trajectoryOmittedForSize: true } : {}),
       };
   }, async (_projectId, sessionId) => !(await store.listSessionRuns(sessionId))
     .some((run) => run.status === "queued" || run.status === "running" || run.status === "blocked"));
@@ -1003,6 +1059,7 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
     // is ever resident (#1152 stage 2).
     await writeResearchPackage(input, destination,
       options.allowOverCap ? RESEARCH_PACKAGE_MAX_MAX_BYTES : RESEARCH_PACKAGE_MAX_BYTES);
+    return { trajectoryOmittedForSize: input.trajectoryOmittedForSize };
   });
 
   const restorePackage = async (projectId: string, sessionId: string | undefined, source: Buffer | ImportedPackageSource, options: { operationId: string; sourceSessionId?: string; sourceMessageId?: string }) => {

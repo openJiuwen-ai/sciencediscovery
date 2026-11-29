@@ -190,6 +190,42 @@ test("cancel of an unknown task is not found", async () => {
   } finally { await exports.close(); await rm(root, { recursive: true, force: true }); }
 });
 
+test("a task reports the trajectory it had to drop, and keeps that answer across a restart", async () => {
+  // #1539 A2: the drop is decided inside the packager, so the task has to carry the
+  // fact back to a client that has already left the export dialog. Persisted with the
+  // rest of the task, or the completion notice would be lost on the next poll.
+  const root = await mkdtemp(join(tmpdir(), "research-exports-"));
+  const create = async (_input: ResearchPackageExportOptions, destination: Writable) => {
+    await pipeline(Readable.from([Buffer.from([1, 2, 3])]), destination);
+    return { trajectoryOmittedForSize: true };
+  };
+  const exports = new ResearchPackageExports(root, async () => "r1", create);
+  try {
+    const task = await exports.start(options, "dropped.sdresearch");
+    await exports.close();
+    const completed = await exports.get(task.id, "project");
+    assert.equal(completed?.status, "completed");
+    assert.equal(completed?.trajectoryOmittedForSize, true);
+    const restored = new ResearchPackageExports(root, async () => "r1", create);
+    try {
+      assert.equal((await restored.get(task.id, "project"))?.trajectoryOmittedForSize, true,
+        "the answer is part of the persisted task, not only of this process");
+    } finally { await restored.close(); }
+  } finally { await exports.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+test("a task that dropped nothing does not advertise a trajectory omission", async () => {
+  const root = await mkdtemp(join(tmpdir(), "research-exports-"));
+  const exports = new ResearchPackageExports(root, async () => "r1", bytesCreated([1]));
+  try {
+    const task = await exports.start(options, "complete.sdresearch");
+    await exports.close();
+    const completed = await exports.get(task.id, "project");
+    assert.equal(completed?.status, "completed");
+    assert.equal(completed?.trajectoryOmittedForSize, undefined);
+  } finally { await exports.close(); await rm(root, { recursive: true, force: true }); }
+});
+
 test("an export task reuses the revision observed while sizing and only re-walks after writing", async () => {
   // #1365: the HTTP route has just sized the same selection, so walking the whole
   // session tree again before packaging is repetition. The post-write walk stays,

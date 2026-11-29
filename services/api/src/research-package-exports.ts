@@ -31,6 +31,12 @@ export type ResearchPackageExportStatus = {
   createdAt: string;
   updatedAt: string;
   error?: string;
+  /**
+   * The full trajectory was dropped to stay under the importer's metadata bound
+   * (#1539 A2). The archive's own manifest declares the same loss; this field lets a
+   * client that has left the dialog tell the user after the export completes.
+   */
+  trajectoryOmittedForSize?: boolean;
 };
 type StoredTask = ResearchPackageExportStatus & { projectId: string; outputPath?: string };
 const RETENTION_MS = 24 * 60 * 60 * 1000;
@@ -44,7 +50,7 @@ export class ResearchPackageExports {
   constructor(
     private readonly root: string,
     private readonly currentRevision: (projectId: string, sessionId?: string) => Promise<string>,
-    private readonly createPackage: (options: ResearchPackageExportOptions, destination: Writable) => Promise<void>,
+    private readonly createPackage: (options: ResearchPackageExportOptions, destination: Writable) => Promise<{ trajectoryOmittedForSize?: boolean } | void>,
     private readonly now: () => number = () => Date.now(),
   ) {}
 
@@ -147,7 +153,8 @@ export class ResearchPackageExports {
       const writeStarted = performance.now();
       let writeOk = false;
       try {
-        await this.createPackage(options, destination);
+        const written = await this.createPackage(options, destination);
+        if (written?.trajectoryOmittedForSize) task.trajectoryOmittedForSize = true;
         writeOk = true;
       } finally {
         apiLog.info("research-package.stage", { projectId: options.projectId, sessionId: options.sessionId, level: options.level,
@@ -211,7 +218,8 @@ export class ResearchPackageExports {
   async close(): Promise<void> { await this.queue; }
 
   private publicTask(task: StoredTask): ResearchPackageExportStatus {
-    const { id, status, filename, createdAt, updatedAt, error } = task;
-    return { id, status, filename, createdAt, updatedAt, ...(error ? { error } : {}) };
+    const { id, status, filename, createdAt, updatedAt, error, trajectoryOmittedForSize } = task;
+    return { id, status, filename, createdAt, updatedAt, ...(error ? { error } : {}),
+      ...(trajectoryOmittedForSize ? { trajectoryOmittedForSize: true } : {}) };
   }
 }

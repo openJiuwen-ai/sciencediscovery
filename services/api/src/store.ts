@@ -635,7 +635,7 @@ function normalizeArtifactVersionNumbers(
 }
 
 export class SessionStoreHttpError extends Error {
-  constructor(message: string, readonly statusCode: 400 | 404 | 409 | 503, readonly code?: string) {
+  constructor(message: string, readonly statusCode: 400 | 404 | 409 | 413 | 503, readonly code?: string) {
     super(message);
     this.name = "SessionStoreHttpError";
   }

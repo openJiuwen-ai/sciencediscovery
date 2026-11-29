@@ -25,8 +25,11 @@ const MIB = 1024 * 1024;
 const TAR_BLOCK = 512;
 /** The largest size an 11-digit octal tar field can hold: 8 GiB - 1. */
 const TAR_MAX_ENTRY_BYTES = 8 * 1024 * MIB - 1;
-/** Bound for the entries that are read whole during a streamed import. */
-const MAX_METADATA_BYTES = 64 * MIB;
+/**
+ * Bound for the entries that are read whole during a streamed import, shared by
+ * the importer that enforces it and the exporter that must not exceed it (#1539).
+ */
+export const RESEARCH_PACKAGE_MAX_METADATA_BYTES = 64 * MIB;
 
 /**
  * One cap for every side of a research package: the uncompressed tar on export,
@@ -777,7 +780,7 @@ export async function importResearchPackageStreamed(
       } else {
         // Manifest, records and readme are read whole, so they get their own small bound
         // instead of the package cap: one 5 GiB "metadata" entry must not be attempted.
-        if (size > MAX_METADATA_BYTES) throw new Error("Research package metadata entry is too large");
+        if (size > RESEARCH_PACKAGE_MAX_METADATA_BYTES) throw new Error("Research package metadata entry is too large");
         files.set(path, Buffer.from(await queue.read(size)));
       }
       const padding = (TAR_BLOCK - (size % TAR_BLOCK)) % TAR_BLOCK;
