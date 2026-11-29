@@ -92,7 +92,16 @@ function overBoundPackage(): Uint8Array {
   assert.ok(records, "the writer must emit records.json");
   records.bytes = Buffer.from(`{"sessions":[{"blob":"${"a".repeat(METADATA_BOUND + 1)}"}]}`);
   assert.ok(records.bytes.byteLength > METADATA_BOUND);
-  return tarArchive(entries);
+  // The fixture writes its own headers now, so it has to say so when it stops
+  // reproducing the writer's entry set: a path past the 100-byte name field would be
+  // truncated here and then read as "the importer refuses a good package" instead.
+  const archive = tarArchive(entries);
+  assert.deepEqual(
+    tarEntries(gunzipSync(archive)).map((entry) => entry.path),
+    entries.map((entry) => entry.path),
+    "the fixture reproduces the writer's entry set",
+  );
+  return archive;
 }
 
 async function objectDirectory(): Promise<string> {
