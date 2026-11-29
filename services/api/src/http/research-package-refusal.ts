@@ -12,14 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import { RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE } from "@sciencediscovery/research-package";
+
 /** Stable codes a client can branch on when the uploaded file is not a package
  *  it can import. They are the answer for caller input, so a client may show
  *  the message as it is instead of an internal-error string (#1540). */
-import { RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE } from "@sciencediscovery/research-package";
-
 export const RESEARCH_PACKAGE_INVALID_CODE = "RESEARCH_PACKAGE_INVALID";
 export const RESEARCH_PACKAGE_TRUNCATED_CODE = "RESEARCH_PACKAGE_TRUNCATED";
-/** The archive itself is within its cap, but one entry inside it is not. */
 /** One condition, one code: "over the metadata bound" is not "over the archive cap",
  *  and the two have different remedies. The value is the package's own, re-exported
  *  rather than spelled again, so the refusal and the writers cannot drift apart. */
@@ -93,6 +92,10 @@ export function researchPackageRefusal(error: unknown, path: string): ResearchPa
   if (/\bincorrect header check\b|\bnot in gzip format\b/iu.test(error.message)) return NOT_AN_ARCHIVE_REFUSAL;
   if (code === "Z_DATA_ERROR" || code === "Z_NEED_DICT"
     || /\binvalid bit length repeat\b|\bincorrect data check\b/iu.test(error.message)) return CORRUPT_REFUSAL;
+  // The parser's own sentence, kept as a fallback rather than the primary branch: a
+  // client that stays on the code never needs it, and the code is re-exported from the
+  // package so the two cannot drift. Losing it would leave a caller that dropped the
+  // code with a 500 for a file the user picked.
   if (/\bmetadata entry is too large\b/iu.test(error.message)) return METADATA_TOO_LARGE_REFUSAL;
   if (PARSER_REFUSAL.test(error.message)) {
     return {

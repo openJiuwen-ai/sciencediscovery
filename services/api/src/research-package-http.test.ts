@@ -1160,6 +1160,53 @@ test("an export whose records.json would exceed the importer's metadata bound is
   assert.equal(accepted.status, 202);
 });
 
+test("a session over the metadata bound can still be branched, while its export still refuses", async (context) => {
+  // #1539, the half that is not the user's to see: the frozen snapshot a branch
+  // captures is internal, so the bound must not take branching away from a session
+  // that already exceeds it. The user-facing export of the same session keeps the
+  // refusal - both halves are asserted here, because "both still work" and "the
+  // export still refuses" are different claims.
+  const { request, rawRequest, project, restart, root } = await fixture(context);
+  const target = await project();
+  const sessionId = target.firstSession.id;
+  // One message past the bound, written where the store reads messages from, so the
+  // session really is over it instead of a number being mocked.
+  const over = RESEARCH_PACKAGE_MAX_METADATA_BYTES + 1024;
+  await writeFile(resolve(root, "messages", `${sessionId}.json`), JSON.stringify([
+    { id: "over-prompt", role: "user", content: "超界会话的问题", createdAt: date },
+    { id: "over-answer", role: "assistant", content: "a".repeat(over), createdAt: date },
+  ]));
+  await restart();
+
+  const detail = await (await request(`/api/sessions/${sessionId}`)).json() as { messages: Array<{ id: string; role: string; content: string }> };
+  assert.ok(detail.messages.some((message) => message.content.length > RESEARCH_PACKAGE_MAX_METADATA_BYTES));
+
+  const started = await (await request(`/api/sessions/${sessionId}/conversation-branches`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ messageId: "over-answer", requestId: "over-bound-branch" }),
+  })).json() as ResearchContinuationOperation;
+  const completed = await settledContinuation(started, async () =>
+    await (await request(`/api/sessions/${sessionId}/research-continuations/${started.id}`)).json() as ResearchContinuationOperation);
+  assert.equal(completed.state, "ready", completed.error ?? "a branch of an over-bound session must be created");
+  assert.ok(completed.entrySessionId, "the branch session exists");
+  const branch = await (await request(`/api/sessions/${completed.entrySessionId}`)).json() as { researchSnapshot?: { state: string; continuationAvailable?: boolean }; messages: unknown[] };
+  assert.equal(branch.researchSnapshot?.state, "ready");
+  assert.equal(branch.researchSnapshot?.continuationAvailable, true, "the branch copy can itself be continued");
+
+  // The same session, exported by the user: still refused, still with the stable code.
+  for (const call of [
+    () => rawRequest(`/api/projects/${target.id}/research-package?sessionId=${sessionId}&level=complete&includeFullTrajectory=1`),
+    () => rawRequest(`/api/projects/${target.id}/research-package/exports`, { method: "POST",
+      body: JSON.stringify({ level: "complete", sessionId, revision: "sized", includeFullTrajectory: true }) }),
+  ]) {
+    const response = await call();
+    assert.equal(response.status, 413);
+    const refused = await response.json() as { code: string; error: string };
+    assert.equal(refused.code, "RESEARCH_PACKAGE_METADATA_TOO_LARGE");
+    assert.match(refused.error, /64 MiB/u);
+  }
+});
+
 test("a necessary export is never told to turn off a trajectory it never had", async (context) => {
   // F8: the remedy follows the level, not a generic 413. `includeFullTrajectory` is
   // only honoured for `complete`, so naming that control for a `necessary` export

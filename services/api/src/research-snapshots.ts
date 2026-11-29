@@ -1846,8 +1846,13 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
           verifyResearchCopy(imported.records, captured.records, ids, targetBySource, projectId, evolveRunIdMap);
           // Internal capture preserves every restored record; it must not relabel a necessary package as complete.
           const sourceProfile = imported.manifest.exportProfile;
+          // The internal frozen snapshot is not a download: it is what a continuation
+          // and a branch copy resume from, and an over-bound one cannot come back in
+          // through the upload routes anyway (413, #1545). Lift the metadata bound so a
+          // session that is already over it can still be continued (#1539).
           const frozen = researchPackageProvider.export({ ...captured, omissions, exportProfile: sourceProfile,
-            records: { ...captured.records as Record<string, unknown>, exportLevel: sourceProfile?.level, exportProfile: sourceProfile } });
+            records: { ...captured.records as Record<string, unknown>, exportLevel: sourceProfile?.level, exportProfile: sourceProfile } },
+          undefined, { allowOverMetadataBound: true });
           frozenBytes = frozen.bytes;
           frozenFile = undefined;
           frozenChecksum = frozen.receipt.packageChecksum;
@@ -1911,8 +1916,10 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
       const source = store.getSession(sourceSessionId);
       if (!source) throw new SessionStoreHttpError("Session not found", 404);
       const input = await buildResearchPackageInput(source.projectId, sourceSessionId, "complete");
+      // Same internal capture as the continuation snapshot above: a branch of a session
+      // over the metadata bound still has to be created (#1539).
       return researchPackageProvider.export(await buildConversationBranch(input, sourceSessionId, messageId,
-        (hash) => provenanceRecorder.cas.read(hash), countExport)).bytes;
+        (hash) => provenanceRecorder.cas.read(hash), countExport), undefined, { allowOverMetadataBound: true }).bytes;
     });
   return { buildResearchPackageInput, exportPreviews, packageExports, previewResearchPackage, persistImportedResearchPackage, ...continuations };
 }

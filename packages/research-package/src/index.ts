@@ -201,10 +201,22 @@ export interface PackageInspection {
   manifest: PackageManifest; packageChecksum: string; files: readonly PackageInventoryEntry[];
   recordsBytes: number; objectCount: number; totalBytes: number; valid: true;
 }
+/** Export knobs that exist for one internal caller, never for a user selection.
+ *
+ *  `allowOverMetadataBound` lifts the `records.json` bound for the frozen snapshot a
+ *  continuation or a conversation branch captures. That snapshot is not a download:
+ *  the same session's user-facing export still answers 413, and a package over the
+ *  bound cannot be uploaded back either, so lifting the bound here cannot hand the
+ *  user an unreadable file - it only keeps a session that is already over the bound
+ *  able to be continued at all (#1539). Everything else keeps the strict default. */
+export interface ResearchPackageExportOptions {
+  allowOverMetadataBound?: boolean;
+}
+
 export interface ResearchPackageProvider {
   readonly format: typeof RESEARCH_PACKAGE_FORMAT;
   readonly extension: typeof RESEARCH_PACKAGE_EXTENSION;
-  export(input: ExportInput): { bytes: Uint8Array; receipt: ExportReceipt };
+  export(input: ExportInput, maxBytes?: number, options?: ResearchPackageExportOptions): { bytes: Uint8Array; receipt: ExportReceipt };
   inspect(bytes: Uint8Array): PackageInspection;
   importReadOnly(bytes: Uint8Array): ImportedResearchPackage;
 }
@@ -353,7 +365,8 @@ function validateFiles(files: Map<string, Uint8Array>, manifest: PackageManifest
 
 type PreparedResearchPackage = { entries: TarEntry[]; packageKind: ResearchPackageKind; totalBytes: number; omissions: string[]; createdAt: string; exportProfile?: ResearchPackageExportProfile };
 
-function prepareResearchPackage(input: ExportInput, maxBytes: number = RESEARCH_PACKAGE_MAX_BYTES): PreparedResearchPackage {
+function prepareResearchPackage(input: ExportInput, maxBytes: number = RESEARCH_PACKAGE_MAX_BYTES,
+  options: ResearchPackageExportOptions = {}): PreparedResearchPackage {
   if (input.exportProfile !== undefined) validateExportProfile(input.exportProfile);
   const objects = [...(input.objects ?? [])]; const objectEntries: TarEntry[] = []; const inventory: PackageInventoryEntry[] = [];
   const seen = new Set<string>(); let totalBytes = 0;
@@ -373,8 +386,11 @@ function prepareResearchPackage(input: ExportInput, maxBytes: number = RESEARCH_
   }
   const records = json(input.records);
   // Bound before anything is written: an entry over this is refused by the streamed
-  // importer, so writing it would hand back a package this build cannot reopen.
-  if (records.byteLength > RESEARCH_PACKAGE_MAX_METADATA_BYTES) throw researchPackageMetadataTooLargeError(records.byteLength);
+  // importer, so writing it would hand back a package this build cannot reopen. The
+  // one caller that lifts it is the internal frozen snapshot of a continuation, which
+  // is never downloaded and whose over-bound form is already refused on import.
+  if (!options.allowOverMetadataBound && records.byteLength > RESEARCH_PACKAGE_MAX_METADATA_BYTES)
+    throw researchPackageMetadataTooLargeError(records.byteLength);
   const recordsChecksum = sha256(records);
   inventory.unshift({ path: "records.json", sizeBytes: records.byteLength, checksum: recordsChecksum, kind: "records" }); totalBytes += records.byteLength;
   const packageKind = input.packageKind ?? "evidence"; const createdAt = input.createdAt ?? new Date().toISOString();
@@ -606,15 +622,17 @@ function packageReceipt(bytes: Uint8Array, prepared: PreparedResearchPackage): E
     ...(prepared.exportProfile ? { exportProfile: prepared.exportProfile } : {}) };
 }
 
-export function createResearchPackage(input: ExportInput, maxBytes: number = RESEARCH_PACKAGE_MAX_BYTES): { bytes: Uint8Array; receipt: ExportReceipt } {
-  const prepared = prepareResearchPackage(input, maxBytes);
+export function createResearchPackage(input: ExportInput, maxBytes: number = RESEARCH_PACKAGE_MAX_BYTES,
+  options: ResearchPackageExportOptions = {}): { bytes: Uint8Array; receipt: ExportReceipt } {
+  const prepared = prepareResearchPackage(input, maxBytes, options);
   const bytes = createArchive(prepared.entries);
   return { bytes, receipt: packageReceipt(bytes, prepared) };
 }
 
 /** Build packages with asynchronous compression so long exports do not block API requests. */
-export async function createResearchPackageAsync(input: ExportInput, maxBytes: number = RESEARCH_PACKAGE_MAX_BYTES): Promise<{ bytes: Uint8Array; receipt: ExportReceipt }> {
-  const prepared = prepareResearchPackage(input, maxBytes);
+export async function createResearchPackageAsync(input: ExportInput, maxBytes: number = RESEARCH_PACKAGE_MAX_BYTES,
+  options: ResearchPackageExportOptions = {}): Promise<{ bytes: Uint8Array; receipt: ExportReceipt }> {
+  const prepared = prepareResearchPackage(input, maxBytes, options);
   const bytes = await createArchiveAsync(prepared.entries);
   return { bytes, receipt: packageReceipt(bytes, prepared) };
 }
