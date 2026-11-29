@@ -57,6 +57,10 @@ const errorText = (reason: unknown) => {
     return translateActive("researchPackage.packageTooLarge");
   if (reason instanceof ApiRequestError && reason.code === "PAYLOAD_TOO_LARGE")
     return translateActive("researchPackage.packageTooLarge");
+  // The selection's records alone exceed the importer's metadata bound; the server
+  // refuses that export by code, and the dialog says it in the user's language.
+  if (reason instanceof ApiRequestError && reason.code === "RESEARCH_PACKAGE_METADATA_TOO_LARGE")
+    return translateActive("researchPackage.metadataTooLarge");
   if (reason instanceof Error && reason.message === "Research package exceeds the archive size limit")
     return translateActive("researchPackage.packageTooLarge");
   if (reason instanceof ResearchPackageDownloadStalledError) return translateActive("researchPackage.exportDownloadStalled");
@@ -132,7 +136,7 @@ function PackageExportDialog({ client, target, onClose, onExportQueued }: Dialog
   const [includeFullMemoryGraph, setIncludeFullMemoryGraph] = useState(false);
   const [files, setFiles] = useState<Array<{ path: string; size: number; selected?: boolean }>>(() => previewCache.peekDefaults(target.projectId, target.sessionId)?.necessary.files ?? []);
   const [selectedPaths, setSelectedPaths] = useState<string[] | undefined>();
-  const [preview, setPreview] = useState<{ revision?: string; estimatedBytes: number; estimateKind?: "uncompressed"; omissions: string[]; exportProfile?: ResearchPackageExportProfile; maxBytes?: number; archiveBytes?: number; trajectoryOmittedForSize?: boolean } | undefined>(() => previewCache.peekDefaults(target.projectId, target.sessionId)?.necessary);
+  const [preview, setPreview] = useState<{ revision?: string; estimatedBytes: number; estimateKind?: "uncompressed"; omissions: string[]; exportProfile?: ResearchPackageExportProfile; maxBytes?: number; archiveBytes?: number; trajectoryOmittedForSize?: boolean; metadataTooLarge?: boolean } | undefined>(() => previewCache.peekDefaults(target.projectId, target.sessionId)?.necessary);
   const [busy, setBusy] = useState(false);
   const exportAbortRef = useRef<AbortController | undefined>(undefined);
   const [message, setMessage] = useState<string>();
@@ -334,6 +338,10 @@ function PackageExportDialog({ client, target, onClose, onExportQueued }: Dialog
         <button className="secondary-button" onClick={() => setAcknowledgedLimitKey(overLimitKey)} type="button">{t("researchPackage.exportAnyway")}</button>
       </div> : null}
       {overLimitAcknowledged ? <p role="status" className="research-export-status">{t("researchPackage.overLimitConfirmed")}</p> : null}
+      {/* The records alone are over the metadata bound, so no export of this
+          selection could be imported. The server refuses it by code; saying so here
+          keeps the user from starting a background task that can only fail (#1539 F2). */}
+      {preview?.metadataTooLarge ? <div role="alert" className="research-export-limit"><p>{t("researchPackage.metadataTooLarge")}</p></div> : null}
       {preview?.exportProfile ? <PackageScope profile={preview.exportProfile} trajectoryOmittedForSize={preview.trajectoryOmittedForSize} /> : null}
       <details className="research-export-details"><summary>{t("researchPackage.customContent")}</summary><p>{t("researchPackage.customContentNote")}</p><div className="research-message-picker">
         {files.map((file) => <label key={file.path}><input checked={checkedPaths.includes(file.path)} onChange={(event) => setSelectedPaths((current) => { const paths = current ?? checkedPaths; return event.target.checked ? [...new Set([...paths, file.path])] : paths.filter((path) => path !== file.path); })} type="checkbox" /><span>{file.path} <small>{formatSize(file.size)}</small></span></label>)}
@@ -355,7 +363,7 @@ function PackageExportDialog({ client, target, onClose, onExportQueued }: Dialog
       </div> : null}
       {scopeGone ? <p role="alert" className="research-export-error">{t(hasVisibleSizes ? "researchPackage.resourceDeleted" : "researchPackage.resourceDeletedNoSizes")}</p> : dialogError ? <p role="alert" className="research-export-error">{dialogError}</p> : null}{message ? <p role="status" className="research-export-status">{message}</p> : null}
     </div>
-    <footer className="dialog-actions"><button className="secondary-button" onClick={() => { if (busy) cancelExport(); else onClose(); }} type="button">{t("researchPackage.cancel")}</button><span className="dialog-actions-spacer" /><button className="secondary-button" disabled={busy || scopeGone || blockedByLimit || !preview?.revision} onClick={() => void exportPackageInBackground()} type="button">{t("researchPackage.backgroundExport")}</button><button className="primary-button" disabled={busy || scopeGone || blockedByLimit || !preview} onClick={() => void exportPackage()} type="button">{busy ? t("researchPackage.processing") : t("researchPackage.immediateExport")}</button></footer>
+    <footer className="dialog-actions"><button className="secondary-button" onClick={() => { if (busy) cancelExport(); else onClose(); }} type="button">{t("researchPackage.cancel")}</button><span className="dialog-actions-spacer" /><button className="secondary-button" disabled={busy || scopeGone || blockedByLimit || preview?.metadataTooLarge || !preview?.revision} onClick={() => void exportPackageInBackground()} type="button">{t("researchPackage.backgroundExport")}</button><button className="primary-button" disabled={busy || scopeGone || blockedByLimit || preview?.metadataTooLarge || !preview} onClick={() => void exportPackage()} type="button">{busy ? t("researchPackage.processing") : t("researchPackage.immediateExport")}</button></footer>
   </DialogFrame>;
 }
 

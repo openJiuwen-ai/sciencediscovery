@@ -201,6 +201,57 @@ test("an export that keeps its trajectory shows neither trajectory notice", asyn
 });
 
 
+
+test("an over-bound metadata selection is named and cannot be exported", async () => {
+  // #1539 F2: the preview reports the state, and the dialog must neither promise an
+  // export nor let the user start one that can only fail. The complete profiles are
+  // over the bound; the necessary one still fits and must stay selectable.
+  const previousDocument = globalThis.document;
+  const previousWindow = globalThis.window;
+  globalThis.window = { setInterval, clearInterval } as unknown as Window & typeof globalThis;
+  globalThis.document = {
+    activeElement: null,
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+  } as unknown as Document;
+  const overBound = {
+    revision: "r1", estimatedBytes: 1024, files: [], omissions: [],
+    exportProfile: exportProfileView(true), recordsBytes: 73_403_247, metadataMaxBytes: 67_108_864, metadataTooLarge: true,
+  };
+  const necessary = { ...overBound, recordsBytes: 2_707, metadataTooLarge: undefined, exportProfile: exportProfileView(false) };
+  const client = {
+    getResearchPackagePreviews: async () => ({ revision: "r1", necessary, complete: overBound,
+      completeWithTrajectory: overBound, completeWithMemoryGraph: overBound, completeWithTrajectoryAndMemoryGraph: overBound }),
+    previewResearchPackage: async () => overBound,
+    getSession: async () => ({ title: "session" }),
+  } as unknown as ApiClient;
+  let renderer: ReactTestRenderer | undefined;
+  try {
+    await new ExportPreviewCache(client).refreshDefaults("project-a", "session-a");
+    await act(async () => {
+      renderer = create(createElement(LocaleProvider, { initialLocale: "zh-CN" }, createElement(ResearchPackageDialogs, {
+        client,
+        onClose: () => undefined,
+        target: { projectId: "project-a", sessionId: "session-a", kind: "package" },
+      })));
+    });
+    const profileButtons = renderer!.root.findAll((item) => item.type === "button" && typeof item.props.onClick === "function" && item.props["aria-pressed"] !== undefined);
+    await act(async () => { profileButtons[1]!.props.onClick(); });
+    const rendered = JSON.stringify(renderer!.toJSON());
+    assert.ok(rendered.includes("超出导入端的元数据上限"), `the dialog says why, got: ${rendered.slice(0, 400)}`);
+    const buttons = renderer!.root.findAllByType("button");
+    const immediate = buttons.find((item) => item.children.join("") === "立即导出");
+    const background = buttons.find((item) => item.children.join("") === "后台导出");
+    assert.equal(immediate?.props.disabled, true, "no export can be started from an over-bound selection");
+    assert.equal(background?.props.disabled, true, "neither foreground nor background export");
+  } finally {
+    if (renderer) await act(async () => renderer!.unmount());
+    globalThis.document = previousDocument;
+    globalThis.window = previousWindow;
+  }
+});
+
+
 for (const scenario of ["pending", "replaced", "timed out"] as const) {
   test(`custom export preview handles ${scenario} independently of default polling`, async (context) => {
     context.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
