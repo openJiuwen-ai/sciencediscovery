@@ -51,7 +51,13 @@ export async function handleListRuns(
   store: EvolutionStore,
   sessionId: string | null,
 ): Promise<void> {
-  sendJson(response, 200, await store.listRuns(sessionId ?? undefined));
+  const runs = await store.listRuns(sessionId ?? undefined);
+  // A list without a Session is the cross-Session view: one entry per search this
+  // installation ran. A run restored from a package is a record of that snapshot and
+  // stays visible only through its own Session, so importing the same package again
+  // does not add rows here (#1368). The Session-scoped list is untouched: the
+  // snapshot's own page still shows what the package carried.
+  sendJson(response, 200, sessionId ? runs : runs.filter((run) => !run.sourceRunId));
 }
 
 
