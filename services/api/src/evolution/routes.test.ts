@@ -141,11 +141,14 @@ interface ApiOptions {
 /** The same URL shapes `http/index.ts` matches, mounted on a bare server. */
 async function startApi(
   options: ApiOptions = {},
-): Promise<{ orchestrator: EvolveOrchestrator; origin: string; store: EvolutionStore }> {
+): Promise<{ orchestrator: EvolveOrchestrator; origin: string; store: EvolutionStore; legacySnapshotSessions: Set<string> }> {
   const sidecar = await startFakeSidecar({ delayMs: options.sidecarDelayMs });
   const dataDir = resolve(process.cwd(), ".tmp", `evolve-routes-${Date.now()}-${process.pid}-${counter++}`);
   const store = new EvolutionStore(dataDir);
   await store.initialize();
+  // Sessions this test declares as imported snapshots. The real caller reads the
+  // Session's `researchSnapshot.role`; the bare harness has no Session store.
+  const legacySnapshotSessions = new Set<string>();
   const orchestrator = new EvolveOrchestrator(
     store,
     new EvolveSidecarClient({ internalToken: "test", url: sidecar.url }),
@@ -159,7 +162,8 @@ async function startApi(
     void (async () => {
       const url = new URL(request.url ?? "/", "http://127.0.0.1");
       if (url.pathname === "/api/evolve/runs" && request.method === "GET") {
-        return handleListRuns(response, store, url.searchParams.get("sessionId"));
+        return handleListRuns(response, store, url.searchParams.get("sessionId"),
+          (id) => legacySnapshotSessions.has(id));
       }
       const events = url.pathname.match(/^\/api\/evolve\/runs\/([^/]+)\/events$/);
       if (events && request.method === "GET") {
@@ -201,7 +205,7 @@ async function startApi(
   });
   const address = server.address();
   const port = typeof address === "object" && address ? address.port : 0;
-  return { orchestrator, origin: `http://127.0.0.1:${port}`, store };
+  return { orchestrator, origin: `http://127.0.0.1:${port}`, store, legacySnapshotSessions };
 }
 
 let counter = 0;
@@ -466,4 +470,25 @@ test("runs restored from a package stay out of the cross-session list and inside
   assert.equal(own[0]?.status, "succeeded", "a terminal status survives the trip unchanged");
   assert.equal(isEvolveRunActive(own[0]!.status), false,
     "regression guard: a restored run never reads as active");
+});
+
+
+test("a legacy imported-snapshot run without sourceRunId stays out of the cross-session list", async () => {
+  // Review F1 on #1571: rows copied before `sourceRunId` existed carry no marker.
+  // An imported snapshot is read-only, so every run it holds is a restored copy; the
+  // Session's role is what excludes it, not a field later versions added.
+  const api = await startApi();
+  api.legacySnapshotSessions.add("legacy-snapshot");
+  await api.store.createRun({ goal: goal(), id: "live-run", sessionId: "session-live" });
+  await api.store.createRun({ goal: goal(), id: "legacy-copy", sessionId: "legacy-snapshot" });
+
+  const cross = await (await fetch(`${api.origin}/api/evolve/runs`)).json() as EvolveRun[];
+  assert.deepEqual(cross.map((run) => run.id), ["live-run"],
+    "a pre-marker copy is still a copy, not one of this installation's runs");
+  assert.equal(cross.reduce((total, run) => total + run.tokens, 0), 0);
+
+  const own = await (await fetch(`${api.origin}/api/evolve/runs?sessionId=legacy-snapshot`)).json() as EvolveRun[];
+  assert.deepEqual(own.map((run) => run.id), ["legacy-copy"],
+    "the snapshot Session still shows its own run");
+  assert.equal(own[0]?.sourceRunId, undefined, "the legacy row itself is unchanged");
 });

@@ -50,6 +50,9 @@ export async function handleListRuns(
   response: ServerResponse,
   store: EvolutionStore,
   sessionId: string | null,
+  /** Whether this Session is an imported snapshot. The caller owns Session metadata;
+   *  a route that only sees runs cannot tell. */
+  isImportedSnapshot: (sessionId: string) => boolean = () => false,
 ): Promise<void> {
   const runs = await store.listRuns(sessionId ?? undefined);
   // A list without a Session is the cross-Session view: one entry per search this
@@ -57,7 +60,13 @@ export async function handleListRuns(
   // stays visible only through its own Session, so importing the same package again
   // does not add rows here (#1368). The Session-scoped list is untouched: the
   // snapshot's own page still shows what the package carried.
-  sendJson(response, 200, sessionId ? runs : runs.filter((run) => !run.sourceRunId));
+  //
+  // Copies restored before `sourceRunId` existed carry no marker. An imported
+  // snapshot is read-only, so every run it holds is necessarily a restored copy; the
+  // legacy rows are excluded by the Session's role. Copies inside an editable
+  // `research_copy` Session are mixed with runs started there and remain an accepted
+  // limitation — there is no fact on those rows that tells them apart.
+  sendJson(response, 200, sessionId ? runs : runs.filter((run) => !run.sourceRunId && !isImportedSnapshot(run.sessionId)));
 }
 
 
