@@ -22,7 +22,7 @@ import { setImmediate } from "node:timers/promises";
 import { RefStore, VersionStore, withWorkspaceMutation, type ObjectRef } from "@sciencediscovery/cas";
 import { researchPackagePlugin } from "@sciencediscovery/research-package/plugin";
 import { exportEvolveRuns, restoreEvolveRuns, MAX_RUNS } from "./evolution/package.js";
-import { RESEARCH_PACKAGE_MAX_BYTES, RESEARCH_PACKAGE_MAX_MAX_BYTES, RESEARCH_PACKAGE_MAX_METADATA_BYTES, estimateResearchPackageBytes, jsonBytes, jsonByteLength, jsonDigest, researchPackageArchiveBytes, sha256, writeResearchPackage, type ExportInput, type ImportedResearchPackage, type ResearchPackageCounts, type ResearchPackageExportProfile } from "@sciencediscovery/research-package";
+import { RESEARCH_PACKAGE_MAX_BYTES, RESEARCH_PACKAGE_MAX_MAX_BYTES, RESEARCH_PACKAGE_MAX_METADATA_BYTES, RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE, estimateResearchPackageBytes, jsonBytes, jsonByteLength, jsonDigest, researchPackageArchiveBytes, sha256, writeResearchPackage, type ExportInput, type ImportedResearchPackage, type ResearchPackageCounts, type ResearchPackageExportProfile } from "@sciencediscovery/research-package";
 import { contextBlocks, type TrajectoryDetail, type TrajectoryEntry } from "@sciencediscovery/trajectory";
 import type { MemoryGraphSnapshot } from "@sciencediscovery/memory";
 import type { ArtifactAnnotation, ArtifactOriginMeta, ArtifactReviewRun, ChatMessage, EnvironmentRevision, ResearchSnapshot, ReviewRun, ReviewerAuditTask, ReviewFeedback, ScientificArtifact, ScientificArtifactVersion, ScientificMemorySummary, Session, SessionRun, SessionRunEvent, WorkspaceFileProvenance } from "@sciencediscovery/schema";
@@ -441,8 +441,8 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
   const integrityRefusal = () => new SessionStoreHttpError(
     "证据包中有对象与其地址不符（CAS integrity failure），导出已中止；请修复存储后重试。", 409);
 
-  /** The input a caller writes, plus the one fact a caller may need to repeat to the user. */
-  type BuiltExportInput = ExportInput & { trajectoryOmittedForSize: boolean };
+  /** The input a caller writes, plus what the size guard decided about it. */
+  type BuiltExportInput = ExportInput & { trajectoryOmittedForSize: boolean; recordsBytes: number; metadataTooLarge: boolean };
   const buildResearchPackageInput = async (projectId: string, sessionId?: string, level: "necessary" | "complete" = "necessary", selectedFiles?: Set<string>, cohort?: Set<string>, preview?: PreviewSizing, includeFullTrajectory = true, includeFullMemoryGraph = true, signal: AbortSignal = new AbortController().signal, options: { streamObjects?: boolean } = {}): Promise<BuiltExportInput> => {
     signal.throwIfAborted();
     const previewObjectSizes = preview?.objectSizes;
@@ -955,15 +955,19 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
     // A preview's records skeleton keeps `details: []` and books the detail bytes in
     // `additionalRecordBytes`, which is what that number is for; an export has the
     // details in `records` and books nothing extra. Both quantities therefore describe
-    // the same file, and the fallback fires on both sides at the same size.
+    // the same file, and the guard fires on both sides at the same size.
     const recordBytes = () => jsonByteLength(records) + (preview?.additionalRecordBytes ?? 0);
-    const fullTrajectoryBytes = recordBytes();
-    // #1539 A2: an export the same build cannot import is not an export. When the
-    // records the user asked for would exceed the importer's metadata bound, drop the
-    // full trajectory instead of failing, and say so in the manifest, the profile and
-    // the omission list — never silently (#1542). The bound is the importer's own
-    // constant, so the two sides cannot drift apart.
-    if (level === "complete" && includeFullTrajectory && fullTrajectoryBytes > RESEARCH_PACKAGE_MAX_METADATA_BYTES) {
+    let recordsBytes = recordBytes();
+    // #1539 A2: an export the same build cannot import is not an export — for every
+    // selection, not only the one that asked for the trajectory. The importer reads
+    // records.json whole and refuses it over this bound, so the exporter applies the
+    // same bound to whatever it is about to write.
+    const askedForTrajectory = level === "complete" && includeFullTrajectory
+      && selectedSessionRecords.some((record) => record.trajectory.index.entries.length > 0 || record.trajectory.details.length > 0);
+    if (recordsBytes > RESEARCH_PACKAGE_MAX_METADATA_BYTES && askedForTrajectory) {
+      // Dropping the trajectory is the only concession A2 makes, and it is declared
+      // three ways (omission, profile capability, recomputed counts) — never silently.
+      const fullTrajectoryBytes = recordsBytes;
       trajectoryOmittedForSize = true;
       for (const record of selectedSessionRecords) record.trajectory = withoutTrajectory(record.trajectory);
       // The preview books trajectory detail bytes in `additionalRecordBytes` because its
@@ -971,23 +975,30 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
       if (preview) preview.additionalRecordBytes = 0;
       exportProfile = buildProfile(selectedSessionRecords, true);
       records = recordsPayload(exportProfile);
+      recordsBytes = recordBytes();
       omissions.push(`完整轨迹已被省略：包含完整轨迹时 records.json 为 ${fullTrajectoryBytes} 字节，超过导入端 ${RESEARCH_PACKAGE_MAX_METADATA_BYTES} 字节（64 MiB）的元数据上限，因此本包不含完整轨迹。`);
-      const remainingBytes = recordBytes();
-      // Dropping the trajectory is the only concession A2 makes. If the rest of the
-      // records still does not fit, producing the file would hand back the unimportable
-      // package this issue is about, so refuse it with the measured size instead.
-      if (remainingBytes > RESEARCH_PACKAGE_MAX_METADATA_BYTES)
-        throw new SessionStoreHttpError(`省略完整轨迹后 records.json 仍有 ${remainingBytes} 字节，超过导入端 ${RESEARCH_PACKAGE_MAX_METADATA_BYTES} 字节的元数据上限，无法生成可导入的证据包。`, 413);
+    }
+    const metadataTooLarge = recordsBytes > RESEARCH_PACKAGE_MAX_METADATA_BYTES;
+    if (metadataTooLarge && !preview) {
+      // Only a writer refuses. A preview reports the state: it answers the dialog's
+      // five profiles in one request, and one refused profile must not hide the ones
+      // that fit (#1539 F2). The refusal names the size and carries a stable code.
+      throw new SessionStoreHttpError(trajectoryOmittedForSize
+        ? `省略完整轨迹后 records.json 仍有 ${recordsBytes} 字节，超过导入端 ${RESEARCH_PACKAGE_MAX_METADATA_BYTES} 字节的元数据上限，无法生成可导入的证据包。`
+        : `records.json 为 ${recordsBytes} 字节，超过导入端 ${RESEARCH_PACKAGE_MAX_METADATA_BYTES} 字节的元数据上限，无法生成可导入的证据包。`,
+      413, RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE);
     }
     const countLabels: Record<keyof ResearchPackageCounts, string> = { sessions: "会话", messages: "消息", artifacts: "产物", artifactVersions: "产物版本", workspaceFiles: "工作区文件", executionRuns: "执行记录", runs: "任务", runEvents: "原始运行事件", trajectoryEvents: "轨迹事件", fileRevisions: "文件修订", memoryNodes: "科学记忆节点", memoryEdges: "科学记忆关系" };
     for (const [kind, count] of Object.entries(exportProfile.omitted)) if (count) omissions.push(`导出范围省略${countLabels[kind as keyof ResearchPackageCounts]}：${count}。`);
-    if (trajectoryOmittedForSize) apiLog.warn("research-package.trajectory-omitted", { projectId, sessionId, level, fullTrajectoryBytes, remainingBytes: recordBytes() });
+    if (trajectoryOmittedForSize) apiLog.warn("research-package.trajectory-omitted", { projectId, sessionId, level, recordsBytes, metadataTooLarge });
     return {
       source: { projectId, title: project.name, sessionIds: sessions.map((item) => item.id) },
       packageKind: "evidence",
       exportProfile,
       records,
       trajectoryOmittedForSize,
+      recordsBytes,
+      metadataTooLarge,
       objects: [...objects.values()],
       omissions: [
         ...omissions,
@@ -1045,6 +1056,9 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
           : listWorkspaceFiles(store, sessionId, true))).map((file) => ({ ...file, selected: selectedPaths.has(file.path) })) : [],
         exportProfile: input.exportProfile, omissions: [...(input.omissions ?? [])],
         ...(input.trajectoryOmittedForSize ? { trajectoryOmittedForSize: true } : {}),
+        recordsBytes: input.recordsBytes,
+        metadataMaxBytes: RESEARCH_PACKAGE_MAX_METADATA_BYTES,
+        ...(input.metadataTooLarge ? { metadataTooLarge: true } : {}),
       };
   }, async (_projectId, sessionId) => !(await store.listSessionRuns(sessionId))
     .some((run) => run.status === "queued" || run.status === "running" || run.status === "blocked"));

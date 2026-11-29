@@ -29,7 +29,7 @@ import { filterEnabledMcpSources } from "@sciencediscovery/mcp-sources";
 import { explicitConnectorEnableTarget } from "../configuration/explicit-connector.js";
 import { handlePluginRequest } from "../plugins/http.js";
 import { researchPackagePlugin } from "@sciencediscovery/research-package/plugin";
-import { RESEARCH_PACKAGE_MAX_BYTES, RESEARCH_PACKAGE_MAX_MAX_BYTES, RESEARCH_PACKAGE_TOO_LARGE_CODE, RESEARCH_PACKAGE_TOO_LARGE_MESSAGE, createResearchPackageAsync, RESEARCH_PACKAGE_UNPACK_BUDGET_CODE, importResearchPackageStreamed, researchPackageUploadBytes, writeResearchPackage, type ImportedResearchPackage } from "@sciencediscovery/research-package";
+import { RESEARCH_PACKAGE_MAX_BYTES, RESEARCH_PACKAGE_MAX_MAX_BYTES, RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE, RESEARCH_PACKAGE_METADATA_TOO_LARGE_MESSAGE, RESEARCH_PACKAGE_TOO_LARGE_CODE, RESEARCH_PACKAGE_TOO_LARGE_MESSAGE, createResearchPackageAsync, RESEARCH_PACKAGE_UNPACK_BUDGET_CODE, importResearchPackageStreamed, researchPackageUploadBytes, writeResearchPackage, type ImportedResearchPackage } from "@sciencediscovery/research-package";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createReadStream } from "node:fs";
 import { mkdir, mkdtemp, open, readFile, rm, stat, writeFile } from "node:fs/promises";
@@ -1613,6 +1613,8 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
               body.level === "complete" && body.includeFullMemoryGraph === true);
             if ((sized.archiveBytes ?? 0) > sizeCap)
               return sendError(response, 413, RESEARCH_PACKAGE_TOO_LARGE_MESSAGE, "RESEARCH_PACKAGE_TOO_LARGE");
+            if (sized.metadataTooLarge)
+              return sendError(response, 413, RESEARCH_PACKAGE_METADATA_TOO_LARGE_MESSAGE, RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE);
             try {
               assertResearchPackageExportCapacity(await measurePackageCapacity(store.dataDir), sized.archiveBytes ?? 0);
             } catch (error) {
@@ -1727,6 +1729,8 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
               includeFullTrajectory, includeFullMemoryGraph);
             if ((sized.archiveBytes ?? 0) > sizeCap)
               return sendError(response, 413, RESEARCH_PACKAGE_TOO_LARGE_MESSAGE, "RESEARCH_PACKAGE_TOO_LARGE");
+            if (sized.metadataTooLarge)
+              return sendError(response, 413, RESEARCH_PACKAGE_METADATA_TOO_LARGE_MESSAGE, RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE);
             // The archive streams straight into the response: with the 5 GiB default the old
             // path held payload + tar + gzip and then copied the archive again for the body,
             // which OOMed the API on a package the cap allowed (#1211 F2).

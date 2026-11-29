@@ -12,6 +12,14 @@ export type ResearchExportPreview = {
    *  metadata bound; the omission list and `capabilities.fullTrajectory` say the same
    *  thing, and this field is what the export dialog shows before writing (#1539 A2). */
   trajectoryOmittedForSize?: boolean;
+  /** The records.json this selection would write, and the bound it must fit. The
+   *  preview reports the state instead of refusing, so one over-bound profile cannot
+   *  take the dialog's five-profile answer with it (#1539 F2). */
+  recordsBytes: number;
+  metadataMaxBytes: number;
+  /** True when records.json would still exceed the bound: an export of this
+   *  selection refuses with RESEARCH_PACKAGE_METADATA_TOO_LARGE. */
+  metadataTooLarge?: boolean;
   /** The one package cap (#1152). Additive: older clients keep their own default. */
   maxBytes?: number;
   /** The exact uncompressed tar size this selection would produce, which is what a refusal is based on. */

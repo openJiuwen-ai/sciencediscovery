@@ -73,6 +73,17 @@ export const RESEARCH_PACKAGE_TOO_LARGE_MESSAGE = "Research package exceeds the 
 /** Stable code: the API answers 413 with it and both clients localize it. */
 export const RESEARCH_PACKAGE_TOO_LARGE_CODE = "RESEARCH_PACKAGE_TOO_LARGE";
 
+/** The importer reads `records.json` whole; a package over this bound is refused by
+ *  name and code, never by an uncoded error the API would answer a 500 for. */
+export const RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE = "RESEARCH_PACKAGE_METADATA_TOO_LARGE";
+export const RESEARCH_PACKAGE_METADATA_TOO_LARGE_MESSAGE = "Research package metadata entry is too large";
+
+export function researchPackageMetadataTooLargeError(): Error {
+  const error = new Error(RESEARCH_PACKAGE_METADATA_TOO_LARGE_MESSAGE) as Error & { code?: string };
+  error.code = RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE;
+  return error;
+}
+
 /** The refusal carries a code so it is classified as client input, never as a 500. */
 export function researchPackageTooLargeError(): Error {
   const error = new Error(RESEARCH_PACKAGE_TOO_LARGE_MESSAGE) as Error & { code?: string };
@@ -780,7 +791,7 @@ export async function importResearchPackageStreamed(
       } else {
         // Manifest, records and readme are read whole, so they get their own small bound
         // instead of the package cap: one 5 GiB "metadata" entry must not be attempted.
-        if (size > RESEARCH_PACKAGE_MAX_METADATA_BYTES) throw new Error("Research package metadata entry is too large");
+        if (size > RESEARCH_PACKAGE_MAX_METADATA_BYTES) throw researchPackageMetadataTooLargeError();
         files.set(path, Buffer.from(await queue.read(size)));
       }
       const padding = (TAR_BLOCK - (size % TAR_BLOCK)) % TAR_BLOCK;
