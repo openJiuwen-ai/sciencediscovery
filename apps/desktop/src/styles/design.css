@@ -4022,8 +4022,11 @@ body.is-resizing {
 }
 
 /* The API's own sentence, under the category line it belongs to: readable, but
-   quieter than the line the reader acts on. */
-.settings-modal .model-form .test-result .test-result-detail {
+   quieter than the line the reader acts on. Not scoped to the settings modal:
+   the same .test-result is drawn by the first-run wizard and the login model
+   step, which have no .settings-modal ancestor, and there the detail would
+   otherwise run on into the category sentence as one block of text. */
+.test-result .test-result-detail {
   display: block;
   margin-top: 2px;
   color: var(--text-hint);
