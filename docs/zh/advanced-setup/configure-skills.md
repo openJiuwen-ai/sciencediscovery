@@ -58,6 +58,14 @@ description: Inspect an uploaded CSV for missing values and duplicate rows, and 
 
 也可以在对话中明确请求：“请把这套 CSV 核查流程做成一个可复用技能。”Agent 生成的是待审草稿；在 Skills 中审阅文件并确认后才会安装生效。后续 Git 更新也应先查看变更，不要把导入理解为无人审核的自动更新。
 
+## 5. 发布 Skill 库提案并查看结果
+
+Agent 自进化提案初始为 `pending`。发布时，同一批次中仍处于待处理状态的提案会合并为一个新的不可变 Skill 库版本。发布是幂等的：已发布的提案视为已满足，响应会给出它所在的版本；如果批次中的提案都已发布，调用成功且不会创建新版本。已拒绝或不存在的提案 id 会报错，并在错误中点明 id 与状态。
+
+发布不等于启用。只存在于 Skill 库中的技能不会出现在 **Skills** 目录里。若要让会话使用它们，请在 **Project 设置**或 **Session 设置 → Skill 库**中挂载该库，并可按需固定版本。运行开始时会将会话中的 `head` 解析为具体版本，因此之后的发布会改变后续运行，而不会影响正在运行的会话。
+
+查看发布结果：进入 **系统配置 → Skills → 库**，选择库和版本，查看该版本包含的 Skill id 与描述。**查看 SKILL.md** 显示冻结的源码，**下载 SKILL.md** 可导出文件。已发布的提案会继续显示在提案列表中，并带有状态和指向其所在版本的链接。Skill 库版本不可变；回滚会发布一个新版本，而不是改写历史。
+
 - [科研 MCP 与 Skill](../core/mcp-skills.md)：随产品提供的科研能力。
 - [创建 Specialist](configure-specialists.md)：将方法用于专业角色。
 - [技能库设计](../developer-docs/skill-library-management.md)：包校验、版本与审核机制。
