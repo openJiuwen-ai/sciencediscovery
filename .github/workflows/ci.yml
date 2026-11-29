@@ -159,6 +159,10 @@ jobs:
           CI_ENFORCE_SOURCE_MAP: "1"
           CI_BASE_SHA: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha || (github.event_name == 'push' && github.ref_type == 'branch' && github.event.before) || '' }}
           CI_HEAD_SHA: ${{ github.event.merge_group.head_sha || github.sha }}
+          # A pull_request run checks out the merge commit, so the pull request
+          # head is needed to validate that topology and to diff against the
+          # merge commit's first parent instead of the recorded base (#1343).
+          CI_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           CI_FETCH_PUSH_BASE: ${{ github.event_name == 'push' && github.ref_type == 'branch' && github.event.forced && '1' || '0' }}
           # On fork force pushes, use the same upstream comparison as a PR.
           CI_FORK_UPSTREAM: ${{ github.event_name == 'push' && github.ref_type == 'branch' && github.event.forced && github.event.repository.fork && format('{0}/openJiuwen-ai/sciencediscovery.git', github.server_url) || '' }}
