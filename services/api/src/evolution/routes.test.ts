@@ -42,7 +42,7 @@ import { resolve } from "node:path";
 
 
 import type { EvolveEvent, EvolveGoal, EvolveRun } from "@sciencediscovery/schema";
-import { isEvolveRunActive } from "@sciencediscovery/schema";
+import { isEvolveRunActive, isEvolveRunLive } from "@sciencediscovery/schema";
 
 import { EvolveOrchestrator } from "./orchestrator.js";
 import {
@@ -472,6 +472,33 @@ test("runs restored from a package stay out of the cross-session list and inside
     "regression guard: a restored run never reads as active");
 });
 
+
+test("a run still executing at export time is restored stopped, so its snapshot is never blocked", async () => {
+  // #1368 / evolution/package.ts:195: the copy exists so the snapshot keeps the search
+  // tree it had when the package was made (#1019), and a package exported mid-search
+  // carries an active status. That status must not survive the trip: a read-only
+  // snapshot that claims a live search refuses to start a new one in it. The assertion
+  // is on the row this import writes, so it stands as a guard whatever status the copy
+  // in the test above happens to carry.
+  const api = await startApi();
+  const sourceDir = resolve(process.cwd(), ".tmp", `evolve-running-source-${Date.now()}-${process.pid}`);
+  cleanup(() => rm(sourceDir, { force: true, recursive: true }));
+  const source = new EvolutionStore(sourceDir);
+  const executing = await source.createRun({ goal: goal(), id: "run-executing", sessionId: "session-source" });
+  assert.equal(executing.status, "pending", "the fixture starts from a run this installation has not finished");
+  assert.equal(isEvolveRunActive(executing.status), true, "which is exactly what makes it a live search");
+  const packed = await exportEvolveRuns(source, ["session-source"]);
+
+  assert.equal((await restoreEvolveRuns(api.store, { sessionId: "snapshot-running" }, { runs: packed.runs })).restored, 1);
+  const own = await (await fetch(`${api.origin}/api/evolve/runs?sessionId=snapshot-running`)).json() as EvolveRun[];
+  assert.equal(own.length, 1, "the snapshot still shows the run the package carried");
+  assert.equal(own[0]?.status, "stopped",
+    "a run the installation had not finished comes back stopped, never live");
+  assert.equal(own[0]?.sourceRunId, "run-executing", "and it still names the run it copies");
+  assert.equal(isEvolveRunActive(own[0]!.status), false, "the historical predicate stays false");
+  assert.equal(isEvolveRunLive(own[0]!), false,
+    "the snapshot never reads as this Session's live search");
+});
 
 test("a legacy imported-snapshot run without sourceRunId stays out of the cross-session list", async () => {
   // Review F1 on #1571: rows copied before `sourceRunId` existed carry no marker.
