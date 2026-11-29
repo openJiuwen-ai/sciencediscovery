@@ -4225,6 +4225,18 @@
       ]
     },
     {
+      "source": "services/api/src/research-package-members.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/research-package-members.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "services/api/src/research-snapshot-integrity.ts",
       "risk": "P1",
       "owner": "api",
