@@ -23,6 +23,7 @@ import type {
   ProviderModelList,
   ProviderModelPreview,
   RuntimeSettingsOverrides,
+  TestModelConnectionRequest,
 } from "./types.js";
 
 /** `GET /health` and `GET /api/health` share one handler ahead of the `/api/`
@@ -123,6 +124,29 @@ export function previewProviderModels(
 ): Promise<ProviderModelPreview> {
   return client.request<ProviderModelPreview>("/api/providers/preview-models", {
     body: JSON.stringify(body),
+    method: "POST",
+  });
+}
+
+/**
+ * Probe the values typed into the add-model form without saving them.
+ *
+ * `POST /api/providers/test-connection` builds a profile from `body` plus the
+ * candidate `model` and asks the endpoint the same question a saved profile's
+ * test would, but writes neither the provider nor the profile. A dialog closed
+ * after a test therefore leaves the catalog exactly as it was, and the probe
+ * can never rotate the key of a provider the reader has not saved. `consent`
+ * is always true: every call site is a button the user pressed, which is the
+ * consent the route requires.
+ */
+export function testDraftModelConnection(
+  client: ApiClient,
+  body: CreateModelProviderRequest,
+  model: string,
+): Promise<ModelConnectivityTestResult> {
+  const request: TestModelConnectionRequest = { ...body, consent: true, model };
+  return client.request<ModelConnectivityTestResult>("/api/providers/test-connection", {
+    body: JSON.stringify(request),
     method: "POST",
   });
 }

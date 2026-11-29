@@ -112,6 +112,14 @@ explicit consent returns HTTP 400 without contacting a provider. The result's
 `usage`; the top-level outcome describes the saved selection's basic check.
 Results are ephemeral. Saving credentials alone never invokes these requests.
 
+`POST /api/providers/test-connection` runs the same basic check for a
+configuration the user has typed but not saved. Its body carries the provider
+fields a save would send plus `model`, and `consent: true` is required exactly
+as above. It builds the candidate profile in memory, returns the same result
+shape, and neither writes nor caches a provider or a profile, so closing the
+add-model form or the first-run wizard after a test leaves the catalog
+unchanged.
+
 ## Stream and research failure semantics
 
 Normal Agent/Swarm `requestTimeoutMs` remains a response-header timeout. A healthy

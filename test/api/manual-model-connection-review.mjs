@@ -55,6 +55,13 @@ if (process.argv.includes('--fixture')) {
     const input = { name: 'CFG-R14 owned manual HTTP fixture', baseUrl, apiProtocol: 'openai-chat-completions', apiVariant: 'openai', modelDiscovery: 'openai-models', proxyPolicy: 'none', apiToken: key };
     const preview = expect('Fetch unsaved model list', await request('/api/providers/preview-models', 'POST', input), 200);
     assert.equal(preview.models[0].id, 'manual-http-fixture');
+    // 测试连接 in the add-model form probes the draft; it must answer with the
+    // same result shape while leaving the provider catalog exactly as it was.
+    const providersBeforeDraft = expect('Read providers before the draft probe', await request('/api/providers'), 200);
+    const draft = expect('Probe the unsaved draft without saving it', await request('/api/providers/test-connection', 'POST', { ...input, model: 'manual-http-fixture', consent: true }), 200);
+    assert.equal(draft.ok, true);
+    const providersAfterDraft = expect('Read providers after the draft probe', await request('/api/providers'), 200);
+    assert.deepEqual(providersAfterDraft, providersBeforeDraft, 'A draft probe must not save a provider');
     const provider = expect('Save user-entered provider', await request('/api/providers', 'POST', input), 201);
     providerId = provider.id;
     const profile = expect('Register selected model without changing default', await request(`/api/providers/${providerId}/models`, 'POST', { model: 'manual-http-fixture', setGlobalDefault: false }), 201);

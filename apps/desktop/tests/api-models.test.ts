@@ -70,6 +70,20 @@ describe("providers and models", () => {
     assert.deepEqual(json(stub.calls[2]!), body);
   });
 
+  it("probes a draft connection without saving a provider or a profile", async () => {
+    const body = { baseUrl: "https://gateway.example/v1", name: "gateway" } as unknown as ProviderBody;
+    const stub = new StubClient().reply({ category: "ok", ok: true });
+
+    const answer = await models.testDraftModelConnection(stub.asClient(), body, "deepseek-chat");
+
+    assert.equal(stub.calls[0]!.path, "/api/providers/test-connection");
+    assert.equal(stub.calls[0]!.init.method, "POST");
+    // The body's values are the probe; the only additions are the candidate
+    // model and the consent the route requires. No provider id appears.
+    assert.deepEqual(json(stub.calls[0]!), { ...body, consent: true, model: "deepseek-chat" });
+    assert.deepEqual(answer, { category: "ok", ok: true });
+  });
+
   it("adds one model to a saved provider", async () => {
     const body = { label: "V3", model: "deepseek-v3" } as unknown as ModelBody;
     const stub = new StubClient().reply({});

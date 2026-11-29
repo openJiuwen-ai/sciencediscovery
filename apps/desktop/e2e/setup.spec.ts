@@ -51,27 +51,59 @@ test("a workspace with no model opens the gate, and the shell waits for a tested
   await expect(page.getByRole("button", { name: "暂不登录，配置自定义模型" })).toHaveCount(0);
   await expect(page.getByRole("tab", { name: "自定义模型" })).toHaveCount(0);
 
-  await page.getByLabel("基础URL").fill("http://127.0.0.1:9999/v1");
-  await page.getByPlaceholder("请输入 API key").fill("sk-e2e");
-  await page.getByPlaceholder("例如 deepseek-chat").fill("demo-model");
-
-  await page.getByRole("button", { name: "测试并继续" }).click();
-
-  // The test wrote the provider and its profile; only then is the way in
-  // offered.
-  await expect(page.getByText("✓ 基础检查通过", { exact: false })).toBeVisible();
-  await expect(enter).toBeVisible();
-  expect(mock.state.models.map((entry) => entry.model)).toEqual(["demo-model"]);
-  const connectivityTests = () => mock.calls.filter(
+  const fillModel = async (model: string) => {
+    await page.getByLabel("基础URL").fill("http://127.0.0.1:9999/v1");
+    await page.getByPlaceholder("请输入 API key").fill("sk-e2e");
+    await page.getByPlaceholder("例如 deepseek-chat").fill(model);
+  };
+  const draftProbes = () => mock.calls.filter(
+    (call) => call.method === "POST" && call.path === "/api/providers/test-connection",
+  );
+  const savedProfileTests = () => mock.calls.filter(
     (call) => call.method === "POST" && /\/api\/models\/[^/]+\/test$/u.test(call.path),
   );
-  expect(connectivityTests()).toHaveLength(1);
+  const providerOrModelWrites = () => mock.calls.filter((call) => {
+    if (call.method === "GET") return false;
+    if (call.path === "/api/providers") return true;
+    if (call.path === "/api/providers/preview-models" || call.path === "/api/providers/test-connection") return false;
+    return /^\/api\/providers\/[^/]+(\/models)?$/u.test(call.path);
+  });
+
+  await fillModel("demo-model");
+  await page.getByRole("button", { name: "测试并继续" }).click();
+
+  // 测试并继续 probes the draft and writes nothing: the way in is offered
+  // because the provider answered, not because a profile was saved.
+  await expect(page.getByText("✓ 基础检查通过", { exact: false })).toBeVisible();
+  await expect(enter).toBeVisible();
+  expect(providerOrModelWrites()).toEqual([]);
+  expect(draftProbes()).toHaveLength(1);
+  expect(savedProfileTests()).toHaveLength(0);
+  expect(mock.state.models).toEqual([]);
+
+  // The first-run form has no 取消; 返回上一步 is its close path. Leaving after
+  // a passing probe must not leave a provider or a model behind (F3).
+  await page.getByRole("button", { name: "返回上一步", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "账号登录" })).toBeVisible();
+  expect(providerOrModelWrites()).toEqual([]);
+  expect(mock.state.models).toEqual([]);
+
+  // Coming back starts from an empty form, and 保存并进入工作台 now writes the
+  // provider and the profile the probe did not, without asking the provider the
+  // same question a second time.
+  await page.getByRole("button", { name: "暂不登录，配置自定义模型" }).click();
+  await fillModel("demo-model");
+  await page.getByRole("button", { name: "测试并继续" }).click();
+  await expect(enter).toBeVisible();
+  expect(draftProbes()).toHaveLength(2);
+  expect(providerOrModelWrites()).toEqual([]);
 
   await enter.click();
   await expect(page.locator(".app-shell")).toBeVisible();
   // The profile became the default, so the composer names it; the workspace is
   // the shell with its session list, not an empty page behind a spinner.
-  expect(connectivityTests()).toHaveLength(1);
+  expect(providerOrModelWrites().length).toBeGreaterThan(0);
+  expect(savedProfileTests()).toHaveLength(0);
   await expect(page.getByText("科研会话", { exact: true })).toBeVisible();
   await expect(page.getByText("ScienceDiscovery", { exact: true })).toBeVisible();
   await expect(page.getByText("自定义网关", { exact: true })).toBeVisible();
