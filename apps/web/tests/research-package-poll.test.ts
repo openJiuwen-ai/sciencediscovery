@@ -12,7 +12,7 @@ import { setActiveLocale } from "../src/i18n/index.js";
 import type { ResearchPackageExportTaskView } from "../src/api/plugins.js";
 import { exportCompletionStep, exportPollStep, EXPORT_POLL_FAILURE_LIMIT, type ExportPollText } from "../src/research-package/export-poll.js";
 import { CONTINUATION_FAILURE_LIMIT, ContinuationTasks } from "../src/research-package/continuation-tasks.js";
-import { ResearchPackageExportMonitor, trackResearchPackageExport } from "../src/research-package/ResearchPackageExportTasks.js";
+import { completionToastDetail, ResearchPackageExportMonitor, trackResearchPackageExport } from "../src/research-package/ResearchPackageExportTasks.js";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -90,6 +90,19 @@ test("a completed export whose download keeps failing gives up instead of re-dow
   assert.equal(dropped, true, "the task is released instead of retried forever");
   assert.equal(failures, EXPORT_POLL_FAILURE_LIMIT);
   assert.equal(notices, 1, "the user is told once, not every two seconds");
+});
+
+test("a size-dropped export tells the user when it completes, in both locales", () => {
+  // The dialog's notice is shown before the file is written; this is the other end of
+  // the same fact — the toast a user sees after the monitor has saved the archive, when
+  // the dialog is already closed (#1539 A2).
+  setActiveLocale("zh-CN");
+  try {
+    assert.match(completionToastDetail("已下载 研究包.sdresearch", true), /轨迹已省略/);
+    assert.equal(completionToastDetail("已下载 研究包.sdresearch", false), "已下载 研究包.sdresearch");
+    assert.equal(completionToastDetail("已下载 研究包.sdresearch", undefined), "已下载 研究包.sdresearch");
+  } finally { setActiveLocale("en"); }
+  assert.match(completionToastDetail("Downloaded package.sdresearch", true), /trajectory was omitted/i);
 });
 
 test("a successful download ends the task with no failure count", () => {

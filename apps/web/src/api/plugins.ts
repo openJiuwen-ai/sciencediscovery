@@ -44,6 +44,9 @@ export interface ResearchPackageExportTaskView {
   createdAt: string;
   updatedAt: string;
   error?: string;
+  /** The full trajectory was dropped to keep the package under the importer's
+   *  metadata bound (#1539 A2), so the completion notice has to say so. */
+  trajectoryOmittedForSize?: boolean;
 }
 const pathFor = (scope: BridgeScope, suffix = "") => `/api/projects/${encodeURIComponent(scope.projectId)}/plugins${suffix}${scope.sessionId ? "?sessionId=" + encodeURIComponent(scope.sessionId) : ""}`;
 export class PluginApiClient extends AuthApiClient {
@@ -166,7 +169,7 @@ export class PluginApiClient extends AuthApiClient {
     return response.blob();
   }
 
-  previewResearchPackage(projectId: string, sessionId: string, level: "necessary" | "complete", filePaths?: string[], includeFullTrajectory = true, includeFullMemoryGraph = true, signal?: AbortSignal): Promise<{ revision?: string; estimatedBytes: number; estimateKind?: "uncompressed"; files: Array<{ path: string; size: number; selected?: boolean }>; omissions: string[]; exportProfile?: ResearchPackageExportProfileView; maxBytes?: number; archiveBytes?: number }> {
+  previewResearchPackage(projectId: string, sessionId: string, level: "necessary" | "complete", filePaths?: string[], includeFullTrajectory = true, includeFullMemoryGraph = true, signal?: AbortSignal): Promise<{ revision?: string; estimatedBytes: number; estimateKind?: "uncompressed"; files: Array<{ path: string; size: number; selected?: boolean }>; omissions: string[]; exportProfile?: ResearchPackageExportProfileView; maxBytes?: number; archiveBytes?: number; trajectoryOmittedForSize?: boolean }> {
     const params = new URLSearchParams({ sessionId, level });
     if (filePaths) { params.set("customFiles", "1"); for (const path of filePaths) params.append("filePath", path); }
     if (!includeFullTrajectory) params.set("includeFullTrajectory", "0");

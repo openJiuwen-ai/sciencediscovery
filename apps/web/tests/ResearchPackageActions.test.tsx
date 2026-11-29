@@ -86,6 +86,121 @@ test("evidence export choices update the estimate and custom workspace selection
   }
 });
 
+
+const exportProfileView = (fullTrajectory: boolean) => ({
+  level: "complete" as const,
+  included: { messages: 3, artifactVersions: 1, executionRuns: 2, trajectoryEvents: fullTrajectory ? 5 : 0, memoryNodes: 0 },
+  capabilities: { fullTrajectory, fullMemoryGraph: false },
+});
+
+/** The shape `/research-package/preview` answers after the size fallback (#1539 A2). */
+const sizeDroppedPreview = () => ({
+  revision: "r1", estimatedBytes: 1024,
+  files: [{ path: "data/result.csv", size: 20, selected: true }],
+  omissions: ["完整轨迹已被省略：包含完整轨迹时 records.json 为 702240776 字节，超过导入端 67108864 字节的元数据上限。"],
+  exportProfile: exportProfileView(false),
+  trajectoryOmittedForSize: true,
+});
+
+const completePreview = () => ({
+  revision: "r1", estimatedBytes: 4096,
+  files: [{ path: "data/result.csv", size: 20, selected: true }],
+  omissions: [],
+  exportProfile: exportProfileView(true),
+});
+
+for (const { locale, sentence, generic } of [
+  { locale: "zh-CN" as const, sentence: "轨迹已省略", generic: "包含轨迹摘要" },
+  { locale: "en" as const, sentence: "The trajectory was omitted", generic: "A trajectory summary is included" },
+]) {
+  test(`the export dialog names a size-dropped trajectory before writing the file (${locale})`, async () => {
+    const previousDocument = globalThis.document;
+    const previousWindow = globalThis.window;
+    globalThis.window = { setInterval, clearInterval } as unknown as Window & typeof globalThis;
+    globalThis.document = {
+      activeElement: null,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    } as unknown as Document;
+    const necessary = { revision: "r1", estimatedBytes: 1024, files: [{ path: "data/result.csv", size: 20, selected: true }], omissions: [], exportProfile: exportProfileView(false) };
+    const client = {
+      getResearchPackagePreviews: async () => ({ revision: "r1", necessary, complete: completePreview(),
+        completeWithTrajectory: sizeDroppedPreview(), completeWithMemoryGraph: completePreview(),
+        completeWithTrajectoryAndMemoryGraph: sizeDroppedPreview() }),
+      previewResearchPackage: async () => sizeDroppedPreview(),
+      getSession: async () => ({ title: "session" }),
+    } as unknown as ApiClient;
+    let renderer: ReactTestRenderer | undefined;
+    try {
+      await new ExportPreviewCache(client).refreshDefaults("project-a", "session-a");
+      await act(async () => {
+        renderer = create(createElement(LocaleProvider, { initialLocale: locale }, createElement(ResearchPackageDialogs, {
+          client,
+          onClose: () => undefined,
+          target: { projectId: "project-a", sessionId: "session-a", kind: "package" },
+        })));
+      });
+      // Complete profile, then the full-trajectory toggle: that selection is the one
+      // the preview answers with the dropped profile.
+      const profileButtons = renderer!.root.findAll((item) => item.type === "button" && typeof item.props.onClick === "function" && item.props["aria-pressed"] !== undefined);
+      await act(async () => { profileButtons[1]!.props.onClick(); });
+      const toggles = renderer!.root.findAllByProps({ className: "research-export-toggle" });
+      await act(async () => { toggles[0]!.findByType("input").props.onChange({ target: { checked: true } }); });
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 260)); });
+      const rendered = JSON.stringify(renderer!.toJSON());
+      assert.ok(rendered.includes(sentence), `the dialog says the trajectory was dropped, got: ${rendered.slice(0, 400)}`);
+      assert.ok(!rendered.includes(generic), "a dropped trajectory is not described as a retained summary");
+    } finally {
+      if (renderer) await act(async () => renderer!.unmount());
+      globalThis.document = previousDocument;
+      globalThis.window = previousWindow;
+    }
+  });
+}
+
+test("an export that keeps its trajectory shows neither trajectory notice", async () => {
+  const previousDocument = globalThis.document;
+  const previousWindow = globalThis.window;
+  globalThis.window = { setInterval, clearInterval } as unknown as Window & typeof globalThis;
+  globalThis.document = {
+    activeElement: null,
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+  } as unknown as Document;
+  const necessary = { revision: "r1", estimatedBytes: 1024, files: [], omissions: [], exportProfile: exportProfileView(false) };
+  const client = {
+    getResearchPackagePreviews: async () => ({ revision: "r1", necessary, complete: completePreview(),
+      completeWithTrajectory: completePreview(), completeWithMemoryGraph: completePreview(),
+      completeWithTrajectoryAndMemoryGraph: completePreview() }),
+    previewResearchPackage: async () => completePreview(),
+    getSession: async () => ({ title: "session" }),
+  } as unknown as ApiClient;
+  let renderer: ReactTestRenderer | undefined;
+  try {
+    await new ExportPreviewCache(client).refreshDefaults("project-a", "session-a");
+    await act(async () => {
+      renderer = create(createElement(LocaleProvider, { initialLocale: "zh-CN" }, createElement(ResearchPackageDialogs, {
+        client,
+        onClose: () => undefined,
+        target: { projectId: "project-a", sessionId: "session-a", kind: "package" },
+      })));
+    });
+    const profileButtons = renderer!.root.findAll((item) => item.type === "button" && typeof item.props.onClick === "function" && item.props["aria-pressed"] !== undefined);
+    await act(async () => { profileButtons[1]!.props.onClick(); });
+    const toggles = renderer!.root.findAllByProps({ className: "research-export-toggle" });
+    await act(async () => { toggles[0]!.findByType("input").props.onChange({ target: { checked: true } }); });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 260)); });
+    const rendered = JSON.stringify(renderer!.toJSON());
+    assert.ok(!rendered.includes("轨迹已省略"), "a package that fits carries no trajectory notice");
+    assert.ok(!rendered.includes("包含轨迹摘要"), "and no summary notice either");
+  } finally {
+    if (renderer) await act(async () => renderer!.unmount());
+    globalThis.document = previousDocument;
+    globalThis.window = previousWindow;
+  }
+});
+
+
 for (const scenario of ["pending", "replaced", "timed out"] as const) {
   test(`custom export preview handles ${scenario} independently of default polling`, async (context) => {
     context.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });

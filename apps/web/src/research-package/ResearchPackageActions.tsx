@@ -65,13 +65,18 @@ const errorText = (reason: unknown) => {
 };
 const formatSize = (bytes: number) => bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KiB`;
 
-function PackageScope({ profile }: { profile?: ResearchPackageExportProfile }) {
+function PackageScope({ profile, trajectoryOmittedForSize }: { profile?: ResearchPackageExportProfile; trajectoryOmittedForSize?: boolean }) {
   const { t } = useLocale();
   if (!profile) return <p className="research-export-note">{t("researchPackage.legacyScope")}</p>;
   const counts = profile.included;
   return <div className="research-export-note">
     <p>{t("researchPackage.scopeCounts", { level: profile.level === "necessary" ? t("researchPackage.scopeNecessary") : t("researchPackage.scopeComplete"), ...counts })}</p>
-    {!profile.capabilities.fullTrajectory ? <p>{t("researchPackage.scopeTrajectoryOmitted")}</p> : null}
+    {/* A size-driven drop is not the "trajectory summary" case the line below
+        describes: the package carries no trajectory at all, and saying so is the
+        whole point (#1542). The preview knows this before the file is written. */}
+    {trajectoryOmittedForSize
+      ? <p role="status" className="research-export-trajectory-omitted">{t("researchPackage.trajectoryOmittedForSize")}</p>
+      : !profile.capabilities.fullTrajectory ? <p>{t("researchPackage.scopeTrajectoryOmitted")}</p> : null}
   </div>;
 }
 
@@ -127,7 +132,7 @@ function PackageExportDialog({ client, target, onClose, onExportQueued }: Dialog
   const [includeFullMemoryGraph, setIncludeFullMemoryGraph] = useState(false);
   const [files, setFiles] = useState<Array<{ path: string; size: number; selected?: boolean }>>(() => previewCache.peekDefaults(target.projectId, target.sessionId)?.necessary.files ?? []);
   const [selectedPaths, setSelectedPaths] = useState<string[] | undefined>();
-  const [preview, setPreview] = useState<{ revision?: string; estimatedBytes: number; estimateKind?: "uncompressed"; omissions: string[]; exportProfile?: ResearchPackageExportProfile; maxBytes?: number; archiveBytes?: number } | undefined>(() => previewCache.peekDefaults(target.projectId, target.sessionId)?.necessary);
+  const [preview, setPreview] = useState<{ revision?: string; estimatedBytes: number; estimateKind?: "uncompressed"; omissions: string[]; exportProfile?: ResearchPackageExportProfile; maxBytes?: number; archiveBytes?: number; trajectoryOmittedForSize?: boolean } | undefined>(() => previewCache.peekDefaults(target.projectId, target.sessionId)?.necessary);
   const [busy, setBusy] = useState(false);
   const exportAbortRef = useRef<AbortController | undefined>(undefined);
   const [message, setMessage] = useState<string>();
@@ -329,7 +334,7 @@ function PackageExportDialog({ client, target, onClose, onExportQueued }: Dialog
         <button className="secondary-button" onClick={() => setAcknowledgedLimitKey(overLimitKey)} type="button">{t("researchPackage.exportAnyway")}</button>
       </div> : null}
       {overLimitAcknowledged ? <p role="status" className="research-export-status">{t("researchPackage.overLimitConfirmed")}</p> : null}
-      {preview?.exportProfile ? <PackageScope profile={preview.exportProfile} /> : null}
+      {preview?.exportProfile ? <PackageScope profile={preview.exportProfile} trajectoryOmittedForSize={preview.trajectoryOmittedForSize} /> : null}
       <details className="research-export-details"><summary>{t("researchPackage.customContent")}</summary><p>{t("researchPackage.customContentNote")}</p><div className="research-message-picker">
         {files.map((file) => <label key={file.path}><input checked={checkedPaths.includes(file.path)} onChange={(event) => setSelectedPaths((current) => { const paths = current ?? checkedPaths; return event.target.checked ? [...new Set([...paths, file.path])] : paths.filter((path) => path !== file.path); })} type="checkbox" /><span>{file.path} <small>{formatSize(file.size)}</small></span></label>)}
         {!files.length ? <p>{preview

@@ -65,6 +65,15 @@ const POLL_TEXT = () => ({
   retryBackgroundExport: translateActive("researchPackage.retryBackgroundExport"),
 });
 
+/** The completion line the monitor shows. Exported so the wording is testable without
+ *  a DOM: a size-dropped package must say so where the user lands, not only in the
+ *  dialog they already closed (#1539 A2). */
+export function completionToastDetail(downloaded: string, trajectoryOmittedForSize?: boolean): string {
+  return trajectoryOmittedForSize
+    ? `${downloaded} ${translateActive("researchPackage.trajectoryOmittedForSize")}`
+    : downloaded;
+}
+
 /** The monitor stays mounted at app scope, so exports survive session navigation. */
 export function ResearchPackageExportMonitor({ client, onToast }: {
   client: ApiClient;
@@ -103,7 +112,8 @@ export function ResearchPackageExportMonitor({ client, onToast }: {
                 failures.delete(task.id);
                 downloadFailures.delete(task.id);
                 removeResearchPackageExport(task.id);
-                onToast("success", translateActive("researchPackage.exportComplete"), translateActive("researchPackage.exportDownloaded", { filename: status.filename || task.filename }));
+                onToast("success", translateActive("researchPackage.exportComplete"),
+                  completionToastDetail(translateActive("researchPackage.exportDownloaded", { filename: status.filename || task.filename }), status.trajectoryOmittedForSize));
               } catch (reason) {
                 if (!active) return;
                 const save = exportCompletionStep(downloadFailures.get(task.id) ?? 0, { ok: false, reason }, POLL_TEXT());

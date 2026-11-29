@@ -240,6 +240,7 @@
 .research-export-dialog > .dialog-actions { flex-shrink: 0; flex-wrap: wrap; margin: 0; border-top: 1px solid var(--border); padding: 14px 28px; }
 .research-export-header { flex-shrink: 0; }
 .research-export-note { color: var(--muted); font-size: 12px; line-height: 1.5; }
+.research-export-note .research-export-trajectory-omitted { color: var(--warning); font-weight: 600; }
 .research-export-toggle { display: flex; gap: 10px; align-items: flex-start; margin: 10px 0; color: var(--text); font-size: 13px; }
 .research-export-toggle input { margin-top: 3px; }
 .research-export-toggle span { display: grid; gap: 3px; }
