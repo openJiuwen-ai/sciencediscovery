@@ -5,7 +5,7 @@ import { Writable } from "node:stream";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createResearchPackage, createResearchPackageAsync, estimateResearchPackageBytes, importResearchPackage, importResearchPackageStreamed, inspectResearchPackage, jsonBytes, jsonByteLength, jsonDigest, parseJsonBytes, researchPackageArchiveBytes, researchPackageFits, researchPackageUploadBytes, resolveResearchPackageMaxBytes, writeResearchPackage, RESEARCH_PACKAGE_DEFAULT_MAX_BYTES, RESEARCH_PACKAGE_MAX_MAX_BYTES, RESEARCH_PACKAGE_MIN_MAX_BYTES, RESEARCH_PACKAGE_MAX_ENTRIES, sha256, type ResearchPackageExportProfile } from "./index.js";
+import { createResearchPackage, createResearchPackageAsync, estimateResearchPackageBytes, importResearchPackage, importResearchPackageStreamed, inspectResearchPackage, jsonBytes, jsonByteLength, jsonDigest, parseJsonBytes, researchPackageArchiveBytes, researchPackageFits, researchPackageRecordsBytes, researchPackageUploadBytes, resolveResearchPackageMaxBytes, writeResearchPackage, RESEARCH_PACKAGE_DEFAULT_MAX_BYTES, RESEARCH_PACKAGE_MAX_MAX_BYTES, RESEARCH_PACKAGE_METADATA_MAX_BYTES, RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE, RESEARCH_PACKAGE_MIN_MAX_BYTES, RESEARCH_PACKAGE_MAX_ENTRIES, sha256, type ResearchPackageExportProfile } from "./index.js";
 import { createPluginScope } from "@sciencediscovery/plugin-sdk";
 import { researchPackagePlugin } from "./plugin.js";
 
@@ -272,4 +272,27 @@ test("the streaming writer refuses an over-cap package before writing anything",
   await assert.rejects(() => writeResearchPackage(input, sink, size - 1), /exceeds the archive size limit/);
   assert.equal(chunks.length, 0, "nothing reached the sink");
   await assert.doesNotReject(() => writeResearchPackage(input, sink, size));
+});
+test("the export refuses record data over the importer's 64 MiB metadata bound", async () => {
+  // The importer reads records.json whole and refuses an entry over the bound, while
+  // the exporter used to write one anyway: that is how a complete export with the full
+  // trajectory became a package this same build could not import (#1539). Both sides
+  // now stop at the same number, with a code the dialog can name.
+  const oversized = { items: "a".repeat(RESEARCH_PACKAGE_METADATA_MAX_BYTES) };
+  const input = { source: { projectId: "p", title: "trajectory" }, createdAt: "2026-01-01T00:00:00.000Z", records: oversized };
+  assert.equal(researchPackageRecordsBytes(input), jsonByteLength(oversized));
+  assert.ok(researchPackageRecordsBytes(input) > RESEARCH_PACKAGE_METADATA_MAX_BYTES);
+  const codeOnly = (error: NodeJS.ErrnoException) => {
+    assert.equal(error.code, RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE);
+    assert.match(error.message, /64 MiB metadata limit/u);
+    return true;
+  };
+  assert.throws(() => createResearchPackage(input), codeOnly);
+  const chunks: Buffer[] = [];
+  const sink = new Writable({ write(chunk: Buffer, _encoding, done) { chunks.push(Buffer.from(chunk)); done(); } });
+  await assert.rejects(() => writeResearchPackage(input, sink), codeOnly);
+  assert.equal(chunks.length, 0, "nothing reached the sink");
+  // A package under the bound still writes, so the refusal is the bound, not the shape.
+  const small = { source: { projectId: "p", title: "small" }, createdAt: "2026-01-01T00:00:00.000Z", records: { items: "a".repeat(1024) } };
+  await assert.doesNotReject(() => writeResearchPackage(small, sink));
 });

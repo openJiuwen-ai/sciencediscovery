@@ -53,6 +53,10 @@ const errorText = (reason: unknown) => {
   // Both size refusals arrive with a stable code; their server messages are English
   // and must not be shown verbatim (the dialog is localized, and the raw text used
   // to carry an internal byte count).
+  if (reason instanceof ApiRequestError && reason.code === "RESEARCH_PACKAGE_METADATA_TOO_LARGE")
+    return translateActive("researchPackage.packageMetadataTooLarge");
+  if (reason instanceof Error && /metadata entry is too large/u.test(reason.message))
+    return translateActive("researchPackage.packageMetadataTooLarge");
   if (reason instanceof ApiRequestError && reason.code === "RESEARCH_PACKAGE_TOO_LARGE")
     return translateActive("researchPackage.packageTooLarge");
   if (reason instanceof ApiRequestError && reason.code === "PAYLOAD_TOO_LARGE")

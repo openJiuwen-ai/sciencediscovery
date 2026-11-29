@@ -18,7 +18,7 @@
 export const RESEARCH_PACKAGE_INVALID_CODE = "RESEARCH_PACKAGE_INVALID";
 export const RESEARCH_PACKAGE_TRUNCATED_CODE = "RESEARCH_PACKAGE_TRUNCATED";
 /** The archive itself is within its cap, but one entry inside it is not. */
-export const RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE = "RESEARCH_PACKAGE_TOO_LARGE";
+export const RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE = "RESEARCH_PACKAGE_METADATA_TOO_LARGE";
 
 export interface ResearchPackageRefusal {
   status: 400 | 413;
@@ -67,7 +67,7 @@ const CORRUPT_REFUSAL: ResearchPackageRefusal = {
 const METADATA_TOO_LARGE_REFUSAL: ResearchPackageRefusal = {
   status: 413,
   code: RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE,
-  message: "This file is not a valid research package: one of its metadata entries is over the size limit.",
+  message: "This file is not a valid research package: its record data is over the 64 MiB metadata limit this build reads. Including the full trajectory is what most often pushes it over; export again without it, or use the necessary export.",
 };
 
 /** What to answer for `error` when it came from parsing an uploaded package, or

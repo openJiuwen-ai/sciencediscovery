@@ -29,6 +29,20 @@ const TAR_MAX_ENTRY_BYTES = 8 * 1024 * MIB - 1;
 const MAX_METADATA_BYTES = 64 * MIB;
 
 /**
+ * The same bound, named for the two sides that have to agree on it.
+ *
+ * The streamed importer reads `manifest.json` and `records.json` whole and refuses
+ * an entry over this size, while the exporter wrote such an entry anyway: a complete
+ * export with the full trajectory produced a package this build could not import
+ * again (#1539). Both sides now refuse at the same number, and the code is stable so
+ * a client can name the limit and the way back under it.
+ */
+export const RESEARCH_PACKAGE_METADATA_MAX_BYTES = MAX_METADATA_BYTES;
+export const RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE = "RESEARCH_PACKAGE_METADATA_TOO_LARGE";
+export const RESEARCH_PACKAGE_METADATA_TOO_LARGE_MESSAGE =
+  "Research package metadata entry is too large: records.json must stay within the 64 MiB metadata limit";
+
+/**
  * One cap for every side of a research package: the uncompressed tar on export,
  * the inflated tar on import, and (derived from it) the compressed upload.
  *
@@ -74,6 +88,13 @@ export const RESEARCH_PACKAGE_TOO_LARGE_CODE = "RESEARCH_PACKAGE_TOO_LARGE";
 export function researchPackageTooLargeError(): Error {
   const error = new Error(RESEARCH_PACKAGE_TOO_LARGE_MESSAGE) as Error & { code?: string };
   error.code = RESEARCH_PACKAGE_TOO_LARGE_CODE;
+  return error;
+}
+
+/** The record data is over the metadata bound, so neither side may proceed. */
+export function researchPackageMetadataTooLargeError(): Error {
+  const error = new Error(RESEARCH_PACKAGE_METADATA_TOO_LARGE_MESSAGE) as Error & { code?: string };
+  error.code = RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE;
   return error;
 }
 
@@ -347,6 +368,9 @@ function prepareResearchPackage(input: ExportInput, maxBytes: number = RESEARCH_
   const entries: TarEntry[] = [{ path: "manifest.json", bytes: json(manifest) }, { path: "records.json", bytes: records }, { path: "README.md", bytes: readme }, ...objectEntries];
   if (entries.length > RESEARCH_PACKAGE_MAX_ENTRIES) throw new Error("Research package exceeds the entry limit");
   const archiveBytes = archiveTotalBytes(entries.map((entry) => entry.bytes.byteLength));
+  // The importer reads records.json whole, so an archive that fits the cap can still
+  // be unreadable; refusing here keeps every package this build writes importable.
+  if (records.byteLength > MAX_METADATA_BYTES) throw researchPackageMetadataTooLargeError();
   if (archiveBytes > maxBytes) throw researchPackageTooLargeError();
   return { entries, packageKind, totalBytes, omissions: [...manifest.omissions], createdAt,
     ...(manifest.exportProfile ? { exportProfile: manifest.exportProfile } : {}) };
@@ -388,6 +412,11 @@ export function researchPackageArchiveBytes(input: ExportInput, objectSizes?: Re
     ...(input.exportProfile ? { exportProfile: input.exportProfile } : {}),
   };
   return archiveTotalBytes([jsonByteLength(manifest), ...sizes]);
+}
+
+/** The `records.json` bytes an export would write, before the archive is built. */
+export function researchPackageRecordsBytes(input: ExportInput, additionalRecordBytes = 0): number {
+  return jsonByteLength(input.records) + additionalRecordBytes;
 }
 
 /** Whether a package built from this input stays within maxBytes (default: the shared cap). */
@@ -507,6 +536,7 @@ export async function writeResearchPackage(
   ];
   if (entries.length > RESEARCH_PACKAGE_MAX_ENTRIES) throw new Error("Research package exceeds the entry limit");
   const archiveBytes = archiveTotalBytes(entries.map((entry) => entry.size));
+  if (records.byteLength > MAX_METADATA_BYTES) throw researchPackageMetadataTooLargeError();
   if (archiveBytes > maxBytes) throw researchPackageTooLargeError();
 
   const digest = new ArchiveDigest();
@@ -777,7 +807,7 @@ export async function importResearchPackageStreamed(
       } else {
         // Manifest, records and readme are read whole, so they get their own small bound
         // instead of the package cap: one 5 GiB "metadata" entry must not be attempted.
-        if (size > MAX_METADATA_BYTES) throw new Error("Research package metadata entry is too large");
+        if (size > MAX_METADATA_BYTES) throw researchPackageMetadataTooLargeError();
         files.set(path, Buffer.from(await queue.read(size)));
       }
       const padding = (TAR_BLOCK - (size % TAR_BLOCK)) % TAR_BLOCK;

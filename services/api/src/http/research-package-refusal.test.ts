@@ -219,3 +219,17 @@ test("a malformed package answers 4xx on both package endpoints, not 500", async
     }
   }
 });
+test("record data over the metadata bound keeps its own code and names the limit", () => {
+  // The parser raises the same sentence the exporter refuses with, so inspect and
+  // import answer 413 with a code the dialog can localize instead of a 500 (#1539).
+  const path = "/api/projects/p/research-package/inspect";
+  const refusal = researchPackageRefusal(
+    new Error("Research package metadata entry is too large: records.json must stay within the 64 MiB metadata limit"), path);
+  assert.equal(refusal?.status, 413);
+  assert.equal(refusal?.code, "RESEARCH_PACKAGE_METADATA_TOO_LARGE");
+  assert.match(refusal?.message ?? "", /64 MiB/u);
+  assert.doesNotMatch(refusal?.message ?? "", /Internal server error/u);
+  // The archive-level cap keeps its own path: it is classified by code downstream,
+  // not by this parser matcher, so it must not be swallowed here.
+  assert.equal(researchPackageRefusal(new Error("Research package exceeds the archive size limit"), path), undefined);
+});
