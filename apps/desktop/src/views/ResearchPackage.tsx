@@ -169,7 +169,11 @@ export function taskErrorMessage(error?: string): string | undefined {
   const t = TEXT.researchPackage;
   const trimmed = error.trim();
   if (/exceeds the archive size limit/i.test(error)) return t.packageTooLarge;
-  if (/metadata entry is too large|64 MiB metadata limit/i.test(error)) return t.packageMetadataTooLarge;
+  // The two sentences that reach here: the upload refusal from `inspect`/`import`
+  // ("This file is not a valid research package: one of its metadata entries is over
+  // the size limit.") and the export task's writer refusal ("A research package
+  // cannot carry records.json larger than 64 MiB ...").
+  if (/one of its metadata entries is over the size limit|cannot carry records\.json larger than/i.test(error)) return t.packageMetadataTooLarge;
   if (/^(Export task not found|Completed export not found)$/i.test(trimmed)) return t.taskMissing;
   if (/导出文件已过期|export (file )?(has )?expired/i.test(error)) return t.taskExpired;
   if (/服务重启时导出尚未完成/i.test(error)) return t.taskRestarted;
@@ -559,8 +563,10 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
       const message = reason instanceof Error ? reason.message : String(reason);
       const tooLarge = code === "RESEARCH_PACKAGE_TOO_LARGE" || code === "PAYLOAD_TOO_LARGE"
         || message === "Research package exceeds the archive size limit";
+      // The code is the branch key for both reachable paths; the sentence test
+      // only covers a caller that lost the code on the way.
       const metadataTooLarge = code === "RESEARCH_PACKAGE_METADATA_TOO_LARGE"
-        || /metadata entry is too large/i.test(message);
+        || /one of its metadata entries is over the size limit|cannot carry records\.json larger than/i.test(message);
       setError(metadataTooLarge ? t.packageMetadataTooLarge : tooLarge ? t.packageTooLarge : message);
     }
     finally { busyRef.current = false; setBusy(false); }

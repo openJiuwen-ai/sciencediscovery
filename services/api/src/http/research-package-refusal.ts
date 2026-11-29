@@ -15,12 +15,15 @@
 /** Stable codes a client can branch on when the uploaded file is not a package
  *  it can import. They are the answer for caller input, so a client may show
  *  the message as it is instead of an internal-error string (#1540). */
+import { RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE } from "@sciencediscovery/research-package";
+
 export const RESEARCH_PACKAGE_INVALID_CODE = "RESEARCH_PACKAGE_INVALID";
 export const RESEARCH_PACKAGE_TRUNCATED_CODE = "RESEARCH_PACKAGE_TRUNCATED";
 /** The archive itself is within its cap, but one entry inside it is not. */
 /** One condition, one code: "over the metadata bound" is not "over the archive cap",
- *  and the two have different remedies. */
-export const RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE = "RESEARCH_PACKAGE_METADATA_TOO_LARGE";
+ *  and the two have different remedies. The value is the package's own, re-exported
+ *  rather than spelled again, so the refusal and the writers cannot drift apart. */
+export { RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE };
 
 export interface ResearchPackageRefusal {
   status: 400 | 413;
