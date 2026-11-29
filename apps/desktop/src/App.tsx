@@ -21,7 +21,7 @@ import {
   type ComponentProps,
   type CSSProperties,
 } from "react";
-import { appendEvolveDirection, isEvidenceSessionReadOnly, isEvolveRunActive, type EvolveAlgorithm, type EvolveDirectionInput } from "@sciencediscovery/schema";
+import { appendEvolveDirection, isEvidenceSessionReadOnly, isEvolveRunActive, isEvolveRunLive, type EvolveAlgorithm, type EvolveDirectionInput } from "@sciencediscovery/schema";
 
 import { ApiClient, ApiRequestError } from "./api/client.js";
 import { TOKEN_STORAGE_KEY } from "./state/storage.js";
@@ -1522,7 +1522,7 @@ export function App({ initialToken }: Props) {
    *  wants attention, else the newest. The tab appears for any run, so there is
    *  always something behind it when the Session has one. */
   const evolveRun = evolve.runs.find((run) => run.id === evolveRunId)
-    ?? evolve.runs.find((run) => isEvolveRunActive(run.status))
+    ?? evolve.runs.find((run) => isEvolveRunLive(run))
     ?? evolve.runs[0];
   /** Retry writes a new run into the Session, so a read-only Session only
    *  gets the reason. The server enforces the same rule; this keeps the card
@@ -2224,7 +2224,7 @@ export function App({ initialToken }: Props) {
 
       {evolveCreate === undefined ? null : (
         <EvolveCreateDialog
-          activeRun={evolve.runs.some((run) => isEvolveRunActive(run.status))}
+          activeRun={evolve.runs.some((run) => isEvolveRunLive(run))}
           archived={sessionReadOnly(state.detail) === "archived"}
           error={evolve.error}
           initialAlgorithm={evolveCreate.algorithm}

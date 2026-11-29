@@ -25,7 +25,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { isEvolveRunActive, type EvolveRun } from "@sciencediscovery/schema";
+import { isEvolveRunLive, type EvolveRun } from "@sciencediscovery/schema";
 
 import type { EvolveStatus } from "../api/evolve.js";
 import {
@@ -237,7 +237,7 @@ export function useEvolve(client: ApiClient, sessionId: string | undefined): Evo
           // terminal one waits for an explicit refresh, which the panel sends
           // when the user starts or stops something.
           lastRead.current = {
-            active: next.some((run) => isEvolveRunActive(run.status)),
+            active: next.some((run) => isEvolveRunLive(run)),
             sessionId,
           };
           if (lastRead.current.active) {

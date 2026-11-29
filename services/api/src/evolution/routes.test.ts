@@ -53,6 +53,7 @@ import {
   handleStopRun,
 } from "./routes.js";
 import { EvolveSidecarClient } from "./sidecar.js";
+import { exportEvolveRuns, restoreEvolveRuns } from "./package.js";
 import { CandidateSources } from "./candidates.js";
 import { EvolutionStore } from "./store.js";
 import { SessionStoreHttpError, type SessionStore } from "../store.js";
@@ -421,4 +422,32 @@ test("two concurrent retries create only one new run", async () => {
   const runs = await store.listRuns("s-concurrent");
   assert.equal(runs.length, 2, "the failed record plus exactly one replacement");
   assert.equal(runs.filter((run) => run.id !== failed.id).length, 1);
+});
+
+test("runs restored from a package stay out of the cross-session list and inside their own Session", async () => {
+  // #1368: an import copies its run rows so the snapshot keeps its search tree
+  // (#1019). Those rows are records of the package, not searches this installation
+  // ran, so the cross-Session list is where they must not appear — importing the
+  // same package twice must not add entries there, while the snapshot Session still
+  // shows its own run.
+  const api = await startApi();
+  await api.store.createRun({ goal: goal(), id: "live-run", sessionId: "session-live" });
+
+  const sourceDir = resolve(process.cwd(), ".tmp", `evolve-snapshot-source-${Date.now()}-${process.pid}`);
+  cleanup(() => rm(sourceDir, { force: true, recursive: true }));
+  const source = new EvolutionStore(sourceDir);
+  await source.createRun({ goal: goal(), id: "run-1", sessionId: "session-source" });
+  const packed = await exportEvolveRuns(source, ["session-source"]);
+
+  assert.equal((await restoreEvolveRuns(api.store, { sessionId: "snapshot-a" }, { runs: packed.runs })).restored, 1);
+  assert.equal((await restoreEvolveRuns(api.store, { sessionId: "snapshot-b" }, { runs: packed.runs })).restored, 1);
+
+  const cross = await (await fetch(`${api.origin}/api/evolve/runs`)).json() as EvolveRun[];
+  assert.deepEqual(cross.map((run) => run.id), ["live-run"],
+    "the package's two rows are not this installation's runs");
+
+  const own = await (await fetch(`${api.origin}/api/evolve/runs?sessionId=snapshot-a`)).json() as EvolveRun[];
+  assert.equal(own.length, 1, "the snapshot Session still shows what the package carried");
+  assert.equal(own[0]?.sourceRunId, "run-1");
+  assert.equal(own[0]?.origin, "snapshot");
 });
