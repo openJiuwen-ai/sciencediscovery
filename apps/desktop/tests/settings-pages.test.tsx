@@ -1223,3 +1223,82 @@ describe("the sandbox network disclosure", () => {
     } finally { setLanguage(previous); }
   });
 });
+
+/**
+ * #1299 F3: the settings list row is one line with an ellipsis, so a failed
+ * probe's line is cut before its tail — the API's own diagnosis — can be read.
+ * The row cannot grow, so the whole line has to stay reachable another way.
+ */
+describe("the model row's failed probe", () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+  const profile = {
+    baseUrl: "http://127.0.0.1:9/v1",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    id: "model-1",
+    model: "deepseek-chat",
+    name: "自定义网关 · DeepSeek",
+    proxyPolicy: "direct",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    vision: false,
+  } as unknown as ModelProfile;
+  const actions = {
+    refreshCatalog: async () => {},
+    setDefaultModel: async () => {},
+  } as unknown as WorkspaceActions;
+  const state = {
+    defaultModelId: "model-1",
+    models: [profile],
+    presets: [],
+    providers: [],
+  } as unknown as WorkspaceState;
+
+  async function pressedTest(): Promise<ReactTestRenderer> {
+    const client = new StubClient().reply({
+      category: "network",
+      latencyMs: 0,
+      message: "Could not connect to model provider; support is unknown",
+      ok: false,
+    });
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(
+        <ModelSettings
+          actions={actions}
+          adding={false}
+          client={client.asClient()}
+          onAddingChange={() => {}}
+          signedIn
+          state={state}
+        />,
+      );
+    });
+    const control = renderer.root.findAll(
+      (node) => (node.props as { "aria-label"?: string })?.["aria-label"] === TEXT.settings.model.test,
+    );
+    assert.equal(control.length, 1, "the row carries no 测试连接 control");
+    await act(async () => {
+      (control[0]!.props as { onClick: () => void }).onClick();
+    });
+    return renderer;
+  }
+
+  it("[F3] keeps the line the row cuts off reachable through its title", async () => {
+    const renderer = await pressedTest();
+    try {
+      const found = renderer.root.findAll(
+        (node) => (node.props as { className?: string })?.className === "model-row-probe",
+      );
+      assert.equal(found.length, 1, "the row printed no probe line");
+      const props = found[0]!.props as { title?: string };
+      assert.equal(typeof props.title, "string",
+        "a failed probe carries no title, so the ellipsized row has no way to read its tail");
+      assert.ok(props.title!.includes(TEXT.wizard.testCategories.network!),
+        `the title dropped the category sentence: ${props.title}`);
+      assert.ok(props.title!.includes("Could not connect to model provider"),
+        `the title dropped the API sentence the row cuts off: ${props.title}`);
+    } finally {
+      await act(async () => renderer.unmount());
+    }
+  });
+});

@@ -205,10 +205,14 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
                   </span>
                   <small>
                     {profile.model}
+                    {/* The row is one line with an ellipsis, so a failure's tail —
+                      * the API's own diagnosis — is cut before it can be read. The
+                      * title carries the whole line the row cannot show; a passing
+                      * probe already spells its notice out inside the row. */}
                     {probeResult ? (
                       <span
                         className="model-row-probe"
-                        title={probeResult.ok ? TEXT.settings.model.testOkNotice : undefined}
+                        title={probeResult.ok ? TEXT.settings.model.testOkNotice : probeResult.text}
                       >
                         {" · "}{probeResult.text}
                         {/* Visible, not tooltip-only: a reader who never hovers
