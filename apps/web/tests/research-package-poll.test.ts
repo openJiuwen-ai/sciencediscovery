@@ -102,7 +102,40 @@ test("a size-dropped export tells the user when it completes, in both locales", 
     assert.equal(completionToastDetail("已下载 研究包.sdresearch", false), "已下载 研究包.sdresearch");
     assert.equal(completionToastDetail("已下载 研究包.sdresearch", undefined), "已下载 研究包.sdresearch");
   } finally { setActiveLocale("en"); }
-  assert.match(completionToastDetail("Downloaded package.sdresearch", true), /trajectory was omitted/i);
+  assert.match(completionToastDetail("Downloaded package.sdresearch", true), /trajectory omitted/i);
+});
+
+
+test("the completion toast reads the answered task, not the one stored when it started", async (context) => {
+  // The monitor's real path: the poll answer says the export dropped the trajectory,
+  // and the toast has to carry that. Reading the stored task (which never has the
+  // flag) would keep the earlier helper-only test green.
+  const restoreWindow = installWindow();
+  context.after(restoreWindow);
+  const previousDocument = globalThis.document;
+  globalThis.document = {
+    createElement: () => ({ click: () => undefined, download: "", href: "" }),
+  } as unknown as Document;
+  const id = "export-trajectory-omitted";
+  trackResearchPackageExport("project-1", taskView(id));
+  const toasts: Array<{ detail?: string; title: string }> = [];
+  const client = {
+    getResearchPackageExport: async () => ({ ...taskView(id), status: "completed", trajectoryOmittedForSize: true }),
+    downloadResearchPackageExport: async () => new Blob([new Uint8Array([1, 2, 3])]),
+  } as unknown as ApiClient;
+  const onToast = (_tone: string, title: string, detail?: string) => { toasts.push({ detail, title }); };
+  let renderer!: ReactTestRenderer;
+  try {
+    setActiveLocale("en");
+    await act(async () => { renderer = create(createElement(ResearchPackageExportMonitor, { client, onToast })); });
+    await act(async () => { await flush(); });
+    assert.equal(toasts.length, 1, "one completion notice");
+    assert.match(toasts[0]?.detail ?? "", /trajectory omitted/i);
+  } finally {
+    await act(async () => { renderer.unmount(); });
+    setActiveLocale("en");
+    globalThis.document = previousDocument;
+  }
 });
 
 test("a successful download ends the task with no failure count", () => {

@@ -69,8 +69,10 @@ const POLL_TEXT = () => ({
  *  a DOM: a size-dropped package must say so where the user lands, not only in the
  *  dialog they already closed (#1539 A2). */
 export function completionToastDetail(downloaded: string, trajectoryOmittedForSize?: boolean): string {
+  // The toast body is clamped to four lines and auto-dismisses; the dialog's full
+  // sentence gets ellipsized there, so the toast carries a short one (#1569).
   return trajectoryOmittedForSize
-    ? `${downloaded} ${translateActive("researchPackage.trajectoryOmittedForSize")}`
+    ? `${downloaded} ${translateActive("researchPackage.trajectoryOmittedToast")}`
     : downloaded;
 }
 

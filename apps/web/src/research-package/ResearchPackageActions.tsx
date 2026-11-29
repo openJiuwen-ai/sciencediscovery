@@ -57,10 +57,6 @@ const errorText = (reason: unknown) => {
     return translateActive("researchPackage.packageTooLarge");
   if (reason instanceof ApiRequestError && reason.code === "PAYLOAD_TOO_LARGE")
     return translateActive("researchPackage.packageTooLarge");
-  // The selection's records alone exceed the importer's metadata bound; the server
-  // refuses that export by code, and the dialog says it in the user's language.
-  if (reason instanceof ApiRequestError && reason.code === "RESEARCH_PACKAGE_METADATA_TOO_LARGE")
-    return translateActive("researchPackage.metadataTooLarge");
   if (reason instanceof Error && reason.message === "Research package exceeds the archive size limit")
     return translateActive("researchPackage.packageTooLarge");
   if (reason instanceof ResearchPackageDownloadStalledError) return translateActive("researchPackage.exportDownloadStalled");
