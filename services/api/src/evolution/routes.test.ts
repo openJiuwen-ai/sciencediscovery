@@ -437,12 +437,21 @@ test("runs restored from a package stay out of the cross-session list and inside
   cleanup(() => rm(sourceDir, { force: true, recursive: true }));
   const source = new EvolutionStore(sourceDir);
   await source.createRun({ goal: goal(), id: "run-1", sessionId: "session-source" });
+  // The baseline runner-bot measured: a completed run carrying 66,473 tokens. Two
+  // copies put 132,946 into any sum over the cross-Session list before the filter.
+  await source.patchRun("run-1", { status: "succeeded", tokens: 66_473 });
   const packed = await exportEvolveRuns(source, ["session-source"]);
 
   assert.equal((await restoreEvolveRuns(api.store, { sessionId: "snapshot-a" }, { runs: packed.runs })).restored, 1);
   assert.equal((await restoreEvolveRuns(api.store, { sessionId: "snapshot-b" }, { runs: packed.runs })).restored, 1);
 
   const cross = await (await fetch(`${api.origin}/api/evolve/runs`)).json() as EvolveRun[];
+  // The duplicate the issue reported was a row count and any sum over `tokens`;
+  // both must stay at the live search's values. Checked first so the failure names
+  // the number: without the filter this sum is 132,946 (66,473 × 2 copies).
+  const crossTokens = cross.reduce((total, run) => total + run.tokens, 0);
+  assert.equal(crossTokens, 0,
+    `the cross-Session token sum does not count the package's copies (got ${crossTokens})`);
   assert.deepEqual(cross.map((run) => run.id), ["live-run"],
     "the package's two rows are not this installation's runs");
 
@@ -450,4 +459,11 @@ test("runs restored from a package stay out of the cross-session list and inside
   assert.equal(own.length, 1, "the snapshot Session still shows what the package carried");
   assert.equal(own[0]?.sourceRunId, "run-1");
   assert.equal(own[0]?.origin, "snapshot");
+  assert.equal(own[0]?.tokens, 66_473, "the copy keeps the package's own value in its own Session");
+  // The copy is never this installation's live search: a terminal status is kept
+  // as it was (a run still executing at export time is written `stopped` by
+  // evolution/package.ts:190), so the historical predicate is false either way.
+  assert.equal(own[0]?.status, "succeeded", "a terminal status survives the trip unchanged");
+  assert.equal(isEvolveRunActive(own[0]!.status), false,
+    "regression guard: a restored run never reads as active");
 });
