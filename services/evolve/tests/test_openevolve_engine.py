@@ -39,6 +39,14 @@ import pytest
 pytestmark = pytest.mark.science_tags(category='ut', os='linux', arch=('amd64', 'arm64'))
 
 from sciencediscovery_evolve import events, openevolve_engine
+from sciencediscovery_evolve.cancellation import (
+    BUDGET,
+    CAUSE_TEXT,
+    USER,
+    StopGate,
+    mark_cancelled,
+)
+from sciencediscovery_evolve.outcome import SCORE_KEY
 from sciencediscovery_evolve.engine import RunSpec
 from sciencediscovery_evolve.openevolve_engine import (
     OpenEvolveEngine,
@@ -176,7 +184,7 @@ def test_capped_empty_reply_is_not_retried_by_openevolve():
     calls = []
 
     def factory(*_args):
-        def complete(_prompt, sink, _on_failure):
+        def complete(_prompt, sink, _on_failure, _on_cancelled=None):
             calls.append(1)
             sink(CompletionUsage(total=16010, completion=16000, capped=True))
             return ""
@@ -606,3 +614,161 @@ def test_rollouts_are_never_skipped_as_solved():
     assert [line for line in lines if '"solved_threshold"' in line] == ['"solved_threshold": 2.0,']
     target = [line for line in lines if '"target_reward"' in line]
     assert len(target) == 1 and "solvedThreshold" in target[0]
+
+
+# --- #1468: a stop is not a broken candidate ---------------------------------
+
+
+def _stopped_gate(cause: str = BUDGET, reason: str = "") -> StopGate:
+    gate = StopGate()
+    gate.stop(reason, cause)
+    return gate
+
+
+def test_an_abandoned_call_is_cancelled_rather_than_an_empty_reply():
+    def factory(*_args: Any) -> Callable[..., str]:
+        def complete(_prompt: str, _sink: Any, _on_failure: Any, on_cancelled: Any = None) -> str:
+            # What `completion.complete` does when the gate fires mid-flight.
+            on_cancelled(CAUSE_TEXT[BUDGET])
+            return ""
+
+        return complete
+
+    spec = _spec()
+    usage = _Usage()
+    collector = _Collector()
+    gate = _stopped_gate()
+    reporter = _Reporter(spec, None, MagicMock(), MagicMock(), usage, collector, gate)
+    engine = OpenEvolveEngine(completion_factory=factory)
+
+    assert engine._model_call(spec, usage, reporter, gate)("mutate", 1) == ("", "")
+    # The call was dropped, so nothing may be published that blames the model.
+    assert collector.types() == []
+    assert reporter._empty == {}
+    assert reporter._cancelled[1] == CAUSE_TEXT[BUDGET]
+
+
+def test_a_call_that_never_starts_is_cancelled_too():
+    def factory(*_args: Any) -> Callable[..., str]:
+        def complete(*_args: Any, **_kwargs: Any) -> str:
+            raise AssertionError("no request may be sent once the run is stopped")
+
+        return complete
+
+    spec = _spec()
+    usage = _Usage()
+    collector = _Collector()
+    gate = _stopped_gate()
+    reporter = _Reporter(spec, None, MagicMock(), MagicMock(), usage, collector, gate)
+    engine = OpenEvolveEngine(completion_factory=factory)
+
+    assert engine._model_call(spec, usage, reporter, gate)("mutate", 1) == ("", "")
+    assert collector.types() == []
+    assert 1 in reporter._cancelled
+
+
+def test_a_cancelled_node_is_unevaluated_rather_than_a_failed_candidate():
+    collector = _Collector()
+    gate = _stopped_gate()
+    reporter = _Reporter(_spec(), None, MagicMock(), MagicMock(), _Usage(), collector, gate)
+    reporter.note_cancelled(1)
+
+    reporter._node({"metrics": {}, "program": _make_program(valid=False, score=0.0), "valid": False})
+
+    assert collector.types() == ["expanded", "merged"]
+    expanded, merged = collector.events
+    assert expanded["valid"] is False
+    assert expanded["error"].startswith("not evaluated: cancelled by")
+    # The category is what both clients read; `expanded` carries none.
+    assert merged["category"] == "cancelled"
+    assert merged["accepted"] is False
+    assert merged["nodeIndex"] == 1
+    # Never measured, so never counted as a failure of the candidate.
+    assert reporter.failures == []
+
+
+def test_a_budget_stop_still_evaluates_the_winner_once_and_keeps_the_score():
+    collector = _Collector()
+    gate = _stopped_gate()
+    domain = MagicMock()
+    domain.test_shards = (1, 2)
+    domain.reward = MagicMock(return_value=0.5)
+    reporter = _Reporter(
+        _spec(), _make_archive_with([_make_program()]), domain, MagicMock(), _Usage(), collector, gate,
+    )
+    seen: List[bool] = []
+
+    def evaluate(_code: str, _shards: Any) -> Tuple[bool, Dict[str, Any], str]:
+        # The bounded evaluation runs with the budget stop lifted on this thread.
+        seen.append(gate())
+        return True, {"score": 0.71}, ""
+
+    domain.evaluate = MagicMock(side_effect=evaluate)
+
+    reporter.finish("stopped")
+
+    finished = next(e for e in collector.events if e["type"] == "search_finished")
+    assert finished["bestTestScore"] == 0.71
+    assert seen == [False]
+    assert finished["status"] == "stopped"
+
+
+def test_a_user_stop_does_not_extend_the_run_for_a_held_out_evaluation():
+    collector = _Collector()
+    gate = _stopped_gate(USER)
+    domain = MagicMock()
+    domain.test_shards = (1, 2)
+    domain.reward = MagicMock(return_value=0.5)
+    domain.evaluate = MagicMock()
+    reporter = _Reporter(
+        _spec(), _make_archive_with([_make_program()]), domain, MagicMock(), _Usage(), collector, gate,
+    )
+
+    reporter.finish("stopped")
+
+    assert domain.evaluate.call_count == 0
+    assert any(
+        e["type"] == "log" and "not evaluated" in e.get("message", "")
+        for e in collector.events
+    )
+    finished = next(e for e in collector.events if e["type"] == "search_finished")
+    assert "bestTestScore" not in finished
+    assert finished["status"] == "stopped"
+
+
+def test_an_evaluation_cancelled_mid_way_keeps_the_cause_and_reports_no_score():
+    collector = _Collector()
+    gate = StopGate()
+    domain = MagicMock()
+    domain.test_shards = (1, 2)
+    domain.reward = MagicMock(return_value=0.5)
+    reporter = _Reporter(
+        _spec(), _make_archive_with([_make_program()]), domain, MagicMock(), _Usage(), collector, gate,
+    )
+
+    def evaluate(_code: str, _shards: Any) -> Tuple[bool, Dict[str, Any], str]:
+        # The budget gate fires while the held-out evaluation is running.
+        gate.stop("", BUDGET)
+        return False, mark_cancelled({SCORE_KEY: float("-inf")}, CAUSE_TEXT[BUDGET]), ""
+
+    domain.evaluate = MagicMock(side_effect=evaluate)
+
+    reporter.finish("stopped")
+
+    warnings = [e["message"] for e in collector.events if e["type"] == "log"]
+    assert any("not evaluated" in message for message in warnings)
+    assert not any("failed on test shards" in message for message in warnings)
+    finished = next(e for e in collector.events if e["type"] == "search_finished")
+    assert "bestTestScore" not in finished
+    assert finished["status"] == "stopped"
+    assert finished["stopReason"] == CAUSE_TEXT[BUDGET]
+
+
+def test_the_terminal_reason_is_the_gate_cause_not_max_iters():
+    collector = _Collector()
+    gate = _stopped_gate()
+    reporter = _Reporter(_spec(), None, MagicMock(), MagicMock(), _Usage(), collector, gate)
+
+    reporter.note_outcome(SimpleNamespace(stop_reason="max_iters", error="", retired_workers=0), 8)
+
+    assert reporter._stop_reason == CAUSE_TEXT[BUDGET]
