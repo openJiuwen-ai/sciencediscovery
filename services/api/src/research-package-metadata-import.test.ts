@@ -16,15 +16,14 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
-import {
-  RESEARCH_PACKAGE_MAX_METADATA_BYTES,
-  createResearchPackage,
-  importResearchPackageStreamed,
-  jsonByteLength,
-} from "@sciencediscovery/research-package";
+import { createResearchPackage, importResearchPackageStreamed, jsonByteLength } from "@sciencediscovery/research-package";
 import { researchPackageRefusal } from "./http/research-package-refusal.js";
 
 const IMPORT_PATH = "/api/projects/p/research-package/import";
+/** The importer's own 64 MiB metadata bound. Spelled here rather than imported so
+ *  this test compiles on `main`: the exported constant arrives with the export-side
+ *  PR (#1573), and a regression pin must be able to run without it. */
+const METADATA_BOUND = 64 * 1024 * 1024;
 
 async function* one(bytes: Uint8Array): AsyncIterable<Uint8Array> {
   yield bytes;
@@ -38,8 +37,8 @@ test("a package whose records.json is over the bound answers 4xx, not 500", asyn
   // The reported case (#1539): a complete export with the full trajectory writes a
   // records.json the same build cannot read back. The streamed importer is the
   // reader the inspect/import routes use, and the refusal has to be a 4xx.
-  const records = { sessions: [{ blob: "a".repeat(RESEARCH_PACKAGE_MAX_METADATA_BYTES + 1) }] };
-  assert.ok(jsonByteLength(records) > RESEARCH_PACKAGE_MAX_METADATA_BYTES);
+  const records = { sessions: [{ blob: "a".repeat(METADATA_BOUND + 1) }] };
+  assert.ok(jsonByteLength(records) > METADATA_BOUND);
   const { bytes } = createResearchPackage({ source: { projectId: "p", title: "over" }, records });
 
   const dir = await objectDirectory();
@@ -71,7 +70,7 @@ test("a package inside the bound still imports, and nothing else becomes a 4xx",
   try {
     const imported = await importResearchPackageStreamed(one(bytes), { objectDirectory: dir });
     assert.ok(imported.receipt.importedRecordBytes > 0);
-    assert.ok(imported.receipt.importedRecordBytes < RESEARCH_PACKAGE_MAX_METADATA_BYTES);
+    assert.ok(imported.receipt.importedRecordBytes < METADATA_BOUND);
     // The control for the mapping: an error this refusal does not name stays a 500.
     assert.equal(researchPackageRefusal(new Error("something else broke"), IMPORT_PATH), undefined);
   } finally {
