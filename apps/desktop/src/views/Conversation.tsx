@@ -76,6 +76,11 @@ interface Props {
   /** Show one of a turn's artifacts in the right panel, at the version its card
    *  names. The strip is a door into the panel, not the dialog. */
   onPreviewArtifact?: (row: TurnArtifact) => void;
+  /** Publish one file a stopped run's notice listed. The run id is the notice's
+   *  turn, not a claim of authorship: the service records the producer it
+   *  already has. Absent in a read-only transcript, where the notice lists
+   *  files but cannot write. */
+  onPublishArtifact?: (path: string, runId: string) => Promise<unknown>;
   /** Every artifact version this Session holds; each turn's strip is selected
    *  from it by run id (#1252). The right panel reads the same list. */
   outputs?: readonly SessionArtifactOutput[];
@@ -360,6 +365,7 @@ export function Conversation({
   onOpenTool,
   onOpenArtifactPanel,
   onPreviewArtifact,
+  onPublishArtifact,
   onReferenceClick,
   outputs,
   pending,
@@ -628,6 +634,7 @@ export function Conversation({
                   onDecide={onDecidePermission}
                   onOpenArtifactPanel={onOpenArtifactPanel}
                   onPreviewArtifact={onPreviewArtifact}
+                  onPublishArtifact={onPublishArtifact}
                   onOpenSubagent={onOpenSubagent}
                   onOpenTool={onOpenTool}
                   onReferenceClick={referenceClick}
@@ -653,6 +660,7 @@ export function Conversation({
                   onDecide={onDecidePermission}
                   onOpenArtifactPanel={onOpenArtifactPanel}
                   onPreviewArtifact={onPreviewArtifact}
+                  onPublishArtifact={onPublishArtifact}
                   onOpenSubagent={onOpenSubagent}
                   onOpenTool={onOpenTool}
                   onReferenceClick={referenceClick}
@@ -673,6 +681,7 @@ export function Conversation({
             onDecide={onDecidePermission}
             onOpenArtifactPanel={onOpenArtifactPanel}
             onPreviewArtifact={onPreviewArtifact}
+            onPublishArtifact={onPublishArtifact}
             onOpenSubagent={onOpenSubagent}
             onOpenTool={onOpenTool}
             onReferenceClick={referenceClick}
@@ -692,6 +701,7 @@ export function Conversation({
             onDecide={onDecidePermission}
             onOpenArtifactPanel={onOpenArtifactPanel}
             onPreviewArtifact={onPreviewArtifact}
+            onPublishArtifact={onPublishArtifact}
             onOpenSubagent={onOpenSubagent}
             onOpenTool={onOpenTool}
             onReferenceClick={referenceClick}

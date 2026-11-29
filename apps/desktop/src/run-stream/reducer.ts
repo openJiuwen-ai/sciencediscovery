@@ -260,12 +260,28 @@ export function reduceRunStream(
     }
 
     case "run.failed":
-      return { ...advanced, error: { code: event.errorCode, message: event.error } };
+      // The failure keeps the files the run had already written: the report's
+      // "driver cap" ends here, not as a cancellation, and the reader still
+      // needs to know what is waiting in the workspace.
+      return {
+        ...advanced,
+        error: { code: event.errorCode, message: event.error },
+        ...(event.files === undefined ? {} : { terminalFiles: event.files }),
+      };
 
-    case "run.cancelled":
+    case "run.cancelled": {
       // This type appears twice in the union with different payloads; both
-      // carry `reason`, and only one carries a run id.
-      return { ...advanced, cancelledReason: event.reason ?? TEXT.conversation.cancelledReason };
+      // carry `reason` and (since #1605) the workspace listing, and only the
+      // live one carries a run id. Keeping the id here is what lets the status
+      // line publish a file under the run that produced it.
+      const cancelledRunId = "runId" in event ? event.runId : undefined;
+      return {
+        ...advanced,
+        cancelledReason: event.reason ?? TEXT.conversation.cancelledReason,
+        ...(cancelledRunId === undefined ? {} : { runId: cancelledRunId }),
+        ...(event.files === undefined ? {} : { terminalFiles: event.files }),
+      };
+    }
 
     case "run.history.truncated":
       return { ...advanced, droppedEvents: advanced.droppedEvents + event.droppedEvents };

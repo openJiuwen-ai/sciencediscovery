@@ -196,6 +196,27 @@ export function listArtifactOutputs(
   );
 }
 
+/**
+ * Publish one existing workspace file as an Artifact.
+ *
+ * The model declares artifacts with `declare_artifact`, which a cancelled or
+ * failed run never reaches. The reader picks the file instead, and `runId` is
+ * the run whose notice listed it. The service resolves the version's `turnId`
+ * from the file's newest recorded producer when that names a Session run, and
+ * falls back to `runId` only when it does not; either way the version is what
+ * `artifact-outputs` lists.
+ */
+export function publishWorkspaceArtifact(
+  client: ApiClient,
+  sessionId: string,
+  input: { path: string; runId: string },
+): Promise<{ artifact: ScientificArtifact; version: ScientificArtifactVersion }> {
+  return client.request(
+    `/api/sessions/${encodeURIComponent(sessionId)}/workspace/artifacts`,
+    { body: JSON.stringify(input), method: "POST" },
+  );
+}
+
 /** Every version of one Artifact, oldest first. The artifact dialog's picker
  *  lists them newest first; a citation pins a version *number*, which this
  *  list turns into the version id the provenance and content routes read. */

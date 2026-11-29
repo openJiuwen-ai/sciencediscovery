@@ -15,6 +15,7 @@
 import { memo, useEffect, useState, type ReactNode } from "react";
 
 import { Markdown } from "../Markdown.js";
+import { formatBytes } from "../app/format-bytes.js";
 import type { ApiClient } from "../api/client.js";
 import type { ToolDetail } from "../app/tool-io.js";
 import { RunFailureCard } from "./RunFailureCard.js";
@@ -29,6 +30,8 @@ import type {
   SessionRunBlockedReason,
   SessionRunStatus,
   Subagent,
+  WorkspaceFile,
+  WorkspaceFileOrigin,
 } from "../api/types.js";
 import { CheckpointAnsweredProvider } from "./CheckpointCard.js";
 import { collapseHint } from "./collapse-hint.js";
@@ -355,6 +358,118 @@ function StopDivider({ reason, word }: { reason?: string; word: string }) {
   );
 }
 
+/** Imported files are registered as artifacts when they arrive, so the notice
+ *  offers no publish action for them; the server refuses to stamp them with a
+ *  run that did not write them. */
+const IMPORTED_FILE_ORIGINS: ReadonlySet<WorkspaceFileOrigin> = new Set([
+  "mcp-download",
+  "remote-compute",
+  "upload",
+]);
+
+/**
+ * The workspace a stopped run leaves on screen, with the reader's route into
+ * 产物.
+ *
+ * A model declares artifacts at the end of its turn; a run stopped (or failed)
+ * before that call leaves files in the workspace with nothing in the transcript
+ * saying so. The terminal event carries the same workspace listing
+ * `run.completed` does, and this notice lists it.
+ *
+ * The heading names the workspace, not this run's output: the listing is the
+ * whole workspace (the aborted write is not always attributable), so it can
+ * include uploads and files an earlier run published. Rows the server cannot
+ * attribute to a run — imports — therefore carry no action, and publishing is
+ * always explicit: declaring automatically would deliver intermediates the
+ * model never meant to publish (`analysis.py`, a backup plan). Nothing reaches
+ * 产物 until the reader presses one row.
+ *
+ * Every file in the event gets a row and its own action: the event is already
+ * bounded at the workspace listing bound, the list scrolls, and a row the
+ * reader cannot see is a file the reader cannot publish anywhere in the desktop.
+ * The heading says "at least" once the listing reaches that bound, because the
+ * scan stops there and the received count is then a floor, not the total.
+ *
+ * The bound duplicates the server's `MAX_WORKSPACE_SCAN_FILES`
+ * (packages/workspace/src/workspace.ts): the desktop cannot import that package,
+ * so the number is repeated here and a test reads the server source to fail when
+ * either side moves alone.
+ */
+export const WORKSPACE_LISTING_BOUND = 500;
+
+function StoppedRunFiles({
+  failed,
+  files,
+  onPublishArtifact,
+  runId,
+}: {
+  failed: boolean;
+  files: WorkspaceFile[];
+  onPublishArtifact?: (path: string, runId: string) => Promise<unknown>;
+  runId?: string;
+}) {
+  const [outcome, setOutcome] = useState<ReadonlyMap<string, "failed" | "published" | "publishing">>(new Map());
+  if (files.length === 0) return null;
+  // Without a run id there is nothing to record the version under, and a
+  // read-only transcript has no writer at all: the list stays information.
+  const publishable = onPublishArtifact !== undefined && runId !== undefined;
+  const settle = (path: string, next: "failed" | "published" | "publishing") => {
+    setOutcome((current) => new Map(current).set(path, next));
+  };
+  const publish = (path: string) => {
+    if (!publishable) return;
+    settle(path, "publishing");
+    void onPublishArtifact(path, runId).then(
+      () => settle(path, "published"),
+      () => settle(path, "failed"),
+    );
+  };
+  const failure = [...outcome.values()].includes("failed");
+  // The scan stops at this many files, so a listing that reaches it is a floor:
+  // saying "the workspace has 500 files" would understate a larger workspace.
+  const atLeast = files.length >= WORKSPACE_LISTING_BOUND;
+  // Deliberately not the marked notice row: the reader stopped this run, so it
+  // gets no warning mark — the divider already says it stopped, and this block
+  // only answers "what is left and what can I do with it".
+  return (
+    <div className="stopped-files">
+      <div className="status-strip">
+        {failed ? TEXT.conversation.failedFiles(files.length, atLeast) : TEXT.conversation.cancelledFiles(files.length, atLeast)}
+      </div>
+      <ul className="stopped-file-list">
+        {files.map((file) => {
+          const status = outcome.get(file.path);
+          const imported = file.provenance !== undefined && IMPORTED_FILE_ORIGINS.has(file.provenance.origin);
+          return (
+            <li className="stopped-file" key={file.path}>
+              <span className="stopped-file-name" title={file.path}>{file.path}</span>
+              <span className="stopped-file-size">{formatBytes(file.size)}</span>
+              {imported ? (
+                <span className="stopped-file-published">{TEXT.conversation.importedFile}</span>
+              ) : !publishable ? null : status === "published" ? (
+                <span className="stopped-file-published">{TEXT.conversation.artifactPublished}</span>
+              ) : (
+                <button
+                  aria-label={TEXT.conversation.publishArtifactNamed(file.path)}
+                  className="stopped-file-publish"
+                  disabled={status === "publishing"}
+                  onClick={() => publish(file.path)}
+                  type="button"
+                >
+                  {status === "publishing" ? TEXT.conversation.publishingArtifact
+                    : status === "failed" ? TEXT.conversation.publishArtifactRetry
+                      : TEXT.conversation.publishArtifact}
+                </button>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+      {failure ? <div className="stopped-file-error" role="alert">{TEXT.conversation.publishArtifactFailed}</div> : null}
+    </div>
+  );
+}
+
 /** The status band under a finished turn. It only appears when it has
  *  something to say, so a clean run leaves no residue.
  *
@@ -362,7 +477,13 @@ function StopDivider({ reason, word }: { reason?: string; word: string }) {
  *  that stopped without failing gets the divider (cancelled, interrupted), and
  *  anything that went wrong or is worth investigating — an error, dropped
  *  events, a stream that ended without saying — keeps the marked notice row. */
-function RunStatusLine({ run }: { run: RunStreamState }) {
+function RunStatusLine({
+  onPublishArtifact,
+  run,
+}: {
+  onPublishArtifact?: (path: string, runId: string) => Promise<unknown>;
+  run: RunStreamState;
+}) {
   const lines: ReactNode[] = [];
   if (run.droppedEvents > 0) lines.push(<div className="status-strip" key="dropped">{TEXT.conversation.droppedEvents(run.droppedEvents)}</div>);
   if (run.unknownEvents > 0) lines.push(<div className="status-strip" key="unknown">{TEXT.conversation.unknownEvents(run.unknownEvents)}</div>);
@@ -381,6 +502,12 @@ function RunStatusLine({ run }: { run: RunStreamState }) {
     <>
       {run.error && run.error.code !== "SESSION_MODEL_UNAVAILABLE" && <RunFailureCard code={run.error.code} message={run.error.message} timeout={run.error.timeout} />}
       {stop === undefined ? null : <StopDivider reason={stop.reason} word={stop.word} />}
+      <StoppedRunFiles
+        failed={run.error !== undefined || run.status === "failed"}
+        files={run.terminalFiles ?? []}
+        onPublishArtifact={onPublishArtifact}
+        runId={run.runId}
+      />
       {run.error?.code === "SESSION_MODEL_UNAVAILABLE" && (
         <div className="message assistant is-notice">
           <div aria-hidden="true" className="avatar-mini">!</div>
@@ -642,6 +769,7 @@ export const AssistantTurns = memo(function AssistantTurns({
   onOpenSubagent,
   onOpenTool,
   onPreviewArtifact,
+  onPublishArtifact,
   onReferenceClick,
   references,
   run,
@@ -670,6 +798,9 @@ export const AssistantTurns = memo(function AssistantTurns({
   artifacts?: TurnArtifacts;
   /** Show one artifact in the right panel, at the version its card names. */
   onPreviewArtifact?: (row: TurnArtifact) => void;
+  /** Publish one file a stopped run left behind. Absent where the transcript is
+   *  read-only: the notice still lists the files, it just has no writer. */
+  onPublishArtifact?: (path: string, runId: string) => Promise<unknown>;
   /** Open the right panel's artifact group — the strip's route to the rest. */
   onOpenArtifactPanel?: () => void;
   run: RunStreamState;
@@ -747,7 +878,7 @@ export const AssistantTurns = memo(function AssistantTurns({
       <>
         {continued}
         {stalled}
-        <RunStatusLine run={run} />
+        <RunStatusLine onPublishArtifact={onPublishArtifact} run={run} />
         <RunDuration run={run} />
         {!live && usage ? <div className="answer-tools">{usage}</div> : null}
         {run.terminal ? (
@@ -837,7 +968,7 @@ export const AssistantTurns = memo(function AssistantTurns({
           ))}
         </div>
       </div>
-      <RunStatusLine run={run} />
+      <RunStatusLine onPublishArtifact={onPublishArtifact} run={run} />
       {fold ? null : <RunDuration run={run} />}
       {!live && shown === undefined && !showFinal && usage ? <div className="answer-tools">{usage}</div> : null}
       {run.terminal ? (

@@ -6608,7 +6608,9 @@ export class SessionStore {
     const session = this.getSession(sessionId);
     if (!session) throw new Error("Session not found");
     if (isEvidenceSessionReadOnly(session) && !this.isResearchRestoring(sessionId)) throw new SessionEvidenceLockedError();
-    if (session.archivedAt) throw new Error("Session is archived and read-only");
+    // Typed like the evidence refusal beside it: both are the Session's own
+    // write policy, so every caller answers 409 instead of a generic 500.
+    if (session.archivedAt) throw new SessionStoreHttpError("Session is archived and read-only", 409);
     return session;
   }
 

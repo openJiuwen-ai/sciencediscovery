@@ -20,6 +20,7 @@ import type {
   SessionRunStatus,
   Subagent,
   ToolTrace,
+  WorkspaceFile,
 } from "../api/types.js";
 
 /** One model invoke attempt's visible text. A turn can hold several: the model
@@ -161,6 +162,17 @@ export interface RunStreamState {
    * the agent took to get there.
    */
   ideaResearchesCreated: number;
+  /**
+   * The workspace listing a terminal `run.cancelled` / `run.failed` carried.
+   *
+   * A model declares artifacts at the end of its turn; a run stopped or failed
+   * before that call leaves its files in the workspace with nothing in the
+   * transcript saying so. The event reports the same list `run.completed`
+   * carries, and the status line offers to publish one of them — never
+   * automatically, because that would publish intermediates the model never
+   * meant to deliver.
+   */
+  terminalFiles?: WorkspaceFile[];
   /** Largest replay cursor seen, for `?after=` on a reconnect. */
   lastSequence?: number;
   modelName?: string;

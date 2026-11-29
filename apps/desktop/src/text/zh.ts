@@ -671,6 +671,25 @@ export const ZH = {
     } as Record<string, string>,
     /** Fills in a cancellation whose reason the stream did not carry. */
     cancelledReason: "运行已取消",
+    /** A stopped run shows what is in the workspace and lets the reader
+     *  publish one file. The heading is deliberately neutral: the listing is
+     *  the workspace, not a verified "this run wrote it" set, and a file may
+     *  already be an artifact from an earlier run or an upload. `atLeast` is
+     *  set when the scan stopped at its 500-file bound, so the count is a floor. */
+    cancelledFiles: (count: number, atLeast = false) => atLeast
+      ? `本轮已取消；工作区中至少有 ${count} 个文件。`
+      : `本轮已取消；工作区中有 ${count} 个文件。`,
+    failedFiles: (count: number, atLeast = false) => atLeast
+      ? `本轮运行失败；工作区中至少有 ${count} 个文件。`
+      : `本轮运行失败；工作区中有 ${count} 个文件。`,
+    publishArtifact: "发布为产物",
+    publishArtifactNamed: (path: string) => `将 ${path} 发布为产物`,
+    publishingArtifact: "发布中…",
+    publishArtifactRetry: "重试发布",
+    artifactPublished: "已发布为产物",
+    /** An import is registered when it arrives, so it has no publish action. */
+    importedFile: "已导入",
+    publishArtifactFailed: "发布失败，请稍后重试。",
     /** Explains an automatic wake that follows an interrupted run, so the
      *  second run in the transcript is not a silent duplicate. */
     interruptedResume: (attempt: number) => `上一轮未到达完成状态，已自动继续会话（第 ${attempt} 次尝试）。本轮只报告中断与后台通知，不会重跑上一轮的任务；中断原因见运行记录，如需继续请明确告知。`,

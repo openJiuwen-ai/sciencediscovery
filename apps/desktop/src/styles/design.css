@@ -1555,6 +1555,91 @@ body.is-resizing {
   background: #ededed;
 }
 
+/* The files a stopped run left behind. The names are the evidence — the reader
+ * has to recognise one before publishing it — so they wrap instead of
+ * truncating, the size is tabular, and the list is bounded rather than letting
+ * a 500-file workspace push the rest of the transcript away. */
+.stopped-files {
+  margin: 10px 0 0;
+}
+
+/* The heading is read, not skimmed: the quiet #8c8c8c of a status strip is a
+ * 3.4:1 grey at this size, so this block uses the hint tone that clears AA. */
+.stopped-files .status-strip {
+  color: var(--text-hint);
+}
+
+.stopped-file-list {
+  display: grid;
+  gap: 2px;
+  margin: 2px 0 0;
+  padding: 0;
+  list-style: none;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.stopped-file {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-height: 24px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.stopped-file-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.stopped-file-size {
+  flex: none;
+  color: var(--text-hint);
+  font-variant-numeric: tabular-nums;
+}
+
+.stopped-file-publish {
+  flex: none;
+  margin-left: auto;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text-strong);
+  font-size: 12px;
+  line-height: 20px;
+}
+
+.stopped-file-publish:hover:not(:disabled) {
+  background: var(--surface-soft);
+}
+
+.stopped-file-publish:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+
+.stopped-file-publish:disabled {
+  color: var(--muted-light);
+  cursor: default;
+}
+
+.stopped-file-published {
+  flex: none;
+  margin-left: auto;
+  color: var(--text-hint);
+  font-size: 12px;
+}
+
+.stopped-file-error {
+  margin-top: 4px;
+  color: var(--danger);
+  font-size: 12px;
+}
+
 /* Feedback under an answer: icon-only, like the handoff's row. */
 .answer-tools {
   display: flex;
