@@ -5,7 +5,7 @@ import { Writable } from "node:stream";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { RESEARCH_PACKAGE_MAX_METADATA_BYTES, researchPackageMetadataTooLargeMessage, createResearchPackage, createResearchPackageAsync, estimateResearchPackageBytes, appendJsonTextSample, estimateResearchPackageDownloadBytes, jsonTextSample, researchPackageArchiveParts, RESEARCH_PACKAGE_DOWNLOAD_RATIO, RESEARCH_PACKAGE_OBJECT_DOWNLOAD_RATIO, importResearchPackage, importResearchPackageStreamed, type JsonTextSample, inspectResearchPackage, jsonBytes, jsonByteLength, jsonDigest, parseJsonBytes, researchPackageArchiveBytes, researchPackageFits, researchPackageUploadBytes, resolveResearchPackageMaxBytes, writeResearchPackage, RESEARCH_PACKAGE_DEFAULT_MAX_BYTES, RESEARCH_PACKAGE_MAX_MAX_BYTES, RESEARCH_PACKAGE_MIN_MAX_BYTES, RESEARCH_PACKAGE_MAX_ENTRIES, sha256, type ResearchPackageExportProfile } from "./index.js";
+import { RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE, RESEARCH_PACKAGE_MAX_METADATA_BYTES, researchPackageMetadataTooLargeMessage, createResearchPackage, createResearchPackageAsync, estimateResearchPackageBytes, appendJsonTextSample, estimateResearchPackageDownloadBytes, jsonTextSample, researchPackageArchiveParts, RESEARCH_PACKAGE_DOWNLOAD_RATIO, RESEARCH_PACKAGE_OBJECT_DOWNLOAD_RATIO, importResearchPackage, importResearchPackageStreamed, type JsonTextSample, inspectResearchPackage, jsonBytes, jsonByteLength, jsonDigest, parseJsonBytes, researchPackageArchiveBytes, researchPackageFits, researchPackageUploadBytes, resolveResearchPackageMaxBytes, writeResearchPackage, RESEARCH_PACKAGE_DEFAULT_MAX_BYTES, RESEARCH_PACKAGE_MAX_MAX_BYTES, RESEARCH_PACKAGE_MIN_MAX_BYTES, RESEARCH_PACKAGE_MAX_ENTRIES, sha256, type ResearchPackageExportProfile } from "./index.js";
 import { createPluginScope } from "@sciencediscovery/plugin-sdk";
 import { researchPackagePlugin } from "./plugin.js";
 
@@ -386,6 +386,31 @@ test("refuses to write a package whose records.json the importer could not read 
   const sink = new Writable({ write(chunk, _encoding, done) { chunks.push(Buffer.from(chunk as Buffer)); done(); } });
   await assert.rejects(async () => { await writeResearchPackage(input, sink); }, refusal);
   assert.equal(chunks.length, 0, "the streamed writer must not have written a byte");
+});
+
+test("only the internal capture may write records.json past the bound", () => {
+  // #1539: the frozen snapshot a continuation or branch captures is not a download.
+  // Without this switch a session whose records exceed the bound could not be
+  // continued at all; with it the capture still writes, while every path a user
+  // reaches keeps refusing because none of them passes it.
+  const records = { sessions: [{ blob: "a".repeat(RESEARCH_PACKAGE_MAX_METADATA_BYTES + 1) }] };
+  const input = { source: { projectId: "p", title: "over" }, records };
+
+  assert.throws(
+    () => createResearchPackage(input),
+    (error: unknown) => (error as { code?: string }).code === RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE,
+    "a caller that does not ask for the exception still gets the refusal",
+  );
+
+  const internal = createResearchPackage(input, undefined, { allowOverMetadataBound: true });
+  assert.equal(internal.receipt.packageChecksum.length, 64);
+  // Structurally a complete package, not a partial write: the inspection reads the
+  // archive back and finds the over-bound records entry in its inventory.
+  const inspected = inspectResearchPackage(internal.bytes);
+  assert.equal(inspected.valid, true);
+  const recordsEntry = inspected.manifest.inventory.find((entry) => entry.kind === "records")!;
+  assert.equal(recordsEntry.path, "records.json");
+  assert.ok(recordsEntry.sizeBytes > RESEARCH_PACKAGE_MAX_METADATA_BYTES, "the entry really is over the bound");
 });
 
 test("the refusal never prints the limit as the size it exceeded", () => {
