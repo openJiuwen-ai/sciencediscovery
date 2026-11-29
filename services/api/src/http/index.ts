@@ -331,6 +331,7 @@ import {
   artifactVersionProvenance,
   listWorkspaceFiles,
   mcpConnectorManifest,
+  publishWorkspaceArtifact,
   toolSummary,
   workspaceFileProvenance,
 } from "../artifacts/index.js";
@@ -4175,6 +4176,29 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           sessionId,
           url.searchParams.get("path") ?? "",
         ));
+        return;
+      }
+
+      // Publish one existing workspace file as an Artifact. The model does this
+      // through `declare_artifact`; a cancelled or failed run never reaches that
+      // call, so the reader gets an explicit route that records the version
+      // under the run that wrote the file (`turnId`), which is what makes it
+      // appear in artifact-outputs.
+      const workspaceArtifactsMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/workspace\/artifacts$/);
+      if (workspaceArtifactsMatch && request.method === "POST") {
+        const sessionId = workspaceArtifactsMatch[1]!;
+        store.assertSessionWritable(sessionId);
+        const body = await readJson<Record<string, unknown> | null>(request);
+        const path = body?.path;
+        const runId = body?.runId;
+        if (typeof path !== "string" || typeof runId !== "string") {
+          return sendError(response, 400, "path and runId are required");
+        }
+        sendJson(response, 201, await publishWorkspaceArtifact(store, provenanceRecorder, {
+          path,
+          runId,
+          sessionId,
+        }));
         return;
       }
 

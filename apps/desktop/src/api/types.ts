@@ -213,6 +213,7 @@ export type {
   WorkbenchSearchResult,
   WorkbenchSearchResultKind,
   WorkspaceFile,
+  WorkspaceFileOrigin,
   WorkspaceUploadItemResult,
   WorkspaceUploadResult,
 } from "@sciencediscovery/schema";

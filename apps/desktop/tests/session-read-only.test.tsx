@@ -16,7 +16,7 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 
-import { sessionReadOnly } from "../src/app/session-read-only.js";
+import { sessionReadOnly, writableAction } from "../src/app/session-read-only.js";
 import type { SessionDetail } from "../src/api/types.js";
 
 function detail(over: Record<string, unknown> = {}): SessionDetail {
@@ -59,6 +59,17 @@ test("an imported snapshot stays read-only until it is copied", () => {
     "a snapshot still importing is read-only too");
   assert.equal(sessionReadOnly(detail({ researchSnapshot: snapshot({ role: "research_copy" }) })), undefined,
     "a copied Session is writable: copying is how a reader continues");
+});
+
+test("a write action is offered only where the Session accepts writes", () => {
+  // App passes this helper's result to the transcript, so an archived or
+  // imported Session never draws a publish button whose request would fail.
+  const publish = () => Promise.resolve();
+  assert.equal(writableAction(undefined, publish), publish, "no Session open still offers the action; the server decides");
+  assert.equal(writableAction(detail(), publish), publish);
+  assert.equal(writableAction(detail({ archivedAt: "2026-01-02T00:00:00.000Z" }), publish), undefined);
+  assert.equal(writableAction(detail({ researchSnapshot: snapshot() }), publish), undefined);
+  assert.equal(writableAction(detail({ researchSnapshot: snapshot({ role: "research_copy" }) }), publish), publish);
 });
 
 test("archiving wins over the snapshot, because restoring is the action offered", () => {

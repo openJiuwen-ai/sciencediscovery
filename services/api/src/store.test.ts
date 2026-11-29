@@ -3542,6 +3542,13 @@ test("SessionStore archives Sessions as read-only and restores all historical da
   await assert.rejects(store.replaceSessionSettings(session.id, {}), /archived and read-only/);
   await assert.rejects(store.rotatePermissionEpoch(session.id, "blocked"), /archived and read-only/);
   await assert.rejects(store.appendMessage(session.id, "user", "blocked"), /archived and read-only/);
+  // The refusal is a typed write-policy answer, so every caller (the publish
+  // route included) returns 409 rather than a generic 500.
+  assert.throws(() => store.assertSessionWritable(session.id), (error: unknown) => {
+    assert.ok(error instanceof SessionStoreHttpError);
+    assert.equal(error.statusCode, 409);
+    return true;
+  });
 
   const restored = await store.restoreSession(session.id);
   assert.equal(restored.archivedAt, undefined);

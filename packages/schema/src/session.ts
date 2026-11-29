@@ -560,7 +560,12 @@ export type RunStreamEvent = { evidence?: AgentEventEvidence } & (
     }
   | { run: SessionRun; type: "run.queued" }
   | { reason?: string; run: SessionRun; status: SessionRunStatus; type: "run.status" }
-  | { reason?: string; runId: string; type: "run.cancelled" }
+  /** The workspace listing at the moment of cancellation, in the same shape
+   *  `run.completed` carries. A run stopped before the model's `declare_artifact`
+   *  call leaves its files in the workspace with no artifact version, so the
+   *  reader needs the list to decide what to publish. Absent on records written
+   *  before the field existed, and when the listing itself could not be read. */
+  | { files?: WorkspaceFile[]; reason?: string; runId: string; type: "run.cancelled" }
   | { droppedEvents: number; type: "run.history.truncated" }
   | { phase: "thinking"; turn: number; type: "agent.phase" }
   | { delta: string; responseId?: string; turn: number; type: "assistant.thinking.delta" }
@@ -627,8 +632,8 @@ export type RunStreamEvent = { evidence?: AgentEventEvidence } & (
    */
   | { message: ChatMessage; type: "reviewer_checkpoint.updated" }
   | { files: WorkspaceFile[]; message: ChatMessage; type: "run.completed" }
-  | { reason: string; type: "run.cancelled" }
-  | { error: string; errorCode: RunFailureCode; type: "run.failed" });
+  | { files?: WorkspaceFile[]; reason: string; type: "run.cancelled" }
+  | { error: string; errorCode: RunFailureCode; files?: WorkspaceFile[]; type: "run.failed" });
 
 /**
  * Stable failure classes for a run. The classification accompanies the original

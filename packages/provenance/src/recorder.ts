@@ -431,6 +431,15 @@ export class ProvenanceRecorder {
     sessionId: string;
     sourcePath: string;
     turnId?: string;
+    /**
+     * Set only by a reader-initiated publish (the transcript's "publish as
+     * artifact" on a stopped run's file), never by a model `declare_artifact`
+     * call. It keeps `origin: "llm_declared"` — the reviewer-candidate audit
+     * requires that origin — but records who acted in
+     * `originMeta.publishedBy: "reader"` together with the run the reader
+     * published from, so the version does not claim the model declared it.
+     */
+    publishedByRunId?: string;
     workspaceRoot: string;
   }): Promise<{
     artifact: ScientificArtifact;
@@ -509,7 +518,13 @@ export class ProvenanceRecorder {
       kind,
       logicalName: options.name,
       origin: "llm_declared",
-      originMeta: { declaredPath: options.sourcePath, ...(options.parentSubagentId ? { subagentId: options.parentSubagentId } : {}) },
+      originMeta: {
+        declaredPath: options.sourcePath,
+        ...(options.parentSubagentId ? { subagentId: options.parentSubagentId } : {}),
+        ...(options.publishedByRunId
+          ? { publishedBy: "reader", publishedByRunId: options.publishedByRunId }
+          : {}),
+      },
       parentSubagentId: options.parentSubagentId,
       path: options.path,
       ...(inheritedReferences !== undefined ? { references: inheritedReferences } : {}),

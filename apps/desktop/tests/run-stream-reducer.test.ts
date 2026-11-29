@@ -504,6 +504,32 @@ test("failure and cancellation both keep their reason", () => {
   assert.equal(cancelled.cancelledReason, "用户取消");
 });
 
+test("a terminal cancel or failure keeps the workspace files the run left behind", () => {
+  // A run stopped before the model's `declare_artifact` call has no artifact
+  // version; the event's file list is what the status line offers to publish,
+  // and the cancel event is where the run id for that publish comes from.
+  const files = [{ modifiedAt: "2026-01-01T00:00:00.000Z", path: "stats.csv", size: 8 }];
+  const cancelled = fold([
+    { files, reason: "Run cancelled", runId: "run-9", type: "run.cancelled" } as RunStreamEvent,
+  ]);
+  assert.deepEqual(cancelled.terminalFiles, files);
+  assert.equal(cancelled.runId, "run-9");
+
+  const failed = fold([
+    { error: "Agent run timeout", errorCode: "timeout", files, type: "run.failed" } as RunStreamEvent,
+  ]);
+  assert.deepEqual(failed.terminalFiles, files);
+  assert.equal(failed.error?.code, "timeout");
+});
+
+test("a cancel record written before the field existed keeps no file list", () => {
+  // Older records carry only the reason; the transcript must not invent a
+  // notice for them.
+  const cancelled = fold([{ reason: "Run cancelled", type: "run.cancelled" } as RunStreamEvent]);
+  assert.equal(cancelled.terminalFiles, undefined);
+  assert.equal(cancelled.cancelledReason, "Run cancelled");
+});
+
 test("the replay cursor only ever moves forward", () => {
   const forward = reduceRunStream(emptyRunStream(), { type: "run.status", status: "running" } as RunStreamEvent, 5);
   assert.equal(forward.lastSequence, 5);

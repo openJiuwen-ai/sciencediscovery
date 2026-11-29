@@ -669,6 +669,24 @@ export const EN: Text = {
       wake_notice: "Interruption recovery",
     },
     cancelledReason: "The run was cancelled",
+    /** A stopped run shows what is in the workspace and lets the reader
+     *  publish one file. The heading is deliberately neutral: the listing is
+     *  the workspace, not a verified "this run wrote it" set, and a file may
+     *  already be an artifact from an earlier run or an upload. */
+    cancelledFiles: (count: number, atLeast = false) => atLeast
+      ? `This run was cancelled. The workspace has at least ${count} files.`
+      : `This run was cancelled. The workspace has ${count} ${count === 1 ? "file" : "files"}.`,
+    failedFiles: (count: number, atLeast = false) => atLeast
+      ? `This run failed. The workspace has at least ${count} files.`
+      : `This run failed. The workspace has ${count} ${count === 1 ? "file" : "files"}.`,
+    publishArtifact: "Publish as artifact",
+    publishArtifactNamed: (path: string) => `Publish ${path} as an artifact`,
+    publishingArtifact: "Publishing…",
+    publishArtifactRetry: "Retry publishing",
+    artifactPublished: "Published as artifact",
+    /** An import is registered when it arrives, so it has no publish action. */
+    importedFile: "Imported",
+    publishArtifactFailed: "Publishing failed. Try again.",
     /** Explains an automatic wake that follows an interrupted run, so the
      *  second run in the transcript is not a silent duplicate. */
     interruptedResume: (attempt: number) => `The previous run did not reach a completed state; this automatic wake is attempt ${attempt}. It only reports the interruption and background notifications and does not redo the interrupted task. See the run record for why it stopped.`,

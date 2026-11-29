@@ -504,6 +504,36 @@ function workspaceFileFingerprint(file: WorkspaceFile): string {
   return `${file.size}:${file.modifiedAt}`;
 }
 
+/**
+ * The workspace listing a terminal `run.cancelled` / `run.failed` event reports,
+ * or `undefined` when it cannot be read.
+ *
+ * A run stopped before the model's `declare_artifact` call leaves whatever it
+ * wrote in the workspace with no Artifact version, so the reader is handed the
+ * same list `run.completed` carries and decides which file to publish. The
+ * notice is worth having but never worth losing the terminal event over: a
+ * scan that fails omits the field and leaves the reason or the error intact.
+ *
+ * The same bounded listing `run.completed` carries: the first 500 files, not a
+ * full walk. The terminal event is written once per run, but it still sits
+ * inside the Stop request and the scheduler sweep, so a 5,000-file workspace
+ * must not turn one Stop into a 5,000-row event (the desktop would draw them
+ * all). The scan is taken fresh instead of joining the shared in-flight one, so
+ * a file written a moment before Stop is included when it sorts inside that
+ * bound — the same guarantee `run.completed` has. Freshness costs one bounded
+ * walk and one reconcile per terminal event, not an unbounded walk.
+ */
+async function terminalWorkspaceFiles(
+  store: SessionStore,
+  sessionId: string,
+): Promise<WorkspaceFile[] | undefined> {
+  try {
+    return await listWorkspaceFiles(store, sessionId, false, { fresh: true });
+  } catch {
+    return undefined;
+  }
+}
+
 export async function emitWorkspaceChanges(options: {
   emit: (event: RunStreamEvent) => void | Promise<void>;
   previous: Map<string, string>;
@@ -886,7 +916,12 @@ async function executeAgentRun(
     throw new ApiStatusError(400, "The selected model does not have a saved API token", "model-credential-missing");
   }
   if (cancelledRuns.has(runId) || requestAbortController.signal.aborted) {
-    await emit({ reason: "Run cancelled", runId, type: "run.cancelled" });
+    await emit({
+      files: await terminalWorkspaceFiles(store, sessionId),
+      reason: "Run cancelled",
+      runId,
+      type: "run.cancelled",
+    });
     activeRunAbortControllers.delete(runId);
     return "cancelled";
   }
@@ -1050,7 +1085,12 @@ async function executeAgentRun(
   };
   const promptMessages = [...manifestHistory, promptUserMessage];
   if (cancelledRuns.has(runId) || requestAbortController.signal.aborted) {
-    await emit({ reason: "Run cancelled", runId, type: "run.cancelled" });
+    await emit({
+      files: await terminalWorkspaceFiles(store, sessionId),
+      reason: "Run cancelled",
+      runId,
+      type: "run.cancelled",
+    });
     activeRunAbortControllers.delete(runId);
     return "cancelled";
   }
@@ -1071,7 +1111,12 @@ async function executeAgentRun(
     type: "run.started",
   });
   if (cancelledRuns.has(runId) || requestAbortController.signal.aborted) {
-    await emit({ reason: "Run cancelled", runId, type: "run.cancelled" });
+    await emit({
+      files: await terminalWorkspaceFiles(store, sessionId),
+      reason: "Run cancelled",
+      runId,
+      type: "run.cancelled",
+    });
     if (activeSessions.get(sessionId)?.runId === runId) activeSessions.delete(sessionId);
     activeRunAbortControllers.delete(runId);
     return "cancelled";
@@ -2799,7 +2844,12 @@ async function executeAgentRun(
         }
       }
       await flushWorkspaceRefresh();
-      await emit({ reason: "Run cancelled", runId, type: "run.cancelled" });
+      await emit({
+        files: await terminalWorkspaceFiles(store, sessionId),
+        reason: "Run cancelled",
+        runId,
+        type: "run.cancelled",
+      });
       return "cancelled";
     }
     runLog.error("run_execution_failed", {
@@ -2850,6 +2900,7 @@ async function executeAgentRun(
     await emit({
       error: runFailureMessage(error),
       errorCode: classifyRunFailure(error),
+      files: await terminalWorkspaceFiles(store, sessionId),
       type: "run.failed",
     });
     // Persisted here as well as emitted: this exit *returns* "failed" instead
@@ -2938,7 +2989,12 @@ export async function cancelQueuedRunBeforeExecution(
   });
   if (!cancelled) return undefined;
   runLog.info("run_cancelled", { reason: "cancelled_before_execution", runId, sessionId });
-  await publishRunEvent(store, sessionId, runId, { reason: "Run cancelled before execution", runId, type: "run.cancelled" });
+  await publishRunEvent(store, sessionId, runId, {
+    files: await terminalWorkspaceFiles(store, sessionId),
+    reason: "Run cancelled before execution",
+    runId,
+    type: "run.cancelled",
+  });
   await publishRunEvent(store, sessionId, runId, { reason: "Run cancelled before execution", run: cancelled, status: "cancelled", type: "run.status" });
   return cancelled;
 }
@@ -2972,7 +3028,12 @@ export async function cancelCurrentSessionRun(
       finishedAt: new Date().toISOString(),
     });
     if (cancelled) {
-      await publishRunEvent(store, sessionId, active.id, { reason: "Configuration wait cancelled", runId: active.id, type: "run.cancelled" });
+      await publishRunEvent(store, sessionId, active.id, {
+        files: await terminalWorkspaceFiles(store, sessionId),
+        reason: "Configuration wait cancelled",
+        runId: active.id,
+        type: "run.cancelled",
+      });
       await publishRunEvent(store, sessionId, active.id, { reason: "Configuration wait cancelled", run: cancelled, status: "cancelled", type: "run.status" });
     }
   }
@@ -3801,6 +3862,16 @@ export function scheduleSessionRuns(
           const deliver = Boolean(delivery);
           if (next.automaticWake && !deliver) {
             status = "cancelled";
+            // A wake whose delivery is already gone is cancelled before the
+            // model runs. It is still a cancel exit, so it reports its (empty,
+            // or pre-existing) workspace listing like every other one; the
+            // finally block then publishes the terminal status.
+            await emit({
+              files: await terminalWorkspaceFiles(store, sessionId),
+              reason: "Automatic wake cancelled",
+              runId: next.id,
+              type: "run.cancelled",
+            });
             continue;
           }
           // Context was persisted with the queued run; Stop can still abort the active controller.
@@ -3856,9 +3927,10 @@ export function scheduleSessionRuns(
         } catch (reason) {
           error = runFailureMessage(reason);
           status = cancelledRuns.has(next.id) ? "cancelled" : "failed";
+          const files = await terminalWorkspaceFiles(store, sessionId);
           await emit(status === "cancelled"
-            ? { reason: "Run cancelled", runId: next.id, type: "run.cancelled" }
-            : { error, errorCode: classifyRunFailure(reason), type: "run.failed" });
+            ? { files, reason: "Run cancelled", runId: next.id, type: "run.cancelled" }
+            : { error, errorCode: classifyRunFailure(reason), files, type: "run.failed" });
         } finally {
           await deltaSink.flush();
           await eventQueue;
@@ -4242,7 +4314,12 @@ export async function cancelSessionRun(
       finishedAt: new Date().toISOString(),
     });
     if (cancelled) {
-      await publishRunEvent(store, sessionId, runId, { reason: "Configuration wait cancelled", runId, type: "run.cancelled" });
+      await publishRunEvent(store, sessionId, runId, {
+        files: await terminalWorkspaceFiles(store, sessionId),
+        reason: "Configuration wait cancelled",
+        runId,
+        type: "run.cancelled",
+      });
       await publishRunEvent(store, sessionId, runId, { reason: "Configuration wait cancelled", run: cancelled, status: "cancelled", type: "run.status" });
       sendJson(response, 200, cancelled);
       return;
