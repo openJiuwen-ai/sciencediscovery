@@ -8,13 +8,25 @@ import assert from "node:assert/strict";
 
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { act, create, type ReactTestRenderer } from "react-test-renderer";
 
 import type { IdeaTreeGraph, IdeaTreeNode } from "@sciencediscovery/schema";
 
 import { LocaleProvider } from "../src/i18n/index.js";
-import { chooseIdeaTreeOrientation, IDEA_TREE_STATUS_COLORS, layoutIdeaTree } from "../src/IdeaTreeCanvas.js";
+import {
+  chooseIdeaTreeOrientation,
+  fitIdeaTreeViewport,
+  IDEA_TREE_STATUS_COLORS,
+  IDEA_TREE_ZOOM_MAX,
+  IDEA_TREE_ZOOM_MIN,
+  IdeaTreeCanvas,
+  layoutIdeaTree,
+  zoomIdeaTreeViewport,
+} from "../src/IdeaTreeCanvas.js";
 import { IdeaTreeExplorer } from "../src/IdeaTreeExplorer.js";
 import { sameIdeaTreeGraphSnapshot } from "../src/IdeaTreeView.js";
+
+globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 function node(id: string, depth: number, parentId: string | null, childrenIds: string[]): IdeaTreeNode {
   return {
@@ -110,6 +122,81 @@ test("Idea Tree polling reuses an unchanged graph snapshot", () => {
   assert.equal(sameIdeaTreeGraphSnapshot(graph, { ...graph, revision: graph.revision + 1 }), false);
   assert.equal(sameIdeaTreeGraphSnapshot(graph, { ...graph, updatedAt: "2026-08-26T00:00:01.000Z" }), false);
   assert.equal(sameIdeaTreeGraphSnapshot(graph, { ...graph, treeId: "another-tree" }), false);
+});
+
+test("Idea Tree zoom keeps the point it is asked about still", () => {
+  const view = { x: 120, y: 80, zoom: 0.8 };
+  const point = { x: 260, y: 210 };
+  const next = zoomIdeaTreeViewport(view, point, 1.2);
+  assert.ok(Math.abs(next.zoom - 0.96) < 1e-9);
+  // The drawing coordinate under `point` must be the same one afterwards,
+  // otherwise a wheel step over a node slides that node away from the cursor.
+  const before = { x: (point.x - view.x) / view.zoom, y: (point.y - view.y) / view.zoom };
+  const after = { x: (point.x - next.x) / next.zoom, y: (point.y - next.y) / next.zoom };
+  assert.ok(Math.abs(before.x - after.x) < 1e-9);
+  assert.ok(Math.abs(before.y - after.y) < 1e-9);
+});
+
+test("Idea Tree zoom stops at the limits the buttons and the wheel share", () => {
+  assert.equal(zoomIdeaTreeViewport({ x: 0, y: 0, zoom: IDEA_TREE_ZOOM_MAX }, { x: 0, y: 0 }, 2).zoom, IDEA_TREE_ZOOM_MAX);
+  assert.equal(zoomIdeaTreeViewport({ x: 0, y: 0, zoom: IDEA_TREE_ZOOM_MIN }, { x: 0, y: 0 }, 0.5).zoom, IDEA_TREE_ZOOM_MIN);
+  // A step that cannot move the scale returns the same viewport, so the
+  // component does not re-render on a wheel tick pressed against the stop.
+  const still = { x: 10, y: 20, zoom: IDEA_TREE_ZOOM_MAX };
+  assert.equal(zoomIdeaTreeViewport(still, { x: 0, y: 0 }, 1.5), still);
+});
+
+test("Idea Tree fit centres the tree inside the canvas", () => {
+  const positions = layoutIdeaTree(graph);
+  const size = { height: 640, width: 900 };
+  const view = fitIdeaTreeViewport(positions, size);
+  const xs = [...positions.values()].map((position) => position.x);
+  const ys = [...positions.values()].map((position) => position.y);
+  const centreX = (Math.min(...xs) + Math.max(...xs)) / 2;
+  const centreY = (Math.min(...ys) + Math.max(...ys)) / 2;
+  assert.ok(Math.abs(view.x + centreX * view.zoom - size.width / 2) < 1e-6);
+  assert.ok(Math.abs(view.y + centreY * view.zoom - size.height / 2) < 1e-6);
+  assert.ok((Math.max(...xs) - Math.min(...xs)) * view.zoom <= size.width);
+  assert.ok((Math.max(...ys) - Math.min(...ys)) * view.zoom <= size.height);
+});
+
+test("Idea Tree keeps the reader's zoom when new data arrives", async () => {
+  const canvas = (value: IdeaTreeGraph) => createElement(LocaleProvider, { initialLocale: "en" as const },
+    createElement(IdeaTreeCanvas, { graph: value, onSelect: () => undefined }));
+  const viewportOf = (renderer: ReactTestRenderer) => {
+    const group = renderer.root.findAll((node) => node.type === "g" && typeof node.props.transform === "string" && node.props.transform.includes("scale("));
+    return group[0]!.props.transform as string;
+  };
+  const button = (renderer: ReactTestRenderer, label: string) => {
+    const found = renderer.root.findAll((node) => node.type === "button" && node.props["aria-label"] === label);
+    return found[0]!;
+  };
+
+  let renderer!: ReactTestRenderer;
+  await act(async () => { renderer = create(canvas(graph)); });
+  const fitted = viewportOf(renderer);
+
+  await act(async () => { button(renderer, "Zoom in").props.onClick(); });
+  const zoomed = viewportOf(renderer);
+  assert.notEqual(zoomed, fitted);
+
+  // A running research pushes a new graph object on every server event. The
+  // reader's scale must survive it; before this, every update re-fitted and a
+  // live tree could not be zoomed at all.
+  await act(async () => { renderer.update(canvas({ ...graph, revision: graph.revision + 1 })); });
+  assert.equal(viewportOf(renderer), zoomed);
+
+  // A different tree is a different drawing, so it opens at its own fit.
+  await act(async () => { renderer.update(canvas({ ...graph, treeId: "another-tree" })); });
+  assert.equal(viewportOf(renderer), fitted);
+
+  // The fit control gives the scale back after a hand zoom.
+  await act(async () => { button(renderer, "Zoom in").props.onClick(); });
+  await act(async () => {
+    const fitButton = renderer.root.findAll((node) => node.type === "button" && node.props.className === "idea-tree-zoom-fit");
+    fitButton[0]!.props.onClick();
+  });
+  assert.equal(viewportOf(renderer), fitted);
 });
 
 test("Idea Tree loading overlay keeps the canvas mounted", () => {
