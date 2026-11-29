@@ -693,6 +693,8 @@ export const EN: Text = {
     truncatedBody: "This content is long; only part of it is shown.",
     /** #1583: a tool-using turn stopped on a promise and was continued once. */
     autoContinued: "The turn stopped before continuing, so it was continued once automatically.",
+    /** #1583: the one automatic continuation also stopped on a preamble. */
+    autoContinuedStalled: "The automatic continuation also produced no result.",
     droppedEvents: (count: number) =>
       `${count} earlier ${count === 1 ? "event" : "events"} could not be replayed; the recoverable part is below.`,
     unknownEvents: (count: number) =>

@@ -22,6 +22,7 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 import type { ApiClient } from "../src/api/client.js";
 import type { Subagent } from "../src/api/types.js";
 import { emptyRunStream, type AssistantTurn, type RunStreamState } from "../src/run-stream/model.js";
+import { setLanguage } from "../src/text.js";
 import { AssistantTurns } from "../src/views/AssistantTurn.js";
 import { act, create, type ReactTestRenderer } from "./support/dom-renderer.js";
 
@@ -182,15 +183,51 @@ describe("a run folds into one line", () => {
     assert.match(html, /用量 1,234 tok/u);
   });
 
-  it("draws no continuation line when the run did not continue, or for a stalled outcome", () => {
-    const base = {
+  it("shows a distinct stalled line after the one continuation, live and replayed", () => {
+    const turns = [turn({
+      responses: [
+        { content: "Let me inspect it programmatically before computing anything.", responseId: "preamble", settled: true, truncated: false },
+        { content: "Let me inspect the columns before computing anything.", responseId: "stalled", settled: true, truncated: false },
+      ],
+      tools: [{ after: 0, id: "c1", trace: { id: "c1", name: "read_file", status: "completed" } }],
+    })];
+    for (const terminal of [false, true]) {
+      const html = render({
+        continuedTurns: 1,
+        continuationStalled: true,
+        finishedAt: terminal ? 2 : undefined,
+        startedAt: 1,
+        terminal,
+        turns,
+      });
+      assert.equal(html.match(/检测到本轮未继续执行，已自动继续一次/gu)?.length, 1,
+        "the continuation line appears exactly once");
+      assert.equal(html.match(/自动继续一次后仍未产出结果/gu)?.length, 1,
+        "the stalled outcome has its own line");
+      const fold = html.indexOf('<details class="msg-collapse run-fold"');
+      const stalled = html.indexOf("自动继续一次后仍未产出结果");
+      assert.ok(fold !== -1 && stalled > closesAt(html, fold), "the stalled line sits outside the fold");
+    }
+
+    setLanguage("en");
+    try {
+      const html = render({ continuedTurns: 1, continuationStalled: true, terminal: true, turns });
+      assert.match(html, /The turn stopped before continuing, so it was continued once automatically/u);
+      assert.match(html, /The automatic continuation also produced no result/u);
+    } finally {
+      setLanguage("zh-CN");
+    }
+  });
+
+  it("draws no continuation or stalled line when the run did not continue", () => {
+    const html = render({
       finishedAt: 2,
       startedAt: 1,
       terminal: true,
       turns: [turn({ responses: [{ content: "an answer", responseId: "a", settled: true, truncated: false }] })],
-    };
-    assert.doesNotMatch(render(base), /检测到本轮未继续执行/u);
-    assert.doesNotMatch(render({ ...base, continuationStalled: true }), /检测到本轮未继续执行/u);
+    });
+    assert.doesNotMatch(html, /检测到本轮未继续执行/u);
+    assert.doesNotMatch(html, /自动继续一次后仍未产出结果/u);
   });
 
   it("falls back to the status word when the run has no measured span", () => {

@@ -949,7 +949,7 @@ function outputLimitFeedback(turn: { assistantMessage: WireMessage }, attempt: n
  */
 function preambleFeedback(): WireMessage {
   return { role: "user", content:
-    "Your last message only announced the next step and then stopped, so the request is still unfinished. "
+    "[Automatic continuation 1/1] Your last message only announced the next step and then stopped, so the request is still unfinished. "
     + "Do not restate the plan. Continue now with the actual work: call the tools you need and then return "
     + "the result the user asked for. If the task is already complete, state the outcome and the files it "
     + "produced instead of promising a later step." };

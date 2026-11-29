@@ -365,6 +365,10 @@ export class AgentLoop<TMessage extends RuntimeMessage, TModelInput, TUsage> {
     });
     try {
       for (let turn = 0; turn < this.options.maxModelTurns; turn += 1) {
+        // One monotone rebuild counter per turn, shared by output-limit and
+        // preamble recovery. Their events and trace filenames must not both
+        // call themselves attempt 1 in the same turn.
+        let recoveryAttempt = 0;
         this.raiseForAbort(signal);
         if (this.options.turnLifecycle) await this.options.turnLifecycle.beforeTurn({ turn, history: structuredClone(this.state.history) });
         this.raiseForAbort(signal);
@@ -388,10 +392,11 @@ export class AgentLoop<TMessage extends RuntimeMessage, TModelInput, TUsage> {
         } catch (error) {
           if (!this.options.modelClient.isInputTooLargeError?.(error) || signal.aborted) throw error;
           this.transition("assembling_context", turn);
-          this.emit({ type: "context_recovery", attempt: 1, reason: "model-input-overflow", turn });
+          recoveryAttempt += 1;
+          this.emit({ type: "context_recovery", attempt: recoveryAttempt, reason: "model-input-overflow", turn });
           assembly = await this.options.contextAssembler.assemble({
             history: this.state.history,
-            recovery: { attempt: 1, reason: "model-input-overflow" },
+            recovery: { attempt: recoveryAttempt, reason: "model-input-overflow" },
             signal,
             turn,
             onProgress,
@@ -418,15 +423,16 @@ export class AgentLoop<TMessage extends RuntimeMessage, TModelInput, TUsage> {
           let recoveries = 0;
           while (eligible(recovered) && recoveries < maxRecoveries) {
             recoveries += 1;
+            recoveryAttempt += 1;
             this.raiseForAbort(signal);
             // Never replay the truncated turn as a completed answer: append a
             // user message that asks for one small continuation instead.
             this.state.history.push(outputRecovery.feedback(recovered, recoveries));
             this.transition("assembling_context", turn);
-            this.emit({ type: "context_recovery", attempt: recoveries, reason: "output-limit", turn });
+            this.emit({ type: "context_recovery", attempt: recoveryAttempt, reason: "output-limit", turn });
             assembly = await this.options.contextAssembler.assemble({
               history: this.state.history,
-              recovery: { attempt: recoveries, reason: "output-limit" },
+              recovery: { attempt: recoveryAttempt, reason: "output-limit" },
               signal,
               turn,
               onProgress,
@@ -469,13 +475,14 @@ export class AgentLoop<TMessage extends RuntimeMessage, TModelInput, TUsage> {
             return { history: structuredClone(this.state.history), turns: turn + 1, ...(usage !== undefined ? { usage } : {}), ...(this.options.accumulateUsage ? { turnsWithUsage } : {}) };
           }
           preambleRecoveries += 1;
+          recoveryAttempt += 1;
           this.raiseForAbort(signal);
           this.state.history.push(preamble.feedback(modelTurn, preambleRecoveries));
           this.transition("assembling_context", turn);
-          this.emit({ type: "context_recovery", attempt: preambleRecoveries, reason: "preamble", turn });
+          this.emit({ type: "context_recovery", attempt: recoveryAttempt, reason: "preamble", turn });
           assembly = await this.options.contextAssembler.assemble({
             history: this.state.history,
-            recovery: { attempt: preambleRecoveries, reason: "preamble" },
+            recovery: { attempt: recoveryAttempt, reason: "preamble" },
             signal,
             turn,
             onProgress,

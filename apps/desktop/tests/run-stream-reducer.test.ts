@@ -645,11 +645,11 @@ test("thinking paragraphs split into steps on a blank line only", () => {
 });
 
 
-test("a preamble continuation is counted once, and its stalled outcome draws no second line", () => {
+test("a preamble continuation is counted once, and its stalled outcome is recorded separately", () => {
   // The API sends one `turn.continued` when the extra invocation starts, and
   // another with `stalled` when that invocation also stopped on a preamble.
-  // Only the first is a line in the transcript; the second is the record that
-  // the one continuation did not finish the task (#1583).
+  // Only the first increments the continuation count; the second sets the
+  // stalled state, which the desktop renders as its own distinct line (#1583).
   const state = fold([
     { type: "turn.continued" } as RunStreamEvent,
     { type: "turn.continued", stalled: true } as RunStreamEvent,

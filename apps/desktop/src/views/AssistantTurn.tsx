@@ -700,6 +700,12 @@ export const AssistantTurns = memo(function AssistantTurns({
   const continued = run.continuedTurns !== undefined && run.continuedTurns > 0
     ? <div className="status-strip continuation-note" role="status">{TEXT.conversation.autoContinued}</div>
     : null;
+  // The one continuation also stopped on a preamble. It is a second, distinct
+  // fact after the continuation line: the run was re-invoked but still produced
+  // no result, so the reader must not read the first notice as success.
+  const stalled = run.continuationStalled === true
+    ? <div className="status-strip continuation-note is-stalled" role="status">{TEXT.conversation.autoContinuedStalled}</div>
+    : null;
   // A run still going always shows its line, even before it has thought
   // anything: that line is what says the run exists.
   const fold = live || hasMiddleContent(run, shown);
@@ -712,6 +718,7 @@ export const AssistantTurns = memo(function AssistantTurns({
     return (
       <>
         {continued}
+        {stalled}
         <RunStatusLine run={run} />
         {!live && usage ? <div className="answer-tools">{usage}</div> : null}
         {run.terminal ? (
@@ -754,6 +761,7 @@ export const AssistantTurns = memo(function AssistantTurns({
             </details>
           ) : null}
           {continued}
+          {stalled}
           {shown === undefined ? null : (
             <AnswerBlock
               actions={!live}

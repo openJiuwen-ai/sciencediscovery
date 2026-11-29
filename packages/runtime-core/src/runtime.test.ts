@@ -360,6 +360,47 @@ test("provider input overflow forces one context rebuild and retries the same tu
   assert.deepEqual(result.history.map((message) => message.role), ["summary", "assistant"]);
 });
 
+test("input-overflow and output-limit recovery share one monotone attempt counter", async () => {
+  let calls = 0;
+  const events: RunEvent<never>[] = [];
+  const recoveries: Array<{ attempt: number; reason: string }> = [];
+  const loop = new AgentLoop<RuntimeMessage, Input, never>({
+    maxModelTurns: 1,
+    contextAssembler: {
+      async assemble({ history, recovery }) {
+        if (recovery) recoveries.push({ attempt: recovery.attempt, reason: recovery.reason });
+        return { history: [...history], modelInput: { history: [...history] } };
+      },
+    },
+    modelClient: {
+      isInputTooLargeError(error) { return error instanceof Error && error.message === "context too large"; },
+      async invoke() {
+        calls += 1;
+        if (calls === 1) throw new Error("context too large");
+        if (calls === 2) {
+          return { assistantMessage: { role: "assistant", content: "cut off" }, toolCalls: [], truncated: true };
+        }
+        return { assistantMessage: { role: "assistant", content: "done" }, toolCalls: [] };
+      },
+    },
+    toolDispatcher: { async execute() { throw new Error("not called"); } },
+    eventSink: (event) => events.push(event),
+    outputRecovery: { feedback: () => ({ role: "user", content: "continue" }) },
+  });
+  const result = await loop.run([{ role: "user", content: "large" }], new AbortController().signal, () => undefined);
+
+  assert.equal(calls, 3);
+  assert.deepEqual(recoveries, [
+    { attempt: 1, reason: "model-input-overflow" },
+    { attempt: 2, reason: "output-limit" },
+  ]);
+  assert.deepEqual(
+    events.filter((event) => event.type === "context_recovery").map((event) => ({ attempt: event.attempt, reason: event.reason })),
+    recoveries,
+  );
+  assert.equal(result.history.at(-1)?.content, "done");
+});
+
 test("a second provider input overflow is surfaced without an infinite recovery loop", async () => {
   let calls = 0;
   const loop = new AgentLoop<RuntimeMessage, Input, never>({
@@ -732,7 +773,12 @@ test("a preamble continuation cut at the output limit is recovered instead of fa
   const result = await loop.run([{ role: "user", content: "sum the CSV" }], new AbortController().signal, () => undefined);
 
   assert.equal(calls, 4, "the cut-off continuation gets one output-limit recovery");
-  assert.deepEqual(feedbacks, ["preamble", "output 1"], "the two recoveries keep their own feedback");
+  assert.deepEqual(feedbacks, ["preamble", "output 1"], "each feedback keeps its own recovery budget");
+  assert.deepEqual(
+    events.filter((event) => event.type === "context_recovery").map((event) => ({ attempt: event.attempt, reason: event.reason })),
+    [{ attempt: 1, reason: "preamble" }, { attempt: 2, reason: "output-limit" }],
+    "context_recovery attempts stay monotone within the turn",
+  );
   assert.equal(result.history.at(-1)?.content, "The revenue column totals 1,234,567.");
   assert.equal(events.filter((event) => event.type === "completed")[0]?.truncated, undefined,
     "the recovered continuation is a complete answer");
