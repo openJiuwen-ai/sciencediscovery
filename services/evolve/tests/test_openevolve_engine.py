@@ -687,6 +687,35 @@ def test_a_cancelled_node_is_unevaluated_rather_than_a_failed_candidate():
     assert reporter.failures == []
 
 
+def test_a_recorded_call_failure_keeps_its_classification_when_the_run_stops():
+    """Mirrors `puct_engine`: a failed call stays a failure even if the run stops.
+
+    `note_failure` records the call that did not come back; `note_cancelled`
+    records an attempt abandoned by the stop. In a direction-editable mode both
+    land on the same iteration (`redraw_known` re-asks it), and consuming the
+    cancellation first replaced the failure the client already had with
+    "not evaluated: cancelled", dropping it from `failures` altogether.
+    """
+
+    collector = _Collector()
+    gate = StopGate()
+    reporter = _Reporter(_spec(), None, MagicMock(), MagicMock(), _Usage(), collector, gate)
+    reporter.note_failure(1, "HTTP 500: upstream refused")
+    gate.stop("", BUDGET)
+    reporter.note_cancelled(1, gate.reason)
+
+    reporter._node({"metrics": {}, "program": _make_program(valid=False, score=0.0), "valid": False})
+
+    # The `expanded` that already carried the failure is not overwritten by a
+    # cancellation, and no `merged(category="cancelled")` is published for it.
+    assert collector.types() == ["expanded", "expanded"]
+    assert collector.events[0]["error"] == "model call failed: HTTP 500: upstream refused"
+    assert collector.events[1]["error"] == "this call did not return: HTTP 500: upstream refused"
+    # Named in the run's own summary, exactly as the PUCT reporter does.
+    assert reporter.failures == ["this call did not return: HTTP 500: upstream refused"]
+    assert reporter._cancelled_nodes == set()
+
+
 def test_a_budget_stop_still_evaluates_the_winner_once_and_keeps_the_score():
     collector = _Collector()
     gate = _stopped_gate()
