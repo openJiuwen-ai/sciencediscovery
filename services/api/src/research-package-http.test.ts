@@ -210,6 +210,28 @@ test("pending export previews return HTTP 409 for single and default profiles", 
   }
 });
 
+test("an over-bound metadata selection is refused by both export routes with the client-known code", async (context) => {
+  // Review on #1568: the preflight refusal must carry a code the clients already
+  // localize, and both the download route and the background task have to answer it
+  // before writing anything.
+  const { rawRequest, project } = await fixture(context);
+  const target = await project();
+  context.mock.method(ResearchExportPreviews.prototype, "get", async () => ({
+    revision: "r1", estimatedBytes: 1024, estimateKind: "uncompressed" as const,
+    files: [], omissions: [], recordsBytes: 73_403_247, metadataMaxBytes: 67_108_864, metadataTooLarge: true,
+  }));
+  const download = await rawRequest(`/api/projects/${target.id}/research-package?sessionId=${target.firstSession.id}&level=complete&includeFullTrajectory=0`);
+  assert.equal(download.status, 413);
+  assert.equal((await download.json() as { code: string }).code, "RESEARCH_PACKAGE_TOO_LARGE");
+
+  const task = await rawRequest(`/api/projects/${target.id}/research-package/exports`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ sessionId: target.firstSession.id, level: "complete", includeFullTrajectory: false, includeFullMemoryGraph: false, revision: "r1" }),
+  });
+  assert.equal(task.status, 413);
+  assert.equal((await task.json() as { code: string }).code, "RESEARCH_PACKAGE_TOO_LARGE");
+});
+
 test("a preview poll of a deleted project ends as gone instead of a 404", async (context) => {
   const { rawRequest, request, project } = await fixture(context);
   const target = await project();

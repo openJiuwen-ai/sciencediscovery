@@ -74,13 +74,14 @@ export const RESEARCH_PACKAGE_TOO_LARGE_MESSAGE = "Research package exceeds the 
 export const RESEARCH_PACKAGE_TOO_LARGE_CODE = "RESEARCH_PACKAGE_TOO_LARGE";
 
 /** The importer reads `records.json` whole; a package over this bound is refused by
- *  name and code, never by an uncoded error the API would answer a 500 for. */
-export const RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE = "RESEARCH_PACKAGE_METADATA_TOO_LARGE";
+ *  name and code, never by an uncoded error the API would answer a 500 for. The code
+ *  is the client-known `RESEARCH_PACKAGE_TOO_LARGE`, so both clients keep their
+ *  localized refusal instead of showing this sentence. */
 export const RESEARCH_PACKAGE_METADATA_TOO_LARGE_MESSAGE = "Research package metadata entry is too large";
 
 export function researchPackageMetadataTooLargeError(): Error {
   const error = new Error(RESEARCH_PACKAGE_METADATA_TOO_LARGE_MESSAGE) as Error & { code?: string };
-  error.code = RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE;
+  error.code = RESEARCH_PACKAGE_TOO_LARGE_CODE;
   return error;
 }
 

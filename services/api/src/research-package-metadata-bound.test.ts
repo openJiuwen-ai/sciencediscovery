@@ -35,7 +35,7 @@ const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux",
 import assert from "node:assert/strict";
 
 import {
-  RESEARCH_PACKAGE_MAX_METADATA_BYTES, RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE, createResearchPackage,
+  RESEARCH_PACKAGE_MAX_METADATA_BYTES, RESEARCH_PACKAGE_TOO_LARGE_CODE, createResearchPackage,
   importResearchPackageStreamed, jsonByteLength,
   type ResearchPackageExportProfile,
 } from "@sciencediscovery/research-package";
@@ -159,9 +159,50 @@ test("the bound applies to every export, and an over-bound selection refuses whi
     await assert.rejects(
       () => snapshots.buildResearchPackageInput(project.id, session.id, "complete", undefined, undefined, undefined, false, false),
       (error: Error & { statusCode?: number; code?: string }) =>
-        error.statusCode === 413 && error.code === RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE,
+        error.statusCode === 413 && error.code === RESEARCH_PACKAGE_TOO_LARGE_CODE,
       "writing this selection refuses with a coded 413 instead of producing an unimportable package",
     );
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("a trajectory made only of untimed entries is still recognised as present", async () => {
+  // Review: a preview keeps `details: []`, so a presence check that looked only at
+  // `details`/timed entries would classify an untimed-only trajectory as absent and
+  // refuse the export instead of dropping it. Both sides must classify it the same.
+  const root = await mkdtemp(resolve(tmpdir(), "metadata-bound-untimed-"));
+  const store = new SessionStore(root); store.setAvailableSkillIds([]); await store.load();
+  try {
+    const project = await store.createProject("metadata bound untimed");
+    const session = await store.createSession(project.id, "metadata bound untimed", {}, {}, { allowUnconfiguredModel: true });
+    const entry = {
+      id: "entry-untimed", agentId: `main:${session.id}`, kind: "thinking", label: "assistant.thinking.delta",
+      eventType: "assistant.thinking.delta", timestamp: null, runId: "run-1", contextId: "context-1",
+    } as never;
+    const detail = {
+      entry,
+      value: { type: "assistant.thinking.delta", packets: [{ event: { delta: "x".repeat(65 * MIB) } }] },
+    } as unknown as TrajectoryDetail;
+    await writePackageTrajectory(root, session.id, {
+      index: {
+        schemaVersion: 1, sessionId: session.id, capturedAt: "2026-11-29T00:00:00.000Z",
+        agents: [{ id: `main:${session.id}`, label: "Main Agent" }],
+        // No timed entries at all: the whole trajectory is untimed/historical.
+        entries: [], untimedEntries: [entry], historicalEntries: [entry], warnings: [],
+      },
+      details: [detail], runIds: ["run-1"],
+    } as unknown as PackageTrajectory);
+    const snapshots = await snapshotsFor(store);
+
+    const preview = await snapshots.previewResearchPackage(project.id, session.id, "complete", undefined, true, false);
+    assert.equal(preview.metadataTooLarge, undefined, "an untimed-only trajectory can be dropped, so the export fits");
+    assert.equal(preview.trajectoryOmittedForSize, true, "the preview classifies the untimed trajectory as present");
+    assert.ok(preview.omissions.some((item) => item.startsWith(DROP_SENTENCE)));
+
+    const input = await snapshots.buildResearchPackageInput(project.id, session.id, "complete",
+      undefined, undefined, undefined, true, false);
+    assert.equal(input.trajectoryOmittedForSize, true);
+    assert.equal(input.metadataTooLarge, false);
+    assert.ok((input.recordsBytes ?? Number.POSITIVE_INFINITY) < RESEARCH_PACKAGE_MAX_METADATA_BYTES);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 

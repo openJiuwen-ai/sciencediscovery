@@ -22,7 +22,7 @@ import { setImmediate } from "node:timers/promises";
 import { RefStore, VersionStore, withWorkspaceMutation, type ObjectRef } from "@sciencediscovery/cas";
 import { researchPackagePlugin } from "@sciencediscovery/research-package/plugin";
 import { exportEvolveRuns, restoreEvolveRuns, MAX_RUNS } from "./evolution/package.js";
-import { RESEARCH_PACKAGE_MAX_BYTES, RESEARCH_PACKAGE_MAX_MAX_BYTES, RESEARCH_PACKAGE_MAX_METADATA_BYTES, RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE, estimateResearchPackageBytes, jsonBytes, jsonByteLength, jsonDigest, researchPackageArchiveBytes, sha256, writeResearchPackage, type ExportInput, type ImportedResearchPackage, type ResearchPackageCounts, type ResearchPackageExportProfile } from "@sciencediscovery/research-package";
+import { RESEARCH_PACKAGE_MAX_BYTES, RESEARCH_PACKAGE_MAX_MAX_BYTES, RESEARCH_PACKAGE_MAX_METADATA_BYTES, RESEARCH_PACKAGE_TOO_LARGE_CODE, estimateResearchPackageBytes, jsonBytes, jsonByteLength, jsonDigest, researchPackageArchiveBytes, sha256, writeResearchPackage, type ExportInput, type ImportedResearchPackage, type ResearchPackageCounts, type ResearchPackageExportProfile } from "@sciencediscovery/research-package";
 import { contextBlocks, type TrajectoryDetail, type TrajectoryEntry } from "@sciencediscovery/trajectory";
 import type { MemoryGraphSnapshot } from "@sciencediscovery/memory";
 import type { ArtifactAnnotation, ArtifactOriginMeta, ArtifactReviewRun, ChatMessage, EnvironmentRevision, ResearchSnapshot, ReviewRun, ReviewerAuditTask, ReviewFeedback, ScientificArtifact, ScientificArtifactVersion, ScientificMemorySummary, Session, SessionRun, SessionRunEvent, WorkspaceFileProvenance } from "@sciencediscovery/schema";
@@ -962,8 +962,14 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
     // selection, not only the one that asked for the trajectory. The importer reads
     // records.json whole and refuses it over this bound, so the exporter applies the
     // same bound to whatever it is about to write.
+    // The same entries `countExport` counts, so a trajectory made only of untimed
+    //    entries (whose details are empty in a preview) is still recognised as present.
+    const trajectorySize = (record: ExportSessionRecord) => record.trajectory.index.entries.length
+      + (record.trajectory.index.untimedEntries?.length ?? 0)
+      + (record.trajectory.index.historicalEntries?.length ?? 0)
+      + record.trajectory.details.length;
     const askedForTrajectory = level === "complete" && includeFullTrajectory
-      && selectedSessionRecords.some((record) => record.trajectory.index.entries.length > 0 || record.trajectory.details.length > 0);
+      && selectedSessionRecords.some((record) => trajectorySize(record) > 0);
     if (recordsBytes > RESEARCH_PACKAGE_MAX_METADATA_BYTES && askedForTrajectory) {
       // Dropping the trajectory is the only concession A2 makes, and it is declared
       // three ways (omission, profile capability, recomputed counts) — never silently.
@@ -986,7 +992,7 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
       throw new SessionStoreHttpError(trajectoryOmittedForSize
         ? `省略完整轨迹后 records.json 仍有 ${recordsBytes} 字节，超过导入端 ${RESEARCH_PACKAGE_MAX_METADATA_BYTES} 字节的元数据上限，无法生成可导入的证据包。`
         : `records.json 为 ${recordsBytes} 字节，超过导入端 ${RESEARCH_PACKAGE_MAX_METADATA_BYTES} 字节的元数据上限，无法生成可导入的证据包。`,
-      413, RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE);
+      413, RESEARCH_PACKAGE_TOO_LARGE_CODE);
     }
     const countLabels: Record<keyof ResearchPackageCounts, string> = { sessions: "会话", messages: "消息", artifacts: "产物", artifactVersions: "产物版本", workspaceFiles: "工作区文件", executionRuns: "执行记录", runs: "任务", runEvents: "原始运行事件", trajectoryEvents: "轨迹事件", fileRevisions: "文件修订", memoryNodes: "科学记忆节点", memoryEdges: "科学记忆关系" };
     for (const [kind, count] of Object.entries(exportProfile.omitted)) if (count) omissions.push(`导出范围省略${countLabels[kind as keyof ResearchPackageCounts]}：${count}。`);

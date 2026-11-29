@@ -14,9 +14,10 @@ export type ResearchExportPreview = {
   trajectoryOmittedForSize?: boolean;
   /** The records.json this selection would write, and the bound it must fit. The
    *  preview reports the state instead of refusing, so one over-bound profile cannot
-   *  take the dialog's five-profile answer with it (#1539 F2). */
-  recordsBytes: number;
-  metadataMaxBytes: number;
+   *  take the dialog's five-profile answer with it (#1539 F2). Additive: a client or
+   *  a test that predates them keeps working. */
+  recordsBytes?: number;
+  metadataMaxBytes?: number;
   /** True when records.json would still exceed the bound: an export of this
    *  selection refuses with RESEARCH_PACKAGE_METADATA_TOO_LARGE. */
   metadataTooLarge?: boolean;
