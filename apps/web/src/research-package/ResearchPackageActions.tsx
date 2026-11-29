@@ -69,7 +69,7 @@ const errorText = (reason: unknown) => {
 };
 const formatSize = (bytes: number) => bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KiB`;
 
-function PackageScope({ profile, trajectoryOmittedForSize }: { profile?: ResearchPackageExportProfile; trajectoryOmittedForSize?: boolean }) {
+function PackageScope({ profile, trajectoryOmittedForSize, metadataTooLarge }: { profile?: ResearchPackageExportProfile; trajectoryOmittedForSize?: boolean; metadataTooLarge?: boolean }) {
   const { t } = useLocale();
   if (!profile) return <p className="research-export-note">{t("researchPackage.legacyScope")}</p>;
   const counts = profile.included;
@@ -78,9 +78,12 @@ function PackageScope({ profile, trajectoryOmittedForSize }: { profile?: Researc
     {/* A size-driven drop is not the "trajectory summary" case the line below
         describes: the package carries no trajectory at all, and saying so is the
         whole point (#1542). The preview knows this before the file is written. */}
+    {/* The generic "trajectory summary" sentence describes a retained case; a
+        dropped trajectory and an over-bound selection are not it, and neither
+        carries a trajectory. */}
     {trajectoryOmittedForSize
       ? <p role="status" className="research-export-trajectory-omitted">{t("researchPackage.trajectoryOmittedForSize")}</p>
-      : !profile.capabilities.fullTrajectory ? <p>{t("researchPackage.scopeTrajectoryOmitted")}</p> : null}
+      : !profile.capabilities.fullTrajectory && !metadataTooLarge ? <p>{t("researchPackage.scopeTrajectoryOmitted")}</p> : null}
   </div>;
 }
 
@@ -342,7 +345,7 @@ function PackageExportDialog({ client, target, onClose, onExportQueued }: Dialog
           selection could be imported. The server refuses it by code; saying so here
           keeps the user from starting a background task that can only fail (#1539 F2). */}
       {preview?.metadataTooLarge ? <div role="alert" className="research-export-limit"><p>{t("researchPackage.metadataTooLarge")}</p></div> : null}
-      {preview?.exportProfile ? <PackageScope profile={preview.exportProfile} trajectoryOmittedForSize={preview.trajectoryOmittedForSize} /> : null}
+      {preview?.exportProfile ? <PackageScope profile={preview.exportProfile} trajectoryOmittedForSize={preview.trajectoryOmittedForSize} metadataTooLarge={preview.metadataTooLarge} /> : null}
       <details className="research-export-details"><summary>{t("researchPackage.customContent")}</summary><p>{t("researchPackage.customContentNote")}</p><div className="research-message-picker">
         {files.map((file) => <label key={file.path}><input checked={checkedPaths.includes(file.path)} onChange={(event) => setSelectedPaths((current) => { const paths = current ?? checkedPaths; return event.target.checked ? [...new Set([...paths, file.path])] : paths.filter((path) => path !== file.path); })} type="checkbox" /><span>{file.path} <small>{formatSize(file.size)}</small></span></label>)}
         {!files.length ? <p>{preview
