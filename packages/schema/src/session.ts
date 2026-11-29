@@ -446,6 +446,12 @@ export type SessionRunStatus =
   | "cancelled"
   | "interrupted";
 
+/** Why a run is parked in `blocked`, and which pending request resolves it.
+ *  Older records predate the field and omit it. */
+export type SessionRunBlockedReason =
+  | { kind: "permission"; requestId: string }
+  | { kind: "configuration"; requestId: string };
+
 export interface SessionRun {
   /** Trusted notification context, never accepted from SendMessageRequest. */
   notificationDelivery?: {
@@ -472,6 +478,9 @@ export interface SessionRun {
   configurationWait?: boolean;
   configurationResume?: { requestId: string; decision: "apply" | "dismiss"; connectorName: string };
   configurationNoticeMessageId?: string;
+  /** Set at each transition into `blocked`, cleared when the run resumes or
+   *  reaches a terminal status. Absent on records written before it existed. */
+  blockedReason?: SessionRunBlockedReason;
   annotationIds: string[];
   assistantMessageId?: string;
   createdAt: string;

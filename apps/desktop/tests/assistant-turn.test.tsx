@@ -291,9 +291,47 @@ describe("a run folds into one line", () => {
     const queued = render({ status: "queued", turns: [turn({ thinking: "queued thought" })] });
     assert.match(queued, /排队中/);
     assert.doesNotMatch(queued, /正在规划下一步/);
-    const blocked = render({ status: "blocked", turns: [turn({ thinking: "blocked thought" })] });
-    assert.match(blocked, /等待授权/);
-    assert.doesNotMatch(blocked, /正在规划下一步/);
+
+    // A permission wait and a configuration wait are different jobs for the
+    // reader, so the record's kind decides the sentence.
+    const permission = render({
+      blockedReason: { kind: "permission", requestId: "perm-1" },
+      status: "blocked",
+      turns: [turn({ thinking: "blocked thought" })],
+    });
+    assert.match(permission, /等待权限确认/);
+    assert.doesNotMatch(permission, /等待授权/);
+    assert.doesNotMatch(permission, /正在规划下一步/);
+
+    const configuration = render({
+      blockedReason: { kind: "configuration", requestId: "cfg-1" },
+      status: "blocked",
+      turns: [turn({ thinking: "blocked thought" })],
+    });
+    assert.match(configuration, /等待配置确认/);
+    assert.doesNotMatch(configuration, /等待权限确认/);
+
+    // A record written before the reason was persisted still renders its old
+    // generic status word instead of guessing a cause.
+    const legacy = render({ status: "blocked", turns: [turn({ thinking: "blocked thought" })] });
+    assert.match(legacy, /等待授权/);
+  });
+
+  it("names the wait on the running tool card of a blocked run", () => {
+    const html = render({
+      blockedReason: { kind: "permission", requestId: "perm-1" },
+      status: "blocked",
+      turns: [turn({
+        tools: [{ after: -1, id: "c1", trace: { id: "c1", name: "run_shell", status: "running" } }],
+      })],
+    });
+    assert.match(html, /run_shell/);
+    assert.match(html, /等待权限确认/);
+    assert.doesNotMatch(html, /工具正在运行/);
+    // One fold line plus one tool-card note: the same long sentence must not be
+    // repeated across the card's summary and body. The fold's tooltip copy is an
+    // attribute, not a third rendered body.
+    assert.equal((html.match(/>等待权限确认/gu) ?? []).length, 2);
   });
 
   it("folds the previous turn's sentence away while the next turn is only thinking", () => {

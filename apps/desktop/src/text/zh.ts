@@ -701,6 +701,11 @@ export const ZH = {
     running: "生成中",
     queued: "排队中",
     blocked: "等待授权",
+    /** A blocked run whose record names the pending request: the reader can
+     *  tell a permission wait from a configuration wait. Older runs fall back
+     *  to the generic `blocked` word above. */
+    blockedPermission: "等待权限确认：请在下方授权卡中允许或拒绝",
+    blockedConfiguration: "等待配置确认：请在下方配置卡中应用或放弃",
     completed: "已完成",
     failed: "运行失败",
     cancelled: "已取消",

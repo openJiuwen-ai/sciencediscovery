@@ -249,6 +249,23 @@ test("only a terminal status marks the run terminal", () => {
   assert.equal(fold([{ status: "blocked", type: "run.status" } as RunStreamEvent]).terminal, false);
 });
 
+test("a blocked run keeps the wait name until it moves on", () => {
+  const blocked = fold([
+    { run: { id: "run-1", status: "blocked", blockedReason: { kind: "permission", requestId: "perm-1" } },
+      status: "blocked", type: "run.status" } as RunStreamEvent,
+  ]);
+  assert.deepEqual(blocked.blockedReason, { kind: "permission", requestId: "perm-1" });
+  // An old record has no field: the state stays undefined rather than guessing.
+  assert.equal(fold([{ status: "blocked", type: "run.status" } as RunStreamEvent]).blockedReason, undefined);
+  // Resuming clears it, so the fold line stops claiming the run is waiting.
+  const resumed = fold([
+    { run: { id: "run-1", status: "blocked", blockedReason: { kind: "permission", requestId: "perm-1" } },
+      status: "blocked", type: "run.status" } as RunStreamEvent,
+    { run: { id: "run-1", status: "running" }, status: "running", type: "run.status" } as RunStreamEvent,
+  ]);
+  assert.equal(resumed.blockedReason, undefined);
+});
+
 test("terminality is sticky: a later non-terminal status cannot reopen a run", () => {
   const state = fold([
     { status: "cancelled", type: "run.status" } as RunStreamEvent,

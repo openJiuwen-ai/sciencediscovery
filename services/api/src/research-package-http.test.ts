@@ -354,6 +354,18 @@ test("complete preview and download avoid aggregate record strings and retain im
   }
 });
 
+test("importing a blocked run finishes it as cancelled and drops its blocked reason", async (context) => {
+  const { request, project } = await fixture(context);
+  const source = await project();
+  const targetId = source.firstSession.id;
+  await request(`/api/projects/${source.id}/research-package/import?sessionId=${targetId}`, {
+    method: "POST", body: Buffer.from(evidencePackage(false, false, false, false, false, true)),
+  });
+  const runs = await (await request(`/api/sessions/${targetId}/runs`)).json() as SessionRun[];
+  assert.equal(runs[0]?.status, "cancelled", "an unfinished imported run is terminal, not blocked");
+  assert.equal(runs[0]?.blockedReason, undefined, "a cancelled copy must not keep the source run's wait name");
+});
+
 test("a package with a repeated or unusable Artifact version number is rejected before anything is created", async (context) => {
   const { rawRequest, project } = await fixture(context, true);
   const packageWith = (adjust: (versions: Array<{ version: number }>) => void) => {
@@ -389,7 +401,7 @@ test("a package with a repeated or unusable Artifact version number is rejected 
   }
 });
 
-function evidencePackage(legacy = false, withEvolve = false, withEvolveRuns = false, withEvolveCandidateSource = false, completedRun = false) {
+function evidencePackage(legacy = false, withEvolve = false, withEvolveRuns = false, withEvolveCandidateSource = false, completedRun = false, blockedRun = false) {
   const first = Buffer.from("value\n1\n");
   const latest = Buffer.from("value\n2\n");
   const notebook = Buffer.from('{"cells":[],"metadata":{},"nbformat":4,"nbformat_minor":5}');
@@ -403,7 +415,8 @@ function evidencePackage(legacy = false, withEvolve = false, withEvolveRuns = fa
   return createResearchPackage({ source: { projectId: "source-project", title: "科研项目", sessionIds: ["source-one", "source-two"] }, records: {
     sessions: [{ session: { id: "source-one", title: "原始研究", specialistId: "unavailable-specialist" },
       messages: [{ id: "prompt-one", role: "user", content: "第一轮科研问题", createdAt: date }, { id: "answer-one", role: "assistant", content: "第一轮结论", createdAt: date }, { id: "prompt-two", role: "user", content: "第二轮科研问题", createdAt: date }, { id: "answer-two", role: "assistant", content: "第二轮结论", createdAt: date }],
-      runs: [{ id: "run-source", sessionId: "source-one", prompt: "第一轮科研问题", createdAt: date, status: completedRun ? "completed" : "running", queueOrder: 1, annotationIds: [], references: [], settingsSnapshot: {}, userMessageId: "prompt-one", assistantMessageId: "answer-one" }],
+      runs: [{ id: "run-source", sessionId: "source-one", prompt: "第一轮科研问题", createdAt: date, status: completedRun ? "completed" : blockedRun ? "blocked" : "running", queueOrder: 1, annotationIds: [], references: [], settingsSnapshot: {}, userMessageId: "prompt-one", assistantMessageId: "answer-one",
+        ...(blockedRun ? { blockedReason: { kind: "permission", requestId: "permission-source" } } : {}) }],
       workspace: [{ path: "results/result.csv", objectPath: sha256(latest), size: latest.length, modifiedAt: date }, { path: "analysis.ipynb", objectPath: sha256(notebook), size: notebook.length, modifiedAt: date }],
       validations: { reviews: [{ id: "review-source", sessionId: "source-one", kind: "integrity", status: "passed", turnId: "run-source", createdAt: date, finishedAt: date, findings: [] }], artifactReviews: [{ id: "artifact-review-source", sessionId: "source-one", artifactId: "artifact-source", artifactVersionId: "version-two", artifactContentHash: sha256(latest), artifactLogicalName: "results/result.csv", checkpointId: "checkpoint-source", decision: "ACCEPT_AND_PROCEED", createdAt: date, finishedAt: date, findings: [], reviewerSpecialistVersion: "1", status: "completed" }] },
     }, { session: { id: "source-two", title: "分支会话", specialistId: "unavailable-specialist" }, messages: [{ id: "branch-prompt", role: "user", content: "分支研究", createdAt: date }], workspace: [] }],

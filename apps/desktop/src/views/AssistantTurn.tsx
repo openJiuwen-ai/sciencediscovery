@@ -26,6 +26,7 @@ import type {
   ComposerReference,
   PermissionDecision,
   PermissionRequest,
+  SessionRunBlockedReason,
   SessionRunStatus,
   Subagent,
 } from "../api/types.js";
@@ -140,6 +141,7 @@ export function AnswerBlock({
 /** What the tool cards need beyond the turn itself. Bundled because every one
  *  of them threads through unchanged. */
 interface ToolContext {
+  blockedReason?: SessionRunBlockedReason;
   client: ApiClient;
   deciding: ReadonlySet<string>;
   interactive: boolean;
@@ -274,6 +276,7 @@ function TurnBlock({
         <ToolCard
           authorized={tools.permissions.some((entry) =>
             entry.request.state === "allowed" && entry.request.toolCallId === tool.trace.id)}
+          blockedReason={tools.blockedReason}
           client={tools.client}
           key={`tool-${tool.id}`}
           onOpenTool={tools.onOpenTool}
@@ -414,6 +417,16 @@ function statusLabel(status: SessionRunStatus): string {
   }
 }
 
+/** The specific wait a blocked run is in, when the record names one. Returns
+ *  undefined for records written before the reason was persisted, so those
+ *  keep the generic status word rather than inventing a cause. */
+function blockedReasonLabel(reason: SessionRunBlockedReason | undefined): string | undefined {
+  if (reason === undefined) return undefined;
+  return reason.kind === "permission"
+    ? TEXT.conversation.blockedPermission
+    : TEXT.conversation.blockedConfiguration;
+}
+
 /** Where a run's visible answer came from, so the fold can hand exactly that
  *  one response over instead of drawing it twice. */
 interface ShownAnswer {
@@ -513,9 +526,11 @@ function foldLabel(
     // means the run is working, the other means it is waiting on them. A
     // waiting run has no progress to measure — the clock would count the row,
     // not the model.
-    const waiting = run.status === "queued" || run.status === "blocked"
+    const waiting = run.status === "queued"
       ? statusLabel(run.status)
-      : undefined;
+      : run.status === "blocked"
+        ? blockedReasonLabel(run.blockedReason) ?? statusLabel(run.status)
+        : undefined;
     if (waiting !== undefined) return { icon: "💭", title: waiting, working: false };
     return {
       elapsed: run.startedAt === undefined
@@ -683,6 +698,7 @@ export const AssistantTurns = memo(function AssistantTurns({
     });
   };
   const tools: ToolContext = {
+    blockedReason: run.blockedReason,
     client,
     deciding,
     interactive: live,

@@ -15,7 +15,7 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
-import { mkdir, rm } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { resolve } from "node:path";
@@ -187,6 +187,42 @@ function startBlockingPermissionGateway(context: TestContext): Promise<{ origin:
       response.writeHead(200, { "content-type": "text/event-stream" });
       writeSseEvent(response, {
         choices: [{ delta: { tool_calls: [{ index: 0, id: `call-shell-${runCount}`, type: "function", function: { name: "run_shell", arguments: JSON.stringify({ command: "printf 1" }) } }] } }],
+      });
+      writeSseEvent(response, { choices: [{ delta: {}, finish_reason: "tool_calls" }] });
+      response.write("data: [DONE]\n\n");
+      response.end();
+      return;
+    }
+    response.writeHead(404).end();
+  });
+  context.after(() => new Promise<void>((done) => {
+    server.close(() => done());
+    server.closeAllConnections();
+  }));
+  return new Promise((ready) => {
+    server.listen(0, "127.0.0.1", () => ready({
+      origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+      runCount: () => runCount,
+    }));
+  });
+}
+
+/** The scripted model proposes a settings change, so the run parks on a real
+ *  configuration decision instead of a permission question. */
+function startBlockingConfigurationGateway(context: TestContext): Promise<{ origin: string; runCount: () => number }> {
+  let runCount = 0;
+  const server = createHttpServer(async (request, response) => {
+    if (request.url === "/chat/completions" && request.method === "POST") {
+      if (!await isSessionTurn(request, response)) return;
+      runCount += 1;
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      writeSseEvent(response, {
+        choices: [{ delta: { tool_calls: [{ index: 0, id: `call-config-${runCount}`, type: "function", function: { name: "configuration", arguments: JSON.stringify({
+          action: "propose",
+          capabilityId: "timeouts.configure",
+          values: { gatewayIdleTimeoutMs: 50 },
+          reason: "Use the shorter gateway timeout the user asked for.",
+        }) } }] } }],
       });
       writeSseEvent(response, { choices: [{ delta: {}, finish_reason: "tool_calls" }] });
       response.write("data: [DONE]\n\n");
@@ -489,6 +525,12 @@ async function listRuns(api: TestApi, sessionId: string): Promise<SessionRun[]> 
   return await response.json() as SessionRun[];
 }
 
+async function listRunEvents(api: TestApi, sessionId: string, runId: string): Promise<SessionRunEvent[]> {
+  const response = await fetch(`${api.origin}/api/sessions/${sessionId}/runs/${runId}/events?after=0`, { headers: authorization });
+  assert.equal(response.status, 200);
+  return await response.json() as SessionRunEvent[];
+}
+
 async function getSession(api: TestApi, sessionId: string): Promise<SessionDetail> {
   const response = await fetch(`${api.origin}/api/sessions/${sessionId}`, { headers: authorization });
   assert.equal(response.status, 200);
@@ -608,7 +650,14 @@ test("a blocked run holds its Session queue until the user decides permission", 
   const blocked = await createRun(api, sessionId, "Run code and wait for approval");
   try {
     await waitForGatewayTurn(api, 1);
-    await waitForRunStatus(api, sessionId, blocked.id, "blocked");
+    const waiting = await waitForRunStatus(api, sessionId, blocked.id, "blocked");
+
+    // The permission wait is on the record, with the request the user has to
+    // decide, so GET /runs can explain the block without replaying events.
+    const permission = (await listRunEvents(api, sessionId, blocked.id))
+      .find((record) => record.event.type === "permission.required");
+    assert.ok(permission !== undefined && permission.event.type === "permission.required");
+    assert.deepEqual(waiting.blockedReason, { kind: "permission", requestId: permission.event.request.id });
 
     const queued = await createRun(api, sessionId, "This must not overtake the blocked run");
     assert.equal(queued.status, "queued");
@@ -617,10 +666,12 @@ test("a blocked run holds its Session queue until the user decides permission", 
     const runs = await listRuns(api, sessionId);
     assert.equal(runs.find((run) => run.id === blocked.id)?.status, "blocked");
     assert.equal(runs.find((run) => run.id === queued.id)?.status, "queued");
+    assert.deepEqual(runs.find((run) => run.id === blocked.id)?.blockedReason, waiting.blockedReason);
 
     assert.equal((await cancelRunById(api, sessionId, queued.id)).status, 200);
     assert.equal((await cancelRunById(api, sessionId, blocked.id)).status, 202);
-    await waitForRunStatus(api, sessionId, blocked.id, "cancelled");
+    const cancelled = await waitForRunStatus(api, sessionId, blocked.id, "cancelled");
+    assert.equal(cancelled.blockedReason, undefined, "a terminal run no longer claims to be waiting");
   } finally {
     for (const run of (await listRuns(api, sessionId)).sort((a, b) => Number(b.status === "queued") - Number(a.status === "queued"))) {
       if (["queued", "running", "blocked"].includes(run.status)) {
@@ -629,6 +680,64 @@ test("a blocked run holds its Session queue until the user decides permission", 
       }
     }
   }
+});
+
+test("a blocked configuration wait reports the request it waits for", async (context) => {
+  const api = await startApi(context, "blocked-configuration", startBlockingConfigurationGateway);
+  const sessionId = await createSession(api, "Blocked configuration");
+
+  const run = await createRun(api, sessionId, "Change the timeout and wait for approval");
+  try {
+    await waitForGatewayTurn(api, 1);
+    const waiting = await waitForRunStatus(api, sessionId, run.id, "blocked");
+    assert.equal(waiting.configurationWait, true);
+    assert.equal(waiting.blockedReason?.kind, "configuration");
+    assert.ok(waiting.configurationCheckpoint?.requestId);
+    assert.equal(waiting.blockedReason?.requestId, waiting.configurationCheckpoint.requestId,
+      "the recorded reason names the pending configuration request");
+
+    // The same record served by GET /runs distinguishes this wait from the
+    // permission wait in the test above.
+    const listed = (await listRuns(api, sessionId)).find((candidate) => candidate.id === run.id);
+    assert.deepEqual(listed?.blockedReason, waiting.blockedReason);
+    assert.notEqual(listed?.blockedReason?.kind, "permission");
+
+    assert.equal((await cancelRunById(api, sessionId, run.id)).status, 200);
+    const cancelled = await waitForRunStatus(api, sessionId, run.id, "cancelled");
+    assert.equal(cancelled.blockedReason, undefined, "a terminal run no longer claims to be waiting");
+  } finally {
+    for (const current of await listRuns(api, sessionId)) {
+      if (["queued", "running", "blocked"].includes(current.status)) {
+        await cancelRunById(api, sessionId, current.id);
+        await waitForRunStatus(api, sessionId, current.id, "cancelled");
+      }
+    }
+  }
+});
+
+test("GET runs serves a blocked record written before blockedReason existed", { tags: ["swarm:required"] }, async (context) => {
+  const api = await startApi(context, "legacy-blocked-record", startUsageGateway);
+  const sessionId = await createSession(api, "Legacy blocked record");
+  const run = await createRun(api, sessionId, "Finish once");
+  await waitForRunStatus(api, sessionId, run.id, "completed");
+
+  // Emulate a record from before the field existed: blocked, started, no
+  // blockedReason. Reading it back must not fail or invent a reason.
+  const path = resolve(api.dataDir, "session-runs", `${sessionId}.json`);
+  const records = JSON.parse(await readFile(path, "utf8")) as SessionRun[];
+  const legacy = records.find((candidate) => candidate.id === run.id);
+  assert.ok(legacy);
+  legacy.status = "blocked";
+  legacy.startedAt = new Date().toISOString();
+  delete legacy.finishedAt;
+  delete legacy.blockedReason;
+  await writeFile(path, JSON.stringify(records));
+
+  const response = await fetch(`${api.origin}/api/sessions/${sessionId}/runs`, { headers: authorization });
+  assert.equal(response.status, 200);
+  const served = (await response.json() as SessionRun[]).find((candidate) => candidate.id === run.id);
+  assert.equal(served?.status, "blocked");
+  assert.equal(served?.blockedReason, undefined);
 });
 
 test("GET session usage reports gateway token usage for a completed run", { tags: ["swarm:required"] }, async (context) => {

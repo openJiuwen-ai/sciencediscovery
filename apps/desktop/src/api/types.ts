@@ -171,6 +171,7 @@ export type {
   SessionDetail,
   SessionListState,
   SessionRun,
+  SessionRunBlockedReason,
   SessionRunEvent,
   SessionRunStatus,
   SkillDeletionImpact,

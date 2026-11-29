@@ -1225,7 +1225,7 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
                 ...remapRunEvent(run, ids),
                 references: remapReferences(run.references, ids, projectId) ?? [],
                 id: ids.id(run.id),
-                ...(terminalStatus === "cancelled" ? { error: run.error ?? "Run was not resumed when importing a research package.", finishedAt: run.finishedAt ?? new Date().toISOString() } : {}),
+                ...(terminalStatus === "cancelled" ? { blockedReason: undefined, error: run.error ?? "Run was not resumed when importing a research package.", finishedAt: run.finishedAt ?? new Date().toISOString() } : {}),
                 sessionId: target.id,
                 status: terminalStatus,
                 notificationDelivery: undefined,
