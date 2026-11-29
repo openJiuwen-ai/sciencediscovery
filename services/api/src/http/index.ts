@@ -4507,7 +4507,8 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       }
 
       if (url.pathname === "/api/evolve/runs" && request.method === "GET") {
-        await handleEvolveListRuns(response, evolutionStore, url.searchParams.get("sessionId"));
+        await handleEvolveListRuns(response, evolutionStore, url.searchParams.get("sessionId"),
+          (id) => store.getSession(id)?.researchSnapshot?.role === "imported_snapshot");
         return;
       }
 
