@@ -77,6 +77,16 @@ function validationError(message: string): SkillLibraryCatalogError {
   return new SkillLibraryCatalogError("SKILL_LIBRARY_VALIDATION", message);
 }
 
+/** A readable file over the response cap is a stored-size limit, not bad input. */
+export class SkillLibraryFileTooLargeError extends Error {
+  readonly code = "PAYLOAD_TOO_LARGE";
+
+  constructor(message: string) {
+    super(message);
+    this.name = "SkillLibraryFileTooLargeError";
+  }
+}
+
 /** A version id is one filename segment inside the library; never a path. */
 function assertSafeVersionId(versionId: string): void {
   if (!versionId
@@ -502,7 +512,7 @@ export class SkillLibraryCatalog {
       );
     }
     if (bytes.length > SKILL_LIMITS.runtimeTextBytes) {
-      throw validationError(
+      throw new SkillLibraryFileTooLargeError(
         `Skill package file exceeds ${SKILL_LIMITS.runtimeTextBytes} readable bytes: ${path}`,
       );
     }

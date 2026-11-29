@@ -19,6 +19,7 @@ import { createHash } from "node:crypto";
 import { rmSync } from "node:fs";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
 import { resolve } from "node:path";
 import { Readable } from "node:stream";
 
@@ -36,8 +37,13 @@ import type {
   SkillLibraryVersionSkillPackage,
 } from "@sciencediscovery/schema";
 
-import { SkillLibraryCatalog, SkillLibraryCatalogError } from "./skill-library-catalog.js";
+import { SKILL_LIMITS } from "@sciencediscovery/specialist";
+
+import type { ServerConfig } from "./bootstrap/config.js";
+import { closeApiServer, createApiServer } from "./http/index.js";
+import { SkillLibraryCatalog, SkillLibraryCatalogError, SkillLibraryFileTooLargeError } from "./skill-library-catalog.js";
 import { handleSkillLibraryRequest, skillLibraryErrorStatus } from "./http/skill-libraries.js";
+import { offlineMcpTransport } from "./mcp/offline-transport.fixture.js";
 
 async function temporaryDataDir(): Promise<string> {
   const root = resolve(process.cwd(), ".tmp");
@@ -601,28 +607,42 @@ test("published package routes reject path-like version ids and untrusted packag
 
   const versionsDir = resolve(dataDir, "skill-libraries", "libraries", "guarded-http-library", "versions");
   const safeVersion = await catalog.getVersion("guarded-http-library", versionId);
-  const writeVersionAt = async (filePath: string, id: string): Promise<void> => {
+  const outsideRoot = resolve(dataDir, "outside-catalog");
+  await mkdir(resolve(outsideRoot, "package"), { recursive: true });
+  await writeFile(resolve(outsideRoot, "package", "secret.txt"), "top secret");
+  // The crafted version points its skill at an absolute path that is not a
+  // sha256, and the secret file sits under `<outsideRoot>/package`. If the
+  // version id were joined as a path and the hash were trusted as a directory,
+  // the pre-fix route would read and serve that file; the guards must instead
+  // answer not-found before any of it is reached.
+  const writeCraftedVersionAt = async (filePath: string, id: string, hash: string): Promise<void> => {
     await mkdir(resolve(filePath, ".."), { recursive: true });
-    await writeFile(filePath, JSON.stringify({ ...safeVersion, id }));
+    await writeFile(filePath, JSON.stringify({
+      ...safeVersion,
+      id,
+      skills: [{ description: "Out-of-root package.", hash, id: "evil-skill", version: "1.0.0" }],
+    }));
   };
 
-  // Each crafted version file would be read and served if the version id were
-  // taken as a path. The file existing is what makes this test discriminate:
-  // the guard, not a missing file, must cause the rejection.
   const relativeTarget = resolve(dataDir, "skill-libraries", "libraries", "evil-relative-version");
-  await writeVersionAt(`${relativeTarget}.json`, "evil-relative-version");
+  // The relative target uses the genuine package hash, so the version-id guard
+  // alone stands between this request and the planted version/package.
+  await writeCraftedVersionAt(`${relativeTarget}.json`, "evil-relative-version", safeVersion.skills[0]!.hash);
   const absoluteTarget = resolve(dataDir, "absolute-version");
-  await writeVersionAt(`${absoluteTarget}.json`, "evil-absolute-version");
+  // The absolute target additionally uses a non-sha256 package root, so this
+  // covers both the version-id join and a trusted-hash directory join.
+  await writeCraftedVersionAt(`${absoluteTarget}.json`, "evil-absolute-version", outsideRoot);
 
   const relativeVersionId = "..%2F..%2Fevil-relative-version";
   await assert.rejects(
     apiJsonRequest<SkillLibraryVersionSkillPackage>(
       catalog,
-      `/api/skill-libraries/guarded-http-library/versions/${relativeVersionId}/skills/alpha-http-skill`,
+      `/api/skill-libraries/guarded-http-library/versions/${relativeVersionId}/skills/evil-skill`,
     ),
     /Skill library version not found/,
   );
-  // The pre-existing metadata route is hardened by the same validation.
+  // The pre-existing metadata route is hardened by the same validation and
+  // would otherwise return the crafted JSON.
   await assert.rejects(
     apiJsonRequest<SkillLibraryVersion>(
       catalog,
@@ -632,13 +652,12 @@ test("published package routes reject path-like version ids and untrusted packag
   );
 
   const absoluteVersionId = encodeURIComponent(absoluteTarget);
-  await assert.rejects(
-    apiJsonRequest<SkillLibraryVersionSkillFileContent>(
-      catalog,
-      `/api/skill-libraries/guarded-http-library/versions/${absoluteVersionId}/skills/alpha-http-skill/files/SKILL.md`,
-    ),
-    /Skill library version not found/,
-  );
+  const absoluteFileError = await apiJsonRequest<SkillLibraryVersionSkillFileContent>(
+    catalog,
+    `/api/skill-libraries/guarded-http-library/versions/${absoluteVersionId}/skills/evil-skill/files/secret.txt`,
+  ).then(() => assert.fail("absolute version id must reject"), (error: unknown) => error);
+  assert.match(String(absoluteFileError), /Skill library version not found/);
+  assert.doesNotMatch(String(absoluteFileError), /top secret/);
   await assert.rejects(
     apiJsonRequest<SkillLibraryVersion>(
       catalog,
@@ -651,15 +670,12 @@ test("published package routes reject path-like version ids and untrusted packag
     await assert.rejects(
       apiJsonRequest<SkillLibraryVersionSkillPackage>(
         catalog,
-        `/api/skill-libraries/guarded-http-library/versions/${unsafeVersionId}/skills/alpha-http-skill`,
+        `/api/skill-libraries/guarded-http-library/versions/${unsafeVersionId}/skills/evil-skill`,
       ),
       /Skill library version not found/,
     );
   }
 
-  const outsideRoot = resolve(dataDir, "outside-catalog");
-  await mkdir(resolve(outsideRoot, "package"), { recursive: true });
-  await writeFile(resolve(outsideRoot, "package", "secret.txt"), "top secret");
   const craftVersion = async (id: string, hash: string): Promise<void> => {
     await writeFile(resolve(versionsDir, `${id}.json`), JSON.stringify({
       ...safeVersion,
@@ -693,4 +709,133 @@ test("published package routes reject path-like version ids and untrusted packag
   );
   assert.equal(stillReadable.status, 200);
   assert.match(stillReadable.body.content, /^---\nname: alpha-http-skill/);
+});
+
+test("published package files above the readable cap answer 413", async (context) => {
+  const dataDir = await temporaryDataDir();
+  context.after(() => rmSync(dataDir, { force: true, recursive: true }));
+  const catalog = new SkillLibraryCatalog(dataDir);
+  await catalog.load();
+  await apiJsonRequest<SkillLibrary>(catalog, "/api/skill-libraries", {
+    body: { id: "large-http-library" },
+    method: "POST",
+  });
+  const committed = await catalog.commitVersion("large-http-library", {
+    author: { kind: "user" },
+    operations: [{
+      package: {
+        files: [
+          {
+            content: "---\nname: large-http-skill\ndescription: Read a large published reference.\nmetadata:\n  version: 1.0.0\n---\n\n# Large\n",
+            path: "SKILL.md",
+          },
+          { content: "x".repeat(SKILL_LIMITS.runtimeTextBytes + 1), path: "references/large.md" },
+        ],
+      },
+      type: "upsert",
+    }],
+  });
+  assert.equal(committed.conflicts.length, 0);
+  const versionId = committed.version!.id;
+
+  // A 10 MiB reference is publishable; only serving it as one JSON response is
+  // capped. The metadata route still lists it.
+  const metadata = await apiJsonRequest<SkillLibraryVersionSkillPackage>(
+    catalog,
+    `/api/skill-libraries/large-http-library/versions/${versionId}/skills/large-http-skill`,
+  );
+  assert.ok(metadata.body.files.some((file) => file.path === "references/large.md"));
+
+  const oversizedError = await apiJsonRequest<SkillLibraryVersionSkillFileContent>(
+    catalog,
+    `/api/skill-libraries/large-http-library/versions/${versionId}/skills/large-http-skill/files/references%2Flarge.md`,
+  ).then(() => assert.fail("oversized file must reject"), (error: unknown) => error);
+  assert.match(String(oversizedError), new RegExp(`exceeds ${SKILL_LIMITS.runtimeTextBytes} readable bytes`));
+  assert.ok(oversizedError instanceof SkillLibraryFileTooLargeError);
+  assert.equal((oversizedError as NodeJS.ErrnoException).code, "PAYLOAD_TOO_LARGE");
+  // The wire 413 comes from the generic PAYLOAD_TOO_LARGE branch in
+  // http/index.ts; this helper must not be a second mapping path.
+  assert.equal(skillLibraryErrorStatus(oversizedError), undefined);
+
+  // SKILL.md's own 512 KiB package limit is below the response cap and stays readable.
+  const markdown = await apiJsonRequest<SkillLibraryVersionSkillFileContent>(
+    catalog,
+    `/api/skill-libraries/large-http-library/versions/${versionId}/skills/large-http-skill/files/SKILL.md`,
+  );
+  assert.equal(markdown.status, 200);
+  assert.match(markdown.body.content, /^---\nname: large-http-skill/);
+});
+
+test("an oversized published package file answers HTTP 413 through the real dispatch", async (context) => {
+  const dataDir = await temporaryDataDir();
+  const config: ServerConfig = {
+    authToken: "status-token",
+    dataDir,
+    evolve: { internalToken: "test", url: "http://127.0.0.1:1" },
+    gatewayIdleTimeoutMs: 240_000,
+    gatewayTurnTimeoutMs: 0,
+    host: "127.0.0.1",
+    kernelIdleTimeoutMs: 0,
+    memoryGraph: { internalToken: "test", url: "http://127.0.0.1:1" },
+    modelCatalogPath: resolve(dataDir, "absent.json"),
+    paperPythonPath: resolve(dataDir, "no-python"),
+    paperWorkerPath: resolve(dataDir, "no-worker"),
+    permissionWaitTimeoutMs: 0,
+    port: 0,
+    runnerExecTimeoutMs: 0,
+    runnerMaxOutputBytes: 1_000_000,
+    runnerMaxWorkspaceBytes: 10_737_418_240,
+    runnerToken: "runner-test-token",
+    runnerUrl: "http://127.0.0.1:1",
+    sampleSession: false,
+    sshConfigPath: resolve(dataDir, "ssh-config"),
+    staticDir: resolve(dataDir, "no-web"),
+    workspaceUpload: { maxFileBytes: 1_000_000, maxRequestBytes: 10_000_000, maxWorkspaceBytes: 10_737_418_240 },
+  };
+  const server = createApiServer(config, { mcpTransport: offlineMcpTransport });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  context.after(async () => {
+    await closeApiServer(server);
+    rmSync(dataDir, { force: true, recursive: true });
+  });
+  const port = (server.address() as AddressInfo).port;
+  const endpoint = `http://127.0.0.1:${port}`;
+  const headers = { authorization: "Bearer status-token", "content-type": "application/json" };
+  const post = async (path: string, body: unknown): Promise<{ body: Record<string, unknown>; status: number }> => {
+    const response = await fetch(`${endpoint}${path}`, { body: JSON.stringify(body), headers, method: "POST" });
+    return { body: await response.json() as Record<string, unknown>, status: response.status };
+  };
+
+  assert.equal((await post("/api/skill-libraries", { id: "status-http-library" })).status, 201);
+  const committed = await post("/api/skill-libraries/status-http-library/versions", {
+    author: { kind: "user" },
+    operations: [{
+      package: {
+        files: [
+          {
+            content: "---\nname: large-status-skill\ndescription: Read a large published reference.\nmetadata:\n  version: 1.0.0\n---\n\n# Large\n",
+            path: "SKILL.md",
+          },
+          { content: "x".repeat(SKILL_LIMITS.runtimeTextBytes + 1), path: "references/large.md" },
+        ],
+      },
+      type: "upsert",
+    }],
+  });
+  assert.equal(committed.status, 201);
+  const versionId = (committed.body.version as { id: string }).id;
+
+  const oversized = await fetch(
+    `${endpoint}/api/skill-libraries/status-http-library/versions/${versionId}/skills/large-status-skill/files/references%2Flarge.md`,
+    { headers: { authorization: headers.authorization } },
+  );
+  assert.equal(oversized.status, 413);
+  assert.match(await oversized.text(), new RegExp(`exceeds ${SKILL_LIMITS.runtimeTextBytes} readable bytes`));
+
+  // SKILL.md's 512 KiB package limit is below the response cap.
+  const markdown = await fetch(
+    `${endpoint}/api/skill-libraries/status-http-library/versions/${versionId}/skills/large-status-skill/files/SKILL.md`,
+    { headers: { authorization: headers.authorization } },
+  );
+  assert.equal(markdown.status, 200);
 });
