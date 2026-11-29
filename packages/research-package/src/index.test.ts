@@ -5,7 +5,7 @@ import { Writable } from "node:stream";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { RESEARCH_PACKAGE_MAX_METADATA_BYTES, createResearchPackage, createResearchPackageAsync, estimateResearchPackageBytes, appendJsonTextSample, estimateResearchPackageDownloadBytes, jsonTextSample, researchPackageArchiveParts, RESEARCH_PACKAGE_DOWNLOAD_RATIO, RESEARCH_PACKAGE_OBJECT_DOWNLOAD_RATIO, importResearchPackage, importResearchPackageStreamed, type JsonTextSample, inspectResearchPackage, jsonBytes, jsonByteLength, jsonDigest, parseJsonBytes, researchPackageArchiveBytes, researchPackageFits, researchPackageUploadBytes, resolveResearchPackageMaxBytes, writeResearchPackage, RESEARCH_PACKAGE_DEFAULT_MAX_BYTES, RESEARCH_PACKAGE_MAX_MAX_BYTES, RESEARCH_PACKAGE_MIN_MAX_BYTES, RESEARCH_PACKAGE_MAX_ENTRIES, sha256, type ResearchPackageExportProfile } from "./index.js";
+import { RESEARCH_PACKAGE_MAX_METADATA_BYTES, researchPackageMetadataTooLargeMessage, createResearchPackage, createResearchPackageAsync, estimateResearchPackageBytes, appendJsonTextSample, estimateResearchPackageDownloadBytes, jsonTextSample, researchPackageArchiveParts, RESEARCH_PACKAGE_DOWNLOAD_RATIO, RESEARCH_PACKAGE_OBJECT_DOWNLOAD_RATIO, importResearchPackage, importResearchPackageStreamed, type JsonTextSample, inspectResearchPackage, jsonBytes, jsonByteLength, jsonDigest, parseJsonBytes, researchPackageArchiveBytes, researchPackageFits, researchPackageUploadBytes, resolveResearchPackageMaxBytes, writeResearchPackage, RESEARCH_PACKAGE_DEFAULT_MAX_BYTES, RESEARCH_PACKAGE_MAX_MAX_BYTES, RESEARCH_PACKAGE_MIN_MAX_BYTES, RESEARCH_PACKAGE_MAX_ENTRIES, sha256, type ResearchPackageExportProfile } from "./index.js";
 import { createPluginScope } from "@sciencediscovery/plugin-sdk";
 import { researchPackagePlugin } from "./plugin.js";
 
@@ -370,11 +370,13 @@ test("refuses to write a package whose records.json the importer could not read 
     const refused = error as { code?: string; message?: string; recordsBytes?: number };
     assert.equal(refused.code, "RESEARCH_PACKAGE_METADATA_TOO_LARGE");
     assert.equal(refused.recordsBytes! > RESEARCH_PACKAGE_MAX_METADATA_BYTES, true);
-    // The message has to name the bound and both ways under it, or the user is left
-    // with "too large" and nothing to do.
-    assert.match(refused.message ?? "", /64\.0 MiB/u);
-    assert.match(refused.message ?? "", /full trajectory turned off/u);
-    assert.match(refused.message ?? "", /necessary export level/u);
+    // The message has to name the bound and a way under it, or the user is left with
+    // "too large" and nothing to do. The writers cannot see which controls the caller
+    // used, so the sentence they raise offers the selection-neutral remedy; the API
+    // preflights, which do know, add the trajectory-specific one.
+    assert.match(refused.message ?? "", /64 MiB/u);
+    assert.match(refused.message ?? "", /narrower selection/u);
+    assert.doesNotMatch(refused.message ?? "", /full trajectory turned off/u);
     return true;
   };
 
@@ -384,4 +386,26 @@ test("refuses to write a package whose records.json the importer could not read 
   const sink = new Writable({ write(chunk, _encoding, done) { chunks.push(Buffer.from(chunk as Buffer)); done(); } });
   await assert.rejects(async () => { await writeResearchPackage(input, sink); }, refusal);
   assert.equal(chunks.length, 0, "the streamed writer must not have written a byte");
+});
+
+test("the refusal never prints the limit as the size it exceeded", () => {
+  // The message fires for any selection above the bound, so the displayed size has to
+  // stay strictly above the displayed limit in the band a real selection hits first.
+  for (const over of [1, 512 * 1024, 1024 * 1024 - 1]) {
+    const message = researchPackageMetadataTooLargeMessage(RESEARCH_PACKAGE_MAX_METADATA_BYTES + over, true);
+    const shown = /this selection would be (\d+) MiB/u.exec(message)?.[1];
+    const limit = /larger than (\d+) MiB/u.exec(message)?.[1];
+    assert.ok(shown !== undefined && limit !== undefined, message);
+    assert.ok(Number(shown) > Number(limit), `"${message}" reads as its own limit`);
+  }
+});
+
+test("a selection with no trajectory is not told to turn one off", () => {
+  // A `necessary` export never had a trajectory, so that remedy would name a control
+  // the caller never saw. The neutral sentence offers a remedy that exists.
+  const withoutTrajectory = researchPackageMetadataTooLargeMessage(RESEARCH_PACKAGE_MAX_METADATA_BYTES + 1, false);
+  assert.doesNotMatch(withoutTrajectory, /full trajectory turned off/u);
+  assert.match(withoutTrajectory, /narrower selection/u);
+  const withTrajectory = researchPackageMetadataTooLargeMessage(RESEARCH_PACKAGE_MAX_METADATA_BYTES + 1, true);
+  assert.match(withTrajectory, /full trajectory turned off/u);
 });

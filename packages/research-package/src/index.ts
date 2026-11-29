@@ -85,20 +85,28 @@ export function researchPackageTooLargeError(): Error {
  *  because the remedy is a different selection, not a smaller archive (#1539). */
 export const RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE = "RESEARCH_PACKAGE_METADATA_TOO_LARGE";
 
-const mebibytes = (bytes: number): string => `${(bytes / MIB).toFixed(1)} MiB`;
+/** Rounded up, never truncated: the refusal fires for any size above the limit,
+ *  so a display that rounds down can print the limit as the exceeded value. */
+const mebibytes = (bytes: number): string => `${Math.ceil(bytes / MIB)} MiB`;
 
 /** What to tell the user: the bound, the size this selection would write, and the
  *  two ways to stay under it. A bare "too large" would leave them with no move. */
-export function researchPackageMetadataTooLargeMessage(recordsBytes: number): string {
-  return `A research package cannot carry records.json larger than ${mebibytes(RESEARCH_PACKAGE_MAX_METADATA_BYTES)}`
-    + ` (this selection would be ${mebibytes(recordsBytes)}), because the same build reads that entry whole when importing.`
-    + " Export again with the full trajectory turned off, or choose the necessary export level.";
+export function researchPackageMetadataTooLargeMessage(recordsBytes: number,
+  requestedFullTrajectory = false): string {
+  const cause = `A research package cannot carry records.json larger than ${mebibytes(RESEARCH_PACKAGE_MAX_METADATA_BYTES)}`
+    + ` (this selection would be ${mebibytes(recordsBytes)}), because the same build reads that entry whole when importing.`;
+  // The remedy follows what the caller actually asked for: a `necessary` export has no
+  // trajectory to turn off, so telling it to uncheck one names a control it never had.
+  return requestedFullTrajectory
+    ? cause + " Export again with the full trajectory turned off, or choose the necessary export level."
+    : cause + " Choose a narrower selection - fewer sessions, or a smaller export level - and export again.";
 }
 
 /** One refusal for both writers: the buffered and the streamed one compute the same
  *  records bytes, so this is raised before either writes a tar. */
-export function researchPackageMetadataTooLargeError(recordsBytes: number): Error & { code: string; recordsBytes: number } {
-  const error = new Error(researchPackageMetadataTooLargeMessage(recordsBytes)) as Error & { code: string; recordsBytes: number };
+export function researchPackageMetadataTooLargeError(recordsBytes: number,
+  requestedFullTrajectory = false): Error & { code: string; recordsBytes: number } {
+  const error = new Error(researchPackageMetadataTooLargeMessage(recordsBytes, requestedFullTrajectory)) as Error & { code: string; recordsBytes: number };
   error.code = RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE;
   error.recordsBytes = recordsBytes;
   return error;
