@@ -101,7 +101,7 @@ export function reduceRunStream(
     case "run.queued":
       // The earliest place a run id is visible at all: the POST that starts
       // the run does not return one.
-      return { ...advanced, runId: event.run.id, ...runTimes(advanced, event.run), status: event.run.status };
+      return { ...advanced, blockedReason: undefined, runId: event.run.id, ...runTimes(advanced, event.run), status: event.run.status };
 
     case "run.started":
       return { ...advanced, modelName: event.model.name, runId: event.runId, status: "running" };
@@ -211,6 +211,9 @@ export function reduceRunStream(
       return {
         ...advanced,
         ...runTimes(advanced, event.run),
+        // A terminal or running status has no wait to name. Only a blocked run
+        // carries one, and the value is cleared as soon as it moves on.
+        blockedReason: event.status === "blocked" ? event.run?.blockedReason : undefined,
         status: event.status,
         terminal: advanced.terminal || isTerminalRunStatus(event.status),
       };

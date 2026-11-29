@@ -685,6 +685,11 @@ export const EN: Text = {
     running: "Generating",
     queued: "Queued",
     blocked: "Waiting for approval",
+    /** A blocked run whose record names the pending request: the reader can
+     *  tell a permission wait from a configuration wait. Older runs fall back
+     *  to the generic `blocked` word above. */
+    blockedPermission: "Waiting for permission: approve or deny the request below",
+    blockedConfiguration: "Waiting for configuration: apply or dismiss the change below",
     completed: "Completed",
     failed: "Failed",
     cancelled: "Cancelled",

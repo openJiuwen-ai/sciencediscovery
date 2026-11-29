@@ -2965,6 +2965,7 @@ export async function cancelCurrentSessionRun(
   if (controller) controller.abort();
   else if (active.status === "blocked" && active.configurationWait) {
     const cancelled = await store.updateSessionRunStatusIfCurrent(sessionId, active.id, "blocked", "cancelled", {
+      blockedReason: undefined,
       finishedAt: new Date().toISOString(),
     });
     if (cancelled) {
@@ -3769,7 +3770,10 @@ export function scheduleSessionRuns(
         const startedAt = new Date().toISOString();
         const requestAbortController = new AbortController();
         activeRunAbortControllers.set(next.id, requestAbortController);
-        const started = await store.updateSessionRunStatusIfCurrent(sessionId, next.id, "queued", "running", { startedAt });
+        const started = await store.updateSessionRunStatusIfCurrent(sessionId, next.id, "queued", "running", {
+          blockedReason: undefined,
+          startedAt,
+        });
         if (!started) {
           activeRunAbortControllers.delete(next.id);
           currentRun = undefined;
@@ -3856,9 +3860,17 @@ export function scheduleSessionRuns(
           await deltaSink.flush();
           await eventQueue;
           cancelledRuns.delete(next.id);
+          // The run parked for a configuration decision is the only non-terminal
+          // exit from this loop. Read the checkpoint committed during execution
+          // so the record names the request the user has to decide.
+          const configurationReason = status === "blocked"
+            ? (await store.getSessionRun(sessionId, next.id))?.configurationCheckpoint?.requestId
+            : undefined;
           const finished = await store.updateSessionRunStatus(sessionId, next.id, status, {
             ...(error && status === "failed" ? { error } : {}),
-            ...(status === "blocked" ? {} : { finishedAt: new Date().toISOString() }),
+            ...(status === "blocked"
+              ? configurationReason === undefined ? {} : { blockedReason: { kind: "configuration" as const, requestId: configurationReason } }
+              : { blockedReason: undefined, finishedAt: new Date().toISOString() }),
           });
           currentRun = finished;
           await publishRunEvent(store, sessionId, next.id, { run: finished, status, type: "run.status" });
@@ -3898,7 +3910,7 @@ export function scheduleSessionRuns(
             }
             const interrupted = isTerminalRunStatus(persisted.status) ? persisted
               : await store.updateSessionRunStatusIfCurrent(sessionId, recovery.run.id, persisted.status, "interrupted", {
-                error: recovery.error, finishedAt: recovery.finishedAt,
+                blockedReason: undefined, error: recovery.error, finishedAt: recovery.finishedAt,
               });
             if (!interrupted) continue;
             await publishRunEvent(store, sessionId, interrupted.id, {
@@ -4004,7 +4016,12 @@ export async function recoverSessionRuns(store: SessionStore, memoryGraphClient:
           ? getConfigurationInteraction(store, session.id, run.configurationCheckpoint.requestId)
           : undefined;
         if (run.status === "running" && CONFIGURATION_PENDING_STATES.has(pendingConfiguration?.state ?? "")) {
-          const blocked = await store.updateSessionRunStatusIfCurrent(session.id, run.id, "running", "blocked");
+          const configurationReason = run.configurationCheckpoint?.requestId === undefined
+            ? undefined
+            : { kind: "configuration" as const, requestId: run.configurationCheckpoint.requestId };
+          const blocked = await store.updateSessionRunStatusIfCurrent(session.id, run.id, "running", "blocked", {
+            blockedReason: configurationReason,
+          });
           if (blocked) await publishRunEvent(store, session.id, run.id, {
             reason: "Waiting for configuration decision", run: blocked, status: "blocked", type: "run.status",
           });
@@ -4019,6 +4036,7 @@ export async function recoverSessionRuns(store: SessionStore, memoryGraphClient:
         store.invalidateConnectorConfigurationRequestsForStop(session.id, run.id);
         const reason = RECOVERY_INTERRUPTION_REASON;
         const interrupted = await store.updateSessionRunStatus(session.id, run.id, "interrupted", {
+          blockedReason: undefined,
           error: reason,
           finishedAt: new Date().toISOString(),
         });
@@ -4217,6 +4235,7 @@ export async function cancelSessionRun(
   }
   if (run.status === "blocked" && run.configurationWait) {
     const cancelled = await store.updateSessionRunStatusIfCurrent(sessionId, runId, "blocked", "cancelled", {
+      blockedReason: undefined,
       finishedAt: new Date().toISOString(),
     });
     if (cancelled) {

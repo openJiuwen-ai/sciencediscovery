@@ -41,7 +41,9 @@ export async function waitForPermissionDecision(
   let resolvedEmitted = false;
   const resumeBlockedRun = async (reason: string) => {
     if (!blocked || !runWait) return;
-    const running = await store.updateSessionRunStatusIfCurrent(runWait.sessionId, runWait.runId, "blocked", "running");
+    const running = await store.updateSessionRunStatusIfCurrent(runWait.sessionId, runWait.runId, "blocked", "running", {
+      blockedReason: undefined,
+    });
     if (running) await runWait.emit({ reason, run: running, status: "running", type: "run.status" });
     blocked = false;
   };
@@ -64,7 +66,9 @@ export async function waitForPermissionDecision(
         if (current.decisionEpochId && store.getPermissionEpoch(current.decisionEpochId)) return current;
       }
       if (!blocked && runWait) {
-        const blockedRun = await store.updateSessionRunStatusIfCurrent(runWait.sessionId, runWait.runId, "running", "blocked");
+        const blockedRun = await store.updateSessionRunStatusIfCurrent(runWait.sessionId, runWait.runId, "running", "blocked", {
+          blockedReason: { kind: "permission", requestId: request.id },
+        });
         if (blockedRun) {
           blocked = true;
           await runWait.emit({ reason: "Waiting for permission decision", run: blockedRun, status: "blocked", type: "run.status" });

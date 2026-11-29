@@ -16,6 +16,7 @@ import type {
   ChatMessage,
   ComposerReference,
   PermissionRequest,
+  SessionRunBlockedReason,
   SessionRunStatus,
   Subagent,
   ToolTrace,
@@ -96,6 +97,10 @@ export interface PermissionEntry {
  */
 export interface RunStreamState {
   cancelledReason?: string;
+  /** Why the run is parked in `blocked`: a permission or configuration wait
+   *  plus the request that resolves it. Absent when the run is not blocked and
+   *  on records written before the server persisted the reason. */
+  blockedReason?: SessionRunBlockedReason;
   /** The automatic preamble continuation also stopped on a preamble. Recorded
    *  so a reader can tell the one continuation did not finish the task. */
   continuationStalled?: boolean;

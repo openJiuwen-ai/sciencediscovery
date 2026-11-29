@@ -3708,6 +3708,7 @@ export class SessionStore {
       if (source.status !== "blocked" || !source.configurationWait) return structuredClone(source);
       source.status = "queued";
       source.configurationWait = false;
+      source.blockedReason = undefined;
       source.configurationResume = { requestId: input.requestId, decision: current.view.state === "applied" ? "apply" : "dismiss",
         connectorName: current.view.capabilityId === "connector.enable" ? String(current.input.connectorId) : current.view.capabilityId };
       source.configurationNoticeMessageId = `configuration:${input.requestId}`;
@@ -3748,6 +3749,7 @@ export class SessionStore {
         }
         source.status = "queued";
         source.configurationWait = false;
+        source.blockedReason = undefined;
         source.configurationResume = { requestId: proposal.id,
           decision: proposal.state === "applied" ? "apply" : "dismiss", connectorName: proposal.connectorName };
         if (proposal.state === "applied" && choice?.view.protocolVersion !== 3) source.settingsSnapshot.enabledConnectorIds =
@@ -7454,7 +7456,7 @@ export class SessionStore {
     sessionId: string,
     runId: string,
     status: SessionRunStatus,
-    details: Partial<Pick<SessionRun, "assistantMessageId" | "error" | "finishedAt" | "startedAt" | "userMessageId">> = {},
+    details: Partial<Pick<SessionRun, "assistantMessageId" | "blockedReason" | "error" | "finishedAt" | "startedAt" | "userMessageId">> = {},
   ): Promise<SessionRun> {
     return await this.updateSessionRun(sessionId, runId, { ...details, status });
   }
@@ -7464,7 +7466,7 @@ export class SessionStore {
     runId: string,
     expectedStatus: SessionRunStatus,
     status: SessionRunStatus,
-    details: Partial<Pick<SessionRun, "assistantMessageId" | "error" | "finishedAt" | "startedAt" | "userMessageId">> = {},
+    details: Partial<Pick<SessionRun, "assistantMessageId" | "blockedReason" | "error" | "finishedAt" | "startedAt" | "userMessageId">> = {},
   ): Promise<SessionRun | undefined> {
     if (!this.getSession(sessionId)) throw new Error("Session not found");
     return await this.mutateArray<SessionRun, SessionRun | undefined>(this.sessionRunsPath(sessionId), (runs) => {
