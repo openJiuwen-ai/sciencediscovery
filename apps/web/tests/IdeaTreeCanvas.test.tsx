@@ -186,6 +186,25 @@ test("Idea Tree keeps the reader's zoom when new data arrives", async () => {
   await act(async () => { renderer.update(canvas({ ...graph, revision: graph.revision + 1 })); });
   assert.equal(viewportOf(renderer), zoomed);
 
+  // A drag is a reader choice too: the next server event must not re-fit a view
+  // the reader moved, or panning a live tree is impossible (#1563 F1).
+  const svg = renderer.root.findAll((node) => node.type === "svg")[0]!;
+  const pointer = (type: string, clientX: number, clientY: number) => ({
+    button: 0,
+    clientX,
+    clientY,
+    currentTarget: { hasPointerCapture: () => false, releasePointerCapture: () => undefined, setPointerCapture: () => undefined },
+    pointerId: 1,
+    type,
+  });
+  await act(async () => { svg.props.onPointerDown(pointer("pointerdown", 100, 100)); });
+  await act(async () => { svg.props.onPointerMove(pointer("pointermove", 140, 130)); });
+  const panned = viewportOf(renderer);
+  assert.notEqual(panned, zoomed);
+  await act(async () => { renderer.update(canvas({ ...graph, revision: graph.revision + 2 })); });
+  assert.equal(viewportOf(renderer), panned);
+  await act(async () => { svg.props.onPointerUp(pointer("pointerup", 140, 130)); });
+
   // A different tree is a different drawing, so it opens at its own fit.
   await act(async () => { renderer.update(canvas({ ...graph, treeId: "another-tree" })); });
   assert.equal(viewportOf(renderer), fitted);
@@ -197,6 +216,74 @@ test("Idea Tree keeps the reader's zoom when new data arrives", async () => {
     fitButton[0]!.props.onClick();
   });
   assert.equal(viewportOf(renderer), fitted);
+});
+
+test("Idea Tree's wheel zooms at the pointer and cancels the panel scroll", async () => {
+  const canvas = (value: IdeaTreeGraph) => createElement(LocaleProvider, { initialLocale: "en" as const },
+    createElement(IdeaTreeCanvas, { graph: value, onSelect: () => undefined }));
+  const viewportOf = (renderer: ReactTestRenderer) => {
+    const group = renderer.root.findAll((node) => node.type === "g" && typeof node.props.transform === "string" && node.props.transform.includes("scale("));
+    return group[0]!.props.transform as string;
+  };
+  let wheel: ((event: unknown) => void) | undefined;
+  const fakeSvg = {
+    addEventListener: (type: string, handler: (event: unknown) => void) => { if (type === "wheel") wheel = handler; },
+    clientHeight: 640,
+    getBoundingClientRect: () => ({ height: 640, left: 0, top: 0, width: 900 }),
+    removeEventListener: () => undefined,
+  };
+
+  let renderer!: ReactTestRenderer;
+  await act(async () => {
+    renderer = create(canvas(graph), { createNodeMock: (element) => (element.type === "svg" ? fakeSvg : null) });
+  });
+  const fitted = viewportOf(renderer);
+  assert.ok(wheel, "the canvas should attach a native wheel listener");
+
+  // The listener is native so `preventDefault` is real: React's own wheel
+  // listener is passive and the panel behind would scroll instead.
+  let prevented = false;
+  await act(async () => {
+    wheel!({ clientX: 450, clientY: 320, deltaMode: 0, deltaY: -200, preventDefault: () => { prevented = true; } });
+  });
+  assert.equal(prevented, true);
+  const wheeled = viewportOf(renderer);
+  assert.notEqual(wheeled, fitted);
+
+  // A new graph object does not take the wheel's scale back either.
+  await act(async () => { renderer.update(canvas({ ...graph, revision: graph.revision + 1 })); });
+  assert.equal(viewportOf(renderer), wheeled);
+});
+
+test("Idea Tree's buttons share one range, and both ends disable their own button", async () => {
+  const canvas = (value: IdeaTreeGraph) => createElement(LocaleProvider, { initialLocale: "en" as const },
+    createElement(IdeaTreeCanvas, { graph: value, onSelect: () => undefined }));
+  const button = (renderer: ReactTestRenderer, label: string) =>
+    renderer.root.findAll((node) => node.type === "button" && node.props["aria-label"] === label)[0]!;
+  const scaleOf = (renderer: ReactTestRenderer) => {
+    const group = renderer.root.findAll((node) => node.type === "g" && typeof node.props.transform === "string" && node.props.transform.includes("scale("));
+    return Number(/scale\(([\d.]+)\)/u.exec(group[0]!.props.transform as string)![1]);
+  };
+
+  let renderer!: ReactTestRenderer;
+  await act(async () => { renderer = create(canvas(graph)); });
+  const start = scaleOf(renderer);
+
+  // Zoom out goes down, not up, and reaches the shared floor where it disables.
+  await act(async () => { button(renderer, "Zoom out").props.onClick(); });
+  assert.ok(scaleOf(renderer) < start);
+  for (let press = 0; press < 40 && scaleOf(renderer) > IDEA_TREE_ZOOM_MIN + 1e-9; press += 1) {
+    await act(async () => { button(renderer, "Zoom out").props.onClick(); });
+  }
+  assert.equal(scaleOf(renderer), IDEA_TREE_ZOOM_MIN);
+  assert.equal(button(renderer, "Zoom out").props.disabled, true);
+
+  // And the ceiling does the same for zoom in.
+  for (let press = 0; press < 60 && scaleOf(renderer) < IDEA_TREE_ZOOM_MAX - 1e-9; press += 1) {
+    await act(async () => { button(renderer, "Zoom in").props.onClick(); });
+  }
+  assert.equal(scaleOf(renderer), IDEA_TREE_ZOOM_MAX);
+  assert.equal(button(renderer, "Zoom in").props.disabled, true);
 });
 
 test("Idea Tree loading overlay keeps the canvas mounted", () => {
