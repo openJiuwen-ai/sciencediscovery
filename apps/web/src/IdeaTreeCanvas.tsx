@@ -134,15 +134,24 @@ export function chooseIdeaTreeOrientation(graph: IdeaTreeGraph, size: CanvasSize
   return layoutFitScale(leftRight, size) > layoutFitScale(topDown, size) ? "left-right" : "top-down";
 }
 
-/** The viewport that shows the whole tree, centred, inside the readable range. */
-export function fitIdeaTreeViewport(positions: ReadonlyMap<string, IdeaTreePosition>, size: CanvasSize): IdeaTreeViewport {
+/** The centre of the current layout at a scale the reader already chose.
+ *
+ *  A layout flip is the layout's change, not the reader's: the zoom stays, and
+ *  the point of view moves to the new bounds. Keeping the old coordinates instead
+ *  would leave the drawing entirely off the canvas (#1563 F3). */
+export function centerIdeaTreeViewport(positions: ReadonlyMap<string, IdeaTreePosition>, size: CanvasSize, zoom: number): IdeaTreeViewport {
   const bounds = layoutBounds(positions);
-  const zoom = Math.max(MIN_READABLE_ZOOM, Math.min(MAX_AUTO_ZOOM, layoutFitScale(positions, size)));
   return {
     x: size.width / 2 - ((bounds.minX + bounds.maxX) / 2) * zoom,
     y: size.height / 2 - ((bounds.minY + bounds.maxY) / 2) * zoom,
     zoom,
   };
+}
+
+/** The viewport that shows the whole tree, centred, inside the readable range. */
+export function fitIdeaTreeViewport(positions: ReadonlyMap<string, IdeaTreePosition>, size: CanvasSize): IdeaTreeViewport {
+  const zoom = Math.max(MIN_READABLE_ZOOM, Math.min(MAX_AUTO_ZOOM, layoutFitScale(positions, size)));
+  return centerIdeaTreeViewport(positions, size, zoom);
 }
 
 /** Zooms about a point given in canvas coordinates. That point is what the
@@ -222,12 +231,31 @@ export function IdeaTreeCanvas({
     setViewport(fitIdeaTreeViewport(positions, size));
   }, [graph.treeId, orientation, positions, size.height, size.width]);
 
+  // A resize can change the layout's direction under the reader. That is the
+  // layout changing, not the reader moving: keep the zoom, re-centre on the new
+  // bounds. Skipping it left the drawing entirely off-canvas (#1563 F3).
+  const orientationRef = useRef(orientation);
+  useEffect(() => {
+    if (orientationRef.current === orientation) return;
+    orientationRef.current = orientation;
+    setViewport((current) => centerIdeaTreeViewport(positions, size, current.zoom));
+  }, [orientation, positions, size.height, size.width]);
+
   const zoomAt = useCallback((point: { x: number; y: number }, factor: number) => {
     manual.current = true;
     setViewport((current) => zoomIdeaTreeViewport(current, point, factor));
   }, []);
 
   const zoomBy = (factor: number) => zoomAt({ x: size.width / 2, y: size.height / 2 }, factor);
+
+  /** A drag is a reader choice too: it marks the view manual, so the next data
+   *  or layout update keeps both halves of the viewport it just moved. Without
+   *  this, panning a live tree was thrown away by the next server event. */
+  const moveBy = useCallback((dx: number, dy: number) => {
+    if (dx === 0 && dy === 0) return;
+    manual.current = true;
+    setViewport((current) => ({ ...current, x: current.x + dx, y: current.y + dy }));
+  }, []);
 
   const fit = () => {
     manual.current = false;
@@ -274,7 +302,7 @@ export function IdeaTreeCanvas({
     const dy = event.clientY - active.lastY;
     active.lastX = event.clientX;
     active.lastY = event.clientY;
-    setViewport((current) => ({ ...current, x: current.x + dx, y: current.y + dy }));
+    moveBy(dx, dy);
   };
 
   const onPointerUp = (event: ReactPointerEvent<SVGSVGElement>) => {
