@@ -2082,6 +2082,8 @@ export const ZH = {
         kindCustom: "自定义 URL",
         kindEnvironment: "环境变量",
         kindSystem: "系统设置",
+        // Same words as kindEnvironment on purpose: serverLabel drops the repeated
+        // "name · kind" caption only while these two strings agree.
         environmentName: "环境变量",
         url: "代理地址",
         urlHint: "例如 http://proxy.example.test:8080",
