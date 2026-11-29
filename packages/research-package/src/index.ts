@@ -25,8 +25,12 @@ const MIB = 1024 * 1024;
 const TAR_BLOCK = 512;
 /** The largest size an 11-digit octal tar field can hold: 8 GiB - 1. */
 const TAR_MAX_ENTRY_BYTES = 8 * 1024 * MIB - 1;
-/** Bound for the entries that are read whole during a streamed import. */
-const MAX_METADATA_BYTES = 64 * MIB;
+/** Bound for the entries that are read whole during a streamed import.
+ *
+ *  Exported because the export side has to refuse on the same number (#1539): a
+ *  complete export with the full trajectory inlines it into `records.json`, and a
+ *  writer without this bound produced packages the same build could not reopen. */
+export const RESEARCH_PACKAGE_MAX_METADATA_BYTES = 64 * MIB;
 
 /**
  * One cap for every side of a research package: the uncompressed tar on export,
@@ -74,6 +78,29 @@ export const RESEARCH_PACKAGE_TOO_LARGE_CODE = "RESEARCH_PACKAGE_TOO_LARGE";
 export function researchPackageTooLargeError(): Error {
   const error = new Error(RESEARCH_PACKAGE_TOO_LARGE_MESSAGE) as Error & { code?: string };
   error.code = RESEARCH_PACKAGE_TOO_LARGE_CODE;
+  return error;
+}
+
+/** Stable code: the API answers 413 with it. Distinct from the archive cap above,
+ *  because the remedy is a different selection, not a smaller archive (#1539). */
+export const RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE = "RESEARCH_PACKAGE_METADATA_TOO_LARGE";
+
+const mebibytes = (bytes: number): string => `${(bytes / MIB).toFixed(1)} MiB`;
+
+/** What to tell the user: the bound, the size this selection would write, and the
+ *  two ways to stay under it. A bare "too large" would leave them with no move. */
+export function researchPackageMetadataTooLargeMessage(recordsBytes: number): string {
+  return `A research package cannot carry records.json larger than ${mebibytes(RESEARCH_PACKAGE_MAX_METADATA_BYTES)}`
+    + ` (this selection would be ${mebibytes(recordsBytes)}), because the same build reads that entry whole when importing.`
+    + " Export again with the full trajectory turned off, or choose the necessary export level.";
+}
+
+/** One refusal for both writers: the buffered and the streamed one compute the same
+ *  records bytes, so this is raised before either writes a tar. */
+export function researchPackageMetadataTooLargeError(recordsBytes: number): Error & { code: string; recordsBytes: number } {
+  const error = new Error(researchPackageMetadataTooLargeMessage(recordsBytes)) as Error & { code: string; recordsBytes: number };
+  error.code = RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE;
+  error.recordsBytes = recordsBytes;
   return error;
 }
 
@@ -336,7 +363,11 @@ function prepareResearchPackage(input: ExportInput, maxBytes: number = RESEARCH_
     totalBytes += object.bytes.byteLength; objectEntries.push({ path, bytes: object.bytes });
     inventory.push({ path, sizeBytes: object.bytes.byteLength, checksum, kind: "object" });
   }
-  const records = json(input.records); const recordsChecksum = sha256(records);
+  const records = json(input.records);
+  // Bound before anything is written: an entry over this is refused by the streamed
+  // importer, so writing it would hand back a package this build cannot reopen.
+  if (records.byteLength > RESEARCH_PACKAGE_MAX_METADATA_BYTES) throw researchPackageMetadataTooLargeError(records.byteLength);
+  const recordsChecksum = sha256(records);
   inventory.unshift({ path: "records.json", sizeBytes: records.byteLength, checksum: recordsChecksum, kind: "records" }); totalBytes += records.byteLength;
   const packageKind = input.packageKind ?? "evidence"; const createdAt = input.createdAt ?? new Date().toISOString();
   const manifest: PackageManifest = { format: RESEARCH_PACKAGE_FORMAT, schemaVersion: 1, packageKind, createdAt,
@@ -511,6 +542,8 @@ export async function writeResearchPackage(
   }
 
   const records = json(input.records);
+  // Same bound as the buffered writer and the streamed importer (#1539).
+  if (records.byteLength > RESEARCH_PACKAGE_MAX_METADATA_BYTES) throw researchPackageMetadataTooLargeError(records.byteLength);
   const recordsChecksum = sha256(records);
   inventory.unshift({ path: "records.json", sizeBytes: records.byteLength, checksum: recordsChecksum, kind: "records" });
   totalBytes += records.byteLength;
@@ -802,7 +835,7 @@ export async function importResearchPackageStreamed(
       } else {
         // Manifest, records and readme are read whole, so they get their own small bound
         // instead of the package cap: one 5 GiB "metadata" entry must not be attempted.
-        if (size > MAX_METADATA_BYTES) throw new Error("Research package metadata entry is too large");
+        if (size > RESEARCH_PACKAGE_MAX_METADATA_BYTES) throw new Error("Research package metadata entry is too large");
         files.set(path, Buffer.from(await queue.read(size)));
       }
       const padding = (TAR_BLOCK - (size % TAR_BLOCK)) % TAR_BLOCK;

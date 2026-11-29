@@ -1267,6 +1267,10 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
         // records sample plus arithmetic, so previewing a multi-GB Session never builds
         // or compresses its archive. `maxBytes` above keeps describing the tar.
         downloadBytes: estimateResearchPackageDownloadBytes(archive, input.records, preview.recordSamples.text, preview.payloadBytes),
+        // The metadata half of the same selection (#1539). `records.json` is read
+        // whole by the importer, so it is bounded separately from the archive: an
+        // export over that bound would be a package this build cannot reopen.
+        recordsBytes: jsonByteLength(input.records),
         files: sessionId ? (await (preview.workspaceListings
           ? previewWorkspaceListing(preview.workspaceListings, store, sessionId)
           : listWorkspaceFiles(store, sessionId, true))).map((file) => ({ ...file, selected: selectedPaths.has(file.path) })) : [],

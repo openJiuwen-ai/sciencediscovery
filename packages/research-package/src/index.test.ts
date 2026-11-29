@@ -5,7 +5,7 @@ import { Writable } from "node:stream";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createResearchPackage, createResearchPackageAsync, estimateResearchPackageBytes, appendJsonTextSample, estimateResearchPackageDownloadBytes, jsonTextSample, researchPackageArchiveParts, RESEARCH_PACKAGE_DOWNLOAD_RATIO, RESEARCH_PACKAGE_OBJECT_DOWNLOAD_RATIO, importResearchPackage, importResearchPackageStreamed, type JsonTextSample, inspectResearchPackage, jsonBytes, jsonByteLength, jsonDigest, parseJsonBytes, researchPackageArchiveBytes, researchPackageFits, researchPackageUploadBytes, resolveResearchPackageMaxBytes, writeResearchPackage, RESEARCH_PACKAGE_DEFAULT_MAX_BYTES, RESEARCH_PACKAGE_MAX_MAX_BYTES, RESEARCH_PACKAGE_MIN_MAX_BYTES, RESEARCH_PACKAGE_MAX_ENTRIES, sha256, type ResearchPackageExportProfile } from "./index.js";
+import { RESEARCH_PACKAGE_MAX_METADATA_BYTES, createResearchPackage, createResearchPackageAsync, estimateResearchPackageBytes, appendJsonTextSample, estimateResearchPackageDownloadBytes, jsonTextSample, researchPackageArchiveParts, RESEARCH_PACKAGE_DOWNLOAD_RATIO, RESEARCH_PACKAGE_OBJECT_DOWNLOAD_RATIO, importResearchPackage, importResearchPackageStreamed, type JsonTextSample, inspectResearchPackage, jsonBytes, jsonByteLength, jsonDigest, parseJsonBytes, researchPackageArchiveBytes, researchPackageFits, researchPackageUploadBytes, resolveResearchPackageMaxBytes, writeResearchPackage, RESEARCH_PACKAGE_DEFAULT_MAX_BYTES, RESEARCH_PACKAGE_MAX_MAX_BYTES, RESEARCH_PACKAGE_MIN_MAX_BYTES, RESEARCH_PACKAGE_MAX_ENTRIES, sha256, type ResearchPackageExportProfile } from "./index.js";
 import { createPluginScope } from "@sciencediscovery/plugin-sdk";
 import { researchPackagePlugin } from "./plugin.js";
 
@@ -356,4 +356,32 @@ test("the streaming writer refuses an over-cap package before writing anything",
   await assert.rejects(() => writeResearchPackage(input, sink, size - 1), /exceeds the archive size limit/);
   assert.equal(chunks.length, 0, "nothing reached the sink");
   await assert.doesNotReject(() => writeResearchPackage(input, sink, size));
+});
+
+
+test("refuses to write a package whose records.json the importer could not read back", async () => {
+  // #1539: a complete export with the full trajectory inlines it into records.json,
+  // and the streamed importer reads that entry whole under its own bound. Writing it
+  // anyway hands the user a package this build cannot inspect or import.
+  const input = { source: { projectId: "p1", sessionIds: ["s1"], title: "Too big" },
+    records: { pad: "x".repeat(RESEARCH_PACKAGE_MAX_METADATA_BYTES) } };
+
+  const refusal = (error: unknown) => {
+    const refused = error as { code?: string; message?: string; recordsBytes?: number };
+    assert.equal(refused.code, "RESEARCH_PACKAGE_METADATA_TOO_LARGE");
+    assert.equal(refused.recordsBytes! > RESEARCH_PACKAGE_MAX_METADATA_BYTES, true);
+    // The message has to name the bound and both ways under it, or the user is left
+    // with "too large" and nothing to do.
+    assert.match(refused.message ?? "", /64\.0 MiB/u);
+    assert.match(refused.message ?? "", /full trajectory turned off/u);
+    assert.match(refused.message ?? "", /necessary export level/u);
+    return true;
+  };
+
+  assert.throws(() => createResearchPackage(input), refusal);
+
+  const chunks: Buffer[] = [];
+  const sink = new Writable({ write(chunk, _encoding, done) { chunks.push(Buffer.from(chunk as Buffer)); done(); } });
+  await assert.rejects(async () => { await writeResearchPackage(input, sink); }, refusal);
+  assert.equal(chunks.length, 0, "the streamed writer must not have written a byte");
 });
