@@ -14,9 +14,10 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
-import { createResearchPackage, importResearchPackageStreamed, jsonByteLength } from "@sciencediscovery/research-package";
+import { createResearchPackage, importResearchPackageStreamed } from "@sciencediscovery/research-package";
 import {
   RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE,
   researchPackageRefusal,
@@ -25,11 +26,73 @@ import {
 const IMPORT_PATH = "/api/projects/p/research-package/import";
 /** The importer's own 64 MiB metadata bound. Spelled here rather than imported so
  *  this test compiles on `main`: the exported constant arrives with the export-side
- *  PR (#1573), and a regression pin must be able to run without it. */
+ *  PR (#1579), and a regression pin must be able to run without it. */
 const METADATA_BOUND = 64 * 1024 * 1024;
+const TAR_BLOCK = 512;
 
 async function* one(bytes: Uint8Array): AsyncIterable<Uint8Array> {
   yield bytes;
+}
+
+/** The archive's entries, in order, so one of them can be grown past the bound. */
+function tarEntries(raw: Uint8Array): Array<{ path: string; bytes: Buffer }> {
+  const entries: Array<{ path: string; bytes: Buffer }> = [];
+  let offset = 0;
+  while (offset + TAR_BLOCK <= raw.byteLength) {
+    const header = Buffer.from(raw.subarray(offset, offset + TAR_BLOCK));
+    if (header.every((byte) => byte === 0)) break;
+    const path = header.subarray(0, 100).toString("utf8").replace(/\0.*$/u, "");
+    const size = Number.parseInt(header.subarray(124, 136).toString("ascii").replace(/\0.*$/u, "").trim(), 8);
+    assert.ok(Number.isSafeInteger(size) && size >= 0, `unreadable tar header for ${path}`);
+    entries.push({ path, bytes: Buffer.from(raw.subarray(offset + TAR_BLOCK, offset + TAR_BLOCK + size)) });
+    offset += TAR_BLOCK + Math.ceil(size / TAR_BLOCK) * TAR_BLOCK;
+  }
+  return entries;
+}
+
+/** The same tar layout the writer produces: header, payload, block padding, then
+ *  two zero blocks. Rebuilt here because the writer is exactly what must not take
+ *  part in this fixture once the export bound exists. */
+function tarArchive(entries: ReadonlyArray<{ path: string; bytes: Buffer }>): Buffer {
+  const parts: Buffer[] = [];
+  for (const entry of entries) {
+    const header = Buffer.alloc(TAR_BLOCK);
+    header.write(entry.path, 0, "utf8");
+    const octal = (offset: number, length: number, value: number) => {
+      header.write((value.toString(8).padStart(length - 1, "0") + "\0").slice(-length), offset, length, "ascii");
+    };
+    octal(100, 8, 0o644); octal(108, 8, 0); octal(116, 8, 0);
+    octal(124, 12, entry.bytes.byteLength); octal(136, 12, 0);
+    header.fill(0x20, 148, 156); header[156] = 0;
+    header.write("ustar\0", 257, "ascii"); header.write("00", 263, "ascii");
+    let checksum = 0;
+    for (const byte of header) checksum += byte;
+    octal(148, 8, checksum);
+    parts.push(header, entry.bytes);
+    const padding = (TAR_BLOCK - (entry.bytes.byteLength % TAR_BLOCK)) % TAR_BLOCK;
+    if (padding) parts.push(Buffer.alloc(padding));
+  }
+  parts.push(Buffer.alloc(TAR_BLOCK * 2));
+  return gzipSync(Buffer.concat(parts), { level: 6 });
+}
+
+/** A package the importer must refuse: a real one from the writer, with its
+ *  `records.json` grown past the bound. It is built this way so the fixture does
+ *  not go through a writer that carries the same bound - once the export side
+ *  refuses an over-bound package, asking it to produce one would fail here
+ *  instead of exercising the importer. The manifest is left as the writer made it:
+ *  the importer stops on the entry size, before the inventory is checked. */
+function overBoundPackage(): Uint8Array {
+  const { bytes } = createResearchPackage({
+    source: { projectId: "p", title: "over" },
+    records: { sessions: [] },
+  });
+  const entries = tarEntries(gunzipSync(bytes));
+  const records = entries.find((entry) => entry.path === "records.json");
+  assert.ok(records, "the writer must emit records.json");
+  records.bytes = Buffer.from(`{"sessions":[{"blob":"${"a".repeat(METADATA_BOUND + 1)}"}]}`);
+  assert.ok(records.bytes.byteLength > METADATA_BOUND);
+  return tarArchive(entries);
 }
 
 async function objectDirectory(): Promise<string> {
@@ -40,9 +103,7 @@ test("a package whose records.json is over the bound answers 4xx, not 500", asyn
   // The reported case (#1539): a complete export with the full trajectory writes a
   // records.json the same build cannot read back. The streamed importer is the
   // reader the inspect/import routes use, and the refusal has to be a 4xx.
-  const records = { sessions: [{ blob: "a".repeat(METADATA_BOUND + 1) }] };
-  assert.ok(jsonByteLength(records) > METADATA_BOUND);
-  const { bytes } = createResearchPackage({ source: { projectId: "p", title: "over" }, records });
+  const bytes = overBoundPackage();
 
   const dir = await objectDirectory();
   try {
