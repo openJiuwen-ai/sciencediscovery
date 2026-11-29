@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import type { AddressInfo } from "node:net";
 import type { TestContext } from "node:test";
-import { RESEARCH_PACKAGE_MAX_BYTES, RESEARCH_PACKAGE_MAX_MAX_BYTES, createResearchPackage, importResearchPackage, estimateResearchPackageBytes, researchPackageArchiveBytes, sha256, type ResearchPackageExportProfile } from "@sciencediscovery/research-package";
+import { RESEARCH_PACKAGE_MAX_BYTES, RESEARCH_PACKAGE_MAX_MAX_BYTES, RESEARCH_PACKAGE_MAX_METADATA_BYTES, createResearchPackage, importResearchPackage, estimateResearchPackageBytes, researchPackageArchiveBytes, sha256, type ResearchPackageExportProfile } from "@sciencediscovery/research-package";
 import { createApiServer, closeApiServer } from "./http/index.js";
 import type { ApiServerDependencies } from "./http/index.js";
 import { ApiStatusError } from "./http/api-status-error.js";
@@ -1070,6 +1070,45 @@ test("an over-cap export is refused before it starts, and accepted once acknowle
   const beyond = await rawRequest(`${base}/exports`, { method: "POST", body: JSON.stringify({ ...body, allowOverCap: true }) });
   assert.equal(beyond.status, 413);
   assert.equal((await beyond.json() as { code: string }).code, "RESEARCH_PACKAGE_TOO_LARGE");
+});
+
+test("an export whose records.json would exceed the importer's metadata bound is refused before it starts", async (context) => {
+  // #1539: the archive cap is not the only bound a package has to satisfy. A tiny
+  // archive can still carry a records.json the importer refuses to read whole, so the
+  // preflight has to refuse on the metadata size — with a message naming both ways
+  // under it, not a bare 413.
+  const { rawRequest, project } = await fixture(context);
+  const target = await project();
+  const sessionId = target.firstSession.id;
+  const base = `/api/projects/${target.id}/research-package`;
+  const sized = (recordsBytes: number) => ({
+    revision: "sized", estimatedBytes: 1024, estimateKind: "uncompressed" as const,
+    files: [], omissions: [], maxBytes: RESEARCH_PACKAGE_MAX_BYTES, archiveBytes: 1024, recordsBytes,
+  });
+  // One mock for the whole case: mocking the same method twice made restoration put
+  // the first mock back, which then leaked a 65 MiB preview into every later test.
+  let sizedRecordsBytes = RESEARCH_PACKAGE_MAX_METADATA_BYTES + 1;
+  context.mock.method(ResearchExportPreviews.prototype, "get", async () => sized(sizedRecordsBytes));
+
+  const body = { level: "complete", sessionId, revision: "sized", includeFullTrajectory: true };
+  const responses = [
+    await rawRequest(`${base}/exports`, { method: "POST", body: JSON.stringify(body) }),
+    await rawRequest(`${base}?level=complete&sessionId=${sessionId}&includeFullTrajectory=1`),
+  ];
+  for (const response of responses) {
+    assert.equal(response.status, 413);
+    const refused = await response.json() as { code: string; error: string };
+    assert.equal(refused.code, "RESEARCH_PACKAGE_METADATA_TOO_LARGE");
+    assert.match(refused.error, /64\.0 MiB/u);
+    assert.match(refused.error, /full trajectory turned off/u);
+    assert.match(refused.error, /necessary export level/u);
+  }
+
+  // Control: exactly at the bound is allowed, so the refusal is the bound and not a
+  // blanket refusal of complete exports.
+  sizedRecordsBytes = RESEARCH_PACKAGE_MAX_METADATA_BYTES;
+  const accepted = await rawRequest(`${base}/exports`, { method: "POST", body: JSON.stringify(body) });
+  assert.equal(accepted.status, 202);
 });
 
 test("the streamed export is not refused when only the data volume is short", async (context) => {

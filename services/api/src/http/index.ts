@@ -29,7 +29,7 @@ import { filterEnabledMcpSources } from "@sciencediscovery/mcp-sources";
 import { explicitConnectorEnableTarget } from "../configuration/explicit-connector.js";
 import { handlePluginRequest } from "../plugins/http.js";
 import { researchPackagePlugin } from "@sciencediscovery/research-package/plugin";
-import { RESEARCH_PACKAGE_MAX_BYTES, RESEARCH_PACKAGE_MAX_MAX_BYTES, RESEARCH_PACKAGE_TOO_LARGE_CODE, RESEARCH_PACKAGE_TOO_LARGE_MESSAGE, createResearchPackageAsync, RESEARCH_PACKAGE_UNPACK_BUDGET_CODE, importResearchPackageStreamed, researchPackageUploadBytes, writeResearchPackage, type ImportedResearchPackage } from "@sciencediscovery/research-package";
+import { RESEARCH_PACKAGE_MAX_BYTES, RESEARCH_PACKAGE_MAX_MAX_BYTES, RESEARCH_PACKAGE_MAX_METADATA_BYTES, RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE, RESEARCH_PACKAGE_TOO_LARGE_CODE, RESEARCH_PACKAGE_TOO_LARGE_MESSAGE, createResearchPackageAsync, RESEARCH_PACKAGE_UNPACK_BUDGET_CODE, importResearchPackageStreamed, researchPackageMetadataTooLargeMessage, researchPackageUploadBytes, writeResearchPackage, type ImportedResearchPackage } from "@sciencediscovery/research-package";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createReadStream } from "node:fs";
 import { mkdir, mkdtemp, open, readFile, rm, stat, writeFile } from "node:fs/promises";
@@ -1612,6 +1612,12 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
               body.filePaths ? new Set(body.filePaths as string[]) : undefined,
               body.level === "complete" && body.includeFullTrajectory === true,
               body.level === "complete" && body.includeFullMemoryGraph === true);
+            // Refused before a byte is written: `records.json` over the importer's
+            // metadata bound makes a package this build cannot reopen, and no cap
+            // acknowledgement can make it readable (#1539).
+            if ((sized.recordsBytes ?? 0) > RESEARCH_PACKAGE_MAX_METADATA_BYTES)
+              return sendError(response, 413, researchPackageMetadataTooLargeMessage(sized.recordsBytes ?? 0),
+                RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE);
             if ((sized.archiveBytes ?? 0) > sizeCap)
               return sendError(response, 413, RESEARCH_PACKAGE_TOO_LARGE_MESSAGE, "RESEARCH_PACKAGE_TOO_LARGE");
             try {
@@ -1726,6 +1732,12 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           try {
             sized = await previewResearchPackage(projectId, sessionId, level, selectedFiles,
               includeFullTrajectory, includeFullMemoryGraph);
+            // Refused before a byte is written: `records.json` over the importer's
+            // metadata bound makes a package this build cannot reopen, and no cap
+            // acknowledgement can make it readable (#1539).
+            if ((sized.recordsBytes ?? 0) > RESEARCH_PACKAGE_MAX_METADATA_BYTES)
+              return sendError(response, 413, researchPackageMetadataTooLargeMessage(sized.recordsBytes ?? 0),
+                RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE);
             if ((sized.archiveBytes ?? 0) > sizeCap)
               return sendError(response, 413, RESEARCH_PACKAGE_TOO_LARGE_MESSAGE, "RESEARCH_PACKAGE_TOO_LARGE");
             // The archive streams straight into the response: with the 5 GiB default the old
@@ -5272,6 +5284,10 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       }
       else if (code === RESEARCH_PACKAGE_TOO_LARGE_CODE || message === RESEARCH_PACKAGE_TOO_LARGE_MESSAGE)
         sendError(response, 413, RESEARCH_PACKAGE_TOO_LARGE_MESSAGE, RESEARCH_PACKAGE_TOO_LARGE_CODE);
+      else if (code === RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE)
+        // The message already names the bound and both ways under it, so it is
+        // passed through rather than replaced with a generic sentence.
+        sendError(response, 413, message, RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE);
       else if (packageRefusal !== undefined)
         sendError(response, packageRefusal.status, packageRefusal.message, packageRefusal.code);
       else if (code === "CONFLICT") sendError(response, 409, message);
