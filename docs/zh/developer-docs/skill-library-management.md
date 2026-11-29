@@ -187,6 +187,8 @@ POST      /api/skill-library-proposals/:id/reject
 POST      /api/skill-library-proposals/publish
 ```
 
+版本包路由是只读的：包只根据该不可变版本中记录的 hash 解析，绝不使用调用方输入。路由拒绝路径遍历，单个返回文件的大小上限为 `SKILL_LIMITS.runtimeTextBytes`；后续版本删除某个 Skill 后，旧版本中的该 Skill 仍可读取。创建了新版本时发布接口返回 `201`，当所有请求的 proposal 都已发布时返回 `200`。
+
 精确 request/response 类型以 schema 和 route handler 为准。
 
 ## 10. 修改这块代码时
