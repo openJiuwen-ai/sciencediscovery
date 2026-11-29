@@ -160,3 +160,47 @@ test("keeps the add form collapsed and preserves correction state on failed save
   assert.match(styles, /\.proxy-url-info-trigger \{[^}]*border: 0;/);
   assert.match(styles, /\.proxy-url-tooltip \{ position: fixed;[^}]*z-index: 30;/);
 });
+
+test("renders the disclosure sections from the lifted state instead of collapsing them", () => {
+  const render = (sectionState?: { advanced: boolean; modules: boolean }) => renderToStaticMarkup(createElement(ProxySettingsEditor, {
+    mcpPolicies: {},
+    mcpServers: [{ id: "biomed", label: "biomed · arXiv, PubMed" }],
+    onCreate: async () => undefined,
+    onDefaultPolicyChange: async () => undefined,
+    onDelete: async () => undefined,
+    onMcpPolicyChange: async () => undefined,
+    onUpdate: async () => undefined,
+    onWebProxyPolicyChange: () => undefined,
+    onSectionStateChange: () => undefined,
+    ...(sectionState ? { sectionState } : {}),
+    settings,
+    webProxyPolicy: "inherit",
+  }));
+
+  // First open stays collapsed, so the lifted default must not open anything.
+  const collapsed = render({ advanced: false, modules: false });
+  assert.equal(collapsed.match(/<details[^>]*\bopen\b/g)?.length ?? 0, 0);
+  assert.match(collapsed, /Advanced: saved proxies/);
+  assert.match(collapsed, /Module proxy policies/);
+
+  // After a save remounts the editor, the dialog hands the user's open state
+  // back, so the advanced section keeps showing the persisted server card.
+  const expanded = render({ advanced: true, modules: true });
+  assert.equal(expanded.match(/<details[^>]*\bopen\b/g)?.length ?? 0, 2);
+  assert.match(expanded, /<code class="proxy-server-url">http:\/\/\*\*\*:\*\*\*@proxy\.example\.test:8080\/<\/code>/);
+});
+
+test("the dialog owns the disclosure state while both remount paths stay in place", () => {
+  const app = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
+  const editor = readFileSync(new URL("../src/ProxySettingsEditor.tsx", import.meta.url), "utf8");
+
+  assert.match(app, /const \[proxySectionState, setProxySectionState\] = useState<ProxySectionState>\(\{ advanced: false, modules: false \}\)/);
+  assert.match(app, /sectionState=\{proxySectionState\}\s+onSectionStateChange=\{setProxySectionState\}/);
+  // clearSystemSettingsDrafts() and saveProxyDraft() both bump the revision to
+  // close the editor-local form; neither may be dropped for the disclosure fix.
+  assert.equal(app.match(/setProxyEditorRevision\(value => value \+ 1\)/g)?.length, 2);
+  assert.match(editor, /const sections = sectionState \?\? localSections;/);
+  assert.match(editor, /<details open=\{sections\.advanced\} onToggle=/);
+  assert.match(editor, /<details open=\{sections\.modules\} onToggle=/);
+  assert.match(editor, /onSectionStateChange\?\.\(next\)/);
+});

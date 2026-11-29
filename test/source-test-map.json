@@ -32,6 +32,18 @@
       ]
     },
     {
+      "source": "apps/web/src/ProxySettingsEditor.tsx",
+      "risk": "P1",
+      "owner": "web",
+      "tests": [
+        {
+          "source": "apps/web/tests/ProxySettingsEditor.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "apps/web/src/McpInspector.tsx",
       "risk": "P1",
       "owner": "web",
