@@ -24,7 +24,7 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import type { TestContext } from "node:test";
 import { createApiServer, closeApiServer } from "./index.js";
-import { researchPackageRefusal, RESEARCH_PACKAGE_INVALID_CODE, RESEARCH_PACKAGE_TRUNCATED_CODE } from "./research-package-refusal.js";
+import { RESEARCH_PACKAGE_INVALID_CODE, RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE, RESEARCH_PACKAGE_TRUNCATED_CODE, researchPackageRefusal } from "./research-package-refusal.js";
 import { offlineMcpTransport } from "../mcp/offline-transport.fixture.js";
 import type { ServerConfig } from "../bootstrap/config.js";
 
@@ -75,6 +75,9 @@ test("a package the parser refused answers 400 with the parser's own reason", ()
 
   const metadata = refusalOf("Research package metadata entry is too large");
   assert.equal(metadata?.status, 413);
+  // One condition, one code: over the metadata bound is not over the archive cap,
+  // and the two remedies differ (#1539 review).
+  assert.equal(metadata?.code, RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE);
   assert.match(metadata?.message ?? "", /metadata/u);
 });
 
