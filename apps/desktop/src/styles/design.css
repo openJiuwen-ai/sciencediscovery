@@ -4012,6 +4012,24 @@ body.is-resizing {
   color: var(--danger);
 }
 
+/* A failed connection has to be distinguishable at a glance from a pass, and
+   this surface draws no marker of its own. It is prefixed on the message itself
+   rather than on the banner, so the `✕` and the sentence share a line. Scoped to
+   the settings modal: the same .test-result is drawn by the first-run wizard,
+   which already prefixes `✗` (wizard.css) — a shared rule would print both. */
+.settings-modal .model-form .test-result.is-fail > div::before {
+  content: "✕ ";
+}
+
+/* The API's own sentence, under the category line it belongs to: readable, but
+   quieter than the line the reader acts on. */
+.settings-modal .model-form .test-result .test-result-detail {
+  display: block;
+  margin-top: 2px;
+  color: var(--text-hint);
+  font-size: 11px;
+}
+
 .settings-modal .model-form .form-actions {
   align-items: center;
   margin-top: 18px;

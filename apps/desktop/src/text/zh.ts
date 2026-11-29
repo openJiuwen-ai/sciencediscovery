@@ -1128,7 +1128,8 @@ export const ZH = {
     basicCheckNotice: "仅基础检查：不验证完整会话执行路径、思考或工具调用。",
     missingKey: "请先填写 API key。",
     missingModel: "请先选择或填写模型名。",
-    /** Fallbacks for a connectivity failure whose message came back empty. */
+    /** The line the reader acts on once a connectivity failure is classified: the
+     *  category sentence leads, the API's own sentence stays visible as the detail. */
     testCategories: {
       authorization: "密钥被拒绝，请确认这串 Key 与所选服务商匹配。",
       invalid_response: "地址有响应，但返回内容不是模型接口的格式，多半是基础 URL 选错了。",

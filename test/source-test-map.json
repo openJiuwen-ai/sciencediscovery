@@ -4210,6 +4210,18 @@
           "source": "apps/desktop/tests/browser-signin.test.ts"
         }
       ]
+    },
+    {
+      "source": "apps/desktop/src/views/model-test-failure.ts",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/model-test-failure.test.ts",
+          "layer": "ut",
+          "complexity": "C1"
+        }
+      ]
     }
   ]
 }

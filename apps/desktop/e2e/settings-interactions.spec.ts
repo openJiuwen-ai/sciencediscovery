@@ -1192,7 +1192,7 @@ test.describe("技能", () => {
 });
 
 test.describe("模型", () => {
-  test("a failed probe prints the endpoint's own reason", async ({ page }) => {
+  test("a failed probe says what to fix and keeps the endpoint's own reason", async ({ page }) => {
     await installMockApi(page, {
       modelTest: { category: "authorization", message: "invalid api key", ok: false },
       models: MODELS,
@@ -1200,7 +1200,53 @@ test.describe("模型", () => {
     const dialog = await openSettings(page, "模型");
 
     await dialog.getByRole("button", { name: "测试连接" }).click();
-    await expect(dialog.locator(".model-row-probe")).toContainText("✕ invalid api key");
+    // The category decides the sentence — a zh-CN reader gets the action, not
+    // the API's English diagnosis — and the diagnosis follows it, still visible.
+    await expect(dialog.locator(".model-row-probe")).toContainText("✕ 密钥被拒绝，请确认这串 Key 与所选服务商匹配。");
+    await expect(dialog.locator(".model-row-probe")).toContainText("· invalid api key");
+  });
+
+  test("an unreachable address is explained in Chinese with the API's sentence under it", async ({ page }) => {
+    await installMockApi(page, {
+      modelTest: {
+        category: "network",
+        message: "Could not connect to model provider; support is unknown",
+        ok: false,
+      },
+      models: MODELS,
+    });
+    const dialog = await openSettings(page, "模型");
+    await dialog.getByRole("button", { name: "添加模型" }).click();
+    const modal = page.getByRole("dialog", { name: "添加模型" });
+    await modal.getByLabel("基础URL").fill("http://127.0.0.1:9/v1");
+    await modal.getByLabel("API key").fill("sk-anything");
+    await modal.getByPlaceholder("例如 deepseek-chat").fill("probe-model");
+    await modal.getByRole("button", { name: "测试连接" }).click();
+
+    // The sentence the reader acts on names the field and the action; the API's
+    // diagnosis stays visible underneath for anyone reading it with support.
+    await expect(modal.locator(".test-result")).toContainText("连不上这个地址，请检查网络或自定义地址是否可达。");
+    await expect(modal.locator(".test-result-detail")).toHaveText(
+      "Could not connect to model provider; support is unknown",
+    );
+  });
+
+  test("a category this client does not know keeps the API's own sentence", async ({ page }) => {
+    await installMockApi(page, {
+      modelTest: { category: "some_new_category", message: "The gateway answered in an unknown dialect", ok: false },
+      models: MODELS,
+    });
+    const dialog = await openSettings(page, "模型");
+    await dialog.getByRole("button", { name: "添加模型" }).click();
+    const modal = page.getByRole("dialog", { name: "添加模型" });
+    await modal.getByLabel("基础URL").fill("https://gateway.example/v1");
+    await modal.getByLabel("API key").fill("sk-anything");
+    await modal.getByPlaceholder("例如 deepseek-chat").fill("probe-model");
+    await modal.getByRole("button", { name: "测试连接" }).click();
+
+    await expect(modal.locator(".test-result")).toContainText("The gateway answered in an unknown dialect");
+    // Nothing to add under it when the API sentence is the only one there is.
+    await expect(modal.locator(".test-result-detail")).toHaveCount(0);
   });
 
   test("the add form creates the provider, its model and the default in one chain", async ({ page }) => {
@@ -1364,9 +1410,19 @@ test.describe("模型", () => {
     await modal.getByRole("button", { name: "保存", exact: true }).click();
 
     await expect(modal).toBeVisible();
-    // The form prints the provider's message as it came; it only adds the
-    // category fallback when the message is empty.
-    await expect(modal.locator(".test-result")).toHaveText("key rejected");
+    // The form states the category in the reader's language first and keeps the
+    // provider's own sentence under it: the category alone would lose which of
+    // the several causes behind `authorization` this was.
+    await expect(modal.locator(".test-result")).toContainText("密钥被拒绝，请确认这串 Key 与所选服务商匹配。");
+    await expect(modal.locator(".test-result-detail")).toHaveText("key rejected");
+    // The marker is scoped to this surface: the first-run wizard draws its own
+    // `✗`, and a shared rule would print both there. It is drawn on the message
+    // line, so the `✕` and the sentence share a line.
+    expect(
+      await modal
+        .locator(".test-result.is-fail > div")
+        .evaluate((node) => getComputedStyle(node, "::before").content),
+    ).toBe('"✕ "');
     expect(mock.calls.some((call) => call.method === "PUT" && call.path === "/api/settings")).toBe(false);
   });
 
