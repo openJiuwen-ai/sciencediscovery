@@ -1193,6 +1193,18 @@
       ]
     },
     {
+      "source": "packages/runtime-core/src/preamble.ts",
+      "risk": "P2",
+      "owner": "runtime-core",
+      "tests": [
+        {
+          "source": "packages/runtime-core/src/preamble.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "packages/runtime-core/src/runtime.ts",
       "risk": "P2",
       "owner": "runtime-core",
