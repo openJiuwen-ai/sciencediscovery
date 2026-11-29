@@ -17,7 +17,10 @@ import { resolve } from "node:path";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import { createResearchPackage, importResearchPackageStreamed, jsonByteLength } from "@sciencediscovery/research-package";
-import { researchPackageRefusal } from "./http/research-package-refusal.js";
+import {
+  RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE,
+  researchPackageRefusal,
+} from "./http/research-package-refusal.js";
 
 const IMPORT_PATH = "/api/projects/p/research-package/import";
 /** The importer's own 64 MiB metadata bound. Spelled here rather than imported so
@@ -55,7 +58,9 @@ test("a package whose records.json is over the bound answers 4xx, not 500", asyn
     const refusal = researchPackageRefusal(caught, IMPORT_PATH);
     assert.ok(refusal, "the refusal must be classified, or the route answers 500");
     assert.equal(refusal.status, 413);
-    assert.equal(refusal.code, "RESEARCH_PACKAGE_TOO_LARGE");
+    // Pinned through the constant, so the import side follows #1579's rename to
+    // `RESEARCH_PACKAGE_METADATA_TOO_LARGE` instead of breaking on it.
+    assert.equal(refusal.code, RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE);
     assert.ok(refusal.status < 500, "an unimportable input is the caller's, not the server's");
   } finally {
     await rm(dir, { force: true, recursive: true });
