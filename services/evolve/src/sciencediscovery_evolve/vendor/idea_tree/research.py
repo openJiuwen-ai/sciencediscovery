@@ -345,7 +345,9 @@ class IdeaTreeEngine:
     MAX_RETRY_AFTER_SECONDS = 60.0
     # How often a queued pause/end is re-checked while a model call is in flight.
     # A stop therefore settles within about this long instead of after the whole
-    # response; clients report it as the wait bound (#1625).
+    # response; clients report it as the wait bound (#1625). This is the single
+    # source of truth: `IDEA_RESEARCH_STOP_POLL_MS` in packages/schema is only the
+    # fallback for an older server and must be changed with this number.
     STOP_POLL_SECONDS = 0.25
     # Poll interval while waiting out a retry, so a pause/end lands promptly.
     RETRY_POLL_SECONDS = STOP_POLL_SECONDS
