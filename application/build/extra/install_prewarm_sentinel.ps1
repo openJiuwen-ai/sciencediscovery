@@ -32,45 +32,45 @@ $firedMarker = Join-Path $markerDir "fired.txt"
 #    .onVerifyInstDir fires on every directory-page change (the initial
 #    default included); the sentinel's wait overlaps the user's page
 #    navigation. Silent installs write the marker on the first callback.
-$deadline = [DateTime]::UtcNow.AddSeconds(60)
+#
+#    [W34R] LATEST-WINS RE-READ: the 15th package's interactive install
+#    showed .onVerifyInstDir firing FIRST with the DEFAULT location (sd-
+#    sentinel\dir.txt existed at 9:09:55, before the user had even seen
+#    the directory page), then re-writing it with the user's chosen path
+#    at 9:10:02. The first-sh wins design sentry-locked the sentinel onto
+#    the default path for its whole 180s probe window - the main exe never
+#    appeared there, fired.txt never appeared, and the sentinel died at
+#    timeout. The fix folds the dir wait INTO the probe loop and re-reads
+#    the marker on every tick: whichever content is newest when the exe
+#    shows up is the one that fires. (installer.nsh's customInit now also
+#    deletes stale markers from a PREVIOUS install before launching the
+#    sentinel; this loop handles re-writes from THIS install.)
+$deadline = [DateTime]::UtcNow.AddSeconds(240)
+$exe = $null
 $dir = $null
 while ([DateTime]::UtcNow -lt $deadline) {
   if (Test-Path -LiteralPath $dirMarker) {
-    $dir = (Get-Content -LiteralPath $dirMarker -Raw).Trim()
-    if ($dir) { break }
-  }
-  Start-Sleep -Milliseconds 500
-}
-if (-not $dir) { exit 0 }
-
-# Both landing spots for the main exe, per instFilesPre's append rule:
-#   $dir\ScienceDiscovery.exe                      (dir already has APP_FILENAME)
-#   $dir\ScienceDiscovery\ScienceDiscovery.exe     (append fires)
-$exeCandidates = @(
-  (Join-Path $dir "ScienceDiscovery.exe"),
-  (Join-Path $dir "ScienceDiscovery\ScienceDiscovery.exe")
-)
-
-# 2. Poll (up to 180s) for the main exe to be fully written: an exclusive
-#    read open succeeds only when the writer (NSIS's File instruction) has
-#    closed its handle. Size gate: an Electron main exe is ~100+ MB; a torn
-#    or placeholder file must not be executed. The exclusive open itself
-#    already rejects a half-written image; the size check is belt and
-#    braces.
-$deadline = [DateTime]::UtcNow.AddSeconds(180)
-$exe = $null
-while ([DateTime]::UtcNow -lt $deadline) {
-  foreach ($candidate in $exeCandidates) {
-    try {
-      $stream = [IO.File]::Open($candidate, "Open", "Read", "None")
-      $length = $stream.Length
-      $stream.Close()
-      if ($length -gt 100MB) { $exe = $candidate; break }
-    } catch {
-      # Not yet created, or still being written (sharing violation).
+    $candidateDir = (Get-Content -LiteralPath $dirMarker -Raw).Trim()
+    if ($candidateDir) {
+      $dir = $candidateDir
+      # Both landing spots for the main exe, per instFilesPre's append rule:
+      #   $dir\ScienceDiscovery.exe                      (dir already has APP_FILENAME)
+      #   $dir\ScienceDiscovery\ScienceDiscovery.exe     (append fires)
+      foreach ($candidate in @(
+          (Join-Path $dir "ScienceDiscovery.exe"),
+          (Join-Path $dir "ScienceDiscovery\ScienceDiscovery.exe"))) {
+        try {
+          $stream = [IO.File]::Open($candidate, "Open", "Read", "None")
+          $length = $stream.Length
+          $stream.Close()
+          if ($length -gt 100MB) { $exe = $candidate; break }
+        } catch {
+          # Not yet created, or still being written (sharing violation).
+        }
+      }
+      if ($exe) { break }
     }
   }
-  if ($exe) { break }
   Start-Sleep -Milliseconds 500
 }
 if (-not $exe) { exit 0 }
