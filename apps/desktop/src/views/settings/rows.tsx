@@ -104,7 +104,7 @@ function HintAffordance({ hint, title }: { hint: string; title: string }) {
       <button
         aria-describedby={open ? id : undefined}
         aria-expanded={open}
-        aria-label={`${title} !`}
+        aria-label={TEXT.settings.hintAffordance(title)}
         className="row-hint-affordance"
         onBlur={() => setOpen(false)}
         onClick={() => setOpen(true)}

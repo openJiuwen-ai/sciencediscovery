@@ -1177,6 +1177,10 @@ export const ZH = {
 
   settings: {
     close: "关闭设置",
+    /** The "!" beside a row's label. Its name says what pressing it does: the
+     *  glyph alone reads as punctuation, and "研究模板 !" tells a screen-reade
+     *  user nothing about what the button is for. */
+    hintAffordance: (title: string) => `显示“${title}”的说明`,
     /** 设置 › 通用: preferences that belong to this browser rather than to the
      *  service. */
     general: {
