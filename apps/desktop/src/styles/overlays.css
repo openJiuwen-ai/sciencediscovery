@@ -527,7 +527,11 @@
   justify-content: center;
   line-height: 1;
   padding: 0;
+  position: relative;
   width: 15px;
+  /* Above the text's strip, which now covers the mark's own 15px: the mark
+     keeps its hover colour, its pointer cursor and its own clicks. */
+  z-index: 31;
 }
 .settings-row .row-hint-affordance:hover,
 .settings-row .row-hint-affordance:focus-visible {
@@ -544,19 +548,24 @@
   top: auto;
 }
 /* The pointer has to be able to travel from the mark onto the open text - to
-   read it, select a URL out of it, copy it - so the 6px gap between them is
-   part of the text's own hover area. The strip spans the text's width and runs
-   past its border on both sides, overlapping the mark: a strip that merely met
-   the button left a rounded corner where a pointer leaving the round mark at an
-   angle was over neither the mark nor the text, and the text closed on it
-   (#1646 review: WCAG 2.2 SC 1.4.13 wants hover content hoverable). */
+   read it, select a URL out of it, copy it - so the mark, the 6px gap and the
+   text are one hover region. The strip hangs off the text, spans its width and
+   reaches back across the whole 15px mark on the mark's own side only: a strip
+   that merely met the button left an uncovered band beside the mark, where a
+   pointer leaving the round button diagonally was over neither, and one that
+   ran past the text's far side covered the row below it (#1646 review:
+   WCAG 2.2 SC 1.4.13 wants hover content hoverable). */
 .settings-row .row-hint-text::before {
   content: "";
-  bottom: -10px;
-  left: 0;
+  bottom: 0;
+  left: -2px;
   position: absolute;
   right: 0;
-  top: -10px;
+  top: -23px;
+}
+.settings-row .row-hint-text.is-above::before {
+  bottom: -23px;
+  top: 0;
 }
 .settings-row .row-hint-text {
   background: var(--surface);
