@@ -69,7 +69,7 @@ node .ci/mocked-report.mjs <output>/plan/plan.json <output>/workers <output>/com
 
 `Account for real cases` is the display name of `real-report`, not another
 test. It checks the real worker union against the parent plan. Mocked workers
-are reconciled inside `merge-gate`, and again by `real-plan` before paid calls.
+are reconciled inside `merge-gate`; `real-plan` does not wait for them.
 Do not treat results from different SHAs, backends or partial attempts as one
 passing suite. Report the backend, case totals and supplemental check totals
 separately.
@@ -102,8 +102,8 @@ case assertions intact. Report elapsed stage time separately from summed
 runner time, and do not confuse either with provider billing.
 
 Check the actual workflow `needs`: UT, ST and mocked planning follow L1;
-mocked workers follow planning; real planning waits for UT, ST and mocked
-workers. Coverage only consumes UT/ST coverage. Binary and Docker jobs follow
+mocked workers follow planning; L3 real planning follows `policy` and L1 and
+does not wait for UT, ST or mocked workers. Coverage only consumes UT/ST coverage. Binary and Docker jobs follow
 L1 on `merge`, `daily` and `release`, and are skipped on `pr`.
 
 The workflow supports `workflow_dispatch`. For an authorized ref in the
