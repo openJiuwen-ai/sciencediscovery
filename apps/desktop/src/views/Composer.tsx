@@ -1372,9 +1372,13 @@ export function Composer({
           closed and the field changed, but nothing said that sending is the
           next step. An Idea Tree token is a different command with its own
           promise, so only the evolve command gets this instruction. */}
-      {command === undefined || !isEvolveCommand(command) ? null : <p className="composer-seeded-hint" role="status">
-        {TEXT.composer.seededHint}
-      </p>}
+      {/* Always mounted, even when empty: a live region only announces if it
+          existed before its content arrived (#1612 review). Filled only when
+          the composer can actually send — on a read-only, blocked or
+          model-less composer "press send" would be a second no-op. */}
+      <p className="composer-seeded-hint" role="status">
+        {command !== undefined && isEvolveCommand(command) && canSend ? TEXT.composer.seededHint : ""}
+      </p>
       <div className="composer-footer">
         <button
           aria-label={TEXT.composer.uploadFile}

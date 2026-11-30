@@ -128,6 +128,8 @@
 /* The next step after the setup dialog filled its command in. It sits between
    the input and the footer because it is about that input: the design is not
    running yet, and sending is what starts it. */
+.composer-seeded-hint:empty { display: none; }
+
 .composer-seeded-hint {
   margin: 0;
   padding: 0 20px 8px;
