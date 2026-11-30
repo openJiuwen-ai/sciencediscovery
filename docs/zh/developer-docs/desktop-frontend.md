@@ -1,6 +1,6 @@
 # 前端：`apps/desktop`
 
-`apps/desktop` 是同一 workspace 内的第二个 React 工作台，按 v0.1 设计稿实现，目标是替换 `apps/web`，也是 Electron 外壳加载的前端。在 `SCIENCE_AGENT_WEB_DIR` 改指之前，根路径仍由 `apps/web` 提供；两个前端共用同一个控制 API 和同一个 token key，因此切换时不需要二次登录。
+`apps/desktop` 是同一 workspace 内的第二个 React 工作台，按 v0.1 设计稿实现，目标是替换 `apps/web`，也是 Electron 外壳加载的前端，并且是 API 默认在根路径提供的前端（`SCIENCE_AGENT_WEB_DIR` 默认 `apps/desktop/dist`）。`apps/web` 仍然保留，改指 `apps/web/dist` 即可切回旧界面；两个前端共用同一个控制 API 和同一个 token key，因此切换时不需要二次登录。
 
 ## 1. 技术栈与和 `apps/web` 的关系
 
@@ -210,7 +210,7 @@ pnpm --filter @sciencediscovery/desktop exec vite preview   # 构建产物跑在
 
 `localStorage` 按 origin 隔离，所以 token 每个前端都要注入一次：首次打开 `http://127.0.0.1:5174/#token=<token>`。token key 与 `apps/web` 共用，同 origin 下不需要重复注入。
 
-要让这个应用占用根路径而不使用内置路径，用 `SCIENCE_AGENT_WEB_DIR=apps/desktop/dist` 重启即可；静态目录在启动时读取。
+这个应用已经是根路径的默认前端（`SCIENCE_AGENT_WEB_DIR` 默认 `apps/desktop/dist`）。静态目录在启动时读取，所以换用另一个前端要重启服务。
 
 测试覆盖传输层（bearer header、401 归类、SSE 分帧，包括注释帧和拆分 chunk）、reducer（思考与正文折叠、snapshot 与 delta、截断 snapshot、终态封口、各类计数、权限请求与答复、工具 trace，以及折叠行「用时」所依据的那两个时间——记下之后不会被后来的快照挪动）、重放层（把一份日志折成收口状态、重建的三种锚点，以及哪些 run 值得留——空日志不值得，回答之前就失败的 run 保留状态条但不隐藏已存储消息）、transcript 合并本身（重放的 run 就地顶替自己那条回答、没有重放的 run 保留持久化回答、没有回答的 run 跟在开启它的消息之后、重放里没被答复的授权渲染为不可点、直播中的 run 排在最后、刚发出的消息先立刻画出自己、run 的占位行则等到那一拍之后、唤醒通知不画卡片但那次 run 仍锚在它发生的位置）、折叠本身（运行时写「正在思考」、结束写「用时 …」、只有模型真的在工作时那一行才转圆环而排队和结束时都不转、没有跨度时退回状态词、思考与工具调用在折叠内、未答复的授权或正在运行的工具调用那句话在折叠外）、工具卡的两个纯函数层（主字段按名字而不是按位置选取、单个参数显示为裸值而不是 JSON、带标记的结果拆成多节且标记前的文字留作残余节、调用失败时残余节标注为 Error、Runner 占位符被丢弃而不是当成数据显示）、工作区文件树（每段一层、同名目录不在同一父级下重复、目录排在文件前并按名字排序、目录的计数递归到底、空段与多余的斜杠被丢掉）、面板宽度的换算（拖拽方向、上下界、窗口窄到装不下两列、以及给 transcript 留出最小宽度的天花板）、页签放置规则、启动判断（空目录、已有默认不被改写、默认指向已删除 profile 时被替换）、侧栏的最近排序、启动时恢复哪个 Session（最近使用的那一个；已经有 Session 打开时不替换）、分子结构的格式判断（后缀、媒体类型、嗅探三者的优先级与 `.cif` 的两种解析器）、现在的设置界面（三个分组下的五个页面、「通用」只有语言选择、白名单输入框按条目解析——换行与逗号都算分隔、空行丢弃、网络与远程页不再拥有的词汇——允许内网与回环地址、出站路由、Runner 的「测试连接」、添加模型表单字段下没有说明且三个按钮按「测试、保存、取消」排列——调用方自带退路时没有取消、输入区只有模型 pill 与回形针而中间没有「会话配置」）、执行机器的取值换算（两种主机密钥失败、目的地址、可达性、可用性、本机不出现在机器卡片里、可用名单与勾选）、机器资源的呈现（机器没报的读数写成未知、磁盘在固定可用空间下限转警告色、NPU 卡不能新增但可以移除）、语言 store（默认中文，除非用户选过别的；一次切换会覆盖 `TEXT` 的每个顶级分节，包括其中的函数；订阅者在真正变化时只触发一次，无变化时一次都不触发；「通用」同时提供两种语言并选中正在生效的那个），以及输入区的模型 pill 与回形针。
 
@@ -273,6 +273,6 @@ npm --prefix .e2e run test:mocked -- journey-desktop-configuration.spec.ts
 
 ## 相关文档
 
-- [Web 前端](web-frontend.md) — 当前根路径前端
+- [Web 前端](web-frontend.md) — 旧浏览器界面，仅在 `SCIENCE_AGENT_WEB_DIR=apps/web/dist` 时提供
 - [控制面](control-plane.md) — 路由及其契约
 - [配置参考](../reference/configuration.md) — `SCIENCE_AGENT_WEB_DIR` 与 `SCIENCE_AGENT_AUTH_TOKEN`

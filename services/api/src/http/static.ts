@@ -19,7 +19,7 @@ import { extname, isAbsolute, relative, resolve, sep } from "node:path";
 import { send, sendError } from "./response.js";
 import { decodePathParam } from "./path-params.js";
 
-const FALLBACK_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ScienceDiscovery</title></head><body><main><h1>ScienceDiscovery API is running</h1><p>Build the web package with <code>pnpm build</code> to load the browser UI.</p><p><a href="/health">Health check</a></p></main></body></html>`;
+const FALLBACK_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ScienceDiscovery</title></head><body><main><h1>ScienceDiscovery API is running</h1><p>Build the front end with <code>pnpm build</code> to load the workbench.</p><p><a href="/health">Health check</a></p></main></body></html>`;
 
 const MIME_TYPES: Record<string, string> = {
   ".css": "text/css; charset=utf-8",

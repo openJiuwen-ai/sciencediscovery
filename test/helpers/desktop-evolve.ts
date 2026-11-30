@@ -16,9 +16,9 @@
  * The desktop (new UI) entry inside the shared real E2E catalog.
  *
  * `apps/desktop` is a second front end over the same control API and the same
- * token key, but it is not what the stack serves at `/`: the API's static
- * directory is still `apps/web/dist`. So a shared spec that wants to drive the
- * desktop has to bring its own entry — the Vite dev server, with `/api` and
+ * token key. It is the API's default static directory (`apps/desktop/dist`),
+ * but a spec that runs the stack from a checkout where that build is stale or
+ * absent still brings its own entry — the Vite dev server, with `/api` and
  * `/health` proxied to the stack under test. That is what this module starts.
  *
  * The harness owns every record it creates. A Project, its Session and the
