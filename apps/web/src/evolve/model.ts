@@ -110,6 +110,22 @@ export interface EvolveRunView {
   tokens: number;
 }
 
+/** The five things that can have happened to a candidate. One classification,
+ *  read off the structured fields only — `accepted`, `category`, `valid` — so
+ *  that every surface that names an outcome names the same one, and names it
+ *  in the reader's own language. Matching the engine's `error` prose instead is
+ *  how the table ended up printing an English sentence beside a localized row. */
+export type EvolveVerdict = "accepted" | "cancelled" | "failed" | "rejected" | "violated";
+
+export function verdictOf(candidate: EvolveCandidateView): EvolveVerdict {
+  if (candidate.accepted) return "accepted";
+  // Before `valid`: a cancelled candidate is invalid too, and "did not run" is
+  // the wrong story for one the search never got to measure.
+  if (candidate.category === "cancelled") return "cancelled";
+  if (!candidate.valid) return candidate.category === "constraint-violated" ? "violated" : "failed";
+  return candidate.category === "constraint-violated" ? "violated" : "rejected";
+}
+
 export function emptyRunView(): EvolveRunView {
   return {
     baselineScore: null,

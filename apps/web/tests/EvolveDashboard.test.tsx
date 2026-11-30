@@ -34,10 +34,10 @@ import type { EvolveGoal } from "@sciencediscovery/schema";
 import { formatDuration } from "../src/evolve/BudgetBar.js";
 import { EvolveRunCard } from "../src/evolve/EvolveRunCard.js";
 import { LocaleProvider } from "../src/i18n/LocaleProvider.js";
-import { CandidateStream, verdictOf } from "../src/evolve/CandidateStream.js";
+import { CandidateStream } from "../src/evolve/CandidateStream.js";
 import { collectSeries } from "../src/evolve/ScoreChart.js";
 import { collapseContext, diffLines } from "../src/evolve/text-diff.js";
-import { emptyRunView, type EvolveCandidateView, type EvolveRunView } from "../src/evolve/model.js";
+import { emptyRunView, verdictOf, type EvolveCandidateView, type EvolveRunView } from "../src/evolve/model.js";
 
 function candidate(overrides: Partial<EvolveCandidateView> = {}): EvolveCandidateView {
   return {
