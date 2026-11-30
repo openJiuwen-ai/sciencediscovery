@@ -25,6 +25,7 @@ import { installApiTestModelCatalog } from "../model-catalog.fixture.js";
 import { SessionStore } from "../store.js";
 import {
   appendToolProgress,
+  artifactDeclarationBindingOptions,
   publishResolvedPermissions,
   publishRunEvent,
   buildCompletedToolTrace,
@@ -92,6 +93,39 @@ test("an id that merely contains #v mid-string is not split", () => {
   assert.deepEqual(
     splitArtifactVersionSuffix("name#v1/segment"),
     { id: "name#v1/segment", version: undefined },
+  );
+});
+
+// #1660: `declare_artifact` advertises `force_new_version` for a single path as
+// well as for an explicit revision, but the run binding forwarded it only when
+// an artifact_id was present. A path-only declaration could therefore never
+// override the store's unchanged-bytes no-op, which made the documented opt-out
+// a silent no-op itself.
+test("a path-only declaration forwards force_new_version to the recorder", () => {
+  assert.deepEqual(
+    artifactDeclarationBindingOptions({ forceNewVersion: true }, "run-1"),
+    { forceNewVersion: true },
+    "the path-only opt-out reaches the recorder without an artifact id",
+  );
+  // Without the flag nothing changes: the no-op stays the default.
+  assert.deepEqual(artifactDeclarationBindingOptions({}, "run-1"), {});
+  // An explicit revision keeps its identity, publication id and CAS base.
+  assert.deepEqual(
+    artifactDeclarationBindingOptions(
+      { artifactId: "artifact-1", baseVersionId: "version-1", forceNewVersion: true, toolCallId: "call-1" },
+      "run-1",
+    ),
+    {
+      artifactId: "artifact-1",
+      baseVersionId: "version-1",
+      forceNewVersion: true,
+      publicationId: "run-1:call-1",
+    },
+  );
+  // A path-only declaration never gets a publication id (nothing to dedupe).
+  assert.deepEqual(
+    artifactDeclarationBindingOptions({ toolCallId: "call-1", forceNewArtifact: true }, "run-1"),
+    { forceNewArtifact: true },
   );
 });
 

@@ -577,6 +577,97 @@ test("an explicit republish of the newest body returns that version instead of a
   assert.deepEqual(reopened.listArtifactVersions(session.id, first.artifact.id).map((version) => version.version), [1, 2, 3, 4]);
 });
 
+test("a path-only re-declaration in the Artifact's own Session is a no-op when the body is unchanged", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `artifact-path-only-declaration-${Date.now()}-${process.pid}`);
+  context.after(() => rm(tempRoot, { force: true, recursive: true }));
+  const store = new SessionStore(tempRoot);
+  await store.load();
+  const project = await store.createProject("Path-only declaration");
+  const session = await store.createSession(project.id, "Report", {}, {}, { allowUnconfiguredModel: true });
+  const body = { hash: "a".repeat(64), size: 42 };
+  const chips: ComposerReference[] = [{ id: "evidence-1", kind: "evidence", label: "evidence1" }];
+  // `declare_artifact` without artifact_id/base_version_id: the store resolves
+  // the Artifact from the logical name, so `explicit` stays undefined.
+  const write = (content: { hash: string; size: number }, extra: { forceNewVersion?: boolean; origin?: "llm_declared" | "user_upload"; references?: ComposerReference[] } = {}) =>
+    store.createArtifactVersion({
+      content,
+      kind: "markdown",
+      logicalName: "report.md",
+      mediaType: "text/markdown",
+      sessionId: session.id,
+      sourcePath: "report.md",
+      ...extra,
+    });
+
+  const first = await write(body, { references: chips });
+  assert.equal(first.version.version, 1);
+  assert.equal(first.version.baseVersionId, undefined, "the first version of a chain has no parent");
+  assert.deepEqual(first.version.references, chips);
+  const publishedAt = first.artifact.updatedAt;
+
+  // #1660: an unchanged re-declaration in the Artifact's own Session used to
+  // append v2 with the same bytes, no parent, and a bumped currentVersion.
+  const unchanged = await write(body);
+  assert.equal(unchanged.version.id, first.version.id, "the newest version is returned instead of a duplicate");
+  assert.equal(unchanged.version.version, 1);
+  assert.deepEqual(unchanged.version.references, chips, "a no-op keeps the version's chip references");
+  assert.equal(unchanged.artifact.currentVersion, 1);
+  assert.equal(unchanged.artifact.updatedAt, publishedAt, "a no-op re-declaration must not reorder the Project");
+  assert.equal(store.getProjectArtifact(project.id, first.artifact.id)?.currentVersion, 1);
+  assert.equal(store.getProjectArtifact(project.id, first.artifact.id)?.updatedAt, publishedAt);
+  assert.deepEqual(store.listArtifactVersions(session.id, first.artifact.id).map((version) => version.version), [1]);
+
+  // A changed body continues the chain: v2 records v1 as its parent. The parent
+  // is lineage, not an input — this write never read v1 — so it must not appear
+  // in inputArtifactVersionIds, which branch copies turn into `input` edges.
+  const changed = await write({ hash: "b".repeat(64), size: 43 });
+  assert.equal(changed.version.version, 2);
+  assert.equal(changed.version.baseVersionId, first.version.id);
+  assert.deepEqual(changed.version.inputArtifactVersionIds, []);
+  assert.deepEqual(changed.version.references, chips, "the recorded parent supplies the chip references");
+  assert.equal(changed.artifact.currentVersion, 2);
+  assert.equal(changed.version.sessionId, session.id);
+
+  // Re-declaring the new body is again a no-op, not v3.
+  const unchangedAgain = await write({ hash: "b".repeat(64), size: 43 });
+  assert.equal(unchangedAgain.version.id, changed.version.id);
+  assert.equal(unchangedAgain.artifact.currentVersion, 2);
+
+  // #1317 stays as it was for an explicit republish: same bytes are a no-op.
+  const explicitUnchanged = await store.createArtifactVersion({
+    artifactId: first.artifact.id,
+    baseVersionId: changed.version.id,
+    content: { hash: "b".repeat(64), size: 43 },
+    kind: "markdown",
+    logicalName: "report.md",
+    mediaType: "text/markdown",
+    sessionId: session.id,
+  });
+  assert.equal(explicitUnchanged.version.id, changed.version.id);
+
+  // forceNewVersion remains the opt-out for a path-only declaration, and the
+  // forced version still records the chain it continues.
+  const forced = await write({ hash: "b".repeat(64), size: 43 }, { forceNewVersion: true });
+  assert.equal(forced.version.version, 3);
+  assert.equal(forced.version.baseVersionId, changed.version.id);
+  assert.deepEqual(forced.version.inputArtifactVersionIds, []);
+
+  // A path-only upload is never collapsed into a no-op — the comparison above is
+  // scoped to `llm_declared` — but it does record the parent it continues.
+  const uploaded = await write({ hash: "b".repeat(64), size: 43 }, { origin: "user_upload" });
+  assert.equal(uploaded.version.version, 4);
+  assert.equal(uploaded.version.baseVersionId, forced.version.id);
+  assert.deepEqual(uploaded.version.inputArtifactVersionIds, []);
+
+  // None of the no-ops were persisted as versions.
+  const reopened = new SessionStore(tempRoot);
+  await reopened.load();
+  const versions = reopened.listArtifactVersions(session.id, first.artifact.id);
+  assert.deepEqual(versions.map((version) => version.version), [1, 2, 3, 4]);
+  assert.deepEqual(versions.map((version) => version.baseVersionId), [undefined, first.version.id, changed.version.id, forced.version.id]);
+  assert.deepEqual(versions.map((version) => version.inputArtifactVersionIds), [[], [], [], []]);
+});
+
 test("an import keeps the package's own version numbers", async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `artifact-version-import-${Date.now()}-${process.pid}`);
   context.after(() => rm(tempRoot, { force: true, recursive: true }));
@@ -3757,11 +3848,29 @@ test("a new Session cannot silently continue another Session's Artifact chain by
     },
   );
 
-  // The chain's own Session still appends without a base: the Project-level
-  // chain is intended, only the cross-Session join became a decision.
+  // The chain's own Session still appends, and now records the newest stored
+  // version as its parent (#1660). The Project-level chain is intended; only
+  // the cross-Session join became a decision. The parent is lineage, not an
+  // input: this declaration never read v4, so branch copies must not gain a
+  // fabricated `input` edge for it.
   const own = await write(reportWriter.id, "7");
   assert.equal(own.artifact.id, v1.artifact.id);
   assert.equal(own.version.version, 5);
+  assert.equal(own.version.baseVersionId, continued.version.id);
+  assert.equal(own.version.inputArtifactVersionIds.includes(continued.version.id), false);
+
+  // The no-op comparison must not cross the Session boundary: a re-declaration
+  // whose bytes equal the newest version is still refused from another Session
+  // instead of being answered with this chain's newest version.
+  await assert.rejects(
+    write(bystander.id, "7"),
+    (error: unknown) => {
+      assert.ok(error instanceof SessionStoreHttpError);
+      assert.equal(error.code, "ARTIFACT_SESSION_CONFLICT");
+      return true;
+    },
+  );
+  assert.deepEqual(store.listProjectArtifactVersions(project.id, v1.artifact.id).map((version) => version.version), [1, 2, 3, 4, 5]);
 });
 
 test("a case-only Artifact name is refused instead of aliasing one workspace path", async (context) => {
