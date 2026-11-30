@@ -65,7 +65,12 @@
   min-height: 0;
   min-width: 0;
   padding: 12px 12px 14px;
-  overflow: hidden;
+  /* The panel scrolls as a whole. It used to be `overflow: hidden` with an
+   * uncapped objective in the header, so a long description took the height the
+   * canvas needed and nothing could reach the tree or the actions below it
+   * (#1643). Short objectives never overflow, so no scrollbar appears for them. */
+  overflow-x: hidden;
+  overflow-y: auto;
 }
 
 .idea-panel-header {
@@ -104,10 +109,13 @@
 }
 
 /* The drawing scrolls by itself and the detail scrolls under it, so a deep tree
- * never pushes the controls off the bottom of the column. */
+ * never pushes the controls off the bottom of the column. The floor is what
+ * survives a long objective: without it `flex: 1` lets the header squeeze the
+ * canvas to zero height, and the panel's own scrollbar then has nothing usable
+ * to reveal (#1643). */
 .idea-panel-body {
   flex: 1;
-  min-height: 0;
+  min-height: 240px;
   display: flex;
   flex-direction: column;
   gap: 12px;
