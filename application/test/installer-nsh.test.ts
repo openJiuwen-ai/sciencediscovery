@@ -419,9 +419,69 @@ test("W30 warm-up logs to install-diagnostics.log through ONE handle", () => {
   const warmupWrites = (body.match(/FileWrite \$9 "[^"]*warmup/g) ?? []).length;
   // W34-② backgrounded the probes: the log now records LAUNCHES, not
   // exits — one line per probe (2 frozen + 1 main-exe with its fired-gate
-  // skip line) = 4 writes.
-  assert.equal(warmupWrites, 4,
-    `expected 4 warm-up log lines (bg-start ×2 + main-exe start/skip pair), found ${warmupWrites}`);
+  // skip line) = 4 writes; [W35] probe 4 (api-tree file-cache warmup)
+  // adds a 5th.
+  assert.equal(warmupWrites, 5,
+    `expected 5 warm-up log lines (bg-start ×3 + main-exe start/skip pair + api-files bg-start), found ${warmupWrites}`);
+});
+
+// ---------------------------------------------------------------------------
+// [W35] api-tree file-cache warmup probe contract.
+//
+// The 15th package's cold-start bill still carries api spawn→listen ~4.2s:
+// the module graph is cheap warm (~0.9s) but its COLD read pays 24-27s of
+// file IO + Defender per-file scanning (W35-lab, 2026-11-30). One sequential
+// read pass over services\api\dist + node_modules collapses a following
+// cold import 29x (24.2s→0.85s on the r15 tree). The installer-side probe
+// must follow the established discipline: staged PS1, detached launch,
+// innermost redirection, fail-open, GetTime-stamped log line.
+test("W35 api-file warmup PS1 is staged and launched detached with a done-marker", () => {
+  const m = /!macro customInstall([\s\S]*?)!macroend/.exec(installerNsh);
+  assert.ok(m, "customInstall macro not found");
+  const body = m![1];
+  const codeOnly = body.split("\n").filter(l => !l.trim().startsWith(";")).join("\n");
+  // Stage the PS1 from build resources (same $PLUGINSDIR pattern as the
+  // sentinel - the file is a build input, not an extraction product).
+  const stageIdx = codeOnly.indexOf('File "${BUILD_RESOURCES_DIR}\\extra\\install_file_warmup.ps1"');
+  const launchIdx = codeOnly.indexOf("install_file_warmup.ps1");
+  assert.ok(stageIdx >= 0,
+    "customInstall must stage install_file_warmup.ps1 via File from ${BUILD_RESOURCES_DIR}");
+  // The launch must come after the staging.
+  assert.ok(launchIdx > stageIdx,
+    "the file-warmup launch must come after its File staging");
+  // The target dir argument is the payload's backend root.
+  assert.ok(codeOnly.includes('"$INSTDIR\\resources\\backend"'),
+    "the file-warmup probe must receive the payload backend root ($INSTDIR\\resources\\backend)");
+  // Detached: innermost-cmd double form (W34R discipline — a bare
+  // powershell layer would hold the nsExec pipe's write handle for the
+  // whole 48s+ warmup in interactive mode).
+  assert.ok(/nsExec::ExecToLog 'cmd \/c start \/b "" cmd \/c "powershell[^\n]*install_file_warmup[^\n]*< nul > nul 2>&1/.test(codeOnly),
+    "the file-warmup probe must launch through the innermost-cmd double form "
+    + "(powershell inside cmd /c with < nul > nul 2>&1) — a bare powershell "
+    + "layer holds the nsExec pipe for the whole warmup duration (W34R)");
+});
+
+test("W35 api-file warmup PS1 shape: whole-tree sequential read, fail-open, done-marker", () => {
+  const ps1 = read("build/extra/install_file_warmup.ps1");
+  assert.ok(ps1.includes("$ErrorActionPreference = \"SilentlyContinue\""),
+    "fail-open discipline: every failure path exits quietly, the warmup "
+    + "never blocks or fails an install");
+  assert.ok(ps1.includes('"services\\api\\dist"'),
+    "the warmup must cover services\\api\\dist (the api module graph)");
+  assert.ok(ps1.includes('"node_modules"'),
+    "the warmup must cover the backend node_modules tree (the import graph's dependency half)");
+  assert.ok(ps1.includes("[IO.File]::Open("),
+    "the warmup must actually READ file contents (open+read to the end) - "
+    + "enumerating alone does not populate the OS file cache or trigger the "
+    + "Defender scan");
+  assert.ok(ps1.includes("warmup-done.txt"),
+    "the done-marker (with duration) is what a support session or next "
+    + "install reads to know the warmup ran and how long it took");
+  // Arg contract: the target dir comes from $args[0] (installer passes
+  // $INSTDIR\resources\backend); an absent arg must exit 0, not walk a
+  // wrong default.
+  assert.ok(ps1.includes("$args[0]"),
+    "the target dir must come from the installer's argument, not a guessed default");
 });
 
 // ---------------------------------------------------------------------------
