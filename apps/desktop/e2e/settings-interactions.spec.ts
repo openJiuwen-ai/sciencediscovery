@@ -801,8 +801,14 @@ test.describe("超时", () => {
     const { dialog, mock } = await openTimeouts(page);
 
     // The rule the service enforces is on the field the reader edits, so a
-    // refused pair is not the first time they hear about it.
-    await expect(dialog.getByText(/两者都设置时，单轮时限不短于网关空闲时限/u)).toBeVisible();
+    // refused pair is not the first time they hear about it — but since #1638
+    // it is the row's explanation, opened from the "!" mark, not a line painted
+    // under the field.
+    await dialog.locator(".settings-row").filter({ hasText: "单轮超时" })
+      .locator(".row-hint-affordance").hover();
+    await expect(dialog.getByRole("tooltip")).toContainText(/两者都设置时，单轮时限不短于网关空闲时限/u);
+    await page.mouse.move(4, 4);
+    await expect(dialog.getByRole("tooltip")).toHaveCount(0);
 
     const idle = dialog.getByRole("spinbutton", { name: "网关空闲超时" });
     await expect(idle).toHaveValue("240");
@@ -945,7 +951,7 @@ test.describe("超时", () => {
       await expect(mark).toHaveCount(1);
       await expect(dialog.getByText(locale.rule)).toHaveCount(0);
       await mark.hover();
-      await expect(dialog.getByRole("tooltip")).toHaveText(locale.rule);
+      await expect(dialog.getByRole("tooltip")).toContainText(locale.rule);
       await page.mouse.move(4, 4);
       await expect(dialog.getByRole("tooltip")).toHaveCount(0);
 
