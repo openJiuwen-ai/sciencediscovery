@@ -120,6 +120,11 @@ export interface MockOptions {
   /** One Session's outputs, for the cases where the panel has to draw more
    *  than one group. Takes precedence over `artifacts` for that Session. */
   artifactsBySession?: Record<string, unknown[]>;
+  /** The Artifact rows behind `GET .../artifacts`, keyed by Session id. Unlike
+   *  `artifactsBySession` these are catalog entries, not turn outputs: an
+   *  uploaded Artifact belongs here even when it has no `turnId` and therefore
+   *  no row in `artifact-outputs`. Its versions come from `artifactVersions`. */
+  sessionArtifacts?: Record<string, unknown[]>;
   /** The bytes behind `GET .../artifact-versions/:id/content`, keyed by version
    *  id. A version with no entry reads as empty. */
   artifactContents?: Record<string, string>;
@@ -1075,7 +1080,9 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
       }
 
       const artifacts = /^\/api\/sessions\/([^/]+)\/artifacts$/.exec(path);
-      if (artifacts && method === "GET") return json(route, 200, []);
+      if (artifacts && method === "GET") {
+        return json(route, 200, options.sessionArtifacts?.[artifacts[1]!] ?? []);
+      }
 
       const outputs = /^\/api\/sessions\/([^/]+)\/artifact-outputs$/.exec(path);
       if (outputs && method === "GET") {
