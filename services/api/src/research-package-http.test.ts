@@ -460,6 +460,48 @@ test("a package with a repeated or unusable Artifact version number is rejected 
   }
 });
 
+test("a package with two Artifact names that differ only by case is rejected before anything is created", async (context) => {
+  const { rawRequest, project } = await fixture(context, true);
+  const parsed = importResearchPackage(evidencePackage());
+  const records = structuredClone(parsed.records) as {
+    artifacts: Array<{
+      id: string;
+      name: string;
+      logicalName: string;
+      versions?: Array<{ id: string; artifactId: string } & Record<string, unknown>>;
+    } & Record<string, unknown>>;
+  };
+  const original = records.artifacts[0]!;
+  const variant = structuredClone(original);
+  variant.id = "artifact-case-variant";
+  variant.name = "results/RESULT.csv";
+  variant.logicalName = "results/RESULT.csv";
+  variant.versions = (original.versions ?? []).map((version, index) => ({
+    ...version,
+    id: `version-case-variant-${index}`,
+    artifactId: variant.id,
+  }));
+  records.artifacts.push(variant);
+  const pkg = createResearchPackage({
+    objects: [...parsed.objects].map(([path, value]) => ({ path, bytes: value })),
+    records,
+    source: parsed.manifest.source,
+  }).bytes;
+  const target = await project();
+  const response = await rawRequest(`/api/projects/${target.id}/research-package/import?sessionId=${target.firstSession.id}`, {
+    body: Buffer.from(pkg),
+    method: "POST",
+  });
+  assert.equal(response.status, 409);
+  const body = await response.json() as { error: string };
+  assert.match(body.error, /ARTIFACT_NAME_COLLISION/u);
+  const artifacts = await (await rawRequest(`/api/projects/${target.id}/artifacts`)).json() as unknown[];
+  assert.deepEqual(artifacts, [], "a refused case-variant package must not leave an Artifact behind");
+  const sessions = await (await rawRequest(`/api/projects/${target.id}/sessions`)).json() as Array<{ id: string }>;
+  assert.deepEqual(sessions.map((session) => session.id), [target.firstSession.id],
+    "a refused package must not leave a restored Session behind");
+});
+
 function evidencePackage(legacy = false, withEvolve = false, withEvolveRuns = false, withEvolveCandidateSource = false, completedRun = false, blockedRun = false) {
   const first = Buffer.from("value\n1\n");
   const latest = Buffer.from("value\n2\n");
