@@ -216,6 +216,7 @@ export function NetworkSettings({ client, onConfirm, toast }: Props) {
   };
 
   return (
+    <div className="settings-page-network">
     <>
       {/* [mac-direct] The opt-in block above the network rows — see the
           component's own notes for the ordering rationale. Outside the
@@ -293,5 +294,6 @@ export function NetworkSettings({ client, onConfirm, toast }: Props) {
         )}
       </LoadGate>
     </>
+    </div>
   );
 }
