@@ -20,10 +20,10 @@ import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import { createTest } from "../test/support/tagged/compat.mjs";
+import { waitFor } from "../test/support/wait-for.mjs";
 
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 
@@ -90,15 +90,6 @@ function runSmoke(fixture, env = {}) {
   child.stderr.on("data", chunk => { output += String(chunk); });
   const exited = new Promise(resolve => child.once("exit", (code, signal) => resolve({ code, signal })));
   return { child, exited, output: () => output };
-}
-
-async function waitFor(predicate, label, timeoutMs = 30_000) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (predicate()) return;
-    await delay(50);
-  }
-  assert.fail(`timed out waiting for ${label}`);
 }
 
 test("a failed smoke copies the jw diagnostics out before wiping its temp dir", async () => {

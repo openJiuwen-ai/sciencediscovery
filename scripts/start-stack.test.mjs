@@ -16,10 +16,10 @@ import { chmod, cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/prom
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import { createTest } from "../test/support/tagged/compat.mjs";
+import { waitFor } from "../test/support/wait-for.mjs";
 
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 
@@ -143,15 +143,6 @@ async function createJiuwenswarmFixture() {
     SD_TEST_JW_ROOT: join(root, ".jw"),
   };
   return { bin, env, marker, root };
-}
-
-async function waitFor(predicate, label, timeoutMs = 30_000) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (await predicate()) return;
-    await delay(50);
-  }
-  assert.fail(`timed out waiting for ${label}`);
 }
 
 function isAlive(pid) {

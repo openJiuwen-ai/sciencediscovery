@@ -1293,7 +1293,11 @@ jobs:
       # line names (the two jw logs) plus what held the ports at that moment.
       # The smoke copies them out of its throwaway dir before the EXIT handler
       # wipes it, so this step is the difference between an actionable
-      # artifact and none at all.
+      # artifact and none at all. Deliberately limited: `ps` runs without -E,
+      # so environment variables (where tokens live) are not in the snapshot —
+      # only a secret passed as a command-line argument would be; the files
+      # stay readable as public artifacts for the 14-day retention, and they
+      # must not grow anything that needs redaction.
       - name: Upload the perf smoke diagnostics
         if: failure() || cancelled()
         uses: actions/upload-artifact@v4
