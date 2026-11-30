@@ -898,6 +898,35 @@ test.describe("a row's explanation opens where it can be read", () => {
       }
     }
   });
+
+  test("the sentence can be dragged over and copied once it is open", async ({ page }) => {
+    // The hover region exists so the pointer can reach the sentence to read,
+    // select and copy it (#1646 review F5). A strip painted over the text's own
+    // box takes the press that starts a drag-selection, so this holds the plain
+    // gesture rather than only the hover path.
+    await page.addInitScript(([key, value]) => localStorage.setItem(key, value), [LOCALE_STORAGE_KEY, "zh-CN"]);
+    await installMockApi(page, { models: MODELS });
+    const dialog = await openSettings(page, "超时");
+    const marks = dialog.locator(".row-hint-affordance");
+    const last = marks.nth((await marks.count()) - 1);
+    await last.hover();
+    const tip = dialog.getByRole("tooltip");
+    await expect(tip).toHaveCount(1);
+    const sentence = ((await tip.textContent()) ?? "").trim();
+    expect(sentence.length, "the open text carries no sentence to select").toBeGreaterThan(4);
+    const box = await tip.boundingBox();
+    if (box === null) throw new Error("the text has no box");
+
+    const across = box.y + box.height / 2;
+    await page.mouse.move(box.x + 4, across);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width - 4, across, { steps: 8 });
+    await page.mouse.up();
+    const selected = await page.evaluate(() => window.getSelection()?.toString().trim() ?? "");
+    expect(selected, "dragging across the sentence selected nothing").not.toBe("");
+    expect(sentence, "the selection is not part of the sentence the drag crossed").toContain(selected);
+    await expect(dialog.getByRole("tooltip"), "the drag closed the text it was selecting").toHaveCount(1);
+  });
 });
 
 test.describe("超时", () => {
