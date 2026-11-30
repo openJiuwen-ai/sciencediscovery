@@ -143,4 +143,19 @@ describe("a settings row's explanation lives behind its mark", () => {
       await act(async () => { view.unmount(); });
     }
   });
+
+  it("keeps an error or blocked reason on the page while the explanation hides", async () => {
+    // `note` is the third line of a row: a failure or a disabled reason has to
+    // be read, not hovered for (#1638 keeps error lines inline).
+    const view = await mount(
+      <Row hint={HINT} note={<small className="row-note is-error">网络设置写入失败</small>} title="单轮超时"><span /></Row>,
+    );
+    try {
+      const painted = markup(view);
+      assert.equal(painted.includes("网络设置写入失败"), true, "an error line was moved behind the mark");
+      assert.equal(painted.includes(HINT), false, "the explanation was painted again");
+    } finally {
+      await act(async () => { view.unmount(); });
+    }
+  });
 });
