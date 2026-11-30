@@ -401,6 +401,18 @@ function RunStatusLine({ run }: { run: RunStreamState }) {
   );
 }
 
+/** The duration of a terminal run that has no fold line to carry it.
+ *
+ *  `用时` is produced by the fold's summary, so a run that never produced
+ *  anything foldable — a failure before the model answered, a stop before the
+ *  first turn — used to end with no time on it at all (#1304), even though
+ *  `startedAt`/`finishedAt` are both in the run state. Drawn only where the
+ *  fold is absent, so a folded run still prints the span exactly once. */
+function RunDuration({ run }: { run: RunStreamState }) {
+  if (!run.terminal || run.startedAt === undefined || run.finishedAt === undefined) return null;
+  return <div className="run-duration">{TEXT.conversation.elapsed(run.finishedAt - run.startedAt)}</div>;
+}
+
 /** The status words the folded line falls back on when a run has no measured
  *  span — a record written before the times existed. Read from `TEXT` when
  *  asked rather than captured, so a language switch reaches the fold too. */
@@ -736,6 +748,7 @@ export const AssistantTurns = memo(function AssistantTurns({
         {continued}
         {stalled}
         <RunStatusLine run={run} />
+        <RunDuration run={run} />
         {!live && usage ? <div className="answer-tools">{usage}</div> : null}
         {run.terminal ? (
           <TurnArtifactStrip
@@ -805,6 +818,7 @@ export const AssistantTurns = memo(function AssistantTurns({
         </div>
       </div>
       <RunStatusLine run={run} />
+      {fold ? null : <RunDuration run={run} />}
       {!live && shown === undefined && !showFinal && usage ? <div className="answer-tools">{usage}</div> : null}
       {run.terminal ? (
         <TurnArtifactStrip
