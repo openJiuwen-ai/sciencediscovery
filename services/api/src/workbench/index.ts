@@ -136,10 +136,10 @@ async function contentSnippets(
   projects: Project[],
   sessionsByProject: Map<string, Session[]>,
   needle: string,
-  titleMatches: (session: Session, projectName: string) => boolean,
+  titleMatches: (session: Session, project: Project) => boolean,
 ): Promise<Map<string, string>> {
   const candidates = projects.flatMap((project) => (sessionsByProject.get(project.id) ?? [])
-    .filter((session) => !session.archivedAt && !titleMatches(session, project.name)));
+    .filter((session) => !session.archivedAt && !titleMatches(session, project)));
   candidates.sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
   const snippets = new Map<string, string>();
   let charged = 0;
@@ -162,9 +162,13 @@ export async function searchWorkbench(
   const limit = boundedInteger(options.limit, MAX_SEARCH_RESULTS, 1, MAX_SEARCH_RESULTS);
   const offset = boundedInteger(options.offset, 0, 0);
   const matches = (...values: string[]) => !needle || values.some((value) => value.toLocaleLowerCase().includes(needle));
-  const projects = store.listProjects().filter((project) => project.kind !== INBOX_PROJECT_KIND);
+  const projects = store.listProjects();
   const sessionsByProject = new Map(projects.map((project) => [project.id, store.listSessions(project.id, "all")]));
-  const titleMatches = (session: Session, projectName: string) => matches(session.title, projectName, session.id);
+  // The recent-sessions Project is a bucket, not a name any client prints, so a
+  // standalone Session is matched on its own title and id only — never on the
+  // stored English label of the bucket it lives in.
+  const scopeName = (project: Project) => (project.kind === INBOX_PROJECT_KIND ? "" : project.name);
+  const titleMatches = (session: Session, project: Project) => matches(session.title, scopeName(project), session.id);
   // An exact Session id is the web client's "open this Session" lookup, not a
   // request to search what was said: the id hit already answers it.
   const idLookup = needle !== "" && [...sessionsByProject.values()].some((sessions) => sessions.some((session) => session.id.toLocaleLowerCase() === needle));
@@ -174,36 +178,40 @@ export async function searchWorkbench(
   const results: WorkbenchSearchResult[] = [];
 
   for (const project of projects) {
-    // Standalone conversations are not a Project a reader can navigate to or
-    // search for; folding them in would surface a name no client shows.
+    // The bucket itself is not a row a reader can navigate to, so it never
+    // becomes a Project result — but the conversations inside it are ordinary
+    // Sessions, and a reader searching for one expects to find it.
+    const inbox = project.kind === INBOX_PROJECT_KIND;
     const sessions = sessionsByProject.get(project.id) ?? [];
-    // A Project has no stamp of its own worth ordering by: what moved is the
-    // newest Session inside it, and a Project with none falls back to its birth.
-    const projectStamp = sessions.reduce<string>(
-      (latest, session) => (session.updatedAt > latest ? session.updatedAt : latest),
-      project.createdAt,
-    );
-    if (matches(project.name)) {
-      results.push({
-        detail: "Project",
-        id: `project:${project.id}`,
-        kind: "project",
-        label: project.name,
-        projectId: project.id,
-        projectName: project.name,
-        updatedAt: projectStamp,
-      });
+    if (!inbox) {
+      // A Project has no stamp of its own worth ordering by: what moved is the
+      // newest Session inside it, and a Project with none falls back to its birth.
+      const projectStamp = sessions.reduce<string>(
+        (latest, session) => (session.updatedAt > latest ? session.updatedAt : latest),
+        project.createdAt,
+      );
+      if (matches(project.name)) {
+        results.push({
+          detail: "Project",
+          id: `project:${project.id}`,
+          kind: "project",
+          label: project.name,
+          projectId: project.id,
+          projectName: project.name,
+          updatedAt: projectStamp,
+        });
+      }
     }
     for (const session of sessions) {
       const snippet = snippets.get(session.id);
-      if (titleMatches(session, project.name) || snippet !== undefined) {
+      if (titleMatches(session, project) || snippet !== undefined) {
         results.push({
-          detail: `${project.name}${session.archivedAt ? " · Archived" : ""}`,
+          detail: (inbox ? "Standalone conversation" : project.name) + (session.archivedAt ? " · Archived" : ""),
           id: `session:${session.id}`,
           kind: "session",
           label: session.title,
           projectId: project.id,
-          projectName: project.name,
+          ...(inbox ? {} : { projectName: project.name }),
           sessionId: session.id,
           updatedAt: session.updatedAt,
           ...(session.archivedAt ? { archived: true } : {}),
@@ -213,16 +221,16 @@ export async function searchWorkbench(
     }
     for (const artifact of store.listProjectArtifacts(project.id)) {
       const session = sessions.find((item) => item.id === artifact.createdInSessionId);
-      if (!matches(artifact.name, artifact.title ?? "", artifact.createdInSessionTitle, project.name)) continue;
+      if (!matches(artifact.name, artifact.title ?? "", artifact.createdInSessionTitle, scopeName(project))) continue;
       results.push({
-        detail: `${project.name} / ${session?.title ?? "Deleted Session"} · ${artifact.origin}`,
+        detail: `${inbox ? "Standalone conversation" : project.name} / ${session?.title ?? "Deleted Session"} · ${artifact.origin}`,
         id: `artifact:${artifact.id}`,
         kind: "artifact",
         label: artifact.name,
         origin: artifact.origin,
         path: artifact.name,
         projectId: project.id,
-        projectName: project.name,
+        ...(inbox ? {} : { projectName: project.name }),
         updatedAt: artifact.updatedAt,
         ...(session ? { sessionId: session.id, sessionTitle: session.title } : {}),
       });
