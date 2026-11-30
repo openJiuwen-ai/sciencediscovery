@@ -7,7 +7,7 @@ import React from "react";
 import { DEFAULT_REVIEWER_SPECIALIST_LEVEL } from "@sciencediscovery/schema";
 import { act, create, type ReactTestInstance } from "./dom-renderer.js";
 import type { ModelProfile, ModelProvider, ModelUsageBucket, Project, Session, SessionUsageSummary } from "../../src/api/types.js";
-import { GUIDE_STORAGE_KEY, LOCALE_STORAGE_KEY, SIDEBAR_STORAGE_KEY } from "../../src/state/storage.js";
+import { GUIDE_STORAGE_KEY, LOCALE_STORAGE_KEY, RIGHT_PANEL_STORAGE_KEY, SIDEBAR_STORAGE_KEY } from "../../src/state/storage.js";
 
 const [language, scenario] = process.argv.slice(2);
 assert.ok(language === "zh-CN" || language === "en");
@@ -15,6 +15,7 @@ assert.ok(scenario);
 const initialToken = randomUUID();
 const storage = new Map<string, string>([[GUIDE_STORAGE_KEY, "1"], [LOCALE_STORAGE_KEY, language]]);
 if (scenario === "sidebar-collapsed") storage.set(SIDEBAR_STORAGE_KEY, "0");
+if (scenario === "sidebar-and-panel") storage.set(RIGHT_PANEL_STORAGE_KEY, "1");
 const localStorage = {
   getItem: (key: string) => storage.get(key) ?? null,
   setItem: (key: string, value: string) => { storage.set(key, value); },
@@ -408,6 +409,25 @@ try {
     } else {
       assert.equal(composerText(), "written for the draft", "the dropped draft is restored to the composer drawn now");
     }
+  } else if (scenario === "sidebar-and-panel") {
+    assertModel();
+    // #1634: the panel used to take the sidebar's place. Both columns are up on
+    // the first render now, because the stored panel flag no longer suppresses
+    // the task column.
+    const panel = () => root().findAllByProps({ className: "workspace-panel" }).length;
+    assert.ok(!shellClasses().includes("sidebar-hidden"), "the sidebar is up with the panel open");
+    assert.ok(!shellClasses().includes("workspace-hidden"), "the panel is up");
+    assert.equal(root().findAllByProps({ className: "side-new" }).length, 1, "the session column is rendered");
+    assert.equal(panel(), 1, "the panel is rendered");
+    // Folding the sidebar leaves the panel open — the move that used to close it.
+    await click(sidebarToggle(true));
+    assert.ok(shellClasses().includes("sidebar-hidden"));
+    assert.equal(panel(), 1, "folding the sidebar must not close the panel");
+    // And asking for it back leaves the panel open too.
+    await click(sidebarToggle(false));
+    assert.ok(!shellClasses().includes("sidebar-hidden"));
+    assert.equal(panel(), 1, "showing the sidebar must not close the panel");
+    assert.equal(root().findAllByProps({ className: "side-new" }).length, 1);
   } else assert.fail(`Unknown scenario: ${scenario}`);
   assert.equal(fakeDocument.documentElement.lang, language);
   assert.deepEqual(unexpected, []);

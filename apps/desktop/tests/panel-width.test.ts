@@ -27,8 +27,10 @@ import {
   PANEL_RAIL_WIDTH,
   PANEL_SHELL_GUTTER,
   PANEL_SHELL_RESERVE,
+  PANEL_SIDEBAR_WIDTH,
   clampPanelWidth,
   panelCeiling,
+  panelShellReserve,
   panelWidthFromDrag,
   storedPanelWidth,
 } from "../src/app/panel-width.js";
@@ -192,21 +194,44 @@ test("the ceiling leaves the transcript its minimum", () => {
   assert.equal(ceiling + PANEL_SHELL_RESERVE + PANEL_MIN_CHAT_WIDTH, viewport);
 });
 
-test("the reserve is the rail and its gutters, not a sidebar column", () => {
+test("with the sidebar closed the reserve is the rail and its gutters", () => {
   // Measured in headless Chromium against the real `index.css` at a 1400px
-  // window with the panel open: the rail is 64px, `.main-area` starts at 70
-  // and is 796px wide while a 528px panel (the old 360 reserve) is open, and a
-  // 812px panel leaves the transcript exactly `PANEL_MIN_CHAT_WIDTH`. So
+  // window with the panel open and the task column collapsed: the rail is 64px,
+  // `.main-area` starts at 70 and is 796px wide while a 528px panel is open, and
+  // a 812px panel leaves the transcript exactly `PANEL_MIN_CHAT_WIDTH`. So
   // 1400 - 812 - 512 = 76 is what the row spends beside the panel.
   assert.equal(clampPanelWidth(PANEL_MAX_WIDTH, 1400), 812);
-  // The sidebar-inclusive reserves are visibly different from that: the
-  // design's 296px sidebar (360 with the rail) would stop at 528, and the 256px
-  // one the issue counts (320) at 568.
-  assert.notEqual(clampPanelWidth(PANEL_MAX_WIDTH, 1400), 1400 - 360 - PANEL_MIN_CHAT_WIDTH);
-  assert.notEqual(clampPanelWidth(PANEL_MAX_WIDTH, 1400), 1400 - 320 - PANEL_MIN_CHAT_WIDTH);
-  // Reserving a sidebar the open panel does not share would also leave the
-  // transcript short of its floor at this window.
+  assert.equal(panelShellReserve(), PANEL_SHELL_RESERVE);
+  assert.equal(panelShellReserve(false), PANEL_SHELL_RESERVE);
   assert.equal(1400 - 812, PANEL_SHELL_RESERVE + PANEL_MIN_CHAT_WIDTH);
+});
+
+test("with the sidebar open the reserve carries its column too (#1634)", () => {
+  // The two columns share the row now: rail, sidebar, transcript, panel. At
+  // 1400 that is 64 + 296 + 12 = 372 spent before the transcript and the panel
+  // get their turn, so the panel's ceiling drops by exactly the sidebar.
+  assert.equal(panelShellReserve(true), PANEL_SHELL_RESERVE + PANEL_SIDEBAR_WIDTH);
+  assert.equal(PANEL_SIDEBAR_WIDTH, 296);
+  assert.equal(clampPanelWidth(PANEL_MAX_WIDTH, 1400, true), 1400 - 372 - PANEL_MIN_CHAT_WIDTH);
+  assert.equal(clampPanelWidth(PANEL_MAX_WIDTH, 1400) - clampPanelWidth(PANEL_MAX_WIDTH, 1400, true), PANEL_SIDEBAR_WIDTH);
+  // 1280 is the window the report opens at: 1280 - 372 - 512 = 396, which is
+  // below the panel's own floor, so the floor wins and the transcript takes the
+  // 428 that is left. That is the three-column trade, stated as a number.
+  assert.equal(panelCeiling(1280, true), 396);
+  assert.equal(clampPanelWidth(PANEL_DEFAULT_WIDTH, 1280, true), PANEL_MIN_WIDTH);
+  assert.equal(1280 - panelShellReserve(true) - PANEL_MIN_WIDTH, 428);
+  // Wide enough for the panel's own maximum, the sidebar does not shrink it.
+  assert.equal(clampPanelWidth(PANEL_MAX_WIDTH, 2400, true), PANEL_MAX_WIDTH);
+});
+
+test("the sidebar width is the one design.css lays out", () => {
+  // A drift guard for the copied constant, like the rail's: `.sidebar` is the
+  // column the panel now shares the row with, so the arithmetic above is only
+  // right while these two numbers agree.
+  const design = stylesheet("design.css");
+  const sidebar = declarations(design, ".sidebar");
+  assert.equal(lengthOf(sidebar, "width", PANEL_RAIL_WIDTH), PANEL_SIDEBAR_WIDTH);
+  assert.equal(flexBasis(sidebar, PANEL_RAIL_WIDTH), PANEL_SIDEBAR_WIDTH);
 });
 
 test("the ceiling and the transcript's minimum meet at the binding edge", () => {

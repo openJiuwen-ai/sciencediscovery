@@ -64,10 +64,10 @@ function desiredWidth(): number {
  * synchronous store would be the one part of the drag that could stutter; the
  * width the drag stops at is the only one worth remembering anyway.
  */
-export function usePanelWidth(): PanelResize {
+export function usePanelWidth(sidebarOpen = false): PanelResize {
   const [desired, setDesired] = useState(desiredWidth);
   const [viewport, setViewport] = useState(() => window.innerWidth);
-  const width = clampPanelWidth(desired, viewport);
+  const width = clampPanelWidth(desired, viewport, sidebarOpen);
   // The pointer-down handler runs outside React's render, so it reads the
   // current width from here rather than from a stale closure.
   const current = useRef(width);
@@ -91,11 +91,11 @@ export function usePanelWidth(): PanelResize {
     // one can afford, and widening the window again would never give it back.
     // Only a width the window can actually lay out is remembered, and only its
     // own two bounds are folded into it.
-    if (asked > panelCeiling(window.innerWidth)) return;
+    if (asked > panelCeiling(window.innerWidth, sidebarOpen)) return;
     const next = boundedPanelWidth(asked);
     setDesired(next);
     writeStoredJson(localStorage, PANEL_WIDTH_STORAGE_KEY, next);
-  }, []);
+  }, [sidebarOpen]);
 
   const start = useCallback((event: React.PointerEvent<HTMLElement>) => {
     const handle = event.currentTarget;
