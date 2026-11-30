@@ -530,6 +530,7 @@ export const EN: Text = {
     clearCommand: "Remove command",
     /** After the dialog fills the command in, say what the next step is: sending is what starts the design. */
     seededHint: "Filled into the input — press send to start designing",
+      seededHintBlocked: "Filled into the input, not sendable yet",
     modelSelect: "Choose a model",
     addCustomModel: "Add a custom model",
     pillLocked: "You can switch models when this run finishes",

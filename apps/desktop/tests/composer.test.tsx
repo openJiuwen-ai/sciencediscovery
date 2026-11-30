@@ -627,7 +627,8 @@ test("a seed on a composer that cannot send promises nothing", () => {
   // same no-op #1612 is about, so the region stays empty.
   const seeded = { command: "/evolve-design --algorithm puct", nonce: 1, owner: "s1", surfaceKey: "s1", text: "让压缩比更高" };
   const markup = render(false, { landing: true, projects: [], seededCommand: seeded, selectedModelId: null, surfaceKey: "s1" });
-  assert.match(markup, /class="composer-seeded-hint" role="status"><\/p>/u);
+  assert.match(markup, /class="composer-seeded-hint" role="status">已填入输入框，尚未可发送<\/p>/u,
+    "a composer that cannot send still has to say the hand-off happened, but not promise a send");
   assert.equal(markup.includes("已填入输入框，按发送开始设计"), false);
 });
 

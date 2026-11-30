@@ -1516,7 +1516,9 @@ export function Composer({
           the composer can actually send — on a read-only, blocked or
           model-less composer "press send" would be a second no-op. */}
       <p className="composer-seeded-hint" role="status">
-        {command !== undefined && isEvolveCommand(command) && canSend ? TEXT.composer.seededHint : ""}
+        {command === undefined || !isEvolveCommand(command)
+          ? ""
+          : canSend ? TEXT.composer.seededHint : TEXT.composer.seededHintBlocked}
       </p>
       <div className="composer-footer">
         <button
