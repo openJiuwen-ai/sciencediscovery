@@ -855,35 +855,48 @@ test.describe("a row's explanation opens where it can be read", () => {
   test("the pointer can travel from the mark into the text, in both directions", async ({ page }) => {
     // #1646 review F2: hover content has to be hoverable (WCAG 2.2 SC 1.4.13).
     // A single mouse.move jumps the gap; a real pointer crosses it in steps, and
-    // that is what used to close the text.
+    // that is what used to close the text. The text is ~183px wide, so aiming at
+    // its first 40px is the easiest path there is: a strip that only met the
+    // mark still lost the pointer that went past the mark's side on the way to
+    // the middle or the far side of the text, which is why all three are walked
+    // here, with the text below the mark and with it flipped above.
     await page.addInitScript(([key, value]) => localStorage.setItem(key, value), [LOCALE_STORAGE_KEY, "zh-CN"]);
     await installMockApi(page, { models: MODELS });
 
-    async function enterText(viewport: { width: number; height: number }) {
+    type Box = { height: number; width: number; x: number; y: number };
+    const aims: { at: (text: Box) => number; name: string }[] = [
+      { at: (text) => text.x + 40, name: "the near side" },
+      { at: (text) => text.x + text.width / 2, name: "the middle" },
+      { at: (text) => text.x + text.width - 4, name: "the far side" },
+    ];
+
+    for (const viewport of [{ width: 1280, height: 720 }, { width: 1280, height: 520 }]) {
       await page.setViewportSize(viewport);
       const dialog = await openSettings(page, "超时");
       const marks = dialog.locator(".row-hint-affordance");
-      const last = marks.nth((await marks.count()) - 1);
-      await last.hover();
-      const tip = dialog.getByRole("tooltip");
-      await expect(tip).toHaveCount(1);
-      const markBox = await last.boundingBox();
-      const tipBox = await tip.boundingBox();
-      if (markBox === null || tipBox === null) throw new Error("expected boxes");
-      const from = { x: markBox.x + markBox.width / 2, y: markBox.y + markBox.height / 2 };
-      const to = { x: tipBox.x + Math.min(tipBox.width / 2, 40), y: tipBox.y + tipBox.height / 2 };
-      await page.mouse.move(from.x, from.y);
-      await page.mouse.move(to.x, to.y, { steps: 25 });
-      await expect(dialog.getByRole("tooltip"), `the pointer entered the text at ${viewport.height}px`).toHaveCount(1);
+      for (const aim of aims) {
+        const last = marks.nth((await marks.count()) - 1);
+        await last.hover();
+        const tip = dialog.getByRole("tooltip");
+        await expect(tip).toHaveCount(1);
+        const markBox = await last.boundingBox();
+        const tipBox = await tip.boundingBox();
+        if (markBox === null || tipBox === null) throw new Error("expected boxes");
+        const from = { x: markBox.x + markBox.width / 2, y: markBox.y + markBox.height / 2 };
+        const to = { x: aim.at(tipBox), y: tipBox.y + tipBox.height / 2 };
+        await page.mouse.move(from.x, from.y);
+        await page.mouse.move(to.x, to.y, { steps: 25 });
+        await expect(
+          dialog.getByRole("tooltip"),
+          `the pointer reached ${aim.name} of the text at ${viewport.height}px`,
+        ).toHaveCount(1);
 
-      // Escape closes the text and leaves the pane open.
-      await page.keyboard.press("Escape");
-      await expect(dialog.getByRole("tooltip")).toHaveCount(0);
-      await expect(dialog, "Escape closed the settings dialog instead of the text").toBeVisible();
+        // Escape closes the text and leaves the pane open.
+        await page.keyboard.press("Escape");
+        await expect(dialog.getByRole("tooltip")).toHaveCount(0);
+        await expect(dialog, "Escape closed the settings dialog instead of the text").toBeVisible();
+      }
     }
-
-    await enterText({ width: 1280, height: 720 }); // text below the mark
-    await enterText({ width: 1280, height: 520 }); // text flipped above the mark
   });
 });
 
