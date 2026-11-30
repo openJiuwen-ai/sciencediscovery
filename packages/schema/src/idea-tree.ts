@@ -336,7 +336,8 @@ export interface IdeaResearchState {
   template?: IdeaResearchTemplate;
 }
 /** The poll interval an engine that predates `stopPollMs` is assumed to use;
- *  mirrors `IdeaTreeEngine.STOP_POLL_SECONDS` in the evolve service. */
+ *  mirrors `IdeaTreeEngine.STOP_POLL_SECONDS` in the evolve service, which is
+ *  the source of truth — change both numbers together. */
 export const IDEA_RESEARCH_STOP_POLL_MS = 250;
 /** The polled list projection: the same card fields, without the full graph. */
 export interface IdeaResearchSummary { research: IdeaResearchState }
