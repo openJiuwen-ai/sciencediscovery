@@ -661,9 +661,25 @@ FunctionEnd
       ; innermost redirection (W34R discipline - never touch the nsExec
       ; pipe). Fail-open: an unfinished warmup costs exactly a pre-W35
       ; first launch; never blocks the completion page.
+      ;
+      ; --- [W35R1] The staging pattern MUST be the full three-line dance --
+      ; The 17th package shipped the File WITHOUT the SetOutPath "$PLUGINSDIR"
+      ; preamble, so the PS1 landed in the CURRENT OutPath (the install dir,
+      ; mid-extraction!) while the launch line still pointed at
+      ; $PLUGINSDIR\install_file_warmup.ps1 — the file wasn't there, so
+      ; powershell -File failed silently and the warmup NEVER RAN (field
+      ; evidence 2026-11-30 15:26: no warmup-done.txt, first launch
+      ; HEALTH-200 27.9s). Same three-line dance as the sentinel's
+      ; customInit staging (installer.nsh:246-249): SetOutPath → File →
+      ; restore SetOutPath, so the launch path and the staged file always
+      ; agree. customInstall's $9 log writer holds no path expectation, but
+      ; the restore line keeps the .nsi's later File instructions in the
+      ; install dir as the extraction expects.
+      SetOutPath "$PLUGINSDIR"
+      File "${BUILD_RESOURCES_DIR}\extra\install_file_warmup.ps1"
+      SetOutPath "$INSTDIR"
       ${GetTime} "" "L" $1 $2 $3 $4 $5 $6 $7
       FileWrite $9 "[$3-$2-$1 $5:$6:$7] warmup api-files: bg-start$\r$\n"
-      File "${BUILD_RESOURCES_DIR}\extra\install_file_warmup.ps1"
       nsExec::ExecToLog 'cmd /c start /b "" cmd /c "powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "$PLUGINSDIR\install_file_warmup.ps1" "$INSTDIR\resources\backend" < nul > nul 2>&1"'
       Pop $R0
     ${EndIf}
