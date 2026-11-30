@@ -211,6 +211,98 @@ const messages = [
   { id: "a2", role: "assistant", content: "下文结论", createdAt: CREATED_AT },
 ];
 
+test("a 271-item degraded list scrolls in its own box and keeps Continue on screen", async ({ page }, info) => {
+  // The shape the disclosure exists for (#1520): a real package declared 271 fatal
+  // omissions. The count bounds the closed state only; the open list has to stay a
+  // bounded scroll area, or the banner grows ~5800 px, collapses the conversation and
+  // pushes Continue out of the 1280x900 viewport.
+  const declared = Array.from({ length: 271 }, (_, index) =>
+    `version:agent-state:sha256:${String(index).padStart(4, "0")}:unavailable source object`);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await installMockApi(page, { sessions: [Object.assign(makeSession({ messages }), {
+    researchSnapshot: {
+      role: "imported_snapshot", state: "ready", continuationAvailable: true,
+      continuationDowngraded: true, missingImmutableEvidence: declared,
+    },
+  })] });
+  const viewport = page.viewportSize()!;
+  const banner = page.locator(".research-package-resume");
+  const details = banner.locator(".research-package-degraded-evidence");
+  const list = details.locator("ul");
+  const continueButton = page.getByRole("button", { name: "继续聊天", exact: true });
+  /** On screen, and with a real height: a collapsed column is as broken as an off-screen one. */
+  const expectOnScreen = async (locator: typeof continueButton, what: string) => {
+    const box = await locator.boundingBox();
+    expect(box, what).not.toBeNull();
+    expect(box!.height, what).toBeGreaterThan(0);
+    expect(box!.y + box!.height, what).toBeLessThanOrEqual(viewport.height + 1);
+  };
+
+  // The desktop-mocked job can start this spec against a cold Vite server: the first
+  // compile of the app is slower than the 5 s expect default, so give the first
+  // assertion (and the whole case) room instead of failing on a slow cache.
+  test.setTimeout(90_000);
+  await page.goto("/");
+  await expect(page.locator(".conversation")).toContainText("下文结论", { timeout: 30_000 });
+
+  // The live region is the warning sentence alone: the disclosure sits beside it, so
+  // opening it must not re-announce the banner (or hundreds of identifiers). The AX
+  // snapshot of the alert is taken closed and compared once the list is open.
+  const alert = page.locator('.research-package-degraded > [role="alert"]');
+  let alertAx = "";
+
+  await test.step("1. The closed disclosure leaves Continue and the conversation on screen", async () => {
+    // The banner and the disclosure are client-rendered after hydration, so the first
+    // read of them also needs the cold-start allowance, not only `.conversation`.
+    await expect(banner).toBeVisible({ timeout: 30_000 });
+    await expect(details).not.toHaveAttribute("open", "", { timeout: 30_000 });
+    await expect(alert).toHaveCount(1, { timeout: 30_000 });
+    expect(await page.locator('[role="alert"] ul').count(), "the list is outside the live region").toBe(0);
+    alertAx = await alert.ariaSnapshot();
+    await expect(continueButton).toBeEnabled();
+    await expectOnScreen(continueButton, "Continue is inside the viewport while the disclosure is closed");
+    await expectOnScreen(page.locator(".conversation"), "the conversation keeps its height while the disclosure is closed");
+  });
+
+  await test.step("2. Opening all 271 items bounds the list instead of growing the column", async () => {
+    await details.locator("summary").click();
+    await expect(details).toHaveAttribute("open", "", { timeout: 30_000 });
+    await expect(list.locator("li")).toHaveCount(271);
+    expect(await alert.ariaSnapshot(), "expanding the list does not mutate the live region").toBe(alertAx);
+    expect(await page.locator('[role="alert"] ul').count(), "the 271 items are not inside the live region").toBe(0);
+    const metrics = await list.evaluate(element => ({ clientHeight: element.clientHeight, scrollHeight: element.scrollHeight }));
+    expect(metrics.scrollHeight, "the 271 items are taller than the box").toBeGreaterThan(metrics.clientHeight);
+    expect(metrics.clientHeight, "the box is bounded by the shipped max-height").toBeLessThanOrEqual(320);
+    await expectOnScreen(continueButton, "Continue is still inside the viewport with the list open");
+    await expectOnScreen(page.locator(".conversation"), "the conversation is not collapsed by the open list");
+  });
+
+  await test.step("3. Scrolling the list to its last entry makes that entry visible", async () => {
+    const last = list.locator("li").last();
+    await expect(last).toHaveText(declared.at(-1)!);
+    await list.evaluate(element => { element.scrollTop = element.scrollHeight; });
+    await expect(last).toBeInViewport();
+    await expectOnScreen(continueButton, "Continue stays inside the viewport while the list is scrolled");
+  });
+
+  await test.step("4. The scroll region is keyboard-reachable and does not trap Tab", async () => {
+    await list.evaluate(element => { element.scrollTop = 0; });
+    await list.focus();
+    expect(await list.evaluate(element => element === document.activeElement), "the list takes focus").toBe(true);
+    await page.keyboard.press("End");
+    await expect.poll(() => list.evaluate(element => element.scrollTop), "End scrolls the focused list to its tail").toBeGreaterThan(0);
+    await expect(list.locator("li").last()).toBeInViewport();
+    await page.keyboard.press("Tab");
+    await expect(continueButton).toBeFocused();
+  });
+
+  await info.attach("journey-report", {
+    body: "271-item degraded list at 1280x900: bounded scroll box (clientHeight <= 320, scrollHeight larger), Continue and the conversation stay inside the viewport, the last entry is reachable by pointer scroll and by keyboard End, and Tab leaves the list for Continue.",
+    contentType: "text/plain",
+  });
+});
+
+
 test("session menu exports research with two scope cards", async ({ page }, info) => {
   await installMockApi(page, { sessions: [makeSession({ messages })] });
   await page.route("**/research-package/**", async route => {

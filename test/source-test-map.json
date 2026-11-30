@@ -96,6 +96,11 @@
           "complexity": "C2"
         },
         {
+          "source": "apps/desktop/tests/research-package-degraded.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
           "source": "apps/desktop/e2e/research-package.spec.ts",
           "layer": "ui-st",
           "complexity": "C3"

@@ -939,8 +939,13 @@ test("necessary export keeps current evidence dependencies, reports omissions an
   assert.deepEqual(custom.sessions[0]!.workspace.map((file) => file.path), ["scratch.json"]);
   const next = await project();
   const necessaryBytes = Buffer.from(await (await request(`${exportPath}?sessionId=${id}&level=necessary`)).arrayBuffer());
-  const receipt = await (await request(`/api/projects/${next.id}/research-package/import?sessionId=${next.firstSession.id}`, { method: "POST", body: necessaryBytes })).json() as { continuationAvailable: boolean; exportProfile: ResearchPackageExportProfile };
+  const receipt = await (await request(`/api/projects/${next.id}/research-package/import?sessionId=${next.firstSession.id}`, { method: "POST", body: necessaryBytes })).json() as { continuationAvailable: boolean; continuationDowngraded?: boolean; missingImmutableEvidence?: string[]; exportProfile: ResearchPackageExportProfile };
   assert.equal(receipt.continuationAvailable, true);
+  // A necessary package omits history by design, but it declares no lost immutable
+  // payload: widening `declaredImmutableMissing` to scope omissions would mark every
+  // necessary import degraded and put the desktop's alert on a whole copy (#1532 F5).
+  assert.equal(receipt.continuationDowngraded, false, "a whole copy is not degraded");
+  assert.deepEqual(receipt.missingImmutableEvidence, [], "a whole copy names nothing as missing");
   assert.equal(receipt.exportProfile.level, "necessary");
   await restart();
   const operation = await (await request(`/api/sessions/${next.firstSession.id}/research-continuations`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ requestId: "necessary-scope-copy" }) })).json() as { id: string; state: string; entrySessionId?: string; error?: string };
@@ -1045,8 +1050,9 @@ test("an over-cap export is refused before it starts, and accepted once acknowle
     revision: "sized", estimatedBytes: archiveBytes, estimateKind: "uncompressed" as const,
     files: [], omissions: [], maxBytes: RESEARCH_PACKAGE_MAX_BYTES, archiveBytes,
   });
-  // One mock for the whole case: mocking the same method twice made restoration put
-  // the first mock back, which then leaked an over-cap preview into every later test.
+  // One mock whose value moves, not two mocks of the same method: restoring two
+  // wrappers of one method leaves the first installed, and every later test in this
+  // file then previews at the earlier ceiling (observed as a 413 on a fresh project).
   let sizedArchiveBytes = RESEARCH_PACKAGE_MAX_BYTES + 1;
   context.mock.method(ResearchExportPreviews.prototype, "get", async () => sized(sizedArchiveBytes));
 
@@ -1201,6 +1207,78 @@ test("a version object the package already declared unreadable is not reported t
   assert.equal(receipt.omissions.filter((item) => item.includes(absentDigest)).length, 1,
     `one line per version, not two: ${JSON.stringify(receipt.omissions)}`);
 });
+
+test("a copy that declares lost immutable evidence is continuable but never complete", async (context) => {
+  // #1532: the package declares the loss itself, so the import's fatal filter let it
+  // through and `continuationAvailable` stayed true with nothing said. The copy may now
+  // be continued, but it is marked degraded and the missing evidence is named, so no
+  // surface can present it as complete.
+  const { request, project, root } = await fixture(context, true);
+  const source = await project();
+  await request(`/api/projects/${source.id}/research-package/import?sessionId=${source.firstSession.id}`, {
+    method: "POST", body: Buffer.from(researchTrajectoryFixture().bytes),
+  });
+  const base = `/api/projects/${source.id}/research-package?sessionId=${source.firstSession.id}&level=complete`;
+  const wholeBytes = new Uint8Array(await (await request(base)).arrayBuffer());
+  const baseline = importResearchPackage(wholeBytes);
+  const records = baseline.records as { artifacts?: Array<{ versions?: Array<{ objectPath?: string }> }> };
+  const candidates = (records.artifacts ?? []).flatMap((artifact) => (artifact.versions ?? [])
+    .map((version) => version.objectPath)).filter((path): path is string => Boolean(path));
+  const stored = async (hash: string) => (await readdir(root, { recursive: true }))
+    .filter((entry): entry is string => typeof entry === "string" && entry.includes(hash))
+    .map((entry) => resolve(root, entry));
+  let removed: string[] = [];
+  for (const hash of candidates) {
+    const layouts = await stored(hash);
+    if (!layouts.length) continue;
+    // Every layout has to go: read() falls through to the next copy of the same object.
+    for (const layout of layouts) await rm(layout, { force: true });
+    removed = layouts;
+    break;
+  }
+  assert.ok(removed.length, "the fixture has an artifact payload in the CAS to lose");
+  const lostBytes = new Uint8Array(await (await request(base)).arrayBuffer());
+  const lost = importResearchPackage(lostBytes);
+  const declared = lost.manifest.omissions.filter((item) => /^cas:.*:unavailable/u.test(item));
+  assert.ok(declared.length, `the export declares the loss: ${JSON.stringify(lost.manifest.omissions)}`);
+
+  const target = await project();
+  const imported = await request(`/api/projects/${target.id}/research-package/import?sessionId=${target.firstSession.id}`, {
+    method: "POST", body: Buffer.from(lostBytes),
+  });
+  const receipt = await imported.json() as {
+    continuationAvailable: boolean; continuationDowngraded?: boolean; missingImmutableEvidence?: string[]; omissions: string[];
+  };
+  assert.equal(receipt.continuationAvailable, true, "the owner's decision: a degraded copy may still be continued");
+  assert.equal(receipt.continuationDowngraded, true, "but it is not a complete copy");
+  assert.deepEqual(receipt.missingImmutableEvidence, declared, "the missing evidence is named, not counted");
+
+  const detail = await (await request(`/api/sessions/${target.firstSession.id}`)).json() as {
+    researchSnapshot?: { continuationAvailable?: boolean; continuationDowngraded?: boolean; missingImmutableEvidence?: string[] };
+  };
+  assert.equal(detail.researchSnapshot?.continuationAvailable, true);
+  assert.equal(detail.researchSnapshot?.continuationDowngraded, true, "the Session carries the same degraded state the receipt does");
+  assert.deepEqual(detail.researchSnapshot?.missingImmutableEvidence, declared);
+
+  // The copy no longer references the object it lost, so its own preview must not
+  // claim a CAS loss: what it cannot carry was already named by the receipt.
+  const again = await (await request(
+    `/api/projects/${target.id}/research-package/preview?sessionId=${target.firstSession.id}&level=complete`)).json() as { omissions: string[] };
+  assert.deepEqual(again.omissions.filter((item) => item.startsWith("cas:")), [],
+    `the copy no longer references ${JSON.stringify(declared)}, so its preview has no CAS loss: ${JSON.stringify(again.omissions)}`);
+
+  // A whole copy has to stay whole. Without this, widening `declaredImmutableMissing`
+  // to non-fatal package omissions would mark every import degraded and show the
+  // desktop alert, and nothing here would fail.
+  const whole = await project();
+  const wholeReceipt = await (await request(`/api/projects/${whole.id}/research-package/import?sessionId=${whole.firstSession.id}`, {
+    method: "POST", body: Buffer.from(wholeBytes),
+  })).json() as { continuationAvailable: boolean; continuationDowngraded?: boolean; missingImmutableEvidence?: string[] };
+  assert.equal(wholeReceipt.continuationAvailable, true, "a whole copy is continuable");
+  assert.equal(wholeReceipt.continuationDowngraded, false, "a copy whose package declared no loss is not degraded");
+  assert.deepEqual(wholeReceipt.missingImmutableEvidence, [], "and it names nothing as missing");
+});
+
 test("a custom selection estimates only the payload it keeps (#1347 review)", async (context) => {
   // The preview used to classify payload while it walked, before the selection dropped
   // the objects it excluded: deselecting the 300,000 B image still added ~300,000 B to
