@@ -504,6 +504,55 @@
 }
 .settings-section .settings-row .row-title strong { color: var(--text-heading); font-size: 13px; font-weight: 650; }
 .settings-section .settings-row .row-title small { color: var(--muted); font-size: 11px; }
+/* The mark that replaced the always-visible explanation (#1638). It sits on the
+   label's baseline so the title still reads as one line, and it is a button —
+   hover and focus are the same affordance, not two different mechanisms. */
+.settings-section .settings-row .row-hint {
+  display: inline-flex;
+  margin-left: 6px;
+  position: relative;
+  vertical-align: middle;
+}
+.settings-section .settings-row .row-hint-affordance {
+  align-items: center;
+  background: none;
+  border: 1px solid var(--border-strong);
+  border-radius: 50%;
+  color: var(--text-faint);
+  cursor: help;
+  display: inline-flex;
+  font-size: 9px;
+  font-weight: 700;
+  height: 14px;
+  justify-content: center;
+  line-height: 1;
+  padding: 0;
+  width: 14px;
+}
+.settings-section .settings-row .row-hint-affordance:hover,
+.settings-section .settings-row .row-hint-affordance:focus-visible {
+  border-color: var(--primary);
+  color: var(--text-heading);
+  outline: none;
+}
+/* Over the page instead of in the flow: opening it must not move the rows
+   below, which is exactly the jump the always-visible hint used to cost. */
+.settings-section .settings-row .row-hint-text {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-s);
+  box-shadow: var(--shadow-3);
+  color: var(--text-secondary);
+  font-size: 11px;
+  left: 0;
+  line-height: 1.55;
+  max-width: min(360px, 60vw);
+  padding: 6px 8px;
+  position: absolute;
+  top: calc(100% + 6px);
+  width: max-content;
+  z-index: 30;
+}
 .settings-section .settings-row .row-control {
   display: flex;
   justify-content: flex-end;

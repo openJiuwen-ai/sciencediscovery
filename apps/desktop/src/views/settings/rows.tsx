@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { useId, useRef, type ReactNode } from "react";
+import { useId, useRef, useState, type ReactNode } from "react";
 
 import type { Loaded } from "../../app/use-loaded.js";
 import { TEXT } from "../../text.js";
@@ -37,20 +37,30 @@ export function Group({ children, heading, actions }: {
 /**
  * One label-and-control line.
  *
- * The hint is a sibling of the title rather than part of it so that a long
- * explanation wraps on its own line instead of squeezing the control. A note
- * is a third, full-width line under both: a sentence about the row is read
- * across the row, and its length must never decide how wide the control is.
+ * The hint is not drawn by default: it opens from the "!" affordance beside
+ * the label, on hover and on keyboard focus, because a page of always-visible
+ * grey explanations reads as a page of warnings. A row whose hint *is* the
+ * answer (a status sentence, the clause that explains when a flip takes
+ * effect) passes `hintVisible`, and a `status` row keeps it: a tooltip-only
+ * state is a state nobody reads. A note is a separate, always-visible line
+ * under both: a sentence about the row is read across the row, and its length
+ * must never decide how wide the control is.
  */
 export function Row({
   children,
   hint,
+  hintVisible,
   note,
   title,
   tone,
 }: {
   children: ReactNode;
   hint?: string;
+  /** Keeps the explanation visible instead of behind the "!" affordance.
+   *  For the few hints that are themselves the answer: a status sentence the
+   *  user cannot get by hovering (nothing tells them there is something to
+   *  hover), or the clause that explains when a flip takes effect. */
+  hintVisible?: boolean;
   note?: ReactNode;
   title: string;
   /** `stack` puts the control on its own line, for inputs too wide to sit beside their label.
@@ -64,12 +74,60 @@ export function Row({
       <div className="row-title">
         <div>
           <strong>{title}</strong>
-          {hint ? <small>{hint}</small> : null}
+          {hint === undefined ? null : hintVisible === true || tone === "status"
+            ? <small>{hint}</small>
+            : <HintAffordance hint={hint} title={title} />}
         </div>
       </div>
       <div className="row-control">{children}</div>
       {note ? <div className="row-note-line">{note}</div> : null}
     </div>
+  );
+}
+
+/**
+ * The "!" that carries a row's explanation.
+ *
+ * Hover and focus both open it — a reader who tabs to the mark gets the same
+ * sentence as a reader who points at it — and Escape closes it without moving
+ * focus, so the tab order does not jump. `aria-describedby` is what makes the
+ * text part of the button's accessible description: a `role="tooltip"` alone
+ * announces nothing. `aria-expanded` says whether it is showing, because the
+ * text is rendered only while open, and a screen reader that reads the button
+ * before the text exists would otherwise learn nothing from it.
+ */
+function HintAffordance({ hint, title }: { hint: string; title: string }) {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  return (
+    <span className="row-hint">
+      <button
+        aria-describedby={open ? id : undefined}
+        aria-expanded={open}
+        aria-label={`${title} !`}
+        className="row-hint-affordance"
+        onBlur={() => setOpen(false)}
+        onClick={() => setOpen((value) => !value)}
+        onFocus={() => setOpen(true)}
+        onKeyDown={(event) => {
+          if (event.key !== "Escape") return;
+          // The dialog closes on Escape too; an open tooltip is the neare
+          // thing, so it takes the key and keeps the page where it is.
+          event.stopPropagation();
+          setOpen(false);
+        }}
+        onMouseEnter={() => setOpen(true)}
+        onMouseLeave={() => setOpen(false)}
+        type="button"
+      >
+        !
+      </button>
+      {open ? (
+        <span className="row-hint-text" id={id} role="tooltip">
+          {hint}
+        </span>
+      ) : null}
+    </span>
   );
 }
 
