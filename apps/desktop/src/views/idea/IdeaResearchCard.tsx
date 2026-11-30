@@ -73,6 +73,18 @@ export function isIdeaResearchActive(status: IdeaResearchState["status"]): boole
   return status === "running" || status === "pausing";
 }
 
+/** The state chip's text.
+ *
+ * A queued stop names the action the engine is completing: a generic "Working"
+ * while an end was queued is what used to hide `pausing` on the card for the
+ * whole in-flight model call (#1625). */
+export function ideaStateLabel(research: IdeaResearchState): string {
+  if (research.pendingStop === "end") return t.ending;
+  if (research.pendingStop === "pause" || research.status === "pausing") return ideaStatusLabel("pausing");
+  if (isIdeaResearchActive(research.status)) return TEXT.evolve.working;
+  return ideaStatusLabel(research.status);
+}
+
 /** The spin the state chip turns while a research is live: eight rays, so it reads as a
  *  turning spark rather than as a letter of the text beside it (same mark as Evolve's). */
 function BurstGlyph() {
@@ -108,7 +120,7 @@ export function IdeaResearchCard({ onOpen, view }: { onOpen: (researchId: string
     <button
       className={`evolve-run-card idea-run-card is-${research.status}`}
       onClick={() => onOpen(research.id)}
-      title={[research.objective, ideaStatusLabel(research.status)].join(" · ")}
+      title={[research.objective, ideaStateLabel(research)].join(" · ")}
       type="button"
     >
       <span aria-hidden="true" className="evolve-run-mark">
@@ -125,7 +137,7 @@ export function IdeaResearchCard({ onOpen, view }: { onOpen: (researchId: string
       </span>
       <span className={`evolve-run-state is-${ideaStatusTone(research.status)}`}>
         {active ? <span aria-hidden="true" className="evolve-run-spin"><BurstGlyph /></span> : null}
-        {active ? TEXT.evolve.working : ideaStatusLabel(research.status)}
+        {ideaStateLabel(research)}
       </span>
     </button>
   );

@@ -8,6 +8,7 @@ import io
 import json
 import os
 import tempfile
+import threading
 import time
 import unittest
 import unittest.mock
@@ -244,6 +245,167 @@ class ResearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(self.state['status'], 'budget_exhausted', 'a user pause stays resumable')
         self.assertEqual(len(self.state['nodes']), 1)
         self.assertEqual(self.state['tokens'], 100)
+
+    async def wait_until(self, predicate, timeout=2.0):
+        """Poll a condition a few milliseconds at a time (no extra worker thread)."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if predicate():
+                return True
+            await asyncio.sleep(0.01)
+        return predicate()
+
+    async def test_an_in_flight_model_call_is_abandoned_when_the_user_pauses(self):
+        # #1625: `transport` is a blocking urllib request in a worker thread, so the
+        # engine used to observe the queued pause only when the response arrived.
+        # The wait now races a 250 ms stop poll: the pause settles while the call is
+        # still blocked, and the late response is dropped instead of writing a
+        # candidate into the settled research.
+        entered, release, returned = threading.Event(), threading.Event(), threading.Event()
+        value = dict(candidates=[dict(parentId='ROOT', direction='Late direction', hypothesis='Late candidate',
+                                      refinements=[], basedOnCandidateIds=[], addressesInsightIds=[],
+                                      targetedWeakness='x', expectedImprovement='y', newRisk='z',
+                                      rationale='r', explorationType='explore')], reason='Late answer')
+        def blocking(system, payload):
+            entered.set()
+            release.wait(10)
+            returned.set()
+            return json.dumps(value), 77
+        self.state['settings'].update(maxRounds=1, candidatesPerRound=1)
+        engine = IdeaTreeEngine(self.state, self.store, {})
+        engine.transport = blocking
+        task = asyncio.create_task(engine.run())
+        self.assertTrue(await self.wait_until(entered.is_set), 'the model call started')
+        started = time.monotonic()
+        engine.stop_action = 'pause'
+        await asyncio.wait_for(task, timeout=2)
+        self.assertLess(time.monotonic() - started, 2.0, 'the pause settles without waiting for the call')
+        self.assertFalse(returned.is_set(), 'the response is still in flight when the research settles')
+        self.assertEqual(self.state['status'], 'paused')
+        self.assertEqual(self.state['reason'], 'Paused by user')
+        self.assertEqual(self.state['tokens'], 0, 'the abandoned response contributed no reported usage')
+        self.assertFalse(self.state['usageKnown'])
+        self.assertEqual([n['kind'] for n in self.state['nodes']], ['direction'], 'no late candidate was applied')
+        # The abandoned worker returns later; its result must not be written back.
+        release.set()
+        self.assertTrue(await self.wait_until(returned.is_set), 'the worker finished after the settle')
+        await asyncio.sleep(0.1)
+        saved = self.store.read('p', 's', 'research-test')
+        self.assertEqual(saved['status'], 'paused')
+        self.assertEqual(saved['tokens'], 0)
+        self.assertEqual([n['kind'] for n in saved['nodes']], ['direction'])
+        self.assertEqual([a['status'] for a in saved['activities']], ['stopped'])
+
+    async def test_an_error_after_a_queued_stop_keeps_the_user_reason(self):
+        # #1625: the abandoned call can surface its own error while the stop is
+        # queued. The user's verdict still decides the outcome, and `end` keeps the
+        # same "Ended by user" wording as every other end path instead of the old
+        # generic "Stopped by user".
+        for action, status, reason in [('end', 'ended', 'Ended by user'), ('pause', 'paused', 'Paused by user')]:
+            gate, entered = asyncio.Event(), asyncio.Event()
+            async def broken(role, payload):
+                entered.set()
+                await gate.wait()
+                raise RuntimeError('provider unavailable')
+            engine = IdeaTreeEngine(self.state, self.store, {}, broken)
+            # Keep the poll out of this path so the exception handler is the one
+            # that settles, as when the provider fails just as the click lands.
+            engine.STOP_POLL_SECONDS = 30.0
+            task = asyncio.create_task(engine.run())
+            await entered.wait()
+            engine.stop_action = action
+            gate.set()
+            await asyncio.wait_for(task, timeout=2)
+            self.assertEqual(self.state['status'], status)
+            self.assertEqual(self.state['reason'], reason)
+
+    async def test_service_pause_abandons_the_in_flight_call_and_a_queued_end_is_not_lost(self):
+        # The user-visible journey from the issue: click pause, then end, while one
+        # model call is held open. Both answers must say which stop is queued and
+        # how long it takes to settle; the research must reach `ended` / "Ended by
+        # user" without the held call returning, and the late answer must not
+        # overwrite that settled state.
+        from unittest.mock import patch
+        from sciencediscovery_evolve.vendor.idea_tree import research_service as service
+        entered, release, returned = threading.Event(), threading.Event(), threading.Event()
+        value = dict(candidates=[dict(parentId='ROOT', direction='Late direction', hypothesis='Late candidate',
+                                      refinements=[], basedOnCandidateIds=[], addressesInsightIds=[],
+                                      targetedWeakness='x', expectedImprovement='y', newRisk='z',
+                                      rationale='r', explorationType='explore')], reason='Late answer')
+        def blocking(engine, system, payload):
+            entered.set()
+            release.wait(10)
+            returned.set()
+            return json.dumps(value), 77
+        with patch.object(service, '_store', self.store), patch.object(service, '_running', {}), \
+                patch.object(IdeaTreeEngine, 'transport', blocking):
+            created = await service.command(service.Command(projectId='p', sessionId='s', operation='create',
+                                                            objective='Goal', llm=dict(url='http://localhost', token='local')))
+            identifier = created['research']['id']
+            self.assertTrue(await self.wait_until(entered.is_set), 'the model call started')
+            paused = await service.command(service.Command(projectId='p', sessionId='s', researchId=identifier, operation='pause'))
+            self.assertEqual(paused['research']['status'], 'pausing')
+            self.assertEqual(paused['research']['pendingStop'], 'pause')
+            self.assertEqual(paused['research']['stopPollMs'], 250)
+            # `command` does not yield, so both stops are queued before the first
+            # poll can settle the pause: the later end must win.
+            ending = await service.command(service.Command(projectId='p', sessionId='s', researchId=identifier, operation='end'))
+            self.assertEqual(ending['research']['status'], 'pausing')
+            self.assertEqual(ending['research']['pendingStop'], 'end')
+            task = service._running[identifier][1]
+            await asyncio.wait_for(task, timeout=2)
+            settled = service.state_for('p', 's', identifier)
+            self.assertEqual(settled['status'], 'ended')
+            self.assertEqual(settled['reason'], 'Ended by user')
+            self.assertNotIn('pendingStop', settled)
+            self.assertFalse(returned.is_set(), 'the end lands while the call is still in flight')
+            release.set()
+            self.assertTrue(await self.wait_until(returned.is_set), 'the abandoned call returned late')
+            await asyncio.sleep(0.1)
+            after = service.state_for('p', 's', identifier)
+            self.assertEqual(after['status'], 'ended')
+            self.assertEqual(after['reason'], 'Ended by user')
+            self.assertEqual([n['kind'] for n in after['nodes']], ['direction'], 'the late candidate was discarded')
+            persisted = self.store.read('p', 's', identifier)
+            self.assertEqual(persisted['status'], 'ended')
+            self.assertEqual([a['status'] for a in persisted['activities']], ['stopped'])
+
+    async def test_service_pause_settles_while_the_call_is_blocked_and_continue_starts_immediately(self):
+        # The pause half of the same journey: the answer carries the queued stop, the
+        # runtime settles `paused` without the response, and `continue` is still the
+        # existing immediate transition back to `running`.
+        from unittest.mock import patch
+        from sciencediscovery_evolve.vendor.idea_tree import research_service as service
+        entered, release, returned = threading.Event(), threading.Event(), threading.Event()
+        value = dict(candidates=[dict(parentId='ROOT', direction='Late direction', hypothesis='Late candidate',
+                                      refinements=[], basedOnCandidateIds=[], addressesInsightIds=[],
+                                      targetedWeakness='x', expectedImprovement='y', newRisk='z',
+                                      rationale='r', explorationType='explore')], reason='Late answer')
+        def blocking(engine, system, payload):
+            entered.set()
+            release.wait(10)
+            returned.set()
+            return json.dumps(value), 77
+        with patch.object(service, '_store', self.store), patch.object(service, '_running', {}), \
+                patch.object(IdeaTreeEngine, 'transport', blocking):
+            created = await service.command(service.Command(projectId='p', sessionId='s', operation='create',
+                                                            objective='Goal', llm=dict(url='http://localhost', token='local')))
+            identifier = created['research']['id']
+            self.assertTrue(await self.wait_until(entered.is_set), 'the model call started')
+            pausing = await service.command(service.Command(projectId='p', sessionId='s', researchId=identifier, operation='pause'))
+            self.assertEqual(pausing['research']['pendingStop'], 'pause')
+            self.assertTrue(await self.wait_until(lambda: service.state_for('p', 's', identifier)['status'] == 'paused', timeout=2))
+            self.assertFalse(returned.is_set(), 'the pause did not wait for the in-flight call')
+            self.assertEqual(service.state_for('p', 's', identifier)['reason'], 'Paused by user')
+            # The late response is released and must not overwrite the pause.
+            release.set()
+            self.assertTrue(await self.wait_until(returned.is_set))
+            await asyncio.sleep(0.1)
+            self.assertEqual(service.state_for('p', 's', identifier)['status'], 'paused')
+            resumed = await service.command(service.Command(projectId='p', sessionId='s', researchId=identifier,
+                                                            operation='continue', llm=dict(url='http://localhost', token='local')))
+            self.assertEqual(resumed['research']['status'], 'running', 'continue still lands immediately')
+            await asyncio.wait_for(service._running[identifier][1], timeout=2)
 
     async def test_token_budget_and_missing_usage(self):
         self.state['settings']['maxTokens'] = 1

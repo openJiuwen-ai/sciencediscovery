@@ -43,9 +43,9 @@ A high score means a proposal looks promising under the current evidence and cri
 
 Click **View research progress** on the Idea Tree card to open the tree. Select a node to read its design, assessments, and summary.
 
-- **Pause** waits for model requests already in flight to exit. Those requests may still incur usage.
+- **Pause** settles within about 0.25 s even while a model request is in flight: the engine abandons that response, and the panel names the queued action, the bound and the round. A request that was already sent may still be billed, its usage is recorded as unknown, and its worker may stay busy until that request ends or reaches the proxy limit.
 - **Continue** resumes from saved progress. After a service restart or failed call, read the interruption reason and resolve it before continuing.
-- **End** stops the research after confirmation and retains existing results. It cannot be resumed. Start new research to change the goal or materials.
+- **End** stops the research after confirmation and retains existing results. It cannot be resumed. An end queued after a pause is not lost: it still settles as ended with `Ended by user`. Start new research to change the goal or materials.
 
 Only one Idea Tree research task can run in a conversation at a time.
 
