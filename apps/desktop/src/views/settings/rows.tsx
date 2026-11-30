@@ -103,6 +103,7 @@ function HintAffordance({ hint, title }: { hint: string; title: string }) {
   const id = useId();
   const mark = useRef<HTMLButtonElement>(null);
   const text = useRef<HTMLSpanElement>(null);
+  const wrapper = useRef<HTMLSpanElement>(null);
 
   // The explanation has to be readable wherever the mark sits. It opens below
   // unless the nearest scroll container (or the window) has no room there — a
@@ -163,13 +164,20 @@ function HintAffordance({ hint, title }: { hint: string; title: string }) {
     <span
       className={`row-hint${open ? " is-open" : ""}`}
       onMouseLeave={() => setOpen(false)}
+      ref={wrapper}
     >
       <button
         aria-describedby={open ? id : undefined}
         aria-expanded={open}
         aria-label={TEXT.settings.hintAffordance(title)}
         className="row-hint-affordance"
-        onBlur={() => setOpen(false)}
+        // A press inside the open text takes focus off the mark before the drag
+        // can start a selection; closing on that blur is what made the sentence
+        // unselectable after a click or a keyboard open. While the pointer is
+        // over the hint it stays open, and leaving it is what closes it.
+        onBlur={() => {
+          if (wrapper.current?.matches?.(":hover") !== true) setOpen(false);
+        }}
         onClick={() => setOpen(true)}
         onFocus={() => setOpen(true)}
         onKeyDown={(event) => {
