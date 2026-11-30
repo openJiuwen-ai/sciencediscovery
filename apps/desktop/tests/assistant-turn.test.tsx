@@ -514,6 +514,47 @@ describe("a stopped run ends on a hairline, not a notice", () => {
     assert.doesNotMatch(html, /is-divider/u);
   });
 
+  it("says how long a failed run took, though it had nothing to fold", () => {
+    // #1304: `用时` was produced only by the fold's summary, and a run that
+    // failed before answering has no fold, so the attempt ended with no time on
+    // it — a four-minute failure looked exactly like an instant one.
+    const html = render({
+      error: { code: "transport-error", message: "gateway died" },
+      finishedAt: Date.parse("2026-01-01T00:46:06.303Z"),
+      startedAt: Date.parse("2026-01-01T00:13:33.993Z"),
+      status: "failed",
+      terminal: true,
+    });
+    assert.doesNotMatch(html, /run-fold/u);
+    assert.match(html, /run-failure-row/u);
+    assert.match(html, /class="run-duration"/u);
+    assert.match(html, /用时 32 分 32 秒/u);
+  });
+
+  it("prints the span for an answer-only terminal run too", () => {
+    // The second branch prints the row only when the run did not fold, which is
+    // the shape of a run that answered once and then stopped: the response is
+    // the shown answer, so `hasMiddleContent` is false and nothing folds.
+    const html = render({
+      finishedAt: Date.parse("2026-01-01T00:46:06.303Z"),
+      startedAt: Date.parse("2026-01-01T00:13:33.993Z"),
+      status: "completed",
+      terminal: true,
+      turns: [turn({ responses: [{ content: "just the answer", responseId: "a", settled: true, truncated: false }] })],
+    });
+    assert.doesNotMatch(html, /run-fold/u);
+    assert.match(html, /class="run-duration"/u);
+    assert.match(html, /用时 32 分 32 秒/u);
+  });
+
+  it("gives a stopped run its own span as well", () => {
+    // The same early return serves cancelled and interrupted runs, which draw a
+    // divider instead of a card; the issue asks for every terminal run.
+    const html = render({ finishedAt: 2_000, startedAt: 1_000, status: "cancelled", terminal: true });
+    assert.match(html, /run-duration/u);
+    assert.doesNotMatch(html, /run-fold/u);
+  });
+
   it("surfaces a localized run-failure summary and tucks raw diagnostics into details", () => {
     const html = render({
       error: { code: "timeout", message: "no gateway progress for 1000 ms" },
