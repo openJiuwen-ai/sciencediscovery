@@ -934,9 +934,19 @@ test.describe("a row's explanation opens where it can be read", () => {
     if (box === null) throw new Error("the text has no box");
 
     const across = box.y + box.height / 2;
-    await page.mouse.move(box.x + 4, across);
+    // What the press would land on, before it is made: the sentence, not the
+    // strip that makes the gap hoverable.
+    const lands = await page.evaluate(({ x, y }) => {
+      const hit = document.elementFromPoint(x, y);
+      if (hit === null) return "nothing";
+      const name = hit instanceof HTMLElement ? hit.className : hit.tagName.toLowerCase();
+      return `${hit.tagName.toLowerCase()}.${name}`;
+    }, { x: box.x + 20, y: across });
+    expect(lands, "the press lands on the gap's strip instead of the sentence").toContain("row-hint-text");
+
+    await page.mouse.move(box.x + 20, across);
     await page.mouse.down();
-    await page.mouse.move(box.x + box.width - 4, across, { steps: 8 });
+    await page.mouse.move(box.x + box.width - 20, across, { steps: 8 });
     await page.mouse.up();
     const selected = await page.evaluate(() => window.getSelection()?.toString().trim() ?? "");
     expect(selected, "dragging across the sentence selected nothing").not.toBe("");
