@@ -143,7 +143,7 @@ import {
   type UpdateModelProviderRequest,
 } from "@sciencediscovery/schema";
 import { createMainAgentProfile, createSubagentProfile, resolveSubagentConfig } from "@sciencediscovery/orchestration";
-import { findWindowsReservedDeviceSegment, resolveWorkspaceFile } from "@sciencediscovery/workspace";
+import { findWindowsReservedDeviceSegment, normalizeWorkspaceRelativePath, resolveWorkspaceFile } from "@sciencediscovery/workspace";
 import { handleEvolveCompletion } from "../evolution/llm-proxy.js";
 import { handleEvolveRunner } from "../evolution/runner-proxy.js";
 import {
@@ -4215,6 +4215,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         };
         const parts = await readMultipartUploads(request, uploadLimits.maxRequestBytes);
         const result: WorkspaceUploadResult = await withWorkspaceMutation(new VersionStore(store.dataDir), store.workspacePath(sessionId), () => uploadWorkspaceParts({
+          assertArtifactPath: (path) => store.assertArtifactNameAvailable(sessionId, path),
           conflict,
           limits: uploadLimits,
           listFiles: () => listWorkspaceFiles(store, sessionId),
@@ -5106,6 +5107,9 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         }
         if (Buffer.byteLength(body.content ?? "") > 1_000_000) return sendError(response, 413, "File exceeds 1 MB");
         await withWorkspaceMutation(new VersionStore(store.dataDir), workspaceRoot, async () => {
+          // This route writes the target directly (no upload allocation step),
+          // so refuse a case-only Artifact name before the write as well.
+          store.assertArtifactNameAvailable(filesMatch[1]!, normalizeWorkspaceRelativePath(workspaceRoot, body.path ?? ""));
           await mkdir(dirname(target), { recursive: true });
           await writeFile(target, body.content ?? "", "utf8");
           await provenanceRecorder.registerWorkspaceArtifact({

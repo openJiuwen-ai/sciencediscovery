@@ -646,6 +646,24 @@ export class SessionEvidenceLockedError extends SessionStoreHttpError {
   constructor() { super("导入证据快照为只读，请创建新会话继续研究。", 409); }
 }
 
+/**
+ * Identity of an Artifact's logical workspace path on the desktop targets.
+ *
+ * Windows and macOS compare workspace paths case-insensitively, and macOS also
+ * treats canonically equivalent Unicode as the same file. Artifact names are
+ * stored with their original spelling, so two catalog rows can otherwise alias
+ * one physical path. Lower-then-upper folding is locale-independent, folds the
+ * cases plain `toLowerCase()` misses (Greek final sigma `ς`/`σ`, Turkish
+ * dotless i `ı`/`i`, German sharp s `ß`/`ẞ`/`SS`), and is idempotent: the folded
+ * result folds to itself. NFC keeps canonically equivalent spellings equal
+ * before and after folding. This intentionally uses the case fold as a
+ * conservative conflict test, not only pure letter case: `ß` and `ss` (and
+ * similar case-fold expansions) are refused too because macOS may alias them.
+ */
+export function artifactNameKey(name: string): string {
+  return name.normalize("NFC").toLowerCase().toUpperCase().normalize("NFC");
+}
+
 export class SessionStore {
   private readonly researchRestoration = new AsyncLocalStorage<string>();
 
@@ -5708,11 +5726,63 @@ export class SessionStore {
     return structuredClone(artifact);
   }
 
+  /**
+   * Refuse a name that would create a second Artifact aliasing one physical
+   * workspace path. Exact same-name publishing is allowed: it appends to the
+   * existing chain. Callers that write a file first (upload/user-file routes)
+   * use this before the write so a refusal cannot overwrite existing bytes.
+   */
+  assertArtifactNameAvailable(sessionId: string, logicalName: string): void {
+    const session = this.getSession(sessionId);
+    if (!session) throw new SessionStoreHttpError("Session not found", 404);
+    // createArtifactVersion trims before it stores the name. Do the same here:
+    // a trailing space (which Windows ignores on disk) must not slip past the
+    // route's preflight and only fail after the file was written.
+    const name = logicalName.trim();
+    if (!name) throw new SessionStoreHttpError("Artifact name must not be empty", 400, "ARTIFACT_NAME_INVALID");
+    const collision = this.artifactNameCollision(sessionId, session.projectId, name);
+    if (!collision) return;
+    const current = this.catalog.artifactVersions.find((version) =>
+      version.artifactId === collision.id && version.projectId === session.projectId && version.version === collision.currentVersion)
+      ?? this.catalog.artifactVersions
+        .filter((version) => version.artifactId === collision.id && version.projectId === session.projectId)
+        .reduce<ScientificArtifactVersion | undefined>((newest, version) =>
+          !newest || version.version > newest.version ? version : newest, undefined);
+    const continueAdvice = current
+      ? `To continue that Artifact deliberately, pass artifact_id=${JSON.stringify(collision.id)} and base_version_id=${JSON.stringify(current.id)} (the base makes a stale write fail instead of overwriting).`
+      : `To continue that Artifact deliberately, pass its artifact_id=${JSON.stringify(collision.id)}.`;
+    throw new SessionStoreHttpError(
+      `ARTIFACT_NAME_COLLISION: ${JSON.stringify(name)} and existing Artifact ${collision.id} (${JSON.stringify(collision.name)}) name the same path on a case-insensitive filesystem. `
+      + `Use the existing spelling ${JSON.stringify(collision.name)} to publish a new version. ${continueAdvice}`,
+      409,
+      "ARTIFACT_NAME_COLLISION",
+    );
+  }
+
+  private artifactNameCollision(sessionId: string, projectId: string, logicalName: string): ScientificArtifact | undefined {
+    const key = artifactNameKey(logicalName);
+    return this.catalog.artifacts.find((candidate) =>
+      candidate.projectId === projectId && !candidate.deletedAt
+      && candidate.name !== logicalName
+      && artifactNameKey(candidate.name) === key
+      && this.artifactSharesResearchScope(sessionId, candidate.createdInSessionId));
+  }
+
   getArtifactByName(sessionId: string, name: string): ScientificArtifact | undefined {
     const session = this.getSession(sessionId);
     if (!session) return undefined;
-    const candidates = this.catalog.artifacts.filter((candidate) => candidate.projectId === session.projectId && candidate.name === name && !candidate.deletedAt);
-    const artifact = candidates.find((candidate) => candidate.createdInSessionId === sessionId)
+    const key = artifactNameKey(name);
+    // Names written before the case-insensitive identity guard can still differ
+    // only by case. Resolve them by their shared key so the Artifact stays
+    // readable, but prefer the exact spelling requested (this Session first,
+    // then the shared scope) over this Session's case-only row: a caller asking
+    // for REPORT.md must not receive our report.md when another row spells it
+    // exactly.
+    const candidates = this.catalog.artifacts.filter((candidate) => candidate.projectId === session.projectId
+      && artifactNameKey(candidate.name) === key && !candidate.deletedAt);
+    const artifact = candidates.find((candidate) => candidate.name === name && candidate.createdInSessionId === sessionId)
+      ?? candidates.find((candidate) => candidate.name === name && this.artifactSharesResearchScope(sessionId, candidate.createdInSessionId))
+      ?? candidates.find((candidate) => candidate.createdInSessionId === sessionId)
       ?? candidates.find((candidate) => this.artifactSharesResearchScope(sessionId, candidate.createdInSessionId));
     return artifact ? structuredClone(artifact) : undefined;
   }
@@ -5944,6 +6014,14 @@ export class SessionStore {
       );
     }
     let artifact = explicit ?? implicit;
+    // A new Artifact may not differ from an existing one only by case (or
+    // canonical Unicode spelling): on Windows/macOS both names resolve to one
+    // workspace file, so materialize_artifact would write them to the same path
+    // and one catalog row would hide the other. This check runs outside
+    // implicitCandidates on purpose: `forceNewArtifact` deliberately skips that
+    // exact-name lookup, and research-package restore uses it too. The same
+    // assertion is used by upload routes before they write a file.
+    if (!artifact) this.assertArtifactNameAvailable(input.sessionId, logicalName);
     if (artifact && artifact.kind !== input.kind) throw new Error("Artifact kind cannot change across versions");
     if (artifact?.origin === "server_generated" && (input.origin ?? "llm_declared") !== "server_generated") {
       throw new Error("Server-generated Artifacts accept new versions only from a server-generated writer");

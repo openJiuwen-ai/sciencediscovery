@@ -8382,6 +8382,89 @@ test("WSP-003 rejects traversal upload paths and leaves the host untouched", asy
   await assert.rejects(stat(workspaceOutside), { code: "ENOENT" });
 });
 
+test("a case-only upload or file write is refused before changing the workspace", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `wsp-artifact-case-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => removeTestRoot(tempRoot));
+  const { origin } = await startTestApi(context, tempRoot);
+  const model = await createTestModel(origin);
+  const project = await jsonRequest<Project>(`${origin}/api/projects`, {
+    body: JSON.stringify({ name: "Artifact case upload" }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  const session = await jsonRequest<Session>(`${origin}/api/projects/${project.body.id}/sessions`, {
+    body: JSON.stringify({ modelId: model.id, title: "Artifact case upload" }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  assert.equal(session.response.status, 201);
+  const upload = (name: string, content: string, conflict?: string) => {
+    const form = new FormData();
+    form.append("files", new Blob([content]), name);
+    return jsonRequest<WorkspaceUploadResult>(
+      `${origin}/api/sessions/${session.body.id}/workspace/upload${conflict ? `?conflict=${conflict}` : ""}`,
+      { body: form, headers: authorization, method: "POST" },
+    );
+  };
+  const first = await upload("report.md", "original\n");
+  assert.equal(first.response.status, 201);
+  assert.equal(first.body.uploaded[0]?.status, "created");
+
+  const projectArtifacts = () => jsonRequest<ScientificArtifact[]>(`${origin}/api/projects/${project.body.id}/artifacts`, { headers: authorization });
+  const versions = (artifactId: string) => jsonRequest<ScientificArtifactVersion[]>(
+    `${origin}/api/sessions/${session.body.id}/artifacts/${artifactId}/versions`, { headers: authorization });
+  const originalArtifact = (await projectArtifacts()).body[0]!;
+  const originalVersions = await versions(originalArtifact.id);
+  assert.equal(originalVersions.body.length, 1);
+  const originalVersion = originalVersions.body[0]!;
+
+  // On a case-insensitive host ?conflict=overwrite would replace report.md
+  // before the catalog guard ran. The preflight must fail this entry first and
+  // leave the file, the Artifact size and its version untouched.
+  const refusedUpload = await upload("REPORT.md", "replacement\n", "overwrite");
+  assert.equal(refusedUpload.response.status, 201);
+  assert.equal(refusedUpload.body.uploaded[0]?.status, "failed");
+  assert.match(refusedUpload.body.errors[0]?.error ?? "", /ARTIFACT_NAME_COLLISION/);
+  assert.equal(await (await fetch(`${origin}/api/sessions/${session.body.id}/file?path=report.md`, { headers: authorization })).text(), "original\n");
+  assert.deepEqual((await jsonRequest<WorkspaceFile[]>(`${origin}/api/sessions/${session.body.id}/files`, { headers: authorization })).body.map((file) => file.path), ["report.md"]);
+
+  const afterUploadArtifacts = await projectArtifacts();
+  assert.deepEqual(afterUploadArtifacts.body.map((artifact) => artifact.id), [originalArtifact.id]);
+  const afterUploadVersions = await versions(originalArtifact.id);
+  assert.deepEqual(afterUploadVersions.body.map((version) => [version.id, version.version, version.content]), [[originalVersion.id, 1, originalVersion.content]]);
+
+  const refusedWrite = await jsonRequest<{ code?: string; error?: string }>(`${origin}/api/sessions/${session.body.id}/files`, {
+    body: JSON.stringify({ content: "replacement\n", path: "REPORT.md" }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  assert.equal(refusedWrite.response.status, 409);
+  assert.equal(refusedWrite.body.code, "ARTIFACT_NAME_COLLISION");
+  assert.match(refusedWrite.body.error ?? "", /report\.md/);
+  assert.equal(await (await fetch(`${origin}/api/sessions/${session.body.id}/file?path=report.md`, { headers: authorization })).text(), "original\n");
+  assert.deepEqual((await jsonRequest<WorkspaceFile[]>(`${origin}/api/sessions/${session.body.id}/files`, { headers: authorization })).body.map((file) => file.path), ["report.md"]);
+  const afterWriteArtifacts = await projectArtifacts();
+  assert.deepEqual(afterWriteArtifacts.body.map((artifact) => artifact.id), [originalArtifact.id]);
+  assert.deepEqual((await versions(originalArtifact.id)).body.map((version) => [version.id, version.version, version.content]), [[originalVersion.id, 1, originalVersion.content]]);
+
+  // createArtifactVersion trims the stored name; the route preflight must trim
+  // too, or trailing whitespace (ignored by Windows on disk) would write first
+  // and only then hit the catalog guard.
+  const spacedWrite = await jsonRequest<{ code?: string; error?: string }>(`${origin}/api/sessions/${session.body.id}/files`, {
+    body: JSON.stringify({ content: "spaced replacement\n", path: "REPORT.md " }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  assert.equal(spacedWrite.response.status, 409);
+  assert.equal(spacedWrite.body.code, "ARTIFACT_NAME_COLLISION");
+  assert.match(spacedWrite.body.error ?? "", /report\.md/);
+  assert.equal(await (await fetch(`${origin}/api/sessions/${session.body.id}/file?path=report.md`, { headers: authorization })).text(), "original\n");
+  assert.deepEqual((await jsonRequest<WorkspaceFile[]>(`${origin}/api/sessions/${session.body.id}/files`, { headers: authorization })).body.map((file) => file.path), ["report.md"]);
+  assert.deepEqual((await projectArtifacts()).body.map((artifact) => artifact.id), [originalArtifact.id]);
+  assert.deepEqual((await versions(originalArtifact.id)).body.map((version) => [version.id, version.version, version.content]), [[originalVersion.id, 1, originalVersion.content]]);
+});
+
 test("WSP-004 a reserved device name in an upload answers 400 and names the file", async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `wsp-reserved-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });

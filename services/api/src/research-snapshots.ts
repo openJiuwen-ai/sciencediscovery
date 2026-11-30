@@ -38,7 +38,7 @@ type WorkspaceListing = Awaited<ReturnType<typeof listWorkspaceFiles>>;
 function isExecutionLedgerPath(path: string): boolean {
   return /[\\/]execution-runs[\\/][^\\/]+\.json$/u.test(path);
 }
-import { SessionStoreHttpError } from "./store.js";
+import { SessionStoreHttpError, artifactNameKey } from "./store.js";
 import { apiLog } from "./logging.js";
 import type { createPlatformServices } from "./bootstrap/platform.js";
 import { createContinuationOperations } from "./research-continuations.js";
@@ -1119,6 +1119,27 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
         }
         if (sessionId) store.assertSessionWritable(sessionId);
         const imported = pkg.imported ?? researchPackageProvider.importReadOnly(pkg.bytes ?? await readFile(pkg.packageFile!));
+        // A package from a case-insensitive source can legitimately carry two
+        // Artifacts whose names differ only by case. Restoring both would alias
+        // one physical workspace path, and discovering that in the middle of the
+        // artifact pass would leave a partial catalog. Refuse the package before
+        // any Session or Artifact is written.
+        const packageArtifacts = (imported.records as { artifacts?: Array<{ id?: string; name?: string; logicalName?: string }> }).artifacts ?? [];
+        const packageNames = new Map<string, { id?: string; name: string }>();
+        for (const artifact of packageArtifacts) {
+          const name = (artifact.logicalName || artifact.name || "").trim();
+          if (!name) continue;
+          const key = artifactNameKey(name);
+          const prior = packageNames.get(key);
+          if (prior && prior.name !== name) {
+            throw new SessionStoreHttpError(
+              `ARTIFACT_NAME_COLLISION: the package carries two Artifact names, ${JSON.stringify(prior.name)} (${prior.id ?? "unknown id"}) and ${JSON.stringify(name)} (${artifact.id ?? "unknown id"}), that differ only by case. They would resolve to one workspace path, so the package cannot be restored as-is.`,
+              409,
+              "ARTIFACT_NAME_COLLISION",
+            );
+          }
+          if (!prior) packageNames.set(key, { id: artifact.id, name });
+        }
         snapshot = { operationId, role, state: "importing", createdAt, sessionIds: restoredSessionIds,
           packageChecksum: imported.receipt.packageChecksum, sourceSnapshotSessionId: options.sourceSessionId,
           exportLevel: imported.manifest.exportProfile?.level,
