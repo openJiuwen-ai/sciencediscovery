@@ -38,7 +38,8 @@ export function realShards(plan) {
 export const swarmChecks = ['history', 'history-names', 'run-shell', 'host-tools', 'approvals', 'skills', 'skill-switch', 'trajectory', 'language'];
 export const PARALLEL_MOCKED_SHARDS = Object.freeze(new Set(['standard-config', 'standard-journeys']));
 // GitHub-hosted runners (4 vCPU) run two stacks per standard shard; a
-// self-hosted merge-queue runner, which is not limited to 4 vCPU, runs four.
+// self-hosted merge-queue runner, which is not limited to 4 vCPU, can run four
+// (.ci/mocked-matrix.mjs decides which shards do).
 export const HOSTED_MOCKED_LOCAL_CONCURRENCY = 2;
 export const SELF_HOSTED_MOCKED_LOCAL_CONCURRENCY = 4;
 export const MAX_MOCKED_LOCAL_CONCURRENCY = SELF_HOSTED_MOCKED_LOCAL_CONCURRENCY;
