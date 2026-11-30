@@ -4,7 +4,7 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 
-import { defersIdeaSend } from "../src/idea/send-gate.js";
+import { defersIdeaSend, stepConfirmIdeaSend } from "../src/idea/send-gate.js";
 import { composeIdeaMessage, IDEA_TREE_TEAM_COMMAND, ideaCommandOf, ideaTaskOf, isIdeaTreeCommand } from "../src/idea/command.js";
 
 test("the token 会话设置 seeds is the command the rest of the surface knows", () => {
@@ -65,4 +65,33 @@ test("every other draft leaves without the card", () => {
   // A command that merely starts with the letters is not the command.
   assert.equal(defersIdeaSend("/idea-tree-teams"), false);
   assert.equal(defersIdeaSend("/evolve-design 优化"), false);
+});
+
+test("confirming the card sends a complete draft once, and seeds a refused one", () => {
+  // A typed draft that already carries its task is complete: confirming sends
+  // it, keeping the command the reader typed. This is the path that used to put
+  // the token back instead of starting the research (#1631).
+  assert.deepEqual(stepConfirmIdeaSend("/idea-tree 分析钙钛矿", false),
+    { command: "/idea-tree", kind: "send", task: "分析钙钛矿" });
+  assert.deepEqual(stepConfirmIdeaSend("/idea-tree-team 分析钙钛矿", false),
+    { command: "/idea-tree-team", kind: "send", task: "分析钙钛矿" });
+
+  // A send the shell can already see will not happen — `actions.send` drops a
+  // message while a turn runs, and a read-only Session refuses it — must not
+  // empty the composer: the same draft is seeded back so the reader can send it
+  // once the run finishes. Clearing it would be the silent loss this issue is
+  // about, one layer down.
+  assert.deepEqual(stepConfirmIdeaSend("/idea-tree-team 分析钙钛矿", true),
+    { command: "/idea-tree-team", kind: "seed", task: "分析钙钛矿" });
+
+  // No task: there is nothing to send, refused or not, so the token goes back.
+  assert.deepEqual(stepConfirmIdeaSend("/idea-tree", false),
+    { command: "/idea-tree", kind: "seed", task: "" });
+  assert.deepEqual(stepConfirmIdeaSend("/idea-tree-team", true),
+    { command: "/idea-tree-team", kind: "seed", task: "" });
+
+  // A draft the gate never saw keeps the settings row's variant, unchanged from
+  // what `confirmIdeaSend` did before this helper existed.
+  assert.deepEqual(stepConfirmIdeaSend("分析钙钛矿", false),
+    { command: "/idea-tree-team", kind: "send", task: "分析钙钛矿" });
 });

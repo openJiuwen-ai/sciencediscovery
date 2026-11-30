@@ -14,8 +14,8 @@ import { DEFAULT_REVIEWER_SPECIALIST_LEVEL } from "@sciencediscovery/schema";
 import { act, create, type ReactTestInstance } from "./dom-renderer.js";
 import type { ModelProfile, Project, Session } from "../../src/api/types.js";
 import { GUIDE_STORAGE_KEY, LOCALE_STORAGE_KEY } from "../../src/state/storage.js";
+import { TEXT } from "../../src/text.js";
 
-const COMMAND = "/idea-tree-team";
 const SENTENCE = "这是一个测试";
 const TITLE = "水处理材料研究";
 
@@ -141,7 +141,9 @@ function root() { assert.ok(renderer); return renderer.root; }
 async function click(node: ReactTestInstance) {
   const handler = node.props.onClick;
   assert.ok(typeof handler === "function");
-  await act(async () => { await handler(); });
+  // A press carries an event: the composer's own menu buttons read
+  // `stopPropagation` off it.
+  await act(async () => { await handler({ stopPropagation() {} }); });
 }
 function composerField() {
   const fields = root().findAllByProps({ id: "composer-textarea" });
@@ -153,6 +155,19 @@ function composerField() {
 function tokenDrawn(): boolean {
   return root().findAllByProps({ className: "composer-command" }).length > 0;
 }
+/** The 会话设置 row that opens the parameters card. Choosing it only seeds the
+ *  command into the composer — that hand-off is what #1434 is about, and since
+ *  #1631 a typed command with a task is confirmed by sending instead. */
+async function openIdeaTreeFromSettings() {
+  const gear = root().findAllByType("button")
+    .find(node => node.props["aria-label"] === TEXT.composer.sessionSettings);
+  assert.ok(gear, "会话设置 is drawn");
+  await click(gear);
+  const row = root().findAllByProps({ className: "session-menu-row" })
+    .find(node => text(node).includes(TEXT.composer.ideaTree));
+  assert.ok(row, "the idea-tree row is drawn");
+  await click(row);
+}
 
 try {
   await act(async () => { renderer = create(React.createElement(App, { initialToken })); });
@@ -162,17 +177,12 @@ try {
   const opened = sessions[1];
   assert.ok(opened, "the new session was created");
 
-  // 2. Type the Idea Tree command and press Enter. Nothing is sent: the
-  //    parameters card opens first.
+  // 2. Type a sentence, then take the card's hand-off from 会话设置. That row
+  //    only seeds the command: the reader finishes the task and sends.
   const change = composerField().props.onChange as (event: { target: { value: string } }) => void;
-  await act(async () => { change({ target: { value: `${COMMAND} ${SENTENCE}` } }); });
-  const keydown = composerField().props.onKeyDown as (event: {
-    key: string; shiftKey: boolean; preventDefault: () => void;
-  }) => void;
-  await act(async () => { keydown({ key: "Enter", shiftKey: false, preventDefault() {} }); });
+  await act(async () => { change({ target: { value: SENTENCE } }); });
+  await openIdeaTreeFromSettings();
 
-  // 3. Confirm the card. The draft it loaded is unedited and the session pins
-  //    nothing, so confirming writes nothing and only seeds the command.
   const confirm = root().findAllByProps({ className: "evolve-create-submit" })[0];
   assert.ok(confirm, "the parameters card is open");
   await click(confirm);
@@ -181,13 +191,13 @@ try {
   assert.equal(composerField().props.value, SENTENCE, "the confirming session keeps the sentence");
   assert.equal(tokenDrawn(), true, "the confirming session keeps the token");
 
-  // 4. Switch back to the session that was already open and has a transcript.
+  // 3. Switch back to the session that was already open and has a transcript.
   const rows = root().findAllByProps({ className: "side-session" });
   const target = rows.find(node => text(node).includes(TITLE));
   assert.ok(target, "the first session is listed in the sidebar");
   await click(target);
 
-  // 5. The sentence stayed where it was typed: this session's input is empty,
+  // 4. The sentence stayed where it was typed: this session's input is empty,
   //    and the token did not follow it either.
   assert.equal(composerField().props.value, "", "the opened session does not adopt the other session's sentence");
   assert.equal(tokenDrawn(), false, "the opened session draws no token");

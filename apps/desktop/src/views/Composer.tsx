@@ -31,7 +31,7 @@ import { commitsOnEnter } from "../app/ime-enter.js";
 import type { LandingCategory, LandingSeed } from "../app/landing.js";
 import { skillChoices, skillDraft, skillMark, slashQuery } from "../app/slash.js";
 import { useLoaded } from "../app/use-loaded.js";
-import { isIdeaTreeCommand } from "../idea/command.js";
+import { ideaTaskMissing, isIdeaTreeCommand } from "../idea/command.js";
 import { TEXT } from "../text.js";
 import type { EvolveDirectionInput } from "@sciencediscovery/schema";
 import { AttachmentTray } from "./AttachmentTray.js";
@@ -172,6 +172,12 @@ interface Props {
   /** A design command a setup dialog placed here, drawn as a token before the
    *  input. Distinct from `seed`: the token is sent with the draft. */
   seededCommand?: SeededCommand;
+  /** A draft the shell sent itself, outside this composer's submit: the Idea
+   *  Tree parameters card confirms a typed command that already carried its
+   *  task, so the message leaves from the shell while this box still shows the
+   *  words. The bump clears them once, and `owner` keeps a clear meant for one
+   *  surface from emptying another (#1631). */
+  sentDraft?: { nonce: number; owner: string };
   /** The surface this composer draws, named the way the shell names the page it
    *  is on. A seed whose `owner` is another surface belongs to the composer
    *  that surface draws, not to this one (#1434). Required rather than derived
@@ -1011,6 +1017,7 @@ export function Composer({
   seed,
   seededCommand,
   selectedModelId,
+  sentDraft,
   skillsEpoch = 0,
   surfaceKey,
   unavailableModel = false,
@@ -1112,7 +1119,16 @@ export function Composer({
   /** The stored name is the server's; the pill shows it in the interface's
    *  language. */
   const selectedName = selected ? providerName(selected.name) : undefined;
-  const canSend = text.trim() !== "" && !running && jwBlocked === undefined
+  /** This draft is an Idea Tree command with no task under it — typed bare, or
+   *  seeded as a token with an empty box. Such a draft cannot start a research,
+   *  so the send is disabled and a hint asks for the task instead of letting the
+   *  press look available and do nothing (#1631). A seeded token keeps its
+   *  command apart from the sentence, so the task is the box's own text. */
+  const missingIdeaTask = command === undefined
+    ? ideaTaskMissing(text)
+    : isIdeaTreeCommand(command) && text.trim() === "";
+  const ideaTaskHint = missingIdeaTask && readOnlyReason === undefined && jwBlocked === undefined;
+  const canSend = text.trim() !== "" && !missingIdeaTask && !running && jwBlocked === undefined
     && readOnlyReason === undefined && selected !== undefined;
 
   // Grow with the content up to the CSS max-height, then scroll. Done by hand
@@ -1198,6 +1214,17 @@ export function Composer({
     if (!node) return;
     return focusAtEnd(node);
   }, [ownSeed]);
+
+  // The shell sent the draft this box still shows: the parameters card's
+  // confirm on a typed command that already had its task. Nothing is left to
+  // write, so the words go — a draft that stayed after a successful send would
+  // read as a message that never left. A clear stamped for another surface is
+  // not this composer's, the same rule the seed follows (#1434).
+  useEffect(() => {
+    if (sentDraft === undefined || sentDraft.owner !== surfaceKey) return;
+    setText("");
+    setCommand(undefined);
+  }, [sentDraft, surfaceKey]);
 
   useEffect(() => {
     if (!menu) return;
@@ -1311,6 +1338,7 @@ export function Composer({
           </button>
         </span>}
         <textarea
+          aria-describedby={ideaTaskHint ? "composer-idea-task-hint" : undefined}
           disabled={running || jwBlocked !== undefined || readOnlyReason !== undefined}
           id="composer-textarea"
           onChange={(event) => setText(event.target.value)}
@@ -1366,6 +1394,15 @@ export function Composer({
           value={text}
         />
       </div>
+      {/* Why the send is disabled: a bare Idea Tree command cannot start a
+          research, and the disabled button alone would say nothing. A line of
+          its own rather than a toast, because it has to stay while the draft
+          does (#1631). */}
+      {ideaTaskHint ? (
+        <p className="composer-hint" id="composer-idea-task-hint" role="status">
+          {TEXT.composer.ideaTreeTaskMissing}
+        </p>
+      ) : null}
       <div className="composer-footer">
         <button
           aria-label={TEXT.composer.uploadFile}

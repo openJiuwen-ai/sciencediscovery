@@ -6,7 +6,7 @@ It suits questions such as “Which catalyst designs should I explore for degrad
 
 ## Start a research task
 
-Enter `/idea-tree` in a conversation, followed by your goal, constraints, and available evidence. `/idea-tree-team` opens the same workflow.
+Enter `/idea-tree` in a conversation, followed by your goal, constraints, and available evidence. `/idea-tree-team` opens the same workflow. The command is not a message on its own: the composer will not send it without a research task, and says so beside the disabled send button — a research cannot start from the command alone.
 
 The agent first searches and reads relevant sources, then prepares evidence, references, and uncertainties before starting Idea Tree. It uses existing material directly when that evidence is sufficient or you explicitly ask to skip retrieval.
 
