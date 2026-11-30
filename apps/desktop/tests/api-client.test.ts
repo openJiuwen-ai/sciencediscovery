@@ -67,6 +67,7 @@ function sseResponse(chunks: string[]): Response {
  *  a frame whose payload could not be read: the pump still hands over the
  *  cursor it carried so a reconnect does not ask for it again. */
 interface Seen {
+  ageMs?: number;
   event: RunStreamEvent | null;
   sequence?: number;
 }
@@ -233,6 +234,38 @@ test("a stream that ends without a final blank line still yields its last frame"
 test("a frame with no id keeps its data and reports no cursor", () => {
   const decoder = new SseFrameDecoder();
   assert.deepEqual(decoder.push("data: no-id\n\n"), [{ data: "no-id" }]);
+});
+
+test("a replay frame's stored age travels beside its cursor", () => {
+  // The server writes the record's age so a replayed frame does not look like
+  // fresh live progress. A negative or unreadable age is ignored.
+  const decoder = new SseFrameDecoder();
+  assert.deepEqual(
+    decoder.push("id: 4\nage: 1200000\ndata: {}\n\n"),
+    [{ ageMs: 1_200_000, data: "{}", id: 4 }],
+  );
+  assert.deepEqual(decoder.push("id: 5\nage: nope\ndata: {}\n\n"), [{ data: "{}", id: 5 }]);
+  assert.deepEqual(decoder.push("id: 6\nage: -1\ndata: {}\n\n"), [{ data: "{}", id: 6 }]);
+  // Number("") is 0: an empty or whitespace-only field must not look live.
+  assert.deepEqual(decoder.push("id: 7\nage:\ndata: {}\n\n"), [{ data: "{}", id: 7 }]);
+  assert.deepEqual(decoder.push("id: 8\nage:   \ndata: {}\n\n"), [{ data: "{}", id: 8 }]);
+});
+
+test("the stream hands the frame's stored age to the handler", async () => {
+  const client = new ApiClient("t");
+  const seen: Seen[] = [];
+  await withFetch(
+    () => Promise.resolve(sseResponse([
+      'id: 1\nage: 1200000\ndata: {"type":"agent.phase","phase":"thinking","turn":3}\n\n',
+    ])),
+    async () => {
+      await streamMessage(client, "session-1", { content: "hi" }, (event, sequence, ageMs) => {
+        seen.push({ ageMs, event, sequence });
+      });
+    },
+  );
+  assert.equal(seen[0]?.event?.type, "agent.phase");
+  assert.equal(seen[0]?.ageMs, 1_200_000);
 });
 
 test("multi-line data fields are joined the way SSE specifies", () => {

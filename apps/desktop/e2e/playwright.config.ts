@@ -68,7 +68,17 @@ export default defineConfig({
     // Pin this run to a same-origin base with a path prefix instead: the sign-in
     // URL is then absolute (as in production) while the mocked `/v1/**` routes
     // below still answer it without crossing origins.
-    env: { VITE_ACCOUNTS_API: "http://127.0.0.1:4175/accounts" },
+    //
+    // The control-plane target is a run-local streaming stub. Mocked specs
+    // answer almost every `/api/**` request in the browser, but a spec that has
+    // to keep an SSE response open (the live run-progress journey) calls
+    // `route.continue()` for one path and lets the Vite proxy stream it from
+    // here. 4399 is outside the product's 4310/4410 range so a developer's own
+    // stack cannot be mistaken for it.
+    env: {
+      SCIENCE_AGENT_API_URL: "http://127.0.0.1:4399",
+      VITE_ACCOUNTS_API: "http://127.0.0.1:4175/accounts",
+    },
     url: "http://127.0.0.1:4175",
     reuseExistingServer: !process.env.CI,
     timeout: 120_000,

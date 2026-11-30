@@ -3808,6 +3808,40 @@ test("completed runs persist the assistant message identity used by hydrated tim
   assert.equal(hydratedMessages.some((message) => message.role === "assistant"), false);
 });
 
+test("run.started publishes the effective idle timeout the executor actually uses", async (context) => {
+  // #1630: the desktop transcript shows elapsed-vs-expected against the
+  // server's own no-progress bound instead of inventing an ETA. That is only
+  // honest if the run stream carries the value the executor was given.
+  const tempRoot = resolve(process.cwd(), ".tmp", `run-idle-budget-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => removeTestRoot(tempRoot));
+  const modelServer = await startTextModel(context);
+  const { origin } = await startTestApi(context, tempRoot, undefined, { gatewayIdleTimeoutMs: 123_000 });
+  const model = await createTestModel(origin, { baseUrl: modelServer.baseUrl });
+  const project = await jsonRequest<Project>(`${origin}/api/projects`, {
+    body: JSON.stringify({ name: "Idle budget project" }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  const session = await jsonRequest<Session>(`${origin}/api/projects/${project.body.id}/sessions`, {
+    body: JSON.stringify({ modelId: model.id, title: "Idle budget session" }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  const response = await fetch(`${origin}/api/sessions/${session.body.id}/messages`, {
+    body: JSON.stringify({ content: "Say hello." }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  assert.equal(response.status, 200);
+  const stream = await response.text();
+  // Reopening a quiet run needs the record's real age, not the replay moment.
+  // Every frame carries it as its own SSE field next to the cursor.
+  assert.match(stream, /\nage: \d+\n/u);
+  const started = parseSseEvents(stream).find((event) => event.type === "run.started");
+  assert.equal(started?.idleTimeoutMs, 123_000);
+});
+
 test("environment setup and mutation routes reject unauthenticated callers", async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `environment-permission-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });
