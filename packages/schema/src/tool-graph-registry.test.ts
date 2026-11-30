@@ -56,6 +56,8 @@ const DB_RECORD_TOOLS = [
   "mcp__chembl__search_activities",
   "mcp__chembl__similarity_search",
   "mcp__geo__search_studies",
+  "mcp__stevin__page_read",
+  "mcp__stevin__row_read",
 ];
 const CODE_TOOLS = ["run_shell", "run_npu_job"];
 
@@ -106,7 +108,7 @@ test("unregistered tools return undefined", () => {
 });
 
 test("registry size matches expectation", () => {
-  assert.equal(Object.keys(TOOL_GRAPH_REGISTRY).length, 21);
+  assert.equal(Object.keys(TOOL_GRAPH_REGISTRY).length, 23);
 });
 
 test("every registry key is a string", () => {

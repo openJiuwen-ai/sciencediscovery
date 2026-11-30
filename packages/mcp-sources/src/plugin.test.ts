@@ -25,9 +25,9 @@ test("plugin installation preserves every built-in manifest, tool and governance
   const registry = createMcpSourceRegistry();
   await scope.start(new AbortController().signal);
   for (const contribution of scope.contributions) for (const source of contribution.sources) registry.register(source);
-  assert.equal(builtinMcpSourceManifests.length, 13);
+  assert.equal(builtinMcpSourceManifests.length, 14);
   assert.deepEqual(registry.listManifests(), createBuiltinMcpSourceRegistry().listManifests());
-  assert.equal(new Set(scope.manifests.map(manifest => manifest.id)).size, 13);
+  assert.equal(new Set(scope.manifests.map(manifest => manifest.id)).size, 14);
   await scope.dispose();
 });
 
@@ -61,11 +61,25 @@ test("invalid optional Wiki configuration does not prevent other source plugins 
   try {
     process.env.SCIENCE_AGENT_LLM_WIKI_URL = "not-a-url";
     const scope = await createPluginScope(builtinMcpSourcePlugins);
-    assert.equal(scope.contributions.flatMap(item => item.sources).length, 12);
+    assert.equal(scope.contributions.flatMap(item => item.sources).length, 13);
     assert.deepEqual(scope.contributions.flatMap(item => item.diagnostics ?? []), [{ pluginId: "connector.llm-wiki", code: "invalid_configuration" }]);
     await scope.dispose();
   } finally {
     if (previous === undefined) delete process.env.SCIENCE_AGENT_LLM_WIKI_URL;
     else process.env.SCIENCE_AGENT_LLM_WIKI_URL = previous;
+  }
+});
+
+test("invalid optional Stevin configuration does not prevent other source plugins from loading", async () => {
+  const previous = process.env.SCIENCE_AGENT_STEVIN_URL;
+  try {
+    process.env.SCIENCE_AGENT_STEVIN_URL = "http://user:secret@127.0.0.1:8920/mcp";
+    const scope = await createPluginScope(builtinMcpSourcePlugins);
+    assert.equal(scope.contributions.flatMap(item => item.sources).length, 13);
+    assert.deepEqual(scope.contributions.flatMap(item => item.diagnostics ?? []), [{ pluginId: "connector.stevin", code: "invalid_configuration" }]);
+    await scope.dispose();
+  } finally {
+    if (previous === undefined) delete process.env.SCIENCE_AGENT_STEVIN_URL;
+    else process.env.SCIENCE_AGENT_STEVIN_URL = previous;
   }
 });
