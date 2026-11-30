@@ -211,15 +211,15 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
                       * probe already spells its notice out inside the row. */}
                     {probeResult ? (
                       <span
-                        className="model-row-probe"
+                        className={`model-row-probe ${probeResult.ok ? "is-ok" : "is-fail"}`}
                         title={probeResult.ok ? TEXT.settings.model.testOkNotice : probeResult.text}
                       >
                         {" · "}{probeResult.text}
-                        {/* Visible, not tooltip-only: a reader who never hovers
-                          still sees what the pass does not prove (#824). */}
-                        {probeResult.ok ? (
-                          <em className="model-row-probe-note">{" · "}{TEXT.settings.model.testOkNotice}</em>
-                        ) : null}
+                        {/* On a pass the row keeps only the clause that says the probe
+                          answered, and the caveat it used to print sits in `title`
+                          instead (#1635): printed side by side the two sentences read
+                          as one long line, and the pass was indistinguishable from a
+                          failure. The sentence is still reachable on hover. */}
                       </span>
                     ) : null}
                   </small>

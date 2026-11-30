@@ -1371,13 +1371,13 @@ describe("the model row's failed probe", () => {
     providers: [],
   } as unknown as WorkspaceState;
 
-  async function pressedTest(): Promise<ReactTestRenderer> {
-    const client = new StubClient().reply({
-      category: "network",
-      latencyMs: 0,
-      message: "Could not connect to model provider; support is unknown",
-      ok: false,
-    });
+  async function pressedTest(reply: Record<string, unknown> = {
+    category: "network",
+    latencyMs: 0,
+    message: "Could not connect to model provider; support is unknown",
+    ok: false,
+  }): Promise<ReactTestRenderer> {
+    const client = new StubClient().reply(reply);
     let renderer!: ReactTestRenderer;
     await act(async () => {
       renderer = create(
@@ -1405,7 +1405,7 @@ describe("the model row's failed probe", () => {
     const renderer = await pressedTest();
     try {
       const found = renderer.root.findAll(
-        (node) => (node.props as { className?: string })?.className === "model-row-probe",
+        (node) => String((node.props as { className?: string })?.className ?? "").includes("model-row-probe"),
       );
       assert.equal(found.length, 1, "the row printed no probe line");
       const props = found[0]!.props as { title?: string };
@@ -1415,6 +1415,43 @@ describe("the model row's failed probe", () => {
         `the title dropped the category sentence: ${props.title}`);
       assert.ok(props.title!.includes("Could not connect to model provider"),
         `the title dropped the API sentence the row cuts off: ${props.title}`);
+    } finally {
+      await act(async () => renderer.unmount());
+    }
+  });
+  // #1635: a pass used to print its caveat on the row and share the failure's
+  // grey, so the line read long and said nothing about which state it was.
+  it("[#1635] a passing probe is one grey-free clause, green, caveat in the title", async () => {
+    const renderer = await pressedTest({ latencyMs: 42, ok: true });
+    try {
+      const found = renderer.root.findAll(
+        (node) => String((node.props as { className?: string })?.className ?? "").includes("model-row-probe"),
+      );
+      assert.equal(found.length, 1, "the row printed no probe line");
+      const props = found[0]!.props as { className: string; title?: string };
+      assert.ok(props.className.includes("is-ok"), `a passing probe is not marked as a pass: ${props.className}`);
+      assert.ok(!props.className.includes("is-fail"), `a passing probe is marked as a failure: ${props.className}`);
+      assert.equal(props.title, TEXT.settings.model.testOkNotice,
+        "the caveat is no longer reachable from the passing row");
+      const visible = found[0]!.children.filter((child) => typeof child === "string").join("");
+      assert.ok(visible.includes(TEXT.settings.model.testOk(42)), `the pass line lost its latency: ${visible}`);
+      assert.ok(!visible.includes(TEXT.settings.model.testOkNotice),
+        `the caveat is still printed on the row, which is what made the line long: ${visible}`);
+    } finally {
+      await act(async () => renderer.unmount());
+    }
+  });
+
+  it("[#1635] a failed probe is marked as a failure, not as a pass", async () => {
+    const renderer = await pressedTest();
+    try {
+      const found = renderer.root.findAll(
+        (node) => String((node.props as { className?: string })?.className ?? "").includes("model-row-probe"),
+      );
+      assert.equal(found.length, 1, "the row printed no probe line");
+      const props = found[0]!.props as { className: string };
+      assert.ok(props.className.includes("is-fail"), `a failed probe is not marked as a failure: ${props.className}`);
+      assert.ok(!props.className.includes("is-ok"), `a failed probe is marked as a pass: ${props.className}`);
     } finally {
       await act(async () => renderer.unmount());
     }
