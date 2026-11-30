@@ -177,6 +177,9 @@ export function IdeaTreeOverrideDialog({
       setInherited(undefined);
       setPins({});
       setHasOverride(false);
+      // A failure from the previous read no longer describes this card; leaving
+      // it would put a second role=alert above the service alert.
+      setFailure(undefined);
       setUnavailable(true);
       setStatus("idle");
     };
@@ -199,6 +202,8 @@ export function IdeaTreeOverrideDialog({
         }
         const pinned = session?.overrides?.ideaTreeOverride ?? {};
         const start = { ...value, ...pinned };
+        // A successful read replaces any failure that belonged to an older one.
+        setFailure(undefined);
         setDraft(start);
         setOpened(start);
         setInherited(value);

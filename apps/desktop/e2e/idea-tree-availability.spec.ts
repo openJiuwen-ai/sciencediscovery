@@ -99,6 +99,15 @@ for (const locale of ["zh", "en"] as const) {
     // Nothing is written in this state, so the "confirming applies these
     // values" hint must be gone rather than contradict the alert.
     await expect(card.getByText(text.hintStart)).toHaveCount(0);
+    // The global write is disabled for as long as the card stays unavailable.
+    // A cancel-class button had no disabled rule, so it kept the enabled
+    // border, text and pointer and read as a pressable no-op.
+    const globalSave = card.getByRole("button", { name: en ? "Overwrite the global settings" : "覆盖全局设置" });
+    await expect(globalSave).toBeDisabled();
+    await expect(globalSave).toHaveCSS("cursor", "not-allowed");
+    await expect(globalSave).toHaveCSS("color", "rgb(194, 194, 194)");
+    await expect(globalSave).toHaveCSS("background-color", "rgb(240, 240, 240)");
+    await expect(globalSave).toHaveCSS("border-color", "rgb(219, 219, 219)");
   });
 
   test(`${locale}: an open conversation whose detail is still loading keeps its parameters card`, { tag: "@mocked" }, async ({ page }, testInfo) => {

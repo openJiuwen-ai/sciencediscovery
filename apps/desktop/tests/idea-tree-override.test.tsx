@@ -226,6 +226,41 @@ test("a card that turns unavailable after a ready read drops its stale form and 
   }
 });
 
+test("a previous read failure is cleared by an unavailable read and by the next ready read", async () => {
+  // A stale failure banner is a second role=alert that describes a read the
+  // latest attempt has already replaced. Neither the unavailable state nor the
+  // successful one may keep it.
+  const failing = failingClient();
+  const notReady = stubClient({ evolveStatus: { state: "not_initialized", canInitialize: true } });
+  const ready = stubClient();
+  const dialog = (client: unknown) => (
+    <IdeaTreeOverrideDialog client={client as never} onClose={() => {}} sessionId="s1" />
+  );
+  let view: ReturnType<typeof create> | undefined;
+  await act(async () => { view = create(dialog(failing.client)); });
+  await flush();
+  try {
+    assert.match(JSON.stringify(view!.toJSON()), /settings unavailable/);
+
+    await act(async () => { view!.update(dialog(notReady.client)); });
+    await flush();
+    const unavailable = JSON.stringify(view!.toJSON());
+    assert.match(unavailable, /研究思路树服务尚未就绪/);
+    assert.doesNotMatch(unavailable, /settings unavailable/, "the old failure is gone");
+    assert.equal((unavailable.match(/"role":"alert"/g) ?? []).length, 1, "only the service alert remains");
+
+    await act(async () => { view!.update(dialog(ready.client)); });
+    await flush();
+    const loaded = JSON.stringify(view!.toJSON());
+    assert.doesNotMatch(loaded, /settings unavailable/, "a ready read drops the old failure too");
+    assert.doesNotMatch(loaded, /"role":"alert"/, "no failure alert remains");
+    assert.match(loaded, /研究模板/, "the fields are restored");
+    assert.match(loaded, /确认后把这套参数用于当前会话/, "the apply hint is restored");
+  } finally {
+    await act(async () => { view?.unmount(); });
+  }
+});
+
 test("the card starts from the global settings and offers the five fields", async () => {
   const { client } = stubClient();
   const { markup, view } = await mount(client, "s1");
