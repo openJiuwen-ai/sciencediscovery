@@ -509,6 +509,16 @@ export class EvolveOrchestrator {
     let adopted = 0;
     for (const run of runs) {
       if (!isEvolveRunActive(run.status)) continue;
+      // The record is not the work. The sidecar runs in its own process and
+      // outlives this one, so the search it is still executing has to be told
+      // to stop: settling the record alone left it spending (#1616), and the
+      // retry that followed started a second search beside it. A sidecar that
+      // does not know the run answers `false`, which is why this is safe to
+      // send for every orphan.
+      await this.sidecar.stop(run.id, {
+        cause: "disconnect",
+        reason: "the control plane restarted; this search was stopped",
+      });
       // What is actually recoverable, per algorithm. PUCT refuses a resume
       // outright — its tree would have to be rebuilt from the event log first,
       // and without that a new node reuses an index the graph already spent.
@@ -604,6 +614,13 @@ export class EvolveOrchestrator {
       }
       const isolation = isolationIssues(run.goal, await this.sandboxCapability());
       if (isolation.length) return { refusedBecause: isolation[0]!.message };
+      // The run this retry replaces may still be executing over there — a run
+      // adopted at boot is failed in the store while the sidecar keeps going —
+      // so it is stopped first, or the session ends up with two searches.
+      await this.sidecar.stop(run.id, {
+        cause: "disconnect",
+        reason: "a retry replaced this search",
+      });
       return {
         run: await this.start({
           goal: run.goal,
