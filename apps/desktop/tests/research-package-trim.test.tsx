@@ -37,6 +37,14 @@ interface PreviewBody {
   revision: string;
 }
 
+/** The paired answer the export dialog asks for: both profile cards measured on
+ *  one revision. The same body is used for every profile so a case pins what it
+ *  means with one value. */
+function paired(preview: PreviewBody) {
+  return { revision: preview.revision, necessary: preview, complete: preview,
+    completeWithTrajectory: preview, completeWithMemoryGraph: preview, completeWithTrajectoryAndMemoryGraph: preview };
+}
+
 /** A client that answers only the reads this dialog performs. */
 function client(options: { detail?: unknown; inspection?: unknown; preview?: PreviewBody } = {}) {
   return {
@@ -46,7 +54,8 @@ function client(options: { detail?: unknown; inspection?: unknown; preview?: Pre
         return options.inspection ?? { manifest: { omissions: [], source: { title: "pkg" } }, objectCount: 0, recordsBytes: 0 };
       }
       if (path.includes("/preview")) {
-        return options.preview ?? { estimatedBytes: 100 * 1024, files: [], omissions: [], revision: "r1" };
+        const preview = options.preview ?? { estimatedBytes: 100 * 1024, files: [], omissions: [], revision: "r1" };
+        return path.includes("defaults=1") ? paired(preview) : preview;
       }
       return {};
     },
@@ -601,23 +610,30 @@ test("a ready copy renders no text and no open affordance", () => {
 
 });
 
-test("the complete export asks the preview for the memory graph switch", async (context) => {
+test("the complete export shows and asks for the memory graph switch", async (context) => {
   // The switch used to be pure component state: the preview never saw it, so the
-  // estimate and the cap described a package without the memory graph. The complete
-  // profile now offers only that switch, so this case pins it to the preview query
-  // (#1235 review 2, still standing after the trajectory switch was removed).
-  const calls: Array<{ path: string; init?: { body?: unknown; method?: string } }> = [];
-  const inner = client();
+  // estimate and the cap described a package without the memory graph (#1235
+  // review 2). The paired answer now carries that profile (#1629), so the default
+  // selection reads it without a second request; a custom selection still sends
+  // the switch to its own preview.
+  const calls: string[] = [];
+  const body = (bytes: number): PreviewBody => ({ estimatedBytes: bytes, downloadBytes: bytes,
+    files: [{ path: "a.csv", selected: true, size: 10 }], omissions: [], revision: "r1" });
   const tracking = {
-    ...inner,
-    request: async (target: string, init?: { body?: unknown; method?: string }) => {
-      calls.push({ path: target, init });
-      return (inner.request as (path: string, init?: unknown) => Promise<unknown>)(target, init);
+    request: async (target: string) => {
+      calls.push(target);
+      if (target.startsWith("/api/sessions/")) return { id: "s1", messages: [], title: "Session" };
+      if (target.includes("/preview")) {
+        if (target.includes("defaults=1")) return { revision: "r1", necessary: body(100 * 1024),
+          complete: body(100 * 1024), completeWithTrajectory: body(600 * 1024),
+          completeWithMemoryGraph: body(200 * 1024), completeWithTrajectoryAndMemoryGraph: body(700 * 1024) };
+        return body(300 * 1024);
+      }
+      return {};
     },
-  };
+  } as never;
   await withView(context, React.createElement(ResearchPackage, {
-    ...props,
-    client: tracking as never,
+    ...props, client: tracking,
     request: { kind: "export", projectId: "p1", sessionId: "s1" },
   }), async (view) => {
     // The unselected card is the complete profile.
@@ -634,10 +650,15 @@ test("the complete export asks the preview for the memory graph switch", async (
       (switches[0]!.props.onChange as (event: unknown) => void)({ target: { checked: true } });
       await Promise.resolve();
     });
+    const pairRequests = () => calls.filter((path) => path.includes("defaults=1")).length;
+    assert.equal(pairRequests(), 1, "the graph variant comes from the paired answer");
+    assert.ok(rendered(view).includes("200.0 KB"), "the line shows the paired graph profile");
 
-    const previewQueries = calls.filter((call) => call.path.includes("/preview")).map((call) => call.path);
+    // A custom selection is the case that must tell the server about the switch.
+    await untickFirstFile(view);
+    const previewQueries = calls.filter((path) => path.includes("/preview"));
     assert.ok(previewQueries.some((query) => /includeFullMemoryGraph=1/.test(query)),
-      `the preview must be asked for the memory graph: ${JSON.stringify(previewQueries.slice(-2))}`);
+      `a custom preview must be asked for the memory graph: ${JSON.stringify(previewQueries.slice(-2))}`);
   });
 });
 
@@ -657,7 +678,8 @@ test("unticking a workspace file moves the selection's own size line", async (co
     request: async (target: string, init?: unknown) => {
       if (target.includes("/preview")) {
         const query = new URLSearchParams(target.slice(target.indexOf("?") + 1));
-        return previewFor(query.getAll("filePath"));
+        const body = previewFor(query.getAll("filePath"));
+        return target.includes("defaults=1") ? paired(body) : body;
       }
       return (inner.request as (path: string, init?: unknown) => Promise<unknown>)(target, init);
     },
@@ -691,13 +713,7 @@ test("the export estimate is the gzip download, with the uncompressed size and l
     downloadBytes: 206_080,
     files: [{ path: "a.csv", selected: true, size: 10 }], omissions: [], revision: "r1",
   };
-  const dialogClient = {
-    request: async (path: string) => {
-      if (path.startsWith("/api/sessions/")) return { id: "s1", messages: [], title: "Session" };
-      if (path.includes("/preview")) return preview;
-      return {};
-    },
-  } as never;
+  const dialogClient = client({ preview });
   await withView(context, React.createElement(ResearchPackage, {
     ...props,
     client: dialogClient,
@@ -715,6 +731,142 @@ test("the export estimate is the gzip download, with the uncompressed size and l
     assert.ok(markup.includes(t.downloadNote), markup);
     // The cap keeps measuring the uncompressed archive.
     assert.ok(markup.includes("未压缩上限：5.0 GB"), markup);
+  });
+});
+
+test("the profile cards only show sizes measured on one revision (#1629)", async (context) => {
+  // Issue #1629: the two cards loaded independently and rendered each answer the
+  // moment it arrived, so a session that changed while the dialog was open could
+  // show sizes from two different revisions — a pair that cannot be compared and
+  // may even read 完整导出 < 必要导出. Both sizes come from one paired answer now;
+  // they are only shown when every part of that answer shares one defined revision.
+  const body = (bytes: number, revision: string): PreviewBody => ({
+    estimatedBytes: bytes, downloadBytes: bytes,
+    files: [{ path: "a.csv", selected: true, size: 10 }], omissions: [], revision,
+  });
+  const dialogClient = (pair: unknown, selected: PreviewBody) => ({
+    request: async (path: string) => {
+      if (path.startsWith("/api/sessions/")) return { id: "s1", messages: [], title: "Session" };
+      if (path.includes("/preview")) return path.includes("defaults=1") ? pair : selected;
+      return {};
+    },
+  } as never);
+  /** Do the two profile cards quote a size (rather than the unavailable dash)? */
+  const cardQuotes = (view: ReturnType<typeof create>, size: RegExp) =>
+    new RegExp(`"research-package-size"[\\s\\S]{0,200}${size.source}`).test(rendered(view));
+  const open = async (pair: unknown, selected: PreviewBody, body_: (view: ReturnType<typeof create>) => void) =>
+    await withView(context, React.createElement(ResearchPackage, {
+      ...props, client: dialogClient(pair, selected),
+      request: { kind: "export", projectId: "p1", sessionId: "s1" },
+    }), body_);
+
+  // The complete card was measured on a newer revision than the necessary card.
+  await open({ revision: "r1", necessary: body(111 * 1024, "r1"), complete: body(222 * 1024, "r2") },
+    body(333 * 1024, "r1"), (view) => {
+      assert.equal(view.root.findAllByProps({ className: "research-package-size" }).length, 2, "both cards are rendered");
+      assert.equal(cardQuotes(view, /111\.0 KB|222\.0 KB/), false,
+        "no card may quote a size from an unpaired revision");
+      assert.match(rendered(view), /"research-package-size"[\s\S]{0,120}—/,
+        "the cards read unavailable instead of incomparable sizes");
+    });
+
+  // A custom selection can be measured later than the pair (the evidence moved
+  // while the user was ticking files); then the cards' sizes describe another
+  // revision and stay hidden while the custom line shows its own answer.
+  await open({ revision: "r1", necessary: body(111 * 1024, "r1"), complete: body(222 * 1024, "r1") },
+    body(333 * 1024, "r2"), async (view) => {
+      await untickFirstFile(view);
+      assert.equal(cardQuotes(view, /111\.0 KB|222\.0 KB/), false, "a stale pair keeps its sizes hidden");
+      assert.match(rendered(view), /"research-package-size"[\s\S]{0,120}—/, "the cards read unavailable");
+      // The custom selection's own line still describes what it measured.
+      assert.ok(rendered(view).includes("333.0 KB"), "the custom line keeps its size");
+    });
+});
+
+test("a deleted scope from the paired preview reports it and stops calculating (#1629)", async (context) => {
+  // The API ends a polled deleted scope as HTTP 200 `{state:"deleted"}`, not a 404
+  // (#1072). The pair path used to store that object, so no profile existed, no
+  // error was set, and the dialog stayed on 正在计算… forever with export disabled
+  // and no retry. It must report the gone scope like the session read does.
+  const deletedClient = {
+    request: async (path: string) => {
+      if (path.startsWith("/api/sessions/")) return { id: "s1", messages: [], title: "Session" };
+      if (path.includes("defaults=1")) return { state: "deleted" };
+      if (path.includes("/preview")) return { estimatedBytes: 1024, files: [], omissions: [], revision: "r1" };
+      return {};
+    },
+  } as never;
+  await withView(context, React.createElement(ResearchPackage, {
+    ...props, client: deletedClient,
+    request: { kind: "export", projectId: "p1", sessionId: "s1" },
+  }), async (view) => {
+    const markup = rendered(view);
+    assert.ok(markup.includes(t.sourceUnavailable), "the deleted scope is reported");
+    assert.equal(markup.includes(t.calculating), false, "the dialog stops promising a size");
+    assert.equal(markup.includes(t.retryPreview), false, "a deleted scope cannot be retried into existence");
+    assert.equal(exportAction(view)!.props.disabled, true, "no export is authorized from a gone scope");
+    assert.ok(/"research-package-selected-size"[\s\S]{0,120}—/.test(markup), "the size line reads unavailable");
+  });
+});
+
+test("the default selection line uses the paired measurement, never a second one (#1629)", async (context) => {
+  // Issue #1629 review F1: the cards came from the paired defaults answer, but the
+  // selected-scope 预计下载 line still came from a standalone preview. One profile
+  // then had two numbers, and selecting 完整导出 could show a line below 必要导出.
+  // The line now reads the paired variant for the level/graph toggle; a custom file
+  // selection is the only case that asks for its own preview.
+  const calls: string[] = [];
+  const body = (bytes: number): PreviewBody => ({ estimatedBytes: bytes, downloadBytes: bytes,
+    files: [{ path: "a.csv", selected: true, size: 10 }], omissions: [], revision: "r1" });
+  const pair = {
+    revision: "r1",
+    necessary: body(111 * 1024),
+    complete: body(222 * 1024),
+    completeWithTrajectory: body(666 * 1024),
+    completeWithMemoryGraph: body(333 * 1024),
+    completeWithTrajectoryAndMemoryGraph: body(777 * 1024),
+  };
+  const dialogClient = {
+    request: async (path: string) => {
+      if (path.startsWith("/api/sessions/")) return { id: "s1", messages: [], title: "Session" };
+      if (path.includes("/preview")) {
+        calls.push(path);
+        return path.includes("defaults=1") ? pair : body(555 * 1024);
+      }
+      return {};
+    },
+  } as never;
+  /** The markup of the 预计下载 line only, so a card value cannot satisfy it. */
+  const line = (view: ReturnType<typeof create>) => {
+    const markup = rendered(view);
+    return markup.slice(markup.indexOf("research-package-selected-size"), markup.indexOf("research-package-selected-size") + 600);
+  };
+  const standalone = () => calls.filter((path) => !path.includes("defaults=1")).length;
+  await withView(context, React.createElement(ResearchPackage, {
+    ...props, client: dialogClient,
+    request: { kind: "export", projectId: "p1", sessionId: "s1" },
+  }), async (view) => {
+    assert.match(line(view), /111\.0 KB/, "必要导出 reads the paired necessary profile");
+    assert.equal(line(view).includes("555.0 KB"), false, "no standalone measurement for the default scope");
+    assert.equal(standalone(), 0, "the default selection does not ask for a second preview");
+
+    const completeCard = view.root.findAllByProps({ "aria-pressed": false })[0]!;
+    await act(async () => { (completeCard.props.onClick as () => void)(); await Promise.resolve(); });
+    assert.match(line(view), /222\.0 KB/, "完整导出 reads the paired complete profile, not a standalone one");
+    assert.equal(line(view).includes("555.0 KB"), false);
+
+    const options = view.root.findAllByProps({ className: "research-package-options" })[0]!;
+    const graphSwitch = options.findAllByProps({ type: "checkbox" })[0]!;
+    await act(async () => {
+      (graphSwitch.props.onChange as (event: unknown) => void)({ target: { checked: true } });
+      await Promise.resolve();
+    });
+    assert.match(line(view), /333\.0 KB/, "the graph toggle reads its paired variant");
+    assert.equal(standalone(), 0, "the toggles still need no extra request");
+
+    await untickFirstFile(view);
+    assert.equal(standalone(), 1, "a custom file selection asks for its own preview");
+    assert.match(line(view), /555\.0 KB/, "the custom selection's own measurement is shown");
   });
 });
 
@@ -876,7 +1028,10 @@ function exportClient(options: {
     ...inner,
     request: async (path: string, init?: { body?: unknown }) => {
       if (options.customPreview && asksForCustomFiles(path)) throw options.customPreview();
-      if (options.overCap && path.includes("/preview")) return { ...options.preview, ...options.overCap };
+      if (options.overCap && path.includes("/preview")) {
+        const body = { ...options.preview, ...options.overCap };
+        return path.includes("defaults=1") ? paired(body) : body;
+      }
       if (path.endsWith("/exports")) {
         options.bodies.push(JSON.parse(String(init?.body ?? "{}")));
         return { filename: "pkg.sdresearch", id: "task-1", status: "failed", error: "boom" };
@@ -959,9 +1114,9 @@ test("profile card previews stop at the pending budget and a manual retry restar
     client: allPending,
     request: { kind: "export", projectId: "p1", sessionId: "s1" },
   }), async (view) => {
-    const completeRequests = () => previews.filter((path) => path.includes("level=complete")).length;
+    const pairRequests = () => previews.filter((path) => path.includes("defaults=1")).length;
     await tickPreviewRetries(context, 6);
-    assert.equal(completeRequests(), 6, "the complete card spends exactly its pending budget");
+    assert.equal(pairRequests(), 6, "the card pair spends exactly its pending budget");
     const settled = previews.length;
     assert.ok(rendered(view).includes(t.pendingLong), "the stalled sentence is shown");
     await tickPreviewRetries(context, 4);
@@ -970,9 +1125,9 @@ test("profile card previews stop at the pending budget and a manual retry restar
     const retry = buttonWithText(view, t.retryPreview);
     assert.ok(retry, "the stalled state offers the manual retry");
     await act(async () => { (retry.props.onClick as () => void)(); await Promise.resolve(); });
-    assert.equal(completeRequests(), 7, "the manual retry asks the complete card once more");
-    assert.equal(previews.length, settled + 3,
-      "the retry starts one selected-preview attempt and one per profile card");
+    assert.equal(pairRequests(), 7, "the manual retry asks the card pair once more");
+    assert.equal(previews.length, settled + 1,
+      "the retry restarts the pair; the default selection has no second request");
   });
 });
 

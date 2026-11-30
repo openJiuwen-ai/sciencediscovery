@@ -168,6 +168,158 @@ test("incremental previews match exported evidence and profile sizes", async (co
   }
 });
 
+/** The fields the dialog's two scope cards consume from one preview answer. */
+type ProfilePreview = { revision: string; estimatedBytes: number; archiveBytes?: number; downloadBytes?: number;
+  maxBytes?: number; exportProfile?: ResearchPackageExportProfile; files?: Array<{ path: string; selected?: boolean }> };
+type DefaultPreviews = { revision: string; necessary: ProfilePreview; complete: ProfilePreview };
+
+/** The parts of an exported package these assertions read. */
+type ExportedEvidence = {
+  sessions: Array<{ trajectory?: { index: { entries: Array<{ id: string }> } } }>;
+  memoryGraph?: { nodes: Array<{ id: string }> };
+};
+
+test("the default complete profile is a superset of necessary, and both estimates predict the download (#1629)", async (context) => {
+  // Issue #1629: the dialog showed 完整导出 smaller than 必要导出 because the default
+  // complete profile emptied the trajectory index and kept only memory counts. The
+  // cards must compare one measure on one scope, complete must contain everything
+  // necessary contains, and the measurement must stay near the produced file — not
+  // the ~5x tar the reporter saw before #1347.
+  const { request, project } = await fixture(context, true);
+  const source = await project();
+  const historical = researchTrajectoryFixture();
+  await request(`/api/projects/${source.id}/research-package/import?sessionId=${source.firstSession.id}`,
+    { method: "POST", body: Buffer.from(historical.bytes) });
+  const defaults = async (projectId: string, sessionId: string) => {
+    return await (await request(`/api/projects/${projectId}/research-package/preview?sessionId=${sessionId}&defaults=1`)).json() as DefaultPreviews;
+  };
+  const download = async (projectId: string, sessionId: string, level: "necessary" | "complete") => {
+    const query = `sessionId=${sessionId}&level=${level}&includeFullTrajectory=0&includeFullMemoryGraph=0`;
+    return Buffer.from(await (await request(`/api/projects/${projectId}/research-package?${query}`)).arrayBuffer());
+  };
+  const packageOf = (bytes: Buffer) => importResearchPackage(new Uint8Array(bytes)).records as ExportedEvidence;
+  const entryIds = (records: ExportedEvidence) => new Set((records.sessions[0]?.trajectory?.index.entries ?? []).map((entry) => entry.id));
+  const nodeIds = (records: ExportedEvidence) => new Set((records.memoryGraph?.nodes ?? []).map((node) => node.id));
+  /** The invariants that must hold for the pair the dialog shows. */
+  const assertSuperset = (label: string, previews: DefaultPreviews) => {
+    assert.equal(previews.necessary.revision, previews.revision, label);
+    assert.equal(previews.complete.revision, previews.revision, label);
+    context.diagnostic(`${label}: necessary download ${previews.necessary.downloadBytes} B (tar ${previews.necessary.archiveBytes} B), complete download ${previews.complete.downloadBytes} B (tar ${previews.complete.archiveBytes} B)`);
+    // Same measure (the gzip download), same scope, so the ordering is meaningful.
+    assert.ok(previews.complete.downloadBytes! >= previews.necessary.downloadBytes!, `${label}: download ${previews.complete.downloadBytes} < ${previews.necessary.downloadBytes} (tars ${previews.complete.archiveBytes} >= ${previews.necessary.archiveBytes})`);
+    assert.ok(previews.complete.archiveBytes! >= previews.necessary.archiveBytes!, `${label}: tar ${previews.complete.archiveBytes} < ${previews.necessary.archiveBytes}`);
+    const complete = previews.complete.exportProfile!.included;
+    const necessary = previews.necessary.exportProfile!.included;
+    assert.ok(complete.trajectoryEvents >= necessary.trajectoryEvents, `${label}: trajectory ${complete.trajectoryEvents} < ${necessary.trajectoryEvents}`);
+    assert.ok(complete.memoryNodes >= necessary.memoryNodes, `${label}: memory ${complete.memoryNodes} < ${necessary.memoryNodes}`);
+    // The fixture carries both kinds of evidence, so an ordering of 0 >= 0 must not pass.
+    assert.ok(necessary.trajectoryEvents > 0 && necessary.memoryNodes > 0, label);
+    // The cap still measures the uncompressed archive, not the download.
+    assert.equal(previews.necessary.maxBytes, RESEARCH_PACKAGE_MAX_BYTES, label);
+    assert.equal(previews.complete.maxBytes, RESEARCH_PACKAGE_MAX_BYTES, label);
+  };
+  /** One level's estimate against the archive endpoint actually produced. */
+  const assertEstimate = (label: string, previews: DefaultPreviews, level: "necessary" | "complete", actual: Buffer) => {
+    const preview = previews[level];
+    assert.ok(preview.downloadBytes! > actual.byteLength * 0.5 && preview.downloadBytes! < actual.byteLength * 2,
+      `${label} ${level}: estimate ${preview.downloadBytes} vs actual ${actual.byteLength}`);
+    assert.ok(preview.downloadBytes! < preview.archiveBytes!, `${label} ${level}: the download is the compressed archive`);
+    assert.ok(preview.archiveBytes! <= preview.maxBytes!, `${label} ${level}: the tar stays under its cap`);
+    context.diagnostic(`${label} ${level}: estimate ${preview.downloadBytes} B vs actual ${actual.byteLength} B (tar ${preview.archiveBytes} B)`);
+  };
+
+  const first = await defaults(source.id, source.firstSession.id);
+  assertSuperset("first export", first);
+  const firstNecessary = await download(source.id, source.firstSession.id, "necessary");
+  const firstComplete = await download(source.id, source.firstSession.id, "complete");
+  assertEstimate("first export", first, "necessary", firstNecessary);
+  assertEstimate("first export", first, "complete", firstComplete);
+  // The packages themselves: every trajectory entry and memory node necessary
+  // carries is in complete as well (#1629's "complete loses necessary evidence").
+  const firstNecessaryRecords = packageOf(firstNecessary);
+  const firstCompleteRecords = packageOf(firstComplete);
+  assert.ok(entryIds(firstNecessaryRecords).size > 0, "the fixture's necessary package carries trajectory summaries");
+  for (const id of entryIds(firstNecessaryRecords)) assert.ok(entryIds(firstCompleteRecords).has(id), `complete dropped trajectory entry ${id}`);
+  assert.ok(nodeIds(firstNecessaryRecords).size > 0, "the fixture's necessary package carries the traceable graph");
+  for (const id of nodeIds(firstNecessaryRecords)) assert.ok(nodeIds(firstCompleteRecords).has(id), `complete dropped memory node ${id}`);
+
+  // A custom selection preview must measure its own record bytes, not reuse the
+  // sample a raw-trajectory profile appended to the shared per-revision one. That
+  // sharing reported 1.8-2.1 KiB for a real 4.9-5.1 KiB custom download (#1629
+  // review 2), so this runs after defaults=1 has built all five profiles.
+  const allPaths = (first.complete.files ?? []).filter((file) => file.selected !== false).map((file) => file.path);
+  assert.ok(allPaths.length > 0, "the fixture's default selection has a workspace file to customise");
+  for (const level of ["necessary", "complete"] as const) {
+    const query = new URLSearchParams({ sessionId: source.firstSession.id, level, includeFullTrajectory: "0", includeFullMemoryGraph: "0", customFiles: "1" });
+    for (const path of allPaths) query.append("filePath", path);
+    const preview = await (await request(`/api/projects/${source.id}/research-package/preview?${query}`)).json() as ProfilePreview;
+    const actual = Buffer.from(await (await request(`/api/projects/${source.id}/research-package?${query}`)).arrayBuffer());
+    assert.ok(preview.downloadBytes! > actual.byteLength * 0.5 && preview.downloadBytes! < actual.byteLength * 2,
+      `customAll after defaults ${level}: estimate ${preview.downloadBytes} vs actual ${actual.byteLength}`);
+    context.diagnostic(`customAll after defaults ${level}: estimate ${preview.downloadBytes} B vs actual ${actual.byteLength} B`);
+  }
+
+  // Re-export of an imported necessary package: the reporter's flow. The imported
+  // session has trajectory summaries and no run streams, so only the complete
+  // default's summarized walk can keep them — the same measure and ordering apply.
+  const next = await project();
+  await request(`/api/projects/${next.id}/research-package/import?sessionId=${next.firstSession.id}`,
+    { method: "POST", body: firstNecessary });
+  const imported = await defaults(next.id, next.firstSession.id);
+  assertSuperset("imported re-export", imported);
+  const importedNecessary = await download(next.id, next.firstSession.id, "necessary");
+  const importedComplete = await download(next.id, next.firstSession.id, "complete");
+  assertEstimate("imported re-export", imported, "necessary", importedNecessary);
+  assertEstimate("imported re-export", imported, "complete", importedComplete);
+  const importedCompleteRecords = packageOf(importedComplete);
+  assert.ok(entryIds(packageOf(importedNecessary)).size > 0, "the re-exported necessary package keeps its summaries");
+  for (const id of entryIds(packageOf(importedNecessary))) assert.ok(entryIds(importedCompleteRecords).has(id), `re-exported complete dropped trajectory entry ${id}`);
+});
+
+test("complete keeps a cross-session artifact dependency that necessary pulls into scope (#1629)", async (context) => {
+  // A session export's necessary closure follows artifact inputs into other sessions
+  // and carries those source sessions. Complete used to keep only the target
+  // session's versions, so a dependency that necessary carried could be missing from
+  // complete and make it the smaller card. Complete must contain that closure too.
+  const { request, project } = await fixture(context);
+  const target = await project();
+  const base = researchHistoryFixture();
+  const importedBase = importResearchPackage(base.bytes);
+  const records = structuredClone(base.records) as typeof base.records & { sessions: unknown[]; artifacts: unknown[] };
+  const content = base.records.artifacts[0]!.versions[0]!.content;
+  const dependency = {
+    id: "artifact-dependency", projectId: "fixture-project", createdInSessionId: "fixture-dependency",
+    createdInSessionTitle: "Dependency", sessionId: "fixture-dependency", name: "inputs/raw.csv",
+    logicalName: "inputs/raw.csv", kind: "dataset", origin: "user_upload", currentVersion: 1,
+    createdAt: base.date, updatedAt: base.date,
+    versions: [{ id: "version-dependency", artifactId: "artifact-dependency", sessionId: "fixture-dependency",
+      projectId: "fixture-project", version: 1, createdAt: base.date, content,
+      objectPath: content.hash, executionRunIds: [], inputArtifactVersionIds: [], turnId: "run-dependency" }],
+  };
+  records.sessions.push({ session: { id: "fixture-dependency", title: "Dependency" }, messages: [] });
+  records.artifacts.push(dependency);
+  // The target session's artifact now depends on a version owned by the other session.
+  (records.artifacts[0] as { versions: { inputArtifactVersionIds: string[] }[] }).versions[0]!.inputArtifactVersionIds = ["version-dependency"];
+  const bytes = createResearchPackage({ source: importedBase.manifest.source, records,
+    objects: [...importedBase.objects].map(([path, bytes]) => ({ path, bytes })) }).bytes;
+  const restored = await (await request(`/api/projects/${target.id}/research-package/import`, { method: "POST", body: Buffer.from(bytes) })).json() as { importedSessionIds: string[] };
+  assert.equal(restored.importedSessionIds.length, 2, "both package sessions are restored");
+  const [dependent, dependencySession] = restored.importedSessionIds as [string, string];
+  const packagePath = `/api/projects/${target.id}/research-package`;
+  const read = async (level: "necessary" | "complete") => importResearchPackage(new Uint8Array(await (await request(`${packagePath}?sessionId=${dependent}&level=${level}&includeFullTrajectory=0&includeFullMemoryGraph=0`)).arrayBuffer()));
+  const previews = await (await request(`${packagePath}/preview?sessionId=${dependent}&defaults=1`)).json() as DefaultPreviews;
+  assert.ok(previews.complete.archiveBytes! >= previews.necessary.archiveBytes!, "complete's tar is not smaller");
+  assert.ok(previews.complete.downloadBytes! >= previews.necessary.downloadBytes!, "complete's download is not smaller");
+  const names = (pkg: ReturnType<typeof importResearchPackage>) => new Set(((pkg.records as { artifacts?: Array<{ logicalName: string }> }).artifacts ?? []).map((artifact) => artifact.logicalName));
+  const sessionIds = (pkg: ReturnType<typeof importResearchPackage>) => new Set(((pkg.records as { sessions?: Array<{ session: { id: string } }> }).sessions ?? []).map((record) => record.session.id));
+  const necessary = await read("necessary");
+  const complete = await read("complete");
+  assert.ok(names(necessary).has("inputs/raw.csv"), "necessary carries the dependency artifact");
+  for (const name of names(necessary)) assert.ok(names(complete).has(name), `complete dropped artifact ${name}`);
+  assert.ok(sessionIds(necessary).has(dependencySession), "necessary carries the dependency's source session");
+  for (const id of sessionIds(necessary)) assert.ok(sessionIds(complete).has(id), `complete dropped source session ${id}`);
+});
+
 test("the download estimate keeps an already-compressed payload at its own size (#1347 F3.3)", async (context) => {
   // Review F3.3: a fixed ratio understates exactly the export that needs the warning
   // most. The preview classifies object bytes from names and media types it already

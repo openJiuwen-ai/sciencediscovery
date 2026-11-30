@@ -5,7 +5,7 @@ import { isEvidenceSessionReadOnly } from "@sciencediscovery/schema";
 import { readResearchPackageBlob, ResearchPackageDownloadStalledError } from "../api/research-package-stream.js";
 import { ApiRequestError, isAbortError, type ApiClient } from "../api/client.js";
 import type { Project, SessionDetail } from "../api/types.js";
-import { cancelExport, importPackage, inspectPackage, openExportStream, packagePreview, readCopy, readExport, ResearchPackageDownloadStartTimeoutError, startCopy, startExport, type CopyOperation, type ExportOperation, type PackageInspection, type PackagePreview } from "../api/research-package.js";
+import { cancelExport, importPackage, inspectPackage, openExportStream, packagePreview, packagePreviewPair, readCopy, readExport, ResearchPackageDownloadStartTimeoutError, startCopy, startExport, type CopyOperation, type ExportOperation, type PackageInspection, type PackagePreview, type PackagePreviewPair } from "../api/research-package.js";
 import { canStreamExport, exportHistoryBridge, exportShellBridge, writeExportStream, type ExportHistoryRow } from "../app/export-bridge.js";
 import { ExportHistoryList } from "./ExportHistoryList.js";
 import { getSession } from "../api/sessions.js";
@@ -24,6 +24,9 @@ import "../styles/research-package.css";
  * next to it, and the cap keeps measuring them (#1347).
  */
 const downloadBytesOf = (value?: PackagePreview) => value?.downloadBytes ?? value?.estimatedBytes;
+
+/** The two export profiles the dialog offers, in card order. */
+const profileValues = ["necessary", "complete"] as const;
 
 export interface PackageRequest {
   kind: "export" | "import" | "branch"; projectId?: string; sessionId?: string; messageId?: string;
@@ -210,11 +213,15 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
   // Keyed by revision + size + selection: a new selection has to be confirmed
   // again, even when the reported size happens to be unchanged.
   const [acknowledgedLimitKey, setAcknowledgedLimitKey] = useState<string>();
-  const [profiles, setProfiles] = useState<Record<string, PackagePreview>>({});
+  /** Every profile's preview from the one paired request: the two cards and the
+   *  default selection's size line read the same measurement (#1629). */
+  const [pair, setPair] = useState<PackagePreviewPair>();
   const [files, setFiles] = useState<string[]>();
   /** True while a preview for the current selection is in flight: the file list
    *  stays mounted and only the size line reports the recalculation (#1057). */
   const [estimating, setEstimating] = useState(false);
+  /** The scope was deleted while the dialog was open: no preview will ever arrive. */
+  const [scopeGone, setScopeGone] = useState(false);
   /** The level/options the last preview described. Only a change there may
    *  reset the list, because only then does the list itself change. */
   const previewScope = useRef("");
@@ -233,6 +240,10 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
   /** Whether a dialog is on screen, for a callback that settles after it left. */
   const dialogRef = useRef(dialog);
   dialogRef.current = dialog;
+  /** The selection the pair request belongs to: `undefined` is the default scope,
+   *  an array is a custom file selection with its own preview request. */
+  const filesRef = useRef(files);
+  filesRef.current = files;
   /**
    * Closing is the user abandoning what the dialog was doing. Whatever it was
    * still holding — an inspection that failed, a preview that never came back —
@@ -427,7 +438,7 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
     if (!request) return;
     let active = true;
     setImportProjectId(""); setInspectedProject(undefined);
-    setDialog(request.kind); setDetail(undefined); setPreview(undefined); setPreviewSelection(undefined); setEstimating(false); previewScope.current = ""; setProfiles({}); setError(""); setFiles(undefined); setFile(undefined); setInspection(undefined); setLevel("necessary"); setGraph(false); setAcknowledgedLimitKey(undefined); setMessageId(request.messageId ?? "");
+    setDialog(request.kind); setDetail(undefined); setPreview(undefined); setPreviewSelection(undefined); setEstimating(false); previewScope.current = ""; setPair(undefined); setScopeGone(false); setError(""); setFiles(undefined); setFile(undefined); setInspection(undefined); setLevel("necessary"); setGraph(false); setAcknowledgedLimitKey(undefined); setMessageId(request.messageId ?? "");
     // Every open starts a fresh bounded wait: a stalled preview from the previous
     // open must not greet the user as already exhausted (#1235 review 2, F11).
     pendingTries.current = 0; pendingScope.current = ""; setPreviewStalled(false);
@@ -461,28 +472,72 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
   useEffect(() => {
     if (dialog !== "export" || !detail || !projectId) return;
     let active = true;
-    // Each card waits through its own bounded number of pending answers and
-    // keeps exactly one timer, so a permanently pending preview stops asking
-    // instead of outliving the selected preview's budget (#1440 F2). The manual
-    // retry bumps previewNonce, which restarts both cards with a fresh budget.
-    const timers = new Map<string, ReturnType<typeof setTimeout>>();
-    const tries = new Map<string, number>([["necessary", 0], ["complete", 0]]);
-    const load = (value: string) => {
-      void packagePreview(client, projectId, detail.id, value, false, false).then(result => {
-        if (active) setProfiles(current => ({ ...current, [value]: result }));
+    // One request feeds the cards and the default selection's size line. The pair
+    // is a single measurement on one revision, so the numbers the dialog compares
+    // were produced by the same rule; two independent requests sampled different
+    // record bytes and could even land on different revisions (#1629).
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let tries = 0;
+    const load = () => {
+      // The wait belongs to the default selection's line; a custom file selection
+      // has its own request and budget below.
+      if (filesRef.current === undefined) { setEstimating(true); setPreviewStalled(false); }
+      void packagePreviewPair(client, projectId, detail.id).then(result => {
+        if (!active) return;
+        setPair(result);
+        if (filesRef.current === undefined) { setEstimating(false); setPreviewStalled(false); }
       }).catch(reason => {
-        if (!active || reason?.code !== "EXPORT_PREVIEW_PENDING") return;
-        const tried = (tries.get(value) ?? 0) + 1;
-        tries.set(value, tried);
-        if (tried >= PREVIEW_PENDING_LIMIT) return;
-        timers.set(value, setTimeout(() => load(value), PREVIEW_PENDING_RETRY_MS));
+        if (!active) return;
+        if (reason?.code === "EXPORT_PREVIEW_PENDING") {
+          // The paired request waits through a bounded number of pending answers and
+          // keeps exactly one timer, so a permanently pending preview stops asking
+          // instead of outliving the selected preview's budget (#1440 F2). The manual
+          // retry bumps previewNonce, which restarts it with a fresh budget.
+          tries += 1;
+          if (tries >= PREVIEW_PENDING_LIMIT) {
+            if (filesRef.current === undefined) { setPreviewStalled(true); setEstimating(false); }
+            return;
+          }
+          timer = setTimeout(load, PREVIEW_PENDING_RETRY_MS);
+          return;
+        }
+        if (filesRef.current !== undefined) return;
+        // The default selection has no other preview to fall back to, so report the
+        // failure the same way the selection preview used to.
+        setEstimating(false);
+        if (reason?.status === 404 || reason?.code === "EXPORT_PREVIEW_RESOURCE_DELETED") {
+          // A deleted scope is final: drop what the dialog was showing so no stale
+          // pair authorizes an export, and stop promising a size (#1629 review 2).
+          setScopeGone(true); setPair(undefined); setPreview(undefined); setPreviewSelection(undefined);
+          setError(t.sourceUnavailable);
+        } else { setError(t.estimateFailed); setEstimateError(String(reason?.message ?? reason)); }
       });
     };
-    for (const value of ["necessary", "complete"]) load(value);
-    return () => { active = false; for (const timer of timers.values()) clearTimeout(timer); };
+    load();
+    return () => { active = false; clearTimeout(timer); };
   }, [client, dialog, detail?.id, projectId, previewNonce]);
   useEffect(() => {
+    if (dialog !== "export" || !detail) return;
+    // A custom file selection is previewed by its own request below. Without one the
+    // visible estimate is the paired profile for the current level and graph toggle,
+    // so the line and the card never quote two numbers for one scope (#1629).
+    if (files !== undefined) return;
+    const paired = level === "necessary" ? pair?.necessary
+      : graph ? pair?.completeWithMemoryGraph : pair?.complete;
+    if (!paired) return;
+    // The pair already describes this level/options scope, so a later file tick
+    // must not blank the list as if the scope itself had changed (#1057).
+    previewScope.current = `${level}|${graph}`;
+    setPreview(paired);
+    setPreviewSelection(previewSelectionKey(detail.id, level, graph, undefined));
+    setEstimating(false);
+    setPreviewStalled(false);
+  }, [dialog, detail, pair, level, graph, files]);
+  useEffect(() => {
     if (dialog !== "export" || !detail || !projectId) return;
+    // The paired answer owns the default selection; only a custom file selection
+    // needs its own preview request (and its own pending budget).
+    if (files === undefined) return;
     let active = true; let timer: ReturnType<typeof setTimeout>;
     // Ticking a workspace file must not blank the dialog: the list stays mounted and
     // only the size line says it is recalculating (#1057). The pending budget is
@@ -643,6 +698,15 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
   // matches what the server refuses on instead of re-deriving an estimate.
   const limitBytes = preview?.maxBytes;
   const archiveBytes = preview?.archiveBytes ?? preview?.estimatedBytes;
+  // The two cards answer "is complete bigger than necessary?", so they may only be
+  // read together when both parts of the paired answer carry the same defined
+  // revision — and when that revision is still the one the visible selection
+  // describes. A mismatch means the evidence moved (import then re-export), and
+  // sizes measured on two revisions are not comparable (#1629).
+  const pairRevision = pair?.revision ?? pair?.necessary?.revision;
+  const cardsComparable = pairRevision !== undefined
+    && pair?.necessary?.revision === pairRevision && pair?.complete?.revision === pairRevision
+    && (preview?.revision === undefined || preview.revision === pairRevision);
   const overLimit = limitBytes !== undefined && archiveBytes !== undefined && archiveBytes > limitBytes;
   const selectionKey = previewSelectionKey(detail?.id ?? "", level, graph, files);
   const previewMatchesSelection = preview !== undefined && previewSelection === selectionKey;
@@ -677,14 +741,17 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
         {dialog === "export" ? <>
           <p className="research-dialog-lede">{t.evidenceOnly}</p>
           <p className="research-field-label">{t.exportTypes}</p>
-          <div className="research-package-profiles">{["necessary", "complete"].map(value => <button key={value} aria-pressed={level === value} className={level === value ? "is-selected" : ""} onClick={() => { setLevel(value); setFiles(undefined); if (value !== "complete") { setGraph(false); } }} type="button">
-            <span className="research-profile-heading"><span className="research-profile-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">{value === "necessary" ? <><path d="M7 3h7l4 4v14H7zM14 3v5h4M10 12h5M10 16h5" /></> : <><rect x="4" y="6" width="16" height="15" rx="2" /><path d="M8 6V3h8v3M4 11h16M10 15h4" /></>}</svg></span><strong>{value === "necessary" ? t.necessary : t.complete}</strong></span>
-            <span className="research-profile-badges">{(value === "necessary"
-              ? [t.badgeConversation, t.badgeCurrentFiles, t.badgeDependencies]
-              : [t.badgeConversation, t.badgeFileVersions, t.badgeHistory]).map(badge => <span className="research-badge" key={badge}>{badge}</span>)}</span>
-            <span className="research-profile-description">{value === "necessary" ? t.necessaryHint : t.completeHint}</span>
-            <span className="research-package-size"><span>{t.estimate}</span><b>{profiles[value] ? formatBytes(downloadBytesOf(profiles[value])!) : "—"}</b></span>
-          </button>)}</div>
+          <div className="research-package-profiles">{profileValues.map(value => {
+            const card = value === "necessary" ? pair?.necessary : pair?.complete;
+            return <button key={value} aria-pressed={level === value} className={level === value ? "is-selected" : ""} onClick={() => { setLevel(value); setFiles(undefined); if (value !== "complete") { setGraph(false); } }} type="button">
+              <span className="research-profile-heading"><span className="research-profile-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">{value === "necessary" ? <><path d="M7 3h7l4 4v14H7zM14 3v5h4M10 12h5M10 16h5" /></> : <><rect x="4" y="6" width="16" height="15" rx="2" /><path d="M8 6V3h8v3M4 11h16M10 15h4" /></>}</svg></span><strong>{value === "necessary" ? t.necessary : t.complete}</strong></span>
+              <span className="research-profile-badges">{(value === "necessary"
+                ? [t.badgeConversation, t.badgeCurrentFiles, t.badgeDependencies]
+                : [t.badgeConversation, t.badgeFileVersions, t.badgeHistory]).map(badge => <span className="research-badge" key={badge}>{badge}</span>)}</span>
+              <span className="research-profile-description">{value === "necessary" ? t.necessaryHint : t.completeHint}</span>
+              <span className="research-package-size"><span>{t.estimate}</span><b>{cardsComparable && card ? formatBytes(downloadBytesOf(card)!) : "—"}</b></span>
+            </button>;
+          })}</div>
           {level === "complete" ? <>
             <p className="research-field-label">{t.otherContent}</p>
             <div className="research-package-options">
@@ -694,7 +761,7 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
           {estimating ? <p className="research-package-notice">{t.recalculating}</p> : null}
           {estimating && !preview ? <p className="research-package-status" role="status"><span aria-hidden="true" className="spinner" />{t.previewRetrying}</p> : null}
           {previewStalled ? <div className="research-package-pending" role="status"><p>{t.pendingLong}</p><button className="secondary-button" onClick={() => { pendingTries.current = 0; setPreviewStalled(false); setEstimating(true); setPreviewNonce(value => value + 1); }} type="button">{t.retryPreview}</button></div> : null}
-          <p className="research-package-selected-size">{preview ? <>{t.estimateDownload} <b>{formatBytes(downloadBytesOf(preview)!)}</b> · {t.estimateUncompressed} <b>{formatBytes(preview.estimatedBytes)}</b>{estimating ? ` · ${t.recalculating}` : null}</> : t.calculating}</p>
+          <p className="research-package-selected-size">{preview ? <>{t.estimateDownload} <b>{formatBytes(downloadBytesOf(preview)!)}</b> · {t.estimateUncompressed} <b>{formatBytes(preview.estimatedBytes)}</b>{estimating ? ` · ${t.recalculating}` : null}</> : scopeGone ? "—" : t.calculating}</p>
           {preview?.downloadBytes !== undefined ? <p className="research-package-notice">{t.downloadNote}</p> : null}
           {limitBytes !== undefined ? <p className="research-package-notice">{t.sizeLimit(formatLimit(limitBytes))}</p> : null}
           {blockedByLimit ? <div role="alert" className="research-package-limit">

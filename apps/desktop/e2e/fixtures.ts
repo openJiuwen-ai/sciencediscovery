@@ -1531,6 +1531,23 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
  * workaround: it is what a reader does before pressing either control, and the
  * row that reveals a control is the one that contains it.
  */
+/**
+ * The paired answer `?defaults=1` returns: one measurement per profile on the same
+ * revision. A spec mocking `/research-package/preview` answers that shape for the
+ * dialog's paired request; a custom file selection keeps a single profile.
+ */
+export function previewPair(preview: JsonRecord): JsonRecord {
+  return { revision: preview.revision,
+    necessary: preview, complete: preview,
+    completeWithTrajectory: preview, completeWithMemoryGraph: preview,
+    completeWithTrajectoryAndMemoryGraph: preview };
+}
+
+/** True for the export dialog's paired default-scope preview request. */
+export function isPairedPreview(url: URL): boolean {
+  return url.pathname.endsWith("/preview") && url.searchParams.get("defaults") === "1";
+}
+
 export async function revealAndClick(page: Page, control: Locator): Promise<void> {
   await page.locator(".side-row, .side-label-row").filter({ has: control }).first().hover();
   await control.click();
