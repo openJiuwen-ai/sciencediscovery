@@ -257,6 +257,29 @@
   ; installs too (no directory page shown), and the sentinel's own 60s
   ; marker wait absorbs the wizard's page-navigation delay; .onVerifyInstDir
   ; fires even on the initial default directory.
+  ;
+  ; [W34R] TWO fixes learned from the 15th package's interactive-install
+  ; field report ("tail frozen for tens of seconds") + the X-battery
+  ; experiments (2026-11-30, D:\CodeFile\sd-build-9\tmp-x\x6-pipe-eof.py):
+  ;
+  ; (1) DETACHMENT WAS AN ILLUSION for interactive installs. nsExec::ExecToLog
+  ;     waits on its output pipe's EOF, and a `start /b` grandchild INHERITS
+  ;     the pipe's WRITE handle — so "detached" probes kept the pipe open for
+  ;     their whole lifetime (X6 form A: 56s EOF hold; form B: 23s). In /S
+  ;     mode the Pop returns fast (no UI message pump), which is why the
+  ;     15th package's SILENT acceptance looked "zero-hang" while the
+  ;     INTERACTIVE install froze ~50s+ at the tail (probe 1's Pop blocked
+  ;     the section; install-diagnostics.log's mtime ran 50s ahead of its
+  ;     stale GetTime stamps). THE FIX: put the redirection on the INNERMOST
+  ;     cmd — the probe's stdout/stderr then go to NUL and nothing downstream
+  ;     ever touches the nsExec pipe (X6 forms E/F: 1.4s EOF).
+  ; (2) STALE MARKER SWEEP. A previous install's dir.txt/fired.txt survive
+  ;     in %TEMP%\sd-sentinel; dir.txt sentry-locks the sentinel onto the
+  ;     PREVIOUS install's directory before .onVerifyInstDir rewrites it,
+  ;     and a stale fired.txt makes customInstall skip the main-exe probe
+  ;     on a fresh install that never got warmed. Delete both before launch.
+  Delete "$TEMP\sd-sentinel\dir.txt"
+  Delete "$TEMP\sd-sentinel\fired.txt"
   nsExec::ExecToLog 'cmd /c start /b "" powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "$PLUGINSDIR\install_prewarm_sentinel.ps1"'
   Pop $R0
 !macroend
@@ -586,22 +609,43 @@ FunctionEnd
     ; before W30. The main-exe probe is skipped when the [W34-③] sentinel
     ; already fired it during extraction (dir marker + fired marker under
     ; %TEMP%\sd-sentinel) — avoiding a second 27s scan of the same image.
+    ;
+    ; --- [W34R] The detachment itself was an illusion (X6 experiment) ---
+    ; nsExec::ExecToLog waits on its output pipe's EOF; a `start /b`
+    ; grandchild INHERITS the pipe's write handle, so the "detached" probe
+    ; kept the pipe open for its entire lifetime. In interactive installs
+    ; the Pop then blocked the section ~50s (the 15th package's field
+    ; report: "tail frozen tens of seconds"; install-diagnostics.log mtime
+    ; ran 50s ahead of its stale GetTime stamps). /S silent installs
+    ; returned instantly (no UI message pump) — which is exactly why the
+    ; 15th package's SILENT acceptance showed "zero hang" while the real
+    ; interactive install froze. THE FIX: the redirection goes on the
+    ; INNERMOST cmd — probe stdout/stderr land in NUL and nothing
+    ; downstream ever touches the nsExec pipe (X6 forms E/F: EOF 1.4s vs
+    ; form A 56s / form B 23s). Each launch line also re-stamps GetTime:
+    ; the 15th package's log reused one GetTime for all three lines, so
+    ; the log LIED about when the probes actually started (all printed
+    ; 9:10:53 while the file's mtime said 9:11:43 — that 50s gap was the
+    ; Pop block itself, mis-read as "zero-babysit proof" at first).
       ${GetTime} "" "L" $1 $2 $3 $4 $5 $6 $7
       FileWrite $9 "[$3-$2-$1 $5:$6:$7] warmup sd-services: bg-start$\r$\n"
-      nsExec::ExecToLog 'cmd /c start /b "" "$INSTDIR\resources\envs-template\frozen\sd-services\sd-services\sd-services.exe"'
+      nsExec::ExecToLog 'cmd /c start /b "" cmd /c ""$INSTDIR\resources\envs-template\frozen\sd-services\sd-services\sd-services.exe" < nul > nul 2>&1"'
       Pop $R0
       ; --- probe 2: sd-jw.exe (jiuwenswarm dispatcher, the 90.8MB one) ---
+      ${GetTime} "" "L" $1 $2 $3 $4 $5 $6 $7
       FileWrite $9 "[$3-$2-$1 $5:$6:$7] warmup sd-jw: bg-start$\r$\n"
-      nsExec::ExecToLog 'cmd /c start /b "" "$INSTDIR\resources\backend\jw\frozen\sd-jw\sd-jw\sd-jw.exe"'
+      nsExec::ExecToLog 'cmd /c start /b "" cmd /c ""$INSTDIR\resources\backend\jw\frozen\sd-jw\sd-jw\sd-jw.exe" < nul > nul 2>&1"'
       Pop $R0
       ; --- probe 3: main exe in Node mode (scan warm) unless the sentinel
       ; already fired it during extraction (check the fired marker). ---
       IfFileExists "$TEMP\sd-sentinel\fired.txt" 0 w34_main_exe_probe
+        ${GetTime} "" "L" $1 $2 $3 $4 $5 $6 $7
         FileWrite $9 "[$3-$2-$1 $5:$6:$7] warmup main-exe: skipped (sentinel fired during extraction)$\r$\n"
         Goto w34_main_exe_done
       w34_main_exe_probe:
+        ${GetTime} "" "L" $1 $2 $3 $4 $5 $6 $7
         FileWrite $9 "[$3-$2-$1 $5:$6:$7] warmup main-exe: bg-start$\r$\n"
-        nsExec::ExecToLog 'cmd /c start /b "" cmd /c "set ELECTRON_RUN_AS_NODE=1&& "$INSTDIR\ScienceDiscovery.exe" < nul"'
+        nsExec::ExecToLog 'cmd /c start /b "" cmd /c "set ELECTRON_RUN_AS_NODE=1&& "$INSTDIR\ScienceDiscovery.exe" < nul > nul 2>&1"'
         Pop $R0
       w34_main_exe_done:
     ${EndIf}
