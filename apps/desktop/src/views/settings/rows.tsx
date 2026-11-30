@@ -107,7 +107,7 @@ function HintAffordance({ hint, title }: { hint: string; title: string }) {
         aria-label={`${title} !`}
         className="row-hint-affordance"
         onBlur={() => setOpen(false)}
-        onClick={() => setOpen((value) => !value)}
+        onClick={() => setOpen(true)}
         onFocus={() => setOpen(true)}
         onKeyDown={(event) => {
           if (event.key !== "Escape") return;

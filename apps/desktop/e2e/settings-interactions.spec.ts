@@ -786,6 +786,38 @@ test.describe("MCP 服务器", () => {
     await expect(dialog.locator(".settings-card").filter({ hasText: "检索服务" })).toHaveCount(0);
     expect(mock.calls.some((call) => call.method === "DELETE" && call.path === "/api/mcp/servers/mcp-1")).toBe(true);
   });
+
+  test("the explanation mark is the same control inside the MCP dialog (review 2026-11-30)", async ({ page }) => {
+    // The add/edit dialog renders the same `Row` primitive, but under
+    // `.mcp-config-modal > .settings-card`, with no `.settings-section`
+    // ancestor. The mark's rules therefore have to be scoped to every Row, or
+    // this dialog gets a bare default button and an inline explanation.
+    await installMockApi(page);
+    const settings = await openSettings(page, "MCP 服务器");
+    await settings.getByRole("button", { name: "新增 MCP 服务器", exact: true }).click();
+    await settings.getByRole("menuitem", { name: "手动填写", exact: true }).click();
+    const form = page.getByRole("dialog", { name: "新增 MCP 服务器" });
+    await form.getByLabel("传输方式").selectOption("stdio");
+
+    const row = form.locator(".settings-row").filter({ hasText: "参数" });
+    const mark = row.locator(".row-hint-affordance");
+    await expect(mark).toBeVisible();
+    const markStyle = await mark.evaluate((element) => {
+      const style = getComputedStyle(element);
+      return { borderRadius: style.borderRadius, cursor: style.cursor, height: style.height, width: style.width };
+    });
+    expect(markStyle).toEqual({ borderRadius: "50%", cursor: "help", height: "15px", width: "15px" });
+
+    await mark.hover();
+    const tooltip = form.getByRole("tooltip");
+    await expect(tooltip).toBeVisible();
+    const tooltipStyle = await tooltip.evaluate((element) => {
+      const style = getComputedStyle(element);
+      return { fontSize: style.fontSize, position: style.position };
+    });
+    expect(tooltipStyle).toEqual({ fontSize: "11px", position: "absolute" });
+    await expect(tooltip).toContainText("每行一个参数。");
+  });
 });
 
 test.describe("超时", () => {
@@ -929,6 +961,37 @@ test.describe("超时", () => {
       .poll(() => lastWriteCall(mock, "PUT", "/api/timeout-settings"))
       .toMatchObject({ gatewayIdleTimeoutMs: 30_000, gatewayTurnTimeoutMs: 240_000 });
     await expect(dialog.locator(".row-note.is-error")).toHaveCount(0);
+  });
+
+  test("a click or Space keeps the explanation focus or hover opened (review 2026-11-30)", async ({ page }) => {
+    const { dialog } = await openTimeouts(page);
+    const row = dialog.locator(".settings-row").filter({ hasText: "单轮超时" });
+    const mark = row.locator(".row-hint-affordance");
+    const tooltip = dialog.getByRole("tooltip");
+
+    // Hover opens it; the first click used to toggle it shut while the pointer
+    // was still on the mark, because mouseenter does not fire again.
+    await mark.hover();
+    await expect(tooltip).toBeVisible();
+    await mark.click();
+    await expect(tooltip).toBeVisible();
+
+    await page.mouse.move(4, 4);
+    await expect(tooltip).toHaveCount(0);
+
+    // Keyboard: focus opens it, and Space (a click on a focused button) must
+    // keep it, not remove the sentence the reader just asked for. Blur first:
+    // the click above already focused the mark, and focusing an element that
+    // already has focus fires no event.
+    await mark.blur();
+    await mark.focus();
+    await expect(tooltip).toBeVisible();
+    await page.keyboard.press("Space");
+    await expect(tooltip).toBeVisible();
+
+    // Escape stays the one way to close it without moving focus.
+    await page.keyboard.press("Escape");
+    await expect(tooltip).toHaveCount(0);
   });
 
   for (const locale of [

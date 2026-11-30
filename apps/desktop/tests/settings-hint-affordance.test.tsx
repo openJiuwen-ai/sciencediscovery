@@ -158,4 +158,30 @@ describe("a settings row's explanation lives behind its mark", () => {
       await act(async () => { view.unmount(); });
     }
   });
+
+  it("lets activation keep the explanation focus or hover already opened", async () => {
+    // Focus and hover open the mark on their own. A click, or the Space that a
+    // browser fires on a focused button, must open it too — not toggle it shut,
+    // which is what made the first press remove the text it had just shown
+    // (review 2026-11-30).
+    const view = await mount(<Row hint={HINT} title="单轮超时"><span /></Row>);
+    try {
+      const button = mark(view);
+      await act(async () => { button.props.onFocus(); });
+      assert.ok(tooltip(view), "focus did not open the explanation");
+      await act(async () => { button.props.onClick(); });
+      assert.ok(tooltip(view), "the click closed the explanation focus had opened");
+      assert.equal(mark(view).props["aria-expanded"], true);
+
+      await act(async () => { button.props.onMouseLeave(); });
+      assert.equal(tooltip(view), undefined, "leaving the mark left the explanation open");
+
+      // Space on a focused button is a click in the browser, so the same path.
+      await act(async () => { button.props.onMouseEnter(); });
+      await act(async () => { button.props.onClick(); });
+      assert.ok(tooltip(view), "activation removed the explanation");
+    } finally {
+      await act(async () => { view.unmount(); });
+    }
+  });
 });
