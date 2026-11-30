@@ -30,6 +30,7 @@ import type { ApiClient } from "../../api/client.js";
 import { ApiRequestError } from "../../api/client.js";
 import { controlIdeaResearch, getIdeaResearch, subscribeIdeaResearchEvents } from "../../api/idea-tree.js";
 import { TEXT } from "../../text.js";
+import { claimsEscape, enterDialog, isTopDialog, leaveDialog } from "../dialog-escape.js";
 import { IdeaNodeDetail, IdeaTreeView } from "./IdeaTree.js";
 
 const t = TEXT.ideaTree;
@@ -74,6 +75,10 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
    *  carries, so holding the old object would show a node that no longer matches the
    *  tree. */
   const [selectedId, setSelectedId] = useState<string>();
+  /** The panel at the whole window, the way the Evolve task column does it: a
+   *  state of the same panel, not a second surface. Esc returns to the column
+   *  and everything the reader was reading keeps its place. */
+  const [fullscreen, setFullscreen] = useState(false);
   const live = useRef<AbortController | undefined>(undefined);
   /** Held in a ref so reporting a view cannot change the identity of the reads
    *  and effects below: a caller that passes an inline lambda must not make the
@@ -87,6 +92,24 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
    *  what decides whether it still applies. */
   const mounted = useRef(true);
   useEffect(() => () => { mounted.current = false; }, []);
+
+  // Esc is the second way out of full screen, next to the toggle. The token is
+  // taken only while the panel is full screen, so a dialog opened over it — the
+  // settings, a report — keeps the key to itself.
+  useEffect(() => {
+    if (!fullscreen) return;
+    const token = enterDialog();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!isTopDialog(token) || !claimsEscape(event)) return;
+      event.preventDefault();
+      setFullscreen(false);
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      leaveDialog(token);
+    };
+  }, [fullscreen]);
 
   /** `keepError` is a control refusal that outlives the reload: the read refreshes the
    *  tree, but its own success or failure must not erase why the control was refused. */
@@ -180,14 +203,39 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
     }
   };
 
+  /** The header is the panel's, not the view's: a research that lost its service
+   *  shows the notice and 重试 under the same controls, so full screen still has
+   *  its way out and the mode survives the failure. */
+  const header = (objective?: string) => (
+    <header className="idea-panel-header">
+      <div>
+        <span className="eyebrow">{t.heading}</span>
+        {objective ? <h2>{objective}</h2> : null}
+      </div>
+      <div className="idea-panel-header-actions">
+        <button
+          aria-pressed={fullscreen}
+          className="evolve-task-fullscreen idea-task-fullscreen"
+          onClick={() => setFullscreen((open) => !open)}
+          title={fullscreen ? t.exitFullscreen : t.fullscreen}
+          type="button"
+        >
+          {fullscreen ? t.exitFullscreen : t.fullscreen}
+        </button>
+        {onClose ? <button className="icon-button" aria-label={TEXT.settings.close} onClick={onClose} type="button">×</button> : null}
+      </div>
+    </header>
+  );
+
   if (unavailable) {
     return (
-      <div className="idea-panel">
+      <section className={`idea-panel${fullscreen ? " is-fullscreen" : ""}`} aria-label={t.heading}>
+        {header(view?.research.objective)}
         <p className="idea-panel-unavailable" role="alert">{t.unavailable}</p>
         <div className="idea-panel-actions">
           <button className="secondary-button" onClick={() => void load()} type="button">{t.retry}</button>
         </div>
-      </div>
+      </section>
     );
   }
   if (!view) return <p className="idea-panel-loading">{error ?? TEXT.settings.loading}</p>;
@@ -199,14 +247,8 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
   // replaced by a Chinese note that names the used and limit token counts.
   const budgetExhausted = research.status === "budget_exhausted";
   return (
-    <section className="idea-panel" aria-label={t.heading}>
-      <header className="idea-panel-header">
-        <div>
-          <span className="eyebrow">{t.heading}</span>
-          <h2>{research.objective}</h2>
-        </div>
-        {onClose ? <button className="icon-button" aria-label={TEXT.settings.close} onClick={onClose} type="button">×</button> : null}
-      </header>
+    <section className={`idea-panel${fullscreen ? " is-fullscreen" : ""}`} aria-label={t.heading}>
+      {header(research.objective)}
       <div className="idea-panel-progress">
         <span>{t.status[research.status] ?? research.status}</span>
         <span>{(t.phase as Record<string, string | undefined>)[research.phase] ?? research.phase}</span>

@@ -144,6 +144,40 @@
   font-size: 12px;
 }
 
+/* The header's controls travel together: the full-screen toggle and the × are
+ * one group, so the toggle is there whether or not the panel can be closed. */
+.idea-panel-header-actions {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Full screen is the same panel escaping the shell, the way the Evolve task
+ * column does it. It stays mounted, so the tree, the selected node and the
+ * reader's place in it are the ones they left. The surface is opaque: the
+ * lifted host behind it still carries the workspace tabs. */
+.idea-panel.is-fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 390;
+  background: var(--surface);
+}
+
+/* The task column is hidden below the shell's narrow-window breakpoint
+ * (shell.css), and its host would take the full-screen sheet with it. The mode
+ * is the sheet, not the column, so lay the host over the window while it is
+ * open — including when the window was narrowed after the mode was entered. */
+.workspace-panel:has(.idea-panel.is-fullscreen) {
+  display: flex !important;
+  position: fixed;
+  inset: 0;
+  z-index: 389;
+  flex: none;
+  width: auto;
+  margin: 0;
+}
+
 /* ── the tree ──────────────────────────────────────────────────────────────── */
 
 /* The zoom bar is a sibling of the scroller, not a child of it: `sticky` pins a
