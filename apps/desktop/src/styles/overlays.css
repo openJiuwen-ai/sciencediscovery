@@ -870,3 +870,26 @@
 .jw-banner-body span {
   color: var(--muted);
 }
+
+/* 沙箱网络: the page separates its modules with space and the rows inside a
+ * module with a hairline, and the mode selector is not a container. Scoped to
+ * this page on purpose: `.settings-section` / `.settings-row` are shared by
+ * every settings surface, and this issue is about one of them. */
+.settings-page-network .settings-section {
+  padding-bottom: 40px;
+  margin-bottom: 40px;
+  border-bottom: 0;
+}
+.settings-page-network .settings-section:last-child {
+  padding-bottom: 0;
+  margin-bottom: 0;
+}
+.settings-page-network .settings-section .settings-row + .settings-row {
+  padding-top: 14px;
+  border-top: 1px solid var(--border-soft);
+}
+.settings-page-network .settings-section .seg-pills {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
