@@ -541,18 +541,28 @@
    it, select a URL out of it, copy it - so the gap between them is a hover
    target too. Without this the text closed the moment the pointer set off
    (#1646 review: WCAG 2.2 SC 1.4.13 wants hover content hoverable). */
-.settings-row .row-hint.is-open::after {
-  content: "";
-  height: 8px;
-  left: -6px;
-  position: absolute;
-  right: -6px;
-  top: 100%;
-}
+
 /* A mark near the bottom of a scrollable pane opened its text outside the
    clipped area, so pressing it showed nothing. It flips up instead. */
 .settings-row .row-hint-text.is-above {
   bottom: calc(100% + 6px);
+  top: auto;
+}
+/* The pointer has to be able to travel from the mark onto the text - to read
+   it, select a URL out of it, copy it - so the gap between them is part of the
+   text's own hover area. It spans the text's width (an 8px strip under the mark
+   only worked when the pointer happened to cross there) and flips with the text
+   (#1646 review: WCAG 2.2 SC 1.4.13 wants hover content hoverable). */
+.settings-row .row-hint-text::before {
+  content: "";
+  height: 8px;
+  left: 0;
+  position: absolute;
+  right: 0;
+  top: -7px;
+}
+.settings-row .row-hint-text.is-above::before {
+  bottom: -7px;
   top: auto;
 }
 .settings-row .row-hint-text {
