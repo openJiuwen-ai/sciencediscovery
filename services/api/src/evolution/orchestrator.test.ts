@@ -116,6 +116,9 @@ interface FakeSidecar {
   /** The run and stop calls in the order they arrived: a retry has to stop the
    *  search it replaces before it starts the next one. */
   calls: () => string[];
+  /** The search id each stop was addressed to, so a case can assert that the
+   *  orphan was stopped and not some other run. */
+  stopIds: () => string[];
   stopped: () => boolean;
   url: string;
 }
@@ -127,11 +130,14 @@ async function startFakeSidecar(options: {
   holdUntilStop?: boolean;
   raw?: string[];
   status?: number;
+  /** A stop the sidecar refuses; the orchestrator has to record the outcome. */
+  stopStatus?: number;
 }): Promise<FakeSidecar> {
   let stopped = false;
   let dropped = false;
   const requests: Array<Record<string, unknown>> = [];
   const stops: Array<Record<string, unknown>> = [];
+  const stopIds: string[] = [];
   const calls: string[] = [];
   const server: Server = createServer(async (request, response) => {
     if (request.method === "POST" && request.url === "/runs") {
@@ -144,6 +150,7 @@ async function startFakeSidecar(options: {
     }
     if (request.url?.endsWith("/stop")) {
       calls.push("stop");
+      stopIds.push(decodeURIComponent(request.url.match(/\/runs\/([^/]+)\/stop$/u)?.[1] ?? ""));
       const chunks: Buffer[] = [];
       for await (const chunk of request) chunks.push(chunk as Buffer);
       const body = Buffer.concat(chunks).toString("utf-8");
@@ -153,6 +160,11 @@ async function startFakeSidecar(options: {
         } catch { /* a body-less POST is a user stop */ }
       } else {
         stops.push({});
+      }
+      if (options.stopStatus && options.stopStatus >= 400) {
+        response.writeHead(options.stopStatus, { "content-type": "application/json" });
+        response.end(JSON.stringify({ detail: { code: "stop_refused" } }));
+        return;
       }
       stopped = true;
       response.writeHead(200, { "content-type": "application/json" });
@@ -209,6 +221,7 @@ async function startFakeSidecar(options: {
     }),
     calls: () => calls,
     disconnected: () => dropped,
+    stopIds: () => stopIds,
     requests: () => requests,
     stops: () => stops,
     stopped: () => stopped,
@@ -540,6 +553,7 @@ test("adoption tells the sidecar to stop the search it left running", async () =
   const stops = sidecar.stops();
   assert.equal(stops.length, 1, "the surviving search was never told to stop");
   assert.equal(stops[0]?.cause, "disconnect", "a restart is not a user stop");
+  assert.deepEqual(sidecar.stopIds(), [run.id], "the stop went to a run that is not the orphan");
   assert.equal((await store.readRun(run.id))?.failure?.code, "service_restart");
 });
 
@@ -559,6 +573,49 @@ test("a retry stops the search it replaces before starting the next one", async 
   await waitFor(() => sidecar.calls().includes("run"), "the new search to reach the sidecar");
   assert.deepEqual(sidecar.calls(), ["stop", "run"], "the replaced search was not stopped before the new one began");
   assert.equal(sidecar.stops()[0]?.cause, "disconnect", "a replaced search is not a user stop");
+  assert.deepEqual(sidecar.stopIds(), [original.id], "the stop went to a run the retry does not replace");
+  await waitFor(async () => {
+    const settled = await store.readRun(result.run.id);
+    return settled !== undefined && !["queued", "running", "stopping"].includes(settled.status);
+  }, "the new run to settle");
+});
+
+test("an adopted run whose stop the sidecar refuses is settled and says so", async () => {
+  // `stop` answers false for a refused stop too, so the record settles either
+  // way; what must not happen is a retry later starting beside a search nobody
+  // stopped, silently (#1678 review F1).
+  const logDir = temporaryDataDir("evolve-orphan-stop-refused");
+  cleanup(() => rm(logDir, { force: true, recursive: true }));
+  configureApiLogging(logDir);
+  const sidecar = await startFakeSidecar({ events: [], stopStatus: 500 });
+  cleanup(() => sidecar.close());
+  const { orchestrator, store } = await harness(sidecar.url, "evolve-orphan-stop-refused");
+  const run = await store.createRun({ goal: goal(), sessionId: "s1" });
+  await store.patchRun(run.id, { status: "running" });
+
+  assert.equal(await orchestrator.adoptOrphanedRuns(), 1);
+  assert.equal((await store.readRun(run.id))?.failure?.code, "service_restart");
+  const log = await readFile(resolve(logDir, "logs", "api.log"), "utf8");
+  assert.match(log, new RegExp(`event=evolve_stop_not_accepted phase=adopt runId=${run.id}`));
+});
+
+test("a retry whose stop the sidecar refuses still starts, and records the risk", async () => {
+  const logDir = temporaryDataDir("evolve-retry-stop-refused");
+  cleanup(() => rm(logDir, { force: true, recursive: true }));
+  configureApiLogging(logDir);
+  const sidecar = await startFakeSidecar({ events: [], stopStatus: 500 });
+  cleanup(() => sidecar.close());
+  const { orchestrator, store } = await harness(sidecar.url, "evolve-retry-stop-refused", {
+    sandbox: async () => ({ backend: "bwrap", bwrapPath: "bwrap", disableUserns: false, procMode: "proc" }),
+  });
+  const original = await store.createRun({ goal: goal(), sessionId: "s1" });
+  await store.patchRun(original.id, { status: "failed" });
+
+  const result = await orchestrator.retry({ id: original.id, sessionId: "s1" });
+  assert.ok("run" in result && result.run, "a refused stop blocked the retry the user asked for");
+  const log = await readFile(resolve(logDir, "logs", "api.log"), "utf8");
+  assert.match(log, new RegExp(`event=evolve_stop_not_accepted phase=retry runId=${original.id}`));
+  await waitFor(() => sidecar.calls().includes("run"), "the new search to reach the sidecar");
   await waitFor(async () => {
     const settled = await store.readRun(result.run.id);
     return settled !== undefined && !["queued", "running", "stopping"].includes(settled.status);
