@@ -1405,7 +1405,7 @@ describe("the model row's failed probe", () => {
     const renderer = await pressedTest();
     try {
       const found = renderer.root.findAll(
-        (node) => String((node.props as { className?: string })?.className ?? "").includes("model-row-probe"),
+        (node) => String((node.props as { className?: string })?.className ?? "").split(" ").includes("model-row-probe"),
       );
       assert.equal(found.length, 1, "the row printed no probe line");
       const props = found[0]!.props as { title?: string };
@@ -1425,7 +1425,7 @@ describe("the model row's failed probe", () => {
     const renderer = await pressedTest({ latencyMs: 42, ok: true });
     try {
       const found = renderer.root.findAll(
-        (node) => String((node.props as { className?: string })?.className ?? "").includes("model-row-probe"),
+        (node) => String((node.props as { className?: string })?.className ?? "").split(" ").includes("model-row-probe"),
       );
       assert.equal(found.length, 1, "the row printed no probe line");
       const props = found[0]!.props as { className: string; title?: string };
@@ -1435,8 +1435,15 @@ describe("the model row's failed probe", () => {
         "the caveat is no longer reachable from the passing row");
       const visible = found[0]!.children.filter((child) => typeof child === "string").join("");
       assert.ok(visible.includes(TEXT.settings.model.testOk(42)), `the pass line lost its latency: ${visible}`);
+      const note = found[0]!.findAll(
+        (node) => String((node.props as { className?: string })?.className ?? "").includes("model-row-probe-note"),
+      );
+      assert.equal(note.length, 1, "the pass row lost its visible limit on what the probe proves (#824)");
+      assert.equal((note[0]!.children.filter((child) => typeof child === "string").join("")).trim(),
+        "· " + TEXT.settings.model.testOkShort,
+        "the visible clause is not the short one, so the line is long again");
       assert.ok(!visible.includes(TEXT.settings.model.testOkNotice),
-        `the caveat is still printed on the row, which is what made the line long: ${visible}`);
+        `the full sentence is printed on the row again, which is what made it long: ${visible}`);
     } finally {
       await act(async () => renderer.unmount());
     }
@@ -1446,7 +1453,7 @@ describe("the model row's failed probe", () => {
     const renderer = await pressedTest();
     try {
       const found = renderer.root.findAll(
-        (node) => String((node.props as { className?: string })?.className ?? "").includes("model-row-probe"),
+        (node) => String((node.props as { className?: string })?.className ?? "").split(" ").includes("model-row-probe"),
       );
       assert.equal(found.length, 1, "the row printed no probe line");
       const props = found[0]!.props as { className: string };

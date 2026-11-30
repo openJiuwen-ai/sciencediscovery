@@ -215,11 +215,14 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
                         title={probeResult.ok ? TEXT.settings.model.testOkNotice : probeResult.text}
                       >
                         {" · "}{probeResult.text}
-                        {/* On a pass the row keeps only the clause that says the probe
-                          answered, and the caveat it used to print sits in `title`
-                          instead (#1635): printed side by side the two sentences read
-                          as one long line, and the pass was indistinguishable from a
-                          failure. The sentence is still reachable on hover. */}
+                        {/* One clause, not two sentences (#1635): the pass keeps a
+                          visible limit on what it proves, because a title is not
+                          reachable by keyboard or touch — the reader who never hovers
+                          is exactly the one the caveat exists for (#824). The full
+                          sentence stays in the title. */}
+                        {probeResult.ok ? (
+                          <em className="model-row-probe-note">{" · "}{TEXT.settings.model.testOkShort}</em>
+                        ) : null}
                       </span>
                     ) : null}
                   </small>

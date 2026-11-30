@@ -4992,6 +4992,12 @@ body.is-resizing {
    banner: a pass and a failure used to be the same grey, so the row never said
    which one it was (#1635). Same palette as `.test-result.is-ok` / `.is-fail`,
    no new colour. */
+.model-row-probe .model-row-probe-note {
+  color: inherit;
+  font-style: normal;
+  opacity: 0.9;
+}
+
 .model-row-probe.is-ok {
   color: #1a8a5a;
 }
