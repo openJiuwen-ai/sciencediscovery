@@ -90,7 +90,7 @@ export function WebSearchSettings({ client, onConfirm }: {
       </Group>
       <Group heading={text.paid}><p className="settings-note">{text.paidHint}</p>{PROVIDERS.map(provider => providerRow(provider))}</Group>
       <Group heading={text.fetchHeading}>
-        <Row title={text.fetchProvider} hint={!hasDeepseekKey ? text.keyRequired : undefined}>
+        <Row hintVisible={!hasDeepseekKey} title={text.fetchProvider} hint={!hasDeepseekKey ? text.keyRequired : undefined}>
           <select className="field-select scale-select" aria-label={text.fetchProvider} value={fetchProvider} disabled={disabled}
             onChange={event => {
               const value = event.target.value;

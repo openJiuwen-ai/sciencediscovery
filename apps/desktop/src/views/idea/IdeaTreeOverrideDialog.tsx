@@ -318,7 +318,7 @@ export function IdeaTreeOverrideDialog({
 
           {draft === undefined ? null : (
             <Group heading={fields.scopeHeading}>
-              <Row hint={withGlobal(fields.templateHint, labelOf(TEMPLATES, inherited?.templateId ?? draft.templateId), draft.templateId !== inherited?.templateId)} title={fields.template}>
+              <Row hintVisible hint={withGlobal(fields.templateHint, labelOf(TEMPLATES, inherited?.templateId ?? draft.templateId), draft.templateId !== inherited?.templateId)} title={fields.template}>
                 <Select
                   label={fields.template}
                   onChange={(value) => patch({ templateId: value as IdeaTreeSettingsDetails["templateId"] })}
@@ -326,7 +326,7 @@ export function IdeaTreeOverrideDialog({
                   value={draft.templateId}
                 />
               </Row>
-              <Row hint={withGlobal(fields.intensityHint, labelOf(INTENSITIES, inherited?.explorationIntensity ?? draft.explorationIntensity), draft.explorationIntensity !== inherited?.explorationIntensity)} title={fields.intensity}>
+              <Row hintVisible hint={withGlobal(fields.intensityHint, labelOf(INTENSITIES, inherited?.explorationIntensity ?? draft.explorationIntensity), draft.explorationIntensity !== inherited?.explorationIntensity)} title={fields.intensity}>
                 <Select
                   label={fields.intensity}
                   onChange={(value) => patch({ explorationIntensity: value as IdeaTreeSettingsDetails["explorationIntensity"] })}
@@ -334,7 +334,7 @@ export function IdeaTreeOverrideDialog({
                   value={draft.explorationIntensity}
                 />
               </Row>
-              <Row hint={withGlobal(fields.directionHint, labelOf(DIRECTIONS, inherited?.scoreDirection ?? draft.scoreDirection), draft.scoreDirection !== inherited?.scoreDirection)} title={fields.direction}>
+              <Row hintVisible hint={withGlobal(fields.directionHint, labelOf(DIRECTIONS, inherited?.scoreDirection ?? draft.scoreDirection), draft.scoreDirection !== inherited?.scoreDirection)} title={fields.direction}>
                 <Select
                   label={fields.direction}
                   onChange={(value) => patch({ scoreDirection: value as IdeaTreeSettingsDetails["scoreDirection"] })}
@@ -342,7 +342,7 @@ export function IdeaTreeOverrideDialog({
                   value={draft.scoreDirection}
                 />
               </Row>
-              <Row hint={withGlobal(fields.maxDepthHint, String(inherited?.maxDepth ?? draft.maxDepth), draft.maxDepth !== inherited?.maxDepth)} title={fields.maxDepth}>
+              <Row hintVisible hint={withGlobal(fields.maxDepthHint, String(inherited?.maxDepth ?? draft.maxDepth), draft.maxDepth !== inherited?.maxDepth)} title={fields.maxDepth}>
                 <input
                   aria-label={fields.maxDepth}
                   className="field-input"
@@ -353,7 +353,7 @@ export function IdeaTreeOverrideDialog({
                   value={draft.maxDepth}
                 />
               </Row>
-              <Row hint={withGlobal(fields.maxNodesHint, String(inherited?.maxNodes ?? draft.maxNodes), draft.maxNodes !== inherited?.maxNodes)} title={fields.maxNodes}>
+              <Row hintVisible hint={withGlobal(fields.maxNodesHint, String(inherited?.maxNodes ?? draft.maxNodes), draft.maxNodes !== inherited?.maxNodes)} title={fields.maxNodes}>
                 <input
                   aria-label={fields.maxNodes}
                   className="field-input"
