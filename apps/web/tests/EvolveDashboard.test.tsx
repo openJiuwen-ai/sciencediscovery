@@ -31,7 +31,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import type { EvolveGoal } from "@sciencediscovery/schema";
 
+import type { ApiClient } from "../src/api.js";
 import { formatDuration } from "../src/evolve/BudgetBar.js";
+import { CandidateDetail } from "../src/evolve/CandidateDetail.js";
 import { EvolveRunCard } from "../src/evolve/EvolveRunCard.js";
 import { LocaleProvider } from "../src/i18n/LocaleProvider.js";
 import { CandidateStream } from "../src/evolve/CandidateStream.js";
@@ -114,20 +116,87 @@ test("a cancelled candidate reads as not evaluated, not as did not run", () => {
   // The verdict is what the row prints, so the label is part of the fix: the
   // card and the list used to say "did not run" for a candidate the search
   // never measured, which points the reader at the candidate's code.
+  const engine = "not evaluated: cancelled by token budget reached (600000)";
   const cancelled = candidate({
-    accepted: false, category: "cancelled", error: "not evaluated: cancelled by token budget reached (600000)",
+    accepted: false, category: "cancelled", error: engine,
     nodeIndex: 2, parentIndex: 0, score: null, valid: false,
   });
-  const render = (locale: "en" | "zh-CN") => renderToStaticMarkup(createElement(
+  const render = (locale: "en" | "zh-CN", value = cancelled) => renderToStaticMarkup(createElement(
     LocaleProvider, { initialLocale: locale },
-    createElement(CandidateStream, { candidates: [cancelled], onSelect: () => undefined }),
+    createElement(CandidateStream, { candidates: [value], onSelect: () => undefined }),
   ));
 
   const english = render("en");
   assert.match(english, /evolve-verdict-cancelled/);
   assert.match(english, /not evaluated/);
   assert.doesNotMatch(english, /did not run/);
-  assert.match(render("zh-CN"), /未评估/);
+  // The summary column used to print the engine's sentence beside a correctly
+  // localized verdict. It stays neutral instead.
+  assert.doesNotMatch(english, /not evaluated: cancelled by token budget/);
+  assert.match(english, /evolve-stream-summary">—<\/span>/);
+
+  const chinese = render("zh-CN");
+  assert.match(chinese, /未评估/);
+  assert.doesNotMatch(chinese, /not evaluated: cancelled by token budget/);
+  assert.match(chinese, /evolve-stream-summary">—<\/span>/);
+
+  // A model-written summary is still the row's summary when there is one.
+  const described = candidate({
+    accepted: false,
+    category: "cancelled",
+    changeSummary: "缓存 fit 的结果",
+    error: engine,
+    nodeIndex: 3,
+    parentIndex: 0,
+    score: null,
+    valid: false,
+  });
+  const describedZh = render("zh-CN", described);
+  assert.match(describedZh, /evolve-stream-summary">缓存 fit 的结果<\/span>/);
+  assert.doesNotMatch(describedZh, /not evaluated: cancelled by token budget/);
+});
+
+test("the web candidate detail never prints the stopped candidate's engine sentence as a failure", () => {
+  const cancelled = candidate({
+    accepted: false,
+    category: "cancelled",
+    error: "not evaluated: cancelled by a user stop",
+    nodeIndex: 2,
+    parentIndex: 0,
+    reason: "not evaluated: cancelled by a user stop",
+    score: null,
+    valid: false,
+  });
+  const renderDetail = (locale: "en" | "zh-CN", value = cancelled) => renderToStaticMarkup(createElement(
+    LocaleProvider, { initialLocale: locale },
+    createElement(CandidateDetail, {
+      candidate: value, client: {} as ApiClient, onClose: () => undefined, runId: "run-1",
+    }),
+  ));
+
+  const zh = renderDetail("zh-CN");
+  assert.match(zh, /<h4>未评估<\/h4>/);
+  assert.match(zh, /还没有参与评估/);
+  assert.doesNotMatch(zh, /<h4>失败原因<\/h4>/);
+  const raw = zh.match(/<details class="evolve-detail-raw">([\s\S]*?)<\/details>/)?.[1] ?? "";
+  assert.match(raw, /原始信息/);
+  assert.match(raw, /not evaluated: cancelled by a user stop/);
+  assert.equal((zh.match(/not evaluated: cancelled by a user stop/g) ?? []).length, 1);
+
+  const en = renderDetail("en");
+  assert.match(en, /<h4>not evaluated<\/h4>/);
+  assert.doesNotMatch(en, /<h4>Failure<\/h4>/);
+  assert.match(en, /Raw message/);
+
+  // An evaluated failure keeps the ordinary failure section and its detail.
+  const failed = candidate({
+    accepted: false, category: "candidate-failed", error: "Traceback: boom", score: null, valid: false,
+  });
+  const failedZh = renderDetail("zh-CN", failed);
+  assert.match(failedZh, /<h4>失败原因<\/h4>/);
+  assert.match(failedZh, /Traceback: boom/);
+  assert.doesNotMatch(failedZh, /未评估/);
+  assert.doesNotMatch(failedZh, /原始信息/);
 });
 
 test("a violated constraint is not filed as an ordinary failure", () => {

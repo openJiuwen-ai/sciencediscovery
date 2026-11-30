@@ -2686,7 +2686,12 @@ export const ZH = {
       unavailable: "源码不可用（可能已被清理）。",
       unchanged: "与父代相同。",
       noParent: "这是起点，没有父代。",
-      error: "失败原因",
+      evaluatedFailure: "评估失败",
+      violated: "触发否决项",
+      cancelled: "未评估（被停止）",
+      notEvaluatedShort: "未评估",
+      cancelledDetail: "搜索停止时这个候选还没有参与评估，因此没有分数。",
+      raw: "原始信息",
       hidden: (count: number) => `已折叠 ${count} 行未改动内容`,
     },
 

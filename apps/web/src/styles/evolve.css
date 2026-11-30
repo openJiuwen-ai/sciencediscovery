@@ -521,6 +521,14 @@
   white-space: pre-wrap;
 }
 
+/* 未评估, not 失败: the search stopped before this candidate was measured, so
+   the panel explains that without the failure label or the engine's wording. */
+.evolve-detail-error.is-not-evaluated h4 { color: var(--muted); }
+.evolve-detail-not-evaluated { color: var(--muted); font-size: 12px; margin: 4px 0 0; }
+.evolve-detail-raw { margin-top: 6px; }
+.evolve-detail-raw summary { color: var(--muted); cursor: pointer; font-size: 12px; }
+.evolve-detail-raw pre { background: var(--surface-subtle); color: var(--muted); }
+
 .evolve-diff {
   border-collapse: collapse;
   font-family: var(--mono, ui-monospace, monospace);

@@ -44,28 +44,35 @@ export function CandidateStream({ candidates, onSelect, selectedIndex }: Candida
     {expansions.length === 0
       ? <p className="evolve-chart-empty">{t("evolve.stream.empty")}</p>
       : <ul className="evolve-stream-list">
-        {expansions.map((candidate) => <li key={candidate.nodeIndex}>
-          <button
-            aria-current={candidate.nodeIndex === selectedIndex}
-            className={`evolve-stream-row${candidate.nodeIndex === selectedIndex ? " is-selected" : ""}`}
-            onClick={() => onSelect(candidate.nodeIndex)}
-            type="button"
-          >
-            <span className="evolve-stream-index">#{candidate.nodeIndex}</span>
-            <span className="evolve-stream-parent">
-              {t("evolve.stream.parent")} #{candidate.parentIndex}
-            </span>
-            <span className="evolve-stream-summary">
-              {candidate.changeSummary || candidate.error || "—"}
-            </span>
-            <span className="evolve-stream-score">
-              {candidate.score === null ? "—" : candidate.score.toFixed(4)}
-            </span>
-            <span className={`evolve-stream-verdict evolve-verdict-${verdictOf(candidate)}`}>
-              {verdictLabel(candidate, t)}
-            </span>
-          </button>
-        </li>)}
+        {expansions.map((candidate) => {
+          const verdict = verdictOf(candidate);
+          // For a candidate the search never measured, `error` is the engine's
+          // sentence, not a summary. The verdict column already says 未评估, so
+          // the summary stays neutral instead of printing the raw sentence or
+          // repeating the verdict. A real change summary is always kept.
+          const summary = candidate.changeSummary
+            || (verdict === "cancelled" ? "—" : candidate.error || "—");
+          return <li key={candidate.nodeIndex}>
+            <button
+              aria-current={candidate.nodeIndex === selectedIndex}
+              className={`evolve-stream-row${candidate.nodeIndex === selectedIndex ? " is-selected" : ""}`}
+              onClick={() => onSelect(candidate.nodeIndex)}
+              type="button"
+            >
+              <span className="evolve-stream-index">#{candidate.nodeIndex}</span>
+              <span className="evolve-stream-parent">
+                {t("evolve.stream.parent")} #{candidate.parentIndex}
+              </span>
+              <span className="evolve-stream-summary">{summary}</span>
+              <span className="evolve-stream-score">
+                {candidate.score === null ? "—" : candidate.score.toFixed(4)}
+              </span>
+              <span className={`evolve-stream-verdict evolve-verdict-${verdict}`}>
+                {verdictLabel(candidate, t)}
+              </span>
+            </button>
+          </li>;
+        })}
       </ul>}
   </div>;
 }
