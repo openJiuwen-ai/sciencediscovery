@@ -29,7 +29,7 @@ import {
   swarmChecks,
 } from '../test/support/tagged/execution.mjs';
 import { sharedCacheEnv } from '../test/support/tagged/shared.mjs';
-import { SELF_HOSTED_MOCKED_SHARDS, buildMockedMatrix } from './mocked-matrix.mjs';
+import { SELF_HOSTED_FOUR_STACK_SHARDS, SELF_HOSTED_MOCKED_SHARDS, buildMockedMatrix } from './mocked-matrix.mjs';
 import { reconcileMocked } from './mocked-report.mjs';
 import { SELF_HOSTED_RUNNER, route } from './tier-policy.mjs';
 
@@ -114,9 +114,15 @@ test('mocked E2E matrix routes every mocked shard to self-hosted when enabled', 
     assert.ok(SELF_HOSTED_MOCKED_SHARDS.has(shard), shard);
     assert.deepEqual(byShard[shard].runner, [...SELF_HOSTED_RUNNER], shard);
     assert.equal(byShard[shard].self_hosted, true, shard);
-    assert.equal(byShard[shard].local_concurrency, PARALLEL_MOCKED_SHARDS.has(shard) ? SELF_HOSTED_MOCKED_LOCAL_CONCURRENCY : 1, shard);
+    const expected = !PARALLEL_MOCKED_SHARDS.has(shard) ? 1
+      : SELF_HOSTED_FOUR_STACK_SHARDS.has(shard) ? SELF_HOSTED_MOCKED_LOCAL_CONCURRENCY : HOSTED_MOCKED_LOCAL_CONCURRENCY;
+    assert.equal(byShard[shard].local_concurrency, expected, shard);
   }
-  assert.equal(SELF_HOSTED_MOCKED_LOCAL_CONCURRENCY, 4, 'self-hosted standard shards run four stacks');
+  assert.equal(SELF_HOSTED_MOCKED_LOCAL_CONCURRENCY, 4);
+  assert.equal(byShard['standard-journeys'].local_concurrency, 4, 'self-hosted standard-journeys runs four stacks');
+  // standard-config keeps two: its JiuwenSwarm checks still depend on the journeys
+  // that run before them on lane 0.
+  assert.equal(byShard['standard-config'].local_concurrency, 2, 'self-hosted standard-config keeps two stacks');
 });
 
 test('tier-policy and mocked-matrix CLIs propagate CI_SELF_HOSTED_MERGE_QUEUE accurately', t => {

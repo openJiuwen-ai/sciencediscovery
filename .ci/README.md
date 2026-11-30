@@ -143,9 +143,12 @@ The recorded host memory is capacity, not measured peak usage.
 The mocked matrix is frozen from the same `e2e` slice, with up to five
 independent jobs (`max-parallel: 5`, `fail-fast: false`). In CI, the two long
 standard shards (`standard-config` and `standard-journeys`) set
-`CI_E2E_LOCAL_CONCURRENCY=2` on GitHub-hosted runners, and `4` when the merge
-queue routes them to self-hosted runners (which are not limited to 4 vCPU),
-so each job runs two or four fully isolated local stacks
+`CI_E2E_LOCAL_CONCURRENCY=2`; when the merge queue routes `standard-journeys`
+to a self-hosted runner (which is not limited to 4 vCPU) it uses `4`.
+`standard-config` keeps `2` there too: its JiuwenSwarm supplemental checks run
+on lane 0 after that lane's journeys and still depend on state those journeys
+leave on the stack, and with four lanes the `skills` check failed. So each job
+runs two or four fully isolated local stacks
 (disjoint loopback ports, runtime directories, `JIUWENSWARM_HOME` roots, and
 Vite cache directories, each keeping Playwright `workers: 1` and serializing
 JiuwenSwarm port allocation via `CI_E2E_SWARM_START_LOCK`) in parallel without
