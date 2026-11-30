@@ -418,7 +418,7 @@ function PackageImportDialog({ client, target, onClose, onImported, onContinued 
   const [stage, setStage] = useState<ImportStage>("select");
   const [file, setFile] = useState<File>();
   const [inspection, setInspection] = useState<PackageInspectionView & { packageChecksum?: string }>();
-  const [receipt, setReceipt] = useState<{ artifactCount?: number; importedSessionIds?: string[]; omissions?: string[]; continuationAvailable?: boolean; exportProfile?: ResearchPackageExportProfile }>();
+  const [receipt, setReceipt] = useState<{ artifactCount?: number; importedSessionIds?: string[]; omissions?: string[]; continuationAvailable?: boolean; exportProfile?: ResearchPackageExportProfile; duplicateInProject?: boolean }>();
   const [error, setError] = useState<string>();
   const busy = stage === "importing" || stage === "inspecting";
   const selectPackage = async (candidate: File) => {
@@ -470,7 +470,7 @@ function PackageImportDialog({ client, target, onClose, onImported, onContinued 
     </> : null}
     {stage === "importing" ? <div className="research-import-progress"><div className="research-import-spinner" aria-hidden="true" /><h3>{t("researchPackage.importingResearch")}</h3><p>{t("researchPackage.restoreContent")}</p><div className="research-import-progress-track"><span /></div><small>{t("researchPackage.writingEvidence")}</small></div> : null}
     {stage === "complete" ? <>
-      <div className="research-import-complete"><div className="research-import-success" aria-hidden="true">✓</div><h3>{t("researchPackage.imported")}</h3><p>{file?.name}</p><p>{t("researchPackage.importedLocked")}</p><div className="research-import-complete-stats"><span>{t("researchPackage.statSessions", { count: receipt?.importedSessionIds?.length ?? 1 })}</span><span>{t("researchPackage.statArtifacts", { count: receipt?.artifactCount ?? 0 })}</span><span>{t("researchPackage.statLimitations", { count: receipt?.omissions?.length ?? 0 })}</span></div>
+      <div className="research-import-complete"><div className="research-import-success" aria-hidden="true">✓</div><h3>{t("researchPackage.imported")}</h3><p role="status" className="research-import-status">{receipt?.duplicateInProject ? t("researchPackage.importedAnotherCopy") : t("researchPackage.importSucceeded")}</p><p>{file?.name}</p><p>{t("researchPackage.importedLocked")}</p><div className="research-import-complete-stats"><span>{t("researchPackage.statSessions", { count: receipt?.importedSessionIds?.length ?? 1 })}</span><span>{t("researchPackage.statArtifacts", { count: receipt?.artifactCount ?? 0 })}</span><span>{t("researchPackage.statLimitations", { count: receipt?.omissions?.length ?? 0 })}</span></div>
       {(receipt?.importedSessionIds?.length ?? 1) > 1 ? <p>{t("researchPackage.continueRelated", { count: receipt?.importedSessionIds?.length ?? 0 })}</p> : null}
       <PackageScope profile={receipt?.exportProfile} />
       {receipt?.continuationAvailable === false ? <p role="alert">{t("researchPackage.incompleteRestore")}</p> : null}

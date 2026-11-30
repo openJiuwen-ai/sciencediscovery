@@ -303,6 +303,9 @@ test("the import action defaults to no project and allows an existing project", 
       await expect(dialog.locator(".research-import-meta")).toContainText("2 个内容对象");
       await expect(dialog.locator(".research-import-meta")).toContainText("恢复的研究");
       await dialog.getByRole("button", { name: "导入", exact: true }).click();
+      // The import reports what it did, so a closed dialog is never mistaken for
+      // an import that silently did nothing (#1626).
+      await expect(page.getByRole("status").filter({ hasText: "研究包已导入。" })).toBeVisible();
       // Import opens the read-only snapshot; it does not auto-create a writable copy.
       await expect(page.locator(".task-head-title")).toHaveText("恢复的研究");
       await expect(page.locator(".side-sub.is-active .side-session-name")).toHaveText("恢复的研究");
@@ -317,7 +320,45 @@ test("the import action defaults to no project and allows an existing project", 
     });
   }
   expect(targets).toEqual(["inbox-1", "project-1"]);
-  await info.attach("journey-report", { body: "Sidebar import, independent create action, no-project default and optional project assignment verified; import opens the read-only snapshot and the explicit continue action creates the writable research copy.", contentType: "text/plain" });
+  await info.attach("journey-report", { body: "Sidebar import, independent create action, no-project default and optional project assignment verified; import opens the read-only snapshot with visible success feedback and the explicit continue action creates the writable research copy.", contentType: "text/plain" });
+});
+
+test("re-importing the same package opens the original session and says no copy was created", async ({ page }, info) => {
+  const mock = await installMockApi(page, { sessions: [makeSession({ messages })] });
+  let imports = 0;
+  await page.route("**/research-package/**", async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/inspect")) return route.fulfill({ json: { manifest: { source: { title: "恢复的研究" }, omissions: [] }, objectCount: 2, recordsBytes: 100, packageChecksum: "same-package" } });
+    imports += 1;
+    // Mirror the API: the first import restores the session, the second one
+    // recognises the package fingerprint and reports the existing ids.
+    if (imports === 1) mock.state.sessions.push(Object.assign(makeSession({ id: "import-dedupe", projectId: "inbox-1", title: "恢复的研究", messages }), { researchSnapshot: { role: "imported_snapshot", state: "ready", continuationAvailable: true } }));
+    await route.fulfill({ json: { importedSessionIds: ["import-dedupe"], ...(imports > 1 ? { alreadyImported: true } : {}) } });
+  });
+  const importOnce = async () => {
+    await page.getByRole("button", { name: "导入会话", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "导入会话" });
+    const chooser = page.waitForEvent("filechooser");
+    await dialog.locator(".research-package-upload").click();
+    await (await chooser).setFiles({ name: "study.sdresearch", mimeType: "application/octet-stream", buffer: Buffer.from("fixture") });
+    await expect(dialog.locator(".research-import-meta")).toContainText("恢复的研究");
+    await dialog.getByRole("button", { name: "导入", exact: true }).click();
+    await expect(page.locator(".task-head-title")).toHaveText("恢复的研究");
+  };
+  await page.goto("/");
+  await expect(page.locator(".conversation")).toContainText("下文结论");
+  await test.step("1. The first import reports that the package was imported", async () => {
+    await importOnce();
+    await expect(page.getByRole("status").filter({ hasText: "研究包已导入。" })).toBeVisible();
+  });
+  await test.step("2. The same package opens the original session and no second copy appears", async () => {
+    await importOnce();
+    await expect(page.getByRole("status").filter({ hasText: "该研究包已导入到此项目，已打开原有会话，未重复创建副本。" })).toBeVisible();
+    expect(imports).toBe(2);
+    await expect(page.locator(".side-sub .side-session-name", { hasText: "恢复的研究" })).toHaveCount(1);
+    await expect(page.locator(".research-package-notice").first()).toContainText("只读");
+  });
+  await info.attach("journey-report", { body: "First import shows the success status; re-importing the same package opens the original read-only session, shows the already-imported status and leaves a single session row.", contentType: "text/plain" });
 });
 
 test("reply menu branches at the selected reply without its later conversation", async ({ page }, info) => {

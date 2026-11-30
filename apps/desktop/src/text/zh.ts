@@ -146,7 +146,7 @@ export const ZH = {
           hint: { artifact: "这个产物的某个版本没有随包携带。", cas: "包里引用的对象内容缺失。", evolve: "演化检索的候选树、评分或预算没有随包携带。", review: "审阅记录在打包时无法写入或读取。", run: "这次任务运行的记录不完整。", trajectory: "这次会话的轨迹条目读不出。", version: "文件历史版本的原始内容缺失。", workspace: "工作区文件的内容读不出或缺失。", unparsed: "包的清单里有这一条，但它不是可读文本。" },
           unrepresentable: "无法表示的值",
           unparsed: (raw: string) => `${raw}（不是可读文本）`,
-        }, importHint: "恢复会话、文件和研究证据为只读快照。继续研究将创建独立的新会话。原始记录保留不变。", branchHint: "新分支保留所选回复及之前的对话与可恢复研究证据，不包含之后的内容；原会话保持不变。", reply: "分支起点", working: "正在处理…", startExport: "开始导出", cancelAction: "取消", chooseFile: "选择文件", reselect: "重新选择", confirmImport: "导入", exportSaving: "正在保存证据包…", exportSaved: "证据包已保存", exportSaveFailed: "保存证据包失败", exportCanceled: "已取消导出", openLocation: "打开文件位置", exportsInProgress: (count: number) => `${count} 个导出进行中`, retrySave: "重新保存", savedExports: "已保存的会话包",
+        }, importHint: "恢复会话、文件和研究证据为只读快照。继续研究将创建独立的新会话。原始记录保留不变。", branchHint: "新分支保留所选回复及之前的对话与可恢复研究证据，不包含之后的内容；原会话保持不变。", reply: "分支起点", working: "正在处理…", startExport: "开始导出", cancelAction: "取消", chooseFile: "选择文件", reselect: "重新选择", confirmImport: "导入", importedSuccess: "研究包已导入。", importedSessionCount: (count: number) => `研究包已导入，共 ${count} 个会话。`, importedAlreadyInProject: "该研究包已导入到此项目，已打开原有会话，未重复创建副本。", exportSaving: "正在保存证据包…", exportSaved: "证据包已保存", exportSaveFailed: "保存证据包失败", exportCanceled: "已取消导出", openLocation: "打开文件位置", exportsInProgress: (count: number) => `${count} 个导出进行中`, retrySave: "重新保存", savedExports: "已保存的会话包",
   },
   /** 导出记录: the study packages this machine has saved, reachable again after
    *  the export dialog closed or the app restarted (#1154). */

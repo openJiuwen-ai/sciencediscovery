@@ -1102,6 +1102,32 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
       options.allowOverCap ? RESEARCH_PACKAGE_MAX_MAX_BYTES : RESEARCH_PACKAGE_MAX_BYTES);
   });
 
+  /**
+   * The active, ready import of exactly this package in the project, if any.
+   *
+   * The package fingerprint is the checksum of the archive bytes, and every
+   * restored imported snapshot keeps it (`researchSnapshot.packageChecksum`), so
+   * the same download imported twice into one project can be recognised without
+   * hashing the records again (#1626). Only imports count: a research copy or a
+   * conversation branch is a new, intentionally distinct record.
+   *
+   * Readiness is not completeness: a restore whose memory graph failed still
+   * publishes `state: "ready"` with `continuationAvailable: false` so the user
+   * can repair the missing service and import again. `completeOnly` is therefore
+   * part of the selection, not a check after it: an incomplete copy can be newer
+   * than the complete one it shadows, and `find` must skip it rather than stop
+   * on it. The broad form still lets an explicit-session copy report the
+   * duplicate.
+   */
+  const importedCopyInProject = (projectId: string, packageChecksum: string,
+    options: { excludeSessionIds?: ReadonlySet<string>; completeOnly?: boolean } = {}) =>
+    store.listSessions(projectId, "active").find((session) => {
+      const snapshot = session.researchSnapshot;
+      return !options.excludeSessionIds?.has(session.id) && snapshot?.role === "imported_snapshot"
+        && snapshot.state === "ready" && snapshot.packageChecksum === packageChecksum
+        && (!options.completeOnly || snapshot.continuationAvailable !== false);
+    });
+
   const restorePackage = async (projectId: string, sessionId: string | undefined, source: Buffer | ImportedPackageSource, options: { operationId: string; sourceSessionId?: string; sourceMessageId?: string }) => {
     const pkg: ImportedPackageSource = Buffer.isBuffer(source) ? { bytes: source } : source;
     const operationId = options.operationId;
@@ -1598,6 +1624,11 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
         if (frozenFile) await copyFile(frozenFile, resolve(root, "snapshot.sdresearch"), fsConstants.COPYFILE_EXCL);
         else await writeFile(resolve(root, "snapshot.sdresearch"), frozenBytes!, { flag: "wx" });
         const continuationAvailable = restoreFailures.length === 0;
+        // An explicit session target always restores a copy (existing API
+        // contracts rely on it), but the client has to be able to tell the user
+        // that this package is already in the project (#1626).
+        const duplicateInProject = Boolean(sessionId && !options.sourceSessionId
+          && importedCopyInProject(project.id, imported.receipt.packageChecksum, { excludeSessionIds: new Set(restoredSessionIds) }));
         const result = {
           ...imported.receipt,
           artifactCount: artifactIdMap.size,
@@ -1607,6 +1638,7 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
           omissions,
           projectId: project.id,
           ...(sessionId ? { sessionId } : {}),
+          ...(duplicateInProject ? { duplicateInProject: true } : {}),
           storagePath: receipt.storagePath,
         };
         await writeFile(resolve(root, "receipt.json"), `${JSON.stringify(result, null, 2)}\n`);
@@ -1634,8 +1666,36 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
     const key = sessionId ?? projectId;
     if (activeImports.has(key)) throw new SessionStoreHttpError("Research package import is already in progress", 409);
     activeImports.add(key);
-    try { return await restorePackage(projectId, sessionId, source, { operationId: randomUUID() }); }
-    finally { activeImports.delete(key); }
+    try {
+      // Parse once: the fingerprint decides whether anything has to be written,
+      // and the restore below must not read the same archive a second time.
+      const pkg: ImportedPackageSource = Buffer.isBuffer(source)
+        ? { bytes: source, imported: researchPackageProvider.importReadOnly(source) } : source;
+      // A project-level import (no explicit Session) means "bring this package
+      // into the project". When that exact package is already there, creating
+      // another copy is never what the user asked for: open the original and
+      // report it as already imported (#1626). Continuations never reach here.
+      // An incomplete restore is deliberately not deduped: its documented
+      // recovery is to fix the missing service and import the same package
+      // again, which must be allowed to produce a complete copy. The check
+      // belongs to the selection so a newer incomplete copy cannot shadow an
+      // older complete one.
+      if (!sessionId && pkg.imported) {
+        const existing = importedCopyInProject(projectId, pkg.imported.receipt.packageChecksum, { completeOnly: true });
+        if (existing) {
+          const snapshot = existing.researchSnapshot!;
+          const importedSessionIds = snapshot.sessionIds.filter((id) => {
+            const session = store.getSession(id);
+            return session !== undefined && session.archivedAt === undefined;
+          });
+          // This answer describes the import that is already in the project, not
+          // a restore that just ran, so it deliberately carries no snapshot path.
+          return { ...pkg.imported.receipt, projectId, importedSessionIds: importedSessionIds.length ? importedSessionIds : [existing.id],
+            alreadyImported: true, continuationAvailable: snapshot.continuationAvailable };
+        }
+      }
+      return await restorePackage(projectId, sessionId, pkg, { operationId: randomUUID() });
+    } finally { activeImports.delete(key); }
   };
   const continuations = createContinuationOperations({ store, memoryGraphClient }, restorePackage,
     async (sourceSessionId, messageId) => {
