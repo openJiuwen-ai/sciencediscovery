@@ -4978,14 +4978,25 @@ body.is-resizing {
   font-weight: 500;
 }
 
+/* The row clips its model name, not its verdict: at 320 px the pass line plus
+ * the caveat clause is wider than the row, and an ellipsis on the whole line
+ * hid exactly the clause added for the reader who never hovers (#1635). */
 .model-row-main small {
-  display: block;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
   margin-top: 3px;
+  overflow: hidden;
+  color: #777;
+  font-size: 12.5px;
+}
+
+.model-row-name {
+  flex: 0 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: #777;
-  font-size: 12.5px;
 }
 
 /* The row's probe verdict carries the same two states as the model form's
@@ -4996,6 +5007,14 @@ body.is-resizing {
   color: inherit;
   font-style: normal;
   opacity: 0.9;
+}
+
+.model-row-probe {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .model-row-probe.is-ok {
