@@ -18,6 +18,7 @@ import assert from "node:assert/strict";
 // Classic JSX runtime under tsx, so React has to be in scope here.
 import React from "react";
 
+import { ListSelect } from "../src/views/settings/ListSelect.js";
 import { IdeaTreeOverrideDialog } from "../src/views/idea/IdeaTreeOverrideDialog.js";
 import { act, create } from "./support/dom-renderer.js";
 
@@ -134,7 +135,14 @@ test("the card offers exactly 确认, 取消 and 覆盖全局设置", async () =
     // 跟随全局设置 is gone on purpose: an override is released by putting every
     // field back to the deployment value and confirming, which the empty-diff
     // path writes as `{}`.
-    assert.deepEqual(labels.filter((label) => label !== "×"), ["确认", "取消", "覆盖全局设置"]);
+    const actions = labels.filter((label) => label !== "×" && !label.startsWith("[object Object]"));
+    assert.deepEqual(actions, ["确认", "取消", "覆盖全局设置"], "the card still offers exactly its own three actions");
+    // The three scope fields draw the app's own list, so they add one trigger
+    // each and leave no native select in the card.
+    const selects = view.root.findAllByType(ListSelect);
+    assert.equal(selects.length, 3, "three app-drawn selects");
+    assert.equal(selects.every((node) => node.props.caption === false), true, "the row already shows the label");
+    assert.equal(view.root.findAllByType("select").length, 0, "no native select remains");
     assert.doesNotMatch(markup(), /跟随全局设置/);
     // The top hint says what each of the two writes means for the defaults.
     assert.match(markup(), /单次修改只用于当前会话，不影响全局默认/);

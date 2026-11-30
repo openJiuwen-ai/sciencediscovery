@@ -6,6 +6,7 @@ import React from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 
 import { ApiRequestError, type ApiClient } from "../src/api/client.js";
+import { ListSelect } from "../src/views/settings/ListSelect.js";
 import { IdeaTreeSettings } from "../src/views/settings/IdeaTreeSettings.js";
 
 const SETTINGS = {
@@ -69,7 +70,7 @@ test("saving sends the live field set", async () => {
   await act(async () => { view = create(React.createElement(IdeaTreeSettings, { client: api })); });
   await act(async () => { await flush(); });
   await act(async () => { typeNumber(view, "最大深度", "7"); });
-  const save = view.root.findAll((node) => node.type === "button" && JSON.stringify(node.props.children).includes("保存"))[0]!;
+  const save = view.root.findAll((node) => node.type === "button" && childrenText(node.props.children).includes("保存"))[0]!;
   await act(async () => { save.props.onClick(); });
   await act(async () => { await flush(); });
   const put = api.calls.find((call) => call.method === "PUT");
@@ -92,6 +93,20 @@ test("a 503 is shown as a prerequisite, not as an empty form", async () => {
   view.unmount();
 });
 
+/** The text a node draws, walked through arrays and elements.
+ *
+ *  `JSON.stringify(node.props.children)` used to be enough, but an icon-free
+ *  button is no longer the only kind: the app-drawn select's trigger carries
+ *  elements, and serialising a React element walks its owner back-references. */
+function childrenText(value: unknown): string {
+  if (typeof value === "string" || typeof value === "number") return String(value);
+  if (Array.isArray(value)) return value.map(childrenText).join("");
+  if (value !== null && typeof value === "object" && "props" in value) {
+    return childrenText((value as { props?: { children?: unknown } }).props?.children);
+  }
+  return "";
+}
+
 function inputByLabel(view: ReactTestRenderer, label: string) {
   return view.root.findAll((node) => node.type === "input" && node.props["aria-label"] === label)[0]!;
 }
@@ -101,7 +116,7 @@ function textareaByLabel(view: ReactTestRenderer, label: string) {
 }
 
 function saveButton(view: ReactTestRenderer) {
-  return view.root.findAll((node) => node.type === "button" && JSON.stringify(node.props.children).includes("保存"))[0]!;
+  return view.root.findAll((node) => node.type === "button" && childrenText(node.props.children).includes("保存"))[0]!;
 }
 
 /** Fire the event the browser sends for this field. The fallback to `onChange`
@@ -432,5 +447,28 @@ test("a number input's badInput state is refused instead of read as an empty box
   const puts = api.calls.filter((call) => call.method === "PUT");
   assert.equal(puts.length, 1);
   assert.equal((puts[0]!.body as { maxTokens: number }).maxTokens, 12);
+  view.unmount();
+});
+
+test("the three scope fields draw the app's own list, and picking one still saves it", async () => {
+  const api = client();
+  const view = await openPane(api);
+  const selects = view.root.findAllByType(ListSelect);
+  assert.equal(selects.length, 3, "template, intensity and direction are the app-drawn select");
+  assert.equal(view.root.findAllByType("select").length, 0, "no native select is left in the pane");
+  // The row above each one already carries its label, so the control draws no
+  // second copy of it.
+  assert.deepEqual(selects.map((node) => node.props.caption), [false, false, false]);
+  assert.deepEqual(selects.map((node) => node.props.value),
+    ["scientific-hypothesis-general/v1", "standard", "maximize"]);
+
+  // Picking from the app's own list travels the same path as the old control.
+  const intensity = selects.find((node) => node.props.value === "standard")!;
+  await act(async () => { intensity.props.onChange("deep"); });
+  await act(async () => { saveButton(view).props.onClick(); });
+  await act(async () => { await flush(); });
+  const put = api.calls.find((call) => call.method === "PUT");
+  assert.ok(put, "the pane PUTs the settings");
+  assert.equal((put!.body as { explorationIntensity: string }).explorationIntensity, "deep");
   view.unmount();
 });
