@@ -210,7 +210,10 @@ def start(s, llm):
     if any(e.state['sessionId'] == s['sessionId'] for e, _ in _running.values()):
         raise HTTPException(409, 'This session already has running research')
     engine = IdeaTreeEngine(s, store(), llm)
-    s.update(status='running', reason=None)
+    # Keep the previous failure reason instead of clearing it here: an interrupted
+    # research resumed with nothing left to do runs no stage that could replace the
+    # reason, and the persisted document must keep reporting why it failed (#1617).
+    s.update(status='running')
     store().save(s)
     async def drive():
         try:
@@ -277,6 +280,11 @@ async def command(c: Command):
                 raise HTTPException(409, 'Research exhausted its token budget; increase the token limit and start a new research')
             if s['status'] in ['completed', 'ended']:
                 raise HTTPException(409, 'Research has ended; create a new research')
+            if not s['batch'] and s['round'] >= s['settings']['maxRounds']:
+                # A resume would run no stage: the round budget is spent and nothing is
+                # pending, so accepting it can only report a success the research did
+                # not earn (#1617). Say so instead of starting a no-op run.
+                raise HTTPException(409, f'Research has spent its round budget ({s["round"]} of {s["settings"]["maxRounds"]} rounds) with no pending batch; start a new research')
             start(s, c.llm)
         elif c.operation in ['pause', 'end']:
             # A spent budget is terminal: pause/end must not resurrect it as a resumable
