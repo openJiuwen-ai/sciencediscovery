@@ -838,40 +838,33 @@ test.describe("MCP 服务器", () => {
 
 
 test.describe("a row's explanation opens where it can be read", () => {
-  test("the last visible mark opens inside the pane instead of under the clip", async ({ page }) => {
+  test("a mark at the bottom of the pane opens a tooltip that stays readable", async ({ page }) => {
     // #1646 review F1: the text opened 6px below the mark, so a mark on the last
     // visible row of a long page put the text entirely outside the pane's
-    // clipped area — pressing it showed nothing.
+    // clipped area — pressing it showed nothing. This drives that state: a short
+    // viewport, the pane scrolled to its end, then the last mark, and it asserts
+    // the tooltip's rectangle lies inside the pane's, which is the property the
+    // review measured (a clipped box still counts as "visible" to a locator).
     await page.addInitScript(([key, value]) => localStorage.setItem(key, value), [LOCALE_STORAGE_KEY, "zh-CN"]);
     await installMockApi(page, { models: MODELS });
-    await page.setViewportSize({ width: 1280, height: 900 });
-    const dialog = await openSettings(page, "研究思路树");
+    await page.setViewportSize({ width: 1280, height: 720 });
+    const dialog = await openSettings(page, "超时");
     const pane = dialog.locator(".settings-group-detail");
     await expect(pane).toBeVisible();
+    await pane.evaluate((element) => { element.scrollTop = element.scrollHeight; });
 
     const marks = dialog.locator(".row-hint-affordance");
     const count = await marks.count();
     expect(count, "the page carries hinted rows").toBeGreaterThan(0);
 
-    // The mark closest to the pane's bottom edge is the one the review measured.
-    const paneBox = await pane.boundingBox();
-    if (paneBox === null) throw new Error("the pane has no box");
-    let lowest = 0;
-    let lowestY = -1;
-    for (let index = 0; index < count; index += 1) {
-      const box = await marks.nth(index).boundingBox();
-      if (box === null) continue;
-      if (box.y + box.height <= paneBox.y + paneBox.height && box.y > lowestY) {
-        lowestY = box.y;
-        lowest = index;
-      }
-    }
-    await marks.nth(lowest).hover();
+    const last = marks.nth(count - 1);
+    await last.hover();
     const tip = dialog.getByRole("tooltip");
     await expect(tip).toHaveCount(1);
     const tipBox = await tip.boundingBox();
-    if (tipBox === null) throw new Error("the tooltip has no box");
-    expect(tipBox.y, "the tooltip starts above the pane's bottom").toBeGreaterThanOrEqual(paneBox.y);
+    const paneBox = await pane.boundingBox();
+    if (tipBox === null || paneBox === null) throw new Error("expected boxes for the tooltip and the pane");
+    expect(tipBox.y, "the tooltip starts inside the pane").toBeGreaterThanOrEqual(paneBox.y);
     expect(tipBox.y + tipBox.height, "the tooltip ends inside the pane").toBeLessThanOrEqual(paneBox.y + paneBox.height + 1);
   });
 
