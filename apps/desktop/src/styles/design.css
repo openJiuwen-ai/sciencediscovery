@@ -4983,16 +4983,17 @@ body.is-resizing {
  * hid exactly the clause added for the reader who never hovers (#1635). */
 .model-row-main small {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: 6px;
+  column-gap: 6px;
+  row-gap: 2px;
   margin-top: 3px;
-  overflow: hidden;
   color: #777;
   font-size: 12.5px;
 }
 
 .model-row-name {
-  flex: 0 1 auto;
+  flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -5009,8 +5010,12 @@ body.is-resizing {
   opacity: 0.9;
 }
 
+/* The verdict gets the row's second line to itself: sharing the first line with
+ * the model name clipped the very clause this row exists to show (#1635). It is
+ * still one ellipsised line of its own, so a long failure sentence keeps its
+ * `title` as the complete copy. */
 .model-row-probe {
-  flex: 1 1 auto;
+  flex: 1 0 100%;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
