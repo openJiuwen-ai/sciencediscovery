@@ -415,3 +415,17 @@ test("重试 after a refused control clears the error bar on a successful read",
   assert.ok(api.calls.filter((call) => call.operation === "get").length > before, "重试 reads the research again");
   panel.unmount();
 });
+
+test("the panel explains a queued stop with its bound and the round", async () => {
+  // #1625: a queued end behind a pause used to leave the panel on "Pausing" with
+  // no statement of what it is waiting for or for how long.
+  const api = fakeClient({ status: "pausing", researchPatch: { pendingStop: "end", stopPollMs: 250 } });
+  let panel!: ReactTestRenderer;
+  await act(async () => { panel = create(React.createElement(IdeaResearchPanel, { client: api, sessionId: "s1", researchId: "research-1" })); });
+  await act(async () => { await flush(); });
+  const text = JSON.stringify(panel.toJSON());
+  assert.ok(text.includes(t.ending), "the queued end is named");
+  assert.ok(text.includes(t.pending.end(250, 1, 3)), "the bound and the round are stated");
+  assert.equal(text.includes(t.pending.pause(250, 1, 3)), false, "the queued end is not reported as a pause");
+  panel.unmount();
+});

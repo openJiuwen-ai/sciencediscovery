@@ -212,6 +212,9 @@ def research_view(s, include_materials=False):
     importer's explicit rejection, not disappear on the way out.
     """
     view = {k: copy.deepcopy(v) for k, v in s.items() if k not in ['nodes', 'materials', 'revision']}
+    # A queued stop is settled within one poll of the in-flight model call, so
+    # clients can state the bound instead of only reporting "Pausing" (#1625).
+    view['stopPollMs'] = int(IdeaTreeEngine.STOP_POLL_SECONDS * 1000)
     if include_materials:
         materials = s.get('materials')
         if isinstance(materials, str):

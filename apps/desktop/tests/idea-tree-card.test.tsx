@@ -112,3 +112,25 @@ test("the card shortens its visible label but its tooltip keeps the whole object
   assert.equal(rendered.endsWith("…"), true, "what the reader sees is marked at the cut");
   card.unmount();
 });
+
+test("a queued stop names the action instead of hiding it behind the working chip", async () => {
+  // #1625: the live card replaced every active status with a generic "Working"
+  // chip, so even "Pausing" was invisible, and a queued "end" looked lost.
+  for (const [pendingStop, expected, unexpected] of [
+    ["pause", t.status.pausing, t.ending],
+    ["end", t.ending, t.status.pausing],
+  ] as const) {
+    let card!: ReactTestRenderer;
+    await act(async () => {
+      card = create(React.createElement(IdeaResearchCard, {
+        onOpen: () => undefined,
+        view: view({ status: "pausing", pendingStop }),
+      }));
+    });
+    const text = JSON.stringify(card.toJSON());
+    assert.ok(text.includes(expected), `the ${pendingStop} chip is shown`);
+    assert.equal(text.includes(unexpected), false, `the ${pendingStop} chip is not replaced by the other action`);
+    assert.equal(text.includes(TEXT.evolve.working), false, "the queued stop is not swallowed by the working chip");
+    card.unmount();
+  }
+});

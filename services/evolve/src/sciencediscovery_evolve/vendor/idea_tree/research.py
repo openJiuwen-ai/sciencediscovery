@@ -343,8 +343,12 @@ class IdeaTreeEngine:
     # Longest single backoff wait. A provider may ask for more, but the wait
     # must stay bounded and pause/cancel must stay responsive.
     MAX_RETRY_AFTER_SECONDS = 60.0
+    # How often a queued pause/end is re-checked while a model call is in flight.
+    # A stop therefore settles within about this long instead of after the whole
+    # response; clients report it as the wait bound (#1625).
+    STOP_POLL_SECONDS = 0.25
     # Poll interval while waiting out a retry, so a pause/end lands promptly.
-    RETRY_POLL_SECONDS = 0.25
+    RETRY_POLL_SECONDS = STOP_POLL_SECONDS
 
     def __init__(self, state: dict, store: ResearchStore, endpoint: dict, call=None):
         self.state, self.store, self.endpoint = state, store, endpoint
@@ -432,6 +436,28 @@ class IdeaTreeEngine:
             except (urllib.error.URLError, TimeoutError):
                 raise
 
+    async def await_model_call(self, call):
+        """Wait for one model call, but not past a queued pause/end.
+
+        `transport` is a blocking `urllib` request run in a worker thread, so the
+        thread itself cannot be interrupted. Cancelling the await abandons the
+        response instead: the request has already been sent, so it may still be
+        billed and its usage may be unreported, but its result is dropped rather
+        than written into a research the user has already settled (#1625). A
+        stop during the transport's retry backoff is raised from the worker
+        thread by `wait_for_retry`, and lands here the same way.
+        """
+        task = asyncio.ensure_future(call)
+        try:
+            while True:
+                self.check_stop()
+                done, _ = await asyncio.wait({task}, timeout=self.STOP_POLL_SECONDS)
+                if task in done:
+                    return task.result()
+        finally:
+            if not task.done():
+                task.cancel()
+
     async def ask(self, role: str, payload: dict, check=None) -> dict:
         activity = dict(role=role, nodeId=self.state.get('currentNodeId'),
                         round=self.state['round'] + (1 if role == 'ideate' else 0), status='running', startedAt=now(), finishedAt=None, error=None)
@@ -469,10 +495,9 @@ class IdeaTreeEngine:
             usage = None
             received = False
             try:
-                if self.call_override:
-                    raw, usage = await self.call_override(role, payload)
-                else:
-                    raw, usage = await asyncio.to_thread(self.transport, system, payload)
+                call = (self.call_override(role, payload) if self.call_override
+                        else asyncio.to_thread(self.transport, system, payload))
+                raw, usage = await self.await_model_call(call)
                 received = True
             finally:
                 async with self.usage_lock:
@@ -915,7 +940,11 @@ class IdeaTreeEngine:
                 s.update(status='budget_exhausted', reason=f'{error}. {spent}')
         except Exception as error:
             if self.stop_action:
-                s.update(status='ended' if self.stop_action == 'end' else 'paused', reason='Stopped by user')
+                # The queued stop is the user's verdict even when the abandoned
+                # call surfaced its own error. Keep the same wording as the
+                # settled branches so `end` never reads as a generic stop (#1625).
+                s.update(status='ended' if self.stop_action == 'end' else 'paused',
+                         reason='Ended by user' if self.stop_action == 'end' else 'Paused by user')
             else:
                 s.update(status='interrupted', reason=str(error))
         finally:

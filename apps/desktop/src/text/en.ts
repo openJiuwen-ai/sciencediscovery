@@ -2668,6 +2668,16 @@ export const EN: Text = {
       ended: "Ended",
       budget_exhausted: "Ended (budget used up)",
     },
+    /** A queued end: the engine is abandoning the in-flight model call; the
+     *  settled status is 已结束. */
+    ending: "Ending",
+    /** The queued stop and the bound it settles within, including the round. */
+    pending: {
+      pause: (intervalMs: number, round: number, total: number) =>
+        `Pausing now: the in-flight model call is abandoned within ${intervalMs} ms (its request may still be billed) · round ${round}/${total}.`,
+      end: (intervalMs: number, round: number, total: number) =>
+        `Ending now: the in-flight model call is abandoned within ${intervalMs} ms (its request may still be billed) · round ${round}/${total}.`,
+    },
     phase: {
       preflight_research: "Preparing",
       building_tree: "Building the tree",

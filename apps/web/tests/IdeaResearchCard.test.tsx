@@ -216,3 +216,48 @@ test("a summary list fetches the displayed tree instead of treating it as empty"
     else Reflect.deleteProperty(globalThis, "window");
   }
 });
+
+test("a queued stop names the action, its settle bound and the round instead of only 'Pausing'", async () => {
+  // #1625: while a model call is in flight the panel used to say only "Pausing",
+  // with no hint that an `end` was queued behind it. Both intents must be
+  // distinguishable and carry the bound and the round.
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "window");
+  Object.defineProperty(globalThis, "window", { configurable: true, value: new EventTarget() });
+  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  let renderer: ReactTestRenderer | undefined;
+  const render = async (pendingStop: "pause" | "end") => {
+    const research = {
+      id: "r", status: "pausing", pendingStop, stopPollMs: 250, objective: "synthetic", phase: "ideate",
+      round: 2, settings: { maxRounds: 3 }, batch: [], batchCompleted: 0, tokens: 0, usageKnown: true,
+    };
+    const client = {
+      listIdeaResearch: async () => ({ items: [{ research }] }),
+      ideaResearchCommand: async () => ({ research, graph: { treeId: "r", updatedAt: "2026-11-30T00:00:00Z", nodes: [], edges: [] } }),
+      subscribeIdeaResearch: async () => undefined,
+    };
+    await act(async () => {
+      renderer = create(createElement(LocaleProvider, { initialLocale: "zh-CN" },
+        createElement(IdeaResearchCard, { client: client as any, sessionId: "s", onError: () => undefined })));
+    });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    await act(async () => { renderer!.root.findByProps({ className: "idea-tree-view" }).props.onClick(); });
+    const rendered = JSON.stringify(renderer!.toJSON());
+    await act(async () => { renderer!.unmount(); });
+    renderer = undefined;
+    return rendered;
+  };
+  try {
+    const pausing = await render("pause");
+    assert.match(pausing, /正在暂停：在途模型调用将在 250 毫秒内被放弃/);
+    assert.match(pausing, /第 2\/3 轮/);
+    assert.equal(pausing.includes("正在结束："), false);
+    const ending = await render("end");
+    assert.match(ending, /正在结束：在途模型调用将在 250 毫秒内被放弃/);
+    assert.match(ending, /第 2\/3 轮/);
+    assert.equal(ending.includes("正在暂停：在途模型调用"), false, "a queued end is not reported as a pause");
+  } finally {
+    if (renderer) await act(async () => renderer?.unmount());
+    if (previous) Object.defineProperty(globalThis, "window", previous);
+    else Reflect.deleteProperty(globalThis, "window");
+  }
+});

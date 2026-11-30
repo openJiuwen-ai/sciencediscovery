@@ -2720,6 +2720,15 @@ export const ZH = {
       ended: "已结束",
       budget_exhausted: "已结束（预算用尽）",
     },
+    /** 已排队结束：引擎正在丢弃在途模型调用，结算后的状态是“已结束”。 */
+    ending: "正在结束",
+    /** 已排队的停止动作、结算时限与轮次。 */
+    pending: {
+      pause: (intervalMs: number, round: number, total: number) =>
+        `正在暂停：在途模型调用将在 ${intervalMs} 毫秒内被放弃（已发出的请求仍可能计费）· 第 ${round}/${total} 轮。`,
+      end: (intervalMs: number, round: number, total: number) =>
+        `正在结束：在途模型调用将在 ${intervalMs} 毫秒内被放弃（已发出的请求仍可能计费）· 第 ${round}/${total} 轮。`,
+    },
     phase: {
       preflight_research: "准备研究",
       building_tree: "构建假设树",

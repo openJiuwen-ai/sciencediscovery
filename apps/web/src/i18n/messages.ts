@@ -394,6 +394,11 @@ export const en = {
   "ideaResearch.endCancel": "Cancel",
   "ideaResearch.status.running": "Running",
   "ideaResearch.status.pausing": "Pausing",
+  /** A queued end while the in-flight model call is being abandoned; `ended`
+   *  itself is the settled status. */
+  "ideaResearch.status.ending": "Ending",
+  "ideaResearch.pendingStop.pause": "Pausing now: the in-flight model call is abandoned within {intervalMs} ms (its request may still be billed) · round {round}/{total}.",
+  "ideaResearch.pendingStop.end": "Ending now: the in-flight model call is abandoned within {intervalMs} ms (its request may still be billed) · round {round}/{total}.",
   "ideaResearch.status.paused": "Paused",
   "ideaResearch.status.interrupted": "Interrupted",
   "ideaResearch.status.completed": "Completed",
@@ -3699,6 +3704,10 @@ export const zhCN: Partial<Record<MessageKey, string>> = {
   "ideaResearch.endCancel": "取消",
   "ideaResearch.status.running": "运行中",
   "ideaResearch.status.pausing": "正在暂停",
+  /** 已排队结束、正在丢弃在途模型调用；`ended` 才是结算后的状态。 */
+  "ideaResearch.status.ending": "正在结束",
+  "ideaResearch.pendingStop.pause": "正在暂停：在途模型调用将在 {intervalMs} 毫秒内被放弃（已发出的请求仍可能计费）· 第 {round}/{total} 轮。",
+  "ideaResearch.pendingStop.end": "正在结束：在途模型调用将在 {intervalMs} 毫秒内被放弃（已发出的请求仍可能计费）· 第 {round}/{total} 轮。",
   "ideaResearch.status.paused": "已暂停",
   "ideaResearch.status.interrupted": "已中断",
   "ideaResearch.status.completed": "已完成",
