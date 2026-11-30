@@ -12,6 +12,18 @@
       "tool_call_timeout": 60,
       "type": "stdio"
     },
+    "stevin": {
+      "command": "python",
+      "args": ["-m", "sciencediscovery_gateway.stevin_mcp"],
+      "description": "Stevin, a Lean-checked mathematics workspace on this machine",
+      "enabled": true,
+      "env": {
+        "SCIENCE_AGENT_STEVIN_URL": "$SCIENCE_AGENT_STEVIN_URL",
+        "SCIENCE_AGENT_STEVIN_TOKEN": "$SCIENCE_AGENT_STEVIN_TOKEN"
+      },
+      "tool_call_timeout": 60,
+      "type": "stdio"
+    },
     "biomed": {
       "args": [
         "-m",
