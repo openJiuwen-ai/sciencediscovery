@@ -68,7 +68,47 @@ Search uses hybrid mode and never calls the knowledge base's answer-generation e
 
 The Wiki is declared a private source with result caching disabled. Records use `curated-record`, with the Wiki page as the primary citation, original-material identifiers as cross-references, and the SHA-256 of the page response as the citation version. Reading the Wiki does not mean the full text of its referenced material was read. HTTP citations are built only from the configured origin and validated page paths; HTTPS validation for other scientific sources keeps its existing rules. This connector provides retrieval and reading only.
 
-## 6. Download and PDF extraction
+## 6. Local Stevin
+
+`stevin` reaches a Stevin workspace on the same machine through the bundled stdio MCP bridge `sciencediscovery_gateway.stevin_mcp`.
+Stevin is a workspace for mathematics: a page holds rows (claims, definitions, assumptions, questions, notes), a person reads back and signs each Lean statement on Stevin's own page, and only Stevin's Lean kernel marks a row `proved`.
+The bridge forwards every call unchanged to Stevin's own MCP server, `stevin-mcp`, which listens on a loopback address behind a bearer token.
+Enablement has the same two layers as LLM Wiki: `mcpServers.stevin.enabled` in `extensions_config.json` (default `true`) only controls whether the bridge process is spawned, and the session data-source switch is off by default (`enabledByDefault: false`), so the Agent can call the tools only after **Stevin** is enabled in the session.
+Set `SCIENCE_AGENT_STEVIN_URL` in the API process environment (default `http://127.0.0.1:8920/mcp`, the address of the MCP endpoint itself) and `SCIENCE_AGENT_STEVIN_TOKEN` (the output of `./stevinctl mcp token` in Stevin's checkout); keep both `$…` mappings in the config file, because Node validates file addresses against the URL and Python sends the requests.
+Stevin's user starts the server with `./stevinctl mcp start`. The bridge declares the tools itself instead of mirroring Stevin's `tools/list`, so the source stays `ready` while Stevin is stopped and a call comes back as one sentence the Agent can relay: `Stevin is not running at <url>; start it with ./stevinctl mcp start`. A missing or wrong token is reported the same way, naming the variable to set.
+
+Stevin differs from the public sources in three ways, and the manifest says so to the user and to the Agent. It keeps state: pages persist in Stevin and are written to. It starts work that can run for hours: no tool waits for a proof. And that work is paid for by the Stevin installation's own model key and daily limit; ScienceDiscovery's model provider is never handed to it.
+The source is declared private with result caching disabled (only `mathlib_search`, whose answer depends on the pinned Mathlib alone, is cached for ten minutes in the session). A tool that writes or starts work is not idempotent, makes one attempt, and never runs in parallel.
+Every tool asks for the `connector` permission with the resource `stevin:<tool>`; `row_request` uses `stevin:row_request.<verb>`, so **Allow same type** for `formalise` does not also allow `prove`. No tool signs a statement, sets a mark, lifts a hold, or changes Stevin's consent or daily limit.
+
+| Tool | What it does | Result |
+|---|---|---|
+| `stevin_status` | Kernel (Lean toolchain, Mathlib revision), consent, money against the daily limit, a hold | `data` |
+| `page_list`, `page_create` | The boards and a board's pages; a new page with its `url` for the person's browser | `data` |
+| `page_read` | The rows of a page | one record per row; `data.seq` |
+| `row_read` | One row in full: statement, signature, certificate, answers, evidence, jobs, costs | one record |
+| `row_write` | A claim, definition, assumption, question or note as typed text | the new row as a record |
+| `row_request` | Starts a verb on a row: `formalise`, `prove`, `ideas`, `literature`, `attack`, `test`, `compute` | `data.job`, `data.seq` |
+| `row_adopt`, `job_stop` | A step of an answer becomes a row; a job is stopped | a record; `data` |
+| `page_changes` | What happened after a point of the page's record; waits ten seconds at most | `data.events`; a record per row touched |
+| `formalise` | Writes a sentence as a row and asks Stevin's Formaliser for its Lean statement | the row as a record; `data.job` |
+| `mathlib_search` | The pinned Mathlib by name, words, type pattern or meaning | `data.hits` |
+| `lean_compile` | Compiles Lean text on the pinned Mathlib, confined and without network | `data.messages`, `data.axioms` |
+| `row_offer_proof` | Offers a Lean file as a proof of a row's signed statement; Stevin's kernel decides | `data.job` |
+| `archive_recheck` | Runs the certificate check again on a page's archive | `data.pairs` |
+| `page_export` | The page as files: archive, claims as Markdown, report | artifact candidates |
+
+Work is submitted and then asked about again. `row_request`, `formalise` and `row_offer_proof` return a job at once; `page_changes` (`wait_s` up to 10) follows it from the returned `seq`. `lean_compile`, `page_export` and `archive_recheck` answer `status: "running"` with a `job` when the work has not ended within `wait_s` (up to 40), and are asked again with that `job`. Tool timeouts are 30 seconds, and 60 for the tools that take `wait_s` up to 40 and for `mathlib_search`.
+
+A row is a `structured-record`. Its identifier is `<board>/<page>/<ref>`, so that `<source>:<identifier>`, the form a database record is cited in, is Stevin's own id of the row, `stevin:<board>/<page>/<ref>`. The record's `abstract` begins with what Stevin said of the row and when (`[proved; statement signed by …; read at seq 407]`); `structuredData` holds the row as Stevin returned it, including `marks`, `signer` and `statement.lean`; the citation's version is the `seq` it was read at.
+`mcp__stevin__page_read` and `mcp__stevin__row_read` are listed in `TOOL_GRAPH_REGISTRY` as `db_record`, so every row read becomes a DbRecord node, and the Agent cites it in `declare_claim` with `cites_dbrecord_aliases: {"dbrecord1": "stevin:<board>/<page>/<ref>"}`. A `proved` row is the evidence; an `open` row supports nothing; a `refuted` row supports the negated claim. A DbRecord node keeps the title and snippet of its first read, so a row first read as `open` keeps that description in the graph after it is proved; the tool result is always current. The graph also stores a row's link normalized as a paper's is (`https`, no query string), which does not open the Stevin page; the `url` in the tool result and in the citation does.
+A row's `url` is the page's address in Stevin, which is where the person signs a statement; it is taken as returned when it is an HTTP(S) address without credentials.
+
+A finished `page_export` offers its files as `ArtifactCandidate`s with size and SHA-256, accepted only at `/files/<export>/<name>` on the configured address. Stevin serves those files to a caller that sends its token, and `artifact_download` sends no credential, so the download currently ends with `Artifact download failed with HTTP 401`; the result carries a warning that says so, and each file's `path` on the machine that runs Stevin.
+
+Test entry points are `services/gateway/tests/test_stevin_mcp.py` (the bridge against a fake `stevin-mcp`), `packages/mcp-sources/src/stevin.test.ts` (manifest, input bounds and normalization), and the API journey `test/api/stevin-source.mjs` (an owned fake Stevin and a scripted model through Session enablement, permission decisions and a stopped Stevin).
+
+## 7. Download and PDF extraction
 
 1. MCP query/prepare returns an `ArtifactCandidate` without downloading.
 2. A later `artifact_download` waits for terminal download state.
@@ -77,10 +117,10 @@ The Wiki is declared a private source with result caching disabled. Records use 
 
 Independent same-turn tools run concurrently; a download and its dependent extraction cannot share a turn. There is no initial DAG/`dependsOn` API.
 
-## 7. Audit and citation
+## 8. Audit and citation
 
 Every MCP invocation records CAS references for request/raw/normalized response plus source, tool, attempts, cache, permission, license, and error. Candidate source/identifier/citation identity must match and URLs must be HTTPS on manifest-allowed hosts. Database record, abstract, and extracted full text have distinct `contentScope`; full-text claims require successful extraction. Claim/Evidence review accepts only governed MCP or traceable execution.
 
-## 8. UI state
+## 9. UI state
 
 The current UI offers basic candidates, job status, cancel/retry, and invocation count. Legacy connector search/import is removed. Full Source/Tool/Invocation/ExtractionJob/permission UI is not yet implemented. Dangerous actions ask individually by default; Allow same type creates a Session grant and releases matching pending actions; Always allow appends an authorization per action without a wildcard grant.
