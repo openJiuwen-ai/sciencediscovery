@@ -58,6 +58,65 @@ test.beforeEach(async ({ page }) => {
   );
 });
 
+/** One search that the user stopped after it had already produced a candidate,
+ *  leaving another selected but never measured. The engine's own sentence is on
+ *  both `error` and `reason`, exactly as `cancelled_text()` writes it. */
+function stoppedBeforeEvaluation(): EvolveFixture {
+  const fixture = liveRun();
+  const reason = "not evaluated: cancelled by a user stop";
+  fixture.events = [
+    ...fixture.events,
+    {
+      codeHash: "sha256:b",
+      depth: 1,
+      error: reason,
+      nodeIndex: 2,
+      parentIndex: 0,
+      score: null,
+      type: "expanded",
+      valid: false,
+    },
+    { accepted: false, category: "cancelled", nodeIndex: 2, reason, type: "merged" },
+    {
+      depth: 1,
+      error: "Traceback (most recent call last): boom",
+      nodeIndex: 3,
+      parentIndex: 0,
+      score: null,
+      type: "expanded",
+      valid: false,
+    },
+    {
+      accepted: false,
+      category: "candidate-failed",
+      nodeIndex: 3,
+      reason: "the candidate did not run",
+      type: "merged",
+    },
+  ];
+  fixture.run = {
+    ...fixture.run,
+    candidates: 4,
+    lastSeq: fixture.events.length,
+    status: "stopped",
+    stopReason: "user",
+  };
+  return fixture;
+}
+
+/** Open the Session's search and its 任务 tab, the way a reader does. A
+ *  reload can restore the Session itself, so only click the sidebar row when it
+ *  is offered. */
+async function openStoppedSearch(page: Page): Promise<void> {
+  await page.goto("/");
+  const session = page.locator(".side-session-name", { hasText: "晶体结构分析" });
+  if (await session.count() > 0) await session.click();
+  await expect(page.locator(".evolve-run-card")).toBeVisible();
+  await page.locator(".evolve-run-open").first().click();
+  await expect(page.locator("#evolve-panel-title")).toHaveText("让压缩比更高");
+  await expect(page.locator(".evolve-node-row")).toHaveCount(4);
+}
+
 /** One live search that has produced one accepted candidate. */
 function liveRun(): EvolveFixture {
   return {
@@ -225,6 +284,76 @@ test("a search stays reachable after its turn and opens in the task tab", { tag:
   // The card remains in the transcript: leaving the task is not stopping the
   // search.
   await expect(page.locator(".evolve-run-card")).toBeVisible();
+});
+
+test("a stopped candidate reads as not evaluated in the drawer, the tree and the list", async ({ page }, testInfo) => {
+  await installMockApi(page, {
+    evolveRunsBySession: { "session-1": [stoppedBeforeEvaluation()] },
+    evolveSources: {
+      "sha256:a": "def fit(x):\n    cache = {}\n    return x\n",
+      "sha256:b": "def fit(x):\n    return x * x\n",
+      "sha256:root": "def fit(x):\n    return x\n",
+    },
+    sessions: [makeSession({
+      messages: [
+        { content: "让压缩比更高", createdAt: CREATED_AT, id: "message-user", role: "user" },
+        {
+          content: "评分装置能明确区分好坏候选，搜索已在后台启动。",
+          createdAt: CREATED_AT,
+          id: "message-assistant",
+          role: "assistant",
+        },
+      ],
+    })],
+  });
+
+  await openStoppedSearch(page);
+  await page.locator(".evolve-tree-layout").screenshot({ path: testInfo.outputPath("1611-cancelled-tree-zh.png") });
+
+  // The tree and the list must not borrow the failure colour for a candidate
+  // the search never measured.
+  await expect(page.locator(".evolve-node-row.is-cancelled")).toHaveCount(1);
+  await expect(page.locator(".evolve-node-row.is-failed")).toHaveCount(1);
+  await expect(page.locator(".evolve-tree-node.is-cancelled")).toHaveCount(1);
+  await expect(page.locator(".evolve-tree-node.is-failed")).toHaveCount(1);
+
+  await page.locator(".evolve-node-row").filter({ hasText: "Node #2" }).click();
+  const drawer = page.locator(".evolve-drawer");
+  await expect(drawer).toBeVisible();
+  await drawer.screenshot({ path: testInfo.outputPath("1611-cancelled-drawer-zh.png") });
+
+  // 未评估（被停止） is the product's explanation; the engine's sentence is
+  // reachable only behind 原始信息, and the failure section is not shown at all.
+  await expect(drawer.locator(".evolve-drawer-note")).toHaveText("未评估（被停止）");
+  await expect(drawer.locator(".evolve-drawer-error.is-not-evaluated h3")).toHaveText("未评估");
+  await expect(drawer.locator(".evolve-drawer-error.is-not-evaluated")).toContainText("还没有参与评估");
+  await expect(drawer.getByRole("heading", { name: "失败原因", exact: true })).toHaveCount(0);
+  await expect(drawer.getByRole("heading", { name: "评估失败", exact: true })).toHaveCount(0);
+  const raw = drawer.locator("details.evolve-drawer-raw");
+  await expect(raw).not.toHaveAttribute("open", "");
+  await expect(raw.locator("summary")).toHaveText("原始信息");
+  await raw.locator("summary").click();
+  await expect(raw.locator("pre")).toHaveText("not evaluated: cancelled by a user stop");
+
+  // A real failure keeps the failure section and its message.
+  await page.locator(".evolve-drawer-close").first().click();
+  await page.locator(".evolve-node-row").filter({ hasText: "Node #3" }).click();
+  await expect(drawer.getByRole("heading", { name: "评估失败", exact: true })).toBeVisible();
+  await expect(drawer).toContainText("Traceback (most recent call last): boom");
+  await page.locator(".evolve-drawer-close").first().click();
+
+  // The English dictionary carries the same state, not the raw sentence.
+  await page.addInitScript(
+    ([key, value]) => localStorage.setItem(key, value),
+    ["sciencediscovery-desktop:locale", "en"] as const,
+  );
+  await page.reload();
+  await openStoppedSearch(page);
+  await page.locator(".evolve-node-row").filter({ hasText: "Node #2" }).click();
+  await expect(drawer.locator(".evolve-drawer-note")).toHaveText("Not evaluated (search stopped)");
+  await expect(drawer.locator(".evolve-drawer-error.is-not-evaluated h3")).toHaveText("Not evaluated");
+  await expect(drawer.getByRole("heading", { name: "Failure", exact: true })).toHaveCount(0);
+  await drawer.screenshot({ path: testInfo.outputPath("1611-cancelled-drawer-en.png") });
 });
 
 test("a long goal reads back in full, and full screen leaves it where it was", async ({ page }) => {

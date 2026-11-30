@@ -2634,7 +2634,12 @@ export const EN: Text = {
       unavailable: "Source unavailable (it may have been pruned).",
       unchanged: "Identical to the parent.",
       noParent: "This is the baseline; it has no parent.",
-      error: "Failure",
+      evaluatedFailure: "Evaluation failed",
+      violated: "Constraint violated",
+      cancelled: "Not evaluated (search stopped)",
+      notEvaluatedShort: "Not evaluated",
+      cancelledDetail: "The search stopped before this candidate was evaluated, so it has no score.",
+      raw: "Raw message",
       hidden: (count: number) => `${count} unchanged lines folded`,
     },
 
