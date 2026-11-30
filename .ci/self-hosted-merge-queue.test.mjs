@@ -14,15 +14,18 @@ import {
 } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { runInNewContext } from 'node:vm';
 import { createTest } from '../test/support/tagged/compat.mjs';
 import { createPlan, subplan, verifyResults } from '../test/support/tagged/plan.mjs';
 import {
+  HOSTED_MOCKED_LOCAL_CONCURRENCY,
   mockedBatches,
   mockedExecutionLanes,
   mockedLocalConcurrency,
   mockedShards,
   mockedSlotEnvironment,
   PARALLEL_MOCKED_SHARDS,
+  SELF_HOSTED_MOCKED_LOCAL_CONCURRENCY,
   swarmChecks,
 } from '../test/support/tagged/execution.mjs';
 import { sharedCacheEnv } from '../test/support/tagged/shared.mjs';
@@ -33,10 +36,14 @@ import { SELF_HOSTED_RUNNER, route } from './tier-policy.mjs';
 const { test } = createTest(import.meta.url, { tags: ['category:ut', 'os:linux', 'arch:amd64'] });
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const workflow = readFileSync(join(repository, '.github/workflows/ci.yml'), 'utf8').replaceAll('\r\n', '\n');
-const jobs = Object.fromEntries(
-  workflow.split('\njobs:\n')[1].split(/\n(?=  [\w-]+:\n)/).slice(1)
+// Split from the newline before `jobs:` so the first job is kept even when no
+// comment separates it from the `jobs:` key.
+const jobsOf = text => Object.fromEntries(
+  text.slice(text.indexOf('\njobs:\n')).split(/\n(?=  [\w-]+:\n)/).slice(1)
     .map(block => [block.match(/^  ([\w-]+):/)[1], block]),
 );
+const jobs = jobsOf(workflow);
+const realJobs = jobsOf(readFileSync(join(repository, '.github/workflows/real-e2e.yml'), 'utf8').replaceAll('\r\n', '\n'));
 
 const descriptor = (id, extra = []) => ({
   id,
@@ -96,8 +103,9 @@ test('mocked E2E matrix routes every mocked shard to self-hosted when enabled', 
   for (const entry of hosted.include) {
     assert.equal(entry.runner, 'ubuntu-latest', entry.shard);
     assert.equal(entry.self_hosted, false, entry.shard);
-    assert.equal(entry.local_concurrency, PARALLEL_MOCKED_SHARDS.has(entry.shard) ? 2 : 1, entry.shard);
+    assert.equal(entry.local_concurrency, PARALLEL_MOCKED_SHARDS.has(entry.shard) ? HOSTED_MOCKED_LOCAL_CONCURRENCY : 1, entry.shard);
   }
+  assert.equal(HOSTED_MOCKED_LOCAL_CONCURRENCY, 2, 'a 4-vCPU hosted runner keeps two stacks per standard shard');
 
   const routed = buildMockedMatrix(plan, { selfHostedMergeQueue: true });
   assert.equal(routed.include.length, 5);
@@ -106,8 +114,9 @@ test('mocked E2E matrix routes every mocked shard to self-hosted when enabled', 
     assert.ok(SELF_HOSTED_MOCKED_SHARDS.has(shard), shard);
     assert.deepEqual(byShard[shard].runner, [...SELF_HOSTED_RUNNER], shard);
     assert.equal(byShard[shard].self_hosted, true, shard);
-    assert.equal(byShard[shard].local_concurrency, PARALLEL_MOCKED_SHARDS.has(shard) ? 2 : 1, shard);
+    assert.equal(byShard[shard].local_concurrency, PARALLEL_MOCKED_SHARDS.has(shard) ? SELF_HOSTED_MOCKED_LOCAL_CONCURRENCY : 1, shard);
   }
+  assert.equal(SELF_HOSTED_MOCKED_LOCAL_CONCURRENCY, 4, 'self-hosted standard shards run four stacks');
 });
 
 test('tier-policy and mocked-matrix CLIs propagate CI_SELF_HOSTED_MERGE_QUEUE accurately', t => {
@@ -214,6 +223,52 @@ test('ci.yml wires merge-queue self-hosted routing, cache toggles and idempotent
   assert.match(jobs.binary, /runner: ubuntu-latest/);
   assert.match(jobs.binary, /runner: ubuntu-24\.04-arm/);
   assert.doesNotMatch(jobs.binary, /self-hosted/);
+});
+
+test('merge-queue L3 workers use the heavy self-hosted pool only with both toggles, and clear their workspace', () => {
+  // `queue` is CI_SELF_HOSTED_MERGE_QUEUE, `real` the separate opt-in CI_SELF_HOSTED_REAL_E2E.
+  const evaluate = (expression, { event, queue, real, shard = 'basic' }) => runInNewContext(expression, {
+    github: { event_name: event },
+    vars: {
+      ...(queue === undefined ? {} : { CI_SELF_HOSTED_MERGE_QUEUE: queue }),
+      ...(real === undefined ? {} : { CI_SELF_HOSTED_REAL_E2E: real }),
+    },
+    matrix: { shard },
+    fromJSON: JSON.parse,
+  }, { timeout: 100 });
+  const hostedCases = [
+    { event: 'merge_group', queue: 'true' }, { event: 'merge_group', queue: 'true', real: 'false' },
+    { event: 'merge_group', queue: 'true', real: 'TRUE' }, { event: 'merge_group', real: 'true' },
+    { event: 'merge_group', queue: 'false', real: 'true' }, { event: 'merge_group', queue: '', real: '' },
+    ...['schedule', 'workflow_dispatch', 'push'].map(event => ({ event, queue: 'true', real: 'true' })),
+  ];
+  const both = { event: 'merge_group', queue: 'true', real: 'true' };
+  for (const name of ['real-e2e', 'desktop-real']) {
+    const block = realJobs[name];
+    const runsOn = block.match(/^    runs-on: \$\{\{ (.+) \}\}$/m)[1];
+    const selfHosted = block.match(/^      CI_SELF_HOSTED: \$\{\{ (.+) \}\}$/m)[1];
+    assert.deepEqual(evaluate(runsOn, both), [...SELF_HOSTED_RUNNER], name);
+    assert.equal(evaluate(selfHosted, both), true, name);
+    for (const routing of hostedCases) {
+      assert.equal(evaluate(runsOn, routing), 'ubuntu-latest', `${name} ${JSON.stringify(routing)}`);
+      assert.equal(evaluate(selfHosted, routing), false, `${name} ${JSON.stringify(routing)}`);
+    }
+    assert.doesNotMatch(block, /sciencediscovery-light/, `${name} keeps credentials off the light slots`);
+    assert.match(block, /cache: \$\{\{ env\.CI_SELF_HOSTED != 'true' && 'pnpm' \|\| '' \}\}/, name);
+    assert.match(block, /if ! bwrap --unshare-user --ro-bind \/ \/ --dev \/dev true 2>\/dev\/null; then/, name);
+    // Workspace cleanup is the last step, after every upload, and runs even on failure.
+    const steps = block.split('\n      - ');
+    assert.match(steps.at(-1), /^name: Remove credentialed state from the self-hosted workspace\n\s+if: \$\{\{ always\(\) && env\.CI_SELF_HOSTED == 'true' \}\}\n\s+run: rm -rf /, name);
+  }
+  // Long research shards stay on GitHub-hosted runners even in the merge queue.
+  const workerRunsOn = realJobs['real-e2e'].match(/^    runs-on: \$\{\{ (.+) \}\}$/m)[1];
+  assert.equal(evaluate(workerRunsOn, { ...both, shard: 'research-1' }), 'ubuntu-latest');
+  assert.match(realJobs['real-e2e'], /enable-cache: \$\{\{ env\.CI_SELF_HOSTED != 'true' \}\}/);
+  assert.match(realJobs['real-e2e'], /name: Use local JiuwenSwarm cache\n\s+if: \$\{\{ env\.CI_SELF_HOSTED == 'true' \}\}[\s\S]*?run: bash \.ci\/use-local-swarm-cache\.sh/);
+  assert.match(realJobs['real-e2e'], /run: rm -rf \.ci-runtime \.ci-results \.tmp$/m);
+  assert.match(realJobs['desktop-real'], /playwright install chromium\n\s+else\n\s+\.e2e\/node_modules\/\.bin\/playwright install --with-deps chromium/);
+  // Planning and accounting stay credential-free on the light slots.
+  for (const name of ['real-plan', 'real-report']) assert.match(realJobs[name], /sciencediscovery-light/, name);
 });
 
 test('sharedCacheEnv falls back to workspace caches when unset and honors container cache env vars', () => {
@@ -365,7 +420,8 @@ test('mockedExecutionLanes balances standard shards across 2 isolated lanes with
   assert.equal(mockedLocalConcurrency(undefined), 1);
   assert.equal(mockedLocalConcurrency('1'), 1);
   assert.equal(mockedLocalConcurrency('2'), 2);
-  for (const invalid of ['0', '-1', '3', 'abc']) {
+  assert.equal(mockedLocalConcurrency('4'), 4);
+  for (const invalid of ['0', '-1', '5', '2.5', 'abc']) {
     assert.throws(() => mockedLocalConcurrency(invalid), /CI_E2E_LOCAL_CONCURRENCY/);
   }
 
@@ -464,6 +520,63 @@ test('mockedExecutionLanes balances standard shards across 2 isolated lanes with
     execution: { backend: 'jiuwenswarm' },
   });
   assert.equal(mockedExecutionLanes(researchPlan, 2).length, 1);
+});
+
+test('mockedExecutionLanes spreads standard shards over 4 self-hosted lanes and keeps the fresh and checks contracts', () => {
+  const makeEntry = (id, source, extra = []) => ({
+    id,
+    source,
+    sourceHash: 'a'.repeat(64),
+    runner: 'playwright',
+    tags: ['category:e2e', 'os:linux', 'arch:amd64', 'model:mock', ...extra],
+  });
+  const options = { revision: 'candidate', profile: 'merge', targets: [{ os: 'linux', arch: 'amd64' }], execution: { backend: 'jiuwenswarm' } };
+  const files = count => Array.from({ length: count }, (_, i) => `test/g${i + 1}.spec.ts`);
+
+  const configPlan = createPlan([
+    makeEntry('fresh1', 'test/fresh.spec.ts', ['isolation:fresh']),
+    ...files(8).flatMap((source, i) => [makeEntry(`g${i}a`, source, ['isolation:global']), makeEntry(`g${i}b`, source, ['isolation:global'])]),
+  ], options);
+  const configLanes = mockedExecutionLanes(configPlan, 4);
+  assert.equal(configLanes.length, 4);
+  assert.deepEqual(configLanes.map(lane => lane.map(b => b.key)), [
+    ['mocked-standard-config-global'],
+    ['mocked-standard-config-fresh', 'mocked-standard-config-global-2'],
+    ['mocked-standard-config-global-3'],
+    ['mocked-standard-config-global-4'],
+  ]);
+  // Only lane 0 runs the JiuwenSwarm checks; the fresh batch is still first on its own stack.
+  assert.deepEqual(configLanes[0][0].checks, swarmChecks);
+  for (const batch of configLanes.flat().slice(1)) assert.deepEqual(batch.checks, [], batch.key);
+  assert.ok(configLanes[1][0].entries.every(e => e.tags.includes('isolation:fresh')));
+  const owner = new Map();
+  for (const batch of configLanes.flat().filter(b => b.key !== 'mocked-standard-config-fresh')) {
+    for (const entry of batch.entries) {
+      assert.ok(!owner.has(entry.source) || owner.get(entry.source) === batch.key, `split global spec: ${entry.source}`);
+      owner.set(entry.source, batch.key);
+    }
+  }
+  assert.deepEqual(configLanes.flat().flatMap(b => b.entries.map(e => e.key)).sort(), configPlan.entries.map(e => e.key).sort());
+
+  const journeysPlan = createPlan(
+    files(6).flatMap((source, i) => [makeEntry(`j${i}a`, source, ['isolation:session']), makeEntry(`j${i}b`, source, ['isolation:session'])]),
+    options,
+  );
+  const journeyLanes = mockedExecutionLanes(journeysPlan, 4);
+  assert.deepEqual(journeyLanes.map(lane => lane.map(b => b.key)), [
+    ['mocked-standard-journeys'],
+    ['mocked-standard-journeys-2'],
+    ['mocked-standard-journeys-3'],
+    ['mocked-standard-journeys-4'],
+  ]);
+  assert.deepEqual(journeyLanes.flat().flatMap(b => b.entries.map(e => e.key)).sort(), journeysPlan.entries.map(e => e.key).sort());
+
+  // Four slots still get disjoint port blocks.
+  const ports = [0, 1, 2, 3].flatMap(slot => {
+    const env = mockedSlotEnvironment(slot);
+    return [env.SCIENCE_AGENT_PORT, Number(env.SCIENCE_AGENT_PORT) + 5, env.SCIENCE_AGENT_LEGACY_PORT, env.SCIENCE_AGENT_RUNNER_PORT, env.SCIENCE_AGENT_MEMORY_GRAPH_PORT, env.E2E_DESKTOP_PORT].map(Number);
+  });
+  assert.equal(new Set(ports).size, ports.length);
 });
 
 test('mockedSlotEnvironment assigns disjoint port blocks and reconcileMocked audits sub-lane checks', t => {

@@ -428,7 +428,7 @@ export async function main(args=process.argv.slice(2)) {
       // as the CI matrix. The standard-config job also has separate fresh and
       // global execution batches because Playwright owns file collection order;
       // a dedicated first stack is the enforceable pristine-library boundary.
-      // When CI_E2E_LOCAL_CONCURRENCY=2 is set (standard-config/standard-journeys),
+      // When CI_E2E_LOCAL_CONCURRENCY is 2 or more (standard-config/standard-journeys),
       // independent spec-file subsets run on disjoint local stacks in parallel.
       const localConcurrency=mockedLocalConcurrency(process.env.CI_E2E_LOCAL_CONCURRENCY??'1');
       lanes.push(...mockedExecutionLanes(plan,localConcurrency));

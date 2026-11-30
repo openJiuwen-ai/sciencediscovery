@@ -221,15 +221,18 @@ jobs:
 
   # A fixed needs graph cannot be made profile-dependent with an if expression.
   # Keep the entry points separate and the actual real suite in one workflow.
+  # L3 starts once L1 passes and runs alongside UT/ST/L2 rather than after them:
+  # waiting for the slowest mocked shard put the real suite on the queue's
+  # critical path. merge-gate still requires every one of those jobs, and it
+  # reconciles the mocked artifacts itself, so a candidate cannot merge without
+  # them. A candidate whose L2 fails therefore still spends its L3 model calls.
   real-merge:
     name: L3 real E2E
-    needs: [policy, l1, ut, st, e2e-plan, e2e, desktop-mocked]
+    needs: [policy, l1]
     if: >-
       ${{ !cancelled() && needs.policy.outputs.docs_only != 'true' && github.event_name != 'pull_request' &&
           needs.policy.outputs.profile == 'merge' && needs.policy.result == 'success' &&
-          needs.l1.result == 'success' && needs.ut.result == 'success' && needs.st.result == 'success' &&
-          needs.e2e-plan.result == 'success' && needs.e2e.result == 'success' &&
-          needs.desktop-mocked.result == 'success' }}
+          needs.l1.result == 'success' }}
     uses: ./.github/workflows/real-e2e.yml
     secrets: inherit
     with:

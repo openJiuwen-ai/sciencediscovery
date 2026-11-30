@@ -143,7 +143,9 @@ The recorded host memory is capacity, not measured peak usage.
 The mocked matrix is frozen from the same `e2e` slice, with up to five
 independent jobs (`max-parallel: 5`, `fail-fast: false`). In CI, the two long
 standard shards (`standard-config` and `standard-journeys`) set
-`CI_E2E_LOCAL_CONCURRENCY=2` so each job runs two fully isolated local stacks
+`CI_E2E_LOCAL_CONCURRENCY=2` on GitHub-hosted runners, and `4` when the merge
+queue routes them to self-hosted runners (which are not limited to 4 vCPU),
+so each job runs two or four fully isolated local stacks
 (disjoint loopback ports, runtime directories, `JIUWENSWARM_HOME` roots, and
 Vite cache directories, each keeping Playwright `workers: 1` and serializing
 JiuwenSwarm port allocation via `CI_E2E_SWARM_START_LOCK`) in parallel without
@@ -192,11 +194,15 @@ plan, requires exactly one PASS for every identity and verifies all nine
 supplemental checks, including their order (`skills` before `skill-switch`).
 Missing artifacts, changed identities/backends, skips or failed drivers fail
 the gate. The reusable `real-e2e.yml` owns real planning, workers and accounting.
-Its L3 (`merge`) caller waits for L1/L2 to succeed, then `real-plan` makes the
-same mocked-artifact check before paid calls. Its L4/L5 (`daily`/`release`)
+Its L3 (`merge`) caller waits only for `policy` and L1, then runs beside UT, ST,
+mocked E2E and Desktop instead of after them, because waiting for the slowest
+mocked shard put the real suite on the merge queue's critical path. `merge-gate`
+still requires every one of those jobs and reconciles the mocked artifacts
+itself, so nothing merges without them; the cost is that a candidate whose
+UT/ST/L2 fails still spends its L3 model calls. Its L4/L5 (`daily`/`release`)
 caller depends only on `policy`: real planning starts alongside L1, and real
-workers start as soon as their own plan is ready, without waiting for UT, ST
-or mocked E2E. They do not download or reconcile mocked results as a prerequisite.
+workers start as soon as their own plan is ready. Neither caller downloads or
+reconciles mocked results as a prerequisite for real planning.
 The two callers are mutually exclusive, so each run executes the real suite once.
 A separate credential-free `policy` job selects the profile/backend before L1,
 so a failed L1 check cannot hide the requested real suite. It also enforces one
@@ -328,9 +334,21 @@ CPython archive for ST in `/ci-cache/binary-cache`, and
 per-job `JIUWENSWARM_HOME` isolation). They also skip `sudo`: bubblewrap
 provisioning is skipped when `bwrap` already works, and the Desktop job installs
 only the pinned Chromium because the runner image already carries its system
-libraries. `pull_request` (including forks), `workflow_dispatch`, `schedule`,
-`push`, credentialed real E2E jobs and distribution jobs (binaries, Docker,
-Windows and macOS installers) always stay on GitHub-hosted runners. Clearing or
+libraries. A second, separate opt-in variable, `CI_SELF_HOSTED_REAL_E2E`
+(default unset / off), additionally routes the credentialed merge-queue L3
+workers, `Real E2E (basic)` and `L3 Desktop real smoke`, to that heavy pool
+when both variables are `true`, with the same cache and no-sudo adaptations and
+the local JiuwenSwarm cache; it can be cleared on its own to move only them back
+to GitHub-hosted runners. They still take their
+credentials from the `nightly-research` Environment; because these runners keep
+their workspace between jobs, each of them removes what it wrote there
+(`.ci-runtime`, `.ci-results`, `.ci-desktop-real`, `.tmp`) after uploading its
+evidence, and the runner's job-completed hook clears `RUNNER_TEMP` and `/tmp`.
+Real planning and accounting, which hold no credentials, stay on the light
+slots; no credentialed job targets them. `pull_request` (including forks),
+`workflow_dispatch`, `schedule`, `push`, the long real research shards and
+distribution jobs (binaries, Docker, Windows and macOS installers) always stay
+on GitHub-hosted runners. Clearing or
 changing `CI_SELF_HOSTED_MERGE_QUEUE` returns newly created merge-queue runs to
 `ubuntu-latest`.
 
