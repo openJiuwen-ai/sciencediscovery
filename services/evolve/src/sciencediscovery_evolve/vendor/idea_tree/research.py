@@ -740,6 +740,11 @@ class IdeaTreeEngine:
 
     async def run(self):
         s = self.state
+        # A run that finds nothing to do (round budget already spent and no pending
+        # batch) performs no stage, so the only reason it can report is the one it came
+        # in with. Capture it before the run clears the field: `start()` keeps that
+        # reason on purpose, and this is the last point that can read it (#1617).
+        previous_reason = s.get('reason')
         s.update(status='running', reason=None)
         self.save()
         try:
@@ -857,7 +862,15 @@ class IdeaTreeEngine:
                     self.save()
                 s['batch'] = []
                 self.save()
-            s.update(status='completed', phase='complete', reason=s['reason'] or 'Exploration round limit reached')
+            if any(n['kind'] == 'candidate' for n in s['nodes']):
+                s.update(status='completed', phase='complete', reason=s['reason'] or 'Exploration round limit reached')
+            else:
+                # A tree with no candidate is not a success (#1617). This branch is how
+                # a resume of an already-spent round budget used to report `completed`
+                # without running a stage or producing a hypothesis: keep the failure
+                # the research came in with instead of inventing a completion.
+                s.update(status='interrupted',
+                         reason=s['reason'] or previous_reason or 'No candidate was produced; start a new research')
         except Interrupted:
             s.update(status='ended' if self.stop_action == 'end' else 'paused', reason='Ended by user' if self.stop_action == 'end' else 'Paused by user')
         except BudgetReached as error:

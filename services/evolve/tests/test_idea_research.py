@@ -652,6 +652,41 @@ class ResearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.state['tokens'], 30)
         self.assertEqual(len(self.state['nodes']), 1)
 
+    async def test_an_exhausted_resume_keeps_the_failure_and_invents_no_work(self):
+        # #1617: three empty ideate rounds settle `interrupted` with the model error,
+        # because a run that never produced a candidate may not finish empty. Continuing
+        # that document used to run no stage at all (round budget spent, no pending
+        # batch) and still write `completed` with only ROOT, so the user saw a success
+        # chip with no hypothesis and no action left.
+        from unittest.mock import patch
+        from sciencediscovery_evolve.vendor.idea_tree import research_service as service
+        self.state['settings'].update(maxRounds=3, candidatesPerRound=1, maxSearchRounds=6)
+        async def empty(role, payload):
+            self.calls.append((role, payload))
+            return None, 19710
+        await IdeaTreeEngine(self.state, self.store, {}, empty).run()
+        self.assertEqual(self.state['status'], 'interrupted')
+        self.assertEqual(self.state['round'], 3)
+        self.assertEqual(self.state['tokens'], 6 * 19710)
+        self.assertEqual([n['kind'] for n in self.state['nodes']], ['direction'])
+        failure = self.state['reason']
+        self.assertIn('empty or truncated', failure)
+        calls, activities = len(self.calls), len(self.state['activities'])
+        # Resume through the service so `start()`'s own state write is covered too.
+        resumed = self.store.read('p', 's', 'research-test')
+        with patch.object(service, '_store', self.store), patch.object(service, '_running', {}):
+            service.start(resumed, dict(url='http://localhost', token='local'))
+            await service._running[resumed['id']][1]
+        settled = self.store.read('p', 's', 'research-test')
+        # The no-op resume must not call the model, record an activity or spend tokens.
+        self.assertEqual(len(self.calls), calls)
+        self.assertEqual(len(settled['activities']), activities)
+        self.assertEqual(settled['tokens'], 6 * 19710)
+        self.assertEqual([n['id'] for n in settled['nodes']], ['ROOT'])
+        self.assertEqual(settled['status'], 'interrupted')
+        self.assertEqual(settled['reason'], failure)
+        self.assertNotEqual(settled['phase'], 'complete')
+
     async def test_invalid_parent_does_not_save_partial_batch(self):
         self.state['settings']['candidatesPerRound'] = 2
         async def invalid(role, payload):
@@ -1181,6 +1216,47 @@ class ResearchTests(unittest.IsolatedAsyncioTestCase):
                 answer = await service.command(service.Command(projectId='p', sessionId='s', researchId='research-test', operation=operation))
                 self.assertEqual(answer['research']['status'], 'budget_exhausted')
             self.assertEqual(service.state_for('p', 's', 'research-test')['status'], 'budget_exhausted')
+
+    async def test_service_refuses_to_continue_a_research_that_spent_its_rounds(self):
+        # #1617: a resume with round >= maxRounds and an empty batch has nothing to run.
+        # The engine keeps such a research `interrupted`; the lifecycle must refuse the
+        # action with a readable 409 instead of reporting a no-op run as running and then
+        # completed. The persisted failure reason is left untouched.
+        from unittest.mock import patch
+        from sciencediscovery_evolve.vendor.idea_tree import research_service as service
+        from fastapi import HTTPException
+        failure = 'ideate: invalid model result after one correction: empty or truncated model output; stage cannot continue'
+        self.state.update(status='interrupted', round=self.state['settings']['maxRounds'], batch=[], reason=failure)
+        self.store.save(self.state)
+        with patch.object(service, '_store', self.store), patch.object(service, '_running', {}), \
+                patch.object(service, 'start', side_effect=AssertionError('must not start')):
+            continuation = service.Command(projectId='p', sessionId='s', researchId='research-test', operation='continue',
+                                           llm=dict(url='http://localhost', token='local'))
+            with self.assertRaises(HTTPException) as conflict:
+                await service.command(continuation)
+            self.assertEqual(conflict.exception.status_code, 409)
+            self.assertIn('round budget', conflict.exception.detail)
+            self.assertIn('start a new research', conflict.exception.detail)
+        settled = self.store.read('p', 's', 'research-test')
+        self.assertEqual(settled['status'], 'interrupted')
+        self.assertEqual(settled['reason'], failure)
+
+    async def test_service_still_continues_a_research_with_work_left(self):
+        # Control for #1617: only an exhausted resume is refused. A research with rounds
+        # left, or with a pending batch at the round limit, still starts as before.
+        from unittest.mock import patch
+        from sciencediscovery_evolve.vendor.idea_tree import research_service as service
+        cases = [dict(round=0, batch=[]), dict(round=self.state['settings']['maxRounds'], batch=['1'])]
+        self.store.save(self.state)
+        with patch.object(service, '_store', self.store), patch.object(service, '_running', {}):
+            for changes in cases:
+                saved = self.store.read('p', 's', 'research-test')
+                saved.update(status='interrupted', reason='temporary outage', **changes)
+                self.store.save(saved)
+                with patch.object(service, 'start') as start:
+                    await service.command(service.Command(projectId='p', sessionId='s', researchId='research-test',
+                                                          operation='continue', llm=dict(url='http://localhost', token='local')))
+                    start.assert_called_once()
 
     async def test_parallel_assessments_publish_independent_progress(self):
         started = asyncio.Event()
