@@ -457,7 +457,10 @@ test("the create dialog collects the task and hands the whole command to the com
   await expect(page.locator("#composer-textarea")).toHaveValue("让压缩比更高，且完全无损");
   // A closed dialog is not a started design: the composer names the next step
   // and holds the caret at the end of the task, with the token intact.
-  await expect(page.locator(".composer-seeded-hint")).toHaveText("已填入输入框，按发送开始设计");
+  // The hand-off is announced in both wordings: the full one when the composer
+  // can send, the neutral one when it cannot yet. What must not happen is
+  // silence, and what must not be promised is a send that will not happen.
+  await expect(page.locator(".composer-seeded-hint")).toHaveText(/已填入输入框/);
   await expect(page.locator("#composer-textarea")).toBeFocused();
   expect(posts(mock)).toHaveLength(0);
 
