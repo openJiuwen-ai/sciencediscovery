@@ -822,58 +822,68 @@ test.describe("MCP 服务器", () => {
 
 
 test.describe("a row's explanation opens where it can be read", () => {
-  test("a mark at the bottom of the pane opens a tooltip that stays readable", async ({ page }) => {
-    // #1646 review F1: the text opened 6px below the mark, so a mark on the last
-    // visible row of a long page put the text entirely outside the pane's
-    // clipped area — pressing it showed nothing. This drives that state: a short
-    // viewport, the pane scrolled to its end, then the last mark, and it asserts
-    // the tooltip's rectangle lies inside the pane's, which is the property the
-    // review measured (a clipped box still counts as "visible" to a locator).
+  test("a mark at the bottom of the pane flips its text above the mark", async ({ page }) => {
+    // #1646 review F1/F3: at 1280x720 the 超时 pane is not scrollable and its
+    // last mark still has room below, so the flip branch was never executed.
+    // At 1280x520 it is: the lowest mark (执行超时) opens its text above itself.
     await page.addInitScript(([key, value]) => localStorage.setItem(key, value), [LOCALE_STORAGE_KEY, "zh-CN"]);
     await installMockApi(page, { models: MODELS });
-    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.setViewportSize({ width: 1280, height: 520 });
     const dialog = await openSettings(page, "超时");
-    const pane = dialog.locator(".settings-group-detail");
-    await expect(pane).toBeVisible();
-    await pane.evaluate((element) => { element.scrollTop = element.scrollHeight; });
 
     const marks = dialog.locator(".row-hint-affordance");
     const count = await marks.count();
     expect(count, "the page carries hinted rows").toBeGreaterThan(0);
-
     const last = marks.nth(count - 1);
+    const markBox = await last.boundingBox();
+    if (markBox === null) throw new Error("the mark has no box");
+
     await last.hover();
     const tip = dialog.getByRole("tooltip");
     await expect(tip).toHaveCount(1);
-    const tipBox = await tip.boundingBox();
-    const paneBox = await pane.boundingBox();
-    if (tipBox === null || paneBox === null) throw new Error("expected boxes for the tooltip and the pane");
-    expect(tipBox.y, "the tooltip starts inside the pane").toBeGreaterThanOrEqual(paneBox.y);
-    expect(tipBox.y + tipBox.height, "the tooltip ends inside the pane").toBeLessThanOrEqual(paneBox.y + paneBox.height + 1);
-  });
-
-  test("the text can be entered with the pointer, and Escape closes it without closing the pane", async ({ page }) => {
-    // #1646 review F2: hover content has to be hoverable and dismissable
-    // (WCAG 2.2 SC 1.4.13). It used to close the moment the pointer left the
-    // 15x15 mark, and Escape only worked when the mark itself had focus.
-    await page.addInitScript(([key, value]) => localStorage.setItem(key, value), [LOCALE_STORAGE_KEY, "zh-CN"]);
-    await installMockApi(page, { models: MODELS });
-    await page.setViewportSize({ width: 1280, height: 900 });
-    const dialog = await openSettings(page, "超时");
-    const mark = dialog.locator(".row-hint-affordance").first();
-    await mark.hover();
-    const tip = dialog.getByRole("tooltip");
-    await expect(tip).toHaveCount(1);
-
+    await expect(tip, "the text flipped above the mark").toHaveClass(/is-above/u);
     const tipBox = await tip.boundingBox();
     if (tipBox === null) throw new Error("the tooltip has no box");
-    await page.mouse.move(tipBox.x + tipBox.width / 2, tipBox.y + tipBox.height / 2);
-    await expect(tip, "the pointer left the mark and the text stayed").toHaveCount(1);
-    await expect(tip).toBeVisible();
+    expect(tipBox.y + tipBox.height, "the text ends above the mark").toBeLessThanOrEqual(markBox.y);
 
-    await page.keyboard.press("Escape");
-    await expect(dialog.getByRole("tooltip")).toHaveCount(0);
-    await expect(dialog, "Escape closed the settings dialog instead of the text").toBeVisible();
+    const pane = dialog.locator(".settings-group-detail");
+    const paneBox = await pane.boundingBox();
+    if (paneBox === null) throw new Error("the pane has no box");
+    expect(tipBox.y, "and it starts inside the pane").toBeGreaterThanOrEqual(paneBox.y);
+  });
+
+  test("the pointer can travel from the mark into the text, in both directions", async ({ page }) => {
+    // #1646 review F2: hover content has to be hoverable (WCAG 2.2 SC 1.4.13).
+    // A single mouse.move jumps the gap; a real pointer crosses it in steps, and
+    // that is what used to close the text.
+    await page.addInitScript(([key, value]) => localStorage.setItem(key, value), [LOCALE_STORAGE_KEY, "zh-CN"]);
+    await installMockApi(page, { models: MODELS });
+
+    async function enterText(viewport: { width: number; height: number }) {
+      await page.setViewportSize(viewport);
+      const dialog = await openSettings(page, "超时");
+      const marks = dialog.locator(".row-hint-affordance");
+      const last = marks.nth((await marks.count()) - 1);
+      await last.hover();
+      const tip = dialog.getByRole("tooltip");
+      await expect(tip).toHaveCount(1);
+      const markBox = await last.boundingBox();
+      const tipBox = await tip.boundingBox();
+      if (markBox === null || tipBox === null) throw new Error("expected boxes");
+      const from = { x: markBox.x + markBox.width / 2, y: markBox.y + markBox.height / 2 };
+      const to = { x: tipBox.x + Math.min(tipBox.width / 2, 40), y: tipBox.y + tipBox.height / 2 };
+      await page.mouse.move(from.x, from.y);
+      await page.mouse.move(to.x, to.y, { steps: 25 });
+      await expect(dialog.getByRole("tooltip"), `the pointer entered the text at ${viewport.height}px`).toHaveCount(1);
+
+      // Escape closes the text and leaves the pane open.
+      await page.keyboard.press("Escape");
+      await expect(dialog.getByRole("tooltip")).toHaveCount(0);
+      await expect(dialog, "Escape closed the settings dialog instead of the text").toBeVisible();
+    }
+
+    await enterText({ width: 1280, height: 720 }); // text below the mark
+    await enterText({ width: 1280, height: 520 }); // text flipped above the mark
   });
 });
 

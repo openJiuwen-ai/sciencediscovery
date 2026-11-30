@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 import type { Loaded } from "../../app/use-loaded.js";
 import { TEXT } from "../../text.js";
@@ -108,8 +108,8 @@ function HintAffordance({ hint, title }: { hint: string; title: string }) {
   // unless the nearest scroll container (or the window) has no room there — a
   // mark on the last visible row of a long settings page used to open its text
   // entirely outside the pane's clipped area, so pressing it showed nothing.
-  useLayoutEffect(() => {
-    if (!open) return;
+  const measure = useCallback(() => {
+    if (typeof window === "undefined") return;
     const button = mark.current;
     const tip = text.current;
     if (!button || !tip) return;
@@ -124,7 +124,22 @@ function HintAffordance({ hint, title }: { hint: string; title: string }) {
       }
     }
     setAbove(buttonBox.bottom + 6 + tipBox.height > bottom);
-  }, [open]);
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!open || typeof window === "undefined") return;
+    measure();
+    // A pane scroll or a window resize while the text is open can leave the
+    // chosen side wrong, and then it is clipped again. Re-measure instead of
+    // opening once and trusting the first frame.
+    const onScrollOrResize = () => measure();
+    window.addEventListener("resize", onScrollOrResize);
+    window.addEventListener("scroll", onScrollOrResize, true);
+    return () => {
+      window.removeEventListener("resize", onScrollOrResize);
+      window.removeEventListener("scroll", onScrollOrResize, true);
+    };
+  }, [open, measure]);
 
   // Escape closes the text wherever the focus is. Bound to the mark it only
   // worked after a keyboard open: with the text opened by hover, Escape reached
