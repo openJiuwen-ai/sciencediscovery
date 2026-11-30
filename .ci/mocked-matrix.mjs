@@ -3,7 +3,12 @@
 import { appendFileSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { validatePlan } from '../test/support/tagged/plan.mjs';
-import { mockedShards, PARALLEL_MOCKED_SHARDS } from '../test/support/tagged/execution.mjs';
+import {
+  HOSTED_MOCKED_LOCAL_CONCURRENCY,
+  mockedShards,
+  PARALLEL_MOCKED_SHARDS,
+  SELF_HOSTED_MOCKED_LOCAL_CONCURRENCY,
+} from '../test/support/tagged/execution.mjs';
 import { SELF_HOSTED_RUNNER } from './tier-policy.mjs';
 
 // Every mocked shard runs on the self-hosted pool once merge-queue routing is on. The
@@ -24,7 +29,11 @@ export function buildMockedMatrix(plan, { selfHostedMergeQueue = false } = {}) {
       shard: name,
       runner: selfHosted ? [...SELF_HOSTED_RUNNER] : 'ubuntu-latest',
       self_hosted: selfHosted,
-      local_concurrency: PARALLEL_MOCKED_SHARDS.has(name) ? 2 : 1,
+      // The two long standard shards set the merge-queue critical path, so a
+      // self-hosted runner gives each of them four isolated local stacks.
+      local_concurrency: PARALLEL_MOCKED_SHARDS.has(name)
+        ? (selfHosted ? SELF_HOSTED_MOCKED_LOCAL_CONCURRENCY : HOSTED_MOCKED_LOCAL_CONCURRENCY)
+        : 1,
     };
   });
   // One worker per isolated mocked stack. The ceiling guards against a plan that

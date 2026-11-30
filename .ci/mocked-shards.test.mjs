@@ -187,7 +187,7 @@ test('supplemental checks must run once, in order, on their designated stack', t
   }
 });
 
-test('workflow freezes before dispatch and reconciles before L3 paid calls and the merge gate', () => {
+test('workflow freezes before dispatch and the merge gate reconciles every mocked shard', () => {
   const workflow = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
   const job = name => workflow.split(`  ${name}:\n`)[1].split(/\n  [a-z][a-z-]*:\n/)[0];
   assert.match(job('e2e'), /needs: \[policy, l1, e2e-plan\]/);
@@ -199,9 +199,9 @@ test('workflow freezes before dispatch and reconciles before L3 paid calls and t
   // the same batch key the run writes under.
   const checkKey = mockedBatches(plan()).find(batch => batch.checks.length).key;
   assert.ok(job('e2e').includes(`checks=.ci-results/${checkKey}/e2e/jiuwenswarm-checks.log`));
+  assert.match(job('merge-gate'), /path: \.ci-mocked-results\n/);
+  assert.match(job('merge-gate'), /node \.ci\/mocked-report.mjs \.ci-mocked-plan\/plan.json \.ci-mocked-results/);
+  // L3 runs beside L2, so the real suite no longer reconciles mocked shards itself.
   const real = readFileSync(new URL('../.github/workflows/real-e2e.yml', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
-  for (const block of [real, job('merge-gate')]) {
-    assert.match(block, /path: \.ci-mocked-results\n/);
-    assert.match(block, /node \.ci\/mocked-report.mjs \.ci-mocked-plan\/plan.json \.ci-mocked-results/);
-  }
+  assert.doesNotMatch(real, /\.ci-mocked-results|mocked-report\.mjs/);
 });

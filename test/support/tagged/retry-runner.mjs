@@ -33,8 +33,8 @@ export function batchLaunchEnvironment({ fixture = 'standard', checks, scientifi
 // (test/journey-real-request.spec.ts) report BLOCKED without one. Every other
 // stack would download micromamba and roughly 330 MB of conda packages it
 // never uses. Deciding from the batch contents rather than its key matters
-// under CI_E2E_LOCAL_CONCURRENCY=2: that split can put J3 in either
-// mocked-standard-config-global or its -2 sibling.
+// under CI_E2E_LOCAL_CONCURRENCY > 1: that split can put J3 in
+// mocked-standard-config-global or any of its -2, -3, -4 siblings.
 const MANAGED_ENVIRONMENT_SOURCES = new Set([
   'test/journey-prepare-environment.spec.ts',
   'test/journey-real-request.spec.ts',
