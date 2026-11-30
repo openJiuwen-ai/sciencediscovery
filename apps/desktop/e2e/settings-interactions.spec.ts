@@ -845,7 +845,7 @@ test.describe("a row's explanation opens where it can be read", () => {
     await page.addInitScript(([key, value]) => localStorage.setItem(key, value), [LOCALE_STORAGE_KEY, "zh-CN"]);
     await installMockApi(page, { models: MODELS });
     await page.setViewportSize({ width: 1280, height: 900 });
-    const dialog = await openSettings(page, "智能", "研究思路树");
+    const dialog = await openSettings(page, "研究思路树");
     const pane = dialog.locator(".settings-group-detail");
     await expect(pane).toBeVisible();
 
