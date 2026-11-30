@@ -817,6 +817,10 @@ function RunProgressNote({ run }: { run: RunStreamState }) {
   // tool is silent. Suppress the note until then; a silent tool after a stale
   // reopen has no pre-warning, and the server timeout notice covers it.
   if (hasRunningSubagent(run)) return null;
+  // An approval wait pauses the same deadline and leaves the status `running`;
+  // the card is the whole state until the user answers. Calling that quiet
+  // stretch overdue would contradict a card that is still actionable.
+  if (pendingPermissions(run.permissions).length > 0) return null;
   if (hasRunningTool(run) && run.lastProgressWasLive !== true) return null;
   const since = Math.max(0, now - run.lastProgressAt);
   const budget = run.idleTimeoutMs !== undefined && run.idleTimeoutMs > 0
@@ -1036,6 +1040,7 @@ export const AssistantTurns = memo(function AssistantTurns({
           {fold ? (
             <details
               className="msg-collapse run-fold"
+              data-progress-at={run.lastProgressAt}
               data-progress-live={run.lastProgressWasLive === true ? "true" : undefined}
             >
               <summary>

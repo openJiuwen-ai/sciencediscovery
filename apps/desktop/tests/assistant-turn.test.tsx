@@ -638,6 +638,66 @@ describe("a long live turn shows the real stage and its real budget (#1630)", ()
     assert.match(tool, /正在运行 run_shell/u);
   });
 
+  it("suppresses the budget while a permission request is pending and restores it after the answer", () => {
+    // The server pauses the run's idle deadline around waitForDecision; the run
+    // stays `running` and permission.required stamps the clock when the card
+    // appears. An overdue claim above a still-actionable approval card would be
+    // false, so the note waits for the answer just like it waits for a child.
+    const permission = {
+      request: {
+        action: "shell" as const,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        id: "perm-1",
+        resource: "shell:ls",
+        state: "pending" as const,
+        summary: "PERMISSION-SUMMARY",
+      },
+    };
+    const stale = {
+      idleTimeoutMs: 240_000,
+      lastProgressAt: Date.now() - 300_000,
+      permissions: [permission],
+      phaseTurn: 5,
+      status: "running" as const,
+      turns: [turn({ thinking: "waiting for the answer", turn: 1 })],
+    };
+
+    const overdue = render(stale);
+    assert.doesNotMatch(overdue, /run-progress-note/u);
+    assert.match(overdue, /PERMISSION-SUMMARY/u);
+    // Suppressing the budget note must not hide what the run is doing: the
+    // stage line and the thinking fold stay above and below the approval card.
+    assert.match(overdue, /第 5 轮/u);
+    assert.match(overdue, /waiting for the answer/u);
+
+    const within = render({ ...stale, lastProgressAt: Date.now() - 45_000 });
+    assert.doesNotMatch(within, /run-progress-note/u);
+    assert.match(within, /PERMISSION-SUMMARY/u);
+
+    // permission.resolved removes the pause, so the parent budget is the right
+    // bound again: 300 s is overdue and 45 s is only slow.
+    const answered = {
+      ...stale,
+      permissions: [{
+        request: {
+          ...permission.request,
+          decidedAt: "2026-01-01T00:01:00.000Z",
+          decision: "allowed" as const,
+          state: "allowed" as const,
+        },
+      }],
+    };
+    const resolvedOverdue = render(answered);
+    assert.match(resolvedOverdue, /data-overdue="true"/u);
+    assert.match(resolvedOverdue, /第 5 轮/u);
+    assert.match(resolvedOverdue, /waiting for the answer/u);
+
+    const resolvedSlow = render({ ...answered, lastProgressAt: Date.now() - 45_000 });
+    assert.match(resolvedSlow, /run-progress-note/u);
+    assert.doesNotMatch(resolvedSlow, /data-overdue/u);
+    assert.match(resolvedSlow, /已 45 秒没有新进展/u);
+  });
+
   it("hides the parent budget while a child runs, and restores it after the child completes", () => {
     // A child pauses the parent idle deadline and its substream progress is not
     // replayed, so a running delegation must not be called overdue. Once the
