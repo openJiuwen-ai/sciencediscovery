@@ -335,7 +335,11 @@ test("every artifact-producing source downloads bytes under its own MCP server p
       store.resolveProxy(store.mcpProxyPolicy(manifest.transport.mcpServerId)),
       sourceUrl,
     );
-    assert.ok(expected, `${manifest.id}: the test policy must resolve to a real proxy`);
+    // A source on this machine is reached directly whatever its server's policy
+    // says: the shared resolver never sends a loopback target through a proxy.
+    if (host === "127.0.0.1") assert.equal(expected, undefined, `${manifest.id}: a loopback download must not be proxied`);
+    else assert.ok(expected, `${manifest.id}: the test policy must resolve to a real proxy`);
+    assert.ok(dispatchers.has(sourceUrl), `${manifest.id} did not fetch its artifact`);
     assert.equal(
       dispatchers.get(sourceUrl),
       expected,
