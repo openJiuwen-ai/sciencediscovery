@@ -161,7 +161,7 @@ test("MCP source API exposes only native MCP sources", async (context) => {
   }>;
   assert.deepEqual(sources.map((source) => source.manifest.id).sort(), [
     "arxiv", "biorxiv", "chembl", "clinvar", "ensembl", "europe-pmc",
-    "geo", "llm-wiki", "medrxiv", "pdb", "pubmed", "reactome", "uniprot",
+    "geo", "llm-wiki", "medrxiv", "pdb", "pubmed", "reactome", "stevin", "uniprot",
   ]);
   assert.equal(sources.find((source) => source.manifest.id === "uniprot")?.status.status, "ready");
   assert.equal(sources.find((source) => source.manifest.id === "llm-wiki")?.status.status, "misconfigured");

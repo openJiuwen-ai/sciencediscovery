@@ -80,6 +80,12 @@ export const TOOL_GRAPH_REGISTRY: Record<string, ToolGraphSpec> = {
   // path as snippet-only pages, the difference is the extra contentHash.
   "mcp__llm-wiki__get_page": { type: "search", product: "web_page" },
   "mcp__llm-wiki__get_pages": { type: "search", product: "web_page" },
+  // ── MCP Stevin 源 ──
+  // A row of a Stevin page is a record the Agent cites in declare_claim; a
+  // proved row is the evidence its Lean kernel accepted. Only the two reading
+  // tools are listed: a row a tool has just written is not yet evidence.
+  "mcp__stevin__page_read": { type: "search", product: "db_record" },
+  "mcp__stevin__row_read": { type: "search", product: "db_record" },
   // ── MCP 数据库源 ──
   "mcp__uniprot__search": { type: "search", product: "db_record" },
   "mcp__pdb__search_structures": { type: "search", product: "db_record" },
