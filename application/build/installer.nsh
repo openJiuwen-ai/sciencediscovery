@@ -675,6 +675,19 @@ FunctionEnd
       ; agree. customInstall's $9 log writer holds no path expectation, but
       ; the restore line keeps the .nsi's later File instructions in the
       ; install dir as the extraction expects.
+      ;
+      ; --- [W35-FINAL] Thesis overturned by the 18th-package field control --
+      ; r17 (probe broken, never ran) vs r18 (probe fixed, ran) measured the
+      ; SAME backend chain (15.7s vs 15.6s) — the warmup changes nothing.
+      ; Why: extraction ITSELF warms the tree (write-through cache), so at
+      ; install time the probe reads 730MB in 1.8s (pure cache hit, 11075
+      ; chunks), and a delayed first launch finds the cache evicted again —
+      ; the probe helps in NO window. The ~5s api spawn→listen dark segment
+      ; persists even cache-hot, so it was never file IO to begin with
+      ; (W36 candidate: profile api pre-listen CPU/init, not import IO).
+      ; KEPT anyway: harmless (1.8s background, fail-open, never touches the
+      ; pipe), shape-locked by contract tests; remove in a cleanup pass if
+      ; desired — see design/W35 §八 for the full record.
       SetOutPath "$PLUGINSDIR"
       File "${BUILD_RESOURCES_DIR}\extra\install_file_warmup.ps1"
       SetOutPath "$INSTDIR"
