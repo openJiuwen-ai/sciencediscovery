@@ -87,6 +87,22 @@ export interface PermissionEntry {
 }
 
 /**
+ * A sandbox network authorization Full access auto-approved for one execution.
+ *
+ * No card was shown, so without this record the transcript would never say
+ * which hosts one execution could reach. It is keyed by the authorization id,
+ * so the live event and its replay keep one line.
+ */
+export interface AutoAuthorizedNetwork {
+  agentId: string;
+  authorizationId: string;
+  executionId: string;
+  hosts: string[];
+  purpose: string;
+  runnerId: string;
+}
+
+/**
  * The live half of the transcript, rebuilt from the event stream.
  *
  * It is deliberately separate from the persisted `ChatMessage[]`: only the
@@ -143,6 +159,8 @@ export interface RunStreamState {
   /** Largest replay cursor seen, for `?after=` on a reconnect. */
   lastSequence?: number;
   modelName?: string;
+  /** Every sandbox network grant Full access auto-approved, oldest first. */
+  autoAuthorizedNetworks: AutoAuthorizedNetwork[];
   /** Every authorization request this run raised, oldest first. */
   permissions: PermissionEntry[];
   /**
@@ -179,6 +197,7 @@ export interface RunStreamState {
 
 export function emptyRunStream(): RunStreamState {
   return {
+    autoAuthorizedNetworks: [],
     continuedTurns: 0,
     droppedEvents: 0,
     evolveRunsCreated: 0,

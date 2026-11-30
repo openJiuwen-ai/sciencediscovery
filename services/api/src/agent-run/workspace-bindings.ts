@@ -19,6 +19,7 @@ import type {
   KernelMode,
   PermissionAuthorizationSource,
   ResolvedProxy,
+  RunStreamEvent,
 } from "@sciencediscovery/schema";
 import type { WorkspaceAgentOptions } from "@sciencediscovery/workspace";
 import { RunnerUnavailableError } from "@sciencediscovery/workspace";
@@ -77,6 +78,9 @@ export interface WorkspaceExecutionBindingOptions {
    *  workspace rather than the Session workspace. */
   permissionSubagentId?: string;
   provenanceRecorder: ProvenanceRecorder;
+  /** Store one audit record on the owning run, so a decision made here (an
+   *  Always Allow sandbox network authorization) survives a transcript reload. */
+  publishRunEvent?: (event: RunStreamEvent) => Promise<unknown> | unknown;
   readOnlyWorkspaceRoot?: string;
   skillPackagesRoot?: string;
   /** The built-in Runner, used by default only when selected for this Session. */

@@ -1443,6 +1443,7 @@ async function executeAgentRun(
       permission: requestExecution.permission,
       permissionScopeLabel: "in the Session workspace",
       provenanceRecorder,
+      publishRunEvent: (event) => publishRunEvent(store, sessionId, runId, event),
       runnerClient,
       ...(remoteTargets.length ? { remoteTargets } : {}),
       ...(skillPackagesRoot ? { skillPackagesRoot } : {}),
@@ -1984,6 +1985,7 @@ async function executeAgentRun(
               permissionSubagentId: subagent.id,
               artifactPathPrefix: handoff.privateWorkspacePath,
               provenanceRecorder,
+              publishRunEvent: (event) => publishRunEvent(store, sessionId, runId, event),
               runnerClient,
               ...(remoteTargets.length ? { remoteTargets: remoteTargets.map((target) => ({
                 ...target, workspaceKey: `${target.workspaceKey}/agents/${subagent.id}`,

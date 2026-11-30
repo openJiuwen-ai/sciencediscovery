@@ -728,6 +728,15 @@ export const AssistantTurns = memo(function AssistantTurns({
             onOpenArtifactPanel={onOpenArtifactPanel}
           />
         ) : null}
+        {run.autoAuthorizedNetworks.map((entry) => (
+          <div className="status-strip" key={entry.authorizationId}>
+            {TEXT.conversation.sandboxNetworkAuthorized({
+              hosts: entry.hosts.join(", "),
+              purpose: entry.purpose,
+              runner: entry.runnerId,
+            })}
+          </div>
+        ))}
         <PendingCards context={tools} requests={pending} />
       </>
     );
@@ -786,6 +795,17 @@ export const AssistantTurns = memo(function AssistantTurns({
               references={citations}
             />
           ) : null}
+          {/* Full access approved these without a card, so this is the one
+              place the transcript can say which hosts an execution reached. */}
+          {run.autoAuthorizedNetworks.map((entry) => (
+            <div className="status-strip" key={entry.authorizationId}>
+              {TEXT.conversation.sandboxNetworkAuthorized({
+                hosts: entry.hosts.join(", "),
+                purpose: entry.purpose,
+                runner: entry.runnerId,
+              })}
+            </div>
+          ))}
         </div>
       </div>
       <RunStatusLine run={run} />

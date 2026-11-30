@@ -71,7 +71,8 @@ function startsRunTimeline(event: RunStreamEvent): boolean {
     || event.type === "subagent.step"
     || event.type === "subagent.usage"
     || event.type === "permission.required"
-    || event.type === "permission.resolved";
+    || event.type === "permission.resolved"
+    || event.type === "permission.auto_authorized";
 }
 
 /**

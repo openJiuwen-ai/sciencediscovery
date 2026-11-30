@@ -14,10 +14,11 @@
 
 import { createHash } from "node:crypto";
 import { epochSandboxNetworkAccess, formatAllowedDomain, normalizeAllowedDomains, parseAllowedDomain,
-  type PermissionEpoch, type PermissionAuthorizationSource, type SandboxNetworkPermissionResult, type ScientificExecutionResult } from "@sciencediscovery/schema";
+  type PermissionEpoch, type PermissionAuthorizationSource, type RunStreamEvent, type SandboxNetworkPermissionResult, type ScientificExecutionResult } from "@sciencediscovery/schema";
 import type { AgentPermissionRuntime } from "@sciencediscovery/governance";
 import type { SessionStore } from "../store.js";
 import { sandboxNetworkAccess } from "../store/sandbox-network.js";
+import { runLog } from "../logging.js";
 
 const RETRY = "No code was executed by this decision. For a previous execution, reconcile files and remote side effects first. Then explicitly issue a safe NEW run_shell call with network_authorization_id. Never replay a running or unknown execution. Report required retrieval as blocked until it succeeds; do not silently substitute web_search success.";
 
@@ -40,6 +41,8 @@ export function createSandboxNetworkConsent(options: {
   sessionId: string; agentId: string; executionId: string; rootRunId?: string;
   store: SessionStore; permission: AgentPermissionRuntime;
   assertRunner(runnerId: string): void;
+  /** Store a record on the owning run's timeline so it survives a reload. */
+  publishRunEvent?: (event: RunStreamEvent) => Promise<unknown> | unknown;
 }) {
   const tickets = new Map<string, { runnerId: string; hosts: string[]; grantId?: string; scope?: SandboxNetworkCommandScope;
     shellApprovalSource?: PermissionAuthorizationSource }>();
@@ -84,6 +87,31 @@ export function createSandboxNetworkConsent(options: {
     if (tickets.size >= 128) throw new Error("Too many unused network approvals; consume existing tokens first");
     tickets.set(authorization.id, { runnerId, hosts, grantId: authorization.permissionGrantId,
       ...(scope ? { scope } : {}), ...(scope && shellApprovalSource ? { shellApprovalSource } : {}) });
+    // Full access settled this without a card, so the timeline is the only
+    // place the person can read what was opened and for how long. A failure to
+    // record it must not revoke a decision that is already persisted.
+    if (authorization.source === "always_allow") {
+      try {
+        await options.publishRunEvent?.({
+          agentId: options.agentId,
+          authorizationId: authorization.id,
+          executionId: options.executionId,
+          hosts,
+          purpose,
+          runId: options.rootRunId!,
+          runnerId,
+          scope: "execution",
+          source: "always_allow",
+          type: "permission.auto_authorized",
+        });
+      } catch (error) {
+        runLog.warn("sandbox_network_auto_authorization_publish_failed", {
+          authorizationId: authorization.id,
+          errorMessage: error instanceof Error ? error.message : String(error),
+          sessionId: options.sessionId,
+        });
+      }
+    }
     return { state: "allowed", hosts, authorizationId: authorization.id, instruction: RETRY };
   };
   return {

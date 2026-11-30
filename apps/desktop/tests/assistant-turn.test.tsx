@@ -733,3 +733,25 @@ describe("an answer's citations become chips", () => {
     assert.match(html, /\[artifact6\]/u);
   });
 });
+
+describe("a Full access sandbox network grant is visible without a card", () => {
+  it("names the runner and every approved host after replay", () => {
+    const html = render({
+      autoAuthorizedNetworks: [{
+        agentId: "main",
+        authorizationId: "authorization-1",
+        executionId: "r1",
+        hosts: ["pubmed.ncbi.nlm.nih.gov:443", "eutils.ncbi.nlm.nih.gov:443"],
+        purpose: "Retrieve requested PubMed records",
+        runnerId: "local",
+      }],
+      terminal: true,
+      turns: [turn({ responses: [{ content: "done", responseId: "a", settled: true, truncated: false }] })],
+    });
+    assert.match(html, /完全访问已自动批准/u);
+    assert.match(html, /pubmed\.ncbi\.nlm\.nih\.gov:443/u);
+    assert.match(html, /eutils\.ncbi\.nlm\.nih\.gov:443/u);
+    assert.match(html, /Retrieve requested PubMed records/u);
+    assert.match(html, /仅本次执行/u);
+  });
+});
