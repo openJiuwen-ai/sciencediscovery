@@ -148,17 +148,40 @@ test("every hit carries the stamp a client orders by, and a Project borrows its 
   assert.equal(born?.updatedAt, project.createdAt, "a Project with no Sessions is stamped with its birth");
 });
 
-test("the recent-sessions Project and its contents never appear in search results", async () => {
+test("a standalone conversation is searchable, and the recent-sessions Project itself is not a result", async () => {
   const inbox: Project = { ...project, id: "inbox-1", kind: "inbox", name: "Recent sessions" };
+  const archived = { ...session(10), archivedAt: "2026-01-03T00:00:00.000Z", projectId: inbox.id, title: "Archived standalone" };
   const store = {
-    listProjectArtifacts: (projectId: string) => (projectId === inbox.id ? [{ ...artifact(1), projectId: inbox.id, name: "standalone.csv" }] : []),
+    listProjectArtifacts: (projectId: string) => (projectId === inbox.id
+      ? [{ ...artifact(1), createdInSessionId: "session-9", createdInSessionTitle: "Standalone chat", projectId: inbox.id, name: "standalone.csv" }]
+      : []),
     listProjects: () => [project, inbox],
-    listSessions: (projectId: string) => (projectId === inbox.id ? [{ ...session(9), projectId: inbox.id, title: "Standalone chat" }] : [session(0)]),
+    listSessions: (projectId: string) => (projectId === inbox.id
+      ? [{ ...session(9), projectId: inbox.id, title: "Standalone chat" }, archived]
+      : [session(0)]),
+    readMessages: async () => [message("nothing to match")],
   } as unknown as SessionStore;
 
   const results = (await searchWorkbench(store, "")).results;
-  assert.deepEqual(results.map((result) => result.projectId), [project.id, project.id]);
-  assert.equal(results.some((result) => result.label === "Recent sessions" || result.label === "Standalone chat"), false);
+  // The bucket is still not a row a reader can navigate to: no hit names it.
+  assert.equal(results.some((result) => result.kind === "project" && result.projectId === inbox.id), false);
+  assert.equal(results.some((result) => result.label === "Recent sessions"), false);
+
+  // Its conversations and their artifacts are, listed without a Project name so
+  // a client shows its own standalone wording rather than the stored English one.
+  const chat = results.find((result) => result.label === "Standalone chat")!;
+  assert.deepEqual([chat.kind, chat.projectId, chat.projectName, chat.detail],
+    ["session", inbox.id, undefined, "Standalone conversation"]);
+  const archivedHit = results.find((result) => result.label === "Archived standalone")!;
+  assert.deepEqual([archivedHit.archived, archivedHit.detail], [true, "Standalone conversation · Archived"]);
+  const file = results.find((result) => result.label === "standalone.csv")!;
+  assert.deepEqual([file.projectName, file.detail], [undefined, "Standalone conversation / Standalone chat · user_upload"]);
+
+  // A term the conversation carries finds it — and its artifact, which names the
+  // Session it came from — while nothing in the Project matches it.
+  const targeted = await searchWorkbench(store, "standalone chat");
+  assert.deepEqual(targeted.results.map((result) => result.id).sort(),
+    ["artifact:artifact-1", "session:session-9"]);
 });
 
 function message(content: string, index = 0): ChatMessage {
@@ -280,7 +303,7 @@ test("an empty query and an exact Session-id lookup read no transcripts", async 
   assert.ok(reads.length > 0, "a real content query does read the bounded candidates");
 });
 
-test("inbox and archived Sessions are never content-searched, while a title hit keeps its archived mark", async () => {
+test("archived Sessions are never content-searched, while a title hit keeps its archived mark", async () => {
   const inbox: Project = { ...project, id: "inbox-1", kind: "inbox", name: "Recent sessions" };
   const archived = { ...session(1), archivedAt: "2026-01-02T00:00:00.000Z" };
   const reads: string[] = [];
@@ -297,9 +320,10 @@ test("inbox and archived Sessions are never content-searched, while a title hit 
   } as unknown as SessionStore;
 
   const content = await searchWorkbench(store, "shared phrase");
-  assert.deepEqual(content.results.map((result) => result.id), ["session:session-2"], "only the live Project Session is a content hit");
-  assert.equal(content.total, 1, "an inbox or archived body match cannot raise the total");
-  assert.deepEqual(reads, ["session-2"], "only the live candidate is read");
+  assert.deepEqual(content.results.map((result) => result.id), ["session:session-2", "session:session-9"],
+    "the standalone conversation is content-searched too");
+  assert.equal(content.total, 2);
+  assert.deepEqual(reads.toSorted(), ["session-2", "session-9"], "the archived Session is still not read");
 
   const archivedTitle = await searchWorkbench(store, "Analysis session 1");
   const archivedHit = archivedTitle.results.find((result) => result.id === "session:session-1");
