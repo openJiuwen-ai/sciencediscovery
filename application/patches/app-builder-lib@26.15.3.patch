@@ -1,5 +1,5 @@
 diff --git a/templates/nsis/include/extractAppPackage.nsh b/templates/nsis/include/extractAppPackage.nsh
-index f5470bf52e923dc47266cea4684c76ef78ced451..f1d0da40eb65e343eed34b1a9ead6fe8afa2f673 100644
+index f5470bf52e923dc47266cea4684c76ef78ced451..b9890e942e68b1d24da548b112c3f17172fe108c 100644
 --- a/templates/nsis/include/extractAppPackage.nsh
 +++ b/templates/nsis/include/extractAppPackage.nsh
 @@ -6,6 +6,33 @@
@@ -60,10 +60,10 @@ index f5470bf52e923dc47266cea4684c76ef78ced451..f1d0da40eb65e343eed34b1a9ead6fe8
    CreateDirectory "$PLUGINSDIR\7z-out"
    ClearErrors
 diff --git a/templates/nsis/installSection.nsh b/templates/nsis/installSection.nsh
-index 053772f55ca6ece52f0a34c4fa0f05c9a5f07bd2..1190f2f4f77ea79071bbfca7d5885b4777a8044d 100644
+index 053772f55ca6ece52f0a34c4fa0f05c9a5f07bd2..8d7408b1171a5c9ab3acc6945ebf7ab07d225082 100644
 --- a/templates/nsis/installSection.nsh
 +++ b/templates/nsis/installSection.nsh
-@@ -3,11 +3,77 @@
+@@ -3,11 +3,113 @@
  InitPluginsDir
  
  ${IfNot} ${Silent}
@@ -79,6 +79,37 @@ index 053772f55ca6ece52f0a34c4fa0f05c9a5f07bd2..1190f2f4f77ea79071bbfca7d5885b47
  
  StrCpy $appExe "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
  
++# --- [W38] SD_INPLACE_UPGRADE same-root upgrade gate ------------------------
++# electron-builder's stock flow runs the OLD uninstaller (uninstallOldVersion
++# handshake) before extracting the new payload: a silent full wipe of
++# $INSTDIR (~730MB / 14k files) followed by a full re-extract — double I/O,
++# install-diagnostics.log wiped every update, and the W30/W34 probe
++# warm-up benefits destroyed by the wipe. W38 removes the handshake for the
++# SAME-ROOT case (registry InstallLocation == $INSTDIR): pre-clean the
++# app-owned resources dir and extract in place (industry standard — see
++# sd-update-analysis design/D2: VS Code/Chrome/Firefox/Squirrel, none of
++# them "uninstall-then-install"). The handshake survives for the
++# different-root case (user moved the install dir in the wizard — old dir
++# semantics unchanged) and can be force-restored wholesale by defining
++# SD_DISABLE_INPLACE_UPGRADE at compile time (emergency rollback switch).
++# Guard shape (W28 discipline: never delete a path we do not own):
++#   skip only when the registry records THIS $INSTDIR as the installed
++#   location AND an UninstallString exists (old version in the case);
++#   fresh installs and orphan dirs take the stock path untouched.
++# Computed BEFORE the marquee block below so the upgrade bar narration
++# matches the actual flow (same-root upgrades get the fresh-install
++# single-bar look; only different-root upgrades show the ⓪ marquee).
++Var /GLOBAL sdInplaceUpgrade
++StrCpy $sdInplaceUpgrade "0"
++!ifndef SD_DISABLE_INPLACE_UPGRADE
++  ReadRegStr $R8 SHCTX "${INSTALL_REGISTRY_KEY}" "InstallLocation"
++  ReadRegStr $R9 SHCTX "${UNINSTALL_REGISTRY_KEY}" "UninstallString"
++  ${If} $R8 == "$INSTDIR"
++  ${AndIf} $R9 != ""
++    StrCpy $sdInplaceUpgrade "1"
++  ${EndIf}
++!endif
++
 +# One-bar install progress (only the longest run is visible). Field
 +# data: the NSIS runtime force-SHOWs and drives the InstFiles bar during
 +# File instructions and Nnis7z drives it during extraction — SW_HIDE
@@ -96,6 +127,10 @@ index 053772f55ca6ece52f0a34c4fa0f05c9a5f07bd2..1190f2f4f77ea79071bbfca7d5885b47
 +# title and the InstFiles page keeps its stock localized "installing"
 +# text — only the ② bar run speaks; the other phases stay
 +# completely silent.
++# [W38 amendment] With the inplace upgrade the ⓪ removal phase no longer
++# runs for same-root upgrades: the marquee branch below now starts ONLY
++# for different-root upgrades (handshake kept) — a same-root upgrade is
++# visually a fresh install (single ② bar).
 +Var /GLOBAL sdBarX
 +Var /GLOBAL sdBarY
 +Var /GLOBAL sdBarW
@@ -127,6 +162,7 @@ index 053772f55ca6ece52f0a34c4fa0f05c9a5f07bd2..1190f2f4f77ea79071bbfca7d5885b47
 +    # field build that dropped it).
 +    ReadRegStr $9 SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" "UninstallString"
 +    ${If} $9 != ""
++    ${AndIf} $sdInplaceUpgrade == "0"
 +      StrCpy $sdMarquee "1"
 +      System::Call 'user32::GetWindowLongW(p r0, i -16) i .r6'
 +      IntOp $6 $6 | 8
@@ -142,14 +178,45 @@ index 053772f55ca6ece52f0a34c4fa0f05c9a5f07bd2..1190f2f4f77ea79071bbfca7d5885b47
  # must be called before uninstallOldVersion
  !insertmacro setLinkVars
  
-@@ -57,6 +123,23 @@ ${if} $installMode == "all"
-   !insertmacro handleUninstallResult HKEY_CURRENT_USER
- ${endIf}
+@@ -49,13 +151,47 @@ ${if} $isTryToKeepShortcuts == "true"
+   ${endIf}
+ ${endif}
  
+-!insertmacro uninstallOldVersion SHELL_CONTEXT
+-!insertmacro handleUninstallResult SHELL_CONTEXT
++# --- [W38] The handshake gate: same-root upgrades skip the old uninstaller
++# and pre-clean the app-owned resources dir instead; different-root upgrades
++# (user changed the dir in the wizard) and SD_DISABLE_INPLACE_UPGRADE builds
++# keep the stock handshake verbatim. RMDir target is $INSTDIR\resources ONLY:
++# logs live in $INSTDIR\logs (sibling, never touched — the diagnostics
++# survive upgrades now, so installer.nsh adds bounded rotation); everything
++# else in $INSTDIR is app-owned and re-extracted below anyway. Idempotent:
++# a re-run after a failed extract finds resources already gone and the
++# registry key still matching — same gate, same path.
++${If} $sdInplaceUpgrade == "1"
++  DetailPrint "W38 inplace upgrade: same root detected — skipping old-uninstaller handshake"
++  IfFileExists "$INSTDIR\resources\*.*" 0 w38_preclean_done
++    RMDir /r "$INSTDIR\resources"
++  w38_preclean_done:
++${Else}
++  !insertmacro uninstallOldVersion SHELL_CONTEXT
++  !insertmacro handleUninstallResult SHELL_CONTEXT
+ 
+-${if} $installMode == "all"
+-  !insertmacro uninstallOldVersion HKEY_CURRENT_USER
+-  !insertmacro handleUninstallResult HKEY_CURRENT_USER
+-${endIf}
++  ${if} $installMode == "all"
++    !insertmacro uninstallOldVersion HKEY_CURRENT_USER
++    !insertmacro handleUninstallResult HKEY_CURRENT_USER
++  ${endIf}
++${EndIf}
++
 +# ⓪ done — stop the marquee, strip PBS_MARQUEE (a marquee-styled
 +# bar ignores PBM_SETPOS, so ①'s runtime ticks and ②'s Nnis7z drive would be
 +# swallowed), then collapse the bar to 0x0 for ①. Fresh installs are already
-+# collapsed and skip this via $sdMarquee.
++# collapsed and skip this via $sdMarquee. [W38] same-root upgrades also arrive
++# collapsed (sdMarquee never started) — the guard below is a no-op for them.
 +!ifndef ONE_CLICK
 +  ${If} $sdMarquee == "1"
 +  ${AndIfNot} ${Silent}
@@ -162,14 +229,39 @@ index 053772f55ca6ece52f0a34c4fa0f05c9a5f07bd2..1190f2f4f77ea79071bbfca7d5885b47
 +    System::Call 'user32::SetWindowPos(p r0, p 0, i 0, i 0, i 0, i 0, i 0x16)'
 +  ${EndIf}
 +!endif
-+
+ 
  SetOutPath $INSTDIR
  
- !ifdef UNINSTALLER_ICON
-@@ -64,6 +147,18 @@ SetOutPath $INSTDIR
+@@ -64,6 +200,44 @@ SetOutPath $INSTDIR
  !endif
  
  !insertmacro installApplicationFiles
++
++# --- [W38] Escape hatch (third-level fallback): the 7z chain above already
++# has its own retries (direct extract -> main-exe check -> stock two-phase
++# flow -> 5 CopyFiles retries -> MessageBox). This final check runs AFTER
++# the whole chain: if the main exe STILL did not land, the tree is
++# unrecoverable and — unlike the old uninstall-first flow — we may be
++# sitting on a pre-cleaned resources dir with a half-written new payload.
++# A frozen-verify first launch on such a tree hard-fails. Clean break
++# instead: write the fail marker to the diagnostics log, wipe the tree,
++# abort. The user re-runs the installer: registry key intact -> same-root
++# gate -> resources already gone (idempotent RMDir) -> fresh extract.
++# Silent installs (electron-updater quitAndInstall) take the clean
++# non-zero exit without a dialog.
++${If} $sdInplaceUpgrade == "1"
++${AndIfNot} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
++  CreateDirectory "$INSTDIR\logs"
++  ClearErrors
++  FileOpen $9 "$INSTDIR\logs\install-diagnostics.log" a
++  ${IfNot} ${Errors}
++    FileWrite $9 "[W38-FAIL] inplace upgrade: main exe missing after extract chain — wiping tree and aborting$\r$\n"
++    FileClose $9
++  ${EndIf}
++  RMDir /r "$INSTDIR"
++  SetErrorLevel 3
++  Abort "$(appCannotBeClosed)"
++${EndIf}
 +
 +# Phase ③: collapse the bar to 0x0 again (SW_HIDE alone gets
 +# overridden by the tail's instruction ticks; a zero-size control cannot be
