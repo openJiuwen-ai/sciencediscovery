@@ -4985,13 +4985,16 @@ body.is-resizing {
   font-size: 12.5px;
 }
 
-.model-row-probe {
-  color: #8c8c8c;
+/* The row's probe verdict carries the same two states as the model form's
+   banner: a pass and a failure used to be the same grey, so the row never said
+   which one it was (#1635). Same palette as `.test-result.is-ok` / `.is-fail`,
+   no new colour. */
+.model-row-probe.is-ok {
+  color: #1a8a5a;
 }
-.model-row-probe .model-row-probe-note {
-  color: #8c8c8c;
-  font-style: normal;
-  opacity: 0.85;
+
+.model-row-probe.is-fail {
+  color: #c23b3b;
 }
 
 .model-row-actions {
