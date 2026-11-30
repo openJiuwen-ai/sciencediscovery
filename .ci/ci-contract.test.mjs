@@ -442,7 +442,8 @@ test("Windows distribution gate builds the native Electron installer", async () 
   assert.match(job, /fetch-managed-micromamba\.mjs[\s\S]*--platform win32/);
   assert.match(job, /actions\/download-artifact@v4[\s\S]*pattern: windows-runner-sea-\*/);
   assert.match(job, /merge-multiple: true/);
-  assert.match(job, /pnpm --dir application dist/);
+  assert.match(job, /shell: bash\n\s+run: bash scripts\/package-sd-windows\.sh dist --force/,
+    "the Windows gate must use the local packaging entry point with prebuilt SEA assets");
   // A single pwsh block reports only the last command's exit code, so the
   // desktop suite must have its own step; otherwise a failing suite is recorded
   // as a green step (#1182 review F1, #1187 review F2). Pinned here so the
@@ -453,18 +454,29 @@ test("Windows distribution gate builds the native Electron installer", async () 
     "typecheck must be a separate step, not a second command in the test step");
   assert.doesNotMatch(job, /Test and typecheck the desktop shell/,
     "the combined step masked a failing suite and must not return");
-  // The other half of this gate: without the flag electron-builder attempts an
-  // implicit GitHub publish, which fails without a token (#1187). The plain
-  // `dist` regex above matches either form, so pin the flag itself.
-  assert.match(job, /pnpm --dir application dist --publish never/,
-    "the installer gate must build only; implicit publish fails without a token (#1187)");
+  const packagingScript = await readFile(join(defaultRepositoryRoot, "scripts", "package-sd-windows.sh"), "utf8");
+  // Without the flag, electron-builder may attempt an implicit GitHub publish.
+  assert.match(packagingScript, /pnpm -C "\$WIN_DESKTOP" dist --publish never/,
+    "the shared installer entry point must build only (#1187)");
   const installer = artifactUploads(job).find((upload) => upload.artifact.includes("windows-desktop-installer"));
   assert.ok(installer, "Windows installer artifact was not found");
-  assert.match(installer.paths[0], /'application\/release\/ScienceDiscovery-\*-win-x64-setup\.exe' \|\| 'application\/release'/);
+  assert.deepEqual(installer.paths, ["application/release/ScienceDiscovery-*-win-x64-setup.exe"]);
+  assert.equal(installer.condition, undefined, "upload must run only when all preceding steps succeed");
   assert.match(job, /Get-ChildItem -Path 'application\/release\/ScienceDiscovery-\*-win-x64-setup\.exe' -File/);
   assert.match(job, /if \(\$installers\.Count -ne 1\) \{\s+throw/);
   assert.match(job, /if \(\$installers\[0\]\.Length -le 0\) \{\s+throw/);
   assert.equal(installer.missing, "error");
+
+  const diagnostics = artifactUploads(job).find((upload) => upload.artifact.includes("windows-desktop-diagnostics-"));
+  assert.ok(diagnostics, "Windows packaging diagnostics artifact was not found");
+  assert.equal(diagnostics.condition, "failure() || cancelled()");
+  assert.equal(diagnostics.missing, "warn");
+  assert.deepEqual(diagnostics.paths, [
+    "${{ runner.temp }}/windows-package.log",
+    "application/release/builder-debug.yml",
+    "application/build/resources/version.json",
+    "application/build/resources/python/BUILD",
+  ]);
 });
 
 async function filesBelow(root, relative = "") {

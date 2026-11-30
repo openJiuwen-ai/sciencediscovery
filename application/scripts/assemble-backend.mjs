@@ -790,7 +790,7 @@ for (const name of VENV_NAMES) {
 // 7. Base interpreter (venv `home`), realpath'd (uv dirs can be symlinks)
 
 // POSIX pyvenv.cfg points `home` at the interpreter's bin/ DIRECTORY (Windows
-// points at the install root). The payload bundles the whole install root —
+// points at the install root). Preserve the install-root layout in the payload —
 // stdlib lives at <out>/python/lib/python3.<minor> (dialect.stdlibLib), and
 // every payload venv's bin/python symlink hops to <out>/python/bin/python3 —
 // so on darwin copy the PARENT of the realpath'd home (the install root),
@@ -802,7 +802,19 @@ if (!existsSync(join(pythonHome, dialect.bundledBasePythonPath))) {
   fail(`no ${dialect.bundledBasePythonPath} under ${pythonHome} — not a base interpreter install root`);
 }
 say(`copying base interpreter from ${pythonHome}`);
-await cp(pythonHome, join(out, "python"), { recursive: true, force: true, filter: pyFilter() });
+const windowsPythonInstaller = /^python-\d+\.\d+\.\d+-(?:amd64|arm64)\.exe$/i;
+await cp(pythonHome, join(out, "python"), {
+  recursive: true,
+  force: true,
+  filter(src) {
+    if (dialect.family !== "win32") return true;
+    // Match only top-level files from the Windows Python distribution.
+    const entry = relative(pythonHome, src);
+    const skip = entry.toLowerCase() === "doc" || windowsPythonInstaller.test(entry);
+    if (skip) say(`excluding non-runtime Python entry: ${entry}`);
+    return !skip;
+  },
+});
 // The hosted Windows Python distribution includes python3.exe as a reparse
 // alias for python.exe. It is not used by the payload, and 7-Zip treats the
 // copied alias as an invalid directory while creating the NSIS archive.
