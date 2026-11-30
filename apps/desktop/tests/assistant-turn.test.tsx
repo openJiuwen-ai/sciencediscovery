@@ -230,6 +230,21 @@ describe("a run folds into one line", () => {
     assert.doesNotMatch(html, /自动继续一次后仍未产出结果/u);
   });
 
+  it("keeps the span in the fold alone when the run does fold", () => {
+    // The standalone row exists for runs with no fold; a folded run must keep
+    // its span in the summary, or the transcript says it twice. The summary
+    // carries the sentence as its tooltip too, so this counts rendered text.
+    const html = render({
+      finishedAt: Date.parse("2026-01-01T00:46:06.303Z"),
+      startedAt: Date.parse("2026-01-01T00:13:33.993Z"),
+      terminal: true,
+      turns: [turn({ thinking: "only a thought" })],
+    });
+    assert.match(html, /run-fold/u);
+    assert.doesNotMatch(html, /class="run-duration"/u);
+    assert.equal((html.match(/>用时 /gu) ?? []).length, 1);
+  });
+
   it("falls back to the status word when the run has no measured span", () => {
     // A record written before the times existed still has to say something.
     const html = render({ status: "completed", terminal: true, turns: [turn(answered)] });
