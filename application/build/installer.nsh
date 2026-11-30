@@ -648,6 +648,24 @@ FunctionEnd
         nsExec::ExecToLog 'cmd /c start /b "" cmd /c "set ELECTRON_RUN_AS_NODE=1&& "$INSTDIR\ScienceDiscovery.exe" < nul > nul 2>&1"'
         Pop $R0
       w34_main_exe_done:
+
+      ; --- [W35] probe 4: api-tree file-cache warmup ------------------------
+      ; The 15th package's bill still carries api spawn→listen ~4.2s: the
+      ; module graph itself is cheap (~0.9s warm, W35-lab) but its COLD read
+      ; pays 24-27s of file IO + Defender per-file scanning; runner/jw warm
+      ; the shared part, api pays the rest. One sequential read pass over
+      ; services\api\dist + node_modules (7.2k files, ~280MB) collapses a
+      ; following cold import 29x (24.2s→0.85s, measured 2026-11-30 on the
+      ; r15 tree). The PS1 is staged from ${BUILD_RESOURCES_DIR}\extra (same
+      ; $PLUGINSDIR pattern as the sentinel) and runs detached with the
+      ; innermost redirection (W34R discipline - never touch the nsExec
+      ; pipe). Fail-open: an unfinished warmup costs exactly a pre-W35
+      ; first launch; never blocks the completion page.
+      ${GetTime} "" "L" $1 $2 $3 $4 $5 $6 $7
+      FileWrite $9 "[$3-$2-$1 $5:$6:$7] warmup api-files: bg-start$\r$\n"
+      File "${BUILD_RESOURCES_DIR}\extra\install_file_warmup.ps1"
+      nsExec::ExecToLog 'cmd /c start /b "" cmd /c "powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "$PLUGINSDIR\install_file_warmup.ps1" "$INSTDIR\resources\backend" < nul > nul 2>&1"'
+      Pop $R0
     ${EndIf}
 
     FileClose $9
