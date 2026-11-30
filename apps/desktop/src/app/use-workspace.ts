@@ -15,6 +15,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DesktopConfigurationRequest } from "../api/configuration.js";
 
+import { mergeArtifactOutputs } from "./artifact-groups.js";
 import { artifactName } from "./artifact-labels.js";
 import {
   MAX_ATTACHMENTS,
@@ -60,6 +61,7 @@ import {
   getWorkspaceUploadLimit,
   listArtifactOutputs,
   listProjects,
+  listSessionArtifactDirectory,
   listRuns,
   listSessions,
   listWorkspaceFiles,
@@ -840,7 +842,11 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   const artifactsReading = useRef(new Set<string>());
 
   const publishArtifacts = useCallback(() => {
-    setOutputs(Object.values(artifactsBySession.current).flat());
+    // An Artifact can be listed under more than one Session — it was created in
+    // one and rewritten in another — and each cache now reads the directory,
+    // which returns the same versions. A version is one row: dedupe by its id
+    // rather than drawing it once per cache that happened to see it.
+    setOutputs(mergeArtifactOutputs([], Object.values(artifactsBySession.current).flat()));
   }, []);
 
   const readSessionArtifacts = useCallback(
@@ -848,9 +854,19 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       if (artifactsBySession.current[target] !== undefined) return;
       if (artifactsReading.current.has(target)) return;
       artifactsReading.current.add(target);
-      void listArtifactOutputs(client, target)
-        .then((list) => {
-          artifactsBySession.current[target] = list;
+      void Promise.allSettled([
+        listArtifactOutputs(client, target),
+        listSessionArtifactDirectory(client, target),
+      ])
+        .then(([attributed, directory]) => {
+          // The directory is only an extra way into 产物. A failed read there
+          // must not throw away the turn-attributed outputs that did arrive.
+          if (attributed.status === "rejected" && directory.status === "rejected") return;
+          const cached = artifactsBySession.current[target] ?? [];
+          artifactsBySession.current[target] = mergeArtifactOutputs(
+            attributed.status === "fulfilled" ? attributed.value : cached,
+            directory.status === "fulfilled" ? directory.value : cached,
+          );
           publishArtifacts();
         })
         .catch(() => {
@@ -1088,17 +1104,24 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
 
   const refreshPanel = useCallback(
     async (target: string) => {
-      // The two halves are independent: an artifact listing that fails must not
-      // leave the workspace tree on the files it had before the run.
-      const [listed, files] = await Promise.allSettled([
+      // The three reads are independent: an artifact listing that fails must
+      // not leave the workspace tree on the files it had before the run, and
+      // the directory is a second way into 产物 because uploads have no turn
+      // for `artifact-outputs` to list.
+      const [listed, directory, files] = await Promise.allSettled([
         listArtifactOutputs(client, target),
+        listSessionArtifactDirectory(client, target),
         listWorkspaceFiles(client, target),
       ]);
       // The panel belongs to the Session it was read for; a read that lands
       // after the user has left it must not fill another Session's panel.
       if (sessionRef.current !== target) return;
-      if (listed.status === "fulfilled") {
-        artifactsBySession.current[target] = listed.value;
+      if (listed.status === "fulfilled" || directory.status === "fulfilled") {
+        const cached = artifactsBySession.current[target] ?? [];
+        artifactsBySession.current[target] = mergeArtifactOutputs(
+          listed.status === "fulfilled" ? listed.value : cached,
+          directory.status === "fulfilled" ? directory.value : cached,
+        );
         publishArtifacts();
       }
       if (files.status === "rejected") return;

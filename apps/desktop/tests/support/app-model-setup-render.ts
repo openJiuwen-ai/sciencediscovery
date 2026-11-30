@@ -113,7 +113,7 @@ globalThis.fetch = async (input, init = {}) => {
     const projectId = path.split("/")[3];
     assert.ok(projectId);
     result = method === "POST" ? newSession(projectId) : data.sessions.filter(session => session.projectId === projectId);
-  } else if (/^\/api\/sessions\/[^/]+\/(artifact-outputs|files|runs)$/u.test(path)) result = [];
+  } else if (/^\/api\/sessions\/[^/]+\/(artifact-outputs|artifacts|files|runs)$/u.test(path)) result = [];
   // Opening a session reads its Idea Tree researches, and asks the legacy graph
   // route when there are none; both are product calls rather than unexpected
   // ones. Starting a research is not expected in these scenarios, so a POST

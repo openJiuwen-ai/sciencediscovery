@@ -186,7 +186,12 @@ export function listArtifacts(client: ApiClient, sessionId: string): Promise<Sci
 }
 
 /** Each Artifact paired with the version this Session produced, so the panel
- *  does not have to ask again which version is current. */
+ *  does not have to ask again which version is current.
+ *
+ * This is the turn-attributed list: the route only answers versions carrying a
+ * `turnId`, which is what lets a transcript place one under the run that wrote
+ * it. Uploads have no turn, so they are not here; `listSessionArtifactDirectory`
+ * is the list for 产物. */
 export function listArtifactOutputs(
   client: ApiClient,
   sessionId: string,
@@ -194,6 +199,62 @@ export function listArtifactOutputs(
   return client.request<SessionArtifactOutput[]>(
     `/api/sessions/${encodeURIComponent(sessionId)}/artifact-outputs`,
   );
+}
+
+/**
+ * The Session's Artifact directory: every Artifact the Session created or
+ * produced, paired with each of its versions.
+ *
+ * 产物 used to be drawn from `artifact-outputs` alone, so an uploaded file —
+ * registered as an Artifact when it arrives, but without a `turnId` — was in
+ * the workspace and in `/artifacts` and still never appeared in the panel.
+ * This reads the directory itself (`/artifacts` plus the versions route) at the
+ * layer that draws the list, leaving the turn route's meaning untouched. One
+ * artifact's failed versions read leaves that artifact out rather than
+ * discarding the versions the other reads returned.
+ */
+export async function listSessionArtifactDirectory(
+  client: ApiClient,
+  sessionId: string,
+): Promise<SessionArtifactOutput[]> {
+  const artifacts = await listArtifacts(client, sessionId);
+  const versions = await Promise.allSettled(
+    artifacts.map((artifact) => listArtifactVersions(client, sessionId, artifact.id)),
+  );
+  return artifacts.flatMap((artifact, index) => {
+    const read = versions[index];
+    return read?.status === "fulfilled"
+      ? read.value.map((version) => ({ artifact, version }))
+      : [];
+  });
+}
+
+/**
+ * One Artifact and all its versions, resolved by id for the citation dialog.
+ *
+ * A citation carries an artifact id, not a listed output: an upload has no
+ * `artifact-outputs` row, and its version picker needs the whole version list.
+ * `artifact-outputs` is still read as a fallback so a Session whose version
+ * list predates the route keeps the version it already listed.
+ */
+export async function readArtifactRecord(
+  client: ApiClient,
+  sessionId: string,
+  artifactId: string,
+): Promise<{ artifact: ScientificArtifact; versions: ScientificArtifactVersion[] } | undefined> {
+  const [artifacts, outputs] = await Promise.all([
+    listArtifacts(client, sessionId),
+    listArtifactOutputs(client, sessionId),
+  ]);
+  const artifact = artifacts.find((candidate) => candidate.id === artifactId)
+    ?? outputs.find((candidate) => candidate.artifact.id === artifactId)?.artifact;
+  if (artifact === undefined) return undefined;
+  const versions = await listArtifactVersions(client, sessionId, artifactId);
+  if (versions.length > 0) return { artifact, versions };
+  const fallback = outputs
+    .filter((candidate) => candidate.artifact.id === artifactId)
+    .map((candidate) => candidate.version);
+  return fallback.length > 0 ? { artifact, versions: fallback } : undefined;
 }
 
 /**
