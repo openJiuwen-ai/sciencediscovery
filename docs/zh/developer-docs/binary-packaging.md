@@ -93,7 +93,7 @@ Node 与 CPython 运行时按 `scripts/binary-release/runtimes.json` 中固定�
 | Launcher | Node single-executable application；最终产物是普通 ELF 可执行文件 |
 | Node runtime | 供控制 API 与 Runner 使用 |
 | CPython 3.12 | 可重定位 Python；同时作为首启 gateway venv 的基础解释器 |
-| Web 静态资源 | 预构建的 `apps/web/dist` |
+| Web 静态资源 | 预构建的 `apps/desktop/dist` |
 | Gateway wheel 与首启清单 | 自有 gateway wheel、带哈希的锁定依赖清单和 uv wheel pin |
 | JiuwenSwarm 与 adapter | 固定版本 JiuwenSwarm 及自有 adapter，连同其第三方依赖在构建时准备 |
 | Memory graph | 自有 wheel 与锁定依赖按架构打包；自动托管回环服务，使用本地持久存储，无需 Neo4j |
