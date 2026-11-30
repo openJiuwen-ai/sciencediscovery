@@ -27,6 +27,7 @@ import assert from "node:assert/strict";
 
 import React from "react";
 
+import { setLanguage, TEXT } from "../src/text.js";
 import { Row } from "../src/views/settings/rows.js";
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from "./support/dom-renderer.js";
 
@@ -182,6 +183,33 @@ describe("a settings row's explanation lives behind its mark", () => {
       assert.ok(tooltip(view), "activation removed the explanation");
     } finally {
       await act(async () => { view.unmount(); });
+    }
+  });
+  it("names the action, not the glyph, so a screen reader says what pressing it does", async () => {
+    // Review 2026-11-30 (HongyeZhou): `研究模板 !` announced punctuation and
+    // never said what the button was for. The name now comes from the
+    // dictionary — one key per language — while the visible glyph stays "!".
+    const chinese = await mount(<Row hint={HINT} title="单轮超时"><span /></Row>);
+    try {
+      const name = String(mark(chinese).props["aria-label"]);
+      assert.equal(name, TEXT.settings.hintAffordance("单轮超时"));
+      assert.equal(name, "显示“单轮超时”的说明");
+      assert.equal(name.includes("!"), false, "the name is still the glyph");
+      assert.equal(String(mark(chinese).props.children), "!", "the visible glyph changed");
+    } finally {
+      await act(async () => { chinese.unmount(); });
+    }
+
+    setLanguage("en");
+    try {
+      const english = await mount(<Row hint={HINT} title="Turn timeout"><span /></Row>);
+      try {
+        assert.equal(String(mark(english).props["aria-label"]), "Show the explanation for “Turn timeout”");
+      } finally {
+        await act(async () => { english.unmount(); });
+      }
+    } finally {
+      setLanguage("zh-CN");
     }
   });
 });

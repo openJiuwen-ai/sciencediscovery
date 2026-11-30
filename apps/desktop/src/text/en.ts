@@ -1146,6 +1146,8 @@ export const EN: Text = {
 
   settings: {
     close: "Close settings",
+    /** See the zh dictionary: the mark's accessible name names the action. */
+    hintAffordance: (title: string) => `Show the explanation for “${title}”`,
     general: {
       language: {
         heading: "Language",

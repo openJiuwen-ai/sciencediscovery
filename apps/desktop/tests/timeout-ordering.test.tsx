@@ -108,9 +108,11 @@ describe("超时 ordering rule", () => {
       // #1638: the rule is the row's explanation, so it opens from the "!"
       // mark instead of being painted on the page. Open it and read the same
       // sentence from the tooltip.
+      // The mark names the action now ("显示“单轮超时”的说明"), so it is found by
+      // that name rather than by the row label it used to repeat.
       const mark = view.root.findAll(
         (node) => node.type === "button" && String(node.props.className ?? "").includes("row-hint-affordance")
-          && String(node.props["aria-label"] ?? "").startsWith(TURN),
+          && node.props["aria-label"] === TEXT.settings.hintAffordance(TURN),
       )[0];
       assert.ok(mark, "the turn hint is gone");
       await act(async () => { mark.props.onClick?.(); });
