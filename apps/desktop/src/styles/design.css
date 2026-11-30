@@ -5021,6 +5021,7 @@ body.is-resizing {
 
 .model-row-probe.is-ok {
   color: #1a8a5a;
+  white-space: normal;
 }
 
 .model-row-probe.is-fail {

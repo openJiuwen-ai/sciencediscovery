@@ -214,7 +214,7 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
                         className={`model-row-probe ${probeResult.ok ? "is-ok" : "is-fail"}`}
                         title={probeResult.ok ? TEXT.settings.model.testOkNotice : probeResult.text}
                       >
-                        {" · "}{probeResult.text}
+                        {probeResult.text}
                         {/* One clause, not two sentences (#1635): the pass keeps a
                           visible limit on what it proves, because a title is not
                           reachable by keyboard or touch — the reader who never hovers
