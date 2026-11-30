@@ -24,7 +24,7 @@
  * ones the research's own status allows.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { IdeaResearchView, IdeaTreeNode } from "@sciencediscovery/schema";
 import { IDEA_RESEARCH_STOP_POLL_MS } from "@sciencediscovery/schema";
 import type { ApiClient } from "../../api/client.js";
@@ -45,6 +45,14 @@ function isUnavailable(reason: unknown): boolean {
 const MAX_RECONNECTS = 4;
 
 const LIVE = ["running", "pausing"];
+
+/** Whether a clamped box is hiding text. A `-webkit-line-clamp` box still
+ *  reports the whole text as `scrollHeight` while `clientHeight` stays at the
+ *  clamped height, so comparing the two is decisive; the pixel of slack keeps
+ *  fractional layout heights from claiming an overflow that is not there. */
+export function objectiveOverflows(box: { clientHeight: number; scrollHeight: number }): boolean {
+  return box.scrollHeight > box.clientHeight + 1;
+}
 
 export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onResearchChanged }: {
   client: ApiClient;
@@ -88,6 +96,35 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
    *  what decides whether it still applies. */
   const mounted = useRef(true);
   useEffect(() => () => { mounted.current = false; }, []);
+  /** The objective is the reader's brief and has no length bound of its own, so
+   *  the header clamps it and offers the rest behind 展开 (#1643). Both pieces
+   *  of state are about the reading, not the research: they survive a frame. */
+  const objectiveId = useId();
+  /** The heading is held in state rather than a ref because the element is not
+   *  one element for the life of the panel: a 503 renders the prerequisite
+   *  notice instead, so the `<h2>` unmounts and a new one appears after 重试.
+   *  A ref would keep pointing at the removed node, and the measurement below
+   *  would never see the heading the reader is now looking at. */
+  const [objectiveNode, setObjectiveNode] = useState<HTMLHeadingElement | null>(null);
+  const [objectiveExpanded, setObjectiveExpanded] = useState(false);
+  const [objectiveClamped, setObjectiveClamped] = useState(false);
+
+  /** 展开 is offered only when the clamp really cuts the text: a short objective
+   *  has to keep today's header, with no extra row and no control that would
+   *  reveal nothing. Measured before paint, so the control never appears a frame
+   *  late and shifts the header, and again whenever the column is resized, the
+   *  heading is replaced, or another objective arrives. */
+  useLayoutEffect(() => {
+    if (objectiveNode === null) return undefined;
+    // Expanded, the box scrolls its own text; what it hides is not the question.
+    if (objectiveExpanded) return undefined;
+    const measure = () => { setObjectiveClamped(objectiveOverflows(objectiveNode)); };
+    measure();
+    if (typeof ResizeObserver !== "function") return undefined;
+    const observer = new ResizeObserver(measure);
+    observer.observe(objectiveNode);
+    return () => { observer.disconnect(); };
+  }, [objectiveExpanded, objectiveNode, view?.research.objective]);
 
   /** `keepError` is a control refusal that outlives the reload: the read refreshes the
    *  tree, but its own success or failure must not erase why the control was refused. */
@@ -202,9 +239,22 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
   return (
     <section className="idea-panel" aria-label={t.heading}>
       <header className="idea-panel-header">
-        <div>
+        <div className="idea-panel-heading">
           <span className="eyebrow">{t.heading}</span>
-          <h2>{research.objective}</h2>
+          <h2
+            className={`idea-panel-objective${objectiveExpanded ? " is-expanded" : ""}`}
+            id={objectiveId}
+            ref={setObjectiveNode}
+          >{research.objective}</h2>
+          {objectiveClamped ? (
+            <button
+              aria-controls={objectiveId}
+              aria-expanded={objectiveExpanded}
+              className="idea-panel-objective-toggle"
+              onClick={() => setObjectiveExpanded((open) => !open)}
+              type="button"
+            >{objectiveExpanded ? t.collapse : t.expand}</button>
+          ) : null}
         </div>
         {onClose ? <button className="icon-button" aria-label={TEXT.settings.close} onClick={onClose} type="button">×</button> : null}
       </header>

@@ -2700,6 +2700,9 @@ export const EN: Text = {
       const cap = limit === null ? "no limit set" : `limit ${limit} tokens`;
       return `The token budget is used up and the research has ended (${spent}, ${cap}). To keep exploring, raise the token limit and start a new research.`;
     },
+    /** See the Chinese entry: the header clamps a long objective (#1643). */
+    expand: "Expand",
+    collapse: "Collapse",
     pause: "Pause",
     resume: "Continue",
     end: "End",
