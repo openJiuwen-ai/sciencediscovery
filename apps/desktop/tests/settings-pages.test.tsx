@@ -1214,6 +1214,12 @@ describe("the sandbox network disclosure", () => {
           <NetworkSettings client={page.asClient()} onConfirm={noConfirm} toast={() => undefined} />,
         );
       });
+      // #1638: the scope sentences now open from the row's "!" mark. Open
+      // every one of them, so the assertions below still read the same copy.
+      const marks = renderer.root.findAll(
+        (node) => node.type === "button" && String(node.props.className ?? "").includes("row-hint-affordance"),
+      );
+      await act(async () => { for (const mark of marks) mark.props.onClick?.(); });
       return JSON.stringify(renderer.toJSON());
     } finally {
       if (renderer) await act(async () => renderer.unmount());

@@ -945,7 +945,7 @@ test.describe("超时", () => {
     { id: "zh-CN", group: "超时", idle: "网关空闲超时", rule: "两者都设置时，单轮时限不短于网关空闲时限", saved: "已保存", settings: "设置", turn: "单轮超时", unlimited: "不限" },
     { id: "en", group: "Timeouts", idle: "Gateway idle timeout", rule: "When both are set, the turn limit is at least the idle limit", saved: "Saved", settings: "Settings", turn: "Turn timeout", unlimited: "Unlimited" },
   ] as const) {
-    test(`the ordering note keeps its own line and leaves the hint its width (${locale.id})`, async ({ page }) => {
+    test(`the ordering note keeps its own line, and the rule opens from the row's mark (${locale.id})`, async ({ page }) => {
       await page.addInitScript(([key, value]) => localStorage.setItem(key, value), [LOCALE_STORAGE_KEY, locale.id]);
       const mock = await installMockApi(page, {
         models: MODELS,
@@ -953,7 +953,17 @@ test.describe("超时", () => {
       });
       await page.setViewportSize({ width: 1280, height: 900 });
       const dialog = await openSettings(page, locale.group, locale.settings);
-      await expect(dialog.getByText(locale.rule)).toBeVisible();
+      // #1638: the rule is the row's explanation, not an always-visible line.
+      // It opens from the "!" beside the label, and closes again.
+      const labelledRow = dialog.locator(".settings-row").filter({ hasText: locale.turn });
+      await expect(labelledRow.locator(".row-title small")).toHaveCount(0);
+      const mark = labelledRow.locator(".row-hint-affordance");
+      await expect(mark).toHaveCount(1);
+      await expect(dialog.getByText(locale.rule)).toHaveCount(0);
+      await mark.hover();
+      await expect(dialog.getByRole("tooltip")).toHaveText(locale.rule);
+      await page.mouse.move(4, 4);
+      await expect(dialog.getByRole("tooltip")).toHaveCount(0);
 
       // The turn limit starts unlimited; turning it off seeds the idle limit,
       // and a shorter value produces the note under the row.
@@ -966,29 +976,21 @@ test.describe("超时", () => {
       await expect(turn).toHaveAttribute("aria-invalid", "true");
 
       const row = dialog.locator(".settings-row").filter({ hasText: locale.turn });
-      const hint = row.locator(".row-title small");
+      const title = row.locator(".row-title");
       const note = row.locator(".row-note.is-error");
       await expect(note).toBeVisible();
       expect(writeCall(mock, "PUT", "/api/timeout-settings")).toMatchObject({ gatewayTurnTimeoutMs: 120_000 });
 
       for (const width of [1280, 960]) {
         await page.setViewportSize({ width, height: 900 });
-        const [hintBox, noteBox] = await Promise.all([hint.boundingBox(), note.boundingBox()]);
-        if (hintBox === null || noteBox === null) {
-          throw new Error(`${locale.id}@${width}: expected hint and note boxes`);
+        const [titleBox, noteBox] = await Promise.all([title.boundingBox(), note.boundingBox()]);
+        if (titleBox === null || noteBox === null) {
+          throw new Error(`${locale.id}@${width}: expected label and note boxes`);
         }
-        // The hint column keeps a readable width instead of collapsing to the
-        // note's max-content width.
-        expect(hintBox.width, `${locale.id}@${width}: hint squeezed`).toBeGreaterThan(120);
-        // The note is a line under the row, not text across the hint.
-        expect(noteBox.y, `${locale.id}@${width}: note is not under the hint`).toBeGreaterThanOrEqual(
-          hintBox.y + hintBox.height - 1,
+        // The note is a line under the row's label, not text across it.
+        expect(noteBox.y, `${locale.id}@${width}: note is not under the label`).toBeGreaterThanOrEqual(
+          titleBox.y + titleBox.height - 1,
         );
-        const overlaps = hintBox.x < noteBox.x + noteBox.width
-          && noteBox.x < hintBox.x + hintBox.width
-          && hintBox.y < noteBox.y + noteBox.height
-          && noteBox.y < hintBox.y + hintBox.height;
-        expect(overlaps, `${locale.id}@${width}: note overlaps the hint`).toBe(false);
         // And the row itself does not overflow horizontally.
         const overflow = await row.evaluate((element) => element.scrollWidth - element.clientWidth);
         expect(overflow, `${locale.id}@${width}: row overflows`).toBeLessThanOrEqual(1);
