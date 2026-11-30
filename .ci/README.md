@@ -257,7 +257,7 @@ In **Actions → Package → Run workflow**, select the branch and choose
 | Platform | Artifacts |
 | --- | --- |
 | `linux-windows` (default) | Native Linux single-file packages for x86_64 and ARM64, then a Windows x64 NSIS installer |
-| `macos` | Apple Silicon DMG and ZIP with ad-hoc signing |
+| `macos` | Apple Silicon DMG with ad-hoc signing |
 | `all` | Both sets of packages. macOS builds in parallel with Linux. Windows starts after the Linux binaries and Runner SEA artifacts pass their checks. |
 
 The profile runs L1 and the selected builds. The **package-gate** check requires
@@ -280,18 +280,24 @@ Require approval of the current PR head and dismiss stale approvals. Start
 with queue build concurrency 1 and **Only merge non-failing pull requests**.
 Allow enough queue status-check time for L1/UT/ST + mocked and real setup/testing.
 Linux binary and Docker distribution jobs run in PR and daily/release profiles.
-The `daily` and `release` gates also require a macOS ARM64 DMG and ZIP, built with
-ad-hoc signing and uploaded as Actions artifacts. The Windows desktop installer
-runs in `daily`, `release`, and the `linux-windows`
-and `all` package selections. It uses
+The `daily` and `release` gates also build and verify the ad-hoc signed macOS
+ARM64 DMG and updater ZIP. The Actions installer artifact contains only the DMG.
+The Windows desktop installer runs in `daily`, `release`, and the
+`linux-windows` and `all` package selections. It uses
 the checked-in `application` NSIS build on `windows-latest`, provisioning the
 shared Python environment, the pinned JiuwenSwarm runtime and the verified
 Windows micromamba before uploading the installer. Its Linux Runner SEA inputs
 come from the two architecture-specific artifacts produced by the `binary`
 jobs; the installer assembly uses `--expect-runner-sea` and fails if either
-remote Runner binary is absent. The Windows job pins uv to `0.13.7` and
-normalizes every available shipped venv launcher to the bundled CPython
-interpreter (`python.exe` is required; `pythonw.exe` remains optional).
+remote Runner binary is absent. The Windows job uses uv `0.13.7` and installs
+CPython from [`windows-packaging-python.json`](windows-packaging-python.json),
+which pins the Windows x64 distribution and its archive SHA-256. Packaging
+normalizes each shipped venv launcher to the bundled CPython interpreter
+(`python.exe` is required and `pythonw.exe` is optional). The job checks the
+staged `python/BUILD` against the pin before uploading the installer. If the job
+fails or is cancelled and the runner can execute the upload step, it uploads any
+available packaging log, Electron Builder debug file, and staged version or
+build metadata to `windows-desktop-diagnostics-<sha>`.
 Do not require a queue-only check on the PR before
 it can enqueue: the same aggregate requires L1/L2 on PR and full L3 on the group.
 Even a one-PR merge group receives its own run and candidate-SHA results.
