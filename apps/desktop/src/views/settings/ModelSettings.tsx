@@ -204,7 +204,7 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
                     {unavailable ? <Tag tone="off">{TEXT.settings.model.requiresSignIn}</Tag> : null}
                   </span>
                   <small>
-                    {profile.model}
+                    <span className="model-row-name">{profile.model}</span>
                     {/* The row is one line with an ellipsis, so a failure's tail —
                       * the API's own diagnosis — is cut before it can be read. The
                       * title carries the whole line the row cannot show; a passing
