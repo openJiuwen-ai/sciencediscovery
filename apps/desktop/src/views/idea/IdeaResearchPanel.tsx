@@ -203,7 +203,11 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
       <header className="idea-panel-header">
         <div>
           <span className="eyebrow">{t.heading}</span>
-          <h2>{research.objective}</h2>
+          {/* The objective is what the author typed to start the research, so it
+            is body text with its own line structure, not a headline (#1644).
+            Clamped so a long one cannot push the tree off the narrow panel; the
+            whole text stays reachable through `title`. */}
+          <p className="idea-objective" title={research.objective}>{research.objective}</p>
         </div>
         {onClose ? <button className="icon-button" aria-label={TEXT.settings.close} onClick={onClose} type="button">×</button> : null}
       </header>

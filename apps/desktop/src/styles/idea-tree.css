@@ -75,11 +75,21 @@
   gap: 12px;
 }
 
-.idea-panel-header h2 {
+.idea-panel-header .idea-objective {
   margin: 2px 0 0;
-  font-size: 15px;
-  line-height: 21px;
   color: var(--text-heading);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.6;
+  /* The author's newlines are part of the objective (#1644). */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  /* Six lines keep a long objective from pushing the tree down the panel; the
+     full text is always in the element's title. */
+  display: -webkit-box;
+  -webkit-line-clamp: 6;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
 .idea-panel-header .eyebrow {
