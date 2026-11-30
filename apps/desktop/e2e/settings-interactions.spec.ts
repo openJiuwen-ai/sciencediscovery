@@ -820,6 +820,70 @@ test.describe("MCP 服务器", () => {
   });
 });
 
+
+test.describe("a row's explanation opens where it can be read", () => {
+  test("the last visible mark opens inside the pane instead of under the clip", async ({ page }) => {
+    // #1646 review F1: the text opened 6px below the mark, so a mark on the last
+    // visible row of a long page put the text entirely outside the pane's
+    // clipped area — pressing it showed nothing.
+    await page.addInitScript(([key, value]) => localStorage.setItem(key, value), [LOCALE_STORAGE_KEY, "zh-CN"]);
+    await installMockApi(page, { models: MODELS });
+    await page.setViewportSize({ width: 1280, height: 900 });
+    const dialog = await openSettings(page, "智能", "研究思路树");
+    const pane = dialog.locator(".settings-group-detail");
+    await expect(pane).toBeVisible();
+
+    const marks = dialog.locator(".row-hint-affordance");
+    const count = await marks.count();
+    expect(count, "the page carries hinted rows").toBeGreaterThan(0);
+
+    // The mark closest to the pane's bottom edge is the one the review measured.
+    const paneBox = await pane.boundingBox();
+    if (paneBox === null) throw new Error("the pane has no box");
+    let lowest = 0;
+    let lowestY = -1;
+    for (let index = 0; index < count; index += 1) {
+      const box = await marks.nth(index).boundingBox();
+      if (box === null) continue;
+      if (box.y + box.height <= paneBox.y + paneBox.height && box.y > lowestY) {
+        lowestY = box.y;
+        lowest = index;
+      }
+    }
+    await marks.nth(lowest).hover();
+    const tip = dialog.getByRole("tooltip");
+    await expect(tip).toHaveCount(1);
+    const tipBox = await tip.boundingBox();
+    if (tipBox === null) throw new Error("the tooltip has no box");
+    expect(tipBox.y, "the tooltip starts above the pane's bottom").toBeGreaterThanOrEqual(paneBox.y);
+    expect(tipBox.y + tipBox.height, "the tooltip ends inside the pane").toBeLessThanOrEqual(paneBox.y + paneBox.height + 1);
+  });
+
+  test("the text can be entered with the pointer, and Escape closes it without closing the pane", async ({ page }) => {
+    // #1646 review F2: hover content has to be hoverable and dismissable
+    // (WCAG 2.2 SC 1.4.13). It used to close the moment the pointer left the
+    // 15x15 mark, and Escape only worked when the mark itself had focus.
+    await page.addInitScript(([key, value]) => localStorage.setItem(key, value), [LOCALE_STORAGE_KEY, "zh-CN"]);
+    await installMockApi(page, { models: MODELS });
+    await page.setViewportSize({ width: 1280, height: 900 });
+    const dialog = await openSettings(page, "超时");
+    const mark = dialog.locator(".row-hint-affordance").first();
+    await mark.hover();
+    const tip = dialog.getByRole("tooltip");
+    await expect(tip).toHaveCount(1);
+
+    const tipBox = await tip.boundingBox();
+    if (tipBox === null) throw new Error("the tooltip has no box");
+    await page.mouse.move(tipBox.x + tipBox.width / 2, tipBox.y + tipBox.height / 2);
+    await expect(tip, "the pointer left the mark and the text stayed").toHaveCount(1);
+    await expect(tip).toBeVisible();
+
+    await page.keyboard.press("Escape");
+    await expect(dialog.getByRole("tooltip")).toHaveCount(0);
+    await expect(dialog, "Escape closed the settings dialog instead of the text").toBeVisible();
+  });
+});
+
 test.describe("超时", () => {
   async function openTimeouts(page: Page, over: JsonRecord = {}) {
     const mock = await installMockApi(page, { models: MODELS, ...over });

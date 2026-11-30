@@ -51,6 +51,14 @@ function mark(view: ReactTestRenderer): ReactTestInstance {
   return found;
 }
 
+function hintWrapper(view: ReactTestRenderer): ReactTestInstance {
+  const found = view.root.findAll(
+    (node) => node.type === "span" && String(node.props.className ?? "").startsWith("row-hint"),
+  )[0];
+  assert.ok(found, "the row has no explanation wrapper");
+  return found;
+}
+
 function tooltip(view: ReactTestRenderer): ReactTestInstance | undefined {
   return view.root.findAll((node) => node.props.role === "tooltip")[0];
 }
@@ -94,8 +102,12 @@ describe("a settings row's explanation lives behind its mark", () => {
       const button = mark(view);
       await act(async () => { button.props.onMouseEnter(); });
       assert.equal(tooltip(view)?.props.children, HINT);
-      await act(async () => { button.props.onMouseLeave(); });
-      assert.equal(tooltip(view), undefined, "leaving the mark left the explanation open");
+      // Moving the pointer off the mark towards the text does not close it: the
+      // hover target is the wrapper, and the text is its child (#1646 review).
+      await act(async () => { button.props.onMouseLeave?.(); });
+      assert.ok(tooltip(view), "leaving the mark closed the text the pointer was heading for");
+      await act(async () => { hintWrapper(view).props.onMouseLeave(); });
+      assert.equal(tooltip(view), undefined, "leaving the row left the explanation open");
     } finally {
       await act(async () => { view.unmount(); });
     }
@@ -174,8 +186,8 @@ describe("a settings row's explanation lives behind its mark", () => {
       assert.ok(tooltip(view), "the click closed the explanation focus had opened");
       assert.equal(mark(view).props["aria-expanded"], true);
 
-      await act(async () => { button.props.onMouseLeave(); });
-      assert.equal(tooltip(view), undefined, "leaving the mark left the explanation open");
+      await act(async () => { hintWrapper(view).props.onMouseLeave(); });
+      assert.equal(tooltip(view), undefined, "leaving the row left the explanation open");
 
       // Space on a focused button is a click in the browser, so the same path.
       await act(async () => { button.props.onMouseEnter(); });

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 import type { Loaded } from "../../app/use-loaded.js";
 import { TEXT } from "../../text.js";
@@ -98,9 +98,57 @@ export function Row({
  */
 function HintAffordance({ hint, title }: { hint: string; title: string }) {
   const [open, setOpen] = useState(false);
+  /** No room below the mark: the pane would clip the text, so open upwards. */
+  const [above, setAbove] = useState(false);
   const id = useId();
+  const mark = useRef<HTMLButtonElement>(null);
+  const text = useRef<HTMLSpanElement>(null);
+
+  // The explanation has to be readable wherever the mark sits. It opens below
+  // unless the nearest scroll container (or the window) has no room there — a
+  // mark on the last visible row of a long settings page used to open its text
+  // entirely outside the pane's clipped area, so pressing it showed nothing.
+  useLayoutEffect(() => {
+    if (!open) return;
+    const button = mark.current;
+    const tip = text.current;
+    if (!button || !tip) return;
+    const buttonBox = button.getBoundingClientRect();
+    const tipBox = tip.getBoundingClientRect();
+    let bottom = window.innerHeight;
+    for (let node = button.parentElement; node; node = node.parentElement) {
+      const overflow = getComputedStyle(node).overflowY;
+      if (overflow === "auto" || overflow === "scroll") {
+        bottom = node.getBoundingClientRect().bottom;
+        break;
+      }
+    }
+    setAbove(buttonBox.bottom + 6 + tipBox.height > bottom);
+  }, [open]);
+
+  // Escape closes the text wherever the focus is. Bound to the mark it only
+  // worked after a keyboard open: with the text opened by hover, Escape reached
+  // the settings dialog and closed the whole page instead. Capture phase, so
+  // the nearer thing takes the key before the dialog sees it.
+  useEffect(() => {
+    if (!open || typeof document === "undefined") return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.stopPropagation();
+      setOpen(false);
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => document.removeEventListener("keydown", onKeyDown, true);
+  }, [open]);
+
   return (
-    <span className="row-hint">
+    // The hover target is the wrapper, not the button: the pointer has to be
+    // able to travel from the mark onto the text (to read it, select it, copy
+    // it), and `onMouseLeave` on the button closed it the moment it set off.
+    <span
+      className={`row-hint${open ? " is-open" : ""}`}
+      onMouseLeave={() => setOpen(false)}
+    >
       <button
         aria-describedby={open ? id : undefined}
         aria-expanded={open}
@@ -111,19 +159,19 @@ function HintAffordance({ hint, title }: { hint: string; title: string }) {
         onFocus={() => setOpen(true)}
         onKeyDown={(event) => {
           if (event.key !== "Escape") return;
-          // The dialog closes on Escape too; an open tooltip is the neare
-          // thing, so it takes the key and keeps the page where it is.
+          // Kept for the keyboard path even though the document listener above
+          // would also catch it; a focused button is the closest target.
           event.stopPropagation();
           setOpen(false);
         }}
         onMouseEnter={() => setOpen(true)}
-        onMouseLeave={() => setOpen(false)}
+        ref={mark}
         type="button"
       >
         !
       </button>
       {open ? (
-        <span className="row-hint-text" id={id} role="tooltip">
+        <span className={`row-hint-text${above ? " is-above" : ""}`} id={id} ref={text} role="tooltip">
           {hint}
         </span>
       ) : null}
