@@ -18,6 +18,7 @@ import assert from "node:assert/strict";
 // Classic JSX runtime under tsx, so React has to be in scope here.
 import React from "react";
 
+import { ApiRequestError } from "../src/api/client.js";
 import { IdeaTreeOverrideDialog } from "../src/views/idea/IdeaTreeOverrideDialog.js";
 import { act, create } from "./support/dom-renderer.js";
 
@@ -34,7 +35,14 @@ const GLOBAL = {
 /** What the Session has pinned; a case can change it before mounting. */
 let SESSION_OVERRIDES: Record<string, unknown> = {};
 
-function stubClient() {
+function stubClient(options: {
+  /** What `GET /api/evolve/status` answers; ready unless a case says otherwise. */
+  evolveStatus?: unknown;
+  /** A probe that fails at the transport level, as a stopped sidecar does. */
+  statusError?: Error;
+  /** The settings read itself failing, for the 503 case. */
+  settingsError?: Error;
+} = {}) {
   const calls: { method: string; path: string; body: unknown }[] = [];
   return {
     calls,
@@ -45,8 +53,18 @@ function stubClient() {
           path,
           body: init?.body === undefined ? undefined : JSON.parse(init.body),
         });
+        // Readiness is a separate probe: the settings route still answers 200
+        // from the store while the sidecar is down.
+        if (path === "/api/evolve/status") {
+          if (options.statusError !== undefined) throw options.statusError;
+          return options.evolveStatus ?? { state: "ready", canInitialize: true };
+        }
         // The card reads two records: the deployment's Idea Tree settings, and
         // the Session's own (which carries the override).
+        if (path === "/api/settings/idea-tree") {
+          if (options.settingsError !== undefined) throw options.settingsError;
+          return GLOBAL;
+        }
         if (path.endsWith("/settings")) return { overrides: { ideaTreeOverride: SESSION_OVERRIDES }, sources: {}, effective: {} };
         return GLOBAL;
       },
@@ -81,6 +99,133 @@ function click(view: { root: never }, label: string) {
   target!.props.onClick?.();
 }
 
+test("a 503 from the settings read shows the service-not-ready alert, not the global defaults", async () => {
+  // The sidecar is down. The settings route answers 200 from the store, but a
+  // 503 is still the explicit "service not ready" answer when it comes, and the
+  // card must not draw those stored defaults as this conversation's values.
+  const { calls, client } = stubClient({ settingsError: new ApiRequestError("service unavailable", 503) });
+  const { markup, view } = await mount(client, "s1");
+  try {
+    assertServiceNotReady(markup(), calls);
+  } finally {
+    await act(async () => { view.unmount(); });
+  }
+});
+
+test("an Evolve status that is not ready shows the service-not-ready alert, not the global defaults", async () => {
+  const { calls, client } = stubClient({ evolveStatus: { state: "installing", canInitialize: true } });
+  const { markup, view } = await mount(client, "s1");
+  try {
+    assertServiceNotReady(markup(), calls);
+  } finally {
+    await act(async () => { view.unmount(); });
+  }
+});
+
+test("an Evolve status probe that fails shows the service-not-ready alert, not the global defaults", async () => {
+  const { calls, client } = stubClient({ statusError: new Error("connect ECONNREFUSED") });
+  const { markup, view } = await mount(client, "s1");
+  try {
+    assertServiceNotReady(markup(), calls);
+  } finally {
+    await act(async () => { view.unmount(); });
+  }
+});
+
+/** What an unavailable sidecar must look like: the shared alert, no fields, no
+ *  inherited defaults, and no write. The alert text is the one the Idea Research
+ *  panel already uses for the same condition. */
+function assertServiceNotReady(markup: string, calls: { method: string }[]) {
+  assert.match(markup, /研究思路树服务尚未就绪/, "the shared service-not-ready copy is shown");
+  assert.match(markup, /"role":"alert"/, "and it is announced as an alert");
+  for (const label of ["研究模板", "探索强度", "评分方向", "最大深度", "最大节点数"]) {
+    assert.doesNotMatch(markup, new RegExp(label), `${label} is not offered while there is nothing to read`);
+  }
+  assert.doesNotMatch(markup, /全局：/, "no inherited global value is drawn");
+  assert.doesNotMatch(markup, /"value":5/, "the stored default is not shown as a live value");
+  // Nothing writes while the service is down, so the "confirming applies these
+  // values" sentence would be false and must not be shown beside the alert.
+  assert.doesNotMatch(markup, /确认后把这套参数用于当前会话/, "the apply-parameters hint is hidden");
+  assert.equal(calls.filter((call) => call.method !== "GET").length, 0, "nothing was written");
+}
+
+test("a later ready probe clears the unavailable alert and shows the fields again", async () => {
+  // The load effect re-runs on [client, sessionId]. A stale `unavailable` flag
+  // would draw the alert above a freshly loaded form, so the second probe has to
+  // decide the state on its own.
+  const notReady = stubClient({ evolveStatus: { state: "not_initialized", canInitialize: true } });
+  const ready = stubClient();
+  const dialog = (client: unknown) => (
+    <IdeaTreeOverrideDialog client={client as never} onClose={() => {}} sessionId="s1" />
+  );
+  let view: ReturnType<typeof create> | undefined;
+  await act(async () => { view = create(dialog(notReady.client)); });
+  await flush();
+  try {
+    assert.match(JSON.stringify(view!.toJSON()), /研究思路树服务尚未就绪/);
+    await act(async () => { view!.update(dialog(ready.client)); });
+    await flush();
+    const markup = JSON.stringify(view!.toJSON());
+    assert.doesNotMatch(markup, /研究思路树服务尚未就绪/, "the alert is gone after a ready probe");
+    assert.doesNotMatch(markup, /"role":"alert"/, "no stale alert remains");
+    assert.match(markup, /研究模板/, "the five fields are drawn again");
+    assert.match(markup, /全局：5/, "the deployment value is readable again");
+    assert.match(markup, /确认后把这套参数用于当前会话/, "the apply-parameters hint is back");
+  } finally {
+    await act(async () => { view?.unmount(); });
+  }
+});
+
+test("a card that turns unavailable after a ready read drops its stale form and cannot write it", async () => {
+  // A ready read fills the form. If the same instance then reads an unavailable
+  // service, keeping that draft would draw the alert and the five fields at
+  // once, leave 覆盖全局设置 pressable, and let a waiting command's confirm PATCH
+  // the previous read's values to whatever session the card now names.
+  const ready = stubClient();
+  const notReady = stubClient({ evolveStatus: { state: "error", canInitialize: true } });
+  const confirmed: number[] = [];
+  const dialog = (client: unknown, onConfirm?: () => void) => (
+    <IdeaTreeOverrideDialog client={client as never} onClose={() => {}} onConfirm={onConfirm} sessionId="s1" />
+  );
+  let view: ReturnType<typeof create> | undefined;
+  await act(async () => { view = create(dialog(ready.client)); });
+  await flush();
+  try {
+    const depth = (view!.root as unknown as { findAllByType: (type: string) => { props: { "aria-label"?: string; onChange?: (event: { target: { value: string } }) => void } }[] })
+      .findAllByType("input")
+      .find((node) => node.props["aria-label"] === "最大深度");
+    assert.ok(depth, "the ready card draws the depth field");
+    await act(async () => { depth!.props.onChange?.({ target: { value: "3" } }); });
+
+    await act(async () => {
+      view!.update(dialog(notReady.client, () => { confirmed.push(1); }));
+    });
+    await flush();
+
+    const markup = JSON.stringify(view!.toJSON());
+    assert.match(markup, /研究思路树服务尚未就绪/, "the alert is shown");
+    for (const label of ["研究模板", "探索强度", "评分方向", "最大深度", "最大节点数"]) {
+      assert.doesNotMatch(markup, new RegExp(label), `${label} is not offered after the stale read`);
+    }
+    assert.doesNotMatch(markup, /全局：/, "no stale global value is drawn");
+    assert.doesNotMatch(markup, /确认后把这套参数用于当前会话/, "the apply hint is hidden again");
+
+    const buttons = view!.root.findAllByType("button");
+    const saveGlobal = buttons.find((node) => String(node.props.children) === "覆盖全局设置");
+    assert.ok(saveGlobal, "the global write is drawn");
+    assert.equal(saveGlobal!.props.disabled, true, "the stale form cannot be written globally");
+    const confirm = buttons.find((node) => String(node.props.children) === "确认");
+    assert.ok(confirm, "the confirm action is drawn");
+    assert.equal(Boolean(confirm!.props.disabled), false, "a waiting command may still leave");
+    await act(async () => { confirm!.props.onClick?.(); });
+    await flush();
+    assert.equal(confirmed.length, 1, "the command was let out");
+    assert.equal(notReady.calls.filter((call) => call.method !== "GET").length, 0, "no stale PATCH or PUT was written");
+  } finally {
+    await act(async () => { view?.unmount(); });
+  }
+});
+
 test("the card starts from the global settings and offers the five fields", async () => {
   const { client } = stubClient();
   const { markup, view } = await mount(client, "s1");
@@ -96,6 +241,8 @@ test("the card starts from the global settings and offers the five fields", asyn
     // The values shown are the global ones.
     assert.match(markup(), /"value":5/);
     assert.match(markup(), /"value":100/);
+    // A ready sidecar is not the unavailable state.
+    assert.doesNotMatch(markup(), /研究思路树服务尚未就绪/);
   } finally {
     await act(async () => { view.unmount(); });
   }
@@ -393,6 +540,7 @@ test("a global write keeps the Session's pins on screen, and the new deployment 
       const method = init?.method ?? "GET";
       const body = init?.body === undefined ? undefined : JSON.parse(init.body);
       calls.push({ method, path, body });
+      if (path === "/api/evolve/status") return { state: "ready", canInitialize: true };
       if (method === "PUT") {
         const written = body as Record<string, unknown>;
         if (typeof written.maxNodes === "number") deploymentMaxNodes = written.maxNodes;
@@ -436,6 +584,45 @@ test("each row shows the deployment value it inherits, and marks what it overrid
     assert.match(markup(), /已覆盖/, "the pinned field is marked");
   } finally {
     SESSION_OVERRIDES = {};
+    await act(async () => { view.unmount(); });
+  }
+});
+
+test("an unavailable sidecar still lets a waiting command out, without a write", async () => {
+  const { calls, client } = stubClient({ evolveStatus: { state: "not_initialized" } });
+  const confirmed: number[] = [];
+  const { markup, view } = await mountTo(client, "s1", () => { confirmed.push(1); }, false);
+  try {
+    assert.match(markup(), /研究思路树服务尚未就绪/);
+    const confirm = view.root.findAllByType("button").find((node) => String(node.props.children) === "确认");
+    assert.ok(confirm, "the confirm action is drawn");
+    assert.equal(confirm.props.disabled, false, "the command is the reader's and has to leave");
+    await act(async () => { confirm.props.onClick?.(); });
+    await flush();
+    assert.equal(confirmed.length, 1, "the command was let out");
+    assert.equal(calls.filter((call) => call.method !== "GET").length, 0, "but nothing was written");
+  } finally {
+    await act(async () => { view.unmount(); });
+  }
+});
+
+test("an unavailable sidecar keeps the settings row's seed refused", async () => {
+  // This confirm is also the write that makes its token mean anything. With no
+  // draft there is nothing to write, so allowing it would place a token that
+  // runs on unknown values while the hint promises "these values".
+  const { calls, client } = stubClient({ evolveStatus: { state: "error", canInitialize: true } });
+  const confirmed: number[] = [];
+  const { markup, view } = await mountTo(client, "s1", () => { confirmed.push(1); }, true);
+  try {
+    assert.match(markup(), /研究思路树服务尚未就绪/);
+    const confirm = view.root.findAllByType("button").find((node) => String(node.props.children) === "确认");
+    assert.ok(confirm, "the confirm action is drawn");
+    assert.equal(confirm.props.disabled, true, "a seed cannot be placed without a read");
+    await act(async () => { confirm.props.onClick?.(); });
+    await flush();
+    assert.equal(confirmed.length, 0, "nothing was started");
+    assert.equal(calls.filter((call) => call.method !== "GET").length, 0, "and nothing was written");
+  } finally {
     await act(async () => { view.unmount(); });
   }
 });
@@ -511,6 +698,7 @@ function failingClient() {
       request: async (path: string, init?: { method?: string }) => {
         const method = init?.method ?? "GET";
         calls.push({ method, path });
+        if (method === "GET" && path === "/api/evolve/status") return { state: "ready", canInitialize: true };
         if (method === "GET" && !path.endsWith("/settings")) throw new Error("settings unavailable");
         return { overrides: {}, sources: {}, effective: {} };
       },
@@ -573,6 +761,7 @@ test("a failed write keeps the Session action pressable, so the reader can retry
       const method = init?.method ?? "GET";
       const body = init?.body === undefined ? undefined : JSON.parse(init.body);
       calls.push({ method, path, body });
+      if (path === "/api/evolve/status") return { state: "ready", canInitialize: true };
       if (path.endsWith("/settings")) return { overrides: {}, sources: {}, effective: {} };
       if (method === "PATCH") {
         attempts += 1;
