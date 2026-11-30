@@ -1026,11 +1026,13 @@ test("a typed bare Idea Tree command cannot be sent, and says which task is miss
   let view: ReturnType<typeof create> | undefined;
   await act(async () => { view = create(recordingComposer(sent)); });
   assert.ok(view, "the composer mounted");
+  // The closures below run after the assert, where narrowing of `view` is gone.
+  const mounted = view;
   try {
-    const textarea = view.root.findByType("textarea");
-    const send = () => view!.root.findAllByType("button")
+    const textarea = mounted.root.findByType("textarea");
+    const send = () => mounted.root.findAllByType("button")
       .find((node) => node.props["aria-label"] === TEXT.composer.send);
-    const hint = () => view!.root.findAllByProps({ className: "composer-hint" })[0];
+    const hint = () => mounted.root.findAllByProps({ className: "composer-hint" })[0];
 
     await act(async () => { textarea.props.onChange?.({ target: { value: "/idea-tree" } }); });
     assert.equal(send()?.props.disabled, true, "a bare command cannot start a research");

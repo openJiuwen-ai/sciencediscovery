@@ -618,10 +618,10 @@ test("the hint follows the hand-off that opened the card", async () => {
   const sent: Array<ReturnType<typeof create>> = [];
   await act(async () => {
     seeded.push(create(
-      <IdeaTreeOverrideDialog client={client as never} onClose={() => {}} onConfirm={() => {}} seedsCommand sessionId="s1" />,
+      <IdeaTreeOverrideDialog client={client} onClose={() => {}} onConfirm={() => {}} seedsCommand sessionId="s1" />,
     ));
     sent.push(create(
-      <IdeaTreeOverrideDialog client={client as never} onClose={() => {}} onConfirm={() => {}} sendsCommand sessionId="s1" />,
+      <IdeaTreeOverrideDialog client={client} onClose={() => {}} onConfirm={() => {}} sendsCommand sessionId="s1" />,
     ));
   });
   await flush();
@@ -671,18 +671,18 @@ test("a write that lands after the shell moved on releases the newest confirm", 
   });
   await flush();
   try {
-    const depth = view!.root.findAllByType("input")
+    const depth = view.root.findAllByType("input")
       .find((node) => node.props["aria-label"] === "最大深度");
     assert.ok(depth, "the depth field is drawn");
     await act(async () => {
-      (depth!.props.onChange as ((event: { target: { value: string } }) => void) | undefined)?.({ target: { value: "3" } });
+      (depth.props.onChange as ((event: { target: { value: string } }) => void) | undefined)?.({ target: { value: "3" } });
     });
-    const save = view!.root.findAllByType("button")
+    const save = view.root.findAllByType("button")
       .find((node) => String(node.props.children) === "确认");
     assert.ok(save, "the confirm button is drawn");
-    await act(async () => { (save!.props.onClick as (() => void) | undefined)?.(); });
+    await act(async () => { (save.props.onClick as (() => void) | undefined)?.(); });
     // The shell has moved on (a run started) and hands the card a new confirm.
-    await act(async () => { view!.update(element(() => { fresh.push(1); })); });
+    await act(async () => { view.update(element(() => { fresh.push(1); })); });
     await act(async () => {
       releasePatch();
       await patched;
