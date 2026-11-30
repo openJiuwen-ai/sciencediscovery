@@ -518,16 +518,16 @@
   background: none;
   border: 1px solid var(--border-strong);
   border-radius: 50%;
-  color: var(--text-faint);
+  color: var(--muted);
   cursor: help;
   display: inline-flex;
-  font-size: 9px;
+  font-size: 10px;
   font-weight: 700;
-  height: 14px;
+  height: 15px;
   justify-content: center;
   line-height: 1;
   padding: 0;
-  width: 14px;
+  width: 15px;
 }
 .settings-section .settings-row .row-hint-affordance:hover,
 .settings-section .settings-row .row-hint-affordance:focus-visible {
