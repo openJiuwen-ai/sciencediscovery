@@ -515,10 +515,15 @@ export class EvolveOrchestrator {
       // retry that followed started a second search beside it. A sidecar that
       // does not know the run answers `false`, which is why this is safe to
       // send for every orphan.
-      await this.sidecar.stop(run.id, {
+      const stopped = await this.sidecar.stop(run.id, {
         cause: "disconnect",
         reason: "the control plane restarted; this search was stopped",
       });
+      // `stop` also answers false for a refused or unreachable stop, and the
+      // record below is settled either way: "the search is over" is the honest
+      // thing to show a reader, but an unconfirmed stop is what a later double
+      // spend would be built on, so it has to be visible in the log.
+      if (!stopped) apiLog.warn("evolve_stop_not_accepted", { phase: "adopt", runId: run.id });
       // What is actually recoverable, per algorithm. PUCT refuses a resume
       // outright — its tree would have to be rebuilt from the event log first,
       // and without that a new node reuses an index the graph already spent.
@@ -617,10 +622,15 @@ export class EvolveOrchestrator {
       // The run this retry replaces may still be executing over there — a run
       // adopted at boot is failed in the store while the sidecar keeps going —
       // so it is stopped first, or the session ends up with two searches.
-      await this.sidecar.stop(run.id, {
+      const stopped = await this.sidecar.stop(run.id, {
         cause: "disconnect",
         reason: "a retry replaced this search",
       });
+      // The replacement starts regardless — refusing the retry would leave the
+      // user with a failed card and no way forward — so an unconfirmed stop is
+      // reported instead of swallowed: it is the case where two searches may
+      // be running for one session.
+      if (!stopped) apiLog.warn("evolve_stop_not_accepted", { phase: "retry", runId: run.id });
       return {
         run: await this.start({
           goal: run.goal,
