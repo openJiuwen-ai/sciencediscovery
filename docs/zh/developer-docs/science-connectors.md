@@ -118,7 +118,74 @@ Wiki 被声明为私有来源，结果缓存关闭。记录使用 `curated-recor
 读取 Wiki 不代表读取了其引用资料的全文。HTTP 引用仅由配置的 origin 和经过校验的页面路径生成；
 其他科研来源的 HTTPS 校验保持原有规则。此 connector 只提供检索与读取功能。
 
-## 6. 下载与 PDF 抽取
+## 6. 本地 Stevin
+
+`stevin` 通过随包的 stdio MCP 桥接服务 `sciencediscovery_gateway.stevin_mcp` 访问同一台机器上的 Stevin 工作区。
+Stevin 是面向数学的工作区：页面由若干行组成（命题、定义、假设、问题、备注），每条 Lean 陈述由人在 Stevin 自己的页面上回读并签署，
+只有 Stevin 的 Lean 内核可以把一行标记为 `proved`。桥接服务把每次调用原样转发给 Stevin 自带的 MCP 服务 `stevin-mcp`，
+该服务监听回环地址，并要求 Bearer 令牌。
+启用同样分两层：`extensions_config.json` 中 `mcpServers.stevin.enabled`（默认 `true`）只控制是否拉起桥接进程；
+会话数据源开关默认关闭（`enabledByDefault: false`），需在会话中启用 **Stevin** 后 Agent 才能调用。
+在 API 进程的环境中配置 `SCIENCE_AGENT_STEVIN_URL`（默认 `http://127.0.0.1:8920/mcp`，即 MCP 端点本身的地址）
+和 `SCIENCE_AGENT_STEVIN_TOKEN`（在 Stevin 的检出目录中执行 `./stevinctl mcp token` 的输出）；
+请保留配置文件中的两个 `$…` 映射，因为 Node 用该 URL 校验文件地址，Python 用它发送请求。
+Stevin 的使用者用 `./stevinctl mcp start` 启动该服务。桥接服务自行声明工具，而不是镜像 Stevin 的 `tools/list`，
+因此 Stevin 未运行时来源仍为 `ready`，调用会返回一句 Agent 可以直接转述的话：
+`Stevin is not running at <url>; start it with ./stevinctl mcp start`。令牌缺失或错误时同样返回一句话，并指出需要设置的变量。
+
+Stevin 与公开数据源有三点不同，manifest 会把这些告诉用户和 Agent。它保存状态：页面保存在 Stevin 中，并且会被写入。
+它会启动可能运行数小时的工作：没有任何工具等待证明完成。这些工作由 Stevin 安装自身的模型密钥和每日限额支付；
+ScienceDiscovery 的模型提供方不会交给它。
+该来源被声明为私有来源，结果缓存关闭（只有 `mathlib_search` 的结果仅取决于固定版本的 Mathlib，在会话内缓存十分钟）。
+写入或启动工作的工具不是幂等的，只尝试一次，也不会并行执行。
+每个工具都以资源 `stevin:<tool>` 申请 `connector` 权限；`row_request` 使用 `stevin:row_request.<verb>`，
+因此对 `formalise` 选择 **Allow same type** 不会同时放行 `prove`。
+没有任何工具可以签署陈述、设置标记、解除暂停，或更改 Stevin 的许可与每日限额。
+
+| 工具 | 作用 | 结果 |
+|---|---|---|
+| `stevin_status` | 内核（Lean 工具链、Mathlib 版本）、许可、相对每日限额的花费、是否暂停 | `data` |
+| `page_list`、`page_create` | 列出看板及其页面；新建页面并返回供人在浏览器中打开的 `url` | `data` |
+| `page_read` | 读取页面的各行 | 每行一条记录；`data.seq` |
+| `row_read` | 完整读取一行：陈述、签名、证书、回答、证据、任务、花费 | 一条记录 |
+| `row_write` | 以文字写入命题、定义、假设、问题或备注 | 新行作为记录返回 |
+| `row_request` | 对一行启动动作：`formalise`、`prove`、`ideas`、`literature`、`attack`、`test`、`compute` | `data.job`、`data.seq` |
+| `row_adopt`、`job_stop` | 把回答中的一步变成独立的一行；停止任务 | 一条记录；`data` |
+| `page_changes` | 页面记录某一点之后发生的事情；最多等待十秒 | `data.events`；每个被改动的行一条记录 |
+| `formalise` | 把一句话写成一行，并请 Stevin 的 Formaliser 给出 Lean 陈述 | 该行作为记录返回；`data.job` |
+| `mathlib_search` | 按名称、词语、类型模式或含义检索固定版本的 Mathlib | `data.hits` |
+| `lean_compile` | 在固定版本的 Mathlib 上编译 Lean 文本，受限且无网络 | `data.messages`、`data.axioms` |
+| `row_offer_proof` | 为某行已签署的陈述提交 Lean 证明文件；由 Stevin 的内核裁决 | `data.job` |
+| `archive_recheck` | 对页面的归档重新执行证书检查 | `data.pairs` |
+| `page_export` | 把页面导出为文件：归档、Markdown 形式的命题、报告 | 下载候选 |
+
+工作先提交，之后再询问。`row_request`、`formalise` 和 `row_offer_proof` 立即返回任务；
+用 `page_changes`（`wait_s` 最多 10）从返回的 `seq` 开始跟踪。`lean_compile`、`page_export` 和 `archive_recheck`
+在 `wait_s`（最多 40）内未完成时返回 `status: "running"` 和 `job`，之后带着该 `job` 再次询问。
+工具超时为 30 秒；接受最多 40 秒 `wait_s` 的工具以及 `mathlib_search` 为 60 秒。
+
+一行就是一条 `structured-record` 记录。标识为 `<board>/<page>/<ref>`，这样数据库记录的引用形式 `<source>:<identifier>`
+正好是 Stevin 自己给该行的 id：`stevin:<board>/<page>/<ref>`。记录的 `abstract` 以 Stevin 对该行的判定及读取位置开头
+（`[proved; statement signed by …; read at seq 407]`）；`structuredData` 保留 Stevin 返回的整行，
+包括 `marks`、`signer` 和 `statement.lean`；引用版本是读取时的 `seq`。
+`mcp__stevin__page_read` 和 `mcp__stevin__row_read` 在 `TOOL_GRAPH_REGISTRY` 中登记为 `db_record`，
+因此读到的每一行都会成为记忆图谱中的 DbRecord 节点，Agent 在 `declare_claim` 中用
+`cites_dbrecord_aliases: {"dbrecord1": "stevin:<board>/<page>/<ref>"}` 引用它。
+`proved` 的行就是证据；`open` 的行不支撑任何主张；`refuted` 的行支撑的是该主张的否定。
+DbRecord 节点保留首次读取时的标题和摘要，因此一行先以 `open` 被读到，在被证明之后图谱中仍是最初的描述；工具结果始终是最新的。
+图谱还会按论文链接的规则规范化该行的链接（改为 `https` 并去掉查询串），这样的链接打不开 Stevin 页面；工具结果和引用中的 `url` 可以。
+行的 `url` 是该页面在 Stevin 中的地址，人就在那里签署陈述；只要它是不带凭据的 HTTP(S) 地址，就按返回值原样使用。
+
+完成的 `page_export` 把文件作为带大小和 SHA-256 的 `ArtifactCandidate` 给出，且只接受所配置地址上的
+`/files/<export>/<name>`。Stevin 只向携带其令牌的调用方提供这些文件，而 `artifact_download` 不发送任何凭据，
+所以下载目前以 `Artifact download failed with HTTP 401` 结束；结果中带有说明这一点的警告，
+以及每个文件在运行 Stevin 的机器上的 `path`。
+
+测试入口为 `services/gateway/tests/test_stevin_mcp.py`（桥接服务对接伪造的 `stevin-mcp`）、
+`packages/mcp-sources/src/stevin.test.ts`（manifest、输入边界与结果标准化），以及 API 旅程
+`test/api/stevin-source.mjs`（自有的伪造 Stevin 和脚本化模型，覆盖会话启用、权限决定和 Stevin 停止的情形）。
+
+## 7. 下载与 PDF 抽取
 
 检索和文件传输是不同动作：
 
@@ -130,7 +197,7 @@ Wiki 被声明为私有来源，结果缓存关闭。记录使用 `curated-recor
 同一模型回合中的多个独立工具并行执行，主循环等待全部结束。下载及其依赖的抽取不能放在同一回合；
 首期不提供工具 DAG 或 `dependsOn` 接口。
 
-## 7. 审计与引用
+## 8. 审计与引用
 
 每次 MCP 调用保存请求、原始响应和规范化响应的 CAS 引用，并记录 source、tool、尝试次数、缓存命中、
 权限授权、许可证和错误。记录与候选文件必须保持 source/identifier/citation 身份一致，URL 必须使用
@@ -139,7 +206,7 @@ HTTPS 且命中来源 manifest 的 host 白名单。
 数据库记录、论文摘要和已抽取全文具有不同 `contentScope`；只有 `paper_extract_pdf` 成功后才能声称读取
 了全文。Claim/Evidence 评审只消费受治理的 MCP 调用或可追溯执行结果。
 
-## 8. UI 状态
+## 9. UI 状态
 
 本轮以后端为主，只提供基础 Artifact 下载候选、任务状态、取消/重试视图，并显示 MCP Invocation
 审计数量。旧 Connector 搜索/导入入口已移除，避免调用已删除接口或绕过治理链路。Source、Tool、
