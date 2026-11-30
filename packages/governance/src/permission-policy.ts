@@ -17,6 +17,7 @@ import { randomUUID } from "node:crypto";
 import {
   NO_SANDBOX_NETWORK_ACCESS,
   DEFAULT_ENVIRONMENT_REVISION_ID,
+  normalizePermissionDescription,
   type PermissionAction,
   type PermissionAuthorization,
   type PermissionAuthorizationSource,
@@ -63,8 +64,16 @@ export function permissionMatcherResource(action: PermissionAction, resource: st
 
 export function parsePermissionAuthorization(recordJson: string): PermissionAuthorization {
   const authorization = JSON.parse(recordJson) as Omit<PermissionAuthorization, "source"> & {
+    description?: unknown;
     source: PermissionAuthorizationSource | "never_ask";
   };
-  const { source, ...record } = authorization;
-  return { ...record, source: source === "never_ask" ? "always_allow" : source };
+  const { description, source, ...record } = authorization;
+  // A description that crossed the database boundary is normalized like any
+  // other untrusted copy; a legacy record without one stays valid as it is.
+  const normalized = normalizePermissionDescription(description);
+  return {
+    ...record,
+    ...(normalized ? { description: normalized } : {}),
+    source: source === "never_ask" ? "always_allow" : source,
+  };
 }

@@ -598,6 +598,27 @@ export type RunStreamEvent = { evidence?: AgentEventEvidence } & (
   | { researchId: string; type: "idea_research.created" }
   | { request: PermissionRequest; type: "permission.required" }
   | { request: PermissionRequest; type: "permission.resolved" }
+  /**
+   * Full-access (Always Allow) approval mode auto-approved sandbox egress for
+   * one execution without showing a card. Publishing the authorization itself
+   * keeps those grants readable in the transcript and the trajectory after a
+   * reload; it never changes the approval policy and carries no credentials.
+   */
+  | {
+      /** The Agent that asked: "main" or "subagent:<id>". */
+      agentId: string;
+      authorizationId: string;
+      executionId: string;
+      hosts: string[];
+      purpose: string;
+      /** The owning run, repeated here so the record is self-describing. */
+      runId: string;
+      runnerId: string;
+      /** The grant only widens the one execution that consumes it. */
+      scope: "execution";
+      source: "always_allow";
+      type: "permission.auto_authorized";
+    }
   | { review: ArtifactReviewRun; type: "artifact_review.completed" }
   /**
    * A persisted Reviewer Specialist card changed while a main-agent tool call

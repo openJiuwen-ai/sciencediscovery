@@ -17,6 +17,7 @@ import { TEXT } from "../text.js";
 import {
   type AssistantResponse,
   type AssistantTurn,
+  type AutoAuthorizedNetwork,
   type RunStreamState,
   isTerminalRunStatus,
   mergeText,
@@ -206,6 +207,28 @@ export function reduceRunStream(
       // Both carry the same `PermissionRequest` snapshot; `permission.resolved`
       // is the same request with a decision on it.
       return { ...advanced, permissions: mergePermission(advanced.permissions, event.request) };
+
+    case "permission.auto_authorized": {
+      // Full access answered this without a card. Keyed by the authorization so
+      // a redelivered event (or its replay) updates the line rather than adding
+      // a second account of the same grant.
+      const entry: AutoAuthorizedNetwork = {
+        agentId: event.agentId,
+        authorizationId: event.authorizationId,
+        executionId: event.executionId,
+        hosts: event.hosts,
+        purpose: event.purpose,
+        runnerId: event.runnerId,
+      };
+      const index = advanced.autoAuthorizedNetworks.findIndex((candidate) =>
+        candidate.authorizationId === entry.authorizationId);
+      return {
+        ...advanced,
+        autoAuthorizedNetworks: index < 0
+          ? [...advanced.autoAuthorizedNetworks, entry]
+          : advanced.autoAuthorizedNetworks.map((candidate, position) => position === index ? entry : candidate),
+      };
+    }
 
     case "run.status":
       return {

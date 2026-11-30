@@ -135,6 +135,16 @@ export type RunTimelineEntry =
       type: "approval-mode";
     }
   | {
+      agentId: string;
+      authorizationId: string;
+      executionId: string;
+      hosts: string[];
+      id: string;
+      purpose: string;
+      runnerId: string;
+      type: "network-authorization";
+    }
+  | {
       id: string;
       subagents: Subagent[];
       type: "subagents";
@@ -657,6 +667,25 @@ export function reduceRunTimeline(
     }];
   }
 
+  // Full access approves these without a card, so this line is the transcript's
+  // only account of what it opened. Keyed by the authorization so a live event
+  // and its replay land on one entry instead of stacking duplicates.
+  if (event.type === "permission.auto_authorized") {
+    const finished = finishThinking(entries);
+    const id = `network-authorization-${event.authorizationId}`;
+    if (finished.some((entry) => entry.id === id)) return finished;
+    return [...finished, {
+      agentId: event.agentId,
+      authorizationId: event.authorizationId,
+      executionId: event.executionId,
+      hosts: event.hosts,
+      id,
+      purpose: event.purpose,
+      runnerId: event.runnerId,
+      type: "network-authorization",
+    }];
+  }
+
   if (event.type === "run.history.truncated") {
     const existing = entries.findIndex((entry) => entry.type === "history-truncated");
     if (existing >= 0) {
@@ -947,6 +976,19 @@ export function RunTimeline({
               <p>{t("timeline.approvalModeChanged", {
                 from: t(approvalModeLabelKey(entry.previousApprovalMode)),
                 to: t(approvalModeLabelKey(entry.approvalMode)),
+              })}</p>
+            </aside>
+          );
+        }
+
+        if (entry.type === "network-authorization") {
+          return (
+            <aside className="boundary-note process-notice network-authorization" key={entry.id}>
+              <span><WarningIcon size={15} /></span>
+              <p>{t("timeline.sandboxNetworkAuthorized", {
+                hosts: entry.hosts.join(", "),
+                purpose: entry.purpose,
+                runner: entry.runnerId,
               })}</p>
             </aside>
           );

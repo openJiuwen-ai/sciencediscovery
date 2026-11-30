@@ -6966,6 +6966,7 @@ export class SessionStore {
 
   private createPermissionAuthorization(input: {
     action: PermissionAction;
+    description?: PermissionDescription;
     executionId?: string;
     outcome: "allowed" | "denied";
     permissionEpochId: string;
@@ -6976,10 +6977,12 @@ export class SessionStore {
     source: PermissionAuthorizationSource;
     toolCallId?: string;
   }): PermissionAuthorization {
+    const description = normalizePermissionDescription(input.description);
     return {
       action: input.action,
       approvalMode: input.session.approvalMode,
       createdAt: new Date().toISOString(),
+      ...(description ? { description } : {}),
       ...(input.executionId ? { executionId: input.executionId } : {}),
       id: randomUUID(),
       outcome: input.outcome,
@@ -7194,6 +7197,7 @@ export class SessionStore {
       if (grant) resolvedRequest.grantId = grant.id;
       const authorization = this.createPermissionAuthorization({
         action: resolvedRequest.action,
+        ...(resolvedRequest.description ? { description: resolvedRequest.description } : {}),
         ...(resolvedRequest.executionId ? { executionId: resolvedRequest.executionId } : {}),
         outcome: allowed ? "allowed" : "denied",
         permissionEpochId: permissionEpoch.id,
@@ -7294,6 +7298,7 @@ export class SessionStore {
       request.state = "allowed";
       const authorization = this.createPermissionAuthorization({
         action: request.action,
+        ...(request.description ? { description: request.description } : {}),
         ...(request.executionId ? { executionId: request.executionId } : {}),
         outcome: "allowed",
         permissionEpochId: permissionEpoch.id,

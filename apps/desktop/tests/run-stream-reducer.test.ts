@@ -462,6 +462,26 @@ test("a permission request is keyed, and its decision sticks", () => {
   assert.equal(state.permissions[0]!.request.state, "allowed");
 });
 
+test("an auto-approved sandbox network grant is keyed and survives a replay", () => {
+  const event = {
+    agentId: "main",
+    authorizationId: "authorization-1",
+    executionId: "r1",
+    hosts: ["pubmed.ncbi.nlm.nih.gov:443"],
+    purpose: "Retrieve requested PubMed records",
+    runId: "r1",
+    runnerId: "local",
+    scope: "execution",
+    source: "always_allow",
+    type: "permission.auto_authorized",
+  } as RunStreamEvent;
+  const state = fold([event, event]);
+  assert.equal(state.autoAuthorizedNetworks.length, 1);
+  assert.deepEqual(state.autoAuthorizedNetworks[0]!.hosts, ["pubmed.ncbi.nlm.nih.gov:443"]);
+  assert.equal(state.autoAuthorizedNetworks[0]!.runnerId, "local");
+  assert.equal(state.unknownEvents, 0, "the record is understood rather than counted as unknown");
+});
+
 function toolStarted(
   id: string,
   name: string,
