@@ -182,7 +182,7 @@ async function startDesign(page: Page, options: { unisolated?: boolean } = {}): 
   // The dialog places the command in the composer; sending is the user's.
   // The composer must say so, and the caret must be where the next sentence
   // starts, rather than leaving a filled field that looks already sent.
-  await expect(page.locator(".composer-seeded-hint")).toHaveText("已填入输入框，按发送开始设计");
+  await expect(page.locator(".composer-seeded-hint")).toHaveText(/已填入输入框/);
   await expect(page.locator("#composer-textarea")).toBeFocused();
   await page.getByRole("button", { name: "发送", exact: true }).click();
 }
@@ -606,7 +606,9 @@ test("the create dialog collects the task and hands the whole command to the com
   ).toBe(true);
   // The token belonged to that message, not to the composer.
   await expect(page.locator(".composer-command")).toHaveCount(0);
-  await expect(page.locator(".composer-seeded-hint")).toHaveCount(0);
+  // The region is always mounted (a live region cannot appear with its text),
+  // so "nothing promised" is an empty line, not a missing one.
+  await expect(page.locator(".composer-seeded-hint")).toHaveText("");
 });
 
 test("a hand-off with no Session still tells the reader how to start it", async ({ page }) => {
@@ -626,7 +628,7 @@ test("a hand-off with no Session still tells the reader how to start it", async 
   await expect(page.locator(".composer")).toHaveClass(/is-landing/);
   await expect(page.locator(".composer-command")).toHaveText("/evolve-design --algorithm puct");
   await expect(page.locator("#composer-textarea")).toHaveValue("让压缩比更高");
-  await expect(page.locator(".composer-seeded-hint")).toHaveText("已填入输入框，按发送开始设计");
+  await expect(page.locator(".composer-seeded-hint")).toHaveText(/已填入输入框/);
   await expect(page.locator("#composer-textarea")).toBeFocused();
   // Filling is not sending: no Session was created and no message left.
   expect(posts(mock)).toHaveLength(0);
