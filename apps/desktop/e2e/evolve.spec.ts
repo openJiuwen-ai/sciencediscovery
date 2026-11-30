@@ -783,7 +783,7 @@ test("opening the create dialog re-reads the runtime, so a sidecar that died aft
   // The app read a ready runtime when it started; the sidecar dies before the
   // user opens the form. The dialog's own read is the only thing that can see
   // it: the status used to be read once and trusted, which left 就绪, the
-  // "runtime unavailable" banner hidden and 开始设计 clickable over a runtime
+  // "runtime unavailable" banner hidden and 填入输入框 clickable over a runtime
   // that could not run the design.
   let statusReads = 0;
   await page.route("**/api/evolve/status", (route) => {
@@ -803,7 +803,7 @@ test("opening the create dialog re-reads the runtime, so a sidecar that died aft
   await expect.poll(() => statusReads).toBeGreaterThan(0);
   await expect(dialog.getByRole("note").filter({ hasText: "优化进程不可用" })).toBeVisible();
   await dialog.getByLabel("任务描述").fill("让压缩比更高");
-  await expect(dialog.getByRole("button", { name: "开始设计" })).toBeDisabled();
+  await expect(dialog.getByRole("button", { name: "填入输入框" })).toBeDisabled();
 });
 
 /** The answer the design skill writes at a checkpoint: one line of prose, then
@@ -1075,7 +1075,7 @@ test("the custom-parameter panel states the run limits and never rewrites a prog
   await expect(dialog.locator('[data-param-field="expansions"]')).toHaveAttribute("id", /-budget$/);
   await expect(dialog.locator('[data-param-field="expansions"]')).toContainText("程序字段「expansions」");
   await expect(dialog.locator('[data-param-field="expansions"]')).toContainText("不会改变本次运行的预算");
-  await expect(dialog.getByRole("button", { name: "开始设计" })).toBeEnabled();
+  await expect(dialog.getByRole("button", { name: "填入输入框" })).toBeEnabled();
   await expect(dialog).not.toContainText("实际生效");
   await expect(dialog).not.toContainText("请先改正");
 });
