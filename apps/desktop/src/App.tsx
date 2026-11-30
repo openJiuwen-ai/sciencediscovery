@@ -1410,6 +1410,14 @@ export function App({ initialToken }: Props) {
 
   const seedIdeaTree = () => seedIdeaCommand(IDEA_TREE_TEAM_COMMAND, ideaTreeTask);
 
+  /** The refusals the shell can already see before it hands a message to
+   *  `actions.send`: a running turn drops it, and a read-only Session refuses
+   *  it. The card's hint and `confirmIdeaSend` read this one value, so the
+   *  sentence on screen and the decision agree even while a run starts. */
+  const ideaSendRefused = state.running
+    || isEvidenceSessionReadOnly(state.detail)
+    || state.detail?.archivedAt !== undefined;
+
   /** A typed Idea Tree command was waiting for the card.
    *
    *  A draft that already carries its task is ready to leave, and confirming
@@ -1419,10 +1427,8 @@ export function App({ initialToken }: Props) {
    *  with it, since that message is what the box was holding.
    *
    *  A draft with no task has nothing to send yet, and neither has a send this
-   *  shell can already see will not happen: `actions.send` drops a message
-   *  while a turn runs, and a read-only Session refuses it. Both leave the
-   *  token and task in the composer instead of emptying it for a message that
-   *  never left (#1631). */
+   *  shell can already see will not happen. Both leave the token and task in
+   *  the composer instead of emptying it for a message that never left (#1631). */
   const confirmIdeaSend = () => {
     // Read through the ref: the card may be calling a callback captured before a
     // cancel cleared this.
@@ -1430,10 +1436,7 @@ export function App({ initialToken }: Props) {
     rememberPendingIdeaSend(undefined);
     setIdeaTreeOpen(false);
     if (pending === undefined) return;
-    const refused = state.running
-      || isEvidenceSessionReadOnly(state.detail)
-      || state.detail?.archivedAt !== undefined;
-    const step = stepConfirmIdeaSend(pending, refused);
+    const step = stepConfirmIdeaSend(pending, ideaSendRefused);
     if (step.kind === "send") {
       sendMessage(step.task, step.command);
       setSentDraft({ nonce: Date.now(), owner: landingKey(state) });
@@ -1911,11 +1914,11 @@ export function App({ initialToken }: Props) {
           onConfirm={pendingIdeaSend === undefined
             ? (ideaTreeStart && state.detail?.id !== undefined ? seedIdeaTree : undefined)
             : confirmIdeaSend}
-          // The hint follows the hand-off that opened the card: the settings
-          // row only seeds, while a typed draft that already carries its task
-          // leaves when the card is confirmed (#1631).
+          // The hint follows what confirming will do: the settings row only
+          // seeds, a typed draft that already carries its task leaves, and a
+          // send the shell already sees will not happen seeds too (#1631).
           sendsCommand={pendingIdeaSend !== undefined
-            && stepConfirmIdeaSend(pendingIdeaSend, false).kind === "send"}
+            && stepConfirmIdeaSend(pendingIdeaSend, ideaSendRefused).kind === "send"}
           sessionId={state.detail?.id}
           seedsCommand={pendingIdeaSend === undefined && ideaTreeStart}
         />

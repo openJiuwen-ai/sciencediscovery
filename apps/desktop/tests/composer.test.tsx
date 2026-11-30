@@ -1125,3 +1125,64 @@ test("a seed belongs to the session that created it, not to the one opened next"
     else (globalThis as { document?: unknown }).document = originalDocument;
   }
 });
+
+test("a sent-draft clear is consumed by the mount that applied it, not replayed", async () => {
+  // After the parameters card sends, the shell keeps the clear it stamped. A
+  // composer that mounts later on the same surface — the landing and
+  // conversation mounts of one Session share that key — must not replay it over
+  // a seed that arrived since: the token the reader is now editing is theirs.
+  const originalDocument = (globalThis as { document?: unknown }).document;
+  (globalThis as { document?: unknown }).document = { addEventListener() {}, removeEventListener() {} };
+  const seed = { command: "/idea-tree-team", nonce: 2, owner: "s1", text: "研究钙钛矿带隙" };
+  const element = (sentDraft: { nonce: number; owner: string }, seededCommand?: typeof seed) => (
+    <Composer
+      attachments={[]}
+      models={[{ id: "m1", name: "测试模型" } as never]}
+      onApprovalMode={() => {}}
+      onClearAttachments={() => {}}
+      onCreateProject={() => {}}
+      onOpenSettings={() => {}}
+      onRemoveAttachment={() => {}}
+      onRetryAttachment={() => {}}
+      onSelectModel={() => {}}
+      onSelectProject={() => {}}
+      onSend={() => true}
+      onStop={() => {}}
+      onUpload={() => {}}
+      projects={[]}
+      running={false}
+      seededCommand={seededCommand}
+      selectedModelId="m1"
+      sentDraft={sentDraft}
+      surfaceKey="s1"
+      uploading={false}
+    />
+  );
+  const views: Array<ReturnType<typeof create>> = [];
+  try {
+    await act(async () => {
+      // The mount that saw the send, then a remount with a newer seed the
+      // reader is working on: the old clear must not empty it.
+      views.push(create(element({ nonce: 1, owner: "s1" })));
+      views.push(create(element({ nonce: 1, owner: "s1" }, seed)));
+    });
+    const remounted = views[1]!;
+    assert.equal(remounted.root.findByProps({ id: "composer-textarea" }).props.value, "研究钙钛矿带隙",
+      "the seed that arrived after the send survives the remount");
+    assert.equal(remounted.root.findAllByProps({ className: "composer-command" }).length, 1,
+      "the token is drawn with it");
+
+    // A clear stamped for this mount is still applied: only the replay is gone.
+    await act(async () => { remounted.update(element({ nonce: 3, owner: "s1" }, seed)); });
+    assert.equal(remounted.root.findByProps({ id: "composer-textarea" }).props.value, "",
+      "a newer clear still empties the box");
+    assert.equal(remounted.root.findAllByProps({ className: "composer-command" }).length, 0,
+      "and takes the token with it");
+  } finally {
+    await act(async () => {
+      for (const view of views) view.unmount();
+    });
+    if (originalDocument === undefined) delete (globalThis as { document?: unknown }).document;
+    else (globalThis as { document?: unknown }).document = originalDocument;
+  }
+});

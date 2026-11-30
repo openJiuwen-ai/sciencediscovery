@@ -1041,6 +1041,14 @@ export function Composer({
   const ownSeed = seededCommand !== undefined && seededCommand.owner === surfaceKey
     ? seededCommand
     : undefined;
+  /** The sent-draft clear this mount has already applied. A composer that
+   *  mounts after the send starts from an empty box — or from a seed the shell
+   *  placed afterwards — so a clear is consumed by the mount that saw it and is
+   *  not replayed by a later one that happens to share the surface key the way
+   *  the landing and conversation mounts do. */
+  const appliedSentDraft = useRef<number | undefined>(
+    sentDraft !== undefined && sentDraft.owner === surfaceKey ? sentDraft.nonce : undefined,
+  );
   const [text, setText] = useState(ownSeed?.text ?? "");
   /** The dialog's flags, kept apart from the sentence so the token cannot be
    *  edited into something the agent no longer understands. Seeded in the
@@ -1219,9 +1227,12 @@ export function Composer({
   // confirm on a typed command that already had its task. Nothing is left to
   // write, so the words go — a draft that stayed after a successful send would
   // read as a message that never left. A clear stamped for another surface is
-  // not this composer's, the same rule the seed follows (#1434).
+  // not this composer's, the same rule the seed follows (#1434), and one this
+  // mount already applied is not replayed over a seed that arrived since.
   useEffect(() => {
     if (sentDraft === undefined || sentDraft.owner !== surfaceKey) return;
+    if (appliedSentDraft.current === sentDraft.nonce) return;
+    appliedSentDraft.current = sentDraft.nonce;
     setText("");
     setCommand(undefined);
   }, [sentDraft, surfaceKey]);
