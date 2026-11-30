@@ -554,7 +554,12 @@
    that merely met the button left an uncovered band beside the mark, where a
    pointer leaving the round button diagonally was over neither, and one that
    ran past the text's far side covered the row below it (#1646 review:
-   WCAG 2.2 SC 1.4.13 wants hover content hoverable). */
+   WCAG 2.2 SC 1.4.13 wants hover content hoverable).
+   Behind the text (`z-index: -1`) so the sentence's own box stays selectable,
+   which is the whole reason the pointer is allowed to reach it: a strip painted
+   over the text swallowed the press that starts a drag-selection (#1646 review
+   F5). With the text's background over it, the strip is still what the pointer
+   crosses in the gap and beside the mark. */
 .settings-row .row-hint-text::before {
   content: "";
   bottom: 0;
@@ -562,6 +567,7 @@
   position: absolute;
   right: 0;
   top: -23px;
+  z-index: -1;
 }
 .settings-row .row-hint-text.is-above::before {
   bottom: -23px;
