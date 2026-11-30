@@ -385,6 +385,35 @@ let shuttingDown = false;
 // 同漏——win32 detached:false 但 unref 后同样脱离名册。
 let jwRunning = false;
 
+/** Start the detached jw group, arming its teardown BEFORE the await.
+ *
+ * cmdStart spawns the group detached (setsid + unref — off the children[]
+ * roster) and only then waits out its own probe deadline; a deadline timeout
+ * rejects WITHOUT stopping what it already spawned. cleanupSync()/shutdown()
+ * stop that group only while jwRunning is set, so setting the flag after the
+ * await leaves a failed first launch's group alive holding 20000/20001 — and
+ * the shell's one-shot auto-restart then spawns a second supervisor over the
+ * same instance/data dir (#1673). Arm the flag first, and on rejection stop the
+ * group synchronously before rethrowing, so a failed start is torn down before
+ * fail()/process.exit(1) in the sidecar path and before the lazy path carries
+ * on with its warning.
+ */
+async function startJwGroup(cfg) {
+  jwRunning = true;
+  try {
+    await jwStart(cfg);
+  } catch (error) {
+    // Stop before clearing the flag: the stop is synchronous and idempotent, so
+    // an exit that lands mid-stop cannot run it twice or leave it unrun.
+    try {
+      jwStopSync(cfg);
+    } finally {
+      jwRunning = false;
+    }
+    throw error;
+  }
+}
+
 /** Kill every registered child and resolve once each one has exited.
  *
  * `killTree` only asks: on POSIX it sends SIGTERM, and `uv` keeps writing the
@@ -768,8 +797,7 @@ try {
           if (!await jwIsUp(cfg)) {
             say("JiuwenSwarm is not running; starting it in the background (node scripts/jiuwenswarm.mjs start)...");
             perf("jw-bg-start-enter");
-            await jwStart(cfg);
-            jwRunning = true; // W20: cleanup() must stop the detached group
+            await startJwGroup(cfg);
             perf("jw-bg-start-settled");
           }
           const env = await jwEnv(cfg).catch(() => null);
@@ -814,8 +842,7 @@ try {
         const gatewayPort = Number(new URL(process.env.JIUWENSWARM_GATEWAY_URL ?? "ws://127.0.0.1:0/").port || 0);
         if (!gatewayPort || !await jwIsUp(cfg)) {
           say("JiuwenSwarm is not running; starting it (node scripts/jiuwenswarm.mjs start)...");
-          await jwStart(cfg);
-          jwRunning = true; // W20: cleanup() must stop the detached group
+          await startJwGroup(cfg);
           Object.assign(process.env, await jwEnv(cfg));
         }
       })());
