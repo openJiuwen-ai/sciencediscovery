@@ -1216,6 +1216,7 @@ export const ZH = {
       testFailed: (message: string) => `✕ ${message}`,
       testOk: (latency: number) => `✓ 基础检查通过（${latency} ms）`,
       testOkNotice: "仅基础检查：不验证完整会话执行路径、思考或工具调用。",
+      testOkShort: "仅基础检查",
       /** Shown on the credits model while no account is signed in. */
       requiresSignIn: "登录后可用",
       delete: "删除",

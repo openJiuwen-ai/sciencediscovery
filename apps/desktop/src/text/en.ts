@@ -1182,6 +1182,7 @@ export const EN: Text = {
       testFailed: (message: string) => `✕ ${message}`,
       testOk: (latency: number) => `✓ Basic check passed (${latency} ms)`,
       testOkNotice: "Basic check only: it does not verify the full session run path, thinking, or tool use.",
+      testOkShort: "Basic check only",
       requiresSignIn: "Sign-in required",
       delete: "Delete",
       deleteConfirm: (name: string) => `Delete the model "${name}"?`,
