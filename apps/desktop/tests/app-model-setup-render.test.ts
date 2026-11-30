@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 const run = promisify(execFile);
-const scenarios = ["empty-catalog", "sign-in-unconfigured", "last-model", "new-session", "new-project", "sidebar-collapsed", "credits-refresh-send", "credits-session-switch", "credits-session-switch-typed", "credits-session-switch-typed-same-tick"];
+const scenarios = ["empty-catalog", "sign-in-unconfigured", "last-model", "new-session", "new-project", "sidebar-collapsed", "credits-refresh-send", "credits-session-switch", "credits-session-switch-typed", "credits-session-switch-typed-same-tick", "sidebar-and-panel"];
 
 for (const language of ["zh-CN", "en"]) {
   for (const scenario of scenarios) {

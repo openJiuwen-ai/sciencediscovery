@@ -353,7 +353,10 @@ export function App({ initialToken }: Props) {
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [accountSession]);
-  const resize = usePanelWidth();
+
+  // The panel's ceiling depends on whether the task column shares the window
+  // with it: both are columns in the same row (#1634).
+  const resize = usePanelWidth(sidebarOpen);
 
   /** The runtime and the open Session's searches. The transcript's run cards
    *  read `runs` directly, which is why the hook exists at this level rather
@@ -1723,15 +1726,15 @@ export function App({ initialToken }: Props) {
     uploading: state.uploading,
   };
 
-  // The panel takes the sidebar's place rather than sharing the window with
-  // it: the handoff's open-panel frames show the conversation wider by exactly
-  // the 296px the task column gives back.
-  const taskSidebar = sidebarOpen && !panelOpen;
+  // The task column and the panel are two columns of the same row, not one
+  // slot with two claimants (#1634): the panel used to hide the sidebar and
+  // "show sidebar" used to close the panel, so a reader could not keep the
+  // session list while looking at the workspace. Each is now opened and closed
+  // on its own, and the panel's width budget carries the sidebar while it is up
+  // (see `panelShellReserve`).
+  const taskSidebar = sidebarOpen;
   const showExpand = !taskSidebar;
   const expandSidebar = () => {
-    // The task surface gives the column to the right panel; asking for the
-    // sidebar back is also asking for the panel to step aside.
-    if (workspaceOpen) collapsePanel();
     setSidebarOpen(true);
   };
 
