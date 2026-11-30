@@ -139,9 +139,8 @@ test("a reader publish that appends to an existing Artifact keeps its originMeta
   // scope. The version's turnId is still the recorded producer.
   const { recorder, run, session, store, workspaceRoot } = await fixture(context, "publish-existing-artifact");
   const writer = await anotherCancelledRun(store, session.id);
-  const content = "# Report\n";
   const target = resolve(workspaceRoot, "report.md");
-  await writeFile(target, content, "utf8");
+  await writeFile(target, "# Report\n", "utf8");
   const declared = await recorder.declareWorkspaceArtifact({
     name: "report.md",
     path: "report.md",
@@ -151,13 +150,29 @@ test("a reader publish that appends to an existing Artifact keeps its originMeta
     workspaceRoot,
   });
   assert.deepEqual(declared.artifact.originMeta, { declaredPath: "report.md" });
+
+  // #1660: a publish of the unchanged bytes is a no-op now that the guard runs
+  // against the name-resolved Artifact, so it returns the declared version and
+  // records nothing.
+  const republished = await publishWorkspaceArtifact(store, recorder, {
+    path: "report.md",
+    runId: run.id,
+    sessionId: session.id,
+  });
+  assert.equal(republished.version.id, declared.version.id, "unchanged bytes are not a second version");
+  assert.equal(store.getArtifact(session.id, declared.artifact.id)?.currentVersion, 1);
+
+  // The append this test is about needs changed bytes: the writer's revision
+  // still names the producer, so the new version is attributed to it.
+  const revised = "# Report\n\nRevised.\n";
+  await writeFile(target, revised, "utf8");
   await store.recordWorkspaceFileRevision(session.id, {
     mode: "write",
     modifiedAt: (await stat(target)).mtime.toISOString(),
     origin: "tool",
     path: "report.md",
     runId: writer,
-    size: Buffer.byteLength(content),
+    size: Buffer.byteLength(revised),
   });
 
   const published = await publishWorkspaceArtifact(store, recorder, {
@@ -168,6 +183,7 @@ test("a reader publish that appends to an existing Artifact keeps its originMeta
   assert.equal(published.artifact.id, declared.artifact.id, "the publish appends to the existing Artifact");
   assert.equal(published.version.version, 2);
   assert.equal(published.version.turnId, writer, "the version keeps the recorded producer");
+  assert.equal(published.version.baseVersionId, declared.version.id, "the appended version records its parent (#1660)");
   assert.deepEqual(published.artifact.originMeta, { declaredPath: "report.md" },
     "an existing Artifact keeps its metadata: the reader marker is only set on creation");
 });

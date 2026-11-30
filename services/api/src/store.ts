@@ -5876,6 +5876,19 @@ export class SessionStore {
   }
 
   /**
+   * #1660/#1300: the newest stored version by number. `artifact.currentVersion`
+   * may lag behind the versions on disk, so it is never the parent of a
+   * continuation.
+   */
+  private newestArtifactVersion(projectId: string, artifactId: string): ScientificArtifactVersion | undefined {
+    return this.catalog.artifactVersions.reduce<ScientificArtifactVersion | undefined>(
+      (newest, candidate) => (candidate.artifactId === artifactId && candidate.projectId === projectId
+        && (!newest || candidate.version > newest.version)) ? candidate : newest,
+      undefined,
+    );
+  }
+
+  /**
    * #1300: allocation never trusts `artifact.currentVersion`, which can lag
    * behind the versions on disk, and it never hands out a number that is already
    * stored for this Artifact.
@@ -6033,17 +6046,26 @@ export class SessionStore {
     // version instead; `forceNewVersion` is the caller's explicit opt-out. The
     // kind and origin guards above still run, and description/title are left
     // untouched because this is a no-op.
-    if (explicit && !input.forceNewVersion) {
-      const latest = this.catalog.artifactVersions.reduce<ScientificArtifactVersion | undefined>(
-        (newest, candidate) => (candidate.artifactId === explicit.id && candidate.projectId === projectId
-          && (!newest || candidate.version > newest.version)) ? candidate : newest,
-        undefined,
-      );
+    // #1660: the comparison runs against the resolved Artifact (`explicit ??
+    // implicit`), not only an explicitly named one. `declare_artifact` passes no
+    // artifact_id, so a path-only re-declaration in the Artifact's own Session
+    // used to append a byte-identical version with no parent. Uploads keep their
+    // documented behaviour: an explicit upload still gets the #1317 no-op, a
+    // path-only upload is not compared (a user uploading a file means it).
+    if (artifact && !input.forceNewVersion && (explicit || (input.origin ?? "llm_declared") === "llm_declared")) {
+      const latest = this.newestArtifactVersion(projectId, artifact.id);
       if (latest && latest.content.hash === input.content.hash
         && latest.content.size === input.content.size && latest.mediaType === input.mediaType) {
-        return { artifact: structuredClone(explicit), version: structuredClone(latest) };
+        return { artifact: structuredClone(artifact), version: structuredClone(latest) };
       }
     }
+    // #1660: a path-only declaration that continues an existing chain records
+    // the newest stored version as its parent, so the version is not a new
+    // first version (`currentVersion` may lag, per #1300). Deliberately NOT an
+    // input dependency: the run did not read that version, and branch copies
+    // derive their `input` (read) edges from inputArtifactVersionIds, so folding
+    // the parent in there would fabricate a read the run never performed.
+    const continuationBase = base ?? (explicit || !artifact ? undefined : this.newestArtifactVersion(projectId, artifact.id));
     if (!artifact) {
       artifact = {
         createdAt: now,
@@ -6067,8 +6089,16 @@ export class SessionStore {
       if (input.description?.trim()) artifact.description = input.description.trim();
       if (input.title?.trim()) artifact.title = input.title.trim();
     }
+    // #1660: the parent this version continues — an explicit base, or the
+    // newest stored version of a path-only continuation — also supplies the chip
+    // references when the caller sends none, exactly as an explicit revision
+    // inherits its base's chips. Without it, a path-only re-declaration that
+    // recorded a parent would still lose the references of the version it
+    // replaced.
+    const referenceSource = base ?? continuationBase;
     const version: ScientificArtifactVersion = {
-      ...(base ? { baseVersionId: base.id, ...(input.publicationId ? { publicationId: input.publicationId } : {}) } : {}),
+      ...(base ? { baseVersionId: base.id, ...(input.publicationId ? { publicationId: input.publicationId } : {}) }
+        : continuationBase ? { baseVersionId: continuationBase.id } : {}),
       artifactId: artifact.id,
       content: structuredClone(input.content),
       createdAt: now,
@@ -6077,7 +6107,8 @@ export class SessionStore {
       inputArtifactVersionIds: dependencies,
       mediaType: input.mediaType,
       projectId,
-      ...((input.references ?? base?.references)?.length ? { references: structuredClone(input.references ?? base!.references!) } : {}),
+      ...((input.references ?? referenceSource?.references)?.length
+        ? { references: structuredClone(input.references ?? referenceSource!.references!) } : {}),
       sessionId: input.sessionId,
       ...(input.sourcePath ? { sourcePath: input.sourcePath } : {}),
       ...(input.turnId ? { turnId: input.turnId } : {}),
