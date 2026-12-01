@@ -1440,6 +1440,7 @@ name = "sciencediscovery-gateway"
 version = "0.0.0"
 source = { editable = "services/gateway" }
 dependencies = [
+    { name = "certifi" },
     { name = "httpx", extra = ["socks"] },
     { name = "mcp" },
 ]
@@ -1451,6 +1452,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "certifi", specifier = ">=2024.7.4" },
     { name = "httpx", extras = ["socks"], specifier = ">=0.28.0" },
     { name = "mcp", specifier = ">=1.30.0,<2" },
 ]
