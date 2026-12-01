@@ -6,7 +6,7 @@ import { isAuthFailure } from "./api/auth.js";
 import { IDEA_RESEARCH_EXPECTED_EVENT } from "./ideaResearchNotice.js";
 import { IdeaTreeExplorer } from "./IdeaTreeExplorer.js";
 import { useLocale } from "./i18n/index.js";
-import { ideaResearchActivityStatusLabel, ideaResearchPhaseLabel, ideaResearchStatusLabel } from "./IdeaResearchLabels.js";
+import { ideaResearchActivityStatusLabel, ideaResearchPhaseLabel, ideaResearchReasonLabel, ideaResearchStatusLabel } from "./IdeaResearchLabels.js";
 
 /** How often an empty list is re-read while a research is expected. */
 const EMPTY_POLL_MS = 5_000;
@@ -262,7 +262,7 @@ export function IdeaResearchCard({client, sessionId, onError, onResearchAvailabi
         {r.pendingStop && <p role="status">{t(r.pendingStop === "end" ? "ideaResearch.pendingStop.end" : "ideaResearch.pendingStop.pause", {intervalMs: r.stopPollMs ?? IDEA_RESEARCH_STOP_POLL_MS, round: r.round, total: r.settings.maxRounds})}</p>}
         {r.unreportedBudgetEstimate ? <p>{t("ideaResearch.unreportedBudgetEstimate", { count: r.unreportedBudgetEstimate })}</p> : null}
         <p>{ideaResearchPhaseLabel(t, r, r.phase)} · {t("ideaResearch.candidatesEvaluated", {count: view.graph.nodes.filter(n => n.kind === "candidate" && n.status === "done").length})} · {t(r.usageKnown ? "ideaResearch.tokens" : "ideaResearch.tokensPartial", {count: r.tokens})}</p>
-        {budget ? <p>{budget}</p> : r.reason && <p>{r.reason}</p>}
+        {budget ? <p>{budget}</p> : r.reason && <p>{ideaResearchReasonLabel(t, r.reason)}</p>}
         <ol aria-label={t("ideaResearch.progressAria")}>
           {(r.activities ?? []).slice(-12).map((activity, index) => <li key={`${activity.startedAt}-${activity.role}-${index}`}>
             {ideaResearchPhaseLabel(t, r, activity.role)}{activity.nodeId ? ` · ${t("ideaResearch.node", {id: activity.nodeId})}` : ""} · {ideaResearchActivityStatusLabel(t, activity.status)}
