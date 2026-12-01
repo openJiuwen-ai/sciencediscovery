@@ -1245,6 +1245,59 @@ test("a version object the package already declared unreadable is not reported t
   assert.equal(receipt.omissions.filter((item) => item.includes(absentDigest)).length, 1,
     `one line per version, not two: ${JSON.stringify(receipt.omissions)}`);
 });
+
+test("a package that declared a lost immutable payload imports continuable but degraded (#1532)", async (context) => {
+  // The exporter writes `version:<pool>:<digest>:unavailable source object` when it
+  // cannot read a version object, and the importer seeds its omissions from the
+  // package. The fatal predicate then matched that string, but the filter dropped
+  // everything the receipt already carried, so the copy read as whole and the
+  // continuation was offered on it (#1532). The loss is declared, so it still must
+  // not block the copy — it has to be stated instead.
+  const { request, project } = await fixture(context);
+  const target = await project();
+  const absentDigest = `sha256:${"8d".repeat(32)}`;
+  const declared = `version:agent-state:${absentDigest}:unavailable source object`;
+  const bytes = createResearchPackage({
+    source: { projectId: "source-project", title: "declared degraded copy" },
+    records: {
+      sessions: [{ session: { id: "source-one", title: "声明了缺失版本" }, messages: [] }],
+      versionObjects: [{ pool: "agent-state", digest: absentDigest, size: 9, mediaType: "application/json" }],
+    },
+    omissions: [declared],
+  }).bytes;
+  const response = await request(`/api/projects/${target.id}/research-package/import?sessionId=${target.firstSession.id}`, {
+    method: "POST", body: Buffer.from(bytes),
+  });
+  const text = await response.text();
+  assert.equal(response.status, 201, text);
+  const receipt = JSON.parse(text) as { continuationAvailable: boolean; continuationDowngraded: boolean;
+    missingImmutableEvidence: string[]; omissions: string[] };
+  assert.equal(receipt.continuationAvailable, true, "a declared loss still leaves a continuable copy");
+  assert.equal(receipt.continuationDowngraded, true, "the copy must not read as whole");
+  assert.deepEqual(receipt.missingImmutableEvidence, [declared], "the declared loss is named verbatim");
+  assert.ok(receipt.omissions.includes(declared), "the omission itself is still listed");
+  const detail = await (await request(`/api/sessions/${target.firstSession.id}`)).json() as {
+    researchSnapshot?: { continuationAvailable?: boolean; continuationDowngraded?: boolean; missingImmutableEvidence?: string[] } };
+  assert.equal(detail.researchSnapshot?.continuationAvailable, true);
+  assert.equal(detail.researchSnapshot?.continuationDowngraded, true, "the Session carries the same degradation");
+  assert.deepEqual(detail.researchSnapshot?.missingImmutableEvidence, [declared]);
+  // Degraded, not blocked: 继续研究 is still allowed on it.
+  const started = await request(`/api/sessions/${target.firstSession.id}/research-continuations`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ requestId: "degraded-copy-continued" }),
+  });
+  assert.equal(started.status, 202, `${started.status} ${await started.text()}`);
+  const operation = await started.json() as { id: string; state: string };
+  const settled = await (async () => {
+    for (let attempt = 0; attempt < 60; attempt += 1) {
+      const current = await (await request(`/api/sessions/${target.firstSession.id}/research-continuations/${operation.id}`))
+        .json() as { state: string; entrySessionId?: string };
+      if (current.state !== "copying") return current;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    return { state: "copying" };
+  })();
+  assert.equal(settled.state, "ready", "the degraded copy is still a valid base for a continuation");
+});
 test("a custom selection estimates only the payload it keeps (#1347 review)", async (context) => {
   // The preview used to classify payload while it walked, before the selection dropped
   // the objects it excluded: deselecting the 300,000 B image still added ~300,000 B to

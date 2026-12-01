@@ -133,7 +133,7 @@ export const EN: Text = {
     waitRun: "Wait for the current task to reach a safe pause before deciding.", failed: "The decision could not be confirmed. Refresh its status before trying again.", refresh: "Refresh status",
   },
   researchPackage: {
-    continueUnavailable: "This imported record is not fully restored and cannot be continued. Restore the missing services and import again.", sourceUnavailable: "The conversation or its project no longer exists. Refresh the session list and try again.",
+    continueUnavailable: "This imported record is not fully restored and cannot be continued. Restore the missing services and import again.", continuationDowngraded: (count: number) => `Some immutable evidence is missing (${count} item${count === 1 ? "" : "s"}): this copy can still be continued, but results are not reproducible.`, sourceUnavailable: "The conversation or its project no longer exists. Refresh the session list and try again.",
     projectDestination: "Project", noProject: "No project", projectDestinationHint: "Added to Sessions by default. You may choose an existing project.",
     projectImport: (name: string) => `Import conversation into ${name}`, messageMenu: "Reply menu", packageContents: "Conversation, workspace files, artifacts and related research evidence.",
     title: "Research package", import: "Import conversation", export: "Export conversation", continue: "Continue chatting", branch: "Create branch chat", source: "Return to source",

@@ -1811,6 +1811,13 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
           && !item.startsWith("This package contains no scientific memory snapshot")
           && isFatalRestoreOmission(item));
         if (options.sourceSessionId && restoreFailures.length) throw new Error(`研究记录复制未完整恢复：${restoreFailures.join("; ")}`);
+        // A loss the package itself declared is filtered out of `restoreFailures`
+        // above: it is not a failure of this import, so it must not block the copy.
+        // It does mean the copy is not whole, which is the one thing the filter
+        // used to lose — the receipt and the Session said "complete" instead (#1532).
+        // The copy stays continuable, and every consumer is told it is degraded.
+        const missingImmutableEvidence = imported.receipt.omissions.filter(isFatalRestoreOmission);
+        const continuationDowngraded = missingImmutableEvidence.length > 0;
         let frozenBytes: Uint8Array | undefined = pkg.bytes;
         let frozenFile: string | undefined = pkg.packageFile;
         let frozenChecksum = imported.receipt.packageChecksum;
@@ -1839,6 +1846,8 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
           ...imported.receipt,
           artifactCount: artifactIdMap.size,
           continuationAvailable,
+          continuationDowngraded,
+          missingImmutableEvidence,
           sessionMapping: Object.fromEntries(targetBySource),
           importedSessionIds: restoredSessionIds,
           omissions,
@@ -1855,7 +1864,8 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
           } } : {}), snapshot: { ...snapshot!,
           state: "ready", sessionIds: [...restoredSessionIds], storagePath: `${receipt.storagePath}/snapshot.sdresearch`,
           sourceSnapshotSessionId: options.sourceSessionId ? [...targetBySource].find(([, target]) => target === id)?.[0] : undefined,
-          snapshotChecksum: frozenChecksum, continuationAvailable, omissions } })));
+          snapshotChecksum: frozenChecksum, continuationAvailable, continuationDowngraded,
+          missingImmutableEvidence, omissions } })));
         return result;
       } catch (error) {
         const affected = store.researchOperationSessions(operationId);
