@@ -174,6 +174,7 @@ import { configurationFramework } from "../configuration/framework.js";
 import { handleConfigurationHttp } from "../configuration/http.js";
 import { prepareNativeConnectorActivation } from "../configuration/native-activation.js";
 import { digest as configurationDigest } from "../configuration/validation.js";
+import { seedSampleSession } from "../sample-session/index.js";
 import { createPlatformServices, initializePlatformServices, } from "../bootstrap/platform.js";
 export { aggregateToolText } from "../artifacts/index.js";
 export { waitForPermissionDecision } from "../permissions/index.js";
@@ -931,6 +932,31 @@ export function createApiServer(config = loadServerConfig(), dependencies = {}) 
     void ready.then(async () => {
         await delay(10_000, undefined, undefined).catch(() => undefined);
         await modelSecretKey(resolve(config.dataDir, "model-secrets.key")).catch(() => undefined);
+    }).catch(() => undefined);
+    // [W37-②] Two boot-window companions now wait for `ready` instead of
+    // firing inside initialize_platform_services. E1's three-arm attribution
+    // (lab, r19 tree, 2026-12-01) measured initialize_platform_services at
+    // 10795ms with both active, 4546ms with the MCP spawn neutered, and 104ms
+    // with the seed off — the step's own code is ~100ms; everything else was
+    // the two companions' cold-start IO (three sd-services.exe children under
+    // Defender's first scan + the seed's DPAPI powershell.exe chain) starving
+    // the remaining store work in the same window. Waiting for `ready` (plus
+    // a short settle delay so the health check answers first) moves both
+    // costs outside the boot contention window. Failure semantics are
+    // unchanged: the same warn lines fire on failure, the seed's store writes
+    // stay serialized on the settingsMutationQueue, and a mid-seed failure
+    // still rolls back for the next start to retry.
+    void ready.then(async () => {
+        await delay(2_000, undefined, undefined).catch(() => undefined);
+        void mcpCatalog.refresh().catch((error) => {
+            apiLog.warn("mcp_catalog_startup_failed", { errorMessage: shortErrorMessage(error) });
+            console.warn("MCP catalog was unavailable during API startup:", error);
+        });
+        if (config.sampleSession) {
+            void seedSampleSession(store).catch((error) => {
+                apiLog.warn("sample_session_failed", { reason: shortErrorMessage(error) });
+            });
+        }
     }).catch(() => undefined);
     if (jiuwenSwarm) {
         void ready.then(async () => {

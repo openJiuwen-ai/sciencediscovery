@@ -52,7 +52,6 @@ import { stopEvolveRunForSession } from "../evolution/stop-run.js";
 import { readEvolveDirection } from "@sciencediscovery/schema";
 import { isEvolveCommand, evolveCommandApprovesUnisolated } from "@sciencediscovery/evolve";
 import { ensureConnectorContinuation, publishApprovalModeChange, recoverSessionRuns, scheduleSessionRuns } from "../runs/index.js";
-import { seedSampleSession } from "../sample-session/index.js";
 import { SkillCatalog } from "@sciencediscovery/specialist";
 import { SessionStore } from "../store.js";
 import { NativeWebProviderClient, WebBroker } from "@sciencediscovery/data-source";
@@ -569,16 +568,30 @@ export async function initializePlatformServices(services, config, skillLibraryC
     await initializeComponent("custom_mcp_servers", () => services.customMcpServers.load());
     await initializeComponent("session_store", () => store.load());
     // A first install opens on one real Session rather than an empty sidebar.
-    // It goes in before run recovery so the sample's own runs are read from
-    // disk like any other; both are finished, so recovery leaves them alone.
-    // A sample that cannot be written costs the user a convenience, not the
-    // service, so it never propagates out of the boot. A config built by hand —
-    // every test's — leaves the flag off and gets an empty catalog.
-    if (config.sampleSession) {
-        await seedSampleSession(store).catch((error) => {
-            apiLog.warn("sample_session_failed", { reason: shortErrorMessage(error) });
-        });
-    }
+    // Its own runs are finished, so run recovery leaves them alone. A sample
+    // that cannot be written costs the user a convenience, not the service,
+    // so it never propagates out of the boot. A config built by hand — every
+    // test's — leaves the flag off and gets an empty catalog.
+    // [W37-①] Fire-and-forget, off the ready path. The 18th package measured
+    // the seed's store.createProject → withSettingsMutation → ensureSecretKey
+    // chain parking the DPAPI key resolution (a powershell.exe child,
+    // durationMs=5426, bootMs=5701) squarely inside initialize_platform_services
+    // — 5.4s of the 6.3s ready_step. The seed writes no ciphertext (a fresh
+    // data dir has no secrets rows; the memoized key resolution only exists to
+    // guard settings-mutation bodies that MIGHT write ciphertext), so it does
+    // not need the key before it starts; the first secret-surface touch
+    // (http guard / write path / ready+10s prewarm) still resolves it.
+    // [W37-②] Moved off the boot window entirely: E1's three-arm attribution
+    // (lab, r19 tree) measured that even fire-and-forget the seed still
+    // competed inside the boot window — arm B (mcp off, seed on) kept a 4.27s
+    // hole exactly matching the seed's DPAPI chain (durationMs=4614), while
+    // arm C (seed off) collapsed initialize_platform_services to 104ms. The
+    // seed now waits for `ready` plus a settle delay in http/index.ts
+    // ([W37-②] ready.then hook), so first-install boots no longer share their
+    // IO window with either the DPAPI spawn or the seed's store writes. The
+    // seed's store calls remain serialized on the settingsMutationQueue, and
+    // a mid-seed failure still rolls the Project back so the next start
+    // retries — both semantics unchanged.
     store.shellExecutions.describeRunnerConnections((runnerId) => runnerId === "local" ? "local" : remoteCompute.runnerStatus(runnerId).state);
     // Wire after load: shell execution storage exists only once the session store
     // has opened its database. Lost observations stay `unconfirmed`; settle()
@@ -614,10 +627,15 @@ export async function initializePlatformServices(services, config, skillLibraryC
     // first-chat warmup and the UI's tool listing both arrive seconds later,
     // after this background refresh has settled. Failure semantics are
     // unchanged — the same warn lines fire, the stack keeps booting.
-    void mcpCatalog.refresh().catch((error) => {
-        apiLog.warn("mcp_catalog_startup_failed", { errorMessage: shortErrorMessage(error) });
-        console.warn("MCP catalog was unavailable during API startup:", error);
-    });
+    // [W37-②] Moved off the boot window entirely: E1's three-arm attribution
+    // (lab, r19 tree) measured that the void refresh still spawned three
+    // sd-services.exe children INSIDE initialize_platform_services' IO window
+    // — on the 19th package's first launch they cold-started (Defender's first
+    // scan of each DLL) while artifact_recovery queued 6.0s behind them (arm A:
+    // initialize_platform_services 10795ms; arm B with the spawn neutered:
+    // 4546ms; arm C: 104ms). The refresh now waits for `ready` in http/index.ts
+    // ([W37-②] ready.then hook), so the spawn leaves the boot window without
+    // changing any failure semantics.
     store.shellExecutions.configureRecovery({
         runner: (execution) => {
             try {
