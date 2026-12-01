@@ -11,6 +11,7 @@ type Translate = (key: MessageKey, variables?: Record<string, string | number>) 
  *  assessor and carries its own label, which is why the lookup falls through. */
 const ROLE_KEYS: Record<string, MessageKey> = {
   ideate: "ideaResearch.role.ideate",
+  select_directions: "ideaResearch.role.select_directions",
   design: "ideaResearch.role.design",
   aggregate: "ideaResearch.role.aggregate",
   propagate: "ideaResearch.role.propagate",

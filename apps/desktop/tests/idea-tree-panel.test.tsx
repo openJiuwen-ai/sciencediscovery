@@ -19,7 +19,7 @@ function view(
 ) {
   return {
     research: {
-      id: "research-1", objective, status, phase: "building_tree", round: 1,
+      id: "research-1", objective, status, phase: "ideate", round: 1,
       batch: [], batchCompleted: 0, tokens: 0, usageKnown: false, reason: null, modelId: "m",
       currentNodeId: null,
       settings: { maxRounds: 3, candidatesPerRound: 2, maxSearchRounds: 2, maxNodes: 20, maxDepth: 3, maxActiveDirections: 2, pruneThreshold: 0.2, maxTokens: null },
@@ -62,9 +62,36 @@ test("the panel renders the persisted research it was opened on", async () => {
   await act(async () => { await flush(); });
   const text = JSON.stringify(panel.toJSON());
   assert.match(text, /提升膜通量/);
-  assert.match(text, /构建假设树/);
+  assert.match(text, /构思方向与改进/);
   assert.match(text, /token 用量未上报/);
   panel.unmount();
+});
+
+test("the progress line localizes every engine phase and assessor id, never the raw token", async () => {
+  const template = {
+    id: "scientific-hypothesis-general/v1",
+    label: "通用科研假设探索",
+    assessors: [{ id: "scientificValidity", label: "科学合理性" }],
+  };
+  const cases: Array<[string, string]> = [
+    ["ideate", "构思方向与改进"],
+    ["select_directions", "选择研究方向"],
+    ["design", "设计候选"],
+    ["aggregate", "聚合评估"],
+    ["propagate", "汇总研究发现"],
+    ["complete", "已完成"],
+    ["scientificValidity", "科学合理性"],
+  ];
+  for (const [phase, label] of cases) {
+    const api = fakeClient({ researchPatch: { phase, template } });
+    let panel!: ReactTestRenderer;
+    await act(async () => { panel = create(React.createElement(IdeaResearchPanel, { client: api, sessionId: "s1", researchId: "research-1" })); });
+    await act(async () => { await flush(); });
+    const text = JSON.stringify(panel.toJSON());
+    assert.ok(text.includes(label), `${phase} is localized in the progress line`);
+    assert.equal(text.includes(phase), false, `${phase} is not printed raw`);
+    panel.unmount();
+  }
 });
 
 test("the panel header shows the whole objective the transcript card shortened", async () => {

@@ -32,6 +32,7 @@ import { ApiRequestError } from "../../api/client.js";
 import { controlIdeaResearch, getIdeaResearch, subscribeIdeaResearchEvents } from "../../api/idea-tree.js";
 import { TEXT } from "../../text.js";
 import { IdeaNodeDetail, IdeaTreeView } from "./IdeaTree.js";
+import { ideaResearchPhaseLabel } from "./IdeaResearchLabels.js";
 
 const t = TEXT.ideaTree;
 
@@ -210,7 +211,7 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
       </header>
       <div className="idea-panel-progress">
         <span>{research.pendingStop === "end" ? t.ending : (t.status[research.status] ?? research.status)}</span>
-        <span>{(t.phase as Record<string, string | undefined>)[research.phase] ?? research.phase}</span>
+        <span>{ideaResearchPhaseLabel(research, research.phase)}</span>
         <span>{t.round(research.round)}</span>
         {research.batch.length ? <span>{t.batch(research.batchCompleted, research.batch.length)}</span> : null}
         <span>{research.usageKnown ? t.tokens(research.tokens) : t.tokensUnknown}</span>

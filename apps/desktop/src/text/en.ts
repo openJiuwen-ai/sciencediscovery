@@ -2683,12 +2683,13 @@ export const EN: Text = {
       end: (intervalMs: number, round: number, total: number) =>
         `Ending now: the in-flight model call is abandoned within ${intervalMs} ms (its request may still be billed) · round ${round}/${total}.`,
     },
-    phase: {
-      preflight_research: "Preparing",
-      building_tree: "Building the tree",
-      executing_leaf: "Executing a leaf",
-      aggregating_score: "Aggregating scores",
-      propagating_insight: "Propagating insight",
+    role: {
+      ideate: "Ideating directions and improvements",
+      select_directions: "Selecting research directions",
+      design: "Designing candidates",
+      aggregate: "Aggregating assessments",
+      propagate: "Summarizing findings",
+      complete: "Completed",
     },
     round: (round: number) => `Round ${round}`,
     batch: (done: number, total: number) => `${done}/${total} this round`,

@@ -1983,6 +1983,23 @@
       ]
     },
     {
+      "source": "apps/desktop/src/views/idea/IdeaResearchLabels.ts",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/idea-tree-card.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "apps/desktop/tests/idea-tree-panel.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "apps/desktop/src/views/Landing.tsx",
       "risk": "P1",
       "owner": "desktop",
