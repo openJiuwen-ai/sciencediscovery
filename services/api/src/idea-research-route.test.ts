@@ -25,8 +25,7 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test, describe } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { createServer as createHttpServer } from "node:http";
-import type { AddressInfo } from "node:net";
+import { createServer as createHttpServer, type Server } from "node:http";
 import { resolve } from "node:path";
 
 import type { ServerConfig } from "./bootstrap/config.js";
@@ -63,6 +62,112 @@ function testConfig(dataDir: string, evolveUrl: string): ServerConfig {
     sshConfigPath: resolve(dataDir, "ssh-config"),
     staticDir: resolve(dataDir, "no-web"),
     workspaceUpload: { maxFileBytes: 1_000_000, maxRequestBytes: 10_000_000, maxWorkspaceBytes: 10_737_418_240 },
+  };
+}
+
+type RouteTestContext = { after: (hook: () => Promise<void>) => void };
+
+/** The port a server is listening on, without asserting away the null/string
+ *  cases `address()` allows. */
+function listeningPort(server: Server): number {
+  const address = server.address();
+  if (address === null || typeof address === "string") throw new Error("the test server is not listening on a TCP port");
+  return address.port;
+}
+
+function closeServer(server: Server): Promise<void> {
+  return new Promise<void>((done) => {
+    server.close(() => done());
+    server.closeAllConnections();
+  });
+}
+
+function afterClose(context: RouteTestContext, server: Server): void {
+  context.after(() => closeServer(server));
+}
+
+function afterCloseAndRemove(context: RouteTestContext, server: Server, dataDir: string): void {
+  context.after(async () => {
+    await closeServer(server);
+    await rm(dataDir, { force: true, recursive: true });
+  });
+}
+
+/** One isolated API + engine pair for a research command. The engine answers
+ *  `/health` and `/stop`, records every command, and delegates the command
+ *  itself to `answer`. */
+async function startResearchRoute(
+  context: RouteTestContext,
+  suffix: string,
+  answer: (command: Record<string, unknown>) => { status: number; body: unknown },
+) {
+  const dataDir = resolve(process.cwd(), ".tmp", `idea-research-${suffix}-${Date.now()}-${process.pid}`);
+  await mkdir(dataDir, { recursive: true });
+  const now = "2026-01-01T00:00:00.000Z";
+  const project = { createdAt: now, id: `project-idea-${suffix}`, name: `${suffix} Project`, updatedAt: now };
+  const session = {
+    approvalMode: "always_allow" as const,
+    createdAt: now,
+    id: `session-idea-${suffix}`,
+    projectId: project.id,
+    title: `${suffix} Session`,
+    updatedAt: now,
+  };
+  await writeFile(resolve(dataDir, "catalog.json"), `${JSON.stringify({ projects: [project], sessions: [session] }, null, 2)}\n`, "utf8");
+
+  const commands: Array<Record<string, unknown>> = [];
+  const engine = createHttpServer((request, response) => {
+    if (request.method === "GET" && request.url === "/health") {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ status: "healthy" }));
+      return;
+    }
+    if (request.method === "POST" && (request.url ?? "").endsWith("/stop")) {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end("{}");
+      return;
+    }
+    if (request.method === "POST" && request.url === "/idea-tree/research/command") {
+      let body = "";
+      request.on("data", (chunk) => { body += chunk; });
+      request.on("end", () => {
+        const command = JSON.parse(body) as Record<string, unknown>;
+        commands.push(command);
+        const { body: answerBody, status } = answer(command);
+        response.writeHead(status, { "content-type": "application/json" });
+        response.end(JSON.stringify(answerBody));
+      });
+      return;
+    }
+    response.writeHead(404).end();
+  });
+  afterClose(context, engine);
+  await new Promise<void>((listening) => engine.listen(0, "127.0.0.1", listening));
+  const engineOrigin = `http://127.0.0.1:${listeningPort(engine)}`;
+
+  const api = createApiServer(testConfig(dataDir, engineOrigin));
+  afterCloseAndRemove(context, api, dataDir);
+  await new Promise<void>((listening) => api.listen(0, "127.0.0.1", listening));
+  const origin = `http://127.0.0.1:${listeningPort(api)}`;
+
+  const model = await fetch(`${origin}/api/models`, {
+    body: JSON.stringify({ apiToken: "stub-token", baseUrl: "http://127.0.0.1:1/v1", model: "stub-model", name: "Stub engine" }),
+    headers: authorization,
+    method: "POST",
+  });
+  assert.equal(model.status, 201, `the stub model is accepted: ${await model.text()}`);
+  return { commands, origin, sessionId: session.id };
+}
+
+function interruptedResearch(round: number, maxRounds: number) {
+  return {
+    research: {
+      id: "research-1", objective: "探索低成本铁锰催化剂", status: "interrupted", phase: "ideate",
+      round, batch: [], batchCompleted: 0, tokens: 0, usageKnown: true, reason: null,
+      currentNodeId: null,
+      settings: { maxRounds, maxTokens: null },
+    },
+    graph: { edges: [], nodes: [], objective: "探索低成本铁锰催化剂", revision: 0, treeId: "research-1", updatedAt: "" },
   };
 }
 
@@ -108,18 +213,14 @@ describe("starting a research through its route", () => {
       }
       response.writeHead(404).end();
     });
-    context.after(() => new Promise<void>((done) => { engine.close(() => done()); engine.closeAllConnections(); }));
+    afterClose(context, engine);
     await new Promise<void>((listening) => engine.listen(0, "127.0.0.1", listening));
-    const engineOrigin = `http://127.0.0.1:${(engine.address() as AddressInfo).port}`;
+    const engineOrigin = `http://127.0.0.1:${listeningPort(engine)}`;
 
     const api = createApiServer(testConfig(dataDir, engineOrigin));
-    context.after(() => new Promise<void>((done) => {
-      api.close(() => done());
-      api.closeAllConnections();
-      void rm(dataDir, { force: true, recursive: true });
-    }));
+    afterCloseAndRemove(context, api, dataDir);
     await new Promise<void>((listening) => api.listen(0, "127.0.0.1", listening));
-    const origin = `http://127.0.0.1:${(api.address() as AddressInfo).port}`;
+    const origin = `http://127.0.0.1:${listeningPort(api)}`;
 
     // A create needs a model with a token: that is what the engine is handed credentials for.
     const model = await fetch(`${origin}/api/models`, {
@@ -152,5 +253,131 @@ describe("starting a research through its route", () => {
     assert.match(assistant[0]!.content, /^已启动研究思路树（research-1）/);
     assert.ok(assistant[0]!.content.includes("请在研究思路树卡片查看实时进度"));
     assert.ok(!assistant[0]!.content.includes("Idea Tree"), "a zh-CN reader does not meet the English name in this turn");
+  });
+});
+
+describe("refusing a resume through its route", () => {
+  test("a spent round budget keeps the engine's 409, a stable code and its numbers", async (context) => {
+    const dataDir = resolve(process.cwd(), ".tmp", `idea-research-refusal-${Date.now()}-${process.pid}`);
+    await mkdir(dataDir, { recursive: true });
+    const now = "2026-01-01T00:00:00.000Z";
+    const project = { createdAt: now, id: "project-idea-refusal", name: "Refusal Project", updatedAt: now };
+    const session = {
+      approvalMode: "always_allow" as const,
+      createdAt: now,
+      id: "session-idea-refusal",
+      projectId: project.id,
+      title: "Refusal Session",
+      updatedAt: now,
+    };
+    await writeFile(resolve(dataDir, "catalog.json"), `${JSON.stringify({ projects: [project], sessions: [session] }, null, 2)}\n`, "utf8");
+
+    const refusal = "Research has spent its round budget (3 of 3 rounds) with no pending batch; start a new research";
+    const exhausted = {
+      research: {
+        id: "research-1", objective: "探索低成本铁锰催化剂", status: "interrupted", phase: "ideate",
+        round: 3, batch: [], batchCompleted: 0, tokens: 0, usageKnown: true,
+        reason: "ideate: invalid model result after one correction: empty or truncated model output; stage cannot continue",
+        currentNodeId: null,
+        settings: { maxRounds: 3, maxTokens: null },
+      },
+      graph: { edges: [], nodes: [], objective: "探索低成本铁锰催化剂", revision: 0, treeId: "research-1", updatedAt: "" },
+    };
+    const commands: Array<Record<string, unknown>> = [];
+    const engine = createHttpServer((request, response) => {
+      if (request.method === "GET" && request.url === "/health") {
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(JSON.stringify({ status: "healthy" }));
+        return;
+      }
+      if (request.method === "POST" && (request.url ?? "").endsWith("/stop")) {
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end("{}");
+        return;
+      }
+      if (request.method === "POST" && request.url === "/idea-tree/research/command") {
+        let body = "";
+        request.on("data", (chunk) => { body += chunk; });
+        request.on("end", () => {
+          const command = JSON.parse(body) as Record<string, unknown>;
+          commands.push(command);
+          if (command.operation === "get") {
+            response.writeHead(200, { "content-type": "application/json" });
+            response.end(JSON.stringify(exhausted));
+            return;
+          }
+          // The engine refuses the resume: nothing was started, and its own status
+          // and sentence are the whole answer.
+          response.writeHead(409, { "content-type": "application/json" });
+          response.end(JSON.stringify({ detail: refusal }));
+        });
+        return;
+      }
+      response.writeHead(404).end();
+    });
+    afterClose(context, engine);
+    await new Promise<void>((listening) => engine.listen(0, "127.0.0.1", listening));
+    const engineOrigin = `http://127.0.0.1:${listeningPort(engine)}`;
+
+    const api = createApiServer(testConfig(dataDir, engineOrigin));
+    afterCloseAndRemove(context, api, dataDir);
+    await new Promise<void>((listening) => api.listen(0, "127.0.0.1", listening));
+    const origin = `http://127.0.0.1:${listeningPort(api)}`;
+
+    const model = await fetch(`${origin}/api/models`, {
+      body: JSON.stringify({ apiToken: "stub-token", baseUrl: "http://127.0.0.1:1/v1", model: "stub-model", name: "Stub engine" }),
+      headers: authorization,
+      method: "POST",
+    });
+    assert.equal(model.status, 201, `the stub model is accepted: ${await model.text()}`);
+
+    const refused = await fetch(`${origin}/api/sessions/${session.id}/idea-tree/research`, {
+      body: JSON.stringify({ operation: "continue", researchId: "research-1" }),
+      headers: authorization,
+      method: "POST",
+    });
+    const refusedBody = await refused.text();
+    assert.equal(refused.status, 409, `the engine's 409 reaches the client instead of a flat 400: ${refusedBody}`);
+    const body = JSON.parse(refusedBody) as { code?: string; details?: Record<string, unknown>; error?: string };
+    assert.equal(body.code, "IDEA_RESEARCH_ROUND_BUDGET_SPENT", "a client can switch on the refusal");
+    assert.deepEqual(body.details, { maxRounds: 3, round: 3 }, "the numbers the panel needs survive the proxy");
+    assert.equal(body.error, refusal, "the engine's own sentence is preserved for the client");
+    assert.deepEqual(commands.map((command) => command.operation), ["get", "continue"], "the read that decides resumability is the only work before the refusal");
+  });
+
+  test("an engine refusal without numbers keeps its 409 and adds no code", async (context) => {
+    const route = await startResearchRoute(context, "ended", (command) => command.operation === "get"
+      ? { status: 200, body: interruptedResearch(1, 3) }
+      : { status: 409, body: { detail: "Research has ended; create a new research" } });
+    const refused = await fetch(`${route.origin}/api/sessions/${route.sessionId}/idea-tree/research`, {
+      body: JSON.stringify({ operation: "continue", researchId: "research-1" }),
+      headers: authorization,
+      method: "POST",
+    });
+    const refusedBody = await refused.text();
+    assert.equal(refused.status, 409, `a numberless refusal keeps the engine's status: ${refusedBody}`);
+    const body = JSON.parse(refusedBody) as { code?: string; details?: unknown; error?: string };
+    assert.equal(body.code, undefined, "only the spent-round refusal carries the stable code");
+    assert.equal(body.details, undefined);
+    assert.equal(body.error, "Research has ended; create a new research");
+  });
+
+  test("a sidecar internal-auth refusal is a 502, not the reader's 401", async (context) => {
+    const route = await startResearchRoute(context, "auth", () => ({
+      status: 401, body: { detail: "invalid internal token" },
+    }));
+    const refused = await fetch(`${route.origin}/api/sessions/${route.sessionId}/idea-tree/research`, {
+      body: JSON.stringify({ operation: "continue", researchId: "research-1" }),
+      headers: authorization,
+      method: "POST",
+    });
+    const refusedBody = await refused.text();
+    assert.equal(refused.status, 502, `the sidecar's auth failure is a service fault, not the reader's token: ${refusedBody}`);
+    const body = JSON.parse(refusedBody) as { error?: string };
+    assert.match(body.error ?? "", /internal credentials/);
+    assert.equal((body.error ?? "").includes("invalid internal token"), false, "the sidecar's sentence is not reused as an auth verdict");
+
+    const listed = await fetch(`${route.origin}/api/sessions/${route.sessionId}/idea-tree/research`, { headers: authorization });
+    assert.equal(listed.status, 502, "a read path cannot sign the reader out either");
   });
 });

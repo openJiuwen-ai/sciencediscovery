@@ -122,6 +122,16 @@ function compactCount(value: number): string {
   return Math.round(value).toLocaleString("en-US");
 }
 
+/** A stage failure the engine prefixes with its role, e.g. `ideate: ...`. */
+const IDEA_RESEARCH_STAGE_REASONS: Record<string, string> = {
+  ideate: "The ideate stage produced no usable hypothesis, so the research was interrupted. Start a new research to keep exploring.",
+};
+
+function ideaResearchStageReason(reason: string): string | undefined {
+  const stage = /^([a-z_]+):\s/u.exec(reason)?.[1];
+  return stage === undefined ? undefined : IDEA_RESEARCH_STAGE_REASONS[stage];
+}
+
 export const EN: Text = {
   configurationLegacy: {
     title: "Enable connector", awaiting: "Awaiting confirmation", change: "Change", scope: "Scope", session: "This session only",
@@ -2694,12 +2704,18 @@ export const EN: Text = {
     batch: (done: number, total: number) => `${done}/${total} this round`,
     tokens: (tokens: number) => `${tokens} tokens`,
     tokensUnknown: "Token usage not reported",
-    reason: (reason: string) => reason,
+    reason: (reason: string) => ideaResearchStageReason(reason) ?? reason,
+    /** The engine's own sentence, shown under the localized summary when that
+     *  summary replaces a stage failure; otherwise the summary is already the
+     *  raw reason and there is nothing secondary to add. */
+    reasonDetail: (reason: string) => ideaResearchStageReason(reason) === undefined ? undefined : reason,
     budgetExhausted: (used: number | null, limit: number | null) => {
       const spent = used === null ? "used tokens were not reported" : `${used} tokens used`;
       const cap = limit === null ? "no limit set" : `limit ${limit} tokens`;
       return `The token budget is used up and the research has ended (${spent}, ${cap}). To keep exploring, raise the token limit and start a new research.`;
     },
+    roundBudgetSpent: (round: number, maxRounds: number) =>
+      `The round budget is used up (${round} of ${maxRounds} rounds, with no pending batch). To keep exploring, start a new research.`,
     pause: "Pause",
     resume: "Continue",
     end: "End",

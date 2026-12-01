@@ -103,6 +103,16 @@
   color: var(--muted);
 }
 
+/* The engine's own sentence under a localized summary: still readable, but not
+ * competing with the line that explains the state. */
+.idea-panel-reason-detail {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--muted);
+  opacity: 0.8;
+}
+
 /* The queued stop and the bound it settles within. Same 12px line as the
  * reason, but at secondary emphasis because it describes the current action
  * rather than why the research stopped; the panel's flex gap replaces the
