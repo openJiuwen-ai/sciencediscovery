@@ -242,7 +242,11 @@ do_data() {
   # 校验，此处直接以已验证件为准）。sha 不匹配则照常重新下载。
   local mm_out mm_want mm_have
   mm_out="$DATA/scientific-envs/bin/micromamba.exe"
-  mm_want="$(node -e "const m=require('$REPO/services/runner/src/micromamba-releases.json'); process.stdout.write((m.win32Releases&&m.win32Releases.x64&&m.win32Releases.x64.sha256)||'')" 2>/dev/null || true)"
+  # require() 里不能用 MSYS 的 /d/... POSIX 路径（Windows node 解析不了，
+  # 2>/dev/null 吞错后 mm_want 为空 → 静默退回下载分支）；cygpath -m 给
+  # D:/... 正斜杠形态，JS 字符串与 require 都吃得下。
+  local mm_repo_m; mm_repo_m="$(cygpath -m "$REPO")"
+  mm_want="$(node -e "const m=require('$mm_repo_m/services/runner/src/micromamba-releases.json'); process.stdout.write((m.win32Releases&&m.win32Releases.x64&&m.win32Releases.x64.sha256)||'')" 2>/dev/null || true)"
   mm_have=""
   [[ -f "$mm_out" ]] && mm_have="$(sha256sum "$mm_out" | awk '{print $1}')"
   if [[ -n "$mm_want" && "$mm_have" == "$mm_want" ]]; then
