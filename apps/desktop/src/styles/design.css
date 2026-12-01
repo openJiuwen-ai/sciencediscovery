@@ -435,10 +435,6 @@ body.is-resizing {
 }
 
 
-.side-mini-button.is-add {
-  font-size: 17px;
-  line-height: 1;
-}
 
 /* A section label with an action on its right: 项目 and its 新建项目 button. */
 .side-label-row {
