@@ -2402,6 +2402,7 @@ export const EN: Text = {
     /* The checkpoint card's own chrome. The title and body are the model's
        words and arrive in the conversation's language already. */
     checkpoint: {
+      cancel: "Cancel",
       eyebrow: (step: number, total?: number) => (total === undefined ? `Checkpoint ${step}` : `Checkpoint ${step}/${total}`),
       /* A card nobody is asked to approve is not a checkpoint: it records a step
          that is already done, so it is not called one and carries no badge. */
