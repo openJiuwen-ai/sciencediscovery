@@ -526,6 +526,26 @@
 .skill-library-proposal header { display: grid; gap: 3px; min-width: 0; }
 .skill-library-proposal p { margin: 0; color: var(--text-secondary); font-size: 12px; line-height: 1.45; }
 .skill-library-proposal-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.skill-library-proposals-summary { margin: 0; color: var(--muted); font-size: 11px; }
+.skill-library-proposal.published { border-color: var(--accent-border-soft); }
+.skill-library-proposal.rejected { opacity: .82; }
+.skill-library-proposal-version { justify-self: start; width: auto !important; min-height: 0 !important; border: 1px solid var(--accent-border-soft); border-radius: 999px; background: var(--accent-softer); color: var(--text-heading); padding: 4px 10px; font-size: 11px; font-weight: 700; cursor: pointer; }
+.skill-library-proposal-version:disabled { cursor: default; opacity: .7; }
+.skill-library-version-skills { display: grid; gap: 8px; border-top: 1px solid var(--border); padding-top: 10px; }
+.skill-library-version-skills-heading { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; color: var(--text-heading); font-size: 12px; }
+.skill-library-version-skills-heading small { color: var(--muted); font-size: 11px; }
+.skill-library-version-skills ul { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.skill-library-version-skills li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); padding: 8px 10px; }
+.skill-library-version-skills li > div { display: grid; gap: 3px; min-width: 0; }
+.skill-library-version-skills li strong { overflow: hidden; color: var(--text-heading); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.skill-library-version-skills li small { color: var(--text-secondary); font-size: 11px; line-height: 1.4; }
+.skill-library-version-skills li button { width: auto; min-height: 0; padding: 5px 10px; font-size: 11px; }
+.skill-library-source { display: grid; gap: 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); padding: 10px; }
+.skill-library-source header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.skill-library-source header div { display: flex; flex-wrap: wrap; gap: 6px; }
+.skill-library-source header button { width: auto; min-height: 0; padding: 5px 10px; font-size: 11px; }
+.skill-library-source p { margin: 0; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+.skill-library-source pre { max-height: 320px; margin: 0; overflow: auto; border-radius: 8px; background: var(--surface-subtle); padding: 10px; color: var(--text-secondary); font: 12px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; word-break: break-word; }
 .skill-library-checkbox { display: flex !important; grid-template-columns: none !important; align-items: center; gap: 8px; }
 .skill-library-checkbox input { width: 18px; height: 18px; accent-color: var(--accent); }
 .skill-library-diff-controls { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto auto; gap: 8px; align-items: center; }
@@ -599,6 +619,11 @@
 .provider-settings { display: grid; gap: 12px; min-width: 0; }
 .provider-settings h4, .provider-settings p { margin: 0; }
 .provider-section-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+/* The registry title owns its width so the read-only default value cannot
+   squeeze it into two lines; the value truncates instead. */
+.provider-registry .provider-section-heading { min-width: 0; }
+.provider-registry .provider-section-heading > div:first-child { flex: none; }
+.provider-registry .provider-section-heading > .compact-button { flex: none; white-space: nowrap; }
 .provider-section-heading h4, .provider-registry > h4 { color: var(--text-heading); font-size: 14px; }
 .provider-section-heading p { margin-top: 4px; color: var(--muted); font-size: 11px; line-height: 1.5; }
 .provider-registry, .provider-editor { display: grid; gap: 12px; min-width: 0; }
@@ -644,10 +669,14 @@
 .model-catalog-status small { color: var(--muted); font-size: 11px; line-height: 1.5; }
 .model-catalog-status button { flex: 0 0 auto; }
 /* The registry mirrors the global default task model (same globalSettings.modelId
-   as 全局默认值 → 任务模型) inline in the 已配置服务商 heading row. */
-.registry-default-inline { display: flex; align-items: center; gap: 8px; flex: 1 1 auto; min-width: 0; justify-content: flex-end; }
-.provider-settings .registry-default-inline label { color: var(--muted); font-size: 11px; white-space: nowrap; margin-bottom: 0; }
-.registry-default-inline select { flex: 1 1 auto; min-width: 0; min-height: 27px; height: 27px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface); color: var(--text-heading); padding: 3px 8px; font-size: 11px; }
+   as 全局默认值 → 任务模型) as a read-only value in the 已配置服务商 heading
+   row. Both the label and the value stay compact there: the label never wraps
+   and the value truncates instead of widening or growing the heading row. */
+.registry-default-inline { display: flex; align-items: center; gap: 8px; flex: 1 1 0; min-width: 0; justify-content: flex-end; }
+@media (max-width: 600px) { .registry-default-inline { flex: 0 0 auto; width: 100%; } }
+.provider-settings .registry-default-inline > span { color: var(--muted); font-size: 11px; white-space: nowrap; margin-bottom: 0; }
+.provider-settings .registry-default-inline output { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-heading); font-size: 11px; line-height: 1.5; }
+.registry-default-inline .compact-button { flex: none; white-space: nowrap; }
 .wizard-advanced { display: grid; gap: 9px; border-top: 1px dashed var(--border); padding-top: 7px; }
 .wizard-advanced-section { display: grid; gap: 6px; min-width: 0; }
 .wizard-section-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-width: 0; }

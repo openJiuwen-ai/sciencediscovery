@@ -108,6 +108,13 @@ export interface PermissionAuthorization {
   action: PermissionAction;
   approvalMode: ApprovalMode;
   createdAt: string;
+  /**
+   * The same structured fields the card would have shown, kept on the
+   * authorization itself so an audit read can name what was granted (for
+   * example the exact sandbox network hosts) without a permission request to
+   * join. Absent on records written before this field existed.
+   */
+  description?: PermissionDescription;
   executionId?: string;
   id: string;
   outcome: "allowed" | "denied";

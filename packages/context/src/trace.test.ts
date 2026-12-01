@@ -40,3 +40,22 @@ test("a forced recovery is retained beside the original turn trace", async () =>
   const record = JSON.parse(await readFile(recoveryPath, "utf8")) as Record<string, unknown>;
   assert.deepEqual(record.recovery, { attempt: 1, reason: "model-input-overflow" });
 });
+
+
+test("output-limit, preamble and output-limit traces in one turn stay distinct", async () => {
+  const root = await mkdtemp(resolve(tmpdir(), "context-trace-preamble-"));
+  const writer = createContextTraceWriter(root, { SCIENCE_AGENT_CONTEXT_TRACE: "1" });
+  assert.ok(writer);
+  // The runtime shares one monotone recovery counter within a turn, so the
+  // second output-limit rebuild is attempt 3, not attempt 1 again.
+  await writer.write("session:run", 3, { recovery: { attempt: 1, reason: "output-limit" }, selectedPath: "dynamic" });
+  await writer.write("session:run", 3, { recovery: { attempt: 2, reason: "preamble" }, selectedPath: "dynamic" });
+  await writer.write("session:run", 3, { recovery: { attempt: 3, reason: "output-limit" }, selectedPath: "dynamic" });
+  const directory = resolve(root, "context-traces", "session_run");
+  const first = JSON.parse(await readFile(resolve(directory, "turn-0003-recovery-1.json"), "utf8")) as Record<string, unknown>;
+  const preamble = JSON.parse(await readFile(resolve(directory, "turn-0003-preamble-2.json"), "utf8")) as Record<string, unknown>;
+  const second = JSON.parse(await readFile(resolve(directory, "turn-0003-recovery-3.json"), "utf8")) as Record<string, unknown>;
+  assert.deepEqual(first.recovery, { attempt: 1, reason: "output-limit" });
+  assert.deepEqual(preamble.recovery, { attempt: 2, reason: "preamble" });
+  assert.deepEqual(second.recovery, { attempt: 3, reason: "output-limit" });
+});

@@ -77,6 +77,7 @@ export function entryTitle(entry: TrajectoryEntry, zh: boolean): string {
     "run.completed": ["执行完成", "Run completed"], "run.failed": ["执行失败", "Run failed"], "run.cancelled": ["执行取消", "Run cancelled"],
     "context.captured": ["模型输入", "Model input"], "model.completed": ["模型返回", "Model response"],
     "state.committed": ["状态检查点", "State checkpoint"], context_recovery: ["上下文超限恢复", "Context overflow recovery"],
+    preamble_continuation: ["自动继续一次", "Automatic turn continuation"],
     tool_execution_start: ["工具调用", "Tool invocation"], tool_execution_end: ["工具结果", "Tool result"],
     "tool.started": ["工具调用", "Tool invocation"], "tool.completed": ["工具结果", "Tool result"],
     "tool.output": ["命令输出", "Command output"], "mcp.invocation": ["MCP 调用", "MCP invocation"],

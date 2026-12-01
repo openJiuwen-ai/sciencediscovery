@@ -16,13 +16,15 @@
 // scope even though the app itself uses the automatic one.
 import React from "react";
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 import type { ApiClient } from "../src/api/client.js";
 import type { Subagent } from "../src/api/types.js";
 import { emptyRunStream, type AssistantTurn, type RunStreamState } from "../src/run-stream/model.js";
-import { AssistantTurns } from "../src/views/AssistantTurn.js";
+import { setLanguage } from "../src/text.js";
+import { AssistantTurns, WORKSPACE_LISTING_BOUND } from "../src/views/AssistantTurn.js";
 import { act, create, type ReactTestRenderer } from "./support/dom-renderer.js";
 
 const { describe, it } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
@@ -35,13 +37,19 @@ function turn(overrides: Partial<AssistantTurn> = {}): AssistantTurn {
   return { responses: [], subagents: [], thinking: "", thinkingTruncated: false, tools: [], turn: 1, ...overrides };
 }
 
-function render(run: Partial<RunStreamState>): string {
+function render(
+  run: Partial<RunStreamState>,
+  options: { onPublishArtifact?: (path: string, runId: string) => Promise<void> } = {},
+  usage?: React.ReactNode,
+): string {
   return renderToStaticMarkup(
     <AssistantTurns
       client={client}
       onDecide={() => Promise.resolve()}
+      onPublishArtifact={options.onPublishArtifact}
       run={{ ...emptyRunStream(), modelName: "m", runId: "r1", ...run }}
       sessionId="s1"
+      usage={usage}
     />,
   );
 }
@@ -154,6 +162,95 @@ describe("a run folds into one line", () => {
     assert.doesNotMatch(html, /正在规划下一步/);
   });
 
+  it("shows one continuation line outside the fold, with the combined turn footer", () => {
+    // #1583: the extra invocation is not a second turn, so the elapsed span and
+    // the usage figure describe both invocations together. The line itself must
+    // stay visible rather than disappear into the folded run.
+    const startedAt = Date.parse("2026-01-01T00:00:00.000Z");
+    const html = render({
+      continuedTurns: 1,
+      finishedAt: startedAt + 172_000,
+      startedAt,
+      terminal: true,
+      turns: [turn({
+        responses: [
+          { content: "Let me inspect it programmatically before computing anything.", responseId: "preamble", settled: true, truncated: false },
+          { content: "The revenue column totals 1,234,567.", responseId: "answer", settled: true, truncated: false },
+        ],
+        tools: [{ after: 0, id: "c1", trace: { id: "c1", name: "read_file", status: "completed" } }],
+        turn: 1,
+      })],
+    }, {}, <span>用量 1,234 tok</span>);
+    const fold = html.indexOf('<details class="msg-collapse run-fold"');
+    const note = html.indexOf("检测到本轮未继续执行，已自动继续一次");
+    assert.equal(html.match(/检测到本轮未继续执行，已自动继续一次/gu)?.length, 1);
+    assert.ok(fold !== -1 && note > closesAt(html, fold), "the continuation line sits outside the fold");
+    assert.match(html, /用时 2 分 52 秒/u);
+    assert.match(html, /用量 1,234 tok/u);
+  });
+
+  it("shows a distinct stalled line after the one continuation, live and replayed", () => {
+    const turns = [turn({
+      responses: [
+        { content: "Let me inspect it programmatically before computing anything.", responseId: "preamble", settled: true, truncated: false },
+        { content: "Let me inspect the columns before computing anything.", responseId: "stalled", settled: true, truncated: false },
+      ],
+      tools: [{ after: 0, id: "c1", trace: { id: "c1", name: "read_file", status: "completed" } }],
+    })];
+    for (const terminal of [false, true]) {
+      const html = render({
+        continuedTurns: 1,
+        continuationStalled: true,
+        finishedAt: terminal ? 2 : undefined,
+        startedAt: 1,
+        terminal,
+        turns,
+      });
+      assert.equal(html.match(/检测到本轮未继续执行，已自动继续一次/gu)?.length, 1,
+        "the continuation line appears exactly once");
+      assert.equal(html.match(/自动继续一次后仍未产出结果/gu)?.length, 1,
+        "the stalled outcome has its own line");
+      const fold = html.indexOf('<details class="msg-collapse run-fold"');
+      const stalled = html.indexOf("自动继续一次后仍未产出结果");
+      assert.ok(fold !== -1 && stalled > closesAt(html, fold), "the stalled line sits outside the fold");
+    }
+
+    setLanguage("en");
+    try {
+      const html = render({ continuedTurns: 1, continuationStalled: true, terminal: true, turns });
+      assert.match(html, /The turn stopped before continuing, so it was continued once automatically/u);
+      assert.match(html, /The automatic continuation also produced no result/u);
+    } finally {
+      setLanguage("zh-CN");
+    }
+  });
+
+  it("draws no continuation or stalled line when the run did not continue", () => {
+    const html = render({
+      finishedAt: 2,
+      startedAt: 1,
+      terminal: true,
+      turns: [turn({ responses: [{ content: "an answer", responseId: "a", settled: true, truncated: false }] })],
+    });
+    assert.doesNotMatch(html, /检测到本轮未继续执行/u);
+    assert.doesNotMatch(html, /自动继续一次后仍未产出结果/u);
+  });
+
+  it("keeps the span in the fold alone when the run does fold", () => {
+    // The standalone row exists for runs with no fold; a folded run must keep
+    // its span in the summary, or the transcript says it twice. The summary
+    // carries the sentence as its tooltip too, so this counts rendered text.
+    const html = render({
+      finishedAt: Date.parse("2026-01-01T00:46:06.303Z"),
+      startedAt: Date.parse("2026-01-01T00:13:33.993Z"),
+      terminal: true,
+      turns: [turn({ thinking: "only a thought" })],
+    });
+    assert.match(html, /run-fold/u);
+    assert.doesNotMatch(html, /class="run-duration"/u);
+    assert.equal((html.match(/>用时 /gu) ?? []).length, 1);
+  });
+
   it("falls back to the status word when the run has no measured span", () => {
     // A record written before the times existed still has to say something.
     const html = render({ status: "completed", terminal: true, turns: [turn(answered)] });
@@ -215,9 +312,47 @@ describe("a run folds into one line", () => {
     const queued = render({ status: "queued", turns: [turn({ thinking: "queued thought" })] });
     assert.match(queued, /排队中/);
     assert.doesNotMatch(queued, /正在规划下一步/);
-    const blocked = render({ status: "blocked", turns: [turn({ thinking: "blocked thought" })] });
-    assert.match(blocked, /等待授权/);
-    assert.doesNotMatch(blocked, /正在规划下一步/);
+
+    // A permission wait and a configuration wait are different jobs for the
+    // reader, so the record's kind decides the sentence.
+    const permission = render({
+      blockedReason: { kind: "permission", requestId: "perm-1" },
+      status: "blocked",
+      turns: [turn({ thinking: "blocked thought" })],
+    });
+    assert.match(permission, /等待权限确认/);
+    assert.doesNotMatch(permission, /等待授权/);
+    assert.doesNotMatch(permission, /正在规划下一步/);
+
+    const configuration = render({
+      blockedReason: { kind: "configuration", requestId: "cfg-1" },
+      status: "blocked",
+      turns: [turn({ thinking: "blocked thought" })],
+    });
+    assert.match(configuration, /等待配置确认/);
+    assert.doesNotMatch(configuration, /等待权限确认/);
+
+    // A record written before the reason was persisted still renders its old
+    // generic status word instead of guessing a cause.
+    const legacy = render({ status: "blocked", turns: [turn({ thinking: "blocked thought" })] });
+    assert.match(legacy, /等待授权/);
+  });
+
+  it("names the wait on the running tool card of a blocked run", () => {
+    const html = render({
+      blockedReason: { kind: "permission", requestId: "perm-1" },
+      status: "blocked",
+      turns: [turn({
+        tools: [{ after: -1, id: "c1", trace: { id: "c1", name: "run_shell", status: "running" } }],
+      })],
+    });
+    assert.match(html, /run_shell/);
+    assert.match(html, /等待权限确认/);
+    assert.doesNotMatch(html, /工具正在运行/);
+    // One fold line plus one tool-card note: the same long sentence must not be
+    // repeated across the card's summary and body. The fold's tooltip copy is an
+    // attribute, not a third rendered body.
+    assert.equal((html.match(/>等待权限确认/gu) ?? []).length, 2);
   });
 
   it("folds the previous turn's sentence away while the next turn is only thinking", () => {
@@ -438,6 +573,47 @@ describe("a stopped run ends on a hairline, not a notice", () => {
     assert.doesNotMatch(html, /is-divider/u);
   });
 
+  it("says how long a failed run took, though it had nothing to fold", () => {
+    // #1304: `用时` was produced only by the fold's summary, and a run that
+    // failed before answering has no fold, so the attempt ended with no time on
+    // it — a four-minute failure looked exactly like an instant one.
+    const html = render({
+      error: { code: "transport-error", message: "gateway died" },
+      finishedAt: Date.parse("2026-01-01T00:46:06.303Z"),
+      startedAt: Date.parse("2026-01-01T00:13:33.993Z"),
+      status: "failed",
+      terminal: true,
+    });
+    assert.doesNotMatch(html, /run-fold/u);
+    assert.match(html, /run-failure-row/u);
+    assert.match(html, /class="run-duration"/u);
+    assert.match(html, /用时 32 分 32 秒/u);
+  });
+
+  it("prints the span for an answer-only terminal run too", () => {
+    // The second branch prints the row only when the run did not fold, which is
+    // the shape of a run that answered once and then stopped: the response is
+    // the shown answer, so `hasMiddleContent` is false and nothing folds.
+    const html = render({
+      finishedAt: Date.parse("2026-01-01T00:46:06.303Z"),
+      startedAt: Date.parse("2026-01-01T00:13:33.993Z"),
+      status: "completed",
+      terminal: true,
+      turns: [turn({ responses: [{ content: "just the answer", responseId: "a", settled: true, truncated: false }] })],
+    });
+    assert.doesNotMatch(html, /run-fold/u);
+    assert.match(html, /class="run-duration"/u);
+    assert.match(html, /用时 32 分 32 秒/u);
+  });
+
+  it("gives a stopped run its own span as well", () => {
+    // The same early return serves cancelled and interrupted runs, which draw a
+    // divider instead of a card; the issue asks for every terminal run.
+    const html = render({ finishedAt: 2_000, startedAt: 1_000, status: "cancelled", terminal: true });
+    assert.match(html, /run-duration/u);
+    assert.doesNotMatch(html, /run-fold/u);
+  });
+
   it("surfaces a localized run-failure summary and tucks raw diagnostics into details", () => {
     const html = render({
       error: { code: "timeout", message: "no gateway progress for 1000 ms" },
@@ -489,6 +665,238 @@ describe("a stopped run ends on a hairline, not a notice", () => {
     assert.doesNotMatch(html, /run-failure-details/u);
     assert.doesNotMatch(html, /任务未能完成/u);
     assert.doesNotMatch(html, /运行超时/u);
+  });
+});
+
+describe("a stopped run says which files it left in the workspace", () => {
+  it("lists the files a cancelled run left behind, with a labelled publish action", () => {
+    // The reader decides what to publish: the model never reached
+    // `declare_artifact`, so nothing is in 产物, and the names are the only
+    // evidence of what the stopped turn produced.
+    const html = render(
+      {
+        cancelledReason: "Run cancelled",
+        runId: "run-7",
+        status: "cancelled",
+        terminal: true,
+        terminalFiles: [
+          { modifiedAt: "2026-01-01T00:00:00.000Z", path: "stats.csv", size: 2_048 },
+          { modifiedAt: "2026-01-01T00:00:00.000Z", path: "figures/box.png", size: 81_920 },
+        ],
+      },
+      { onPublishArtifact: () => Promise.resolve() },
+    );
+    // The heading names the workspace, not this run's output: the listing can
+    // include uploads and earlier artifacts, so it must not claim otherwise.
+    assert.match(html, /本轮已取消；工作区中有 2 个文件。/u);
+    assert.match(html, /stats\.csv/u);
+    assert.match(html, /figures\/box\.png/u);
+    assert.match(html, /2\.0 KB/u);
+    assert.match(html, /80\.0 KB/u);
+    assert.match(html, /aria-label="将 stats\.csv 发布为产物"/u);
+    assert.match(html, /aria-label="将 figures\/box\.png 发布为产物"/u);
+    assert.match(html, /type="button"/u);
+  });
+
+  it("gives every listed file its own publish action", () => {
+    // The event is bounded at the 500-file workspace bound and the list
+    // scrolls, so nothing needs hiding. A row the block does not draw is a
+    // file the reader could not publish anywhere in the desktop: the panel has
+    // no publish action, so the transcript is the only route.
+    const generated = (count: number) => Array.from({ length: count }, (_, index) => ({
+      modifiedAt: "2026-01-01T00:00:00.000Z",
+      path: `output/row-${String(index).padStart(3, "0")}.csv`,
+      size: 8,
+    }));
+    const html = render(
+      {
+        cancelledReason: "Run cancelled",
+        runId: "run-7",
+        status: "cancelled",
+        terminal: true,
+        terminalFiles: generated(60),
+      },
+      { onPublishArtifact: () => Promise.resolve() },
+    );
+    assert.match(html, /本轮已取消；工作区中有 60 个文件。/u);
+    assert.equal(html.match(/class="stopped-file"/gu)?.length, 60);
+    assert.equal(html.match(/class="stopped-file-publish"/gu)?.length, 60);
+    assert.match(html, /aria-label="将 output\/row-059\.csv 发布为产物"/u);
+  });
+
+  it("says at least when the listing reaches the scan bound", () => {
+    // The scan stops at 500 files, so the count on the event is a floor there:
+    // "the workspace has 500 files" would understate a larger workspace.
+    const generated = (count: number) => Array.from({ length: count }, (_, index) => ({
+      modifiedAt: "2026-01-01T00:00:00.000Z",
+      path: `output/row-${String(index).padStart(3, "0")}.csv`,
+      size: 8,
+    }));
+    const atBound = render(
+      {
+        cancelledReason: "Run cancelled",
+        runId: "run-7",
+        status: "cancelled",
+        terminal: true,
+        terminalFiles: generated(500),
+      },
+      { onPublishArtifact: () => Promise.resolve() },
+    );
+    assert.match(atBound, /本轮已取消；工作区中至少有 500 个文件。/u);
+    assert.equal(atBound.match(/class="stopped-file-publish"/gu)?.length, 500);
+
+    const belowBound = render(
+      {
+        cancelledReason: "Run cancelled",
+        runId: "run-7",
+        status: "cancelled",
+        terminal: true,
+        terminalFiles: generated(499),
+      },
+      { onPublishArtifact: () => Promise.resolve() },
+    );
+    assert.match(belowBound, /本轮已取消；工作区中有 499 个文件。/u);
+    assert.doesNotMatch(belowBound, /至少有/u);
+  });
+
+  it("keeps its listing bound in step with the server's workspace scan", async () => {
+    // The desktop cannot import packages/workspace, so the 500 is duplicated.
+    // Read the server's constant from source so a change on either side fails
+    // here instead of silently disabling the "at least" wording (desktop bound
+    // higher) or truncating rows it thinks are complete (desktop bound lower).
+    const source = await readFile(
+      new URL("../../../packages/workspace/src/workspace.ts", import.meta.url),
+      "utf8",
+    );
+    const serverBound = Number(/const MAX_WORKSPACE_SCAN_FILES = (\d+);/u.exec(source)?.[1]);
+    assert.equal(serverBound, WORKSPACE_LISTING_BOUND,
+      "MAX_WORKSPACE_SCAN_FILES and WORKSPACE_LISTING_BOUND must move together");
+  });
+
+  it("stays quiet when the cancelled run wrote nothing", () => {
+    const html = render(
+      { cancelledReason: "Run cancelled", status: "cancelled", terminal: true, terminalFiles: [] },
+      { onPublishArtifact: () => Promise.resolve() },
+    );
+    assert.doesNotMatch(html, /stopped-files/u);
+    assert.doesNotMatch(html, /发布为产物/u);
+    assert.match(html, /class="message assistant is-divider"/u);
+  });
+
+  it("lists a failed run's leftovers too, because a driver cap ends as a failure", () => {
+    const html = render(
+      {
+        error: { code: "timeout", message: "Agent run timeout: gateway turn exceeded 600000 ms" },
+        runId: "run-8",
+        status: "failed",
+        terminal: true,
+        terminalFiles: [{ modifiedAt: "2026-01-01T00:00:00.000Z", path: "analysis.py", size: 512 }],
+      },
+      { onPublishArtifact: () => Promise.resolve() },
+    );
+    assert.match(html, /本轮运行失败；工作区中有 1 个文件。/u);
+    assert.match(html, /analysis\.py/u);
+    assert.match(html, /发布为产物/u);
+  });
+
+  it("keeps the list readable but offers no writer in a read-only transcript", () => {
+    const html = render({
+      cancelledReason: "Run cancelled",
+      runId: "run-7",
+      status: "cancelled",
+      terminal: true,
+      terminalFiles: [{ modifiedAt: "2026-01-01T00:00:00.000Z", path: "stats.csv", size: 8 }],
+    });
+    assert.match(html, /stats\.csv/u);
+    assert.match(html, /本轮已取消/u);
+    assert.doesNotMatch(html, /<button/u);
+    assert.doesNotMatch(html, /stopped-file-publish/u);
+  });
+
+  it("says an imported file is imported instead of offering a publish action", () => {
+    // The server refuses to attribute an upload to a run, so the row must not
+    // offer an action the request would reject.
+    const html = render(
+      {
+        cancelledReason: "Run cancelled",
+        runId: "run-7",
+        status: "cancelled",
+        terminal: true,
+        terminalFiles: [{
+          modifiedAt: "2026-01-01T00:00:00.000Z",
+          path: "experiment.csv",
+          provenance: {
+            fileId: "file-1",
+            origin: "upload",
+            recordedAt: "2026-01-01T00:00:00.000Z",
+            revisionId: "revision-1",
+          },
+          size: 8,
+        }],
+      },
+      { onPublishArtifact: () => Promise.resolve() },
+    );
+    assert.match(html, /experiment\.csv/u);
+    assert.match(html, /已导入/u);
+    assert.doesNotMatch(html, /将 experiment\.csv 发布为产物/u);
+  });
+
+  it("marks a published row and keeps a refused one retryable", async () => {
+    // The row state is the reader's only feedback: a publish that succeeded must
+    // stop offering the action, and one the service refused must say so and
+    // offer the retry instead of silently returning to the first label.
+    const calls: Array<[string, string]> = [];
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(
+        <AssistantTurns
+          client={client}
+          onDecide={() => Promise.resolve()}
+          onPublishArtifact={async (path, runId) => {
+            calls.push([path, runId]);
+            if (path === "figures/box.png") throw new Error("service refused");
+          }}
+          run={{
+            ...emptyRunStream(),
+            cancelledReason: "Run cancelled",
+            modelName: "m",
+            runId: "run-7",
+            status: "cancelled",
+            terminal: true,
+            terminalFiles: [
+              { modifiedAt: "2026-01-01T00:00:00.000Z", path: "stats.csv", size: 8 },
+              { modifiedAt: "2026-01-01T00:00:00.000Z", path: "figures/box.png", size: 16 },
+            ],
+          }}
+          sessionId="s1"
+        />,
+      );
+    });
+    const button = (label: string) =>
+      view.root.findAllByType("button").find((node) => node.props["aria-label"] === label);
+    const byClass = (className: string) =>
+      view.root.findAll((node) => node.props.className === className);
+    try {
+      await act(async () => {
+        button("将 stats.csv 发布为产物")!.props.onClick();
+        await Promise.resolve();
+      });
+      assert.deepEqual(calls, [["stats.csv", "run-7"]]);
+      assert.equal(byClass("stopped-file-published").length, 1);
+      assert.equal(button("将 stats.csv 发布为产物"), undefined);
+
+      await act(async () => {
+        button("将 figures/box.png 发布为产物")!.props.onClick();
+        await Promise.resolve();
+      });
+      assert.deepEqual(calls, [["stats.csv", "run-7"], ["figures/box.png", "run-7"]]);
+      // The refused row becomes a retry, and the alert names the refusal once.
+      assert.ok(byClass("stopped-file-publish").some((node) => node.props.children === "重试发布"));
+      assert.equal(byClass("stopped-file-error").length, 1);
+      assert.match(String(byClass("stopped-file-error")[0]!.props.children), /发布失败/u);
+    } finally {
+      await act(async () => { view.unmount(); });
+    }
   });
 });
 
@@ -655,5 +1063,27 @@ describe("an answer's citations become chips", () => {
     const html = renderWithReferences("交付物：out/report/REPORT.md [artifact6]");
     assert.doesNotMatch(html, /graph-chip/u);
     assert.match(html, /\[artifact6\]/u);
+  });
+});
+
+describe("a Full access sandbox network grant is visible without a card", () => {
+  it("names the runner and every approved host after replay", () => {
+    const html = render({
+      autoAuthorizedNetworks: [{
+        agentId: "main",
+        authorizationId: "authorization-1",
+        executionId: "r1",
+        hosts: ["pubmed.ncbi.nlm.nih.gov:443", "eutils.ncbi.nlm.nih.gov:443"],
+        purpose: "Retrieve requested PubMed records",
+        runnerId: "local",
+      }],
+      terminal: true,
+      turns: [turn({ responses: [{ content: "done", responseId: "a", settled: true, truncated: false }] })],
+    });
+    assert.match(html, /完全访问已自动批准/u);
+    assert.match(html, /pubmed\.ncbi\.nlm\.nih\.gov:443/u);
+    assert.match(html, /eutils\.ncbi\.nlm\.nih\.gov:443/u);
+    assert.match(html, /Retrieve requested PubMed records/u);
+    assert.match(html, /仅本次执行/u);
   });
 });

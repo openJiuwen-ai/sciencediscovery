@@ -17,6 +17,11 @@ import {createServer} from 'node:http';
 import {createRequire} from 'node:module';
 import {mkdir,readFile,writeFile} from 'node:fs/promises';
 import {resolve} from 'node:path';
+// These browser assertions drive the web UI. The API's default static
+// directory is now apps/desktop/dist, so point this owned stack at the web
+// build; remove this together with apps/web and these journeys.
+process.env.SCIENCE_AGENT_WEB_DIR ??= "apps/web/dist";
+
 const directory=resolve('.tmp','mcp-remove-env-stack-'+randomUUID()),journalFile=resolve(directory,'fixture-events.jsonl');await mkdir(directory,{recursive:true});await writeFile(journalFile,'');
 const startedAt=new Date().toISOString(),token='owned-api-'+randomUUID(),secret='synthetic-env-'+randomUUID(),steps=[],requests=[],markers=[];
 const redact=value=>[token,secret,'synthetic-keep','synthetic-aux'].reduce((text,item)=>text.replaceAll(item,'[owned-secret]'),String(value));

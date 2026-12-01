@@ -36,6 +36,7 @@ from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import httpx
+from certifi import where as certifi_where
 
 from sciencediscovery_gateway.public_biomed_mcp import (
     SERVER,
@@ -740,6 +741,65 @@ class PublicBiomedMcpTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(arxiv_context.check_hostname)
         self.assertEqual(arxiv_context.verify_mode, ssl.CERT_REQUIRED)
         self.assertNotIn("verify", client_options[1])
+
+    async def test_arxiv_tls_context_loads_certifi_roots_on_top_of_platform_trust(self) -> None:
+        """#1679: the arXiv context must carry certifi roots, not only the OS store."""
+        certifi_bundle = certifi_where()
+        self.assertTrue(Path(certifi_bundle).is_file())
+
+        # Reproduce the Windows runtime from the issue: a default context the
+        # platform store gave no usable CA bundle, which the unfixed code then
+        # handed to httpx as-is. The fix must load certifi into it.
+        platform_context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        platform_context.check_hostname = True
+        platform_context.verify_mode = ssl.CERT_REQUIRED
+        self.assertEqual(platform_context.get_ca_certs(), [])
+        default_context_calls: list[dict[str, Any]] = []
+        loaded_ca_files: list[str | None] = []
+
+        def create_default_context(**kwargs):
+            default_context_calls.append(kwargs)
+            return platform_context
+
+        real_load_verify_locations = ssl.SSLContext.load_verify_locations
+
+        def record_load_verify_locations(self, cafile=None, capath=None, cadata=None):
+            loaded_ca_files.append(cafile)
+            return real_load_verify_locations(self, cafile=cafile, capath=capath, cadata=cadata)
+
+        atom = '<feed xmlns="http://www.w3.org/2005/Atom" />'
+        async_client = httpx.AsyncClient
+        contexts: list[ssl.SSLContext] = []
+
+        def make_client(**kwargs):
+            contexts.append(kwargs["verify"])
+            return async_client(
+                transport=httpx.MockTransport(lambda request: httpx.Response(200, text=atom)),
+                **kwargs,
+            )
+
+        with (
+            patch(
+                "sciencediscovery_gateway.public_biomed_mcp.ssl.create_default_context",
+                side_effect=create_default_context,
+            ),
+            patch.object(ssl.SSLContext, "load_verify_locations", record_load_verify_locations),
+            patch("sciencediscovery_gateway.public_biomed_mcp.httpx.AsyncClient", side_effect=make_client),
+        ):
+            await _arxiv_search("trapped ion", 5)
+
+        arxiv_context = contexts[0]
+        # certifi is loaded by path, so the trust source is certifi and not
+        # whatever the platform store happened to contain on this machine.
+        self.assertIn(certifi_bundle, [str(path) for path in loaded_ca_files])
+        self.assertTrue(arxiv_context.post_handshake_auth)
+        self.assertTrue(arxiv_context.check_hostname)
+        self.assertEqual(arxiv_context.verify_mode, ssl.CERT_REQUIRED)
+        # The simulated empty platform trust now holds certifi's roots.
+        self.assertGreater(len(arxiv_context.get_ca_certs()), 100)
+        # The default context is still built without a cafile, so the platform
+        # store and SSL_CERT_FILE roots remain loaded underneath certifi.
+        self.assertEqual(default_context_calls, [{}])
 
     async def test_arxiv_429_diagnostics_keep_headers_without_logging_query(self) -> None:
         async_client = httpx.AsyncClient

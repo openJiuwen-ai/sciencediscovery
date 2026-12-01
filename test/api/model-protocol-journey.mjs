@@ -43,8 +43,10 @@ const provider = await protocolProvider('all', { usage: 'missing' });
 const steps = [];
 let logs = '', origin, outcome = 'FAIL';
 const redact = value => String(value).replaceAll(token, '[redacted]').replaceAll(process.cwd(), '<worktree>');
+// The opt-in browser step drives the web UI; the API's default static
+// directory is the desktop bundle, so pin this owned stack to the web build.
 const child = spawn(process.execPath, ['services/api/dist/server.js'], { stdio: ['ignore', 'pipe', 'pipe'], env: {
-  PATH: process.env.PATH, SCIENCE_AGENT_PORT: '0', SCIENCE_AGENT_HOST: '127.0.0.1', SCIENCE_AGENT_DATA_DIR: resolve(root, 'data'),
+  PATH: process.env.PATH, SCIENCE_AGENT_PORT: '0', SCIENCE_AGENT_HOST: '127.0.0.1', SCIENCE_AGENT_DATA_DIR: resolve(root, 'data'), SCIENCE_AGENT_WEB_DIR: 'apps/web/dist',
   SCIENCE_AGENT_AUTH_TOKEN: token, SCIENCE_AGENT_RUNNER_URL: 'http://127.0.0.1:1', SCIENCE_AGENT_MODEL_CATALOG_PATH: resolve(root, 'absent-catalog'),
   SCIENTIFIC_ENVS: '0', SCIENCE_AGENT_NPU_BROKER: '0', SCIENCE_AGENT_MEMORY_GRAPH_URL: 'http://127.0.0.1:1', SCIENCE_AGENT_EVOLVE_URL: 'http://127.0.0.1:1',
 } });

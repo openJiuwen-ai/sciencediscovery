@@ -70,7 +70,7 @@ export interface ContextAssembly<TMessage extends RuntimeMessage, TModelInput> {
 export interface ContextRecovery {
   /** 1-based rebuild count within the turn. */
   attempt: number;
-  reason: "model-input-overflow" | "output-limit";
+  reason: "model-input-overflow" | "output-limit" | "preamble";
 }
 
 export interface ContextAssembler<TMessage extends RuntimeMessage, TModelInput> {
@@ -198,7 +198,8 @@ export type RunEvent<TUsage> =
   | { call: RuntimeToolCall; content: string; details?: unknown; isError: boolean; type: "tool_execution_end" }
   | { type: "model_usage"; usage: TUsage }
   | { attempt: number; reason: ContextRecovery["reason"]; turn: number; type: "context_recovery" }
-  | { type: "completed"; truncated?: boolean; usage?: TUsage };
+  /** The continuation itself ended on another preamble; no further invocation. */
+  | { type: "completed"; preamblePersisted?: boolean; truncated?: boolean; usage?: TUsage };
 
 export type RunEventSink<TUsage> = (event: RunEvent<TUsage>) => void;
 
@@ -274,6 +275,27 @@ export interface AgentLoopOptions<TMessage extends RuntimeMessage, TModelInput, 
     /** Extra attempts after the first truncated turn; defaults to 2. */
     maxRecoveries?: number;
   };
+  /**
+   * Bounded in-turn continuation for a tool-using turn that ended on a
+   * preamble instead of a result (#1583).
+   *
+   * The caller owns the domain predicate: the loop only knows whether this run
+   * executed at least one tool and whether the turn already used its one extra
+   * invocation. The continued invocation keeps the same turn number, so elapsed
+   * time and usage describe one turn rather than two.
+   */
+  preambleRecovery?: {
+    /** Whether this terminal turn only announced a next step. */
+    eligible(input: {
+      history: readonly TMessage[];
+      turn: ModelTurn<TMessage, TUsage>;
+      usedTool: boolean;
+    }): boolean;
+    /** Build the user message that asks for the result, not another plan. */
+    feedback(turn: ModelTurn<TMessage, TUsage>, attempt: number): TMessage;
+    /** Extra invocations per run; a preamble continuation is at most 1. */
+    maxRecoveries?: number;
+  };
   /** Called only after the tool batch and its durable Step have committed. */
   suspendAfterTurn?: (input: { turn: number; history: TMessage[] }) => boolean | Promise<boolean>;
   /**
@@ -322,6 +344,10 @@ export class AgentLoop<TMessage extends RuntimeMessage, TModelInput, TUsage> {
     this.state = { history: structuredClone([...history]), phase: "idle", turn: 0 };
     let usage: TUsage | undefined;
     let turnsWithUsage = 0;
+    // Run-scoped, not turn-scoped: a continuation that calls tools must not
+    // earn a second continuation when its next turn also stops on a preamble.
+    let usedTool = false;
+    let preambleRecoveries = 0;
     // One figure per turn, added into the run's total when the caller supplied a
     // shape-aware adder (#1109). Without one, `usage` keeps its old meaning.
     const recordUsage = (next: TUsage) => {
@@ -339,6 +365,10 @@ export class AgentLoop<TMessage extends RuntimeMessage, TModelInput, TUsage> {
     });
     try {
       for (let turn = 0; turn < this.options.maxModelTurns; turn += 1) {
+        // One monotone rebuild counter per turn, shared by output-limit and
+        // preamble recovery. Their events and trace filenames must not both
+        // call themselves attempt 1 in the same turn.
+        let recoveryAttempt = 0;
         this.raiseForAbort(signal);
         if (this.options.turnLifecycle) await this.options.turnLifecycle.beforeTurn({ turn, history: structuredClone(this.state.history) });
         this.raiseForAbort(signal);
@@ -362,10 +392,11 @@ export class AgentLoop<TMessage extends RuntimeMessage, TModelInput, TUsage> {
         } catch (error) {
           if (!this.options.modelClient.isInputTooLargeError?.(error) || signal.aborted) throw error;
           this.transition("assembling_context", turn);
-          this.emit({ type: "context_recovery", attempt: 1, reason: "model-input-overflow", turn });
+          recoveryAttempt += 1;
+          this.emit({ type: "context_recovery", attempt: recoveryAttempt, reason: "model-input-overflow", turn });
           assembly = await this.options.contextAssembler.assemble({
             history: this.state.history,
-            recovery: { attempt: 1, reason: "model-input-overflow" },
+            recovery: { attempt: recoveryAttempt, reason: "model-input-overflow" },
             signal,
             turn,
             onProgress,
@@ -379,23 +410,29 @@ export class AgentLoop<TMessage extends RuntimeMessage, TModelInput, TUsage> {
         if (modelTurn.usage !== undefined) recordUsage(modelTurn.usage);
         this.raiseForAbort(signal);
         onProgress();
-        if (this.options.outputRecovery) {
+        // The same bounded output recovery applies to the first invocation and
+        // to a preamble continuation: a continuation cut at max_tokens is the
+        // same unfinished answer, not a new failure (#1583).
+        const applyOutputRecovery = async (initial: ModelTurn<TMessage, TUsage>): Promise<ModelTurn<TMessage, TUsage>> => {
           const outputRecovery = this.options.outputRecovery;
+          if (!outputRecovery) return initial;
           const maxRecoveries = outputRecovery.maxRecoveries ?? 2;
           const eligible = outputRecovery.eligible
             ?? ((turnResult) => turnResult.truncated === true && turnResult.toolCalls.length === 0);
+          let recovered = initial;
           let recoveries = 0;
-          while (eligible(modelTurn) && recoveries < maxRecoveries) {
+          while (eligible(recovered) && recoveries < maxRecoveries) {
             recoveries += 1;
+            recoveryAttempt += 1;
             this.raiseForAbort(signal);
             // Never replay the truncated turn as a completed answer: append a
             // user message that asks for one small continuation instead.
-            this.state.history.push(outputRecovery.feedback(modelTurn, recoveries));
+            this.state.history.push(outputRecovery.feedback(recovered, recoveries));
             this.transition("assembling_context", turn);
-            this.emit({ type: "context_recovery", attempt: recoveries, reason: "output-limit", turn });
+            this.emit({ type: "context_recovery", attempt: recoveryAttempt, reason: "output-limit", turn });
             assembly = await this.options.contextAssembler.assemble({
               history: this.state.history,
-              recovery: { attempt: recoveries, reason: "output-limit" },
+              recovery: { attempt: recoveryAttempt, reason: "output-limit" },
               signal,
               turn,
               onProgress,
@@ -405,25 +442,64 @@ export class AgentLoop<TMessage extends RuntimeMessage, TModelInput, TUsage> {
             if (this.options.turnLifecycle) await this.options.turnLifecycle.afterAssembly({ turn, assembly: structuredClone(assembly) });
             this.raiseForAbort(signal);
             this.transition("calling_model", turn);
-            modelTurn = await this.invokeModel(assembly.modelInput, signal, turn, onProgress);
-            if (modelTurn.usage !== undefined) recordUsage(modelTurn.usage);
+            recovered = await this.invokeModel(assembly.modelInput, signal, turn, onProgress);
+            if (recovered.usage !== undefined) recordUsage(recovered.usage);
             this.raiseForAbort(signal);
             onProgress();
           }
-        }
-        this.state.history.push(modelTurn.assistantMessage);
-        if (modelTurn.toolCalls.length === 0) {
-          if (this.options.turnLifecycle) await this.options.turnLifecycle.afterTurn({ turn, history: structuredClone(this.state.history), modelTurn, results: [] });
+          return recovered;
+        };
+        modelTurn = await applyOutputRecovery(modelTurn);
+        // A tool-free turn normally ends the run. Before accepting it as the
+        // answer, give a tool-using turn that only promised a next step one
+        // bounded continuation, in the same turn number so its cost is combined
+        // with the invocation it continues (#1583).
+        while (true) {
+          this.state.history.push(modelTurn.assistantMessage);
+          if (modelTurn.toolCalls.length > 0) break;
+          const preamble = this.options.preambleRecovery;
+          const maxRecoveries = preamble?.maxRecoveries ?? 1;
+          const eligibleNow = preamble !== undefined && modelTurn.truncated !== true && usedTool
+            && preamble.eligible({ history: this.state.history, turn: modelTurn, usedTool });
+          const persisted = eligibleNow && preambleRecoveries > 0;
+          if (!eligibleNow || preambleRecoveries >= maxRecoveries) {
+            if (this.options.turnLifecycle) await this.options.turnLifecycle.afterTurn({ turn, history: structuredClone(this.state.history), modelTurn, results: [] });
+            this.raiseForAbort(signal);
+            this.transition("completed", turn);
+            this.emit({
+              type: "completed",
+              ...(persisted ? { preamblePersisted: true } : {}),
+              ...(usage !== undefined ? { usage } : {}),
+              ...(modelTurn.truncated ? { truncated: true } : {}),
+            });
+            return { history: structuredClone(this.state.history), turns: turn + 1, ...(usage !== undefined ? { usage } : {}), ...(this.options.accumulateUsage ? { turnsWithUsage } : {}) };
+          }
+          preambleRecoveries += 1;
+          recoveryAttempt += 1;
           this.raiseForAbort(signal);
-          this.transition("completed", turn);
-          this.emit({
-            type: "completed",
-            ...(usage !== undefined ? { usage } : {}),
-            ...(modelTurn.truncated ? { truncated: true } : {}),
+          this.state.history.push(preamble.feedback(modelTurn, preambleRecoveries));
+          this.transition("assembling_context", turn);
+          this.emit({ type: "context_recovery", attempt: recoveryAttempt, reason: "preamble", turn });
+          assembly = await this.options.contextAssembler.assemble({
+            history: this.state.history,
+            recovery: { attempt: recoveryAttempt, reason: "preamble" },
+            signal,
+            turn,
+            onProgress,
           });
-          return { history: structuredClone(this.state.history), turns: turn + 1, ...(usage !== undefined ? { usage } : {}), ...(this.options.accumulateUsage ? { turnsWithUsage } : {}) };
+          this.raiseForAbort(signal);
+          this.state.history = [...assembly.history];
+          if (this.options.turnLifecycle) await this.options.turnLifecycle.afterAssembly({ turn, assembly: structuredClone(assembly) });
+          this.raiseForAbort(signal);
+          this.transition("calling_model", turn);
+          modelTurn = await this.invokeModel(assembly.modelInput, signal, turn, onProgress);
+          if (modelTurn.usage !== undefined) recordUsage(modelTurn.usage);
+          this.raiseForAbort(signal);
+          onProgress();
+          modelTurn = await applyOutputRecovery(modelTurn);
         }
 
+        usedTool = true;
         this.transition("executing_tools", turn);
         // The scheduler drains every started writer on failure/cancellation.
         // Only a successfully settled batch may reach the durable Step boundary.
@@ -521,6 +597,7 @@ export class RuntimeBuilder<TMessage extends RuntimeMessage, TModelInput, TUsage
   private waitController?: ExternalWaitController;
   private turnLifecycle?: TurnLifecycle<TMessage, TModelInput, TUsage>;
   private outputRecovery?: AgentLoopOptions<TMessage, TModelInput, TUsage>["outputRecovery"];
+  private preambleRecovery?: AgentLoopOptions<TMessage, TModelInput, TUsage>["preambleRecovery"];
   private suspendAfterTurn?: AgentLoopOptions<TMessage, TModelInput, TUsage>["suspendAfterTurn"];
   private accumulateUsage?: AgentLoopOptions<TMessage, TModelInput, TUsage>["accumulateUsage"];
 
@@ -533,6 +610,7 @@ export class RuntimeBuilder<TMessage extends RuntimeMessage, TModelInput, TUsage
   withWaitController(value: ExternalWaitController): this { this.waitController = value; return this; }
   withTurnLifecycle(value: TurnLifecycle<TMessage, TModelInput, TUsage> | undefined): this { this.turnLifecycle = value; return this; }
   withOutputRecovery(value: AgentLoopOptions<TMessage, TModelInput, TUsage>["outputRecovery"]): this { this.outputRecovery = value; return this; }
+  withPreambleRecovery(value: AgentLoopOptions<TMessage, TModelInput, TUsage>["preambleRecovery"]): this { this.preambleRecovery = value; return this; }
   withSuspendAfterTurn(value: AgentLoopOptions<TMessage, TModelInput, TUsage>["suspendAfterTurn"]): this { this.suspendAfterTurn = value; return this; }
   withAccumulateUsage(value: AgentLoopOptions<TMessage, TModelInput, TUsage>["accumulateUsage"]): this { this.accumulateUsage = value; return this; }
 
@@ -554,6 +632,7 @@ export class RuntimeBuilder<TMessage extends RuntimeMessage, TModelInput, TUsage
       ...(this.waitController ? { waitController: this.waitController } : {}),
       ...(this.turnLifecycle ? { turnLifecycle: this.turnLifecycle } : {}),
       ...(this.outputRecovery ? { outputRecovery: this.outputRecovery } : {}),
+      ...(this.preambleRecovery ? { preambleRecovery: this.preambleRecovery } : {}),
       ...(this.suspendAfterTurn ? { suspendAfterTurn: this.suspendAfterTurn } : {}),
       ...(this.accumulateUsage ? { accumulateUsage: this.accumulateUsage } : {}),
     });

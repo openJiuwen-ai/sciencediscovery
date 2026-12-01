@@ -121,6 +121,97 @@ describe("the Specialist routes answer a rejected input as a client error", () =
     assert.equal(enabled.body.description, "edited while disabled");
   });
 
+  test("specific capability access round-trips even with no lists", async () => {
+    const created = await request("POST", "/api/specialists", {
+      capabilityAccess: "specific",
+      connectorIds: [],
+      description: "d",
+      enabledSkillIds: [],
+      instructions: "i",
+      name: "specific empty subject",
+    });
+    assert.equal(created.status, 201);
+    assert.equal(created.body.capabilityAccess, "specific");
+    const listed = await request("GET", "/api/specialists");
+    const stored = (listed.body as unknown as Array<{ capabilityAccess?: string; id: string }>)
+      .find((entry) => entry.id === created.body.id);
+    assert.equal(stored?.capabilityAccess, "specific", "an empty specific selection is not confused with full access");
+  });
+
+  test("a legacy Specialist without capabilityAccess infers it from its lists", async () => {
+    const listed = await request("POST", "/api/specialists", {
+      connectorIds: ["pubmed"],
+      description: "d",
+      enabledSkillIds: [],
+      instructions: "i",
+      name: "legacy specific subject",
+    });
+    assert.equal(listed.status, 201);
+    assert.equal(listed.body.capabilityAccess, "specific", "a non-empty list keeps its restrictive meaning");
+    const empty = await request("POST", "/api/specialists", {
+      connectorIds: [],
+      description: "d",
+      enabledSkillIds: [],
+      instructions: "i",
+      name: "legacy all subject",
+    });
+    assert.equal(empty.status, 201);
+    assert.equal(empty.body.capabilityAccess, "all", "two empty lists keep the inherited meaning");
+  });
+
+  test("a PUT with an unavailable skill id is still rejected", async () => {
+    const created = await request("POST", "/api/specialists", {
+      description: "d",
+      instructions: "i",
+      name: "unavailable skill PUT subject",
+    });
+    assert.equal(created.status, 201);
+    const response = await request("PUT", `/api/specialists/${created.body.id}`, { enabledSkillIds: ["removed-skill"] });
+    assert.equal(response.status, 400);
+    assert.equal(response.body.error, "Specialist skills are unavailable: removed-skill");
+  });
+
+  test("a name-only PUT keeps an all-mode Specialist's own lists", async () => {
+    const created = await request("POST", "/api/specialists", {
+      capabilityAccess: "all",
+      connectorIds: ["pubmed"],
+      description: "d",
+      enabledSkillIds: ["code-engineer"],
+      instructions: "i",
+      name: "all mode lists subject",
+    });
+    assert.equal(created.status, 201);
+    const updated = await request("PUT", `/api/specialists/${created.body.id}`, { name: "all mode lists renamed" });
+    assert.equal(updated.status, 200);
+    assert.equal(updated.body.capabilityAccess, "all");
+    assert.deepEqual(updated.body.connectorIds, ["pubmed"], "full access keeps its own connector");
+    assert.deepEqual(updated.body.enabledSkillIds, ["code-engineer"], "full access keeps its own skill");
+  });
+
+  test("a PUT without runtime preserves the stored advanced runtime options", async () => {
+    const runtime = {
+      execution: "direct",
+      fallback: false,
+      kind: "codex",
+      model: "gpt-5.5",
+      reasoningEffort: "high",
+      timeoutSeconds: 120,
+    };
+    const created = await request("POST", "/api/specialists", {
+      description: "d",
+      instructions: "i",
+      name: "runtime preservation subject",
+      runtime,
+    });
+    assert.equal(created.status, 201);
+    const updated = await request("PUT", `/api/specialists/${created.body.id}`, {
+      description: "renamed only",
+      name: "runtime preservation renamed",
+    });
+    assert.equal(updated.status, 200);
+    assert.deepEqual(updated.body.runtime, runtime, "omitting runtime must not erase the stored options");
+  });
+
   test("a removed skill cannot block a custom Specialist's flag-only PUT", async () => {
     const skill = await request("POST", "/api/skills", { name: "removed-toggle-skill", description: "temporary", instructions: "Check data." });
     assert.equal(skill.status, 201);
@@ -137,6 +228,39 @@ describe("the Specialist routes answer a rejected input as a client error", () =
     const repaired = await request("PUT", path, { enabledSkillIds: [] });
     assert.equal(repaired.status, 200);
     assert.deepEqual(repaired.body.enabledSkillIds, []);
+  });
+
+  // One declaration per rejection the settings pane can provoke, driven through
+  test("session creation rejects a Specialist disabled after selection and preserves earlier bindings", async () => {
+    const specialist = await request("POST", "/api/specialists", { name: "Session binding subject", description: "d", instructions: "i" });
+    assert.equal(specialist.status, 201);
+    const project = await request("POST", "/api/projects", { name: "Specialist binding workspace" });
+    assert.equal(project.status, 201);
+    const path = `/api/projects/${project.body.id}/sessions`;
+    const binding = { title: "Bound session", specialistId: specialist.body.id };
+    const first = await request("POST", path, binding);
+    assert.equal(first.status, 201);
+    assert.equal(first.body.specialistId, specialist.body.id);
+    const before = await request("GET", path);
+    assert.equal((await request("PUT", `/api/specialists/${specialist.body.id}`, { enabled: false })).status, 200);
+    const refused = await request("POST", path, binding);
+    assert.equal(refused.status, 409);
+    assert.equal(refused.body.code, "SPECIALIST_DISABLED");
+    assert.deepEqual((await request("GET", path)).body, before.body);
+    assert.equal((await request("GET", `/api/sessions/${first.body.id}`)).body.specialistId, specialist.body.id);
+  });
+
+  test("prompt examples round-trip through the API and invalid examples are client errors", async () => {
+    const created = await request("POST", "/api/specialists", { name: "Example HTTP author", description: "d", instructions: "i", promptExamples: ["Check a dataset"] });
+    assert.equal(created.status, 201);
+    assert.deepEqual(created.body.promptExamples, ["Check a dataset"]);
+    const path = `/api/specialists/${created.body.id}`;
+    for (const examples of ["not-an-array", [12], [""], ["x".repeat(1001)], Array(11).fill("example")]) {
+      assert.equal((await request("PUT", path, { promptExamples: examples })).status, 400);
+    }
+    assert.equal((await request("PUT", "/api/specialists/builtin-assessment-screener", { promptExamples: ["change"] })).status, 400);
+    assert.deepEqual((await request("PUT", path, { description: "updated" })).body.promptExamples, ["Check a dataset"]);
+    assert.deepEqual((await request("PUT", path, { promptExamples: [] })).body.promptExamples, []);
   });
 
   // One declaration per rejection the settings pane can provoke, driven through
@@ -248,6 +372,7 @@ test("every rejection the Specialist store raises is still a client error", () =
     "Specialist description is required",
     "Specialist description must be 1-500 characters",
     "Specialist instructions must be 1-20000 characters",
+    "Specialist prompt examples must contain at most 10 nonempty strings of 1-1000 characters",
     "Specialist name already exists",
     "Specialist skills are unavailable: nope",
     "Specialist connectors are unavailable: nope",

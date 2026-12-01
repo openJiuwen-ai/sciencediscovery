@@ -160,6 +160,18 @@ export interface MemoryGraphByEdgeResult {
 }
 
 /**
+ * Response for `POST /delete/node`: one explicitly named, whitelisted graph
+ * node was removed together with its edges. `status` is `not_found` or
+ * `rejected` when the sidecar answered 404/400, and `degraded` when the graph
+ * could not be reached (the write did not happen).
+ */
+export interface MemoryGraphDeleteResult {
+  status: "healthy" | "not_found" | "rejected" | "degraded";
+  deleted: number;
+  reason?: string;
+}
+
+/**
  * Response for `POST /query/chain`: the upstream↔downstream subgraph around a
  * selected node, with the backend's preset rules deciding which edge/node
  * types to walk based on the source node's label.
@@ -295,11 +307,15 @@ export interface DeclareClaimInput {
 
 /** One cited node surfaced back for chip rendering. Artifact chips carry the
  * cited version so opening them does not drift to the latest version.
- * SourceFile chips carry no version (SourceFile has no version concept). */
+ * SourceFile chips carry no version (SourceFile has no version concept). The
+ * owning Session is carried too: a report may cite a node created in another
+ * Session of the same project, and the card reads it from there. */
 export interface DeclareChipEntry {
   kind: ComposerReferenceKind;
   id: string;
   label: string;
+  /** The Session that owns the cited node, when the graph reported one. */
+  sessionId?: string;
   version?: number;
 }
 

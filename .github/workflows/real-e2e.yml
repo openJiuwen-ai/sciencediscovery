@@ -1,7 +1,16 @@
 # Copyright (C) 2026 Huawei Technologies Co., Ltd
 # SPDX-License-Identifier: Apache-2.0
 
-# One real suite, two caller dependency graphs: L3 waits for L2; L4/L5 do not.
+# One real suite, two caller dependency graphs: L3 waits for L1 and then runs
+# beside L2; L4/L5 wait only for the CI policy.
+#
+# With CI_SELF_HOSTED_MERGE_QUEUE=true and the separate opt-in
+# CI_SELF_HOSTED_REAL_E2E=true, the credentialed merge-queue workers (the
+# `basic` shard and the Desktop smoke) run on the self-hosted heavy pool. Those runners
+# keep their workspace between jobs, so each credentialed job removes the state
+# it wrote there after uploading its evidence; the runner's job-completed hook
+# clears RUNNER_TEMP and /tmp. Long research shards and every scheduled or
+# dispatched run stay on GitHub-hosted runners.
 name: Real E2E
 
 on:
@@ -31,7 +40,7 @@ jobs:
   real-plan:
     name: Freeze real E2E matrix
     if: ${{ !cancelled() && github.event_name != 'pull_request' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(github.event_name == 'merge_group' && vars.CI_SELF_HOSTED_MERGE_QUEUE == 'true' && '["self-hosted","Linux","X64","sciencediscovery-light"]' || '"ubuntu-latest"') }}
     timeout-minutes: 10
     environment: nightly-research
     outputs:
@@ -57,20 +66,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22.19.0
-          cache: pnpm
-      - uses: actions/download-artifact@v4
-        if: ${{ inputs.profile == 'merge' }}
-        with:
-          name: mocked-e2e-plan
-          path: .ci-mocked-plan
-      - uses: actions/download-artifact@v4
-        if: ${{ inputs.profile == 'merge' }}
-        with:
-          pattern: mocked-e2e-results-*
-          path: .ci-mocked-results
-      - name: Require complete mocked results before L3 real API calls
-        if: ${{ inputs.profile == 'merge' }}
-        run: node .ci/mocked-report.mjs .ci-mocked-plan/plan.json .ci-mocked-results
+          cache: ${{ !(github.event_name == 'merge_group' && vars.CI_SELF_HOSTED_MERGE_QUEUE == 'true') && 'pnpm' || '' }}
+      # Planning does not wait for mocked results: L3 runs beside L2, and
+      # merge-gate reconciles the mocked artifacts before anything merges.
       # Node collection imports tsx from the workspace, not the Playwright install.
       - run: pnpm install --frozen-lockfile
       - run: node test/sync-e2e.mjs --write
@@ -106,10 +104,11 @@ jobs:
       fail-fast: false
       max-parallel: ${{ fromJSON(needs.real-plan.outputs.max-parallel || '2') }}
       matrix: ${{ fromJSON(needs.real-plan.outputs.matrix) }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(github.event_name == 'merge_group' && vars.CI_SELF_HOSTED_MERGE_QUEUE == 'true' && vars.CI_SELF_HOSTED_REAL_E2E == 'true' && matrix.shard == 'basic' && '["self-hosted","Linux","X64","sciencediscovery"]' || '"ubuntu-latest"') }}
     timeout-minutes: ${{ matrix.timeout }}
     environment: nightly-research
     env:
+      CI_SELF_HOSTED: ${{ github.event_name == 'merge_group' && vars.CI_SELF_HOSTED_MERGE_QUEUE == 'true' && vars.CI_SELF_HOSTED_REAL_E2E == 'true' && matrix.shard == 'basic' }}
       CI_ALLOW_REAL: "1"
       CI_PROFILE: ${{ inputs.profile }}
       CI_E2E_BACKEND: ${{ inputs.backend }}
@@ -160,22 +159,31 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
+      # Self-hosted runners use their local /ci-cache instead of the remote caches.
       - uses: actions/setup-node@v4
         with:
           node-version: 22.19.0
-          cache: pnpm
+          cache: ${{ env.CI_SELF_HOSTED != 'true' && 'pnpm' || '' }}
       - uses: astral-sh/setup-uv@v6
         with:
-          enable-cache: true
+          enable-cache: ${{ env.CI_SELF_HOSTED != 'true' }}
       - name: Prepare real-research prerequisites (no model calls)
         if: ${{ matrix.shard != 'basic' }}
         run: bash .ci/prepare-real-research.sh
+      # Pre-provisioned self-hosted containers already pass the probe without sudo.
       - name: Provision sandbox
         run: |
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends bubblewrap
-          sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0
+          if ! bwrap --unshare-user --ro-bind / / --dev /dev true 2>/dev/null; then
+            sudo apt-get update
+            sudo apt-get install --yes --no-install-recommends bubblewrap
+            sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0
+          fi
           bwrap --ro-bind / / --dev /dev true
+      - name: Use local JiuwenSwarm cache
+        if: ${{ env.CI_SELF_HOSTED == 'true' }}
+        env:
+          CI_SWARM_CACHE_KEY: ${{ hashFiles('scripts/jiuwenswarm.sh', 'scripts/swarm-patches.py', 'jiuwen_swarm/patches/**') }}
+        run: bash .ci/use-local-swarm-cache.sh
       - name: Run the frozen real E2E shard
         run: pnpm ci:e2e:real -- --profile "$CI_PROFILE" --shard "$CI_REAL_SHARD"
       - name: Summarize actual planned and executed cases
@@ -202,15 +210,21 @@ jobs:
           include-hidden-files: true
           if-no-files-found: warn
           retention-days: 7
+      # The stack data and JIUWENSWARM_HOME under CI_RUNTIME_DIR hold the model
+      # configuration this job was given; do not leave them for the next job.
+      - name: Remove credentialed state from the self-hosted workspace
+        if: ${{ always() && env.CI_SELF_HOSTED == 'true' }}
+        run: rm -rf .ci-runtime .ci-results .tmp
 
   desktop-real:
     name: L3 Desktop real smoke
     needs: real-plan
     if: ${{ success() && inputs.profile == 'merge' && github.event_name != 'pull_request' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(github.event_name == 'merge_group' && vars.CI_SELF_HOSTED_MERGE_QUEUE == 'true' && vars.CI_SELF_HOSTED_REAL_E2E == 'true' && '["self-hosted","Linux","X64","sciencediscovery"]' || '"ubuntu-latest"') }}
     timeout-minutes: 45
     environment: nightly-research
     env:
+      CI_SELF_HOSTED: ${{ github.event_name == 'merge_group' && vars.CI_SELF_HOSTED_MERGE_QUEUE == 'true' && vars.CI_SELF_HOSTED_REAL_E2E == 'true' }}
       CI_ALLOW_REAL: "1"
       E2E_LLM_BASE_URL: ${{ vars.E2E_LLM_BASE_URL }}
       E2E_LLM_MODEL: ${{ vars.E2E_LLM_MODEL }}
@@ -224,17 +238,26 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22.19.0
-          cache: pnpm
+          cache: ${{ env.CI_SELF_HOSTED != 'true' && 'pnpm' || '' }}
       - run: pnpm install --frozen-lockfile
       - run: node test/sync-e2e.mjs --write
       - run: npm ci --prefix .e2e
       - run: ln -s ../../../.e2e/node_modules apps/desktop/e2e-real/node_modules
-      - run: .e2e/node_modules/.bin/playwright install --with-deps chromium
+      # The self-hosted image already carries Chromium's system libraries.
+      - name: Install Chromium
+        run: |
+          if [[ "$CI_SELF_HOSTED" == true ]]; then
+            .e2e/node_modules/.bin/playwright install chromium
+          else
+            .e2e/node_modules/.bin/playwright install --with-deps chromium
+          fi
       - name: Provision sandbox for the real permission smoke
         run: |
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends bubblewrap
-          sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0
+          if ! bwrap --unshare-user --ro-bind / / --dev /dev true 2>/dev/null; then
+            sudo apt-get update
+            sudo apt-get install --yes --no-install-recommends bubblewrap
+            sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0
+          fi
           bwrap --ro-bind / / --dev /dev true
       - run: pnpm --filter @sciencediscovery/api... --filter @sciencediscovery/runner... --filter @sciencediscovery/desktop^... build
       - name: Run Desktop smoke against an isolated API and two Runners
@@ -254,12 +277,17 @@ jobs:
           include-hidden-files: true
           if-no-files-found: warn
           retention-days: 7
+      # The smoke's API data lives under the job's tmpdir, which the runner's
+      # job-completed hook clears; its evidence directory stays in the workspace.
+      - name: Remove credentialed state from the self-hosted workspace
+        if: ${{ always() && env.CI_SELF_HOSTED == 'true' }}
+        run: rm -rf .ci-desktop-real .tmp
 
   real-report:
     name: Account for real cases
     needs: [real-plan, real-e2e]
     if: ${{ always() && github.event_name != 'pull_request' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(github.event_name == 'merge_group' && vars.CI_SELF_HOSTED_MERGE_QUEUE == 'true' && '["self-hosted","Linux","X64","sciencediscovery-light"]' || '"ubuntu-latest"') }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4

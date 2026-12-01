@@ -212,7 +212,7 @@ prepare_shared() {
     return
   fi
   rm -rf -- "$shared_dir"
-  mkdir -p "$shared_dir/app/apps/web" "$shared_dir/wheels"
+  mkdir -p "$shared_dir/app/apps/desktop" "$shared_dir/wheels"
 
   echo "Building the workspace..." >&2
   pnpm install --frozen-lockfile --ignore-scripts
@@ -234,7 +234,7 @@ prepare_shared() {
   done
   CI=true pnpm install --frozen-lockfile --ignore-scripts
 
-  cp -a apps/web/dist "$shared_dir/app/apps/web/dist"
+  cp -a apps/desktop/dist "$shared_dir/app/apps/desktop/dist"
   # Runtime URL loaders resolve this repository-level authority from the
   # payload app root; keep it alongside the deployed Node services and skills.
   mkdir -p "$shared_dir/app/config"
@@ -483,7 +483,7 @@ cat >"$output/manifest.json" <<EOF
     "root": "app",
     "apiEntry": "app/services/api/dist/server.js",
     "runnerEntry": "app/services/runner/dist/server.js",
-    "webDir": "app/apps/web/dist"
+    "webDir": "app/apps/desktop/dist"
   },
   "bootstrap": {
     "uv": {

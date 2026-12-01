@@ -40,6 +40,8 @@
  * is off or gone, and the state beside the switch that decides it.
  */
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
 
 import { MEMORY_STATUS_POLL_MS } from "../src/views/MemoryStatus.js";
 import {
@@ -313,13 +315,27 @@ const LONG_REPORT_BODY = "# 报告\n\n甲烷转化率提升 [evidence1]。长文
 
 /** Open the workspace panel on 产物 and open the report, which renders its
  *  citations as chips. */
-async function openReport(page: Page): Promise<Locator> {
-  await page.getByRole("button", { name: "工作区面板" }).click();
+async function openReport(page: Page, locale = "zh-CN"): Promise<Locator> {
+  const en = locale === "en";
+  await page.getByRole("button", { name: en ? "Workspace panel" : "工作区面板" }).click();
   const panel = page.locator(".workspace-panel");
-  await panel.getByRole("tab", { name: "产物" }).click();
+  await panel.getByRole("tab", { name: en ? "Artifacts" : "产物" }).click();
   await panel.getByRole("button", { name: "report.md" }).click();
   await expect(panel.locator(".doc-body")).toContainText("甲烷转化率提升");
   return panel;
+}
+
+/** Review evidence for a destructive action: one PNG per state and locale, and
+ *  only when REVIEW_SCREENSHOTS_DIR names a directory, so an ordinary run
+ *  writes nothing. Same opt-in as research-package.spec.ts uses. */
+async function capture(page: Page, state: string, locale: string): Promise<void> {
+  const dir = process.env.REVIEW_SCREENSHOTS_DIR;
+  if (!dir) return;
+  await mkdir(dir, { recursive: true });
+  await page.screenshot({
+    path: join(dir, `${state}-${locale === "en" ? "en" : "zh"}.png`),
+    animations: "disabled",
+  });
 }
 
 function lastCall(mock: Mock, path: string): JsonRecord | undefined {
@@ -397,6 +413,66 @@ test("a report's evidence chip opens its details and provenance", async ({ page 
   expect(chainCalls).toHaveLength(1);
   expect(JSON.parse(chainCalls[0]!.body!).kind).toBe("viewSourcePaper");
 });
+
+// The journey runs once per locale: the delete affordance, the confirmation and
+// the post-delete not-found chip are user-facing text, and the review evidence
+// (REVIEW_SCREENSHOTS_DIR) has to show each of them in both languages.
+for (const locale of ["zh-CN", "en"]) {
+test(`a citation card deletes one evidence record and the report keeps working (${locale})`, async ({ page }) => {
+  const en = locale === "en";
+  const deleteLabel = en ? "Delete this memory" : "删除这条记忆";
+  const notFoundTitle = en ? "This memory was not found" : "没有找到这条记忆";
+  await page.addInitScript((value) => localStorage.setItem("sciencediscovery-desktop:locale", value), locale);
+  const mock = await installMockApi(page, {
+    artifactContents: {
+      "input-version-1": "样品,强度\nA,12.5\n",
+      "version-1": REPORT_BODY,
+    },
+    artifactsBySession: { [SESSION]: [REPORT_OUTPUT, INPUT_OUTPUT] },
+    memory: MEMORY,
+    sessions: [makeSession()],
+  });
+  await page.goto("/");
+  const panel = await openReport(page, locale);
+
+  await panel.locator(".graph-chip").filter({ hasText: "evidence1" }).click();
+  const card = page.locator(".memory-dialog");
+  await expect(card).toBeVisible();
+  const remove = card.getByRole("button", { name: deleteLabel });
+  await expect(remove).toBeVisible();
+  await capture(page, "20-citation-card-delete", locale);
+
+  await remove.click();
+  const confirmation = page.locator(".modal-panel").filter({ hasText: en ? "Delete this memory?" : "删除这条记忆？" });
+  await expect(confirmation).toBeVisible();
+  await expect(confirmation).toContainText("在 350 °C 下，甲烷转化率提升至 92%。");
+  await expect(confirmation).toContainText(en ? "citation will show “not found”" : "引用会显示“未找到”");
+  await capture(page, "21-confirm-delete", locale);
+
+  // Cancel sends nothing and leaves the card, and its record, in place.
+  await confirmation.locator("button.secondary-button").click();
+  await expect(card).toBeVisible();
+  expect(mock.calls.filter((call) => call.path === "/api/memory/delete/node")).toHaveLength(0);
+
+  await remove.click();
+  await confirmation.getByRole("button", { name: en ? "Delete" : "删除", exact: true }).click();
+  await expect(card).toHaveCount(0);
+  const deletion = lastCall(mock, "/api/memory/delete/node");
+  expect(JSON.parse(deletion!.body!)).toEqual({
+    node_id: "evidence-1",
+    node_type: "Evidence",
+    session_id: SESSION,
+  });
+
+  // The report is still readable; its chip now opens the existing not-found
+  // card, without a delete action for a record that no longer exists.
+  await expect(panel.locator(".doc-body")).toContainText("甲烷转化率提升");
+  await panel.locator(".graph-chip").filter({ hasText: "evidence1" }).click();
+  await expect(card).toContainText(notFoundTitle);
+  await expect(card.getByRole("button", { name: deleteLabel })).toHaveCount(0);
+  await capture(page, "22-chip-not-found", locale);
+});
+}
 
 test("a report's artifact chip opens the artifact itself, in a dialog over the report", async ({ page }) => {
   const mock = await installMockApi(page, {
@@ -644,6 +720,30 @@ test("a 上游文件 link opens the dependency beside the dialog, not in place o
   await expect(panel.locator(".doc-tab.is-active .doc-tab-name")).toHaveText("trend.csv");
 });
 
+test("the card names a rejected credential instead of blaming a timeout", async ({ page }) => {
+  // Issue #1352: the memory service answered 401, so it is up and this
+  // installation's internal token is wrong. The card must not repeat the
+  // "did not answer" story, and retrying the same token cannot help.
+  await installMockApi(page, {
+    artifactContents: { "version-1": REPORT_BODY },
+    artifactsBySession: { [SESSION]: [REPORT_OUTPUT] },
+    memory: { hits: [], reason: "memory_graph_unauthorized" },
+    sessions: [makeSession()],
+  });
+  await page.goto("/");
+  const panel = await openReport(page);
+
+  await panel.locator(".graph-chip").nth(0).click();
+  const dialog = page.locator(".memory-dialog");
+  await expect(dialog.getByText("记忆服务拒绝了访问凭据")).toBeVisible();
+  await expect(dialog.getByText(/内部令牌/u)).toBeVisible();
+  await expect(dialog.getByText("暂时读不到科学记忆")).toHaveCount(0);
+  await expect(dialog.getByText("记忆服务没有响应。稍后再试一次。")).toHaveCount(0);
+  // The status line in settings is where the same state is explained.
+  await expect(dialog.getByRole("button", { name: "打开科学记忆设置" })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "重试" })).toHaveCount(0);
+});
+
 test("a disabled memory graph says so in the card instead of an empty story", async ({ page }) => {
   await installMockApi(page, {
     artifactContents: { "version-1": REPORT_BODY },
@@ -765,6 +865,41 @@ test("a provenance hop that cannot reach the graph is an error, not an empty sto
   await expect(dialog.locator(".evidence-source-papers")).toHaveCount(0);
 });
 
+test("a provenance hop that is refused for its credential offers the settings route", async ({ page }) => {
+  // The list and the provenance tab classify the same reason the same way: a
+  // 401 is not a timeout, so the tab shows the auth copy and the settings
+  // action instead of a Retry that would resend the same token.
+  await installMockApi(page, {
+    artifactContents: { "version-1": REPORT_BODY },
+    artifactsBySession: { [SESSION]: [REPORT_OUTPUT] },
+    memory: {
+      hits: [EVIDENCE],
+      chains: {
+        "evidence-1|viewSourcePaper": {
+          edges: [],
+          nodes: [],
+          reason: "memory_graph_unauthorized",
+          total: 0,
+          truncated: false,
+        },
+      },
+    },
+    sessions: [makeSession()],
+  });
+  await page.goto("/");
+  const panel = await openReport(page);
+
+  await panel.locator(".graph-chip").nth(0).click();
+  const dialog = page.locator(".memory-dialog");
+  await dialog.getByRole("button", { name: "溯源" }).click();
+
+  await expect(dialog.getByText("记忆服务拒绝了访问凭据")).toBeVisible();
+  await expect(dialog.getByText(/内部令牌/u)).toBeVisible();
+  await expect(dialog.getByText("记忆服务没有响应。稍后再试一次。")).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: "打开科学记忆设置" })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "重试" })).toHaveCount(0);
+});
+
 test("the memory state reads beside the switch, and only while the switch is on", async ({ page }) => {
   const mock = await installMockApi(page, {
     memorySettings: { enabled: false },
@@ -803,6 +938,15 @@ test("the memory state reads beside the switch, and only while the switch is on"
   await status.getByRole("button", { name: "重新检查" }).click();
   await expect(status).toHaveClass(/is-degraded/u);
   await expect(status).toContainText("连接失败");
+
+  // A service that answers but refuses this installation's token is not
+  // "cannot connect": the row names the credential and never claims the
+  // installation is running normally.
+  mock.state.memorySettings.memoryGraphStatus = "unauthorized";
+  await status.getByRole("button", { name: "重新检查" }).click();
+  await expect(status).toHaveClass(/is-unauthorized/u);
+  await expect(status).toContainText("凭据被拒绝");
+  await expect(status).not.toContainText("运行正常");
 
   // A store that has not been given its credential is the memory service's own
   // configuration; this window has no field to enter one, so it reads as any

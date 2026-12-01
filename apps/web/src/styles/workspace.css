@@ -213,6 +213,9 @@
 .boundary-note { display: flex; align-items: center; gap: 8px; margin-top: 12px; padding: 7px 10px; border: 1px solid var(--warning-border); border-radius: var(--radius-m); background: var(--warning-soft); }
 .boundary-note > span { width: 22px; height: 22px; display: grid; place-items: center; flex: 0 0 auto; border-radius: 50%; background: #f5e8bd; color: var(--warning); }
 .boundary-note p { margin: 0; min-width: 0; overflow: hidden; color: var(--warning); font-size: 11px; line-height: 1.5; text-overflow: ellipsis; white-space: nowrap; }
+/* An audit line names a runner, hosts and a purpose; the generic single-line
+   ellipsis would hide the very grant it records, so it wraps instead. */
+.boundary-note.network-authorization p { overflow: visible; overflow-wrap: anywhere; text-overflow: clip; white-space: pre-wrap; }
 .boundary-note strong { color: var(--warning); font-size: 11px; }
 .trust-metrics { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; margin-top: 15px; }
 .trust-metrics > div { min-width: 0; padding: 11px 7px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface-subtle); text-align: center; }

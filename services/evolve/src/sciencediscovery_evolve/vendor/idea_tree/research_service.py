@@ -169,6 +169,33 @@ def research_view(s):
     return {k: copy.deepcopy(v) for k, v in s.items() if k not in ['nodes', 'materials', 'revision']}
 
 
+def backfill_research_summaries():
+    """Create list projections for documents saved before they existed.
+
+    This is a boot-time migration, not a read side effect: `list` stays
+    read-only, and after this pass a legacy research no longer costs a full
+    document parse on every 5 s poll. Returns how many projections were written.
+    """
+    root = store().root
+    if not root.is_dir():
+        return 0
+    written = 0
+    for path in sorted(root.glob('*/*/*.json')):
+        project, session, identifier = path.parts[-3], path.parts[-2], path.stem
+        if store().summary_is_current(project, session, identifier):
+            continue
+        try:
+            store().write_summary(store().read(project, session, identifier))
+        except Exception as error:  # noqa: BLE001 - one damaged file must not stop the rest
+            log.warning('could not backfill research summary %s/%s/%s: %s',
+                        project, session, identifier, error)
+            continue
+        written += 1
+    if written:
+        log.info('created %d research summary projection(s)', written)
+    return written
+
+
 def view(s):
     """A command's answer: the research and the whole tree, heavy fields included."""
     engine = IdeaTreeEngine(s, store(), {})
@@ -183,7 +210,10 @@ def start(s, llm):
     if any(e.state['sessionId'] == s['sessionId'] for e, _ in _running.values()):
         raise HTTPException(409, 'This session already has running research')
     engine = IdeaTreeEngine(s, store(), llm)
-    s.update(status='running', reason=None)
+    # Keep the previous failure reason instead of clearing it here: an interrupted
+    # research resumed with nothing left to do runs no stage that could replace the
+    # reason, and the persisted document must keep reporting why it failed (#1617).
+    s.update(status='running')
     store().save(s)
     async def drive():
         try:
@@ -214,8 +244,21 @@ async def command(c: Command):
         if c.operation == 'defaults':
             return dict(prompts=DEFAULTS, criteria=CRITERIA)
         if c.operation == 'list':
-            states = [state_for(c.projectId, c.sessionId, s['id']) for s in store().list(c.projectId, c.sessionId)]
-            return dict(items=[view(s) for s in states])
+            # The desktop re-lists every few seconds while a research is live. Read
+            # only the persisted projections (or the in-memory state of a research
+            # this process is driving): the list must not parse every full document
+            # or rebuild every graph. An explicit `get` above still does both.
+            items = []
+            for saved in store().list(c.projectId, c.sessionId):
+                active = _running.get(saved['id'])
+                if active:
+                    state = active[0].state
+                    if state['projectId'] != c.projectId or state['sessionId'] != c.sessionId:
+                        raise HTTPException(404, 'Research not found')
+                else:
+                    state = saved
+                items.append(dict(research=research_view(state)))
+            return dict(items=items)
         if c.operation == 'create':
             if not c.objective.strip():
                 raise ValueError('Research objective is required')
@@ -237,6 +280,11 @@ async def command(c: Command):
                 raise HTTPException(409, 'Research exhausted its token budget; increase the token limit and start a new research')
             if s['status'] in ['completed', 'ended']:
                 raise HTTPException(409, 'Research has ended; create a new research')
+            if not s['batch'] and s['round'] >= s['settings']['maxRounds']:
+                # A resume would run no stage: the round budget is spent and nothing is
+                # pending, so accepting it can only report a success the research did
+                # not earn (#1617). Say so instead of starting a no-op run.
+                raise HTTPException(409, f'Research has spent its round budget ({s["round"]} of {s["settings"]["maxRounds"]} rounds) with no pending batch; start a new research')
             start(s, c.llm)
         elif c.operation in ['pause', 'end']:
             # A spent budget is terminal: pause/end must not resurrect it as a resumable

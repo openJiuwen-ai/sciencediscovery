@@ -3,8 +3,8 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
 
-import { useEffect, useMemo, useRef, useState } from "react";
-import type { PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { PointerEvent as ReactPointerEvent } from "react";
 
 import type { IdeaTreeGraph, IdeaTreeNode } from "@sciencediscovery/schema";
 
@@ -21,6 +21,14 @@ const VIEWPORT_PADDING_X = 48;
 const VIEWPORT_PADDING_Y = 42;
 const MAX_AUTO_ZOOM = 1.45;
 const MIN_READABLE_ZOOM = 0.38;
+/** How far the reader's own zoom may go. The wheel and the buttons share this
+ *  range, so a control never disagrees with the gesture that does the same
+ *  thing; the automatic fit stays inside the narrower readable range above. */
+export const IDEA_TREE_ZOOM_MIN = 0.25;
+export const IDEA_TREE_ZOOM_MAX = 2.5;
+/** One button press, and one line of wheel travel, as a multiplicative step. */
+const ZOOM_STEP = 1.2;
+const WHEEL_STEP = 0.001;
 
 export const IDEA_TREE_STATUS_COLORS: Record<IdeaTreeNode["status"], string> = {
   done: "#6f9275",
@@ -37,7 +45,7 @@ export interface IdeaTreePosition {
 
 export type IdeaTreeOrientation = "left-right" | "top-down";
 
-interface CanvasSize {
+export interface CanvasSize {
   height: number;
   width: number;
 }
@@ -126,7 +134,43 @@ export function chooseIdeaTreeOrientation(graph: IdeaTreeGraph, size: CanvasSize
   return layoutFitScale(leftRight, size) > layoutFitScale(topDown, size) ? "left-right" : "top-down";
 }
 
-interface Viewport {
+/** The centre of the current layout at a scale the reader already chose.
+ *
+ *  A layout flip is the layout's change, not the reader's: the zoom stays, and
+ *  the point of view moves to the new bounds. Keeping the old coordinates instead
+ *  would leave the drawing entirely off the canvas (#1563 F3). */
+export function centerIdeaTreeViewport(positions: ReadonlyMap<string, IdeaTreePosition>, size: CanvasSize, zoom: number): IdeaTreeViewport {
+  const bounds = layoutBounds(positions);
+  return {
+    x: size.width / 2 - ((bounds.minX + bounds.maxX) / 2) * zoom,
+    y: size.height / 2 - ((bounds.minY + bounds.maxY) / 2) * zoom,
+    zoom,
+  };
+}
+
+/** The viewport that shows the whole tree, centred, inside the readable range. */
+export function fitIdeaTreeViewport(positions: ReadonlyMap<string, IdeaTreePosition>, size: CanvasSize): IdeaTreeViewport {
+  const zoom = Math.max(MIN_READABLE_ZOOM, Math.min(MAX_AUTO_ZOOM, layoutFitScale(positions, size)));
+  return centerIdeaTreeViewport(positions, size, zoom);
+}
+
+/** Zooms about a point given in canvas coordinates. That point is what the
+ *  reader is looking at, so it stays where it is while the rest grows around
+ *  it. Pure, and exported so the arithmetic is testable without a DOM. */
+export function zoomIdeaTreeViewport(view: IdeaTreeViewport, point: { x: number; y: number }, factor: number): IdeaTreeViewport {
+  const zoom = Math.min(IDEA_TREE_ZOOM_MAX, Math.max(IDEA_TREE_ZOOM_MIN, view.zoom * factor));
+  if (zoom === view.zoom) return view;
+  const ratio = zoom / view.zoom;
+  return {
+    x: point.x - (point.x - view.x) * ratio,
+    y: point.y - (point.y - view.y) * ratio,
+    zoom,
+  };
+}
+
+/** Where the drawing sits: the offset of its origin from the canvas origin, in
+ *  canvas pixels, and the scale it is drawn at. */
+export interface IdeaTreeViewport {
   x: number;
   y: number;
   zoom: number;
@@ -153,9 +197,13 @@ export function IdeaTreeCanvas({
 }) {
   const { t } = useLocale();
   const hostRef = useRef<HTMLDivElement>(null);
+  const svgRef = useRef<SVGSVGElement>(null);
   const pointerRef = useRef<PointerState | undefined>(undefined);
+  /** Once the scale is chosen by hand, neither new data nor a resize takes it
+   *  back; only a new tree or the fit control does. */
+  const manual = useRef(false);
   const [size, setSize] = useState({ height: 640, width: 900 });
-  const [viewport, setViewport] = useState<Viewport>({ x: 450, y: 70, zoom: 1 });
+  const [viewport, setViewport] = useState<IdeaTreeViewport>({ x: 450, y: 70, zoom: 1 });
   const orientation = useMemo(() => chooseIdeaTreeOrientation(graph, size), [graph, size]);
   const positions = useMemo(() => layoutIdeaTree(graph, orientation), [graph, orientation]);
   const normalizedQuery = query.trim().toLowerCase();
@@ -165,20 +213,73 @@ export function IdeaTreeCanvas({
     if (!host) return;
     const update = () => setSize({ height: Math.max(host.clientHeight, 320), width: Math.max(host.clientWidth, 420) });
     update();
+    if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(update);
     observer.observe(host);
     return () => observer.disconnect();
   }, []);
 
+  // A new tree starts at the fit. After that the reader's own zoom survives
+  // both a new graph object (a running research pushes one on every server
+  // event) and a resize, so the view never jumps back while it is being used.
   useEffect(() => {
-    const bounds = layoutBounds(positions);
-    const zoom = Math.max(MIN_READABLE_ZOOM, Math.min(MAX_AUTO_ZOOM, layoutFitScale(positions, size)));
-    setViewport({
-      x: size.width / 2 - ((bounds.minX + bounds.maxX) / 2) * zoom,
-      y: size.height / 2 - ((bounds.minY + bounds.maxY) / 2) * zoom,
-      zoom,
-    });
+    manual.current = false;
+  }, [graph.treeId]);
+
+  useEffect(() => {
+    if (manual.current) return;
+    setViewport(fitIdeaTreeViewport(positions, size));
   }, [graph.treeId, orientation, positions, size.height, size.width]);
+
+  // A resize can change the layout's direction under the reader. That is the
+  // layout changing, not the reader moving: keep the zoom, re-centre on the new
+  // bounds. Skipping it left the drawing entirely off-canvas (#1563 F3).
+  const orientationRef = useRef(orientation);
+  useEffect(() => {
+    if (orientationRef.current === orientation) return;
+    orientationRef.current = orientation;
+    setViewport((current) => centerIdeaTreeViewport(positions, size, current.zoom));
+  }, [orientation, positions, size.height, size.width]);
+
+  const zoomAt = useCallback((point: { x: number; y: number }, factor: number) => {
+    manual.current = true;
+    setViewport((current) => zoomIdeaTreeViewport(current, point, factor));
+  }, []);
+
+  const zoomBy = (factor: number) => zoomAt({ x: size.width / 2, y: size.height / 2 }, factor);
+
+  /** A drag is a reader choice too: it marks the view manual, so the next data
+   *  or layout update keeps both halves of the viewport it just moved. Without
+   *  this, panning a live tree was thrown away by the next server event. */
+  const moveBy = useCallback((dx: number, dy: number) => {
+    if (dx === 0 && dy === 0) return;
+    manual.current = true;
+    setViewport((current) => ({ ...current, x: current.x + dx, y: current.y + dy }));
+  }, []);
+
+  const fit = () => {
+    manual.current = false;
+    setViewport(fitIdeaTreeViewport(positions, size));
+  };
+
+  // The wheel belongs to the tree here, not to the panel behind it. React's
+  // wheel listener is passive, so preventing the panel scroll has to go
+  // through a native one.
+  useEffect(() => {
+    const svg = svgRef.current;
+    if (!svg) return;
+    const onWheel = (event: WheelEvent) => {
+      // Deltas arrive in pixels, lines or pages depending on the device.
+      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? svg.clientHeight : 1;
+      const factor = Math.exp(-event.deltaY * unit * WHEEL_STEP);
+      if (factor === 1) return;
+      event.preventDefault();
+      const box = svg.getBoundingClientRect();
+      zoomAt({ x: event.clientX - box.left, y: event.clientY - box.top }, factor);
+    };
+    svg.addEventListener("wheel", onWheel, { passive: false });
+    return () => svg.removeEventListener("wheel", onWheel);
+  }, [zoomAt]);
 
   const position = (nodeId: string) => positions.get(nodeId) ?? { x: 0, y: 0 };
 
@@ -201,7 +302,7 @@ export function IdeaTreeCanvas({
     const dy = event.clientY - active.lastY;
     active.lastX = event.clientX;
     active.lastY = event.clientY;
-    setViewport((current) => ({ ...current, x: current.x + dx, y: current.y + dy }));
+    moveBy(dx, dy);
   };
 
   const onPointerUp = (event: ReactPointerEvent<SVGSVGElement>) => {
@@ -209,33 +310,17 @@ export function IdeaTreeCanvas({
     pointerRef.current = undefined;
   };
 
-  const onWheel = (event: ReactWheelEvent<SVGSVGElement>) => {
-    event.preventDefault();
-    const bounds = event.currentTarget.getBoundingClientRect();
-    const mouseX = event.clientX - bounds.left;
-    const mouseY = event.clientY - bounds.top;
-    setViewport((current) => {
-      const nextZoom = Math.max(0.25, Math.min(2.5, current.zoom * Math.exp(-event.deltaY * 0.001)));
-      const ratio = nextZoom / current.zoom;
-      return {
-        x: mouseX - (mouseX - current.x) * ratio,
-        y: mouseY - (mouseY - current.y) * ratio,
-        zoom: nextZoom,
-      };
-    });
-  };
-
   const nodeById = new Map(graph.nodes.map((node) => [node.id, node]));
 
   return <div className="idea-tree-canvas" ref={hostRef}>
     <svg
-      aria-label={`Idea Tree ${graph.treeId}`}
+      aria-label={t("ideaTree.canvas.ariaLabel", { id: graph.treeId })}
       height={size.height}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
       onPointerCancel={onPointerUp}
-      onWheel={onWheel}
+      ref={svgRef}
       role="img"
       viewBox={`0 0 ${size.width} ${size.height}`}
       width={size.width}
@@ -307,5 +392,25 @@ export function IdeaTreeCanvas({
         })}
       </g>
     </svg>
+    <div aria-label={t("ideaTree.zoom.aria")} className="idea-tree-zoom" role="group">
+      <button
+        aria-label={t("ideaTree.zoom.out")}
+        className="idea-tree-zoom-button"
+        disabled={viewport.zoom <= IDEA_TREE_ZOOM_MIN}
+        onClick={() => zoomBy(1 / ZOOM_STEP)}
+        title={t("ideaTree.zoom.out")}
+        type="button"
+      >−</button>
+      <output aria-live="off" className="idea-tree-zoom-level">{Math.round(viewport.zoom * 100)}%</output>
+      <button
+        aria-label={t("ideaTree.zoom.in")}
+        className="idea-tree-zoom-button"
+        disabled={viewport.zoom >= IDEA_TREE_ZOOM_MAX}
+        onClick={() => zoomBy(ZOOM_STEP)}
+        title={t("ideaTree.zoom.in")}
+        type="button"
+      >＋</button>
+      <button className="idea-tree-zoom-fit" onClick={fit} type="button">{t("ideaTree.zoom.fit")}</button>
+    </div>
   </div>;
 }

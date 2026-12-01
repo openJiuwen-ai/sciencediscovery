@@ -1039,3 +1039,28 @@ export async function cleanupJourney(page: Page, fixture: JourneyFixture): Promi
     if (fixture.model) await deleteJourneyModel(client, fixture.model).catch(() => undefined);
   } finally { await api.dispose(); }
 }
+
+/**
+ * Presses one of the desktop sidebar's row controls after pointing at its row.
+ *
+ * The column keeps a row's `+` and `⋯` out of sight until the pointer is on the
+ * row or the row holds focus (`opacity: 0` with `pointer-events: none`).
+ * Playwright settles where a click lands before it moves the mouse, so a bare
+ * `.click()` on one of those controls is answered by the row underneath it and
+ * the press never reaches the menu it opens. Pointing at the row is part of the
+ * gesture here rather than a workaround: it is what a reader does before
+ * pressing either control, and the row that reveals a control is the one that
+ * holds it.
+ *
+ * The caller names the row, because more than one row can carry the same
+ * control name — an isolated stack seeds its own demo Project and Session
+ * beside the one a journey created.
+ *
+ * Only the desktop column has this reveal. The web app's `More actions for …`
+ * controls are always-visible menu triggers, so journeys driving the web stack
+ * keep clicking them directly.
+ */
+export async function revealSidebarControl(row: Locator, control: Locator): Promise<void> {
+  await row.hover();
+  await control.click();
+}

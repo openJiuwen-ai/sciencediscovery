@@ -486,6 +486,48 @@ why — do not weaken an assertion to get a green run.
 Check `git status` before committing: no `.tmp/`, no local editor or tooling
 config, no private notes.
 
+### UI changes need screenshots
+
+A change a reader can see in the product is not reviewable from a diff. Put
+frames in the pull request body — not only in a review comment, where the next
+push detaches them from the lines they explain — and keep them out of the
+repository:
+
+- **Before and after, same view.** Same window, viewport and crop in both
+  frames, so everything that differs between them is the change. A surface that
+  did not exist before has no "before": show it next to the closest state that
+  did, and say that is what it is.
+- **Both languages.** `zh-CN` and `en` are separate dictionaries, so a rename
+  reaches one and misses the other unless both are captured; the pair is what
+  proves it did not.
+- **Outside the repository.** Frames are review evidence, not artifacts, so they
+  are not committed: host them on a branch in your own fork, or at another URL
+  that does not change, and embed them in the body from there. When that URL
+  comes from a git branch, pin it to a commit SHA rather than the branch name —
+  a branch moves and the body silently starts showing something else. Earlier
+  changes committed frames under `docs/screenshots/`; those files have been
+  removed, so what is left of them is a commit in the repository's history —
+  history, not the rule — and a frame committed by mistake stays in that history
+  even after the pull request that added it is reverted.
+- **Self-describing.** Under each frame, say what it shows, the viewport and
+  device scale, the harness, what is mocked, and which part of the copy on
+  screen comes from this diff rather than from a fixture. While frames were
+  committed under `docs/screenshots/`, some of those directories described them
+  in a `README.md` and the rest left that description in the pull request that
+  added them; with the frames outside the tree, it is a caption under each frame
+  in the pull request body.
+- **Redacted.** A frame of a real stack shows what the stack shows: keys on the
+  settings page, bearer tokens in a log panel, `/home/<user>` and
+  `C:\Users\<name>` paths, hostnames, other people's session titles. Journey
+  reports already have to be redacted; the frames are the same evidence and get
+  the same treatment.
+
+Screenshots are evidence for review, not a CI gate: no check reads them. A
+change with no rendered surface states that in one line and skips the section.
+A state you cannot reproduce — someone else's data, a stack you do not have —
+is stated as such next to the frame you do have; a fixture-backed frame labelled
+as one is honest, an unlabelled one is not.
+
 ### From pull request to merge
 
 The `gh pr create` above opens the pull request as a draft (`--draft`); keep

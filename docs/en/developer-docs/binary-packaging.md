@@ -84,7 +84,7 @@ Compression defaults to zstd level 19. `SCIENCE_AGENT_PAYLOAD_ZSTD_LEVEL` can lo
 | Launcher | Node single-executable application; the final artifact is a normal ELF executable |
 | Node runtime | Used by the control API and Runner |
 | CPython 3.12 | Relocatable Python and the base interpreter for the first-launch gateway venv |
-| Web assets | Prebuilt `apps/web/dist` |
+| Web assets | Prebuilt `apps/desktop/dist` |
 | Gateway wheel and bootstrap manifest | Product gateway wheel, hash-pinned dependency export, and uv wheel pin |
 | JiuwenSwarm and adapter | Pinned JiuwenSwarm plus the product adapter and their build-time dependency trees |
 | Memory graph | Product wheel and locked dependencies installed per architecture; supervised on loopback with local persistent storage, without Neo4j |

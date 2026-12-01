@@ -18,6 +18,11 @@ import {createServer} from 'node:http';
 import {createRequire} from 'node:module';
 import {mkdir,readFile,writeFile} from 'node:fs/promises';
 import {resolve} from 'node:path';
+// These browser assertions drive the web UI. The API's default static
+// directory is now apps/desktop/dist, so point this owned stack at the web
+// build; remove this together with apps/web and these journeys.
+process.env.SCIENCE_AGENT_WEB_DIR ??= "apps/web/dist";
+
 const directory=resolve('.tmp','mcp-timeout-stack-'+randomUUID());await mkdir(directory,{recursive:true});
 const startedAt=new Date().toISOString(),token='owned-api-'+randomUUID(),key='synthetic-mcp-'+randomUUID(),steps=[],requests=[],mcpCalls=[];
 const redact=value=>[token,key].reduce((text,secret)=>text.replaceAll(secret,'[owned-secret]'),String(value));

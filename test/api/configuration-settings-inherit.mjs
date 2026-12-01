@@ -12,6 +12,11 @@
  * Boundary: stored shared routing, not a real proxy transport, authentication or hot-client reconfiguration test.
  */
 import assert from 'node:assert/strict';import {execFileSync,spawn} from 'node:child_process';import {randomUUID} from 'node:crypto';import {createServer} from 'node:http';import {createRequire} from 'node:module';import {mkdir,writeFile} from 'node:fs/promises';import {resolve} from 'node:path';
+// These browser assertions drive the web UI. The API's default static
+// directory is now apps/desktop/dist, so point this owned stack at the web
+// build; remove this together with apps/web and these journeys.
+process.env.SCIENCE_AGENT_WEB_DIR ??= "apps/web/dist";
+
 const directory=resolve('.tmp','settings-inherit-stack-'+randomUUID());await mkdir(directory,{recursive:true});const token='owned-api-'+randomUUID(),keys=[0,1].map(()=> 'synthetic-provider-'+randomUUID()),steps=[],requests=[],canaryCalls=[];
 const redact=value=>[token,...keys].reduce((s,key)=>s.replaceAll(key,'[owned-secret]'),String(value));let outcome='BLOCKED',sha,origin,canaryOrigin,product,canary,project,session,baseline,sibling,browser,context,logs='';class Blocked extends Error{}
 async function listen(server){await new Promise(r=>server.listen(0,'127.0.0.1',r));return server.address().port;}

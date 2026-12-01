@@ -42,6 +42,29 @@ test("permission authorization keeps current sources and upgrades legacy never-a
   assert.equal(legacy.source, "always_allow");
 });
 
+test("a stored authorization keeps a valid description and tolerates legacy or malformed copies", () => {
+  const described = parsePermissionAuthorization(JSON.stringify({
+    action: "sandbox_network",
+    description: { hosts: ["pubmed.ncbi.nlm.nih.gov:443"], kind: "network", purpose: "Retrieve records", runnerId: "local" },
+    resource: "sandbox-network:digest",
+    source: "always_allow",
+  }));
+  assert.deepEqual(described.description, {
+    hosts: ["pubmed.ncbi.nlm.nih.gov:443"],
+    kind: "network",
+    purpose: "Retrieve records",
+    runnerId: "local",
+  });
+  // Records written before the field existed still load, without inventing one.
+  const legacy = parsePermissionAuthorization(JSON.stringify({ action: "code", resource: "workspace-code", source: "user_once" }));
+  assert.equal(legacy.description, undefined);
+  // A description that cannot be trusted is dropped whole rather than half-read.
+  const malformed = parsePermissionAuthorization(JSON.stringify({
+    action: "sandbox_network", description: { kind: "network", hosts: [] }, resource: "sandbox-network:digest", source: "always_allow",
+  }));
+  assert.equal(malformed.description, undefined);
+});
+
 test("cleanLabel supplies a fallback and bounds oversized reasons", () => {
   assert.equal(cleanLabel(" \t\n ", "Session created"), "Session created");
   assert.equal(cleanLabel("x".repeat(200), "fallback").length, 120);

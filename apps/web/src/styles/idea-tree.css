@@ -51,7 +51,7 @@
 .idea-tree-filter-chips i { width: 8px; height: 8px; border-radius: 50%; }
 .idea-tree-filter-chips em { border-radius: 999px; background: var(--surface-track); padding: 0 5px; font-size: 9px; font-style: normal; }
 .idea-tree-canvas-host { position: relative; min-width: 0; min-height: 320px; flex: 1 1 auto; background: var(--surface-subtle); }
-.idea-tree-canvas { width: 100%; height: 100%; }
+.idea-tree-canvas { position: relative; width: 100%; height: 100%; }
 .idea-tree-canvas svg { display: block; width: 100%; height: 100%; cursor: grab; touch-action: none; }
 .idea-tree-canvas svg:active { cursor: grabbing; }
 .idea-tree-canvas marker path { fill: var(--border-strong); }
@@ -68,7 +68,15 @@
 .idea-tree-node-status { font-size: 9px; font-weight: 750; letter-spacing: .025em; text-transform: uppercase; }
 .idea-tree-node-title { display: -webkit-box; overflow: hidden; color: var(--text); font-family: inherit; font-size: 12.5px; font-weight: 620; line-height: 1.42; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .idea-tree-node-meta { fill: var(--muted); font-size: 9.5px; font-weight: 520; }
-.idea-tree-canvas-hint { position: absolute; bottom: 10px; left: 12px; margin: 0; border-radius: 6px; background: color-mix(in srgb, var(--surface) 84%, transparent); padding: 3px 8px; color: var(--muted); font-size: 10px; }
+.idea-tree-canvas-hint { position: absolute; bottom: 10px; left: 12px; margin: 0; border-radius: 6px; background: color-mix(in srgb, var(--surface) 84%, transparent); max-width: calc(100% - 192px); overflow: hidden; padding: 3px 8px; color: var(--muted); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.idea-tree-zoom { position: absolute; right: 12px; bottom: 10px; z-index: 1; display: flex; align-items: center; gap: 2px; border: 1px solid var(--border); border-radius: 8px; background: color-mix(in srgb, var(--surface) 88%, transparent); padding: 2px; }
+.idea-tree-zoom-button { width: 26px; height: 24px; border: 0; border-radius: 6px; background: none; color: var(--text-secondary); cursor: pointer; font-size: 13px; line-height: 1; }
+.idea-tree-zoom-button:hover:not(:disabled) { background: var(--surface-track); color: var(--text); }
+.idea-tree-zoom-button:disabled { cursor: default; opacity: .38; }
+.idea-tree-zoom-level { min-width: 42px; color: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; text-align: center; }
+.idea-tree-zoom-fit { border: 0; border-left: 1px solid var(--border); background: none; padding: 0 8px; color: var(--muted); cursor: pointer; font-size: 10px; }
+.idea-tree-zoom-fit:hover { color: var(--text); }
+.idea-tree-zoom :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .idea-tree-loading { position: absolute; inset: 0; z-index: 1; display: grid; place-content: center; background: color-mix(in srgb, var(--surface) 74%, transparent); color: var(--muted); font-size: 11px; }
 
 @media (max-width: 900px) {

@@ -19,7 +19,7 @@ import { mkdir, rm } from "node:fs/promises";
 import { resolve } from "node:path";
 
 
-import { epochSandboxNetworkAccess } from "@sciencediscovery/schema";
+import { epochSandboxNetworkAccess, type RunStreamEvent } from "@sciencediscovery/schema";
 
 import { SessionStore } from "./store.js";
 import {
@@ -60,6 +60,25 @@ test("sandbox network settings are normalized and rejected when malformed", () =
     /not an IP address/,
   );
   assert.throws(() => normalizeSandboxNetworkSettings({ proxyUrl: "http://x" }), /Unknown sandbox network setting/);
+});
+
+test("every validation rejection carries the stable client-input code", () => {
+  // The route maps this code to 400. The messages stay as written; the code is
+  // what keeps the status pinned when a later edit rewords one of them.
+  for (const body of [
+    null,
+    { mode: "open", allowedDomains: ["a.example.org"] },
+    { mode: "domain-allowlist" },
+    { allowedDomains: ["10.0.0.1"], mode: "domain-allowlist" },
+    { egressProxyPolicy: "socks", mode: "open" },
+    { proxyUrl: "http://x" },
+  ]) {
+    assert.throws(
+      () => normalizeSandboxNetworkSettings(body),
+      (error: unknown) => (error as { code?: string }).code === "INVALID_SANDBOX_NETWORK_SETTINGS",
+      `the status follows the code, not the wording: ${JSON.stringify(body)}`,
+    );
+  }
 });
 
 test("the egress proxy policy takes the same shape as every other module policy", () => {
@@ -371,6 +390,68 @@ test("Always Allow observed denials use an exact scoped request and do not repla
   const epoch = await consent.consume(observed.networkPermission!.authorizationId, "local");
   assert.deepEqual(epoch.networkAccess?.allowedDomains, ["pubmed.ncbi.nlm.nih.gov:443"]);
   assert.equal(store.getSessionPermissionEpoch(session.id)!.networkPolicy, "none");
+});
+
+test("Always Allow sandbox network auto-approval is a persisted, replayable transcript record", async t => {
+  const store = await scratchStore("auto-authorized-network-record", t.after.bind(t));
+  const project = await store.createProject("Auto-authorized network");
+  const session = await store.createSession(project.id, "Network", {}, {}, { allowUnconfiguredModel: true });
+  await store.setApprovalMode(session.id, "always_allow");
+  const run = await store.createSessionRun({ sessionId: session.id, prompt: "Retrieve PubMed", settingsSnapshot: store.resolveRuntimeSettings(session.id).effective });
+  await store.updateSessionRunStatus(session.id, run.id, "running");
+  const { createAgentPermissionRuntime } = await import("@sciencediscovery/governance");
+  const { createSandboxNetworkConsent } = await import("./agent-run/sandbox-network-consent.js");
+  let cards = 0;
+  const published: RunStreamEvent[] = [];
+  const permission = createAgentPermissionRuntime(store.getSessionPermissionEpoch(session.id)!, {
+    requestPermission: (action, resource, summary, context) => store.requestPermission(session.id, action, resource, summary, context),
+    readEpoch: () => store.getSessionPermissionEpoch(session.id), readAuthorization: id => store.getPermissionAuthorization(id),
+    emitRequired: () => { cards++; }, waitForDecision: async () => { throw new Error("Always Allow must not wait"); },
+  });
+  const consent = createSandboxNetworkConsent({ sessionId: session.id, agentId: "main", executionId: run.id, rootRunId: run.id,
+    store, permission, assertRunner() {},
+    publishRunEvent: async (event) => {
+      published.push(event);
+      await store.appendSessionRunEvent(session.id, run.id, event);
+    } });
+  const observed = await consent.observe({ networkDeniedHosts: ["pubmed.ncbi.nlm.nih.gov:443"], exitCode: 1, stdout: "partial" }, "local");
+  assert.equal(observed.networkPermission?.state, "allowed");
+  // Full access shows no card, and the only visible record is the timeline event.
+  assert.equal(cards, 0);
+  assert.equal(published.length, 1);
+  const event = published[0];
+  assert.equal(event?.type, "permission.auto_authorized");
+  if (event?.type !== "permission.auto_authorized") throw new Error("Expected an auto-authorized network event");
+  assert.deepEqual(event.hosts, ["pubmed.ncbi.nlm.nih.gov:443"]);
+  assert.equal(event.agentId, "main");
+  assert.equal(event.authorizationId, observed.networkPermission!.authorizationId);
+  assert.equal(event.executionId, run.id);
+  assert.equal(event.runId, run.id);
+  assert.equal(event.runnerId, "local");
+  assert.equal(event.scope, "execution");
+  assert.equal(event.source, "always_allow");
+  assert.match(event.purpose, /Continue the sandbox retrieval/);
+  // The stored authorization is self-describing, so the audit route can name
+  // the hosts and purpose without joining the event or a permission request.
+  const authorized = store.listPermissionAuthorizations(session.id, { executionId: run.id });
+  assert.equal(authorized.length, 1);
+  assert.equal(authorized[0]!.source, "always_allow");
+  assert.deepEqual(authorized[0]!.description, {
+    hosts: ["pubmed.ncbi.nlm.nih.gov:443"],
+    kind: "network",
+    purpose: "Continue the sandbox retrieval blocked by this execution",
+    runnerId: "local",
+  });
+  // A reload reads the same record back from the run stream and the catalog.
+  const reopened = new SessionStore(store.dataDir);
+  await reopened.load();
+  const replay = await reopened.listSessionRunEvents(session.id, run.id);
+  const autoAuthorized = replay.filter((record) => record.event.type === "permission.auto_authorized");
+  assert.equal(autoAuthorized.length, 1);
+  const replayed = autoAuthorized[0]!.event;
+  assert.equal(replayed.type === "permission.auto_authorized" && replayed.authorizationId, authorized[0]!.id);
+  const replayedAuthorization = reopened.listPermissionAuthorizations(session.id, { executionId: run.id })[0]!;
+  assert.equal((replayedAuthorization.description as { hosts?: string[] } | undefined)?.hosts?.[0], "pubmed.ncbi.nlm.nih.gov:443");
 });
 
 test("network summary support preserves other permission validation and direct-command whitespace", async t => {

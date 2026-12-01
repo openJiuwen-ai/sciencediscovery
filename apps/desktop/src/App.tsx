@@ -23,16 +23,18 @@ import {
 } from "react";
 import { appendEvolveDirection, isEvidenceSessionReadOnly, isEvolveRunActive, type EvolveAlgorithm, type EvolveDirectionInput } from "@sciencediscovery/schema";
 
-import { ApiClient } from "./api/client.js";
+import { ApiClient, ApiRequestError } from "./api/client.js";
 import { TOKEN_STORAGE_KEY } from "./state/storage.js";
 import { AccountApiError, accountsConfigured, revokeAccountSession } from "./auth/account.js";
 import { CREDITS_PROVIDER_NAME, ensureCreditsModel } from "./auth/credits-model.js";
 import { requiresLocalToken } from "./auth/gate.js";
 import { clearSession, readSession, saveSession, sessionRefreshDelayMs, type UserSession } from "./auth/session.js";
 import { ensureFreshAccountSession } from "./auth/session-refresh.js";
-import { LoginPage, hasAuthCallback, settleAuthCallback } from "./views/LoginPage.js";
+import { LoginPage, hasAuthCallback, settleAuthCallback, settleAuthTicket } from "./views/LoginPage.js";
 import { AccountPage, SignedOutAccount } from "./views/AccountPage.js";
-import { cancelRun, getSubagent } from "./api/sessions.js";
+import { cancelRun, createSession, ensureInbox, getSubagent } from "./api/sessions.js";
+import { listSpecialists } from "./api/settings.js";
+import { newSessionRequest } from "./app/approval-mode-preference.js";
 import type {
   ComposerReference,
   PermissionDecision,
@@ -40,12 +42,14 @@ import type {
   SessionArtifactOutput,
   Subagent,
   SubagentStep,
+  Specialist,
 } from "./api/types.js";
 import { CATALOG_FAILURES_BEFORE_STALE, createCatalogPoll } from "./app/catalog-poll.js";
 import { resumeGitSkillImport } from "./app/git-skill-import-job.js";
 import type { GuideStep } from "./app/guide.js";
 import { isEmptyTranscript, landingKey } from "./app/landing.js";
 import { canExportSession } from "./app/session-export.js";
+import { sessionReadOnly, writableAction } from "./app/session-read-only.js";
 import { useIdeaResearches } from "./app/use-idea-researches.js";
 import { useJiuwenReadiness, jwReadyFromBridge, wizardIntroHandled } from "./app/shell-bridge.js";
 import type { ToolDetail } from "./app/tool-io.js";
@@ -95,6 +99,7 @@ import { EvolveCreateDialog } from "./views/evolve/EvolveCreateDialog.js";
 import { IdeaTreeOverrideDialog } from "./views/idea/IdeaTreeOverrideDialog.js";
 import { defersIdeaSend } from "./idea/send-gate.js";
 import { EvolveDetail } from "./views/evolve/EvolveDetail.js";
+import { EvolveStallNotice } from "./views/EvolveStallNotice.js";
 import { EvolveRuns } from "./views/evolve/EvolveRuns.js";
 import { Guide } from "./views/Guide.js";
 import { Landing } from "./views/Landing.js";
@@ -384,6 +389,7 @@ export function App({ initialToken }: Props) {
    *  token kept across the switch would come back as a search in the session
    *  that collected it the next time the reader returned there. */
   const [seededCommand, setSeededCommand] = useState<SeededCommand>();
+  const [specialistSeed, setSpecialistSeed] = useState<{ sessionId: string; nonce: number; text: string }>();
 
   // An open panel belongs to one session's searches, like a selected
   // subagent. The create dialog is deliberately left alone: it starts a run
@@ -860,7 +866,7 @@ export function App({ initialToken }: Props) {
   // to write into. The listeners are installed regardless of that: a file
   // dropped on a page that ignores it would otherwise navigate away from the
   // app entirely.
-  const canUpload = boot === "ready" && state.detail?.archivedAt === undefined && !isEvidenceSessionReadOnly(state.detail);
+  const canUpload = boot === "ready" && sessionReadOnly(state.detail) === undefined;
   const dragging = useFileDrop((files) => void upload(files), canUpload);
 
   /** A session with nothing to read yet shows the welcome page instead of an
@@ -880,6 +886,12 @@ export function App({ initialToken }: Props) {
   useEffect(() => {
     pageRef.current = { landing, running: state.running };
   }, [landing, state.running]);
+
+  useEffect(() => {
+    if (landing && specialistSeed && specialistSeed.sessionId === state.sessionId) {
+      setSpecialistSeed(undefined);
+    }
+  }, [landing, specialistSeed, state.sessionId]);
 
   // The tour is a tour of the page a new conversation starts on, so while it is
   // on screen the page stays there. Switching once when the guide opens is not
@@ -1269,6 +1281,28 @@ export function App({ initialToken }: Props) {
     }
   };
 
+  // Try is a new, bound conversation with an editable draft, never an automatic Run.
+  const trySpecialist = async (specialist: Specialist, prompt?: string) => {
+    const current = (await listSpecialists(client)).find(row => row.id === specialist.id);
+    if (!current || current.enabled === false) throw new Error(TEXT.settings.system.specialists.tryDisabled);
+    const inbox = state.inboxProject ?? await ensureInbox(client);
+    const created = await createSession(client, inbox.id, {
+      ...newSessionRequest(),
+      title: specialist.name,
+      specialistId: specialist.id,
+      ...(state.selectedModelId ? { settingsOverrides: { modelId: state.selectedModelId } } : {}),
+    }).catch((reason: unknown) => {
+      if (reason instanceof ApiRequestError && reason.code === "SPECIALIST_DISABLED") {
+        throw new Error(TEXT.settings.system.specialists.tryDisabled);
+      }
+      throw reason;
+    });
+    await actions.refreshSessions();
+    await actions.openSession(created.id, inbox.id);
+    if (prompt !== undefined) setSpecialistSeed({ sessionId: created.id, nonce: Date.now(), text: prompt });
+    closeSettings();
+  };
+
   /** The run the 任务 tab shows: the one the reader picked, else the one that
    *  wants attention, else the newest. The tab appears for any run, so there is
    *  always something behind it when the Session has one. */
@@ -1608,6 +1642,11 @@ export function App({ initialToken }: Props) {
             projects={state.projects}
             recent={state.recent}
             running={state.running}
+            searchError={state.searchError}
+            searchQuery={state.searchQuery}
+            searchResults={state.searchResults}
+            onSearch={(query) => actions.search(query)}
+            onSearchOpen={(result) => actions.openSearchResult(result)}
             sessionsByProject={state.sessionsByProject}
           />
         ) : null}
@@ -1628,7 +1667,7 @@ export function App({ initialToken }: Props) {
           {landing ? (
             /* The page's category and its open topic row belong to one
                session; the key is what ends them when the session does. */
-            <Landing composer={composerProps} key={landingKey(state)} />
+            <Landing composer={composerProps} externalSeed={specialistSeed?.sessionId === state.sessionId ? specialistSeed : undefined} key={landingKey(state)} />
           ) : (
             <>
               {/* A design the client stopped carrying says so on the card it
@@ -1644,7 +1683,7 @@ export function App({ initialToken }: Props) {
                   detail={state.detail}
                   configuration={configuration}
                   onConfigurationChange={actions.refreshConfiguration}
-                  configurationReadOnly={isEvidenceSessionReadOnly(state.detail) || state.detail?.archivedAt !== undefined}
+                  configurationReadOnly={sessionReadOnly(state.detail) !== undefined}
                   // One card per research; the panel is where the tree and the
                   // controls live, so the card itself only opens it. These are
                   // the transcript's foot, not its header: `Conversation` draws
@@ -1665,19 +1704,31 @@ export function App({ initialToken }: Props) {
                       {idea.unavailable ? TEXT.ideaTree.unavailable : idea.error ?? legacy.error}
                     </p>
                   ) : null}
-                  // A search keeps running after the turn that started it, so its
-                  // card is the last thing the conversation produced. It draws
-                  // nothing at all for a session that has no searches.
-                  evolve={<EvolveRuns
-                    onOpen={showEvolveRun}
-                    onRetry={evolveRetryAllowed ? retryEvolve : undefined}
-                    runs={evolve.runs}
-                  />}
+                  // A design the client will not carry any further says why
+                  // above the searches: a stall with no card to carry the badge
+                  // has nothing else on screen to say the search never started.
+                  // Hidden while a turn runs, like the card's own stop badge.
+                  evolve={<>
+                    <EvolveStallNotice
+                      busy={state.running}
+                      notice={state.running ? undefined : autoContinue.notice}
+                      onSend={(text) => latestSend.current(text)}
+                    />
+                    {/* A search keeps running after the turn that started it, so
+                        its card is the last thing the conversation produced. It
+                        draws nothing for a session that has no searches. */}
+                    <EvolveRuns
+                      onOpen={showEvolveRun}
+                      onRetry={evolveRetryAllowed ? retryEvolve : undefined}
+                      runs={evolve.runs}
+                    />
+                  </>}
                   loading={state.loadingSession}
                   onDecidePermission={decidePermission}
                   onOpenArtifactPanel={openArtifactPanel}
                   onOpenSubagent={openSubagentDetails}
                   onPreviewArtifact={previewTurnArtifact}
+                  onPublishArtifact={writableAction(state.detail, actions.publishWorkspaceArtifact)}
                   onOpenTool={openToolDetails}
                   onBranch={isEvidenceSessionReadOnly(state.detail) || state.running ? undefined : messageId => setPackageRequest({ kind: "branch", sessionId: state.detail?.id, projectId: state.detail?.projectId, messageId })}
                   onReferenceClick={openReference}
@@ -1691,7 +1742,7 @@ export function App({ initialToken }: Props) {
                   workspaceFiles={state.panelFiles}
                 />
               </CheckpointRefusedProvider>
-              {state.detail?.archivedAt !== undefined ? (
+              {sessionReadOnly(state.detail) === "archived" ? (
             <p className="session-archived-banner" role="status">{TEXT.errors.archivedBanner}</p>
           ) : null}
           {isEvidenceSessionReadOnly(state.detail) ? null : (
@@ -1751,11 +1802,24 @@ export function App({ initialToken }: Props) {
         // After signing out the account surface shows a grey avatar and the
         // single way back in; the workspace behind it stays usable with a
         // custom model.
-        <SignedOutAccount onClose={() => setAccountOpen(false)} pending={settlingAuth} />
+        <SignedOutAccount
+          onClose={() => setAccountOpen(false)}
+          pending={settlingAuth}
+          onBrowserSignIn={(ticket) => settleAuthTicket(ticket)}
+          onSignedIn={async (session, localToken) => {
+            // The panel is the account surface, so a settled sign-in swaps it
+            // for the details rather than stopping on a success summary or
+            // leaving for the workspace. authenticate() closes the panel on its
+            // ordinary path, so it is reopened on the details afterwards.
+            await authenticate(session, localToken);
+            setAccountOpen(true);
+          }}
+        />
       ) : null}
 
       {settingsOpen ? (
         <SystemSettingsDialog
+          onTrySpecialist={trySpecialist}
           actions={actions}
           client={client}
           group={settingsGroup}
@@ -1824,7 +1888,7 @@ export function App({ initialToken }: Props) {
       {evolveCreate === undefined ? null : (
         <EvolveCreateDialog
           activeRun={evolve.runs.some((run) => isEvolveRunActive(run.status))}
-          archived={state.detail?.archivedAt !== undefined}
+          archived={sessionReadOnly(state.detail) === "archived"}
           error={evolve.error}
           initialAlgorithm={evolveCreate.algorithm}
           initialCheckpointMode={evolveCreate.checkpointMode}

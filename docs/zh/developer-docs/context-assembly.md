@@ -199,11 +199,15 @@ SCIENCE_AGENT_CONTEXT_TRACE=1
 SCIENCE_AGENT_CONTEXT_TRACE_DIR=/secure/local/context-traces
 ```
 
-每个模型轮次写入一个私有 JSON 文件。强制恢复写在原尝试旁边，而不是覆盖它：
+每个模型轮次写入一个私有 JSON 文件。强制恢复写在原尝试旁边，而不是覆盖它。输出上限恢复使用
+`-recovery-<n>`，自动开场白续跑使用 `-preamble-<n>`；两者共用同一个轮次内单调递增的尝试计数，因此同一轮可以同时留下
+`-recovery-1`、`-preamble-2` 和 `-recovery-3` 三个不同文件：
 
 ```text
 <trace-dir>/<context-id>/turn-0001.json
 <trace-dir>/<context-id>/turn-0001-recovery-1.json
+<trace-dir>/<context-id>/turn-0001-preamble-2.json
+<trace-dir>/<context-id>/turn-0001-recovery-3.json
 ```
 
 Trace schema v5 包含：

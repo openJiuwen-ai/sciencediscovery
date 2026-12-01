@@ -116,6 +116,7 @@ import type {
 } from "@sciencediscovery/schema";
 import type { ModelCatalogDetails } from "@sciencediscovery/schema";
 import { constrainCatalogThinking, setModelCatalogSnapshot, effectiveRunnerIds } from "@sciencediscovery/schema";
+import { specialistCapabilityAccess } from "@sciencediscovery/schema";
 import { DEFAULT_MODEL_API_VARIANT, MODEL_API_VARIANTS } from "@sciencediscovery/schema";
 import {
   classifyScientificArtifact,
@@ -248,7 +249,7 @@ import {
   type WorkspaceFileTreeEntry,
 } from "./artifactTree.js";
 import { createWebSettingsDraft, WebSettingsEditor, webSettingsRequest, type WebSettingsDraft } from "./WebSettingsEditor.js";
-import { ProxyPolicySelect, ProxySettingsEditor, type ProxyFormDraft } from "./ProxySettingsEditor.js";
+import { ProxyPolicySelect, ProxySettingsEditor, type ProxyFormDraft, type ProxySectionState } from "./ProxySettingsEditor.js";
 import { McpServerSettings } from "./McpServerSettings.js";
 import { ProviderModelSettings, type ProviderModelSettingsHandle } from "./ProviderModelSettings.js";
 
@@ -1368,6 +1369,12 @@ export function App({ initialToken }: { initialToken?: string } = {}) {
   const [mcpProxyPoliciesEdit, setMcpProxyPoliciesEdit] = useState<McpProxyPolicies>();
   const [proxyFormEdit, setProxyFormEdit] = useState<ProxyFormDraft>();
   const [proxyEditorRevision, setProxyEditorRevision] = useState(0);
+  // The editor's disclosure sections ("Advanced: saved proxies", "Module proxy
+  // policies") are owned here so they survive the editor remount that closes
+  // its local form state after a save: `proxyEditorRevision` is bumped by both
+  // clearSystemSettingsDrafts() and saveProxyDraft(), and an uncontrolled
+  // `<details>` would come back collapsed, hiding the entry just saved.
+  const [proxySectionState, setProxySectionState] = useState<ProxySectionState>({ advanced: false, modules: false });
   // Model/provider policies that pointed at a proxy entry staged for deletion
   // (already reset to inherit in the models/providers state). Kept as the
   // pre-rewrite snapshot so saveProxyDraft can drive the server-side
@@ -5144,6 +5151,11 @@ export function App({ initialToken }: { initialToken?: string } = {}) {
     );
   }
 
+  // The composer reports the sources the next run will use, so it needs the
+  // bound Specialist's access mode, not only its connector list: `specific`
+  // replaces the Session's selection instead of extending it.
+  const boundSpecialist = session ? specialists.find((item) => item.id === session.specialistId) : undefined;
+
   return (
     <ErrorDiagnosticClient.Provider value={client}><RuntimeConfigClient.Provider value={client}><ResearchContinuationContext.Provider value={continuationTasks}><PluginWebHost client={client} projectId={activeProjectId} sessionId={activeSessionId}>
     <div className="app-shell">
@@ -5759,7 +5771,8 @@ export function App({ initialToken }: { initialToken?: string } = {}) {
                         disabled={isRunning || sessionReadOnly}
                         enabledIds={session.enabledConnectorIds}
                         onToggle={toggleConnector}
-                        specialistIds={specialists.find(item => item.id === session.specialistId)?.connectorIds ?? []}
+                        specialistAccess={specialistCapabilityAccess(boundSpecialist)}
+                        specialistIds={boundSpecialist?.connectorIds ?? []}
                         sourceStatuses={mcpReadiness.sourceStatuses}
                         onOpen={mcpReadiness.check}
                         onReload={mcpReadiness.reload}
@@ -6227,6 +6240,7 @@ export function App({ initialToken }: { initialToken?: string } = {}) {
                     }
                   }}
                   onDraftStateChange={setProviderDraftDirty}
+                  onEditDefaultModel={() => selectSystemSettingsGroup("global")}
                   onError={reportSystemSettingsError}
                   onModelsChange={(items) => { setModels(items); void refreshModelState().catch(reportSystemSettingsError); }}
                   onNotice={(message, detail) => pushToast("success", message, detail)}
@@ -6245,6 +6259,8 @@ export function App({ initialToken }: { initialToken?: string } = {}) {
                 proxySettings
                   ? <ProxySettingsEditor
                       key={proxyEditorRevision}
+                      sectionState={proxySectionState}
+                      onSectionStateChange={setProxySectionState}
                       formDraft={proxyFormEdit}
                       onFormDraftChange={setProxyFormEdit}
                       mcpPolicies={mcpProxyPoliciesEdit ?? mcpProxyPolicies}

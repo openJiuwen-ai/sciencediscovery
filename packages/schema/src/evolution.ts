@@ -640,6 +640,22 @@ export interface EvolveRun {
    * so a reconnect can replay without double-counting. */
   lastSeq: number;
   projectId?: string;
+  /**
+   * Set when this run was copied out of an imported research-package snapshot:
+   * the id of the run it was copied from. The copy is a record of what the package
+   * carried, not a search this installation ran, which is why read paths that
+   * aggregate across Sessions must skip it (#1368).
+   */
+  sourceRunId?: string;
+  /**
+   * How this run came into being. `"snapshot"` marks a run restored from a
+   * research package; absent for every run this installation created itself.
+   *
+   * `sourceRunId` already implies the snapshot case; this marker keeps the
+   * meaning explicit for readers that never look at the id, and leaves room for
+   * other origins without overloading an id field.
+   */
+  origin?: "snapshot";
   /** Set when this run continues another run's search (`--resume`). */
   resumedFromRunId?: string;
   /** Set when this run was created by retrying a failed run. */

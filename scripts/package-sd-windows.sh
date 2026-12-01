@@ -9,6 +9,8 @@
 #   bash scripts/package-sd-windows.sh
 #   # 从某个阶段续跑：code | data | sea | dist
 #   SD_REPO=E:\\package\\sd-0.4.0 bash scripts/package-sd-windows.sh dist
+#   CI 复用 dist：上游已准备后端、运行时和 Linux Runner SEA，无需 WSL
+#   bash scripts/package-sd-windows.sh dist --force
 #   # 挂独立进程（关终端/退 WorkBuddy 都照跑，日志落盘带 PKG_EXIT 终态）
 #   SD_REPO=E:\\package\\sd-0.4.0 bash scripts/package-sd-windows.sh dist --detach
 #   # 强制全量重来（忽略 stage 缓存）
@@ -156,17 +158,19 @@ do_check() {
   else
     bad "core.longpaths" "未开启（git config --global core.longpaths true）"
   fi
-  # WSL（SEA 必需）
-  if command -v wsl.exe >/dev/null 2>&1 && wsl.exe -l -q 2>/dev/null | tr -d '\0' | grep -qix "$WSL_DISTRO"; then
-    pass "WSL" "$WSL_DISTRO 已安装"
-    if wsl.exe -d "$WSL_DISTRO" -- bash -lc 'export PATH="$HOME/opt/node-'"$WSL_NODE_VER"'-linux-x64/bin:$PATH"; command -v node >/dev/null' 2>/dev/null; then
-      pass "WSL node" "$WSL_NODE_VER 就绪"
+  # dist 仅消费已构建的 Runner SEA，application 的 dist 命令会检查它们。
+  if [[ "$START_AT" != "dist" ]]; then
+    if command -v wsl.exe >/dev/null 2>&1 && wsl.exe -l -q 2>/dev/null | tr -d '\0' | grep -qix "$WSL_DISTRO"; then
+      pass "WSL" "$WSL_DISTRO 已安装"
+      if wsl.exe -d "$WSL_DISTRO" -- bash -lc 'export PATH="$HOME/opt/node-'"$WSL_NODE_VER"'-linux-x64/bin:$PATH"; command -v node >/dev/null' 2>/dev/null; then
+        pass "WSL node" "$WSL_NODE_VER 就绪"
+      else
+        warn "  [WARN] WSL 内无 Node $WSL_NODE_VER —— sea 阶段会自动安装（用户级 ~/opt），或先自行安装"
+      fi
     else
-      warn "  [WARN] WSL 内无 Node $WSL_NODE_VER —— sea 阶段会自动安装（用户级 ~/opt），或先自行安装"
+      warn "  [WARN] 未找到 WSL 发行版 $WSL_DISTRO —— sea 阶段将失败（SEA 只能在 Linux 构建）"
+      ok=0
     fi
-  else
-    warn "  [WARN] 未找到 WSL 发行版 $WSL_DISTRO —— sea 阶段将失败（SEA 只能在 Linux 构建）"
-    ok=0
   fi
   # 网络
   for host in github.com gitcode.com; do
@@ -374,14 +378,8 @@ do_dist() {
   log "== dist: 壳目录（$(basename "$WIN_DESKTOP")）依赖 =="
   pnpm -C "$WIN_DESKTOP" install --frozen-lockfile
 
-  log "== dist: shell 打包（esbuild） =="
-  node "$WIN_DESKTOP/scripts/build.mjs"
-
-  log "== dist: payload 组装（约 15-20 分钟，含全部自检门） =="
-  CODEBUDDY_SAFE_DELETE_ENABLED=0 node "$WIN_DESKTOP/scripts/assemble-backend.mjs" --expect-runner-sea
-
-  log "== dist: NSIS 安装包（1.5GB payload 压缩，约 15-30 分钟） =="
-  CODEBUDDY_SAFE_DELETE_ENABLED=0 pnpm -C "$WIN_DESKTOP" exec electron-builder --win
+  log "== dist: shell 打包、payload 组装和自检、NSIS 安装包 =="
+  CODEBUDDY_SAFE_DELETE_ENABLED=0 pnpm -C "$WIN_DESKTOP" dist --publish never
 
   local exe2=""
   exe2=$(ls -1 "$WIN_DESKTOP"/release/ScienceDiscovery-*-win-x64-setup.exe 2>/dev/null | head -1) || true

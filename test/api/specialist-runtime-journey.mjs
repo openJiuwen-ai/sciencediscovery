@@ -100,8 +100,11 @@ async function until(check, timeout = 60000) {
 }
 async function start(kind, extra = {}) {
   let origin;
+  // The opt-in browser step drives the web UI; the API's default static
+  // directory is the desktop bundle, so pin this owned stack to the web build.
   const child = spawn(process.execPath, [`services/${kind}/dist/server.js`], { stdio: ["ignore", "pipe", "pipe"], env: {
     PATH: process.env.PATH, TMPDIR: root, SCIENCE_DISCOVERY_DATA_DIR: resolve(root, "data"), SCIENCE_AGENT_DATA_DIR: resolve(root, "data"),
+    SCIENCE_AGENT_WEB_DIR: "apps/web/dist",
     SCIENCE_AGENT_AUTH_TOKEN: token, SCIENCE_AGENT_RUNNER_TOKEN: token, SCIENCE_AGENT_HOST: "127.0.0.1", SCIENCE_AGENT_PORT: "0",
     SCIENCE_AGENT_RUNNER_HOST: "127.0.0.1", SCIENCE_AGENT_RUNNER_PORT: "0", SCIENTIFIC_ENVS: "0", SCIENCE_AGENT_NPU_BROKER: "0",
     SCIENCE_AGENT_SSH_CONFIG_PATH: resolve(root, "absent-ssh"), SCIENCE_AGENT_MODEL_CATALOG_PATH: resolve(root, "absent-models"),

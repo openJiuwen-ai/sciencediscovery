@@ -59,12 +59,21 @@ const SESSION_TITLE = "晶体结构分析";
 function output(
   artifactId: string,
   version: number,
-  over: { name?: string; path?: string; sessionId?: string; sessionTitle?: string; title?: string } = {},
+  over: {
+    name?: string; path?: string; sessionId?: string; sessionTitle?: string; title?: string;
+    /** The Session whose turn wrote this version, when it is not the one the
+     *  Artifact was created in. The picker names it on the row. */
+    versionSessionId?: string;
+  } = {},
 ): JsonRecord {
   const name = over.name ?? `${artifactId}.md`;
   return {
     artifact: {
       createdAt: "2026-10-01T08:00:00.000Z",
+      // The Session that created the Artifact, as the server records it. The
+      // picker falls back to it when the creating Session is not in the
+      // sidebar's listing, so a row still names its producer.
+      createdInSessionId: over.sessionId ?? SESSION,
       // The heading a group falls back to when the Session is not in the
       // sidebar's listing: the server records the title the artifact was
       // written under, which is the Session's — never the artifact's own.
@@ -88,7 +97,7 @@ function output(
       inputArtifactVersionIds: [],
       mediaType: "text/markdown",
       projectId: "project-1",
-      sessionId: over.sessionId ?? SESSION,
+      sessionId: over.versionSessionId ?? over.sessionId ?? SESSION,
       sourcePath: over.path ?? `reports/${name}`,
       version,
     },
@@ -236,16 +245,68 @@ test.describe("版本", () => {
 
     await panel.getByRole("button", { name: "版本" }).click();
     const menu = panel.getByRole("menu", { name: "版本" });
-    await expect(menu.getByRole("menuitemradio")).toHaveText(["v3", "v2", "v1"]);
-    await expect(menu.getByRole("menuitemradio", { name: "v3" })).toHaveAttribute("aria-checked", "true");
+    // A version number alone does not say which conversation wrote it, so each
+    // row carries the producer and the clock time beside it. The time is
+    // asserted as a shape, not a literal: the browser's zone is not the test's.
+    // This feature guarantees the marker, so it is required here rather than
+    // left optional; its own wording is also pinned below.
+    await expect(menu.getByRole("menuitemradio")).toHaveText([
+      /^v3当前会话 · \d{2}:\d{2}$/u,
+      /^v2当前会话 · \d{2}:\d{2}$/u,
+      /^v1当前会话 · \d{2}:\d{2}$/u,
+    ]);
+    // The provenance is its own element, so a later change cannot quietly
+    // drop it back to a bare version number while the row text still matches.
+    await expect(menu.locator(".doc-version-meta")).toHaveText([
+      /^当前会话 · \d{2}:\d{2}$/u,
+      /^当前会话 · \d{2}:\d{2}$/u,
+      /^当前会话 · \d{2}:\d{2}$/u,
+    ]);
+    // The rows are addressed by version, since the accessible name now
+    // carries both the version and its metadata.
+    await expect(menu.getByRole("menuitemradio", { name: /^v3/u })).toHaveAttribute("aria-checked", "true");
 
-    await menu.getByRole("menuitemradio", { name: "v2" }).click();
+    await menu.getByRole("menuitemradio", { name: /^v2/u }).click();
 
     await expect(panel.locator(".doc-body")).toContainText("上一版本的内容");
     await expect(panel.getByRole("button", { name: "版本" })).toHaveText("v2");
     // The version is a property of the open document: still one tab.
     await expect(panel.locator(".doc-tab-label")).toHaveCount(1);
     expect(calls(mock, `/api/sessions/${SESSION}/artifact-versions/artifact-1-v2/content`)).toHaveLength(1);
+  });
+
+  test("a version written in another Session names that Session, not the reader's", async ({ page }) => {
+    // The reader is in 晶体结构分析; the Artifact was created in 轨道分析 and its
+    // v2 was written here. The menu has to say which is which, or v1 reads as
+    // this conversation's own work.
+    await installMockApi(page, {
+      artifactContents: { "artifact-1-v2": "本会话追加的内容" },
+      artifactsBySession: {
+        [OTHER_SESSION]: [
+          output("artifact-1", 1, { sessionId: OTHER_SESSION, sessionTitle: "轨道分析", title: "综述" }),
+          output("artifact-1", 2, {
+            sessionId: OTHER_SESSION,
+            sessionTitle: "轨道分析",
+            title: "综述",
+            versionSessionId: SESSION,
+          }),
+        ],
+      },
+      sessions: [makeSession(), makeSession({ id: OTHER_SESSION, title: "轨道分析" })],
+    });
+    const panel = await openArtifacts(page);
+
+    const other = panel.locator(".panel-output").filter({ hasText: "轨道分析" });
+    await other.locator(".panel-output-head").click();
+    await other.getByRole("button", { name: "综述" }).click();
+    await expect(panel.locator(".doc-body")).toContainText("本会话追加的内容");
+
+    await panel.getByRole("button", { name: "版本" }).click();
+    const menu = panel.getByRole("menu", { name: "版本" });
+    await expect(menu.getByRole("menuitemradio")).toHaveText([
+      /^v2当前会话 · \d{2}:\d{2}$/u,
+      /^v1轨道分析 · \d{2}:\d{2}$/u,
+    ]);
   });
 
   test("Escape closes the picker and hands focus back to its trigger", async ({ page }) => {
@@ -480,6 +541,78 @@ test.describe("子代理的运行记录", () => {
     // ...and opening another leaves the first one mounted.
     await panel.locator(".subagent-step.is-tool summary").nth(1).click();
     await expect(outputs).toHaveCount(2);
+  });
+
+  test("a finished shell step shows its output once and keeps audit metadata folded", async ({ page }) => {
+    // The issue's minimal reproduction: a completed `run_shell` whose captured
+    // progress repeats the streamed stdout, and whose audit details carry the
+    // execution/agent/runner/workspace identifiers. The panel used to draw all
+    // three consecutively in one output box.
+    const streamed = "batch1 written";
+    const shellStep = {
+      content: [
+        '{"executionId":"shell:1431","state":"completed","exitCode":0,"createdFiles":["outputs/literature_sources.json"],"modifiedFiles":[],"recovery":{"schemaVersion":1,"capability":"unknown","reason":"NOT_REPORTED"}}',
+        "stdout:",
+        streamed,
+        "stderr:",
+      ].join("\n"),
+      createdAt: CREATED_AT,
+      details: {
+        __detailsBoundary: { omittedPayloadFields: true, truncated: false },
+        agentId: "subagent:example",
+        executionId: "shell:1431",
+        finishedAt: CREATED_AT,
+        runnerId: "local",
+        startedAt: CREATED_AT,
+        state: "completed",
+        stderr: "[omitted]",
+        stdout: "[omitted]",
+        workspaceId: "ws_example",
+      },
+      id: "tool-shell",
+      kind: "tool",
+      progress: `${streamed}\n`,
+      status: "completed",
+      toolName: "run_shell",
+    };
+    const options = recorded();
+    const catalog = options.subagentsBySession![SESSION]![0]!;
+    options.subagentsBySession = {
+      [SESSION]: [{ ...catalog, steps: [shellStep] }],
+    };
+
+    await installMockApi(page, options);
+    await page.goto("/");
+    await page.locator(".run-fold summary").click();
+    await page.getByRole("button", { name: `Subagent ${DESCRIPTION}` }).click();
+
+    const panel = page.locator(".workspace-panel");
+    await expect(panel).toBeVisible();
+    await panel.locator("summary", { hasText: "执行详情" }).click();
+    await panel.locator(".subagent-step.is-tool summary").first().click();
+
+    const output = panel.locator(".subagent-tool-output").first();
+    await expect(output).toContainText(streamed);
+    const ordinary = await output.innerText();
+    // The command's line is stdout, and it is shown once: not again as progress.
+    expect(ordinary.split(streamed).length - 1).toBe(1);
+    expect(ordinary).toContain("stdout");
+    // The actionable subset stays; the default recovery does not.
+    expect(ordinary).toContain("outputs/literature_sources.json");
+    expect(ordinary).not.toContain("NOT_REPORTED");
+    // No audit metadata in the ordinary output.
+    for (const marker of ["executionId", "agentId", "runnerId", "workspaceId", "startedAt", "finishedAt", "[omitted]", "__detailsBoundary"]) {
+      expect(ordinary).not.toContain(marker);
+    }
+    // Progress is not repeated after the result, so it is not shown at all here.
+    await expect(panel.locator(".subagent-step-body").first()).not.toContainText("进度");
+
+    // The complete record is one click away and starts folded; nothing was dropped.
+    const audit = panel.locator(".subagent-step-audit").first();
+    expect(await audit.evaluate((node) => (node as HTMLDetailsElement).open)).toBe(false);
+    await audit.locator("summary").click();
+    await expect(audit).toContainText("agentId");
+    await expect(audit).toContainText("__detailsBoundary");
   });
 
   test("a running child shows the steps the catalog has flushed, not only its own stream", async ({ page }) => {

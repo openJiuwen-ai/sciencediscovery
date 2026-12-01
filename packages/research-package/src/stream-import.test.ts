@@ -43,6 +43,56 @@ function withExtraEntry(bytes: Uint8Array, name: string, payload: Buffer): Uint8
   return gzipSync(Buffer.concat([body, header, payload, Buffer.alloc(padding), Buffer.alloc(1024)]), { level: 6 });
 }
 
+test("a streamed package's object map answers undefined for an object it does not carry, like the in-memory map", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "streamed-missing-"));
+  try {
+    const { packageBytes } = fixture();
+    const memory = importResearchPackage(packageBytes);
+    const streamed = await importResearchPackageStreamed(pieces(packageBytes, 7), { objectDirectory: join(directory, "objects") });
+    const absent = sha256(Buffer.from("never packed\n"));
+    assert.equal(memory.objects.has(absent), false);
+    assert.equal(memory.objects.get(absent), undefined);
+    assert.equal(streamed.objects.has(absent), false);
+    // A read of a path the archive does not carry is a `Map` miss, not a filesystem
+    // probe: `DirectoryObjects.get` used to call `readFileSync` and throw ENOENT, which
+    // the API mapped to 404 and turned an already-declared omission into a failed
+    // import (#1520). The two import paths have to answer the same way.
+    assert.equal(streamed.objects.get(absent), undefined);
+  } finally {
+    await rm(directory, { force: true, recursive: true });
+  }
+});
+
+test("a streamed package's object map answers membership without scanning its listing", async () => {
+  const objects = Array.from({ length: 2_000 }, (_, index) => {
+    const bytes = Buffer.from(`member-${index}\n`);
+    return { path: sha256(bytes), bytes };
+  });
+  const exported = createResearchPackage({ source: { projectId: "p-listing", title: "Many objects" }, records: {}, objects });
+  const directory = await mkdtemp(join(tmpdir(), "research-package-listing-"));
+  try {
+    const imported = await importResearchPackageStreamed(pieces(exported.bytes, 8192), { objectDirectory: directory });
+    const originalIncludes = Array.prototype.includes;
+    let includesCalls = 0;
+    Array.prototype.includes = function (this: unknown[], ...args: Parameters<typeof originalIncludes>) {
+      includesCalls += 1;
+      return originalIncludes.apply(this, args);
+    } as typeof originalIncludes;
+    try {
+      for (const path of imported.objects.keys()) assert.ok(imported.objects.get(path));
+      assert.equal(imported.objects.get("0".repeat(64)), undefined);
+    } finally {
+      Array.prototype.includes = originalIncludes;
+    }
+    // `restorePackage` asks the map about every object it restores, so a lookup that
+    // scans the listing makes a whole import quadratic (#1521 review). Counting the
+    // scans keeps this check independent of how fast the machine is.
+    assert.ok(includesCalls < 10, `object map made ${includesCalls} Array#includes calls`);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("a streamed import unpacks the objects to files and reads the same records as the in-memory import", async () => {
   const directory = await mkdtemp(join(tmpdir(), "streamed-import-"));
   try {

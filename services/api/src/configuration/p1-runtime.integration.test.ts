@@ -231,7 +231,11 @@ async function waitPendingCard(f: RuntimeFixture, runId: string, capabilityId: s
     const run = (await f.ok<SessionRun[]>(`${f.path}/runs`)).find(item => item.id === runId)!;
     const card = (await f.ok<{ items: ConfigurationRequestView[] }>(`${f.path}/configuration-requests`)).items
       .find(item => item.runId === runId && item.capabilityId === capabilityId && ["awaiting_confirmation", "collecting_input"].includes(item.state));
-    if (card && run.status === "blocked" && run.configurationWait && run.configurationCheckpoint?.requestId === card.id) return card;
+    if (card && run.status === "blocked" && run.configurationWait && run.configurationCheckpoint?.requestId === card.id) {
+      // GET /runs must say which wait this is, and which request resolves it.
+      assert.deepEqual(run.blockedReason, { kind: "configuration", requestId: card.id });
+      return card;
+    }
     assert.ok(!["completed", "failed", "cancelled", "interrupted"].includes(run.status), `Task ended before its decision: ${run.status} ${run.error ?? ""}`);
     await new Promise(done => setTimeout(done, 30));
   }
@@ -272,6 +276,7 @@ for (const [capabilityId, values] of [
     assert.equal(saved.activation.state, "needs_user_action", "Do not pretend future settings were activated in this task");
     const completed = await f.waitRun(original.id);
     assert.equal(completed.id, original.id);
+    assert.equal(completed.blockedReason, undefined, "the resumed run no longer claims to be waiting");
     assert.deepEqual(completed.settingsSnapshot, original.settingsSnapshot);
     assert.equal(completed.userMessageId !== undefined, true);
     const events = await f.ok<Array<{ event: { type: string } }>>(`${f.path}/runs/${original.id}/events?after=0`);

@@ -82,6 +82,9 @@ export interface ApiServerDependencies {
   mcpTransport?: McpTransportClient;
   /** Test seam: exercise remote-host HTTP flows without connecting to a real SSH machine. */
   remoteCompute?: RemoteComputeClient;
+  /** Test/embedding seam: read bundled Skill packages from this repository root
+   *  instead of the running checkout. */
+  repositoryRoot?: string;
   /** Test seam: keep package HTTP tests independent of the host volume's free space.
    *  A case can also swap it to prove which routes charge disk and which only write
    *  the response. */
@@ -341,7 +344,13 @@ export function createPlatformServices(
       // subsystem's stores and the session store that owns artifacts.
       publishResult: async ({ run, winnerCodeHash }) => {
         const winner = await evolveCandidates.read(run.id, winnerCodeHash);
-        if (winner === undefined) return;
+        if (winner === undefined) {
+          // The winning candidate's own source is the one thing publication
+          // cannot reconstruct. Name the miss instead of returning as if the
+          // result had been delivered.
+          apiLog.info("evolve_publish_skipped", { reason: "candidate_read_miss", runId: run.id, winnerCodeHash });
+          return;
+        }
         const name = evolveArtifactName(run);
         const kind = name.endsWith(".md") || name.endsWith(".txt") ? "markdown" : "other";
         // The seed first, so it is version 1 and the winner is version 2: a
@@ -671,6 +680,13 @@ export async function initializePlatformServices(
     for (const source of contribution.sources) mcpRegistry.register(source);
   }
   await initializeComponent("skill_catalog", () => skillCatalog.load());
+  for (const failure of skillCatalog.loadFailures()) {
+    apiLog.warn("built_in_skill_package_skipped", {
+      code: failure.code,
+      errorMessage: failure.message,
+      skillId: failure.id,
+    });
+  }
   store.setAvailableSkillIds(skillCatalog.ids());
   await initializeComponent("custom_mcp_servers", () => services.customMcpServers.load());
   await initializeComponent("session_store", () => store.load());

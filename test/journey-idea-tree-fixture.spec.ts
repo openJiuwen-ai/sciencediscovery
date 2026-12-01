@@ -3,6 +3,7 @@ import { test } from "./helpers/e2e.ts";
 import { apiBaseUrl, authorizationHeader } from "./e2e-auth.js";
 import { cleanupJourney, createProjectAndSession, openProjectSession } from "./helpers/journeys.ts";
 import { ideaResearchModel } from "./helpers/idea-research-model.ts";
+import { getIdeaResearchView, listIdeaResearches } from "./helpers/idea-research-api.ts";
 
 // Static suite metadata is inherited by each framework-expanded journey.
 test.describe("journey-idea-tree-fixture.spec", { tag: ["@isolation:global", "@category:e2e", "@os:linux", "@arch:amd64", "@model:mock", "@sandbox:bubblewrap"] }, () => {
@@ -38,20 +39,23 @@ test("Idea Tree autonomous research can pause, resume and iterate", { tag: "@moc
   test.setTimeout(180_000);
   const stub = await ideaResearchModel();
   let fixture: Awaited<ReturnType<typeof createProjectAndSession>> | undefined;
-  const card = page.getByRole("region", { name: "Idea Tree 研究控制" });
+  // The control region is named from the message table, so it follows the reader's
+  // language: the zh-CN name is 研究思路树控制, the English one "Idea Tree research controls".
+  const card = page.getByRole("region", { name: /^(Idea Tree research controls|研究思路树控制)$/ });
   // The explorer's accessible name follows the reader's language, so match
   // both spellings rather than pinning one locale's wording.
-  const explorerName = /Idea Tree (explorer|浏览器)/;
+  const explorerName = /(Idea Tree explorer|研究思路树浏览器)/;
   const panel = page.getByRole("dialog", {name: explorerName});
   const read = async () => {
     // Retry connection resets only for this idempotent status read. HTTP
     // errors and an incorrect research state must still fail the journey.
-    const response = await page.request.get(`${apiBaseUrl()}/api/sessions/${fixture!.session.id}/idea-tree/research`, {
+    return await listIdeaResearches(page.request, fixture!.session.id, {
       headers: authorizationHeader(), maxRetries: 2, timeout: 10_000,
     });
-    expect(response.ok()).toBe(true);
-    return (await response.json()).items;
   };
+  const viewOf = async (researchId: string) => getIdeaResearchView(page.request, fixture!.session.id, researchId, {
+    headers: authorizationHeader(), maxRetries: 2, timeout: 10_000,
+  });
   journey.scenario({goal: "从给定材料自主探索多个方向，暂停后手动继续，并完成多轮改进", preconditions: ["隔离 API 与 Python evolve 服务", "本地模拟模型，实际主 Agent 工具交接、Python 后端与文件持久化，无 Subagent 或 Neo4j"]});
   try {
     await journey.step("在系统设置选定研究模板与探索强度", "选水处理材料模板与标准强度（预设 3 轮），再从会话启动，不创建输入弹窗或聊天计划", async () => {
@@ -67,7 +71,7 @@ test("Idea Tree autonomous research can pause, resume and iterate", { tag: "@moc
       expect(pinned.ok()).toBe(true);
       await page.getByRole("button", {name: /^(System configuration|系统设置)/}).click();
       const dialog = page.getByRole("dialog", {name: /System configuration|系统设置/});
-      await dialog.getByRole("button", {name: /^Idea Tree/}).click();
+      await dialog.getByRole("button", {name: /^(Idea Tree|研究思路树)/}).click();
       const settings = dialog.locator(".idea-tree-settings");
       // Both choices are load-bearing for the rest of the journey. The
       // assessors it walks through — 活性 / 稳定性 / 可持续性 — exist only in the
@@ -91,7 +95,13 @@ test("Idea Tree autonomous research can pause, resume and iterate", { tag: "@moc
       // first provider request. Allow a cold start while still requiring that
       // the exact pinned design prompt reaches the model.
       await expect.poll(() => stub.requests.some(r => r.system.includes("DESIGN-OVERRIDE")), { timeout: 30_000 }).toBe(true);
-      await expect(page.getByText(/已启动 Idea Tree 研究/)).toBeVisible();
+      // This line is the mocked model's own reply (test/helpers/idea-research-model.ts), not
+      // the API's appended sentence: the research here is created by the agent's
+      // `create_idea_research` tool, which emits `idea_research.created` and appends no
+      // message, and no client posts the route's `operation: "create"` with `content` either.
+      // That sentence is pinned by services/api/src/idea-research-route.test.ts, which
+      // starts a research through the route and reads the turn it appends.
+      await expect(page.getByText(/已启动研究思路树/)).toBeVisible();
       await card.getByRole("button", {name: /查看研究进度/}).click();
       await expect(panel.getByRole("list", {name: "研究执行进度"})).toContainText("设计候选");
     });
@@ -100,8 +110,9 @@ test("Idea Tree autonomous research can pause, resume and iterate", { tag: "@moc
       await expect(panel).toContainText("正在暂停");
       stub.resume();
       await expect(panel).toContainText("已暂停");
-      const [{graph, research}] = await read();
+      const [{ research }] = await read();
       expect(research.status).toBe("paused");
+      const { graph } = await viewOf(research.id);
       expect(graph.nodes.filter((n: any) => n.kind === "candidate")[0].score).toBeNull();
       expect(stub.requests.some(r => r.payload.perspective)).toBe(false);
     });
@@ -123,7 +134,8 @@ test("Idea Tree autonomous research can pause, resume and iterate", { tag: "@moc
       await expect(progress.getByRole("listitem").filter({hasText: "执行中"})).toHaveCount(3);
       stub.releaseAssessments();
       await expect.poll(async () => (await read())[0].research.status, {timeout: 30_000}).toBe("completed");
-      const [{graph, research}] = await read();
+      const [{ research }] = await read();
+      const { graph } = await viewOf(research.id);
       // Three rounds because `标准` maps to maxRounds 3; one candidate per round
       // because the journey's own stub answers each ideation with a single
       // proposal and the engine takes `candidates[:maximumCandidates]`. The

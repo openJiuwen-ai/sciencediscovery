@@ -76,6 +76,13 @@ interface ProxyServerDraft {
 }
 export interface ProxyFormDraft { editingId?: string; draft: ProxyServerDraft }
 
+/** Open/closed state of the editor's two disclosure sections. It is owned by
+ * the dialog so it survives the remount that closes the editor-local add/edit
+ * form (`formOpen`) after a save: the `<details>` elements are otherwise
+ * uncontrolled, and a fresh instance would start collapsed. */
+export interface ProxySectionState { advanced: boolean; modules: boolean }
+const COLLAPSED_SECTIONS: ProxySectionState = { advanced: false, modules: false };
+
 const EMPTY_SERVER: ProxyServerDraft = { kind: "custom_url", name: "", url: "" };
 
 function EnvironmentStatus({ details }: { details: ProxyEnvironmentDetails }) {
@@ -271,6 +278,8 @@ export function ProxySettingsEditor({
   onNoProxyChange,
   formDraft,
   onFormDraftChange,
+  onSectionStateChange,
+  sectionState,
   settings,
   webProxyPolicy,
 }: {
@@ -288,10 +297,15 @@ export function ProxySettingsEditor({
   onNoProxyChange?: (value: string) => void;
   formDraft?: ProxyFormDraft;
   onFormDraftChange?: (value: ProxyFormDraft | undefined) => void;
+  /** Lifted disclosure state. When omitted, the editor keeps it locally. */
+  sectionState?: ProxySectionState;
+  onSectionStateChange?: (value: ProxySectionState) => void;
 }) {
   const { t } = useLocale();
   const [editingId, setEditingId] = useState<string | undefined>(formDraft?.editingId);
   const [formOpen, setFormOpen] = useState(Boolean(formDraft));
+  const [localSections, setLocalSections] = useState<ProxySectionState>(COLLAPSED_SECTIONS);
+  const sections = sectionState ?? localSections;
   const [draft, setDraft] = useState<ProxyServerDraft>(formDraft?.draft ?? EMPTY_SERVER);
   useEffect(() => { onFormDraftChange?.(formOpen ? { editingId, draft } : undefined); }, [formOpen, editingId, draft, onFormDraftChange]);
   const [formError, setFormError] = useState<string>();
@@ -325,6 +339,15 @@ export function ProxySettingsEditor({
     setDraft(EMPTY_SERVER);
     setFormError(undefined);
     setFormOpen(false);
+  }
+
+  // A controlled `<details>` needs both directions: React rewrites the `open`
+  // attribute on every render, so a toggle that is not reported back would be
+  // undone by the next one.
+  function setSectionOpen(section: keyof ProxySectionState, open: boolean): void {
+    const next = { ...sections, [section]: open };
+    setLocalSections(next);
+    onSectionStateChange?.(next);
   }
 
   async function submit(event: FormEvent): Promise<void> {
@@ -400,7 +423,7 @@ export function ProxySettingsEditor({
       {testResult ? <p role="status">{testResult}</p> : null}
     </section>
 
-    <details>
+    <details open={sections.advanced} onToggle={(event) => setSectionOpen("advanced", event.currentTarget.open)}>
     <summary>{t("proxy.advanced")}</summary>
     {onNoProxyChange ? <label><span>{t("proxy.noProxy")}</span><input value={settings.noProxy ?? ""} placeholder="internal.example.com,.corp.example.com" onChange={event => onNoProxyChange(event.target.value)} /></label> : null}
     <section className="proxy-server-section" aria-labelledby="proxy-servers-heading">
@@ -457,7 +480,7 @@ export function ProxySettingsEditor({
       </div>
     </form> : null}
 
-    <details><summary>{t("proxy.modules.title")}</summary>
+    <details open={sections.modules} onToggle={(event) => setSectionOpen("modules", event.currentTarget.open)}><summary>{t("proxy.modules.title")}</summary>
     <section className="proxy-module-section" aria-labelledby="proxy-modules-heading">
       <div className="settings-detail-header proxy-module-heading">
         <span className="eyebrow">{t("proxy.modules.eyebrow")}</span>
