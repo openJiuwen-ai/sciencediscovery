@@ -9,6 +9,21 @@ import { isProviderFaultProblem, PROVIDER_FAULT } from '../test/support/tagged/p
 import { retryReportMissing } from '../test/support/tagged/retry.mjs';
 import { collectSuite, renderSuite } from './biomni-gate.mjs';
 
+/**
+ * The real suite's own product problems invalidate the Biomni certification.
+ *
+ * They are not the Biomni gate's accounting, though: the gate keeps the status
+ * its own evidence produced. Overwriting it printed a complete `45/45` table as
+ * `failed` beside `BIOMNI_EXECUTION_ACCOUNTING_FAILED` when the case that
+ * failed belonged to another suite (#1695).
+ */
+export function applyRealSuiteInvalidation(biomni, problems) {
+  const realProblems = problems.filter(problem => !isProviderFaultProblem(problem));
+  for (const problem of realProblems) biomni.problems.push(`BIOMNI_NON_REGRESSION_NOT_CERTIFIED: ${problem}`);
+  if (realProblems.length) biomni.non_regression_certified = false;
+  return biomni;
+}
+
 export function reconcile(plan, root) {
   validatePlan(plan);
   const results = [], errors = [];
@@ -55,11 +70,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const biomni = collectSuite(plan, root, policy, baseline, verdict.results);
     if (biomni) {
       // A provider fault is not a product regression: it does not invalidate
-      // the biomni accounting, while a real failure does.
-      if (verdict.problems.some(problem => !isProviderFaultProblem(problem))) {
-        biomni.problems.push('BIOMNI_EXECUTION_ACCOUNTING_FAILED');
-        biomni.status = 'failed'; biomni.non_regression_certified = false;
-      }
+      // the biomni accounting, while a real failure does — through the
+      // certification, not through the gate's own status.
+      applyRealSuiteInvalidation(biomni, verdict.problems);
       writeFileSync(join(root, 'biomni-gate.json'), JSON.stringify(biomni, null, 2) + '\n');
       biomniReport = renderSuite(biomni);
       writeFileSync(join(root, 'biomni-gate.md'), biomniReport);

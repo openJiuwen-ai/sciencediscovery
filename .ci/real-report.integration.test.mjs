@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createPlan } from "../test/support/tagged/plan.mjs";
-import { reconcile } from "./real-report.mjs";
+import { applyRealSuiteInvalidation, reconcile } from "./real-report.mjs";
 import { createTest } from "../test/support/tagged/compat.mjs";
 import { PROVIDER_FAULT } from "../test/support/tagged/provider-fault.mjs";
 
@@ -93,6 +93,22 @@ test("real CI reconciliation preserves provider faults without relabeling them a
     assert.equal(verdict.status, "PROVIDER_FAULT");
     assert.ok(verdict.problems.some((problem) => problem.startsWith(`${PROVIDER_FAULT}:`)));
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("a real-suite failure invalidates Biomni certification without rewriting its gate status", () => {
+  // #1695: a complete Biomni suite (45/45, all gates passed) was printed as
+  // `failed` beside BIOMNI_EXECUTION_ACCOUNTING_FAILED because a case from
+  // another suite failed. The certification is what a real failure invalidates.
+  const gate = { status: "baseline_candidate", non_regression_certified: true, problems: [] };
+  applyRealSuiteInvalidation(gate, ["FAIL: TC-E2E-01@linux/amd64/jiuwenswarm"]);
+  assert.equal(gate.status, "baseline_candidate", "the gate status now reports a failure its own evidence does not show");
+  assert.equal(gate.non_regression_certified, false, "a real failure must still invalidate the certification");
+  assert.deepEqual(gate.problems, ["BIOMNI_NON_REGRESSION_NOT_CERTIFIED: FAIL: TC-E2E-01@linux/amd64/jiuwenswarm"]);
+
+  // A provider fault is not a product regression: nothing about the gate moves.
+  const faultOnly = { status: "baseline_candidate", non_regression_certified: true, problems: [] };
+  applyRealSuiteInvalidation(faultOnly, ["PROVIDER_FAULT: research-1: PROVIDER_FAULT_RETRY_REPORT_MISSING"]);
+  assert.deepEqual(faultOnly, { status: "baseline_candidate", non_regression_certified: true, problems: [] });
 });
 
 test("real CI reconciliation rejects a missing shard and a duplicate result", async () => {
