@@ -26,6 +26,7 @@ import {
   readSession,
   saveSession,
   sessionNeedsRefresh,
+  exchangeTicket,
   sessionRefreshDelayMs,
   type AccountSession,
   type UserSession,
@@ -135,4 +136,23 @@ test("the desktop shell's storage keeps the refresh token out of localStorage", 
     delete globals.sdShell;
     delete globals.localStorage;
   }
+});
+
+test("the ticket exchange states its platform instead of leaving it to the User-Agent", async () => {
+  // #1697: a macOS machine was listed as a Windows desktop because the service
+  // read a User-Agent this client does not own. The client says what it is.
+  const seen: RequestInit[] = [];
+  const offline = (async (_url: string, init: RequestInit) => {
+    seen.push(init);
+    throw new Error("offline");
+  }) as unknown as typeof fetch;
+
+  await assert.rejects(exchangeTicket("ticket-1", { baseUrl: "https://accounts.test", devicePlatform: "macos", fetchImpl: offline }));
+  const stated = (seen[0]!.headers as Record<string, string>)["x-device-platform"];
+  assert.equal(stated, "macos", "the platform travels as x-device-platform");
+
+  seen.length = 0;
+  await assert.rejects(exchangeTicket("ticket-2", { baseUrl: "https://accounts.test", fetchImpl: offline }));
+  assert.equal((seen[0]!.headers as Record<string, string>)["x-device-platform"], undefined,
+    "a caller that does not know its platform sends nothing rather than a guess");
 });

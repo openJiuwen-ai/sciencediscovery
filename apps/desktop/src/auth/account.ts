@@ -58,8 +58,30 @@ export function accountsConfigured(): boolean {
   return accountsBaseUrl() !== "";
 }
 
+/**
+ * This machine's platform, in the account service's words.
+ *
+ * `process.platform` is the only source the desktop has: the renderer's
+ * User-Agent is Electron's, and a service reading it is what put a macOS
+ * machine in the Windows row (#1697). A platform the service does not name is
+ * sent as nothing, so it keeps whatever it derives rather than receiving a
+ * wrong value.
+ */
+export function devicePlatformFor(platform: string | undefined): "macos" | "windows" | "linux" | undefined {
+  switch (platform) {
+    case "darwin": return "macos";
+    case "win32": return "windows";
+    case "linux": return "linux";
+    default: return undefined;
+  }
+}
+
 function options(): AccountClientOptions {
-  return { baseUrl: accountsBaseUrl() };
+  const platform = typeof process === "undefined" ? undefined : devicePlatformFor(process.platform);
+  return {
+    baseUrl: accountsBaseUrl(),
+    ...(platform === undefined ? {} : { devicePlatform: platform }),
+  };
 }
 
 export function huaweiSignInUrl(returnUrl: string): string {

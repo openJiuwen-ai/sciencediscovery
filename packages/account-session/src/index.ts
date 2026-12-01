@@ -124,7 +124,14 @@ export interface AccountClientOptions {
   /** Base URL of the account service; empty means "same origin". */
   baseUrl?: string;
   fetchImpl?: typeof fetch;
+  /** The platform this client runs on, when the caller knows it. The ticket
+   *  exchange sends it as `x-device-platform`, so the service does not have to
+   *  infer the device from a User-Agent this client does not control (#1697). */
+  devicePlatform?: DevicePlatform;
 }
+
+/** What the account service calls a device's platform. */
+export type DevicePlatform = "macos" | "windows" | "linux";
 
 function normalizedBase(baseUrl: string): string {
   return baseUrl.trim().replace(/\/+$/u, "");
@@ -272,15 +279,20 @@ export function huaweiSignInUrl(returnUrl: string, options: AccountClientOptions
 }
 
 /** Exchanges the single-use ticket from the HUAWEI callback for a real session.
- *  The service derives the platform and device label from the request's own
- *  User-Agent, so the body carries the ticket and nothing else. */
+ *  The body carries the ticket; when the caller knows its platform it travels as
+ *  `x-device-platform`, because the service otherwise derives the device from a
+ *  User-Agent the client does not control (#1697). */
 export async function exchangeTicket(
   ticket: string,
   options: AccountClientOptions = {},
 ): Promise<AccountSession> {
+  const base = jsonRequest({ ticket });
+  const init = options.devicePlatform === undefined
+    ? base
+    : { ...base, headers: { ...(base.headers as Record<string, string>), "x-device-platform": options.devicePlatform } };
   const session = await request<Omit<AccountSession, "isNewUser"> & { isNewUser?: boolean }>(
     "/v1/auth/ticket",
-    jsonRequest({ ticket }),
+    init,
     options,
   );
   return { ...session, isNewUser: session.isNewUser === true };
