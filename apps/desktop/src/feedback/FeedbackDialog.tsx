@@ -351,7 +351,7 @@ export function FeedbackDialog() {
         role="dialog"
       >
         <header className="modal-header">
-          <span className="modal-eyebrow">{fb.entry}</span>
+          {/* No chip: the title already says what this dialog is (#1712). */}
           <h2 id="feedback-title">{fb.dialogTitle}</h2>
           <button aria-label={fb.close} className="modal-close" onClick={close} title={fb.close} type="button">
             ×
