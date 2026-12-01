@@ -193,6 +193,18 @@
       ]
     },
     {
+      "source": "services/api/src/search/snippet.ts",
+      "risk": "P2",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/search/snippet.test.ts",
+          "layer": "ut",
+          "complexity": "C1"
+        }
+      ]
+    },
+    {
       "source": "services/api/src/artifacts/index.ts",
       "risk": "P1",
       "owner": "api",
