@@ -86,10 +86,11 @@ const MACH_O_PATHS: [string, string][] = [
 ];
 
 test("signIgnore: patterns parse out of electron-builder.yml", () => {
-  // W23's original entry plus the 14 W23a cohort patterns = 15 today. The
-  // exact count asserts neither a pattern was lost in a merge nor a stray
-  // one added without widening this test's tables.
-  assert.equal(patterns.length, 15);
+  // W23's original entry plus the 14 W23a cohort patterns plus the W23b
+  // \.py$ entry (2026-12-01, transformers modeling_*.py TSA death) = 16
+  // today. The exact count asserts neither a pattern was lost in a merge
+  // nor a stray one added without widening this test's tables.
+  assert.equal(patterns.length, 16);
   assert.ok(patterns.includes(PYC), "the W23 \\.pyc$ entry must stay");
 });
 
@@ -121,6 +122,7 @@ test("signIgnore: every pattern is individually load-bearing", () => {
   const SP = `${APP_ROOT}/Contents/Resources/backend/jw/.venv/lib/python3.12/site-packages`;
   const probes: [string, string][] = [
     ["bytecode", `${APP_ROOT}/Contents/Resources/backend/jw/src/core/mod.cpython-312.pyc`],
+    ["pure python source", `${NEUTRAL}/module.py`],
     ["numpy archive", `${NEUTRAL}/asset.npz`],
     ["matlab data", `${NEUTRAL}/pair.mat`],
     ["spss data", `${NEUTRAL}/asset.sav`],
@@ -136,7 +138,7 @@ test("signIgnore: every pattern is individually load-bearing", () => {
     ["babel locale data", `${SP}/babel/locale-data/en_US.dat`],
     ["matplotlib data", `${SP}/matplotlib/mpl-data/matplotlibrc`],
   ];
-  assert.equal(probes.length, patterns.length, "probe table and pattern list must stay in lockstep (15 patterns, 15 probes)");
+  assert.equal(probes.length, patterns.length, "probe table and pattern list must stay in lockstep (16 patterns, 16 probes)");
   // Direction 1 — every probe is matched by exactly one parsed pattern.
   for (const [what, probe] of probes) {
     const matchers = patterns.filter((p) => new RegExp(p).test(probe));
@@ -147,7 +149,7 @@ test("signIgnore: every pattern is individually load-bearing", () => {
     );
   }
   // Direction 2 — every parsed pattern matches at least one probe, so none
-  // of the 15 can be dropped from the yml and stay green.
+  // of the 16 can be dropped from the yml and stay green.
   for (const p of patterns) {
     const re = new RegExp(p);
     const hits = probes.filter(([, probe]) => re.test(probe));
