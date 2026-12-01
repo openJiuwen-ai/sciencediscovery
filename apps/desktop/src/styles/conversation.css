@@ -526,13 +526,16 @@
 }
 .turn-artifacts-title {
   margin: 0 0 8px;
-  /* The reading size of the answer it belongs to (`.message .text`), so the
-     label and the prose share a type scale; the weight and the muted colour
-     are what keep it a label rather than a paragraph. */
+  /* The size the answer's prose actually resolves to: this sheet declares
+     `.message .text` as 14px/1.65, but `design.css` is loaded after it and sets
+     15px/24px on the same selector, so 15px/24px is what the reader sees. The
+     label has to take those values to share the type scale, not the ones
+     written above it. The weight and the muted colour are what keep it a label
+     rather than a paragraph. */
   color: var(--muted);
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 600;
-  line-height: 1.65;
+  line-height: 24px;
 }
 .turn-artifacts-list {
   display: grid;

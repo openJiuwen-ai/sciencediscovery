@@ -15,7 +15,7 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { baseRules, declaration, declarations, stylesheet } from "./support/css-contrast.js";
 // The test runner compiles JSX with the classic runtime, so React has to be in
 // scope even though the app itself uses the automatic one.
 import React from "react";
@@ -891,28 +891,62 @@ test("the queued turn's own persisted row still hides its leading row", () => {
   });
   assert.equal(markup.match(/NEW-SENTENCE/gu)?.length, 1, "the persisted question drew exactly once");
 });
+/** The sheets in the order the renderer loads them, taken from `index.css`. */
+const SHEET_ORDER = [
+  ...stylesheet(import.meta.url, "index.css").matchAll(/@import\s+"\.\/([a-z-]+\.css)";/g),
+].map((match) => match[1] ?? "");
+
+/**
+ * The value the cascade ends with for a selector's property, and the sheet it
+ * comes from. Reading a single sheet is what let an overridden size into this
+ * case before: `.message .text` is declared in two sheets, and `design.css` is
+ * loaded after `conversation.css`, so only the last declaration is what the
+ * reader actually sees.
+ */
+function cascaded(selector: string, property: string): { sheet: string; value: string } | undefined {
+  let winner: { sheet: string; value: string } | undefined;
+  for (const sheet of SHEET_ORDER) {
+    for (const rule of baseRules(stylesheet(import.meta.url, sheet), selector)) {
+      const value = declaration(rule, property);
+      if (value !== undefined) winner = { sheet, value };
+    }
+  }
+  return winner;
+}
 
 test("a turn's artifact strip starts on the answer's left edge and reads at body size", () => {
   // The strip used to sit 44px right of the answer (the old avatar grid's
   // 32px + 12px), and its label was 12px against a 14px body. Both are pinned
   // here so a later layout change cannot quietly reintroduce either.
-  const css = readFileSync(new URL("../src/styles/conversation.css", import.meta.url), "utf8")
-    .replace(/\/\*[\s\S]*?\*\//g, "");
-  const rule = (selector: string): string => {
-    const bodies: string[] = [];
-    for (const match of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
-      if (match[1].split(",").map((part) => part.trim()).includes(selector)) bodies.push(match[2]);
-    }
-    return bodies.join("\n");
-  };
+  const conversation = stylesheet(import.meta.url, "conversation.css");
+  const body = (selector: string): string =>
+    baseRules(conversation, selector).map((rule) => rule.body).join("\n");
+  const strip = body(".turn-artifacts");
 
-  const strip = rule(".turn-artifacts");
-  assert.doesNotMatch(strip, /margin:[^;]*\b44px/u, "the strip is not indented past the answer");
-  assert.match(strip, /margin:\s*-?\d+px 0 \d+px;/u, "left margin is zero, only the vertical rhythm is set");
+  // Any spelling of a left offset counts, not only the shorthand: the form the
+  // issue names is `margin-left`, and a separate `margin-inline-start` or a
+  // `padding-left` looks the same to the reader.
+  for (const property of ["margin-left", "margin-inline-start", "padding-left"]) {
+    const offset = declarations({ prelude: "", body: strip }, property).at(-1);
+    assert.ok(offset === undefined || /^0(?:px)?$/u.test(offset), `the strip declares no ${property} offset`);
+  }
+  const shorthand = declarations({ prelude: "", body: strip }, "margin").at(-1) ?? "";
+  // `margin: <top> <right> <bottom> <left>`: the left value is the fourth, the
+  // second when three values are named, or the only one when one is.
+  const parts = shorthand.trim().split(/\s+/);
+  const left = parts.length >= 4 ? parts[3] : parts.length >= 2 ? parts[1] : parts[0];
+  assert.equal(left, "0", "left margin is zero, only the vertical rhythm is set");
 
-  const title = rule(".turn-artifacts-title");
-  assert.match(title, /font-size:\s*14px/u, "the label reads at the body's size");
-  assert.match(title, /line-height:\s*1\.65/u, "with the body's line height");
-  assert.match(title, /font-weight:\s*600/u, "still a label, by weight");
-  assert.match(title, /color:\s*var\(--muted\)/u, "and by colour");
+  // The label is compared with the size the prose resolves to, not with a
+  // number copied from one sheet, so the two cannot drift apart again.
+  const proseSize = cascaded(".message .text", "font-size");
+  const proseHeight = cascaded(".message .text", "line-height");
+  assert.ok(proseSize && proseHeight, "the answer prose declares a size and a line height");
+
+  const title = baseRules(conversation, ".turn-artifacts-title").at(-1);
+  assert.ok(title, "the label has a rule of its own");
+  assert.equal(declaration(title, "font-size"), proseSize.value, "the label reads at the size the answer prose resolves to");
+  assert.equal(declaration(title, "line-height"), proseHeight.value, "with the answer prose's line height");
+  assert.match(body(".turn-artifacts-title"), /font-weight:\s*600/u, "still a label, by weight");
+  assert.match(body(".turn-artifacts-title"), /color:\s*var\(--muted\)/u, "and by colour");
 });
