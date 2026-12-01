@@ -325,3 +325,5 @@ export function messagePromptContent(message: Pick<ChatMessage, "annotations" | 
   });
   return `${body}\n\nStructured context references:\n${[...lines, ...annotations].join("\n")}`;
 }
+
+// #1687: artifact content search lands here (candidate scan, snippet, budgets). See the PR body.
