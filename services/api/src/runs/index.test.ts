@@ -663,3 +663,28 @@ test("a request with no run to own it is skipped rather than failing the decisio
   await publishResolvedPermissions(store, "session-f", [permissionRequest("request-6", "nothing")]);
   assert.deepEqual(published, []);
 });
+
+test("global SDK inheritance ignores stale scoped skill lists while specific experts remain bounded", async context => {
+  installApiTestModelCatalog();
+  const { randomUUID } = await import("node:crypto");
+  const root = resolve(process.cwd(), ".tmp", "r", `sdk-inherit-${randomUUID().slice(0, 8)}`);
+  await mkdir(root, { recursive: true });
+  const store = new SessionStore(root);
+  context.after(async () => { store.close(); await rm(root, { recursive: true, force: true }); });
+  await store.load();
+  store.setAvailableSkillIds(["code-engineer", "report-writer"]);
+  store.setGlobalSkillInheritance(true);
+  const provider = await store.createProvider({ apiToken: randomUUID(), presetId: "openai" });
+  const model = await store.materializeProviderModel(provider.id, "gpt-5.5");
+  const project = await store.createProject("Legacy scoped selection", { skillSelectionMode: "selected", enabledSkillIds: [] });
+  const session = await store.createSession(project.id, "Global inheritance", model.id);
+  await store.updateSession(session.id, { skillSelectionMode: "selected", enabledSkillIds: ["code-engineer"] });
+  assert.deepEqual(computeSettingsSnapshot(store, session.id).enabledSkillIds, ["code-engineer", "report-writer"]);
+  assert.equal(computeSettingsSnapshot(store, session.id).skillSelectionMode, "all");
+  const expert = await store.createSpecialist({ capabilityAccess: "specific", connectorIds: [],
+    enabledSkillIds: ["code-engineer"], name: "Restricted expert", description: "One skill", instructions: "Use selected skills only." });
+  await store.updateSession(session.id, { specialistId: expert.id });
+  assert.deepEqual(computeSettingsSnapshot(store, session.id).enabledSkillIds, ["code-engineer"]);
+  await store.updateSpecialist(expert.id, { enabledSkillIds: [] });
+  assert.deepEqual(computeSettingsSnapshot(store, session.id).enabledSkillIds, []);
+});

@@ -261,6 +261,7 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
   private readonly skillIds = new Map<string, string>();
   /** Skill ids that are enabled in JiuwenSwarm's global switch. Used to keep disabled skills out of the read_skill fallback. */
   private enabledSkillIds = new Set<string>();
+  private globalSdkSkills: Array<{ id?: string; name: string; description: string }> = [];
   /** Loads a skill the ScienceDiscovery way, so that what depends on a loaded skill (create_skill) sees it. */
   private loadSkill?: (id: string) => void;
   /** The run's trajectory (model inputs, answers, tool observations), recorded as the built-in loop records it. */
@@ -519,9 +520,13 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
       this.enabledSkillIds = new Set(skills.map((skill) => skill.id));
       return this.options;
     }
-    if (!skills.length) return this.options;
+    if (!skills.length && !this.options.inheritGlobalSdkSkills) return this.options;
     // A failed read must not silently turn off skills or bypass the global switches.
     const installed = await listJiuwenSwarmSkills(this.config, this.controller.signal);
+    if (this.options.inheritGlobalSdkSkills) {
+      this.globalSdkSkills = installed.filter((skill) => skill.enabled)
+        .map((skill) => ({ id: skill.skillId, name: skill.name, description: skill.description }));
+    }
     const installedById = new Map(installed.flatMap((skill) => skill.skillId ? [[skill.skillId, skill] as const] : []));
     this.enabledSkillIds = new Set(skills.filter((skill) => {
       const existing = installedById.get(skill.id);
@@ -696,12 +701,14 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
     const systemPromptSeed = this.options.seedModelContext && this.options.gatewayHistory?.length
       ? seedHistoryText(this.options.gatewayHistory) : "";
     const clarificationRule = "Ask clarification questions in a regular assistant message. Include any choices the user needs and end the turn so they can reply in chat.";
-    const sdkSkills = (this.options.skills ?? []).flatMap((skill) => {
+    const selectedSdkSkills = (this.options.skills ?? []).flatMap((skill) => {
       const name = this.skillNames.get(skill.id);
       return name && this.enabledSkillIds.has(skill.id) ? [{ id: skill.id, name, description: skill.description }] : [];
     });
+    const sdkSkills = [...new Map([...this.globalSdkSkills, ...selectedSdkSkills].map((skill) => [skill.name, skill])).values()];
     const sessionSkills = this.usesJiuwenSwarmSkills() ? [
-      "Only the following SDK skills are selected for this session. Load one with skill_tool using its name; use its id with read_skill as a fallback. Other globally installed skills are outside this session's catalog.",
+      ...(this.options.inheritGlobalSdkSkills ? ["This session inherits globally enabled SDK skills; legacy project/session skill lists do not restrict this catalog."] : []),
+      "Only the following SDK skills are selected for this session. Load one with skill_tool using its name; use its id with read_skill as a fallback when an id is present. Other globally installed skills are outside this session's catalog.",
       `<session_sdk_skills>\n${JSON.stringify(sdkSkills)}\n</session_sdk_skills>`,
     ].join("\n") : "";
     const systemPrompt = [systemPromptSeed, withHostRule, clarificationRule, ...replacementSections, sessionSkills,

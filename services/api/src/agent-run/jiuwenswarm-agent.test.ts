@@ -2771,3 +2771,33 @@ test("SDK skill catalogs follow each session selection without changing global s
     assert.ok(adapter.requests.every(r => !r.url.includes("/enabled")));
   } finally { await adapter.close(); }
 });
+
+test("Desktop global inheritance includes enabled SDK-only skills without overriding disabled skills or expert scope", async () => {
+  const adapter = await fakeAdapter(async ({ body, method, url }, response) => {
+    if (method === "GET" && url === "/agent/skills") {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ skills: [
+        { name: "sdk-only", description: "Selected app skill", enabled: true, source: "sciencediscovery", skillId: "only" },
+        { name: "sdk-native", description: "Native global skill", enabled: true, source: "builtin" },
+        { name: "sdk-off", description: "Disabled global skill", enabled: false, source: "builtin" },
+      ] }));
+    } else if (body.skills) {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ skills: { only: { name: "sdk-only" } } }));
+    } else {
+      response.writeHead(200); response.end(line({ done: { finalText: "ok" } }));
+    }
+  });
+  try {
+    const factory = createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url, skillSelection: "desktop" });
+    await factory(skillOptions({ skills: [], inheritGlobalSdkSkills: true })).execute("hello");
+    await factory(skillOptions({ skills: [skill("only")] })).execute("hello");
+    const runs = adapter.requests.filter(r => r.body.tools).map(r => r.body);
+    assert.match(runs[0].systemPrompt, /"name":"sdk-native"/);
+    assert.match(runs[0].systemPrompt, /"name":"sdk-only"/);
+    assert.doesNotMatch(runs[0].systemPrompt, /sdk-off/);
+    assert.match(runs[1].systemPrompt, /"name":"sdk-only"/);
+    assert.doesNotMatch(runs[1].systemPrompt, /sdk-native|sdk-off/);
+    assert.ok(adapter.requests.every(r => !r.url.includes("/enabled")));
+  } finally { await adapter.close(); }
+});

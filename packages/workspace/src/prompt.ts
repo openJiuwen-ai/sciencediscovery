@@ -345,6 +345,8 @@ export function buildWorkspaceSystemPrompt(
 }
 
 export interface WorkspaceAgentOptions {
+  /** Ordinary JiuwenSwarm sessions inherit globally enabled SDK skills; specific experts remain scoped. */
+  inheritGlobalSdkSkills?: boolean;
   /**
    * With the JiuwenSwarm backend: ask the user about a call JiuwenSwarm's permission engine stopped, as a
    * ScienceDiscovery approval (session approval mode and standing grants apply). The answer goes back to JiuwenSwarm.
