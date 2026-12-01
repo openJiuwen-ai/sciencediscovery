@@ -15,24 +15,22 @@
 /**
  * What a `pausing` research is waiting for.
  *
- * Pause and end are observed by the engine only between steps, while a model
- * request blocks a worker thread. The SSE stream keeps the connection alive with
- * comments but writes no frame during that call, so an elapsed value driven by
- * frames would freeze; these helpers keep a local 1 s clock instead and read the
- * activity the engine already reports.
+ * Pause and end are observed by the engine only between steps, after the model
+ * calls it is running have returned. The engine gathers assessor calls and runs
+ * candidates concurrently, so more than one call can be in flight; the SSE stream
+ * keeps the connection alive with comments but writes no frame during them, so an
+ * elapsed value driven by frames would freeze. These helpers keep a local 1 s
+ * clock instead and read the activities the engine already reports.
  */
 
 import { useEffect, useState } from "react";
 import type { IdeaResearchActivity, IdeaResearchState } from "@sciencediscovery/schema";
 
-/** The model call the engine is blocked on. Activities run one at a time, so the
- *  last one still marked `running` is the call a stop waits for. */
-export function inFlightActivity(research: IdeaResearchState): IdeaResearchActivity | undefined {
-  const activities = research.activities ?? [];
-  for (let index = activities.length - 1; index >= 0; index -= 1) {
-    if (activities[index]!.status === "running") return activities[index];
-  }
-  return undefined;
+/** Every model call still in flight, oldest first. Activities are appended when
+ *  a call starts, so their array order is start order; a stop settles only after
+ *  all of them return. */
+export function inFlightActivities(research: IdeaResearchState): IdeaResearchActivity[] {
+  return (research.activities ?? []).filter((activity) => activity.status === "running");
 }
 
 /** Whole seconds since `startedAt`; an unreadable timestamp counts as 0 rather

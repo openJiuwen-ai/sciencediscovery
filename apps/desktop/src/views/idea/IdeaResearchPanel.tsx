@@ -32,7 +32,7 @@ import { controlIdeaResearch, getIdeaResearch, subscribeIdeaResearchEvents } fro
 import { TEXT } from "../../text.js";
 import { ideaPhaseLabel } from "./IdeaResearchCard.js";
 import { IdeaNodeDetail, IdeaTreeView } from "./IdeaTree.js";
-import { elapsedSeconds, inFlightActivity, useElapsedClock } from "./researchWaiting.js";
+import { elapsedSeconds, inFlightActivities, useElapsedClock } from "./researchWaiting.js";
 
 const t = TEXT.ideaTree;
 
@@ -76,10 +76,12 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
    *  carries, so holding the old object would show a node that no longer matches the
    *  tree. */
   const [selectedId, setSelectedId] = useState<string>();
-  /** The call a pause is waiting for, named and counted locally while the stream
-   *  is silent: a stop is observed only after the in-flight request returns. */
-  const waiting = view?.research.status === "pausing" ? inFlightActivity(view.research) : undefined;
-  const now = useElapsedClock(waiting !== undefined);
+  /** The calls a pause is waiting for, counted locally while the stream is
+   *  silent: the engine gathers calls, and a stop is observed only after they all
+   *  return. The oldest anchors the elapsed value so it does not jump. */
+  const running = view?.research.status === "pausing" ? inFlightActivities(view.research) : [];
+  const oldest = running[0];
+  const now = useElapsedClock(oldest !== undefined);
   const live = useRef<AbortController | undefined>(undefined);
   /** Held in a ref so reporting a view cannot change the identity of the reads
    *  and effects below: a caller that passes an inline lambda must not make the
@@ -222,18 +224,20 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
       </div>
       {research.status === "pausing" ? (
         <div className="idea-panel-waiting">
-          {waiting ? (
+          {oldest ? (
             <p>
-              {t.waiting.call(ideaPhaseLabel(waiting.role, research), elapsedSeconds(waiting.startedAt, now))}
-              {waiting.nodeId ? <span> · {t.waiting.node(waiting.nodeId)}</span> : null}
+              {running.length > 1
+                ? t.waiting.calls(running.length, ideaPhaseLabel(oldest.role, research), elapsedSeconds(oldest.startedAt, now))
+                : t.waiting.call(ideaPhaseLabel(oldest.role, research), elapsedSeconds(oldest.startedAt, now))}
+              {oldest.nodeId ? <span> · {t.waiting.node(oldest.nodeId)}</span> : null}
             </p>
           ) : <p>{t.waiting.settling}</p>}
-          {waiting ? <p>{t.waiting.note(research.pendingStop === "end" ? "end" : "pause")}</p> : null}
+          {oldest ? <p>{t.waiting.note(research.pendingStop === "end" ? "end" : "pause", running.length)}</p> : null}
           {/* The elapsed value above ticks every second; announcing it would
             * flood a screen reader, so only the one-off queued stop is a live
             * region. */}
-          {research.pendingStop === "end" ? <p className="idea-panel-waiting-stop" role="status">{t.waiting.pendingEnd}</p> : null}
-          {research.pendingStop === "pause" ? <p className="idea-panel-waiting-stop" role="status">{t.waiting.pendingPause}</p> : null}
+          {research.pendingStop === "end" ? <p className="idea-panel-waiting-stop" role="status">{t.waiting.pendingEnd(running.length)}</p> : null}
+          {research.pendingStop === "pause" ? <p className="idea-panel-waiting-stop" role="status">{t.waiting.pendingPause(running.length)}</p> : null}
         </div>
       ) : null}
       {budgetExhausted

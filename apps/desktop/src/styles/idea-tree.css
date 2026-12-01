@@ -22,10 +22,18 @@
 }
 
 /* An idea card is the shared 60px Evolve card, so its meta row must stay inside
- * the chat column's floor. The counters beside the wait may wrap; the row clips
- * at its own box rather than letting content paint over the state chip. */
+ * the chat column's floor. Whole counters wrap to a second line instead of each
+ * shrinking below its text, and the row clips at its own box rather than letting
+ * content paint over the state chip. */
 .idea-run-card .evolve-run-meta {
+  flex-wrap: wrap;
+  row-gap: 0;
   overflow: hidden;
+}
+
+.idea-run-card .evolve-run-meta > span {
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
 .idea-run-wait {

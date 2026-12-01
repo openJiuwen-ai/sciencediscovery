@@ -2581,22 +2581,32 @@ export const EN: Text = {
       propagate: "Summarizing findings",
       complete: "Completed",
     },
-    /** While a research is `pausing`, the engine is blocked in a model call it
-     *  only observes a stop between steps: the panel says what it is waiting
-     *  for instead of showing a bare status. No maximum is named, because none
-     *  is enforced here. */
+    /** While a research is `pausing`, the engine is running model calls it only
+     *  observes a stop between steps: the panel names them instead of showing a
+     *  bare status. The engine gathers calls, so the copy is plural when more
+     *  than one is in flight. No maximum is named, because none is enforced. */
     waiting: {
-      call: (call: string, seconds: number) => `Waiting for the model call "${call}" to return, ${seconds}s elapsed`,
-      card: (seconds: number) => `${seconds}s`,
+      call: (call: string, seconds: number): string => `Waiting for the model call "${call}" to return; it has been running ${seconds}s`,
+      calls: (count: number, call: string, seconds: number): string => `Waiting for ${count} model calls to return; the oldest is "${call}", running ${seconds}s`,
+      card: (seconds: number): string => `running ${seconds}s`,
+      cardCalls: (count: number): string => `${count} calls`,
+      cardCallsTitle: (call: string, count: number): string => `Oldest "${call}", ${count} calls`,
       node: (id: string) => `node ${id}`,
       /** A queued stop is one of the two controls, so the sentence names the
-       *  one that will actually be applied when the call returns. */
-      note: (stop: "pause" | "end") => stop === "end"
-        ? "The request already sent is not aborted; End is applied when this call returns."
-        : "The request already sent is not aborted; Pause is applied when this call returns.",
+       *  one that will be applied, and says whether it waits for one call or all. */
+      note: (stop: "pause" | "end", count: number): string => {
+        const action = stop === "end" ? "End" : "Pause";
+        return count > 1
+          ? `The ${count} requests already sent are not aborted; ${action} is applied when all of them return.`
+          : `The request already sent is not aborted; ${action} is applied when this call returns.`;
+      },
       settling: "Waiting for the current step to finish before applying the stop request.",
-      pendingEnd: "An end is queued: the research ends when the current call returns.",
-      pendingPause: "A pause is queued: the research pauses when the current call returns.",
+      pendingEnd: (count: number): string => count > 1
+        ? `An end is queued: the research ends when all ${count} calls return.`
+        : "An end is queued: the research ends when the current call returns.",
+      pendingPause: (count: number): string => count > 1
+        ? `A pause is queued: the research pauses when all ${count} calls return.`
+        : "A pause is queued: the research pauses when the current call returns.",
       pendingEndShort: "End queued",
     },
     round: (round: number) => `Round ${round}`,

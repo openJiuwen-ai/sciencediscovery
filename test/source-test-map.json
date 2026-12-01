@@ -2103,6 +2103,23 @@
       ]
     },
     {
+      "source": "apps/desktop/src/views/idea/researchWaiting.ts",
+      "risk": "P2",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/idea-tree-panel.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "apps/desktop/tests/idea-tree-card.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "apps/desktop/src/views/evolve/CandidateInspector.tsx",
       "risk": "P1",
       "owner": "desktop",

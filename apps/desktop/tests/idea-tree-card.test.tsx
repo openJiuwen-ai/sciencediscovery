@@ -10,6 +10,7 @@ import { evolveShortTitle } from "../src/evolve/model.js";
 import { TITLE_COLUMNS, columnsOf } from "../src/text/columns.js";
 import { IdeaResearchCard, IdeaResearchCards, ideaCardTitle } from "../src/views/idea/IdeaResearchCard.js";
 import { TEXT } from "../src/text.js";
+import { EN } from "../src/text/en.js";
 
 const t = TEXT.ideaTree;
 
@@ -80,8 +81,7 @@ test("a live research shows the working state, a finished one its own status", a
   assert.ok(done.includes(t.tokens(268290)));
 });
 
-test("the card counts locally and says a pause is in progress, not 正在处理…", async (context) => {
-  context.mock.timers.enable({ apis: ["Date", "setInterval"], now: Date.parse("2026-11-18T00:00:42.000Z") });
+test("the card counts locally and says a pause is in progress, not 正在处理…", async () => {
   let card!: ReactTestRenderer;
   await act(async () => {
     card = create(React.createElement(IdeaResearchCard, {
@@ -89,7 +89,7 @@ test("the card counts locally and says a pause is in progress, not 正在处理�
       view: view({
         activities: [{
           error: null, finishedAt: null, nodeId: null, role: "ideate", round: 1,
-          startedAt: "2026-11-18T00:00:00Z", status: "running",
+          startedAt: new Date(Date.now() - 42_000).toISOString(), status: "running",
         }],
         pendingStop: "pause",
         phase: "ideate",
@@ -106,11 +106,59 @@ test("the card counts locally and says a pause is in progress, not 正在处理�
   let wait = card.root.findAll((node) => node.type === "span" && node.props.className === "idea-run-wait")[0];
   assert.ok(wait, "the wait has its own class so it can be elided inside the fixed 60px card");
   assert.equal(String(wait.children.join("")), t.waiting.card(42), "the wait carries the duration");
+  assert.ok(text.includes("已运行 42 秒"), "the card attributes the duration to the call's runtime");
 
-  await act(async () => { context.mock.timers.tick(1_000); });
+  // The stream writes no frame during the call, so the only thing that can move
+  // the value is the card's own clock.
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 1_300)); });
   wait = card.root.findAll((node) => node.type === "span" && node.props.className === "idea-run-wait")[0];
   assert.ok(wait, "the wait is still rendered after a tick");
   assert.equal(String(wait.children.join("")), t.waiting.card(43), "the card's count advances without a new frame");
+  card.unmount();
+});
+
+test("several in-flight calls are a count and the oldest duration on the card", async () => {
+  let card!: ReactTestRenderer;
+  await act(async () => {
+    card = create(React.createElement(IdeaResearchCard, {
+      onOpen: () => undefined,
+      view: view({
+        activities: [
+          {
+            error: null, finishedAt: null, nodeId: "node-3", role: "design", round: 1,
+            startedAt: new Date(Date.now() - 42_000).toISOString(), status: "running",
+          },
+          {
+            error: null, finishedAt: null, nodeId: "node-4", role: "novelty", round: 1,
+            startedAt: new Date(Date.now() - 20_000).toISOString(), status: "running",
+          },
+        ],
+        pendingStop: "pause",
+        phase: "design",
+        status: "pausing",
+        template: { id: "water", label: "水处理材料", assessors: [{ id: "novelty", label: "新颖性" }] },
+      }),
+    }));
+  });
+  const text = JSON.stringify(card.toJSON());
+  assert.ok(text.includes(t.waiting.cardCalls(2)), "the card carries a neutral count of the calls in flight");
+  assert.equal(t.waiting.cardCalls(2), "2 个调用");
+  assert.equal(EN.ideaTree.waiting.cardCalls(2), "2 calls");
+  assert.equal(text.includes("设计候选 ×2"), false, "a design role is not multiplied into the count");
+  assert.equal(text.includes("Designing candidates ×2"), false, "the English form does not multiply the role either");
+  assert.equal(t.waiting.cardCalls(2).includes("设计候选"), false);
+  assert.equal(EN.ideaTree.waiting.cardCalls(2).includes("Designing candidates"), false);
+  const button = card.root.findAll((node) => node.type === "button")[0]!;
+  assert.ok(String(button.props.title).includes(t.waiting.cardCallsTitle(t.phase.design, 2)), "the tooltip still names the oldest call");
+
+  let wait = card.root.findAll((node) => node.type === "span" && node.props.className === "idea-run-wait")[0];
+  assert.ok(wait, "the duration is still shown");
+  assert.equal(String(wait.children.join("")), t.waiting.card(42), "the duration is anchored on the oldest call");
+
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 1_300)); });
+  wait = card.root.findAll((node) => node.type === "span" && node.props.className === "idea-run-wait")[0];
+  assert.ok(wait, "the duration survives the tick");
+  assert.equal(String(wait.children.join("")), t.waiting.card(43), "it counts the oldest call's runtime");
   card.unmount();
 });
 

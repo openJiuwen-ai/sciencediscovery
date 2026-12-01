@@ -2633,22 +2633,32 @@ export const ZH = {
       propagate: "汇总研究发现",
       complete: "已完成",
     },
-    /** While a research is `pausing`, the engine is blocked in a model call it
-     *  only observes a stop between steps: the panel says what it is waiting
-     *  for instead of showing a bare status. No maximum is named, because none
-     *  is enforced here. */
+    /** While a research is `pausing`, the engine is running model calls it only
+     *  observes a stop between steps: the panel names them instead of showing a
+     *  bare status. The engine gathers calls, so the copy is plural when more
+     *  than one is in flight. No maximum is named, because none is enforced. */
     waiting: {
-      call: (call: string, seconds: number) => `正在等待模型调用「${call}」返回，已等待 ${seconds} 秒`,
-      card: (seconds: number) => `${seconds} 秒`,
+      call: (call: string, seconds: number): string => `正在等待模型调用「${call}」返回，该调用已运行 ${seconds} 秒`,
+      calls: (count: number, call: string, seconds: number): string => `正在等待 ${count} 个模型调用返回：最早的是「${call}」，已运行 ${seconds} 秒`,
+      card: (seconds: number): string => `已运行 ${seconds} 秒`,
+      cardCalls: (count: number): string => `${count} 个调用`,
+      cardCallsTitle: (call: string, count: number): string => `最早「${call}」，共 ${count} 个调用`,
       node: (id: string) => `节点 ${id}`,
       /** A queued stop is one of the two controls, so the sentence names the
-       *  one that will actually be applied when the call returns. */
-      note: (stop: "pause" | "end"): string => stop === "end"
-        ? "已经发出的请求不会中止；「结束」会在这次调用返回后生效。"
-        : "已经发出的请求不会中止；「暂停」会在这次调用返回后生效。",
+       *  one that will be applied, and says whether it waits for one call or all. */
+      note: (stop: "pause" | "end", count: number): string => {
+        const action = stop === "end" ? "结束" : "暂停";
+        return count > 1
+          ? `已经发出的 ${count} 个请求不会中止；「${action}」会在这些调用全部返回后生效。`
+          : `已经发出的请求不会中止；「${action}」会在这次调用返回后生效。`;
+      },
       settling: "正在等待当前阶段结束，随后应用暂停或结束请求。",
-      pendingEnd: "结束请求已记录：当前调用返回后研究即结束。",
-      pendingPause: "暂停请求已记录：当前调用返回后研究暂停。",
+      pendingEnd: (count: number): string => count > 1
+        ? `结束请求已记录：这 ${count} 个调用全部返回后研究即结束。`
+        : "结束请求已记录：当前调用返回后研究即结束。",
+      pendingPause: (count: number): string => count > 1
+        ? `暂停请求已记录：这 ${count} 个调用全部返回后研究暂停。`
+        : "暂停请求已记录：当前调用返回后研究暂停。",
       pendingEndShort: "结束已排队",
     },
     round: (round: number) => `第 ${round} 轮`,

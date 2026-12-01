@@ -29,7 +29,7 @@ import type { IdeaResearchState, IdeaResearchView } from "@sciencediscovery/sche
 import { TITLE_COLUMNS, truncateColumns } from "../../text/columns.js";
 import { TEXT } from "../../text.js";
 import { EvolveTreeGlyph } from "../evolve/glyphs.js";
-import { elapsedSeconds, inFlightActivity, useElapsedClock } from "./researchWaiting.js";
+import { elapsedSeconds, inFlightActivities, useElapsedClock } from "./researchWaiting.js";
 
 const t = TEXT.ideaTree;
 
@@ -109,18 +109,25 @@ export function IdeaResearchCard({ onOpen, view }: { onOpen: (researchId: string
   const research = view.research;
   const active = isIdeaResearchActive(research.status);
   const batchTotal = research.batch.length;
-  // A pause is only observed between steps, so the card names the call being
-  // waited for and counts locally; the stream sends no frame during that call.
-  const waiting = research.status === "pausing" ? inFlightActivity(research) : undefined;
-  const now = useElapsedClock(waiting !== undefined);
+  // A pause is only observed between steps, so the card names the calls being
+  // waited for and counts locally; the stream sends no frame during them.
+  const running = research.status === "pausing" ? inFlightActivities(research) : [];
+  const oldest = running[0];
+  const now = useElapsedClock(oldest !== undefined);
   const chip = research.status === "pausing"
     ? (research.pendingStop === "end" ? t.waiting.pendingEndShort : ideaStatusLabel("pausing"))
     : active ? TEXT.evolve.working : ideaStatusLabel(research.status);
+  // With several gathered calls a compact card can only carry a neutral count;
+  // the tooltip still says which call is the oldest. Naming one role as `×N`
+  // would read as N calls of that role, which is not what the engine gathered.
+  const callsTitle = oldest && running.length > 1
+    ? ` · ${t.waiting.cardCallsTitle(ideaPhaseLabel(oldest.role, research), running.length)}`
+    : "";
   return (
     <button
       className={`evolve-run-card idea-run-card is-${research.status}`}
       onClick={() => onOpen(research.id)}
-      title={[research.objective, ideaStatusLabel(research.status)].join(" · ")}
+      title={[research.objective, ideaStatusLabel(research.status)].join(" · ") + callsTitle}
       type="button"
     >
       <span aria-hidden="true" className="evolve-run-mark">
@@ -129,11 +136,20 @@ export function IdeaResearchCard({ onOpen, view }: { onOpen: (researchId: string
       <span className="evolve-run-text">
         <span className="evolve-run-title">{ideaCardTitle(research.objective)}</span>
         <span className="evolve-run-meta">
-          {/* While pausing, this names the call the engine is blocked on, so the
-            * elided duration beside it never hides which call is awaited. */}
-          <span>{ideaPhaseLabel(waiting?.role ?? research.phase, research)}</span>
-          <span>{t.round(research.round)}</span>
-          {waiting ? <span className="idea-run-wait">{t.waiting.card(elapsedSeconds(waiting.startedAt, now))}</span> : null}
+          {/* While pausing, this says how many calls are in flight; the tooltip
+            * names the oldest one. */}
+          <span>{oldest
+            ? (running.length > 1
+              ? t.waiting.cardCalls(running.length)
+              : ideaPhaseLabel(oldest.role, research))
+            : ideaPhaseLabel(research.phase, research)}</span>
+          {/* While pausing the call's runtime takes the round counter's place:
+            * the fixed 60px row holds the count, the wait, the batch and the
+            * tokens at the chat column's floor, and the panel still shows the
+            * round. */}
+          {oldest
+            ? <span className="idea-run-wait">{t.waiting.card(elapsedSeconds(oldest.startedAt, now))}</span>
+            : <span>{t.round(research.round)}</span>}
           {batchTotal > 0 ? <span>{t.batch(research.batchCompleted, batchTotal)}</span> : null}
           <span>{research.usageKnown ? t.tokens(research.tokens) : t.tokensUnknown}</span>
         </span>

@@ -227,14 +227,13 @@ test("a budget-exhausted research is finished, not resumable, and names the toke
   panel.unmount();
 });
 
-test("a pausing research names the model call it waits for, and counts on its own clock", async (context) => {
-  context.mock.timers.enable({ apis: ["Date", "setInterval"], now: Date.parse("2026-11-18T00:00:42.000Z") });
+test("a pausing research names the model call it waits for, and counts on its own clock", async () => {
   const api = fakeClient({
     status: "pausing",
     researchPatch: {
       activities: [{
         error: null, finishedAt: null, nodeId: "node-7", role: "ideate", round: 1,
-        startedAt: "2026-11-18T00:00:00Z", status: "running",
+        startedAt: new Date(Date.now() - 42_000).toISOString(), status: "running",
       }],
       pendingStop: "pause",
     },
@@ -242,22 +241,61 @@ test("a pausing research names the model call it waits for, and counts on its ow
   const panel = await renderPanel(api);
   const text = JSON.stringify(panel.toJSON());
 
-  assert.ok(text.includes(t.waiting.call(t.phase.ideate, 42)), "the wait names the in-flight call and its 42 s elapsed time");
+  assert.ok(text.includes(t.waiting.call(t.phase.ideate, 42)), "the wait names the in-flight call and its 42 s runtime");
+  assert.ok(text.includes("该调用已运行 42 秒"), "the span is the call's runtime, not a wait since the click");
+  assert.equal(text.includes("已等待"), false, "it does not claim to measure the wait since the click");
   assert.ok(text.includes(t.waiting.node("node-7")), "the node is named when the activity carries one");
-  assert.ok(text.includes(t.waiting.note("pause")), "it says the request is not aborted and what a queued stop does");
+  assert.ok(text.includes(t.waiting.note("pause", 1)), "it says the request is not aborted and what a queued stop does");
   assert.ok(text.includes("「暂停」会在这次调用返回后生效"), "a queued pause is described as a pause, not as an end");
   assert.equal(text.includes("「结束」会在这次调用返回后生效"), false, "the pause note does not promise an end");
-  assert.ok(text.includes(t.waiting.pendingPause), "the queued pause is visible, not implied");
+  assert.ok(text.includes(t.waiting.pendingPause(1)), "the queued pause is visible, not implied");
   assert.equal(text.includes("1230"), false, "the transport timeout is not printed as a maximum wait");
   assert.equal(text.includes("20 分钟"), false, "the proxy ceiling is not printed as a maximum wait");
 
   const reads = api.calls.length;
-  await act(async () => { context.mock.timers.tick(1_000); });
+  // No frame arrives during the call; only the panel's own clock moves the value.
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 1_300)); });
   assert.ok(
     JSON.stringify(panel.toJSON()).includes(t.waiting.call(t.phase.ideate, 43)),
     "the elapsed time advances a second without a new research frame",
   );
   assert.equal(api.calls.length, reads, "the tick needed neither a refetch nor a frame");
+  panel.unmount();
+});
+
+test("several in-flight calls are named as a count, anchored on the oldest", async () => {
+  const api = fakeClient({
+    status: "pausing",
+    researchPatch: {
+      activities: [
+        {
+          error: null, finishedAt: null, nodeId: "node-3", role: "design", round: 1,
+          startedAt: new Date(Date.now() - 42_000).toISOString(), status: "running",
+        },
+        {
+          error: null, finishedAt: null, nodeId: "node-4", role: "novelty", round: 1,
+          startedAt: new Date(Date.now() - 20_000).toISOString(), status: "running",
+        },
+      ],
+      pendingStop: "end",
+      template: { id: "water", label: "水处理材料", assessors: [{ id: "novelty", label: "新颖性" }] },
+    },
+  });
+  const panel = await renderPanel(api);
+  const text = JSON.stringify(panel.toJSON());
+
+  assert.ok(text.includes(t.waiting.calls(2, t.phase.design, 42)), "it names the oldest call and the count");
+  assert.equal(text.includes(t.waiting.call(t.phase.design, 42)), false, "it does not claim a single call");
+  assert.ok(text.includes(t.waiting.note("end", 2)), "the end note waits for all the calls that were sent");
+  assert.ok(text.includes(t.waiting.pendingEnd(2)), "the queued end is plural too");
+  assert.equal(text.includes(t.waiting.note("pause", 2)), false, "the plural end note does not promise a pause");
+  assert.ok(text.includes(t.waiting.node("node-3")), "the oldest call's node is named");
+
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 1_300)); });
+  assert.ok(
+    JSON.stringify(panel.toJSON()).includes(t.waiting.calls(2, t.phase.design, 43)),
+    "the elapsed value is anchored on the oldest call",
+  );
   panel.unmount();
 });
 
@@ -274,8 +312,8 @@ test("a queued end is distinguishable from a pause the engine has not noticed", 
   });
   const panel = await renderPanel(api);
   const text = JSON.stringify(panel.toJSON());
-  assert.ok(text.includes(t.waiting.pendingEnd), "the end is shown as queued for the return of the call");
-  assert.equal(text.includes(t.waiting.pendingPause), false, "it is not mistaken for a queued pause");
+  assert.ok(text.includes(t.waiting.pendingEnd(1)), "the end is shown as queued for the return of the call");
+  assert.equal(text.includes(t.waiting.pendingPause(1)), false, "it is not mistaken for a queued pause");
   assert.ok(text.includes("「结束」会在这次调用返回后生效"), "the note says the queued end applies when the call returns");
   assert.equal(text.includes("「暂停」会在这次调用返回后生效"), false, "the end note does not promise a pause");
   panel.unmount();
@@ -296,10 +334,10 @@ test("a paused research shows neither the wait nor a queued stop", async () => {
   });
   const panel = await renderPanel(api);
   const text = JSON.stringify(panel.toJSON());
-  assert.equal(text.includes(t.waiting.note("pause")), false, "the wait line is gone");
-  assert.equal(text.includes(t.waiting.note("end")), false, "neither queued-stop sentence is left behind");
-  assert.equal(text.includes(t.waiting.pendingEnd), false, "the queued-end line is gone");
-  assert.equal(/已等待 \d+ 秒/.test(text), false, "no elapsed count is left behind");
+  assert.equal(text.includes(t.waiting.note("pause", 1)), false, "the wait line is gone");
+  assert.equal(text.includes(t.waiting.note("end", 1)), false, "neither queued-stop sentence is left behind");
+  assert.equal(text.includes(t.waiting.pendingEnd(1)), false, "the queued-end line is gone");
+  assert.equal(/已运行 \d+ 秒/.test(text), false, "no elapsed count is left behind");
   panel.unmount();
 });
 
