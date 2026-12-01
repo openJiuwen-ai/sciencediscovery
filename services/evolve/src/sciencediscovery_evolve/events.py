@@ -40,7 +40,7 @@ import json
 import math
 import threading
 from datetime import datetime, timezone
-from typing import Any, Callable, Iterator, Mapping
+from typing import Any, Callable, Iterator, Mapping, Sequence
 
 #: What the sidecar hands its engines: one call per event.
 Emit = Callable[[dict[str, Any]], None]
@@ -326,6 +326,8 @@ def search_finished(
     gate_evidence: Mapping[str, Any] | None = None,
     stop_reason: str = "",
     expansions_planned: int | None = None,
+    dropped_expansions: int | None = None,
+    dropped_reasons: Sequence[str] | None = None,
     attempts: int | None = None,
     generated: int | None = None,
     evaluated: int | None = None,
@@ -364,6 +366,15 @@ def search_finished(
         event["stopReason"] = stop_reason
     if expansions_planned is not None:
         event["expansionsPlanned"] = expansions_planned
+    # Expansions the provider failed: the call came back as an error, so the slot
+    # was paid for and produced no candidate. Recorded with the reasons so a run
+    # can say "4 of 8 were lost to the provider" instead of only reporting a
+    # score computed from half the attempts (#1669). `droppedReasons` is the raw
+    # text and belongs in the detail view, never as the card's first line.
+    if dropped_expansions is not None:
+        event["droppedExpansions"] = dropped_expansions
+    if dropped_reasons is not None:
+        event["droppedReasons"] = list(dropped_reasons)
     if attempts is not None:
         event["attempts"] = attempts
     if generated is not None:
