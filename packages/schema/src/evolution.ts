@@ -623,6 +623,11 @@ export interface EvolveRunFailure {
 export interface EvolveRun {
   algorithm: EvolveAlgorithm;
   bestNodeIndex?: number;
+  /** Expansions the provider failed, and the reasons it gave (#1669). A copy
+   *  whose score came from fewer attempts says so on its card; only a run where
+   *  every expansion was lost is `failed`. */
+  droppedExpansions?: number;
+  droppedReasons?: string[];
   /** Expansions dispatched, failed and duplicate attempts included — the same
    *  population `search_finished.attempts` names. Not archive size: the seed
    *  is not an attempt, and a call that never returned still is. */
@@ -800,6 +805,13 @@ export type EvolveEvent =
     archiveNodes?: number;
     /** What the run planned, next to the `attempts` it actually made. */
     expansionsPlanned?: number;
+    /** Attempts the provider failed — the call came back as an error, so the
+     *  slot was paid for and produced no candidate (#1669). Counted apart from
+     *  a model that answered with nothing, which is a prompt or ceiling problem. */
+    droppedExpansions?: number;
+    /** The reasons the provider gave for those losses, verbatim: the card shows
+     *  the count, the detail view shows these. */
+    droppedReasons?: string[];
     /** The winner against the starting program on the same held-out cases,
      *  paired and tested — so a reader can tell "improved" from "scored higher
      *  on an easier split". Optional, and absent rather than zero-filled when
