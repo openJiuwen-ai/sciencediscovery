@@ -130,7 +130,7 @@ export const ZH = {
     waitRun: "请等待当前任务到达安全暂停点后再决定。", failed: "未能确认本次操作的结果。请刷新状态后再试。", refresh: "刷新状态",
   },
   researchPackage: {
-    continueUnavailable: "此导入记录尚未完整恢复，暂不能继续聊天。请恢复缺失的服务后重新导入。", sourceUnavailable: "会话或所属项目已不存在。请刷新会话列表后重试。",
+    continueUnavailable: "此导入记录尚未完整恢复，暂不能继续聊天。请恢复缺失的服务后重新导入。", continuationDowngraded: (count: number) => `缺少 ${count} 项不可恢复的证据：这份副本仍可继续研究，但结果无法复现。`, sourceUnavailable: "会话或所属项目已不存在。请刷新会话列表后重试。",
     projectDestination: "项目归属", noProject: "无项目", projectDestinationHint: "默认放入「会话」，也可以选择一个已有项目。",
     projectImport: (name: string) => `在「${name}」中导入会话`, messageMenu: "回复菜单", packageContents: "包含会话、工作区文件、产物及相关研究证据。",
     title: "科研证据包", import: "导入会话", export: "导出会话", continue: "继续聊天", branch: "创建新分支聊天", source: "返回来源会话",
