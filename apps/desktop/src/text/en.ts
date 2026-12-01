@@ -2650,6 +2650,10 @@ export const EN: Text = {
   },
 
   ideaTree: {
+    /** Zoom readout and the two ways back to a known scale (#1688). */
+    zoomPercent: (percent: number) => `${percent}%`, zoomFit: "Fit", zoomActual: "100%",
+    /** Shown instead of a canvas when the research has no node yet (#1688). */
+    emptyTree: "No node yet — the first direction appears when the research starts.",
     heading: "Idea Tree research",
     empty: "This session has no Idea Tree research yet.",
     unavailable: "The Idea Tree service is not ready: start the Evolve service and come back.",
