@@ -19,8 +19,14 @@ import { collectSuite, renderSuite } from './biomni-gate.mjs';
  */
 export function applyRealSuiteInvalidation(biomni, problems) {
   const realProblems = problems.filter(problem => !isProviderFaultProblem(problem));
-  for (const problem of realProblems) biomni.problems.push(`BIOMNI_NON_REGRESSION_NOT_CERTIFIED: ${problem}`);
-  if (realProblems.length) biomni.non_regression_certified = false;
+  // One line per suite, not one per problem: the problems themselves are already
+  // in the verdict, and repeating them here published every one twice under a
+  // second prefix. 45 missing workers became 90 lines carrying
+  // SHARD_EVIDENCE_MISSING, which is what the accounting test counts.
+  if (realProblems.length) {
+    biomni.problems.push(`BIOMNI_NON_REGRESSION_NOT_CERTIFIED: ${realProblems.length} real-suite problem${realProblems.length === 1 ? '' : 's'}`);
+    biomni.non_regression_certified = false;
+  }
   return biomni;
 }
 
