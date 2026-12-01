@@ -2671,7 +2671,10 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
           // named it — unlike a Session, whose title the service may have
           // chosen from the first message.
           body: TEXT.errors.deleteProjectWarning(project.name),
-          eyebrow: TEXT.menu.delete,
+          // No chip: 删除 is already the accept button below, and a pill that
+          // repeats it carries nothing (#1706). The shared chip style stays for
+          // the confirmations that name their own context.
+          eyebrow: "",
           onAccept: async () => {
             try {
               await deleteProjectRequest(client, project.id);
@@ -2725,7 +2728,10 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
           // an unnamed Session is filed under an English sentinel, and the
           // dialog asking to delete it is interface text.
           body: TEXT.errors.deleteWarning(sessionTitle(session.title)),
-          eyebrow: TEXT.menu.delete,
+          // No chip: 删除 is already the accept button below, and a pill that
+          // repeats it carries nothing (#1706). The shared chip style stays for
+          // the confirmations that name their own context.
+          eyebrow: "",
           onAccept: () =>
             mutate({
               dropIfCurrent: true,
