@@ -14,7 +14,7 @@
 
 在配置可用时，LLM Wiki 连接器还可以提供知识页面检索与读取。
 
-当同一台机器上运行着 Stevin 工作区并完成配置时，Stevin 连接器可以让 Agent 在 Stevin 页面上写入数学命题、请求其 Lean 陈述与证明、检索 Mathlib、编译 Lean，并引用被 Stevin 的 Lean 内核标记为 `proved` 的行。每条陈述由人在 Stevin 自己的页面上签署，相关工作由 Stevin 安装自身的模型密钥和每日限额支付。
+当同一台机器上运行着 [Stevin](https://github.com/ThinkFlowLab/stevin) 工作区并完成配置时，Stevin 连接器可以让 Agent 在 Stevin 页面上写入数学命题、请求其 Lean 陈述与证明、检索 Mathlib、编译 Lean，并引用被 Stevin 的 Lean 内核标记为 `proved` 的行。每条陈述由人在 Stevin 自己的页面上签署，相关工作由 Stevin 安装自身的模型密钥和每日限额支付。
 
 预置接入不代表外部服务始终在线、所有内容都可免费下载，或返回记录等于已阅读全文。实际工具范围与连接状态以当前 Session 为准。
 
