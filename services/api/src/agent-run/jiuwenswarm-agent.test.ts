@@ -1816,19 +1816,19 @@ test("no part of the conversation is sent to the adapter: JiuwenSwarm holds the 
   }
 });
 
-test("JiuwenSwarm's own prompt is kept with ours before it by default, and replaced only when asked", async () => {
+test("the product prompt replaces SDK rules by default; prepend remains an explicit compatibility option", async () => {
   const sent: any[] = [];
   const adapter = await fakeAdapter(async ({ body }, response) => { sent.push(body); response.writeHead(200); response.end(line({ done: { finalText: "ok" } })); });
   try {
     const { store } = planRecorder();
     await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url, subagents: "jiuwenswarm" })(withRunSubagent({ planStore: store as never })).execute("a");
-    await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url, subagents: "jiuwenswarm", prompt: "replace" })(withRunSubagent({ planStore: store as never })).execute("b");
-    assert.equal(sent[0].systemPromptMode, "prepend");
-    assert.equal(sent[1].systemPromptMode, "replace");
-    assert.equal(sent[0].systemPrompt.includes("## Planning"), false, "JiuwenSwarm's own todo section does the teaching");
-    assert.match(sent[1].systemPrompt, /## Planning[\s\S]*todo_create/, "its prompt is gone, so the model is told here");
-    assert.equal(sent[0].systemPrompt.includes("## Delegation"), false, "JiuwenSwarm's own prompt already documents subagent_spawn");
-    assert.match(sent[1].systemPrompt, /## Delegation[\s\S]*subagent_spawn/, "its prompt is gone, so the model is told here");
+    await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url, subagents: "jiuwenswarm", prompt: "prepend" })(withRunSubagent({ planStore: store as never })).execute("b");
+    assert.equal(sent[0].systemPromptMode, "replace");
+    assert.equal(sent[1].systemPromptMode, "prepend");
+    assert.equal(sent[1].systemPrompt.includes("## Planning"), false, "JiuwenSwarm's own todo section does the teaching");
+    assert.match(sent[0].systemPrompt, /## Planning[\s\S]*todo_create/, "its prompt is gone, so the model is told here");
+    assert.equal(sent[1].systemPrompt.includes("## Delegation"), false, "JiuwenSwarm's own prompt already documents subagent_spawn");
+    assert.match(sent[0].systemPrompt, /## Delegation[\s\S]*subagent_spawn/, "its prompt is gone, so the model is told here");
   } finally {
     await adapter.close();
   }
@@ -1836,7 +1836,7 @@ test("JiuwenSwarm's own prompt is kept with ours before it by default, and repla
 
 test("the prompt mode is chosen by SCIENCE_AGENT_JIUWENSWARM_PROMPT", () => {
   const env = { SCIENCE_AGENT_EXECUTOR: "jiuwenswarm", SCIENCE_AGENT_ADAPTER_URL: "http://a" };
-  assert.equal(jiuwenSwarmConfigFromEnv(env)?.prompt, undefined, "unset means append");
+  assert.equal(jiuwenSwarmConfigFromEnv(env)?.prompt, undefined, "unset uses the default replacement mode");
   assert.equal(jiuwenSwarmConfigFromEnv({ ...env, SCIENCE_AGENT_JIUWENSWARM_PROMPT: "replace" })?.prompt, "replace");
 });
 
@@ -1857,7 +1857,7 @@ test("by default the model gets JiuwenSwarm's own tools but not those acting on 
     assert.equal(sent.systemPrompt.includes("Use only the registered workspace tools"), false);
     // Commands and file writes stay in ScienceDiscovery's sandbox: JiuwenSwarm's host tools are hidden, and the prompt says so.
     // These options give the run no web tools, so JiuwenSwarm's web tools are hidden as well.
-    assert.deepEqual(sent.hiddenJiuwenSwarmTools, ["ask_user", "bash", "read_file", "write_file", "edit_file", "glob", "list_files", "grep", "read_pdf",
+    assert.deepEqual(sent.hiddenJiuwenSwarmTools, ["ask_user", "skill_index", "search_skill", "bash", "read_file", "write_file", "edit_file", "glob", "list_files", "grep", "read_pdf",
       "free_search", "paid_search", "fetch_webpage",
       "todo_create", "todo_modify", "todo_list", "todo_get",
       "subagent_spawn", "subagent_wait", "task_tool", "subagent_list", "subagent_send_input", "subagent_close", "subagent_resume"]);
@@ -2731,5 +2731,36 @@ test("gateway reveals registered workspace and native tools only after discovery
     assert.ok(calls[1]!.names.includes("cron_create_job"));
     assert.ok(calls[1]!.names.includes("environment_fixture"));
     assert.deepEqual(calls[1]!.schema, { type: "object", properties: { native_argument: { type: "string" } } });
+  } finally { await adapter.close(); }
+});
+
+test("SDK skill catalogs follow each session selection without changing global skill switches", async () => {
+  const adapter = await fakeAdapter(async ({ body, method, url }, response) => {
+    if (url === "/agent/skills" && method === "GET") {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ skills: [
+        { name: "sdk-selected", skillId: "selected", enabled: true },
+        { name: "sdk-disabled", skillId: "disabled", enabled: false },
+        { name: "globally-installed-unselected", skillId: "unselected", enabled: true },
+      ] }));
+    } else if (body.skills) {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ skills: { selected: { name: "sdk-selected" } } }));
+    } else {
+      response.writeHead(200);
+      response.end(line({ done: { finalText: "ok" } }));
+    }
+  });
+  try {
+    const factory = createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url });
+    await factory(skillOptions({ skills: [skill("selected"), skill("disabled")] })).execute("hello");
+    await factory(skillOptions({ skills: [] })).execute("hello");
+    const runs = adapter.requests.filter(r => r.body.tools).map(r => r.body);
+    assert.equal(runs[0].systemPromptMode, "replace");
+    assert.match(runs[0].systemPrompt, /"name":"sdk-selected"/);
+    assert.doesNotMatch(runs[0].systemPrompt, /sdk-disabled|globally-installed-unselected/);
+    assert.match(runs[1].systemPrompt, /<session_sdk_skills>\n\[\]\n<\/session_sdk_skills>/);
+    assert.ok(runs.every(r => r.hiddenJiuwenSwarmTools.includes("skill_index") && r.hiddenJiuwenSwarmTools.includes("search_skill")));
+    assert.ok(adapter.requests.every(r => !r.url.includes("/enabled")));
   } finally { await adapter.close(); }
 });

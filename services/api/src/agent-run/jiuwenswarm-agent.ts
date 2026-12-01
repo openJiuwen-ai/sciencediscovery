@@ -70,9 +70,9 @@ export interface JiuwenSwarmAgentConfig {
    */
   planning?: "todo" | "update_plan";
   /**
-   * What becomes of JiuwenSwarm's own system prompt. `prepend` (default): it stays whole (identity, safety,
+   * What becomes of JiuwenSwarm's own system prompt. `prepend`: it stays whole (identity, safety,
    * tool rules, memory, context compression, installed skills); ScienceDiscovery's product prompt goes before
-   * it and the run contract after it. `replace`: ScienceDiscovery's takes its place.
+   * it and the run contract after it. `replace` (default): ScienceDiscovery's takes its place.
    */
   prompt?: "prepend" | "replace";
   /**
@@ -83,8 +83,8 @@ export interface JiuwenSwarmAgentConfig {
    */
   tools?: "jiuwenswarm" | "ours";
   /**
-   * Whose skill mechanism the model uses. `jiuwenswarm` (default, with the `prepend` prompt and JiuwenSwarm's
-   * tools): the run's skills are installed in JiuwenSwarm, listed by its prompt and loaded with its `skill_tool`;
+   * Whose skill mechanism the model uses. `jiuwenswarm` (default, with JiuwenSwarm's
+   * tools): the run's skills are installed in JiuwenSwarm, listed in the session catalog and loaded with `skill_tool`;
    * ScienceDiscovery's skill catalog is left out; `read_skill` and, when resources exist,
    * `read_skill_resource` remain as fallbacks. `ours`: ScienceDiscovery's catalog and tools.
    */
@@ -227,7 +227,8 @@ export function jiuwenSwarmConfigFromEnv(env: NodeJS.ProcessEnv = process.env): 
     adapterUrl: adapterUrl.replace(/\/+$/, ""),
     ...(env.SCIENCE_AGENT_ADAPTER_TOKEN?.trim() ? { adapterToken: env.SCIENCE_AGENT_ADAPTER_TOKEN.trim() } : {}),
     ...(env.SCIENCE_AGENT_JIUWENSWARM_PLANNING?.trim() === "update_plan" ? { planning: "update_plan" as const } : {}),
-    ...(env.SCIENCE_AGENT_JIUWENSWARM_PROMPT?.trim() === "replace" ? { prompt: "replace" as const } : {}),
+    ...(env.SCIENCE_AGENT_JIUWENSWARM_PROMPT?.trim() === "prepend" ? { prompt: "prepend" as const }
+      : env.SCIENCE_AGENT_JIUWENSWARM_PROMPT?.trim() === "replace" ? { prompt: "replace" as const } : {}),
     ...(env.SCIENCE_AGENT_JIUWENSWARM_TOOLS?.trim() === "ours" ? { tools: "ours" as const } : {}),
     ...(env.SCIENCE_AGENT_JIUWENSWARM_SKILLS?.trim() === "ours" ? { skills: "ours" as const } : {}),
     ...(env.SCIENCE_AGENT_SKILL_SELECTION?.trim() === "desktop" ? { skillSelection: "desktop" as const } : {}),
@@ -411,7 +412,7 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
       executor: "jiuwenswarm",
       model: { model: endpoint.model, apiProtocol: endpoint.apiProtocol, apiVariant: endpoint.apiVariant },
       tools: [...tools.values()].map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.parameters })),
-      config: { planning: this.config.planning ?? "todo", prompt: this.config.prompt ?? "prepend", tools: this.config.tools ?? "jiuwenswarm", skills: this.config.skills ?? "jiuwenswarm", subagents: this.config.subagents ?? "task" },
+      config: { planning: this.config.planning ?? "todo", prompt: this.config.prompt ?? "replace", tools: this.config.tools ?? "jiuwenswarm", skills: this.config.skills ?? "jiuwenswarm", subagents: this.config.subagents ?? "task" },
     }).catch((error: unknown) => console.warn(`[jiuwenswarm-agent] trajectory not recorded: ${error instanceof Error ? error.message : String(error)}`));
     const modelGateway = await startModelGateway(endpoint, policy, this.controller.signal, this.config.modelStreamer,
       trajectory.enabled ? {
@@ -505,8 +506,7 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
 
   private usesJiuwenSwarmSkills(): boolean {
     return (this.config.skills ?? "jiuwenswarm") === "jiuwenswarm"
-      && (this.config.tools ?? "jiuwenswarm") === "jiuwenswarm"
-      && (this.config.prompt ?? "prepend") === "prepend";
+      && (this.config.tools ?? "jiuwenswarm") === "jiuwenswarm";
   }
 
   /** Filter before plugins register readers, resources and skill-dependent tools. */
@@ -668,7 +668,7 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
     const runContract = this.options.runContract ? formatRunContract(this.options.runContract) : undefined;
     // Appended after JiuwenSwarm's own prompt, its todo section already says how to plan; only when its prompt is
     // replaced does the model need to be told about the todo tools here.
-    const keepJiuwenSwarmPrompt = (this.config.prompt ?? "prepend") === "prepend";
+    const keepJiuwenSwarmPrompt = (this.config.prompt ?? "replace") === "prepend";
     const allJiuwenSwarmTools = (this.config.tools ?? "jiuwenswarm") === "jiuwenswarm";
     // With JiuwenSwarm's tools the model is no longer limited to the ones registered here, and the rules about
     // web content name JiuwenSwarm's web tools.
@@ -687,7 +687,15 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
     const systemPromptSeed = this.options.seedModelContext && this.options.gatewayHistory?.length
       ? seedHistoryText(this.options.gatewayHistory) : "";
     const clarificationRule = "Ask clarification questions in a regular assistant message. Include any choices the user needs and end the turn so they can reply in chat.";
-    const systemPrompt = [systemPromptSeed, withHostRule, clarificationRule, ...replacementSections,
+    const sdkSkills = (this.options.skills ?? []).flatMap((skill) => {
+      const name = this.skillNames.get(skill.id);
+      return name && this.enabledSkillIds.has(skill.id) ? [{ id: skill.id, name, description: skill.description }] : [];
+    });
+    const sessionSkills = this.usesJiuwenSwarmSkills() ? [
+      "Only the following SDK skills are selected for this session. Load one with skill_tool using its name; use its id with read_skill as a fallback. Other globally installed skills are outside this session's catalog.",
+      `<session_sdk_skills>\n${JSON.stringify(sdkSkills)}\n</session_sdk_skills>`,
+    ].join("\n") : "";
+    const systemPrompt = [systemPromptSeed, withHostRule, clarificationRule, ...replacementSections, sessionSkills,
       ...(this.options.unsandboxedExecution === true ? [UNSANDBOXED_SUBAGENT_SECTION] : []), ...delegationRule]
       .filter(Boolean).join("\n\n");
     const nativeToolNames = [...(jiuwenSwarmPlans ? JIUWENSWARM_TODO_TOOLS : []), ...(jiuwenSwarmSubagents ? JIUWENSWARM_SUBAGENT_TOOLS : [])];
@@ -714,6 +722,7 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
         hiddenJiuwenSwarmTools: [
           // JiuwenSwarm workswarm0.2.6 registers this name in ask_user_rail.py.
           "ask_user",
+          ...(this.usesJiuwenSwarmSkills() ? ["skill_index", "search_skill"] : []),
           ...(allJiuwenSwarmTools ? JIUWENSWARM_HOST_TOOLS : []),
           ...hiddenWebTools,
           ...(!jiuwenSwarmPlans ? JIUWENSWARM_TODO_TOOLS : []),
