@@ -723,3 +723,18 @@ test("an unexpected tool exception is logged with its name and stack, while the 
     console.error = original;
   }
 });
+
+test("executor-owned discovery is isolated per registry and never grants a local execution handler", async () => {
+  const a = new ToolRegistry([], { createResultMessage: resultMessage });
+  const b = new ToolRegistry([], { createResultMessage: resultMessage });
+  const spec = { name: "cron", description: "schedule jobs", parameters: { type: "object" } };
+  a.discoverExternalTools([spec]); b.discoverExternalTools([spec]);
+  const signal = new AbortController().signal;
+  assert.deepEqual(a.visibleSpecs().map(t => t.name), ["tool_search"]);
+  const result = await a.execute({ id: "find", name: "tool_search", args: { query: "select:cron" } }, signal);
+  assert.equal(result.isError, false);
+  a.discoverExternalTools([spec]);
+  assert.ok(a.visibleSpecs().some(t => t.name === "cron"));
+  assert.ok(!b.visibleSpecs().some(t => t.name === "cron"));
+  assert.equal((await a.execute({ id: "call", name: "cron", args: {} }, signal)).isError, true);
+});

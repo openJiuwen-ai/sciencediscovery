@@ -356,11 +356,14 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
       },
     } : runtimeOptions;
     const registry = createToolRegistry(registryOptions, plugins, durable, {
+      deferTool: isDeferredWorkspaceTool,
       onProgress: (call, chunk) => this.emit({ type: "tool_execution_progress", toolCallId: call.id, toolName: call.name, chunk }),
       ...(trajectory.enabled ? { recordResult: (input) => trajectory.observe(input as never) } : {}),
     });
     const tools = new Map(registry.values().map((tool) => [tool.name, tool]));
-    await offerDeferredTools(registry, tools, this.controller.signal);
+    registry.promoteForRequest(text);
+    // Register discovery even when only executor-owned tools are deferred on the first model request.
+    tools.set(TOOL_SEARCH_NAME, { ...TOOL_SEARCH_SPEC, label: "Tool search" } as unknown as AgentTool);
     // The components a turn's state snapshot is checkpointed against. They exist only once the
     // registry and the plugin scope do, which is why this is wired here rather than at construction.
     trajectory.useStateProviders({
@@ -417,7 +420,20 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
         // call's record carries its own id even when another call is in flight (#1133).
         completed: (turn, history, call) => trajectory.modelCompleted(turn, history, call),
       } : undefined,
-      { progress: () => this.markProgress("model:upstream"), beforeTurn: () => this.emit({ type: "turn_start" }),
+      { exposeTools: (incoming, systemPrompt) => {
+          // Swarm-native subagents and housekeeping do not have our discovery bridge.
+          if (!incoming.some((tool) => tool.name === TOOL_SEARCH_NAME)) return { tools: incoming, systemPrompt };
+          registry.discoverExternalTools(incoming.filter((tool) => isDeferredNativeTool(tool.name)));
+          const visible = new Set(registry.visibleSpecs().map((tool) => tool.name));
+          return {
+            tools: incoming.filter((tool) => {
+              const managed = tools.has(tool.name) || registry.deferredNames().has(tool.name);
+              return !managed || visible.has(tool.name) || tool.name === TOOL_SEARCH_NAME;
+            }),
+            systemPrompt: [systemPrompt, ...registry.promptSections()].filter(Boolean).join("\n\n"),
+          };
+        },
+        progress: () => this.markProgress("model:upstream"), beforeTurn: () => this.emit({ type: "turn_start" }),
         onUsage: usage => this.usage.record(usage),
         // Only the run's own instance has the output-recovery boundary; JiuwenSwarm's sub-agents do not.
         recoversWithheldCalls: !jiuwenSwarmSubagents,
@@ -1123,21 +1139,14 @@ export function jiuwenSwarmSessionKey(options: Pick<NativeAgentOptions, "session
   return `${options.sessionId}--${agentId.replace(/[^A-Za-z0-9_-]+/g, "-")}`;
 }
 
-/**
- * The native loop hides deferred tools (large MCP tool schemas) until the model finds them with
- * `tool_search`. JiuwenSwarm fixes the tool list when the run starts, so nothing can be revealed
- * later: promote every deferred tool now, offer them all, and keep `tool_search` in the list so a
- * model that asks for it (the system prompt tells it to) gets the schemas and the tools stay callable.
- */
-async function offerDeferredTools(
-  registry: ReturnType<typeof createToolRegistry>,
-  tools: Map<string, AgentTool>,
-  signal: AbortSignal,
-): Promise<void> {
-  const deferred = [...registry.deferredNames()];
-  if (!deferred.length) return;
-  await registry.execute({ id: randomUUID(), name: TOOL_SEARCH_NAME, args: { query: `select:${deferred.join(",")}` } } as never, signal);
-  tools.set(TOOL_SEARCH_NAME, { ...TOOL_SEARCH_SPEC, label: "Tool search" } as unknown as AgentTool);
+/** Capabilities that are discovered before their full schemas are sent to the model. */
+function isDeferredWorkspaceTool(name: string): boolean {
+  return /^(?:environment_|timer_|execution_|paper_|get_evolve_|create_evolve_|stop_evolve_|create_idea_|get_idea_|propose_skill_|publish_skill_|configure_specialist_)/.test(name)
+    || name === "task";
+}
+
+function isDeferredNativeTool(name: string): boolean {
+  return /^(?:cron(?:_|$)|heartbeat_|acp_chat$|submit_goal_report$|get_current_goal$|install_skill$|uninstall_skill$)/.test(name);
 }
 
 /** Loopback endpoint the adapter calls to run one of this run's tools. */

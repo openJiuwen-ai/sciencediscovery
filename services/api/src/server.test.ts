@@ -5478,10 +5478,8 @@ test("API runs one observable subagent through task and keeps nested task denied
   assert.ok(subagentToolNames.includes("read_file"), JSON.stringify(subagentToolNames));
   assert.ok(subagentToolNames.includes("tool_search"), JSON.stringify(subagentToolNames));
   if (!onJiuwenSwarm) {
-    // JiuwenSwarm fixes a run's tool list when it starts (nothing can be revealed later), so every deferred
-    // tool, connector MCP tools included, is promoted up front for every run, sub-agents too (see
-    // jiuwenswarm-agent.ts's offerDeferredTools); there is no progressive tool_search disclosure to keep them
-    // behind, unlike the built-in loop, which does not offer a sub-agent its own connector tools by default.
+    // The built-in loop does not offer a sub-agent its own connector tools by default.
+    // JiuwenSwarm additionally routes model inputs through the run's discovery registry.
     assert.equal(subagentToolNames.some((name) => name.startsWith("mcp__")), false);
     assert.equal(subagentToolNames.includes("invoke_connector"), false);
   }

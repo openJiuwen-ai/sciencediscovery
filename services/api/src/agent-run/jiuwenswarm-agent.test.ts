@@ -989,7 +989,7 @@ test("tool details in the run's events are sanitised and bounded like the native
   }
 });
 
-test("deferred tools (custom MCP) are callable at once, and tool_search is offered and answers", async () => {
+test("deferred tools are registered for execution and become callable after tool_search", async () => {
   const bulky = {
     label: "Bulky", name: "mcp__custom-1__bulky", description: "A deferred MCP tool.", deferred: true,
     parameters: Type.Object({ text: Type.String() }),
@@ -1023,7 +1023,7 @@ test("deferred tools (custom MCP) are callable at once, and tool_search is offer
   }
 });
 
-test("a run with no deferred tools is not offered tool_search", async () => {
+test("tool_search is registered before executor-owned tools are discovered", async () => {
   let offered: string[] = [];
   const adapter = await fakeAdapter(async ({ body }, response) => {
     offered = body.tools.map((tool: { name: string }) => tool.name);
@@ -1032,7 +1032,7 @@ test("a run with no deferred tools is not offered tool_search", async () => {
   });
   try {
     await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url })(options()).execute("go");
-    assert.ok(!offered.includes("tool_search"), offered.join(", "));
+    assert.ok(offered.includes("tool_search"), offered.join(", "));
   } finally {
     await adapter.close();
   }
@@ -1518,6 +1518,10 @@ test("a task call that leaves out its prompt is withheld, and only the model's r
       method: "POST", headers: { authorization: `Bearer ${body.model.apiKey}` },
       body: JSON.stringify({ stream: true, messages }),
     }).then((reply) => reply.text()));
+    // Discovery precedes calling the deferred delegation tool; malformed-argument recovery is unchanged.
+    response.write(line({ event: { type: "tool.started", trace: { id: "discover-task", name: "tool_search", args: { query: "select:task" }, status: "running" } } }));
+    await fetch(body.bridge.url, { method: "POST", headers: { authorization: `Bearer ${body.bridge.token}` },
+      body: JSON.stringify({ name: "tool_search", arguments: { query: "select:task" } }) });
     // The first turn: the model calls task without its instructions.
     await ask([{ role: "user", content: "go" }]);
     // The recovery turn: the model re-issues the call with a prompt.
@@ -2685,3 +2689,47 @@ for (const withMcpReadiness of [false, true]) {
     } finally { await adapter.close(); }
   });
 }
+
+test("gateway reveals registered workspace and native tools only after discovery, preserving wire schemas", async () => {
+  const bulky = { name: "mcp__fixture__bulky", label: "Bulky", description: "Large MCP tool", deferred: true,
+    parameters: Type.Object({ text: Type.String() }),
+    execute: async () => ({ content: [{ type: "text" as const, text: "executed" }] }) };
+  const calls: Array<{ names: string[]; prompt: string; schema: unknown }> = [];
+  let blocked: { isError: boolean; text: string } | undefined;
+  const adapter = await fakeAdapter(async ({ body }, response) => {
+    response.writeHead(200);
+    const native = { name: "cron_create_job", description: "Native schedule", parameters: { type: "object", properties: { native_argument: { type: "string" } } } };
+    const tools = [...body.tools.map((t: { name: string; description: string; inputSchema: unknown }) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.inputSchema } })), { type: "function", function: native }];
+    const ask = () => fetch(`${body.model.baseUrl}/chat/completions`, { method: "POST",
+      headers: { authorization: `Bearer ${body.model.apiKey}` }, body: JSON.stringify({ messages: [{ role: "user", content: "hello" }], tools }) }).then(r => r.text());
+    const run = async (id: string, name: string, args: unknown) => {
+      response.write(line({ event: { type: "tool.started", trace: { id, name, args, status: "running" } } }));
+      return fetch(body.bridge.url, { method: "POST", headers: { authorization: `Bearer ${body.bridge.token}` }, body: JSON.stringify({ name, arguments: args }) }).then(r => r.json());
+    };
+    await ask();
+    blocked = await run("blocked", bulky.name, { text: "hi" });
+    await run("search", "tool_search", { query: `select:${bulky.name},cron_create_job,environment_fixture` });
+    await ask();
+    const result = await run("execute", bulky.name, { text: "hi" });
+    assert.equal(result.text, "executed");
+    response.end(line({ done: { finalText: "ok" } }));
+  });
+  try {
+    await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url,
+      modelStreamer: async (_endpoint, prompt, _history, tools) => {
+        calls.push({ names: tools.map(t => t.name), prompt, schema: tools.find(t => t.name === "cron_create_job")?.parameters });
+        return { assistantMessage: { role: "assistant", content: "ok" }, toolCalls: [] };
+      } })(options({ extraTools: [bulky, { ...bulky, name: "environment_fixture", deferred: false }] })).execute("hello");
+    assert.equal(blocked?.isError, true);
+    assert.match(blocked?.text ?? "", /deferred/);
+    assert.equal(calls.length, 2);
+    assert.ok(!calls[0]!.names.includes(bulky.name));
+    assert.ok(!calls[0]!.names.includes("cron_create_job"));
+    assert.ok(!calls[0]!.names.includes("environment_fixture"));
+    assert.match(calls[0]!.prompt, /cron_create_job/);
+    assert.ok(calls[1]!.names.includes(bulky.name));
+    assert.ok(calls[1]!.names.includes("cron_create_job"));
+    assert.ok(calls[1]!.names.includes("environment_fixture"));
+    assert.deepEqual(calls[1]!.schema, { type: "object", properties: { native_argument: { type: "string" } } });
+  } finally { await adapter.close(); }
+});

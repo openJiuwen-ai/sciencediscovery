@@ -247,6 +247,8 @@ export const MODEL_RESPONSE_ID_HEADER = "x-sciencediscovery-response-id";
 /** Run control is independent of optional, best-effort trajectory logging. */
 export interface ModelGatewayLifecycle {
   progress(): void;
+  /** Applied before recording and dispatch; executor registration remains unchanged. */
+  exposeTools?(tools: WireToolSpec[], systemPrompt: string): { tools: WireToolSpec[]; systemPrompt: string };
   /** Original provider usage, before Swarm can replace unreported fields with zero. Task calls only. */
   onUsage?(usage: ModelUsage | undefined): void;
   /** Synchronous admission, before sending a task model request upstream. */
@@ -370,7 +372,8 @@ export async function startModelGateway(
         error instanceof GatewayRejection ? error.code : undefined);
       return;
     }
-    const { history, systemPrompt, tools } = translated;
+    const { history } = translated;
+    const { systemPrompt, tools } = lifecycle?.exposeTools?.(translated.tools, translated.systemPrompt) ?? translated;
     const housekeeping = request.headers["x-sciencediscovery-model-purpose"] === "housekeeping";
     const auxiliary = housekeeping || isSwarmCompaction(body);
     // The legacy default-model route selects the latest active endpoint, not
