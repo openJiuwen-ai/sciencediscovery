@@ -164,7 +164,7 @@ test("a second create after a succeeded search is refused by name when mode is m
   const finished = await evolutionStore.createRun({
     goal: {} as EvolveGoal, id: "run-done", sessionId: session.id,
   });
-  await evolutionStore.patchRun(finished.id, { status: "succeeded" });
+  await evolutionStore.patchRun(finished.id, { status: "succeeded", tokens: 0, usageUnknown: true });
 
   const runtime = platform.evolveRuntimeFactory({ sessionId: session.id, modelId: model.id, emit: async () => {} });
   assert.ok(runtime);
@@ -186,4 +186,11 @@ test("a second create after a succeeded search is refused by name when mode is m
   const started = await runtime.createEvolveRun(proposal);
   assert.equal(started.refusedBecause, undefined);
   assert.equal(started.run?.id, "run-2");
+
+  // get_evolve_run is the agent's only view of a finished search. The marker
+  // has to survive this far too, or the agent reports a lower bound as the
+  // exact total (#1680 review).
+  const summary = await runtime.getEvolveRun(finished.id);
+  assert.equal(summary.tokens, 0);
+  assert.equal(summary.usageUnknown, true);
 });
