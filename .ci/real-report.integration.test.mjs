@@ -103,7 +103,7 @@ test("a real-suite failure invalidates Biomni certification without rewriting it
   applyRealSuiteInvalidation(gate, ["FAIL: TC-E2E-01@linux/amd64/jiuwenswarm"]);
   assert.equal(gate.status, "baseline_candidate", "the gate status now reports a failure its own evidence does not show");
   assert.equal(gate.non_regression_certified, false, "a real failure must still invalidate the certification");
-  assert.deepEqual(gate.problems, ["BIOMNI_NON_REGRESSION_NOT_CERTIFIED: 1 real-suite problem"]);
+  assert.deepEqual(gate.problems, ["BIOMNI_NON_REGRESSION_NOT_CERTIFIED: FAIL: TC-E2E-01@linux/amd64/jiuwenswarm"]);
 
   // A provider fault is not a product regression: nothing about the gate moves.
   const faultOnly = { status: "baseline_candidate", non_regression_certified: true, problems: [] };
@@ -124,6 +124,12 @@ test("the invalidation names the suite once instead of echoing every problem", (
   assert.deepEqual(gate.problems, ["BIOMNI_NON_REGRESSION_NOT_CERTIFIED: 45 real-suite problems"]);
   assert.equal(gate.non_regression_certified, false);
   assert.equal(gate.problems.filter((problem) => problem.includes("SHARD_EVIDENCE_MISSING")).length, 0);
+
+  // The boundary: two problems already lose the name, so the line never embeds
+  // a problem twice and a code in it can never be counted twice.
+  const pair = { status: "failed", non_regression_certified: true, problems: [] };
+  applyRealSuiteInvalidation(pair, ["FAIL: a", "FAIL: b"]);
+  assert.deepEqual(pair.problems, ["BIOMNI_NON_REGRESSION_NOT_CERTIFIED: 2 real-suite problems"]);
 });
 
 test("real CI reconciliation rejects a missing shard and a duplicate result", async () => {

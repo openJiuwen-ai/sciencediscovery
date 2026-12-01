@@ -12,6 +12,7 @@ import { prepareRealE2EResults } from './prepare-real-e2e-results.mjs';
 import { caseExecutionSummary } from './case-execution.mjs';
 import { profiles } from '../test/support/tagged/profiles.mjs';
 import { biomniCase, realShards } from '../test/support/tagged/execution.mjs';
+import { PROVIDER_FAULT } from '../test/support/tagged/provider-fault.mjs';
 import { dataset, l5Tasks, manifestHash, evaluateSuite, projectMetrics, validateMetrics, renderSuite } from './biomni-gate.mjs';
 import { generationTokens, judgeTokens, toolMetrics, settled, selectedProcesses, MEASUREMENT_VERSION } from '../test/benchmarks/biomnibench-da/metrics.mjs';
 const { test } = createTest(import.meta.url, { tags: ['category:ut', 'os:linux', 'arch:amd64', 'arch:arm64'] });
@@ -266,6 +267,70 @@ test('matrix, score packaging and suite accounting preserve all metrics and reje
   rmSync(extraRetryPath);
   rmSync(retryPath);
   assertMissingOrDuplicate(); // Do not fall back to the failed first attempt.
+});
+
+// #1695: the contract belongs to the CLI, not to the helper, so this drives
+// `.ci/real-report.mjs` on a plan whose 45 Biomni cases all pass while one
+// ordinary L3 case fails — the situation that was reported as a `failed` gate.
+test('a failing non-Biomni case withdraws the certification without rewriting the gate status', t => {
+  const root = mkdtempSync(join(tmpdir(), 'biomni-gate-product-failure-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const basic = { id: 'playwright:test/journey-basic-real-api.spec.ts::Journey%20basic',
+    source: 'test/journey-basic-real-api.spec.ts', sourceHash: 'b'.repeat(64), runner: 'playwright',
+    tags: ['category:e2e','tier:l3','os:linux','arch:amd64','fixture:standard','isolation:fresh'] };
+  // The release selector is L5-only, so this plan names no selector: it carries
+  // the 45 Biomni cases plus one ordinary L3 case, which is the whole point.
+  const mixed = { ...createPlan([...catalog, basic], { revision: 'candidate', profile: 'release',
+    selector: '', targets: [{ os: 'linux', arch: 'amd64' }],
+    execution: { backend: 'jiuwenswarm', model: 'generator', judge: 'judge' } }), evaluatorRevision: 'evaluator' };
+  const parent = subplan(mixed, mixed.entries);
+  const parentPath = join(root, 'plan.json');
+  writeFileSync(parentPath, JSON.stringify(parent));
+  const docs = documents(), workers = new Map();
+  for (const shard of realShards(parent)) {
+    const worker = subplan(parent, parent.entries.filter(entry => shard.keys.includes(entry.key)));
+    const directory = join(root, `real-e2e-results-${shard.name}`, 'e2e-real');
+    mkdirSync(join(directory, 'tagged'), { recursive: true });
+    writeFileSync(join(directory, 'tagged/plan.json'), JSON.stringify(worker));
+    workers.set(shard.name, worker);
+    const failing = shard.name === 'basic';
+    const results = worker.entries.map(entry => ({ key: entry.key, outcome: failing ? 'FAIL' : 'PASS',
+      actualTarget: entry.target, actualBackend: entry.backend }));
+    writeFileSync(join(directory, 'tagged/summary.json'), JSON.stringify(verifyResults(worker, results)));
+    if (!failing) writeFileSync(join(directory, 'benchmark-metrics.json'),
+      JSON.stringify(projectMetrics(docs.find(doc => doc.key === worker.entries[0].key))));
+  }
+  const report = fileURLToPath(new URL('./real-report.mjs', import.meta.url));
+  const policyPath = join(root, 'candidate-policy.json');
+  writeFileSync(policyPath, JSON.stringify(policy));
+  const run = () => spawnSync(process.execPath, [report, parentPath, root, policyPath], { cwd: root, encoding: 'utf8' });
+  const verdict = () => JSON.parse(readFileSync(join(root, 'verdict.json'), 'utf8'));
+  const certification = gate => gate.problems.filter(problem => problem.startsWith('BIOMNI_NON_REGRESSION_NOT_CERTIFIED: '));
+
+  const failedRun = run();
+  assert.equal(failedRun.status, 1, failedRun.stdout + failedRun.stderr);
+  const productFailure = verdict();
+  const failedEntry = workers.get('basic').entries[0];
+  assert.equal(productFailure.status, 'FAIL');
+  assert.equal(productFailure.biomni.status, 'baseline_candidate', 'another suite rewrote the Biomni gate status');
+  assert.equal(productFailure.biomni.measured, 45);
+  assert.equal(productFailure.biomni.non_regression_certified, false);
+  assert.deepEqual(certification(productFailure), [`BIOMNI_NON_REGRESSION_NOT_CERTIFIED: FAIL: ${failedEntry.key}`]);
+  assert.equal(new Set(productFailure.problems).size, productFailure.problems.length);
+
+  // The same plan with a gateway fault instead: only the certification line goes.
+  const basicWorker = workers.get('basic');
+  writeFileSync(join(root, 'real-e2e-results-basic', 'e2e-real', 'tagged', 'summary.json'), JSON.stringify(verifyResults(
+    basicWorker, basicWorker.entries.map(entry => ({ key: entry.key, outcome: PROVIDER_FAULT,
+      actualTarget: entry.target, actualBackend: entry.backend })))));
+  const faultRun = run();
+  assert.equal(faultRun.status, 1, faultRun.stdout + faultRun.stderr);
+  const fault = verdict();
+  assert.equal(fault.status, 'PROVIDER_FAULT');
+  assert.deepEqual(certification(fault), []);
+  // The Biomni block in the verdict is exactly the gate's own report, so a fault
+  // must leave it byte-identical: only the suite's product failure moves it.
+  assert.deepEqual(fault.biomni, productFailure.biomni);
 });
 
 // The frozen execution target must agree with the measured host architecture.
