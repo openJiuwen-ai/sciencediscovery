@@ -59,7 +59,6 @@ import { readEvolveDirection } from "@sciencediscovery/schema";
 import { isEvolveCommand, evolveCommandApprovesUnisolated } from "@sciencediscovery/evolve";
 import type { EvolveRuntimeFactory } from "../runs/index.js";
 import { ensureConnectorContinuation, publishApprovalModeChange, recoverSessionRuns, scheduleSessionRuns } from "../runs/index.js";
-import { seedSampleSession } from "../sample-session/index.js";
 import type { SkillLibraryCatalog } from "../skill-library-catalog.js";
 import { SkillCatalog } from "@sciencediscovery/specialist";
 import { SessionStore } from "../store.js";
@@ -704,18 +703,18 @@ export async function initializePlatformServices(
   // data dir has no secrets rows; the memoized key resolution only exists to
   // guard settings-mutation bodies that MIGHT write ciphertext), so it does
   // not need the key before it starts; the first secret-surface touch
-  // (http guard / write path / ready+10s prewarm) still resolves it. The
-  // seed's store calls are serialized on the same settingsMutationQueue as
-  // any user write, and a mid-seed failure rolls the Project back so the
-  // next start retries — both semantics unchanged. What changes: a user who
-  // opens the app the second the health check turns green sees the sample
-  // appear a few seconds later instead of paying the DPAPI spawn on every
-  // first-install boot before the first byte of UI.
-  if (config.sampleSession) {
-    void seedSampleSession(store).catch((error: unknown) => {
-      apiLog.warn("sample_session_failed", { reason: shortErrorMessage(error) });
-    });
-  }
+  // (http guard / write path / ready+10s prewarm) still resolves it.
+  // [W37-②] Moved off the boot window entirely: E1's three-arm attribution
+  // (lab, r19 tree) measured that even fire-and-forget the seed still
+  // competed inside the boot window — arm B (mcp off, seed on) kept a 4.27s
+  // hole exactly matching the seed's DPAPI chain (durationMs=4614), while
+  // arm C (seed off) collapsed initialize_platform_services to 104ms. The
+  // seed now waits for `ready` plus a settle delay in http/index.ts
+  // ([W37-②] ready.then hook), so first-install boots no longer share their
+  // IO window with either the DPAPI spawn or the seed's store writes. The
+  // seed's store calls remain serialized on the settingsMutationQueue, and
+  // a mid-seed failure still rolls the Project back so the next start
+  // retries — both semantics unchanged.
   store.shellExecutions.describeRunnerConnections((runnerId) =>
     runnerId === "local" ? "local" : remoteCompute.runnerStatus(runnerId).state);
   // Wire after load: shell execution storage exists only once the session store
@@ -751,10 +750,15 @@ export async function initializePlatformServices(
   // first-chat warmup and the UI's tool listing both arrive seconds later,
   // after this background refresh has settled. Failure semantics are
   // unchanged — the same warn lines fire, the stack keeps booting.
-  void mcpCatalog.refresh().catch((error) => {
-    apiLog.warn("mcp_catalog_startup_failed", { errorMessage: shortErrorMessage(error) });
-    console.warn("MCP catalog was unavailable during API startup:", error);
-  });
+  // [W37-②] Moved off the boot window entirely: E1's three-arm attribution
+  // (lab, r19 tree) measured that the void refresh still spawned three
+  // sd-services.exe children INSIDE initialize_platform_services' IO window
+  // — on the 19th package's first launch they cold-started (Defender's first
+  // scan of each DLL) while artifact_recovery queued 6.0s behind them (arm A:
+  // initialize_platform_services 10795ms; arm B with the spawn neutered:
+  // 4546ms; arm C: 104ms). The refresh now waits for `ready` in http/index.ts
+  // ([W37-②] ready.then hook), so the spawn leaves the boot window without
+  // changing any failure semantics.
   store.shellExecutions.configureRecovery({
     runner: (execution) => {
       try {
