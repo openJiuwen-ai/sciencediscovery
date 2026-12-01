@@ -1235,12 +1235,14 @@ jobs:
       # read them, and CSC_IDENTITY_AUTO_DISCOVERY=false keeps the job
       # from ever picking up a stray runner identity: SD_MAC_SIGN=1
       # dies loudly on a missing SD_MAC_IDENTITY instead of silently
-      # signing as someone else. The p12 travels base64-encoded and is
-      # materialized to a file below; build-mac.sh imports it into a
-      # temporary keychain (trap-EXIT deleted, never persisted) and
-      # notarizes via the p8 API key.
+      # signing as someone else. The p12 and p8 travel base64-encoded and
+      # are materialized to runner temp files below (job-level env cannot
+      # reference the runner context, so their paths are exported via
+      # GITHUB_ENV there); build-mac.sh imports the p12 into a temporary
+      # keychain (trap-EXIT deleted, never persisted) and notarizes via
+      # the p8 API key.
       SD_MAC_IDENTITY: ${{ needs.policy.outputs.macos_signed == 'true' && secrets.SD_MAC_IDENTITY || '' }}
-      SD_MAC_P8: ${{ needs.policy.outputs.macos_signed == 'true' && format('{0}/sd-notary.p8', runner.temp) || '' }}
+      SD_MAC_P12_PASS: ${{ needs.policy.outputs.macos_signed == 'true' && secrets.SD_MAC_P12_PASS || '' }}
       SD_MAC_KEY_ID: ${{ needs.policy.outputs.macos_signed == 'true' && secrets.SD_MAC_KEY_ID || '' }}
       SD_MAC_ISSUER_ID: ${{ needs.policy.outputs.macos_signed == 'true' && secrets.SD_MAC_ISSUER_ID || '' }}
       # Compiled into apps/web and apps/desktop by the root `pnpm build`.
@@ -1290,6 +1292,7 @@ jobs:
           # The temporary keychain lives in the build step (build-mac.sh owns
           # create/import/partition/delete via trap EXIT); pass the material.
           echo "SD_MAC_P12=$RUNNER_TEMP/sd-developer-id.p12" >> "$GITHUB_ENV"
+          echo "SD_MAC_P8=$RUNNER_TEMP/sd-notary.p8" >> "$GITHUB_ENV"
 
       - name: Prepare inputs, build and verify the macOS installer
         # Same entry point as local builds. Provision + packaging in one
