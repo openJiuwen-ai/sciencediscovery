@@ -1816,7 +1816,16 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
         // It does mean the copy is not whole, which is the one thing the filter
         // used to lose — the receipt and the Session said "complete" instead (#1532).
         // The copy stays continuable, and every consumer is told it is degraded.
-        const missingImmutableEvidence = imported.receipt.omissions.filter(isFatalRestoreOmission);
+        // Which spellings count as lost immutable evidence here: the two the
+        // exporter writes (`cas:…:unavailable source object`,
+        // `version:…:unavailable source object`) and the one this importer writes
+        // when the package was silent about the object (`version:…:missing
+        // object`, pushed above). `isFatalRestoreOmission` stays deliberately
+        // narrower — a declared loss must not fail the copy — so this set does not
+        // reuse it, and both spellings are named the same way (#1532 review).
+        const isImmutableEvidenceLoss = (item: string) =>
+          /^(cas|version):.*:(unavailable source object|missing object)$/.test(item);
+        const missingImmutableEvidence = omissions.filter(isImmutableEvidenceLoss);
         const continuationDowngraded = missingImmutableEvidence.length > 0;
         let frozenBytes: Uint8Array | undefined = pkg.bytes;
         let frozenFile: string | undefined = pkg.packageFile;
