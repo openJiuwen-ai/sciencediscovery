@@ -2734,12 +2734,13 @@ export const ZH = {
       end: (intervalMs: number, round: number, total: number) =>
         `正在结束：在途模型调用将在 ${intervalMs} 毫秒内被放弃（已发出的请求仍可能计费）· 第 ${round}/${total} 轮。`,
     },
-    phase: {
-      preflight_research: "准备研究",
-      building_tree: "构建假设树",
-      executing_leaf: "执行叶子",
-      aggregating_score: "汇总评分",
-      propagating_insight: "传播洞见",
+    role: {
+      ideate: "构思方向与改进",
+      select_directions: "选择研究方向",
+      design: "设计候选",
+      aggregate: "聚合评估",
+      propagate: "汇总研究发现",
+      complete: "已完成",
     },
     round: (round: number) => `第 ${round} 轮`,
     batch: (done: number, total: number) => `本轮 ${done}/${total}`,

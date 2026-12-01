@@ -29,6 +29,7 @@ import type { IdeaResearchState, IdeaResearchSummary } from "@sciencediscovery/s
 import { TITLE_COLUMNS, truncateColumns } from "../../text/columns.js";
 import { TEXT } from "../../text.js";
 import { EvolveTreeGlyph } from "../evolve/glyphs.js";
+import { ideaResearchPhaseLabel } from "./IdeaResearchLabels.js";
 
 const t = TEXT.ideaTree;
 
@@ -41,11 +42,8 @@ export function ideaCardTitle(objective: string): string {
   return truncateColumns(line, TITLE_COLUMNS);
 }
 
-/** The engine's phase names are a closed set; an unknown one is shown verbatim. */
-export function ideaPhaseLabel(phase: string): string {
-  return (t.phase as Record<string, string | undefined>)[phase] ?? phase;
-}
-
+/** The research's lifecycle status, in the active language; an unknown value
+ *  renders as itself. */
 export function ideaStatusLabel(status: IdeaResearchState["status"]): string {
   return (t.status as Record<string, string | undefined>)[status] ?? status;
 }
@@ -129,7 +127,7 @@ export function IdeaResearchCard({ onOpen, view }: { onOpen: (researchId: string
       <span className="evolve-run-text">
         <span className="evolve-run-title">{ideaCardTitle(research.objective)}</span>
         <span className="evolve-run-meta">
-          <span>{ideaPhaseLabel(research.phase)}</span>
+          <span>{ideaResearchPhaseLabel(research, research.phase)}</span>
           <span>{t.round(research.round)}</span>
           {batchTotal > 0 ? <span>{t.batch(research.batchCompleted, batchTotal)}</span> : null}
           <span>{research.usageKnown ? t.tokens(research.tokens) : t.tokensUnknown}</span>
