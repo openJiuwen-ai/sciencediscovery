@@ -2595,6 +2595,9 @@ export const EN: Text = {
       generations: "Generations",
       algorithm: "Algorithm",
       tokens: "Token",
+      /* The provider never reported what a call cost. "Unknown" is the value;
+         showing 0 here would claim the run spent nothing. */
+      tokensUnknown: "Not reported",
       chartTitle: "Live search results",
       treeTitle: "Search tree",
       nodeList: "Nodes",

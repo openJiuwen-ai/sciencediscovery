@@ -199,6 +199,10 @@ export function EvolveDetail({ client, onError, onRunChanged, run }: EvolveDetai
   const failureDetail = run.status === "failed" ? run.failure?.message ?? run.error : undefined;
   const truncated = title !== run.goal.statement.trim();
   const algorithm = view.algorithm ?? run.algorithm;
+  // The event log is the authority while it is being replayed; the record is
+  // the fallback for a log that has no cost event at all. Either says unknown
+  // explicitly; an old record with no marker stays a reported number.
+  const usageUnknown = view.usageUnknown || run.usageUnknown === true;
   const valid = view.candidates.filter((candidate) => candidate.valid).length;
   const total = view.candidates.length;
   const selected = selectedIndex === undefined
@@ -310,7 +314,9 @@ export function EvolveDetail({ client, onError, onRunChanged, run }: EvolveDetai
         </div>
         <div className="evolve-overview-cell">
           <span className="evolve-overview-label">{TEXT.evolve.detail.tokens}</span>
-          <span className="evolve-overview-value">{view.tokens}</span>
+          <span className="evolve-overview-value">
+            {usageUnknown ? TEXT.evolve.detail.tokensUnknown : view.tokens}
+          </span>
         </div>
       </section>
 
@@ -342,7 +348,8 @@ export function EvolveDetail({ client, onError, onRunChanged, run }: EvolveDetai
         <div className="evolve-budget">
           <BudgetRow
             label={TEXT.evolve.budget.tokens}
-            text={`${group(view.tokens)} / ${group(budget.maxTokens)}`}
+            text={`${usageUnknown ? TEXT.evolve.detail.tokensUnknown : group(view.tokens)} / ${group(budget.maxTokens)}`}
+            unknown={usageUnknown}
             value={view.tokens}
             limit={budget.maxTokens}
           />
@@ -380,15 +387,18 @@ export function EvolveDetail({ client, onError, onRunChanged, run }: EvolveDetai
   </div>;
 }
 
-function BudgetRow({ label, limit, text, value }: {
+function BudgetRow({ label, limit, text, unknown = false, value }: {
   label: string;
   limit: number;
   text: string;
+  /** The quantity has no known value: draw an indeterminate track rather than
+   *  an empty one, which would read as "0 used". */
+  unknown?: boolean;
   value: number;
 }) {
-  const ratio = limit > 0 ? Math.min(1, Math.max(0, value / limit)) : 0;
-  const over = limit > 0 && value > limit;
-  return <div className="evolve-budget-row">
+  const ratio = limit > 0 && !unknown ? Math.min(1, Math.max(0, value / limit)) : 0;
+  const over = !unknown && limit > 0 && value > limit;
+  return <div className={`evolve-budget-row${unknown ? " is-unknown" : ""}`}>
     <div className="evolve-budget-head">
       <span>{label}</span>
       <span className={over ? "is-over" : undefined}>{text}</span>
@@ -397,12 +407,14 @@ function BudgetRow({ label, limit, text, value }: {
       aria-label={label}
       aria-valuemax={100}
       aria-valuemin={0}
-      aria-valuenow={Math.round(ratio * 100)}
+      {...(unknown ? {} : { "aria-valuenow": Math.round(ratio * 100) })}
       aria-valuetext={text}
-      className={`evolve-budget-track${over ? " is-over" : ""}`}
+      className={`evolve-budget-track${unknown ? " is-unknown" : ""}${over ? " is-over" : ""}`}
       role="progressbar"
     >
-      <div className="evolve-budget-fill" style={{ width: `${Math.round(ratio * 100)}%` }} />
+      {unknown
+        ? null
+        : <div className="evolve-budget-fill" style={{ width: `${Math.round(ratio * 100)}%` }} />}
     </div>
   </div>;
 }

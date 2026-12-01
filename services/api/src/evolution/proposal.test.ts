@@ -695,6 +695,27 @@ test("the summary quotes the split the search never saw", async () => {
   assert.equal(summary.bestTestScore, 0.58);
 });
 
+test("an incomplete token total stays incomplete in the agent's summary", () => {
+  // The run record is the only producer that knows a call went unreported.
+  // Dropping the marker here handed the agent `tokens: 0` as an exact spend,
+  // which is the same claim the desktop panel used to make (#1680 review).
+  const unknown = summariseRun(
+    { candidates: 6, id: "r", status: "failed", tokens: 0, usageUnknown: true },
+    [],
+  );
+  assert.equal(unknown.tokens, 0);
+  assert.equal(unknown.usageUnknown, true, "a lower bound is not an exact zero");
+
+  // The control: a run whose calls all reported zero spends nothing, and its
+  // summary must not acquire an "unknown" marker on the way out.
+  const known = summariseRun(
+    { candidates: 6, id: "r", status: "succeeded", tokens: 0 },
+    [],
+  );
+  assert.equal(known.tokens, 0);
+  assert.equal(known.usageUnknown, undefined);
+});
+
 
 
 test("a workspace-absolute path is accepted, because that is what the agent saw", async () => {
