@@ -105,8 +105,16 @@ mac:
   # 0 true Mach-O harmed (.so 259 / .dylib 23 / bin/python 2 untouched).
   # Skipped files stay in the bundle under the CodeResources seal
   # (same notarization/Gatekeeper story as .pyc above).
+  # W23b (2026-12-01, releases/v0.4.0 build): same isbinaryfile
+  # misjudgement, next cohort — large UTF-8 .py sources (emoji-laden
+  # docstrings, e.g. transformers modeling_*.py) are walked into the
+  # per-file codesign --timestamp loop and trip Apple's TSA rate limit
+  # ("The timestamp service is not available"). Pure-text sources never
+  # need a per-file signature — CodeResources seals them. 0 Mach-O
+  # harmed (same story as .pyc).
   signIgnore:
     - \.pyc$
+    - \.py$
     - zoneinfo/
     - /tests?/data/
     - /cmap/
