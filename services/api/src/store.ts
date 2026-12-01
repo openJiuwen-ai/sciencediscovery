@@ -8548,3 +8548,5 @@ export class SessionStore {
     );
   }
 }
+
+// #1660: the same-bytes guard and the continued version's parent land here; see the PR body for the two halves.
