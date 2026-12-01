@@ -1533,7 +1533,12 @@ export async function executeShell(
   if (executorSandboxKind(config) === "none") {
     // [windows-desktop] Provider A runs the agent's shell code through
     // m2-bash inside the managed conda environment (see executeEnvironmentShell).
-    return await executeEnvironmentShell(config, request, signal, envProfile, gateways, runtime, onOutput, environmentStore);
+    // POSIX/darwin Provider A has no managed shell contract: it uses the host
+    // /bin/bash, exactly as the Seatbelt path does, and only borrows a managed
+    // environment's activation paths so its interpreter resolves.
+    return await (process.platform === "win32"
+      ? executeEnvironmentShell(config, request, signal, envProfile, gateways, runtime, onOutput, environmentStore)
+      : executeHostShell(config, request, signal, envProfile, gateways, runtime, onOutput));
   }
 
   const maxWorkspaceBytes = resolveQuotaBytes(request.maxWorkspaceBytes, config.maxWorkspaceBytes, "maxWorkspaceBytes");
@@ -1666,7 +1671,10 @@ export async function directExecutionWorkspace(config: Pick<ExecutorConfig, "dat
   const workspaceRoot = await validatedWorkspace(config.dataDir, root);
   if (isAbsolute(cwdValue)) throw new Error("Direct cwd must be workspace-relative");
   const directory = await realpath(resolve(workspaceRoot, cwdValue));
-  const cwd = relative(workspaceRoot, directory);
+  // "." is the one canonical form of the workspace root. An empty string is the
+  // same directory, and rendering it as "." on the approval card while
+  // authorizing "" made the displayed value unsubmittable (#1696).
+  const cwd = relative(workspaceRoot, directory) || ".";
   if (cwd === ".." || cwd.startsWith(`..${sep}`) || isAbsolute(cwd) || !(await stat(directory)).isDirectory()) {
     throw new Error("Direct cwd must be inside the approved workspace");
   }
@@ -1684,7 +1692,8 @@ export async function executeDirectShell(
   const authorization = request.directAuthorization;
   if (!capability.available || !authorization?.authorizationId || !authorization.runId
     || authorization.target !== capability.target || authorization.account !== capability.account
-    || authorization.agentId !== request.agentId || (request.cwd ?? "") !== authorization.cwd || request.runnerWorkspaceKey !== authorization.runnerWorkspaceKey
+    // An absent request cwd means the workspace root, whose canonical form is ".".
+    || authorization.agentId !== request.agentId || (request.cwd ?? ".") !== authorization.cwd || request.runnerWorkspaceKey !== authorization.runnerWorkspaceKey
     || request.environmentId || request.kernelMode === "persistent") {
     throw new Error("Direct execution requires current target/account authorization and an ephemeral shell");
   }
@@ -1758,7 +1767,71 @@ async function executeEnvironmentShell(
       + `(expected at ${shellPath}). Recreate or update the starter environment to add it.`,
     );
   }
+  return await runDirectShell(config, request, signal, envProfile, gateways, onOutput, {
+    environmentRevisionId: resolved.revision.id,
+    executable: shellPath,
+    pathEnv: [
+      ...condaActivationPaths(resolved.prefixPath),
+      process.env.PATH ?? "",
+    ].filter(Boolean).join(delimiter),
+  });
+}
 
+/**
+ * POSIX/darwin Provider A（直跑）的 shell 路径。宿主有 /bin/bash，与 Seatbelt
+ * 分支用的是同一契约（`--noprofile --norc -euo pipefail -s` 从 stdin 进入），
+ * 只是没有命名空间隔离。受管环境不参与选择 shell：它只在存在时把 conda 的
+ * 激活目录放到 PATH 前部，让 `python` 解析到受管解释器（executePython 直跑
+ * 分支的同样约定）。因此这里不再要求受管环境内包含 m2-bash。
+ */
+async function executeHostShell(
+  config: ExecutorConfig,
+  request: ShellExecutionRequest,
+  signal: AbortSignal | undefined,
+  envProfile: SessionEnvProfile | undefined,
+  gateways: EgressGatewayRegistry | undefined,
+  runtime: import("./environment-store.js").EnvironmentRuntime | undefined,
+  onOutput: ((stream: "stdout" | "stderr", chunk: Buffer) => void) | undefined,
+): Promise<ShellExecutionResult> {
+  const executable = "/bin/bash";
+  try {
+    await access(executable, constants.X_OK);
+  } catch {
+    throw new Error(
+      `Shell execution on the direct-execution provider requires an executable ${executable} on this host`,
+    );
+  }
+  return await runDirectShell(config, request, signal, envProfile, gateways, onOutput, {
+    environmentRevisionId: runtime?.revision.id ?? SYSTEM_SHELL_ENVIRONMENT_REVISION_ID,
+    executable,
+    pathEnv: [
+      ...(runtime ? condaActivationPaths(runtime.prefixPath) : []),
+      process.env.PATH ?? "",
+    ].filter(Boolean).join(delimiter),
+  });
+}
+
+/** What a direct (unsandboxed) Shell run launches, and what provenance it reports. */
+interface DirectShellSource {
+  environmentRevisionId: string;
+  executable: string;
+  pathEnv: string;
+}
+
+/**
+ * One unsandboxed Shell run. Windows and POSIX differ only in the executable,
+ * PATH and environment revision, so the launch contract, egress handling,
+ * cwd resolution, quotas and result shape stay in one place.
+ */
+async function runDirectShell(
+  config: ExecutorConfig,
+  request: ShellExecutionRequest,
+  signal: AbortSignal | undefined,
+  envProfile: SessionEnvProfile | undefined,
+  gateways: EgressGatewayRegistry | undefined,
+  onOutput: ((stream: "stdout" | "stderr", chunk: Buffer) => void) | undefined,
+  source: DirectShellSource,
+): Promise<ShellExecutionResult> {
   const maxWorkspaceBytes = resolveQuotaBytes(request.maxWorkspaceBytes, config.maxWorkspaceBytes, "maxWorkspaceBytes");
   const maxOutputBytes = resolveQuotaBytes(request.maxOutputBytes, config.maxOutputBytes, "maxOutputBytes");
   const workspaceRoot = await validatedWorkspace(config.dataDir, request.workspaceRoot, config.extraWorkspaceRoots);
@@ -1782,12 +1855,9 @@ async function executeEnvironmentShell(
     chdir,
     egress,
     envProfile,
-    executable: shellPath,
+    executable: source.executable,
     language: "shell",
-    pathEnv: [
-      ...condaActivationPaths(resolved.prefixPath),
-      process.env.PATH ?? "",
-    ].filter(Boolean).join(delimiter),
+    pathEnv: source.pathEnv,
     workspaceRoot,
   });
   const processResult = await runSandboxed(
@@ -1818,7 +1888,7 @@ async function executeEnvironmentShell(
     ...(diagnostic ? { diagnostic } : {}),
     cgroupMode: RESOURCE_LIMIT_MODE,
     createdFiles,
-    environmentRevisionId: resolved.revision.id,
+    environmentRevisionId: source.environmentRevisionId,
     environmentVariables: launch.env,
     executionId: request.executionId,
     finishedAt: new Date().toISOString(),

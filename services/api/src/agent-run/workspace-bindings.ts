@@ -400,6 +400,17 @@ export function createWorkspaceExecutionBindings(
   };
   // Per-binding tickets cannot be inherited by a child or a later Agent run.
   const directTickets = new Map<string, { command: string; cwd: string; target: string; account: string; workspaceRoot: string; runnerId: string; runnerWorkspaceKey?: string; grantId?: string }>();
+  // An approval dispatches once, so a consumed id must not be reported as one
+  // that never existed. Keep a bounded record of this run's consumed ids.
+  const consumedDirectTickets = new Set<string>();
+  const noteConsumedDirectTicket = (authorizationId: string) => {
+    consumedDirectTickets.add(authorizationId);
+    while (consumedDirectTickets.size > 256) {
+      const oldest = consumedDirectTickets.values().next().value;
+      if (oldest === undefined) break;
+      consumedDirectTickets.delete(oldest);
+    }
+  };
   const directScope = async (runnerId: string, cwdValue: string, signal?: AbortSignal) => {
     signal?.throwIfAborted();
     const target = resolveExecutionTarget(runnerId);
@@ -419,7 +430,10 @@ export function createWorkspaceExecutionBindings(
     // Re-resolve after network I/O: removal from the Session must revoke access.
     resolveExecutionTarget(runnerId);
     signal?.throwIfAborted();
-    return { cwd: capability.cwd, workspaceRoot: capability.workspaceRoot, target: capability.target, account: capability.account,
+    // The workspace root has one canonical form everywhere the approval is shown
+    // or stored. A Runner that still reports "" is normalized here so the card,
+    // the description and the ticket can never carry different roots (#1696).
+    return { cwd: capability.cwd || ".", workspaceRoot: capability.workspaceRoot, target: capability.target, account: capability.account,
       runnerId, ...(target.runnerWorkspaceKey ? { runnerWorkspaceKey: target.runnerWorkspaceKey } : {}) };
   };
   const common: ExecutionBindings = {
@@ -436,7 +450,7 @@ export function createWorkspaceExecutionBindings(
           run: options.executionId, agent: options.agentId, session: options.sessionId, command: input.command })).digest("hex");
         const authorization = await options.permission.requirePrivilege({ action: "direct_code", executionId: options.executionId,
           toolCallId, resource, signal,
-          summary: `DIRECT HOST EXECUTION: Runner ${scope.runnerId}, ${scope.target}, account ${scope.account}, workspace ${scope.workspaceRoot}, cwd ${scope.cwd || "."}. No sandbox filesystem, process or network isolation; host credentials may be accessible. Host effects cannot all be tracked or rolled back. Matching consent covers only this exact command and scope during this Agent run, with no fixed TTL. Approval does not execute. Command:\n${input.command}`,
+          summary: `DIRECT HOST EXECUTION: Runner ${scope.runnerId}, ${scope.target}, account ${scope.account}, workspace ${scope.workspaceRoot}, cwd ${scope.cwd}. No sandbox filesystem, process or network isolation; host credentials may be accessible. Host effects cannot all be tracked or rolled back. Matching consent covers only this exact command and scope during this Agent run, with no fixed TTL. Approval does not execute. Command:\n${input.command}`,
           description: {
             account: scope.account, command: input.command, cwd: scope.cwd, kind: "direct-host",
             runnerId: scope.runnerId, target: scope.target, workspaceRoot: scope.workspaceRoot, ...permissionScope(),
@@ -453,11 +467,24 @@ export function createWorkspaceExecutionBindings(
       start: async (input, signal, toolCallId) => {
         signal?.throwIfAborted();
         const ticket = directTickets.get(input.authorizationId);
-        if (!ticket || ticket.command !== input.command || ticket.cwd !== input.cwd || ticket.target !== input.target || ticket.account !== input.account) {
-          throw new Error("Missing, consumed or mismatched direct execution authorization");
+        // The three ways a submission can fail here need different next actions,
+        // so they are reported apart and a mismatch names the value to submit.
+        if (!ticket) {
+          throw new Error(consumedDirectTickets.has(input.authorizationId)
+            ? "Direct execution authorization was already consumed: one approval dispatches once. Request new consent for this command and scope"
+            : "Missing direct execution authorization: request consent for this command and scope, then submit the approved values");
+        }
+        const differences = (["command", "cwd", "target", "account"] as const)
+          .filter((field) => ticket[field] !== input[field])
+          .map((field) => field === "command"
+            ? "command (the submitted command is not the approved one)"
+            : `${field} (approved ${JSON.stringify(ticket[field])}, submitted ${JSON.stringify(input[field])}; submit the approved value)`);
+        if (differences.length) {
+          throw new Error(`Direct execution authorization mismatched: ${differences.join("; ")}`);
         }
         // Consume before the first await: simultaneous calls cannot both dispatch.
         directTickets.delete(input.authorizationId);
+        noteConsumedDirectTicket(input.authorizationId);
         const scope = await directScope(ticket.runnerId, input.cwd, signal);
         if (scope.runnerWorkspaceKey !== ticket.runnerWorkspaceKey || scope.cwd !== ticket.cwd || scope.workspaceRoot !== ticket.workspaceRoot || scope.target !== ticket.target || scope.account !== ticket.account) throw new Error("Direct target/account/workspace changed");
         if (ticket.grantId && options.store.getPermissionGrant(ticket.grantId)?.state !== "active") throw new Error("Direct execution grant was revoked");

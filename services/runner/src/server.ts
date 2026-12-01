@@ -25,7 +25,7 @@ import { RunnerSkillPackages } from "./skill-packages.js";
 import { createOperationalLogger, shortErrorMessage } from "@sciencediscovery/operational-logging";
 // [windows-desktop] Owner-only (0600) semantics go through the platform facade (win32: icacls). See #477.
 import { restrictToOwner } from "./platform/index.js";
-import { RunnerReadiness } from "./readiness.js";
+import { RunnerReadiness, hostShellCapability } from "./readiness.js";
 
 import type {
   ApiError,
@@ -1193,8 +1193,14 @@ export async function startRunnerServer(config = loadRunnerConfig()): Promise<Se
   const readiness = new RunnerReadiness(
     sandbox,
     sandbox === "seatbelt" ? config.seatbeltPath ?? "/usr/bin/sandbox-exec" : config.bwrapPath,
-    // The managed Bash/package contract is provisioned only on Windows.
-    sandbox === "none" && process.platform === "win32" ? () => environmentStore.shellCapability() : undefined,
+    // The direct-execution provider still needs a Shell to run run_shell, and
+    // which one differs by host: Windows manages m2-bash in its starter
+    // environment, POSIX/darwin run the host's /bin/bash (executor's
+    // executeHostShell). Probing it keeps a dead Shell from being advertised as
+    // ready and then failing after dispatch (#1696).
+    sandbox === "none"
+      ? process.platform === "win32" ? () => environmentStore.shellCapability() : hostShellCapability
+      : undefined,
   );
   const capability = await readiness.get();
   if (!capability.ready) logger.warn("execution_unavailable", { ...capability });
