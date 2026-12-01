@@ -507,9 +507,10 @@
   letter-spacing: .02em;
 }
 
-/* What one turn produced (#1252). The strip sits after the assistant row, so it
-   is indented by the avatar column and its gap (32px + 12px) to start where the
-   answer's text starts.
+/* What one turn produced (#1252). The strip sits after the assistant row, and
+   an assistant answer starts at the column's left edge (`.message.assistant` is
+   `display: block`), so the strip must start there too — it carried a 44px
+   indent from the old avatar grid, which no longer exists (#1705).
 
    Cards, two to a line, not full-width rows: a row per file reads as a table of
    contents and pushes the next answer down the page. The `min(100%, 320px)`
@@ -518,14 +519,20 @@
    On a narrow window the same rule collapses to one column instead of squeezing
    a name down to two characters. */
 .turn-artifacts {
-  margin: -6px 0 18px 44px;
+  /* The -6px top margin is the rhythm the strip already had against its own
+   * answer (44px of flex gap minus 6); only the 44px left indent was wrong. */
+  margin: -6px 0 18px;
   min-width: 0;
 }
 .turn-artifacts-title {
   margin: 0 0 8px;
+  /* The reading size of the answer it belongs to (`.message .text`), so the
+     label and the prose share a type scale; the weight and the muted colour
+     are what keep it a label rather than a paragraph. */
   color: var(--muted);
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 600;
+  line-height: 1.65;
 }
 .turn-artifacts-list {
   display: grid;

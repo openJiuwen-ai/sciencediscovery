@@ -15,6 +15,7 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 // The test runner compiles JSX with the classic runtime, so React has to be in
 // scope even though the app itself uses the automatic one.
 import React from "react";
@@ -889,4 +890,29 @@ test("the queued turn's own persisted row still hides its leading row", () => {
     run: queuedAdopted,
   });
   assert.equal(markup.match(/NEW-SENTENCE/gu)?.length, 1, "the persisted question drew exactly once");
+});
+
+test("a turn's artifact strip starts on the answer's left edge and reads at body size", () => {
+  // The strip used to sit 44px right of the answer (the old avatar grid's
+  // 32px + 12px), and its label was 12px against a 14px body. Both are pinned
+  // here so a later layout change cannot quietly reintroduce either.
+  const css = readFileSync(new URL("../src/styles/conversation.css", import.meta.url), "utf8")
+    .replace(/\/\*[\s\S]*?\*\//g, "");
+  const rule = (selector: string): string => {
+    const bodies: string[] = [];
+    for (const match of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+      if (match[1].split(",").map((part) => part.trim()).includes(selector)) bodies.push(match[2]);
+    }
+    return bodies.join("\n");
+  };
+
+  const strip = rule(".turn-artifacts");
+  assert.doesNotMatch(strip, /margin:[^;]*\b44px/u, "the strip is not indented past the answer");
+  assert.match(strip, /margin:\s*-?\d+px 0 \d+px;/u, "left margin is zero, only the vertical rhythm is set");
+
+  const title = rule(".turn-artifacts-title");
+  assert.match(title, /font-size:\s*14px/u, "the label reads at the body's size");
+  assert.match(title, /line-height:\s*1\.65/u, "with the body's line height");
+  assert.match(title, /font-weight:\s*600/u, "still a label, by weight");
+  assert.match(title, /color:\s*var\(--muted\)/u, "and by colour");
 });
