@@ -31,6 +31,8 @@ type JsonObject = Record<string, JsonValue>;
 // Stevin's own rule for the name of a board, a page and a row.
 const NAME = "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$";
 const EXPORT = "^ex-[0-9]+-[0-9a-f]+$";
+// An exported file's address, /files/<key>/<name>: the key is the export's own, and the only permission to fetch its files.
+const FILE_PATH = /^\/files\/[A-Za-z0-9_-]{32}\/([^/]+)$/;
 const board = { type: "string", pattern: NAME, description: "The board's name: letters, digits, . _ -, starting with a letter or a digit." };
 const page = { type: "string", pattern: NAME, description: "The page of the board, as page_list or page_create names it (\"1\")." };
 const row = { type: "string", pattern: NAME, description: "The row's identifier on its page (c3, d1, q2), from a record's structuredData.ref." };
@@ -41,6 +43,8 @@ const jobWait = { type: "number", minimum: 0, maximum: 40, description: "Seconds
 
 // Work that runs Stevin's agents is paid for by the Stevin installation.
 const SPENDS = "It runs Stevin's own agents on the Stevin installation's model key and counts against its daily limit.";
+// What the person opens to programs in Stevin's settings bounds every tool.
+const OPEN_BOARDS = "Only the boards the person opened to programs in Stevin's settings can be reached; any other board is answered as one that does not exist.";
 
 interface ToolDefinition {
   /** Cached only when the answer depends on nothing but the input. */
@@ -66,19 +70,19 @@ interface ToolDefinition {
 const definitions: Record<string, ToolDefinition> = {
   stevin_status: {
     displayName: "Status",
-    description: "What this Stevin is and whether it can work now: its kernel (Lean toolchain, Mathlib revision), what consent turns off, money spent against the daily limit, and a hold. A hold stops all paid work until the person lifts it on Stevin's page; no tool lifts it.",
+    description: "What this Stevin is and whether it can work now: its kernel (Lean toolchain, Mathlib revision), what consent turns off, what it opens to programs (consent.mcp: allBoards, newBoards, how many boards are open, and where the person changes it), money spent against the daily limit, and a hold. A hold stops all paid work until the person lifts it on Stevin's page; no tool lifts it, and no tool opens a board.",
     kind: "lookup", writes: false, resultType: "structured-data", timeoutMs: 30_000,
     properties: {}, required: [], summary: "Read Stevin's status",
   },
   page_list: {
     displayName: "Boards and pages",
-    description: "Without board: the boards. With board: that board's pages.",
+    description: `Without board: the boards open to programs. With board: that board's pages. ${OPEN_BOARDS}`,
     kind: "lookup", writes: false, resultType: "structured-data", timeoutMs: 30_000,
     properties: { board }, required: [], summary: "List Stevin's boards and pages",
   },
   page_create: {
     displayName: "New page",
-    description: "Makes a new page on a board (the board is made by its first page) and returns its url, the address the person opens in a browser to read statements back and sign them.",
+    description: "Makes a new page on a board open to programs and returns its url, the address the person opens in a browser to read statements back and sign them. A board that does not exist yet is made by its first page only when the person allows programs new boards in Stevin's settings.",
     kind: "analysis", writes: true, resultType: "structured-data", timeoutMs: 30_000,
     properties: { board }, required: ["board"], summary: "Create a page on Stevin's board {board}",
   },
@@ -96,9 +100,9 @@ const definitions: Record<string, ToolDefinition> = {
       board, page,
       kind: { type: "string", enum: ["claim", "definition", "assumption", "question", "note"] },
       text: { ...sentence, description: "The row's sentence, at most 4000 characters." },
-      defines: { type: "string", maxLength: 200, description: "For a definition: the notion it defines, by name." },
-      fixes: { type: "array", maxItems: 20, items: { type: "string", maxLength: 200 }, description: "For an assumption: the objects it fixes, as written (n, G)." },
-      about: { type: "array", maxItems: 50, items: { type: "string", pattern: NAME }, description: "For a note: the rows it is about, by ref." },
+      defines: { type: "string", maxLength: 200, description: "Only with kind definition: the notion it defines, by name." },
+      fixes: { type: "array", maxItems: 20, items: { type: "string", maxLength: 200 }, description: "Only with kind assumption: the objects it fixes, as written (n, G)." },
+      about: { type: "array", maxItems: 50, items: { type: "string", pattern: NAME }, description: "Only with kind note: the rows it is about, by ref." },
     },
     required: ["board", "page", "kind", "text"], summary: "Write a {kind} on Stevin's page {board}/{page}",
   },
@@ -115,7 +119,7 @@ const definitions: Record<string, ToolDefinition> = {
   },
   row_read: {
     displayName: "Read a row",
-    description: "One row in full, as a record: the statement and what the Formaliser could not express (gap), the signature, the proof search, the certificate (accepted, axioms, the solution's hash, the environment that graded it), the breakdown, answers with their labelled steps, evidence, citations, jobs and what they cost.",
+    description: "One row in full, as a record: the statement and what the Formaliser could not express (gap), the signature, the proof search, the certificate (accepted, its steps, the axioms when the check listed them, the solution's hash, the environment that graded it), the breakdown, answers with their labelled steps, evidence, citations, jobs and what they cost.",
     kind: "lookup", writes: false, resultType: "evidence-records", rows: "self", timeoutMs: 30_000,
     properties: { board, page, row }, required: ["board", "page", "row"], summary: "Read row {row} of Stevin's page {board}/{page}",
   },
@@ -150,7 +154,7 @@ const definitions: Record<string, ToolDefinition> = {
   },
   page_export: {
     displayName: "Export a page",
-    description: "The page as files, never inline: archive (the record, the signed statements and accepted proofs as Lean files, a manifest; re-checkable without Stevin), claims (the claims as Markdown), report (LaTeX and PDF; slower). Give board and page, or the job of an earlier call while its status is running. A finished export lists its files as artifact candidates with size and SHA-256.",
+    description: "The page as files, never inline: archive (the record, the signed statements and accepted proofs as Lean files, a manifest; re-checkable without Stevin), claims (the claims as Markdown), report (LaTeX and PDF; slower). Give board and page, or the job of an earlier call while its status is running. A finished export lists its files as artifact candidates with size and SHA-256, for artifact_download; each file's address holds the export's own key and is kept for a day while its board stays open to programs. The same export asked again while it runs is the same job; past Stevin's bound the request is refused, naming the running job to ask again with.",
     kind: "artifact-plan", writes: true, resultType: "artifact-plan", timeoutMs: 60_000,
     needsOneOf: [["job"], ["board", "page"]],
     properties: {
@@ -162,7 +166,7 @@ const definitions: Record<string, ToolDefinition> = {
   },
   formalise: {
     displayName: "Formalise a sentence",
-    description: `A sentence in ordinary mathematics is written as a row and Stevin's Formaliser is asked for its Lean statement. Without board, the row goes on the newest page of the board "scratch". Returns the row as a record and data.job; page_changes says when the job has ended, and row_read then has the statement, its read-back and what could not be expressed. It is a statement, not a proof, and it is unsigned. ${SPENDS}`,
+    description: `A sentence in ordinary mathematics is written as a row and Stevin's Formaliser is asked for its Lean statement. Without page, the row goes on a new page of its own, on the board named or on "scratch"; data.board, data.page and data.url say which page and its address for the person. Returns the row as a record and data.job; page_changes says when the job has ended, and row_read then has the statement, its read-back and what could not be expressed. It is a statement, not a proof, and it is unsigned. ${SPENDS}`,
     kind: "analysis", writes: true, resultType: "evidence-records", rows: "row", timeoutMs: 30_000,
     properties: {
       text: { ...sentence, description: "One claim, definition or assumption, at most 4000 characters." },
@@ -185,7 +189,7 @@ const definitions: Record<string, ToolDefinition> = {
   },
   lean_compile: {
     displayName: "Compile Lean",
-    description: "Compiles a whole Lean file (import Mathlib …) on the pinned Mathlib, confined and without network: messages with line and column (an unsolved goal's state is in its error's text) and, for names, the axioms those theorems depend on. It sets no mark and proves nothing to Stevin: a proof for a row goes through row_offer_proof. Give source, or the job of an earlier call while its status is running.",
+    description: "Compiles a whole Lean file (import Mathlib …) on the pinned Mathlib, confined and without network: messages with line and column (an unsolved goal's state is in its error's text) and, for names, the axioms those theorems depend on. It sets no mark and proves nothing to Stevin: a proof for a row goes through row_offer_proof. Give source, or the job of an earlier call while its status is running. The same text asked again while it compiles is the same job; past Stevin's bound the request is refused, naming the running job to ask again with.",
     kind: "analysis", writes: true, resultType: "analysis-result", timeoutMs: 60_000,
     needsOneOf: [["job"], ["source"]],
     properties: {
@@ -198,14 +202,14 @@ const definitions: Record<string, ToolDefinition> = {
   },
   row_offer_proof: {
     displayName: "Offer a proof",
-    description: "Offers a whole Lean file as a proof of a row's signed statement: the statement as signed (row_read's statement.lean) with its proof in place of sorry. Stevin asks its kernel for the full certificate check against the frozen statement and writes the result; nothing said about the proof is taken. Refused until the person has signed the statement on Stevin's page. The verdict is the row's certificate and marks, read with row_read once page_changes shows a certificate event.",
+    description: "Offers a whole Lean file as a proof of a row's signed statement: the statement as signed (row_read's statement.lean) with its proof in place of sorry. Stevin asks its kernel for the full certificate check against the frozen statement and writes the result; nothing said about the proof is taken. Refused until the person has signed the statement on Stevin's page, and while Stevin's own prover or another offer is at work on the row. The verdict is the row's certificate and marks, read with row_read once page_changes shows a certificate event; after an accepted proof Stevin writes the readable breakdown itself, on its own daily limit.",
     kind: "analysis", writes: true, resultType: "structured-data", timeoutMs: 30_000,
     properties: { board, page, row, lean: { ...lean, description: "The whole Lean file." } },
     required: ["board", "page", "row", "lean"], summary: "Offer a Lean proof for row {row} of Stevin's page {board}/{page}",
   },
   archive_recheck: {
     displayName: "Re-check an archive",
-    description: "Runs the certificate check again on a page's archive, without Stevin's server or its record. Give board and page (a fresh archive is made), an export page_export made, or the job of an earlier call. It takes minutes: ask again with job while status is running.",
+    description: "Runs the certificate check again on a page's archive, without Stevin's server or its record. Give board and page (a fresh archive is made), an export page_export made, or the job of an earlier call. It takes minutes: ask again with job while status is running. One runs at a time: the same page or export asked again is the same job, and another is refused with the running job's id.",
     kind: "analysis", writes: true, resultType: "analysis-result", timeoutMs: 60_000,
     needsOneOf: [["job"], ["export"], ["board", "page"]],
     properties: {
@@ -279,7 +283,7 @@ function httpUrl(value: unknown): URL | undefined {
  * Stevin's own id of the row, `stevin:<board>/<page>/<ref>`.
  */
 export function createStevinSource(
-  endpointUrl = process.env.SCIENCE_AGENT_STEVIN_URL || "http://127.0.0.1:8920/mcp",
+  endpointUrl = process.env.SCIENCE_AGENT_STEVIN_URL || "http://127.0.0.1:8620/mcp",
 ): McpSourceAdapter {
   const endpoint = new URL(endpointUrl);
   if (!["http:", "https:"].includes(endpoint.protocol) || endpoint.username || endpoint.password
@@ -308,7 +312,10 @@ export function createStevinSource(
     prompt: {
       summary: "Stevin is the user's local mathematics workspace; only its Lean kernel marks a row proved, and only the person signs a statement, on the row's url.",
       citationPolicy: "Cite a row in declare_claim's cites_dbrecord_aliases by its id, stevin:<board>/<page>/<ref>. An open row supports nothing; a refuted row supports the negated claim.",
-      caveats: ["Formalising, proving and the other verbs on a row spend the Stevin installation's own model key and daily limit: tell the user before starting them, and that a signature is theirs to give on Stevin's page."],
+      caveats: [
+        "Formalising, proving and the other verbs on a row spend the Stevin installation's own model key and daily limit: tell the user before starting them, and that a signature is theirs to give on Stevin's page.",
+        "Only the boards the person opened to programs in Stevin's settings can be reached. When Stevin answers that MCP is off or that a board is not open, relay its sentence: only the person changes that, in Stevin's settings.",
+      ],
     },
     tools: Object.fromEntries(Object.entries(definitions).map(([id, definition]) => [id, {
       id, mcpToolName: id, displayName: definition.displayName, description: definition.description,
@@ -381,7 +388,7 @@ export function createStevinSource(
       // A file is taken only from the address this source is configured for.
       if (!known || !exportId || !isName(payload.board) || !isName(payload.page)
         || !url || url.origin !== endpoint.origin || url.search || url.hash
-        || url.pathname !== `/files/${exportId}/${file.name}`
+        || FILE_PATH.exec(url.pathname)?.[1] !== file.name
         || typeof file.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(file.sha256)
         || typeof file.bytes !== "number" || !Number.isInteger(file.bytes) || file.bytes < 0) {
         throw new Error(`Invalid Stevin export file: ${file.name}`);
@@ -394,10 +401,6 @@ export function createStevinSource(
         attribution, license, sourceId: manifest.id,
         sourceRecordId: `${payload.board}/${payload.page}`, sourceUrl: url.href,
       });
-    }
-    if (artifacts.length) {
-      warnings.push("Stevin serves these files to a caller that sends its token. artifact_download sends none, so it is answered HTTP 401; "
-        + "the same files are on the machine that runs Stevin, at the path this call's full result gives for each.");
     }
     return { artifacts, warnings };
   }
