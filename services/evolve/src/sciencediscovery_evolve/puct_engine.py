@@ -567,6 +567,12 @@ class _Reporter:
         #: the scoring could not tell any candidate from the seed.
         self._distinct_scores: set[float] = set()
         self.failures: List[str] = []
+        #: Expansions the provider failed — the call came back as an error, so the
+        #: slot was paid for and produced no candidate — with the reasons it gave.
+        #: Counted apart from `failures` so the run can say "N expansions were
+        #: lost to the provider" instead of only "search failed" (#1669).
+        self.dropped_expansions = 0
+        self.dropped_reasons: List[str] = []
         self._empty: Dict[int, str] = {}
         #: Iterations whose model call was abandoned by a stop, and the nodes they
         #: produced. Kept out of `_empty` and out of `failures` on purpose: the
@@ -576,6 +582,20 @@ class _Reporter:
         self._cancelled_reasons: Dict[int, str] = {}
         self._sweep: List[Tuple[Node, Dict[str, Any]]] = []
         self._lock = threading.Lock()
+
+    def _record_provider_loss(self, empty: str) -> bool:
+        """Count an expansion the provider failed, with the reason it gave.
+
+        Only a call that came back as an error counts: a model that answered with
+        nothing is a prompt/ceiling problem, not the provider failing the request,
+        and the two need opposite fixes. Returns whether this was such a loss.
+        """
+        prefix = "this call returned nothing: "
+        if not empty.startswith(prefix):
+            return False
+        self.dropped_expansions += 1
+        self.dropped_reasons.append(empty[len(prefix):])
+        return True
 
     def note_failure(self, iteration: int, reason: str) -> None:
         """The call itself did not come back.
@@ -733,6 +753,7 @@ class _Reporter:
                 self._cancelled_reasons[node.index] = cancelled
         if not valid and not cancelled:
             self.failures.append(error or "the candidate produced no score")
+            self._record_provider_loss(empty)
         elif valid:
             self.scored += 1
 
@@ -920,6 +941,8 @@ class _Reporter:
             gate_evidence=gate_evidence,
             stop_reason=self._stop_reason,
             expansions_planned=self._planned,
+            dropped_expansions=self.dropped_expansions,
+            dropped_reasons=self.dropped_reasons,
         ))
         log.info("run %s finished: status=%s nodes=%d best=%d",
                  self.spec.search_id, status, len(self.tree.nodes), best.index)
