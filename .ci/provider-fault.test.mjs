@@ -11,7 +11,7 @@ import { createPlan, fileDigest, subplan, verifyResults } from '../test/support/
 import { hostPlatform, hostArch } from '../test/support/tagged/environment.mjs';
 import { realShards } from '../test/support/tagged/execution.mjs';
 import { PROVIDER_FAULT, detectProviderFault, detectProviderFaultFromErrors, isProviderFaultOnlyWorkerFailure } from '../test/support/tagged/provider-fault.mjs';
-import { retryableCaseFailures, retryFailed, retryReportMissing, shouldRetryFailedCases } from '../test/support/tagged/retry.mjs';
+import { retryableCaseFailures, retryFailed, retryProblem, retryReportMissing, shouldRetryFailedCases } from '../test/support/tagged/retry.mjs';
 import TaggedReporter from '../test/support/tagged/playwright-reporter.mjs';
 import { reconcile } from './real-report.mjs';
 
@@ -582,6 +582,21 @@ test('the shared-plan summary does not report a faulted layer as green', t => {
   assert.match(recovered.stdout, /passed after retry/);
   assert.match(recovered.stdout, /\| 1 \| 0 \| 0 \|/);
 });
+test('a retry that reported its cases is not a provider fault, whatever its exit code', () => {
+  // #1695: Playwright exits 1 for a failing case, and the retry wrote a report
+  // that already carries that FAIL. Reading the exit code alone labelled the
+  // case PROVIDER_FAULT_RETRY_FAILED, and the suite report printed it as a
+  // provider fault for a run that had no provider fault at all.
+  assert.equal(retryProblem({ code: 1, reported: { status: 'FAIL', results: [{ key: 'case-a', outcome: 'FAIL' }] } }), undefined);
+  assert.equal(retryProblem({ code: 1, reported: { status: 'PROVIDER_FAULT', results: [] } }), undefined);
+  assert.equal(retryProblem({ code: 0, reported: { status: 'PASS', results: [] } }), undefined);
+  // The process still owns two cases: no usable report at all, and a report
+  // that claims everything passed while the process died on the way out.
+  assert.equal(retryProblem({ code: 1, reported: undefined }), retryFailed(1));
+  assert.equal(retryProblem({ code: 0, reported: undefined }), retryReportMissing);
+  assert.equal(retryProblem({ code: 2, reported: { status: 'PASS' } }), retryFailed(2));
+});
+
 test('every executed failure is eligible for one complete retry', () => {
   const transport = { outcome: PROVIDER_FAULT, providerFault: { code: 'provider-transport', status: null } };
   const serverError = { outcome: PROVIDER_FAULT, providerFault: { code: 'provider-server-error', status: 503 } };
