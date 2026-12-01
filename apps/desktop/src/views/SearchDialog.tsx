@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 
 import type { WorkbenchSearchResponse, WorkbenchSearchResult } from "../api/types.js";
 import { groupsFor, searchDetail, searchSnippet } from "../app/session-search.js";
@@ -59,16 +59,66 @@ export function SearchDialog({
   onRetry,
 }: Props) {
   const field = useRef<HTMLInputElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
   const [active, setActive] = useState(-1);
 
+  /**
+   * This dialog is modal, so the rest of the window is not part of what the
+   * reader is looking at while it is open.
+   *
+   * Everything outside the dialog's own ancestor chain is marked `inert`
+   * (unfocusable, unclickable) rather than hidden: the surface behind is still
+   * painted, it just cannot take the focus or a click. The element that opened
+   * the search is captured here and given the focus back on close — the sidebar
+   * magnifier, in practice — so no opener has to wire its own reference.
+   */
   useEffect(() => {
+    const current = panel.current;
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
+    const inerted: Element[] = [];
+    let node: Element | null = current;
+    while (node?.parentElement) {
+      for (const sibling of Array.from(node.parentElement.children)) {
+        if (sibling === node || sibling.hasAttribute("inert")) continue;
+        sibling.setAttribute("inert", "");
+        inerted.push(sibling);
+      }
+      node = node.parentElement;
+    }
     field.current?.focus();
+    return () => {
+      for (const element of inerted) element.removeAttribute("inert");
+      opener?.focus();
+    };
   }, []);
 
-  // The footer's kinds are buttons: a reader who picked one has the focus there,
-  // not in the field, and Escape has to close the dialog wherever the focus sits.
-  // Tab is not trapped — the page behind stays reachable, which is the one limit
-  // this dialog keeps.
+  /**
+   * Tab stays inside the dialog. The footer's kinds are buttons, so a reader who
+   * picked one has the focus there; without this, the next Tab walked into the
+   * page behind the modal.
+   */
+  const trapTab = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "Tab") return;
+    const root = panel.current;
+    if (!root) return;
+    const focusable = Array.from(
+      root.querySelectorAll<HTMLElement>("button:not([disabled]), input:not([disabled]), [tabindex='0']"),
+    ).filter((element) => element.getClientRects().length > 0);
+    const first = focusable[0];
+    const last = focusable.at(-1);
+    if (first === undefined || last === undefined) return;
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+      return;
+    }
+    if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  };
+
+  // Escape closes the dialog wherever the focus sits (the field or a kind button).
   useTopmostEscape(onClose);
 
   const groups = groupsFor(results?.results ?? [], kind);
@@ -87,7 +137,7 @@ export function SearchDialog({
         onClose();
       }}
     >
-      <div aria-label={TEXT.sidebar.searchLabel} aria-modal="true" className="search-panel" role="dialog">
+      <div aria-label={TEXT.sidebar.searchLabel} aria-modal="true" className="search-panel" onKeyDown={trapTab} ref={panel} role="dialog">
         <div className="search-panel-head">
           <svg aria-hidden="true" className="search-panel-glyph" fill="none" height="16" stroke="currentColor"
             strokeLinecap="round" strokeWidth="1.8" viewBox="0 0 24 24" width="16">
