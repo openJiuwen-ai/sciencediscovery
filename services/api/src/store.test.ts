@@ -1908,6 +1908,10 @@ test("SessionStore migrates legacy web proxy modes into the authenticated settin
 
     const initial = new SessionStore(tempRoot);
     await initial.load();
+    // [F9] The legacy-row fixture needs the key file to exist for its manual
+    // encrypt. Lazy-key semantics leave a fresh data dir unresolved after
+    // load() — resolve it explicitly before reading model-secrets.key.
+    if (mode === "custom") await initial.ensureSecretKey();
     const database = new DatabaseSync(resolve(tempRoot, "catalog.sqlite"));
     const row = database.prepare("SELECT json FROM catalog_state WHERE id = 1").get() as { json: string };
     const catalog = JSON.parse(row.json) as Record<string, unknown>;
@@ -2494,9 +2498,10 @@ test("SessionStore retries secret key resolution after a failed first attempt", 
   // [F4] behavioural contract: a failed unwrap (DPAPI spawn contention, key
   // from another account) must clear the memo so the NEXT ensureSecretKey()
   // call retries instead of rejecting for the process's lifetime.
-  const original = store.loadOrCreateSecretKey.bind(store);
+  const secretKeyInternals = store as unknown as { loadOrCreateSecretKey: () => Promise<Buffer> };
+  const original = secretKeyInternals.loadOrCreateSecretKey.bind(store);
   let attempts = 0;
-  (store as unknown as { loadOrCreateSecretKey: () => Promise<Buffer> }).loadOrCreateSecretKey =
+  secretKeyInternals.loadOrCreateSecretKey =
     async () => {
       attempts++;
       if (attempts === 1) throw new Error("injected key unwrap failure");
@@ -3125,7 +3130,7 @@ test("SessionStore seeds, validates, and persists memory-graph settings + passwo
     neo4jUser: "neo4j",
     hasNeo4jPassword: false,
   });
-  assert.equal(store.getMemoryGraphNeo4jPassword(), undefined);
+  assert.equal(await store.getMemoryGraphNeo4jPassword(), undefined);
 
   // The backend defaults to the local store and only moves when asked to.
   assert.equal((await store.updateMemoryGraphSettings({ backend: "neo4j" })).backend, "neo4j");
@@ -3142,7 +3147,7 @@ test("SessionStore seeds, validates, and persists memory-graph settings + passwo
   await store.updateMemoryGraphSettings({ neo4jPassword: initialPassword });
   assert.equal(store.getMemoryGraphSettings().enabled, false);
   assert.equal(store.getMemoryGraphSettings().hasNeo4jPassword, true);
-  assert.equal(store.getMemoryGraphNeo4jPassword(), initialPassword);
+  assert.equal(await store.getMemoryGraphNeo4jPassword(), initialPassword);
 
   // Toggling enabled + changing HTTP/User in the same PUT.
   const updated = await store.updateMemoryGraphSettings({
@@ -3162,12 +3167,12 @@ test("SessionStore seeds, validates, and persists memory-graph settings + passwo
   const replacementPassword = `pw-${randomUUID()}`;
   // Preserve the legacy writer normalization; MCP exact drafts do not change this endpoint.
   await store.updateMemoryGraphSettings({ neo4jPassword: ` \t${replacementPassword}\n ` });
-  assert.equal(store.getMemoryGraphNeo4jPassword(), replacementPassword);
+  assert.equal(await store.getMemoryGraphNeo4jPassword(), replacementPassword);
 
   // Removing the password (null clears it; hasNeo4jPassword flips back).
   const cleared = await store.updateMemoryGraphSettings({ neo4jPassword: null });
   assert.equal(cleared.hasNeo4jPassword, false);
-  assert.equal(store.getMemoryGraphNeo4jPassword(), undefined);
+  assert.equal(await store.getMemoryGraphNeo4jPassword(), undefined);
 
   // Validation: unknown keys are dropped silently (a leftover pre-HTTP
   // `neo4jBolt` key in an old catalog row must not wedge boot). Keep enabled
@@ -3215,7 +3220,7 @@ test("SessionStore seeds the memory-graph password from env on first load only",
   const seeded = new SessionStore(tempRoot, undefined, undefined, "env-seed-password");
   await seeded.load();
   assert.equal(seeded.getMemoryGraphSettings().hasNeo4jPassword, true);
-  assert.equal(seeded.getMemoryGraphNeo4jPassword(), "env-seed-password");
+  assert.equal(await seeded.getMemoryGraphNeo4jPassword(), "env-seed-password");
   // Someone who already had a Neo4j password was using Neo4j: the upgrade keeps
   // them on it instead of dropping them onto the empty local store.
   assert.equal(seeded.getMemoryGraphSettings().backend, "neo4j");
@@ -3225,7 +3230,7 @@ test("SessionStore seeds the memory-graph password from env on first load only",
   const reopened = new SessionStore(tempRoot);
   await reopened.load();
   assert.equal(reopened.getMemoryGraphSettings().hasNeo4jPassword, true);
-  assert.equal(reopened.getMemoryGraphNeo4jPassword(), "env-seed-password");
+  assert.equal(await reopened.getMemoryGraphNeo4jPassword(), "env-seed-password");
   assert.equal(reopened.getMemoryGraphSettings().backend, "neo4j");
 });
 

@@ -2475,7 +2475,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           }
         }
         if (details.enabled && details.backend === "neo4j" && details.hasNeo4jPassword && health !== "healthy") {
-          const password = store.getMemoryGraphNeo4jPassword();
+          const password = await store.getMemoryGraphNeo4jPassword();
           if (password) {
             mgLog.info("GET /api/memory/settings: auto-repushing stored password (health=%s)", health);
             await memoryGraphClient.pushNeo4jPassword(password).catch((error: unknown) => {
@@ -2510,7 +2510,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           // the driver from the existing credential.
           const password: string | null = body.neo4jPassword !== undefined
             ? (body.neo4jPassword === null ? null : (body.neo4jPassword as string).trim() || null)
-            : store.getMemoryGraphNeo4jPassword() ?? null;
+            : (await store.getMemoryGraphNeo4jPassword()) ?? null;
           // Skip when there's nothing to push (no stored password and none set).
           if (passwordChanged || password !== null) {
             await memoryGraphClient

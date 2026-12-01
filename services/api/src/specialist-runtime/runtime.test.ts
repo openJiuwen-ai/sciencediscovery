@@ -72,8 +72,8 @@ test("Store create/update/reload preserves metadata and frozen hash; credentials
     child = await store.updateSubagent({ ...child, runtimeInput: { id: "card", runtime: "codex", state: "pending" }, runtimeSessionId: "thread" });
     assert.throws(() => store.configureCodex(child.id, "card", ""), /API key/);
     store.configureCodex(child.id, "card", "test-secret-unique");
-    assert.equal(store.codexApiKey(session.id), "test-secret-unique");
-    assert.equal(store.codexApiKey("other-session"), undefined);
+    assert.equal(await store.codexApiKey(session.id), "test-secret-unique");
+    assert.equal(await store.codexApiKey("other-session"), undefined);
     const persisted = normalizePersistedSubagent(child)!;
     assert.equal(persisted.specialistConfigHash, "frozen");
     assert.equal(persisted.runtimeSessionId, "thread");
@@ -81,7 +81,7 @@ test("Store create/update/reload preserves metadata and frozen hash; credentials
     assert.equal("runtimeInput" in persisted.input, false);
     const reopened = new SessionStore(root); await reopened.load();
     assert.deepEqual(reopened.getSpecialist(profile.id)?.runtime, { kind: "codex" });
-    assert.equal(reopened.codexApiKey(session.id), "test-secret-unique");
+    assert.equal(await reopened.codexApiKey(session.id), "test-secret-unique");
     // Catalog and raw SQLite never hold the plaintext credential.
     for (const name of ["catalog.sqlite", "catalog.sqlite-wal"]) {
       const data = await readFile(join(root, name)).catch(() => Buffer.alloc(0));

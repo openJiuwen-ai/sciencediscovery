@@ -2375,12 +2375,12 @@ async function executeAgentRun(
                 },
                 maxTurns: subagentConfig.maxTurns,
                 credential: async (runtimeSignal, needInput) => {
-                  let key = store.runtimeApiKey(sessionId, codexRuntime.kind);
+                  let key = await store.runtimeApiKey(sessionId, codexRuntime.kind);
                   if (!key) {
                     await needInput();
                     while (!key) {
                       await runtimeDelay(250, undefined, { signal: runtimeSignal });
-                      key = store.runtimeApiKey(sessionId, codexRuntime.kind);
+                      key = await store.runtimeApiKey(sessionId, codexRuntime.kind);
                     }
                     subagent = { ...subagent, runtimeOptions: store.listSubagents(sessionId).find(child => child.id === subagent.id)?.runtimeOptions ?? effectiveCodexRuntime, runtimeInput: { ...subagent.runtimeInput!, state: "configured" } };
                     await store.updateSubagent({ ...subagent, steps });

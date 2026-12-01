@@ -814,7 +814,7 @@ export async function initializePlatformServices(
         );
       });
   }
-  const storedNeo4jPassword = store.getMemoryGraphNeo4jPassword();
+  const storedNeo4jPassword = await store.getMemoryGraphNeo4jPassword();
   if (startupSettings.backend === "neo4j" && storedNeo4jPassword) {
     mgLog.info("startup: pushing stored Neo4j credential to memory-graph");
     const connection = store.getMemoryGraphSettings();

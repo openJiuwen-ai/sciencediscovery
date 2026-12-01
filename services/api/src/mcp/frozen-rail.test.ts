@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:windows", "os:linux", "os:macos", "arch:amd64", "arch:arm64"] });
-import { resolveMcpPython } from "./node-client.ts";
+import { resolveMcpPython } from "./node-client.js";
 
 function makeDataDir(withFrozen: boolean): string {
   const root = join(tmpdir(), `sd-p2-2-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);

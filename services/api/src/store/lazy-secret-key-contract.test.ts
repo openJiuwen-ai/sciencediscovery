@@ -147,43 +147,44 @@ test("ensureSecretKey emits resolution telemetry with the boot anchor (W34-4)", 
     "load() must record the boot anchor for ensureSecretKey's bootMs field");
 });
 
-test("the sample-session seed is fire-and-forget off the ready path (W37-1)", async () => {
+test("the sample-session seed runs as the last ready step, off the boot path (W37-1, F10)", async () => {
   // Live regression context: the 18th package's first-install boot measured
   // initialize_platform_services at 6307ms, of which 5426ms was the DPAPI
   // key resolution parked there by the seed chain — seedSampleSession →
   // store.createProject → withSettingsMutation → ensureSecretKey — even
   // though a fresh data dir has no ciphertext and the seed itself never
   // touches a secrets surface. The store-level lazy design (W33/W34) is
-  // correct; the leak was awaiting the seed inside the ready chain. Lock
-  // the fix in: the call must be `void ... .catch(...)` (fire-and-forget,
-  // failures logged, never blocking the health gate) — an `await` here is
-  // the exact regression shape the 18th package shipped.
-  // W35 lesson applied: assert the FORM (void + catch), not mere existence
-  // of the call — "the instruction exists" passed while the behavior was
-  // broken.
-  // [W37-②] The call site moved from bootstrap/platform.ts to http/index.ts's
-  // ready.then hook: E1's three-arm attribution measured even the
-  // fire-and-forget seed still competing inside the boot window (arm B, mcp
-  // neutered, kept a 4.27s hole matching the seed's DPAPI chain at 4614ms;
-  // arm C, seed off, collapsed the step to 104ms). The contract follows the
-  // call: fire-and-forget in the ready hook, and the boot path stays clean.
+  // correct; the leak was awaiting the seed inside the ready chain *before*
+  // the initialize components. [F10] The W37-② post-ready fire-and-forget
+  // hook had its own failure: a client told "ready" saw an empty project
+  // list — while platform.ts still promises "a first start opens on one real
+  // Session" (server.test.ts's "a first start seeds the sample Session").
+  // The seed now runs as the LAST ready step (sample_session_seed), after
+  // every initialize component: still off the boot IO window, but complete
+  // before requests are admitted. The health gate (which does not await
+  // `ready`) still answers while it runs, and a failed seed stays a warn
+  // line plus a rollback for the next start to retry.
   const httpSource = await readFile(resolve(srcRoot, "http/index.ts"), "utf8");
   const seedCall = "seedSampleSession(store)";
   assert.ok(
-    httpSource.includes(`void ${seedCall}.catch(`),
-    "http/index.ts must call the seed as void seedSampleSession(store).catch(...) inside the ready hook — fire-and-forget off the boot window",
+    httpSource.includes(`readyStep("sample_session_seed", () => ${seedCall}`),
+    "http/index.ts must run the seed as the sample_session_seed readyStep, the last step of the ready chain — fire-and-forget off the boot window but complete before requests are admitted",
   );
   assert.ok(
     !httpSource.includes(`await ${seedCall}`),
-    "http/index.ts must NOT await seedSampleSession — the 18th package parked 5.4s of DPAPI key resolution inside initialize_platform_services that way",
+    "http/index.ts must not contain a bare await seedSampleSession(store) — the 18th package parked 5.4s of DPAPI key resolution inside initialize_platform_services that way; the only legitimate form is the readyStep wrapper",
+  );
+  assert.ok(
+    !httpSource.includes(`void ${seedCall}.catch(`),
+    "http/index.ts must not use the void seedSampleSession(store).catch(...) post-ready hook — a client told the server was ready saw an empty project list that way (F10)",
   );
   assert.ok(
     httpSource.includes("config.sampleSession"),
-    "the ready-hook seed must stay gated on config.sampleSession (hand-built test configs leave the flag off)",
+    "the ready-chain seed must stay gated on config.sampleSession (hand-built test configs leave the flag off)",
   );
   const platformSource = await readFile(resolve(srcRoot, "bootstrap/platform.ts"), "utf8");
   assert.ok(
     !platformSource.includes(seedCall),
-    "platform.ts must not trigger the sample-session seed at all — it belongs to http/index.ts's ready.then hook, outside the boot IO window (W37-2)",
+    "platform.ts must not trigger the sample-session seed at all — it belongs to http/index.ts's ready chain, outside the boot IO window (W37-2, F10)",
   );
 });

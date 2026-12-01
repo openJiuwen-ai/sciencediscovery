@@ -59,12 +59,12 @@ test("main agent configures settings; runtime secrets remain session/provider sc
       let child = await store.createSubagent(session.id, "lead", { specialistId: specialist.id, description: "test", prompt: "work" });
       child = await store.updateSubagent({ ...child, runtimeInput: { id: kind, runtime: kind, state: "pending" } });
       store.configureRuntime(child.id, kind, `${kind}-secret`);
-      assert.equal(store.runtimeApiKey(session.id, kind), `${kind}-secret`);
+      assert.equal(await store.runtimeApiKey(session.id, kind), `${kind}-secret`);
       await store.updateSubagent({ ...child, runtimeDiagnostics: { fallbackCount: 1, failureReason: "unavailable", sandboxProbe: { ok: false, mode: "sandbox" } } });
     }
     assert.doesNotMatch(await readFile(join(root, "catalog.json"), "utf8").catch(() => JSON.stringify(store.listSubagents(session.id))), /codex-secret|claude-code-secret|acp-secret/);
     store = new SessionStore(root); await store.load();
-    for (const kind of ["codex", "claude-code", "acp"] as const) assert.equal(store.runtimeApiKey(session.id, kind), `${kind}-secret`);
+    for (const kind of ["codex", "claude-code", "acp"] as const) assert.equal(await store.runtimeApiKey(session.id, kind), `${kind}-secret`);
     assert.ok(store.listSubagents(session.id).every(child => child.runtimeDiagnostics?.fallbackCount === 1));
   } finally { await rm(root, { recursive: true, force: true }); }
 });

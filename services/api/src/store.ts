@@ -3509,12 +3509,18 @@ export class SessionStore {
 
   /** Decrypt the stored Neo4j password (undefined when none is stored). Used
    *  by the HTTP layer to push to the sidecar on startup, on password PUT,
-   *  and for the GET-time self-heal re-push. */
-  getMemoryGraphNeo4jPassword(): string | undefined {
+   *  and for the GET-time self-heal re-push. [F9] Same lazy-key read shape as
+   *  getModelApiToken: the row is read first and the key resolves only when
+   *  ciphertext exists — a reopened store with no env seed no longer pays the
+   *  DPAPI resolution inside load(), so a synchronous decrypt here would
+   *  throw "not initialized" before the first caller could resolve the key. */
+  async getMemoryGraphNeo4jPassword(): Promise<string | undefined> {
     if (!this.database) return undefined;
     const row = this.database.prepare("SELECT encrypted_password FROM memory_graph_secret WHERE id = 1")
       .get() as { encrypted_password: string } | undefined;
-    return row ? this.decryptModelApiToken("memory-graph:neo4j", row.encrypted_password) : undefined;
+    if (!row) return undefined;
+    await this.ensureSecretKey();
+    return this.decryptModelApiToken("memory-graph:neo4j", row.encrypted_password);
   }
 
   /** Only the local gate is exposed to conversational configuration; never project a destination or decrypt a credential. */
@@ -5060,14 +5066,19 @@ export class SessionStore {
     return this.catalog.sessions.find((session) => session.id === sessionId);
   }
 
-  /** Session-scoped Codex credential uses the platform encrypted secret channel. */
-  codexApiKey(sessionId: string): string | undefined { return this.runtimeApiKey(sessionId, "codex"); }
+  /** Session-scoped Codex credential uses the platform encrypted secret channel. [F9] async read path: see runtimeApiKey. */
+  async codexApiKey(sessionId: string): Promise<string | undefined> { return this.runtimeApiKey(sessionId, "codex"); }
 
-  runtimeApiKey(sessionId: string, kind: "codex" | "claude-code" | "acp"): string | undefined {
+  async runtimeApiKey(sessionId: string, kind: "codex" | "claude-code" | "acp"): Promise<string | undefined> {
     const secretId = kind === "codex" ? sessionId : `${kind}:${sessionId}`;
     const row = this.database?.prepare("SELECT encrypted_value FROM specialist_runtime_secrets WHERE session_id = ?")
       .get(secretId) as { encrypted_value: string } | undefined;
-    return row && this.secretKey ? decryptSecretValue(this.secretKey, `${kind}:${sessionId}`, row.encrypted_value) : undefined;
+    if (!row) return undefined;
+    // [F9] Same lazy-key read shape as getModelApiToken: resolve on demand
+    // once a ciphertext row exists, so a reopened store does not answer
+    // `undefined` for a credential that is actually stored.
+    await this.ensureSecretKey();
+    return decryptSecretValue(this.secretKey!, `${kind}:${sessionId}`, row.encrypted_value);
   }
 
   configureCodex(subagentId: string, inputId: string, apiKey: string, fallback?: boolean): void {
