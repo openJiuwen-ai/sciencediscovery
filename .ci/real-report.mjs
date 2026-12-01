@@ -19,12 +19,15 @@ import { collectSuite, renderSuite } from './biomni-gate.mjs';
  */
 export function applyRealSuiteInvalidation(biomni, problems) {
   const realProblems = problems.filter(problem => !isProviderFaultProblem(problem));
-  // One line per suite, not one per problem: the problems themselves are already
-  // in the verdict, and repeating them here published every one twice under a
-  // second prefix. 45 missing workers became 90 lines carrying
-  // SHARD_EVIDENCE_MISSING, which is what the accounting test counts.
+  // One line per suite, never one per problem: the problems themselves are
+  // already in the verdict, and repeating them here published every one twice
+  // under a second prefix — 45 missing workers became 90 lines carrying
+  // SHARD_EVIDENCE_MISSING, which is what the accounting test counts. A single
+  // problem is named (it is the case that failed, which is the whole point of
+  // the line); a longer list is counted, so no code is repeated here.
   if (realProblems.length) {
-    biomni.problems.push(`BIOMNI_NON_REGRESSION_NOT_CERTIFIED: ${realProblems.length} real-suite problem${realProblems.length === 1 ? '' : 's'}`);
+    const named = realProblems.length === 1 ? realProblems[0] : `${realProblems.length} real-suite problems`;
+    biomni.problems.push(`BIOMNI_NON_REGRESSION_NOT_CERTIFIED: ${named}`);
     biomni.non_regression_certified = false;
   }
   return biomni;
