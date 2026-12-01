@@ -42,7 +42,7 @@ from pydantic import Field
 
 SERVER = FastMCP("stevin")
 
-DEFAULT_URL = "http://127.0.0.1:8920/mcp"
+DEFAULT_URL = "http://127.0.0.1:8620/mcp"
 # The stateless revision of the protocol: every request names its version, and
 # Stevin keeps nothing between calls, so no handshake has to survive a restart
 # of either side.
@@ -161,19 +161,19 @@ JobWait = Annotated[float, Field(ge=0, le=40,
 
 @SERVER.tool()
 async def stevin_status() -> CallToolResult:
-    """What this Stevin is and whether it can work now: kernel, consent, money against the daily limit, a hold."""
+    """What this Stevin is and whether it can work now: kernel, consent, what it opens to programs, money against the daily limit, a hold."""
     return await _call("stevin_status", {})
 
 
 @SERVER.tool()
 async def page_list(board: Board | None = None) -> CallToolResult:
-    """The boards, or with board the pages of one."""
+    """The boards open to programs, or with board the pages of one."""
     return await _call("page_list", {"board": board})
 
 
 @SERVER.tool()
 async def page_create(board: Board) -> CallToolResult:
-    """A new page on a board, with its address for the person's browser."""
+    """A new page on a board open to programs (a new board only when Stevin allows programs new boards), with its address for the person's browser."""
     return await _call("page_create", {"board": board})
 
 
@@ -269,7 +269,7 @@ async def formalise(
     board: Board | None = None,
     page: Page | None = None,
 ) -> CallToolResult:
-    """A sentence is written as a row and the Formaliser is asked for its Lean statement."""
+    """A sentence is written as a row and the Formaliser is asked for its Lean statement; without page, on a new page of its own."""
     return await _call("formalise", {"text": text, "kind": kind, "defines": defines, "board": board, "page": page})
 
 
