@@ -75,7 +75,7 @@ test("CFG-X04a: backend changes fence old confirmation while unrelated settings 
   await h.store.updateMemoryGraphSettings({ neo4jPassword: "unused-local-fixture" });
   await h.store.updateWebSettings({ providerApiKeys: { jina: "unrelated-fixture" } });
   assert.equal((await approve(h.framework, view)).state, "applied");
-  assert.equal(h.store.getMemoryGraphNeo4jPassword(), "unused-local-fixture");
+  assert.equal(await h.store.getMemoryGraphNeo4jPassword(), "unused-local-fixture");
 });
 
 test("CFG-X04a: conversational Neo4j capabilities are not registered", async context => {
