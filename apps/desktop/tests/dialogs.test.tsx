@@ -139,3 +139,40 @@ describe("the one-field prompt", () => {
     assert.match(markup, /disabled=""/);
   });
 });
+
+describe("confirm dialog eyebrow", () => {
+  const request = (over: Partial<ConfirmRequest> = {}): ConfirmRequest => ({
+    accept: TEXT.menu.delete,
+    body: "Project 演示项目 and everything in it will be deleted.",
+    onAccept: noop,
+    title: "演示项目",
+    ...over,
+  });
+
+  const markup = (over: Partial<ConfirmRequest> = {}) =>
+    renderToStaticMarkup(React.createElement(ConfirmDialog, { onDismiss: noop, request: request(over) }));
+
+  it("draws no chip over a delete confirmation, and keeps the dialog itself", () => {
+    const out = markup({ eyebrow: "" });
+    assert.doesNotMatch(out, /modal-eyebrow/u, "no blue chip above a 删除 button");
+    assert.match(out, /演示项目/u, "the title, the thing being deleted, is still there");
+    assert.match(out, /will be deleted/u, "and the consequence");
+    assert.match(out, new RegExp(TEXT.menu.delete, "u"), "the confirm button keeps its label");
+    assert.match(out, new RegExp(TEXT.menu.cancel, "u"), "and the cancel button");
+  });
+
+  it("drops a chip that only repeats the confirm button", () => {
+    // The guard, not the call site: a caller that passes 删除 again still gets
+    // no chip, so the chip cannot come back through a copy-paste.
+    assert.doesNotMatch(markup({ accept: TEXT.menu.delete, eyebrow: TEXT.menu.delete }), /modal-eyebrow/u);
+  });
+
+  it("keeps the chip on a dialog that names its own context", () => {
+    const out = markup({ accept: TEXT.menu.confirm, eyebrow: "主机 A", title: "删除主机？" });
+    assert.match(out, /modal-eyebrow[^>]*>主机 A</u, "a context name is information and stays");
+  });
+
+  it("still shows the default chip when a dialog passes none", () => {
+    assert.match(markup({ accept: TEXT.menu.confirm, eyebrow: undefined }), /modal-eyebrow/u);
+  });
+});

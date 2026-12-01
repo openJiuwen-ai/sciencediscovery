@@ -39,8 +39,15 @@ export function ConfirmDialog({
   useTopmostEscape(onDismiss);
 
   // A confirmation that names its own context wears an eyebrow chip; one that
-  // passes "" is a plain decision and shows no chip at all.
-  const eyebrow = request.eyebrow ?? TEXT.menu.confirm;
+  // passes "" is a plain decision and shows no chip at all. A chip that repeats
+  // the confirmation's own verb (删除 above 删除) names nothing and is dropped,
+  // so a caller cannot bring the noise back by passing it again.
+  // Only an eyebrow the caller named can be noise; the default 确认 is the
+  // dialog's own label, not a claim about context, and stays as it was.
+  const named = request.eyebrow;
+  const eyebrow = named === undefined
+    ? TEXT.menu.confirm
+    : named === request.accept ? "" : named;
 
   return (
     <div className="modal-backdrop" onPointerDown={onDismiss}>
