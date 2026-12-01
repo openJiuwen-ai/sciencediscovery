@@ -34,6 +34,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import quote
 
+import certifi
 import httpx
 from mcp.server.fastmcp import FastMCP
 
@@ -216,6 +217,14 @@ async def _arxiv_feed(params: dict[str, Any]) -> ET.Element:
     # with HTTP 406. Advertising post-handshake auth restores the origin path;
     # it does not disable certificate verification or present a client cert.
     ssl_context = ssl.create_default_context()
+    # A bare default context trusts whatever OpenSSL loaded from the platform
+    # store, and on Windows installs that store can leave arXiv's chain without
+    # a usable issuer ("unable to get local issuer certificate", #1679) even
+    # though httpx's own default certifi verification reaches arXiv from the
+    # same process. Add certifi's roots on top of the platform trust; passing
+    # cafile to create_default_context() would replace the OS/SSL_CERT_FILE
+    # roots instead of extending them.
+    ssl_context.load_verify_locations(cafile=certifi.where())
     ssl_context.post_handshake_auth = True
     payload = await _get_text(
         external_url("data_sources.arxiv.api_query"),
