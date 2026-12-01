@@ -106,7 +106,6 @@ describe("the one-field prompt", () => {
     const markup = renderToStaticMarkup(
       <PromptDialog
         accept={TEXT.menu.confirm}
-        eyebrow={TEXT.menu.rename}
         fieldLabel={TEXT.sessionBar.sessionTitle}
         onCancel={noop}
         onSubmit={noop}
@@ -116,6 +115,9 @@ describe("the one-field prompt", () => {
     );
 
     assert.match(markup, /role="dialog"/);
+    // The dialog's title already says what it is; the chip above it only repeated
+    // the same word (#1710), so the header draws no eyebrow at all.
+    assert.equal(markup.includes("modal-eyebrow"), false, "no eyebrow chip above the title");
     assert.ok(markup.includes('value="旧名字"'));
     assert.ok(markup.includes(TEXT.sessionBar.sessionTitle));
     assert.doesNotMatch(markup, /disabled=""/);
@@ -125,7 +127,6 @@ describe("the one-field prompt", () => {
     const markup = renderToStaticMarkup(
       <PromptDialog
         accept={TEXT.menu.confirm}
-        eyebrow={TEXT.menu.rename}
         fieldLabel={TEXT.sessionBar.sessionTitle}
         onCancel={noop}
         onSubmit={noop}

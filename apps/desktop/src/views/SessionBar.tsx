@@ -124,7 +124,6 @@ export function SessionBar({
       {renaming && detail ? (
         <PromptDialog
           accept={TEXT.menu.confirm}
-          eyebrow={TEXT.menu.rename}
           fieldLabel={TEXT.sessionBar.sessionTitle}
           onCancel={() => setRenaming(false)}
           onSubmit={(next) => {
