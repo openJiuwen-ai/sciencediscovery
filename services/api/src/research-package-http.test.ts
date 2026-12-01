@@ -1285,8 +1285,9 @@ test("a package that declared a lost immutable payload imports continuable but d
   const started = await request(`/api/sessions/${target.firstSession.id}/research-continuations`, {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ requestId: "degraded-copy-continued" }),
   });
-  assert.equal(started.status, 202, `${started.status} ${await started.text()}`);
-  const operation = await started.json() as { id: string; state: string };
+  const startedText = await started.text();
+  assert.equal(started.status, 202, `${started.status} ${startedText}`);
+  const operation = JSON.parse(startedText) as { id: string; state: string };
   const settled = await (async () => {
     for (let attempt = 0; attempt < 60; attempt += 1) {
       const current = await (await request(`/api/sessions/${target.firstSession.id}/research-continuations/${operation.id}`))
