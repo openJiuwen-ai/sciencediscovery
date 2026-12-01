@@ -22,7 +22,7 @@ test.use({ locale: "zh-CN" });
  * Purpose: Start autonomous research, pause an in-flight design, manually continue three rounds, inspect persisted results and end another research.
  * Steps:
  *   1. Choose the research template and exploration intensity in system settings, then start from the composer without an input dialog.
- *   2. Pause during design and verify no assessments start from the late response.
+ *   2. Pause during design: it settles immediately without the held response; the late response is not used.
  *   3. Continue manually and inspect three rounds, independent assessments and persisted ROOT insight after reload.
  *   4. End another research using the confirmation control.
  * Environment: Isolated API/web, Runner and evolve Python processes; no Neo4j.
@@ -105,16 +105,45 @@ test("Idea Tree autonomous research can pause, resume and iterate", { tag: "@moc
       await card.getByRole("button", {name: /查看研究进度/}).click();
       await expect(panel.getByRole("list", {name: "研究执行进度"})).toContainText("设计候选");
     });
-    await journey.step("暂停正在设计的候选", "先显示正在暂停，响应结束后保持暂停且尚无评分", async () => {
+    await journey.step("暂停正在设计的候选时立即结算", "点击暂停后不等在途响应即显示已暂停；无评分、无后续评估请求，放行晚到响应后仍保持暂停", async () => {
+      // The design call is held by the provider stub: it cannot answer until
+      // `stub.resume()`, so a status that settles before that call is released
+      // is the fix under test. Before the fix the panel stayed on the
+      // unreachable 正在暂停 state until the response arrived.
+      const designRequests = () => stub.requests.filter(r => r.payload.hypothesis && !r.payload.candidate && !r.payload.children);
+      const assessments = () => stub.requests.filter(r => r.payload.perspective).length;
+      // Wait until the design call has reached the stub: it is the request the
+      // stub holds until `stub.resume()` below.
+      await expect.poll(() => designRequests().length, {timeout: 10_000}).toBe(1);
+      const designsBefore = designRequests().length;
       await panel.getByRole("button", {name: "暂停", exact: true}).click();
-      await expect(panel).toContainText("正在暂停");
-      stub.resume();
-      await expect(panel).toContainText("已暂停");
+      await expect(panel).toContainText("已暂停", {timeout: 10_000});
+      await expect(panel).toContainText("用户已暂停");
+      await expect(panel).not.toContainText("正在暂停");
       const [{ research }] = await read();
       expect(research.status).toBe("paused");
+      expect(research.pendingStop ?? null).toBeNull();
       const { graph } = await viewOf(research.id);
-      expect(graph.nodes.filter((n: any) => n.kind === "candidate")[0].score).toBeNull();
-      expect(stub.requests.some(r => r.payload.perspective)).toBe(false);
+      const pausedCandidate = graph.nodes.filter((n: any) => n.kind === "candidate")[0];
+      expect(pausedCandidate.score).toBeNull();
+      expect(pausedCandidate.stages?.design).toBeUndefined();
+      expect(designsBefore).toBe(1);
+      expect(designRequests()).toHaveLength(designsBefore);
+      expect(assessments()).toBe(0);
+      // Release the held response: the abandoned call may finish, but it must
+      // not write into the paused research or start a follow-up stage.
+      stub.resume();
+      await page.waitForTimeout(1_000);
+      await expect(panel).toContainText("已暂停");
+      await expect(panel).not.toContainText("正在暂停");
+      const after = await viewOf(research.id);
+      expect(after.research.status).toBe("paused");
+      expect(after.research.pendingStop ?? null).toBeNull();
+      const candidateAfter = after.graph.nodes.filter((n: any) => n.kind === "candidate")[0];
+      expect(candidateAfter.score).toBeNull();
+      expect(candidateAfter.stages?.design).toBeUndefined();
+      expect(designRequests()).toHaveLength(designsBefore);
+      expect(assessments()).toBe(0);
     });
     await journey.step("手动继续并完成三轮", "三个候选完成独立评估，后续构思拿到前轮洞察，刷新后结果仍存在", async () => {
       stub.holdAssessments();
