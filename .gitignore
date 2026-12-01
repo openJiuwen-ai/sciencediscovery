@@ -112,3 +112,8 @@ data-*/
 /.package-stamps/
 .tmp-freeze-dist/
 .tmp-freeze-work/
+# [W39] assemble's PyInstaller workdir (moved to application/build by the
+# W39 freeze contract; L820/L904) — the dir itself is not cleaned between
+# runs, so without this rule every post-failure re-run trips the clean-tree
+# gate on the leftover untracked dir.
+application/build/freeze-work/
