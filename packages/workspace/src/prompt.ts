@@ -38,7 +38,7 @@ import type { ToolFilterPolicy, WorkspaceToolOptions } from "./workspace.js";
 // results) survive replay; the prompt layer only forwards them to the runtime.
 type AgentHistoryMessage = Record<string, unknown> & { role?: string };
 
-export const WORKSPACE_SYSTEM_PROMPT_VERSION = "m8.6.0";
+export const WORKSPACE_SYSTEM_PROMPT_VERSION = "m8.7.0";
 // Bump when the workspace prompt contract changes, including subagent orchestration or skill disclosure rules.
 /** Platform rules shared by the default agent and selected Specialists. */
 const WORKSPACE_RULES = [
