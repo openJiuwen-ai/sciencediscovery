@@ -389,7 +389,6 @@ export function MemoryCardContent({
       request={{
         accept: TEXT.memory.deleteConfirmAccept,
         body: TEXT.memory.deleteConfirmBody(deleteName),
-        eyebrow: TEXT.memory.deleteAction,
         onAccept: acceptDelete,
         title: TEXT.memory.deleteConfirmTitle,
       }}

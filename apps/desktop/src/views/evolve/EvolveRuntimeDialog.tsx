@@ -76,7 +76,8 @@ export function EvolveRuntimeDialog({
       role="dialog"
     >
       <header className="modal-header">
-        <span className="modal-eyebrow">{TEXT.evolve.title}</span>
+        {/* No chip: 程序演进 is the feature's own name and the title already
+          * says what this dialog is about (#1712). */}
         <h2 id="evolve-runtime-title">{TEXT.evolve.setup.title}</h2>
         <button aria-label={TEXT.evolve.setup.close} className="modal-close" onClick={onClose} type="button">
           ×
