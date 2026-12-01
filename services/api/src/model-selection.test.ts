@@ -88,22 +88,22 @@ test("clearing all model overrides never resurrects a compatibility mirror", asy
 
 test("invalid replacement and failed deletion preserve catalog and credentials atomically", async context => {
   const { state, a, b, project, reopen } = await fixture(context);
-  const before = state.store.getModelApiToken(a.id);
+  const before = await state.store.getModelApiToken(a.id);
   const session = await state.store.createSession(project.id, "Inherited");
   for (const replacement of [a.id, randomUUID()]) {
     await assert.rejects(state.store.deleteModel(a.id, replacement), /Replacement/);
     assert.equal(state.store.getGlobalSettings().overrides.modelId, a.id);
-    assert.equal(state.store.getModelApiToken(a.id), before);
+    assert.equal(await state.store.getModelApiToken(a.id), before);
   }
   const database = state.store.getConfigurationDatabase();
   database.exec("CREATE TEMP TRIGGER fail_model_delete BEFORE UPDATE ON catalog_state BEGIN SELECT RAISE(ABORT, 'injected deletion failure'); END");
   await assert.rejects(state.store.deleteModel(a.id, b.id), /injected deletion failure/);
   database.exec("DROP TRIGGER fail_model_delete");
-  assert.equal(state.store.getModelApiToken(a.id), before);
+  assert.equal(await state.store.getModelApiToken(a.id), before);
   assert.equal(requiredSession(state.store, session.id).modelId, a.id);
   await reopen();
   assert.equal(state.store.getGlobalSettings().overrides.modelId, a.id);
-  assert.equal(state.store.getModelApiToken(a.id), before);
+  assert.equal(await state.store.getModelApiToken(a.id), before);
 });
 
 test("a stale deletion confirmation cannot change another window's primary model", async context => {

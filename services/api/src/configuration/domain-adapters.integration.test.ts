@@ -165,7 +165,7 @@ test("CFG-R11: an actively leased credential stays busy rather than becoming exp
     const busy = await approve(h.framework, ready);
     assert.equal(busy.state, "needs_fix"); assert.equal(busy.error?.code, "CREDENTIAL_DRAFT_BUSY");
     assert.equal(h.framework.service.getRecord(h.session.id, ready.id).credentialHandle, handle);
-    assert.equal(h.store.getModelApiToken(model.id), "formal-original"); assert.equal(calls, 0);
+    assert.equal(await h.store.getModelApiToken(model.id), "formal-original"); assert.equal(calls, 0);
   });
 });
 
@@ -178,10 +178,10 @@ test("CFG-R11: adding a model reuses a legitimate endpoint provider without repl
     const proposal = await h.framework.propose(h.session.id, { capabilityId: "model.connect", values });
     const ready = await secure(h.framework, proposal, values, "new-model-key");
     assert.equal((await approve(h.framework, ready)).state, "applied");
-    assert.equal(h.store.listProviders().length, 1); assert.equal(h.store.getProviderApiToken(existing.id), "shared-original");
-    assert.equal(h.store.getModelApiToken(old.id), "shared-original");
+    assert.equal(h.store.listProviders().length, 1); assert.equal(await h.store.getProviderApiToken(existing.id), "shared-original");
+    assert.equal(await h.store.getModelApiToken(old.id), "shared-original");
     const added = h.store.listModels().find(model => model.model === "new-model")!;
-    assert.equal(added.providerId, existing.id); assert.equal(h.store.getModelApiToken(added.id), "new-model-key");
+    assert.equal(added.providerId, existing.id); assert.equal(await h.store.getModelApiToken(added.id), "new-model-key");
   });
   assert.equal(calls, 1);
 });
@@ -197,7 +197,7 @@ test("CFG-R02: a repair target changed after approval cannot send the candidate 
       adapter.verify = async context => { await h.store.updateModel(model.id, { name: model.name, model: model.model, baseUrl: changed }); return verify(context); };
       const result = await approve(h.framework, ready);
       assert.notEqual(result.state, "applied"); assert.equal(calls, 0);
-      assert.equal(h.store.getModelApiToken(model.id), "formal-original"); assert.equal(h.framework.repository.getReceipt(ready.id), undefined);
+      assert.equal(await h.store.getModelApiToken(model.id), "formal-original"); assert.equal(h.framework.repository.getReceipt(ready.id), undefined);
     });
   });
 });
@@ -373,7 +373,7 @@ test("CFG-T03/06: expired or revoked implicit drafts become missing and allow th
     assert.equal(missing.state, "collecting_input"); assert.equal(missing.revision, ready.revision + 1);
     assert.equal(missing.fields.find(field => field.kind === "credential")?.status, "missing");
     assert.equal(h.framework.service.getRecord(h.session.id, proposal.id).credentialHandle, undefined);
-    assert.equal(h.store.getModelApiToken(model.id), "formal-original"); assert.equal(probes, 0);
+    assert.equal(await h.store.getModelApiToken(model.id), "formal-original"); assert.equal(probes, 0);
     ready = await secure(h.framework, missing, { modelId: model.id }, "revoked-candidate");
     h.framework.credentials.clearRequest(proposal.id);
     const revoked = await h.framework.preview(h.session.id, proposal.id, { expectedRevision: ready.revision, values: { modelId: model.id } });
@@ -382,7 +382,7 @@ test("CFG-T03/06: expired or revoked implicit drafts become missing and allow th
     const final = await h.framework.preview(h.session.id, proposal.id, { expectedRevision: revoked.revision, values: { modelId: model.id }, credentialHandle: uploaded.handle });
     assert.equal(final.state, "awaiting_confirmation"); assert.equal(final.revision, revoked.revision + 1);
     assert.equal(JSON.stringify(final).includes(uploaded.handle), false); assert.equal(JSON.stringify(final).includes("replacement-key"), false);
-    assert.equal((await approve(h.framework, final)).state, "applied"); assert.equal(h.store.getModelApiToken(model.id), "replacement-key");
+    assert.equal((await approve(h.framework, final)).state, "applied"); assert.equal(await h.store.getModelApiToken(model.id), "replacement-key");
   });
   assert.equal(probes, 1);
 });
@@ -473,7 +473,7 @@ test("CFG-T05/06: first model connection verifies once then writes the global de
     assert.equal(JSON.stringify(ready).includes("first-key"), false);
     assert.equal((await approve(h.framework, ready)).state, "applied");
     const saved = h.store.listModels()[0]!;
-    assert.equal(h.store.getModelApiToken(saved.id), "first-key");
+    assert.equal(await h.store.getModelApiToken(saved.id), "first-key");
     assert.equal(h.store.getGlobalSettings().effective.modelId, saved.id);
     assert.equal(h.store.getSessionSettings(h.session.id).effective.modelId, saved.id);
     assert.equal(Object.hasOwn(h.store.getSessionSettings(h.session.id).overrides, "modelId"), false);
@@ -493,7 +493,7 @@ test("CFG-T04: token-optional connection sends no fake API key and later connect
     assert.equal(proposal.scope.kind, "session"); assert.equal(proposal.state, "awaiting_confirmation");
     assert.equal((await approve(h.framework, proposal)).state, "applied");
     const saved = h.store.listModels().find(model => model.model === "local-model")!;
-    assert.equal(h.store.getModelApiToken(saved.id), undefined); assert.equal(h.store.modelAllowsMissingToken(saved), true);
+    assert.equal(await h.store.getModelApiToken(saved.id), undefined); assert.equal(h.store.modelAllowsMissingToken(saved), true);
     assert.equal(h.store.getSessionSettings(h.session.id).effective.modelId, saved.id);
     assert.equal(h.store.getSessionSettings(h.other.id).effective.modelId, initial.id);
     assert.equal(h.store.getGlobalSettings().effective.modelId, initial.id);
@@ -512,13 +512,13 @@ test("CFG-T04/06: repair validates an isolated candidate and only overrides the 
     const proposal = await h.framework.propose(h.session.id, { capabilityId: "model.repair_credential", values: { modelId: first.id } });
     assert.equal(proposal.scope.kind, "global");
     const ready = await secure(h.framework, proposal, { modelId: first.id }, "replacement-for-one");
-    assert.equal(probes, 0); assert.equal(h.store.getModelApiToken(first.id), "shared-original");
+    assert.equal(probes, 0); assert.equal(await h.store.getModelApiToken(first.id), "shared-original");
     const result = await approve(h.framework, ready); assert.equal(result.state, "applied");
-    assert.equal(h.store.getProviderApiToken(shared.id), "shared-original");
-    assert.equal(h.store.getModelApiToken(first.id), "replacement-for-one"); assert.equal(h.store.getModelApiToken(second.id), "shared-original");
+    assert.equal(await h.store.getProviderApiToken(shared.id), "shared-original");
+    assert.equal(await h.store.getModelApiToken(first.id), "replacement-for-one"); assert.equal(await h.store.getModelApiToken(second.id), "shared-original");
     assert.equal(JSON.stringify(result).includes("replacement-for-one"), false);
     const reopened = await h.reopen();
-    assert.equal(reopened.getModelApiToken(first.id), "replacement-for-one"); assert.equal(reopened.getModelApiToken(second.id), "shared-original");
+    assert.equal(await reopened.getModelApiToken(first.id), "replacement-for-one"); assert.equal(await reopened.getModelApiToken(second.id), "shared-original");
   });
   assert.equal(probes, 1);
 });
@@ -530,7 +530,7 @@ test("CFG-T04: rejected credential never replaces the original formal credential
     const proposal = await h.framework.propose(h.session.id, { capabilityId: "model.repair_credential", values: { modelId: model.id } });
     const ready = await secure(h.framework, proposal, { modelId: model.id }, "candidate-credential");
     const result = await approve(h.framework, ready);
-    assert.equal(result.state, "needs_fix"); assert.equal(h.store.getModelApiToken(model.id), "working-original");
+    assert.equal(result.state, "needs_fix"); assert.equal(await h.store.getModelApiToken(model.id), "working-original");
     assert.equal(h.framework.repository.getReceipt(proposal.id), undefined); assert.equal(JSON.stringify(result).includes("candidate-credential"), false);
   });
   assert.equal(probes, 1);

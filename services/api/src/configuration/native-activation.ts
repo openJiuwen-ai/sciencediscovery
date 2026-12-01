@@ -38,7 +38,7 @@ export async function prepareNativeConnectorActivation(input: { store: SessionSt
     if (record.plan.activationMode !== "before_first_run") throw new Error("No current runtime activation is supported for this setting");
     const modelId = store.getSessionSettings(record.view.sessionId).effective.modelId;
     const model = modelId ? store.getModel(modelId) : undefined;
-    if (!model || (!store.getModelApiToken(model.id) && !store.modelAllowsMissingToken(model))) throw new Error("The effective task model is not usable");
+    if (!model || (!(await store.getModelApiToken(model.id)) && !store.modelAllowsMissingToken(model))) throw new Error("The effective task model is not usable");
     evidence.toolCatalogFingerprint = digest({ beforeFirstRun: true, modelId: model.id, model, tools: [] });
     return evidence;
   }

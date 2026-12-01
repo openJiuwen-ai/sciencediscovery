@@ -244,7 +244,7 @@ export class PaperService {
     const model = this.store.getModel(input.modelId);
     if (!model) throw new Error("Vision model not found");
     if (!model.vision) throw new Error("The selected model is not marked as vision capable");
-    const apiToken = this.store.getModelApiToken(model.id);
+    const apiToken = await this.store.getModelApiToken(model.id);
     if (!apiToken) throw new Error("The selected vision model does not have a saved API token");
 
     const analysisRoot = dirname(acquisition.manifestPath);

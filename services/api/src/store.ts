@@ -874,6 +874,15 @@ export class SessionStore {
           bootMs: Date.now() - bootAnchor,
         });
         return key;
+      }).catch((error: unknown) => {
+        // [F4] A rejection is NOT cached — mirror the modelSecretKey() memo's
+        // contract (store/secrets.ts): a failed unwrap (key from another
+        // account, AV/lock contention on the DPAPI spawn) must stay a
+        // fail-fast error on the NEXT call, not a permanent one until
+        // restart. With the resolution memoized forever, every settings
+        // write and secret route would reject for the process's lifetime.
+        this.secretKeyResolution = undefined;
+        throw error;
       });
     }
     this.secretKey = await this.secretKeyResolution;
@@ -4182,21 +4191,32 @@ export class SessionStore {
     return this.catalog.models.find((model) => model.id === modelId);
   }
 
-  getModelApiToken(modelId?: string): string | undefined {
+  /** [F9] Read paths resolve the key on demand. These accessors stayed
+   * synchronous when W34 made the key lazy, so internal callers that never
+   * cross the HTTP secret-surface guard (run resume, migrations, specialist
+   * runtime, paper/evolution) hit `Model credential storage is not
+   * initialized` on a freshly booted store. Resolution is memoized, so after
+   * the first call (or the ready+10s prewarm) this await is a no-op. */
+  async getModelApiToken(modelId?: string): Promise<string | undefined> {
     if (!modelId || !this.database) return undefined;
     const row = this.database.prepare("SELECT encrypted_token FROM model_secrets WHERE model_id = ?").get(modelId) as { encrypted_token: string } | undefined;
-    if (row) return this.decryptModelApiToken(modelId, row.encrypted_token);
+    if (row) {
+      await this.ensureSecretKey();
+      return this.decryptModelApiToken(modelId, row.encrypted_token);
+    }
     // Provider-backed profiles without a token of their own use the
     // provider's shared token.
     const providerId = this.getModel(modelId)?.providerId;
     return providerId ? this.getProviderApiToken(providerId) : undefined;
   }
 
-  getProviderApiToken(providerId?: string): string | undefined {
+  async getProviderApiToken(providerId?: string): Promise<string | undefined> {
     if (!providerId || !this.database) return undefined;
     const key = providerSecretKey(providerId);
     const row = this.database.prepare("SELECT encrypted_token FROM model_secrets WHERE model_id = ?").get(key) as { encrypted_token: string } | undefined;
-    return row ? this.decryptModelApiToken(key, row.encrypted_token) : undefined;
+    if (!row) return undefined;
+    await this.ensureSecretKey();
+    return this.decryptModelApiToken(key, row.encrypted_token);
   }
 
 
@@ -4970,7 +4990,7 @@ export class SessionStore {
     if (!selectedModel && !options.allowUnconfiguredModel) {
       throw new SessionStoreHttpError("A task model is required", 400, "SESSION_MODEL_UNAVAILABLE");
     }
-    if (selectedModel && !this.getModelApiToken(selectedModel.id)
+    if (selectedModel && !await this.getModelApiToken(selectedModel.id)
       && !this.modelAllowsMissingToken(selectedModel) && !options.allowUnconfiguredModel) {
       throw new Error("The task model must have a saved API token");
     }

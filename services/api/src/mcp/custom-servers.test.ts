@@ -11,7 +11,7 @@
 // limitations under the License.
 
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
-const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
+const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -354,3 +354,35 @@ for (const field of ["env", "headers"] as const) {
     } finally { await f.close(); }
   });
 }
+
+// [F2] Fresh-data-dir write path: load() takes the W33-1 ENOENT fast path
+// (no custom-mcp-servers.enc -> return before oauth.load), so the OAuth
+// vault starts keyless. The first save() must adopt the key for BOTH stores
+// (configs .enc and the OAuth vault) or the follow-up remove()/authorize()
+// dies in McpOAuthManager.persist() with "MCP OAuth storage is not
+// initialized" - after the config was already written. The PR review
+// reproduced 19 test failures on exactly this shape; this pins the fix.
+test("fresh data dir: save and remove a custom MCP server with no prior encrypted config", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "custom-mcp-fresh-"));
+  const manager = new CustomMcpServers(
+    dir,
+    createMcpSourceRegistry(),
+    () => undefined,
+    async () => undefined,
+  );
+  try {
+    await manager.load(); // ENOENT fast path - the vault stays keyless here
+    const saved = await manager.save({ name: "Fresh server", transport: "http", url: "http://127.0.0.1/mcp", enabled: false });
+    assert.ok(String(saved.id).startsWith("custom-"), "save must succeed on a fresh data dir");
+    // remove() runs oauth.clear() -> persist(); keyless would throw here.
+    await manager.remove(saved.id);
+    assert.equal(manager.list().length, 0, "remove must succeed on a fresh data dir");
+    // A second save with a URL edit (the save path that calls oauth.clear) too.
+    const second = await manager.save({ name: "Fresh server 2", transport: "http", url: "http://127.0.0.1/mcp", enabled: false });
+    await manager.save({ ...second, url: "http://127.0.0.1:9/mcp" }, second.id);
+    assert.equal(manager.list().length, 1);
+  } finally {
+    await manager.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

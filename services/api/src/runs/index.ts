@@ -981,7 +981,7 @@ async function executeAgentRun(
   if (!initialPermissionEpoch) {
     throw new ApiStatusError(500, "The session Permission Epoch is not available");
   }
-  const apiToken = store.getModelApiToken(selectedModel.id);
+  const apiToken = await store.getModelApiToken(selectedModel.id);
   if (!apiToken && !store.modelAllowsMissingToken(selectedModel)) {
     throw new ApiStatusError(400, "The selected model does not have a saved API token", "model-credential-missing");
   }
@@ -3445,7 +3445,7 @@ async function refineFirstSessionTitle(
   if (session.title !== provisionalTitle) return session;
   const invocationId = `session-naming:${firstRun.id}`;
   const model = store.getModel(firstRun.settingsSnapshot.modelId);
-  const apiToken = model ? store.getModelApiToken(model.id) : undefined;
+  const apiToken = model ? await store.getModelApiToken(model.id) : undefined;
   if (!model || !apiToken) return session;
 
   const refined = await generateRefinedSessionTitle({

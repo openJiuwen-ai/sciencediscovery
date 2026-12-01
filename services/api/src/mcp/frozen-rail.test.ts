@@ -17,7 +17,7 @@ function makeDataDir(withFrozen: boolean): string {
     // the P2-5 assemble layout: <dataDir>/frozen/sd-services/sd-services/sd-services.exe
     const exe = join(root, "frozen", "sd-services", "sd-services", "sd-services.exe");
     mkdirSync(join(root, "frozen", "sd-services", "sd-services"), { recursive: true });
-    writeFileSync(exe, "");
+    writeFileSync(exe, "", { mode: 0o755 });
   } else {
     mkdirSync(root, { recursive: true });
   }
@@ -56,7 +56,7 @@ test("SD_SD_SERVICES_FREEZE=0 forces the venv rail (dual-rail window)", () => {
 test("SCIENCE_AGENT_SD_SERVICES_EXE explicit override wins over the layout probe", () => {
   const dataDir = makeDataDir(false);
   const explicit = join(tmpdir(), `sd-explicit-${Date.now()}.exe`);
-  writeFileSync(explicit, "");
+  writeFileSync(explicit, "", { mode: 0o755 });
   try {
     const resolved = resolveMcpPython({ ...process.env, SCIENCE_AGENT_GATEWAY_PYTHON_PATH: "", SCIENCE_AGENT_SD_SERVICES_EXE: explicit } as NodeJS.ProcessEnv, dataDir);
     assert.equal(resolved, explicit);

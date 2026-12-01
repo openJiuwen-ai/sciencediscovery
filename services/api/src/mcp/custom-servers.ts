@@ -174,6 +174,10 @@ export class CustomMcpServers {
     }
     if (encrypted === undefined) return;
     this.key = await modelSecretKey(resolve(this.dataDir, "model-secrets.key"));
+    // [F2] The vault adopts the same key here so the ENOENT fast path above
+    // is the ONLY way load() can leave it keyless; without this line every
+    // later write path (persist() below) would have to re-derive it.
+    this.oauth.ensureKey(this.key);
     try {
       const saved: unknown = JSON.parse(decryptSecretValue(this.key, "custom-mcp-servers", encrypted));
       if (!object(saved)) throw new Error("Invalid saved MCP configuration");
@@ -339,8 +343,14 @@ export class CustomMcpServers {
   private async persist(next: Record<string, CustomMcpServerConfig>, operations = this.configurationOperations, invalidateChecks: readonly string[] = [], pendingDeletions = this.pendingConfigurationDeletions): Promise<void> {
     // [W33-1] Lazy key: load() skipped it when no encrypted config existed;
     // the first write resolves it here (the process-wide memo dedupes the
-    // DPAPI spawn when load() already resolved it).
-    if (!this.key) this.key = await modelSecretKey(resolve(this.dataDir, "model-secrets.key"));
+    // DPAPI spawn when load() already resolved it). [F2] The OAuth vault must
+    // adopt the SAME key at the same moment: its persist() throws when
+    // keyless, and before ensureKey() nothing on the fresh-data-dir path
+    // ever gave it one — save/remove/authorize died AFTER the config write.
+    if (!this.key) {
+      this.key = await modelSecretKey(resolve(this.dataDir, "model-secrets.key"));
+      this.oauth.ensureKey(this.key);
+    }
     const temporary = `${this.path}.tmp`;
     const deletionJournal = this.deletionJournal || Object.keys(pendingDeletions).length > 0;
     const payload = Object.keys(operations).length ? { format: deletionJournal ? "sciencediscovery-custom-mcp-v3" : "sciencediscovery-custom-mcp-v2", servers: next, operations, ...(deletionJournal ? { pendingDeletions } : {}) } : next;

@@ -127,7 +127,7 @@ export function createIdeaResearchClient(options: {
       beforeState = previous?.research;
       const modelId = previous?.research.modelId ?? options.store.resolveRuntimeSettings(sessionId).effective.modelId;
       const model = options.store.getModel(modelId);
-      if (!model || !options.store.getModelApiToken(model.id)) throw new Error("Configure a model with an API token before starting research");
+      if (!model || !(await options.store.getModelApiToken(model.id))) throw new Error("Configure a model with an API token before starting research");
       const researchId = previous?.research.id ?? `research-${randomUUID()}`;
       options.tokens.revoke(researchId);
       const token = options.tokens.issue(researchId, sessionId, model.id);

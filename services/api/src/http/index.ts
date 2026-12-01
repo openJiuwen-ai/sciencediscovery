@@ -261,7 +261,7 @@ import {
 import { SessionStoreHttpError, SessionEvidenceLockedError } from "../store.js";
 import { providerBadgeLabel, type ExecutionBadge, type ExecutionCapability } from "@sciencediscovery/execution-router";
 import { validateLiveProvider } from "../store/providers.js";
-import { modelSecretKey, normalizeApiToken, warmModelSecretKey } from "../store/secrets.js";
+import { modelSecretKey, normalizeApiToken } from "../store/secrets.js";
 import { remoteWorkspaceKey, syncRemoteWorkspace } from "../remote-runner.js";
 import { normalizeRemoteHostEndpoint } from "../store/remote-hosts.js";
 import {
@@ -948,7 +948,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         // not a separately configured Agent. Deep review therefore reuses
         // the Session's effective main-Agent model and credentials.
         const selectedModel = store.getModel(runtimeSettings.modelId);
-        const apiToken = selectedModel ? store.getModelApiToken(selectedModel.id) : undefined;
+        const apiToken = selectedModel ? await store.getModelApiToken(selectedModel.id) : undefined;
         if (!selectedModel || !apiToken) throw new Error("The Session main Agent model is unavailable");
         const permission = {
           getEpoch: () => store.getSessionPermissionEpoch(task.sessionId)!,
@@ -1202,6 +1202,38 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
     }); }))
     .then(() => readyStep("recover_continuations", () => recoverContinuations()))
     .then(() => readyStep("reviewer_audit_resume", () => reviewerAuditCoordinator.resume()))
+    // [F6/F10] The MCP catalog snapshot must exist before requests are
+    // admitted. W37-② moved the catalog spawn off the boot IO window to a
+    // ready.then(2s) hook, which left a post-ready window where a
+    // restart-time configuration preview computed connector readiness from
+    // an unloaded catalog (getStatus() = "unavailable") — run-overlay
+    // options vanished and restart recovery answered 409 ("Select an
+    // available option from the latest proposal"; the agent-runtime
+    // integration suite failed 8/8 that way). reloadIfChanged() keeps the
+    // W31-④ semantics: it no-ops when the configuration revision matches an
+    // existing snapshot, awaits any in-flight snapshot, and only reloads
+    // when the catalog is missing or stale — so this step costs nothing on
+    // the warm path and the ready gate still answers after, not before, the
+    // three stdio children connect on a cold start.
+    .then(() => readyStep("mcp_catalog_reload", () => mcpCatalog.reloadIfChanged().then(() => undefined)))
+    // [F10] The sample-session seed must complete before requests are
+    // admitted. W37-② parked it in a ready.then(2s) hook, so a client that
+    // had just been told the server was ready saw an empty project list —
+    // while platform.ts still promises "a first start opens on one real
+    // Session rather than an empty sidebar" (the seeded "示例项目" failed
+    // server.test.ts's "a first start seeds the sample Session"). The seed
+    // stays OFF the initialize_platform_services IO window (the W37-②
+    // measurement that motivated the move: the seed's DPAPI chain cost
+    // 4.4s of a 6.3s ready step) — it runs as the LAST ready step, after
+    // every initialize component, so it competes with nothing, and the
+    // health check (which does not await `ready`) still answers while it
+    // runs. Failure semantics unchanged: the catch keeps a failed seed a
+    // warn line plus a rollback for the next start to retry.
+    .then(() => config.sampleSession
+      ? readyStep("sample_session_seed", () => seedSampleSession(store).then(() => undefined, (error: unknown) => {
+        apiLog.warn("sample_session_failed", { reason: shortErrorMessage(error) });
+      }))
+      : undefined)
     .then(() => undefined)
     // Initialization is the process's own work, not something the caller sent.
     // Tag a failed component so a request that waits here answers "service
@@ -1262,18 +1294,16 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
   // unchanged: the same warn lines fire on failure, the seed's store writes
   // stay serialized on the settingsMutationQueue, and a mid-seed failure
   // still rolls back for the next start to retry.
-  void ready.then(async () => {
-    await delay(2_000, undefined, undefined).catch(() => undefined);
-    void mcpCatalog.refresh().catch((error) => {
-      apiLog.warn("mcp_catalog_startup_failed", { errorMessage: shortErrorMessage(error) });
-      console.warn("MCP catalog was unavailable during API startup:", error);
-    });
-    if (config.sampleSession) {
-      void seedSampleSession(store).catch((error: unknown) => {
-        apiLog.warn("sample_session_failed", { reason: shortErrorMessage(error) });
-      });
-    }
-  }).catch(() => undefined);
+  // [W37-②] The 2s settle hook is gone: both companions moved into the ready
+  // chain itself. The MCP catalog reload (mcp_catalog_reload readyStep) and
+  // the sample-session seed (sample_session_seed readyStep) still run AFTER
+  // every initialize component — off the boot IO window, exactly as the
+  // E1 three-arm attribution prescribed (arm A 10795ms / arm B 4546ms /
+  // arm C 104ms measured the spawn and the seed competing INSIDE
+  // initialize_platform_services) — but no longer as fire-and-forget
+  // post-ready timers, which left a post-ready window where restart-time
+  // configuration previews and first-install project listings answered
+  // from state those companions had not produced yet ([F6]/[F10]).
   if (jiuwenSwarm) {
     void ready.then(async () => {
       for (let attempt = 0; attempt < WEB_SYNC_RETRY_DELAYS_MS.length && !jiuwenSwarmWebSyncAbort.signal.aborted; attempt += 1) {
@@ -3331,12 +3361,12 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         const frozenDestination = modelDestination(profile).endpointTarget;
         const destinationMatches = matchesManualModelDestination(profile, consent.expectedDestination);
         if (consent.expectedDestination !== undefined && !destinationMatches) return sendError(response, 409, "The model destination or revision changed. Reopen the model settings before testing again.");
-        const tested = await modelConnectivityTests.run(`${modelId}:${profile.updatedAt}:${consent.compatibility === true}`, () => testModelConnectivity({
+        const tested = await modelConnectivityTests.run(`${modelId}:${profile.updatedAt}:${consent.compatibility === true}`, async () => testModelConnectivity({
           compatibility: consent.compatibility === true,
           allowMissingToken: store.modelAllowsMissingToken(profile),
           timeoutMs: modelConnectivityTimeoutMs(),
 
-          apiToken: store.getModelApiToken(modelId),
+          apiToken: await store.getModelApiToken(modelId),
           profile,
           beforeDispatch: () => {
             const current = store.getModel(modelId);
@@ -3446,7 +3476,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         if (refresh || !cached || Date.now() - Date.parse(cached.fetchedAt) > PROVIDER_MODEL_CACHE_TTL_MS) {
           try {
             const models = await listProviderModels({
-              apiToken: store.getProviderApiToken(providerId),
+              apiToken: await store.getProviderApiToken(providerId),
               baseUrl: provider.baseUrl,
               discovery: provider.modelDiscovery,
               proxy: resolveProxyForUrl(store.resolveProxy(provider.proxyPolicy), provider.baseUrl),
@@ -4462,7 +4492,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         const task = typeof body.task === "string" ? body.task.trim() : "";
         if (!task || task.length > 8000) return sendError(response, 400, "Enter a task of 1–8000 characters.");
         const model = store.getModel(store.resolveRuntimeSettings(sessionId).effective.modelId);
-        const apiToken = model && store.getModelApiToken(model.id);
+        const apiToken = model ? await store.getModelApiToken(model.id) : undefined;
         if (!model || !apiToken) return sendError(response, 409, "Configure a model for this session to generate a draft.");
         const abort = new AbortController();
         response.once("close", () => abort.abort());
