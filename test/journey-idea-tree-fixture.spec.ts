@@ -117,7 +117,12 @@ test("Idea Tree autonomous research can pause, resume and iterate", { tag: "@moc
       await expect.poll(() => designRequests().length, {timeout: 10_000}).toBe(1);
       const designsBefore = designRequests().length;
       await panel.getByRole("button", {name: "暂停", exact: true}).click();
-      await expect(panel).toContainText("已暂停", {timeout: 10_000});
+      // The explorer header ends with "{count} 个节点", so the joined panel text
+      // reads "5 个节点已暂停": a bare 已暂停 substring is also satisfied by an
+      // unrelated node count. The status line itself carries the state word, the
+      // round and the batch progress, so match that line and its settled state.
+      const statusLine = panel.locator(".idea-research-progress > p").first();
+      await expect(statusLine).toHaveText(/^已暂停 · 第 1 \/ 3 轮/, {timeout: 10_000});
       await expect(panel).toContainText("用户已暂停");
       await expect(panel).not.toContainText("正在暂停");
       const [{ research }] = await read();
@@ -134,7 +139,7 @@ test("Idea Tree autonomous research can pause, resume and iterate", { tag: "@moc
       // not write into the paused research or start a follow-up stage.
       stub.resume();
       await page.waitForTimeout(1_000);
-      await expect(panel).toContainText("已暂停");
+      await expect(statusLine).toHaveText(/^已暂停 · 第 1 \/ 3 轮/);
       await expect(panel).not.toContainText("正在暂停");
       const after = await viewOf(research.id);
       expect(after.research.status).toBe("paused");
@@ -208,6 +213,8 @@ test("Idea Tree autonomous research can pause, resume and iterate", { tag: "@moc
       stub.resume();
       await expect.poll(async () => (await read())[0].research.status).toBe("ended");
       await expect(panel).toContainText("已结束");
+      // The engine settles an end as `Ended by user`; the zh panel names it too.
+      await expect(panel).toContainText("用户已结束");
     });
   } finally {
     if (fixture) await cleanupJourney(page, fixture);
