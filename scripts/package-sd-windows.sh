@@ -241,9 +241,21 @@ do_data() {
   bash "$REPO/scripts/jiuwenswarm.sh" setup
 
   log "== data: micromamba.exe（固定版本 + SHA256 校验） =="
-  node "$REPO/scripts/fetch-managed-micromamba.mjs" \
-    --arch x86_64 --platform win32 \
-    --output "$(cygpath -w "$DATA/scientific-envs/bin/micromamba.exe")"
+  # [W39] 网络重试 6 连败是常见现场（ECONNRESET/timeout）；output 已在且
+  # sha256 与 manifest 一致时跳过下载（fetch 脚本的 --source 同样走 sha
+  # 校验，此处直接以已验证件为准）。sha 不匹配则照常重新下载。
+  local mm_out mm_want mm_have
+  mm_out="$DATA/scientific-envs/bin/micromamba.exe"
+  mm_want="$(node -e "const m=require('$REPO/services/runner/src/micromamba-releases.json'); process.stdout.write((m.win32Releases&&m.win32Releases.x64&&m.win32Releases.x64.sha256)||'')" 2>/dev/null || true)"
+  mm_have=""
+  [[ -f "$mm_out" ]] && mm_have="$(sha256sum "$mm_out" | awk '{print $1}')"
+  if [[ -n "$mm_want" && "$mm_have" == "$mm_want" ]]; then
+    log "== data: micromamba.exe 已在且 sha256 匹配（$mm_want 前 16 ${mm_want:0:16}）——跳过下载 =="
+  else
+    node "$REPO/scripts/fetch-managed-micromamba.mjs" \
+      --arch x86_64 --platform win32 \
+      --output "$(cygpath -w "$DATA/scientific-envs/bin/micromamba.exe")"
+  fi
 
   # 一致性自检（assemble 的硬要求：venv 同版本）
   local v1 v2
