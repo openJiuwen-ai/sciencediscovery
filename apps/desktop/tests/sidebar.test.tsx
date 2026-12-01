@@ -345,3 +345,34 @@ test("the project the open session belongs to is the only fold marked active", (
   });
   assert.equal(markup.split("side-project is-open is-active").length - 1, 1);
 });
+
+test("the project row's add control is the same 16px glyph as 新建会话", () => {
+  // It used to be a text `+` sized by font-size, which paints ~10px of ink
+  // beside the 16px stroked icon and read a size smaller (#1708).
+  const markup = render({ projects: [project("p1", "Catalyst")] });
+
+  const newTask = /<button class="side-new"[^>]*>(.*?)<span>/u.exec(markup);
+  assert.ok(newTask, "the new-session button renders");
+  assert.match(newTask![1]!, /<svg[^>]*height="16"[^>]*width="16"/u, "its glyph is 16x16");
+
+  // The label row has its own `is-add` (新projects); the one that belongs to a
+  // project names it in its aria-label, so select by that, not by class.
+  const add = markup
+    .split("<button")
+    .map((chunk) => chunk.split("</button>")[0]!)
+    .find((chunk) => chunk.includes("is-add") && chunk.includes("Catalyst"));
+  assert.ok(add, "the project row draws its add control");
+  assert.match(add!, /<svg[^>]*height="16"[^>]*width="16"/u, "and it is the same 16x16 glyph");
+  assert.match(add!, /<path d="M12 5v14M5 12h14"/u, "with the same path");
+  assert.doesNotMatch(add!, />\s*\+\s*</u, "not a text plus");
+
+  // The control keeps its accessible name and its size.
+  assert.match(markup, /aria-label="[^"]*Catalyst[^"]*"/u, "the aria-label still names the project");
+  assert.match(markup, /class="side-mini-button is-add"[^>]*title=/u, "and it keeps its title");
+
+  // The text sizes that existed only for the glyph are gone from the sheets.
+  const shell = readFileSync(new URL("../src/styles/shell.css", import.meta.url), "utf8");
+  const design = readFileSync(new URL("../src/styles/design.css", import.meta.url), "utf8");
+  assert.doesNotMatch(shell, /\.side-mini-button\.is-add\s*\{\s*font-size/u, "shell.css no longer sizes a glyph");
+  assert.doesNotMatch(design, /\.side-mini-button\.is-add\s*\{\s*font-size:\s*17px/u, "design.css no longer sizes a glyph");
+});

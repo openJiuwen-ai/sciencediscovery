@@ -477,7 +477,13 @@ export function Sidebar({
                     title={TEXT.sidebar.newSessionInProject(project.name)}
                     type="button"
                   >
-                    +
+                    {/* The same glyph as 新建会话, not a larger `+`: a text glyph
+                      * is sized by the font and paints ~10px of ink next to a
+                      * 16px stroked icon, which is what made this one look
+                      * smaller (#1708). */}
+                    <svg aria-hidden="true" fill="none" height="16" stroke="currentColor" strokeLinecap="round" strokeWidth="1.8" viewBox="0 0 24 24" width="16">
+                      <path d="M12 5v14M5 12h14" />
+                    </svg>
                   </button>
                   <button
                     aria-label={TEXT.sidebar.projectMenu}
