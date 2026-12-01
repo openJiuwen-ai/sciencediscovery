@@ -135,7 +135,7 @@ def test_transient_http_failure_retries_then_succeeds(status, monkeypatch):
     assert 0 < calls[1] < calls[0], "retries share the original deadline"
 
 
-@pytest.mark.parametrize("status,expected", [(524, 3), (400, 1), (401, 1), (422, 1), (429, 1)])
+@pytest.mark.parametrize("status,expected", [(524, 3), (400, 1), (401, 1), (422, 2), (429, 1)])
 def test_http_retry_limit_and_nonretryable_errors(status, expected, monkeypatch):
     import io
     import urllib.error
@@ -146,9 +146,73 @@ def test_http_retry_limit_and_nonretryable_errors(status, expected, monkeypatch)
         raise urllib.error.HTTPError("http://synthetic.test", status, "failure", {}, io.BytesIO(b"failed"))
 
     monkeypatch.setattr("urllib.request.urlopen", respond)
-    assert completion_for("http://synthetic.test", "token", max_retries=99, retry_backoff=0)("hello", on_failure=failures.append) == ""
+    assert completion_for("http://synthetic.test", "token", max_retries=99, retry_backoff=0,
+                          broken_stream_backoff=0)("hello", on_failure=failures.append) == ""
     assert len(calls) == expected
     assert len(failures) == 1 and f"HTTP {status}" in failures[0]
+
+
+def test_a_broken_stream_is_retried_once_and_can_succeed(monkeypatch):
+    # #1669: the provider dropped the stream mid-answer (HTTP 422). The request was
+    # fine — the same goal produced valid candidates on the same run just before —
+    # so one retry is worth more than the expansion slot it costs to give up.
+    import io
+    import urllib.error
+    calls, failures = [], []
+
+    def respond(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise urllib.error.HTTPError("http://synthetic.test", 422, "broken stream", {},
+                                         io.BytesIO(b'{"error":"Model stream did not produce a valid completed response"}'))
+        return io.BytesIO(b'{"choices":[{"message":{"content":"recovered"}}]}')
+
+    monkeypatch.setattr("urllib.request.urlopen", respond)
+    complete = completion_for("http://synthetic.test", "token", broken_stream_backoff=0)
+    assert complete("hello", on_failure=failures.append) == "recovered"
+    assert len(calls) == 2
+    assert failures == []
+
+
+def test_a_broken_stream_retry_is_not_paid_for_by_the_transient_budget(monkeypatch):
+    # One 422 and then a 502: the 422 uses its own single retry, and the 5xx
+    # budget stays intact, so the run does not lose the second chance it has.
+    import io
+    import urllib.error
+    statuses, calls = [], []
+
+    def respond(*args, **kwargs):
+        calls.append(1)
+        status = 422 if len(calls) == 1 else 502 if len(calls) == 2 else None
+        statuses.append(status)
+        if status is not None:
+            raise urllib.error.HTTPError("http://synthetic.test", status, "failure", {}, io.BytesIO(b"failed"))
+        return io.BytesIO(b'{"choices":[{"message":{"content":"recovered"}}]}')
+
+    monkeypatch.setattr("urllib.request.urlopen", respond)
+    complete = completion_for("http://synthetic.test", "token", retry_backoff=0, broken_stream_backoff=0)
+    assert complete("hello") == "recovered"
+    assert statuses == [422, 502, None]
+
+
+def test_two_broken_streams_drop_the_expansion_and_keep_the_http_reason(monkeypatch):
+    # Both attempts 422: the expansion is lost, and the reason the card must show
+    # is the provider sentence, not "the model returned nothing".
+    import io
+    import urllib.error
+    calls, failures = [], []
+
+    def respond(*args, **kwargs):
+        calls.append(1)
+        raise urllib.error.HTTPError("http://synthetic.test", 422, "broken stream", {},
+                                     io.BytesIO(b'{"error":"Model stream did not produce a valid completed response"}'))
+
+    monkeypatch.setattr("urllib.request.urlopen", respond)
+    complete = completion_for("http://synthetic.test", "token", broken_stream_backoff=0)
+    assert complete("hello", on_failure=failures.append) == ""
+    assert len(calls) == 2
+    assert len(failures) == 1
+    assert "HTTP 422" in failures[0] and "Model stream did not produce a valid completed response" in failures[0]
 
 
 def test_capped_empty_completion_is_charged_once_without_retry(monkeypatch):
