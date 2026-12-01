@@ -1224,6 +1224,11 @@ test("a package whose records name a version object it does not carry still impo
   })).json() as { omissions: string[] };
   assert.ok(receipt.omissions.includes(`version:agent-state:${absentDigest}:missing object`),
     `the missing version object is named in the receipt: ${JSON.stringify(receipt.omissions)}`);
+  // The importer's own spelling — a package silent about the object — is the same
+  // kind of loss, so it must degrade the copy too, not only be listed (#1532 review).
+  const degraded = receipt as unknown as { continuationDowngraded?: boolean; missingImmutableEvidence?: string[] };
+  assert.equal(degraded.continuationDowngraded, true, "a silent missing version object degrades the copy");
+  assert.deepEqual(degraded.missingImmutableEvidence, [`version:agent-state:${absentDigest}:missing object`]);
 });
 
 test("a version object the package already declared unreadable is not reported twice (#1520)", async (context) => {
