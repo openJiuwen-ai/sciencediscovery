@@ -64,6 +64,17 @@ export function evolveFailureCode(
   return "unknown";
 }
 
+/** What a run lost to the provider, in one line, or `undefined` when it lost
+ *  nothing (#1669). Shown on a run that otherwise succeeded — the score came
+ *  from fewer attempts than planned — and beside the failure reason when every
+ *  expansion was lost. */
+export function evolveDroppedNotice(
+  run: Pick<EvolveRun, "droppedExpansions">,
+): string | undefined {
+  const count = run.droppedExpansions ?? 0;
+  return count > 0 ? TEXT.evolve.droppedExpansions(count) : undefined;
+}
+
 /** The localized reason shown beside `失败`, or `undefined` for any other
  *  terminal status. The persisted `message` stays on the record for diagnostics
  *  and for the agent; a card renders the translated category so an English
