@@ -86,10 +86,25 @@
   overflow-wrap: anywhere;
   /* Six lines keep a long objective from pushing the tree down the panel; the
      full text is always in the element's title. */
+}
+
+/* Six lines while collapsed, the whole text once expanded (#1644); the toggle
+   only exists when the text is taller than the clamp. */
+.idea-panel-header .idea-objective:not(.is-expanded) {
   display: -webkit-box;
   -webkit-line-clamp: 6;
   -webkit-box-orient: vertical;
   overflow: hidden;
+}
+
+.idea-objective-toggle {
+  margin-top: 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--primary);
+  cursor: pointer;
+  font-size: 11px;
 }
 
 .idea-panel-header .eyebrow {
