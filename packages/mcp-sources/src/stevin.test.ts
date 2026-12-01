@@ -55,6 +55,8 @@ test("the manifest says what Stevin is: local, off by default, never cached, pai
   assert.equal(manifest.transport.mcpServerId, "stevin");
   assert.match(manifest.description, /own model key and daily limit/);
   assert.match(manifest.prompt.caveats.join(" "), /tell the user before starting/);
+  // A board the person did not open is Stevin's refusal to relay, not something the Agent can change.
+  assert.match(manifest.prompt.caveats.join(" "), /opened to programs in Stevin's settings.*relay its sentence/);
   assert.match(manifest.prompt.citationPolicy, /cites_dbrecord_aliases.*stevin:<board>\/<page>\/<ref>/);
   assert.deepEqual(Object.keys(tools), [
     "stevin_status", "page_list", "page_create", "page_read", "row_write", "row_request", "row_read", "row_adopt",
@@ -209,9 +211,11 @@ test("a row a tool wrote, adopted or sent to the Formaliser comes back as a reco
   assert.equal(written.records[0]!.identifier, "number-theory/2/c2");
   assert.deepEqual(written.data, { seq: 42 });
   const job = { id: "rq-1", verb: "formalise", row: "stevin:number-theory/2/c3", ref: "c3" };
-  const formalised = await normalize("formalise", { row: row("c3"), job, seq: 44, next: "page_changes" });
+  // Without a page, formalise writes on a new page of its own and says which, with its address.
+  const made = { board: "number-theory", page: "2", url: PAGE_URL };
+  const formalised = await normalize("formalise", { ...made, row: row("c3"), job, seq: 44, next: "page_changes" });
   assert.equal(formalised.records[0]!.identifier, "number-theory/2/c3");
-  assert.deepEqual(formalised.data, { job, seq: 44, next: "page_changes" });
+  assert.deepEqual(formalised.data, { ...made, job, seq: 44, next: "page_changes" });
   const adopted = await normalize("row_adopt", { row: row("c4", { writtenBy: "genius" }), seq: 45 });
   assert.equal((adopted.records[0]!.structuredData as Record<string, JsonValue>).writtenBy, "genius");
 });
@@ -238,9 +242,10 @@ test("answers without rows are passed through as data", async () => {
 
 test("a finished export offers its files as artifact candidates on the configured address only", async () => {
   const sha = "84eab0b9b341c7e4b2491dcc2c129078dc3317907753934cf68debde49df8fcf";
+  // The export's key is in each file's address and is the only permission to fetch it.
+  const key = "J9DQzMU5VVmIpZG6w0YT7ZAb54kmVn-_";
   const file = (name: string, what: string, mimeType: string, bytes: number) => ({
-    what, name, status: "ready", mimeType, bytes, sha256: sha,
-    url: `http://127.0.0.1:8920/files/ex-1796050733874-d66aba/${name}`, path: `/srv/stevin/.run/mcp-files/ex-1796050733874-d66aba/${name}`,
+    what, name, status: "ready", mimeType, bytes, sha256: sha, url: `http://127.0.0.1:8920/files/${key}/${name}`,
   });
   const payload = {
     job: "export-1796050733874-45a052", status: "done", export: "ex-1796050733874-d66aba", board: "number-theory", page: "2",
@@ -260,12 +265,15 @@ test("a finished export offers its files as artifact candidates on the configure
   assert.equal(archive.sourceId, "stevin");
   assert.equal(archive.sourceRecordId, "number-theory/2");
   assert.ok(source.manifest.governance.networkHosts.includes(new URL(archive.sourceUrl).hostname));
-  assert.equal(result.warnings[0], "report.zip: no LaTeX on this machine");
-  // The download manager sends no credential, and Stevin's files need its token.
-  assert.match(result.warnings[1]!, /artifact_download sends none.*HTTP 401/);
+  assert.equal(archive.sourceUrl, `http://127.0.0.1:8920/files/${key}/archive.zip`);
+  // The download needs no credential, so nothing is left to warn about but a file that failed.
+  assert.deepEqual(result.warnings, ["report.zip: no LaTeX on this machine"]);
 
-  for (const url of ["http://evil.test/files/ex-1796050733874-d66aba/archive.zip", "http://127.0.0.1:9999/files/ex-1796050733874-d66aba/archive.zip",
-    "http://127.0.0.1:8920/files/ex-1796050733874-d66aba/../../archive.zip", "http://127.0.0.1:8920/files/ex-1796050733874-d66aba/archive.zip?token=x"]) {
+  for (const url of [`http://evil.test/files/${key}/archive.zip`, `http://127.0.0.1:9999/files/${key}/archive.zip`,
+    `http://127.0.0.1:8920/files/${key}/../../archive.zip`, `http://127.0.0.1:8920/files/${key}/archive.zip?token=x`,
+    `http://127.0.0.1:8920/files/${key}/claims.md`, `http://127.0.0.1:8920/files/${key.slice(1)}/archive.zip`,
+    `http://127.0.0.1:8920/files/${key.slice(0, -1)}!/archive.zip`, `http://127.0.0.1:8920/files/${key}/archive.zip/x`,
+    "http://127.0.0.1:8920/mcp/archive.zip"]) {
     await assert.rejects(normalize("page_export", { ...payload, files: [{ ...file("archive.zip", "archive", "application/zip", 1), url }] }), /export file/, url);
   }
   await assert.rejects(normalize("page_export", { ...payload, files: [{ ...file("archive.zip", "archive", "application/zip", 1), sha256: "abc" }] }), /export file/);

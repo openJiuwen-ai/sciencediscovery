@@ -81,7 +81,7 @@ class StevinBridgeTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_call_is_forwarded_with_the_token_the_client_name_and_the_stateless_protocol(self):
         def handle(request):
             self.assertEqual(request.method, "POST")
-            self.assertEqual(str(request.url), "http://127.0.0.1:8920/mcp")
+            self.assertEqual(str(request.url), "http://127.0.0.1:8620/mcp")
             self.assertEqual(request.headers["Authorization"], "Bearer test")
             self.assertEqual(request.headers["X-Stevin-Client"], "sciencediscovery")
             self.assertEqual(request.headers["MCP-Protocol-Version"], stevin.PROTOCOL_VERSION)
@@ -125,6 +125,19 @@ class StevinBridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(result.structuredContent)
         self.assertEqual(text_of(result), f"Stevin: {refusal['error']} (page: {PAGE_URL})")
 
+    async def test_what_the_person_has_not_opened_to_programs_is_relayed_as_stevin_says_it(self):
+        mcp_off = {"error": "MCP is off in Stevin's settings: the mathematician turns it on in the gear's Services tab "
+                            "(the MCP check-mark), or with ./stevinctl mcp start", "consent": {"mcp": False}}
+        not_open = {"error": "no board Demo is open to programs: the mathematician ticks the boards a program may use in "
+                             "Stevin's settings (the gear, Services, MCP)", "status": 404}
+        for refusal in (mcp_off, not_open):
+            with self.client(lambda request, refusal=refusal: httpx.Response(200, json=answer(refusal, error=True))):
+                result = await stevin.page_read("Demo", "1")
+            self.assertTrue(result.isError)
+            self.assertEqual(text_of(result), f"Stevin: {refusal['error']}")
+            # A refusal of Stevin's is the user's to act on, never a missing record or an outage to retry.
+            self.assertFalse(any(word in text_of(result).lower() for word in CLASSIFIED), text_of(result))
+
     async def test_a_stevin_that_is_not_running_is_one_plain_sentence(self):
         def handle(request):
             raise httpx.ConnectError("All connection attempts failed", request=request)
@@ -132,7 +145,7 @@ class StevinBridgeTests(unittest.IsolatedAsyncioTestCase):
             result = await stevin.stevin_status()
         self.assertTrue(result.isError)
         message = text_of(result)
-        self.assertEqual(message, "Stevin is not running at http://127.0.0.1:8920/mcp; start it with ./stevinctl mcp start")
+        self.assertEqual(message, "Stevin is not running at http://127.0.0.1:8620/mcp; start it with ./stevinctl mcp start")
         self.assertNotIn("Traceback", message)
         for word in CLASSIFIED:
             self.assertNotIn(word, message.lower(), word)
@@ -240,7 +253,7 @@ class StevinBridgeTests(unittest.IsolatedAsyncioTestCase):
                 environment["SCIENCE_AGENT_STEVIN_URL"] = value
             with patch.dict(stevin.os.environ, environment, clear=True):
                 importlib.reload(stevin)
-                self.assertEqual(stevin.ENDPOINT, "http://127.0.0.1:8920/mcp")
+                self.assertEqual(stevin.ENDPOINT, "http://127.0.0.1:8620/mcp")
 
 
 if __name__ == "__main__":
