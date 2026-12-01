@@ -333,8 +333,10 @@ export function composeSystemPrompt(
   toolNames: ReadonlySet<string>,
   promptSkills: RuntimeSkill[],
   toolPromptSections: readonly string[] = [],
+  visibleToolNames?: ReadonlySet<string>,
 ): { parts: WorkspacePromptPart[]; systemPrompt: string } {
   const governance = {
+    ...(visibleToolNames ? { visibleToolNames } : {}),
     localRunnerAllowed: options.localRunnerAllowed,
     ...(options.approvalMode ? { approvalMode: options.approvalMode } : {}),
     ...(options.memoryGraphEnabled ? { memoryGraphEnabled: options.memoryGraphEnabled } : {}),

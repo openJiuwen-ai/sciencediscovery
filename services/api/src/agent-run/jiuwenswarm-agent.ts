@@ -426,12 +426,15 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
           if (!incoming.some((tool) => tool.name === TOOL_SEARCH_NAME)) return { tools: incoming, systemPrompt };
           registry.discoverExternalTools(incoming.filter((tool) => isDeferredNativeTool(tool.name)));
           const visible = new Set(registry.visibleSpecs().map((tool) => tool.name));
+          const exposed = incoming.filter((tool) => {
+            const managed = tools.has(tool.name) || registry.deferredNames().has(tool.name);
+            return !managed || visible.has(tool.name) || tool.name === TOOL_SEARCH_NAME;
+          });
+          const exposedNames = new Set(exposed.map((tool) => tool.name));
+          const scopedPrompt = systemPrompt.replace(this.workspacePrompt(tools), () => this.workspacePrompt(tools, exposedNames));
           return {
-            tools: incoming.filter((tool) => {
-              const managed = tools.has(tool.name) || registry.deferredNames().has(tool.name);
-              return !managed || visible.has(tool.name) || tool.name === TOOL_SEARCH_NAME;
-            }),
-            systemPrompt: [systemPrompt, ...registry.promptSections()].filter(Boolean).join("\n\n"),
+            tools: exposed.map((tool) => allJiuwenSwarmTools || jiuwenSwarmPlans ? compactNativeTool(tool) : tool),
+            systemPrompt: [scopedPrompt, ...registry.promptSections()].filter(Boolean).join("\n\n"),
           };
         },
         progress: () => this.markProgress("model:upstream"), beforeTurn: () => this.emit({ type: "turn_start" }),
@@ -652,6 +655,16 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
     }
   }
 
+  private workspacePrompt(tools: Map<string, AgentTool>, visibleToolNames?: ReadonlySet<string>): string {
+    const toolNames = new Set(tools.keys());
+    const composed = composeSystemPrompt({ ...this.options, runContract: undefined }, toolNames,
+      toolNames.has("read_skill") ? (this.options.skills ?? []).filter((skill) => !this.skillNames.has(skill.id) && this.enabledSkillIds.has(skill.id)) : [],
+      [], visibleToolNames).systemPrompt;
+    return (this.config.tools ?? "jiuwenswarm") === "jiuwenswarm"
+      ? Object.entries(JIUWENSWARM_WEB_TOOLS).reduce((text, [mine, theirs]) => text.replaceAll(mine, theirs),
+        composed.replace("Use only the registered workspace tools. ", "")) : composed;
+  }
+
   private async stream(
     text: string, tools: Map<string, AgentTool>, bridgeUrl: string, bridgeToken: string,
     announcements: ToolAnnouncements, transcript: Transcript, modelGateway: { token: string; url: string },
@@ -663,8 +676,7 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
     // The run contract changes every turn; it is sent apart and put last, so that what comes before it is the
     // same on every request (and can be cached by the provider).
     // Skills installed in JiuwenSwarm are listed by its prompt; the product prompt lists only those that were not.
-    const composed = composeSystemPrompt({ ...this.options, runContract: undefined }, toolNames,
-      toolNames.has("read_skill") ? (this.options.skills ?? []).filter((skill) => !this.skillNames.has(skill.id) && this.enabledSkillIds.has(skill.id)) : []).systemPrompt;
+    const composed = this.workspacePrompt(tools);
     const runContract = this.options.runContract ? formatRunContract(this.options.runContract) : undefined;
     // Appended after JiuwenSwarm's own prompt, its todo section already says how to plan; only when its prompt is
     // replaced does the model need to be told about the todo tools here.
@@ -672,10 +684,7 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
     const allJiuwenSwarmTools = (this.config.tools ?? "jiuwenswarm") === "jiuwenswarm";
     // With JiuwenSwarm's tools the model is no longer limited to the ones registered here, and the rules about
     // web content name JiuwenSwarm's web tools.
-    const ours = allJiuwenSwarmTools
-      ? Object.entries(JIUWENSWARM_WEB_TOOLS).reduce((text, [mine, theirs]) => text.replaceAll(mine, theirs),
-        composed.replace("Use only the registered workspace tools. ", ""))
-      : composed;
+    const ours = composed;
     const withHostRule = allJiuwenSwarmTools ? `${ours}\n\n${HOST_TOOLS_SECTION}` : ours;
     const replacementSections = keepJiuwenSwarmPrompt ? [] : [
       ...(jiuwenSwarmPlans ? [TODO_PLANNING_SECTION] : []),
@@ -1148,10 +1157,19 @@ export function jiuwenSwarmSessionKey(options: Pick<NativeAgentOptions, "session
   return `${options.sessionId}--${agentId.replace(/[^A-Za-z0-9_-]+/g, "-")}`;
 }
 
+function compactNativeTool<T extends { name: string; description: string }>(tool: T): T {
+  const descriptions: Record<string, string> = {
+    todo_create: "Replace the session task list. Use unique semantic task IDs, never UUIDs. First task becomes in_progress; others pending; at most one in_progress. Tasks must be concrete. Use todo_modify to append. Set selected_model_id only when available model information exists; then specify the model for each task.",
+    todo_modify: "Modify tasks by semantic ID. update: todos with id and changed fields only; id is immutable. cancel/delete: ids. append: todos. insert_after/insert_before: todo_data with target_id and items; target must be pending for insert_before, pending or in_progress for insert_after. Batch simultaneous structure changes; update progress as it happens, never mark multiple pending tasks completed. At most one in_progress. Leave empty selected_model_id unchanged; when a nonempty model performs poorly, select a more capable available model and reset pending. Use todo_create to replace the whole list.",
+  };
+  const description = descriptions[tool.name];
+  return description ? { ...tool, description } : tool;
+}
+
 /** Capabilities that are discovered before their full schemas are sent to the model. */
 function isDeferredWorkspaceTool(name: string): boolean {
   return /^(?:environment_|timer_|execution_|paper_|get_evolve_|create_evolve_|stop_evolve_|create_idea_|get_idea_|propose_skill_|publish_skill_|configure_specialist_)/.test(name)
-    || name === "task";
+    || ["task", "query_graph", "declare_claim", "declare_evidence", "request_sandbox_network", "request_direct_execution", "run_direct_shell"].includes(name);
 }
 
 function isDeferredNativeTool(name: string): boolean {

@@ -2694,21 +2694,22 @@ test("gateway reveals registered workspace and native tools only after discovery
   const bulky = { name: "mcp__fixture__bulky", label: "Bulky", description: "Large MCP tool", deferred: true,
     parameters: Type.Object({ text: Type.String() }),
     execute: async () => ({ content: [{ type: "text" as const, text: "executed" }] }) };
-  const calls: Array<{ names: string[]; prompt: string; schema: unknown }> = [];
+  const calls: Array<{ names: string[]; prompt: string; schema: unknown; todo: { description: string; parameters: unknown } | undefined }> = [];
   let blocked: { isError: boolean; text: string } | undefined;
   const adapter = await fakeAdapter(async ({ body }, response) => {
     response.writeHead(200);
     const native = { name: "cron_create_job", description: "Native schedule", parameters: { type: "object", properties: { native_argument: { type: "string" } } } };
-    const tools = [...body.tools.map((t: { name: string; description: string; inputSchema: unknown }) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.inputSchema } })), { type: "function", function: native }];
+    const nativeTodo = { name: "todo_modify", description: "Verbose native planning examples", parameters: { type: "object", properties: { action: { type: "string" } } } };
+    const tools = [...body.tools.map((t: { name: string; description: string; inputSchema: unknown }) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.inputSchema } })), { type: "function", function: native }, { type: "function", function: nativeTodo }];
     const ask = () => fetch(`${body.model.baseUrl}/chat/completions`, { method: "POST",
-      headers: { authorization: `Bearer ${body.model.apiKey}` }, body: JSON.stringify({ messages: [{ role: "user", content: "hello" }], tools }) }).then(r => r.text());
+      headers: { authorization: `Bearer ${body.model.apiKey}` }, body: JSON.stringify({ messages: [{ role: "system", content: body.systemPrompt }, { role: "user", content: "hello" }], tools }) }).then(r => r.text());
     const run = async (id: string, name: string, args: unknown) => {
       response.write(line({ event: { type: "tool.started", trace: { id, name, args, status: "running" } } }));
       return fetch(body.bridge.url, { method: "POST", headers: { authorization: `Bearer ${body.bridge.token}` }, body: JSON.stringify({ name, arguments: args }) }).then(r => r.json());
     };
     await ask();
     blocked = await run("blocked", bulky.name, { text: "hi" });
-    await run("search", "tool_search", { query: `select:${bulky.name},cron_create_job,environment_fixture` });
+    await run("search", "tool_search", { query: `select:${bulky.name},cron_create_job,environment_fixture,declare_claim` });
     await ask();
     const result = await run("execute", bulky.name, { text: "hi" });
     assert.equal(result.text, "executed");
@@ -2717,12 +2718,15 @@ test("gateway reveals registered workspace and native tools only after discovery
   try {
     await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url,
       modelStreamer: async (_endpoint, prompt, _history, tools) => {
-        calls.push({ names: tools.map(t => t.name), prompt, schema: tools.find(t => t.name === "cron_create_job")?.parameters });
+        calls.push({ names: tools.map(t => t.name), prompt, schema: tools.find(t => t.name === "cron_create_job")?.parameters, todo: tools.find(t => t.name === "todo_modify") });
         return { assistantMessage: { role: "assistant", content: "ok" }, toolCalls: [] };
-      } })(options({ extraTools: [bulky, { ...bulky, name: "environment_fixture", deferred: false }] })).execute("hello");
+      } })(options({ memoryGraphEnabled: true, extraTools: [bulky, { ...bulky, name: "environment_fixture", deferred: false }, { ...bulky, name: "declare_claim", deferred: false }] })).execute("hello");
     assert.equal(blocked?.isError, true);
     assert.match(blocked?.text ?? "", /deferred/);
     assert.equal(calls.length, 2);
+    assert.doesNotMatch(calls[0]!.prompt, /Citation chain —|SUBAGENT MODE ACTIVE|Managed scientific environments/);
+    assert.match(calls[0]!.prompt, /Tool discovery never grants permission/);
+    assert.match(calls[1]!.prompt, /Citation chain —/);
     assert.ok(!calls[0]!.names.includes(bulky.name));
     assert.ok(!calls[0]!.names.includes("cron_create_job"));
     assert.ok(!calls[0]!.names.includes("environment_fixture"));
@@ -2730,6 +2734,9 @@ test("gateway reveals registered workspace and native tools only after discovery
     assert.ok(calls[1]!.names.includes(bulky.name));
     assert.ok(calls[1]!.names.includes("cron_create_job"));
     assert.ok(calls[1]!.names.includes("environment_fixture"));
+    assert.deepEqual(calls[0]!.todo?.parameters, { type: "object", properties: { action: { type: "string" } } });
+    assert.match(calls[0]!.todo?.description ?? "", /changed fields only.*id is immutable/);
+    assert.match(calls[0]!.todo?.description ?? "", /At most one in_progress/);
     assert.deepEqual(calls[1]!.schema, { type: "object", properties: { native_argument: { type: "string" } } });
   } finally { await adapter.close(); }
 });

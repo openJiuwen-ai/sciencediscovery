@@ -312,3 +312,20 @@ test("network consent guidance prevents alternating single-host retries without 
   assert.match(prompt, /reconcile prior side effects, (?:discard any old authorization, )?request the complete known host set/);
   assert.match(prompt, /(?:new token only|use only the new token) for a safe NEW execution/);
 });
+
+test("capability rules follow visible tools while identity, scope and workflow remain protected", () => {
+  const governance = { memoryGraphEnabled: true, subagentOrchestration: true, workflowInstructions: "Retain the user's workflow.",
+    visibleToolNames: new Set(["run_shell", "tool_search"]) };
+  const before = buildWorkspaceSystemPrompt([], true, governance);
+  assert.match(before, /State what you actually ran/);
+  assert.match(before, /Tool discovery never grants permission/);
+  assert.match(before, /Retain the user's workflow/);
+  assert.doesNotMatch(before, /Citation chain —|SUBAGENT MODE ACTIVE|Managed scientific environments|Before required sandbox HTTP access/);
+  const after = buildWorkspaceSystemPrompt([], true, { ...governance,
+    visibleToolNames: new Set(["run_shell", "request_sandbox_network", "declare_claim", "task", "environment_list"]) });
+  assert.match(after, /Citation chain —/);
+  assert.match(after, /SUBAGENT MODE ACTIVE/);
+  assert.match(after, /Managed scientific environments/);
+  assert.match(after, /Before required sandbox HTTP access/);
+  assert.match(after, /consumed, foreign, or rejected authorization is never reusable/);
+});
