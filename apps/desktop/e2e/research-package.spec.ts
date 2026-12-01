@@ -115,6 +115,17 @@ test("a read-only copy that declared many lost versions keeps the strip bounded 
   expect(viewport).not.toBeNull();
   expect(buttonBox!.y).toBeGreaterThanOrEqual(0);
   expect(buttonBox!.y + buttonBox!.height).toBeLessThanOrEqual(viewport!.height);
+  // The horizontal axis: the Electron window's own minimum width. A digest is one
+  // 83-character word, and without a break it pushes Continue outside the window
+  // (the review's F1). The list must scroll, and the button must stay inside.
+  await page.setViewportSize({ width: 960, height: 800 });
+  const narrowViewport = page.viewportSize()!;
+  const narrowStrip = await strip.evaluate((node) => ({ scrollWidth: node.scrollWidth, clientWidth: node.clientWidth }));
+  expect(narrowStrip.scrollWidth).toBeLessThanOrEqual(narrowStrip.clientWidth);
+  const narrowButton = await button.boundingBox();
+  expect(narrowButton).not.toBeNull();
+  expect(narrowButton!.x + narrowButton!.width).toBeLessThanOrEqual(narrowViewport.width);
+  expect(narrowButton!.y + narrowButton!.height).toBeLessThanOrEqual(narrowViewport.height);
   await info.attach("journey-report", { body: "A 271-item degraded list scrolls inside the strip; Continue stays inside the viewport.", contentType: "text/plain" });
 });
 
