@@ -15,6 +15,7 @@
 import { INBOX_PROJECT_KIND, type ChatMessage, type ComposerReference, type Project, type Session, type WorkbenchSearchResponse, type WorkbenchSearchResult } from "@sciencediscovery/schema";
 
 import { SkillCatalog } from "@sciencediscovery/specialist";
+import { snippetFor } from "../search/snippet.js";
 import { SessionStore } from "../store.js";
 
 const MAX_SEARCH_RESULTS = 250;
@@ -41,56 +42,11 @@ const MAX_CONTENT_SCAN_CHARS = 2_000_000;
  *  one whole parse — about 200 ms at 30 MB (190-240 ms measured) — but the
  *  budget stops the query from opening every Session after it. */
 const MAX_CONTENT_SCAN_TOTAL_BYTES = 8_000_000;
-/** Longest matching line a Session hit carries, including its ellipses. */
-const MAX_SNIPPET_CHARS = 200;
 
 function boundedInteger(value: number | undefined, fallback: number, minimum: number, maximum?: number): number {
   if (!Number.isFinite(value)) return fallback;
   const integer = Math.max(minimum, Math.trunc(value!));
   return maximum === undefined ? integer : Math.min(maximum, integer);
-}
-
-/** True when `text` holds the second half of a surrogate pair at `index`. */
-function splitsSurrogatePair(text: string, index: number): boolean {
-  if (index <= 0 || index >= text.length) return false;
-  const code = text.charCodeAt(index);
-  return code >= 0xdc00 && code <= 0xdfff;
-}
-
-/** `text` cut to at most `limit` code points, never between the halves of a
- *  surrogate pair: an emoji at the cut must not become half a glyph. */
-function clipCodePoints(text: string, limit: number): string {
-  let used = 0;
-  let index = 0;
-  while (index < text.length && used < limit) {
-    index += (text.codePointAt(index) ?? 0) > 0xffff ? 2 : 1;
-    used += 1;
-  }
-  return text.slice(0, index);
-}
-
-/** The matching line of `content`, clipped around the match. `fromEnd` walks the
- *  lines newest first, so a body that repeats the needle reports the turn that
- *  came later. Only the message body is searched: keys of the stored JSON never
- *  are. Cuts land on code points, so a surrogate pair is never split. */
-function matchingSnippet(content: string, needle: string, fromEnd = false): string | undefined {
-  const lines = content.split(/\r?\n/u);
-  for (let cursor = fromEnd ? lines.length - 1 : 0; fromEnd ? cursor >= 0 : cursor < lines.length; cursor += fromEnd ? -1 : 1) {
-    const line = lines[cursor]!;
-    if (!line) continue;
-    const at = line.toLocaleLowerCase().indexOf(needle);
-    if (at < 0) continue;
-    const before = Math.min(30, at);
-    const after = Math.max(0, MAX_SNIPPET_CHARS - before - needle.length - 2);
-    const start = splitsSurrogatePair(line, at - before) ? at - before - 1 : at - before;
-    const end = splitsSurrogatePair(line, Math.min(line.length, at + needle.length + after))
-      ? Math.min(line.length, at + needle.length + after) - 1
-      : Math.min(line.length, at + needle.length + after);
-    const body = clipCodePoints(line.slice(start, end).replace(/\s+/gu, " ").trim(), MAX_SNIPPET_CHARS - 2);
-    if (!body) continue;
-    return `${start > 0 ? "…" : ""}${body}${end < line.length ? "…" : ""}`;
-  }
-  return undefined;
 }
 
 async function transcriptSnippet(
@@ -124,7 +80,7 @@ async function transcriptSnippet(
     const content = typeof loaded[index]!.content === "string" ? loaded[index]!.content as string : "";
     const body = content.length > room ? content.slice(content.length - room) : content;
     scanned += body.length;
-    const snippet = matchingSnippet(body, needle, true);
+    const snippet = snippetFor(body, needle, { fromEnd: true });
     if (snippet) return { charged, snippet };
   }
   return { charged };
