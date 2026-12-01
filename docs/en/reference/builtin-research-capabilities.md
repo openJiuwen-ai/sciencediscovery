@@ -14,7 +14,7 @@ This page records the scientific connectors, Skills, and Specialists bundled wit
 
 When configured and available, the LLM Wiki connector can also search and read knowledge pages.
 
-When a Stevin workspace runs on the same machine and is configured, the Stevin connector lets the Agent write mathematical claims on a Stevin page, ask for their Lean statements and proofs, search Mathlib, compile Lean, and cite a row that Stevin's Lean kernel marked `proved`. A person signs each statement on Stevin's own page, and the work is paid for by the Stevin installation's own model key and daily limit.
+When a [Stevin](https://github.com/ThinkFlowLab/stevin) workspace runs on the same machine and is configured, the Stevin connector lets the Agent write mathematical claims on a Stevin page, ask for their Lean statements and proofs, search Mathlib, compile Lean, and cite a row that Stevin's Lean kernel marked `proved`. A person signs each statement on Stevin's own page, and the work is paid for by the Stevin installation's own model key and daily limit.
 
 Bundled integration does not guarantee service availability, unrestricted downloads, or full-text access. Actual tools and connection state depend on the current Session.
 

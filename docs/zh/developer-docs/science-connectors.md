@@ -121,17 +121,26 @@ Wiki 被声明为私有来源，结果缓存关闭。记录使用 `curated-recor
 ## 6. 本地 Stevin
 
 `stevin` 通过随包的 stdio MCP 桥接服务 `sciencediscovery_gateway.stevin_mcp` 访问同一台机器上的 Stevin 工作区。
-Stevin 是面向数学的工作区：页面由若干行组成（命题、定义、假设、问题、备注），每条 Lean 陈述由人在 Stevin 自己的页面上回读并签署，
-只有 Stevin 的 Lean 内核可以把一行标记为 `proved`。桥接服务把每次调用原样转发给 Stevin 自带的 MCP 服务 `stevin-mcp`，
+[Stevin](https://github.com/ThinkFlowLab/stevin) 是面向数学的开源（Apache-2.0）工作区：页面由若干行组成（命题、定义、假设、问题、备注），每条 Lean 陈述由人在 Stevin 自己的页面上回读并签署，
+只有 Stevin 的 Lean 内核可以把一行标记为 `proved`。桥接服务把每次调用原样转发给 Stevin 自带的 MCP 服务 [`stevin-mcp`](https://github.com/ThinkFlowLab/stevin/blob/main/mcpserver/README.md)，
 该服务监听回环地址，并要求 Bearer 令牌。
 启用同样分两层：`extensions_config.json` 中 `mcpServers.stevin.enabled`（默认 `true`）只控制是否拉起桥接进程；
 会话数据源开关默认关闭（`enabledByDefault: false`），需在会话中启用 **Stevin** 后 Agent 才能调用。
-在 API 进程的环境中配置 `SCIENCE_AGENT_STEVIN_URL`（默认 `http://127.0.0.1:8920/mcp`，即 MCP 端点本身的地址）
+在 API 进程的环境中配置 `SCIENCE_AGENT_STEVIN_URL`（默认 `http://127.0.0.1:8620/mcp`，即 MCP 端点本身的地址，也就是 `./stevinctl mcp url` 输出的地址）
 和 `SCIENCE_AGENT_STEVIN_TOKEN`（在 Stevin 的检出目录中执行 `./stevinctl mcp token` 的输出）；
 请保留配置文件中的两个 `$…` 映射，因为 Node 用该 URL 校验文件地址，Python 用它发送请求。
 Stevin 的使用者用 `./stevinctl mcp start` 启动该服务。桥接服务自行声明工具，而不是镜像 Stevin 的 `tools/list`，
 因此 Stevin 未运行时来源仍为 `ready`，调用会返回一句 Agent 可以直接转述的话：
 `Stevin is not running at <url>; start it with ./stevinctl mcp start`。令牌缺失或错误时同样返回一句话，并指出需要设置的变量。
+
+程序能访问什么，由 Stevin 的使用者在 Stevin 的设置中决定（齿轮中的 Services 标签页，MCP 一节）：是否开启 MCP 本身，
+逐个开放给程序的看板或全部看板（**All boards**），以及是否允许程序新建看板（**New boards**）。
+启动该服务会开启 MCP；如果此前没有开放任何看板，还会同时开启全部看板和新建看板。
+MCP 关闭时，所有工具都会被拒绝；未开放的看板与不存在的看板得到完全相同的回答；`page_list` 只列出已开放的看板；
+在尚不存在的看板上执行 `page_create` 或 `formalise` 需要开启 **New boards**。
+`stevin_status` 会说明 **All boards** 和 **New boards** 是否开启以及开放了多少个看板，但不列出看板名称。
+桥接服务把这些拒绝以 Stevin 自己的措辞、作为一句话交给 Agent（`Stevin: MCP is off in Stevin's settings: …`、
+`Stevin: no board … is open to programs: …`），manifest 也要求 Agent 原样转述：没有任何工具可以开放看板。
 
 Stevin 与公开数据源有三点不同，manifest 会把这些告诉用户和 Agent。它保存状态：页面保存在 Stevin 中，并且会被写入。
 它会启动可能运行数小时的工作：没有任何工具等待证明完成。这些工作由 Stevin 安装自身的模型密钥和每日限额支付；
@@ -144,8 +153,8 @@ ScienceDiscovery 的模型提供方不会交给它。
 
 | 工具 | 作用 | 结果 |
 |---|---|---|
-| `stevin_status` | 内核（Lean 工具链、Mathlib 版本）、许可、相对每日限额的花费、是否暂停 | `data` |
-| `page_list`、`page_create` | 列出看板及其页面；新建页面并返回供人在浏览器中打开的 `url` | `data` |
+| `stevin_status` | 内核（Lean 工具链、Mathlib 版本）、许可及对程序开放的范围、相对每日限额的花费、是否暂停 | `data` |
+| `page_list`、`page_create` | 列出对程序开放的看板及其页面；新建页面并返回供人在浏览器中打开的 `url` | `data` |
 | `page_read` | 读取页面的各行 | 每行一条记录；`data.seq` |
 | `row_read` | 完整读取一行：陈述、签名、证书、回答、证据、任务、花费 | 一条记录 |
 | `row_write` | 以文字写入命题、定义、假设、问题或备注 | 新行作为记录返回 |
@@ -160,8 +169,13 @@ ScienceDiscovery 的模型提供方不会交给它。
 | `page_export` | 把页面导出为文件：归档、Markdown 形式的命题、报告 | 下载候选 |
 
 工作先提交，之后再询问。`row_request`、`formalise` 和 `row_offer_proof` 立即返回任务；
-用 `page_changes`（`wait_s` 最多 10）从返回的 `seq` 开始跟踪。`lean_compile`、`page_export` 和 `archive_recheck`
-在 `wait_s`（最多 40）内未完成时返回 `status: "running"` 和 `job`，之后带着该 `job` 再次询问。
+用 `page_changes`（`wait_s` 最多 10）从返回的 `seq` 开始跟踪。`formalise` 未指定页面时，会在所指定的看板
+（未指定则为 `scratch`）上新建一个只属于它的页面并写在那里，同时返回该页面的 `board`、`page` 和 `url`。
+`lean_compile`、`page_export` 和 `archive_recheck` 在 `wait_s`（最多 40）内未完成时返回 `status: "running"` 和 `job`，
+之后带着该 `job` 再次询问；Stevin 自己限制这类工作的数量（同时最多一个重新检查、四个编译、两个导出），
+同一工作在运行期间再次请求时返回正在运行的任务，超出限制的请求立即被拒绝，并指出正在运行的任务。
+`row_offer_proof` 提交的证明被接受后，由 Stevin 自己写出可读的证明说明；
+当 Stevin 自己的证明器或另一次提交正在处理该行时，提交会被拒绝。
 工具超时为 30 秒；接受最多 40 秒 `wait_s` 的工具以及 `mathlib_search` 为 60 秒。
 
 一行就是一条 `structured-record` 记录。标识为 `<board>/<page>/<ref>`，这样数据库记录的引用形式 `<source>:<identifier>`
@@ -176,10 +190,10 @@ DbRecord 节点保留首次读取时的标题和摘要，因此一行先以 `ope
 图谱还会按论文链接的规则规范化该行的链接（改为 `https` 并去掉查询串），这样的链接打不开 Stevin 页面；工具结果和引用中的 `url` 可以。
 行的 `url` 是该页面在 Stevin 中的地址，人就在那里签署陈述；只要它是不带凭据的 HTTP(S) 地址，就按返回值原样使用。
 
-完成的 `page_export` 把文件作为带大小和 SHA-256 的 `ArtifactCandidate` 给出，且只接受所配置地址上的
-`/files/<export>/<name>`。Stevin 只向携带其令牌的调用方提供这些文件，而 `artifact_download` 不发送任何凭据，
-所以下载目前以 `Artifact download failed with HTTP 401` 结束；结果中带有说明这一点的警告，
-以及每个文件在运行 Stevin 的机器上的 `path`。
+完成的 `page_export` 把文件作为带大小和 SHA-256 的 `ArtifactCandidate` 给出，且只接受所配置源地址上的
+`/files/<key>/<name>`，其中 `<key>` 是该次导出自己的密钥，`<name>` 是 `archive.zip`、`claims.md`、`report.zip` 之一。
+地址中的密钥就是获取该文件的唯一凭证：`artifact_download` 不带任何凭据、用普通 GET 获取它，
+有效期为一天，且仅在其看板仍对程序开放时有效。任何结果都不会写出运行 Stevin 的机器名或本地路径。
 
 测试入口为 `services/gateway/tests/test_stevin_mcp.py`（桥接服务对接伪造的 `stevin-mcp`）、
 `packages/mcp-sources/src/stevin.test.ts`（manifest、输入边界与结果标准化），以及 API 旅程
