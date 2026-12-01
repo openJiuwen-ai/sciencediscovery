@@ -707,7 +707,7 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
     });
     const sdkSkills = [...new Map([...this.globalSdkSkills, ...selectedSdkSkills].map((skill) => [skill.name, skill])).values()];
     const sessionSkills = this.usesJiuwenSwarmSkills() ? [
-      ...(this.options.inheritGlobalSdkSkills ? ["This session inherits globally enabled SDK skills; legacy project/session skill lists do not restrict this catalog."] : []),
+      ...(this.options.inheritGlobalSdkSkills ? ["This session uses the default all mode and inherits globally enabled SDK skills."] : []),
       "Only the following SDK skills are selected for this session. Load one with skill_tool using its name; use its id with read_skill as a fallback when an id is present. Other globally installed skills are outside this session's catalog.",
       `<session_sdk_skills>\n${JSON.stringify(sdkSkills)}\n</session_sdk_skills>`,
     ].join("\n") : "";

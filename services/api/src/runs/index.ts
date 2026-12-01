@@ -2259,7 +2259,7 @@ async function executeAgentRun(
               name: subagentConfig.name,
             },
             skills: subagentSkills,
-            inheritGlobalSdkSkills: store.inheritsGlobalSkills() && pluginEnabled(settingsSnapshot.plugins, "skill")
+            inheritGlobalSdkSkills: settingsSnapshot.skillSelectionMode === "all" && pluginEnabled(settingsSnapshot.plugins, "skill")
               && (!sessionSpecialist || specialistCapabilityAccess(sessionSpecialist) !== "specific")
               && (!specialist || specialistCapabilityAccess(specialist) !== "specific"),
             ...(specialist ? { specialist: { description: specialist.description, instructions: specialist.instructions, name: specialist.name } } : {}),
@@ -2566,7 +2566,7 @@ async function executeAgentRun(
     history: promptHistory,
     ...(skillPackagesRoot ? { skillPackagesRoot } : {}),
     skills: runtimeSkills,
-    inheritGlobalSdkSkills: store.inheritsGlobalSkills() && pluginEnabled(settingsSnapshot.plugins, "skill")
+    inheritGlobalSdkSkills: settingsSnapshot.skillSelectionMode === "all" && pluginEnabled(settingsSnapshot.plugins, "skill")
       && (!sessionSpecialist || specialistCapabilityAccess(sessionSpecialist) !== "specific"),
     specialists: store.listSpecialists()
       .filter((specialist) => specialist.enabled !== false)
@@ -3515,7 +3515,7 @@ export function computeSettingsSnapshot(store: SessionStore, sessionId: string):
   const resolved = store.resolveRuntimeSettings(sessionId).effective;
   const capabilities = resolveSpecialistCapabilities(sessionSpecialist, {
     connectorIds: resolved.enabledConnectorIds,
-    skillIds: store.inheritsGlobalSkills() ? store.configurationSkillResources().ids : resolved.enabledSkillIds,
+    skillIds: resolved.enabledSkillIds,
   }, {
     installedConnectorIds: new Set(store.configurationConnectorResources().ids),
     installedSkillIds: new Set(store.configurationSkillResources().ids),
@@ -3527,9 +3527,7 @@ export function computeSettingsSnapshot(store: SessionStore, sessionId: string):
     enabledConnectorIds: capabilities.connectorIds,
     enabledSkillIds: capabilities.skillIds,
   };
-  if (store.inheritsGlobalSkills()) {
-    snapshot.skillSelectionMode = sessionSpecialist && specialistCapabilityAccess(sessionSpecialist) === "specific" ? "selected" : "all";
-  }
+
   // A specific Specialist's skill set is its own list. Pinned libraries are a
   // separate Session-level way to recall skills, so they cannot remain in the
   // snapshot or an empty specific selection would still receive their skills.

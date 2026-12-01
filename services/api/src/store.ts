@@ -758,7 +758,6 @@ export class SessionStore {
   // A shared JiuwenSwarm catalog cannot enforce a Project/Session Skill selection.
   // The HTTP composition root sets this false for server deployments.
   private skillSelectionAvailable = true;
-  private globalSkillInheritance = false;
 
   private readonly initialTimeoutSettings: SystemTimeoutSettings;
   private readonly initialQuotaSettings: SystemQuotaSettings;
@@ -2555,10 +2554,6 @@ export class SessionStore {
   private configurationSkillLibrarySource: () => SkillLibrary[] = () => [];
 
   setConfigurationSkillLibrarySource(source: () => SkillLibrary[]): void { this.configurationSkillLibrarySource = source; }
-
-  setGlobalSkillInheritance(enabled: boolean): void { this.globalSkillInheritance = enabled; }
-
-  inheritsGlobalSkills(): boolean { return this.globalSkillInheritance; }
 
   setSkillSelectionAvailable(available: boolean): void {
     this.skillSelectionAvailable = available;
