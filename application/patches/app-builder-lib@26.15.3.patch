@@ -232,7 +232,7 @@ index 053772f55ca6ece52f0a34c4fa0f05c9a5f07bd2..8d7408b1171a5c9ab3acc6945ebf7ab0
  
  SetOutPath $INSTDIR
  
-@@ -64,6 +200,44 @@ SetOutPath $INSTDIR
+@@ -64,6 +200,50 @@ SetOutPath $INSTDIR
  !endif
  
  !insertmacro installApplicationFiles
@@ -251,9 +251,15 @@ index 053772f55ca6ece52f0a34c4fa0f05c9a5f07bd2..8d7408b1171a5c9ab3acc6945ebf7ab0
 +# non-zero exit without a dialog.
 +${If} $sdInplaceUpgrade == "1"
 +${AndIfNot} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
-+  CreateDirectory "$INSTDIR\logs"
++  ; [W38-FAIL] marker goes to %APPDATA%\sd-shell, NOT $INSTDIR\logs: the
++  ; very next statement wipes $INSTDIR, so a marker written there could
++  ; never be read after the abort (same discipline as the uninstall-time
++  ; markers in installer.nsh — "a marker written there would not survive
++  ; the very uninstall it is diagnosing" — applied to the install-time
++  ; escape hatch).
++  CreateDirectory "$APPDATA\sd-shell"
 +  ClearErrors
-+  FileOpen $9 "$INSTDIR\logs\install-diagnostics.log" a
++  FileOpen $9 "$APPDATA\sd-shell\install-diagnostics.log" a
 +  ${IfNot} ${Errors}
 +    FileWrite $9 "[W38-FAIL] inplace upgrade: main exe missing after extract chain — wiping tree and aborting$\r$\n"
 +    FileClose $9
