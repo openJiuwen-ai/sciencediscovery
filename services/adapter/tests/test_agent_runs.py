@@ -653,7 +653,15 @@ async def test_start_up_removes_stale_aliases_left_by_an_earlier_process():
     app = create_app(SETTINGS)
     app.state.agent_runner.models._rpc = rpc
     async with app.router.lifespan_context(app):
-        pass
+        # [W39-L1'①] The cleanup runs as a background task now (it used to
+        # block uvicorn's lifespan ~2.1s on a dead-gateway connect); it still
+        # STARTS inside the lifespan, so the assertion needs the context to
+        # stay open until the task settles. The mock RPC returns instantly,
+        # so a short poll is plenty.
+        for _ in range(200):  # <=10s, 50ms ticks
+            if len(calls) >= 4:
+                break
+            await asyncio.sleep(0.05)
     assert calls == ["models.list", "models.replace_all", "models.list", "models.replace_all"], "the default model, then prune"
 
 

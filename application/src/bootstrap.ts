@@ -86,11 +86,34 @@ export function stampPath(dataDir: string): string {
 }
 
 /** [W17] The frozen-verify stamp: "this payload was fully hashed here
- *  already". Sibling of .shell-unpacked (same directory, same
- *  lifecycle: delete dataDir/envs and both regenerate). Written
- *  atomically after a successful full pass; read on every launch to
- *  demote the integrity check to a stat+size fast pass. */
-export function frozenVerifyStampPath(dataDir: string): string {
+ *  already". Written atomically after a successful full pass; read on
+ *  every launch to demote the integrity check to a stat+size fast
+ *  pass.
+ *
+ *  [W39-L3] On win32 the stamp RIDES THE INSTALL TREE
+ *  (<resources>\.frozen-verified) instead of <dataDir>\envs: a fresh
+ *  data dir (first run, uninstall-with-data, a wipe) no longer
+ *  re-pays the full hash — the r21 field box measured 1928ms on the
+ *  fresh first launch purely because the stamp died with the data
+ *  dir. Trust analysis: the install tree's ACL already lets
+ *  Authenticated Users write it (NSIS per-user install, no ACL
+ *  hardening — verified on the r21 tree), the same as <dataDir>, so
+ *  relocating changes nothing about who can forge a stamp; and the
+ *  fast tier still size-checks every file on EVERY launch, so gross
+ *  corruption still surfaces immediately. darwin keeps the data dir:
+ *  a stamp inside the .app bundle would break the codesign seal
+ *  (W22). Legacy single-arg calls keep the dataDir path (tests,
+ *  pre-W39 semantics). */
+export interface FrozenVerifyStampLocation {
+  /** Install resources root; required to relocate on win32. */
+  resourcesPath?: string;
+  platform?: ShellPlatform;
+}
+export function frozenVerifyStampPath(dataDir: string, location?: FrozenVerifyStampLocation): string {
+  const platform = location?.platform ?? CURRENT_SHELL_PLATFORM;
+  if (platform === "win32" && location?.resourcesPath) {
+    return join(location.resourcesPath, ".frozen-verified");
+  }
   return join(dataDir, "envs", ".frozen-verified");
 }
 
@@ -826,9 +849,38 @@ export async function bootstrapPackaged(
   // 14,071 files, serial), which ran on EVERY launch pre-W17 — the
   // dominant frozen-vs-venv startup gap (D:/CodeFile/sd-perf-ab, W17).
   {
+    // [W39-L4] Install-probe completion gate. The installer's frozen-
+    // verify probe (probe 5, W39-L3) may still be hashing the tree when
+    // the user double-clicks the freshly-installed exe (runAfterFinish):
+    // two full passes racing over the same 14k files double the IO for
+    // zero added trust. When the probe's inflight marker is present and
+    // the stamp is not, the probe is LIVE — park here briefly and take
+    // its stamp instead (bounded at 10s: the probe measures 2-3s warm
+    // on the extraction-hot tree; 10s is 3x headroom for a slow disk).
+    // Any other combination — stamp already there (probe done / second
+    // launch), no marker at all (older install / probe never ran / non-
+    // win32) — skips the wait with zero cost. Fail-open: on timeout the
+    // verify below proceeds exactly as before (correctness unchanged,
+    // only the staggering is lost).
+    const stampPath = frozenVerifyStampPath(dataDir, { resourcesPath: paths.resourcesPath, platform });
+    const inflightPath = `${stampPath}.inflight`;
+    const gateStart = Date.now();
+    while (existsSync(inflightPath) && !existsSync(stampPath)) {
+      if (Date.now() - gateStart >= 10_000) {
+        log("[perf] frozen verify gate: install probe still running after 10s; verifying anyway (fail-open)");
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    if (Date.now() - gateStart > 200) {
+      log(`[perf] frozen verify gate: passed after ${Date.now() - gateStart}ms`);
+    }
     const { verifyFrozenPayload } = await import("./frozen-verify.ts");
     const verdict = await verifyFrozenPayload(paths.resourcesPath, log, {
-      stampPath: frozenVerifyStampPath(dataDir),
+      // [W39-L3] win32: stamp rides the install tree — a fresh data dir
+      // no longer re-pays the full hash (r21 field: 1928ms first-launch
+      // tax died with the data dir).
+      stampPath,
       identity: payloadIdentity(paths.resourcesPath),
     });
     if (!verdict.ok) {

@@ -29,6 +29,16 @@ extraResources:
     # to: . (not "resources") so build/extra files land at $INSTDIR\resources\
     # top level — installer.nsh stages $INSTDIR\resources\uninstall_helper.ps1
     # into $PLUGINSDIR as the rd /s /q → ps1 → robocopy fallback chain.
+  # [W39-L3] The install-time frozen-verify probe rides as a PLAIN file at
+  # $INSTDIR\resources\frozen-verify-probe.cjs: installer.nsh launches the
+  # packaged exe in ELECTRON_RUN_AS_NODE mode with this file as the entry
+  # script. Deliberately NOT inside the asar — entry-script loading through
+  # Electron's asar fs shim is version-fragile, and a probe that fails to
+  # load silently would waste the whole L3 install-window win. dist/ is a
+  # build output (build.mjs runs before electron-builder in `dist`), so
+  # this file is present whenever the installer is built.
+  - from: dist/frozen-verify-probe.cjs
+    to: .
 
 asarUnpack: []
 

@@ -16,7 +16,8 @@
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
+import asyncio
+from contextlib import asynccontextmanager, suppress
 
 import sys
 
@@ -80,8 +81,18 @@ def create_app(settings: Settings | None = None, *, transport: httpx.AsyncBaseTr
             app.state.legacy = legacy
             app.state.bridge = bridge
             app.state.models = models
-            await forget_stale_aliases(app.state.agent_runner)
+            # [W39-L1'①] Stale-alias cleanup is best-effort housekeeping: when
+            # the gateway is still down (fresh first boot) the awaited RPC
+            # blocked uvicorn's lifespan for ~2.1s before the port even bound,
+            # stalling the shell's UI-origin probe behind it. The await is the
+            # only reason the cleanup ran before bind; fire-and-forget keeps
+            # the same try/except semantics (gateway up → aliases pruned as
+            # before; gateway down → the same stderr line, just later).
+            stale_alias_task = asyncio.create_task(forget_stale_aliases(app.state.agent_runner))
             yield
+            stale_alias_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await stale_alias_task
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 

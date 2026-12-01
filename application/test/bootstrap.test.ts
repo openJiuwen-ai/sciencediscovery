@@ -1182,3 +1182,73 @@ test("copy mode names a copy that lost sources but kept their caches", async (t)
   assert.match(warned[0], /4 of the 20 \.py/);
   assert.match(warned[0], /cannot restore files that are gone/);
 });
+
+// --- [W39-L4] install-probe completion gate ----------------------------------
+//
+// The installer's frozen-verify probe (W39-L3) writes the stamp at install
+// time; when the user launches the fresh exe inside the probe's window
+// (runAfterFinish), the shell must PARK on the probe's inflight marker
+// (bounded 10s) instead of double-verifying the same tree. Behavior tests
+// through the real bootstrapPackaged — the gate is runtime behavior, not
+// a shape.
+
+test("W39 gate: no marker, no wait — the ordinary path costs zero", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "sd-gate0-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const resources = await makePayloadFixture(root, 4, 4);
+  await writeManifest(resources, { py: 4, pyc: 4 });
+  const dataDir = join(root, "data");
+  const lines: string[] = [];
+  await bootstrapPackaged(packagedPaths(resources), dataDir, (l) => lines.push(l));
+  // No inflight marker anywhere → the gate must not log a wait at all.
+  assert.ok(!lines.some((l) => l.includes("frozen verify gate")),
+    "the gate must be silent when no probe marker exists: " + JSON.stringify(lines));
+});
+
+test("W39 gate: parks on a live probe marker until the stamp lands", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "sd-gate-live-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const resources = await makePayloadFixture(root, 4, 4);
+  await writeManifest(resources, { py: 4, pyc: 4 });
+  const dataDir = join(root, "data");
+  // The probe's marker: inflight present, stamp absent → gate waits.
+  // On win32 the stamp rides the install tree (W39-L3); spell both the
+  // same way frozenVerifyStampPath does.
+  const { frozenVerifyStampPath } = await import("../src/bootstrap.ts");
+  const stampPath = frozenVerifyStampPath(dataDir, { resourcesPath: resources, platform: process.platform === "win32" ? "win32" : "darwin" });
+  const inflightPath = `${stampPath}.inflight`;
+  await mkdir(dirname(stampPath), { recursive: true });
+  await writeFile(inflightPath, "{}", "utf8");
+  // Simulate the probe finishing 600ms in: write the stamp from a timer.
+  const timer = setTimeout(() => {
+    void writeFile(stampPath, JSON.stringify({ schemaVersion: 1 }), "utf8");
+  }, 600);
+  const lines: string[] = [];
+  try {
+    await bootstrapPackaged(packagedPaths(resources), dataDir, (l) => lines.push(l));
+  } finally {
+    clearTimeout(timer);
+  }
+  const gateLines = lines.filter((l) => l.includes("frozen verify gate"));
+  assert.ok(gateLines.length > 0, "the gate must log its wait: " + JSON.stringify(lines));
+  assert.match(gateLines[0], /passed after/);
+});
+
+test("W39 gate: fail-open after 10s on a stuck marker (probe died mid-pass)", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "sd-gate-stuck-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const resources = await makePayloadFixture(root, 4, 4);
+  await writeManifest(resources, { py: 4, pyc: 4 });
+  const dataDir = join(root, "data");
+  const { frozenVerifyStampPath } = await import("../src/bootstrap.ts");
+  const stampPath = frozenVerifyStampPath(dataDir, { resourcesPath: resources, platform: process.platform === "win32" ? "win32" : "darwin" });
+  await mkdir(dirname(stampPath), { recursive: true });
+  await writeFile(`${stampPath}.inflight`, "{}", "utf8");
+  const lines: string[] = [];
+  const t0 = Date.now();
+  await bootstrapPackaged(packagedPaths(resources), dataDir, (l) => lines.push(l));
+  // The gate must have timed out (fail-open) and the bootstrap completed.
+  assert.ok(Date.now() - t0 >= 10_000, "a stuck marker must park the full 10s budget");
+  assert.ok(lines.some((l) => l.includes("verifying anyway (fail-open)")),
+    "the timeout must log the fail-open line: " + JSON.stringify(lines));
+});

@@ -420,9 +420,10 @@ test("W30 warm-up logs to install-diagnostics.log through ONE handle", () => {
   // W34-② backgrounded the probes: the log now records LAUNCHES, not
   // exits — one line per probe (2 frozen + 1 main-exe with its fired-gate
   // skip line) = 4 writes; [W35] probe 4 (api-tree file-cache warmup)
-  // adds a 5th.
-  assert.equal(warmupWrites, 5,
-    `expected 5 warm-up log lines (bg-start ×3 + main-exe start/skip pair + api-files bg-start), found ${warmupWrites}`);
+  // adds a 5th; [W39] probe 5 (install-time frozen-verify, L3/L4) adds
+  // a 6th.
+  assert.equal(warmupWrites, 6,
+    `expected 6 warm-up log lines (bg-start ×3 + main-exe start/skip pair + api-files + frozen-verify), found ${warmupWrites}`);
 });
 
 // ---------------------------------------------------------------------------
@@ -742,4 +743,72 @@ test("W34R sentinel re-reads the dir marker every tick (latest-wins, no lock-on)
   const whileCount = (ps1.match(/while \(\[DateTime\]::UtcNow/g) ?? []).length;
   assert.equal(whileCount, 1,
     `expected exactly ONE while loop (the fused latest-wins loop), found ${whileCount}`);
+});
+
+// ---------------------------------------------------------------------------
+// [W39-L3/L4] install-time frozen-verify probe (probe 5) contract.
+//
+// The stamp the shell's first launch trusts must be evidence about the
+// INSTALL tree, so the pass runs at install time: the packaged exe in
+// ELECTRON_RUN_AS_NODE mode executes frozen-verify-probe.cjs (a plain
+// file OUTSIDE the asar — entry-script loading through Electron's asar
+// shim is version-fragile) against the just-extracted tree and writes
+// <resources>\.frozen-verified. The probe family discipline applies
+// unchanged: detached, innermost redirection, fail-open, exit codes
+// are diagnostics only. Its inflight marker is the L4 completion gate
+// signal (bootstrapPackaged's bounded wait, W39-5).
+test("W39 probe 5: install-time frozen-verify launches detached with RUN_AS_NODE against the install tree", () => {
+  const m = /!macro customInstall([\s\S]*?)!macroend/.exec(installerNsh);
+  assert.ok(m, "customInstall macro not found");
+  const body = m![1];
+  const codeOnly = body.split("\n").filter(l => !l.trim().startsWith(";")).join("\n");
+  // Gated on BOTH the probe bundle and the manifest: a payload without
+  // either is not a frozen install (venv rail / partial install) and
+  // must not run the probe.
+  const probeGate = codeOnly.indexOf("${If} ${FileExists} \"$INSTDIR\\resources\\frozen-verify-probe.cjs\"");
+  assert.ok(probeGate >= 0, "probe 5 must be FileExists-gated on frozen-verify-probe.cjs");
+  const manifestGate = codeOnly.indexOf("${AndIf} ${FileExists} \"$INSTDIR\\resources\\frozen-manifest.json\"");
+  assert.ok(manifestGate > probeGate, "probe 5 must ALSO be gated on frozen-manifest.json (a probe without a manifest verifies nothing)");
+  // Locate probe 5's own launch line (NOT the W34 main-exe probe, which also
+  // sets ELECTRON_RUN_AS_NODE=1 earlier in the macro).
+  const line = codeOnly.split("\n").find(l =>
+    l.includes("ELECTRON_RUN_AS_NODE=1") && l.includes("frozen-verify-probe.cjs"));
+  assert.ok(line, "probe 5 launch line not found");
+  assert.ok(line!.indexOf("ELECTRON_RUN_AS_NODE=1") > 0
+    && codeOnly.indexOf(line!) > manifestGate,
+    "probe 5 must launch AFTER its gates, in RUN_AS_NODE mode");
+  assert.ok(line!.includes("cmd /c start /b"),
+    "probe 5 must be detached (cmd start /b) — a serial probe babysits the installer (W34-②)");
+  assert.ok(line!.includes("< nul > nul 2>&1"),
+    "probe 5 must use the innermost NUL redirection (W34R: an inherited pipe handle re-freezes the install tail)");
+  assert.ok(line!.includes("frozen-verify-probe.cjs") && line!.includes("$INSTDIR\\resources"),
+    "probe 5 must run the probe bundle against the install resources root");
+});
+
+test("W39 probe 5: the probe bundle ships as a PLAIN file next to the asar (electron-builder extraResources)", () => {
+  const yml = read("electron-builder.yml");
+  // The probe must NOT ride inside the asar: entry-script loading through
+  // Electron's asar fs shim in RUN_AS_NODE mode is version-fragile, and a
+  // probe that fails to load silently wastes the whole L3 install-window
+  // win. extraResources "from: dist/frozen-verify-probe.cjs" lands it at
+  // $INSTDIR\resources\frozen-verify-probe.cjs where the installer's
+  // FileExists gate and the launch line both point.
+  assert.ok(/from:\s*dist\/frozen-verify-probe\.cjs/.test(yml),
+    "electron-builder.yml must ship frozen-verify-probe.cjs via extraResources (plain file, not asar)");
+  assert.ok(!/"asarUnpack"/.test(yml) || /asarUnpack:\s*\[\s*\]/.test(yml),
+    "the probe must not be asarUnpacked — a plain extraResources file is the stable contract");
+});
+
+test("W39 probe 5: inflight marker semantics are pinned in the probe source", () => {
+  const probeSrc = read("src/frozen-verify-probe.ts");
+  // The L4 gate reads this marker: written before the pass starts, removed
+  // in the finally block, so "marker present && stamp absent" means "a
+  // verify is running RIGHT NOW" and the shell parks briefly instead of
+  // double-verifying.
+  assert.ok(probeSrc.includes("const inflightPath = `${stampPath}.inflight`;"),
+    "the probe must derive the inflight marker from the stamp path");
+  assert.ok(/writeFileSync\(inflightPath/.test(probeSrc),
+    "the probe must write the inflight marker before the pass starts");
+  assert.ok(/rmSync\(inflightPath, \{ force: true \}\)/.test(probeSrc),
+    "the probe must remove the inflight marker in its finally block (a leaked marker parks the L4 gate for its bounded wait only — fail-open, but the marker must not leak on success)");
 });
