@@ -20,7 +20,7 @@ on:
       package-platform:
         description: Package targets
         type: choice
-        options: [linux-windows, macos, all]
+        options: [linux-windows, macos, macos-signed, all]
         default: linux-windows
 
 permissions:

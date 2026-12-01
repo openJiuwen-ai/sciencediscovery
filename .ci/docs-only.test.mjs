@@ -302,6 +302,9 @@ test('package policy selects the coupled installers, macOS, or all without test 
     [undefined, ['binary', 'windows-desktop']],
     ['linux-windows', ['binary', 'windows-desktop']],
     ['macos', ['macos-desktop']],
+    // Same job set as 'macos'; the macos-signed flag is read by the workflow,
+    // not the gate (gate semantics are identical — only the job's mode differs).
+    ['macos-signed', ['macos-desktop']],
     ['all', ['binary', 'windows-desktop', 'macos-desktop']],
   ];
   for (const event of ['workflow_dispatch', 'push']) {
