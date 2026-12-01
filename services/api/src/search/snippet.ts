@@ -26,6 +26,28 @@ export type SnippetOptions = {
   fromEnd?: boolean;
 };
 
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+}
+
+/**
+ * Where `needle` starts in `line`, in units of the original string.
+ *
+ * Lowercasing is not length-preserving: U+0130 `İ` becomes two UTF-16 units, so
+ * an offset taken from `line.toLocaleLowerCase()` drifts right by one for every
+ * such character before the match, and a long enough prefix puts the window past
+ * the match entirely. A case-insensitive match on the original string is the
+ * offset the slice needs; the lowered offset stays as the fallback for a pair
+ * whose case folding `i` does not cover (it still finds the line, it only keeps
+ * the old, approximate window).
+ */
+function matchIndex(line: string, needle: string): number {
+  const lowered = line.toLocaleLowerCase().indexOf(needle);
+  if (lowered < 0) return -1;
+  const direct = new RegExp(escapeRegExp(needle), "iu").exec(line);
+  return direct ? direct.index : lowered;
+}
+
 /** True when `text` holds the second half of a surrogate pair at `index`. */
 function splitsSurrogatePair(text: string, index: number): boolean {
   if (index <= 0 || index >= text.length) return false;
@@ -48,8 +70,13 @@ function clipCodePoints(text: string, limit: number): string {
 /**
  * The line of `content` that carries `query`, clipped around the match: at most
  * `CONTEXT_BEFORE_MATCH` code points before it and the rest of the budget after
- * it, with an ellipsis where the line was cut. Line breaks and runs of spaces
+ * it, with an ellipsis on each side that was cut. Line breaks and runs of spaces
  * collapse to one space, so the result reads as one sentence in a result list.
+ *
+ * The ellipses are reserved only when they are emitted, and the trailing one is
+ * decided after the clip rather than from the pre-clip window: a query close to
+ * the whole budget still leaves a marked, honest cut instead of a silently
+ * truncated match.
  *
  * One occurrence is reported, never several: the first matching line, or the
  * last one under `fromEnd`. Lines are matched case-insensitively; the query is
@@ -65,17 +92,22 @@ export function snippetFor(content: string, query: string, options: SnippetOptio
   for (let cursor = fromEnd ? lines.length - 1 : 0; fromEnd ? cursor >= 0 : cursor < lines.length; cursor += fromEnd ? -1 : 1) {
     const line = lines[cursor]!;
     if (!line) continue;
-    const at = line.toLocaleLowerCase().indexOf(needle);
+    const at = matchIndex(line, needle);
     if (at < 0) continue;
     const before = Math.min(CONTEXT_BEFORE_MATCH, at);
-    const after = Math.max(0, MAX_SNIPPET_CHARS - before - needle.length - 2);
     const start = splitsSurrogatePair(line, at - before) ? at - before - 1 : at - before;
-    const end = splitsSurrogatePair(line, Math.min(line.length, at + needle.length + after))
-      ? Math.min(line.length, at + needle.length + after) - 1
-      : Math.min(line.length, at + needle.length + after);
-    const body = clipCodePoints(line.slice(start, end).replace(/\s+/gu, " ").trim(), MAX_SNIPPET_CHARS - 2);
+    const head = start > 0;
+    // The trailing ellipsis is reserved up front; the body gets what is left
+    // once the leading one (if any) and the match itself are paid for.
+    const available = MAX_SNIPPET_CHARS - (head ? 1 : 0) - 1;
+    const after = Math.max(0, available - (at - start) - needle.length);
+    const endCandidate = Math.min(line.length, at + needle.length + after);
+    const end = splitsSurrogatePair(line, endCandidate) ? endCandidate - 1 : endCandidate;
+    const collapsed = line.slice(start, end).replace(/\s+/gu, " ").trim();
+    const body = clipCodePoints(collapsed, available);
     if (!body) continue;
-    return `${start > 0 ? "…" : ""}${body}${end < line.length ? "…" : ""}`;
+    const cut = body.length < collapsed.length || end < line.length;
+    return `${head ? "…" : ""}${body}${cut ? "…" : ""}`;
   }
   return undefined;
 }

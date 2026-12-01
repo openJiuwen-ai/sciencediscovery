@@ -104,3 +104,23 @@ test("a body that repeats the query across lines reports exactly one of them", (
   assert.equal(snippetFor(content, "needle"), "needle one");
   assert.equal(snippetFor(content, "needle", { fromEnd: true }), "needle three");
 });
+
+test("a match close to the whole budget is cut with an ellipsis that says so", () => {
+  // The trailing ellipsis has to be decided after the clip: reserving it up
+  // front and then clipping the slice again leaves a bare cut.
+  assert.equal(snippetFor("a".repeat(200), "a".repeat(200)), `${"a".repeat(199)}…`);
+  const near = snippetFor("a".repeat(200), "a".repeat(197));
+  assert.ok(near !== undefined);
+  assert.equal(near, `${"a".repeat(199)}…`);
+  assert.match(near, /…$/u, "the cut after the match is marked");
+  assert.match(near, new RegExp("a".repeat(197), "u"), "the query itself is kept whole");
+});
+
+test("a case mapping that changes length does not shift the window past the match", () => {
+  // U+0130 lowercases to two UTF-16 units, so an offset taken from the lowered
+  // copy drifts right by one per character; forty of them push a 30-unit window
+  // past the match and the snippet would explain nothing.
+  const snippet = snippetFor(`${"İ".repeat(40)} needle tail`, "needle");
+  assert.ok(snippet !== undefined);
+  assert.match(snippet, /needle/u, `the match survives: ${JSON.stringify(snippet)}`);
+});
