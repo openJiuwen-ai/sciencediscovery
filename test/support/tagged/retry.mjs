@@ -21,16 +21,23 @@ export const retryFailed = code => `PROVIDER_FAULT_RETRY_FAILED: ${code}`;
 /**
  * What the retry audit records for one retry.
  *
- * `reported` is the retry's own summary when it wrote one, and that summary is
- * the authoritative account: a non-zero exit code next to a report means the
- * cases in it failed, and those are recorded as `FAIL` on their own. Reading
- * the exit code alone put `PROVIDER_FAULT_RETRY_FAILED` on a case that had
- * produced a perfectly usable report, which the suite report then printed as a
- * provider fault (#1695). The code therefore stays for the retry *process*: no
- * usable report at all, or a report that claims every case passed while the
- * process still exited non-zero — an inconsistency worth naming.
+ * `reported` is the file the retry's reporter writes
+ * (`test/support/tagged/playwright-reporter.mjs`): `{ results, errors }`, with
+ * no verdict of its own — the verdict is what the reporter returns to
+ * Playwright. The cases in that file are the account of what ran, so a non-zero
+ * exit code beside a non-passing result is explained by that result and is
+ * already recorded as `FAIL`; reading the exit code alone is what put
+ * `PROVIDER_FAULT_RETRY_FAILED` on a case that had produced a usable report,
+ * which the suite report then printed as a provider fault (#1695).
+ *
+ * The code therefore stays for the exit code the report cannot explain: no
+ * usable report at all, or a report whose every result passed (or that
+ * reported none) while the process still exited non-zero — a Playwright global
+ * error, which the reporter writes a report for and then fails on.
  */
 export function retryProblem({ code, reported }) {
   if (reported === undefined) return code !== 0 ? retryFailed(code) : retryReportMissing;
-  return code !== 0 && reported.status === 'PASS' ? retryFailed(code) : undefined;
+  if (code === 0) return undefined;
+  const results = Array.isArray(reported.results) ? reported.results : [];
+  return results.some(result => result?.outcome !== 'PASS') ? undefined : retryFailed(code);
 }

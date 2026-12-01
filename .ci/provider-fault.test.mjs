@@ -587,14 +587,33 @@ test('a retry that reported its cases is not a provider fault, whatever its exit
   // that already carries that FAIL. Reading the exit code alone labelled the
   // case PROVIDER_FAULT_RETRY_FAILED, and the suite report printed it as a
   // provider fault for a run that had no provider fault at all.
-  assert.equal(retryProblem({ code: 1, reported: { status: 'FAIL', results: [{ key: 'case-a', outcome: 'FAIL' }] } }), undefined);
-  assert.equal(retryProblem({ code: 1, reported: { status: 'PROVIDER_FAULT', results: [] } }), undefined);
-  assert.equal(retryProblem({ code: 0, reported: { status: 'PASS', results: [] } }), undefined);
-  // The process still owns two cases: no usable report at all, and a report
-  // that claims everything passed while the process died on the way out.
+  assert.equal(retryProblem({ code: 1, reported: { results: [{ outcome: 'FAIL' }], errors: [] } }), undefined);
+  assert.equal(retryProblem({ code: 1, reported: { results: [{ outcome: PROVIDER_FAULT }], errors: [] } }), undefined);
+  assert.equal(retryProblem({ code: 0, reported: { results: [{ outcome: 'PASS' }], errors: [] } }), undefined);
+  // What the exit code can still be: every retried case passed, none was
+  // reported, or nothing was written at all.
+  assert.equal(retryProblem({ code: 2, reported: { results: [{ outcome: 'PASS' }], errors: ['global error'] } }), retryFailed(2));
+  assert.equal(retryProblem({ code: 1, reported: { results: [], errors: ['no case ran'] } }), retryFailed(1));
   assert.equal(retryProblem({ code: 1, reported: undefined }), retryFailed(1));
   assert.equal(retryProblem({ code: 0, reported: undefined }), retryReportMissing);
-  assert.equal(retryProblem({ code: 2, reported: { status: 'PASS' } }), retryFailed(2));
+});
+
+test('the retry audit reads the report the retry actually writes, not a verdict', (t) => {
+  // The reporter writes `{ results, errors }` and returns its verdict to
+  // Playwright, so a rule keyed on `reported.status` could never fire. A global
+  // error is the case it was meant for: the report says every case passed and
+  // the process still exits non-zero.
+  const passedThenFailed = report(t, {
+    title: 'a case passed while the process failed', tags: realCaseTags, status: 'passed', errors: ['worker crashed after the last case'], duration: 1_000,
+  }).written;
+  assert.equal(passedThenFailed.status, undefined, 'the report gained a verdict the audit was told to read');
+  assert.deepEqual(passedThenFailed.results.map(result => result.outcome), ['PASS']);
+  assert.equal(retryProblem({ code: 1, reported: passedThenFailed }), retryFailed(1));
+
+  const caseFailed = report(t, {
+    title: 'a case failed in the retry', tags: realCaseTags, status: 'failed', errors: [], duration: 1_000,
+  }).written;
+  assert.equal(retryProblem({ code: 1, reported: caseFailed }), undefined, 'a reported FAIL became a provider fault again');
 });
 
 test('every executed failure is eligible for one complete retry', () => {
