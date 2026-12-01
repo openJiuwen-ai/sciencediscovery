@@ -228,12 +228,14 @@ export interface DirectExecutionAuthorization {
   runId: string;
   agentId: string;
   workspaceRoot: string;
+  /** Workspace-relative directory; the workspace root is ".", never "". */
   cwd: string;
 }
 
 export interface DirectExecutionCapability {
   /** Target-validated scope, present when a workspace probe was requested. */
   workspaceRoot?: string;
+  /** Workspace-relative directory; the workspace root is ".", never "". */
   cwd?: string;
   available: boolean;
   target: string;

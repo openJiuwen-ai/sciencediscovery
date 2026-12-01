@@ -1207,9 +1207,12 @@ test("shell and direct-host approvals carry the structured description a client 
   // it needs instead: the runner, target, account, workspace, cwd and command.
   if (direct?.description?.kind !== "direct-host") throw new Error("Expected a direct-host description");
   assert.deepEqual(direct.description, {
-    account: "user:1000:1000", command: "printf hello", cwd: "", kind: "direct-host",
+    account: "user:1000:1000", command: "printf hello", cwd: ".", kind: "direct-host",
     runnerId: "local", target: "machine:instance", workspaceRoot: root,
   });
+  // The prose and the structured field show the same root form, so a caller
+  // that retries with what it read cannot be refused (#1696).
+  assert.match(direct.summary ?? "", /workspace .*cwd \.\. No sandbox/);
 });
 
 /**
@@ -1465,6 +1468,44 @@ test(`${machine}: direct approval never dispatches; a new confirmed submission c
   assert.equal(results.filter(result => result.status === "fulfilled").length, 1);
   assert.equal(f.submissions(), 1);
   await assert.rejects(f.binding.directExecution!.start(consent), /consumed/);
+});
+
+test(`${machine}: the cwd on the approval card is the value a confirmed submission accepts`, async t => {
+  const f = await directBindingFixture(t, machine);
+  const consent = await f.consent();
+  const card = f.privilegeRequests.find((request) => request.action === "direct_code")!;
+  // The workspace root has one canonical form: what the card shows, what the
+  // structured description carries and what the ticket compares are all ".".
+  assert.equal(consent.cwd, ".");
+  assert.equal(card.description?.kind === "direct-host" ? card.description.cwd : undefined, ".");
+  assert.match(card.summary!, /cwd \.\. No sandbox/);
+  // Submitting the card's value is accepted, which the previous "" ticket refused.
+  await f.binding.directExecution!.start({ ...consent, cwd: "." });
+  assert.equal(f.submissions(), 1);
+});
+
+test(`${machine}: a different relative cwd is refused and the error names the approved value`, async t => {
+  const f = await directBindingFixture(t, machine);
+  const consent = await f.consent();
+  await assert.rejects(f.binding.directExecution!.start({ ...consent, cwd: "sub" }), (error: Error) => {
+    assert.match(error.message, /mismatched/);
+    assert.match(error.message, /cwd \(approved "\.", submitted "sub"; submit the approved value\)/);
+    return true;
+  });
+  assert.equal(f.submissions(), 0);
+  // A refused submission does not consume the approval: the right value still runs.
+  await f.binding.directExecution!.start(consent);
+  assert.equal(f.submissions(), 1);
+});
+
+test(`${machine}: missing and consumed approvals are reported apart`, async t => {
+  const f = await directBindingFixture(t, machine);
+  await assert.rejects(f.binding.directExecution!.start({ authorizationId: "never-issued", command: "printf hello", cwd: ".",
+    account: "user:1000:1000", target: "machine:instance" }), /Missing direct execution authorization/);
+  const consent = await f.consent();
+  await f.binding.directExecution!.start(consent);
+  await assert.rejects(f.binding.directExecution!.start(consent), /already consumed/);
+  assert.equal(f.submissions(), 1);
 });
 
 for (const failure of ["deny", "disconnect", "end", "uncertain"] as const) {
