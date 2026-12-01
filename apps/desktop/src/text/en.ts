@@ -393,6 +393,10 @@ export const EN: Text = {
     ideaTreePlaceholder: "Describe the question to research and how to judge it",
     send: "Send",
     stop: "Stop",
+    /** The send key while a run is active: the message joins the queue behind
+     *  it instead of waiting for the turn to end. The stop button stays beside
+     *  it, so cancelling and queueing are both one click. */
+    queue: "Add to queue",
     /** The ✕ on the design command token; the dialog only suggested it. */
     clearCommand: "Remove command",
     modelSelect: "Choose a model",
@@ -713,6 +717,21 @@ export const EN: Text = {
     failed: "Failed",
     cancelled: "Cancelled",
     interrupted: "Interrupted",
+    /** The gray seat's aria label (queued rows + the composer in one card):
+     *  the list of runs waiting behind the live one. */
+    queuedPanelTitle: "Queued",
+    /** The grip's hover hint: dragging the row reorders the queue. */
+    queuedReorderHint: "Drag to reorder",
+    /** The pencil key: bring the queued prompt back to the composer. */
+    queuedEdit: "Back to the composer",
+    queuedCancel: "Remove from queue",
+    /** The queued run left the queue before it started. */
+    queuedCancelToastCancelled: "Removed from the queue.",
+    /** The scheduler took the run before the click landed; stopping the active
+     *  run is the only cancel left. */
+    queuedCancelToastStarted: "The queued run has already started. Use Stop to cancel it.",
+    /** The run reached a terminal state on its own before the click. */
+    queuedCancelToastFinished: "The queued run already finished.",
     truncatedThinking: "This reasoning is long; only part of it is shown.",
     truncatedBody: "This content is long; only part of it is shown.",
     /** #1583: a tool-using turn stopped on a promise and was continued once. */

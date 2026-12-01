@@ -1935,6 +1935,18 @@
       ]
     },
     {
+      "source": "apps/desktop/src/views/QueueCard.tsx",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/workspace-queue.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "apps/desktop/src/views/DocumentPreview.tsx",
       "risk": "P1",
       "owner": "desktop",
@@ -3737,6 +3749,11 @@
         {
           "source": "apps/desktop/tests/workspace-settle-order.test.ts",
           "identity": "apps/desktop/tests/workspace-settle-order.test.ts::a%20settle%20that%20lands%20after%20a%20newer%20one%20does%20not%20put%20its%20older%20transcript%20back",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "apps/desktop/tests/workspace-queue.test.ts",
           "layer": "ut",
           "complexity": "C2"
         }

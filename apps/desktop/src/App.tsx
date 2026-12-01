@@ -94,6 +94,7 @@ import { CheckpointRefusedProvider, CheckpointReplyProvider, type CheckpointRepl
 import { Composer, type SeededCommand } from "./views/Composer.js";
 import { ConfirmDialog } from "./views/ConfirmDialog.js";
 import { Conversation } from "./views/Conversation.js";
+import { QueueCard } from "./views/QueueCard.js";
 import { draftEvolveDirection, retryEvolveRun } from "./api/evolve.js";
 import { EvolveCreateDialog } from "./views/evolve/EvolveCreateDialog.js";
 import { IdeaTreeOverrideDialog } from "./views/idea/IdeaTreeOverrideDialog.js";
@@ -1400,6 +1401,22 @@ export function App({ initialToken }: Props) {
     setSeededCommand({ command, nonce: Date.now(), owner: landingKey(state), text: task });
   };
 
+  /** The pencil on a queued row: the prompt comes back to the composer as a
+   *  draft to rewrite — the same channel `cancelIdeaSend` uses to hand a
+   *  sentence back, so no new surface is invented. The row leaves the queue
+   *  as the text comes back (F16): the edit and the row are one gesture, so
+   *  sending the rewrite cannot queue the question twice — the row is
+   *  already out, and the cancel is quiet because the prompt arriving in
+   *  the composer is itself the feedback; a refusal (the scheduler took
+   *  the slot mid-press) still reports, because then the row is still in
+   *  the queue and the reader deserves the line. */
+  const editQueuedRun = (runId: string) => {
+    const run = state.queuedRuns.find((entry) => entry.id === runId);
+    if (run === undefined) return;
+    setSeededCommand({ nonce: Date.now(), owner: landingKey(state), text: run.prompt });
+    void actions.cancelQueuedRun(runId, { silent: true });
+  };
+
   const seedIdeaTree = () => seedIdeaCommand(IDEA_TREE_TEAM_COMMAND, ideaTreeTask);
 
   /** A typed Idea Tree command was waiting for the card: turn it into the token
@@ -1746,7 +1763,27 @@ export function App({ initialToken }: Props) {
             <p className="session-archived-banner" role="status">{TEXT.errors.archivedBanner}</p>
           ) : null}
           {isEvidenceSessionReadOnly(state.detail) ? null : (
-            <Composer {...composerProps} key={landingKey(state)} />
+            /* The WorkBuddy seat (W3, F15): while anything is queued, the
+                composer moves inside one soft gray card that also lists the
+                queued rows above the input — the reader's press of the queue
+                key and the turns waiting for it share one frame, always in
+                reach. With nothing queued the card stays away and the composer
+                is exactly the box it always was. The wrapper is one element
+                either way (only its class and the card toggle), so the
+                composer beneath is never remounted and the draft it holds,
+                the caret and the palette survive the queue emptying or
+                filling mid-sentence. */
+            <div className={state.queuedRuns.length > 0 ? "queue-card-frame" : "composer-seat"}>
+              {state.queuedRuns.length > 0 ? (
+                <QueueCard
+                  onCancel={sessionReadOnly(state.detail) === undefined ? actions.cancelQueuedRun : undefined}
+                  onEdit={sessionReadOnly(state.detail) === undefined ? editQueuedRun : undefined}
+                  onReorder={sessionReadOnly(state.detail) === undefined ? actions.reorderQueue : undefined}
+                  queuedRuns={state.queuedRuns}
+                />
+              ) : null}
+              <Composer {...composerProps} key={landingKey(state)} />
+            </div>
           )}
             </>
           )}

@@ -395,6 +395,9 @@ export const ZH = {
     ideaTreePlaceholder: "请描述要研究的问题和判断依据",
     send: "发送",
     stop: "停止",
+    /** 一轮回答进行中时的发送键：消息不等待本轮结束，而是排到它后面的队列里。
+     *  停止按钮仍在旁边，取消和排队都只需一次点击。 */
+    queue: "加入队列",
     /** 设计命令上的 ✕：对话框给的是建议，改主意的人要能把它去掉再说话。 */
     clearCommand: "移除指令",
     modelSelect: "选择模型",
@@ -730,6 +733,19 @@ export const ZH = {
     failed: "运行失败",
     cancelled: "已取消",
     interrupted: "已中断",
+    /** 灰卡（排队行+输入框共座）的 aria 标签：排队中的消息列表。 */
+    queuedPanelTitle: "排队中",
+    /** 拖拽柄的悬浮提示：拖动这一行可以调整执行顺序。 */
+    queuedReorderHint: "拖动调整执行顺序",
+    /** ✏ 按钮：把这条排队消息取回输入框改写。 */
+    queuedEdit: "取回输入框修改",
+    queuedCancel: "移出队列",
+    /** 排队的消息在开始前被移出了队列。 */
+    queuedCancelToastCancelled: "已移出队列。",
+    /** 点击时调度器已接手该消息；取消只能用停止按钮。 */
+    queuedCancelToastStarted: "该消息已开始回答，如需取消请点击“停止”。",
+    /** 点击前该 run 已自行走到终态。 */
+    queuedCancelToastFinished: "该消息已结束。",
     truncatedThinking: "思考过程较长，这里是其中一部分。",
     truncatedBody: "内容较长，这里是其中一部分。",
     /** #1583: a tool-using turn stopped on a promise and was continued once. */

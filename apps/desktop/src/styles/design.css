@@ -2052,6 +2052,177 @@ body.is-resizing {
   background: #0f63d8;
 }
 
+/* The send key while a run is going: the act is queueing, so the key says so
+   in words — and the disc must widen to fit them. The icon rules above pin
+   the key to a 32 px square; the queue state relaxes that into a pill so the
+   label ("Add to queue" / 加入队列) stays inside the key instead of drawing
+   over the Stop button beside it. */
+.send-button-icon.is-queue {
+  flex: 0 1 auto;
+  width: auto;
+  min-width: 32px;
+  padding: 0 12px;
+  border-radius: 999px;
+}
+
+.send-queue-label {
+  display: inline-block;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+/* ── the queue's seat (W3, the WorkBuddy shape) ──────────────────────────── */
+
+/* While anything is queued, the composer moves inside one soft gray card that
+   also lists the queued rows above the input — the reader's presses of the
+   queue key and the turns waiting on them share a frame, always in reach under
+   the live turn's answer. The gray is furniture: quieter than any card, with
+   enough room around the composer to read as the composer's own margin. */
+.queue-card-frame {
+  width: 816px;
+  max-width: calc(100% - 48px);
+  margin: 10px auto 24px;
+  padding: 14px 14px 12px;
+  border-radius: 20px;
+  background: var(--surface-quiet);
+}
+
+/* The empty seat (F15): the wrapper element is the same node whether the
+   queue has rows or not, so the composer is never remounted mid-sentence.
+   Bare, the seat is layout-transparent — it owns the page margins so the
+   composer's own do not double up, and the composer keeps the 816px box it
+   always had. */
+.composer-seat {
+  flex: 0 0 auto;
+  margin: 10px auto 24px;
+  width: 816px;
+  max-width: calc(100% - 48px);
+}
+
+.composer-seat .composer {
+  width: auto;
+  max-width: none;
+  min-height: 130px;
+  margin: 0;
+}
+
+/* The composer seated in the card keeps its own box — the white input the
+   reference nests in the gray — but fills the card's content width, and the
+   halo that lifted it off the page would read as a second edge inside the
+   gray, so the card is the margin now. */
+.queue-card-frame .composer {
+  width: auto;
+  max-width: none;
+  margin: 8px 0 0;
+  box-shadow: none;
+}
+
+/* One row per queued press: the grip, the sentence as it was sent (wrapping,
+   not clipped — the row is the only place the full text lives), and the row's
+   own keys on the right. */
+.queue-card {
+  margin: 0;
+  padding: 0;
+}
+
+.queue-card ul {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.queue-card li {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-height: 40px;
+  padding: 8px 10px;
+  border-radius: var(--radius-m);
+}
+
+/* The row being dragged steps back a shade so the live-reordering list reads
+   as moving, and the pointer's grab is the only cursor on the row while it
+   holds it. */
+.queue-card li.queued-run-dragging {
+  background: rgba(25, 25, 25, 0.04);
+  cursor: grabbing;
+}
+
+.queue-card li[draggable="true"] {
+  cursor: grab;
+}
+
+/* The six-dot handle: fixed width so rows without one (a read-only queue) keep
+   their text column aligned. */
+.queued-run-grip {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 22px;
+  margin-top: 2px;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: grab;
+  /* The token's own ink (5.1:1 on the quiet seat, over the 3:1 non-text
+     floor the bare #9aa0a9 missed) — and the only place the color lives:
+     the glyph takes currentColor, so the CSS and the SVG cannot drift. */
+  color: var(--text-hint);
+}
+
+.queued-run-grip:active {
+  cursor: grabbing;
+}
+
+.queued-run-prompt {
+  flex: 1;
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 22px;
+  word-break: break-word;
+}
+
+/* The pencil and the bin, the reference's own keys: 26px apart, a faint wash
+   on hover, the icon gray the reference draws them in. The bin is not the
+   destructive red the transcript's delete keys wear — leaving the queue
+   before the turn starts is an ordinary edit, not a loss. */
+.queued-run-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 1px;
+}
+
+.queued-run-actions button {
+  display: grid;
+  width: 26px;
+  height: 26px;
+  place-items: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #878c95;
+  cursor: pointer;
+}
+
+.queued-run-actions button:hover {
+  background: rgba(25, 25, 25, 0.05);
+  color: var(--text-secondary);
+}
+
+.queued-run-actions button:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+
 .composer-file-input {
   display: none;
 }

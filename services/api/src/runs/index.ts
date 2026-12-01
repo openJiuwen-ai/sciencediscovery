@@ -1067,7 +1067,23 @@ async function executeAgentRun(
       composerReferences, body.annotationIds, configurationContinuation ? "configuration_notice"
         : deliveredNotice && !visibleContent ? "wake_notice" : "message",
       undefined, deliveredNotice);
-  if (!configurationResume && persistedRun) await store.updateSessionRun(sessionId, runId, { userMessageId: userMessage.id });
+  if (!configurationResume && persistedRun) {
+    const recorded = await store.updateSessionRun(sessionId, runId, { userMessageId: userMessage.id });
+    // The queue hand-off drew the question as a leading row from the run's
+    // own `prompt` (W4), and the desktop drops that row exactly when the
+    // run snapshot names the persisted message (`userMessageId`). The
+    // write above is what creates that name, but no event carried it — the
+    // next snapshot on the wire only comes with the next status change —
+    // so a reader whose message list refreshes first (settle, re-read) saw
+    // the server's row and the leading row side by side: the same question
+    // twice. One `run.status` frame with the re-read snapshot closes the
+    // window the moment the name exists.
+    await publishRunEvent(store, sessionId, runId, {
+      run: recorded,
+      status: recorded.status,
+      type: "run.status",
+    });
+  }
   // Re-send the session's first user-authored message on every run. The goal
   // id is deterministic, so this also backfills sessions whose first turn
   // occurred while ScienceMemory was disabled, without duplicating goals.

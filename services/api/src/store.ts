@@ -7500,6 +7500,44 @@ export class SessionStore {
     });
   }
 
+  /** Rewrite the queue order of the still-queued runs from the caller's list.
+   *  Only `queued` runs may be reordered — a run the scheduler already took
+   *  (running/blocked/terminal) keeps its place in history — and the whole
+   *  read-modify-write sits inside the same barrier that assigns queueOrder on
+   *  insert, so a concurrent enqueue cannot interleave and lose either write.
+   *  The caller passes the complete ordering of queued runs; ids not in the
+   *  list and foreign ids are refused rather than guessed at. */
+  async reorderSessionRunQueue(sessionId: string, orderedRunIds: string[]): Promise<SessionRun[]> {
+    if (!this.getSession(sessionId)) throw new SessionStoreHttpError("Session not found", 404);
+    return await this.mutateArray<SessionRun, SessionRun[]>(this.sessionRunsPath(sessionId), (runs) => {
+      const queued = runs.filter((run) => run.status === "queued");
+      const ordered = new Set(orderedRunIds);
+      if (queued.length !== orderedRunIds.length || queued.some((run) => !ordered.has(run.id))) {
+        // The refusal the queue card's drag expects: the list raced the
+        // scheduler and no longer names the queue. A typed conflict, so the
+        // route's outer handler answers it alone — every other failure an
+        // ENOSPC, a corrupt array read — reaches the outer classification
+        // as it does for the neighbouring runs routes instead of being
+        // laundered into a 409.
+        throw new SessionStoreHttpError("Order list must name every queued run and only queued runs", 409);
+      }
+      // The rewrite redistributes the queue's own order values: the dragged
+      // list says which id takes which slot, and the values themselves stay
+      // the ones the queue already held. `queueOrder` is global — the
+      // scheduler takes the first queued run in list order and the list is
+      // sorted by it — so renumbering from 1 here could collide with a run
+      // the scheduler already took (it keeps its order), and uniqueness is
+      // the invariant the assignment path and the UI both lean on.
+      const values = queued.map((run) => run.queueOrder).toSorted((left, right) => left - right);
+      const nextOrder = new Map(orderedRunIds.map((id, index) => [id, values[index]!]));
+      for (const run of runs) {
+        const order = nextOrder.get(run.id);
+        if (order !== undefined) run.queueOrder = order;
+      }
+      return structuredClone(queued.toSorted((left, right) => left.queueOrder - right.queueOrder));
+    });
+  }
+
   async updateSessionRun(
     sessionId: string,
     runId: string,

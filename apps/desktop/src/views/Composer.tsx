@@ -1112,7 +1112,10 @@ export function Composer({
   /** The stored name is the server's; the pill shows it in the interface's
    *  language. */
   const selectedName = selected ? providerName(selected.name) : undefined;
-  const canSend = text.trim() !== "" && !running && jwBlocked === undefined
+  // A run in flight does not block sending: the message joins the queue
+  // behind it (the server owns the ordering), so the composer stays usable
+  // and the key just changes its meaning — see the button row below.
+  const canSend = text.trim() !== "" && jwBlocked === undefined
     && readOnlyReason === undefined && selected !== undefined;
 
   // Grow with the content up to the CSS max-height, then scroll. Done by hand
@@ -1311,7 +1314,7 @@ export function Composer({
           </button>
         </span>}
         <textarea
-          disabled={running || jwBlocked !== undefined || readOnlyReason !== undefined}
+          disabled={jwBlocked !== undefined || readOnlyReason !== undefined}
           id="composer-textarea"
           onChange={(event) => setText(event.target.value)}
           onKeyDown={(event) => {
@@ -1507,6 +1510,11 @@ export function Composer({
           ) : null}
         </span>
 
+        {/* Both keys stay reachable while a run is going: the message the
+            user is typing does not have to wait for the turn to end — it can
+            join the queue behind the run — and stopping that run remains one
+            click. Hiding either behind the other would hide a decision, not
+            make one. */}
         {running ? (
           <button
             aria-label={TEXT.composer.stop}
@@ -1519,18 +1527,17 @@ export function Composer({
               <rect fill="currentColor" height="10" rx="2" width="10" x="7" y="7" />
             </svg>
           </button>
-        ) : (
-          <button
-            aria-label={TEXT.composer.send}
-            className="send-button-icon"
-            disabled={!canSend}
-            onClick={submit}
-            title={TEXT.composer.send}
-            type="button"
-          >
-            <span aria-hidden="true" className="send-glyph" />
-          </button>
-        )}
+        ) : null}
+        <button
+          aria-label={running ? TEXT.composer.queue : TEXT.composer.send}
+          className={running ? "send-button-icon is-queue" : "send-button-icon"}
+          disabled={!canSend}
+          onClick={submit}
+          title={running ? TEXT.composer.queue : TEXT.composer.send}
+          type="button"
+        >
+          {running ? <span className="send-queue-label">{TEXT.composer.queue}</span> : <span aria-hidden="true" className="send-glyph" />}
+        </button>
       </div>
 
       {landing ? (
