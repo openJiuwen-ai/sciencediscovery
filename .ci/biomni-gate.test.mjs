@@ -183,6 +183,13 @@ test('suite reports all missing workers even when no artifact directory exists',
   assert.equal(verdict.planned, 45);
   assert.equal(verdict.executed, 0);
   assert.equal(verdict.problems.filter(p => p.includes('SHARD_EVIDENCE_MISSING')).length, 45);
+  // #1695: the reconciliation publishes one certification line for the suite.
+  // Echoing every problem under it doubled each one, so the count above read 90.
+  const certification = verdict.problems.filter(p => p.startsWith('BIOMNI_NON_REGRESSION_NOT_CERTIFIED:'));
+  assert.equal(certification.length, 1);
+  assert.match(certification[0], /^BIOMNI_NON_REGRESSION_NOT_CERTIFIED: \d+ real-suite problems$/);
+  assert.equal(new Set(verdict.problems).size, verdict.problems.length);
+  assert.equal(verdict.biomni.non_regression_certified, false);
   assert.equal(verdict.biomni.measured, 0);
   assert.ok(existsSync(join(resultRoot, 'biomni-gate.md')));
 });

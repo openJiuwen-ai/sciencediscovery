@@ -103,12 +103,27 @@ test("a real-suite failure invalidates Biomni certification without rewriting it
   applyRealSuiteInvalidation(gate, ["FAIL: TC-E2E-01@linux/amd64/jiuwenswarm"]);
   assert.equal(gate.status, "baseline_candidate", "the gate status now reports a failure its own evidence does not show");
   assert.equal(gate.non_regression_certified, false, "a real failure must still invalidate the certification");
-  assert.deepEqual(gate.problems, ["BIOMNI_NON_REGRESSION_NOT_CERTIFIED: FAIL: TC-E2E-01@linux/amd64/jiuwenswarm"]);
+  assert.deepEqual(gate.problems, ["BIOMNI_NON_REGRESSION_NOT_CERTIFIED: 1 real-suite problem"]);
 
   // A provider fault is not a product regression: nothing about the gate moves.
   const faultOnly = { status: "baseline_candidate", non_regression_certified: true, problems: [] };
   applyRealSuiteInvalidation(faultOnly, ["PROVIDER_FAULT: research-1: PROVIDER_FAULT_RETRY_REPORT_MISSING"]);
   assert.deepEqual(faultOnly, { status: "baseline_candidate", non_regression_certified: true, problems: [] });
+});
+
+test("the invalidation names the suite once instead of echoing every problem", () => {
+  // The invalidation used to re-publish each problem under its own prefix, so a
+  // suite with 45 SHARD_EVIDENCE_MISSING problems printed 90 lines carrying that
+  // code and the .ci accounting test counted 90. The problems are already in the
+  // verdict; this line only has to say that the certification went with them.
+  const gate = { status: "failed", non_regression_certified: true, problems: [] };
+  applyRealSuiteInvalidation(
+    gate,
+    Array.from({ length: 45 }, (_, index) => `research-${index + 1}: SHARD_EVIDENCE_MISSING`),
+  );
+  assert.deepEqual(gate.problems, ["BIOMNI_NON_REGRESSION_NOT_CERTIFIED: 45 real-suite problems"]);
+  assert.equal(gate.non_regression_certified, false);
+  assert.equal(gate.problems.filter((problem) => problem.includes("SHARD_EVIDENCE_MISSING")).length, 0);
 });
 
 test("real CI reconciliation rejects a missing shard and a duplicate result", async () => {
