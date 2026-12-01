@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import React from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 
@@ -471,4 +472,21 @@ test("the three scope fields draw the app's own list, and picking one still save
   assert.ok(put, "the pane PUTs the settings");
   assert.equal((put!.body as { explorationIntensity: string }).explorationIntensity, "deep");
   view.unmount();
+});
+
+test("the bare list keeps the English labels inside its 200px box", () => {
+  // A grid column sized by min-content let "General scientific hypothesis" widen
+  // the trigger past the card's right edge; the bare box must give the value a
+  // column it can shrink in, or the English pane's three fields stop sharing an
+  // edge with the two short ones.
+  const css = readFileSync(new URL("../src/styles/design.css", import.meta.url), "utf8")
+    .replace(/\/\*[\s\S]*?\*\//g, "");
+  const bodies: string[] = [];
+  for (const match of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    const selectors = match[1].split(",").map((part) => part.trim());
+    if (selectors.includes(".list-select.is-bare") || selectors.includes(".list-select-value")) bodies.push(match[2]);
+  }
+  const block = bodies.join("\n");
+  assert.match(block, /grid-template-columns:\s*minmax\(0,\s*1fr\)/u, "the bare box's column can shrink");
+  assert.match(block, /min-width:\s*0/u, "and the value inside it can shrink with it");
 });

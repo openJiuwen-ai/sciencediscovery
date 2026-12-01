@@ -5400,7 +5400,7 @@ body.is-resizing {
 /* In a row whose title already names the field, as 界面语言 does. The trigger
    takes the width its longest choice needs and no more, so it sits at the right
    edge of the row instead of stretching the card. */
-.list-select.is-bare { flex: 0 0 200px; }
+.list-select.is-bare { flex: 0 0 200px; min-width: 0; grid-template-columns: minmax(0, 1fr); }
 
 .list-select-trigger {
   display: flex;
@@ -5435,6 +5435,10 @@ body.is-resizing {
 }
 
 .list-select-value {
+  /* Without this a flex child refuses to shrink below its content, so a longer
+   * label (the English 研究模板 names) widened the trigger past its 200px box
+   * instead of ellipsizing inside it. */
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
