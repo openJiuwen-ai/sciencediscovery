@@ -261,3 +261,39 @@ test("a queued stop names the action, its settle bound and the round instead of 
     else Reflect.deleteProperty(globalThis, "window");
   }
 });
+
+test("the research reason is named in the reader's language, and an unknown one stays verbatim", async () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "window");
+  Object.defineProperty(globalThis, "window", { configurable: true, value: new EventTarget() });
+  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  let renderer: ReactTestRenderer | undefined;
+  const render = async (locale: "en" | "zh-CN", reason: string) => {
+    const research = {
+      id: "r", status: "paused", reason, objective: "synthetic", phase: "design",
+      round: 1, settings: { maxRounds: 3 }, batch: [], batchCompleted: 0, tokens: 150, usageKnown: false,
+    };
+    const client = { listIdeaResearch: async () => ({ items: [{ research, graph: { treeId: "r", nodes: [], edges: [] } }] }) };
+    await act(async () => {
+      renderer = create(createElement(LocaleProvider, { initialLocale: locale },
+        createElement(IdeaResearchCard, { client: client as unknown as ApiClient, sessionId: "s", onError: () => undefined })));
+    });
+    await act(async () => { renderer!.root.findByProps({ className: "idea-tree-view" }).props.onClick(); });
+    const rendered = JSON.stringify(renderer!.toJSON());
+    await act(async () => { renderer!.unmount(); });
+    renderer = undefined;
+    return rendered;
+  };
+  try {
+    const chinese = await render("zh-CN", "Paused by user");
+    assert.match(chinese, /用户已暂停/, "a zh reader sees the engine's pause reason in Chinese");
+    assert.equal(chinese.includes("Paused by user"), false, "the raw English engine string does not leak into the zh panel");
+    const english = await render("en", "Paused by user");
+    assert.match(english, /Paused by user/, "the en catalogue keeps the engine's own wording");
+    const unknown = await render("zh-CN", "A reason this build does not know");
+    assert.match(unknown, /A reason this build does not know/, "an unknown reason renders as the engine wrote it");
+  } finally {
+    if (renderer) await act(async () => renderer?.unmount());
+    if (previous) Object.defineProperty(globalThis, "window", previous);
+    else Reflect.deleteProperty(globalThis, "window");
+  }
+});
