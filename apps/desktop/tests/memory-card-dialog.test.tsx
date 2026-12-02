@@ -30,6 +30,16 @@ import type {
 import { TEXT } from "../src/text.js";
 import { MemoryCardContent } from "../src/views/MemoryCardDialog.js";
 
+// The confirmation inside the card registers its Escape listener on `document`,
+// and this app has no DOM in the unit layer (tests/TEST-PLAN.md). The two methods
+// it touches are stubbed so the delete question can be rendered and read.
+const documentStub = {
+  activeElement: null as unknown,
+  addEventListener() {},
+  removeEventListener() {},
+};
+Object.defineProperty(globalThis, "document", { configurable: true, value: documentStub });
+
 const REPORT_SESSION = "94d52ab1-1718-416f-9675-85d2117e7bb0";
 const OTHER_SESSION = "789fd699-f16a-4248-a59c-4fd6e8fa10d7";
 
@@ -345,4 +355,37 @@ describe("a DbRecord citation that names no Session", () => {
       assert.ok(!text.includes(TEXT.memory.unlocatedTitle));
     });
   });
+  it("asks for the delete without a chip over the question", async () => {
+    // #1712: dropping the eyebrow from the request is not the same as asking for
+    // none — ConfirmDialog falls back to 确认 for an omitted one and suppresses
+    // the chip only for the empty string. So the confirmation is rendered here
+    // and the absence of the chip is asserted on the markup, not in the source.
+    const card: ComposerReference = { id: CROSS_SESSION_EVIDENCE.id, kind: "evidence", label: "evidence1" };
+    const { client } = fakeClient({
+      chain: {
+        edges: [],
+        nodes: [{ extra: {}, id: CROSS_SESSION_EVIDENCE.id, label: "Evidence", sessionId: OTHER_SESSION }],
+        total: 1,
+        truncated: false,
+      },
+      scoped: { hits: [CROSS_SESSION_EVIDENCE], total: 1, truncated: false },
+      unscoped: { hits: [CROSS_SESSION_EVIDENCE], total: 1, truncated: false },
+    });
+    await withCard(client, card, async (renderer) => {
+      const button = renderer.root.findAllByType("button")
+        .find((candidate) => candidate.props["aria-label"] === TEXT.memory.deleteAction);
+      assert.ok(button, "the card offers its delete action");
+      await act(async () => {
+        button!.props.onClick();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+
+      const text = markup(renderer);
+      assert.ok(text.includes(TEXT.memory.deleteConfirmTitle), "the question keeps its title");
+      assert.ok(text.includes(TEXT.memory.deleteConfirmAccept), "and its accept label");
+      assert.ok(!text.includes("modal-eyebrow"), "and shows no chip above the title");
+      assert.ok(!text.includes(TEXT.menu.confirm), "not even the fallback 确认");
+    });
+  });
+
 });

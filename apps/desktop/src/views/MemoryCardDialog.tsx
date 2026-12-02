@@ -389,6 +389,10 @@ export function MemoryCardContent({
       request={{
         accept: TEXT.memory.deleteConfirmAccept,
         body: TEXT.memory.deleteConfirmBody(deleteName),
+        eyebrow: "",
+        // A plain decision wears no chip. Passing nothing would not do it:
+        // ConfirmDialog falls back to 确认 for an omitted eyebrow and only
+        // suppresses the chip for the empty string (#1712 review).
         onAccept: acceptDelete,
         title: TEXT.memory.deleteConfirmTitle,
       }}
