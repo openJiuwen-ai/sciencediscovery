@@ -366,9 +366,13 @@ test("the project row's add control is the same 16px glyph as 新建会话", () 
   assert.match(add!, /<path d="M12 5v14M5 12h14"/u, "with the same path");
   assert.doesNotMatch(add!, />\s*\+\s*</u, "not a text plus");
 
-  // The control keeps its accessible name and its size.
-  assert.match(markup, /aria-label="[^"]*Catalyst[^"]*"/u, "the aria-label still names the project");
-  assert.match(markup, /class="side-mini-button is-add"[^>]*title=/u, "and it keeps its title");
+  // The control keeps its accessible name and its tooltip. Both are asserted on
+  // this chunk, not on the whole markup: the label row's 新建项目 button carries
+  // the same `side-mini-button is-add` class and its own title, and it appears
+  // earlier in the DOM, so a document-wide match would pass without reading the
+  // control this case is about (review F1 on #1721).
+  assert.match(add!, /aria-label="[^"]*Catalyst[^"]*"/u, "the aria-label still names the project");
+  assert.match(add!, /title="[^"]*Catalyst[^"]*"/u, "and it keeps its title");
 
   // The text sizes that existed only for the glyph are gone from the sheets.
   const shell = readFileSync(new URL("../src/styles/shell.css", import.meta.url), "utf8");
