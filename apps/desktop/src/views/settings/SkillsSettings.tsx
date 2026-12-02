@@ -316,6 +316,7 @@ export function SkillsSettings({ client, onConfirm }: Props) {
     if (probedClient.current === client) return;
     probedClient.current = client;
     let cancelled = false;
+    setHubAvailable(false);
     setMarketplace(undefined);
     setMarketplaceError(undefined);
     getSkillMarketplaceCatalog(client).then(
