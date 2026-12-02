@@ -310,6 +310,7 @@ function proposalSourceLabel(t: SkillFileTranslate, draft: SkillReviewDraft): st
     case "local-import": return t("skillReview.source.importedPackage");
     case "manual": return t("skillReview.source.manualProposal");
     case "session-distill": return t("skillReview.source.sessionDistill");
+    case "skill-hub": return t("skillReview.source.skillMarketplace");
     default: return t("skillReview.source.agentProposal");
   }
 }
