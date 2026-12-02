@@ -114,3 +114,5 @@ export function ConfirmDialog({
     </div>
   );
 }
+
+// #1775: the typed-name gate lands here; see the PR body.
