@@ -7154,6 +7154,18 @@
           "complexity": "C2"
         }
       ]
+    },
+    {
+      "source": "packages/schema/src/ink.ts",
+      "risk": "P2",
+      "owner": "schema",
+      "tests": [
+        {
+          "source": "packages/schema/src/ink.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
     }
   ]
 }
