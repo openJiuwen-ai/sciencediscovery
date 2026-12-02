@@ -15,6 +15,8 @@
 import { INBOX_PROJECT_KIND, type ChatMessage, type ComposerReference, type Project, type Session, type WorkbenchSearchResponse, type WorkbenchSearchResult } from "@sciencediscovery/schema";
 
 import { SkillCatalog } from "@sciencediscovery/specialist";
+import { scanArtifacts, type ArtifactScanCandidate } from "../search/artifact-scan.js";
+import type { ArtifactTextReader } from "../search/artifact-text.js";
 import { snippetFor } from "../search/snippet.js";
 import { SessionStore } from "../store.js";
 
@@ -112,7 +114,7 @@ async function contentSnippets(
 export async function searchWorkbench(
   store: SessionStore,
   query: string,
-  options: { limit?: number; offset?: number } = {},
+  options: { cas?: ArtifactTextReader; limit?: number; offset?: number } = {},
 ): Promise<WorkbenchSearchResponse> {
   const needle = query.trim().toLocaleLowerCase().slice(0, 200);
   const limit = boundedInteger(options.limit, MAX_SEARCH_RESULTS, 1, MAX_SEARCH_RESULTS);
@@ -132,6 +134,9 @@ export async function searchWorkbench(
     ? await contentSnippets(store, projects, sessionsByProject, needle, titleMatches)
     : new Map<string, string>();
   const results: WorkbenchSearchResult[] = [];
+  /** Bodies to search after the name pass, with the row they belong to. */
+  const contentCandidates: ArtifactScanCandidate[] = [];
+  const artifactRows = new Map<string, WorkbenchSearchResult>();
 
   for (const project of projects) {
     // The bucket itself is not a row a reader can navigate to, so it never
@@ -177,8 +182,7 @@ export async function searchWorkbench(
     }
     for (const artifact of store.listProjectArtifacts(project.id)) {
       const session = sessions.find((item) => item.id === artifact.createdInSessionId);
-      if (!matches(artifact.name, artifact.title ?? "", artifact.createdInSessionTitle, scopeName(project))) continue;
-      results.push({
+      const row: WorkbenchSearchResult = {
         detail: `${inbox ? "Standalone conversation" : project.name} / ${session?.title ?? "Deleted Session"} · ${artifact.origin}`,
         id: `artifact:${artifact.id}`,
         kind: "artifact",
@@ -189,7 +193,32 @@ export async function searchWorkbench(
         ...(inbox ? {} : { projectName: project.name }),
         updatedAt: artifact.updatedAt,
         ...(session ? { sessionId: session.id, sessionTitle: session.title } : {}),
+      };
+      if (matches(artifact.name, artifact.title ?? "", artifact.createdInSessionTitle, scopeName(project))) {
+        results.push(row);
+        continue;
+      }
+      // The name did not match: the body may still carry the query (#1687).
+      if (!needle || options.cas === undefined) continue;
+      const versions = store.listProjectArtifactVersions(project.id, artifact.id);
+      const latest = versions.at(-1);
+      if (latest === undefined) continue;
+      artifactRows.set(artifact.id, row);
+      contentCandidates.push({
+        bytes: latest.content.size,
+        hash: latest.content.hash,
+        id: artifact.id,
+        mime: latest.mediaType,
+        name: artifact.name,
       });
+    }
+  }
+  if (needle && options.cas !== undefined && contentCandidates.length > 0) {
+    const scan = await scanArtifacts(options.cas, contentCandidates, query);
+    for (const hit of scan.hits) {
+      if (hit.matched !== "content" || hit.snippet === undefined) continue;
+      const row = artifactRows.get(hit.id);
+      if (row !== undefined) results.push({ ...row, snippet: hit.snippet });
     }
   }
   const total = results.length;

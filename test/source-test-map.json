@@ -193,6 +193,18 @@
       ]
     },
     {
+      "source": "services/api/src/search/artifact-scan.ts",
+      "risk": "P2",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/search/artifact-scan.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "services/api/src/search/artifact-text.ts",
       "risk": "P2",
       "owner": "api",

@@ -2039,6 +2039,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       }
       if (request.method === "GET" && url.pathname === "/api/search") {
         sendJson(response, 200, await searchWorkbench(store, url.searchParams.get("q") ?? "", {
+          cas: provenanceRecorder.cas,
           limit: Number(url.searchParams.get("limit") ?? 250),
           offset: Number(url.searchParams.get("offset") ?? 0),
         }));
