@@ -3,7 +3,7 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
-import { createElement } from "react";
+import { createElement, type ComponentProps } from "react";
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from "react-test-renderer";
 import type { ApiClient } from "../src/api.js";
 import { ApiRequestError } from "../src/api/auth.js";
@@ -11,8 +11,13 @@ import { ResearchPackageDownloadStalledError } from "../src/api/research-package
 import { LocaleProvider } from "../src/i18n/index.js";
 import { ResearchPackageDialogs } from "../src/research-package/ResearchPackageActions.js";
 import { ExportPreviewCache } from "../src/research-package/export-preview-cache.js";
+import { ResearchContinuationContext } from "../src/research-package/ResearchContinuationTasks.js";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+
+/** The application's continuation task manager, which the complete stage's
+ *  Continue action needs exactly as the running app supplies it. */
+const continuationContext = { manager: { start: () => undefined }, tasks: [] } as unknown as ComponentProps<typeof ResearchContinuationContext.Provider>["value"];
 
 function button(renderer: ReactTestRenderer, name: string): ReactTestInstance {
   return renderer.root.find((item) => item.type === "button" && (item.children.join("") === name || item.findAllByType("strong").some((child) => child.children.join("") === name)));
@@ -793,4 +798,62 @@ test("a selection preview that stays pending ends in the localized stalled notic
     globalThis.window = previousWindow;
     context.mock.timers.reset();
   }
+});
+
+/** Drive the real import dialog to its complete stage with the receipt the API
+ *  returned, so the assertion is about what a person sees after importing. */
+async function importReceipt(receipt: Record<string, unknown>) {
+  const previousDocument = globalThis.document;
+  globalThis.document = { activeElement: null, addEventListener: () => undefined, removeEventListener: () => undefined } as unknown as Document;
+  const client = {
+    inspectResearchPackage: async () => ({ recordsBytes: 512, objectCount: 1, manifest: { source: { title: "Imported research" } } }),
+    importResearchPackage: async () => receipt,
+  } as unknown as ApiClient;
+  let renderer!: ReactTestRenderer;
+  await act(async () => {
+    renderer = create(createElement(LocaleProvider, { initialLocale: "en" },
+      createElement(ResearchContinuationContext.Provider, { value: continuationContext },
+        createElement(ResearchPackageDialogs, {
+          client, onClose: () => undefined,
+          onContinued: async () => undefined,
+          target: { projectId: "p", sessionId: "s", kind: "import" },
+        }))));
+  });
+  await act(async () => { renderer.root.findByProps({ type: "file" }).props.onChange({ target: { files: [{ name: "evidence.sdresearch", size: 1024 }] } }); });
+  await act(async () => { button(renderer, "Import evidence package").props.onClick(); });
+  return { renderer, restore: async () => { await act(async () => renderer.unmount()); globalThis.document = previousDocument; } };
+}
+
+test("a degraded import names the missing immutable evidence and keeps Continue enabled", async () => {
+  const missing = ["version:sha256:aaaa:missing object", "cas:sha256:bbbb:unavailable source object"];
+  const { renderer, restore } = await importReceipt({ artifactCount: 2, importedSessionIds: ["s"], continuationAvailable: true, continuationDowngraded: true, missingImmutableEvidence: missing });
+  try {
+    const text = renderedText(renderer);
+    assert.ok(text.includes("Some immutable evidence is missing (2 items): this copy can still be continued, but results are not reproducible."), text);
+    assert.deepEqual(renderer.root.findAll((item) => item.type === "li").map((item) => item.children.join("")), missing);
+    assert.equal(renderer.root.findByProps({ className: "research-package-degraded-list" }).props.tabIndex, 0);
+    assert.equal(button(renderer, "Continue research in a new session").props.disabled, false);
+    assert.equal(renderer.root.findAll((item) => item.props?.role === "alert").length, 0, "a declared loss is not an incomplete restore");
+  } finally { await restore(); }
+});
+
+test("a whole import keeps the current complete stage without a degraded statement", async () => {
+  const { renderer, restore } = await importReceipt({ artifactCount: 2, importedSessionIds: ["s"], continuationAvailable: true, continuationDowngraded: false, missingImmutableEvidence: [] });
+  try {
+    const text = renderedText(renderer);
+    assert.ok(text.includes("Evidence package imported"), text);
+    assert.equal(text.includes("Some immutable evidence is missing"), false, text);
+    assert.equal(renderer.root.findAllByProps({ className: "research-package-degraded-list" }).length, 0);
+    assert.equal(button(renderer, "Continue research in a new session").props.disabled, false);
+  } finally { await restore(); }
+});
+
+test("an incomplete restore still warns and cannot continue, with the degraded list alongside", async () => {
+  const { renderer, restore } = await importReceipt({ artifactCount: 1, importedSessionIds: ["s"], continuationAvailable: false, continuationDowngraded: true, missingImmutableEvidence: ["cas:sha256:cccc:unavailable source object"] });
+  try {
+    const text = renderedText(renderer);
+    assert.ok(text.includes("Some records were not fully restored. Check the import limitations and import again. Existing content remains viewable."), text);
+    assert.ok(text.includes("cas:sha256:cccc:unavailable source object"), text);
+    assert.equal(button(renderer, "Continue research in a new session").props.disabled, true);
+  } finally { await restore(); }
 });
