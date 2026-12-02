@@ -119,6 +119,10 @@ export interface SkillGitProvenance {
   ref?: string;
   repositoryUrl: string;
   subdirectory: string;
+  /** The tree of the package directory at `commit`, recorded only for a
+   *  version whose bytes are that tree's content. A later inspection compares
+   *  it to recognise an unchanged package without fetching its files. */
+  tree?: string;
 }
 
 export interface SkillVersionProvenance {
