@@ -59,10 +59,15 @@ function toOriginalIndex(line: string, loweredIndex: number): number {
  * cannot shift the window either.
  */
 function matchIndex(line: string, needle: string): number {
-  const lowered = line.toLocaleLowerCase().indexOf(needle);
-  if (lowered < 0) return -1;
+  // The case-insensitive match on the original string is the authority: a
+  // lowered copy is not a faithful index source — lowering is context-sensitive
+  // (word-final Σ becomes ς, not σ) and not length-preserving (İ becomes two
+  // units). Only when `i` cannot fold the needle does the lowered offset stand
+  // in, translated back through `toOriginalIndex`.
   const direct = new RegExp(escapeRegExp(needle), "iu").exec(line);
-  return direct ? direct.index : toOriginalIndex(line, lowered);
+  if (direct) return direct.index;
+  const lowered = line.toLocaleLowerCase().indexOf(needle);
+  return lowered < 0 ? -1 : toOriginalIndex(line, lowered);
 }
 
 /** True when `text` holds the second half of a surrogate pair at `index`. */
