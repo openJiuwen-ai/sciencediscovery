@@ -742,10 +742,15 @@ async def _preprint_search(server: str, query: str, days: int, limit: int, categ
                 return_exceptions=True,
             )
             for cursor, outcome in zip(batch, outcomes):
-                if isinstance(outcome, (TimeoutError, httpx.TimeoutException)):
-                    truncated = True
-                    continue
                 if isinstance(outcome, BaseException):
+                    # A wrapped transport failure keeps the provider-side
+                    # exception on `cause`; classify on that, so a page that only
+                    # timed out is dropped instead of discarding the pages that
+                    # did answer in the same batch.
+                    cause = getattr(outcome, "cause", None) or outcome
+                    if isinstance(cause, (TimeoutError, httpx.TimeoutException)):
+                        truncated = True
+                        continue
                     raise outcome
                 _require_preprint_provider_ok(server, outcome)
                 pages[cursor] = outcome
