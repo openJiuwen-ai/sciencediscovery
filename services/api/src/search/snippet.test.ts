@@ -124,3 +124,13 @@ test("a case mapping that changes length does not shift the window past the matc
   assert.ok(snippet !== undefined);
   assert.match(snippet, /needle/u, `the match survives: ${JSON.stringify(snippet)}`);
 });
+
+test("a query whose own lowercase form changes length keeps its window too", () => {
+  // Here the `i` flag cannot fold the needle (`İstanbul`), so the lowered
+  // offset is the one that is used — and it must be translated back, or forty
+  // `İ` before the match put the window past it.
+  const content = `${"İ".repeat(40)}İstanbul and more text ${"x".repeat(120)}`;
+  const snippet = snippetFor(content, "İstanbul");
+  assert.ok(snippet !== undefined);
+  assert.match(snippet, /İstanbul/u, `the match survives: ${JSON.stringify(snippet)}`);
+});
