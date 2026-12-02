@@ -20,7 +20,7 @@ import { MAX_SEARCHABLE_ARTIFACT_BYTES } from "./searchability.js";
 export const MAX_ARTIFACT_TEXT_BYTES = MAX_SEARCHABLE_ARTIFACT_BYTES;
 
 export type ArtifactTextResult =
-  | { ok: true; truncated: boolean; text: string }
+  | { ok: true; bytesRead: number; truncated: boolean; text: string }
   | { ok: false; reason: "missing" | "not_text" };
 
 /** The one thing this reader needs from the content store: a byte stream. It is
@@ -106,5 +106,5 @@ export async function readArtifactText(
   }
   const text = decodeUtf8(Buffer.concat(chunks, received), truncated);
   if (text === undefined) return { ok: false, reason: "not_text" };
-  return { ok: true, text, truncated };
+  return { ok: true, bytesRead: received, text, truncated };
 }
