@@ -500,11 +500,16 @@ async function waitForRemoval(path: string, timeoutMs = 10_000): Promise<void> {
  * connectors as unavailable and has not seeded the sample Session yet. Tests
  * that assert on either of those observables wait for the same milestones the
  * application itself waits for. `connectors` polls `/api/mcp/sources` until
- * every listed source is ready; `sampleSession` waits for the sample Project
- * to appear. Both only apply to the tests that need them, keeping the rest of
- * the suite on the pre-W37-② "listening is enough" contract.
+ * every WANTED source is ready (only the fixture's transport can serve them —
+ * the built-in registry lists many more sources that stay unavailable here);
+ * `sampleSession` waits for the sample Project to appear, and
+ * `sampleSessionTitle` deepens it to the sample Session appearing (the seed
+ * writes the Project first and the Session later, so "Project listed" alone
+ * is shallower than what the session-asserting tests observe). Both only
+ * apply to the tests that need them, keeping the rest of the suite on the
+ * pre-W37-② "listening is enough" contract.
  */
-async function awaitBootTestBoot(origin: string, options: { connectors?: readonly string[]; sampleSession?: boolean } = {}): Promise<void> {
+async function awaitBootTestBoot(origin: string, options: { connectors?: readonly string[]; sampleSession?: boolean; sampleSessionTitle?: string } = {}): Promise<void> {
   const deadline = Date.now() + 30_000;
   for (;;) {
     try {
@@ -512,7 +517,18 @@ async function awaitBootTestBoot(origin: string, options: { connectors?: readonl
       if (health.status === 200) {
         if (options.sampleSession) {
           const projects = await jsonRequest<Project[]>(`${origin}/api/projects`, { headers: authorization, signal: AbortSignal.timeout(2_000) });
-          if (projects.body.some((project) => project.name === "示例项目")) return;
+          const sample = projects.body.find((project) => project.name === "示例项目");
+          if (!sample) {
+            // seed has not started writing yet; keep polling
+          } else if (options.sampleSessionTitle) {
+            // seedSampleSession writes project → session → files → marker,
+            // so a test that reads the session (or its runs/files/artifacts)
+            // needs the session row, not just the project listing.
+            const sessions = await jsonRequest<Session[]>(`${origin}/api/projects/${sample.id}/sessions`, { headers: authorization, signal: AbortSignal.timeout(2_000) });
+            if (sessions.body.some((session) => session.title === options.sampleSessionTitle)) return;
+          } else {
+            return;
+          }
         } else if (options.connectors?.length) {
           const sources = await jsonRequest<Array<{ manifest: { id: string }; status: { status: string } }>>(`${origin}/api/mcp/sources`, { headers: authorization, signal: AbortSignal.timeout(2_000) });
           const wanted = options.connectors;
@@ -1190,7 +1206,7 @@ test("a first start seeds the sample Session, and a later one does not repeat it
   await mkdir(root, { recursive: true });
   context.after(() => removeTestRoot(root));
   const { origin } = await startTestApi(context, root, undefined, { sampleSession: true });
-  await awaitBootTestBoot(origin, { sampleSession: true });
+  await awaitBootTestBoot(origin, { sampleSession: true, sampleSessionTitle: "脓毒症内型评分聚类分析" });
 
   const projects = await jsonRequest<Project[]>(`${origin}/api/projects`, { headers: authorization });
   const sample = projects.body.find((project) => project.name === "示例项目");
@@ -11003,7 +11019,11 @@ test("deep checkpoint forwards selected MCP readiness without duplicating main n
       }}]} as unknown as McpInvokeResponse;
   }};
   const {origin} = await startTestApi(context, tempRoot, transport);
-  await awaitBootTestBoot(origin, { connectors: ["arxiv", "pubmed"] });
+  // Only pubmed's manifest maps to the fixture's "biomed" server; arxiv's
+  // manifest rides a different mcpServerId that this transport never serves,
+  // so waiting for both would never return (same trap the first version of
+  // this helper fell into server-side).
+  await awaitBootTestBoot(origin, { connectors: ["pubmed"] });
   const model = await createTestModel(origin);
   const project = await jsonRequest<CreateProjectResponse>(`${origin}/api/projects`, {headers: authorization, method: "POST", body: JSON.stringify({name: "Review MCP"})});
   const session = await jsonRequest<Session>(`${origin}/api/projects/${project.body.id}/sessions`, {headers: authorization, method: "POST",
