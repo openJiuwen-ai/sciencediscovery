@@ -819,7 +819,9 @@ test("clicking a card opens the Skill's own page and the back control returns to
     });
     await settle();
 
-    assert.equal(stub.calls[2]?.path, "/api/skills/review");
+    // The marketplace probe runs while the pane mounts, so the catalog reads
+    // are found by path rather than by their position in the call list.
+    assert.ok(stub.calls.some((call) => call.path === "/api/skills/review"));
     const headings = view.root.findAllByType("h3").map((node) => JSON.stringify(node.children));
     assert.ok(headings.some((heading) => heading.includes("review")), "the page is not named after the Skill");
     // 基本信息 is the body of SKILL.md, as the handoff draws it; the page is
@@ -850,8 +852,10 @@ test("编辑 in the row menu opens the editor for that package", async () => {
     await openRowMenu(view, "review");
     await act(async () => { menuItem(view, TEXT.settings.skills.rowMenu.edit).props.onClick(); });
     await settle();
-    assert.equal(stub.calls[2]?.path, "/api/skills/review");
-    assert.equal(stub.calls[3]?.path, "/api/skills/review/skill-md");
+    // The marketplace probe runs while the pane mounts, so the catalog reads
+    // are found by path rather than by their position in the call list.
+    assert.ok(stub.calls.some((call) => call.path === "/api/skills/review"));
+    assert.ok(stub.calls.some((call) => call.path === "/api/skills/review/skill-md"));
     // The editor opens SKILL.md as the whole document, frontmatter included.
     const editor = view.root.findAllByType("textarea")
       .find((node) => node.props["aria-label"] === TEXT.settings.skills.editor.content);
@@ -1279,7 +1283,7 @@ test("删除 checks the server first, then asks before removing the package", as
     await act(async () => { menuItem(view, TEXT.settings.skills.rowMenu.delete).props.onClick(); });
     await settle();
 
-    assert.equal(stub.calls[2]?.path, "/api/skills/review/deletion-impact");
+    assert.ok(stub.calls.some((call) => call.path === "/api/skills/review/deletion-impact"));
     assert.equal(stub.calls.some((call) => call.init.method === "DELETE"), false);
     const ask = asks[0];
     assert.ok(ask, "no confirmation was asked");
@@ -1351,7 +1355,7 @@ test("导出 reads the package route and hands the ZIP to the save dialog", asyn
     await act(async () => { menuItem(view, TEXT.settings.skills.rowMenu.export).props.onClick(); });
     await settle();
 
-    assert.equal(stub.calls[2]?.path, "/api/skills/review/package");
+    assert.ok(stub.calls.some((call) => call.path === "/api/skills/review/package"));
     // A Skill is a ZIP; the save dialog must not offer the research package's
     // .sdresearch filter when a Skill is what is being written.
     assert.deepEqual(dialogs[0]?.[1], {

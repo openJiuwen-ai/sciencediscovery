@@ -179,6 +179,12 @@ export interface MockOptions {
   runners?: unknown[];
   connectors?: JsonRecord[];
   skills?: JsonRecord[];
+  /** 技能广场's catalog. Absent means this deployment has no hub, and the
+   *  marketplace routes answer `SKILL_HUB_DISABLED`. */
+  marketplace?: JsonRecord;
+  /** One entry's detail body, keyed by asset id. A missing key composes the
+   *  instructions from the catalog entry. */
+  marketplaceEntries?: Record<string, JsonRecord>;
   jiuwenSwarmSkills?: JsonRecord[];
   skillToggleFailures?: string[];
   /** Skills the mock's bulk route refuses, by JiuwenSwarm name or skill id.
@@ -290,6 +296,10 @@ export interface MockState {
   sandboxNetwork: { allowedDomains: string[]; mode: string };
   sessions: SessionRecord[];
   skills: JsonRecord[];
+  /** The hub listing the marketplace routes answer, updated by an install so a
+   *  reload sees the card as installed. */
+  marketplace?: JsonRecord;
+  marketplaceEntries: Record<string, JsonRecord>;
   /** The Reviewer Specialist's mutable half: both settings layers, the saved
    *  reviews, and the audit queue a manual request appends to. */
   reviewer: {
@@ -420,6 +430,8 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
     sandboxNetwork: structuredClone(options.sandboxNetwork ?? { allowedDomains: [], mode: "open" }),
     sessions: [...(options.sessions ?? [])],
     skills: [...(options.skills ?? [])],
+    marketplace: options.marketplace === undefined ? undefined : structuredClone(options.marketplace),
+    marketplaceEntries: structuredClone(options.marketplaceEntries ?? {}),
     jiuwenSwarmSkills: structuredClone(options.jiuwenSwarmSkills ?? []),
     specialists: [...(options.specialists ?? [])],
     uploadRejects: [...(options.uploadRejects ?? [])],
@@ -669,6 +681,72 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
         if (existing) existing.enabled = input.enabled;
         else state.jiuwenSwarmSkills.push({ skillId, name: skillId, enabled: input.enabled, source: "sciencediscovery", description: "" });
         return json(route, 200, { skillId, name: skillId, enabled: input.enabled });
+      }
+
+      if (path === "/api/skill-marketplace/catalog" && method === "GET") {
+        if (state.marketplace === undefined) {
+          return json(route, 404, { code: "SKILL_HUB_DISABLED", error: "No Skill hub is configured" });
+        }
+        return json(route, 200, state.marketplace);
+      }
+      const marketplaceEntry = /^\/api\/skill-marketplace\/entries\/([^/]+)$/u.exec(path);
+      if (marketplaceEntry && method === "GET") {
+        if (state.marketplace === undefined) {
+          return json(route, 404, { code: "SKILL_HUB_DISABLED", error: "No Skill hub is configured" });
+        }
+        const assetId = decodeURIComponent(marketplaceEntry[1]!);
+        const entries = state.marketplace.entries as JsonRecord[];
+        const listing = entries.find((candidate) => candidate.assetId === assetId);
+        const detail = state.marketplaceEntries[assetId];
+        if (listing === undefined && detail === undefined) {
+          return json(route, 404, { code: "SKILL_MARKETPLACE_NOT_FOUND", error: "not listed" });
+        }
+        const base = detail ?? listing!;
+        return json(route, 200, {
+          ...base,
+          instructions: base.instructions ?? `# ${String(base.name)}\n\n${String(base.description ?? "")}`,
+          resources: base.resources ?? [],
+        });
+      }
+      if (path === "/api/skill-marketplace/install" && method === "POST") {
+        if (state.marketplace === undefined) {
+          return json(route, 404, { code: "SKILL_HUB_DISABLED", error: "No Skill hub is configured" });
+        }
+        const input = JSON.parse(body ?? "{}") as { assetId?: string; snapshotId?: string };
+        const entries = state.marketplace.entries as JsonRecord[];
+        const listing = entries.find((candidate) => candidate.assetId === input.assetId);
+        if (listing === undefined) {
+          return json(route, 404, { code: "SKILL_MARKETPLACE_NOT_FOUND", error: "not listed" });
+        }
+        const id = String(listing.name);
+        const skill = {
+          currentRevision: 1,
+          declaredVersion: listing.version,
+          description: listing.description,
+          diagnostics: [],
+          frontmatter: {},
+          hash: `hash-${id}`,
+          id,
+          instructions: `# ${id}\n\n${String(listing.description ?? "")}`,
+          name: id,
+          readOnly: false,
+          resourceSummary: { bytes: 0, files: 0, kinds: { asset: 0, other: 0, reference: 0, script: 0 } },
+          resources: [],
+          skillHub: {
+            assetId: listing.assetId,
+            revision: 1,
+            sha256: (listing.download as JsonRecord).sha256,
+            size: (listing.download as JsonRecord).size,
+            version: listing.version,
+          },
+          source: "managed",
+          version: "revision:1",
+        };
+        state.skills = [...state.skills.filter((candidate) => candidate.id !== id), skill];
+        listing.installation = {
+          kind: "installed", locallyModified: false, revision: 1, skillId: id, updateAvailable: false,
+        };
+        return json(route, 201, { skill, status: "imported" });
       }
 
       if (path === "/api/skills" && method === "GET") {
