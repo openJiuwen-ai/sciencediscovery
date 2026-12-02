@@ -38,6 +38,7 @@ export * from "./starter-bootstrap-timing.js";
 export * from "./execution.js";
 export * from "./recovery.js";
 export * from "./workspace-transfer.js";
+export * from "./ink.js";
 export * from "./model-usage.js";
 export * from "./model-provider.js";
 export * from "./model-provider-presets.js";
