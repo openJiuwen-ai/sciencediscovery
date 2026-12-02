@@ -191,6 +191,7 @@ export type {
   SubagentUsage,
   SystemQuotaSettings,
   SystemTimeoutSettings,
+  TestModelConnectionRequest,
   ToolTrace,
   TrustedRemoteHostKey,
   UpdateIdeaTreeSettingsRequest,

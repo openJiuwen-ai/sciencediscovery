@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { IdeaResearchState, IdeaResearchSummary, IdeaResearchView } from "@sciencediscovery/schema";
+import { IDEA_RESEARCH_STOP_POLL_MS } from "@sciencediscovery/schema";
 import type { ApiClient } from "./api.js";
 import { isAuthFailure } from "./api/auth.js";
 import { IDEA_RESEARCH_EXPECTED_EVENT } from "./ideaResearchNotice.js";
 import { IdeaTreeExplorer } from "./IdeaTreeExplorer.js";
 import { useLocale } from "./i18n/index.js";
-import { ideaResearchActivityStatusLabel, ideaResearchPhaseLabel, ideaResearchStatusLabel } from "./IdeaResearchLabels.js";
+import { ideaResearchActivityStatusLabel, ideaResearchPhaseLabel, ideaResearchReasonLabel, ideaResearchStatusLabel } from "./IdeaResearchLabels.js";
 
 /** How often an empty list is re-read while a research is expected. */
 const EMPTY_POLL_MS = 5_000;
@@ -233,6 +234,11 @@ export function IdeaResearchCard({client, sessionId, onError, onResearchAvailabi
   const view = summary === undefined ? undefined : (detail === undefined ? undefined : withSummary(summary, detail));
   if (!view) return error ? <p role="alert">{error} <button className="secondary-button compact-button" type="button" onClick={() => { void load(); setReconnect(n => n + 1); }}>{t("ideaResearch.retry")}</button></p> : null;
   const r = view.research;
+  // A queued stop is not the settled status: name the action the engine is
+  // completing instead of reporting the generic `pausing` chip (#1625).
+  const queuedStop = r.pendingStop
+    ? t(r.pendingStop === "end" ? "ideaResearch.status.ending" : "ideaResearch.status.pausing")
+    : undefined;
   // A spent budget is terminal: explain the used/limit tokens and never offer an
   // end action the engine would no-op, or a resume that would hit the same ceiling.
   const budget = r.status === "budget_exhausted"
@@ -244,7 +250,7 @@ export function IdeaResearchCard({client, sessionId, onError, onResearchAvailabi
   return <section ref={element} className="idea-research-panel" aria-label={t("ideaResearch.controlsAria")}>
     {error && <p role="alert">{error} <button className="secondary-button compact-button" type="button" onClick={() => { void load(); setReconnect(n => n + 1); }}>{t("ideaResearch.reconnect")}</button></p>}
     <button className="idea-tree-view" type="button" onClick={() => setOpen(true)}>
-      <span className="idea-tree-view-header"><strong>{t("ideaResearch.cardTitle")}</strong><em>{ideaResearchStatusLabel(t, r.status)}</em></span>
+      <span className="idea-tree-view-header"><strong>{t("ideaResearch.cardTitle")}</strong><em>{queuedStop ?? ideaResearchStatusLabel(t, r.status)}</em></span>
       <span className="idea-tree-view-objective">{r.objective}</span>
       <span className="idea-tree-view-stats">{t("ideaResearch.round", {round: r.round, total: r.settings.maxRounds})} · {t("ideaResearch.candidatesDone", {count: view.graph.nodes.filter(n => n.kind === "candidate" && n.status === "done").length})}</span>
       <span className="idea-tree-view-stats">{r.activities?.filter(a => a.status === "running").map(a => ideaResearchPhaseLabel(t, r, a.role)).join(" · ") || ideaResearchPhaseLabel(t, r, r.phase)}</span>
@@ -252,10 +258,11 @@ export function IdeaResearchCard({client, sessionId, onError, onResearchAvailabi
     </button>
     {open && <IdeaTreeExplorer autonomous graph={view.graph} treeIds={items.map(i => i.research.id)} onClose={() => setOpen(false)} onSelectTree={setSelected}
       controls={<div className="idea-research-progress">
-        <p>{ideaResearchStatusLabel(t, r.status)} · {t("ideaResearch.round", {round: r.round, total: r.settings.maxRounds})} · {t("ideaResearch.batchProgress", {completed: r.batchCompleted, total: r.batch.length || r.batchCompleted})}</p>
+        <p>{queuedStop ?? ideaResearchStatusLabel(t, r.status)} · {t("ideaResearch.round", {round: r.round, total: r.settings.maxRounds})} · {t("ideaResearch.batchProgress", {completed: r.batchCompleted, total: r.batch.length || r.batchCompleted})}</p>
+        {r.pendingStop && <p role="status">{t(r.pendingStop === "end" ? "ideaResearch.pendingStop.end" : "ideaResearch.pendingStop.pause", {intervalMs: r.stopPollMs ?? IDEA_RESEARCH_STOP_POLL_MS, round: r.round, total: r.settings.maxRounds})}</p>}
         {r.unreportedBudgetEstimate ? <p>{t("ideaResearch.unreportedBudgetEstimate", { count: r.unreportedBudgetEstimate })}</p> : null}
         <p>{ideaResearchPhaseLabel(t, r, r.phase)} · {t("ideaResearch.candidatesEvaluated", {count: view.graph.nodes.filter(n => n.kind === "candidate" && n.status === "done").length})} · {t(r.usageKnown ? "ideaResearch.tokens" : "ideaResearch.tokensPartial", {count: r.tokens})}</p>
-        {budget ? <p>{budget}</p> : r.reason && <p>{r.reason}</p>}
+        {budget ? <p>{budget}</p> : r.reason && <p>{ideaResearchReasonLabel(t, r.reason)}</p>}
         <ol aria-label={t("ideaResearch.progressAria")}>
           {(r.activities ?? []).slice(-12).map((activity, index) => <li key={`${activity.startedAt}-${activity.role}-${index}`}>
             {ideaResearchPhaseLabel(t, r, activity.role)}{activity.nodeId ? ` · ${t("ideaResearch.node", {id: activity.nodeId})}` : ""} · {ideaResearchActivityStatusLabel(t, activity.status)}

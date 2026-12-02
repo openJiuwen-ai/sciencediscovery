@@ -4,6 +4,7 @@ import type { ChatMessage } from "@sciencediscovery/schema";
 import type { ResearchPackageExportProfileView as ResearchPackageExportProfile } from "../api/plugins.js";
 import { trackResearchPackageExport } from "./ResearchPackageExportTasks.js";
 import { ContinueResearchButton } from "./ContinueResearchButton.js";
+import { DegradedEvidenceNotice } from "./DegradedEvidenceNotice.js";
 import { ExportPreviewCache, PREVIEW_BUDGET_MS, PreviewBudgetExpired } from "./export-preview-cache.js";
 import { savePackageResponse } from "./save-stream.js";
 import { ApiRequestError } from "../api/auth.js";
@@ -418,7 +419,7 @@ function PackageImportDialog({ client, target, onClose, onImported, onContinued 
   const [stage, setStage] = useState<ImportStage>("select");
   const [file, setFile] = useState<File>();
   const [inspection, setInspection] = useState<PackageInspectionView & { packageChecksum?: string }>();
-  const [receipt, setReceipt] = useState<{ artifactCount?: number; importedSessionIds?: string[]; omissions?: string[]; continuationAvailable?: boolean; exportProfile?: ResearchPackageExportProfile; duplicateInProject?: boolean }>();
+  const [receipt, setReceipt] = useState<{ artifactCount?: number; importedSessionIds?: string[]; omissions?: string[]; continuationAvailable?: boolean; continuationDowngraded?: boolean; missingImmutableEvidence?: string[]; exportProfile?: ResearchPackageExportProfile; duplicateInProject?: boolean }>();
   const [error, setError] = useState<string>();
   const busy = stage === "importing" || stage === "inspecting";
   const selectPackage = async (candidate: File) => {
@@ -473,6 +474,10 @@ function PackageImportDialog({ client, target, onClose, onImported, onContinued 
       <div className="research-import-complete"><div className="research-import-success" aria-hidden="true">✓</div><h3>{t("researchPackage.imported")}</h3><p role="status" className="research-import-status">{receipt?.duplicateInProject ? t("researchPackage.importedAnotherCopy") : t("researchPackage.importSucceeded")}</p><p>{file?.name}</p><p>{t("researchPackage.importedLocked")}</p><div className="research-import-complete-stats"><span>{t("researchPackage.statSessions", { count: receipt?.importedSessionIds?.length ?? 1 })}</span><span>{t("researchPackage.statArtifacts", { count: receipt?.artifactCount ?? 0 })}</span><span>{t("researchPackage.statLimitations", { count: receipt?.omissions?.length ?? 0 })}</span></div>
       {(receipt?.importedSessionIds?.length ?? 1) > 1 ? <p>{t("researchPackage.continueRelated", { count: receipt?.importedSessionIds?.length ?? 0 })}</p> : null}
       <PackageScope profile={receipt?.exportProfile} />
+      {/* A receipt can say the copy was imported and is continuable while the
+          package declared immutable evidence it did not carry: the dialog must
+          not read as a whole copy (#1532, web half). */}
+      <DegradedEvidenceNotice continuationAvailable={receipt?.continuationAvailable === true} items={receipt?.continuationDowngraded === true ? receipt.missingImmutableEvidence ?? [] : []} />
       {receipt?.continuationAvailable === false ? <p role="alert">{t("researchPackage.incompleteRestore")}</p> : null}
       {receipt?.omissions?.length ? <details className="research-export-details"><summary>{t("researchPackage.viewLimitations", { count: receipt.omissions.length })}</summary><ul>{receipt.omissions.map((item, index) => <li key={index}>{item}</li>)}</ul></details> : null}
       {error ? <p role="alert" className="research-export-error">{error}</p> : null}</div>

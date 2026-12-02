@@ -202,6 +202,9 @@ export interface MockOptions {
   };
   mcpServers?: JsonRecord[];
   mcpSources?: JsonRecord[];
+  /** Providers the catalog already has, for the add-model form's reuse path
+   *  (same baseUrl/presetId) and the proxy policy that comes with it. */
+  providers?: JsonRecord[];
   timeouts?: Record<string, number>;
   projectSettings?: JsonRecord;
   /** The entries `GET /api/remote-hosts/ssh-config` offers to import. */
@@ -227,7 +230,8 @@ export interface MockOptions {
   /** What `POST /api/mcp/servers/:id/test` answers. The default is a healthy
    *  server; `error` is the provider's own refusal, not an HTTP failure. */
   mcpTest?: "error" | "ok";
-  /** What `POST /api/models/:id/test` answers. */
+  /** What `POST /api/models/:id/test` and the draft probe
+   *  `POST /api/providers/test-connection` answer. */
   modelTest?: { category?: string; latencyMs?: number; message?: string; ok: boolean };
   /** The sandbox network policy behind 设置 › 网络. 开放网络 by default, so a
    *  spec can save something by moving to 无网络 — the only info-tone notice the
@@ -404,7 +408,7 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
       ...(options.projectSettings ?? {}),
     },
     projects: [...(options.projects ?? [DEFAULT_PROJECT])],
-    providers: [],
+    providers: structuredClone(options.providers ?? []),
     reviewer: {
       reviews: structuredClone(options.reviewer?.reviews ?? []),
       sessionSettings: structuredClone(options.reviewer?.sessionSettings ?? {}),
@@ -537,8 +541,9 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
 
       if (path === "/api/providers" && method === "POST") {
         const input = JSON.parse(body ?? "{}") as Record<string, unknown>;
-        // The form saves before testing and again before continuing, so the
-        // server's own idempotence is part of what this mock has to reproduce.
+        // A save reuses the provider that already answers this endpoint, so
+        // the server's own idempotence is part of what this mock reproduces.
+        // 测试连接 no longer reaches this route: it probes the draft.
         const existing = state.providers.find(
           (entry) => entry.baseUrl === input.baseUrl && entry.presetId === input.presetId,
         );
@@ -559,6 +564,18 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
 
       if (path === "/api/providers/preview-models" && method === "POST") {
         return json(route, 200, { models: [] });
+      }
+
+      // The draft probe of the add-model form. Like the server it answers with
+      // the connectivity result and records no provider or model; the spec
+      // asserts that through `mock.calls`.
+      if (path === "/api/providers/test-connection" && method === "POST") {
+        return json(route, 200, options.modelTest ?? {
+          category: "ok",
+          latencyMs: 12,
+          message: "",
+          ok: true,
+        });
       }
 
       const providerModel = /^\/api\/providers\/([^/]+)\/models$/.exec(path);

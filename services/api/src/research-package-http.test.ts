@@ -12,6 +12,7 @@ import type { AddressInfo } from "node:net";
 import type { TestContext } from "node:test";
 import { RESEARCH_PACKAGE_MAX_BYTES, RESEARCH_PACKAGE_MAX_MAX_BYTES, createResearchPackage, importResearchPackage, estimateResearchPackageBytes, researchPackageArchiveBytes, sha256, type ResearchPackageExportProfile } from "@sciencediscovery/research-package";
 import { createApiServer, closeApiServer } from "./http/index.js";
+import { IDEA_RESEARCH_EXPORT_OMISSION } from "./research-snapshots.js";
 import type { ApiServerDependencies } from "./http/index.js";
 import { ApiStatusError } from "./http/api-status-error.js";
 import { ResearchExportPreviews } from "./research-export-previews.js";
@@ -465,6 +466,48 @@ test("a package with a repeated or unusable Artifact version number is rejected 
   }
 });
 
+test("a package with two Artifact names that differ only by case is rejected before anything is created", async (context) => {
+  const { rawRequest, project } = await fixture(context, true);
+  const parsed = importResearchPackage(evidencePackage());
+  const records = structuredClone(parsed.records) as {
+    artifacts: Array<{
+      id: string;
+      name: string;
+      logicalName: string;
+      versions?: Array<{ id: string; artifactId: string } & Record<string, unknown>>;
+    } & Record<string, unknown>>;
+  };
+  const original = records.artifacts[0]!;
+  const variant = structuredClone(original);
+  variant.id = "artifact-case-variant";
+  variant.name = "results/RESULT.csv";
+  variant.logicalName = "results/RESULT.csv";
+  variant.versions = (original.versions ?? []).map((version, index) => ({
+    ...version,
+    id: `version-case-variant-${index}`,
+    artifactId: variant.id,
+  }));
+  records.artifacts.push(variant);
+  const pkg = createResearchPackage({
+    objects: [...parsed.objects].map(([path, value]) => ({ path, bytes: value })),
+    records,
+    source: parsed.manifest.source,
+  }).bytes;
+  const target = await project();
+  const response = await rawRequest(`/api/projects/${target.id}/research-package/import?sessionId=${target.firstSession.id}`, {
+    body: Buffer.from(pkg),
+    method: "POST",
+  });
+  assert.equal(response.status, 409);
+  const body = await response.json() as { error: string };
+  assert.match(body.error, /ARTIFACT_NAME_COLLISION/u);
+  const artifacts = await (await rawRequest(`/api/projects/${target.id}/artifacts`)).json() as unknown[];
+  assert.deepEqual(artifacts, [], "a refused case-variant package must not leave an Artifact behind");
+  const sessions = await (await rawRequest(`/api/projects/${target.id}/sessions`)).json() as Array<{ id: string }>;
+  assert.deepEqual(sessions.map((session) => session.id), [target.firstSession.id],
+    "a refused package must not leave a restored Session behind");
+});
+
 function evidencePackage(legacy = false, withEvolve = false, withEvolveRuns = false, withEvolveCandidateSource = false, completedRun = false, blockedRun = false) {
   const first = Buffer.from("value\n1\n");
   const latest = Buffer.from("value\n2\n");
@@ -912,7 +955,8 @@ test("import restores provenance, task logs and graph routing through repeat exp
     assert.equal(records.sessions[0]?.runEvents[0]?.streams.length, 2);
     const next = await project();
     const receipt = await (await request(`/api/projects/${next.id}/research-package/import?sessionId=${next.firstSession.id}`, { method: "POST", body: exported })).json() as { omissions: string[] };
-    assert.ok(receipt.omissions.every((item) => item.includes("revision payloads") || item.includes("Notebook execution")), receipt.omissions.join("\n"));
+    assert.ok(receipt.omissions.every((item) => item.includes("revision payloads") || item.includes("Notebook execution")
+      || item === IDEA_RESEARCH_EXPORT_OMISSION), receipt.omissions.join("\n"));
     const restored = await inspect(next.firstSession.id);
     assert.notEqual(restored.artifactId, initial.artifactId);
     assert.notEqual(restored.executionId, initial.executionId);
@@ -1315,6 +1359,11 @@ test("a package whose records name a version object it does not carry still impo
   })).json() as { omissions: string[] };
   assert.ok(receipt.omissions.includes(`version:agent-state:${absentDigest}:missing object`),
     `the missing version object is named in the receipt: ${JSON.stringify(receipt.omissions)}`);
+  // The importer's own spelling — a package silent about the object — is the same
+  // kind of loss, so it must degrade the copy too, not only be listed (#1532 review).
+  const degraded = receipt as unknown as { continuationDowngraded?: boolean; missingImmutableEvidence?: string[] };
+  assert.equal(degraded.continuationDowngraded, true, "a silent missing version object degrades the copy");
+  assert.deepEqual(degraded.missingImmutableEvidence, [`version:agent-state:${absentDigest}:missing object`]);
 });
 
 test("a version object the package already declared unreadable is not reported twice (#1520)", async (context) => {
@@ -1335,6 +1384,60 @@ test("a version object the package already declared unreadable is not reported t
   })).json() as { omissions: string[] };
   assert.equal(receipt.omissions.filter((item) => item.includes(absentDigest)).length, 1,
     `one line per version, not two: ${JSON.stringify(receipt.omissions)}`);
+});
+
+test("a package that declared a lost immutable payload imports continuable but degraded (#1532)", async (context) => {
+  // The exporter writes `version:<pool>:<digest>:unavailable source object` when it
+  // cannot read a version object, and the importer seeds its omissions from the
+  // package. The fatal predicate then matched that string, but the filter dropped
+  // everything the receipt already carried, so the copy read as whole and the
+  // continuation was offered on it (#1532). The loss is declared, so it still must
+  // not block the copy — it has to be stated instead.
+  const { request, project } = await fixture(context);
+  const target = await project();
+  const absentDigest = `sha256:${"8d".repeat(32)}`;
+  const declared = `version:agent-state:${absentDigest}:unavailable source object`;
+  const bytes = createResearchPackage({
+    source: { projectId: "source-project", title: "declared degraded copy" },
+    records: {
+      sessions: [{ session: { id: "source-one", title: "声明了缺失版本" }, messages: [] }],
+      versionObjects: [{ pool: "agent-state", digest: absentDigest, size: 9, mediaType: "application/json" }],
+    },
+    omissions: [declared],
+  }).bytes;
+  const response = await request(`/api/projects/${target.id}/research-package/import?sessionId=${target.firstSession.id}`, {
+    method: "POST", body: Buffer.from(bytes),
+  });
+  const text = await response.text();
+  assert.equal(response.status, 201, text);
+  const receipt = JSON.parse(text) as { continuationAvailable: boolean; continuationDowngraded: boolean;
+    missingImmutableEvidence: string[]; omissions: string[] };
+  assert.equal(receipt.continuationAvailable, true, "a declared loss still leaves a continuable copy");
+  assert.equal(receipt.continuationDowngraded, true, "the copy must not read as whole");
+  assert.deepEqual(receipt.missingImmutableEvidence, [declared], "the declared loss is named verbatim");
+  assert.ok(receipt.omissions.includes(declared), "the omission itself is still listed");
+  const detail = await (await request(`/api/sessions/${target.firstSession.id}`)).json() as {
+    researchSnapshot?: { continuationAvailable?: boolean; continuationDowngraded?: boolean; missingImmutableEvidence?: string[] } };
+  assert.equal(detail.researchSnapshot?.continuationAvailable, true);
+  assert.equal(detail.researchSnapshot?.continuationDowngraded, true, "the Session carries the same degradation");
+  assert.deepEqual(detail.researchSnapshot?.missingImmutableEvidence, [declared]);
+  // Degraded, not blocked: 继续研究 is still allowed on it.
+  const started = await request(`/api/sessions/${target.firstSession.id}/research-continuations`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ requestId: "degraded-copy-continued" }),
+  });
+  const startedText = await started.text();
+  assert.equal(started.status, 202, `${started.status} ${startedText}`);
+  const operation = JSON.parse(startedText) as { id: string; state: string };
+  const settled = await (async () => {
+    for (let attempt = 0; attempt < 60; attempt += 1) {
+      const current = await (await request(`/api/sessions/${target.firstSession.id}/research-continuations/${operation.id}`))
+        .json() as { state: string; entrySessionId?: string };
+      if (current.state !== "copying") return current;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    return { state: "copying" };
+  })();
+  assert.equal(settled.state, "ready", "the degraded copy is still a valid base for a continuation");
 });
 test("a custom selection estimates only the payload it keeps (#1347 review)", async (context) => {
   // The preview used to classify payload while it walked, before the selection dropped

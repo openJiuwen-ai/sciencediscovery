@@ -20,6 +20,11 @@ const desktopProfiles = ['daily', 'release'];
 const packageJobs = new Map([
   ['linux-windows', ['binary', 'windows-desktop']],
   ['macos', ['macos-desktop']],
+  // Same jobs as 'macos' but routes the macos-desktop job into the signed +
+  // notarized mode (SD_MAC_SIGN=1, Developer ID + notary via repo secrets).
+  // Opt-in dispatch profile: the signed chain adds ~35-45 min of codesign +
+  // notarization on a 10x-rate macOS runner, so it is never the default.
+  ['macos-signed', ['macos-desktop']],
   ['all', ['binary', 'windows-desktop', 'macos-desktop']],
 ]);
 const testJobs = ['ut', 'st', 'e2e-plan', 'e2e', 'desktop-mocked', 'real-merge', 'real-scheduled'];
@@ -60,6 +65,7 @@ export function route(
     desktop_specs, web_ui_st_specs,
     mocked: !packaging && (profile !== 'pr' || web_ui_st_specs !== 'none'), real: !packaging && profile !== 'pr',
     package_platform: packaging ? packagePlatform : '',
+    macos_signed: packaging && packagePlatform === 'macos-signed',
     binary: distribution || selected.includes('binary'), distribution,
     windows_desktop: desktop || selected.includes('windows-desktop'),
     macos_desktop: desktop || selected.includes('macos-desktop'), docs_only,

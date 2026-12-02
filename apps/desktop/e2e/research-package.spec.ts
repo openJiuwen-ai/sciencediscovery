@@ -88,6 +88,47 @@ for (const snapshot of [
   });
 }
 
+test("a read-only copy that declared many lost versions keeps the strip bounded and Continue in view", async ({ page }, info) => {
+  // 271 declared version objects is the package shape #1532 was reported for: the
+  // list of what is missing must scroll on its own instead of growing the strip
+  // until the conversation collapses and the Continue button leaves the window.
+  const declared = Array.from({ length: 271 }, (_, index) =>
+    `version:agent-state:sha256:${String(index).padStart(64, "0")}:unavailable source object`);
+  await installMockApi(page, { sessions: [Object.assign(makeSession({ messages }), { researchSnapshot: {
+    role: "imported_snapshot", state: "ready", continuationAvailable: true,
+    continuationDowngraded: true, missingImmutableEvidence: declared } })] });
+  await page.goto("/");
+  const strip = page.locator(".research-package-resume");
+  const list = page.locator(".research-package-degraded-list");
+  await expect(list).toBeVisible();
+  await expect(list.getByRole("listitem")).toHaveCount(271);
+  const stripBox = await strip.boundingBox();
+  expect(stripBox).not.toBeNull();
+  expect(stripBox!.height).toBeLessThanOrEqual(420);
+  const metrics = await list.evaluate(node => ({ clientHeight: node.clientHeight, scrollHeight: node.scrollHeight }));
+  expect(metrics.clientHeight).toBeLessThanOrEqual(330);
+  expect(metrics.scrollHeight).toBeGreaterThan(metrics.clientHeight);
+  const button = page.getByRole("button", { name: "继续聊天", exact: true });
+  const buttonBox = await button.boundingBox();
+  const viewport = page.viewportSize();
+  expect(buttonBox).not.toBeNull();
+  expect(viewport).not.toBeNull();
+  expect(buttonBox!.y).toBeGreaterThanOrEqual(0);
+  expect(buttonBox!.y + buttonBox!.height).toBeLessThanOrEqual(viewport!.height);
+  // The horizontal axis: the Electron window's own minimum width. A digest is one
+  // 83-character word, and without a break it pushes Continue outside the window
+  // (the review's F1). The list must scroll, and the button must stay inside.
+  await page.setViewportSize({ width: 960, height: 800 });
+  const narrowViewport = page.viewportSize()!;
+  const narrowStrip = await strip.evaluate((node) => ({ scrollWidth: node.scrollWidth, clientWidth: node.clientWidth }));
+  expect(narrowStrip.scrollWidth).toBeLessThanOrEqual(narrowStrip.clientWidth);
+  const narrowButton = await button.boundingBox();
+  expect(narrowButton).not.toBeNull();
+  expect(narrowButton!.x + narrowButton!.width).toBeLessThanOrEqual(narrowViewport.width);
+  expect(narrowButton!.y + narrowButton!.height).toBeLessThanOrEqual(narrowViewport.height);
+  await info.attach("journey-report", { body: "A 271-item degraded list scrolls inside the strip; Continue stays inside the viewport.", contentType: "text/plain" });
+});
+
 test("a missing project reports a recoverable export error and stacked Escape only closes the top dialog", async ({ page }, info) => {
   await installMockApi(page, { sessions: [makeSession({ messages })] });
   await page.route("**/research-package/preview?*", route => route.fulfill({ status: 404, json: { error: "Project not found" } }));

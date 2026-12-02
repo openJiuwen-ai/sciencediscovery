@@ -1147,6 +1147,33 @@ test("the tree draws the four node tones in a draggable viewport", () => {
   assert.doesNotMatch(html, /evolve-tree-zoom/);
 });
 
+test("a cancelled node has its own tone in the tree and the list, not the failure tone", () => {
+  // A cancelled candidate is `valid: false` too. Before this, both views drew
+  // it exactly like a program that ran and failed, so 未评估 and 评估失败 were
+  // indistinguishable at a glance.
+  const candidates = [
+    candidate({ depth: 0, nodeIndex: 0, parentIndex: null, score: 0.4 }),
+    candidate({ gateScore: 0.5, nodeIndex: 1 }),
+    candidate({ category: "cancelled", nodeIndex: 2, parentIndex: 1, score: null, valid: false }),
+    candidate({ category: "candidate-failed", nodeIndex: 3, parentIndex: 1, score: null, valid: false }),
+  ];
+
+  const tree = renderToStaticMarkup(
+    <EvolveTree bestIndex={1} candidates={candidates} onSelect={() => {}} />,
+  );
+  assert.match(tree, /evolve-tree-node is-cancelled/);
+  assert.match(tree, /evolve-tree-node is-failed/);
+  assert.match(tree, /aria-label="Node #2 未评估（被停止）"/);
+  assert.match(tree, />未评估</);
+
+  const list = renderToStaticMarkup(
+    <EvolveNodeList bestIndex={1} candidates={candidates} onSelect={() => {}} />,
+  );
+  assert.match(list, /evolve-node-row is-cancelled/);
+  assert.match(list, /evolve-node-row is-failed/);
+  assert.match(list, />未评估</);
+});
+
 test("a tree with no nodes says so instead of drawing an empty frame", () => {
   const html = renderToStaticMarkup(
     <EvolveTree candidates={[]} onSelect={() => {}} />,
@@ -1190,6 +1217,74 @@ test("the node drawer shows the score, the parent and one way to expand the diff
   // The handoff's copy button and the modal's footer are deliberately absent.
   assert.equal(html.includes("复制"), false);
   assert.equal(html.includes("aria-modal"), false);
+});
+
+test("a cancelled candidate is not presented as an evaluated failure in the drawer", () => {
+  // Reproduces the reported run: both `error` and `reason` carry the engine's
+  // English sentence because the user pressed 停止 before this node was
+  // measured. The structured `category` is what must decide the copy.
+  const cancelled = candidate({
+    category: "cancelled",
+    error: "not evaluated: cancelled by a user stop",
+    nodeIndex: 2,
+    reason: "not evaluated: cancelled by a user stop",
+    score: null,
+    valid: false,
+  });
+  const html = renderToStaticMarkup(
+    <CandidateInspector candidate={cancelled} client={client} onClose={() => {}} runId="run-1" />,
+  );
+
+  assert.match(html, /未评估（被停止）/);
+  assert.match(html, /还没有参与评估/);
+  // The 失败原因 row belongs to a candidate that was actually evaluated.
+  assert.doesNotMatch(html, /<h3>失败原因<\/h3>|<h3>评估失败<\/h3>/);
+
+  // The engine's sentence survives only inside the labelled raw detail.
+  const raw = html.match(/<details class="evolve-drawer-raw">([\s\S]*?)<\/details>/)?.[1] ?? "";
+  assert.match(raw, /原始信息/);
+  assert.match(raw, /not evaluated: cancelled by a user stop/);
+  assert.equal((html.match(/not evaluated: cancelled by a user stop/g) ?? []).length, 1);
+
+  const previous = getLanguage();
+  try {
+    setLanguage("en");
+    const english = renderToStaticMarkup(
+      <CandidateInspector candidate={cancelled} client={client} onClose={() => {}} runId="run-1" />,
+    );
+    assert.match(english, /Not evaluated \(search stopped\)/);
+    assert.match(english, /Raw message/);
+    assert.doesNotMatch(english, />Evaluation failed</);
+  } finally {
+    setLanguage(previous);
+  }
+});
+
+test("an evaluated failure still fills the failure section", () => {
+  const failed = candidate({
+    category: "candidate-failed",
+    error: "Traceback (most recent call last): boom",
+    score: null,
+    valid: false,
+  });
+  const html = renderToStaticMarkup(
+    <CandidateInspector candidate={failed} client={client} onClose={() => {}} runId="run-1" />,
+  );
+  assert.match(html, /评估失败/);
+  assert.match(html, /Traceback \(most recent call last\): boom/);
+  assert.doesNotMatch(html, /未评估/);
+  assert.doesNotMatch(html, /原始信息/);
+});
+
+test("a cancelled candidate reads as not evaluated in the node list", () => {
+  const list = renderToStaticMarkup(
+    <EvolveNodeList
+      candidates={[candidate({ category: "cancelled", nodeIndex: 2, score: null, valid: false })]}
+      onSelect={() => {}}
+    />,
+  );
+  assert.match(list, /未评估/);
+  assert.doesNotMatch(list, /<h3>失败原因<\/h3>|<h3>评估失败<\/h3>/);
 });
 
 test("the create dialog collects the task, the search and the pace on one form", () => {

@@ -31,6 +31,7 @@ import { useLocale } from "../i18n/LocaleProvider.js";
 
 import { fieldChanges, jsonObject, previewValue } from "./field-rows.js";
 import type { EvolveCandidateView } from "./model.js";
+import { verdictOf } from "./model.js";
 import { collapseContext, diffLines, type DiffRow } from "./text-diff.js";
 
 export interface CandidateDetailProps {
@@ -78,6 +79,11 @@ export function CandidateDetail({ candidate, client, onClose, parent, runId }: C
     : { hidden: 0, rows: [] as DiffRow[] };
   const directed = typeof sources === "object" && Boolean(jsonObject(sources.before) && jsonObject(sources.after));
   const changes = typeof sources === "object" ? fieldChanges(sources.before, sources.after) : [];
+  // 停止 can leave candidates the search never measured. The engine writes its
+  // English sentence to both `error` and `reason`, but the structured category
+  // is what says so; the sentence is raw detail, not a failure explanation.
+  const cancelled = verdictOf(candidate) === "cancelled";
+  const rawReason = candidate.error || candidate.reason;
 
   return <aside aria-label={t("evolve.detail.title")} className="evolve-detail">
     <header className="evolve-detail-header">
@@ -111,7 +117,14 @@ export function CandidateDetail({ candidate, client, onClose, parent, runId }: C
         : null}
     </dl>
 
-    {candidate.valid ? null : <section className="evolve-detail-error">
+    {candidate.valid ? null : cancelled ? <section className="evolve-detail-error is-not-evaluated">
+      <h4>{t("evolve.refusal.cancelled")}</h4>
+      <p className="evolve-detail-not-evaluated">{t("evolve.detail.cancelledDetail")}</p>
+      {rawReason ? <details className="evolve-detail-raw">
+        <summary>{t("evolve.detail.raw")}</summary>
+        <pre>{rawReason}</pre>
+      </details> : null}
+    </section> : <section className="evolve-detail-error">
       <h4>{t("evolve.detail.error")}</h4>
       {/* The full text, not a truncation: the tail of a traceback is usually
           the half that says what to change. */}

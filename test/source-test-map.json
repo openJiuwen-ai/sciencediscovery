@@ -181,6 +181,42 @@
       ]
     },
     {
+      "source": "services/api/src/search/searchability.ts",
+      "risk": "P2",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/search/searchability.test.ts",
+          "layer": "ut",
+          "complexity": "C1"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/search/artifact-text.ts",
+      "risk": "P2",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/search/artifact-text.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/search/snippet.ts",
+      "risk": "P2",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/search/snippet.test.ts",
+          "layer": "ut",
+          "complexity": "C1"
+        }
+      ]
+    },
+    {
       "source": "services/api/src/artifacts/index.ts",
       "risk": "P1",
       "owner": "api",
@@ -1977,6 +2013,23 @@
       "tests": [
         {
           "source": "apps/desktop/tests/guide.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/views/idea/IdeaResearchLabels.ts",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/idea-tree-card.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "apps/desktop/tests/idea-tree-panel.test.tsx",
           "layer": "ut",
           "complexity": "C2"
         }
@@ -3831,6 +3884,35 @@
       "risk": "P1",
       "owner": "web",
       "tests": [
+        {
+          "source": "apps/web/tests/ResearchPackageActions.test.tsx",
+          "layer": "ut",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
+      "source": "apps/web/src/research-package/ResearchSnapshotComposer.tsx",
+      "risk": "P1",
+      "owner": "web",
+      "tests": [
+        {
+          "source": "apps/web/tests/ResearchSnapshotComposer.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "apps/web/src/research-package/DegradedEvidenceNotice.tsx",
+      "risk": "P1",
+      "owner": "web",
+      "tests": [
+        {
+          "source": "apps/web/tests/ResearchSnapshotComposer.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
+        },
         {
           "source": "apps/web/tests/ResearchPackageActions.test.tsx",
           "layer": "ut",

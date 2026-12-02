@@ -309,6 +309,8 @@ export async function allocateUploadPath(
 }
 
 export async function writeWorkspaceUpload(options: {
+  /** Refuse an allocated path before any filesystem write (artifact identity). */
+  assertArtifactPath?: (path: string) => void | Promise<void>;
   bytes: Buffer;
   conflict: WorkspaceConflictPolicy;
   filename: string;
@@ -343,6 +345,11 @@ export async function writeWorkspaceUpload(options: {
       { code: "QUOTA_EXCEEDED" },
     );
   }
+  // Allocation is finished (including a rename for a unique name), so this is
+  // the exact path that would be written. Refuse before mkdir/write: on a
+  // case-insensitive desktop filesystem REPORT.md would otherwise replace the
+  // existing report.md before the catalog guard runs.
+  await options.assertArtifactPath?.(allocation.path);
   await mkdir(dirname(target), { recursive: true });
   const staging = `${target}.uploading-${process.pid}-${Date.now()}`;
   try {
@@ -365,6 +372,7 @@ export async function writeWorkspaceUpload(options: {
 }
 
 export async function uploadWorkspaceParts(options: {
+  assertArtifactPath?: (path: string) => void | Promise<void>;
   conflict: WorkspaceConflictPolicy;
   limits: WorkspaceUploadLimits;
   listFiles: () => Promise<WorkspaceFile[]>;
@@ -386,6 +394,7 @@ export async function uploadWorkspaceParts(options: {
         );
       }
       const written = await writeWorkspaceUpload({
+        ...(options.assertArtifactPath ? { assertArtifactPath: options.assertArtifactPath } : {}),
         bytes: part.bytes,
         conflict: options.conflict,
         filename: part.filename,

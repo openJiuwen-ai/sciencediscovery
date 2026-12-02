@@ -136,14 +136,16 @@ import {
   type CreateProviderModelRequest,
   type ModelFactOverrides,
   type ModelProvider,
+  type ModelProfile,
   type ProviderModelEntry,
   type ProviderModelList,
   type ProviderModelPreview,
   type RemoteModelFacts,
+  type TestModelConnectionRequest,
   type UpdateModelProviderRequest,
 } from "@sciencediscovery/schema";
 import { createMainAgentProfile, createSubagentProfile, resolveSubagentConfig } from "@sciencediscovery/orchestration";
-import { findWindowsReservedDeviceSegment, resolveWorkspaceFile } from "@sciencediscovery/workspace";
+import { findWindowsReservedDeviceSegment, normalizeWorkspaceRelativePath, resolveWorkspaceFile } from "@sciencediscovery/workspace";
 import { handleEvolveCompletion } from "../evolution/llm-proxy.js";
 import { handleEvolveRunner } from "../evolution/runner-proxy.js";
 import {
@@ -390,7 +392,7 @@ import {
 import { syncScientificEnvironmentCatalog } from "../scientific-environment-catalog.js";
 import { NotificationDispatcher } from "../notification-dispatch.js";
 import { manageRunnerEnvironment, runnerWorkspaceBindings, runnerTarget } from "../runner-management.js";
-import { ModelConnectivityTestCoordinator, modelConnectivityTimeoutMs, testModelConnectivity } from "../model-connectivity.js";
+import { ModelConnectivityTestCoordinator, draftModelVariant, modelConnectivityTimeoutMs, testModelConnectivity } from "../model-connectivity.js";
 import { modelDestination } from "../configuration/model-destination.js";
 import { configurationConnectorReadinessReason } from "../configuration/connector-directory.js";
 import { configurationFramework } from "../configuration/framework.js";
@@ -3281,6 +3283,72 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         sendJson(response, 201, await store.createProvider(body));
         return;
       }
+      if (request.method === "POST" && url.pathname === "/api/providers/test-connection") {
+        // 测试连接 in the add-model form and the first-run wizard probes the
+        // values typed there. Build the candidate profile in memory and ask the
+        // endpoint directly: unlike `POST /api/models/:id/test` this route has
+        // no saved profile and never creates one, so closing the dialog (取消,
+        // X, Escape, 返回上一步) cannot leave a provider or a model behind or
+        // rotate the key of a provider the reader never saved.
+        const body = await readJson<TestModelConnectionRequest>(request);
+        if (body.consent !== true) return sendError(response, 400, "Explicit consent is required: model checks may consume paid tokens");
+        // This is public API surface, so a malformed body is the caller's error,
+        // not an unclassified runtime fault. Check every field the route (or the
+        // validator and token normalizer it calls) reads before using it: a
+        // non-string `name` used to reach `cleanLabel(...).trim()` and a
+        // non-string `model` used to reach `body.model.trim()`, both answering
+        // 500 for input that the save path rejects as a client error.
+        const stringFields = ["apiProtocol", "apiToken", "apiVariant", "baseUrl", "modelDiscovery", "name", "presetId", "proxyPolicy"] as const;
+        if (stringFields.some((field) => body[field] !== undefined && typeof body[field] !== "string")
+          || (body.tokenOptional !== undefined && typeof body.tokenOptional !== "boolean")) {
+          throw new ApiStatusError(400, "The draft connection fields are malformed");
+        }
+        if (typeof body.model !== "string") throw new ApiStatusError(400, "The model ID must be a string");
+        const model = body.model.trim();
+        if (model === "") return sendError(response, 400, "Enter a model ID before testing the connection");
+        // The same bound the save path enforces (`materializeProviderModel`): a
+        // draft the reader could never save must not be probed.
+        if (model.length > 512) throw new ApiStatusError(400, "The model ID is too long");
+        let candidate: ReturnType<typeof validateLiveProvider>;
+        let apiToken: ReturnType<typeof normalizeApiToken>;
+        try {
+          candidate = validateLiveProvider(body);
+          apiToken = normalizeApiToken(body.apiToken);
+        } catch (error) {
+          // Everything `validateLiveProvider` rejects here is a caller field
+          // (unknown preset, invalid URL or protocol, unknown discovery), as is
+          // an empty or over-long token. Keep that a 400 with its reason.
+          throw new ApiStatusError(400, error instanceof Error ? error.message : "The draft connection is invalid");
+        }
+        const proxyPolicy = body.proxyPolicy ?? "inherit";
+        // A saved profile takes its wire variant from the model catalog when
+        // that catalog declares one for this model (`materializeProviderModel`),
+        // not from the provider/preset. Resolve the probe the same way, or a
+        // passing probe could describe a different request than the profile the
+        // 保存 shortcut then trusts it to verify.
+        const apiVariant = draftModelVariant(candidate.apiProtocol, candidate.apiVariant, model, candidate.presetId);
+        const profile: ModelProfile = {
+          apiProtocol: candidate.apiProtocol,
+          apiVariant,
+          baseUrl: candidate.baseUrl,
+          createdAt: "",
+          hasApiToken: apiToken !== undefined,
+          id: "draft-model-connection",
+          model,
+          name: candidate.name,
+          proxyPolicy,
+          updatedAt: "",
+          vision: false,
+        };
+        sendJson(response, 200, await testModelConnectivity({
+          ...(apiToken ? { apiToken } : {}),
+          allowMissingToken: body.tokenOptional === true,
+          profile,
+          resolveProxy: () => resolveProxyForUrl(store.resolveProxy(proxyPolicy), candidate.baseUrl),
+          timeoutMs: modelConnectivityTimeoutMs(),
+        }));
+        return;
+      }
       if (request.method === "POST" && url.pathname === "/api/providers/preview-models") {
         // The connect card lists the models of a configuration the user has
         // not saved yet, so the listing is fetched straight from the body's
@@ -4215,6 +4283,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         };
         const parts = await readMultipartUploads(request, uploadLimits.maxRequestBytes);
         const result: WorkspaceUploadResult = await withWorkspaceMutation(new VersionStore(store.dataDir), store.workspacePath(sessionId), () => uploadWorkspaceParts({
+          assertArtifactPath: (path) => store.assertArtifactNameAvailable(sessionId, path),
           conflict,
           limits: uploadLimits,
           listFiles: () => listWorkspaceFiles(store, sessionId),
@@ -5106,6 +5175,9 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         }
         if (Buffer.byteLength(body.content ?? "") > 1_000_000) return sendError(response, 413, "File exceeds 1 MB");
         await withWorkspaceMutation(new VersionStore(store.dataDir), workspaceRoot, async () => {
+          // This route writes the target directly (no upload allocation step),
+          // so refuse a case-only Artifact name before the write as well.
+          store.assertArtifactNameAvailable(filesMatch[1]!, normalizeWorkspaceRelativePath(workspaceRoot, body.path ?? ""));
           await mkdir(dirname(target), { recursive: true });
           await writeFile(target, body.content ?? "", "utf8");
           await provenanceRecorder.registerWorkspaceArtifact({

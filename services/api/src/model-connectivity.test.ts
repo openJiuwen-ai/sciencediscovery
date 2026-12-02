@@ -22,7 +22,7 @@ import type { AddressInfo } from "node:net";
 
 import { setModelCatalogSnapshot, type ModelConnectivityTestResult, type ModelProfile } from "@sciencediscovery/schema";
 
-import { DEFAULT_MODEL_CONNECTIVITY_TIMEOUT_MS, ModelConnectivityTestCoordinator, modelConnectivityTimeoutMs, testModelConnectivity } from "./model-connectivity.js";
+import { DEFAULT_MODEL_CONNECTIVITY_TIMEOUT_MS, ModelConnectivityTestCoordinator, draftModelVariant, modelConnectivityTimeoutMs, testModelConnectivity } from "./model-connectivity.js";
 
 function profile(baseUrl: string): ModelProfile {
   return {
@@ -137,6 +137,32 @@ test("an endpoint that rejects the variant's thinking control is still reported 
     assert.equal("thinking" in (bodies[1] ?? {}), false, "the retry must not resend the control the endpoint named");
     assert.equal(bodies[1]?.max_tokens, 8, "the probe's own budget is not the thing being changed");
   });
+});
+
+test("a draft probe resolves the catalog's wire variant like a saved profile", () => {
+  // `materializeProviderModel` gives Kimi K3 the catalog's `kimi-k3` variant
+  // even though its Moonshot preset says `deepseek`. The probe must resolve the
+  // same value, otherwise the passing-probe shortcut verifies another dialect.
+  setModelCatalogSnapshot({
+    fetchedAt: "2026-11-06T00:00:00.000Z",
+    origin: "bundled",
+    records: [{
+      apiVariant: "kimi-k3",
+      key: "kimi-k3",
+      label: "Kimi K3",
+      source: { retrievedAt: "2026-11-06T00:00:00.000Z", url: "https://example.test/catalog" },
+    }],
+    sourceUrl: "https://example.test/catalog",
+  });
+  try {
+    assert.equal(draftModelVariant("openai-chat-completions", "deepseek", "kimi-k3", "moonshot"), "kimi-k3");
+    // A variant the protocol cannot speak is not adopted.
+    assert.equal(draftModelVariant("anthropic-messages", "anthropic-legacy", "kimi-k3", "moonshot"), "anthropic-legacy");
+    // A model the catalog does not declare keeps the provider's variant.
+    assert.equal(draftModelVariant("openai-chat-completions", "deepseek", "unknown-model", "moonshot"), "deepseek");
+  } finally {
+    setModelCatalogSnapshot(undefined);
+  }
 });
 
 test("the retry strips the named control even when the catalog rewrites the thinking mode", async () => {

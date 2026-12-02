@@ -130,7 +130,7 @@ export const ZH = {
     waitRun: "请等待当前任务到达安全暂停点后再决定。", failed: "未能确认本次操作的结果。请刷新状态后再试。", refresh: "刷新状态",
   },
   researchPackage: {
-    continueUnavailable: "此导入记录尚未完整恢复，暂不能继续聊天。请恢复缺失的服务后重新导入。", sourceUnavailable: "会话或所属项目已不存在。请刷新会话列表后重试。",
+    continueUnavailable: "此导入记录尚未完整恢复，暂不能继续聊天。请恢复缺失的服务后重新导入。", continuationDowngraded: (count: number) => `缺少 ${count} 项不可恢复的证据：这份副本仍可继续研究，但结果无法复现。`, sourceUnavailable: "会话或所属项目已不存在。请刷新会话列表后重试。",
     projectDestination: "项目归属", noProject: "无项目", projectDestinationHint: "默认放入「会话」，也可以选择一个已有项目。",
     projectImport: (name: string) => `在「${name}」中导入会话`, messageMenu: "回复菜单", packageContents: "包含会话、工作区文件、产物及相关研究证据。",
     title: "科研证据包", import: "导入会话", export: "导出会话", continue: "继续聊天", branch: "创建新分支聊天", source: "返回来源会话",
@@ -2686,7 +2686,12 @@ export const ZH = {
       unavailable: "源码不可用（可能已被清理）。",
       unchanged: "与父代相同。",
       noParent: "这是起点，没有父代。",
-      error: "失败原因",
+      evaluatedFailure: "评估失败",
+      violated: "触发否决项",
+      cancelled: "未评估（被停止）",
+      notEvaluatedShort: "未评估",
+      cancelledDetail: "搜索停止时这个候选还没有参与评估，因此没有分数。",
+      raw: "原始信息",
       hidden: (count: number) => `已折叠 ${count} 行未改动内容`,
     },
 
@@ -2720,12 +2725,22 @@ export const ZH = {
       ended: "已结束",
       budget_exhausted: "已结束（预算用尽）",
     },
-    phase: {
-      preflight_research: "准备研究",
-      building_tree: "构建假设树",
-      executing_leaf: "执行叶子",
-      aggregating_score: "汇总评分",
-      propagating_insight: "传播洞见",
+    /** 已排队结束：引擎正在丢弃在途模型调用，结算后的状态是“已结束”。 */
+    ending: "正在结束",
+    /** 已排队的停止动作、结算时限与轮次。 */
+    pending: {
+      pause: (intervalMs: number, round: number, total: number) =>
+        `正在暂停：在途模型调用将在 ${intervalMs} 毫秒内被放弃（已发出的请求仍可能计费）· 第 ${round}/${total} 轮。`,
+      end: (intervalMs: number, round: number, total: number) =>
+        `正在结束：在途模型调用将在 ${intervalMs} 毫秒内被放弃（已发出的请求仍可能计费）· 第 ${round}/${total} 轮。`,
+    },
+    role: {
+      ideate: "构思方向与改进",
+      select_directions: "选择研究方向",
+      design: "设计候选",
+      aggregate: "聚合评估",
+      propagate: "汇总研究发现",
+      complete: "已完成",
     },
     round: (round: number) => `第 ${round} 轮`,
     batch: (done: number, total: number) => `本轮 ${done}/${total}`,

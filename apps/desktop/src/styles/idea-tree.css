@@ -103,6 +103,16 @@
   color: var(--muted);
 }
 
+/* The queued stop and the bound it settles within. Same 12px line as the
+ * reason, but at secondary emphasis because it describes the current action
+ * rather than why the research stopped; the panel's flex gap replaces the
+ * browser's default paragraph margin. */
+.idea-panel-pending {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
 /* The drawing scrolls by itself and the detail scrolls under it, so a deep tree
  * never pushes the controls off the bottom of the column. */
 .idea-panel-body {

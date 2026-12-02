@@ -99,7 +99,7 @@ export async function runIdeaResearchProtocolJourney({ pythonExecutable = resolv
       return 'Fresh model registry; public/internal unauthorized requests refused';
     });
     for (const apiProtocol of ['openai-chat-completions', 'openai-responses', 'anthropic-messages']) {
-      let session, research;
+      let session, research, modelId;
       await step(`2. Register ${apiProtocol} without automatic calls`, 'Qualified saved native model, no provider probes', async () => {
         const before = requests.length;
         const model = await api('/api/models', { model: `synthetic-${apiProtocol}`, name: 'Synthetic research model', baseUrl: providerOrigin + '/v1', apiProtocol, apiToken: providerKey, proxyPolicy: 'none' }); assert.equal(model.status, 201);
@@ -107,6 +107,7 @@ export async function runIdeaResearchProtocolJourney({ pythonExecutable = resolv
         // runs the same journey once for each family.
         const project = await api('/api/projects', { name: `Synthetic research ${apiProtocol}` });
         session = (await api(`/api/projects/${project.body.id}/sessions`, { title: 'Synthetic native research', modelId: model.body.id })).body;
+        modelId = model.body.id;
         assert.equal(requests.length, before); return 'Saved explicit protocol and token; zero probes';
       });
       await step(`3. Create and complete public ${apiProtocol} research`, 'Real Python stages finish with scored persisted graph and unknown billing', async () => {
@@ -125,6 +126,36 @@ export async function runIdeaResearchProtocolJourney({ pythonExecutable = resolv
         const persisted = await api(`/api/sessions/${session.id}/idea-tree/research`); assert.equal(persisted.body.items[0].research.status, 'completed');
         const usage = await api(`/api/sessions/${session.id}/usage`); assert.equal(usage.status, 200); assert.ok(JSON.stringify(usage.body).includes('provider-not-reported')); assert.ok(!JSON.stringify(usage.body).includes('"costUsd":0'));
         return `Completed with scored persisted candidate; ${requests.length - before} streamed requests with ${responseFormat} responses; usage/cost unknown`;
+      });
+      await step(`3b. Stop a live ${apiProtocol} research while its model response is held`, 'Queued pause/end are visible, end is not lost, and the settled status arrives without the response', async () => {
+        const before = requests.length;
+        let release; gate = new Promise(r => { release = r; });
+        try {
+          // Step 3 moved the session to an unused model; the new research needs
+          // the registered one back before it can reach the held provider call.
+          assert.equal((await api(`/api/sessions/${session.id}`, { modelId }, 'PATCH')).status, 200);
+          const created = await api(`/api/sessions/${session.id}/idea-tree/research`, { content: '/idea-tree Synthetic stop semantics', settings: { explorationIntensity: 'quick', maxNodes: 2, maxDepth: 1, maxTokens: 600000 } });
+          assert.equal(created.status, 200, JSON.stringify(created.body));
+          const held = created.body.research;
+          await until(() => requests.length > before);
+          const pausing = await api(`/api/sessions/${session.id}/idea-tree/research`, { operation: 'pause', researchId: held.id });
+          assert.equal(pausing.status, 200);
+          assert.equal(pausing.body.research.status, 'pausing');
+          assert.equal(pausing.body.research.pendingStop, 'pause');
+          assert.equal(pausing.body.research.stopPollMs, 250);
+          // `end` queued behind the pause must not be lost to an intermediate paused state.
+          const ending = await api(`/api/sessions/${session.id}/idea-tree/research`, { operation: 'end', researchId: held.id });
+          assert.equal(ending.body.research.status, 'pausing');
+          assert.equal(ending.body.research.pendingStop, 'end');
+          const settled = await until(async () => {
+            const r = await api(`/api/sessions/${session.id}/idea-tree/research`, { operation: 'get', researchId: held.id });
+            return r.body.research.status === 'ended' ? r.body.research : null;
+          }, 5000);
+          assert.equal(settled.reason, 'Ended by user');
+          assert.equal(settled.pendingStop ?? null, null);
+          assert.equal(requests.length, before + 1, 'the held call is abandoned instead of retried or awaited');
+          return 'Ended by user and dropped its queued mark while the provider response was still held';
+        } finally { release(); }
       });
       await step(`4. Check ${apiProtocol} research isolation and ended lifecycle`, 'API user token cannot buy run completions; completed research never auto-resumes', async () => {
         const before = requests.length;

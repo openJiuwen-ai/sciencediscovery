@@ -33,7 +33,7 @@ import { createPortal } from "react-dom";
 import type { ApiClient } from "../../api/client.js";
 import { getEvolveCandidate } from "../../api/evolve.js";
 import type { EvolveCandidateView } from "../../evolve/model.js";
-import { formatScore } from "../../evolve/model.js";
+import { formatScore, verdictOf } from "../../evolve/model.js";
 import { collapseContext, diffLines } from "../../evolve/text-diff.js";
 import { TEXT } from "../../text.js";
 import { claimsEscape, enterDialog, isTopDialog, leaveDialog } from "../dialog-escape.js";
@@ -123,6 +123,14 @@ export function CandidateInspector({
     : { hidden: 0, rows: [] };
   const score = candidate.gateScore ?? candidate.score;
   const root = candidate.parentIndex === null;
+  // A run the user stopped can leave candidates that were never measured. The
+  // engine says so in one English sentence and writes it to both `error` and
+  // `reason`; that sentence is a failure reason only to a reader who has not
+  // been told otherwise. The structured category is the authority here, so the
+  // card can say 未评估 without parsing the engine's wording.
+  const verdict = verdictOf(candidate);
+  const cancelled = verdict === "cancelled";
+  const rawReason = candidate.error || candidate.reason;
 
   return <div className="evolve-drawer">
     <header className="evolve-drawer-head">
@@ -165,13 +173,24 @@ export function CandidateInspector({
 
     <p className="evolve-drawer-note">
       {candidate.changeSummary
-        || candidate.reason
-        || candidate.error
-        || (root ? TEXT.evolve.inspector.noParent : "—")}
+        || (cancelled
+          ? TEXT.evolve.inspector.cancelled
+          : candidate.reason
+            || candidate.error
+            || (root ? TEXT.evolve.inspector.noParent : "—"))}
     </p>
 
-    {candidate.valid ? null : <section className="evolve-drawer-error">
-      <h3>{TEXT.evolve.inspector.error}</h3>
+    {cancelled ? <section className="evolve-drawer-error is-not-evaluated">
+      <h3>{TEXT.evolve.inspector.notEvaluatedShort}</h3>
+      <p className="evolve-drawer-not-evaluated">{TEXT.evolve.inspector.cancelledDetail}</p>
+      {/* The engine's own sentence is kept, but only as raw detail: it is not
+          the product's explanation and must not be read as a failure. */}
+      {rawReason ? <details className="evolve-drawer-raw">
+        <summary>{TEXT.evolve.inspector.raw}</summary>
+        <pre>{rawReason}</pre>
+      </details> : null}
+    </section> : candidate.valid ? null : <section className="evolve-drawer-error">
+      <h3>{verdict === "violated" ? TEXT.evolve.inspector.violated : TEXT.evolve.inspector.evaluatedFailure}</h3>
       {/* The full text, not a truncation: the tail of a traceback is usually
           the half that says what to change. */}
       <pre>{candidate.error || candidate.reason || "—"}</pre>

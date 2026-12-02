@@ -2,6 +2,16 @@
 .side-new-split .side-new { flex:1; min-width:0; margin-top:0; }
 .side-import-button img { width:16px; height:16px; flex:0 0 16px; }
 .research-package-notice { color:var(--muted); font-size:12px; line-height:1.6; margin:8px 0; }
+.research-package-degraded-list { color:var(--muted); font-size:12px; line-height:1.6; margin:0 0 8px 18px; padding:0;
+  max-height:min(40vh, 320px); overflow-y:auto; overscroll-behavior:contain; }
+/* An address (`sha256:<64 hex>:unavailable source object`) is one unbreakable
+ * word: without this its min-content width becomes the row's floor, and the
+ * Continue button is pushed past the window edge on a narrow screen. */
+.research-package-degraded-list li { overflow-wrap:anywhere; }
+.research-package-resume > div { min-width:0; }
+.research-package-resume > .primary-button { flex:0 0 auto; }
+.research-package-degraded-list:focus-visible { outline:2px solid var(--primary-strong); outline-offset:2px; }
+.research-package-degraded-list li { margin:2px 0; }
 .research-package-dialog { width:min(680px,calc(100vw - 32px)); max-height:85vh; overflow:hidden; display:flex; flex-direction:column; }
 .research-package-dialog .modal-body { min-height:0; overflow:auto; overflow-wrap:anywhere; }
 .research-package-dialog .modal-header,.research-package-dialog .modal-footer { flex-shrink:0; }

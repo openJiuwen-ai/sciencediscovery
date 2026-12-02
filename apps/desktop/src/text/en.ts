@@ -133,7 +133,7 @@ export const EN: Text = {
     waitRun: "Wait for the current task to reach a safe pause before deciding.", failed: "The decision could not be confirmed. Refresh its status before trying again.", refresh: "Refresh status",
   },
   researchPackage: {
-    continueUnavailable: "This imported record is not fully restored and cannot be continued. Restore the missing services and import again.", sourceUnavailable: "The conversation or its project no longer exists. Refresh the session list and try again.",
+    continueUnavailable: "This imported record is not fully restored and cannot be continued. Restore the missing services and import again.", continuationDowngraded: (count: number) => `Some immutable evidence is missing (${count} item${count === 1 ? "" : "s"}): this copy can still be continued, but results are not reproducible.`, sourceUnavailable: "The conversation or its project no longer exists. Refresh the session list and try again.",
     projectDestination: "Project", noProject: "No project", projectDestinationHint: "Added to Sessions by default. You may choose an existing project.",
     projectImport: (name: string) => `Import conversation into ${name}`, messageMenu: "Reply menu", packageContents: "Conversation, workspace files, artifacts and related research evidence.",
     title: "Research package", import: "Import conversation", export: "Export conversation", continue: "Continue chatting", branch: "Create branch chat", source: "Return to source",
@@ -2634,7 +2634,12 @@ export const EN: Text = {
       unavailable: "Source unavailable (it may have been pruned).",
       unchanged: "Identical to the parent.",
       noParent: "This is the baseline; it has no parent.",
-      error: "Failure",
+      evaluatedFailure: "Evaluation failed",
+      violated: "Constraint violated",
+      cancelled: "Not evaluated (search stopped)",
+      notEvaluatedShort: "Not evaluated",
+      cancelledDetail: "The search stopped before this candidate was evaluated, so it has no score.",
+      raw: "Raw message",
       hidden: (count: number) => `${count} unchanged lines folded`,
     },
 
@@ -2668,12 +2673,23 @@ export const EN: Text = {
       ended: "Ended",
       budget_exhausted: "Ended (budget used up)",
     },
-    phase: {
-      preflight_research: "Preparing",
-      building_tree: "Building the tree",
-      executing_leaf: "Executing a leaf",
-      aggregating_score: "Aggregating scores",
-      propagating_insight: "Propagating insight",
+    /** A queued end: the engine is abandoning the in-flight model call; the
+     *  settled status is 已结束. */
+    ending: "Ending",
+    /** The queued stop and the bound it settles within, including the round. */
+    pending: {
+      pause: (intervalMs: number, round: number, total: number) =>
+        `Pausing now: the in-flight model call is abandoned within ${intervalMs} ms (its request may still be billed) · round ${round}/${total}.`,
+      end: (intervalMs: number, round: number, total: number) =>
+        `Ending now: the in-flight model call is abandoned within ${intervalMs} ms (its request may still be billed) · round ${round}/${total}.`,
+    },
+    role: {
+      ideate: "Ideating directions and improvements",
+      select_directions: "Selecting research directions",
+      design: "Designing candidates",
+      aggregate: "Aggregating assessments",
+      propagate: "Summarizing findings",
+      complete: "Completed",
     },
     round: (round: number) => `Round ${round}`,
     batch: (done: number, total: number) => `${done}/${total} this round`,

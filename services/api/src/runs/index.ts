@@ -626,6 +626,38 @@ export function splitArtifactVersionSuffix(raw: string): { id: string; version: 
 }
 
 /**
+ * Map a `declare_artifact` tool call onto the recorder options that decide
+ * identity, publication idempotency and the version opt-outs.
+ *
+ * #1660: `forceNewVersion` used to be forwarded only when an `artifact_id` was
+ * present. The tool advertises `force_new_version` for either form, but a
+ * path-only declaration has no artifact id, so its opt-out never reached the
+ * store and the #1317 same-bytes no-op could not be overridden from the tool.
+ * `publicationId` stays explicit-only: it deduplicates an editor publish, which
+ * always names the Artifact it republishes.
+ */
+export function artifactDeclarationBindingOptions(input: {
+  artifactId?: string;
+  baseVersionId?: string;
+  forceNewArtifact?: boolean;
+  forceNewVersion?: boolean;
+  toolCallId?: string;
+}, turnId: string): {
+  artifactId?: string;
+  baseVersionId?: string;
+  forceNewArtifact?: boolean;
+  forceNewVersion?: boolean;
+  publicationId?: string;
+} {
+  return {
+    ...(input.artifactId ? { artifactId: input.artifactId, baseVersionId: input.baseVersionId } : {}),
+    ...(input.artifactId && input.toolCallId ? { publicationId: `${turnId}:${input.toolCallId}` } : {}),
+    ...(input.forceNewVersion ? { forceNewVersion: true } : {}),
+    ...(input.forceNewArtifact ? { forceNewArtifact: true } : {}),
+  };
+}
+
+/**
  * Builds the `/evolve-design` capability for one turn, or nothing when the deployment
  * has none.
  *
@@ -1391,11 +1423,8 @@ async function executeAgentRun(
       const normalizedInputPath = normalizeWorkspaceRelativePath(workspaceRoot, input.path);
       const sourcePath = sourcePathPrefix ? `${sourcePathPrefix}/${normalizedInputPath}` : normalizedInputPath;
       const result = await provenanceRecorder.declareWorkspaceArtifact({
-        artifactId: input.artifactId, baseVersionId: input.baseVersionId,
-        ...(input.artifactId && input.toolCallId ? { publicationId: `${turnId}:${input.toolCallId}` } : {}),
-        ...(input.artifactId && input.forceNewVersion ? { forceNewVersion: true } : {}),
+        ...artifactDeclarationBindingOptions(input, turnId),
         ...(input.description ? { description: input.description } : {}),
-        ...(input.forceNewArtifact ? { forceNewArtifact: true } : {}),
         name: input.name?.trim() || defaultName,
         path: input.path,
         parentSubagentId,

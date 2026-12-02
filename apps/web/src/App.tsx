@@ -202,6 +202,7 @@ import {
 import { globalSettingsDraft, ScopedSettingsEditor } from "./ScopedSettingsEditor.js";
 import { PluginWebHost } from "./plugins/host.js";
 import { ResearchPackageDialogs, type ResearchPackageDialogTarget } from "./research-package/ResearchPackageActions.js";
+import { ResearchSnapshotComposer } from "./research-package/ResearchSnapshotComposer.js";
 import { ResearchPackageExportMonitor } from "./research-package/ResearchPackageExportTasks.js";
 import type { PluginComposition } from "./api/plugins.js";
 import { duplicateModelProfileId } from "./modelLabels.js";
@@ -5716,14 +5717,7 @@ export function App({ initialToken }: { initialToken?: string } = {}) {
                   <ComposerCommandChips commands={selectedComposerCommands} onRemove={removeComposerCommand} />
                   <ComposerReferenceChips references={composerReferences} onRemove={removeComposerReference} />
                   {pendingAnnotations.length ? <div className="annotation-chips">{pendingAnnotations.map((annotation) => <button key={annotation.id} onClick={() => setPendingAnnotations((current) => current.filter((item) => item.id !== annotation.id))} title={t("app.removeAnnotation", { name: annotation.artifactLogicalName, note: annotation.note })} type="button"><TargetIcon size={12} /> {annotation.artifactLogicalName}: {annotation.note} <CloseIcon size={12} /></button>)}</div> : null}
-                  {sessionEvidenceLocked ? <div className="research-snapshot-composer" aria-label={t("researchPackage.snapshotAria")}>
-                    <strong>{t("researchPackage.snapshotReadonly")}</strong>
-                    <ContinueResearchButton client={client} disabled={!session.researchSnapshot?.continuationAvailable || session.researchSnapshot.state !== "ready"} key={session.id} onCreated={openResearchContinuation} sessionId={session.id} />
-                    <p>{session.researchSnapshot?.state === "failed" ? t("researchPackage.snapshotFailed") : session.researchSnapshot?.state === "importing" ? t("researchPackage.snapshotImporting") : t("researchPackage.snapshotReady")}</p>
-                    {(session.researchSnapshot?.sessionIds.length ?? 0) > 1 ? <p>{t("researchPackage.snapshotRelated", { count: session.researchSnapshot?.sessionIds.length ?? 0 })}</p> : null}
-                    {session.researchSnapshot?.historyLimited ? <p>{t("researchPackage.snapshotHistoryLimited")}</p> : null}
-                    {session.researchSnapshot?.state === "ready" && !session.researchSnapshot.continuationAvailable ? <p>{t("researchPackage.snapshotNoContinuation")}</p> : null}
-                  </div> : <textarea ref={composerTextarea} disabled={sessionReadOnly} value={message} onChange={(event) => {
+                  {sessionEvidenceLocked ? <ResearchSnapshotComposer client={client} onCreated={openResearchContinuation} sessionId={session.id} snapshot={session.researchSnapshot} /> : <textarea ref={composerTextarea} disabled={sessionReadOnly} value={message} onChange={(event) => {
                     const value = event.target.value;
                     setMessage(value);
                     if (!value.startsWith("/evolve-design")) {

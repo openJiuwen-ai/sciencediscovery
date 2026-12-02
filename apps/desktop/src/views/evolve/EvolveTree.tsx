@@ -32,7 +32,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 
 import type { EvolveCandidateView } from "../../evolve/model.js";
-import { formatScore } from "../../evolve/model.js";
+import { formatScore, verdictOf } from "../../evolve/model.js";
 import { TEXT } from "../../text.js";
 import { CrownGlyph } from "./glyphs.js";
 
@@ -395,16 +395,23 @@ export function EvolveTree({ bestIndex, candidates, onSelect, selectedIndex }: E
           {layout.nodes.map((node) => {
             const { candidate } = node;
             const score = candidate.gateScore ?? candidate.score;
-            const tone = !candidate.valid
-              ? "failed"
-              : candidate.nodeIndex === bestIndex
-                ? "best"
-                : candidate.gateScore === undefined ? "quiet" : "significant";
+            // A candidate the search stopped before measuring is invalid too,
+            // but it never ran; drawing it in the failure tone would say the
+            // evaluator rejected a program it never saw.
+            const cancelled = verdictOf(candidate) === "cancelled";
+            const tone = cancelled
+              ? "cancelled"
+              : !candidate.valid
+                ? "failed"
+                : candidate.nodeIndex === bestIndex
+                  ? "best"
+                  : candidate.gateScore === undefined ? "quiet" : "significant";
             const selected = candidate.nodeIndex === selectedIndex;
             const cx = x(node.x);
             const cy = y(node.depth);
+            const scoreLabel = cancelled ? TEXT.evolve.inspector.cancelled : formatScore(score);
             return <g
-              aria-label={`${TEXT.evolve.detail.nodeTitle(candidate.nodeIndex)} ${formatScore(score)}`}
+              aria-label={`${TEXT.evolve.detail.nodeTitle(candidate.nodeIndex)} ${scoreLabel}`}
               aria-pressed={selected}
               className={`evolve-tree-node is-${tone}${selected ? " is-selected" : ""}`}
               key={candidate.nodeIndex}
@@ -427,8 +434,8 @@ export function EvolveTree({ bestIndex, candidates, onSelect, selectedIndex }: E
               <text className="evolve-tree-id" textAnchor="middle" y={-4}>
                 #{candidate.nodeIndex}
               </text>
-              <text className="evolve-tree-score" textAnchor="middle" y={12}>
-                {candidate.valid ? formatScore(score) : "-"}
+              <text className={cancelled ? "evolve-tree-status" : "evolve-tree-score"} textAnchor="middle" y={12}>
+                {cancelled ? TEXT.evolve.inspector.notEvaluatedShort : candidate.valid ? formatScore(score) : "-"}
               </text>
             </g>;
           })}

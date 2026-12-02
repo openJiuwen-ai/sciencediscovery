@@ -29,6 +29,7 @@ import type { IdeaResearchState, IdeaResearchSummary } from "@sciencediscovery/s
 import { TITLE_COLUMNS, truncateColumns } from "../../text/columns.js";
 import { TEXT } from "../../text.js";
 import { EvolveTreeGlyph } from "../evolve/glyphs.js";
+import { ideaResearchPhaseLabel } from "./IdeaResearchLabels.js";
 
 const t = TEXT.ideaTree;
 
@@ -41,11 +42,8 @@ export function ideaCardTitle(objective: string): string {
   return truncateColumns(line, TITLE_COLUMNS);
 }
 
-/** The engine's phase names are a closed set; an unknown one is shown verbatim. */
-export function ideaPhaseLabel(phase: string): string {
-  return (t.phase as Record<string, string | undefined>)[phase] ?? phase;
-}
-
+/** The research's lifecycle status, in the active language; an unknown value
+ *  renders as itself. */
 export function ideaStatusLabel(status: IdeaResearchState["status"]): string {
   return (t.status as Record<string, string | undefined>)[status] ?? status;
 }
@@ -71,6 +69,18 @@ export function ideaStatusTone(status: IdeaResearchState["status"]): string {
 
 export function isIdeaResearchActive(status: IdeaResearchState["status"]): boolean {
   return status === "running" || status === "pausing";
+}
+
+/** The state chip's text.
+ *
+ * A queued stop names the action the engine is completing: a generic "Working"
+ * while an end was queued is what used to hide `pausing` on the card for the
+ * whole in-flight model call (#1625). */
+export function ideaStateLabel(research: IdeaResearchState): string {
+  if (research.pendingStop === "end") return t.ending;
+  if (research.pendingStop === "pause" || research.status === "pausing") return ideaStatusLabel("pausing");
+  if (isIdeaResearchActive(research.status)) return TEXT.evolve.working;
+  return ideaStatusLabel(research.status);
 }
 
 /** The spin the state chip turns while a research is live: eight rays, so it reads as a
@@ -108,7 +118,7 @@ export function IdeaResearchCard({ onOpen, view }: { onOpen: (researchId: string
     <button
       className={`evolve-run-card idea-run-card is-${research.status}`}
       onClick={() => onOpen(research.id)}
-      title={[research.objective, ideaStatusLabel(research.status)].join(" · ")}
+      title={[research.objective, ideaStateLabel(research)].join(" · ")}
       type="button"
     >
       <span aria-hidden="true" className="evolve-run-mark">
@@ -117,7 +127,7 @@ export function IdeaResearchCard({ onOpen, view }: { onOpen: (researchId: string
       <span className="evolve-run-text">
         <span className="evolve-run-title">{ideaCardTitle(research.objective)}</span>
         <span className="evolve-run-meta">
-          <span>{ideaPhaseLabel(research.phase)}</span>
+          <span>{ideaResearchPhaseLabel(research, research.phase)}</span>
           <span>{t.round(research.round)}</span>
           {batchTotal > 0 ? <span>{t.batch(research.batchCompleted, batchTotal)}</span> : null}
           <span>{research.usageKnown ? t.tokens(research.tokens) : t.tokensUnknown}</span>
@@ -125,7 +135,7 @@ export function IdeaResearchCard({ onOpen, view }: { onOpen: (researchId: string
       </span>
       <span className={`evolve-run-state is-${ideaStatusTone(research.status)}`}>
         {active ? <span aria-hidden="true" className="evolve-run-spin"><BurstGlyph /></span> : null}
-        {active ? TEXT.evolve.working : ideaStatusLabel(research.status)}
+        {ideaStateLabel(research)}
       </span>
     </button>
   );

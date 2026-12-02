@@ -68,7 +68,7 @@ on:
         type: string
         default: pr
       package-platform:
-        description: "Package targets: linux-windows, macos or all"
+        description: "Package targets: linux-windows, macos, macos-signed (Developer ID sign + notarize, needs repo secrets) or all"
         type: string
         default: linux-windows
       backend:
@@ -113,6 +113,7 @@ jobs:
       windows_desktop: ${{ steps.policy.outputs.windows_desktop }}
       macos_desktop: ${{ steps.policy.outputs.macos_desktop }}
       package_platform: ${{ steps.policy.outputs.package_platform }}
+      macos_signed: ${{ steps.policy.outputs.macos_signed }}
       docs_only: ${{ steps.policy.outputs.docs_only }}
       self_hosted_merge_queue: ${{ steps.policy.outputs.self_hosted_merge_queue }}
       ut_runner: ${{ steps.policy.outputs.ut_runner }}
@@ -1228,7 +1229,22 @@ jobs:
     env:
       UV_MANAGED_PYTHON: "1"
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
-      SD_MAC_SIGN: "0"
+      SD_MAC_SIGN: ${{ needs.policy.outputs.macos_signed == 'true' && '1' || '0' }}
+      # Signed + notarized mode (package profile, package-platform:
+      # macos-signed). Credentials are repo secrets — a fork PR cannot
+      # read them, and CSC_IDENTITY_AUTO_DISCOVERY=false keeps the job
+      # from ever picking up a stray runner identity: SD_MAC_SIGN=1
+      # dies loudly on a missing SD_MAC_IDENTITY instead of silently
+      # signing as someone else. The p12 and p8 travel base64-encoded and
+      # are materialized to runner temp files below (job-level env cannot
+      # reference the runner context, so their paths are exported via
+      # GITHUB_ENV there); build-mac.sh imports the p12 into a temporary
+      # keychain (trap-EXIT deleted, never persisted) and notarizes via
+      # the p8 API key.
+      SD_MAC_IDENTITY: ${{ needs.policy.outputs.macos_signed == 'true' && secrets.SD_MAC_IDENTITY || '' }}
+      SD_MAC_P12_PASS: ${{ needs.policy.outputs.macos_signed == 'true' && secrets.SD_MAC_P12_PASS || '' }}
+      SD_MAC_KEY_ID: ${{ needs.policy.outputs.macos_signed == 'true' && secrets.SD_MAC_KEY_ID || '' }}
+      SD_MAC_ISSUER_ID: ${{ needs.policy.outputs.macos_signed == 'true' && secrets.SD_MAC_ISSUER_ID || '' }}
       # Compiled into apps/web and apps/desktop by the root `pnpm build`.
       VITE_ACCOUNTS_API: https://sciencediscovery.openjiuwen.com/accounts
       # Perf timing gate (P3-1): launch the packed .app after packaging and
@@ -1260,15 +1276,63 @@ jobs:
           version: "0.13.7"
           enable-cache: true
 
+      - name: Materialize the signing secrets (signed mode only)
+        # p12: base64 secret -> runner temp file. p8: written via heredoc so
+        # the API key never appears in a command line or the action log
+        # (bash 3.2-safe: printf with a quoted heredoc, no mapfile).
+        if: ${{ needs.policy.outputs.macos_signed == 'true' }}
+        env:
+          SD_MAC_P12_B64: ${{ secrets.SD_MAC_P12 }}
+          SD_MAC_P8_B64: ${{ secrets.SD_MAC_P8 }}
+        run: |
+          base64 --decode <<<"$SD_MAC_P12_B64" > "$RUNNER_TEMP/sd-developer-id.p12"
+          printf '%s' "$SD_MAC_P8_B64" | base64 --decode > "$RUNNER_TEMP/sd-notary.p8"
+          test -s "$RUNNER_TEMP/sd-developer-id.p12" || { echo "SD_MAC_P12 secret is empty or not base64"; exit 1; }
+          test -s "$RUNNER_TEMP/sd-notary.p8" || { echo "SD_MAC_P8 secret is empty or not base64"; exit 1; }
+          # The temporary keychain lives in the build step (build-mac.sh owns
+          # create/import/partition/delete via trap EXIT); pass the material.
+          echo "SD_MAC_P12=$RUNNER_TEMP/sd-developer-id.p12" >> "$GITHUB_ENV"
+          echo "SD_MAC_P8=$RUNNER_TEMP/sd-notary.p8" >> "$GITHUB_ENV"
+          # String secrets: blank when unset (the wrapper preflights these
+          # too, but dying HERE names the secret before the 30-90 min
+          # provisioning — F2's cheap-path guarantee).
+          [ -n "${SD_MAC_IDENTITY:-}" ]  || { echo "SD_MAC_IDENTITY secret is not configured"; exit 1; }
+          [ -n "${SD_MAC_KEY_ID:-}" ]    || { echo "SD_MAC_KEY_ID secret is not configured"; exit 1; }
+          [ -n "${SD_MAC_ISSUER_ID:-}" ] || { echo "SD_MAC_ISSUER_ID secret is not configured"; exit 1; }
+
       - name: Prepare inputs, build and verify the macOS installer
-        # Use the same provisioning and packaging entry point as local builds.
-        run: bash application/scripts/build-mac-from-scratch.sh
+        # Same entry point as local builds. Provision + packaging in one
+        # script for the ad-hoc smoke mode. The signed mode uses the
+        # signed-from-scratch wrapper — same provisioning (FROM_SCRATCH_SKIP_BUILD)
+        # + build-mac.sh's SD_MAC_SIGN=1 gate (Developer ID sign + notarize +
+        # staple + spctl on DMG and .app), plus its step-0 material preflight,
+        # so a blank identity/notary secret dies in the first minute, not
+        # after the provisioning spend (F2).
+        run: |
+          if [ "${SD_MAC_SIGN:-0}" = "1" ]; then
+            bash application/scripts/build-mac-signed-from-scratch.sh
+          else
+            bash application/scripts/build-mac-from-scratch.sh
+          fi
 
       - name: Upload the macOS installer
         uses: actions/upload-artifact@v4
         with:
           name: package-macos-arm64-${{ github.sha }}
-          path: application/release/ScienceDiscovery-*-mac-arm64.dmg
+          path: |
+            application/release/ScienceDiscovery-*-mac-arm64.dmg
+            application/release/ScienceDiscovery-*-mac-arm64.zip
+            application/release/latest-mac.yml
+            application/release/ScienceDiscovery-*-mac-arm64.zip.blockmap
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload the macOS uninstaller (signed mode evidence, F4)
+        if: ${{ needs.policy.outputs.macos_signed == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: package-macos-uninstaller-${{ github.sha }}
+          path: application/scripts/uninstall-mac.command
           if-no-files-found: error
           retention-days: 7
 
