@@ -872,23 +872,36 @@
 }
 
 /* 沙箱网络: the page separates its modules with space and the rows inside a
- * module with a hairline, and the mode selector is not a container. Scoped to
- * this page on purpose: `.settings-section` / `.settings-row` are shared by
- * every settings surface, and this issue is about one of them. */
-.settings-page-network .settings-section {
+ * module with a hairline, and the mode selector is not a container.
+ *
+ * Every selector carries `.settings-group-detail`, because that surface already
+ * styles the same elements at the same specificity from `system-settings.css`,
+ * which `index.css` loads after this sheet: without the extra class the module
+ * spacing here would be overridden and never reach the page (F1).
+ *
+ * The rows are cards by that same shared rule, so the hairline has to take the
+ * card away first — otherwise it only recolours the top edge of a box that
+ * already has a border all round (F2). */
+.settings-group-detail .settings-page-network .settings-section {
   padding-bottom: 40px;
   margin-bottom: 40px;
   border-bottom: 0;
 }
-.settings-page-network .settings-section:last-child {
+.settings-group-detail .settings-page-network .settings-section:last-child {
   padding-bottom: 0;
   margin-bottom: 0;
 }
-.settings-page-network .settings-section .settings-row + .settings-row {
-  padding-top: 14px;
+.settings-group-detail .settings-page-network .settings-row {
+  margin: 0;
+  padding: 14px 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.settings-group-detail .settings-page-network .settings-row + .settings-row {
   border-top: 1px solid var(--border-soft);
 }
-.settings-page-network .settings-section .seg-pills {
+.settings-group-detail .settings-page-network .settings-section .seg-pills {
   padding: 0;
   border: 0;
   background: transparent;
