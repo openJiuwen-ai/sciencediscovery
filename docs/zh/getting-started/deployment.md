@@ -2,7 +2,7 @@
 
 Windows 使用桌面安装程序，装完之后双击就能用：不需要打开浏览器，也不需要手动粘贴本地服务访问令牌。
 
-Linux 使用预编译单文件发行包：下载后在终端执行一条命令启动服务，再用浏览器打开界面。
+Linux 使用预编译单文件发行包：下载后在终端执行一条命令启动服务，再用浏览器打开 Desktop 工作台。
 
 ## 前置条件
 
@@ -112,7 +112,7 @@ ssh -N -L 4310:127.0.0.1:4310 <user>@<remote-host>
 ### 常用命令
 
 ```text
-ScienceDiscovery serve [options]        启动 Web UI、控制 API 和沙箱 Runner
+ScienceDiscovery serve [options]        启动 Desktop 客户端、控制 API 和沙箱 Runner
 ScienceDiscovery run [input] [options]  向运行中的 serve 提交 Agent 任务
 ScienceDiscovery extract --to <dir>     解出内置运行时，但不启动服务
 ScienceDiscovery version                打印发布版本和内置运行时版本
@@ -135,7 +135,7 @@ ScienceDiscovery help                   显示全部命令和选项
 
 华为账号登录是可选的：使用本地访问令牌或自定义模型同样可以进入工作台。默认配置指向公开的账号服务。由 CI 构建的可分发产物——Docker 镜像、binary release 以及 Windows/macOS 安装包——已经内置该地址，直接安装即可，不需要额外设置。
 
-账号服务的源码不在本仓，默认使用公开部署。服务地址由两个变量决定，均从根目录 `.env` 读取：`SCIENCE_AGENT_ACCOUNTS_URL`（本地 API 运行时校验令牌）与 `VITE_ACCOUNTS_API`（web/desktop 构建时内联）。把两者都指向另一个部署即可切换；留空 `SCIENCE_AGENT_ACCOUNTS_URL` 则关闭登录；修改 `VITE_ACCOUNTS_API` 后需要重新构建，Docker 部署用 `docker compose build --build-arg VITE_ACCOUNTS_API=...` 传入。
+账号服务的源码不在本仓，默认使用公开部署。服务地址由两个变量决定，均从根目录 `.env` 读取：`SCIENCE_AGENT_ACCOUNTS_URL`（本地 API 运行时校验令牌）与 `VITE_ACCOUNTS_API`（Desktop 构建时内联）。把两者都指向另一个部署即可切换；留空 `SCIENCE_AGENT_ACCOUNTS_URL` 则关闭登录；修改 `VITE_ACCOUNTS_API` 后需要重新构建，Docker 部署用 `docker compose build --build-arg VITE_ACCOUNTS_API=...` 传入。
 
 ## 常见问题
 

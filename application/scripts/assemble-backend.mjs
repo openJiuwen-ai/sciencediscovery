@@ -181,7 +181,7 @@ for (const p of [
   join(repo, "services", "api", "dist", "server.js"),
   join(repo, "services", "runner", "dist", "server.js"),
   join(repo, "services", "paper", "paper_worker.py"),
-  join(repo, "apps", "web", "dist"),
+  join(repo, "apps", "desktop", "dist", "index.html"),
   join(repo, "skills"),
   join(repo, "extensions_config.json"),
   join(data, "scientific-envs", "bin", dialect.micromambaName),
@@ -563,7 +563,6 @@ const copySet = [
   // the repo root — ship that (paper's old per-service lock is gone).
   { src: join(repo, "uv.lock"), dest: join(backendOut, "uv.lock") },
   { src: join(repo, "pyproject.toml"), dest: join(backendOut, "pyproject.toml") },
-  { src: join(repo, "apps", "web", "dist"), dest: join(backendOut, "apps", "web", "dist") },
   { src: join(repo, "apps", "desktop", "dist"), dest: join(backendOut, "apps", "desktop", "dist") },
   { src: join(repo, "skills"), dest: join(backendOut, "skills") },
   { src: join(repo, "extensions_config.json"), dest: join(backendOut, "extensions_config.json") },
@@ -618,7 +617,7 @@ for (const name of sidecars) {
     filter: svcFilter,
   });
 }
-say("copying backend static tree (scripts/api/runner/paper/sidecars/web/skills)");
+say("copying backend static tree (scripts/api/runner/paper/sidecars/desktop/skills)");
 for (const { src, dest } of copySet) {
   await mkdir(dirname(dest), { recursive: true });
   await cp(src, dest, { recursive: true, force: true });
@@ -661,13 +660,12 @@ for (const { src, dest } of copySet) {
 // A bundle built with NO value anywhere compiles buildEnv() to "" — "same
 // origin" — and the sign-in button then navigates to a path the local API's
 // static fallback answers with index.html: a reload loop that looks like a
-// crash (2026-11-27, 78 navigations observed on one install). The same
-// check covers apps/web, whose browser deployment needs the same absolute
-// origin. Content check, not a re-run of vite: the compiled buildEnv object
+// crash (2026-11-27, 78 navigations observed on one install).
+// The compiled buildEnv object
 // literal carries the URL verbatim, so its absence in the bundle is the
 // defect itself. Dev/e2e bundles (mode=development) never reach this copy.
-for (const appDir of ["apps/desktop", "apps/web"]) {
-  const distDir = join(backendOut, appDir.replace("/", sep), "dist", "assets");
+{
+  const distDir = join(backendOut, "apps", "desktop", "dist", "assets");
   let baked = false;
   if (existsSync(distDir)) {
     for (const f of await readdir(distDir)) {
@@ -678,15 +676,15 @@ for (const appDir of ["apps/desktop", "apps/web"]) {
   }
   if (!baked) {
     fail(
-      `[W27] ${appDir} bundle does not carry the accounts origin. `
+      "[W27] Desktop bundle does not carry the accounts origin. "
       + "The HUAWEI sign-in URL is compiled from VITE_ACCOUNTS_API; with no "
       + "value the button navigates to a same-origin path the SPA fallback "
       + "swallows (reload loop, see problems/W27). Build the bundle with the "
-      + "env set (apps/*/.env.production is the default) — pnpm --filter "
-      + `${appDir === "apps/desktop" ? "@sciencediscovery/desktop" : "@sciencediscovery/web"} build.`,
+      + "env set (apps/desktop/.env.production is the default) — pnpm --filter "
+      + "@sciencediscovery/desktop build.",
     );
   }
-  say(`${appDir}: accounts origin baked into the bundle (W27 guard)`);
+  say("apps/desktop: accounts origin baked into the bundle (W27 guard)");
 }
 // If a prepared SEA directory was staged under services/runner/dist, remove
 // that duplicate after copying it to the node_modules layout above.
@@ -1726,6 +1724,7 @@ const requiredFiles = [
   join(out, "envs-template", "frozen", frozenLauncher("sd-services")),
   join(out, "backend", "services", "api", "dist", "server.js"),
   join(out, "backend", "services", "runner", "dist", "server.js"),
+  join(out, "backend", "apps", "desktop", "dist", "index.html"),
   join(out, "micromamba", dialect.micromambaName),
   join(out, "python", ...dialect.bundledBasePythonPath.split("/")),
 ];

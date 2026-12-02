@@ -649,9 +649,12 @@ function mergeNeededSymbols(seenSymbols, file, neededSymbols) {
 /**
  * Build a reverse dependency index from source files to the test files that
  * depend on them, distinguishing direct imports from transitive/barrel edges,
- * alongside workspace reverse dependencies and resolution statistics.
+ * alongside workspace reverse dependencies and resolution statistics. Callers
+ * that use only direct imports can skip walking beyond those edges.
  */
-export function buildDependencyGraph(repositoryRoot, testSources, { requireBabel = process.env.CI === '1', changedPaths = [] } = {}) {
+export function buildDependencyGraph(repositoryRoot, testSources, {
+  requireBabel = process.env.CI === '1', changedPaths = [], includeTransitive = true,
+} = {}) {
   const started = Date.now();
   const changedSet = new Set(changedPaths.map(toPosix));
   const normalizedTests = testSources.map(toPosix).filter(rel => isFile(join(repositoryRoot, rel)));
@@ -847,7 +850,7 @@ export function buildDependencyGraph(repositoryRoot, testSources, { requireBabel
         if (!resolvedList.length && item.level > 0) recordUnresolved(pyPath, item.module || '.');
         for (const resolved of resolvedList) {
           deps.add(resolved);
-          if (!parsedPy.has(resolved)) pyQueue.push(resolved);
+          if (includeTransitive && !parsedPy.has(resolved)) pyQueue.push(resolved);
         }
       }
       pyCache.set(pyPath, [...deps]);
@@ -871,7 +874,7 @@ export function buildDependencyGraph(repositoryRoot, testSources, { requireBabel
           for (const dep of pyCache.get(current) ?? []) {
             addEdge(firstHop ? directImports : transitiveImports, dep, testFile);
             addEdge(reverseImports, dep, testFile);
-            if (!visited.has(dep)) {
+            if (includeTransitive && !visited.has(dep)) {
               visited.add(dep);
               queue.push(dep);
             }
@@ -893,6 +896,7 @@ export function buildDependencyGraph(repositoryRoot, testSources, { requireBabel
     for (const imp of info.imports) {
       addEdge(directImports, imp.target, testFile);
       addEdge(reverseImports, imp.target, testFile);
+      if (!includeTransitive) continue;
       const delta = mergeNeededSymbols(seenSymbols, imp.target, imp.symbols);
       if (delta) queue.push({ file: imp.target, neededSymbols: delta });
     }

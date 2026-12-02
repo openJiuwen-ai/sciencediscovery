@@ -40,7 +40,7 @@
 # 已知坑（脚本已内置处理，新增坑请补在这里）：
 #   1. WorkBuddy 会话内的 node 有 safe-delete shim，**任何**超过 50 个文件的
 #      批量删除都会被拦截并硬失败 —— 不只是 assemble/electron-builder。
-#      `vite build` 每次清空 outDir 也算（apps/web/dist/assets 实测 88 个），
+#      `vite build` 每次清空 outDir 也算（Desktop renderer dist/assets 实测 88 个），
 #      所以 code 阶段的 `pnpm build` 一样会挂。
 #      脚本在开头统一 export CODEBUDDY_SAFE_DELETE_ENABLED=0，对本脚本启动的
 #      每一个 pnpm 都生效（在普通终端跑也无副作用）。不逐条加前缀：那样每
@@ -315,7 +315,7 @@ do_code() {
   local fp; fp="$(head_fp)"
   # 硬产物必须先复核（与 data/sea/dist 一致）：stamp 命中但产物被删时不能跳过
   for f in services/api/dist/server.js services/runner/dist/server.js \
-           apps/web/dist/index.html apps/desktop/dist/index.html \
+           apps/desktop/dist/index.html \
            packages/executor/dist/runner-bundle.js; do
     [[ -e "$REPO/$f" ]] || { warn "构建产物缺失: $f（code stamp 作废，重建）"; rm -f "$STAMPS/code"; break; }
   done
@@ -357,14 +357,14 @@ do_code() {
   pnpm -C "$REPO" install --frozen-lockfile
   log "== code: pnpm build（全 workspace，约 2-4 分钟） =="
   # 坑 1 的完整形态：shim 拦的不只是 assemble 的批量删除。vite build 每次都会
-  # 清空 outDir（apps/web/dist/assets 实测 88 个文件），超过每轮 50 个的额度就
+  # 清空 outDir（Desktop renderer dist/assets 实测 88 个文件），超过每轮 50 个的额度就
   # SAFE_DELETE_BULK_CONFIRM_REQUIRED 硬失败。之前的几次出包没撞上，是因为
   # dist/assets 恰好没到 50 —— 于是这条路径一直没被测到，直到 0.4.2。
   # 开关在脚本开头统一 export，这里不需要再逐条加前缀。
   pnpm -C "$REPO" build
   # 构建后同样复核产物（pnpm build rc=0 但产物空时不能让 stamp 盖章）
   for f in services/api/dist/server.js services/runner/dist/server.js \
-           apps/web/dist/index.html apps/desktop/dist/index.html \
+           apps/desktop/dist/index.html \
            packages/executor/dist/runner-bundle.js; do
     [[ -e "$REPO/$f" ]] || die "构建产物缺失: $f（pnpm build 退出 0 但未产出）"
   done

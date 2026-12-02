@@ -2,7 +2,7 @@
 
 Windows uses the desktop installer. Once it finishes you just open the app: no browser and no local service access token to paste.
 
-On Linux you download the prepackaged single-file build, start it from a terminal, and open the interface in a browser.
+On Linux you download the prepackaged single-file build, start it from a terminal, and open the Desktop workbench in a browser.
 
 The screenshots below show the Windows installer and the first-launch wizard in Chinese; the controls are in the same places in other languages.
 
@@ -120,7 +120,7 @@ Then open <http://127.0.0.1:4310> in your local browser.
 ### Common commands
 
 ```text
-ScienceDiscovery serve [options]        Start the web UI, control API and sandbox runner
+ScienceDiscovery serve [options]        Start the Desktop client, control API and sandbox runner
 ScienceDiscovery run [input] [options]  Submit an agent task to a running serve
 ScienceDiscovery extract --to <dir>     Unpack the bundled runtime without starting it
 ScienceDiscovery version                Print the release and bundled runtime versions
@@ -148,7 +148,7 @@ binary release and the Windows/macOS installers — carry that value already, so
 
 The account service source is not part of this repository, and the public deployment is the default. The address
 comes from two variables, both read from the root `.env`: `SCIENCE_AGENT_ACCOUNTS_URL` (checked by the local API at
-runtime) and `VITE_ACCOUNTS_API` (inlined into the web/desktop bundles at build time). Point both at another
+runtime) and `VITE_ACCOUNTS_API` (inlined into the Desktop bundle at build time). Point both at another
 deployment to switch; leave `SCIENCE_AGENT_ACCOUNTS_URL` empty to disable sign-in; changing `VITE_ACCOUNTS_API` needs
 a rebuild, and Docker passes it as `docker compose build --build-arg VITE_ACCOUNTS_API=...`.
 

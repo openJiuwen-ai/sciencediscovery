@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Shared with apps/web so a change to the wire handling lands once.
+// The wire handling follows the shared feedback contract.
 
 export {
   FEEDBACK_TIMEOUT_MS,

@@ -2,7 +2,7 @@
 
 Idea Tree runs inside the existing evolve Python service through an ASGI worker. The
 API handles session authentication, model proxying, and usage recording; Python runs
-the research loop; and the existing Web tree panel starts, observes, and controls it.
+the research loop; and the Desktop tree panel starts, observes, and controls it.
 The chat Agent does not run the tree workflow, create an execution plan, or dispatch
 Subagents.
 
@@ -56,7 +56,7 @@ results, and cannot be reversed by resuming.
   ensures that each session runs at most one research job in a process.
 - `services/api/src/idea-tree/research.ts`: research HTTP client and temporary model
   proxy credentials.
-- `apps/web/src/IdeaResearchPanel.tsx`: research controls in the existing tree panel.
+- `apps/desktop/src/IdeaResearchPanel.tsx`: research controls in the existing tree panel.
 
 The only persistent state is
 `$SCIENCE_AGENT_DATA_DIR/idea-research/<projectId>/<sessionId>/<researchId>.json` in

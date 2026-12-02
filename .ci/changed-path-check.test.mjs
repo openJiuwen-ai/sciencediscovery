@@ -14,15 +14,15 @@ function run(paths, enforce, extraEnv = {}, cwd = process.cwd()) {
 }
 
 test("changed-path policy accepts a mapped source and warns during the migration window", () => {
-  const mapped = run(["apps/web/src/MemoryGraphCanvas.tsx"], true);
+  const mapped = run(["apps/desktop/src/views/ResearchPackage.tsx"], true);
   assert.equal(mapped.status, 0, mapped.stderr);
-  const warning = run(["apps/web/src/NewRiskyPanel.tsx"], false);
+  const warning = run(["apps/desktop/src/NewRiskyPanel.tsx"], false);
   assert.equal(warning.status, 0, warning.stderr);
   assert.match(`${warning.stdout}\n${warning.stderr}`, /warning|0\/1 mapped/);
 });
 
 test("changed-path policy blocks an unmapped high-risk source after enforcement", () => {
-  const result = run(["apps/web/src/NewRiskyPanel.tsx"], true);
+  const result = run(["apps/desktop/src/NewRiskyPanel.tsx"], true);
   assert.equal(result.status, 1);
   assert.match(result.stderr, /no test mapping/);
 });
@@ -30,11 +30,11 @@ test("changed-path policy blocks an unmapped high-risk source after enforcement"
 test("changed-path enforcement uses source content for additions", t => {
   const cwd = mkdtempSync(join(tmpdir(), "changed-path-classification-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  mkdirSync(join(cwd, "apps/web/src"), { recursive: true });
+  mkdirSync(join(cwd, "apps/desktop/src"), { recursive: true });
   mkdirSync(join(cwd, "test"));
   writeFileSync(join(cwd, "test/source-test-map.json"), '{"version":1,"entries":[]}');
-  const declarations = "apps/web/src/capabilities.ts";
-  const barrel = "apps/web/src/index.ts";
+  const declarations = "apps/desktop/src/capabilities.ts";
+  const barrel = "apps/desktop/src/index.ts";
   writeFileSync(join(cwd, declarations), 'import type { Name } from "./name.js"; export interface Capability { name: Name }');
   writeFileSync(join(cwd, barrel), 'export { createPanel } from "./panel.js";');
   const structural = run([declarations, barrel], true, {}, cwd);
@@ -55,8 +55,8 @@ test("changed-path policy can compare a CI base and head revision", t => {
   const cwd = mkdtempSync(join(tmpdir(), "changed-path-policy-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const git = (...args) => execFileSync("git", ["-c", "user.name=CI Test", "-c", "user.email=ci@example.test", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
-  const source = "apps/web/src/Graph.tsx";
-  mkdirSync(join(cwd, "apps/web/src"), { recursive: true });
+  const source = "apps/desktop/src/Graph.tsx";
+  mkdirSync(join(cwd, "apps/desktop/src"), { recursive: true });
   mkdirSync(join(cwd, "test"));
   writeFileSync(join(cwd, "test/source-test-map.json"), JSON.stringify({ version: 1, entries: [{ source }] }));
   git("init", "-q");
@@ -110,8 +110,8 @@ test("changed-path policy fetches an amended push's missing previous tip", t => 
   const git = (repo, ...args) => execFileSync("git", ["-C", repo, "-c", "user.name=CI Test", "-c", "user.email=ci@example.test", ...args], {
     encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
   }).trim();
-  const source = "apps/web/src/Graph.tsx";
-  mkdirSync(join(remote, "apps/web/src"), { recursive: true });
+  const source = "apps/desktop/src/Graph.tsx";
+  mkdirSync(join(remote, "apps/desktop/src"), { recursive: true });
   mkdirSync(join(remote, "test"));
   writeFileSync(join(remote, "test/source-test-map.json"), JSON.stringify({ version: 1, entries: [{ source }] }));
   git(remote, "init", "-q");
@@ -119,7 +119,7 @@ test("changed-path policy fetches an amended push's missing previous tip", t => 
   git(remote, "add", ".");
   git(remote, "commit", "-qm", "base");
   // Comparing against the new tip's parent would incorrectly flag this file.
-  writeFileSync(join(remote, "apps/web/src/Unchanged.tsx"), "export const unchanged = true;\n");
+  writeFileSync(join(remote, "apps/desktop/src/Unchanged.tsx"), "export const unchanged = true;\n");
   git(remote, "add", ".");
   git(remote, "commit", "-qm", "original push");
   const base = git(remote, "rev-parse", "HEAD");
@@ -147,10 +147,10 @@ test("changed-path policy checks the fork contribution after a rebase onto upstr
   const git = (repo, ...args) => execFileSync("git", ["-C", repo, "-c", "user.name=CI Test", "-c", "user.email=ci@example.test", ...args], {
     encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
   }).trim();
-  const source = "apps/web/src/Graph.tsx";
-  const upstreamSource = "apps/web/src/Upstream.tsx";
-  const forkSource = "apps/web/src/Fork.tsx";
-  mkdirSync(join(upstream, "apps/web/src"), { recursive: true });
+  const source = "apps/desktop/src/Graph.tsx";
+  const upstreamSource = "apps/desktop/src/Upstream.tsx";
+  const forkSource = "apps/desktop/src/Fork.tsx";
+  mkdirSync(join(upstream, "apps/desktop/src"), { recursive: true });
   mkdirSync(join(upstream, "test"));
   writeFileSync(join(upstream, "test/source-test-map.json"), JSON.stringify({ version: 1, entries: [{ source }] }));
   writeFileSync(join(upstream, source), "export const graph = false;\n");
@@ -200,9 +200,9 @@ test("changed-path policy compares a pull request with its merge commit's first 
   const cwd = mkdtempSync(join(tmpdir(), "changed-path-pr-merge-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const git = (...args) => execFileSync("git", ["-c", "user.name=CI Test", "-c", "user.email=ci@example.test", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
-  const prSource = "apps/web/src/PullRequest.tsx";
+  const prSource = "apps/desktop/src/PullRequest.tsx";
   const mainSource = "services/runner/src/MainOnly.ts";
-  mkdirSync(join(cwd, "apps/web/src"), { recursive: true });
+  mkdirSync(join(cwd, "apps/desktop/src"), { recursive: true });
   mkdirSync(join(cwd, "test"));
   writeFileSync(join(cwd, "test/source-test-map.json"), JSON.stringify({ version: 1, entries: [{ source: prSource }] }));
   git("init", "-q", "-b", "main");
@@ -246,8 +246,8 @@ test("changed-path policy refuses a range whose topology is not the pull request
   const cwd = mkdtempSync(join(tmpdir(), "changed-path-pr-topology-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const git = (...args) => execFileSync("git", ["-c", "user.name=CI Test", "-c", "user.email=ci@example.test", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
-  const source = "apps/web/src/Graph.tsx";
-  mkdirSync(join(cwd, "apps/web/src"), { recursive: true });
+  const source = "apps/desktop/src/Graph.tsx";
+  mkdirSync(join(cwd, "apps/desktop/src"), { recursive: true });
   mkdirSync(join(cwd, "test"));
   writeFileSync(join(cwd, "test/source-test-map.json"), JSON.stringify({ version: 1, entries: [{ source }] }));
   git("init", "-q");

@@ -38,8 +38,8 @@ const desktopRoot = resolve(here, "..");
 const apiOrigin = (process.env.E2E_BASE_URL ?? process.env.E2E_API_URL ?? "http://127.0.0.1:4410")
   .replace(/\/+$/, "");
 
-// `test/e2e-auth.ts` reads the same variable, so the fixtures and the proxy
-// cannot end up on different stacks.
+// The Desktop fixtures and proxy read the same variable, so they cannot
+// end up pointing at different stacks.
 process.env.E2E_BASE_URL = apiOrigin;
 
 const desktopOrigin = "http://127.0.0.1:4176";

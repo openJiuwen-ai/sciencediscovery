@@ -232,7 +232,7 @@ export function planServices(context: ServicePlanContext): ServiceDefinition[] {
       healthUrl: `${runnerBase}/health`,
     },
     {
-      name: "control API and Web UI",
+      name: "control API and Desktop client",
       command: nodeBinary,
       // The packaged launch path sets the API's heap budget explicitly; V8's
       // default is what the run in #1011 died of. `apiHeapBudgetMb` reads the
@@ -418,7 +418,7 @@ export async function serve(context: ServeContext, log: (message: string) => voi
     const uiHost = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
     const uiUrl = `http://${uiHost}:${settings.port}`;
     log("");
-    log(`  ScienceDiscovery Web UI is available at ${uiUrl}`);
+    log(`  ScienceDiscovery Desktop client is available at ${uiUrl}`);
     if (!runnerSupervisor.isRunning("sandbox runner")) {
       log("  Local Runner is unavailable; analyses cannot run on it until it is running again.");
     } else if (!preflight.sandboxUsable) {

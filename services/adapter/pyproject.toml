@@ -15,7 +15,7 @@
 [project]
 name = "sciencediscovery-adapter"
 version = "0.0.0"
-description = "HTTP + SSE front door for the ScienceDiscovery web UI. Routes migrated to JiuwenSwarm are served here; every other route is proxied to the legacy TypeScript API."
+description = "HTTP + SSE front door for the ScienceDiscovery Desktop client. Routes migrated to JiuwenSwarm are served here; every other route is proxied to the legacy TypeScript API."
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.115.0",

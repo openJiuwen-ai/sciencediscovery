@@ -14,7 +14,7 @@
 
 /**
  * `ScienceDiscovery run`: drive an agent run via a running `serve`, as the
- * command-line twin of the Web UI. Connects to the control plane the browser
+ * command-line twin of the Desktop client. Connects to the control plane the browser
  * uses, so behavior stays identical (zero backend customization).
  *
  * Output:

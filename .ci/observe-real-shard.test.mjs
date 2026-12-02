@@ -10,7 +10,10 @@ import { createTest } from '../test/support/tagged/compat.mjs';
 const { test } = createTest(import.meta.url, { tags: ['category:ut', 'os:linux', 'arch:amd64', 'arch:arm64'] });
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const script = join(repository, '.ci/observe-real-shard.sh');
-const observedCommand = 'bash .ci/observe-real-shard.sh -- pnpm ci:e2e:real -- --profile "$CI_PROFILE" --shard "$CI_REAL_SHARD"';
+const observedCommands = {
+  'real-e2e.yml': 'bash .ci/observe-real-shard.sh -- node .ci/run-real-e2e.mjs run .ci-real-plan/plan.json',
+  'full-hyperbot-e2e.yml': 'bash .ci/observe-real-shard.sh -- node .ci/run-real-e2e.mjs run .ci-real-plan/plan.json',
+};
 
 /**
  * A throwaway PATH whose sudo never works and whose journalctl and logger stand
@@ -117,7 +120,7 @@ test('observe-real-shard.sh refuses to run without a shard command', () => {
 });
 
 test('every real shard workflow runs its shard command through the host observation', () => {
-  for (const workflow of ['real-e2e.yml', 'manual-validation.yml', 'full-hyperbot-e2e.yml']) {
+  for (const [workflow, observedCommand] of Object.entries(observedCommands)) {
     const text = readFileSync(join(repository, '.github/workflows', workflow), 'utf8').replaceAll('\r\n', '\n');
     assert.ok(text.includes(`run: ${observedCommand}\n`), `${workflow} does not observe its real shards`);
     assert.ok(!text.includes('\n        run: pnpm ci:e2e:real -- --profile "$CI_PROFILE"'), `${workflow} runs a real shard without observation`);

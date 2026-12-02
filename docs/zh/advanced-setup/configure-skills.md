@@ -40,7 +40,7 @@ description: Inspect an uploaded CSV for missing values and duplicate rows, and 
 
 某些外部自动化宿主或文件选择器封装，例如 [Issue #339](https://github.com/openJiuwen-ai/sciencediscovery/issues/339) 中报告的 Scenario 2 Case A 环境，即使浏览器提供 `webkitdirectory`，也可能拒绝目录路径。这一遗留限制来自宿主或驱动。在这些环境中，优先使用 ZIP/Git 保留完整技能包，或在支持原生目录选择的真实浏览器中使用文件夹导入。
 
-本仓库的 Playwright 旅程 **J11**（[`test/journey-skill-folder-import.spec.ts`](../../../test/journey-skill-folder-import.spec.ts)）已成功通过 `setInputFiles` 传入目录，并验证导入后的 Skill 保留配套文件。J11 不受上述外部宿主限制阻塞；它没有复现该外部文件选择器环境。
+本仓库的 Playwright 旅程 **J11**（[`apps/desktop/e2e/settings.spec.ts`](../../../apps/desktop/e2e/settings.spec.ts)）已成功通过 `setInputFiles` 传入目录，并验证导入后的 Skill 保留配套文件。J11 不受上述外部宿主限制阻塞；它没有复现该外部文件选择器环境。
 
 ## 3. 确认当前后端能够使用
 

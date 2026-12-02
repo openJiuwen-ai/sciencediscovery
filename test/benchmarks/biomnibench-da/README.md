@@ -17,58 +17,26 @@ not be described as covering the full public benchmark. Maintainer acceptance
 of the reduced scope remains a review decision.
 
 Generator and rubric-judge thinking are fixed to `enabled` with effort `low`
-in Biomni workflow workers and the serial driver (including its evaluation-only
-recovery). This is the requested L5 budget policy, not an A/B-derived capability
+in Biomni workflow workers. This is the requested L5 budget policy, not an A/B-derived capability
 claim. Both workflows ignore `E2E_LLM_THINKING_MODE/EFFORT` and
 `BIOMNI_JUDGE_THINKING_MODE/EFFORT` repository variables for Biomni cases;
 other real workers retain those variables. Changing variables cannot perform
 a Biomni thinking A/B: use a separate configuration change for that experiment.
 The A/B and valid scored-suite evidence requested in #817 remain outstanding.
 
-## Resumable serial execution on a shared host
+## Run through Desktop
 
-Prepare and build an isolated, committed checkout first, including the pinned
-Playwright installation and JiuwenSwarm. Configure the documented model and
-dataset credentials in the process environment; do not put them in scripts or
-reports. Select unused stack ports and a task-owned Python/uv cache. Then run:
+Use the **Release** workflow for the full 45-case gate. To rerun selected
+cases, dispatch [**Full Hyperbot E2E**](../../../.github/workflows/full-hyperbot-e2e.yml)
+on the candidate branch and enter the comma-separated case IDs in
+`biomni-cases`. Leave `research-cases` empty. The workflow freezes only the
+selected identities and starts an isolated Desktop-backed shard for each;
+its results do not certify the full release gate.
 
-```bash
-CI_ALLOW_REAL=1 python test/benchmarks/biomnibench-da/suite.py \
-  --results /path/to/owned-results --runtime /path/to/owned-runtime \
-  --data-root /path/to/verified-dataset --python /path/to/benchmark-python
-```
-
-The driver freezes the release plan, derives exactly the 45 active cases from
-its source identities, and runs one case at a time. AMD64 remains the default
-release target; this driver explicitly selects the actual Linux AMD64 or ARM64
-host using `--target-arch`. Actual measured architecture must match the frozen
-identity. No machine restriction is disabled, and the 45 cases are not doubled.
-
-Failures are retained and deferred until every previously unattempted case has
-run. Preparation, process and resource-check failures are recorded per case and
-do not abort the remaining tasks. After the first pass, failed tasks receive
-at most **three additional retries**, sharing one counter across recovery modes.
-Both nonempty `trace.md` and `answer.txt`, verified delivery evidence and measured
-generation usage select evaluation-only recovery; otherwise the task reruns end
-to end. Immediate judge retries are disabled inside this driver, so nested
-retries cannot multiply its limit. Low scores and resource threshold breaches
-do not trigger retries. The first valid result wins; no best-score selection.
-Successful cases are skipped on resume, which requires the same candidate SHA.
-Every attempt uses a separate directory and retains failure reasons. Unresolved
-tasks are listed in `tracking-required.json` for investigation and issue tracking;
-the driver does not publish issues automatically. Interrupted directories are
-retained and the task is recorded as incomplete rather than aborting later tasks.
-
-Before starting a case, the driver requires 64 GiB of runtime storage and
-150,000 free inodes, plus 5 GiB and 10,000 inodes for reports. Thresholds can be
-raised with the command-line options. Analysis with no recorded event progress
-for 20 minutes is terminated and deferred; a completed analysis receives the
-separate bounded judging budget. Only verified descendants of the driver are
-terminated. After exit, only inactive environments below the suite-owned
-runtime are removed. Inputs, CAS records, artifacts and reports are retained.
-The operator must still provide enough memory and disk for these retained
-records and other host workloads. A low-resource preflight records the case failure without starting its paid work;
-the driver continues checking the remaining tasks and eventually fails if incomplete.
+The browser entry is
+[`biomnibench-da.real.spec.ts`](../../../apps/desktop/e2e-real/biomnibench-da.real.spec.ts).
+It consumes a frozen plan and an isolated stack prepared by the runner. The
+old resumable serial driver is no longer shipped.
 
 For manual evaluation-only recovery:
 
@@ -87,7 +55,7 @@ pass with `JUDGE_USAGE_INCOMPLETE` when only explicitly failed transport attempt
 (HTTP 408/5xx, network breaks or timeouts) lack usage. Missing usage on a scored
 response, malformed response or missing attempt history still blocks. Recovery
 counts known usage from the original and prior official evaluations exactly once;
-it preserves the original failed E2E evidence. Neither driver approves a baseline.
+it preserves the original failed E2E evidence. Rescoring does not approve a baseline.
 
 ### Offline repeat grading (no research generation)
 
@@ -262,8 +230,8 @@ Timeout, cancelled or
 failed final delivery, Judge failure, truncated tool history, missing turn
 identity, unreported generation tokens, missing scored-response usage or missing
 memory samples fail the gate. Unknown failed-transport Judge usage warns as
-described above and is never converted to zero. The serial driver applies the bounded, deferred
-recovery policy above; standalone test invocations do not retry generation.
+described above and is never converted to zero. Recovery from saved grading
+evidence is separate from the reported E2E result.
 
 The score is a **local OpenAI-compatible rubric-adapter score**, not the upstream
 Gemini verifier implementation or a leaderboard-equivalent result. Unsupported
@@ -324,9 +292,8 @@ visible without automatically triggering retries. There are no hard per-task
 score regression thresholds in temporary mode.
 
 The final-result resource scope excludes earlier failed research/evaluation
-attempts, matching the historical A3 summaries. `attempt-costs.json` separately
-reports known spend and elapsed time across every attempt as a lower bound;
-unknown usage is not replaced by zero. A new evaluation cannot repair unknown
+attempts, matching the historical A3 summaries. Unknown usage is not replaced
+by zero. A new evaluation cannot repair unknown
 cost from an earlier request, and required accounting incompleteness still
 blocks the gate. A recovered score and resource completeness are separate facts.
 
@@ -337,7 +304,7 @@ retains `dataset_scope: public-50` and the excluded IDs, and exposes the origina
 references, budget scale and effective references alongside threshold outcomes.
 GitHub's real-report step publishes the same
 per-task table in its step summary. Detailed attempt errors stay in diagnostic
-logs and the serial driver's status/summary files, outside public score fields.
+shard logs, outside public score fields.
 
 Explicit `candidate` mode remains available to collect an unapproved full
 baseline; `compare` mode retains the existing approved identity-matched per-task

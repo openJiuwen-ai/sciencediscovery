@@ -13,7 +13,7 @@
 // limitations under the License.
 
 /**
- * The artifact behind a citation chip, shown the way the old web UI showed it:
+ * The artifact behind a citation chip, shown the way the previous client showed it:
  * a dialog in the middle of the window with the version picker and the download
  * in its header, and 预览 / 溯源 as its two tabs.
  *

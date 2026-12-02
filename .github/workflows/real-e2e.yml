@@ -72,12 +72,13 @@ jobs:
           cache: ${{ !(github.event_name == 'merge_group' && vars.CI_SELF_HOSTED_MERGE_QUEUE == 'true') && 'pnpm' || '' }}
       # Planning does not wait for mocked results: L3 runs beside L2, and
       # merge-gate reconciles the mocked artifacts before anything merges.
-      # Node collection imports tsx from the workspace, not the Playwright install.
       - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @sciencediscovery/schema... build
       - run: node test/sync-e2e.mjs --write
       - run: npm ci --prefix .e2e
+      - run: node test/sync-e2e.mjs --link
       # Collection makes no API/model call and needs no credential.
-      - run: node test/support/tagged/shared.mjs list --profile "$CI_PROFILE" --slice e2e-real --output .ci-real-plan
+      - run: node .ci/run-real-e2e.mjs plan .ci-real-plan
       - id: matrix
         run: node .ci/real-matrix.mjs .ci-real-plan/plan.json
       - uses: actions/upload-artifact@v4
@@ -122,7 +123,7 @@ jobs:
       CI_RUNTIME_DIR: ${{ github.workspace }}/.ci-runtime/real-e2e
       SCIENCE_E2E_HYPERBOT_HOME: ${{ github.workspace }}/.ci-runtime/real-e2e/hyperbot-home
       SCIENCE_E2E_HYPERBOT_PYTHON: ${{ github.workspace }}/.ci-runtime/real-e2e/hyperbot-home/.venv/bin/python
-      # Real Hyperbot web_search uses Hyperbot's DeepSeek plugin; run-e2e.sh maps
+      # Real Hyperbot web_search uses Hyperbot's DeepSeek plugin; run-real-e2e.mjs maps
       # E2E_LLM_TOKEN → DEEPSEEK_API_KEY when SCIENCE_E2E_HYPERBOT_WEB_SEARCH=1.
       # Optional dedicated secret overrides that mapping when present.
       DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
@@ -155,7 +156,13 @@ jobs:
       E2E_DRB_RUN_TIMEOUT_MS: "3600000"
       # RACE and FACT share this deadline. Forty minutes lets citation checking finish.
       E2E_DRB_EVAL_TIMEOUT_MS: "2400000"
-      E2E_TEAM_RUN_TIMEOUT_MS: "5400000"
+      # A healthy team run spends about 46 of these minutes. On 2026-12-03 a
+      # degraded gateway tripled the dispatch latency of every model call and
+      # answered 520/522/524 often enough that the same case needed about 85
+      # minutes, so the old 75-minute deadline failed the gate twice in a row
+      # without a product defect. 120 minutes keeps a margin for that variance
+      # while a run that really stops converging still fails on the deadline.
+      E2E_TEAM_RUN_TIMEOUT_MS: "7200000"
       E2E_BIOMNI_RUN_TIMEOUT_MS: ${{ vars.E2E_BIOMNI_RUN_TIMEOUT_MS || '10800000' }}
       LLM_BACKEND: openai
       OPENAI_BASE_URL: ${{ vars.E2E_JUDGE_BASE_URL }}
@@ -178,6 +185,10 @@ jobs:
         with:
           enable-cache: ${{ env.CI_SELF_HOSTED != 'true' }}
           python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: real-e2e-plan
+          path: .ci-real-plan
       - name: Prepare real-research prerequisites (no model calls)
         if: ${{ matrix.shard != 'basic' }}
         run: bash .ci/prepare-real-research.sh
@@ -190,7 +201,7 @@ jobs:
           fi
           bwrap --ro-bind / / --dev /dev true
       - name: Use local JiuwenSwarm cache
-        if: ${{ env.CI_SELF_HOSTED == 'true' && inputs.backend != 'hyperbot' }}
+        if: ${{ env.CI_SELF_HOSTED == 'true' && inputs.backend == 'jiuwenswarm' }}
         env:
           CI_SWARM_CACHE_KEY: ${{ hashFiles('scripts/jiuwenswarm.sh', 'scripts/swarm-patches.py', 'jiuwen_swarm/patches/**') }}
         run: bash .ci/use-local-swarm-cache.sh
@@ -208,11 +219,20 @@ jobs:
       - name: Build Hyperbot Worker and server
         if: ${{ inputs.backend == 'hyperbot' }}
         run: bash .ci/provision-hyperbot-e2e.sh
-      - name: Run the frozen real E2E shard
-        # observe-real-shard.sh writes host journal events and resource samples
-        # to the step log, which is all a shard leaves behind when GitHub stops
-        # its runner before the evidence upload steps can run.
-        run: bash .ci/observe-real-shard.sh -- pnpm ci:e2e:real -- --profile "$CI_PROFILE" --shard "$CI_REAL_SHARD"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: node test/sync-e2e.mjs --write
+      - run: npm ci --prefix .e2e
+      - run: node test/sync-e2e.mjs --link
+      - name: Install Chromium
+        run: |
+          if [[ "$CI_SELF_HOSTED" == true ]]; then
+            .e2e/node_modules/.bin/playwright install chromium
+          else
+            .e2e/node_modules/.bin/playwright install --with-deps chromium
+          fi
+      - name: Run the frozen shard on Desktop
+        run: bash .ci/observe-real-shard.sh -- node .ci/run-real-e2e.mjs run .ci-real-plan/plan.json
       - name: Summarize actual planned and executed cases
         if: always()
         run: node .ci/tagged-summary.mjs
@@ -224,6 +244,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: real-e2e-results-${{ matrix.shard }}
+          overwrite: true
           path: .tmp/real-e2e-results
           include-hidden-files: true
           if-no-files-found: warn
@@ -233,6 +254,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: real-e2e-evidence-${{ matrix.shard }}
+          overwrite: true
           path: .ci-results
           include-hidden-files: true
           if-no-files-found: warn
@@ -241,7 +263,7 @@ jobs:
       # configuration this job was given; do not leave them for the next job.
       - name: Remove credentialed state from the self-hosted workspace
         if: ${{ always() && env.CI_SELF_HOSTED == 'true' }}
-        run: rm -rf .ci-runtime .ci-results .tmp
+        run: rm -rf .ci-runtime .ci-results .ci-real-plan .tmp
 
   desktop-real:
     name: L3 Desktop real smoke
@@ -272,7 +294,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: node test/sync-e2e.mjs --write
       - run: npm ci --prefix .e2e
-      - run: ln -s ../../../.e2e/node_modules apps/desktop/e2e-real/node_modules
+      - run: node test/sync-e2e.mjs --link
       # The self-hosted image already carries Chromium's system libraries.
       - name: Install Chromium
         run: |
@@ -385,4 +407,3 @@ jobs:
           path: .ci-real-results/verdict.json
           include-hidden-files: true
           if-no-files-found: warn
-

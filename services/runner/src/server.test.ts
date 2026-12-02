@@ -483,7 +483,7 @@ test("runner reports an unusable sandbox instead of claiming executions still ru
   });
   context.after(() => new Promise<void>((resolveClose) => { server.close(() => resolveClose()); }));
 
-  // Startup still succeeds: the Web UI and control API stay up, as before.
+  // Startup still succeeds: the Desktop client and control API stay up, as before.
   assert.ok(server.listening);
   assert.match(warned, /could not build a sandbox/);
   assert.match(warned, /cannot create a sandbox on this host/);

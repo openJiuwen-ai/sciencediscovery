@@ -8,9 +8,7 @@ Specify the role's input, judgments, and output. This example checks data rather
 
 ## 2. Create the role
 
-In Desktop, open **Specialists** in the left rail and choose **Add specialist**. In
-the legacy Web UI, open **System settings → Specialists** and choose the
-new-role action. Enter a name, description, and instructions:
+In Desktop, open **Specialists** in the left rail and choose **Add specialist**. Enter a name, description, and instructions:
 
 | Field | Example |
 | --- | --- |
@@ -34,15 +32,13 @@ Record limitations when information is insufficient. Do not infer treatment effe
 
 Select only needed connectors. For a private data interface, follow the [custom MCP guide](configure-custom-mcp.md), test it, then return to select it for the role.
 
-The capability mode is chosen in the Desktop **Specialists** (left rail) form.
+Choose the capability mode in the **Specialists** form, reached from the Desktop left rail.
 Specific capability selection is exclusive: a Session bound to the role uses
 only the connectors and skills listed there, intersected with installed and
 enabled sources, and choosing specific with nothing selected means none. Session
 Skill Libraries are not applied while the role is specific, though a library
 explicitly attached to one message still is. Full access keeps the Session's
-set and may add the role's own. In the Web composer, the Session's own sources
-are listed as not applied and cannot be toggled while such a role is bound, so
-the connector count matches what the next run uses. The API writes this explicitly as
+set and may add the role's own. The API writes the mode as
 `capabilityAccess: "specific" | "all"`. Records created before that field
 existed are read as `specific` when either list is non-empty, and as `all` when
 both are empty.
@@ -50,8 +46,7 @@ both are empty.
 Built-in roles are all `all`: binding one adds its own skill to the Session and
 inherits the Session's connectors and Skill Libraries rather than replacing
 them. Exclusivity is a choice for a custom role, where the Desktop form sets the
-mode. The legacy Web specialist editor has no mode control, so a new role created
-there is `all`; a role loaded there keeps the mode it was stored with.
+mode.
 
 Where the editor supports per-role skill selection, select `code-engineer`. With the JiuwenSwarm backend, the editor instead explains that Swarm manages skills; it does not provide the same checkboxes. Check availability in the JiuwenSwarm view under **Skills**. Do not assume hidden settings have taken effect.
 

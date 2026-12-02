@@ -121,7 +121,7 @@ test('Desktop gate selects system suites only when the suite files are installed
     assert.deepEqual(JSON.parse(absent.desktop_system), []);
     assert.equal(absent.desktop_specs, 'all');
     const present = route(event, profile, 'jiuwenswarm', paths, undefined, desktopPresent);
-    assert.deepEqual(JSON.parse(present.desktop_system).map(row => row.slice), ['main', 'git', 'skills']);
+    assert.deepEqual(JSON.parse(present.desktop_system).map(row => row.slice), ['main']);
   }
 });
 
@@ -239,7 +239,7 @@ test('static reverse import graph and domain routes select targeted STs without 
     join(tmp, 'services/evolve/tests/test_py_graph.py'),
     'from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from packages.schema.src import types\nfrom src.sub import mod\n',
   );
-  const graph = buildDependencyGraph(tmp, [
+  const sources = [
     'services/api/src/type-only.st.test.ts',
     'services/api/src/runtime-dep.st.test.ts',
     'services/api/src/barrel-b.st.test.ts',
@@ -248,7 +248,12 @@ test('static reverse import graph and domain routes select targeted STs without 
     'services/api/src/barrel-renamed.st.test.ts',
     'services/api/src/alias-deleted.st.test.ts',
     'services/evolve/tests/test_py_graph.py',
-  ], { requireBabel: true });
+  ];
+  const graph = buildDependencyGraph(tmp, sources, { requireBabel: true });
+  const direct = buildDependencyGraph(tmp, sources, { requireBabel: true, includeTransitive: false });
+  assert.deepEqual(direct.directImports, graph.directImports);
+  assert.equal(direct.transitiveImports.size, 0);
+  assert.ok(direct.stats.parsedFiles < graph.stats.parsedFiles);
   assert.equal(graph.stats.parserMode, 'babel');
   assert.equal(graph.stats.jsFallbackCount, 0);
   assert.equal(graph.stats.pythonStatus, 'ok');

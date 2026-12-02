@@ -5,3 +5,5 @@
 *.yaml text eol=lf
 # CFG-R12: this fixture is executed directly by its env shebang in Linux.
 test/api/fixtures-specialist-runtime.cjs text eol=lf
+# Local Biomni rubric provenance validates the exact checked-in bytes.
+test/benchmarks/biomnibench-da/local-rubrics/*.txt text eol=lf

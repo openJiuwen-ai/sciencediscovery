@@ -1,10 +1,8 @@
 # apps/desktop E2E
 
-A browser entry for the desktop front end, separate from the repository-wide
-`.e2e` suite. The shared suite drives `apps/web` against a real stack and a
-fixture workspace; the desktop journeys here start from the states that suite
-cannot provide — no token, no project, no model — so each spec owns its
-workspace instead.
+A browser entry for the desktop front end. Each spec owns an isolated workspace
+and starts from the desktop states it needs, including no token, no project and no
+model.
 
 This is the **L2** entry: every `/api/**` response is mocked, so it runs on a
 PR without credentials. The real-model counterpart lives in
@@ -77,7 +75,7 @@ step reporter with `test/helpers/journey-report.ts`. It requires no API server,
 model stub or global timeout changes. The main journey’s five steps check Desktop rendering of
 mocked SSE failures and replay; they do not verify real backend timeout
 classification or persistence. Run it with the Desktop config above, appending
-`failure-cards.spec.ts`. It is intentionally outside the Web E2E catalogue.
+`failure-cards.spec.ts`. It is part of the standalone Desktop E2E suite.
 
 Three additional cases cover standalone tool, kernel and untyped timeout notices
 beside a later completed answer. Each reloads in Chinese and English, checks the

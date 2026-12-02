@@ -16,7 +16,7 @@ import type { ApiClient } from "./client.js";
 import type { WorkbenchSearchResponse } from "./types.js";
 
 /**
- * `GET /api/search`, the route the web client's palette uses.
+ * `GET /api/search`, the route the Desktop client's palette uses.
  *
  * It matches project names, Session titles and artifact names/titles, and —
  * for a non-empty query — the message bodies of recently active Sessions. A

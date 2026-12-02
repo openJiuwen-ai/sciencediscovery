@@ -47,9 +47,7 @@ These pages are for developers and code agents modifying ScienceDiscovery core c
 - [Failed execution recovery](../reference/builtin-tools.md) — optional evidence, immutable checkpoints and explicitly authorized new attempts.
 - [Content-addressable storage](cas.md) — CAS, version objects, workspace change detection.
 - [PDF worker](paper-worker.md) — PDF extraction protocol and limits.
-- [Web frontend](web-frontend.md) — Web host, event mapping, frontend development entry points.
-- [Desktop frontend](desktop-frontend.md) — the v0.1 workbench in `apps/desktop`: startup gate, stream handling, model configuration, and how it replaces `apps/web`.
-- [Frontend quality guidance](frontend-quality.md) — Development skill, responsive layout, and optional diagnostics.
+- [Desktop frontend](desktop-frontend.md) — the supported workbench in `apps/desktop`: startup gate, stream handling, and model configuration.
 
 ## Documentation maintenance rules
 

@@ -35,7 +35,7 @@ export function tokenFilePath(dataDir: string): string {
 }
 
 /**
- * UI base URL the shell loads. Fixed by the stack's adapter: web UI on 4310.
+ * UI base URL the shell loads. Fixed by the stack's adapter: Desktop client on 4310.
  * Overridable for dev against a remote box.
  */
 export function uiUrl(env: NodeJS.ProcessEnv): string {

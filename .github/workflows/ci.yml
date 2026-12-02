@@ -125,9 +125,8 @@ jobs:
     timeout-minutes: 15
     outputs:
       profile: ${{ steps.policy.outputs.profile }}
-      backend: ${{ steps.policy.outputs.backend }}
       mocked: ${{ steps.policy.outputs.mocked }}
-      web_ui_st_specs: ${{ steps.policy.outputs.web_ui_st_specs }}
+      backend: ${{ steps.policy.outputs.backend }}
       desktop_specs: ${{ steps.policy.outputs.desktop_specs }}
       desktop_ui_st: ${{ steps.policy.outputs.desktop_ui_st }}
       desktop_system: ${{ steps.policy.outputs.desktop_system }}
@@ -227,55 +226,6 @@ jobs:
           path: vendor/hyperbot/hyperbot.cdx.json
           if-no-files-found: error
 
-  e2e-plan:
-    name: Freeze mocked E2E matrix
-    needs: [policy, l1]
-    if: ${{ success() && needs.policy.outputs.docs_only != 'true' && needs.policy.outputs.mocked == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
-    runs-on: ${{ fromJSON(needs.policy.outputs.light_runner || '"ubuntu-latest"') }}
-    timeout-minutes: 10
-    outputs:
-      matrix: ${{ steps.matrix.outputs.matrix }}
-    env:
-      CI_WEB_UI_ST_SPECS: ${{ needs.policy.outputs.web_ui_st_specs }}
-      CI_PROFILE: ${{ needs.policy.outputs.profile }}
-      CI_E2E_BACKEND: ${{ needs.policy.outputs.backend }}
-      CI_SELF_HOSTED_MERGE_QUEUE: ${{ needs.policy.outputs.self_hosted_merge_queue }}
-      CI_SELF_HOSTED_PR: ${{ needs.policy.outputs.self_hosted_pr }}
-      CI_TARGET_ARCH: ${{ needs.policy.outputs.target_arch }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22.19.0
-          cache: ${{ needs.policy.outputs.self_hosted != 'true' && 'pnpm' || '' }}
-      - run: pnpm install --frozen-lockfile
-      - run: node test/sync-e2e.mjs --write
-      - run: npm ci --prefix .e2e
-      - run: node test/support/tagged/shared.mjs list --profile "$CI_PROFILE" --slice e2e --target-arch "$CI_TARGET_ARCH" --output .ci-mocked-plan
-      - id: matrix
-        env:
-          CI_RUNNER_ARCH: ${{ runner.arch }}
-        run: node .ci/mocked-matrix.mjs .ci-mocked-plan/plan.json
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: mocked-e2e-plan
-          path: .ci-mocked-plan
-          # A re-run keeps the previous attempt. Downloading this name can then
-          # return the older package, so replace it.
-          overwrite: true
-          include-hidden-files: true
-          if-no-files-found: error
-          retention-days: 14
-
-  # A fixed needs graph cannot be made profile-dependent with an if expression.
-  # Keep the entry points separate and the actual real suite in one workflow.
-  # L3 starts once L1 passes and runs alongside UT/ST/L2 rather than after them:
-  # waiting for the slowest mocked shard put the real suite on the queue's
-  # critical path. merge-gate still requires every one of those jobs, and it
-  # reconciles the mocked artifacts itself, so a candidate cannot merge without
-  # them. A candidate whose L2 fails therefore still spends its L3 model calls.
   real-merge:
     name: L3 real E2E
     needs: [policy, l1]
@@ -411,18 +361,10 @@ jobs:
       - name: Verify release plan stability
         if: ${{ success() && needs.policy.outputs.profile == 'release' }}
         env:
-          CI_E2E_BACKEND: ${{ needs.policy.outputs.backend }}
           CI_RESULTS_DIR: ${{ github.workspace }}/.ci-results
-        # The UT step prepared Node and Python. Playwright discovery also
-        # needs its pinned npm environment, without a browser installation.
         run: |
-          node test/sync-e2e.mjs --write
-          npm ci --prefix .e2e
           pnpm ci:plan:stability -- --profile release --slice shared
 
-      - name: Run combination journey execution contract
-        if: ${{ always() && needs.policy.outputs.profile != 'pr' }}
-        run: node .ci/run-combination-journeys.mjs
       - name: Verify production Runner restart and resume
         if: ${{ success() && needs.policy.outputs.profile != 'pr' }}
         env:
@@ -678,164 +620,6 @@ jobs:
           # Coverage job to fail on an artifact that was never uploaded.
           if-no-files-found: ${{ job.status == 'success' && 'error' || 'warn' }}
 
-  e2e:
-    needs: [policy, l1, e2e-plan]
-    name: L2 E2E (mocked, ${{ matrix.shard }})
-    if: ${{ success() && needs.policy.outputs.docs_only != 'true' && needs.policy.outputs.mocked == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
-    strategy:
-      fail-fast: false
-      max-parallel: 5
-      matrix: ${{ fromJSON(needs.e2e-plan.outputs.matrix) }}
-    env:
-      CI_WEB_UI_ST_SPECS: ${{ needs.policy.outputs.web_ui_st_specs }}
-      CI_E2E_BACKEND: ${{ needs.policy.outputs.backend }}
-      CI_E2E_LOCAL_CONCURRENCY: ${{ matrix.local_concurrency }}
-      CI_TARGET_ARCH: ${{ matrix.target_arch }}
-      SCIENCE_E2E_HYPERBOT_HOME: ${{ github.workspace }}/.ci-runtime-e2e/hyperbot-home
-      SCIENCE_E2E_HYPERBOT_PYTHON: ${{ github.workspace }}/.ci-runtime-e2e/hyperbot-home/.venv/bin/python
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: pnpm/action-setup@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          # Hyperbot's headless build requires Node 24.
-          node-version: ${{ needs.policy.outputs.backend == 'hyperbot' && '24.22.3' || '22.19.0' }}
-          cache: ${{ !matrix.self_hosted && 'pnpm' || '' }}
-
-      - uses: astral-sh/setup-uv@v6
-        with:
-          enable-cache: ${{ !matrix.self_hosted }}
-          python-version: "3.12"
-
-
-      # Mocked journeys start the product stack, whose Runner executes
-      # bubblewrap, and Chromium's own sandbox needs the same capability.
-      # Pre-provisioned containers pass the probe directly without requiring sudo.
-      - name: Provision the bubblewrap sandbox
-        run: |
-          if ! bwrap --unshare-user --ro-bind / / --dev /dev true 2>/dev/null; then
-            sudo apt-get update
-            sudo apt-get install --yes --no-install-recommends bubblewrap
-            sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0 || true
-          fi
-          bwrap --ro-bind / / --dev /dev true
-          bwrap --version
-
-      # Keyed on the committed E2E lockfile, which pins the only Playwright
-      # version .ci/run-e2e.sh is allowed to install.
-      - name: Cache the pinned Chromium
-        if: ${{ !matrix.self_hosted }}
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('test/e2e.package-lock.json') }}
-          restore-keys: playwright-${{ runner.os }}-
-
-      # Agent turns run on JiuwenSwarm (Python 3.12, about 1.5 GB with its
-      # virtualenv), which run-e2e.sh installs when missing. Keyed on the script
-      # and compatibility patches, so a new pin or patch set installs afresh; uv's managed
-      # Python is kept too, since the virtualenv points into it. Skipped on the
-      # Hyperbot path — that backend does not start JiuwenSwarm.
-      - name: Cache the JiuwenSwarm install
-        if: ${{ !matrix.self_hosted && needs.policy.outputs.backend != 'hyperbot' }}
-        uses: actions/cache@v4
-        with:
-          path: |
-            .sciencediscovery-data/jiuwenswarm/src
-            ~/.local/share/uv/python
-          key: jiuwenswarm-${{ runner.os }}-${{ hashFiles('scripts/jiuwenswarm.sh', 'scripts/swarm-patches.py', 'jiuwen_swarm/patches/**') }}
-
-      - name: Use local JiuwenSwarm cache
-        if: ${{ matrix.self_hosted && needs.policy.outputs.backend != 'hyperbot' }}
-        env:
-          CI_SWARM_CACHE_KEY: ${{ hashFiles('scripts/jiuwenswarm.sh', 'scripts/swarm-patches.py', 'jiuwen_swarm/patches/**') }}
-        run: bash .ci/use-local-swarm-cache.sh
-
-      - name: Resolve the official Hyperbot pin
-        if: ${{ needs.policy.outputs.backend == 'hyperbot' }}
-        id: hyperbot-pin
-        run: echo "revision=$(node .ci/hyperbot-revision.mjs)" >> "$GITHUB_OUTPUT"
-
-      - name: Check out pinned Hyperbot backend
-        if: ${{ needs.policy.outputs.backend == 'hyperbot' }}
-        uses: actions/checkout@v4
-        with:
-          repository: ThinkFlowLab/hyperbot
-          ref: ${{ steps.hyperbot-pin.outputs.revision }}
-          path: hyperbot
-
-      - name: Build Hyperbot Worker and server
-        if: ${{ needs.policy.outputs.backend == 'hyperbot' }}
-        run: bash .ci/provision-hyperbot-e2e.sh
-
-      # The `category:e2e` slice. The layer still drives run-e2e.sh, which owns
-      # the whole lifecycle: it generates an ephemeral token, starts and stops
-      # its own isolated stack on a port block of its own — with agent turns on
-      # JiuwenSwarm, run-e2e.sh's default backend — runs the journeys and the
-      # JiuwenSwarm checks, and collects reports. What changed is which
-      # journeys run and how they are counted: the plan is frozen from the
-      # source tags first, and every planned journey must report a pass.
-      # E2E_COMMIT_SHA stamps journey reports with the revision under test.
-      - name: Run mocked E2E
-        env:
-          CI_RESULTS_DIR: ${{ github.workspace }}/.ci-results
-          CI_RUNTIME_DIR: ${{ runner.temp }}/ci-e2e
-          E2E_COMMIT_SHA: ${{ github.sha }}
-        run: pnpm ci:e2e -- --profile ${{ needs.policy.outputs.profile }} --target-arch "$CI_TARGET_ARCH" --shard ${{ matrix.shard }}
-
-      - name: Hyperbot direct execution and recovery
-        if: ${{ needs.policy.outputs.backend == 'hyperbot' && matrix.shard == 'governed' }}
-        run: |
-          set -o pipefail
-          mkdir -p .ci-results
-          node test/api/direct-execution-journey.mjs --hyperbot --hyperbot-recovery --local-only 2>&1 \
-            | tee .ci-results/hyperbot-direct-execution.log
-
-      # Playwright exits 0 on skips and produces no results.json at all when
-      # the stack never came up, so neither its exit code nor its report can be
-      # the verdict here. The frozen plan is: a journey that was planned and
-      # did not report a pass fails this step, and so does a missing plan.
-      - name: Report the shared plan
-        if: always()
-        env:
-          CI_RESULTS_DIR: ${{ github.workspace }}/.ci-results
-        run: node .ci/tagged-summary.mjs
-
-      # run-e2e.sh checks what only the JiuwenSwarm backend does against the
-      # same stack after the journeys; their outcome is part of the layer's
-      # exit code, and this shows which of them failed.
-      - name: Summarize the JiuwenSwarm checks
-        if: always()
-        run: |
-          checks=.ci-results/mocked-standard-config-global/e2e/jiuwenswarm-checks.log
-          if [[ -f "$checks" ]]; then
-            {
-              echo
-              echo "### JiuwenSwarm checks"
-              echo
-              echo '```'
-              grep -E '^[a-z-]+: |^FAILED|^jiuwenswarm_checks=' "$checks" || true
-              echo '```'
-            } >> "$GITHUB_STEP_SUMMARY"
-          fi
-
-      # Failure evidence — Playwright report, traces, screenshots, journey
-      # reports, and the stack log that attributes a stack-side failure.
-      - name: Upload E2E results
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: mocked-e2e-results-${{ matrix.shard }}
-          path: .ci-results
-          # .ci-results is itself a dot-directory; by default nothing is uploaded.
-          include-hidden-files: true
-          if-no-files-found: warn
-          retention-days: 14
-
   st-legacy:
     name: ${{ matrix.name }}
     needs: [policy, l1]
@@ -929,7 +713,7 @@ jobs:
   desktop-mocked:
     name: Desktop UI-ST and mocked E2E
     needs: [policy, l1]
-    if: ${{ success() && needs.policy.outputs.docs_only != 'true' && (needs.policy.outputs.desktop_ui_st == 'true' || needs.policy.outputs.desktop_specs != 'none') }}
+    if: ${{ success() && needs.policy.outputs.docs_only != 'true' && needs.policy.outputs.mocked == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     # Same pool as UT: self-hosted only for opted-in merge_group runs and
     # trusted pull requests (see pullRequestTrust in .ci/tier-policy.mjs).
     runs-on: ${{ fromJSON(needs.policy.outputs.ut_runner) }}
@@ -946,7 +730,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: node test/sync-e2e.mjs --write
       - run: npm ci --prefix .e2e
-      - run: ln -s ../../../.e2e/node_modules apps/desktop/e2e/node_modules
+      - run: node test/sync-e2e.mjs --link
       - name: Build Desktop workspace dependencies
         run: pnpm --filter "@sciencediscovery/desktop^..." build
       - name: Install Chromium
@@ -1016,7 +800,7 @@ jobs:
       - run: pnpm build
       - run: node test/sync-e2e.mjs --write
       - run: npm ci --prefix .e2e
-      - run: ln -s ../../../.e2e/node_modules apps/desktop/e2e/node_modules
+      - run: node test/sync-e2e.mjs --link
       - name: Provision the Desktop Evolve runtime
         if: matrix.slice == 'main'
         env:
@@ -1698,7 +1482,7 @@ jobs:
       # Windows runners default Python's stdio to cp1252, which crashes before
       # the Electron build unless Python is explicitly put in UTF-8 mode.
       PYTHONUTF8: "1"
-      # Compiled into apps/web and apps/desktop by the root `pnpm build`.
+      # Compiled into apps/desktop by the root `pnpm build`.
       VITE_ACCOUNTS_API: https://sciencediscovery.openjiuwen.com/accounts
     steps:
       - name: Enable long paths
@@ -2218,7 +2002,7 @@ jobs:
       SD_MAC_P12_PASS: ${{ needs.policy.outputs.macos_signed == 'true' && secrets.SD_MAC_P12_PASS || '' }}
       SD_MAC_KEY_ID: ${{ needs.policy.outputs.macos_signed == 'true' && secrets.SD_MAC_KEY_ID || '' }}
       SD_MAC_ISSUER_ID: ${{ needs.policy.outputs.macos_signed == 'true' && secrets.SD_MAC_ISSUER_ID || '' }}
-      # Compiled into apps/web and apps/desktop by the root `pnpm build`.
+      # Compiled into apps/desktop by the root `pnpm build`.
       VITE_ACCOUNTS_API: https://sciencediscovery.openjiuwen.com/accounts
       # Perf timing gate (P3-1): launch the packed .app after packaging and
       # judge its first-run shell.log against application/scripts/perf-budget.json.
@@ -2473,7 +2257,7 @@ jobs:
     # Keep the required check name for PR and queue events. Manual package
     # runs report a distinct check even if the policy fails to resolve inputs.
     name: ${{ inputs.profile == 'package' && github.event_name != 'pull_request' && github.event_name != 'merge_group' && 'package-gate' || 'merge-gate' }}
-    needs: [policy, l1, ut, st, st-legacy, st-real, e2e-plan, e2e, desktop-mocked, desktop-system, real-merge, real-scheduled, binary, docker, windows-desktop, macos-desktop]
+    needs: [policy, l1, ut, st, st-legacy, st-real, desktop-mocked, desktop-system, real-merge, real-scheduled, binary, docker, windows-desktop, macos-desktop]
     if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: ${{ fromJSON(needs.policy.outputs.light_runner || '"ubuntu-latest"') }}
     timeout-minutes: 5
@@ -2483,30 +2267,12 @@ jobs:
         with:
           node-version: 22.19.0
       - uses: actions/download-artifact@v4
-        if: ${{ needs.policy.outputs.docs_only != 'true' && needs.policy.outputs.mocked == 'true' }}
-        with:
-          name: mocked-e2e-plan
-          path: .ci-mocked-plan
-      - uses: actions/download-artifact@v4
-        if: ${{ needs.policy.outputs.docs_only != 'true' && needs.policy.outputs.mocked == 'true' }}
-        with:
-          pattern: mocked-e2e-results-*
-          path: .ci-mocked-results
-      - uses: actions/download-artifact@v4
-        if: ${{ always() && needs.policy.result == 'success' && needs.policy.outputs.docs_only != 'true' && (needs.policy.outputs.desktop_ui_st == 'true' || needs.policy.outputs.desktop_specs != 'none') }}
+        if: ${{ always() && needs.policy.result == 'success' && needs.policy.outputs.mocked == 'true' && needs.desktop-mocked.result != 'skipped' }}
         with:
           name: desktop-mocked-results
           path: .ci-results/desktop-evidence
-      - name: Reconcile mocked results
-        if: ${{ needs.policy.outputs.docs_only != 'true' && needs.policy.outputs.mocked == 'true' }}
-        run: node .ci/mocked-report.mjs .ci-mocked-plan/plan.json .ci-mocked-results .ci-results
-      - name: Reconcile combination journey browser evidence
-        if: ${{ !cancelled() && needs.policy.outputs.profile == 'daily' && needs.policy.outputs.mocked == 'true' }}
-        run: |
-          mkdir -p .ci-results
-          node .ci/combination-browser-evidence.mjs .ci-mocked-plan/plan.json .ci-results/e2e/tagged/summary.json > .ci-results/combination-browser-evidence.json
       - name: Reconcile Desktop UI-ST and mocked results
-        if: ${{ always() && needs.policy.result == 'success' && needs.policy.outputs.docs_only != 'true' && (needs.policy.outputs.desktop_ui_st == 'true' || needs.policy.outputs.desktop_specs != 'none') }}
+        if: ${{ always() && needs.policy.result == 'success' && needs.policy.outputs.mocked == 'true' && needs.desktop-mocked.result != 'skipped' }}
         env:
           CI_DESKTOP_UI_ST: ${{ needs.policy.outputs.desktop_ui_st }}
           CI_DESKTOP_SPECS: ${{ needs.policy.outputs.desktop_specs }}
@@ -2516,7 +2282,7 @@ jobs:
           if [[ "$CI_DESKTOP_UI_ST" == true ]]; then modes+=(ui-st); fi
           node .ci/desktop-report.mjs .ci-results/desktop-evidence "${modes[@]}"
       - name: Upload combined E2E results
-        if: ${{ always() && needs.policy.outputs.docs_only != 'true' && needs.policy.outputs.mocked == 'true' }}
+        if: ${{ always() && needs.policy.outputs.mocked == 'true' && needs.desktop-mocked.result != 'skipped' }}
         uses: actions/upload-artifact@v4
         with:
           name: e2e-results

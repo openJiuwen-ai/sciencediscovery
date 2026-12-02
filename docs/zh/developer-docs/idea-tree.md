@@ -19,7 +19,7 @@ Idea Tree 在现有 evolve Python 服务内运行，使用一个 ASGI worker。A
 - `vendor/idea_tree/prompts.py`：角色指令与评分标准。
 - `vendor/idea_tree/research_service.py`：创建、查询、暂停、继续、结束；进程内保证每个会话只运行一项研究。
 - `services/api/src/idea-tree/research.ts`：研究 HTTP 客户端和临时模型代理凭证。
-- `apps/web/src/IdeaResearchPanel.tsx`：已有树面板中的研究控制。
+- `apps/desktop/src/IdeaResearchPanel.tsx`：已有树面板中的研究控制。
 
 唯一持久状态位于 Python 服务的 `$SCIENCE_AGENT_DATA_DIR/idea-research/<projectId>/<sessionId>/<researchId>.json`，原子替换保存。文件包含材料、预算、节点、阶段结果和用量，不含模型密钥。研究视图额外携带 `pendingStop`（排队的 `pause`/`end`）与 `stopPollMs`（结算时限），客户端因此能解释等待而不只显示“正在暂停”。同一会话的 `.summaries/<researchId>.json` 保存列表卡片所需字段（不含节点和材料），轮询列表因此不再解析或重建每棵完整树；显式 `get` 仍读取完整文档并构建完整图。新路径不使用外部 revision、租约、childDigest、SHA 校验或结果句柄。旧树继续通过旧读取接口查看，写操作返回只读错误；不自动迁移旧执行状态。
 

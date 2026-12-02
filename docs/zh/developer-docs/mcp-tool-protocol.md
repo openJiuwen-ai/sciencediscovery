@@ -99,15 +99,14 @@ MCP 只产生 Record、Citation、ArtifactCandidate、Warning 和结构化数据
 
 | 组件 | 职责 |
 |---|---|
-| `McpServerSettings.tsx` / `McpAuthorization.tsx` | 配置编辑、导入、启停、连接状态及授权交互 |
-| `McpInspector.tsx` | 在指定 Session 下手动调用工具，展示原始和标准化结果 |
+| `views/settings/system/McpServers.tsx` / `views/settings/McpServerDetails.tsx` | 配置编辑、导入、启停、连接状态及授权交互 |
 | `http/custom-mcp.ts` | 管理、测试、Inspector 和 OAuth HTTP 入口 |
 | `mcp/custom-servers.ts` | 配置校验、加密持久化、变更串行化及动态 Source 注册 |
 | `mcp/custom-adapter.ts` | 工具身份、输入 Schema、通用结果适配及治理策略 |
 | `mcp/oauth.ts` | OAuth 发现、授权、凭据保存、刷新与失效处理 |
 | `mcp/node-client.ts` | STDIO / HTTP / SSE 连接、工具发现与协议调用 |
 
-前端文件位于 `apps/web/src/`，HTTP 和 MCP 后端文件位于 `services/api/src/`；共享配置与返回类型位于 `packages/schema/src/custom-mcp.ts`。
+前端文件位于 `apps/desktop/src/`，HTTP 和 MCP 后端文件位于 `services/api/src/`；共享配置与返回类型位于 `packages/schema/src/custom-mcp.ts`。
 
 ```text
 保存配置 -> CustomMcpServers -> 加密文件 + Registry -> Catalog 工具发现
@@ -480,7 +479,7 @@ Node 集成测试必须验证：
 - OAuth 回调重放、过期、取消、刷新及配置变化；
 - env 与 header 秘密编辑的未改保留、改名拦截、重填成功、恢复原名和明确清空。
 
-现有自定义 MCP 测试入口：`services/api/src/mcp/custom-servers.test.ts`、`oauth.test.ts`、`node-client.test.ts`，`apps/web/tests/McpSecretFields.test.tsx`，以及 `test/journey-custom-mcp.spec.ts`、`journey-mcp-oauth.spec.ts`、`journey-mcp-secret-edit.spec.ts`。
+现有自定义 MCP 测试入口：`services/api/src/mcp/custom-servers.test.ts`、`oauth.test.ts`、`node-client.test.ts`，`apps/desktop/tests/mcp-discovery-refresh.test.tsx`，以及 `apps/desktop/e2e/` 下的 `mcp-controls.spec.ts`、`mcp-catalog.spec.ts`、`mcp-import.spec.ts`、`system-mcp-secrets.spec.ts` 和 `system-mcp-oauth.spec.ts`。
 
 本地 Fixture 验证协议和产品行为，不替代真实第三方服务的联调验证。真实供应商 Smoke Test 单独运行，不进入默认离线单元测试。
 
@@ -513,11 +512,11 @@ Node 集成测试必须验证：
 
 内置科研链路在中间对话区提供 Artifact 下载候选、任务状态和取消/重试视图。待处理任务保留卡片，终态折叠为可展开记录。右侧不再保留独立的 Provenance/信任统计卡；调用记录和后端审计能力仍保留。
 科研检索和下载由 Agent 工具驱动；旧 Connector 搜索/导入入口已移除。系统设置另提供自定义服务器管理、
-工具详情和 Inspector，但不是完整的 Source、Invocation 和 ExtractionJob 管理 UI。当前权限卡片提供
+工具详情。当前权限卡片提供
 Allow once、Allow same type 和 Deny，Session 提供 Always allow 开关。
 
 仅 pending 权限请求展示审批动作；允许、拒绝或取消后权限卡片移除，折叠工具记录展开后可查看精确调用对应的授权提示。下载计划与权限请求是两个状态对象：`awaiting_approval` 本身不代表仍有可审批请求。当前存在请求已取消但计划仍显示等待审批的状态不同步情况；UI 精简未修复该状态链路，也不会自动重新授权或发起下载。
 
-自定义服务器详情默认收起，展开后可查看工具 Schema、连接信息和授权状态，并进入 Inspector。
+自定义服务器详情默认收起，展开后可查看工具 Schema、连接信息和授权状态。
 启停开关控制整台服务器，超时输入始终必填；秘密值编辑的保留与重填规则见第 5.3 节。
-Inspector 展示单次调用的成功/失败、耗时、原始与标准化结果和可复制的审计记录 ID；调用与取消语义见第 5.4 节。
+Inspector API 返回单次调用的成功/失败、耗时、原始与标准化结果及审计记录 ID；调用与取消语义见第 5.4 节。

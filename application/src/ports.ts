@@ -1,12 +1,12 @@
 // Port-epoch resolution. The stack fixes its ports by default
-// (UI 4310 / runner 4311 / API 4410 / evolve 4313 / memory-graph 17674) but
+// (Desktop client 4310 / runner 4311 / API 4410 / evolve 4313 / memory-graph 17674) but
 // start-stack.mjs already honours the SCIENCE_AGENT_*_PORT / _URL variables,
 // so the shell can shift the whole stack by an "epoch" when the defaults are
 // occupied. All decisions here are pure functions; the net probes are thin IO.
 
 export interface StackPorts {
   epoch: number;
-  publicPort: number;  // web UI (adapter)
+  publicPort: number;  // Desktop client (adapter)
   runnerPort: number;
   legacyPort: number;  // control API (health + Bearer)
   // memory-graph and evolve used to sit on FIXED ports outside the epoch

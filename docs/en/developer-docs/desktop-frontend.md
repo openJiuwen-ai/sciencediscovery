@@ -1,10 +1,10 @@
 # Frontend: `apps/desktop`
 
-`apps/desktop` is a second React workbench in the same workspace, built from the v0.1 design. It is intended to replace `apps/web`, it is what the Electron shell loads, and it is what the API serves at the root path by default (`SCIENCE_AGENT_WEB_DIR` defaults to `apps/desktop/dist`). `apps/web` is still available by pointing `SCIENCE_AGENT_WEB_DIR` at `apps/web/dist`; both front ends are served by the same control API and share one token key, so switching between them needs no second sign-in.
+The React workbench in `apps/desktop` is the renderer loaded by Electron and the UI served over HTTP at the API root path. The default asset directory is `apps/desktop/dist`.
 
-## 1. Stack and relationship to `apps/web`
+## 1. Stack
 
-- React 19, Vite, `@vitejs/plugin-react`, plain CSS; no router, no state library, no UI kit — the same constraints as `apps/web`.
+- React 19, Vite, `@vitejs/plugin-react` and plain CSS.
 - Markdown through `react-markdown` and `remark-gfm` only. Workspace images and links to files are drawn by its custom renderers; a fenced block renders in full inside a card whose header names the language and offers a wrap toggle and a copy action. No plugin is added.
 - Types come from `@sciencediscovery/schema` through `src/api/types.ts`, which re-exports them with `import type`. That re-export is what keeps the schema barrel out of the browser bundle; adding a value import there would pull the whole catalog into `dist`.
 - `apps/desktop` depends on no service and on no other app. The architecture checker treats `apps/*` as hosts, so this direction is the allowed one and packages may never reach back into it.
@@ -143,15 +143,13 @@ A preset supplies `apiProtocol` and `apiVariant`; only the custom branch asks fo
 
 The data directory is fixed by the shell before launch, and the wizard's workspace step only records it: no route reports or changes the live data directory, which comes from the service's launch arguments, so editing this field never moves existing data.
 
-The settings dialog groups its pages under System, Intelligence, Connection and Workspace. Every page other than 通用 reads its own data on mount through `useLoaded`. 通用 is this browser's page rather than the service's: its one row is the interface language (简体中文 or English), applied on the pick and stored under `sciencediscovery-desktop:locale`, the same immediate-apply behaviour as `apps/web`. The default is Chinese rather than the browser's own preference, because this UI ships for a Chinese-first deployment and an English browser would otherwise open it in English without saying that a setting exists. Nothing in `TEXT` is read at module scope: `TEXT` is a proxy over the current dictionary, App subscribes to the store so a switch re-renders the tree, and strings that used to be literals in components or captured in module-level label tables (the notice kinds, the sandbox modes, the run status words, the workspace's relative times, 未命名会话, 你, 第 N 轮) are all dictionary entries now, and even the fold's 展开/收起 hint, which CSS prints from `details[open]`, carries its translated words in `data-expand`/`data-collapse` instead of a literal `content`. `<html lang>` follows the choice, set before the first paint and on every switch. A section heading stands alone: every page used to print one sentence under its headings explaining what the block was for, and those are gone — the heading is the introduction. A page whose read fails renders the reason and a retry rather than an empty list, because on a settings screen an empty list is a claim about the server and not about the request.
-
 Which layer a write lands in is not uniform, and the difference is not visible from the UI:
 
 | Setting | Route | Why that route |
 |---|---|---|
 | default model, sandbox network | `PUT /api/settings`, or the dedicated route | global, and the whole-object write needs a read-merge-write |
 | skills | `GET /api/jiuwenswarm/skills`, `PUT /api/jiuwenswarm/skills/:name`, `PUT /api/jiuwenswarm/skills-by-id/:skillId`, `PUT /api/jiuwenswarm/skills-batch` | JiuwenSwarm owns the global switches; ScienceDiscovery bundled skills default to enabled; tasks import their selected enabled bundled packages before the first model turn; managed catalog packages are imported on first enable. Runs never mirror Project/Session selections into those switches. Native mode retains catalog browsing and creation without these switches. |
-| installing and editing a Skill | `POST /api/skills/import` (one `SKILL.md` or ZIP), `POST /api/skills/import-git/inspect`, `POST /api/skills/import-git`, `PUT /api/skills/:id`, `PUT /api/skills/:id/files/:path`, `GET /api/skills/:id/resources/:path` | 技能 draws its own header: 添加技能 offers 从零开始写, 上传技能 and 从 GitHub 导入, and each — like 编辑 — swaps the pane for a sub-page with a back control rather than opening a modal, so the list stays one press away. Imports install into the catalog this app owns rather than the web's Skill Library, which has no desktop surface. A Git import first inspects the repository and then imports each chosen package at the inspected commit; replacing an installed Skill requires the revision the user saw (`expectedRevision` with `overwrite`), so an edit made in another window is a 409 rather than a silent overwrite. The editor rebuilds `SKILL.md` from its fields and therefore sends back `license`, `compatibility`, `metadata` and `allowed-tools`, which its form does not show. The package-file route can write a file but not delete one, so the editor adds and overwrites only. Closing 设置 bumps an epoch that re-reads the catalog for the composer's `/` palette. |
+| installing and editing a Skill | `POST /api/skills/import` (one `SKILL.md` or ZIP), `POST /api/skills/import-git/inspect`, `POST /api/skills/import-git`, `PUT /api/skills/:id`, `PUT /api/skills/:id/files/:path`, `GET /api/skills/:id/resources/:path` | 技能 draws its own header: 添加技能 offers 从零开始写, 上传技能 and 从 GitHub 导入, and each — like 编辑 — swaps the pane for a sub-page with a back control rather than opening a modal, so the list stays one press away. Imports install into the Desktop Skill catalog. A Git import first inspects the repository and then imports each chosen package at the inspected commit; replacing an installed Skill requires the revision the user saw (`expectedRevision` with `overwrite`), so an edit made in another window is a 409 rather than a silent overwrite. The editor rebuilds `SKILL.md` from its fields and therefore sends back `license`, `compatibility`, `metadata` and `allowed-tools`, which its form does not show. The package-file route can write a file but not delete one, so the editor adds and overwrites only. Closing 设置 bumps an epoch that re-reads the catalog for the composer's `/` palette. |
 | a remote machine's registration, credentials and host key | `POST /api/remote-hosts`, `PUT /api/remote-hosts/:id/credentials`, `POST /api/remote-hosts/:id/trust-host-key` | credentials only ever travel inward, and the response to a credential write is itself the result of a fresh probe; accepting a host key is a step of its own and cannot be folded into another write |
 | which machines a Project may use | `PATCH /api/projects/:id` (`runnerIds`) | it is a field of the Project itself, and it has to be sent whole — it is a complete list, not a delta |
 
@@ -159,7 +157,9 @@ The composer used to carry 会话配置 between the model pill and the paperclip
 
 Idea Tree's parameters — research template, exploration intensity, score direction, maximum depth, maximum nodes — can also be changed for one **Session** at a time. The `Idea Tree` row below `Program evolution experiment` in `Session settings` opens the parameters card; the card opens on the deployment settings with this Session's pins applied, shows the **deployment value** beside every field and marks the ones this Session has moved away from (`已覆盖`), so putting a field back to the deployment value is the undo — no need to remember the global number. The card has exactly three actions: `Confirm`, `Cancel` and `Overwrite global settings`. `Confirm` **sends nothing**: it writes `ideaTreeOverride` through `PATCH /api/sessions/:id` (carrying the fields that differ from the deployment; putting every field back writes the empty override, which inherits again) and then places the Idea Tree command in the composer as a **token** (the blue `/idea-tree-team`, removable with ✕; a typed `/idea-tree` keeps its own command). The reader completes the research task and presses send — the research starts on that send, and the parameters are read at creation through `resolveIdeaTreeSettings(sessionId)`, so the card cannot start anything by itself and nothing can be silently dropped while a turn runs. `Overwrite global settings` carries only the fields this visit actually changed, and writes nothing when nothing changed. The scope is `system` and `session` only: a Global or Project write has the field stripped, so one deployment-wide edit cannot silently become every Session's research parameters. With no conversation open, or after a failed settings read, `Confirm` is disabled: that press is also the write, so there is nothing to write to and no value worth seeding a token on.
 
-What is absent from the panel is absent by request, not because the capability is gone: settings includes Specialists, MCP servers, Scientific Memory and Timeouts, while separate legacy connector, permission and feedback pages remain absent; 通用 carries only the interface language (the recorded data directory it once showed is gone, not a setting), network keeps only the sandbox policy — 无网络, 域名白名单 and 开放网络: the allowlist carries a domain box and a 保存 of its own, because the service refuses an empty allowlist and the box is grey and disabled in the other modes, so picking that mode only stages it and the save writes the mode and the domains together; 无网络 and 开放网络 are written on the pick, with 开放网络 still asking first; the private-network switch, the egress route and the save warning are still not offered, and the proxy server list is no longer read here — remote keeps only the Runner and no longer offers the 测试连接 button on its cards (connecting, trusting a host key and saving credentials still probe), the composer has no 会话配置 button, and sessions are no longer archived or restored from this app: the sidebar row menu is 重命名 and 删除. The session bar no longer hangs a ⋯ menu either — renaming is the double-click on the title, or the row menu in the sidebar.
+**Skills**, **MCP**, and **Specialists** open directly from the Desktop left rail.
+
+What is absent from the panel is absent by request, not because the capability is gone: settings includes Scientific Memory and Timeouts, while separate legacy connector, permission and feedback pages remain absent; 通用 carries only the interface language (the recorded data directory it once showed is gone, not a setting), network keeps only the sandbox policy — 无网络, 域名白名单 and 开放网络: the allowlist carries a domain box and a 保存 of its own, because the service refuses an empty allowlist and the box is grey and disabled in the other modes, so picking that mode only stages it and the save writes the mode and the domains together; 无网络 and 开放网络 are written on the pick, with 开放网络 still asking first; the private-network switch, the egress route and the save warning are still not offered, and the proxy server list is no longer read here — remote keeps only the Runner and no longer offers the 测试连接 button on its cards (connecting, trusting a host key and saving credentials still probe), the composer has no 会话配置 button, and sessions are no longer archived or restored from this app: the sidebar row menu is 重命名 and 删除. The session bar no longer hangs a ⋯ menu either — renaming is the double-click on the title, or the row menu in the sidebar.
 
 ### Specialist settings controls (2026-11-26)
 
@@ -192,8 +192,7 @@ disabled row is visible but cannot be chosen as a new binding. The explanation
 wraps within a bounded tooltip so the unbind instruction remains visible at
 960×720. Disabled expert rows use muted styling without a selectable hover or
 selected background while retaining their current-binding check mark. Explicit
-IDs continue through the existing subagent resolution path. These Desktop controls
-do not assert parity with the legacy Web UI.
+IDs continue through the existing subagent resolution path. These controls describe the Desktop client contract.
 
 This extends the old built-in-only toggle contract; previous versions remain
 in Git history. Acceptance includes bound-role visibility after disabling,
@@ -230,9 +229,9 @@ pnpm --filter @sciencediscovery/desktop build    # -> apps/desktop/dist
 pnpm --filter @sciencediscovery/desktop exec vite preview   # built output on 4174, same proxies
 ```
 
-`localStorage` is per origin, so the token has to be injected once per front end: open `http://127.0.0.1:5174/#token=<token>` the first time. The token key is shared with `apps/web`, so on the same origin no re-injection is needed.
+For a fresh Vite origin, open the workbench with the local access token at `http://127.0.0.1:5174/#token=<token>`. The renderer stores the token for that origin and removes it from the URL.
 
-This app is the default at the root path (`SCIENCE_AGENT_WEB_DIR` defaults to `apps/desktop/dist`); the static directory is read at boot, so serving a different front end takes a restart.
+This app is served at the root path (`SCIENCE_AGENT_WEB_DIR` defaults to `apps/desktop/dist`); the static directory is read at boot.
 
 Tests cover the transport (bearer header, 401 classification, SSE framing including comment frames and split chunks), the reducer (thinking and body folding, snapshot-versus-delta, truncated snapshots, terminal close, counters, permission requests and their resolution, tool traces, and the run times the fold's elapsed line is measured from — recorded once and never moved by a later snapshot), the replay layer (folding a log into a closed state, the three anchors a reconstruction can land on, and which runs are worth holding at all — an empty log is not, and a run that failed before answering keeps its status line without hiding the stored message), the transcript merge itself (a replayed run replacing its own answer in place, a run with no replay keeping its persisted answer, a run with no answer following the message that started it, a replayed run's unanswered authorization rendering disabled, the streaming run staying last, a message just sent showing its own text at once while the run's placeholder waits its beat, and a wake notice drawing no card while the run it started keeps its place), the fold (its line saying 正在思考 while the run works and 用时 … once it stops, a ring turning on that line only while the model is actually working and never while it is queued or over, falling back to a status word with no measured span, the thinking and the tool calls going inside it, and an unanswered authorization or a running tool call's sentence staying outside it), the tool card's two pure layers (the primary field picked by name rather than position, a single argument shown as its bare value, a labeled result split into sections with the leading text kept as a residual, the residual labelled Error when the call failed, and runner placeholders dropped rather than shown as data), the workspace tree (a node per segment, no directory repeated under one parent, directories before files in name order, a directory's count recursed to the bottom, and empty segments and doubled slashes dropped), the panel's width arithmetic (drag direction, both bounds, a window too narrow for both columns, and the ceiling that leaves the transcript its minimum), the reading position's content anchor (the element chosen is the one that starts closest above the document's top edge, there is no anchor while nothing has scrolled past that edge, restoring scrolls by the distance the element moved, and an element that left the document does not scroll), full screen's stylesheet against its constants (the inset is the rail, the gutter and the task column, the width plus the negative margin always equals the place the panel takes in the layout, and the layer sits above the rail and below every dialog), the tab placement rule, the startup decisions (empty catalog, an existing default is not rewritten, a default naming a deleted profile is replaced), the sidebar's recency order, which Session a launch resumes (the most recently used one, and nothing over a Session already open), structure detection (the precedence of extension, media type and sniffing, and the two `.cif` parsers), the settings surface as it is offered now — five pages under three groups, with 通用 carrying the language select and nothing else, the allowlist box read as entries (newlines and commas both separate them, blank lines dropped), vocabulary the network and remote pages no longer own (the private-network switch and the egress route, the Runner's 测试连接), an add-model form with no sentence under any field and three buttons in order (测试, 保存, 取消 — the last one absent when the caller has its own way back), and a composer row that is a model pill and a paperclip with no 会话配置 between them — the execution machines' value conversions (both host-key failures, destinations, reachability, usability, the local machine left out of the cards, the allowlist and toggling it) and their resources (a reading the machine did not report stated as unknown, the disk warning at a fixed free-space floor, NPU cards that cannot be added but can be removed), the language store (Chinese unless chosen otherwise, a switch reaching every top-level section of `TEXT` including its functions, subscribers firing once per real change and not at all on a no-op, and 通用 offering both languages with the one in force selected), and the composer's model pill and paperclip.
 
@@ -271,7 +270,6 @@ A stream that ends in an error is recorded as `failed`, and the conversation is 
 
 ## 7. Conversational configuration cards
 
-`apps/web` and `apps/desktop` share the form, credential-draft, preview and confirmation
 logic in `packages/configuration-ui`. Hosts supply locale, API error identity, terminal
 record presentation and API actions. The desktop `app/use-configuration-requests.ts`
 loads and polls the current session, merges monotonic versions and rejects late responses
@@ -285,10 +283,9 @@ once at their persisted notice. Archived/evidence-only sessions and failed refre
 The shared renderer includes frontend compatibility for Memory, MCP, model/provider,
 security-policy and proxy modules. This does not register backend capabilities or imply
 that those modules are deployed. Corresponding backend adapters and endpoints are still
-required. When merging branches that edit the old Web card paths, retain their changes
-in the shared package instead of reintroducing two implementations.
+required.
 
-Both hosts send independent security-policy acknowledgments to
+The desktop client sends independent security-policy acknowledgments to
 `POST /api/sessions/:sessionId/configuration-requests/:requestId/security-consent`,
 with the displayed revision, target digest and explicit acknowledgment. Security-policy
 capabilities from [#758](https://github.com/openJiuwen-ai/sciencediscovery/pull/758) and
@@ -299,43 +296,28 @@ card requires it and the user explicitly acknowledges and confirms. If that card
 is unavailable, the request fails closed; endpoint consent and ordinary Apply cannot
 substitute for security consent.
 
-`test/journey-desktop-configuration.spec.ts` drives the actual public API and desktop entry
-through timeout preview, save, reload and refusal in both languages and a narrow window.
-It makes no live model or external-service calls. Missing browser/runtime prerequisites
-are a coverage gap, never a pass; component tests do not replace rendered screenshot review.
+`apps/desktop/e2e/settings.spec.ts` drives the Desktop client through model and
+language settings, including persistence across reloads. It uses the isolated
+Desktop fixture and makes no live model or external-service calls.
 
-The pinned Playwright environment discovers both language cases automatically through
-`test/helpers/e2e.ts`, `@mocked` and `category:e2e`; no per-file package-script entry is
-needed. Its `status:reviewed`, `model:mock` and `isolation:global` tags include both
-language cases in the default `pnpm ci:e2e` / PR plan, in the serialized `standard-config`
-shard. It owns its temporary records and restores the timeout settings it changes.
-Use `pnpm test:list --slice e2e` to inspect the shared plan without executing it;
-listing tests does not verify the browser journey.
+The pinned Playwright environment runs Desktop specs through `.ci/run-desktop-e2e.mjs`.
+Use `pnpm ci:e2e` for the mocked suite, or pass `ui-st` to exercise the continuous
+UI-ST subset. Collection and execution both produce a Desktop plan and report that
+are reconciled by the CI gate.
 
 From the repository root, prepare the pinned environment once, then list this file:
 
 ```bash
 node test/sync-e2e.mjs --write
 npm --prefix .e2e ci
+node test/sync-e2e.mjs --link
 .e2e/node_modules/.bin/playwright install chromium
-npm --prefix .e2e run test:list -- journey-desktop-configuration.spec.ts
+.e2e/node_modules/.bin/playwright test --config apps/desktop/e2e/playwright.config.ts --list apps/desktop/e2e/settings.spec.ts
 ```
 
-To execute it, first start an isolated stack from the same committed revision
-using the [E2E isolation instructions](../../../.agents/skills/e2e-testing/SKILL.md#isolated-stack-per-run).
-Set `E2E_BASE_URL` to that stack's API URL and `E2E_API_TOKEN` to its generated token;
-never point this test at a personal instance. The spec starts and stops its own desktop
-Vite entry on port 4178, so keep that port free. Then run from the repository root:
-
-```bash
-npm --prefix .e2e run test:mocked -- journey-desktop-configuration.spec.ts
-```
-
-The journey reporter saves step screenshots and `report.md` / `report.html` under
-`.e2e/journey-reports/` (or `E2E_JOURNEY_REPORTS` when set).
+To execute the full mocked Desktop suite, run `pnpm ci:e2e`.
 
 ## Related documentation
 
-- [Web frontend](web-frontend.md) — the older browser UI, served only with `SCIENCE_AGENT_WEB_DIR=apps/web/dist`
 - [Control plane](control-plane.md) — the routes and their contract
 - [Configuration reference](../reference/configuration.md) — `SCIENCE_AGENT_WEB_DIR` and `SCIENCE_AGENT_AUTH_TOKEN`

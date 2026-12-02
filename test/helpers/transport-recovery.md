@@ -33,4 +33,4 @@ Exhausted reads still produce unknown citations with the original denominator.
 
 Focused tests: `jiuwenswarm-agent.test.ts` (approval cases), adapter
 `test_agent_runs.py` (approval cases), `run-poll-recovery.unit.ts` (read-error
-classification), and `journey-deliver-result.spec.ts` (Playwright polling retry).
+classification), and `apps/desktop/e2e/conversation.spec.ts` (Playwright polling retry).

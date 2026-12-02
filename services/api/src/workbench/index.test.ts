@@ -296,7 +296,7 @@ test("an empty query and an exact Session-id lookup read no transcripts", async 
 
   const byId = await searchWorkbench(store, "session-1");
   assert.deepEqual(byId.results.map((result) => result.id), ["session:session-1"]);
-  assert.deepEqual(reads, [], "the web client's Session-id lookup is not a content search");
+  assert.deepEqual(reads, [], "the Desktop client's Session-id lookup is not a content search");
 
   const content = await searchWorkbench(store, "body phrase");
   assert.deepEqual(content.results.map((result) => result.id), ["session:session-0", "session:session-1"]);

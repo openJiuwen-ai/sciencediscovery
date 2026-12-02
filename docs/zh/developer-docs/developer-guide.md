@@ -75,9 +75,9 @@
 
 `scripts/check-architecture.mjs` 会强制部分边界。
 
-### 2.5 Web 不是业务权威
+### 2.5 Desktop 消费 API 状态
 
-`apps/web` 消费 API 状态并呈现 UI。不要通过前端本地状态定义后端业务事实。
+`apps/desktop` 消费 API 状态并呈现 UI。不要通过前端本地状态定义后端业务事实。
 
 ## 3. 修改代码时先回答这些问题
 

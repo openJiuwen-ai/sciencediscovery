@@ -2,95 +2,30 @@ name: Full Hyperbot E2E
 
 on:
   workflow_dispatch:
+    inputs:
+      biomni-cases:
+        description: "Optional comma-separated Biomni case IDs (for example da-11-1,da-3-5)"
+        required: false
+        type: string
+      research-cases:
+        description: "Optional comma-separated real case IDs or long-running (20 retained Desktop cases)"
+        required: false
+        type: string
 
 permissions:
   contents: read
 
 jobs:
-  e2e:
-    name: ${{ matrix.os }} full mocked journeys
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 180
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    env:
-      CI_RESULTS_DIR: ${{ github.workspace }}/.ci-results-full-e2e
-      CI_RUNTIME_DIR: ${{ github.workspace }}/.ci-runtime-full-e2e
-      CI_E2E_BACKEND: hyperbot
-      SCIENCE_AGENT_PYPI_INDEX: https://pypi.org/simple
-      CI_E2E_GREP_INVERT: ${{ matrix.os == 'macos-latest' && '@sandbox:bubblewrap' || '' }}
-      E2E_COMMIT_SHA: ${{ github.sha }}
-      SCIENCE_E2E_HYPERBOT_HOME: ${{ github.workspace }}/.ci-runtime-full-e2e/hyperbot-home
-      SCIENCE_E2E_HYPERBOT_PYTHON: ${{ github.workspace }}/.ci-runtime-full-e2e/hyperbot-home/.venv/bin/python
-
-    steps:
-      - name: Check out ScienceDiscovery
-        uses: actions/checkout@v4
-
-      - name: Set up pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 11.1.2
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24.22.3
-          cache: pnpm
-
-      - name: Resolve the official Hyperbot pin
-        id: hyperbot-pin
-        run: revision=$(node .ci/hyperbot-revision.mjs) && echo "revision=$revision" >> "$GITHUB_OUTPUT"
-
-      - name: Check out pinned Hyperbot backend
-        uses: actions/checkout@v4
-        with:
-          repository: ThinkFlowLab/hyperbot
-          ref: ${{ steps.hyperbot-pin.outputs.revision }}
-          path: hyperbot
-
-      - name: Set up uv and Python
-        uses: astral-sh/setup-uv@v6
-        with:
-          enable-cache: true
-          python-version: "3.12"
-
-      - name: Provision Linux sandbox
-        if: runner.os == 'Linux'
-        run: |
-          if ! bwrap --unshare-user --ro-bind / / --dev /dev true 2>/dev/null; then
-            sudo apt-get update
-            sudo apt-get install --yes --no-install-recommends bubblewrap
-            sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0 || true
-          fi
-          bwrap --ro-bind / / --dev /dev true
-
-      - name: Build Hyperbot Worker and server
-        run: bash .ci/provision-hyperbot-e2e.sh
-
-      - name: Run every mocked Playwright journey on this platform
-        run: bash .ci/run-e2e.sh mocked
-
-      - name: Upload full E2E evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: full-hyperbot-e2e-${{ matrix.os }}
-          path: .ci-results-full-e2e
-          include-hidden-files: true
-          if-no-files-found: warn
-          retention-days: 14
-          overwrite: true
-
   real-plan:
     name: Freeze full real-model E2E plan
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    environment: nightly-research
     env:
       CI_PROFILE: release
       CI_E2E_BACKEND: hyperbot
+      CI_BIOMNI_CASE_FILTER: ${{ inputs.biomni-cases }}
+      CI_REAL_CASE_FILTER: ${{ inputs.research-cases }}
       E2E_LLM_MODEL: ${{ vars.E2E_LLM_MODEL }}
       E2E_JUDGE_MODEL: ${{ vars.E2E_JUDGE_MODEL }}
       E2E_LLM_BASE_URL: ${{ vars.E2E_LLM_BASE_URL }}
@@ -98,6 +33,7 @@ jobs:
       E2E_JUDGE_BASE_URL: ${{ vars.E2E_JUDGE_BASE_URL }}
       E2E_JUDGE_TOKEN: ${{ secrets.E2E_JUDGE_TOKEN }}
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      JINA_API_KEY: ${{ secrets.JINA_API_KEY }}
     outputs:
       matrix: ${{ steps.matrix.outputs.matrix }}
     steps:
@@ -106,7 +42,7 @@ jobs:
       - name: Verify real-model credentials
         run: |
           missing=()
-          for name in E2E_LLM_BASE_URL E2E_LLM_MODEL E2E_LLM_TOKEN E2E_JUDGE_BASE_URL E2E_JUDGE_MODEL E2E_JUDGE_TOKEN HF_TOKEN; do
+          for name in E2E_LLM_BASE_URL E2E_LLM_MODEL E2E_LLM_TOKEN E2E_JUDGE_BASE_URL E2E_JUDGE_MODEL E2E_JUDGE_TOKEN HF_TOKEN JINA_API_KEY; do
             [[ -n "${!name:-}" ]] || missing+=("$name")
           done
           if ((${#missing[@]})); then
@@ -125,10 +61,12 @@ jobs:
       - name: Install catalog dependencies
         run: |
           pnpm install --frozen-lockfile
+          pnpm --filter @sciencediscovery/schema... build
           node test/sync-e2e.mjs --write
           npm ci --prefix .e2e
+          node test/sync-e2e.mjs --link
       - name: Freeze every L5 real E2E identity
-        run: node test/support/tagged/shared.mjs list --profile "$CI_PROFILE" --slice e2e-real --output .ci-real-plan
+        run: node .ci/run-real-e2e.mjs plan .ci-real-plan
       - name: Build isolated worker matrix
         id: matrix
         run: node .ci/real-matrix.mjs .ci-real-plan/plan.json
@@ -148,6 +86,7 @@ jobs:
     if: needs.real-plan.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: ${{ matrix.timeout }}
+    environment: nightly-research
     strategy:
       fail-fast: false
       max-parallel: 4
@@ -156,12 +95,13 @@ jobs:
       CI_PROFILE: release
       CI_E2E_BACKEND: hyperbot
       CI_REAL_SHARD: ${{ matrix.shard }}
+      CI_BIOMNI_CASE_ID: ${{ matrix.biomni_case }}
       SCIENCE_AGENT_PYPI_INDEX: https://pypi.org/simple
       CI_ALLOW_REAL: "1"
-      CI_RESULTS_DIR: ${{ github.workspace }}/.ci-results-full-real-e2e
+      CI_RESULTS_DIR: ${{ github.workspace }}/.ci-results
       CI_RUNTIME_DIR: ${{ github.workspace }}/.ci-runtime-full-real-e2e/${{ matrix.shard }}
       E2E_COMMIT_SHA: ${{ github.sha }}
-      SCIENCE_AGENT_INVALID_TOOL_ARGUMENTS_FILE: ${{ github.workspace }}/.ci-results-full-real-e2e/model-invalid-arguments.jsonl
+      SCIENCE_AGENT_INVALID_TOOL_ARGUMENTS_FILE: ${{ github.workspace }}/.ci-results/model-invalid-arguments.jsonl
       SCIENCE_AGENT_GATEWAY_IDLE_TIMEOUT_MS: "900000"
       SCIENCE_AGENT_MAX_WORKSPACE_BYTES: ${{ matrix.biomni_case != '' && '42949672960' || '' }}
       E2E_LLM_BASE_URL: ${{ vars.E2E_LLM_BASE_URL }}
@@ -170,10 +110,13 @@ jobs:
       E2E_LLM_API_VARIANT: ${{ vars.E2E_LLM_API_VARIANT || 'deepseek' }}
       E2E_LLM_THINKING_MODE: ${{ matrix.biomni_case != '' && 'enabled' || vars.E2E_LLM_THINKING_MODE || 'enabled' }}
       E2E_LLM_THINKING_EFFORT: ${{ matrix.biomni_case != '' && 'low' || vars.E2E_LLM_THINKING_EFFORT || 'low' }}
+      BIOMNI_JUDGE_THINKING_MODE: ${{ matrix.biomni_case != '' && 'enabled' || vars.BIOMNI_JUDGE_THINKING_MODE || 'enabled' }}
+      BIOMNI_JUDGE_THINKING_EFFORT: ${{ matrix.biomni_case != '' && 'low' || vars.BIOMNI_JUDGE_THINKING_EFFORT || 'low' }}
       E2E_JUDGE_BASE_URL: ${{ vars.E2E_JUDGE_BASE_URL }}
       E2E_JUDGE_MODEL: ${{ vars.E2E_JUDGE_MODEL }}
       E2E_JUDGE_TOKEN: ${{ secrets.E2E_JUDGE_TOKEN }}
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      JINA_API_KEY: ${{ secrets.JINA_API_KEY }}
       DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
       E2E_DRB_EVALUATION: full
       E2E_BIOMNI_EVALUATION: rubric
@@ -207,6 +150,11 @@ jobs:
         with:
           node-version: 24.22.3
           cache: pnpm
+      - name: Download frozen real E2E plan
+        uses: actions/download-artifact@v4
+        with:
+          name: full-hyperbot-real-e2e-plan
+          path: .ci-real-plan
       - name: Resolve the official Hyperbot pin
         id: hyperbot-pin
         run: revision=$(node .ci/hyperbot-revision.mjs) && echo "revision=$revision" >> "$GITHUB_OUTPUT"
@@ -235,17 +183,39 @@ jobs:
           bwrap --ro-bind / / --dev /dev true
       - name: Build Hyperbot Worker and server
         run: bash .ci/provision-hyperbot-e2e.sh
+      - name: Install Desktop E2E dependencies
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+          node test/sync-e2e.mjs --write
+          npm ci --prefix .e2e
+          node test/sync-e2e.mjs --link
+      - name: Install Chromium
+        run: .e2e/node_modules/.bin/playwright install --with-deps chromium
       - name: Run full real E2E shard on Hyperbot
         # observe-real-shard.sh writes host journal events and resource samples
         # to the step log, which is all a shard leaves behind when GitHub stops
         # its runner before the evidence upload steps can run.
-        run: bash .ci/observe-real-shard.sh -- pnpm ci:e2e:real -- --profile "$CI_PROFILE" --shard "$CI_REAL_SHARD"
+        run: bash .ci/observe-real-shard.sh -- node .ci/run-real-e2e.mjs run .ci-real-plan/plan.json
+      - name: Stage real E2E scores
+        if: always()
+        run: node .ci/prepare-real-e2e-results.mjs
+      - name: Upload reconciler inputs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: real-e2e-results-${{ matrix.shard }}
+          path: .tmp/real-e2e-results
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 14
+          overwrite: true
       - name: Upload full real-model E2E evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: full-hyperbot-real-e2e-shard-${{ matrix.shard }}
-          path: .ci-results-full-real-e2e
+          path: .ci-results
           include-hidden-files: true
           if-no-files-found: warn
           retention-days: 14
@@ -271,7 +241,7 @@ jobs:
       - name: Download real-model evidence
         uses: actions/download-artifact@v4
         with:
-          pattern: full-hyperbot-real-e2e-shard-*
+          pattern: real-e2e-results-*
           path: .ci-real-results
       - name: Require exact plan completion
         run: node .ci/real-report.mjs .ci-real-plan/plan.json .ci-real-results

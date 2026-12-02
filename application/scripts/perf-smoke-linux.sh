@@ -172,7 +172,7 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
     cat "$SERVE_LOG" >&2 || true
     exit 6
   fi
-  if grep -q 'ScienceDiscovery Web UI is available at' "$SERVE_LOG" 2>/dev/null; then
+  if grep -q 'ScienceDiscovery Desktop client is available at' "$SERVE_LOG" 2>/dev/null; then
     if curl -sS --max-time 2 -o /dev/null "$API_ORIGIN/health" 2>/dev/null; then
       ready=1
       break

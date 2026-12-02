@@ -6,7 +6,7 @@
 //
 // The main process loads the UI as http://127.0.0.1:4310/#token=<token>. This
 // script moves it into localStorage under the web app's own TOKEN_STORAGE_KEY
-// ("sciencediscovery-token", apps/web/src/browser-storage.ts) so every API call
+// ("sciencediscovery-token", the desktop storage module) so every API call
 // carries it as Bearer, then strips the fragment exactly like the app's loader.
 //
 // It also exposes window.sdShell for the shell's own pages:

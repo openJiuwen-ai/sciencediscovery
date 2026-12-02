@@ -15,8 +15,8 @@
 /**
  * A standalone browser entry for `apps/desktop`.
  *
- * The repository-wide `.e2e` config drives `apps/web` against a real backend.
- * It cannot be reused here: a desktop journey has to start with no token, no
+ * The repository-wide browser harness is not reused here. A desktop journey
+ * has to start with no token, no
  * project and no model, and those are exactly the states a shared stack
  * fixture has already left behind. This config serves the desktop Vite app on
  * its own port and answers `/api/**` from `fixtures.ts`, so each spec owns a

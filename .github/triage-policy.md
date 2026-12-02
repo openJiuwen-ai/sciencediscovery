@@ -84,7 +84,7 @@ Assign 1 (at most 2 for true cross-cutting issues) based on where the failing be
 | Label | Primary Repository Paths |
 | --- | --- |
 | `area:desktop` | `apps/desktop`, `application` (Electron shell & desktop workbench) |
-| `area:web` | `apps/web` (legacy web UI) |
+| `area:web` | Historical standalone Web UI issues. Use `area:desktop` for the Desktop workbench, including HTTP access. |
 | `area:api` | `services/api`, `services/gateway`, `services/launcher` |
 | `area:runner` | `services/runner`, `packages/runtime-core`, `packages/executor`, `packages/sandbox-capability`, `packages/scheduler` |
 | `area:adapter-jw` | `services/adapter`, `jiuwen_swarm`, `packages/execution-router` |

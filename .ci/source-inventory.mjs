@@ -21,7 +21,7 @@ async function walk(dir) {
 }
 
 function classify(source) {
-  if (/^services\/api\/src\/http\//u.test(source) || /^apps\/(?:web|desktop)\/src\/(?:views\/|components\/)/u.test(source)) return "P1";
+  if (/^services\/api\/src\/http\//u.test(source) || /^apps\/desktop\/src\/(?:views\/|components\/)/u.test(source)) return "P1";
   if (/^services\/runner\/src\//u.test(source) || /^packages\/(?:execution-router|mcp|data-source|operational-logging|specialist|skill|memory|provenance|artifact-manager|governance)\/src\//u.test(source)) return "P1";
   return "P2";
 }

@@ -15,7 +15,7 @@
 import { redactLogText } from "./redaction.js";
 
 // ---------------------------------------------------------------------------
-// Constants shared by the client (apps/web, apps/desktop) and the Worker. The
+// Constants shared by the desktop client and the Worker. The
 // endpoint is fixed for now (see the scheme: <worker>.<workers.dev subdomain>)
 // but is kept as a single constant so a future domain/ICP move touches one place.
 // ---------------------------------------------------------------------------

@@ -14,7 +14,7 @@
 
 import type { ApiErrorBody } from "./types.js";
 
-/** Field names deliberately match `apps/web/src/api/auth.ts` so that lifting
+/** Field names deliberately match the shared API authentication client so that lifting
  *  this client into a shared package later is a move, not a rewrite. */
 export class ApiRequestError extends Error {
   constructor(
@@ -89,7 +89,7 @@ export class ApiClient {
     // A `FormData` body carries its own content type, boundary included, and
     // only the browser can produce that boundary — naming the type here would
     // send `multipart/form-data` with no boundary and the server would read the
-    // upload as an empty part list. Same rule as `apps/web/src/api/auth.ts`.
+    // upload as an empty part list. Same rule as the shared API authentication client.
     const isForm = init.body instanceof FormData;
     return {
       ...init,

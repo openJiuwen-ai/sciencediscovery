@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Client-side feedback plumbing shared by apps/web and apps/desktop. The two
+// Client-side feedback plumbing shared by the desktop client and the Worker. The
 // front ends differ only in the storage-key prefix and their translations, so
 // the store, the imperative open hook and the HTTP call live here once; the app
 // modules stay thin re-exports and keep their existing import paths.

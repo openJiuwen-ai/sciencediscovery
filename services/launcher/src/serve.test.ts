@@ -32,7 +32,7 @@ const manifest: PayloadManifest = {
     apiEntry: "app/services/api/dist/server.js",
     root: "app",
     runnerEntry: "app/services/runner/dist/server.js",
-    webDir: "app/apps/web/dist",
+    webDir: "app/apps/desktop/dist",
   },
   architecture: "x86_64",
   formatVersion: 1,
@@ -123,7 +123,7 @@ describe("serve topology", () => {
     // health endpoint nothing serves.
     assert.deepEqual(services.map((service) => service.name), [
       "sandbox runner",
-      "control API and Web UI",
+      "control API and Desktop client",
     ]);
     assert.deepEqual(services.map((service) => service.healthUrl), [
       "http://127.0.0.1:4311/health",
@@ -319,7 +319,7 @@ describe("jiuwenswarm mode", () => {
     context.settings.executor = "jiuwenswarm";
     assert.deepEqual(planServices(context).map((service) => service.name), [
       "sandbox runner",
-      "control API and Web UI",
+      "control API and Desktop client",
     ]);
   });
 
@@ -418,7 +418,7 @@ http.createServer((req,res)=>{res.setHeader('content-type','application/json');r
         if (mode === "abort-startup") process.emit("SIGTERM", "SIGTERM");
         throw new Error("fixture startup interruption");
       }
-      if (message.includes("ScienceDiscovery Web UI is available at")) ready!();
+      if (message.includes("ScienceDiscovery Desktop client is available at")) ready!();
     });
     if (mode === "abort-startup" || mode === "fail-startup") {
       if (mode === "abort-startup") assert.equal((await running).exitCode, 0);

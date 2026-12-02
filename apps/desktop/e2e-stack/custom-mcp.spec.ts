@@ -201,7 +201,7 @@ test("imports, edits, calls and deletes a custom MCP server in desktop settings"
       await api(page, `/api/sessions/${triedSession.id}`, { method: "PATCH", data: { approvalMode: "always_allow" } });
       triedSession = await api<RealSession>(page, `/api/sessions/${triedSession.id}`, { method: "PATCH", data: { title: `${name} Try` } });
       const tried = { ...active, session: triedSession, project: { ...active.project, id: triedSession.projectId } };
-      await openSession(page, tried);
+      await openSession(page, tried, { inbox: true });
       const run = await sendMessage(page, triedSession.id, `请使用 ${name} 的 echo 工具，把 ${marker} 转为大写并返回结果。`);
       const terminal = await waitForRun(page, triedSession.id, run.id, 60_000);
       expect(terminal.status).toBe("completed");
@@ -215,7 +215,7 @@ test("imports, edits, calls and deletes a custom MCP server in desktop settings"
       expect(stub.calls.flatMap((call) => call.toolResults ?? []).join("\n")).toContain(expected);
       const answer = page.locator(".message.assistant").filter({ hasText: expected });
       await expect(answer).toBeVisible();
-      await openSession(page, tried);
+      await openSession(page, tried, { inbox: true });
       await expect(answer).toBeVisible();
       journey.note(`Server: ${serverId}; run: ${run.id}; invocation: ${invocation?.id}; Echo result: ${expected}.`);
     });

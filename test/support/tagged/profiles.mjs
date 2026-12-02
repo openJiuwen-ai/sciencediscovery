@@ -22,9 +22,10 @@
  * Each test declares its first tier. Higher profiles include every lower row.
  * Category, cost and execution backend are separate concerns.
  */
-const hermetic = { category: ['ut', 'st', 'e2e'], os: 'linux', arch: ['amd64', 'arm64'], npu: 'none', model: ['none', 'mock'], judge: 'none', status: 'reviewed' };
+const hermetic = { category: ['ut', 'st'], os: 'linux', arch: ['amd64', 'arm64'], npu: 'none', model: ['none', 'mock'], judge: 'none', status: 'reviewed' };
 const L1 = [{ ...hermetic, tier: 'l1' }];
 const L2 = [...L1, { ...hermetic, tier: 'l2' }];
+// The separate Desktop real planner uses these same profile rules.
 const real = { category: 'e2e', os: 'linux', arch: ['amd64', 'arm64'], npu: 'none', model: 'real', judge: ['none', 'llm'], status: ['reviewed', 'external'] };
 const L3 = [...L2, { ...real, tier: 'l3', judge: 'none' }];
 const L4 = [...L3, { ...real, tier: 'l4' }];
@@ -74,7 +75,7 @@ export const shared = profiles.pr;
 
 /**
  * The slices CI schedules as separate jobs. `category` is single-valued and
- * required, so `ut`, `st` and `e2e` partition the shared plan: their union is
+ * required, so `ut` and `st` partition the shared plan: their union is
  * `pnpm test:shared` exactly, with nothing selected twice and nothing dropped.
  */
 export const slices = Object.freeze({
@@ -82,8 +83,6 @@ export const slices = Object.freeze({
   l1: 'tier:l1',
   ut: 'category:ut and not tier:l1',
   st: 'category:st and not tier:l1',
-  e2e: 'category:e2e and not model:real and not tier:l1',
-  'e2e-real': 'category:e2e and model:real',
 });
 
 /**
@@ -97,7 +96,6 @@ export const nodeSources = Object.freeze([
   '.ci/*.test.mjs',
   'application/test/*.st.test.ts',
   'apps/desktop/tests/**/*.test.*',
-  'apps/web/tests/**/*.test.*',
   'config/test/*.test.mjs',
   'packages/*/src/**/*.test.ts',
   'scripts/*.test.mjs',

@@ -98,9 +98,13 @@ test("R2-PKG-003 independent real Workers share durable duplicate and quota rese
     await runtime.ready;
     return runtime;
   }
-  const send = async (worker: string, report: ReturnType<typeof submission>) => {
+  const send = async (worker: string, report?: ReturnType<typeof submission>) => {
     const selected = await runtime!.getWorker(worker) as unknown as { fetch(input: string, init: RequestInit): Promise<Response> };
-    return selected.fetch("https://feedback.owned/api/feedback", { method: "POST", headers: { "content-type": "application/json", "CF-Connecting-IP": "192.0.2.73" }, body: JSON.stringify(report) });
+    return selected.fetch("https://feedback.owned/api/feedback", {
+      method: "POST",
+      headers: { "content-type": "application/json", "CF-Connecting-IP": "192.0.2.73" },
+      ...(report === undefined ? {} : { body: JSON.stringify(report) }),
+    });
   };
   const problems: string[] = [];
   const day = new Date().toISOString().slice(0, 10), quotaKey = `quota:issues:${day}`;
@@ -219,11 +223,19 @@ test("R2-PKG-003 independent real Workers share durable duplicate and quota rese
 
   await runtime!.dispose(); const beforeControls = observed.length;
   const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+  // Both guards run before body parsing. A bodyless POST lets Miniflare
+  // return the rejection without cancelling an in-progress upload.
   await start("cutover", "1", { FEEDBACK_LEGACY_DRAINED_BEFORE: tomorrow });
-  assert.equal((await send("public-a", submission("No new writes while the legacy writer has not drained"))).status, 503);
+  const cutover = await send("public-a");
+  assert.equal(cutover.status, 503);
+  assert.equal(cutover.headers.get("Retry-After"), "3600");
+  assert.deepEqual(await cutover.json(), { error: "unavailable" });
   assert.equal(observed.length, beforeControls, "cutover rejects the write before reaching the upstream service");
   await runtime!.dispose(); await start("missing-binding", "1", {}, false);
-  assert.equal((await send("public-a", submission("A missing coordinator never enables uncoordinated GitHub delivery"))).status, 503);
+  const missingBinding = await send("public-a");
+  assert.equal(missingBinding.status, 503);
+  assert.deepEqual(await missingBinding.json(), { error: "misconfigured" });
+  assert.equal(observed.length, beforeControls, "a missing coordinator never enables uncoordinated GitHub delivery");
   await runtime!.dispose(); await start("legacy-quota", "1");
   const legacy = await runtime!.getKVNamespace("FEEDBACK_KV", "public-a") as unknown as { put(key: string, value: string): Promise<void> };
   await legacy.put(quotaKey, "1");

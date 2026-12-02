@@ -22,16 +22,15 @@ scripts/jiuwenswarm.sh setup                          # once: clone the pinned t
 ./scripts/start-stack.sh --mode local --jiuwenswarm    # starts JiuwenSwarm if needed, then the stack
 ```
 
-See [Local mode](docs/en/getting-started/deployment.md#local-source-mode-linux--macos) for requirements, every environment
-variable, and troubleshooting, and [JiuwenSwarm migration: status and hand-over](docs/en/reference/jiuwenswarm-migration-status.md)
-for what is verified and what is still open.
+See the [launcher CLI reference](docs/en/reference/cli.md) for launch options and
+[JiuwenSwarm migration status](docs/en/reference/jiuwenswarm-migration-status.md) for backend support.
 
 ## Development commands
 
 ```bash
-pnpm test:shared  # the one plan CI runs: freeze it from source tags, then run all of it
+pnpm test:shared  # freeze and run the combined tagged L1, UT, and ST plan
 pnpm test:list    # freeze and print that plan without running a single test body
-pnpm test:run --category e2e --model mock   # any query over the tag dimensions
+pnpm ci:e2e       # Desktop mocked browser suite
 pnpm test:policy  # what each CI profile selects, as the dimensions themselves
 pnpm check        # typecheck, paper tests, build, and package unit tests
 pnpm test         # build + recursive package unit tests
@@ -39,7 +38,7 @@ pnpm smoke        # build + @sciencediscovery/api unit tests only
 pnpm paper:setup  # locked PDF parser venv (project-local; app runtime uses .sciencediscovery-data/envs/paper)
 pnpm paper:test   # PDF extraction tests
 pnpm dev          # API watch (after build; does not start runner/gateway by itself)
-pnpm --filter @sciencediscovery/web dev   # UI hot reload on :5173 (proxies API :4310)
+pnpm --filter @sciencediscovery/desktop dev  # Desktop hot reload on 5174, proxy to 4310
 ```
 
 Test sources are not part of the product build. `tsconfig.base.json` excludes
@@ -71,8 +70,7 @@ compression, history-restart:
 node test/contract/jw-only/live.mjs
 ```
 
-Browser E2E against JiuwenSwarm: `CI_E2E_BACKEND=jiuwenswarm .ci/run-e2e.sh mocked` (JiuwenSwarm must already be
-running).
+Desktop browser E2E: `pnpm ci:e2e` runs the isolated mocked Desktop suite. Credentialed smoke journeys use `CI_ALLOW_REAL=1 pnpm ci:e2e:real`.
 
 ## User-perspective E2E
 
@@ -92,70 +90,27 @@ no affected user-observable product path (such as documentation-only edits)
 may report **E2E: not applicable**, with a reason. “Backend-only / no UI” is
 not such a reason; unavailable prerequisites are BLOCKED, not an exemption.
 
-### Browser journeys (Playwright)
+### Desktop browser journeys (Playwright)
 
-Requires an isolated running stack on `:4410` (or `E2E_BASE_URL`) and its
-generated access token exported as `E2E_API_TOKEN`. That port, and the data
-directory below `.e2e-data/`, are deliberately not the ones an instance you run
-for yourself uses (`:4310`, `.sciencediscovery-data`): a test run gets its own,
-so it can never drive — or be asked to empty — your own instance. Specs live in `test/`; the
-local environment is **`.e2e/`** (fully gitignored: deps, reports,
-screenshots). Committed bootstrap files under `test/` recreate it:
+Desktop browser specs live in `apps/desktop/e2e` and `apps/desktop/e2e-real`.
+
+The mocked suite serves the Vite app with a deterministic per-page API fixture.
+The real suite uses an isolated API and Runner stack. Both suites share the
+pinned Playwright installation in `.e2e`.
 
 ```bash
-# first time (or after cloning)
 node test/sync-e2e.mjs --write
-cd .e2e && npm install # also links test/node_modules → .e2e/node_modules
-./node_modules/.bin/playwright install chromium
-npm test
+npm ci --prefix .e2e
+node test/sync-e2e.mjs --link
+pnpm --filter "@sciencediscovery/desktop^..." build
+node .e2e/node_modules/playwright/cli.js install chromium
+pnpm ci:e2e
 ```
 
-Every npm test/list command first checks that `.e2e` exactly matches the
-committed manifest, lockfile, and config. A stale copy fails with `BLOCKED`
-before Playwright discovery; run `node test/sync-e2e.mjs --write` from the
-repository root and repeat `npm install` in `.e2e`.
-
-Specs are split into tagged Playwright projects. `mocked` contains only
-explicitly tagged journeys driven by local stub models, needs no external
-credentials, and is what `npm test` runs by default. (`E2E_API_TOKEN` still
-authenticates the local stack.) `real` is a small set of natural-language user
-smokes that call live LLMs or external services; the project only exists when
-`E2E_REAL=1` is set. Untagged legacy specs are quarantined in a separate
-explicit opt-in project:
-
-```bash
-cd .e2e
-npm run test:mocked      # stable stubbed group
-npm run test:real        # live group; explicit opt-in with declared credentials
-npm run test:real:list   # safe discovery of the live group; does not run it
-npm run test:mixed       # mocked + live groups; explicit opt-in
-npm run test:list        # default mocked-only discovery check
-npm run check:meta       # validates the per-test E2E-META comment blocks
-```
-
-Every migrated test carries an `E2E-META` comment (purpose, steps, environment,
-mocked/real type, each external capability, credentials, cost/side effects)
-checked by `test/check-e2e-meta.mjs`. New browser E2E files are organized by complete
-user journey, not shell/Python/environment/internal modules, and reuse
-`test/helpers/journeys.ts` for common user actions.
-
-Journey specs (`test/journey-*.spec.ts`) are additionally written as numbered
-**user steps** through the `journey` fixture:
-
-```ts
-await journey.step("打开工作台", "首页显示品牌与上手入口。", async () => { /* act + assert */ });
-```
-
-Each run writes `report.md` and a self-contained `report.html` — scenario goal,
-preconditions, a step table, a per-step screenshot, and that step's key logs —
-into the gitignored `.e2e/journey-reports/<spec>/<test>/`, for passing, failing,
-and blocked runs alike. `check-e2e-meta.mjs` enforces the fixture, the scenario
-declaration, and the absence of ad-hoc `page.screenshot()` in journey specs.
-
-See [.agents/skills/e2e-testing/SKILL.md](.agents/skills/e2e-testing/SKILL.md)
-for the full conventions, including the copyable journey skeleton, the automatic
-HTTP/WebSocket guard, isolation, failure attribution, and
-discovered/executed/skipped reporting.
+Use `node .ci/run-desktop-e2e.mjs ui-st` for continuous Desktop UI-ST.
+After building the full workspace and setting the real-model prerequisites,
+run `CI_ALLOW_REAL=1 pnpm ci:e2e:real`. See [CI browser setup](.ci/README.md#desktop-browser-setup).
+Each mode writes a frozen plan and a JSON report under `.ci-results` by default.
 
 ### API / CLI / local-stack journeys
 
@@ -206,58 +161,32 @@ Integration/E2E tests under `test/` are **not** part of `pnpm check`.
 
 ## CI layers
 
-There is one plan with five cumulative tiers and disjoint job slices. `pnpm test:shared`
-runs the whole plan. L1, UT, ST and mocked E2E together are exactly the default
-local `pr` test plan. GitHub schedules only L1/UT/ST plus Linux binary and Docker builds
-on PRs; mocked and real E2E run in the merge queue and daily/release profiles:
+The shared tagged plan has five cumulative tiers. `pnpm test:shared` runs
+the default L1, UT, and ST selection. Desktop Playwright runs separately.
 
 ```bash
-pnpm test:shared   # all of it, in one process
-
-pnpm ci:l1    # static checks, without stack/build preparation
-pnpm ci:ut    # category:ut excluding the L1 checks
+pnpm ci:l1    # static checks, without stack preparation
+pnpm ci:ut    # category:ut excluding L1
 pnpm ci:st    # category:st
-pnpm ci:e2e   # category:e2e: starts its own isolated stack, runs the browser journeys
+pnpm ci:e2e   # Desktop mocked browser suite
 ```
 
-Which cases a command runs is decided by the tags each test declares in its own
-source, read through the single selector in
-[test/support/tagged/profiles.mjs](test/support/tagged/profiles.mjs). Nothing
-about the machine takes part in that decision: no credential, device, installed
-service or `CI_*` variable can add a case or remove one. A run then has to
-execute every planned case — `selected == 0`, a missing prerequisite, a skip,
-or `executed != planned` all fail it, so a layer cannot go green by running
-less.
+The tagged selector freezes cases from their source declarations and
+[profiles.mjs](test/support/tagged/profiles.mjs) before checking capabilities.
+Each plan must execute all selected cases successfully. A missing required
+capability fails preflight. See [the tagged migration notes](test/support/tagged/MIGRATION.md)
+for external, real-model, NPU, and macOS cases.
 
-Live-model work joins L3/L4/L5; it is excluded from the default PR plan.
-NPU, legacy-quarantine and macOS work stays outside the default plan. It is tagged, collected and deselected, and keeps its own opt-in entry
-points. [test/support/tagged/MIGRATION.md](test/support/tagged/MIGRATION.md) is
-the ledger: what the shared plan covers, what is outside it, and why.
-
-The CI `e2e` layer is the mocked browser subset, not the definition of all
-user-perspective E2E. Record separately executed API/CLI/stack journeys in the
-E2E conclusion with their actual commands; these are not automatically
-discovered by `pnpm ci:e2e`. `ci:st` remains the hermetic adapter smoke layer.
-
-Each writes `run.log` and a machine-readable summary below `CI_RESULTS_DIR`,
-and gives the run a scratch data directory below `CI_RUNTIME_DIR`. Both default
-to paths that exist only inside the `.ci` toolchain image, so outside that image
-point them somewhere writable:
+Set writable result and scratch directories for local layer runs.
 
 ```bash
 CI_RESULTS_DIR=.tmp/ci-results CI_RUNTIME_DIR=.tmp/ci-runtime pnpm ci:st
 ```
 
-Beside that, each slice writes its frozen plan and its accounting to
-`<CI_RESULTS_DIR>/<layer>/tagged/` — `plan.json` (every selected identity, its
-source hash, tags and target, and the profile that selected them), `preflight.json` (what the host was asked for
-and what it had) and `summary.json` (`planned`, `executed`, `passed`, `failed`,
-`skipped`, and each problem by identity). `pnpm test:shared` leaves the same
-files in `.test-runs/<slice>/`. `CI_RESULTS_DIR=.test-runs node
-.ci/tagged-summary.mjs` reads either layout back into one table, and is what
-fails a CI job when a layer ran less than it planned. Read
-`summary.json` rather than an exit code: a layer's own script can return zero
-and still have executed fewer cases than it froze.
+Tagged outputs include `plan.json`, `preflight.json`, and `summary.json` under
+`<CI_RESULTS_DIR>/<layer>/tagged/` or `.test-runs/<slice>/` for raw local runs.
+Desktop writes its own plan, Playwright report, and summary. Record API and
+CLI journeys with their actual commands.
 
 Coverage comes from the same run, never from a second one. `--coverage` makes a
 layer record it while it executes the plan — `pnpm ci:ut -- --coverage` writes
@@ -267,10 +196,11 @@ into `coverage/` without running anything. CI's Coverage job does exactly that
 with the UT and ST jobs' uploads; see
 [.ci/README.md](.ci/README.md#coverage-reporting).
 
-Live and hardware layers (`ci:st:real`, `ci:e2e:real`, `ci:st:npu`) fail
+Live and hardware layers (`ci:st:real`, `ci:st:npu) fail
+
 closed behind their `CI_ALLOW_*` variables and are never part of a default
 command. See [.ci/README.md](.ci/README.md) for the toolchain
-image, the per-layer Docker commands, and the tag catalog used to select cases
+image, the Docker invocation, and the tag catalog used to select cases
 (`pnpm ci:tags`, `pnpm ci:list`, `pnpm ci:run`).
 
 ### The sandbox capability
@@ -320,64 +250,35 @@ mirror: nothing runs there.
 | Tier / profile | Trigger and added coverage |
 | --- | --- |
 | L1 | Every PR, including drafts, on open, update, reopen and ready for review: light static/catalog/document checks |
-| L2 / `pr` | Non-draft PR opened, updated, reopened or marked ready for review, after L1: hermetic UT/ST and Linux binary/Docker distribution gates; no E2E |
-| L3 / `merge` | Reviewed PR enters merge queue: rerun L1/UT/ST on group SHA, mocked E2E and basic real APIs; Linux binary, Windows desktop, macOS desktop and Docker jobs are skipped |
-| L4 / `daily` | Nightly at 00:00 UTC+8 or manual **Nightly** dispatch: L3 plus Linux external ST, Linux binary, Windows desktop installer, macOS ARM64 DMG/ZIP (signed and notarized on the scheduled night; ad-hoc unless the dispatch sets `sign-macos`) and Docker distribution gates and all ten previously eligible nightly cases (17 real cases total) |
-| L5 / `release` | Version tag push or manual **Release** dispatch. Runs L4 gates plus the active public BiomniBench-DA cases, with no historical baseline gate. The macOS DMG is signed when a dispatch sets `sign-macos`, and the version is mirrored to GitCode when it sets `push-to-gitcode`; a tag push does neither by itself |
-| `package` | Manual Package workflow: L1 and builds for `linux-windows`, `macos`, or `all`; the `package-gate` check covers the selected builds |
+| L2 / `pr` | Non-draft PR opened, updated, reopened or marked ready for review, after L1: hermetic UT/ST and Linux binary/Docker distribution gates and Desktop checks selected by changed paths |
+| L3 / `merge` | Reviewed PR enters merge queue: rerun L1/UT/ST on group SHA, Desktop browser checks, the basic real shard, and isolated Desktop smoke |
+| L4 / `daily` | Nightly at 00:00 UTC+8 or manual **Nightly** dispatch: L3 plus Linux external ST, Linux binary, Windows desktop installer, macOS ARM64 DMG/ZIP, Docker distribution gates, and the full scheduled real plan. Scheduled runs sign and notarize macOS artifacts. Manual runs opt in with `sign-macos` |
+| L5 / `release` | Version tag push or manual **Release** dispatch. Runs L4 gates plus the active public BiomniBench-DA cases, with no historical baseline gate |
+| `package` | Manual Package workflow: L1 and builds for `linux-windows`, `macos`, `macos-signed`, or `all`; the `package-gate` check covers the selected builds |
 
 `nightly.yml`, `release.yml`, and `package.yml` reuse `ci.yml`. Nightly and Release
 also require the three groups in `external-st.yml`. The stable required
-check for PRs and merge groups is `merge-gate`. All three mirror their packaged
-binaries to gitcode.com through `publish-gitcode.yml`, but only two of them write
-the daily table: a Package dispatch does it when it names `gitcode-tag: daily`, a
-scheduled Nightly always does it, and a Nightly dispatch does it when
-`push-to-gitcode` is set — in every case only after the gate and the external
-ST both passed. Both can write one date's release and an upload replaces a
-same-name asset, so the release of a date holds whichever of the two published
-last: both write the plain `ScienceDiscovery-<date>-<platform>` names and no
-caller prefixes them. That is deliberate — the nightly is the daily build nobody
-had to ask for, and a Package dispatch is the hand-run that puts a fixed build in
-place of a night's bad one.
-
-Release is the third caller and never touches that table. A **Release** dispatch
-with `push-to-gitcode` set, and every version tag push, publish the version the
-gate built into a release tagged with that version, named
-`v<version> Release Note`, with assets named
-`ScienceDiscovery-<version>-<platform>`; the uploader proves every artifact
-records that one version before it renames anything, and the job only runs after
-the gate and the external ST both passed. On a dispatch, `push-to-gitcode` starts
-off and must be ticked; a version tag push turns it on by itself. A version tag
-push creates the GitHub draft Release and its note; a Release dispatch at a
-version tag with `sign-macos` ticked publishes that GitHub release and its note
-as well (see the macOS update feed below). A dispatch whose `publish` is skipped
-never creates or edits the GitHub Release Note.
-
-A Nightly signs its macOS DMG on the schedule and on a dispatch that sets
-`sign-macos`; a Release dispatch signs when `sign-macos` is set (the L5 gate
-builds the installer for both, so the signed chain is one input away). Only an
-ad-hoc signed DMG publishes as `-mac-arm64-unsigned.dmg`, so the download table
-never shows an unsigned build under the signed name. A version tag push does not
-sign: signing stays a dispatch input. Queue
-success merges automatically,
+check for PRs and merge groups is `merge-gate`. Queue success merges automatically
 without Environment approval or a final approval job.
 
-A Nightly that mirrored, and a Release run with `push-to-gitcode` on (a version
-tag push, or a dispatch that ticked it), then archive the same four packages to
-Huawei Cloud OBS through `publish-obs.yml` —
-`daily/<date>/` and `release/<version>/`, each file under the name the release
-itself publishes plus a `.sha256` sidecar — and point the release notes at OBS:
-every row of the Daily Builds table on gitcode.com and GitHub whose package is
-readable from OBS, and the four-row download table of a version's note. Whenever
-`publish` ran — a version tag push, or a signed version-tag dispatch — that note
-is the GitHub release `publish` created or replaced, so `publish-obs` waits for
-it and updates both hosts; a dispatch whose `publish` was skipped passes no
-GitHub tag and updates only the GitCode note. A link is written only after an anonymous HEAD answered 200 for
-it, so a
-date that is not in OBS keeps its GitCode link; `.ci/obs-backfill.mjs` copies the
-dates already published so the whole table can move. OBS is never pruned by CI.
-Repository settings are in
-[.ci/README.md](.ci/README.md#obs-archive-repository-setup).
+Package dispatches can mirror binaries to GitCode after `package-gate` passes
+by setting `gitcode-repo` and `gitcode-tag`. Nightly publishes to GitCode's
+`daily` release after its gate and Linux external ST pass. Scheduled Nightly
+runs publish automatically. Manual dispatches opt in with `push-to-gitcode`.
+Package dispatches to `daily` can replace same-date Nightly assets.
+
+Release publishes to the GitCode version release on a version tag push or a
+dispatch with `push-to-gitcode`. A version tag push creates a GitHub draft
+Release with the ad-hoc signed macOS DMG and uninstaller. A Release dispatch
+at the version tag with `sign-macos` publishes the GitHub Release and its
+[signed macOS update feed](application/docs/self-hosted-update-feed.md). See
+[GitCode artifact publishing](.ci/README.md#gitcode-artifact-publishing) for asset naming.
+
+Nightly and Release runs that mirror to GitCode also archive the packages to
+Huawei Cloud OBS and update the download links. When the Release `publish` job
+succeeds, the OBS step updates both the GitHub and GitCode release notes. When
+`publish` is skipped, it updates the GitCode note only. See the
+[OBS repository setup](.ci/README.md#obs-archive-repository-setup).
 
 The `policy` job also enforces one content rule, and it is the only thing that
 can fail a pull request before L1: a change to `application/package.json`'s
@@ -396,10 +297,8 @@ coverage from the reusable workflow. A passing version tag run creates the
 draft Release and its assets and skips coverage. A person with write access
 reviews and publishes the draft from the Releases page.
 
-Backend selection (`--backend jiuwenswarm|legacy`, or `CI_E2E_BACKEND`) is
-independent of tiers and case selection. Native real ST and adapter live UT
-remain separate opt-in compatibility checks. NPU and unaudited legacy work
-retain their explicit opt-in entry points.
+Desktop browser suites own their test selection. For the separately scheduled
+manifest-driven ST suites, see [Desktop, service and CI ST suites](test/st-legacy.md).
 
 ## Repositories
 
@@ -442,24 +341,20 @@ for commands and assignee verification.
 
 ## Opening a pull request
 
-**Run the four hermetic slices locally first.** GitHub Actions runs them again on the
-pull request, so this is not the only check any more — it is the one that costs
-a reviewer nothing. A change pushed unexercised spends eleven minutes of CI and
-somebody's attention discovering what the local run would have said:
+Run the tagged layers and Desktop mocked checks locally before opening a PR.
 
 ```bash
-export CI_RESULTS_DIR=.tmp/ci-results
+export CI_RESULTS_DIR=.tmp/ci-results CI_RUNTIME_DIR=.tmp/ci-runtime
 pnpm ci:l1
 pnpm ci:ut
 pnpm ci:st
-pnpm ci:e2e
 pnpm ci:summary
+pnpm ci:e2e
 ```
 
-`pnpm test:shared` is those four in one process, on the same plan. Either way,
-`pnpm ci:summary` prints the per-slice table the pull request body needs —
-`planned`, `executed`, `passed`, `failed`, `skipped` — so report those numbers,
-not "tests pass".
+Include planned, executed, passed, failed, and skipped counts in the PR.
+Use `pnpm ci:summary` for tagged counts and `desktop-mocked.json` for the
+Desktop counts in the same results directory.
 
 Which tests a CI profile takes is stated once, as dimensions rather than as a
 selector string, in
@@ -482,7 +377,7 @@ same plan and a tagged run's failure reproduces by copying the command.
 `pnpm test:run` / `pnpm test:list` take one `--<group> <value>` per tag
 dimension (`--category`, `--os`, `--arch`, `--npu`, `--model`, `--judge`,
 `--status`, `--sandbox`) when you want something the shared plan excludes on
-purpose — the live-model journeys, the legacy quarantine, a macOS target.
+purpose, such as external ST or a macOS target.
 Repeating a group is OR within it, different groups are AND, and the flags come
 from the tag schema rather than a hand-written list. That is a developer query,
 not a CI entry point: CI uses `--slice`, which can only ever name a subset of
@@ -496,7 +391,7 @@ commands and passed/failed/blocked/skipped counts. Only a change with no
 affected user-observable product path may say **E2E: not applicable** and give
 the reason; that statement does not turn an unrun CI layer into a pass.
 
-`ci:ut` and `ci:e2e` need a working sandbox. Check before blaming a change:
+Linux UT and service-backed journeys that exercise sandboxed execution require working Bubblewrap.
 
 ```bash
 bwrap --ro-bind / / --dev /dev true && echo sandbox ok
@@ -638,10 +533,14 @@ Comment markers, matching what is already in the tree:
 
 | Files | Marker | Reference |
 | --- | --- | --- |
-| `.ts`, `.tsx`, `.js`, `.mjs` | `//` on every line | [apps/web/src/session-activity.ts](apps/web/src/session-activity.ts) |
-| `.py`, `.sh`, `.yml`, `.toml`, `Dockerfile` | `#` on every line | [.ci/run-e2e.sh](.ci/run-e2e.sh) |
-| `.css` | `/*` block with ` * ` continuation lines | [apps/web/src/styles/conversation.css](apps/web/src/styles/conversation.css) |
-| `.html` | one `<!-- -->` block | [apps/web/index.html](apps/web/index.html) |
+
+| `.ts`, `.tsx`, `.js`, `.mjs` | `//` on every line | [apps/desktop/src/App.tsx](apps/desktop/src/App.tsx) |
+
+| `.py`, `.sh`, `.yml`, `.toml`, `Dockerfile` | `#` on every line | [.ci/run-desktop-e2e.mjs](.ci/run-desktop-e2e.mjs) |
+
+| `.css` | `/*` block with ` * ` continuation lines | [apps/desktop/src/styles/conversation.css](apps/desktop/src/styles/conversation.css) |
+
+| `.html` | one `<!-- -->` block | [apps/desktop/index.html](apps/desktop/index.html) |
 
 The header is the first thing in the file, except where the format demands
 something earlier — a shebang (`#!/usr/bin/env bash`) or a doctype
@@ -674,7 +573,7 @@ Before submitting documentation changes, run:
 pnpm docs:check
 ```
 
-The same command runs in the host UT tier. It checks heading progression,
+The same command runs in L1. It checks heading progression,
 blank-line and fenced-code structure, image alternative text, and the existence
 of repository-local link and image targets. External URLs are deliberately not
 requested by the gate, so an unavailable third-party site cannot make an

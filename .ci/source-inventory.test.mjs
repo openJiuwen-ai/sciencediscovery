@@ -16,7 +16,7 @@ test("source inventory scans behavioral source roots and reports unmapped files"
   assert.ok(inventory.some((entry) => entry.source === "services/api/src/trajectory.ts" && entry.mapped));
   assert.ok(inventory.some((entry) => entry.source === "services/runner/src/agent-execution.ts" && entry.mapped));
   assert.ok(inventory.every((entry) => !/\.(?:test|spec)\.[cm]?[jt]sx?$/.test(entry.source)));
-  assert.ok(inventory.some((entry) => entry.source === "apps/web/src/MemoryGraphCanvas.tsx" && entry.mapped));
+  assert.ok(inventory.some((entry) => entry.source === "apps/desktop/src/views/ResearchPackage.tsx" && entry.mapped));
   assert.ok(inventory.some((entry) => !entry.mapped && entry.classification === "behavioral"));
   assert.ok(inventory.every((entry) => entry.source === entry.source.replaceAll("\\", "/")));
 });

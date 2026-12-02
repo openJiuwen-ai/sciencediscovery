@@ -22,7 +22,7 @@
  * from the card.
  *
  * Three states have to be distinguishable, and they are not the same thing:
- *  - no bridge   → a plain browser (apps/web, or a dev server). Say so, once;
+ *  - no bridge   → a plain browser (a browser-only dev server). Say so, once;
  *                  a button that silently does nothing is worse than no button.
  *  - checkNow    → the shell answers immediately with either an error (the
  *                  updater is not armed, i.e. a dev build) or null, meaning

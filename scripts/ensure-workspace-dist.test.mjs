@@ -59,7 +59,7 @@ async function addPackage(root, group, name, { dependencies = {}, prebuilt = fal
 }
 
 function run(root) {
-  return spawnSync(process.execPath, [join(root, "scripts", "ensure-workspace-dist.mjs"), "apps/web"], {
+  return spawnSync(process.execPath, [join(root, "scripts", "ensure-workspace-dist.mjs"), "apps/desktop"], {
     cwd: root,
     encoding: "utf8",
   });
@@ -78,7 +78,7 @@ test("ensure-workspace-dist builds the packages without dist/ and skips the ones
   const root = await fixture(t);
   await addPackage(root, "packages", "fresh");
   await addPackage(root, "packages", "prebuilt", { prebuilt: true });
-  await addPackage(root, "apps", "web", {
+  await addPackage(root, "apps", "desktop", {
     dependencies: { "@fixture/fresh": "workspace:*", "@fixture/prebuilt": "workspace:*" },
   });
 
@@ -100,7 +100,7 @@ test("ensure-workspace-dist builds a dependency before the package that imports 
   await addPackage(root, "packages", "middle", { dependencies: { "@fixture/leaf": "workspace:*" } });
   await addPackage(root, "packages", "top", { dependencies: { "@fixture/middle": "workspace:*" } });
   await addPackage(root, "packages", "sibling");
-  await addPackage(root, "apps", "web", {
+  await addPackage(root, "apps", "desktop", {
     dependencies: { "@fixture/top": "workspace:*", "@fixture/sibling": "workspace:*" },
   });
 

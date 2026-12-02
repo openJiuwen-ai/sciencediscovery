@@ -7,7 +7,6 @@ import { backendName } from '../test/support/tagged/execution.mjs';
 import { changedPaths, documentationOnly } from './changed-paths.mjs';
 import { assessVersionChange, VERSION_FILE, versionOf } from './release-version.mjs';
 
-import { webUiStSelection } from './web-ui-st.mjs';
 import { selectDesktopSt, selectLegacySt } from './st-selection.mjs';
 import inventory from '../test/st-case-registry/st-inventory.json' with { type: 'json' };
 import assignments from '../test/st-case-registry/st-branch-map.json' with { type: 'json' };
@@ -27,7 +26,7 @@ const packageJobs = new Map([
   // SD_MAC_* repo secrets, otherwise the macOS job fails its preflight.
   ['all', ['binary', 'windows-desktop', 'macos-desktop']],
 ]);
-const testJobs = ['ut', 'st', 'st-legacy', 'desktop-system', 'st-real', 'e2e-plan', 'e2e', 'desktop-mocked', 'real-merge', 'real-scheduled'];
+const testJobs = ['ut', 'st', 'st-legacy', 'desktop-system', 'st-real', 'desktop-mocked', 'real-merge', 'real-scheduled'];
 const distributionJobs = ['binary', 'docker', 'windows-desktop', 'macos-desktop'];
 export const SELF_HOSTED_RUNNER = Object.freeze(['self-hosted', 'Linux', 'X64', 'sciencediscovery']);
 export const SELF_HOSTED_LIGHT_RUNNER = Object.freeze(['self-hosted', 'Linux', 'X64', 'sciencediscovery-light']);
@@ -97,7 +96,6 @@ export function route(
   const { mocked: desktop_specs, system } = selectDesktopSt(stPaths, desktopSpecFiles);
   const stSuites = selectLegacySt(stPaths, inventory.entries, assignments);
   const desktop_ui_st = !docs_only && ['merge', 'daily', 'release'].includes(profile);
-  const web_ui_st_specs = packaging || docs_only || profile !== 'pr' ? 'none' : webUiStSelection(paths);
   const distribution = distributionProfiles.includes(profile);
   const desktop = desktopProfiles.includes(profile);
   const selectedBackend = backendName(backend);
@@ -114,9 +112,9 @@ export function route(
     : signMacos === true && desktop;
   return {
     profile, backend: selectedBackend, test_layers: !packaging,
-    desktop_specs, desktop_ui_st, web_ui_st_specs,
+    desktop_specs, desktop_ui_st,
     st_paths: JSON.stringify(stPaths), st_suites: JSON.stringify(stSuites), desktop_system: JSON.stringify(system),
-    mocked: !packaging && (profile !== 'pr' || web_ui_st_specs !== 'none'), real: !packaging && profile !== 'pr',
+    mocked: !packaging && (desktop_ui_st || desktop_specs !== 'none'), real: !packaging && profile !== 'pr',
     package_platform: packaging ? packagePlatform : '',
     macos_signed,
     binary: distribution || selected.includes('binary'), distribution, docker: distribution,
@@ -219,8 +217,6 @@ export function gate(profile, needs) {
     return problems;
   }
   const required = ['policy', 'l1', 'ut', 'st'];
-  const expectsWeb = profile !== 'pr' || (needs.policy?.outputs?.web_ui_st_specs ?? 'none') !== 'none';
-  if (expectsWeb) required.push('e2e-plan', 'e2e');
   const optional = new Map([
     ['desktop-mocked', needs.policy?.outputs?.desktop_ui_st === 'true' || needs.policy?.outputs?.desktop_specs !== 'none'],
     ['st-legacy', needs.policy?.outputs?.st_suites !== '[]'],
@@ -240,9 +236,6 @@ export function gate(profile, needs) {
   const inactive = ['real-merge', 'real-scheduled'].filter(name => name !== realJob);
   if (!scheduled) inactive.push('st-real', 'windows-desktop', 'macos-desktop');
   for (const [job, selected] of optional) if (!selected) inactive.push(job);
-  if (profile === 'pr') {
-    if (!expectsWeb) inactive.push('e2e-plan', 'e2e');
-  }
   if (!distributionProfiles.includes(profile)) inactive.push('binary', 'docker');
   for (const name of inactive) {
     if (needs[name]?.result !== 'skipped') problems.push(`${name}: expected skipped in ${profile} policy`);

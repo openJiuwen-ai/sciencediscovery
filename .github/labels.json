@@ -303,7 +303,7 @@
       "name": "area:web",
       "color": "1d76db",
       "dimension": "area",
-      "description": "Legacy web UI (apps/web)",
+      "description": "Web interface served by the Desktop application",
       "appliedBy": "triage-bot-or-maintainer",
       "scope": "both"
     },

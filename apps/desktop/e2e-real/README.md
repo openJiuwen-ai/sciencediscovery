@@ -1,4 +1,4 @@
-# apps/desktop real E2E (tier L3)
+# apps/desktop real E2E (tiers L3–L5)
 
 The merge profile runs `.ci/run-desktop-real-isolated.mjs` after the L2 gates.
 It creates an empty API catalog, shares the workspace root with the local
@@ -27,8 +27,7 @@ collected.
 | `workspace.real.spec.ts` | L3 | real upload, file list and preview |
 | `runner.real.spec.ts` | L3 | real Runner catalog: built-in Runner navigation and a connected Runner's resources |
 
-Every test carries `@real @category:e2e @os:linux @arch:amd64 @model:real
-@tier:l3`, which is the tag set the shared catalog uses for the first real tier.
+Every test carries the Desktop real-suite metadata for the L3 tier.
 
 A journey needs a real model. `E2E_MODEL_ID` reuses one already on the stack
 and never deletes it; without it, the suite registers an owned profile from
@@ -126,3 +125,18 @@ Each test removes the Project, Session and model profile it created in
 `finally`, through a fresh request context so a torn-down page cannot leave
 records behind. The one exception is `setup.real.spec.ts`, which by definition
 writes the first model of a throwaway stack.
+
+## Benchmark journeys
+
+The Desktop real entry also owns the benchmark-specific browser journeys. They use the Desktop sidebar and composer, then keep the existing service polling, artifact collection, and evaluator logic.
+
+| File | Tier | Coverage |
+| --- | --- | --- |
+| `biomnibench-da.real.spec.ts` | L5 | BiomniBench-DA public task execution, artifact delivery, resource metrics, and rubric scoring |
+| `deepresearchbench.real.spec.ts` | L4 | DeepResearchBench samples, final report delivery, and optional RACE/FACT evaluation |
+| `research-team.real.spec.ts` | L4 | Research-team extension, Specialist, MCP signoff, delivery, and independent quality scoring |
+| `literature-review-immune-liver.real.spec.ts` | L4 | Live literature-only Desktop journey with report, counts, chart, and contradiction checks |
+| `evolve-compression.real.spec.ts` | L4 | PUCT text-compression tutorial execution and independent search score recording |
+| `evolve-srbench.real.spec.ts` | L4 | LLM-SRBench seeded problem, Desktop evolve design flow, and PUCT result delivery |
+
+These cases are opt-in and can be long-running. The CI wrapper applies the profile-specific grep before collection, so an L4 benchmark cannot enter the merge profile and an L5 Biomni task cannot enter the daily profile.

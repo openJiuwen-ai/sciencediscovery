@@ -98,11 +98,11 @@ if [[ -n "${CI_SWARM_START_LOCK:-}" ]] && command -v flock >/dev/null 2>&1; then
 fi
 
 "$repository_root/scripts/jiuwenswarm.sh" setup 8>&- >> "$log" 2>&1 || blocked "JiuwenSwarm could not be installed"
-load_endpoints || blocked "the JiuwenSwarm instance $JIUWENSWARM_INSTANCE has no configured endpoints"
 if ! "$repository_root/scripts/jiuwenswarm.sh" status 8>&- >/dev/null 2>&1; then
   jiuwenswarm_started=1
   "$repository_root/scripts/jiuwenswarm.sh" start 8>&- >> "$log" 2>&1 || blocked "JiuwenSwarm did not start"
 fi
+# Runtime ports are only required once the instance is running.
 load_endpoints || blocked "the started instance has no endpoints"
 release_swarm_lock
 

@@ -14,7 +14,6 @@
  * OtherExternal: local bubblewrap commands; no SSH or NPU dependency.
  * Credentials: random journey-owned tokens; no external credentials.
  * CostSideEffects: local processes/data only, removed in finally; no external service charges.
- * Browser: add --browser to run the shared-location, SSH and NPU settings journeys against these same isolated product CLIs.
  * Run: pnpm --filter @sciencediscovery/api... --filter @sciencediscovery/runner build && node test/api/runner-location-journey.mjs
  */
 import assert from "node:assert/strict";
@@ -102,10 +101,8 @@ async function until(check) {
 }
 async function start(kind, extra = {}) {
   let origin;
-  // The opt-in browser step drives the web UI; the API's default static
-  // directory is the desktop bundle, so pin this owned stack to the web build.
   const child = spawn(process.execPath, [`services/${kind}/dist/server.js`], { stdio: ["ignore", "pipe", "pipe"], env: {
-    PATH: process.env.PATH, TMPDIR: root, SCIENCE_AGENT_DATA_DIR: dataDir, SCIENCE_AGENT_WEB_DIR: "apps/web/dist",
+    PATH: process.env.PATH, TMPDIR: root, SCIENCE_AGENT_DATA_DIR: dataDir, SCIENCE_AGENT_WEB_DIR: "apps/desktop/dist",
     SCIENCE_AGENT_AUTH_TOKEN: token, SCIENCE_AGENT_RUNNER_TOKEN: token,
     SCIENCE_AGENT_HOST: "127.0.0.1", SCIENCE_AGENT_PORT: "0", SCIENCE_AGENT_RUNNER_HOST: "127.0.0.1", SCIENCE_AGENT_RUNNER_PORT: "0",
     SCIENTIFIC_ENVS: "0", SCIENCE_AGENT_NPU_BROKER: "0", SCIENCE_AGENT_SSH_CONFIG_PATH: resolve(root, "absent-ssh"),
@@ -292,16 +289,6 @@ try {
     assert.deepEqual((await json(`${remoteWorkspace}/files`)).files, []);
     assert.equal(await (await request(`${versionUrl}/content`)).text(), governedContent);
     return `Session ${session.id}, remote Runner ${remoteRunnerId}, ExecutionRun ${execution.id}, transfer ${transfer.id}, artifact version ${version.id}, hash ${version.content.hash}.`;
-  });
-  if (process.argv.includes("--browser")) await step(`${steps.length + 1}. 浏览器验证相同位置交互与 SSH 兼容`, "共同目录、工作区、失败重试、窄屏、SSH/NPU 设置旅程均通过。", async () => {
-    const child = spawn("npm", ["--prefix", ".e2e", "run", "test:mocked", "--", "journey-runner-locations.spec.ts", "journey-ssh-remote-runner.spec.ts", "journey-npu-cards.spec.ts"], {
-      stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, TMPDIR: root, E2E_BASE_URL: api, E2E_API_URL: api, E2E_API_TOKEN: token,
-        PLAYWRIGHT_BROWSERS_PATH: resolve(".tmp/browsers"), npm_config_cache: resolve(".tmp/npm-cache"), E2E_JOURNEY_REPORTS: resolve(root, "browser") },
-    });
-    for (const stream of [child.stdout, child.stderr]) stream.on("data", (chunk) => { process.stdout.write(redact(chunk)); });
-    const code = await new Promise((done, reject) => { child.once("error", reject); child.once("exit", done); });
-    assert.equal(code, 0, "affected browser journeys must pass");
-    return "3 browser journeys passed; per-step screenshots and reports in browser/";
   });
   outcome = "PASS";
 } catch (error) { console.error(redact(error.stack)); process.exitCode = 1; }

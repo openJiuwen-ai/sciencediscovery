@@ -27,8 +27,10 @@
  */
 import { randomUUID } from "node:crypto";
 
-import { expect, request, type Page, type TestInfo } from "@playwright/test";
+import { expect, request, type Locator, type Page, type TestInfo } from "@playwright/test";
+import type { SessionRun } from "@sciencediscovery/schema";
 
+import { sessionTitle } from "../src/app/session-title.js";
 import { GUIDE_STORAGE_KEY } from "../src/state/storage.js";
 
 export const TOKEN_STORAGE_KEY = "sciencediscovery-token";
@@ -62,11 +64,8 @@ export interface RealFixture {
   session: RealSession;
 }
 
-export interface RealRun {
-  id: string;
-  prompt: string;
-  status: "blocked" | "cancelled" | "completed" | "failed" | "interrupted" | "queued" | "running";
-}
+export type RealRun = Pick<SessionRun, "id" | "sessionId" | "createdAt" | "prompt" | "status"
+  | "automaticWake" | "configurationContinuation" | "configurationResume">;
 
 export type ApprovalMode = "always_allow" | "ask_for_dangerous";
 
@@ -154,7 +153,7 @@ export async function requireStack(info: TestInfo): Promise<void> {
 export async function api<T>(
   page: Page,
   path: string,
-  init: { data?: unknown; method?: "DELETE" | "GET" | "PATCH" | "POST" | "PUT" } = {},
+  init: { data?: unknown; method?: "DELETE" | "GET" | "PATCH" | "POST" | "PUT"; timeout?: number } = {},
 ): Promise<T> {
   const method = init.method ?? "GET";
   const response = await page.request.fetch(`${API_ORIGIN}${path}`, {
@@ -164,6 +163,7 @@ export async function api<T>(
     // the server has just closed and see ECONNRESET on a healthy API.
     headers: { authorization: `Bearer ${token()}`, connection: "close" },
     method,
+    timeout: init.timeout,
   });
   if (!response.ok()) {
     throw new Error(`${method} ${path} -> ${response.status()}: ${await response.text()}`);
@@ -290,40 +290,100 @@ export async function cleanupFixture(fixture: RealFixture | undefined): Promise<
 }
 
 /**
+ * Bring the task column back.
+ *
+ * Desktop gives the column to the right panel: `taskSidebar = sidebarOpen &&
+ * !panelOpen` in `App.tsx` drops the whole Sidebar from the tree while the
+ * panel is open, so no `.side-session` row exists to click. That panel flag is
+ * a persisted preference (`RIGHT_PANEL_STORAGE_KEY`), so a journey that opens
+ * the panel and then reloads comes back with the panel still owning the column.
+ * The 显示侧栏 control is the way back, and it folds the panel away as it goes.
+ */
+export const DESKTOP_UI_TIMEOUT = 20_000;
+export const DESKTOP_UI_FAILURE = "DESKTOP_UI_PREREQUISITE:";
+
+export async function desktopUi<T>(step: string, action: () => Promise<T>): Promise<T> {
+  try { return await action(); }
+  catch (error) {
+    // Put the diagnostic in the message as well as the cause so it survives
+    // Playwright's serialized errors and the bounded retry classifier.
+    throw new Error(`${DESKTOP_UI_FAILURE} ${step}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+  }
+}
+
+export function desktopSendButton(page: Page): Locator {
+  return page.locator(".composer").getByRole("button", { name: /^(Send|Add to queue|发送|加入队列)$/ });
+}
+
+export async function showSidebar(page: Page): Promise<void> {
+  // `.side-toggle` is drawn by whichever head is on screen, so seeing it means
+  // the shell has repainted and the one-shot count below is not a guess.
+  await expect(page.locator(".side-toggle").first()).toBeVisible({ timeout: DESKTOP_UI_TIMEOUT });
+  const expand = page.getByRole("button", { name: /^(显示侧栏|Show sidebar)$/ });
+  if (await expand.count()) await expand.first().click({ timeout: DESKTOP_UI_TIMEOUT });
+  await expect(page.locator("aside.sidebar")).toBeVisible({ timeout: DESKTOP_UI_TIMEOUT });
+}
+
+/**
  * Open the created Session through the app.
  *
  * Boot resumes the most recent Session, but the row is clicked explicitly so
  * the test still targets its own Session when another run wrote in between.
  */
-export async function openSession(page: Page, fixture: RealFixture): Promise<void> {
-  await page.goto("/");
-  const row = page.locator(".side-session", { hasText: fixture.session.title });
-  await expect(row.first()).toBeVisible();
-  await row.first().click();
-  // An empty Session is the welcome page and draws no task header (#2217), so the
-  // proof that this Session is open is its active row, not the bar above it.
-  await expect(page.locator(".side-row.side-sub.is-active").filter({ hasText: fixture.session.title }).first()).toBeVisible();
-  await expect(page.locator("#composer-textarea")).toBeVisible();
+export async function openSession(
+  page: Page, fixture: Pick<RealFixture, "project" | "session">, { inbox = false } = {},
+): Promise<void> {
+  // The Desktop may have changed the title during the previous turn.
+  const current = await api<RealSession>(page, `/api/sessions/${encodeURIComponent(fixture.session.id)}`, { timeout: DESKTOP_UI_TIMEOUT });
+  expect(current.projectId).toBe(fixture.project.id);
+  await desktopUi(`open Desktop session ${current.id}`, async () => {
+    const timeout = DESKTOP_UI_TIMEOUT;
+    await page.goto("/", { timeout, waitUntil: "domcontentloaded" });
+    await showSidebar(page);
+    let group = page.locator("aside.sidebar .side-flat");
+    if (!inbox) {
+      const project = page.locator(".side-project-toggle").filter({
+        has: page.getByText(fixture.project.name, { exact: true }),
+      });
+      await expect(project).toBeVisible({ timeout });
+      if (await project.getAttribute("aria-expanded", { timeout }) === "false") await project.click({ timeout });
+      group = project.locator("xpath=../..");
+    }
+    const row = group.locator(".side-row.side-sub").filter({
+      has: page.locator(".side-session-name").and(page.getByText(sessionTitle(current.title), { exact: true })),
+    });
+    await row.locator(".side-session").click({ timeout });
+    // Empty Sessions have no task header.
+    await expect(row).toHaveClass(/\bis-active\b/, { timeout });
+    await expect(page.locator("#composer-textarea")).toBeEditable({ timeout });
+  });
 }
 
 /** Submit one prompt from the composer and return the Run the service created. */
-export async function sendMessage(page: Page, sessionId: string, prompt: string): Promise<RealRun> {
-  const runsPath = `/api/sessions/${encodeURIComponent(sessionId)}/runs`;
-  const before = new Set((await api<RealRun[]>(page, runsPath)).map((run) => run.id));
-  const submitted = page.waitForResponse((response) => {
-    const request = response.request();
-    return request.method() === "POST"
-      && new RegExp(`/api/sessions/${encodeURIComponent(sessionId)}/messages$`).test(new URL(request.url()).pathname);
+export async function sendMessage(page: Page, sessionId: string, prompt: string, { seeded = false } = {}): Promise<RealRun> {
+  const path = `/api/sessions/${encodeURIComponent(sessionId)}`;
+  const readRuns = () => api<RealRun[]>(page, `${path}/runs`, { timeout: 10_000 });
+  const before = new Set((await readRuns()).map((run) => run.id));
+  const response = await desktopUi(`send from Desktop composer to ${sessionId}`, async () => {
+    const timeout = DESKTOP_UI_TIMEOUT;
+    if (!seeded) await page.locator("#composer-textarea").fill(prompt, { timeout });
+    const [response] = await Promise.all([
+      page.waitForResponse(candidate => candidate.request().method() === "POST"
+        && new URL(candidate.url()).pathname === `${path}/messages`, { timeout }),
+      desktopSendButton(page).click({ timeout }),
+    ]);
+    return response;
   });
-  await page.locator("#composer-textarea").fill(prompt);
-  await page.locator("#composer-textarea").press("Enter");
-  await submitted;
+  // Don't read the SSE body here; its stream can outlive the UI submission.
+  expect(response.ok(), `Desktop send returned HTTP ${response.status()}`).toBe(true);
 
   let created: RealRun | undefined;
   await expect.poll(async () => {
-    created = (await api<RealRun[]>(page, runsPath)).find((run) => !before.has(run.id));
-    return created?.id;
-  }, { message: "the prompt should create a persisted Run", timeout: 30_000 }).toBeTruthy();
+    const submitted = (await readRuns()).filter(run => !before.has(run.id)
+      && !run.automaticWake && !run.configurationContinuation && !run.configurationResume);
+    created = submitted.length === 1 ? submitted[0] : undefined;
+    return submitted.length;
+  }, { message: "the composer submission should create one persisted user Run", timeout: 30_000 }).toBe(1);
   return created!;
 }
 
@@ -346,7 +406,7 @@ export async function waitForRun(
 /** The tags the catalog uses for the first real tier. */
 export const REAL_TAGS = [
   "@real",
-  "@category:e2e",
+  "@desktop-smoke",
   "@os:linux",
   "@arch:amd64",
   "@model:real",

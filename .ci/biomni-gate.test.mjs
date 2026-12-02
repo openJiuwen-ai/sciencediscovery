@@ -17,8 +17,9 @@ import { PROVIDER_FAULT } from '../test/support/tagged/provider-fault.mjs';
 import { dataset, l5Tasks, manifestHash, evaluateSuite, projectMetrics, validateMetrics, renderSuite } from './biomni-gate.mjs';
 import { generationTokens, judgeTokens, teamWorkflowEvidence, toolMetrics, orphanedChildExecutions, settled, selectedProcesses, MEASUREMENT_VERSION } from '../test/benchmarks/biomnibench-da/metrics.mjs';
 const { test } = createTest(import.meta.url, { tags: ['category:ut', 'os:linux', 'arch:amd64', 'arch:arm64'] });
-const catalog = l5Tasks.map(t => ({ id: `playwright:test/biomnibench-da-swarm.spec.ts::BiomniBench-${t.id}%20analysis`,
-  source: 'test/biomnibench-da-swarm.spec.ts', sourceHash: 'a'.repeat(64), runner: 'playwright',
+const biomniSpec = 'apps/desktop/e2e-real/biomnibench-da.real.spec.ts';
+const catalog = l5Tasks.map(t => ({ id: `playwright:${biomniSpec}::BiomniBench-${t.id}%20analysis`,
+  source: biomniSpec, sourceHash: 'a'.repeat(64), runner: 'playwright',
   tags: ['category:e2e','model:real','judge:llm','os:linux','arch:amd64','tier:l5','status:external'] }));
 const plan = { ...createPlan(catalog, { revision: 'candidate', profile: 'release', selector: profiles.release.selector,
   targets: [{ os: 'linux', arch: 'amd64' }], execution: { backend: 'jiuwenswarm', model: 'generator', judge: 'judge' } }), evaluatorRevision: 'evaluator' };
@@ -47,7 +48,7 @@ test('Biomni workers receive the 40 GiB workspace and three-hour run budgets', (
   assert.match(workflow, /E2E_BIOMNI_RUN_TIMEOUT_MS:.*'10800000'/);
   assert.match(workflow, /E2E_LLM_THINKING_EFFORT:.*matrix\.biomni_case.*'low'/);
   assert.match(workflow, /BIOMNI_JUDGE_THINKING_EFFORT:.*matrix\.biomni_case.*'low'/);
-  const journey = readFileSync(new URL('../test/biomnibench-da-swarm.spec.ts', import.meta.url), 'utf8');
+  const journey = readFileSync(new URL('../apps/desktop/e2e-real/biomnibench-da.real.spec.ts', import.meta.url), 'utf8');
   assert.match(journey, /E2E_BIOMNI_RUN_TIMEOUT_MS", 10_800_000/);
   assert.match(journey, /SCIENCE_AGENT_MAX_WORKSPACE_BYTES", 40 \* 1024 \*\* 3/);
 });
@@ -458,11 +459,14 @@ test('CI_BIOMNI_CASE_FILTER keeps only named Biomni cases and skips the full L5 
   assert.notEqual(unfilteredFirst, ids[0]);
   assert.equal(matrix.include[0].biomni_case, ids[0]);
 
-  const workflow = readFileSync(new URL('../.github/workflows/manual-validation.yml', import.meta.url), 'utf8');
+  const workflow = readFileSync(new URL('../.github/workflows/full-hyperbot-e2e.yml', import.meta.url), 'utf8');
   assert.match(workflow, /CI_BIOMNI_CASE_FILTER: \$\{\{ inputs\.biomni-cases \}\}/);
   assert.match(workflow, /CI_REAL_CASE_FILTER: \$\{\{ inputs\.research-cases \}\}/);
   assert.match(workflow, /SCIENCE_E2E_HYPERBOT_HOME:/);
   assert.match(workflow, /provision-hyperbot-e2e\.sh/);
+  assert.match(workflow, /CI_BIOMNI_CASE_ID: \$\{\{ matrix\.biomni_case \}\}/);
+  assert.match(workflow, /name: real-e2e-results-\$\{\{ matrix\.shard \}\}\s+path: \.tmp\/real-e2e-results/);
+  assert.match(workflow, /pattern: real-e2e-results-\*\s+path: \.ci-real-results/);
 });
 
 test('CI_REAL_CASE_FILTER selects named research cases such as DRB-59', t => {
@@ -473,29 +477,38 @@ test('CI_REAL_CASE_FILTER selects named research cases such as DRB-59', t => {
   assert.deepEqual(parseRealCaseFilter('long-running'), LONG_RUNNING_REAL_CASES);
 
   const extraCases = [
-    ['test/deepresearchbench-swarm.spec.ts', 'DRB-58%20hard%20delegated%20research%20integration'],
-    ['test/deepresearchbench-swarm.spec.ts', 'DRB-59%20easy%20delegated%20research%20integration'],
-    ['test/deepresearchbench-swarm.spec.ts', 'DRB-64%20medium%20delegated%20research%20integration'],
-    ['test/deepresearchbench-swarm.spec.ts', 'DRB-75%20very-hard%20delegated%20research%20integration'],
-    ['test/science-research-team-real.spec.ts', 'TC-E2E-01%20research%20team%20with%20custom%20Specialist%20and%20MCP%20signoff'],
-    ['test/evolve-rubric-real.spec.ts', 'a%20judged%20search%20records%20the%20rubric-driven%20scores'],
-    ['test/desktop-literature-review-immune-liver-real.spec.ts', 'desktop%20literature%20review%3A%20adult%20vs%20pediatric%20liver%20immune%20pathways%20with%20a%2014-pathway%20chart'],
-    ['test/journey-idea-tree-l5.spec.ts', 'L5%20Idea%20Tree%3A%20Resume%20a%20materials%20research'],
-  ].map(([source, title], index) => ({
-    id: `playwright:${source}::${title}`,
-    source, sourceHash: String(index).repeat(64).slice(0, 64), runner: 'playwright',
-    tags: ['category:e2e', 'model:real', 'os:linux', 'arch:amd64', source === 'test/science-research-team-real.spec.ts' ? 'tier:l5' : 'tier:l4'],
-  }));
-  const mixedPlan = createPlan([...catalog, ...extraCases], { revision: 'candidate', profile: 'l5', selector: profiles.l5.selector,
+    ['deepresearchbench.real.spec.ts', 'DRB-58%20medium-hard%20delegated%20research%20integration'],
+    ['deepresearchbench.real.spec.ts', 'DRB-59%20easy%20delegated%20research%20integration'],
+    ['deepresearchbench.real.spec.ts', 'DRB-64%20medium%20delegated%20research%20integration'],
+    ['deepresearchbench.real.spec.ts', 'DRB-75%20very-hard%20delegated%20research%20integration'],
+    ['research-team.real.spec.ts', 'TC-E2E-01%20research%20team%20with%20custom%20Specialist%20and%20MCP%20signoff'],
+    ['evolve-rubric.real.spec.ts', 'a%20judged%20search%20records%20the%20rubric-driven%20scores'],
+    ['literature-review-immune-liver.real.spec.ts', 'desktop%20literature%20review%3A%20adult%20vs%20pediatric%20liver%20immune%20pathways%20with%20a%2014-pathway%20chart'],
+  ].map(([file, title], index) => {
+    const source = `apps/desktop/e2e-real/${file}`;
+    return {
+      id: `playwright:${source}::${title}`,
+      source, sourceHash: String(index).repeat(64).slice(0, 64), runner: 'playwright',
+      tags: ['category:e2e', 'model:real', 'os:linux', 'arch:amd64', file === 'research-team.real.spec.ts' ? 'tier:l5' : 'tier:l4'],
+    };
+  });
+  const ideaTreeCase = {
+    id: 'playwright:test/journey-idea-tree-l5.spec.ts::real/journey-idea-tree-l5.spec.ts/L5%20Idea%20Tree%3A%20Resume%20a%20materials%20research',
+    source: 'apps/desktop/e2e-real/journey-idea-tree-l5.real.spec.ts',
+    sourceHash: 'a'.repeat(64),
+    runner: 'playwright',
+    tags: ['category:e2e', 'model:real', 'os:linux', 'arch:amd64', 'tier:l5'],
+  };
+  const mixedPlan = createPlan([...catalog, ...extraCases, ideaTreeCase], { revision: 'candidate', profile: 'l5', selector: profiles.l5.selector,
     targets: [{ os: 'linux', arch: 'amd64' }], execution: { backend: 'hyperbot', model: 'generator', judge: 'judge' } });
   const longFiltered = applyRealCaseFilter(mixedPlan, parseRealCaseFilter('long-running'));
   assert.deepEqual(longFiltered.entries.map(entry => {
     const title = decodeURIComponent(entry.id).split('::').at(-1);
     return biomniCase(entry) ?? title.match(/^(DRB-\d+|TC-E2E-01) /)?.[1]
-      ?? (title.startsWith('L5 Idea Tree: ') ? title.slice('L5 Idea Tree: '.length) : entry.source.split('/').at(-1).replace('.spec.ts', ''));
+      ?? (entry.id === ideaTreeCase.id ? 'Resume a materials research' : entry.source.split('/').at(-1).replace('.spec.ts', ''));
   }), LONG_RUNNING_REAL_CASES);
   assert.throws(() => applyRealCaseFilter(mixedPlan, ['DRB-7']), /REAL_CASE_FILTER_NOT_IN_PLAN/);
-  assert.throws(() => applyRealCaseFilter(mixedPlan, ['deepresearchbench-swarm']), /REAL_CASE_FILTER_AMBIGUOUS: .*DRB-/);
+  assert.throws(() => applyRealCaseFilter(mixedPlan, ['deepresearchbench.real']), /REAL_CASE_FILTER_AMBIGUOUS: .*DRB-/);
   const mixed = applyRealCaseFilter(mixedPlan, ['DRB-59', 'da-11-1']);
   const doc = documents().find(doc => doc.case_id === 'da-11-1');
   doc.key = mixed.entries.find(entry => biomniCase(entry) === doc.case_id).key;

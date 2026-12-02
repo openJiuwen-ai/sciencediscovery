@@ -3,7 +3,7 @@
   "version": "0.4.3",
   "private": true,
   "author": "ScienceDiscovery",
-  "description": "ScienceDiscovery Windows desktop shell (Electron). Loads the SD web UI, injects the local access token, owns the backend stack lifecycle.",
+  "description": "ScienceDiscovery Windows desktop shell (Electron). Loads the SD Desktop client, injects the local access token, and owns the backend stack lifecycle.",
   "type": "module",
   "main": "dist/main.cjs",
   "scripts": {

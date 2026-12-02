@@ -149,7 +149,7 @@ test("help remains usable during a missing-runtime recovery and does not migrate
   const result = await run.invoke(["--help"]);
   assert.equal(result.code, 0, result.stderr);
   assert.match(result.stdout, /^Usage: ScienceDiscovery <command> \[options\]/);
-  assert.match(result.stdout, /^  serve\s+Start the Web UI/m);
+  assert.match(result.stdout, /^  serve\s+Start the Desktop client/m);
   assert.equal(result.stderr, "");
   assert.equal(await run.restore(older), "used by serve only");
   assert.ok(!(await run.dirs()).includes(current));

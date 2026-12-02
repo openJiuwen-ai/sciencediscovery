@@ -24,7 +24,7 @@ const base = {
     apiEntry: "app/services/api/dist/server.js",
     root: "app",
     runnerEntry: "app/services/runner/dist/server.js",
-    webDir: "app/apps/web/dist",
+    webDir: "app/apps/desktop/dist",
   },
   architecture: "x86_64",
   node: { path: "node/bin/node", version: "v22.19.0" },

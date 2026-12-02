@@ -133,7 +133,7 @@ export async function searchWorkbench(
   // stored English label of the bucket it lives in.
   const scopeName = (project: Project) => (project.kind === INBOX_PROJECT_KIND ? "" : project.name);
   const titleMatches = (session: Session, project: Project) => matches(session.title, scopeName(project), session.id);
-  // An exact Session id is the web client's "open this Session" lookup, not a
+  // An exact Session id is the Desktop client's "open this Session" lookup, not a
   // request to search what was said: the id hit already answers it.
   const idLookup = needle !== "" && [...sessionsByProject.values()].some((sessions) => sessions.some((session) => session.id.toLocaleLowerCase() === needle));
   const snippets = needle && !idLookup

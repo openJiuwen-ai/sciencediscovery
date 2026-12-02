@@ -65,7 +65,7 @@ set -a && source .env && set +a
 | `SCIENCE_AGENT_PACKAGE_CACHE_DIR` | — | 可选预置缓存；设置后 provision 离线运行，不再拉取允许渠道。pip `indexUrl` 与 conda channel 仍执行安全校验，但安装时不访问这些网络源（见 [sandbox-execution.md](../developer-docs/sandbox-execution.md) §6 受控软件源）；同时是唯一能改变包缓存位置的设置：Windows 上缓存不跟随数据目录，因为包内成员路径必须留在 259 个字符以内 |
 | `SCIENCE_AGENT_SCIENTIFIC_CHANNELS` | `conda-forge` | 逗号分隔的包渠道白名单；内置镜像预设（TUNA/USTC）对应的频道 URL 始终被 Runner 接受，自定义频道仍须显式列入 |
 | `SCIENCE_AGENT_KERNEL_IDLE_MS` | `0` | 初始持久内核空闲超时（`0` = 无限） |
-| `SCIENCE_AGENT_WEB_DIR` | `apps/desktop/dist` | 静态 UI 资源；指向 `apps/web/dist` 可继续使用旧浏览器界面 |
+| `SCIENCE_AGENT_WEB_DIR` | `apps/desktop/dist` | 由 API 提供的 Desktop 静态资源 |
 | `SCIENCE_AGENT_SKILL_HUB_URL` | 未设置 | 技能广场读取目录的 Skill hub 地址。桌面壳和 Docker 镜像默认使用公开 hub；其他部署未设置或留空时不显示技能广场 |
 | `SCIENCE_AGENT_SAMPLE_SESSION` | `1` | 在没有任何会话的数据目录中写入一个示例项目与示例会话（一次已完成的分析，含过程、运行记录与工作区）。数据目录中的标记文件保证删除示例后不会再次写入；已有会话的数据目录不受影响。设为 `0` 则首次启动为空 |
 | `SCIENCE_AGENT_PAPER_PYTHON_PATH` | `<data dir>/envs/paper/bin/python` | PDF worker Python |

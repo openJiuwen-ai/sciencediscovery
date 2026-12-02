@@ -184,6 +184,13 @@ export function filterStIds(entries, selection = process.env.CI_ST_CASE_IDS) {
 
 const desktopDir = 'apps/desktop/e2e/';
 const systemSlices = ['main', 'git', 'skills'];
+
+export function desktopSystemSlice(name) {
+  if (!/^system-[\w-]+\.spec\.ts$/u.test(name)) return null;
+  if (name === 'system-git-swarm.spec.ts') return 'git';
+  if (name === 'system-swarm-skill-editor.spec.ts') return 'skills';
+  return 'main';
+}
 const desktopDomains = [
   /artifact|attachment|preview|workbook|document|upload|turn.file/iu,
   /account|auth|sign.in|onboarding|credits/iu,
@@ -204,8 +211,8 @@ export function selectDesktopSt(
   { repositoryRoot = fileURLToPath(new URL('..', import.meta.url)), dependencyGraph } = {},
 ) {
   const specFiles = availableSpecs.filter(name => /^(?!(?:native-|macos-|client-electron-manifest\.spec\.ts$))[\w-]+\.spec\.ts$/u.test(name)).sort();
-  const hasSystemSpecs = specFiles.some(name => name.startsWith('system-'));
-  const allSystem = hasSystemSpecs ? systemSlices.map(slice => ({ slice, specs: 'all' })) : [];
+  const allSystem = systemSlices.filter(slice => specFiles.some(name => desktopSystemSlice(name) === slice))
+    .map(slice => ({ slice, specs: 'all' }));
   if (paths === null) return { mocked: 'all', system: allSystem };
   const allMocked = paths.some(path => [
     `${desktopDir}fixtures.ts`, `${desktopDir}playwright.config.ts`, 'apps/desktop/e2e-real/support.ts',
@@ -215,7 +222,9 @@ export function selectDesktopSt(
     `${desktopDir}system-fixture.ts`, `${desktopDir}system.config.ts`, '.ci/run-desktop-e2e.mjs', 'test/sync-e2e.mjs',
   ].includes(path) || toolchain.test(path) || sharedRuntime.test(path));
   const graph = dependencyGraph ?? (repositoryRoot && paths.length
-    ? buildDependencyGraph(repositoryRoot, specFiles.map(name => desktopDir + name), { requireBabel: false, changedPaths: paths })
+    ? buildDependencyGraph(repositoryRoot, specFiles.map(name => desktopDir + name), {
+      requireBabel: false, includeTransitive: false,
+    })
     : null);
   const graphImpacted = new Set();
   if (graph?.directImports) {
@@ -240,11 +249,11 @@ export function selectDesktopSt(
         || desktopDomains.some(domain => domain.test(feature) && domain.test(relevant));
     });
   };
-  const mocked = specFiles.filter(name => !name.startsWith('system-') && (direct.has(desktopDir + name)
+  const mocked = specFiles.filter(name => !desktopSystemSlice(name) && (direct.has(desktopDir + name)
     || graphImpacted.has(desktopDir + name)
     || (name === 'reviewer.spec.ts' && reviewerNavigationChanged)
     || impacted(name, desktopSources) || (name === 'ui-st-smoke.spec.ts' && desktopSources.length))).map(name => desktopDir + name);
-  const system = specFiles.filter(name => name.startsWith('system-') && (direct.has(desktopDir + name)
+  const system = specFiles.filter(name => desktopSystemSlice(name) && (direct.has(desktopDir + name)
     || graphImpacted.has(desktopDir + name)
     || impacted(name, [...desktopSources, ...productSources])
     || (name.includes('git') && direct.has(`${desktopDir}git-protocol-fixture.ts`))
@@ -253,8 +262,7 @@ export function selectDesktopSt(
     || (name.includes('research') && direct.has(`${desktopDir}owned-research.fixture.ts`))
     || (name === 'system-readiness.spec.ts' && (desktopSources.length || paths.includes('services/api/src/server.ts')))));
   return { mocked: allMocked ? 'all' : mocked.length ? JSON.stringify(mocked) : 'none', system: allSystemAffected ? allSystem : systemSlices.flatMap(slice => {
-    const specs = system.filter(name => slice === (name === 'system-git-swarm.spec.ts' ? 'git'
-      : name === 'system-swarm-skill-editor.spec.ts' ? 'skills' : 'main')).map(name => desktopDir + name);
+    const specs = system.filter(name => desktopSystemSlice(name) === slice).map(name => desktopDir + name);
     return specs.length ? [{ slice, specs: JSON.stringify(specs) }] : [];
   }) };
 }

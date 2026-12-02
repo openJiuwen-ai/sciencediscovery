@@ -15,7 +15,7 @@ The single-file launcher embeds and supervises the memory-graph sidecar by defau
 
 ScienceMemory spans four layers, each with its own responsibility:
 
-- **Frontend `apps/web`**: read-only. Renders the graph (thumbnail card + full-screen explorer), turns `[alias]` in reports into clickable chips, and dispatches clicks to evidence/artifact/node details. Does not connect to the graph directly; all read requests go through the Node API.
+- **Frontend `apps/desktop`**: read-only. Renders the graph (thumbnail card + full-screen explorer), turns `[alias]` in reports into clickable chips, and dispatches clicks to evidence/artifact/node details. Does not connect to the graph directly; all read requests go through the Node API.
 - **Shared packages `packages`**: `schema` defines cross-package types (nodes/edges, Declare inputs, ComposerReference, report-version references); `agent-runtime` defines the LLM-callable tools (`query_graph` / `declare_*`) and injects the declare flow into the system prompt when the feature is enabled. Together they keep the frontend, Node, and tools from drifting.
 - **Control plane `services/api` (Node)**: the only client that connects to the graph directly. Two jobs — ① fire-and-forget mirror writes on execution events and receive LLM tool callbacks for declare; ② reverse-proxy `/api/memory/*` read requests for the browser. Drains chip references onto the report version at persistence time.
 - **Graph sidecar `services/memory-graph` (Python)**: FastAPI service on loopback `:17674`, Bearer-authenticated. Turns Node's writes into graph nodes/edges (`persistence.py`) and answers read queries (`query.py`). Both go through one storage seam (`backend.py`) with two implementations: the default local JSONL store (`local_graph.py`, driven by a small Cypher interpreter in `_cypher.py`) and Neo4j. Degrades silently when the selected Neo4j is unreachable, without throwing.
@@ -161,7 +161,7 @@ Key differences from `get_chain`:
 - Reaches `max_hops` (default 8) without reaching the target → `truncated:true` + `broken:false` (chain not broken, just not fully walked; distinct from a broken chain)
 - Start node does not exist → HTTP 404 (artifact has no memory at all, worse than broken)
 - Graph unreachable → `broken:true` + `reason:"memory_graph_unreachable"`, HTTP 200 (degrades without crashing, consistent with all read endpoints)
-- Sidecar refuses the query (non-2xx, e.g. HTTP 503 `memory_graph_query_limit` when the local work budget is exhausted) → `broken:true`, HTTP 200 to the browser, and `reason` carries the sidecar's `detail.code`; `memory_graph_unreachable` is reserved for a network failure, so a healthy-but-busy graph is not misreported as down. Consumers treat `memory_graph_query_limit` as a temporary unavailability, not as a missing node: the computation review reports the artifact inconclusive instead of raising "provenance marker missing", the desktop shows the retryable memory error instead of "missing" or an empty trace, and the web explorer reports a scope as busy instead of "no expandable child nodes".
+- Sidecar refuses the query (non-2xx, e.g. HTTP 503 `memory_graph_query_limit` when the local work budget is exhausted) → `broken:true`, HTTP 200 to the browser, and `reason` carries the sidecar's `detail.code`; `memory_graph_unreachable` is reserved for a network failure, so a healthy-but-busy graph is not misreported as down. Consumers treat `memory_graph_query_limit` as a temporary unavailability, not as a missing node: the computation review reports the artifact inconclusive instead of raising "provenance marker missing", and Desktop shows the retryable memory error instead of "missing" or an empty trace.
 
 The reviewer derives `decision` from the returned `broken`: `broken:false` → `ACCEPT_AND_PROCEED`; `broken:true` or `truncated:true` → `REVISE_AND_RETRY`. **The endpoint only outputs `broken`, not verdict/decision** — the latter is the reviewer agent's internal business, preserving the "only the endpoint, not the specialist's decision logic" boundary.
 
@@ -215,7 +215,7 @@ ScienceMemory adds three kinds of HTTP interfaces: **sidecar native routes** (Py
 
 Browser is read-only, all reverse-proxied to the sidecar; feature off (client=null) returns an empty result + `reason:"memory_graph_disabled"`; a transport failure returns `reason:"memory_graph_unreachable"`; a refused internal token returns `reason:"memory_graph_unauthorized"`. The desktop memory card adds one write — deleting a single Evidence record — through an authenticated route with explicit refusals rather than an empty-payload degradation:
 
-| Method + path | Client method (`apps/web/src/api/`) |
+| Method + path | Client method (`apps/desktop/src/api/`) |
 |-------------|--------------------------------------|
 | `GET /api/memory/subgraph?session_id=` | `getMemorySubgraph` |
 | `POST /api/memory/query/match` | `queryMemoryMatch` |
@@ -244,9 +244,9 @@ Browser is read-only, all reverse-proxied to the sidecar; feature off (client=nu
 | `declare_claims_batch` | `{claims: [declare_claim input, 1-50 items]}` | Records 1-50 claims in one call with per-claim results and one aggregated alias reminder; a failed claim does not stop the rest |
 | `trace_provenance` | `{node_id, target_label?, max_hops?}` | Traces artifact provenance: returns an ordered upstream chain + `broken`/`truncated`/`reason`. The reviewer specialist derives `decision` from it, no need to assemble the chain itself |
 
-These tools are grouped in `RunTimeline` under `GRAPH_TOOL_NAMES = {query_graph, declare_evidence, declare_claim, declare_claims_batch}`. The system prompt also constrains: declare/query steps are **silent**, never narrated to the user.
+The system prompt tells the agent to use `query_graph` and the declaration tools without narrating those steps to the user.
 
-> **`trace_provenance` is visible differently from the other three**: `query_graph`/`declare_*` are registered for all workspaces when ScienceMemory is enabled; `trace_provenance` is registered only when the **reviewer specialist is active** (`reviewerSpecialistAvailable(enabled, message)` gating: the user message contains "reviewer specialist" + the toggle is on), invisible to the main agent otherwise. Its description also carries a RESTRICTED USE constraint (only for provenance review, no exploration) — double insurance against misuse, because the reviewer specialist is currently a "main agent + gated tool" model (not a separate subagent), so after activation the main agent can still see the tool.
+> **`trace_provenance` is visible differently from the other tools**: `query_graph`/`declare_*` are registered for all workspaces when ScienceMemory is enabled; `trace_provenance` is registered only when the **reviewer specialist is active** (`reviewerSpecialistAvailable(enabled, message)` gating: the user message contains "reviewer specialist" + the toggle is on), invisible to the main agent otherwise. Its description also carries a RESTRICTED USE constraint (only for provenance review, no exploration) — double insurance against misuse, because the reviewer specialist is currently a "main agent + gated tool" model (not a separate subagent), so after activation the main agent can still see the tool.
 
 ## 4. Storage
 

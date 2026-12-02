@@ -28,7 +28,7 @@ hyperbot/
 data/
 **/.deer-flow/
 **/.env
-# This also excludes build-time files such as apps/web/.env.production. If the
+# This also excludes build-time files such as apps/desktop/.env.production. If the
 # build ever requires one, pass its non-secret values explicitly instead.
 **/.env.*
 **/config.yaml

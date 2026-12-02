@@ -67,7 +67,7 @@ async function startIsolatedApi() {
   hyperbot = await prepareHyperbotRuntime(resolve(directory, "hyperbot"), { tools: true, webSearch: true });
   Object.assign(process.env, {
     SCIENCE_AGENT_PORT: "0", SCIENCE_AGENT_HOST: "127.0.0.1",
-    SCIENCE_AGENT_DATA_DIR: resolve(directory, "data"), SCIENCE_AGENT_WEB_DIR: "apps/web/dist",
+    SCIENCE_AGENT_DATA_DIR: resolve(directory, "data"), SCIENCE_AGENT_WEB_DIR: "apps/desktop/dist",
     SCIENCE_AGENT_AUTH_TOKEN: token, SCIENCE_AGENT_RUNNER_URL: "http://127.0.0.1:1",
     SCIENCE_AGENT_MODEL_CATALOG_PATH: resolve(directory, "absent-catalog"), SCIENTIFIC_ENVS: "0",
     SCIENCE_AGENT_NPU_BROKER: "0", SCIENCE_AGENT_MEMORY_GRAPH_URL: "http://127.0.0.1:1",

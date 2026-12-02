@@ -251,7 +251,7 @@ test("J5 readiness and total timeouts cover the full three-attempt bootstrap win
   assert.ok(J5_TEST_TIMEOUT_MS >= J5_ENVIRONMENT_SETUP_TIMEOUT_MS + J5_RUN_TIMEOUT_MS,
     "J5's Playwright timeout must cover readiness plus the real run wait");
 
-  const j5Spec = readFileSync(new URL("../journey-real-request.spec.ts", import.meta.url), "utf8");
+  const j5Spec = readFileSync(new URL("../../apps/desktop/e2e-real/journey-real-request.real.spec.ts", import.meta.url), "utf8");
   assert.match(j5Spec, /test\.setTimeout\(J5_TEST_TIMEOUT_MS\)/u);
   assert.match(j5Spec, /waitForEnvironmentSetup\([\s\S]*?\{ timeoutMs: J5_ENVIRONMENT_SETUP_TIMEOUT_MS \}/u,
     "J5 must pass its extended deadline to the readiness helper");

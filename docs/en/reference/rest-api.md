@@ -1,6 +1,6 @@
 # REST API Reference
 
-This page records the key HTTP interfaces used by the current Web UI, based on `services/api/src/http/index.ts` and types under `packages/schema/src/`. The API has no version prefix or separate stability promise; repository routes and shared schemas are authoritative. External integrations should pin a ScienceDiscovery commit or release and re-check the contract when upgrading.
+This page records the key HTTP interfaces used by the current Desktop client, based on `services/api/src/http/index.ts` and types under `packages/schema/src/`. The API has no version prefix or separate stability promise; repository routes and shared schemas are authoritative. External integrations should pin a ScienceDiscovery commit or release and re-check the contract when upgrading.
 
 ## Address, authentication, and common responses
 

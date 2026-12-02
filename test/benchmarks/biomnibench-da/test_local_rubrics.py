@@ -142,14 +142,6 @@ class LocalRubricRegistryTests(unittest.TestCase):
                 submitted = json.loads(requests[0]['messages'][1]['content'])
                 self.assertEqual(submitted['rubric'], rubrics.local_rubric_path('da-13-3').read_text())
                 self.assertEqual((evidence / 'answer.txt').read_text(), 'Immutable saved fixture')
-                # The real publication projection drops narratives while retaining both scores.
-                code = "import {projectMetrics} from './.ci/biomni-gate.mjs'; import {readFileSync} from 'node:fs'; console.log(JSON.stringify(projectMetrics(JSON.parse(readFileSync(process.argv[1])))));"
-                projected = real_run(['node', '--input-type=module', '--eval', code, str(output / 'benchmark-metrics.json')],
-                                     cwd=Path(__file__).resolve().parents[3], check=True, capture_output=True, text=True)
-                doc = json.loads(projected.stdout)
-                self.assertEqual(doc['measurements']['score'], 87)
-                self.assertEqual(doc['local_evaluation']['score'], 100)
-                self.assertNotIn('criteria', doc['local_evaluation'])
         finally:
             server.shutdown()
             server.server_close()

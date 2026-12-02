@@ -85,7 +85,6 @@ Adapter 的真实协议与已验证行为见 `services/adapter/README.md`。未�
 
 | 组件 | 形态 | 当前职责 |
 | --- | --- | --- |
-| `apps/web` | 静态 Web / dev server | UI、SSE 展示、权限卡片、设置 |
 | `services/api` | 常驻 Node | 控制面、运行编排、权威状态、工具/权限/Artifact/溯源 |
 | `services/adapter` | JiuwenSwarm 模式常驻 Python | 公共 front door、JiuwenSwarm run bridge、LLM/MCP 适配、旧 API 反代 |
 | `services/runner` | 常驻 Node | Bubblewrap/Seatbelt 执行、科学环境、可选 NPU broker |
@@ -117,7 +116,6 @@ Adapter 的真实协议与已验证行为见 `services/adapter/README.md`。未�
 
 - **能力实现归 `packages/` 所有。**
 - `services/` 负责进程入口、HTTP/协议适配和组合装配，不应复制 capability policy。
-- `apps/web` 只负责浏览器体验，不是权威业务状态。
 - `packages/` 不得 import `services/` 或 `apps/`。
 - 生产 services 不得依赖旧的 `@sciencediscovery/agent-runtime` compatibility facade。
 - `packages/runtime-core` 只能使用相对 import，是最底层运行时合同。

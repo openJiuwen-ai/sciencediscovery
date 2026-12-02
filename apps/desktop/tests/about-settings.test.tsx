@@ -261,7 +261,7 @@ test("D2 place 6: the update check is no longer on 通用", () => {
 });
 
 test("D2 place 5: without the shell the reason stays and the button cannot be pressed", () => {
-  // A plain browser (apps/web, a dev server) has nothing to check with. The
+  // A plain browser (a browser-only dev server) has nothing to check with. The
   // design keeps the button on the page but grey, and states the cause once,
   // under the version row. Unlike the result of a check, this line does not
   // go away: it is a standing fact, and hiding it would leave a grey button
