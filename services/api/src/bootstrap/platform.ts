@@ -38,7 +38,8 @@ import { apiLog, configureApiLogging } from "../logging.js";
 import { MemoryGraphClient, MemoryGraphSink, mgLog } from "@sciencediscovery/memory";
 import { GovernedDownloadManager } from "@sciencediscovery/artifact-manager";
 import { McpGovernanceBroker } from "@sciencediscovery/data-source";
-import { McpNodeClient } from "../mcp/node-client.js";
+import { InkService } from "../ink/service.js";
+import { McpNodeClient, resolveMcpPython } from "../mcp/node-client.js";
 import { PaperService } from "../papers.js";
 import { PermissionDecisionQueue } from "@sciencediscovery/governance";
 import { ProvenanceRecorder } from "@sciencediscovery/provenance";
@@ -343,6 +344,16 @@ export function createPlatformServices(
   // Run-scoped model tokens. In memory only: a token that outlived the process
   // would outlive the run it belongs to, and that is the property it exists for.
   const evolveRunTokens = new RunTokenRegistry();
+  // A reading's grant: its own registry and route, so it can neither spend a
+  // search's run nor be spent by one.
+  const inkModelTokens = new RunTokenRegistry();
+  const inkService = new InkService({
+    apiOrigin: `http://${config.host === "0.0.0.0" ? "127.0.0.1" : config.host}:${config.port}`,
+    python: () => config.inkPythonPath ?? resolveMcpPython(process.env, config.dataDir),
+    stagingRoot: resolve(config.dataDir, "ink-staging"),
+    store,
+    tokens: inkModelTokens,
+  });
   const ideaResearch = createIdeaResearchClient({ url: config.evolve.url, token: config.evolve.internalToken, connection: () => evolveAvailability.connection(),
     apiOrigin: `http://${config.host === "0.0.0.0" ? "127.0.0.1" : config.host}:${config.port}`, store, tokens: evolveRunTokens });
   const evolveCas = new CasStore(config.dataDir);
@@ -642,6 +653,8 @@ export function createPlatformServices(
     ideaResearch,
     ideaTreeAuthorities,
     ideaTreeRepository,
+    inkModelTokens,
+    inkService,
     mcpBroker,
     mcpCatalog,
     mcpGateway,

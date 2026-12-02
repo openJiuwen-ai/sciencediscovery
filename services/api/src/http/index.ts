@@ -168,6 +168,7 @@ import { createMainAgentProfile, createSubagentProfile, resolveSubagentConfig } 
 import { findWindowsReservedDeviceSegment, normalizeWorkspaceRelativePath, resolveWorkspaceFile } from "@sciencediscovery/workspace";
 import { stopEvolveRunsForSessions } from "../evolution/deletion.js";
 import { handleEvolveCompletion } from "../evolution/llm-proxy.js";
+import { INK_WORKER_TIMEOUT_MS } from "../ink/service.js";
 import { handleEvolveRunner } from "../evolution/runner-proxy.js";
 import {
   handleGetCandidate as handleEvolveGetCandidate,
@@ -832,6 +833,8 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
     ideaResearch,
     ideaTreeAuthorities,
     ideaTreeRepository,
+    inkModelTokens,
+    inkService,
     mcpBroker,
     mcpCatalog,
     mcpGateway,
@@ -1868,6 +1871,16 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         await handleEvolveCompletion(request, response, decodePathParam(evolveLlmMatch[1]!, "researchId"), {
           store,
           tokens: evolveRunTokens,
+        });
+        return;
+      }
+      // The ink worker's completions, by the same handler and rules, under a
+      // grant of its own kind and body ceiling (services/api/src/ink/service.ts).
+      const inkLlmMatch = url.pathname.match(/^\/internal\/ink-llm\/([^/]+)\/v1\/chat\/completions$/);
+      if (inkLlmMatch && request.method === "POST") {
+        await handleEvolveCompletion(request, response, decodePathParam(inkLlmMatch[1]!, "readingId"), {
+          store,
+          tokens: inkModelTokens,
         });
         return;
       }
@@ -4909,6 +4922,23 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       if (paperVisionRunsMatch && request.method === "GET") {
         if (!store.getSession(paperVisionRunsMatch[1]!)) return sendError(response, 404, "Session not found");
         sendJson(response, 200, await store.listPaperVisionRuns(paperVisionRunsMatch[1]!));
+        return;
+      }
+
+      if (url.pathname === "/api/ink" && request.method === "GET") {
+        sendJson(response, 200, await inkService.status());
+        return;
+      }
+
+      const inkReadMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/ink\/read$/);
+      if (inkReadMatch && request.method === "POST") {
+        const sessionId = decodePathParam(inkReadMatch[1]!, "sessionId");
+        if (!store.getSession(sessionId)) return sendError(response, 404, "Session not found");
+        store.assertSessionWritable(sessionId);
+        const controller = new AbortController();
+        response.on("close", () => { if (!response.writableEnded) controller.abort(); });
+        const body = await readJson<unknown>(request);
+        sendJson(response, 200, await inkService.read(sessionId, body, AbortSignal.any([controller.signal, AbortSignal.timeout(INK_WORKER_TIMEOUT_MS)])));
         return;
       }
 

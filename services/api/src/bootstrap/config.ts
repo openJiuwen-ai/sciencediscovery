@@ -62,6 +62,10 @@ export interface ServerConfig {
    *  fallback for a first start that has never refreshed the catalog, so a
    *  Docker image or release binary is useful without network. */
   modelCatalogPath: string;
+  /** The interpreter that runs the ink worker; absent, the gateway's own
+   *  (`resolveMcpPython`). Set where the reading library lives in another
+   *  environment, as it does before it is published. */
+  inkPythonPath?: string;
   paperPythonPath: string;
   paperWorkerPath: string;
   /**
@@ -276,6 +280,9 @@ export function loadServerConfig(env: NodeJS.ProcessEnv = process.env): ServerCo
       repositoryRoot,
       env.SCIENCE_AGENT_MODEL_CATALOG_PATH?.trim() || "resources/model-catalog/models-dev.json",
     ),
+    ...(env.SCIENCE_AGENT_INK_PYTHON_PATH?.trim()
+      ? { inkPythonPath: resolve(repositoryRoot, env.SCIENCE_AGENT_INK_PYTHON_PATH.trim()) }
+      : {}),
     paperPythonPath: env.SCIENCE_AGENT_PAPER_PYTHON_PATH?.trim()
       ? resolve(repositoryRoot, env.SCIENCE_AGENT_PAPER_PYTHON_PATH.trim())
       : resolve(dataDir, "envs/paper/bin/python"),
