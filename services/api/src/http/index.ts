@@ -711,6 +711,10 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
     cachePath: resolve(config.dataDir, "skill-marketplace", "catalog.json"),
     client: new SkillHubClient({ baseUrl: skillHubBaseUrl, resolveProxy: () => store.resolveProxy() }),
     installedSkills: () => skillCatalog.list(),
+    installPackage: async (bytes, options) => {
+      const { detail, status } = await skillCatalog.installPackage(bytes, options);
+      return { skill: detail, status };
+    },
   });
   const modelConnectivityTests = new ModelConnectivityTestCoordinator();
   /** Availability plus the isolation a run would actually get.
@@ -2754,7 +2758,12 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         if (await handleSkillLibraryRequest({ catalog: skillLibraryCatalog, request, response, url })) return;
       }
       if (url.pathname.startsWith("/api/skill-marketplace/")) {
-        if (await handleSkillMarketplaceRequest({ marketplace: skillMarketplace, request, response, url })) return;
+        if (await handleSkillMarketplaceRequest({
+          marketplace: skillMarketplace, request, response, url,
+          // The same step every other import takes: a Skill the catalog did not
+          // hold a moment ago becomes one a Project can select.
+          onInstalled: () => store.setAvailableSkillIds(skillCatalog.ids()),
+        })) return;
       }
       if (request.method === "GET" && url.pathname === "/api/skill-review-drafts") {
         sendJson(response, 200, skillCatalog.listReviewDrafts());
@@ -5372,8 +5381,9 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       else if (code === "SKILL_CONFLICT" || code === "SKILL_READ_ONLY") sendError(response, 409, message);
       // A package that is not the hub release it claims means the hub changed
       // what it serves under the same listing. The reader's remedy is to
-      // refresh and look again, which is the conflict answer.
-      else if (code === "SKILL_HUB_CONTENT_CHANGED") sendError(response, 409, message);
+      // refresh and look again, which is the conflict answer; the code lets a
+      // client offer that remedy rather than reading the prose.
+      else if (code === "SKILL_HUB_CONTENT_CHANGED") sendError(response, 409, message, "SKILL_HUB_CONTENT_CHANGED");
       // A package the caller handed over is wrong, whatever wording the
       // validator chose: the code is the stable signal, not its prose.
       else if (code === "SKILL_VALIDATION") sendError(response, 400, message);

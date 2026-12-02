@@ -16,6 +16,7 @@ import type { Dispatcher } from "undici";
 
 import type { ResolvedProxy } from "@sciencediscovery/schema";
 
+import { SKILL_LIMITS } from "@sciencediscovery/specialist";
 import { proxyDispatcher, proxyFetch } from "@sciencediscovery/data-source";
 
 /** Why a request did not produce what was asked for. `unavailable` is worth
@@ -36,8 +37,13 @@ export const SKILL_HUB_CATALOG_MAX_BYTES = 8 * 1024 * 1024;
 /** The SKILL.md body of one Skill. The catalog's own package limit for that
  *  file is 512 KB, so this is already several times what a hub Skill can hold. */
 export const SKILL_HUB_README_MAX_BYTES = 2 * 1024 * 1024;
+/** One Skill's package. The catalog refuses a larger one anyway, so reading
+ *  more than that would only be spending bandwidth on a certain refusal. */
+export const SKILL_HUB_PACKAGE_MAX_BYTES = SKILL_LIMITS.archiveBytes;
 
 const DEFAULT_TIMEOUT_MS = 15_000;
+/** A package is the one answer that can be megabytes, and a reader is waiting on it. */
+const PACKAGE_TIMEOUT_MS = 30_000;
 
 /** The hub tells its readers apart by this. There is no product version in the
  *  API's runtime to put here, so the name alone is what it gets. */
@@ -77,6 +83,18 @@ export class SkillHubClient {
     return { bytes, data: this.json(bytes) };
   }
 
+  /** One release's package, exactly the bytes the hub serves for it. The
+   *  version is named so that the hub cannot hand back a later one: an install
+   *  measures what it gets against the listing the reader saw. */
+  async package(assetId: string, version: string): Promise<Buffer> {
+    return this.read(
+      `/api/v1/artifacts/${encodeURIComponent(assetId)}/content?version=${encodeURIComponent(version)}`,
+      SKILL_HUB_PACKAGE_MAX_BYTES,
+      "application/octet-stream",
+      PACKAGE_TIMEOUT_MS,
+    );
+  }
+
   /** One Skill's SKILL.md body, as the hub keeps it and without its frontmatter. */
   async readme(assetId: string): Promise<string> {
     const bytes = await this.read(`/api/v1/assets/${encodeURIComponent(assetId)}/readme?format=text`, SKILL_HUB_README_MAX_BYTES, "text/plain");
@@ -101,7 +119,7 @@ export class SkillHubClient {
     }
   }
 
-  private async read(path: string, maxBytes: number, accept: string): Promise<Buffer> {
+  private async read(path: string, maxBytes: number, accept: string, timeoutMs = this.timeoutMs): Promise<Buffer> {
     if (!this.baseUrl) throw new SkillHubRequestError("unavailable", "No Skill hub is configured");
     const url = `${this.baseUrl}${path}`;
     let dispatcher: Dispatcher | undefined;
@@ -117,7 +135,7 @@ export class SkillHubClient {
         headers: { accept, "user-agent": USER_AGENT },
         redirect: "error",
         credentials: "omit",
-        signal: AbortSignal.timeout(this.timeoutMs),
+        signal: AbortSignal.timeout(timeoutMs),
         ...(dispatcher ? { dispatcher } : {}),
       } as RequestInit & { dispatcher?: Dispatcher });
     } catch (error) {
