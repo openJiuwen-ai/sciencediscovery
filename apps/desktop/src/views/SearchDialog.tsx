@@ -183,12 +183,14 @@ export function SearchDialog({
               </div>
             ))
           )}
-          {results !== undefined && results.hasMore ? (
+          {results !== undefined && results.hasMore && hits.length > 0 ? (
             <div className="search-panel-more">
               {/* The route counts past the page it sent; say so rather than
-                  letting the list look complete at the first 20 hits. */}
+                  letting the list look complete at the first 20 hits. Under a
+                  kind filter the totals describe every kind, so the row stops
+                  at saying that more exist. */}
               <span className="search-panel-more-count">
-                {TEXT.sidebar.searchShown(results.results.length, results.total)}
+                {kind === "all" ? TEXT.sidebar.searchShown(results.results.length, results.total) : TEXT.sidebar.searchMoreAny}
               </span>
               <button
                 className="search-panel-more-button"
