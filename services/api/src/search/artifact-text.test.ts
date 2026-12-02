@@ -35,32 +35,32 @@ function storeOf(chunks: Buffer[], error?: NodeJS.ErrnoException): ArtifactTextR
 test("a small text artifact is read whole", async () => {
   const store = storeOf([Buffer.from("membrane pressure was stable", "utf8")]);
   const result = await readArtifactText(store, { hash: "h" });
-  assert.deepEqual(result, { ok: true, text: "membrane pressure was stable", truncated: false });
+  assert.deepEqual(result, { ok: true, bytesRead: 28, text: "membrane pressure was stable", truncated: false });
   assert.equal(store.streams, 1, "one stream, one read");
 });
 
 test("a body over the limit is cut at the limit and says so", async () => {
   const store = storeOf([Buffer.from("0123456789", "utf8")]);
   const result = await readArtifactText(store, { hash: "h" }, { limit: 4 });
-  assert.deepEqual(result, { ok: true, text: "0123", truncated: true });
+  assert.deepEqual(result, { ok: true, bytesRead: 4, text: "0123", truncated: true });
 });
 
 test("a cut inside a multi-byte character moves back to the character boundary", async () => {
   // "ab€" is 5 bytes; cutting at 4 leaves the euro sign incomplete.
   const store = storeOf([Buffer.from("ab€", "utf8")]);
   const result = await readArtifactText(store, { hash: "h" }, { limit: 4 });
-  assert.deepEqual(result, { ok: true, text: "ab", truncated: true });
+  assert.deepEqual(result, { ok: true, bytesRead: 4, text: "ab", truncated: true });
   assert.doesNotMatch(result.ok ? result.text : "", /�/u, "no replacement character leaks in");
 });
 
 test("a body that is exactly the limit is not truncated", async () => {
   const store = storeOf([Buffer.from("abcd", "utf8")]);
-  assert.deepEqual(await readArtifactText(store, { hash: "h" }, { limit: 4 }), { ok: true, text: "abcd", truncated: false });
+  assert.deepEqual(await readArtifactText(store, { hash: "h" }, { limit: 4 }), { ok: true, bytesRead: 4, text: "abcd", truncated: false });
 });
 
 test("one byte more than the limit is truncated", async () => {
   const store = storeOf([Buffer.from("abcde", "utf8")]);
-  assert.deepEqual(await readArtifactText(store, { hash: "h" }, { limit: 4 }), { ok: true, text: "abcd", truncated: true });
+  assert.deepEqual(await readArtifactText(store, { hash: "h" }, { limit: 4 }), { ok: true, bytesRead: 4, text: "abcd", truncated: true });
 });
 
 test("bytes that are not UTF-8 are reported, not decoded", async () => {
@@ -69,7 +69,7 @@ test("bytes that are not UTF-8 are reported, not decoded", async () => {
 });
 
 test("an empty body is empty text", async () => {
-  assert.deepEqual(await readArtifactText(storeOf([]), { hash: "h" }), { ok: true, text: "", truncated: false });
+  assert.deepEqual(await readArtifactText(storeOf([]), { hash: "h" }), { ok: true, bytesRead: 0, text: "", truncated: false });
 });
 
 test("a missing object is reported as missing", async () => {
@@ -88,6 +88,7 @@ test("a large body is not buffered past the default limit", async () => {
   const result = await readArtifactText(store, { hash: "h" });
   assert.equal(result.ok, true);
   if (!result.ok) return;
+  assert.equal(result.bytesRead, MAX_ARTIFACT_TEXT_BYTES);
   assert.equal(result.text.length, MAX_ARTIFACT_TEXT_BYTES);
   assert.equal(result.truncated, true);
 });
@@ -109,6 +110,7 @@ test("a limit above the ceiling is clamped to it", async () => {
   const result = await readArtifactText(storeOf([chunk, chunk, chunk]), { hash: "h" }, { limit: MAX_ARTIFACT_TEXT_BYTES * 4 });
   assert.equal(result.ok, true);
   if (!result.ok) return;
-  assert.equal(result.text.length, MAX_ARTIFACT_TEXT_BYTES, "the block ceiling still applies");
+  assert.equal(result.bytesRead, MAX_ARTIFACT_TEXT_BYTES, "the block ceiling still applies");
+  assert.equal(result.text.length, MAX_ARTIFACT_TEXT_BYTES);
   assert.equal(result.truncated, true);
 });

@@ -20,9 +20,7 @@ import { snippetFor } from "./snippet.js";
  *  bounds only the content scan — the part that touches the store. */
 export const MAX_SCAN_ARTIFACTS = 200;
 
-/** Across the whole query, how many bytes of artifact bodies are read. Charged
- *  per artifact from its recorded size, so one large file cannot starve the rest
- *  of the scan more than its own size. */
+/** Across the whole query, how many bytes of artifact bodies are read. */
 export const MAX_SCAN_BYTES = 16 * 1024 * 1024;
 
 /** One artifact, as the scan needs it: the latest version's content hash, the
@@ -47,21 +45,37 @@ export type ArtifactScanSkipped = {
   not_text: number;
   too_large: number;
   missing: number;
+  /** The store failed on this object (integrity, IO); the scan continued. */
+  unreadable: number;
+  /** A zero-byte body: nothing to match, nothing to charge. */
+  empty: number;
   /** Candidates the artifact or byte budget did not reach. */
   budget: number;
+  /** Bodies read only in part because the remaining byte budget ran out. A hit
+   *  inside the part that was read is still reported; a miss may be incomplete. */
+  capped: number;
 };
 
 export type ArtifactScanResult = {
   /** Name hits in candidate order, then content hits in candidate order — the
    *  same precedence the result list relies on. */
   hits: ArtifactScanHit[];
-  /** How many bodies were read. */
+  /** How many bodies were read successfully. */
   read: number;
+  /** Bytes actually read, not an estimate from the catalog. */
   chargedBytes: number;
-  /** True when a budget stopped the scan before every candidate was considered. */
+  /** True when a budget stopped the scan early, or a body was read only in part. */
   truncated: boolean;
   skipped: ArtifactScanSkipped;
 };
+
+function budget(value: number | undefined, fallback: number, name: string): number {
+  if (value === undefined) return fallback;
+  if (!Number.isFinite(value) || value < 0) {
+    throw new RangeError(`${name} must be a non-negative finite number`);
+  }
+  return Math.trunc(value);
+}
 
 /**
  * Match a query against artifact candidates: name first, then body content.
@@ -70,13 +84,17 @@ export type ArtifactScanResult = {
  * — the point of name-first order is both relevance and cost. Everything else
  * is measured against `artifactSearchability` and, when it is text, read through
  * `readArtifactText` under two budgets: at most `maxArtifacts` bodies and at most
- * `maxBytes` of them. A budget that stops the scan is reported as `truncated`
- * rather than silently shrinking the result.
+ * `maxBytes` of them.
  *
- * One artifact appears at most once, and its name hit wins: a query that matches
- * both the filename and a sentence inside the file is reported once, as a name
- * hit. An empty query matches every candidate by name, which is what the
- * workbench's search does with an empty box.
+ * The budget is charged what was actually read: `readArtifactText` reports
+ * `bytesRead`, so an empty body, a missing object or a failed read costs
+ * nothing, and a body shorter than its catalog row is charged its real length.
+ * A body the remaining budget cuts short sets `truncated` and counts under
+ * `capped`, because a miss inside the part that was read may be incomplete.
+ *
+ * One artifact appears at most once, and its name hit wins. An empty query
+ * matches every candidate by name, which is what the workbench's search does
+ * with an empty box.
  */
 export async function scanArtifacts(
   cas: ArtifactTextReader,
@@ -85,10 +103,12 @@ export async function scanArtifacts(
   options: { maxArtifacts?: number; maxBytes?: number } = {},
 ): Promise<ArtifactScanResult> {
   const needle = query.trim().toLocaleLowerCase();
-  const maxArtifacts = Math.max(0, Math.trunc(options.maxArtifacts ?? MAX_SCAN_ARTIFACTS));
-  const maxBytes = Math.max(0, Math.trunc(options.maxBytes ?? MAX_SCAN_BYTES));
+  const maxArtifacts = budget(options.maxArtifacts, MAX_SCAN_ARTIFACTS, "maxArtifacts");
+  const maxBytes = budget(options.maxBytes, MAX_SCAN_BYTES, "maxBytes");
   const hits: ArtifactScanHit[] = [];
-  const skipped: ArtifactScanSkipped = { binary: 0, not_text: 0, too_large: 0, missing: 0, budget: 0 };
+  const skipped: ArtifactScanSkipped = {
+    binary: 0, not_text: 0, too_large: 0, missing: 0, unreadable: 0, empty: 0, budget: 0, capped: 0,
+  };
   const seen = new Set<string>();
   const pending: ArtifactScanCandidate[] = [];
   let read = 0;
@@ -118,15 +138,31 @@ export async function scanArtifacts(
       else skipped.not_text += 1;
       continue;
     }
-    const limit = Math.min(MAX_ARTIFACT_TEXT_BYTES, maxBytes - chargedBytes);
-    const charge = candidate.bytes > 0 ? Math.min(limit, candidate.bytes) : limit;
-    read += 1;
-    chargedBytes += charge;
-    const body = await readArtifactText(cas, { hash: candidate.hash }, { limit });
+    if (candidate.bytes <= 0) {
+      // Nothing to read and nothing that could match; do not spend budget on it.
+      skipped.empty += 1;
+      continue;
+    }
+    const limit = Math.min(MAX_ARTIFACT_TEXT_BYTES, maxBytes - chargedBytes, candidate.bytes);
+    let body;
+    try {
+      body = await readArtifactText(cas, { hash: candidate.hash }, { limit });
+    } catch {
+      // One corrupt or unreadable object must not sink a query that has other
+      // artifacts to answer with.
+      skipped.unreadable += 1;
+      continue;
+    }
     if (!body.ok) {
       if (body.reason === "missing") skipped.missing += 1;
       else skipped.not_text += 1;
       continue;
+    }
+    read += 1;
+    chargedBytes += body.bytesRead;
+    if (body.truncated) {
+      truncated = true;
+      skipped.capped += 1;
     }
     const snippet = snippetFor(body.text, query);
     if (snippet) hits.push({ id: candidate.id, matched: "content", snippet });
