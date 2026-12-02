@@ -500,6 +500,7 @@ test("a read that starts while the cache is loading waits for it instead of repo
       cachePath: first.cachePath,
       client: new SkillHubClient({ baseUrl: hub.url }),
       installedSkills: () => [],
+      installPackage: async () => { throw new Error("an install is not part of this test"); },
       readCacheFile: async (path) => {
         await gate;
         return readFile(path, "utf8");
