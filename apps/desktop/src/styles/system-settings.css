@@ -581,7 +581,7 @@
 .proxy-default-controls > .row-inline-control { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; width: 100%; }
 .proxy-default-controls select { width: 100%; min-width: 0; max-width: 100%; }
 .proxy-default-controls .secondary-button,
-.proxy-bypass-editor .secondary-button { height: 34px; border-radius: 8px; font-size: 13px; white-space: nowrap; }
+.proxy-bypass-editor .secondary-button { height: 34px; border-radius: 12px; font-size: 13px; white-space: nowrap; }
 .proxy-bypass-editor { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
 .proxy-bypass-editor .field-input { flex: 1 1 240px; min-width: 0; }
 .proxy-bypass-editor .secondary-button { flex: 0 0 auto; }
@@ -681,3 +681,5 @@
 .settings-skeleton-row + .settings-skeleton-row { border-top: 1px solid #ededed; }
 .settings-skeleton-row .settings-skeleton-block { height: 12px; }
 .settings-skeleton-row .settings-skeleton-block.is-name { height: 26px; }
+
+.environment-details-header > button, .environment-setup-progress > button, .machine-actions > button { border-radius: 12px; }
