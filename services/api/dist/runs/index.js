@@ -1945,6 +1945,14 @@ async function executeAgentRun(store, runnerClient, provenanceRecorder, mcpBroke
                                     },
                                     maxTurns: subagentConfig.maxTurns,
                                     credential: async (runtimeSignal, needInput) => {
+                                        // [W34-① blind spot] runtimeApiKey is a synchronous
+                                        // ciphertext read; under the fully-lazy key design the
+                                        // key may still be unresolved when a run starts right
+                                        // after boot. An unresolved key reads as "no credential",
+                                        // which would falsely trigger the need-input prompt —
+                                        // resolve first, then read. The memo makes this free
+                                        // after the first call.
+                                        await store.ensureSecretKey().catch(() => undefined);
                                         let key = store.runtimeApiKey(sessionId, codexRuntime.kind);
                                         if (!key) {
                                             await needInput();

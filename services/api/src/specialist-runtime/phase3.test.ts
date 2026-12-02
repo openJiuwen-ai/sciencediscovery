@@ -64,6 +64,9 @@ test("main agent configures settings; runtime secrets remain session/provider sc
     }
     assert.doesNotMatch(await readFile(join(root, "catalog.json"), "utf8").catch(() => JSON.stringify(store.listSubagents(session.id))), /codex-secret|claude-code-secret|acp-secret/);
     store = new SessionStore(root); await store.load();
+    // [W34-①] The fully-lazy key is not resolved during load(); the sync
+    // credential reads below play the http dispatcher's guard role.
+    await store.ensureSecretKey();
     for (const kind of ["codex", "claude-code", "acp"] as const) assert.equal(store.runtimeApiKey(session.id, kind), `${kind}-secret`);
     assert.ok(store.listSubagents(session.id).every(child => child.runtimeDiagnostics?.fallbackCount === 1));
   } finally { await rm(root, { recursive: true, force: true }); }

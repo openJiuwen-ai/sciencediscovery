@@ -11,8 +11,14 @@
 // spawning its three sd-services.exe children INSIDE initialize_platform_
 // services' IO window (arm A 10795ms vs arm B 4546ms with the spawn neutered),
 // so "not awaited" was not enough — the spawn also had to leave the boot
-// window. The contract follows: fire-and-forget in http/index.ts, and neither
-// file regains an in-boot trigger.
+// window. The contract follows: the refresh lives in the ready.then hook
+// (catalogBootRefresh), and neither file regains an in-boot trigger.
+// [CFG-T31 follow-up] Inside that hook the refresh is awaited (not void):
+// the configuration recovery tick waits for catalogBootRefresh before its
+// first settle, because isCurrent digests the catalog snapshot and an
+// empty pre-refresh catalog permanently suppressed crash recovery. The
+// health gate's settleWithin(ready) chain is still refresh-free, so the
+// health semantics this file originally locked are unchanged.
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "os:windows", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
@@ -22,20 +28,33 @@ import { resolve } from "node:path";
 const httpSourcePath = resolve(import.meta.dirname, "../http/index.ts");
 const platformSourcePath = resolve(import.meta.dirname, "platform.ts");
 
-test("initial MCP catalog refresh stays off the health gate (void, not await)", async () => {
+test("initial MCP catalog refresh stays off the health gate (ready.then, never the ready chain)", async () => {
   const source = await readFile(httpSourcePath, "utf8");
-  // The fire-and-forget shape: refresh kicks off inside the ready.then hook,
-  // failures are handled by the .catch chain, and the boot does not wait.
+  // The contract is semantic: the refresh must never block /api/health. The
+  // health route gates on `ready` (the 9-step chain); the refresh lives in a
+  // separate ready.then hook (catalogBootRefresh) outside that chain, so it
+  // cannot extend the health-200 wait. [W37-② regression, CFG-T31] The hook
+  // now awaits its refresh instead of firing-and-forgetting: the
+  // configuration recovery tick awaits catalogBootRefresh before starting,
+  // so crash recovery cannot race the first refresh and misread an empty
+  // catalog as a changed connectorCatalog baseline. Awaiting inside the
+  // off-chain hook keeps the same health semantics (settleWithin(ready)) and
+  // the same non-fatal failure handling (.catch resolves to a warn).
   assert.match(
     source,
-    /void mcpCatalog\.refresh\(\)\.catch\(/,
-    "http/index.ts must keep the initial mcpCatalog.refresh() fire-and-forget (void ... .catch) — awaiting it puts a ~1.3s stdio handshake back into every launch's /api/health gate",
+    /const catalogBootRefresh = ready\.then\(async \(\) => \{/,
+    "http/index.ts must route the initial mcpCatalog.refresh() through the catalogBootRefresh ready.then hook (outside the ready chain the health gate waits on)",
   );
-  // Regression lock: no direct await of the same call anywhere in the file.
+  assert.match(
+    source,
+    /await mcpCatalog\.refresh\(\)\.catch\(/,
+    "http/index.ts must await mcpCatalog.refresh() inside the catalogBootRefresh hook with a .catch handler — the recovery tick ordering (CFG-T31) needs the awaited completion, and failures must stay non-fatal",
+  );
+  // Regression lock: the ready chain itself must never await the refresh.
   assert.doesNotMatch(
     source,
-    /await mcpCatalog\.refresh\(\)/,
-    "http/index.ts must not await mcpCatalog.refresh() directly — route it through the void/.catch background path so failures stay non-fatal",
+    /readyStep\([^)]*,\s*\(\) => mcpCatalog\.refresh\(\)\)/,
+    "the ready chain must not gain a refresh step — the refresh belongs to the ready.then hook, outside the health gate's settleWithin(ready) budget",
   );
 });
 

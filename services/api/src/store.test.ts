@@ -1919,6 +1919,10 @@ test("SessionStore migrates legacy web proxy modes into the authenticated settin
     webSettings.proxyMode = mode;
     database.prepare("UPDATE catalog_state SET json = ? WHERE id = 1").run(JSON.stringify(catalog));
     if (mode === "custom") {
+      // [W34-①] The fully-lazy key means a load with no writes leaves no
+      // key file yet; resolving it here plays the write path's role (the
+      // write of the legacy row below is exactly such a write).
+      await initial.ensureSecretKey();
       const key = await readFile(resolve(tempRoot, "model-secrets.key"));
       database.prepare("INSERT INTO web_proxy_secret (id, encrypted_url) VALUES (1, ?)")
         .run(encryptModelApiToken(key, "web:proxy", "http://legacy-user:legacy-pass@proxy.example.test:3128"));
@@ -2462,6 +2466,9 @@ test("SessionStore encrypts model API tokens and preserves them across reloads",
 
   const reopened = new SessionStore(tempRoot);
   await reopened.load();
+  // [W34-①] The fully-lazy key is not resolved during load(); the sync
+  // credential reads below play the http dispatcher's guard role.
+  await reopened.ensureSecretKey();
   assert.equal(reopened.getModel(model.id)?.hasApiToken, true);
   assert.equal(reopened.getModelApiToken(model.id), "stored-provider-token");
 
@@ -3185,6 +3192,9 @@ test("SessionStore seeds the memory-graph password from env on first load only",
   // the store retains the previously-seeded password — env is one-time only.
   const reopened = new SessionStore(tempRoot);
   await reopened.load();
+  // [W34-①] The fully-lazy key is not resolved during load(); reading the
+  // stored Neo4j password below plays the http dispatcher's guard role.
+  await reopened.ensureSecretKey();
   assert.equal(reopened.getMemoryGraphSettings().hasNeo4jPassword, true);
   assert.equal(reopened.getMemoryGraphNeo4jPassword(), "env-seed-password");
   assert.equal(reopened.getMemoryGraphSettings().backend, "neo4j");
@@ -5509,6 +5519,9 @@ test("standalone profiles are grouped into one migrated provider per connection"
 
   const migrated = new SessionStore(tempRoot);
   await migrated.load();
+  // [W34-①] The fully-lazy key is not resolved during load(); the sync
+  // credential reads below play the http dispatcher's guard role.
+  await migrated.ensureSecretKey();
 
   const providers = migrated.listProviders();
   assert.equal(providers.length, 3, "one provider per protocol + variant + endpoint");
@@ -5580,6 +5593,9 @@ test("migrating never merges credentials across profiles in the same group", asy
 
   const migrated = new SessionStore(tempRoot);
   await migrated.load();
+  // [W34-①] The fully-lazy key is not resolved during load(); the sync
+  // credential reads below play the http dispatcher's guard role.
+  await migrated.ensureSecretKey();
 
   const [provider] = migrated.listProviders();
   assert.equal(migrated.listProviders().length, 1, "the same connection is one provider");
