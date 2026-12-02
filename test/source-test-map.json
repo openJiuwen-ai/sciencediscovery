@@ -7210,6 +7210,11 @@
           "source": "apps/desktop/tests/sketchpad.test.tsx",
           "layer": "ut",
           "complexity": "C3"
+        },
+        {
+          "source": "apps/desktop/e2e/sketch-reading.spec.ts",
+          "layer": "e2e",
+          "complexity": "C3"
         }
       ]
     },
