@@ -71,6 +71,13 @@ const DEFAULT_ACCOUNTS_URL = "https://sciencediscovery.openjiuwen.com/accounts";
 const accountsEnv = (): NodeJS.ProcessEnv => ({
   SCIENCE_AGENT_ACCOUNTS_URL: (process.env.SCIENCE_AGENT_ACCOUNTS_URL ?? DEFAULT_ACCOUNTS_URL).trim(),
 });
+// Skill hub the local API reads the Skill marketplace from. Same arrangement
+// as the account service: a packaged install gets the public hub without any
+// setup, and an explicit empty value keeps the marketplace out of the UI.
+const DEFAULT_SKILL_HUB_URL = "https://agentichub.sciencediscoveryai.com";
+const skillHubEnv = (): NodeJS.ProcessEnv => ({
+  SCIENCE_AGENT_SKILL_HUB_URL: (process.env.SCIENCE_AGENT_SKILL_HUB_URL ?? DEFAULT_SKILL_HUB_URL).trim(),
+});
 // [SD-PERF instrumentation] 壳侧统一毫秒打点：`[perf]` 前缀沿用既有行格式，
 // 事件名对齐 start-stack/jiuwenswarm 侧的 [SD-PERF] 命名（shell-/jw-/stack-
 // 三域时间线靠 ISO 时间戳对齐）。移除打点时 git checkout 本文件即可。
@@ -822,6 +829,7 @@ async function ensureBackend(
       ...(proxyEnv ?? {}),
       ...inplaceEnv,
       ...accountsEnv(),
+      ...skillHubEnv(),
       // [mac-direct] A darwin installation that opted in runs candidates with
       // direct execution: the runner provider goes "none" and the evolve API
       // reads the same opt-in through its own env flag. Every run still needs
@@ -1163,6 +1171,7 @@ async function startWizardBackend(dataDir: string, proxyEnv: NodeJS.ProcessEnv |
       ...(proxyEnv ?? {}),
       ...inplaceEnv,
       ...accountsEnv(),
+      ...skillHubEnv(),
       // [mac-direct] same pair as the daily-start spawn site above.
       ...darwinDirectEnv(),
     };
