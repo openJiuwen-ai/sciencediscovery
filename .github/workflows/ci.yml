@@ -1293,18 +1293,24 @@ jobs:
           # create/import/partition/delete via trap EXIT); pass the material.
           echo "SD_MAC_P12=$RUNNER_TEMP/sd-developer-id.p12" >> "$GITHUB_ENV"
           echo "SD_MAC_P8=$RUNNER_TEMP/sd-notary.p8" >> "$GITHUB_ENV"
+          # String secrets: blank when unset (the wrapper preflights these
+          # too, but dying HERE names the secret before the 30-90 min
+          # provisioning — F2's cheap-path guarantee).
+          [ -n "${SD_MAC_IDENTITY:-}" ]  || { echo "SD_MAC_IDENTITY secret is not configured"; exit 1; }
+          [ -n "${SD_MAC_KEY_ID:-}" ]    || { echo "SD_MAC_KEY_ID secret is not configured"; exit 1; }
+          [ -n "${SD_MAC_ISSUER_ID:-}" ] || { echo "SD_MAC_ISSUER_ID secret is not configured"; exit 1; }
 
       - name: Prepare inputs, build and verify the macOS installer
         # Same entry point as local builds. Provision + packaging in one
-        # script for the ad-hoc smoke mode; the signed mode provisions the
-        # same way but finishes with build-mac.sh's SD_MAC_SIGN=1 gate
-        # (Developer ID sign + notarize + staple + spctl on DMG and .app,
-        # using the materialized secrets; the from-scratch script always
-        # ends ad-hoc and never reads SD_MAC_SIGN).
+        # script for the ad-hoc smoke mode. The signed mode uses the
+        # signed-from-scratch wrapper — same provisioning (FROM_SCRATCH_SKIP_BUILD)
+        # + build-mac.sh's SD_MAC_SIGN=1 gate (Developer ID sign + notarize +
+        # staple + spctl on DMG and .app), plus its step-0 material preflight,
+        # so a blank identity/notary secret dies in the first minute, not
+        # after the provisioning spend (F2).
         run: |
           if [ "${SD_MAC_SIGN:-0}" = "1" ]; then
-            FROM_SCRATCH_SKIP_BUILD=1 bash application/scripts/build-mac-from-scratch.sh
-            cd application && SD_MAC_SIGN=1 bash scripts/build-mac.sh
+            bash application/scripts/build-mac-signed-from-scratch.sh
           else
             bash application/scripts/build-mac-from-scratch.sh
           fi

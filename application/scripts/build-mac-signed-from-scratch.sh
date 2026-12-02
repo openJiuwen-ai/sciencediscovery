@@ -40,7 +40,6 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 FROM_SCRATCH="$SCRIPT_DIR/build-mac-from-scratch.sh"
-BUILD_MAC="$SCRIPT_DIR/build-mac.sh"
 
 log() { printf '\n\033[1;35m[signed-from-scratch] %s\033[0m\n' "$*"; }
 die() { printf '\033[1;31m[signed-from-scratch] FAIL: %s\033[0m\n' "$*" >&2; exit 1; }
@@ -66,7 +65,16 @@ if [ -n "${SD_MAC_P12:-}" ] || [ -n "${SD_MAC_P8:-}" ]; then
   [ -f "$SD_MAC_P8" ]  || die "SD_MAC_P8 not a file: $SD_MAC_P8"
   log "p12+p8 mode: temporary keychain will be created by build-mac.sh (deleted on exit)"
 else
+  # login-keychain mode: probe the notary profile NOW, not at build-mac.sh's
+  # step 5 — this wrapper's promise is failing before the provisioning spend
+  # (F3). The probe is the same one build-mac.sh runs; it names the recovery
+  # command so the operator can fix and rerun without paying twice.
   log "login-keychain mode: identity '$SD_MAC_IDENTITY' + notary profile '${SD_NOTARY_PROFILE:-sd-notary}'"
+  if ! xcrun notarytool history --keychain-profile "${SD_NOTARY_PROFILE:-sd-notary}" >/dev/null 2>/dev/null; then
+    die "notarytool profile '${SD_NOTARY_PROFILE:-sd-notary}' not usable — store it first:
+  xcrun notarytool store-credentials ${SD_NOTARY_PROFILE:-sd-notary} --key <p8> --key-id <key-id> --issuer <issuer-id>
+(or switch to the p12+p8 mode: SD_MAC_P12 + SD_MAC_P12_PASS + SD_MAC_P8 + SD_MAC_KEY_ID + SD_MAC_ISSUER_ID — see scripts/README-signed-release.md)"
+  fi
 fi
 
 # --- 1. provision (the full from-scratch chain, packaging skipped) ----------
@@ -75,7 +83,11 @@ FROM_SCRATCH_SKIP_BUILD=1 bash "$FROM_SCRATCH"
 
 # --- 2. the signed + notarized release gate ---------------------------------
 log "2. signed release gate (build-mac.sh SD_MAC_SIGN=1)"
-SD_MAC_SIGN=1 bash "$BUILD_MAC"
+# Same invocation shape as build-mac-from-scratch.sh step 6 (cd into
+# application/, relative script path) — build-mac.sh anchors itself on its
+# own location, but keeping the identical form reads better side by side.
+( cd "$REPO_ROOT/application" && SD_MAC_SIGN=1 bash scripts/build-mac.sh \
+  ) || die "build-mac.sh failed — see its output above for the failing gate"
 
 # --- 3. evidence -------------------------------------------------------------
 log "3. evidence"
