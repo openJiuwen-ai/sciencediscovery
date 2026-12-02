@@ -35,7 +35,9 @@ import {
   SKILL_PACKAGES_ENVIRONMENT_VARIABLE,
   SYSTEM_SHELL_ENVIRONMENT_REVISION_ID,
   SYSTEM_SHELL_SEATBELT_ENVIRONMENT_REVISION_ID,
+  epochDirectoryMounts,
   epochSandboxNetworkAccess,
+  type PermissionDirectoryMount,
   type PythonExecutionRequest,
   type PythonExecutionResult,
   type ResolvedProxy,
@@ -380,6 +382,95 @@ export function workspaceBindArguments(workspaceRoot: string, readOnlyWorkspaceR
 export interface SandboxSkillRoots {
   extensionsRoot: string;
   packagesRoot: string;
+}
+
+/**
+ * Host roots a read-only directory mount may never target (D1). The list is
+ * deliberately short and concrete: broad patterns would silently reject
+ * legitimate data roots like /data or /mnt on lab servers. Anything that is
+ * the whole filesystem, the OS identity/state, or this deployment's own
+ * trust boundary (data dir, home of the service account) is refused.
+ */
+const DENIED_DIRECTORY_MOUNT_ROOTS = new Set(["/", "/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/libx32", "/proc", "/root", "/run", "/sbin", "/sys", "/usr", "/var"]);
+
+/** Root prefixes whose subtrees stay unmountable (secrets and Runner state). */
+const DENIED_DIRECTORY_MOUNT_PREFIXES = ["/proc/sys", "/run/secrets", "/run/shm", "/var/run"];
+
+/**
+ * Validate and canonicalize one host directory the epoch/request asks to bind
+ * read-only into the sandbox. Fails closed on anything that does not exist,
+ * is not a directory, escapes canonicalization, or names a sensitive root.
+ * Windows drive roots (provider "none") never reach this code path.
+ */
+export async function validatedDirectoryMount(dataDir: string, mount: PermissionDirectoryMount): Promise<string> {
+  const raw = mount.path?.trim();
+  if (!raw || !isAbsolute(raw) || raw.includes("\0")) {
+    throw new Error("Host directory mount requires an absolute path");
+  }
+  const real = await realpath(raw).catch((error: NodeJS.ErrnoException) => {
+    throw new Error(`Host directory mount target does not exist: ${raw}${error.code === "ENOENT" ? "" : ` (${error.code})`}`);
+  });
+  if (!(await stat(real)).isDirectory()) {
+    throw new Error(`Host directory mount target is not a directory: ${raw}`);
+  }
+  if (DENIED_DIRECTORY_MOUNT_ROOTS.has(real) || DENIED_DIRECTORY_MOUNT_PREFIXES.some((prefix) => real === prefix || real.startsWith(`${prefix}/`))) {
+    throw new Error(`Host directory mount target is a sensitive root: ${real}`);
+  }
+  const dataRoot = await realpath(dataDir).catch(() => undefined);
+  if (dataRoot && (real === dataRoot || real.startsWith(`${dataRoot}${sep}`) || dataRoot.startsWith(`${real}${sep}`))) {
+    // The data dir itself, anything under it (workspace mounts already cover
+    // the authorized trees), and any parent that would contain it: exposing
+    // a parent would re-expose the data dir's secrets inside the sandbox.
+    throw new Error(`Host directory mount overlaps the Runner data directory: ${real}`);
+  }
+  return real;
+}
+
+/** Bind arguments mounting the validated host directories read-only at their own paths. */
+export function directoryMountBindArguments(targets: readonly string[]): string[] {
+  return targets.flatMap((target) => ["--ro-bind", target, target]);
+}
+
+/**
+ * Resolve the full mount list for an execution: exactly one read-write
+ * workspace mount (unchanged invariant) plus any epoch- or request-sourced
+ * host directories, validated and de-duplicated. The request list rides
+ * with the execution (one-use token semantics, like the network token);
+ * the epoch list is the standing snapshot.
+ */
+export async function resolveDirectoryMounts(
+  dataDir: string,
+  request: Pick<ShellExecutionRequest, "directoryMounts" | "permissionEpoch">,
+): Promise<string[]> {
+  const requested = [
+    ...epochDirectoryMounts(request.permissionEpoch),
+    ...(Array.isArray(request.directoryMounts) ? request.directoryMounts : []),
+  ];
+  if (!requested.length) return [];
+  if (requested.length > 16) throw new Error("At most 16 host directory mounts per execution");
+  const validated: string[] = [];
+  for (const mount of requested) {
+    const target = await validatedDirectoryMount(dataDir, mount);
+    if (!validated.includes(target)) validated.push(target);
+  }
+  return validated;
+}
+
+/**
+ * The unchanged single-workspace-mount rule, with the D1 addition spelled
+ * out: extra entries are allowed only as read-only host-directory mounts
+ * that resolve through {@link resolveDirectoryMounts}.
+ */
+export function assertSingleWorkspaceMount(epoch: Pick<PermissionEpochLike, "mounts">, label: string): void {
+  const workspaceMounts = epoch.mounts.filter((mount) => mount.source === "workspace");
+  if (workspaceMounts.length !== 1 || workspaceMounts[0]?.mode !== "read-write") {
+    throw new Error(`${label} accepts exactly one read-write workspace mount`);
+  }
+}
+
+/** Structural local alias; avoids importing the full epoch type again. */
+interface PermissionEpochLike {
+  mounts: Array<{ mode: "read-only" | "read-write"; source: string }>;
 }
 
 export async function resolveSandboxSkillRoots(
@@ -964,6 +1055,8 @@ export async function resolveProfileChdir(
 
 export function buildSandboxLaunch(options: {
   chdir: string;
+  /** Validated host directories bound read-only at their own paths (D1). */
+  directoryBinds?: string[];
   disableUserns: boolean;
   /** Sandbox network access plumbing; absent keeps the sandbox without network. */
   egress?: SandboxEgress;
@@ -1033,6 +1126,10 @@ export function buildSandboxLaunch(options: {
       ...options.environmentBinds,
       ...(options.egress?.bindArgs ?? []),
       ...options.workspaceBindArgs,
+      // D1 host-directory mounts: validated, read-only, at their own paths.
+      // Anything here went through resolveDirectoryMounts; a path that never
+      // did must never reach this list.
+      ...(options.directoryBinds?.length ? directoryMountBindArguments(options.directoryBinds) : []),
       ...(options.skillRoots ? [
         "--ro-bind", options.skillRoots.packagesRoot, SANDBOX_SKILL_PACKAGES_ROOT,
         "--bind", options.skillRoots.extensionsRoot, SANDBOX_SKILL_EXTENSIONS_ROOT,
@@ -1222,6 +1319,8 @@ async function buildSeatbeltLaunch(
 
 export interface PreparedSandboxOptions {
   chdir: string;
+  /** Validated host directories bound read-only at their own paths (D1). */
+  directoryBinds?: string[];
   egress?: SandboxEgress;
   environmentBinds: string[];
   /** Host paths corresponding to environmentBinds for native Seatbelt. */
@@ -1321,7 +1420,12 @@ export async function prepareSandboxLaunch(
     await ensureWorkspaceRootExists(options.readOnlyWorkspaceRoot);
   }
   if (executorSandboxKind(config) === "seatbelt") {
-    return await buildSeatbeltLaunch(config, { ...options, readPaths: options.environmentPaths });
+    // D1 read-only host directories join the Seatbelt read paths, keeping the
+    // cross-platform contract: readable, never writable.
+    return await buildSeatbeltLaunch(config, {
+      ...options,
+      readPaths: [...options.environmentPaths, ...(options.directoryBinds ?? [])],
+    });
   }
   const launch = buildSandboxLaunch({
     ...options,
@@ -1562,11 +1666,14 @@ export async function executePython(
     ...baseNetworkAccess, revision: `${baseNetworkAccess.revision}:execution:${randomUUID()}`,
   };
   try {
-  if (request.permissionEpoch.mounts.length !== 1
-    || request.permissionEpoch.mounts[0]?.source !== "workspace"
-    || request.permissionEpoch.mounts[0]?.mode !== "read-write") {
-    throw new Error("M1 runner accepts exactly one read-write workspace mount");
-  }
+  assertSingleWorkspaceMount(request.permissionEpoch, "Python execution");
+  const sandbox = executorSandboxKind(config);
+  // D1: epoch-level standing mounts plus this request's one-use directory
+  // authorization, resolved before the launch is built so a bad path fails
+  // the execution instead of the sandbox launch. The direct-execution
+  // provider (Windows) sees the full host by design and validates nothing:
+  // D1 mounts are a sandboxed-provider feature.
+  const directoryMounts = sandbox === "none" ? [] : await resolveDirectoryMounts(config.dataDir, request);
 
   const maxWorkspaceBytes = resolveQuotaBytes(request.maxWorkspaceBytes, config.maxWorkspaceBytes, "maxWorkspaceBytes");
   const maxOutputBytes = resolveQuotaBytes(request.maxOutputBytes, config.maxOutputBytes, "maxOutputBytes");
@@ -1592,7 +1699,6 @@ export async function executePython(
   const environmentRevisionId = runtime?.revision.id
     ?? request.environmentRevisionId
     ?? request.permissionEpoch.environmentRevisionId;
-  const sandbox = executorSandboxKind(config);
   if (sandbox === "none" && language !== "python") {
     // [windows-desktop] only the Python path is verified for direct
     // execution; fail clearly instead of half-launching R.
@@ -1626,6 +1732,7 @@ export async function executePython(
     : await prepareSandboxLaunch(config, {
     npu,
     chdir: await resolveProfileChdir(envProfile, workspaceBinds, workspaceRoot, readOnlyWorkspaceRoot),
+    directoryBinds: directoryMounts,
     egress,
     environmentBinds: runtime
       ? environmentPrefixBindArguments(runtime.prefixPath)
@@ -1737,12 +1844,15 @@ export async function executeShell(
     ...baseNetworkAccess, revision: `${baseNetworkAccess.revision}:execution:${randomUUID()}`,
   };
   try {
-  if (request.permissionEpoch.mounts.length !== 1
-    || request.permissionEpoch.mounts[0]?.source !== "workspace"
-    || request.permissionEpoch.mounts[0]?.mode !== "read-write") {
-    throw new Error("Shell execution accepts exactly one read-write workspace mount");
-  }
-  if (executorSandboxKind(config) === "none") {
+  assertSingleWorkspaceMount(request.permissionEpoch, "Shell execution");
+  const sandbox = executorSandboxKind(config);
+  // D1: epoch-level standing mounts plus this request's one-use directory
+  // authorization, resolved before the launch is built so a bad path fails
+  // the execution instead of the sandbox launch. The direct-execution
+  // provider (Windows) sees the full host by design and validates nothing:
+  // D1 mounts are a sandboxed-provider feature.
+  const directoryMounts = sandbox === "none" ? [] : await resolveDirectoryMounts(config.dataDir, request);
+  if (sandbox === "none") {
     // [windows-desktop] Provider A runs the agent's shell code through
     // m2-bash inside the managed conda environment (see executeEnvironmentShell).
     // POSIX/darwin Provider A has no managed shell contract: it uses the host
@@ -1766,7 +1876,6 @@ export async function executeShell(
   const hostRuntimeSupport = await resolveHostRuntimeSupport(config.dataDir);
   const localPythonPackages = await localPythonPackagePath(config);
   const workspaceBinds = workspaceBindArguments(workspaceRoot, readOnlyWorkspaceRoot);
-  const sandbox = executorSandboxKind(config);
   const actualEnvironmentRevisionId = runtime?.revision.id ?? (sandbox === "seatbelt"
     ? SYSTEM_SHELL_SEATBELT_ENVIRONMENT_REVISION_ID : SYSTEM_SHELL_ENVIRONMENT_REVISION_ID);
   if (expectedEnvironmentRevisionId !== undefined && actualEnvironmentRevisionId !== expectedEnvironmentRevisionId) {
@@ -1803,6 +1912,7 @@ export async function executeShell(
   const launch = await prepareSandboxLaunch(config, {
     npu,
     chdir,
+    directoryBinds: directoryMounts,
     egress: await prepareSandboxEgress(config.dataDir, networkAccess, gateways, sandbox, request.sandboxEgressProxy),
     environmentBinds: runtime ? environmentPrefixBindArguments(runtime.prefixPath) : localPythonPackageBindArguments(localPythonPackages),
     environmentPaths: [
