@@ -7140,6 +7140,18 @@
           "complexity": "C3"
         }
       ]
+    },
+    {
+      "source": "apps/desktop/src/app/ink-strokes.ts",
+      "risk": "P2",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/ink-strokes.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
     }
   ]
 }
