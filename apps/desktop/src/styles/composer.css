@@ -304,7 +304,7 @@
   align-items: center;
   gap: 6px;
   padding: 5px 6px 5px 8px;
-  border-radius: 999px;
+  border-radius: 12px;
   background: var(--surface-soft);
   color: var(--text);
   font-size: 12px;
@@ -431,7 +431,7 @@
   gap: 6px;
   height: 28px;
   padding: 0 10px 0 7px;
-  border-radius: 14px;
+  border-radius: 12px;
   color: #4d4d4d;
   font-size: 12px;
   line-height: 1;
@@ -466,7 +466,7 @@
     width: 28px;
     padding: 0;
     justify-content: center;
-    border-radius: 50%;
+    border-radius: 8px;
   }
 
   .composer-permission-label { display: none; }

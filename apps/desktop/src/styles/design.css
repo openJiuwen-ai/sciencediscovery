@@ -1927,7 +1927,7 @@ body.is-resizing {
   height: 28px;
   display: grid;
   place-items: center;
-  border-radius: 50%;
+  border-radius: 8px;
   color: #4d4d4d;
 }
 
@@ -1970,7 +1970,7 @@ body.is-resizing {
   align-items: center;
   gap: 4px;
   padding: 0 6px;
-  border-radius: 6px;
+  border-radius: 12px;
   background: transparent;
   color: #4d4d4d;
   font-size: 13px;

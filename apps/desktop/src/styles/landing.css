@@ -380,7 +380,7 @@
   margin: -3px -7px;
   padding: 3px 7px;
   border: 0;
-  border-radius: var(--radius-xs);
+  border-radius: 12px;
   background: transparent;
   color: inherit;
   cursor: pointer;
