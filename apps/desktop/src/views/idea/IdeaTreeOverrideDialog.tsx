@@ -110,17 +110,25 @@ export function IdeaTreeOverrideDialog({
   client,
   onClose,
   onConfirm,
+  sendsCommand,
   sessionId,
   seedsCommand,
 }: {
   client: ApiClient;
   onClose: () => void;
   /** Present when an Idea Tree command is waiting for this card: confirming
-   *  writes the Session override and then lets the shell send the command. */
+   *  writes the Session override and then hands the command back to the shell,
+   *  which sends it when the draft already carries its task (and otherwise
+   *  seeds the token for the reader to finish). */
   onConfirm?: () => void;
   /** The conversation whose research settings would change; absent on the
    *  landing page, where there is nothing to override yet. */
   sessionId?: string;
+  /** Confirming will send the command the card is holding, rather than only
+   *  seeding it: a typed draft that already carries its task. The hint has to
+   *  follow the hand-off that opened the card, or the settings row would promise
+   *  a send it never performs. */
+  sendsCommand?: boolean;
   /** This card was opened from the settings row, so its confirm is also the
    *  write that makes the token mean anything. A confirm that could not write is
    *  then not allowed at all: a token placed on the deployment values while the
@@ -149,6 +157,13 @@ export function IdeaTreeOverrideDialog({
    *  not confirm a command the reader cancelled — that would start a long, costly
    *  research against an explicit cancel. */
   const closed = useRef(false);
+  /** The confirm of the latest render. Both write paths await, and the shell
+   *  decides from current state whether the command may leave; calling the
+   *  closure captured when the reader pressed would decide from state that may
+   *  have moved on — a run that started during the PATCH would then take the
+   *  message nowhere while the composer was emptied (#1631). */
+  const confirmRef = useRef(onConfirm);
+  confirmRef.current = onConfirm;
 
   const close = () => {
     closed.current = true;
@@ -212,7 +227,7 @@ export function IdeaTreeOverrideDialog({
       // run on the deployment values while the hint says "with these values".
       if (seedsCommand) return;
       // Otherwise the token the reader typed still has to go back to them.
-      if (!closed.current) onConfirm?.();
+      if (!closed.current) confirmRef.current?.();
       return;
     }
     const override = overrideOf(draft, inherited ?? draft);
@@ -226,7 +241,7 @@ export function IdeaTreeOverrideDialog({
       setStatus("session");
       // Nothing to store — but a waiting command still has to leave: the card
       // being confirmed is what lets it out, not the write.
-      onConfirm?.();
+      confirmRef.current?.();
       return;
     }
     setStatus("saving");
@@ -241,7 +256,7 @@ export function IdeaTreeOverrideDialog({
       setHasOverride(!empty);
       if (closed.current) return;
       setStatus("session");
-      onConfirm?.();
+      confirmRef.current?.();
     } catch (reason) {
       setFailure(reason instanceof Error ? reason.message : String(reason));
       setStatus("failed");
@@ -311,7 +326,7 @@ export function IdeaTreeOverrideDialog({
         </header>
 
         <div className="evolve-create-body">
-          <p className="evolve-create-confirm-hint">{t.hint}</p>
+          <p className="evolve-create-confirm-hint">{sendsCommand === true ? t.hintSend : t.hintSeed}</p>
           {hasOverride ? <p className="evolve-create-confirm-hint" role="note">{t.pinned}</p> : null}
 
           {status === "loading" ? <p className="status-strip">{t.loading}</p> : null}

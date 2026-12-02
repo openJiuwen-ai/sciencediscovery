@@ -72,7 +72,7 @@ import {
   splitEvolveCommand,
 } from "./evolve/command.js";
 import { designAnchor, useAutoContinue } from "./evolve/use-auto-continue.js";
-import { composeIdeaMessage, IDEA_TREE_TEAM_COMMAND, ideaCommandOf, ideaTaskOf, isIdeaTreeCommand } from "./idea/command.js";
+import { composeIdeaMessage, IDEA_TREE_TEAM_COMMAND, ideaTaskOf, isIdeaTreeCommand } from "./idea/command.js";
 import { stepAwaitingIdea } from "./idea/awaiting.js";
 import { taskTabKept } from "./idea/task-tab.js";
 import { useEvolve } from "./evolve/use-evolve.js";
@@ -97,7 +97,7 @@ import { Conversation } from "./views/Conversation.js";
 import { draftEvolveDirection, retryEvolveRun } from "./api/evolve.js";
 import { EvolveCreateDialog } from "./views/evolve/EvolveCreateDialog.js";
 import { IdeaTreeOverrideDialog } from "./views/idea/IdeaTreeOverrideDialog.js";
-import { defersIdeaSend } from "./idea/send-gate.js";
+import { defersIdeaSend, stepConfirmIdeaSend } from "./idea/send-gate.js";
 import { EvolveDetail } from "./views/evolve/EvolveDetail.js";
 import { EvolveStallNotice } from "./views/EvolveStallNotice.js";
 import { EvolveRuns } from "./views/evolve/EvolveRuns.js";
@@ -389,6 +389,12 @@ export function App({ initialToken }: Props) {
    *  token kept across the switch would come back as a search in the session
    *  that collected it the next time the reader returned there. */
   const [seededCommand, setSeededCommand] = useState<SeededCommand>();
+  /** A draft this shell sent itself, outside the composer's submit: the Idea
+   *  Tree parameters card confirms a typed command that already carried its
+   *  task (#1631), so the message leaves here while the composer still shows
+   *  the words. The nonce makes two clears land, and `owner` names the surface
+   *  the clear was made for, like a seed's. */
+  const [sentDraft, setSentDraft] = useState<{ nonce: number; owner: string }>();
   const [specialistSeed, setSpecialistSeed] = useState<{ sessionId: string; nonce: number; text: string }>();
 
   // An open panel belongs to one session's searches, like a selected
@@ -409,6 +415,7 @@ export function App({ initialToken }: Props) {
     setAwaitingIdea(false);
     awaitingIdeaFrom.current = undefined;
     setSeededCommand(undefined);
+    setSentDraft(undefined);
     setIdeaTreeStart(false);
     seenRunIds.current = new Set();
   }, [state.sessionId]);
@@ -1018,8 +1025,9 @@ export function App({ initialToken }: Props) {
     // composer had no reason to show. The refusal belongs at the send, where it
     // is one rule for both surfaces.
     if (state.detail?.archivedAt !== undefined) { actions.toast(TEXT.errors.archivedComposer, "error"); return true; }
-    // The Idea Tree token the parameters card seeded. The composer will not send
-    // it without a task, so a task is always here; composing rather than
+    // The Idea Tree command is ready to leave: a token the card seeded, or the
+    // typed draft its confirm just released (#1631). The composer will not send
+    // one without a task, so a task is always here; composing rather than
     // deferring is what keeps the card out of the send path.
     if (command !== undefined && isIdeaTreeCommand(command)) {
       setSeededCommand(undefined);
@@ -1402,8 +1410,25 @@ export function App({ initialToken }: Props) {
 
   const seedIdeaTree = () => seedIdeaCommand(IDEA_TREE_TEAM_COMMAND, ideaTreeTask);
 
-  /** A typed Idea Tree command was waiting for the card: turn it into the token
-   *  the reader sends, keeping the command they typed and the task under it. */
+  /** The refusals the shell can already see before it hands a message to
+   *  `actions.send`: a running turn drops it, and a read-only Session refuses
+   *  it. The card's hint and `confirmIdeaSend` read this one value, so the
+   *  sentence on screen and the decision agree even while a run starts. */
+  const ideaSendRefused = state.running
+    || isEvidenceSessionReadOnly(state.detail)
+    || state.detail?.archivedAt !== undefined;
+
+  /** A typed Idea Tree command was waiting for the card.
+   *
+   *  A draft that already carries its task is ready to leave, and confirming
+   *  the parameters is the reader's final word on it: the message goes out
+   *  once, through the same path a seeded token takes — the card collected the
+   *  parameters, it never sends anything by itself. The composer's draft goes
+   *  with it, since that message is what the box was holding.
+   *
+   *  A draft with no task has nothing to send yet, and neither has a send this
+   *  shell can already see will not happen. Both leave the token and task in
+   *  the composer instead of emptying it for a message that never left (#1631). */
   const confirmIdeaSend = () => {
     // Read through the ref: the card may be calling a callback captured before a
     // cancel cleared this.
@@ -1411,7 +1436,13 @@ export function App({ initialToken }: Props) {
     rememberPendingIdeaSend(undefined);
     setIdeaTreeOpen(false);
     if (pending === undefined) return;
-    seedIdeaCommand(ideaCommandOf(pending) ?? IDEA_TREE_TEAM_COMMAND, ideaTaskOf(pending));
+    const step = stepConfirmIdeaSend(pending, ideaSendRefused);
+    if (step.kind === "send") {
+      sendMessage(step.task, step.command);
+      setSentDraft({ nonce: Date.now(), owner: landingKey(state) });
+      return;
+    }
+    seedIdeaCommand(step.command, step.task);
   };
 
   /** The card was dismissed: nothing is sent and the draft comes back. */
@@ -1579,6 +1610,7 @@ export function App({ initialToken }: Props) {
     running: state.running,
     seededCommand,
     selectedModelId: state.selectedModelId,
+    sentDraft,
     // A seed is drawn only by the surface that created it (#1434): the
     // page and the conversation are named the way `Landing` is keyed.
     surfaceKey: landingKey(state),
@@ -1875,11 +1907,18 @@ export function App({ initialToken }: Props) {
         <IdeaTreeOverrideDialog
           client={client}
           onClose={pendingIdeaSend === undefined ? closeIdeaTree : cancelIdeaSend}
-          // Both paths seed the command token; neither sends. The settings row's
-          // confirm is also the write, so it needs a Session open.
+          // Both paths write the parameters first. The settings row's confirm
+          // is the write and only seeds afterwards, so it needs a Session open;
+          // a waiting typed command leaves on confirm when its draft already
+          // carries the task (#1631).
           onConfirm={pendingIdeaSend === undefined
             ? (ideaTreeStart && state.detail?.id !== undefined ? seedIdeaTree : undefined)
             : confirmIdeaSend}
+          // The hint follows what confirming will do: the settings row only
+          // seeds, a typed draft that already carries its task leaves, and a
+          // send the shell already sees will not happen seeds too (#1631).
+          sendsCommand={pendingIdeaSend !== undefined
+            && stepConfirmIdeaSend(pendingIdeaSend, ideaSendRefused).kind === "send"}
           sessionId={state.detail?.id}
           seedsCommand={pendingIdeaSend === undefined && ideaTreeStart}
         />

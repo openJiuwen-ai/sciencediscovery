@@ -391,6 +391,9 @@ export const EN: Text = {
     /** Shown under an Idea Tree token, which asks for a research task rather
      *  than a design goal. */
     ideaTreePlaceholder: "Describe the question to research and how to judge it",
+    /** Beside the disabled send button while the draft is only an Idea Tree
+     *  command: the command without a task cannot start a research (#1631). */
+    ideaTreeTaskMissing: "Add the research task to send: a bare Idea Tree command cannot start a research.",
     send: "Send",
     stop: "Stop",
     /** The ✕ on the design command token; the dialog only suggested it. */
@@ -441,7 +444,11 @@ export const EN: Text = {
 
   ideaTreeOverride: {
     title: "Idea Tree parameters",
-    hint: "Confirming applies these values to this conversation and puts the Idea Tree command in the composer; add the research task and send. The change applies to this conversation only and leaves the global defaults alone; only Overwrite the global settings writes them back.",
+    /** The hint follows the hand-off that opened the card: the 会话设置 row
+     *  only seeds the command, while a typed draft that already carries its
+     *  task leaves when the card is confirmed. */
+    hintSeed: "Confirming applies these values to this conversation and puts the Idea Tree command in the composer as a token; add the research task and send. The change applies to this conversation only and leaves the global defaults alone; only Overwrite the global settings writes them back.",
+    hintSend: "Confirming applies these values to this conversation and sends the Idea Tree command together with the research task already written after it. The change applies to this conversation only and leaves the global defaults alone; only Overwrite the global settings writes them back.",
     /** Beside a field: the deployment value it inherits, so the reader can see
      *  what 确认 would write and what releasing a pin means. */
     globalValue: (value: string) => `Global: ${value}`,

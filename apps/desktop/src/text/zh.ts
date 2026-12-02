@@ -393,6 +393,9 @@ export const ZH = {
     /** Shown under an Idea Tree token, which asks for a research task rather
      *  than a design goal. */
     ideaTreePlaceholder: "请描述要研究的问题和判断依据",
+    /** Beside the disabled send button while the draft is only an Idea Tree
+     *  command: the command without a task cannot start a research (#1631). */
+    ideaTreeTaskMissing: "请先补充研究任务再发送：只有研究思路树命令无法开始研究。",
     send: "发送",
     stop: "停止",
     /** 设计命令上的 ✕：对话框给的是建议，改主意的人要能把它去掉再说话。 */
@@ -443,7 +446,10 @@ export const ZH = {
 
   ideaTreeOverride: {
     title: "研究思路树参数",
-    hint: "确认后把这套参数用于当前会话，并在输入框放好研究思路树命令；补全研究任务后发送即可。单次修改只用于当前会话，不影响全局默认；只有点「覆盖全局设置」才会改全局默认。",
+    /** 提示跟着打开卡片的入口：`会话设置` 那一行只放入命令，而已经写好研究
+     *  任务的输入内容在确认时直接发送。 */
+    hintSeed: "确认后把这套参数用于当前会话，并把研究思路树命令放进输入框；补全研究任务后再发送。单次修改只用于当前会话，不影响全局默认；只有点「覆盖全局设置」才会改全局默认。",
+    hintSend: "确认后把这套参数用于当前会话，并直接发送已写好研究任务的研究思路树命令。单次修改只用于当前会话，不影响全局默认；只有点「覆盖全局设置」才会改全局默认。",
     template: "研究模板",
     templateGeneral: "通用科学假设",
     templateWater: "水处理材料",

@@ -19,6 +19,7 @@ import assert from "node:assert/strict";
 import React from "react";
 
 import { IdeaTreeOverrideDialog } from "../src/views/idea/IdeaTreeOverrideDialog.js";
+import { TEXT } from "../src/text.js";
 import { act, create } from "./support/dom-renderer.js";
 
 /** The global settings the card reads, and a client that records every call. */
@@ -63,22 +64,21 @@ async function flush() {
 
 async function mount(client: unknown, sessionId?: string) {
   const closed: number[] = [];
-  let view: { toJSON: () => unknown; root: never; unmount: () => void };
+  let view!: ReturnType<typeof create>;
   await act(async () => {
     view = create(
       <IdeaTreeOverrideDialog client={client as never} onClose={() => { closed.push(1); }} sessionId={sessionId} />,
-    ) as never;
+    );
   });
   await flush();
-  return { closed: () => closed.length, markup: () => JSON.stringify(view!.toJSON()), view: view! };
+  return { closed: () => closed.length, markup: () => JSON.stringify(view.toJSON()), view };
 }
 
-function click(view: { root: never }, label: string) {
-  const buttons = (view.root as unknown as { findAllByType: (type: string) => { props: { children?: unknown; onClick?: () => void } }[] })
-    .findAllByType("button");
-  const target = buttons.find((node) => String(node.props.children) === label);
+function click(view: ReturnType<typeof create>, label: string) {
+  const target = view.root.findAllByType("button")
+    .find((node) => String(node.props.children) === label);
   assert.ok(target, `the ${label} button is drawn`);
-  target!.props.onClick?.();
+  (target.props.onClick as (() => void) | undefined)?.();
 }
 
 test("the card starts from the global settings and offers the five fields", async () => {
@@ -218,7 +218,7 @@ test("the number fields keep the last good value instead of holding one the writ
 test("confirming writes the change and then lets the command out", async () => {
   const { calls, client } = stubClient();
   const confirmed: number[] = [];
-  let view: { toJSON: () => unknown; root: never; unmount: () => void };
+  let view!: ReturnType<typeof create>;
   await act(async () => {
     view = create(
       <IdeaTreeOverrideDialog
@@ -227,7 +227,7 @@ test("confirming writes the change and then lets the command out", async () => {
         onConfirm={() => { confirmed.push(1); }}
         sessionId="s1"
       />,
-    ) as never;
+    );
   });
   await flush();
   try {
@@ -235,7 +235,7 @@ test("confirming writes the change and then lets the command out", async () => {
       .findAllByType("input")
       .find((node) => node.props["aria-label"] === "最大深度");
     await act(async () => { depth!.props.onChange?.({ target: { value: "3" } }); });
-    await act(async () => { click(view as never, "确认"); });
+    await act(async () => { click(view, "确认"); });
     await flush();
     // The parameters go to the Session first, then the command is allowed out.
     const patch = calls.find((call) => call.method === "PATCH");
@@ -250,7 +250,7 @@ test("confirming writes the change and then lets the command out", async () => {
 test("confirming with nothing changed still lets the command out", async () => {
   const { calls, client } = stubClient();
   const confirmed: number[] = [];
-  let view: { toJSON: () => unknown; root: never; unmount: () => void };
+  let view!: ReturnType<typeof create>;
   await act(async () => {
     view = create(
       <IdeaTreeOverrideDialog
@@ -259,11 +259,11 @@ test("confirming with nothing changed still lets the command out", async () => {
         onConfirm={() => { confirmed.push(1); }}
         sessionId="s1"
       />,
-    ) as never;
+    );
   });
   await flush();
   try {
-    await act(async () => { click(view as never, "确认"); });
+    await act(async () => { click(view, "确认"); });
     await flush();
     // No field differs, so there is nothing to store — but the command that is
     // waiting on this card must still leave, or confirming would swallow it.
@@ -453,7 +453,7 @@ test("seeding the command needs a conversation and a read, so 确认 is refused 
     const confirm = view.root.findAllByType("button").find((node) => String(node.props.children) === "确认");
     assert.ok(confirm, "the confirm action is drawn");
     assert.equal(confirm.props.disabled, true, "it must not be pressable without a conversation");
-    await act(async () => { confirm.props.onClick?.(); });
+    await act(async () => { (confirm.props.onClick as (() => void) | undefined)?.(); });
     await flush();
     assert.equal(confirmed.length, 0, "nothing was started");
     assert.equal(calls.filter((call) => call.method !== "GET").length, 0, "and nothing was written");
@@ -474,7 +474,7 @@ test("seeding the command is refused when the settings could not be read", async
     const confirm = view.root.findAllByType("button").find((node) => String(node.props.children) === "确认");
     assert.ok(confirm, "the confirm action is drawn");
     assert.equal(confirm.props.disabled, true, "a failed read cannot place the token");
-    await act(async () => { confirm.props.onClick?.(); });
+    await act(async () => { (confirm.props.onClick as (() => void) | undefined)?.(); });
     await flush();
     assert.equal(confirmed.length, 0);
   } finally {
@@ -537,7 +537,7 @@ test("a failed settings read disables the Session action instead of leaving it i
 test("a failed settings read still lets a waiting command out", async () => {
   const { client } = failingClient();
   const confirmed: number[] = [];
-  let view: { toJSON: () => unknown; root: never; unmount: () => void };
+  let view!: ReturnType<typeof create>;
   await act(async () => {
     view = create(
       <IdeaTreeOverrideDialog
@@ -546,7 +546,7 @@ test("a failed settings read still lets a waiting command out", async () => {
         onConfirm={() => { confirmed.push(1); }}
         sessionId="s1"
       />,
-    ) as never;
+    );
   });
   await flush();
   try {
@@ -605,5 +605,94 @@ test("a failed write keeps the Session action pressable, so the reader can retry
     assert.equal(calls.filter((call) => call.method === "PATCH").length, 2);
   } finally {
     await act(async () => { view.unmount(); });
+  }
+});
+
+test("the hint follows the hand-off that opened the card", async () => {
+  // #1631: the same card opens from two places and does two different things
+  // with the command. The settings row only seeds the token, so its hint must
+  // not promise a send; a typed draft that already carries its task is sent on
+  // confirm, and says so.
+  const { client } = stubClient();
+  const seeded: Array<ReturnType<typeof create>> = [];
+  const sent: Array<ReturnType<typeof create>> = [];
+  await act(async () => {
+    seeded.push(create(
+      <IdeaTreeOverrideDialog client={client} onClose={() => {}} onConfirm={() => {}} seedsCommand sessionId="s1" />,
+    ));
+    sent.push(create(
+      <IdeaTreeOverrideDialog client={client} onClose={() => {}} onConfirm={() => {}} sendsCommand sessionId="s1" />,
+    ));
+  });
+  await flush();
+  try {
+    const hint = (view: ReturnType<typeof create>) => JSON.stringify(view.toJSON());
+    assert.ok(hint(seeded[0]!).includes(TEXT.ideaTreeOverride.hintSeed), "the settings row says the command is placed in the composer");
+    assert.equal(hint(seeded[0]!).includes(TEXT.ideaTreeOverride.hintSend), false, "and never says it will be sent");
+    assert.ok(hint(sent[0]!).includes(TEXT.ideaTreeOverride.hintSend), "a complete typed command is sent on confirm");
+    assert.equal(hint(sent[0]!).includes(TEXT.ideaTreeOverride.hintSeed), false, "so the seed sentence is not shown");
+  } finally {
+    await act(async () => {
+      seeded[0]?.unmount();
+      sent[0]?.unmount();
+    });
+  }
+});
+
+test("a write that lands after the shell moved on releases the newest confirm", async () => {
+  // The shell decides from current state whether the command may leave. It can
+  // change while this card's PATCH is in flight (a turn starts), so the closure
+  // captured at press time may send into a running turn, where actions.send
+  // drops the message and the composer is emptied — the silent loss #1631 is
+  // about. The card must release the confirm of the render the write lands in.
+  let releasePatch: () => void = () => {};
+  const patched = new Promise<void>((resolve) => { releasePatch = resolve; });
+  const calls: { method: string; path: string }[] = [];
+  const client = {
+    request: async (path: string, init?: { body?: string; method?: string }) => {
+      const method = init?.method ?? "GET";
+      calls.push({ method, path });
+      if (method === "PATCH") {
+        await patched;
+        return {} as never;
+      }
+      if (path.endsWith("/settings")) return { overrides: {}, sources: {}, effective: {} };
+      return GLOBAL;
+    },
+  } as never;
+  const stale: number[] = [];
+  const fresh: number[] = [];
+  const element = (onConfirm: () => void) => (
+    <IdeaTreeOverrideDialog client={client} onClose={() => {}} onConfirm={onConfirm} sessionId="s1" />
+  );
+  let view!: ReturnType<typeof create>;
+  await act(async () => {
+    view = create(element(() => { stale.push(1); }));
+  });
+  await flush();
+  try {
+    const depth = view.root.findAllByType("input")
+      .find((node) => node.props["aria-label"] === "最大深度");
+    assert.ok(depth, "the depth field is drawn");
+    await act(async () => {
+      (depth.props.onChange as ((event: { target: { value: string } }) => void) | undefined)?.({ target: { value: "3" } });
+    });
+    const save = view.root.findAllByType("button")
+      .find((node) => String(node.props.children) === "确认");
+    assert.ok(save, "the confirm button is drawn");
+    await act(async () => { (save.props.onClick as (() => void) | undefined)?.(); });
+    // The shell has moved on (a run started) and hands the card a new confirm.
+    await act(async () => { view.update(element(() => { fresh.push(1); })); });
+    await act(async () => {
+      releasePatch();
+      await patched;
+    });
+    await flush();
+
+    assert.equal(calls.filter((call) => call.method === "PATCH").length, 1, "the override was written");
+    assert.deepEqual(stale, [], "the press-time confirm is not what decides");
+    assert.deepEqual(fresh, [1], "the confirm of the render the write landed in decides");
+  } finally {
+    await act(async () => { view?.unmount(); });
   }
 });
