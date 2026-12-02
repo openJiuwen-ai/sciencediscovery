@@ -39,6 +39,7 @@ The React browser UI is served as static assets by the control API after build a
 | `tool.started`, `tool.completed` | Tool state and summary |
 | `tool.output` | Incremental tool substream; details expand on demand |
 | `permission.required` | Permission card |
+| `permission.auto_authorized` | A notice naming the runner, hosts, purpose and one-execution scope of a sandbox network grant Full access approved without a card |
 | `plan.updated` | Current Plan per Agent in the right-hand Workspace Tasks section; an empty snapshot removes that Agent's current card while remaining in the persisted event stream |
 | `subagent.updated` | Each subtask updates at its initial delegation position, without forced parallel grouping; terminal records expand and retain independent conversation access |
 | `remote_job.proposed` | Run-scoped remote-job records; pending approvals retain cards, terminal records expand; historical rendering does not re-enable remote execution |

@@ -139,8 +139,10 @@ and exactly-once supplemental checks. Missing, duplicated, skipped or failed
 results fail the gate. It produces combined `e2e-results`, preserving worker
 HTML/image links; no separate mocked accounting job is added.
 
-L3 real work waits for UT, ST and all mocked workers; its `real-plan`
-reconciles mocked results before freezing the real matrix. L4/L5 start after
+L3 real work starts once `policy` and L1 pass and runs beside UT, ST, the
+mocked workers and Desktop; `real-plan` freezes the real matrix without reading
+mocked results, and `merge-gate` alone reconciles them. A candidate whose
+UT/ST/L2 fails therefore still spends its L3 model calls. L4/L5 start after
 policy selection independently of L1/L2. The real matrix has one serialized
 basic worker and one worker per research case, with at most two concurrent
 workers by default. Both manual **CI** and **Release** dispatch accept

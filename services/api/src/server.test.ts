@@ -8007,6 +8007,257 @@ test("provider REST discovers models, reports upstream failure, and keeps manual
   assert.doesNotMatch(await readFile(resolve(tempRoot, "catalog.sqlite"), "utf8"), /provider-secret-must-stay-write-only|zhipu-token/);
 });
 
+test("the draft connection probe asks the endpoint without saving a provider or a model", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `draft-connection-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => removeTestRoot(tempRoot));
+
+  const received: Array<{ authorization?: string; url?: string }> = [];
+  const upstream = createHttpServer(async (request, response) => {
+    received.push({ authorization: request.headers.authorization, url: request.url });
+    for await (const chunk of request) {
+      void chunk;
+    }
+    response.setHeader("content-type", "application/json");
+    if (request.url === "/v1/chat/completions") {
+      response.writeHead(200);
+      response.end(JSON.stringify({
+        choices: [{ finish_reason: "stop", message: { content: "OK", role: "assistant" } }],
+        usage: { completion_tokens: 1, prompt_tokens: 1, total_tokens: 2 },
+      }));
+      return;
+    }
+    if (request.url === "/v1/models") {
+      response.writeHead(200);
+      response.end(JSON.stringify({ data: [] }));
+      return;
+    }
+    response.writeHead(404);
+    response.end(JSON.stringify({ error: "not found" }));
+  });
+  await new Promise<void>((resolveListen) => upstream.listen(0, "127.0.0.1", resolveListen));
+  context.after(() => new Promise<void>((resolveClose) => upstream.close(() => resolveClose())));
+  const upstreamOrigin = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+
+  const { origin } = await startTestApi(context, tempRoot);
+  const draft = {
+    apiToken: "draft-probe-secret",
+    baseUrl: `${upstreamOrigin}/v1`,
+    model: "draft-model",
+    name: "Draft gateway",
+    proxyPolicy: "none",
+  };
+  const post = <T>(body: unknown) => jsonRequest<T>(
+    `${origin}/api/providers/test-connection`,
+    { body: JSON.stringify(body), headers: { ...authorization, "content-type": "application/json" }, method: "POST" },
+  );
+
+  // Consent stays explicit, exactly like `POST /api/models/:id/test`, and a
+  // refused probe never reaches the provider or the store.
+  const withoutConsent = await post<ApiError>(draft);
+  assert.equal(withoutConsent.response.status, 400);
+  assert.equal(received.length, 0, "a probe without consent contacts nobody");
+
+  const withEmptyModel = await post<ApiError>({ ...draft, model: "  " });
+  assert.equal(withEmptyModel.response.status, 400);
+  assert.equal(received.length, 0, "a probe without a model name contacts nobody");
+
+  // Malformed input is a client error classified by this route, never an
+  // unclassified TypeError from trim()/validateLiveProvider/normalizeApiToken.
+  const nonStringModel = await post<ApiError>({ ...draft, consent: true, model: 5 });
+  assert.equal(nonStringModel.response.status, 400);
+  const overLongModel = await post<ApiError>({ ...draft, consent: true, model: "m".repeat(513) });
+  assert.equal(overLongModel.response.status, 400);
+  const nonStringName = await post<ApiError>({ ...draft, consent: true, name: 5 });
+  assert.equal(nonStringName.response.status, 400);
+  const nonStringToken = await post<ApiError>({ ...draft, consent: true, apiToken: 5 });
+  assert.equal(nonStringToken.response.status, 400);
+  const nonBooleanTokenOptional = await post<ApiError>({ ...draft, consent: true, tokenOptional: "yes" });
+  assert.equal(nonBooleanTokenOptional.response.status, 400);
+  const invalidProtocol = await post<ApiError>({ ...draft, consent: true, apiProtocol: "bogus" });
+  assert.equal(invalidProtocol.response.status, 400);
+  assert.equal(received.length, 0, "malformed draft fields are rejected before contacting the provider");
+
+  const providersBefore = await jsonRequest<{ providers: ModelProvider[] }>(`${origin}/api/providers`, { headers: authorization });
+  const modelsBefore = await jsonRequest<ModelProfile[]>(`${origin}/api/models`, { headers: authorization });
+
+  const tested = await post<ModelConnectivityTestResult>({ ...draft, consent: true });
+  assert.equal(tested.response.status, 200);
+  assert.equal(tested.body.category, "ok");
+  assert.equal(tested.body.ok, true);
+  assert.equal(received.length, 1);
+  assert.equal(received[0]?.authorization, "Bearer draft-probe-secret", "the body's key is what the probe sends");
+  assert.equal(received[0]?.url, "/v1/chat/completions");
+  assert.doesNotMatch(JSON.stringify(tested.body), /draft-probe-secret/);
+
+  // A local endpoint opts out of a key; the probe must honour that the same
+  // way the saved-profile test does.
+  const tokenOptional = await post<ModelConnectivityTestResult>({ ...draft, apiToken: undefined, consent: true, tokenOptional: true });
+  assert.equal(tokenOptional.response.status, 200);
+  assert.equal(tokenOptional.body.ok, true);
+  assert.equal(received.at(-1)?.authorization, undefined);
+
+  // Without a key and without the opt-out, the probe reports the missing token
+  // locally instead of dispatching a request.
+  const missingToken = await post<ModelConnectivityTestResult>({ ...draft, apiToken: undefined, consent: true });
+  assert.equal(missingToken.response.status, 200);
+  assert.equal(missingToken.body.category, "missing_token");
+  assert.equal(received.length, 2);
+
+  // Nothing the probe used reached the catalog: both reads answer exactly what
+  // they answered before it ran, which is what makes a closed dialog harmless.
+  const providersAfter = await jsonRequest<{ providers: ModelProvider[] }>(`${origin}/api/providers`, { headers: authorization });
+  const modelsAfter = await jsonRequest<ModelProfile[]>(`${origin}/api/models`, { headers: authorization });
+  assert.deepEqual(providersAfter.body, providersBefore.body);
+  assert.deepEqual(modelsAfter.body, modelsBefore.body);
+  assert.doesNotMatch(JSON.stringify(providersAfter.body), /draft-probe-secret/);
+
+  // F1: a draft that names the same endpoint as a saved provider must not
+  // rotate that provider's key or rewrite its record. The saved key is the one
+  // the next request to the endpoint has to carry.
+  const saved = await jsonRequest<ModelProvider>(`${origin}/api/providers`, {
+    body: JSON.stringify({
+      apiToken: "saved-provider-secret",
+      baseUrl: `${upstreamOrigin}/v1`,
+      name: "Saved gateway",
+      proxyPolicy: "none",
+    }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  assert.equal(saved.response.status, 201);
+  const savedProvidersBefore = await jsonRequest<{ providers: ModelProvider[] }>(`${origin}/api/providers`, { headers: authorization });
+  const savedModelsBefore = await jsonRequest<ModelProfile[]>(`${origin}/api/models`, { headers: authorization });
+
+  const draftOverSaved = await post<ModelConnectivityTestResult>({
+    ...draft,
+    apiToken: "draft-probe-secret",
+    consent: true,
+    name: "Draft over saved",
+  });
+  assert.equal(draftOverSaved.body.ok, true);
+  assert.deepEqual(
+    await jsonRequest<{ providers: ModelProvider[] }>(`${origin}/api/providers`, { headers: authorization }).then((answer) => answer.body),
+    savedProvidersBefore.body,
+    "a draft probe does not rewrite a provider with the same endpoint",
+  );
+  assert.deepEqual(
+    await jsonRequest<ModelProfile[]>(`${origin}/api/models`, { headers: authorization }).then((answer) => answer.body),
+    savedModelsBefore.body,
+    "a draft probe adds no profile",
+  );
+  const savedListing = await jsonRequest<ProviderModelList>(`${origin}/api/providers/${saved.body.id}/models`, { headers: authorization });
+  assert.equal(savedListing.response.status, 200);
+  assert.equal(
+    received.at(-1)?.authorization,
+    "Bearer saved-provider-secret",
+    "the saved provider still uses its own key after the draft probe",
+  );
+  assert.doesNotMatch(JSON.stringify(savedProvidersBefore.body), /draft-probe-secret/);
+  assert.doesNotMatch(JSON.stringify(savedListing.body), /draft-probe-secret/);
+});
+
+test("the draft probe uses the catalog's wire variant, so a passing probe matches the saved profile", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `draft-variant-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => removeTestRoot(tempRoot));
+  const catalogPath = resolve(tempRoot, "packaged/models-dev.json");
+  await mkdir(resolve(tempRoot, "packaged"), { recursive: true });
+  // The Moonshot preset says `deepseek`; the catalog's explicit contract for
+  // Kimi K3 says `kimi-k3`. A saved profile takes the catalog value.
+  await writeFile(catalogPath, JSON.stringify({
+    fetchedAt: "2026-08-26T00:00:00.000Z",
+    payload: {
+      "moonshotai-cn": {
+        api: "https://api.moonshot.cn/v1",
+        doc: "https://platform.moonshot.cn/docs",
+        id: "moonshotai-cn",
+        models: {
+          "kimi-k3": { id: "kimi-k3", limit: { context: 262_144 }, name: "Kimi K3", reasoning: true },
+        },
+      },
+    },
+    sourceUrl: "https://models.dev/api.json",
+  }), "utf8");
+
+  const bodies: string[] = [];
+  const upstream = createHttpServer(async (request, response) => {
+    let body = "";
+    for await (const chunk of request) body += chunk;
+    response.setHeader("content-type", "application/json");
+    if (request.url === "/v1/chat/completions") {
+      bodies.push(body);
+      response.writeHead(200);
+      response.end(JSON.stringify({
+        choices: [{ finish_reason: "stop", message: { content: "OK", role: "assistant" } }],
+        usage: { completion_tokens: 1, prompt_tokens: 1, total_tokens: 2 },
+      }));
+      return;
+    }
+    response.writeHead(404);
+    response.end(JSON.stringify({ error: "not found" }));
+  });
+  await new Promise<void>((resolveListen) => upstream.listen(0, "127.0.0.1", resolveListen));
+  context.after(() => new Promise<void>((resolveClose) => upstream.close(() => resolveClose())));
+  const upstreamOrigin = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+
+  const { origin } = await startTestApi(context, tempRoot, undefined, { modelCatalogPath: catalogPath });
+  const draft = {
+    apiToken: "catalog-variant-secret",
+    baseUrl: `${upstreamOrigin}/v1`,
+    consent: true,
+    model: "kimi-k3",
+    name: "Moonshot draft",
+    presetId: "moonshot",
+    proxyPolicy: "none",
+  };
+  const probe = await jsonRequest<ModelConnectivityTestResult>(`${origin}/api/providers/test-connection`, {
+    body: JSON.stringify(draft),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  assert.equal(probe.response.status, 200);
+  assert.equal(probe.body.ok, true);
+  assert.equal(bodies.length, 1);
+  const probeBody = JSON.parse(bodies[0]!) as Record<string, unknown>;
+  // The old probe used the preset variant and sent `thinking: {type:"disabled"}`.
+  assert.equal("thinking" in probeBody, false, "the probe uses the catalog's kimi-k3 variant");
+  assert.equal(probeBody.model, "kimi-k3");
+
+  const provider = await jsonRequest<ModelProvider>(`${origin}/api/providers`, {
+    body: JSON.stringify({
+      apiToken: draft.apiToken,
+      baseUrl: draft.baseUrl,
+      name: draft.name,
+      presetId: draft.presetId,
+      proxyPolicy: draft.proxyPolicy,
+    }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  assert.equal(provider.response.status, 201);
+  assert.equal(provider.body.apiVariant, "deepseek");
+  const profile = await jsonRequest<ModelProfile>(`${origin}/api/providers/${provider.body.id}/models`, {
+    body: JSON.stringify({ model: "kimi-k3" }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  assert.equal(profile.response.status, 201);
+  assert.equal(profile.body.apiVariant, "kimi-k3", "the saved profile takes the catalog's variant");
+
+  const savedTest = await jsonRequest<ModelConnectivityTestResult>(`${origin}/api/models/${profile.body.id}/test`, {
+    body: JSON.stringify({ consent: true }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  assert.equal(savedTest.response.status, 200);
+  assert.equal(savedTest.body.ok, true);
+  assert.equal(bodies.length, 2);
+  // The probe and the saved profile's own test send the same wire body, which
+  // is what makes the 保存 shortcut honest for catalog-overridden models.
+  assert.deepEqual(JSON.parse(bodies[1]!), probeBody);
+});
+
 test("model registry persists multiple profiles and assigns them per session", async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `models-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });
@@ -8380,6 +8631,89 @@ test("WSP-003 rejects traversal upload paths and leaves the host untouched", asy
     "outside.txt",
   );
   await assert.rejects(stat(workspaceOutside), { code: "ENOENT" });
+});
+
+test("a case-only upload or file write is refused before changing the workspace", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `wsp-artifact-case-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => removeTestRoot(tempRoot));
+  const { origin } = await startTestApi(context, tempRoot);
+  const model = await createTestModel(origin);
+  const project = await jsonRequest<Project>(`${origin}/api/projects`, {
+    body: JSON.stringify({ name: "Artifact case upload" }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  const session = await jsonRequest<Session>(`${origin}/api/projects/${project.body.id}/sessions`, {
+    body: JSON.stringify({ modelId: model.id, title: "Artifact case upload" }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  assert.equal(session.response.status, 201);
+  const upload = (name: string, content: string, conflict?: string) => {
+    const form = new FormData();
+    form.append("files", new Blob([content]), name);
+    return jsonRequest<WorkspaceUploadResult>(
+      `${origin}/api/sessions/${session.body.id}/workspace/upload${conflict ? `?conflict=${conflict}` : ""}`,
+      { body: form, headers: authorization, method: "POST" },
+    );
+  };
+  const first = await upload("report.md", "original\n");
+  assert.equal(first.response.status, 201);
+  assert.equal(first.body.uploaded[0]?.status, "created");
+
+  const projectArtifacts = () => jsonRequest<ScientificArtifact[]>(`${origin}/api/projects/${project.body.id}/artifacts`, { headers: authorization });
+  const versions = (artifactId: string) => jsonRequest<ScientificArtifactVersion[]>(
+    `${origin}/api/sessions/${session.body.id}/artifacts/${artifactId}/versions`, { headers: authorization });
+  const originalArtifact = (await projectArtifacts()).body[0]!;
+  const originalVersions = await versions(originalArtifact.id);
+  assert.equal(originalVersions.body.length, 1);
+  const originalVersion = originalVersions.body[0]!;
+
+  // On a case-insensitive host ?conflict=overwrite would replace report.md
+  // before the catalog guard ran. The preflight must fail this entry first and
+  // leave the file, the Artifact size and its version untouched.
+  const refusedUpload = await upload("REPORT.md", "replacement\n", "overwrite");
+  assert.equal(refusedUpload.response.status, 201);
+  assert.equal(refusedUpload.body.uploaded[0]?.status, "failed");
+  assert.match(refusedUpload.body.errors[0]?.error ?? "", /ARTIFACT_NAME_COLLISION/);
+  assert.equal(await (await fetch(`${origin}/api/sessions/${session.body.id}/file?path=report.md`, { headers: authorization })).text(), "original\n");
+  assert.deepEqual((await jsonRequest<WorkspaceFile[]>(`${origin}/api/sessions/${session.body.id}/files`, { headers: authorization })).body.map((file) => file.path), ["report.md"]);
+
+  const afterUploadArtifacts = await projectArtifacts();
+  assert.deepEqual(afterUploadArtifacts.body.map((artifact) => artifact.id), [originalArtifact.id]);
+  const afterUploadVersions = await versions(originalArtifact.id);
+  assert.deepEqual(afterUploadVersions.body.map((version) => [version.id, version.version, version.content]), [[originalVersion.id, 1, originalVersion.content]]);
+
+  const refusedWrite = await jsonRequest<{ code?: string; error?: string }>(`${origin}/api/sessions/${session.body.id}/files`, {
+    body: JSON.stringify({ content: "replacement\n", path: "REPORT.md" }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  assert.equal(refusedWrite.response.status, 409);
+  assert.equal(refusedWrite.body.code, "ARTIFACT_NAME_COLLISION");
+  assert.match(refusedWrite.body.error ?? "", /report\.md/);
+  assert.equal(await (await fetch(`${origin}/api/sessions/${session.body.id}/file?path=report.md`, { headers: authorization })).text(), "original\n");
+  assert.deepEqual((await jsonRequest<WorkspaceFile[]>(`${origin}/api/sessions/${session.body.id}/files`, { headers: authorization })).body.map((file) => file.path), ["report.md"]);
+  const afterWriteArtifacts = await projectArtifacts();
+  assert.deepEqual(afterWriteArtifacts.body.map((artifact) => artifact.id), [originalArtifact.id]);
+  assert.deepEqual((await versions(originalArtifact.id)).body.map((version) => [version.id, version.version, version.content]), [[originalVersion.id, 1, originalVersion.content]]);
+
+  // createArtifactVersion trims the stored name; the route preflight must trim
+  // too, or trailing whitespace (ignored by Windows on disk) would write first
+  // and only then hit the catalog guard.
+  const spacedWrite = await jsonRequest<{ code?: string; error?: string }>(`${origin}/api/sessions/${session.body.id}/files`, {
+    body: JSON.stringify({ content: "spaced replacement\n", path: "REPORT.md " }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  assert.equal(spacedWrite.response.status, 409);
+  assert.equal(spacedWrite.body.code, "ARTIFACT_NAME_COLLISION");
+  assert.match(spacedWrite.body.error ?? "", /report\.md/);
+  assert.equal(await (await fetch(`${origin}/api/sessions/${session.body.id}/file?path=report.md`, { headers: authorization })).text(), "original\n");
+  assert.deepEqual((await jsonRequest<WorkspaceFile[]>(`${origin}/api/sessions/${session.body.id}/files`, { headers: authorization })).body.map((file) => file.path), ["report.md"]);
+  assert.deepEqual((await projectArtifacts()).body.map((artifact) => artifact.id), [originalArtifact.id]);
+  assert.deepEqual((await versions(originalArtifact.id)).body.map((version) => [version.id, version.version, version.content]), [[originalVersion.id, 1, originalVersion.content]]);
 });
 
 test("WSP-004 a reserved device name in an upload answers 400 and names the file", async (context) => {

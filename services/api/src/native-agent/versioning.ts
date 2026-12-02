@@ -250,7 +250,9 @@ export class AgentVersionRecorder<M extends RuntimeMessage, I, U> implements Tur
     if (event.type === "turn_start") this.currentTurn = event.turn;
     if (event.type === "response_start") { this.responseId = event.responseId; this.responseIdTurn = event.turn; }
     if (event.type === "context_recovery") {
-      void this.record("context_recovery", jsonValue(event));
+      // A preamble continuation is not a context-window recovery: record it
+      // under its own name so the trajectory does not mislabel the paid call.
+      void this.record(event.reason === "preamble" ? "preamble_continuation" : "context_recovery", jsonValue(event));
     }
     return this.evidence();
   }

@@ -39,3 +39,19 @@ export function sessionReadOnly(detail: SessionDetail | undefined): SessionReadO
   if (isEvidenceSessionReadOnly(detail)) return "evidence";
   return undefined;
 }
+
+/**
+ * A write action, or `undefined` in a Session that refuses writes.
+ *
+ * The transcript's controls are a promise about what the server will accept. A
+ * publish button in an archived or imported-Session transcript can only fail, so
+ * the action is removed rather than offered and refused — the same rule uploads
+ * follow. Kept here, beside the state it reads, so every write control shares
+ * one decision instead of repeating `sessionReadOnly(...) === undefined`.
+ */
+export function writableAction<Action>(
+  detail: SessionDetail | undefined,
+  action: Action,
+): Action | undefined {
+  return sessionReadOnly(detail) === undefined ? action : undefined;
+}

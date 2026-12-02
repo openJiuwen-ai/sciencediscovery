@@ -31,14 +31,23 @@ export function createContextTraceWriter(
     async write(contextId, turn, record) {
       const contextDirectory = resolve(directory, safeContextId(contextId));
       await mkdir(contextDirectory, { recursive: true });
-      const recovery = record.recovery;
-      const recoveryAttempt = typeof recovery === "object" && recovery !== null && !Array.isArray(recovery)
-        && ((recovery as Record<string, unknown>).reason === "model-input-overflow"
-          || (recovery as Record<string, unknown>).reason === "output-limit")
-        && typeof (recovery as Record<string, unknown>).attempt === "number"
-        ? (recovery as Record<string, unknown>).attempt as number
+      const recovery = typeof record.recovery === "object" && record.recovery !== null && !Array.isArray(record.recovery)
+        ? record.recovery as Record<string, unknown>
         : undefined;
-      const filename = `turn-${String(turn).padStart(4, "0")}${recoveryAttempt !== undefined ? `-recovery-${recoveryAttempt}` : ""}.json`;
+      const recoveryReason = recovery?.reason;
+      const recoveryAttempt = (recoveryReason === "model-input-overflow"
+        || recoveryReason === "output-limit"
+        || recoveryReason === "preamble")
+        && typeof recovery?.attempt === "number"
+        ? recovery.attempt
+        : undefined;
+      // Output-limit and preamble counters both start at 1 in the same turn,
+      // so their filename suffix must differ or the later trace overwrites the
+      // earlier one.
+      const recoverySuffix = recoveryAttempt === undefined
+        ? ""
+        : recoveryReason === "preamble" ? `-preamble-${recoveryAttempt}` : `-recovery-${recoveryAttempt}`;
+      const filename = `turn-${String(turn).padStart(4, "0")}${recoverySuffix}.json`;
       const destination = resolve(contextDirectory, filename);
       const temporary = `${destination}.${process.pid}.tmp`;
       const payload = JSON.stringify({

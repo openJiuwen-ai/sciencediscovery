@@ -3,14 +3,15 @@
 import { useEffect, useState } from "react";
 import type { ApiClient } from "../../../api/client.js";
 import { deleteSpecialist, listConnectors, listSkills, listSpecialists, updateSpecialist } from "../../../api/settings.js";
+import { specialistCapabilityAccess } from "@sciencediscovery/schema";
 import type { ConnectorManifest, SkillDescriptor, Specialist } from "../../../api/types.js";
 import type { ConfirmRequest } from "../../../app/use-workspace.js";
 import { useLoaded } from "../../../app/use-loaded.js";
 import { TEXT } from "../../../text.js";
 import { useTopmostEscape } from "../../use-dialog-escape.js";
-import { BulkToggles, LoadGate, Switch } from "../rows.js";
+import { BulkToggles, CatalogSearch, LoadGate, Switch } from "../rows.js";
 import { SpecialistForm } from "./SpecialistForm.js";
-import { SpecialistActions, SpecialistGlyph, SpecialistMark, SpecialistSearch, SpecialistSourceTabs, type SpecialistSource } from "./SpecialistParts.js";
+import { SpecialistActions, SpecialistGlyph, SpecialistMark, SpecialistSourceTabs, type SpecialistSource } from "./SpecialistParts.js";
 
 interface Props {
   client: ApiClient;
@@ -23,9 +24,15 @@ type View = { kind: "list" } | { kind: "create" } | { kind: "detail" | "edit"; s
 
 function Badges({ specialist }: { specialist: Specialist }) {
   const labels = TEXT.settings.system.specialists;
-  const all = specialist.enabledSkillIds.length + specialist.connectorIds.length === 0;
+  // The stored mode decides what the run uses; an empty specific list therefore
+  // means "none of them", not "all of them".
+  const own = specialist.enabledSkillIds.length + specialist.connectorIds.length > 0;
   return <span className="specialist-badges"><span className="specialist-badge">{specialist.builtIn ? labels.builtIn : labels.external}</span>
-    {all ? <span className="specialist-badge">{labels.allCapabilities}</span> : <><span className="specialist-badge">ϟ {labels.skills} {specialist.enabledSkillIds.length}</span><span className="specialist-badge">▧ MCP {specialist.connectorIds.length}</span></>}
+    {specialistCapabilityAccess(specialist) === "all"
+      ? <span className="specialist-badge">{labels.allCapabilities}</span>
+      : own
+        ? <><span className="specialist-badge">ϟ {labels.skills} {specialist.enabledSkillIds.length}</span><span className="specialist-badge">▧ MCP {specialist.connectorIds.length}</span></>
+        : <span className="specialist-badge">{labels.noCapabilities}</span>}
   </span>;
 }
 
@@ -34,6 +41,8 @@ function SpecialistDetail({ specialist, page, busy, onBack, onEdit, onToggle, on
   onToggle: (next: boolean) => void; onDelete: () => void; onTry: (prompt?: string) => void;
 }) {
   const labels = TEXT.settings.system.specialists, enabled = specialist.enabled !== false;
+  const access = specialistCapabilityAccess(specialist);
+  const own = specialist.enabledSkillIds.length + specialist.connectorIds.length > 0;
   useTopmostEscape(() => { if (!busy) onBack(); });
   return <section className="specialist-subpage" role="region" aria-label={labels.details}>
     <div className="specialist-subpage-content">
@@ -50,10 +59,13 @@ function SpecialistDetail({ specialist, page, busy, onBack, onEdit, onToggle, on
         <section><h3>{labels.description}</h3><p>{specialist.description}</p></section>
         <section><h3>{labels.instructions}</h3><p className="specialist-full-instructions">{specialist.instructions}</p></section>
         <section><h3>{labels.runtime}</h3><span className="specialist-badge">{!specialist.runtime || specialist.runtime.kind === "native" ? labels.runtimeNative : specialist.runtime.kind}</span>{specialist.runtime && specialist.runtime.kind !== "native" && specialist.runtime.model ? <p>{specialist.runtime.model}</p> : null}</section>
-        {specialist.enabledSkillIds.length + specialist.connectorIds.length === 0 ? <section><h3>{labels.capabilities}</h3><p>{labels.fullAccessHint}</p></section> : <>
+        {access === "all"
+          ? <section><h3>{labels.capabilities}</h3><p>{labels.fullAccessHint}</p>{own ? <p>{labels.allAddsOwn}</p> : null}</section>
+          : own ? null : <section><h3>{labels.capabilities}</h3><p>{labels.emptySpecific}</p></section>}
+        {own ? <>
           <section><h3>{labels.skills}</h3><div className="specialist-capability-chips">{specialist.enabledSkillIds.map(id => { const skill = page.skills.find(s => s.id === id); return <span className="specialist-capability-chip" key={id}><SpecialistMark small name={skill?.name ?? id} />{skill?.name ?? labels.unavailableSkill(id)}</span>; })}</div></section>
           <section><h3>{labels.mcpConfiguration}</h3><div className="specialist-capability-chips">{specialist.connectorIds.map(id => { const connector = page.connectors.find(c => c.id === id); return <span className="specialist-capability-chip" key={id}><SpecialistMark small name={connector?.displayName ?? id} />{connector?.displayName ?? id}</span>; })}</div></section>
-        </>}
+        </> : null}
         {(specialist.promptExamples?.length ?? 0) > 0 ? <section><h3>{labels.promptExamples}</h3><div className="specialist-example-list">{specialist.promptExamples!.map((example, index) => <button type="button" key={index} disabled={busy || !enabled} title={!enabled ? labels.tryDisabled : labels.exampleTry} onClick={() => onTry(example)}><span>“{example}”</span><SpecialistGlyph kind="try" /></button>)}</div></section> : null}
       </div>
     </div>
@@ -100,8 +112,13 @@ export function SpecialistsSettings({ client, onConfirm, onSubpageChange, onTry 
       : view.kind === "detail" ? <SpecialistDetail specialist={view.specialist} page={page} busy={busy} onBack={() => setView({ kind: "list" })} onEdit={() => setView({ kind: "edit", specialist: view.specialist })} onToggle={next => void toggle(view.specialist, next)} onDelete={() => remove(view.specialist)} onTry={prompt => void tryRole(view.specialist, prompt)} />
         : <div className="specialist-page">
           <header className="specialist-page-heading"><h2>{labels.heading}</h2><p>{labels.help}</p></header>
-          <div className="specialist-toolbar"><SpecialistSourceTabs value={source} onChange={setSource} counts={{ all: page.specialists.length, mine: page.specialists.filter(s => !s.builtIn).length, official: page.specialists.filter(s => s.builtIn).length }} />
-            <div className="specialist-toolbar-actions"><BulkToggles busy={busy || page.specialists.length === 0} onAll={next => void setAll(next)} /><SpecialistSearch value={query} onChange={setQuery} /><button className="pill-button is-dark" disabled={busy} type="button" onClick={() => { setNotice(undefined); setView({ kind: "create" }); }}>{labels.add}</button></div>
+          <div className="settings-catalog-toolbar specialist-toolbar">
+            <SpecialistSourceTabs value={source} onChange={setSource} counts={{ all: page.specialists.length, mine: page.specialists.filter(s => !s.builtIn).length, official: page.specialists.filter(s => s.builtIn).length }} />
+            <div className="settings-catalog-actions">
+              <BulkToggles busy={busy || page.specialists.length === 0} onAll={next => void setAll(next)} variant="toolbar" />
+              <CatalogSearch label={labels.search} value={query} onChange={setQuery} />
+              <button className="pill-button is-dark" disabled={busy} type="button" onClick={() => { setNotice(undefined); setView({ kind: "create" }); }}>{labels.add}</button>
+            </div>
           </div>
           <div className="specialist-grid">
             {page.specialists.filter(s => (source === "all" || Boolean(s.builtIn) === (source === "official")) && `${s.name} ${s.description}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())).map(specialist => <article className="specialist-card settings-card" key={specialist.id}>

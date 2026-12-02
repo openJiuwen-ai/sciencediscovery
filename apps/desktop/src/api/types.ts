@@ -171,6 +171,7 @@ export type {
   SessionDetail,
   SessionListState,
   SessionRun,
+  SessionRunBlockedReason,
   SessionRunEvent,
   SessionRunStatus,
   SkillDeletionImpact,
@@ -190,6 +191,7 @@ export type {
   SubagentUsage,
   SystemQuotaSettings,
   SystemTimeoutSettings,
+  TestModelConnectionRequest,
   ToolTrace,
   TrustedRemoteHostKey,
   UpdateIdeaTreeSettingsRequest,
@@ -212,6 +214,7 @@ export type {
   WorkbenchSearchResult,
   WorkbenchSearchResultKind,
   WorkspaceFile,
+  WorkspaceFileOrigin,
   WorkspaceUploadItemResult,
   WorkspaceUploadResult,
 } from "@sciencediscovery/schema";

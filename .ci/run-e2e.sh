@@ -240,6 +240,12 @@ export SCIENTIFIC_ENVS="${E2E_SCIENTIFIC_ENVS:-0}"
 # then assert exact context windows, prices and thinking capabilities without a
 # network call and without depending on what the live catalog says today.
 export SCIENCE_AGENT_MODEL_CATALOG_PATH="$repository_root/test/fixtures/model-catalog.json"
+# The browser journeys under test/ drive apps/web: their selectors, locale key
+# and page structure are that UI's. The API's own default static directory is
+# now apps/desktop/dist (the Electron shell's renderer), so pin the stack these
+# journeys run against to the web build. Remove this together with apps/web and
+# its journeys when the desktop suite takes them over.
+export SCIENCE_AGENT_WEB_DIR="apps/web/dist"
 export E2E_API_TOKEN="$auth_token"
 export E2E_BASE_URL="http://127.0.0.1:${SCIENCE_AGENT_PORT}"
 export E2E_API_URL="$E2E_BASE_URL"

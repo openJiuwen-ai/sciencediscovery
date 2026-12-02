@@ -51,6 +51,7 @@ import re
 import statistics
 from typing import Any, Callable, Dict, List, Mapping, MutableMapping, Optional, Sequence, Tuple
 
+from .cancellation import cancelled_text, mark_cancelled, stop_reason_of
 from .logging_config import get_logger
 from .outcome import GRADINGS_KEY, SCORE_KEY, SPREAD_KEY, UNDECIDABLE_KEY, VIOLATED_KEY, build_outcome
 from .prompt import mutation_prompt
@@ -78,6 +79,7 @@ def judge_domain(
     statement: str = "",
     baseline_text: str = "",
     baseline: Optional[MutableMapping[str, float]] = None,
+    should_stop: Optional[Callable[[], bool]] = None,
 ) -> Domain:
     """Build a domain that scores text by asking a model.
 
@@ -111,6 +113,12 @@ def judge_domain(
                     gradings.append(_normalise(value, scale))
 
         if len(gradings) < min(MIN_GRADINGS, len(shards) * samples):
+            if should_stop is not None and should_stop():
+                # A stop interrupted the grading. Nothing about the candidate was
+                # established, so this is not a candidate that failed (#1468).
+                reason = stop_reason_of(should_stop)
+                return (False, mark_cancelled({SCORE_KEY: float("-inf")}, reason),
+                        cancelled_text(reason))
             return False, {SCORE_KEY: float("-inf")}, (
                 f"the judge returned only {len(gradings)} usable grades, which is not enough to decide"
             )

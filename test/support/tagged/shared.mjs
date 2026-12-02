@@ -35,7 +35,7 @@ import {
   mockedSlotEnvironment,
 } from './execution.mjs';
 import { isProviderFaultOnlyWorkerFailure } from './provider-fault.mjs';
-import { retryableCaseFailures, retryFailed, retryReportMissing, shouldRetryFailedCases } from './retry.mjs';
+import { retryableCaseFailures, retryProblem, shouldRetryFailedCases } from './retry.mjs';
 import { batchLaunchConfig, batchLaunchEnvironment, isolatedRetryConfig, runIsolatedRetry } from './retry-runner.mjs';
 import { checks } from './checks.mjs';
 import { planGroups, schedule, utWorkers, SWARM, SWARM_TAG } from './scheduler.mjs';
@@ -428,7 +428,7 @@ export async function main(args=process.argv.slice(2)) {
       // as the CI matrix. The standard-config job also has separate fresh and
       // global execution batches because Playwright owns file collection order;
       // a dedicated first stack is the enforceable pristine-library boundary.
-      // When CI_E2E_LOCAL_CONCURRENCY=2 is set (standard-config/standard-journeys),
+      // When CI_E2E_LOCAL_CONCURRENCY is 2 or more (standard-config/standard-journeys),
       // independent spec-file subsets run on disjoint local stacks in parallel.
       const localConcurrency=mockedLocalConcurrency(process.env.CI_E2E_LOCAL_CONCURRENCY??'1');
       lanes.push(...mockedExecutionLanes(plan,localConcurrency));
@@ -510,8 +510,8 @@ export async function main(args=process.argv.slice(2)) {
           data: existsSync(repeatReport) ? JSON.parse(readFileSync(repeatReport)) : undefined,
         };
         retryReport=again.data;
-        if(!again.data) errors.push(again.code!==0 ? retryFailed(again.code) : retryReportMissing);
-        else if(again.code!==0) errors.push(retryFailed(again.code));
+        const retryAudit = retryProblem({ code: again.code, reported: again.data });
+        if(retryAudit) errors.push(retryAudit);
         repeated=new Map((again.data?.results??[]).map(r=>[r.key,r]));
         if(again.data?.errors?.length) console.log(`Case retry reported: ${again.data.errors.join('; ')}`);
         for (const firstAttempt of failed) {

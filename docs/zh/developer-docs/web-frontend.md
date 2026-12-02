@@ -42,6 +42,7 @@ React 浏览器 UI，构建后由控制 API 作为静态资源托管；开发时
 | `tool.started` / `tool.completed` | 工具条目状态与摘要 |
 | `tool.output` | 工具输出按子流 `streams/:streamId/events` 增量追加，详情按需展开 |
 | `permission.required` | 权限卡片（动作类型：code/connector/artifact_download/directory/host/remote_job） |
+| `permission.auto_authorized` | 「完全访问」无卡片自动批准的沙箱网络授权提示，写明 runner、hosts、用途与仅本次执行的范围 |
 | `plan.updated` | 右侧 Workspace 的 Tasks 区按 Agent 展示当前 Plan；空快照会移除该 Agent 的当前卡片，但事件仍保留在持久化事件流中 |
 | `subagent.updated` | 在首次委派的位置逐个更新子任务，不因同时运行而强制合组；结束后每个子任务保留一条可展开记录，独立会话入口仍可访问 |
 | `remote_job.proposed` | 按 run 归位的远程作业记录；待批状态保留审批卡片，终态可展开；展示历史记录不代表恢复远程执行能力 |

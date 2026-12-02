@@ -141,7 +141,7 @@ export const ZH = {
     omissionsSummary: (count: number) => `未包含 ${count} 个工作区文件`, download: "下载", preparing: "正在后台准备证据包…", close: "关闭", copyMissing: "复制任务对应的会话或操作记录已不存在，已停止等待。请重新创建续聊。", copyPollingFailed: "暂时无法读取复制进度，已停止重试。请稍后刷新或重新操作。", legacyUnavailable: "本地服务暂时不可用，正在重试…", exportPollingFailed: "暂时无法读取导出进度，已停止重试。请稍后重新导出。", exportMissing: "导出任务已不存在，请重新导出。",
     exportDownloadStartTimeout: "等待证据包开始下载超时。请检查网络连接后重试。",
     exportDownloadStalled: "证据包下载长时间没有收到数据。请检查网络连接后重试。",
-    necessary: "必要导出", recordsBytes: "记录数据", retryPreview: "重新计算大小", previewRetrying: "仍在计算大小…", pendingLong: "大小预览迟迟没有完成，可以重新计算，或先取消稍后再试。", detailsRaw: "技术细节", taskMissing: "导出任务已不存在，请重新导出。", taskExpired: "导出文件已过期，请重新导出。", taskRestarted: "服务重启时导出尚未完成，请重新导出。", taskRevisionChanged: "会话内容已更新，请先重新计算大小预览，再重新导出。", complete: "完整导出", exportTypes: "选择导出类型", badgeConversation: "会话记录", badgeCurrentFiles: "当前文件与产物", badgeDependencies: "依赖证据", badgeFileVersions: "文件与产物版本", badgeHistory: "已有研究历史", selectAll: "全选", filesWithCount: (count: number) => `工作区文件（${count}）`, otherContent: "选择其他内容", readOnlyTitle: "当前为只读快照", readOnlyBadge: "只读", contextFrom: "上下文来自", dropHint: "拖拽或选择需导入的研究包", necessaryHint: "保留会话记录、当前文件与必要依赖", completeHint: "包含所有文件、历史版本和研究资料", graph: "包含完整科学记忆", estimate: "预计大小", estimateUncompressed: "未压缩估算", calculating: "正在计算范围与大小…", sizeLimit: (size: string) => `未压缩上限：${size}`, overLimit: (size: string, limit: string) => `当前选择未压缩为 ${size}，超过上限 ${limit}。请改用必要导出，或取消勾选最大的工作区文件。`, overLimitNecessaryOnly: "必要导出已经是最小范围：只有「仍要导出」或取消勾选工作区文件才能让它放下。", overLimitRisk: "仍要导出会把整个范围读入内存并压缩：可能耗时很久，也可能耗尽本机内存。", exportAnyway: "仍要导出", overLimitConfirmed: "已确认超限导出。该证据包会超过已标注的上限。", packageTooLarge: "该证据包超过此版本接受的体积上限。若由你导出，请用更小的范围重新导出；若由他人发送，请让对方用小一些的范围重新导出。", evidenceOnly: "证据包用于检查和继续研究；导入不会执行代码或恢复历史授权。", choose: "选择 .sdresearch 研究包", objects: "个内容对象", importOmissions: (count: number) => `未包含 ${count} 项`, omissionText: {
+    necessary: "必要导出", recordsBytes: "记录数据", retryPreview: "重新计算大小", previewRetrying: "仍在计算大小…", pendingLong: "大小预览迟迟没有完成，可以重新计算，或先取消稍后再试。", detailsRaw: "技术细节", taskMissing: "导出任务已不存在，请重新导出。", taskExpired: "导出文件已过期，请重新导出。", taskRestarted: "服务重启时导出尚未完成，请重新导出。", taskRevisionChanged: "会话内容已更新，请先重新计算大小预览，再重新导出。", complete: "完整导出", exportTypes: "选择导出类型", badgeConversation: "会话记录", badgeCurrentFiles: "当前文件与产物", badgeDependencies: "依赖证据", badgeFileVersions: "文件与产物版本", badgeHistory: "已有研究历史", selectAll: "全选", filesWithCount: (count: number) => `工作区文件（${count}）`, otherContent: "选择其他内容", readOnlyTitle: "当前为只读快照", readOnlyBadge: "只读", contextFrom: "上下文来自", dropHint: "拖拽或选择需导入的研究包", necessaryHint: "保留会话记录、当前文件与必要依赖", completeHint: "包含所有文件、历史版本和研究资料", graph: "包含完整科学记忆", estimate: "预计大小", estimateDownload: "预计下载", downloadNote: "下载的 .sdresearch 为 gzip 压缩包：预计大小为下载后的文件大小，未压缩估算为其解压后的归档大小。", estimateFailed: "预估大小失败", estimateUncompressed: "未压缩估算", calculating: "正在计算范围与大小…", sizeLimit: (size: string) => `未压缩上限：${size}`, overLimit: (size: string, limit: string) => `当前选择未压缩为 ${size}，超过上限 ${limit}。请改用必要导出，或取消勾选最大的工作区文件。`, overLimitNecessaryOnly: "必要导出已经是最小范围：只有「仍要导出」或取消勾选工作区文件才能让它放下。", overLimitRisk: "仍要导出会把整个范围读入内存并压缩：可能耗时很久，也可能耗尽本机内存。", exportAnyway: "仍要导出", overLimitConfirmed: "已确认超限导出。该证据包会超过已标注的上限。", packageTooLarge: "该证据包超过此版本接受的体积上限。若由你导出，请用更小的范围重新导出；若由他人发送，请让对方用小一些的范围重新导出。", evidenceOnly: "证据包用于检查和继续研究；导入不会执行代码或恢复历史授权。", choose: "选择 .sdresearch 研究包", objects: "个内容对象", importOmissions: (count: number) => `未包含 ${count} 项`, omissionText: {
           family: { artifact: "产物", cas: "包内对象", evolve: "演化检索", review: "审阅记录", run: "任务运行", trajectory: "轨迹记录", version: "文件版本", workspace: "工作区文件" },
           hint: { artifact: "这个产物的某个版本没有随包携带。", cas: "包里引用的对象内容缺失。", evolve: "演化检索的候选树、评分或预算没有随包携带。", review: "审阅记录在打包时无法写入或读取。", run: "这次任务运行的记录不完整。", trajectory: "这次会话的轨迹条目读不出。", version: "文件历史版本的原始内容缺失。", workspace: "工作区文件的内容读不出或缺失。", unparsed: "包的清单里有这一条，但它不是可读文本。" },
           unrepresentable: "无法表示的值",
@@ -354,11 +354,11 @@ export const ZH = {
     searchAll: "全部",
     searchClose: "关闭",
     searchKinds: "搜索范围",
-    searchHint: "输入以搜索会话、项目和产物。",
+    searchHint: "输入以搜索会话、项目和产物，也会搜索会话中的消息正文。",
     searchProjects: "项目",
     searchSessions: "会话",
     searchArtifacts: "产物",
-    searchEmpty: (query: string) => `没有匹配「${query}」的会话、项目或产物。搜索只匹配名称与标题，不包含消息正文。`,
+    searchEmpty: (query: string) => `没有匹配「${query}」的会话、项目或产物。搜索会匹配名称、标题和会话中的消息正文。`,
     searchFailed: "搜索失败，请重试。",
     collapseSidebar: "收起侧栏",
     expandSidebar: "显示侧栏",
@@ -424,6 +424,7 @@ export const ZH = {
     experts: "专家",
     expertsNone: "无",
     expertsHint: "为此对话绑定一位个人专家。",
+    expertsBindingHint: "绑定只把该角色的指令应用到主智能体；外部运行时仅在你用该专家 ID 显式委派任务时启动。",
     expertsDisabled: "已停用",
     boundExpertDisabledHint: "该专家已从新选择中停用，但当前会话仍保留绑定。选择“无”后，后续轮次不再使用它。",
     expertsSearch: "请输入关键字搜索",
@@ -686,6 +687,25 @@ export const ZH = {
     } as Record<string, string>,
     /** Fills in a cancellation whose reason the stream did not carry. */
     cancelledReason: "运行已取消",
+    /** A stopped run shows what is in the workspace and lets the reader
+     *  publish one file. The heading is deliberately neutral: the listing is
+     *  the workspace, not a verified "this run wrote it" set, and a file may
+     *  already be an artifact from an earlier run or an upload. `atLeast` is
+     *  set when the scan stopped at its 500-file bound, so the count is a floor. */
+    cancelledFiles: (count: number, atLeast = false) => atLeast
+      ? `本轮已取消；工作区中至少有 ${count} 个文件。`
+      : `本轮已取消；工作区中有 ${count} 个文件。`,
+    failedFiles: (count: number, atLeast = false) => atLeast
+      ? `本轮运行失败；工作区中至少有 ${count} 个文件。`
+      : `本轮运行失败；工作区中有 ${count} 个文件。`,
+    publishArtifact: "发布为产物",
+    publishArtifactNamed: (path: string) => `将 ${path} 发布为产物`,
+    publishingArtifact: "发布中…",
+    publishArtifactRetry: "重试发布",
+    artifactPublished: "已发布为产物",
+    /** An import is registered when it arrives, so it has no publish action. */
+    importedFile: "已导入",
+    publishArtifactFailed: "发布失败，请稍后重试。",
     /** Explains an automatic wake that follows an interrupted run, so the
      *  second run in the transcript is not a silent duplicate. */
     interruptedResume: (attempt: number) => `上一轮未到达完成状态，已自动继续会话（第 ${attempt} 次尝试）。本轮只报告中断与后台通知，不会重跑上一轮的任务；中断原因见运行记录，如需继续请明确告知。`,
@@ -716,14 +736,25 @@ export const ZH = {
     running: "生成中",
     queued: "排队中",
     blocked: "等待授权",
+    /** A blocked run whose record names the pending request: the reader can
+     *  tell a permission wait from a configuration wait. Older runs fall back
+     *  to the generic `blocked` word above. */
+    blockedPermission: "等待权限确认：请在下方授权卡中允许或拒绝",
+    blockedConfiguration: "等待配置确认：请在下方配置卡中应用或放弃",
     completed: "已完成",
     failed: "运行失败",
     cancelled: "已取消",
     interrupted: "已中断",
     truncatedThinking: "思考过程较长，这里是其中一部分。",
     truncatedBody: "内容较长，这里是其中一部分。",
+    /** #1583: a tool-using turn stopped on a promise and was continued once. */
+    autoContinued: "检测到本轮未继续执行，已自动继续一次",
+    /** #1583: the one automatic continuation also stopped on a preamble. */
+    autoContinuedStalled: "自动继续一次后仍未产出结果",
     droppedEvents: (count: number) => `有 ${count} 条更早的事件未能重放，以下是可恢复的部分。`,
     unknownEvents: (count: number) => `有 ${count} 个本版本不认识的事件被跳过。`,
+    sandboxNetworkAuthorized: ({ hosts, purpose, runner }: { hosts: string; purpose: string; runner: string }) =>
+      `完全访问已自动批准本次执行的沙箱网络访问（${runner}）：${hosts}。用途：${purpose}。范围：仅本次执行。`,
     /** 运行中发来的、读不出来的更新：运行本身继续了，但这一轮可能缺一段。
      *  故意用日常说法，不向用户暴露协议或格式名词。 */
     malformedFrames: (count: number) => `有 ${count} 条更新无法读取，已跳过。`,
@@ -897,7 +928,9 @@ export const ZH = {
     openChip: "查看这条引用的详情与溯源",
     openSettings: "打开科学记忆设置",
     notFoundTitle: "没有找到这条记忆",
-    notFoundBody: "记忆里没有这条记录。它可能已被删除，或记忆服务当前不可用。",
+    notFoundBody: "科学记忆里没有任何记录对应这条引用。",
+    unlocatedTitle: "暂时无法定位这条记忆",
+    unlocatedBody: "科学记忆无法确认这条引用指向哪条记录，因此既不显示内容，也不判定它不存在。",
     deleteAction: "删除这条记忆",
     deleteConfirmTitle: "删除这条记忆？",
     deleteConfirmBody: (name: string) => `要删除「${name}」吗？引用它的报告仍然可以打开，但引用会显示“未找到”。删除后无法恢复。`,
@@ -1141,7 +1174,8 @@ export const ZH = {
     basicCheckNotice: "仅基础检查：不验证完整会话执行路径、思考或工具调用。",
     missingKey: "请先填写 API key。",
     missingModel: "请先选择或填写模型名。",
-    /** Fallbacks for a connectivity failure whose message came back empty. */
+    /** The line the reader acts on once a connectivity failure is classified: the
+     *  category sentence leads, the API's own sentence stays visible as the detail. */
     testCategories: {
       authorization: "密钥被拒绝，请确认这串 Key 与所选服务商匹配。",
       invalid_response: "地址有响应，但返回内容不是模型接口的格式，多半是基础 URL 选错了。",
@@ -1829,8 +1863,6 @@ export const ZH = {
         myMcp: "我的MCP",
         officialMcp: "官方MCP",
         searchMcp: "搜索MCP",
-        enableAll: "一键启用",
-        disableAll: "一键关闭",
         bulkHint: "批量操作仅影响当前显示的自定义服务；内置服务开关控制会话默认使用。",
         bulkFailed: (names: string) => `以下服务更新失败：${names}。可重试更新剩余服务。`,
         tryIt: "去试试",
@@ -1872,7 +1904,7 @@ export const ZH = {
         more: (name: string) => `${name}的更多操作`,
         openDetails: (name: string) => `查看${name}详情`,
         heading: "MCP 服务器",
-        help: "“默认使用”选择继承全局设置的会话所用的来源；项目或会话的显式选择优先。专家可能补充其他来源，实际工具调用仍受服务就绪状态和权限限制。自定义服务器编辑表单中的“启用服务”单独控制连接。更改不会重新配置正在运行的任务。",
+        help: "“默认使用”选择继承全局设置的会话所用的来源；项目或会话的显式选择优先。会话绑定的专家若选择“特定能力”，其来源会替换会话来源，只保留该专家列出且已安装、已启用的项目；选择“完全访问”则继承会话来源并可补充自己的来源。实际工具调用仍受服务就绪状态和权限限制。自定义服务器编辑表单中的“启用服务”单独控制连接。更改不会重新配置正在运行的任务。",
         builtin: "内置",
         useByDefault: "默认使用",
         enableService: "启用服务",
@@ -1997,12 +2029,15 @@ export const ZH = {
         maximize: "最大化",
         minimize: "最小化",
         maxDepth: "最大深度",
-        maxDepthHint: "树的层数上限。",
+        maxDepthHint: "树的层数上限（1 到 20）。",
         maxNodes: "最大节点数",
-        maxNodesHint: "整棵树的节点上限。",
+        maxNodesHint: "整棵树的节点上限（2 到 10000）。",
         tokens: "token 上限",
         tokensHint: "单次研究可用的总 token；留空表示不额外限制。",
         noCap: "不额外限制",
+        invalidDepth: "请输入 1 到 20 的整数。",
+        invalidNodes: "请输入 2 到 10000 的整数。",
+        invalidTokens: "请输入不小于 1 的整数；留空表示不额外限制。",
         promptsHeading: "阶段提示词覆盖",
         designPrompt: "设计阶段",
         aggregatorPrompt: "汇总阶段",
@@ -2020,14 +2055,15 @@ export const ZH = {
         skillSources: { all: "全部技能", mine: "我的技能", official: "官方技能", sourceFilter: "技能来源" },
         mcpSources: { all: "全部 MCP", mine: "我的 MCP", official: "官方 MCP", sourceFilter: "MCP 来源" },
         sourceFilter: "专家来源", search: "搜索", noResults: "没有匹配的专家或能力。",
-        configuration: "配置", allCapabilities: "全部能力", configureSkills: "配置技能", configureMcp: "配置 MCP 服务",
+        configuration: "配置", allCapabilities: "全部能力", noCapabilities: "不使用能力", configureSkills: "配置技能", configureMcp: "配置 MCP 服务",
         skillConfiguration: "技能配置", mcpConfiguration: "MCP 服务配置", unconfigured: "尚未配置",
         promptExamples: "这样问我试试看（可选）", addExample: "配置提问示例", examplePlaceholder: "请输入提问示例",
         exampleNumber: (index: number) => `提问示例 ${index}`, exampleTry: "在新会话中试试，发送前可编辑",
         try: "去试试", tryDisabled: "请先启用该专家，再创建试用会话。",
         view: (name: string) => `查看专家「${name}」`, back: "返回", details: "专家详情",
         created: "专家创建成功！", updated: "专家已保存。", deleted: "专家已删除。",
-        retry: "点击重试", saving: "正在保存…", selectOne: "请至少选择一项技能或 MCP 服务，或选择使用全部能力。",
+        retry: "点击重试", saving: "正在保存…",
+        emptySpecific: "未选择任何技能或 MCP 服务：该专家将不使用这些能力。",
         confirm: "确定", selectedCount: (count: number) => `已选中 ${count} 个`,
         unavailableCapability: (id: string) => `不可用能力：${id}`,
         heading: "专家",
@@ -2050,6 +2086,7 @@ export const ZH = {
         instructionsPlaceholder: "例如：检查缺失值，并说明每项异常的判断依据。",
         runtime: "运行配置",
         runtimeHint: "外部运行时使用对应的命令行智能体。",
+        runtimeExternalNote: "外部运行时只在你用该专家 ID 显式委派任务时启动；把专家绑定到会话只会应用它的指令。当前版本尚未把技能和连接器桥接到外部运行时。",
         runtimeNative: "原生",
         model: "模型",
         modelHint: "留空则使用运行时默认模型。",
@@ -2061,6 +2098,7 @@ export const ZH = {
         fullAccess: "使用全部能力",
         defaultTag: "默认",
         fullAccessHint: "使用主智能体的全部技能和连接器，包括以后新增的。无需逐项配置。",
+        allAddsOwn: "下面这些是在此基础上额外添加的，会话自己的技能和连接器仍会一起使用。",
         orSpecific: "指定可用能力",
         addSkill: "添加技能",
         addConnector: "添加连接器",
@@ -2090,6 +2128,9 @@ export const ZH = {
         kindCustom: "自定义 URL",
         kindEnvironment: "环境变量",
         kindSystem: "系统设置",
+        // Same words as kindEnvironment on purpose: serverLabel drops the repeated
+        // "name · kind" caption only while these two strings agree.
+        environmentName: "环境变量",
         url: "代理地址",
         urlHint: "例如 http://proxy.example.test:8080",
         urlStored: "已保存，留空不更改",
@@ -2176,6 +2217,12 @@ export const ZH = {
           sourcesHint: "所有 Runner 共用的软件包下载源，用于后续初始化和安装；已安装的软件包保持不变。",
           conda: "Conda 源",
           pip: "Pip 源",
+          sourceLabels: {
+            upstream: "官方源",
+            tsinghua: "清华 TUNA",
+            ustc: "中科大 USTC",
+            huawei: "华为云",
+          },
           deleteTitle: "删除环境？",
           deleteBody: "将删除所选机器上的这个自建环境。",
           details: "环境详情",
@@ -2503,7 +2550,7 @@ export const ZH = {
          “自定义 JSON” named the file format, which is an implementation detail
          nobody should have to decode before deciding. */
       parametersLabel: "自定义演进参数",
-      parametersHint: "为参数设定起始值。勾选的参数会由演进自动尝试不同取值；未勾选的始终使用起始值。",
+      parametersHint: "为被演进程序设定起始值。勾选的参数会由演进自动尝试不同取值；未勾选的始终使用起始值。这是被演进程序 JSON 的起始值，不是本次运行的预算：预算由助手在检查点 3 确定并展示，下方只列出供参考的运行限制。",
       /* Windows 没有 bwrap/seatbelt。这里不给开关，只给两处告警：标题下的
          横幅让人一眼看见，点“开始设计”时的弹窗索取逐次同意。同意只随这一次
          命令发出（`--allow-direct`），不成为会被忘记的设置。 */
@@ -2654,7 +2701,12 @@ export const ZH = {
       unavailable: "源码不可用（可能已被清理）。",
       unchanged: "与父代相同。",
       noParent: "这是起点，没有父代。",
-      error: "失败原因",
+      evaluatedFailure: "评估失败",
+      violated: "触发否决项",
+      cancelled: "未评估（被停止）",
+      notEvaluatedShort: "未评估",
+      cancelledDetail: "搜索停止时这个候选还没有参与评估，因此没有分数。",
+      raw: "原始信息",
       hidden: (count: number) => `已折叠 ${count} 行未改动内容`,
     },
 
@@ -2688,12 +2740,22 @@ export const ZH = {
       ended: "已结束",
       budget_exhausted: "已结束（预算用尽）",
     },
-    phase: {
-      preflight_research: "准备研究",
-      building_tree: "构建假设树",
-      executing_leaf: "执行叶子",
-      aggregating_score: "汇总评分",
-      propagating_insight: "传播洞见",
+    /** 已排队结束：引擎正在丢弃在途模型调用，结算后的状态是“已结束”。 */
+    ending: "正在结束",
+    /** 已排队的停止动作、结算时限与轮次。 */
+    pending: {
+      pause: (intervalMs: number, round: number, total: number) =>
+        `正在暂停：在途模型调用将在 ${intervalMs} 毫秒内被放弃（已发出的请求仍可能计费）· 第 ${round}/${total} 轮。`,
+      end: (intervalMs: number, round: number, total: number) =>
+        `正在结束：在途模型调用将在 ${intervalMs} 毫秒内被放弃（已发出的请求仍可能计费）· 第 ${round}/${total} 轮。`,
+    },
+    role: {
+      ideate: "构思方向与改进",
+      select_directions: "选择研究方向",
+      design: "设计候选",
+      aggregate: "聚合评估",
+      propagate: "汇总研究发现",
+      complete: "已完成",
     },
     round: (round: number) => `第 ${round} 轮`,
     batch: (done: number, total: number) => `本轮 ${done}/${total}`,
@@ -2728,6 +2790,12 @@ export const ZH = {
       empty: "这棵研究树还没有节点。",
       unavailable: "不可用",
       notPruned: "未被剪枝",
+      zoom: {
+        aria: "画布缩放",
+        in: "放大画布",
+        out: "缩小画布",
+        fit: "适应宽度",
+      },
       statusLabel: "状态",
       searchLabel: "检索",
       score: "评分",

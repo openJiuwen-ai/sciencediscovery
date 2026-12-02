@@ -15,7 +15,7 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
-import { mkdir, rm } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { resolve } from "node:path";
@@ -207,6 +207,42 @@ function startBlockingPermissionGateway(context: TestContext): Promise<{ origin:
   });
 }
 
+/** The scripted model proposes a settings change, so the run parks on a real
+ *  configuration decision instead of a permission question. */
+function startBlockingConfigurationGateway(context: TestContext): Promise<{ origin: string; runCount: () => number }> {
+  let runCount = 0;
+  const server = createHttpServer(async (request, response) => {
+    if (request.url === "/chat/completions" && request.method === "POST") {
+      if (!await isSessionTurn(request, response)) return;
+      runCount += 1;
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      writeSseEvent(response, {
+        choices: [{ delta: { tool_calls: [{ index: 0, id: `call-config-${runCount}`, type: "function", function: { name: "configuration", arguments: JSON.stringify({
+          action: "propose",
+          capabilityId: "timeouts.configure",
+          values: { gatewayIdleTimeoutMs: 50 },
+          reason: "Use the shorter gateway timeout the user asked for.",
+        }) } }] } }],
+      });
+      writeSseEvent(response, { choices: [{ delta: {}, finish_reason: "tool_calls" }] });
+      response.write("data: [DONE]\n\n");
+      response.end();
+      return;
+    }
+    response.writeHead(404).end();
+  });
+  context.after(() => new Promise<void>((done) => {
+    server.close(() => done());
+    server.closeAllConnections();
+  }));
+  return new Promise((ready) => {
+    server.listen(0, "127.0.0.1", () => ready({
+      origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+      runCount: () => runCount,
+    }));
+  });
+}
+
 function startBlockingPermissionUsageGateway(context: TestContext): Promise<{ origin: string; runCount: () => number }> {
   let runCount = 0;
   const server = createHttpServer((request, response) => {
@@ -222,6 +258,32 @@ function startBlockingPermissionUsageGateway(context: TestContext): Promise<{ or
         writeSseEvent(response, { choices: [{ delta: {}, finish_reason: "tool_calls" }] });
         response.write("data: [DONE]\n\n");
         response.end();
+      });
+      return;
+    }
+    response.writeHead(404).end();
+  });
+  context.after(() => new Promise<void>((done) => {
+    server.close(() => done());
+    server.closeAllConnections();
+  }));
+  return new Promise((ready) => {
+    server.listen(0, "127.0.0.1", () => ready({
+      origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+      runCount: () => runCount,
+    }));
+  });
+}
+
+function startRejectingGateway(context: TestContext): Promise<{ origin: string; runCount: () => number }> {
+  let runCount = 0;
+  const server = createHttpServer((request, response) => {
+    if (request.url === "/chat/completions" && request.method === "POST") {
+      runCount += 1;
+      request.resume();
+      request.on("end", () => {
+        response.writeHead(401, { "content-type": "application/json" });
+        response.end(JSON.stringify({ error: { message: "invalid api key" } }));
       });
       return;
     }
@@ -483,10 +545,37 @@ function cancelRunById(api: TestApi, sessionId: string, runId: string): Promise<
   });
 }
 
+function sessionWorkspace(api: TestApi, sessionId: string): string {
+  return resolve(api.dataDir, "projects", api.projectId, "sessions", sessionId, "workspace");
+}
+
+interface PublishedArtifact {
+  artifact: { id: string; kind: string; logicalName: string; origin?: string; originMeta?: Record<string, string> };
+  version: { id: string; sourcePath: string; turnId?: string; version: number };
+}
+
+function publishWorkspaceFile(
+  api: TestApi,
+  sessionId: string,
+  body: { path?: unknown; runId?: unknown },
+): Promise<Response> {
+  return fetch(`${api.origin}/api/sessions/${sessionId}/workspace/artifacts`, {
+    body: JSON.stringify(body),
+    headers: jsonHeaders,
+    method: "POST",
+  });
+}
+
 async function listRuns(api: TestApi, sessionId: string): Promise<SessionRun[]> {
   const response = await fetch(`${api.origin}/api/sessions/${sessionId}/runs`, { headers: authorization });
   assert.equal(response.status, 200);
   return await response.json() as SessionRun[];
+}
+
+async function listRunEvents(api: TestApi, sessionId: string, runId: string): Promise<SessionRunEvent[]> {
+  const response = await fetch(`${api.origin}/api/sessions/${sessionId}/runs/${runId}/events?after=0`, { headers: authorization });
+  assert.equal(response.status, 200);
+  return await response.json() as SessionRunEvent[];
 }
 
 async function getSession(api: TestApi, sessionId: string): Promise<SessionDetail> {
@@ -501,11 +590,11 @@ async function getUsage(api: TestApi, sessionId: string): Promise<SessionUsageSu
   return await response.json() as SessionUsageSummary;
 }
 
-/** Collect SSE event types until the stream ends or a terminal run event arrives. */
-async function readUntilTerminal(response: Response): Promise<string[]> {
+/** Collect SSE event bodies until the stream ends. */
+async function readUntilTerminalEvents(response: Response): Promise<Array<Record<string, unknown>>> {
   const reader = response.body!.getReader();
   const decoder = new TextDecoder();
-  const types: string[] = [];
+  const events: Array<Record<string, unknown>> = [];
   let buffer = "";
   for (;;) {
     const { done, value } = await reader.read();
@@ -517,10 +606,15 @@ async function readUntilTerminal(response: Response): Promise<string[]> {
         .filter((line) => line.startsWith("data: "))
         .map((line) => line.slice(6))
         .join("\n");
-      if (payload) types.push((JSON.parse(payload) as { type: string }).type);
+      if (payload) events.push(JSON.parse(payload) as Record<string, unknown>);
     }
-    if (done) return types;
+    if (done) return events;
   }
+}
+
+/** The event type names of one run, as the transcript reducer would read them. */
+async function readUntilTerminal(response: Response): Promise<string[]> {
+  return (await readUntilTerminalEvents(response)).map((event) => String(event.type));
 }
 
 /**
@@ -608,7 +702,14 @@ test("a blocked run holds its Session queue until the user decides permission", 
   const blocked = await createRun(api, sessionId, "Run code and wait for approval");
   try {
     await waitForGatewayTurn(api, 1);
-    await waitForRunStatus(api, sessionId, blocked.id, "blocked");
+    const waiting = await waitForRunStatus(api, sessionId, blocked.id, "blocked");
+
+    // The permission wait is on the record, with the request the user has to
+    // decide, so GET /runs can explain the block without replaying events.
+    const permission = (await listRunEvents(api, sessionId, blocked.id))
+      .find((record) => record.event.type === "permission.required");
+    assert.ok(permission !== undefined && permission.event.type === "permission.required");
+    assert.deepEqual(waiting.blockedReason, { kind: "permission", requestId: permission.event.request.id });
 
     const queued = await createRun(api, sessionId, "This must not overtake the blocked run");
     assert.equal(queued.status, "queued");
@@ -617,10 +718,12 @@ test("a blocked run holds its Session queue until the user decides permission", 
     const runs = await listRuns(api, sessionId);
     assert.equal(runs.find((run) => run.id === blocked.id)?.status, "blocked");
     assert.equal(runs.find((run) => run.id === queued.id)?.status, "queued");
+    assert.deepEqual(runs.find((run) => run.id === blocked.id)?.blockedReason, waiting.blockedReason);
 
     assert.equal((await cancelRunById(api, sessionId, queued.id)).status, 200);
     assert.equal((await cancelRunById(api, sessionId, blocked.id)).status, 202);
-    await waitForRunStatus(api, sessionId, blocked.id, "cancelled");
+    const cancelled = await waitForRunStatus(api, sessionId, blocked.id, "cancelled");
+    assert.equal(cancelled.blockedReason, undefined, "a terminal run no longer claims to be waiting");
   } finally {
     for (const run of (await listRuns(api, sessionId)).sort((a, b) => Number(b.status === "queued") - Number(a.status === "queued"))) {
       if (["queued", "running", "blocked"].includes(run.status)) {
@@ -629,6 +732,64 @@ test("a blocked run holds its Session queue until the user decides permission", 
       }
     }
   }
+});
+
+test("a blocked configuration wait reports the request it waits for", async (context) => {
+  const api = await startApi(context, "blocked-configuration", startBlockingConfigurationGateway);
+  const sessionId = await createSession(api, "Blocked configuration");
+
+  const run = await createRun(api, sessionId, "Change the timeout and wait for approval");
+  try {
+    await waitForGatewayTurn(api, 1);
+    const waiting = await waitForRunStatus(api, sessionId, run.id, "blocked");
+    assert.equal(waiting.configurationWait, true);
+    assert.equal(waiting.blockedReason?.kind, "configuration");
+    assert.ok(waiting.configurationCheckpoint?.requestId);
+    assert.equal(waiting.blockedReason?.requestId, waiting.configurationCheckpoint.requestId,
+      "the recorded reason names the pending configuration request");
+
+    // The same record served by GET /runs distinguishes this wait from the
+    // permission wait in the test above.
+    const listed = (await listRuns(api, sessionId)).find((candidate) => candidate.id === run.id);
+    assert.deepEqual(listed?.blockedReason, waiting.blockedReason);
+    assert.notEqual(listed?.blockedReason?.kind, "permission");
+
+    assert.equal((await cancelRunById(api, sessionId, run.id)).status, 200);
+    const cancelled = await waitForRunStatus(api, sessionId, run.id, "cancelled");
+    assert.equal(cancelled.blockedReason, undefined, "a terminal run no longer claims to be waiting");
+  } finally {
+    for (const current of await listRuns(api, sessionId)) {
+      if (["queued", "running", "blocked"].includes(current.status)) {
+        await cancelRunById(api, sessionId, current.id);
+        await waitForRunStatus(api, sessionId, current.id, "cancelled");
+      }
+    }
+  }
+});
+
+test("GET runs serves a blocked record written before blockedReason existed", { tags: ["swarm:required"] }, async (context) => {
+  const api = await startApi(context, "legacy-blocked-record", startUsageGateway);
+  const sessionId = await createSession(api, "Legacy blocked record");
+  const run = await createRun(api, sessionId, "Finish once");
+  await waitForRunStatus(api, sessionId, run.id, "completed");
+
+  // Emulate a record from before the field existed: blocked, started, no
+  // blockedReason. Reading it back must not fail or invent a reason.
+  const path = resolve(api.dataDir, "session-runs", `${sessionId}.json`);
+  const records = JSON.parse(await readFile(path, "utf8")) as SessionRun[];
+  const legacy = records.find((candidate) => candidate.id === run.id);
+  assert.ok(legacy);
+  legacy.status = "blocked";
+  legacy.startedAt = new Date().toISOString();
+  delete legacy.finishedAt;
+  delete legacy.blockedReason;
+  await writeFile(path, JSON.stringify(records));
+
+  const response = await fetch(`${api.origin}/api/sessions/${sessionId}/runs`, { headers: authorization });
+  assert.equal(response.status, 200);
+  const served = (await response.json() as SessionRun[]).find((candidate) => candidate.id === run.id);
+  assert.equal(served?.status, "blocked");
+  assert.equal(served?.blockedReason, undefined);
 });
 
 test("GET session usage reports gateway token usage for a completed run", { tags: ["swarm:required"] }, async (context) => {
@@ -781,6 +942,178 @@ test("stopping a stuck run ends the stream as cancelled and frees the Session", 
   assert.equal(queuedCancel.status, 200, "the queued follow-up becomes the current run and can be stopped");
   assert.ok((await queuedStream).includes("run.cancelled"));
   assert.equal((await cancelRun(api, sessionId)).status, 200, "a repeated Stop after the queue drains is a safe no-op");
+});
+
+test("a cancelled run reports the workspace files it left behind", { tags: ["swarm:required"] }, async (context) => {
+  const api = await startApi(context, "cancel-files");
+  const sessionId = await createSession(api, "Cancel with files");
+  const run = await startRun(api, sessionId, "Write the figure, then wait for me");
+  assert.equal(run.status, 200);
+  const streamed = readUntilTerminalEvents(run);
+  await waitForGatewayTurn(api, 1);
+
+  const workspace = sessionWorkspace(api, sessionId);
+  await mkdir(workspace, { recursive: true });
+  await writeFile(resolve(workspace, "stats.csv"), "value\n1\n");
+  await writeFile(resolve(workspace, "box.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+
+  assert.equal((await cancelRun(api, sessionId)).status, 200);
+  const cancelled = (await streamed).find((event) => event.type === "run.cancelled");
+  assert.ok(cancelled, "the live stream carries the terminal cancel");
+  const files = cancelled.files as Array<{ path: string; size: number }> | undefined;
+  assert.ok(Array.isArray(files), "the cancel event carries the workspace listing");
+  assert.deepEqual(files.map((file) => file.path).sort(), ["box.png", "stats.csv"]);
+  assert.equal(files.find((file) => file.path === "stats.csv")?.size, 8);
+
+  // Nothing is declared at cancel time: 产物 stays empty until the reader says so.
+  const outputs = await fetch(`${api.origin}/api/sessions/${sessionId}/artifact-outputs`, { headers: authorization });
+  assert.equal(outputs.status, 200);
+  assert.deepEqual(await outputs.json(), []);
+
+  // The replay shows the same list, which is what a reload reads.
+  const replay = await listRunEvents(api, sessionId, String(cancelled.runId));
+  const replayed = replay.find((record) => record.event.type === "run.cancelled");
+  assert.ok(replayed && replayed.event.type === "run.cancelled");
+  assert.deepEqual(replayed.event.files?.map((file) => file.path).sort(), ["box.png", "stats.csv"]);
+});
+
+test("a run cancelled before it writes anything reports an empty file list", { tags: ["swarm:required"] }, async (context) => {
+  // The queued cancel exit: the run never reached the model, so there is
+  // nothing to offer and the transcript must stay quiet (no empty notice).
+  const api = await startApi(context, "cancel-no-files");
+  const sessionId = await createSession(api, "Cancel empty");
+  const active = await startRun(api, sessionId, "Hold the queue");
+  const activeId = active.headers.get("x-sciencediscovery-run-id");
+  assert.ok(activeId);
+  const activeStream = readUntilTerminal(active);
+  await waitForGatewayTurn(api, 1);
+  const queued = await createRun(api, sessionId, "Never executed");
+  assert.equal(queued.status, "queued");
+
+  assert.equal((await cancelRunById(api, sessionId, queued.id)).status, 200);
+  const cancelled = (await listRunEvents(api, sessionId, queued.id))
+    .find((record) => record.event.type === "run.cancelled");
+  assert.ok(cancelled && cancelled.event.type === "run.cancelled");
+  assert.deepEqual(cancelled.event.files, []);
+
+  // Drain the run holding the queue so the fixture's teardown has nothing live.
+  assert.equal((await cancelRunById(api, sessionId, activeId)).status, 202);
+  assert.ok((await activeStream).includes("run.cancelled"));
+});
+
+test("a failed run reports the workspace files it left behind", async (context) => {
+  // The issue's driver-cap case ends as a failure in this build, not as a
+  // cancellation, so the same notice has to reach the reader from `run.failed`.
+  const api = await startApi(context, "failed-files", startRejectingGateway);
+  const sessionId = await createSession(api, "Failed with files");
+  const workspace = sessionWorkspace(api, sessionId);
+  await mkdir(workspace, { recursive: true });
+  await writeFile(resolve(workspace, "notes.md"), "# notes\n");
+
+  const run = await startRun(api, sessionId, "Start the analysis");
+  assert.equal(run.status, 200);
+  const failed = (await readUntilTerminalEvents(run)).find((event) => event.type === "run.failed");
+  assert.ok(failed, "the refused credential ends the run as a failure");
+  const files = failed.files as Array<{ path: string; size: number }> | undefined;
+  assert.deepEqual(files?.map((file) => file.path), ["notes.md"]);
+  assert.equal(files?.[0]?.size, 8);
+});
+
+test("the terminal listing stops at the same 500-file bound as a completed run", { tags: ["swarm:required"] }, async (context) => {
+  // The event is written once per run, but it is written inside the Stop
+  // request: a 5,000-file workspace must not turn one Stop into a 5,000-row
+  // event that the desktop then draws. `run.completed` has always been capped;
+  // the cancel notice shares that bound so the two terminal events agree.
+  const api = await startApi(context, "cancel-bounded-files");
+  const sessionId = await createSession(api, "Cancel in a large workspace");
+  const run = await startRun(api, sessionId, "Write many files, then wait for me");
+  assert.equal(run.status, 200);
+  const streamed = readUntilTerminalEvents(run);
+  await waitForGatewayTurn(api, 1);
+  const workspace = sessionWorkspace(api, sessionId);
+  await mkdir(workspace, { recursive: true });
+  await Promise.all(Array.from({ length: 501 }, (_, index) =>
+    writeFile(resolve(workspace, `row-${String(index).padStart(3, "0")}.csv`), `${index}\n`)));
+
+  assert.equal((await cancelRun(api, sessionId)).status, 200);
+  const cancelled = (await streamed).find((event) => event.type === "run.cancelled");
+  assert.ok(cancelled, "the live stream carries the terminal cancel");
+  const files = cancelled.files as Array<{ path: string }> | undefined;
+  assert.equal(files?.length, 500, "the listing stops at the workspace bound");
+  assert.ok(new Set(files?.map((file) => file.path)).has("row-000.csv"), "the first files are the ones listed");
+});
+
+test("a cancelled run's leftover file can be published as an artifact by the reader", { tags: ["swarm:required"] }, async (context) => {
+  const api = await startApi(context, "publish-leftover-file");
+  const sessionId = await createSession(api, "Publish leftover file");
+  const run = await startRun(api, sessionId, "Write the results, then wait for me");
+  assert.equal(run.status, 200);
+  const streamed = readUntilTerminalEvents(run);
+  await waitForGatewayTurn(api, 1);
+  const workspace = sessionWorkspace(api, sessionId);
+  await mkdir(workspace, { recursive: true });
+  await writeFile(resolve(workspace, "stats.csv"), "value\n1\n");
+  assert.equal((await cancelRun(api, sessionId)).status, 200);
+  const cancelled = (await streamed).find((event) => event.type === "run.cancelled");
+  assert.ok(cancelled);
+  const runId = String(cancelled.runId);
+
+  const published = await publishWorkspaceFile(api, sessionId, { path: "stats.csv", runId });
+  assert.equal(published.status, 201);
+  const { artifact, version } = await published.json() as PublishedArtifact;
+  assert.equal(artifact.logicalName, "stats.csv");
+  assert.equal(version.version, 1);
+  assert.equal(version.sourcePath, "stats.csv");
+  // `stats.csv` was written into the workspace while the run was in flight, so
+  // the scan is its only attribution and the cancelled run is its producer.
+  assert.equal(version.turnId, runId, "the producing run is the version's turnId");
+  // The reader published it: the version keeps the declared origin the
+  // reviewer workflow reads, but the artifact records who acted and from which
+  // run, so it does not pass as a model declaration.
+  assert.equal(artifact.origin, "llm_declared");
+  assert.equal(artifact.originMeta?.publishedBy, "reader");
+  assert.equal(artifact.originMeta?.publishedByRunId, runId);
+  assert.equal(artifact.originMeta?.declaredPath, "stats.csv");
+
+  // What 产物 lists is exactly the versions carrying a turnId; publishing is
+  // what puts the file there, not the cancel.
+  const outputs = await (await fetch(`${api.origin}/api/sessions/${sessionId}/artifact-outputs`, {
+    headers: authorization,
+  })).json() as Array<{ artifact: { id: string }; version: { id: string; turnId?: string; version: number } }>;
+  assert.equal(outputs.length, 1);
+  assert.equal(outputs[0]?.artifact.id, artifact.id);
+  assert.equal(outputs[0]?.version.id, version.id);
+  assert.equal(outputs[0]?.version.turnId, runId);
+
+  // The route refuses what is not a real file inside this Session, and a run
+  // that does not belong to the Session.
+  // An uploaded file is already registered as an import. Publishing it from a
+  // cancelled run's notice must not stamp that run on it.
+  const upload = new FormData();
+  upload.append("files", new Blob(["value\n2\n"], { type: "text/csv" }), "experiment.csv");
+  const uploaded = await fetch(`${api.origin}/api/sessions/${sessionId}/workspace/upload`, {
+    body: upload,
+    headers: authorization,
+    method: "POST",
+  });
+  assert.equal(uploaded.status, 201);
+  const refusedImport = await publishWorkspaceFile(api, sessionId, { path: "experiment.csv", runId });
+  assert.equal(refusedImport.status, 409);
+  assert.equal((await refusedImport.json() as { code?: string }).code, "WORKSPACE_FILE_NOT_RUN_OUTPUT");
+  assert.equal((await (await fetch(`${api.origin}/api/sessions/${sessionId}/artifact-outputs`, {
+    headers: authorization,
+  })).json() as unknown[]).length, 1, "the refusal adds no version to 产物");
+
+  assert.equal((await publishWorkspaceFile(api, sessionId, { path: "../outside.csv", runId })).status, 400);
+  assert.equal((await publishWorkspaceFile(api, sessionId, { path: "/etc/passwd", runId })).status, 400);
+  assert.equal((await publishWorkspaceFile(api, sessionId, { path: "absent.csv", runId })).status, 404);
+  assert.equal((await publishWorkspaceFile(api, sessionId, { path: "stats.csv", runId: "missing-run" })).status, 404);
+  assert.equal((await publishWorkspaceFile(api, sessionId, { path: "stats.csv" })).status, 400);
+  assert.equal((await fetch(`${api.origin}/api/sessions/missing/workspace/artifacts`, {
+    body: JSON.stringify({ path: "stats.csv", runId }),
+    headers: jsonHeaders,
+    method: "POST",
+  })).status, 404);
 });
 
 test("Reviewer stop has its own route and does not cancel an Agent run", { tags: ["swarm:required"] }, async (context) => {

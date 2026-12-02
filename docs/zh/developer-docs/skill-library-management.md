@@ -159,6 +159,8 @@ Proposal 要求：
 - publish 单个 proposal；
 - 合并发布同一 library 的多个 pending proposals。
 
+发布是幂等的：批次中仍为 pending 的 proposal 会合并成一个新版本；已发布的 proposal 视为已满足，返回其保存的 `publishedVersionId`，不移动 head；如果批次全部已发布，则不会创建新版本。已拒绝或不存在的 proposal id 仍然报错，并在错误中点明 id 与状态。
+
 发布时重新基于**当前 head**构建 commit，因此 proposal 创建后 head 已变化时仍会重新做冲突检查。
 
 内置 library 不接受 self-evolution proposal。
@@ -173,6 +175,8 @@ POST      /api/skill-libraries/search
 GET       /api/skill-libraries/:id
 GET/POST  /api/skill-libraries/:id/versions
 GET       /api/skill-libraries/:id/versions/:version
+GET       /api/skill-libraries/:id/versions/:version/skills/:skillId
+GET       /api/skill-libraries/:id/versions/:version/skills/:skillId/files/:path
 GET       /api/skill-libraries/:id/versions/:from/diff/:to
 POST      /api/skill-libraries/:id/rollback
 POST      /api/skill-libraries/:id/proposals
@@ -182,6 +186,8 @@ POST      /api/skill-library-proposals/:id/publish
 POST      /api/skill-library-proposals/:id/reject
 POST      /api/skill-library-proposals/publish
 ```
+
+版本包路由是只读的：包只根据该不可变版本中记录的 hash 解析，绝不使用调用方输入。路由拒绝路径遍历，单个返回文件的大小上限为 `SKILL_LIMITS.runtimeTextBytes`；后续版本删除某个 Skill 后，旧版本中的该 Skill 仍可读取。创建了新版本时发布接口返回 `201`，当所有请求的 proposal 都已发布时返回 `200`。
 
 精确 request/response 类型以 schema 和 route handler 为准。
 

@@ -411,6 +411,19 @@
   letter-spacing: .03em;
 }
 
+/* The span of a run that never produced anything to fold (#1304). It is the
+   same quiet figure the fold's line carries, on its own row, because there is
+   no summary line here to put it on. */
+.run-duration {
+  margin: -4px 0 10px;
+  padding: 0 14px;
+  color: var(--text-faint);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: .03em;
+  font-variant-numeric: tabular-nums;
+}
+
 /* A single compact card owns both the failure and its supporting evidence. */
 .message.run-failure-row {
   display: block;

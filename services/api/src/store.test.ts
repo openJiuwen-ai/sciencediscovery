@@ -577,6 +577,97 @@ test("an explicit republish of the newest body returns that version instead of a
   assert.deepEqual(reopened.listArtifactVersions(session.id, first.artifact.id).map((version) => version.version), [1, 2, 3, 4]);
 });
 
+test("a path-only re-declaration in the Artifact's own Session is a no-op when the body is unchanged", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `artifact-path-only-declaration-${Date.now()}-${process.pid}`);
+  context.after(() => rm(tempRoot, { force: true, recursive: true }));
+  const store = new SessionStore(tempRoot);
+  await store.load();
+  const project = await store.createProject("Path-only declaration");
+  const session = await store.createSession(project.id, "Report", {}, {}, { allowUnconfiguredModel: true });
+  const body = { hash: "a".repeat(64), size: 42 };
+  const chips: ComposerReference[] = [{ id: "evidence-1", kind: "evidence", label: "evidence1" }];
+  // `declare_artifact` without artifact_id/base_version_id: the store resolves
+  // the Artifact from the logical name, so `explicit` stays undefined.
+  const write = (content: { hash: string; size: number }, extra: { forceNewVersion?: boolean; origin?: "llm_declared" | "user_upload"; references?: ComposerReference[] } = {}) =>
+    store.createArtifactVersion({
+      content,
+      kind: "markdown",
+      logicalName: "report.md",
+      mediaType: "text/markdown",
+      sessionId: session.id,
+      sourcePath: "report.md",
+      ...extra,
+    });
+
+  const first = await write(body, { references: chips });
+  assert.equal(first.version.version, 1);
+  assert.equal(first.version.baseVersionId, undefined, "the first version of a chain has no parent");
+  assert.deepEqual(first.version.references, chips);
+  const publishedAt = first.artifact.updatedAt;
+
+  // #1660: an unchanged re-declaration in the Artifact's own Session used to
+  // append v2 with the same bytes, no parent, and a bumped currentVersion.
+  const unchanged = await write(body);
+  assert.equal(unchanged.version.id, first.version.id, "the newest version is returned instead of a duplicate");
+  assert.equal(unchanged.version.version, 1);
+  assert.deepEqual(unchanged.version.references, chips, "a no-op keeps the version's chip references");
+  assert.equal(unchanged.artifact.currentVersion, 1);
+  assert.equal(unchanged.artifact.updatedAt, publishedAt, "a no-op re-declaration must not reorder the Project");
+  assert.equal(store.getProjectArtifact(project.id, first.artifact.id)?.currentVersion, 1);
+  assert.equal(store.getProjectArtifact(project.id, first.artifact.id)?.updatedAt, publishedAt);
+  assert.deepEqual(store.listArtifactVersions(session.id, first.artifact.id).map((version) => version.version), [1]);
+
+  // A changed body continues the chain: v2 records v1 as its parent. The parent
+  // is lineage, not an input — this write never read v1 — so it must not appear
+  // in inputArtifactVersionIds, which branch copies turn into `input` edges.
+  const changed = await write({ hash: "b".repeat(64), size: 43 });
+  assert.equal(changed.version.version, 2);
+  assert.equal(changed.version.baseVersionId, first.version.id);
+  assert.deepEqual(changed.version.inputArtifactVersionIds, []);
+  assert.deepEqual(changed.version.references, chips, "the recorded parent supplies the chip references");
+  assert.equal(changed.artifact.currentVersion, 2);
+  assert.equal(changed.version.sessionId, session.id);
+
+  // Re-declaring the new body is again a no-op, not v3.
+  const unchangedAgain = await write({ hash: "b".repeat(64), size: 43 });
+  assert.equal(unchangedAgain.version.id, changed.version.id);
+  assert.equal(unchangedAgain.artifact.currentVersion, 2);
+
+  // #1317 stays as it was for an explicit republish: same bytes are a no-op.
+  const explicitUnchanged = await store.createArtifactVersion({
+    artifactId: first.artifact.id,
+    baseVersionId: changed.version.id,
+    content: { hash: "b".repeat(64), size: 43 },
+    kind: "markdown",
+    logicalName: "report.md",
+    mediaType: "text/markdown",
+    sessionId: session.id,
+  });
+  assert.equal(explicitUnchanged.version.id, changed.version.id);
+
+  // forceNewVersion remains the opt-out for a path-only declaration, and the
+  // forced version still records the chain it continues.
+  const forced = await write({ hash: "b".repeat(64), size: 43 }, { forceNewVersion: true });
+  assert.equal(forced.version.version, 3);
+  assert.equal(forced.version.baseVersionId, changed.version.id);
+  assert.deepEqual(forced.version.inputArtifactVersionIds, []);
+
+  // A path-only upload is never collapsed into a no-op — the comparison above is
+  // scoped to `llm_declared` — but it does record the parent it continues.
+  const uploaded = await write({ hash: "b".repeat(64), size: 43 }, { origin: "user_upload" });
+  assert.equal(uploaded.version.version, 4);
+  assert.equal(uploaded.version.baseVersionId, forced.version.id);
+  assert.deepEqual(uploaded.version.inputArtifactVersionIds, []);
+
+  // None of the no-ops were persisted as versions.
+  const reopened = new SessionStore(tempRoot);
+  await reopened.load();
+  const versions = reopened.listArtifactVersions(session.id, first.artifact.id);
+  assert.deepEqual(versions.map((version) => version.version), [1, 2, 3, 4]);
+  assert.deepEqual(versions.map((version) => version.baseVersionId), [undefined, first.version.id, changed.version.id, forced.version.id]);
+  assert.deepEqual(versions.map((version) => version.inputArtifactVersionIds), [[], [], [], []]);
+});
+
 test("an import keeps the package's own version numbers", async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `artifact-version-import-${Date.now()}-${process.pid}`);
   context.after(() => rm(tempRoot, { force: true, recursive: true }));
@@ -3542,6 +3633,13 @@ test("SessionStore archives Sessions as read-only and restores all historical da
   await assert.rejects(store.replaceSessionSettings(session.id, {}), /archived and read-only/);
   await assert.rejects(store.rotatePermissionEpoch(session.id, "blocked"), /archived and read-only/);
   await assert.rejects(store.appendMessage(session.id, "user", "blocked"), /archived and read-only/);
+  // The refusal is a typed write-policy answer, so every caller (the publish
+  // route included) returns 409 rather than a generic 500.
+  assert.throws(() => store.assertSessionWritable(session.id), (error: unknown) => {
+    assert.ok(error instanceof SessionStoreHttpError);
+    assert.equal(error.statusCode, 409);
+    return true;
+  });
 
   const restored = await store.restoreSession(session.id);
   assert.equal(restored.archivedAt, undefined);
@@ -3635,10 +3733,15 @@ test("listSessionArtifactOutputs returns only declared, live Artifact versions f
     content: { hash: "b".repeat(64), size: 1 }, kind: "dataset", logicalName: "legacy.csv", mediaType: "text/csv",
     sessionId: first.id,
   });
+  // The same file name in another Session is a separate product, not a silent
+  // version of the first Session's Artifact (see ARTIFACT_SESSION_CONFLICT).
   const secondOutput = await store.createArtifactVersion({
-    content: { hash: "c".repeat(64), size: 1 }, kind: "dataset", logicalName: "result.csv", mediaType: "text/csv",
-    sessionId: second.id, turnId: "run-second",
+    content: { hash: "c".repeat(64), size: 1 }, forceNewArtifact: true, kind: "dataset", logicalName: "result.csv",
+    mediaType: "text/csv", sessionId: second.id, turnId: "run-second",
   });
+  assert.notEqual(secondOutput.artifact.id, firstOutput.artifact.id);
+  assert.equal(secondOutput.artifact.createdInSessionId, second.id);
+  assert.equal(secondOutput.version.version, 1);
   const removed = await store.createArtifactVersion({
     content: { hash: "d".repeat(64), size: 1 }, kind: "dataset", logicalName: "removed.csv", mediaType: "text/csv",
     sessionId: first.id, turnId: "run-first",
@@ -3660,6 +3763,286 @@ test("listSessionArtifactOutputs returns only declared, live Artifact versions f
   }]);
   assert.deepEqual(store.listSessionArtifactOutputs(second.id).map((item) => item.version.id), [secondOutput.version.id]);
   assert.throws(() => store.listSessionArtifactOutputs("missing"), /Session not found/);
+});
+
+test("a new Session cannot silently continue another Session's Artifact chain by path", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `artifact-session-conflict-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => rm(tempRoot, { force: true, recursive: true }));
+  const store = new SessionStore(tempRoot);
+  await store.load();
+  const project = await store.createProject("Artifact session gate");
+  const reportWriter = await store.createSession(project.id, "Report writer", {}, {}, { allowUnconfiguredModel: true });
+  const runLog = await store.createSession(project.id, "Run log", {}, {}, { allowUnconfiguredModel: true });
+  const bystander = await store.createSession(project.id, "Bystander", {}, {}, { allowUnconfiguredModel: true });
+  const write = (sessionId: string, hash: string, extra: { artifactId?: string; baseVersionId?: string; forceNewArtifact?: boolean } = {}) =>
+    store.createArtifactVersion({
+      ...extra,
+      content: { hash: hash.repeat(64), size: 4 },
+      kind: "markdown",
+      logicalName: "report.md",
+      mediaType: "text/markdown",
+      origin: "llm_declared",
+      sessionId,
+      sourcePath: "report.md",
+    });
+
+  const v1 = await write(reportWriter.id, "1");
+  const v2 = await write(reportWriter.id, "2", { artifactId: v1.artifact.id, baseVersionId: v1.version.id });
+  const v3 = await write(reportWriter.id, "3", { artifactId: v1.artifact.id, baseVersionId: v2.version.id });
+  assert.equal(v3.version.version, 3);
+
+  // A fresh Session only knows the path; before the gate this became v4 of the
+  // other Session's chain without telling anyone.
+  await assert.rejects(
+    write(runLog.id, "4"),
+    (error: unknown) => {
+      assert.ok(error instanceof SessionStoreHttpError);
+      assert.equal(error.statusCode, 409);
+      assert.equal(error.code, "ARTIFACT_SESSION_CONFLICT");
+      assert.match(error.message, new RegExp(v1.artifact.id));
+      assert.match(error.message, /v3/);
+      assert.match(error.message, /Report writer/);
+      assert.match(error.message, /base_version_id/);
+      assert.doesNotMatch(error.message, /base_version_id=""/, "an empty base cannot satisfy the tool schema");
+      assert.match(error.message, /new_artifact=true/);
+      return true;
+    },
+  );
+  assert.deepEqual(store.listProjectArtifactVersions(project.id, v1.artifact.id).map((version) => version.version), [1, 2, 3]);
+  assert.equal(store.getProjectArtifact(project.id, v1.artifact.id)?.currentVersion, 3, "the refused write changed nothing");
+
+  // Continuing deliberately carries the base version, so CAS applies.
+  const continued = await write(runLog.id, "4", { artifactId: v1.artifact.id, baseVersionId: v3.version.id });
+  assert.equal(continued.version.version, 4);
+  assert.equal(continued.version.sessionId, runLog.id);
+  assert.equal(continued.version.baseVersionId, v3.version.id);
+  assert.equal(continued.artifact.createdInSessionId, reportWriter.id);
+  await assert.rejects(
+    write(runLog.id, "5", { artifactId: v1.artifact.id, baseVersionId: v1.version.id }),
+    /ARTIFACT_VERSION_CONFLICT/,
+  );
+
+  // The other answer to the conflict: publish a separate Artifact.
+  const separate = await write(runLog.id, "6", { forceNewArtifact: true });
+  assert.notEqual(separate.artifact.id, v1.artifact.id);
+  assert.equal(separate.artifact.createdInSessionId, runLog.id);
+  assert.equal(separate.version.version, 1);
+
+  // Once new_artifact gave this Session its own product, a later path-only
+  // declaration must extend that product. Resolving to the Project's first
+  // same-named Artifact would refuse work the Session had just published.
+  const ownSeparate = await write(runLog.id, "8");
+  assert.equal(ownSeparate.artifact.id, separate.artifact.id);
+  assert.equal(ownSeparate.artifact.createdInSessionId, runLog.id);
+  assert.equal(ownSeparate.version.version, 2);
+
+  // A Session with no same-named Artifact of its own still falls back to the
+  // cross-Session candidate, where the gate keeps applying.
+  await assert.rejects(
+    write(bystander.id, "9"),
+    (error: unknown) => {
+      assert.ok(error instanceof SessionStoreHttpError);
+      assert.equal(error.code, "ARTIFACT_SESSION_CONFLICT");
+      return true;
+    },
+  );
+
+  // The chain's own Session still appends, and now records the newest stored
+  // version as its parent (#1660). The Project-level chain is intended; only
+  // the cross-Session join became a decision. The parent is lineage, not an
+  // input: this declaration never read v4, so branch copies must not gain a
+  // fabricated `input` edge for it.
+  const own = await write(reportWriter.id, "7");
+  assert.equal(own.artifact.id, v1.artifact.id);
+  assert.equal(own.version.version, 5);
+  assert.equal(own.version.baseVersionId, continued.version.id);
+  assert.equal(own.version.inputArtifactVersionIds.includes(continued.version.id), false);
+
+  // The no-op comparison must not cross the Session boundary: a re-declaration
+  // whose bytes equal the newest version is still refused from another Session
+  // instead of being answered with this chain's newest version.
+  await assert.rejects(
+    write(bystander.id, "7"),
+    (error: unknown) => {
+      assert.ok(error instanceof SessionStoreHttpError);
+      assert.equal(error.code, "ARTIFACT_SESSION_CONFLICT");
+      return true;
+    },
+  );
+  assert.deepEqual(store.listProjectArtifactVersions(project.id, v1.artifact.id).map((version) => version.version), [1, 2, 3, 4, 5]);
+});
+
+test("a case-only Artifact name is refused instead of aliasing one workspace path", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `artifact-name-collision-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => rm(tempRoot, { force: true, recursive: true }));
+  const store = new SessionStore(tempRoot);
+  await store.load();
+  const project = await store.createProject("Artifact name collision");
+  const session = await store.createSession(project.id, "Report writer", {}, {}, { allowUnconfiguredModel: true });
+  const write = (logicalName: string, hash: string, extra: { artifactId?: string; baseVersionId?: string; forceNewArtifact?: boolean } = {}) =>
+    store.createArtifactVersion({
+      ...extra,
+      content: { hash: hash.repeat(64), size: 4 },
+      kind: "markdown",
+      logicalName,
+      mediaType: "text/markdown",
+      origin: "llm_declared",
+      sessionId: session.id,
+      sourcePath: logicalName,
+    });
+
+  const original = await write("report.md", "a");
+  assert.equal(original.version.version, 1);
+
+  const expectCollision = async (logicalName: string, existing: { id: string; name: string }, extra: { forceNewArtifact?: boolean } = {}) => {
+    await assert.rejects(write(logicalName, "b", extra), (error: unknown) => {
+      assert.ok(error instanceof SessionStoreHttpError);
+      assert.equal(error.statusCode, 409);
+      assert.equal(error.code, "ARTIFACT_NAME_COLLISION");
+      assert.match(error.message, new RegExp(existing.id));
+      assert.match(error.message, new RegExp(existing.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+      assert.match(error.message, /artifact_id/);
+      assert.match(error.message, /base_version_id/);
+      return true;
+    });
+  };
+
+  // The obvious guard location (the implicit-name lookup) is bypassed by
+  // new_artifact, so a case variant must be refused even there: both names are
+  // one physical workspace path on the Windows/macOS desktop.
+  await expectCollision("REPORT.md", original.artifact);
+  await expectCollision("REPORT.md", original.artifact, { forceNewArtifact: true });
+
+  // Directory components are part of the same path identity.
+  const reports = await write("Reports/report.md", "c");
+  await expectCollision("reports/REPORT.md", reports.artifact, { forceNewArtifact: true });
+  assert.equal(store.listProjectArtifacts(project.id).filter((artifact) => !artifact.deletedAt).length, 2);
+  assert.deepEqual(store.listProjectArtifactVersions(project.id, original.artifact.id).map((version) => version.version), [1]);
+  assert.equal(store.getProjectArtifact(project.id, original.artifact.id)?.currentVersion, 1);
+  assert.equal(store.getProjectArtifactVersion(project.id, original.version.id)?.content.hash, "a".repeat(64),
+    "a refused variant leaves the original version bytes untouched");
+
+  // Case folding must cover the non-ASCII pairs the desktop filesystems fold
+  // (Greek final sigma, Turkish dotless i), not only ASCII letters.
+  const greek = await write("ΟΔΟΣ.md", "f");
+  await expectCollision("οδοσ.md", greek.artifact);
+  const dotless = await write("ı.md", "0");
+  await expectCollision("I.md", dotless.artifact);
+
+  // Rows written before this guard existed may already differ only by case.
+  // They must stay readable through the case-insensitive name lookup.
+  const legacy = (store as unknown as { catalog: { artifacts: Array<{ name: string; logicalName: string }> } })
+    .catalog.artifacts.find((artifact) => artifact.name === "Reports/report.md")!;
+  legacy.name = "REPORTS/REPORT.md";
+  legacy.logicalName = "REPORTS/REPORT.md";
+  assert.equal(store.getArtifactByName(session.id, "reports/report.md")?.id, reports.artifact.id);
+
+  // Exact-name publishing is unchanged: a path-only declaration appends a
+  // version, an explicit unchanged republish returns the newest one, and an
+  // explicit revision appends the next number with its base recorded.
+  const appended = await write("report.md", "d");
+  assert.equal(appended.artifact.id, original.artifact.id);
+  assert.equal(appended.version.version, 2);
+  const unchanged = await write("report.md", "d", { artifactId: original.artifact.id, baseVersionId: appended.version.id });
+  assert.equal(unchanged.version.id, appended.version.id);
+  assert.equal(unchanged.version.version, 2);
+  const revised = await write("report.md", "e", { artifactId: original.artifact.id, baseVersionId: appended.version.id });
+  assert.equal(revised.version.version, 3);
+  assert.equal(revised.version.baseVersionId, appended.version.id);
+  assert.deepEqual(store.listProjectArtifactVersions(project.id, original.artifact.id).map((version) => version.version), [1, 2, 3]);
+});
+
+test("exact Artifact spelling wins over another Session's legacy case variant", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `artifact-legacy-name-order-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => rm(tempRoot, { force: true, recursive: true }));
+  const store = new SessionStore(tempRoot);
+  await store.load();
+  const project = await store.createProject("Legacy artifact name order");
+  const first = await store.createSession(project.id, "First writer", {}, {}, { allowUnconfiguredModel: true });
+  const second = await store.createSession(project.id, "Second writer", {}, {}, { allowUnconfiguredModel: true });
+  const write = (sessionId: string, logicalName: string, hash: string) => store.createArtifactVersion({
+    content: { hash: hash.repeat(64), size: 4 }, kind: "markdown", logicalName, mediaType: "text/markdown",
+    forceNewArtifact: true, origin: "llm_declared", sessionId, sourcePath: logicalName,
+  });
+  const firstRow = await write(first.id, "report.md", "a");
+  const secondRow = await write(second.id, "report.md", "b");
+  // Simulate a catalog written before the guard: the second row now differs
+  // only by case from the first.
+  const catalog = (store as unknown as { catalog: { artifacts: Array<{ id: string; name: string; logicalName: string }> } }).catalog;
+  const legacy = catalog.artifacts.find((artifact) => artifact.id === secondRow.artifact.id)!;
+  legacy.name = "REPORT.md";
+  legacy.logicalName = "REPORT.md";
+  assert.equal(store.getArtifactByName(first.id, "REPORT.md")?.id, secondRow.artifact.id,
+    "the exact spelling requested wins over this Session's case-only row");
+  assert.equal(store.getArtifactByName(first.id, "report.md")?.id, firstRow.artifact.id);
+  // read_artifact and resolveComposerReferences both go through this lookup.
+  assert.equal(store.getArtifactByName(second.id, "REPORT.md")?.id, secondRow.artifact.id);
+});
+
+test("Artifact name folding is idempotent for sharp s", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `artifact-sharp-s-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => rm(tempRoot, { force: true, recursive: true }));
+  const store = new SessionStore(tempRoot);
+  await store.load();
+  const write = (sessionId: string, logicalName: string, hash: string) => store.createArtifactVersion({
+    content: { hash: hash.repeat(64), size: 4 }, kind: "markdown", logicalName, mediaType: "text/markdown",
+    origin: "llm_declared", sessionId, sourcePath: logicalName,
+  });
+  const expectCollision = async (sessionId: string, logicalName: string, existingId: string) => {
+    await assert.rejects(write(sessionId, logicalName, "e"), (error: unknown) => {
+      assert.ok(error instanceof SessionStoreHttpError);
+      assert.equal(error.statusCode, 409);
+      assert.equal(error.code, "ARTIFACT_NAME_COLLISION");
+      assert.match(error.message, new RegExp(existingId));
+      return true;
+    });
+  };
+
+  const firstProject = await store.createProject("Sharp s first");
+  const first = await store.createSession(firstProject.id, "Sharp s first", {}, {}, { allowUnconfiguredModel: true });
+  const lower = await write(first.id, "ß.md", "a");
+  await expectCollision(first.id, "ẞ.md", lower.artifact.id);
+  assert.equal(store.getArtifactByName(first.id, "ẞ.md")?.id, lower.artifact.id,
+    "a legacy lower sharp-s row remains readable through the folded key");
+
+  // Fold the other direction with a fresh Project: ẞ must also collide with SS.
+  const secondProject = await store.createProject("Sharp s second");
+  const second = await store.createSession(secondProject.id, "Sharp s second", {}, {}, { allowUnconfiguredModel: true });
+  const upper = await write(second.id, "ẞ.md", "b");
+  await expectCollision(second.id, "SS.md", upper.artifact.id);
+  assert.equal(store.getArtifactByName(second.id, "ß.md")?.id, upper.artifact.id);
+  assert.equal(store.getArtifactByName(second.id, "SS.md")?.id, upper.artifact.id,
+    "a legacy capital sharp-s row remains readable through the folded key");
+  assert.equal(store.listProjectArtifacts(secondProject.id).filter((artifact) => !artifact.deletedAt).length, 1);
+});
+
+test("a case-only Artifact name in another research scope stays a separate product", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `artifact-name-collision-scope-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => rm(tempRoot, { force: true, recursive: true }));
+  const store = new SessionStore(tempRoot);
+  await store.load();
+  const project = await store.createProject("Artifact name collision scope");
+  const first = await store.createSession(project.id, "First research", {}, {}, { allowUnconfiguredModel: true });
+  const second = await store.createSession(project.id, "Second research", {}, {}, { allowUnconfiguredModel: true });
+  const operationA = "operation-a";
+  const operationB = "operation-b";
+  await store.setResearchSnapshots([
+    { sessionId: first.id, snapshot: { operationId: operationA, packageChecksum: "a".repeat(64), role: "research_copy", state: "ready", createdAt: new Date().toISOString(), sessionIds: [first.id] } },
+    { sessionId: second.id, snapshot: { operationId: operationB, packageChecksum: "b".repeat(64), role: "research_copy", state: "ready", createdAt: new Date().toISOString(), sessionIds: [second.id] } },
+  ]);
+  const write = (sessionId: string, logicalName: string, hash: string) => store.createArtifactVersion({
+    content: { hash: hash.repeat(64), size: 4 }, kind: "markdown", logicalName, mediaType: "text/markdown",
+    origin: "llm_declared", sessionId, sourcePath: logicalName,
+  });
+  const firstArtifact = await write(first.id, "report.md", "a");
+  const secondArtifact = await write(second.id, "REPORT.md", "b");
+  assert.notEqual(secondArtifact.artifact.id, firstArtifact.artifact.id, "different research scopes own separate Artifacts");
+  assert.equal(store.listProjectArtifacts(project.id).filter((artifact) => !artifact.deletedAt).length, 2);
 });
 
 test("deleting a Session removes the stored tool output its history still references", async (context) => {

@@ -29,6 +29,10 @@ dependencies = [
     # settings accept socks5 URLs, so without the extra those requests fail
     # while building the client instead of reaching the proxy.
     "httpx[socks]>=0.28.0",
+    # arXiv's dedicated TLS context (post-handshake auth works around arXiv's
+    # HTTP 406) must not rely on the Windows certificate store alone; on some
+    # installs that store has no usable issuer for arXiv's chain (#1679).
+    "certifi>=2024.7.4",
 ]
 
 [build-system]

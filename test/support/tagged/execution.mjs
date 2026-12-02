@@ -37,7 +37,12 @@ export function realShards(plan) {
 
 export const swarmChecks = ['history', 'history-names', 'run-shell', 'host-tools', 'approvals', 'skills', 'skill-switch', 'trajectory', 'language'];
 export const PARALLEL_MOCKED_SHARDS = Object.freeze(new Set(['standard-config', 'standard-journeys']));
-export const MAX_MOCKED_LOCAL_CONCURRENCY = 2;
+// GitHub-hosted runners (4 vCPU) run two stacks per standard shard; a
+// self-hosted merge-queue runner, which is not limited to 4 vCPU, can run four
+// (.ci/mocked-matrix.mjs decides which shards do).
+export const HOSTED_MOCKED_LOCAL_CONCURRENCY = 2;
+export const SELF_HOSTED_MOCKED_LOCAL_CONCURRENCY = 4;
+export const MAX_MOCKED_LOCAL_CONCURRENCY = SELF_HOSTED_MOCKED_LOCAL_CONCURRENCY;
 
 export function mockedLocalConcurrency(value = '1') {
   const text = String(value ?? '1').trim() || '1';
@@ -106,19 +111,23 @@ export function mockedExecutionLanes(plan, concurrency = 1) {
       const fresh = batches.find(batch => batch.key === 'mocked-standard-config-fresh');
       const global = batches.find(batch => batch.key === 'mocked-standard-config-global');
       if (!global) return [batches];
+      // Lane 0 also runs the JiuwenSwarm checks and lane 1 first runs the
+      // pristine fresh batch on its own stack; seeding those weights steers
+      // the global spec files toward the other lanes.
       const parts = splitEntriesByFile(global.entries, limit, [
         global.checks.length,
         fresh?.entries.length ?? 0,
       ]);
       if (parts.length <= 1) return fresh ? [[global], [fresh]] : [[global]];
-      const lanes = [
-        [{ ...global, key: 'mocked-standard-config-global', entries: parts[0], checks: global.checks }],
-        [
-          ...(fresh ? [fresh] : []),
-          { ...global, key: 'mocked-standard-config-global-2', entries: parts[1], checks: [] },
-        ],
-      ];
-      return lanes.filter(lane => lane.length > 0);
+      return parts.map((entries, index) => {
+        const part = {
+          ...global,
+          key: index === 0 ? 'mocked-standard-config-global' : `mocked-standard-config-global-${index + 1}`,
+          entries,
+          checks: index === 0 ? global.checks : [],
+        };
+        return index === 1 && fresh ? [fresh, part] : [part];
+      });
     }
     const batch = batches[0];
     const parts = splitEntriesByFile(batch.entries, limit);

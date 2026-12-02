@@ -95,9 +95,12 @@ export function createIdeaResearchClient(options: {
       return { reached: error instanceof CommandRefused };
     }
   }
-  async function invoke(sessionId: string, operation: string, input: Record<string, unknown> = {}, timeoutMs = COMMAND_TIMEOUT_MS): Promise<any> {
+  async function invoke(sessionId: string, operation: string, input: Record<string, unknown> = {}, timeoutMs = COMMAND_TIMEOUT_MS, internal = false): Promise<any> {
     const target = await connection();
-    const session = operation === "list" || operation === "get" || operation === "defaults"
+    // `internal` is the package-import path: the target Session is an imported
+    // read-only snapshot by design, so that one write must not be refused by the
+    // rule that protects it from user commands. Nothing else gets this bypass.
+    const session = internal || ["list", "get", "defaults", "revisions"].includes(operation)
       ? options.store.getSession(sessionId) : options.store.assertSessionWritable(sessionId);
     if (!session) throw new Error("Session not found");
     let payload: Record<string, unknown> = { ...input, operation, projectId: session.projectId, sessionId };
@@ -163,7 +166,9 @@ export function createIdeaResearchClient(options: {
         throw new Error(message);
       }
       if (body === undefined) throw new Error(`The answer to the ${operation} command could not be read.`);
-      const views: IdeaResearchView[] = body.items ?? (body.research ? [body] : []);
+      // `revisions` answers flat stat rows, not research views; every other
+      // command that can carry a terminal status answers a view.
+      const views: IdeaResearchView[] = operation === "revisions" ? [] : body.items ?? (body.research ? [body] : []);
       for (const view of views) {
         if (terminal(view.research.status) && grants.has(view.research.id) && grants.get(view.research.id) === observedGrants.get(view.research.id)) retire(view.research.id);
       }
@@ -240,8 +245,18 @@ export function createIdeaResearchClient(options: {
     }
   }, RETIRE_SWEEP_MS);
   timer.unref();
+  /**
+   * Write a research carried by a package into this engine.
+   *
+   * The caller has already remapped the project, Session and research ids. This
+   * is the import path, not a user command: the target Session is an imported
+   * read-only snapshot, so it is deliberately allowed here and nowhere else.
+   */
+  async function restore(sessionId: string, snapshot: Record<string, unknown>) {
+    return await invoke(sessionId, "import", { snapshot }, COMMAND_TIMEOUT_MS, true);
+  }
   async function command(sessionId: string, operation: string, input: Record<string, unknown> = {}) {
-    const mutation = !["get", "list", "defaults"].includes(operation);
+    const mutation = !["get", "list", "defaults", "revisions"].includes(operation);
     if (mutation && pending.has(sessionId)) throw new Error("Another research control request is in progress");
     if (mutation) pending.add(sessionId);
     try { return await invoke(sessionId, operation, input); }
@@ -338,12 +353,19 @@ export function createIdeaResearchClient(options: {
     return follow(response.body, researchId, signal);
   }
   async function summary(sessionId: string, researchId?: string) {
-    const view: IdeaResearchView | undefined = researchId
-      ? await command(sessionId, "get", {researchId}) : (await command(sessionId, "list")).items[0];
-    if (!view) return {message: "This session has no Idea Tree research yet."};
+    // The list is a summary projection now, so it only supplies the newest id.
+    // The agent's own summary still needs the tree, which only `get` answers.
+    let identifier = researchId;
+    if (!identifier) {
+      const listing = await command(sessionId, "list");
+      const newest = listing.items?.[0] ?? (listing.research ? listing : undefined);
+      identifier = newest?.research?.id ?? newest?.id;
+      if (!identifier) return {message: "This session has no Idea Tree research yet."};
+    }
+    const view: IdeaResearchView = await command(sessionId, "get", {researchId: identifier});
     return { ...view.research, candidates: view.graph.nodes.filter(n => n.kind === "candidate").map(n => ({
       id: n.id, hypothesis: n.hypothesis, status: n.status, score: n.score, insight: n.insight,
     })), insight: view.graph.nodes.find(n => n.id === "ROOT")?.insight };
   }
-  return { command, cleanup, events, summary, close() { clearInterval(timer); for (const id of [...grants.keys()]) retire(id); } };
+  return { command, restore, cleanup, events, summary, close() { clearInterval(timer); for (const id of [...grants.keys()]) retire(id); } };
 }

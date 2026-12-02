@@ -24,7 +24,11 @@ export type AgentEvent = { evidence?: AgentEventEvidence } & (
   | { type: "usage"; usage: SubagentUsage }
   /** The last turn was cut at `max_tokens`. Emitted only when it was, so a
    *  consumer that ignores it behaves exactly as before. */
-  | { type: "turn_truncated" });
+  | { type: "turn_truncated" }
+  /** A tool-using turn stopped on a preamble and was continued once (#1583).
+   *  `stalled` records that the continuation also stopped on a preamble, which
+   *  the transcript records without drawing a second line. */
+  | { type: "turn_continued"; stalled?: boolean });
 
 export interface Agent {
   abort(): void;

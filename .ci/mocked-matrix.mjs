@@ -3,7 +3,12 @@
 import { appendFileSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { validatePlan } from '../test/support/tagged/plan.mjs';
-import { mockedShards, PARALLEL_MOCKED_SHARDS } from '../test/support/tagged/execution.mjs';
+import {
+  HOSTED_MOCKED_LOCAL_CONCURRENCY,
+  mockedShards,
+  PARALLEL_MOCKED_SHARDS,
+  SELF_HOSTED_MOCKED_LOCAL_CONCURRENCY,
+} from '../test/support/tagged/execution.mjs';
 import { SELF_HOSTED_RUNNER } from './tier-policy.mjs';
 
 // Every mocked shard runs on the self-hosted pool once merge-queue routing is on. The
@@ -17,6 +22,14 @@ export const SELF_HOSTED_MOCKED_SHARDS = Object.freeze(new Set([
   'literature',
 ]));
 
+// Standard shards that a self-hosted runner splits over four isolated local
+// stacks instead of two. `standard-config` stays at two: its JiuwenSwarm
+// supplemental checks run on lane 0 after that lane's journeys, and they still
+// depend on state those journeys leave on the stack. With four lanes, lane 0
+// ran 13 instead of 34 journeys before the checks and the `skills` check no
+// longer saw `read_skill_resource` offered.
+export const SELF_HOSTED_FOUR_STACK_SHARDS = Object.freeze(new Set(['standard-journeys']));
+
 export function buildMockedMatrix(plan, { selfHostedMergeQueue = false } = {}) {
   const include = mockedShards(plan).map(({ name }) => {
     const selfHosted = selfHostedMergeQueue === true && SELF_HOSTED_MOCKED_SHARDS.has(name);
@@ -24,7 +37,11 @@ export function buildMockedMatrix(plan, { selfHostedMergeQueue = false } = {}) {
       shard: name,
       runner: selfHosted ? [...SELF_HOSTED_RUNNER] : 'ubuntu-latest',
       self_hosted: selfHosted,
-      local_concurrency: PARALLEL_MOCKED_SHARDS.has(name) ? 2 : 1,
+      local_concurrency: PARALLEL_MOCKED_SHARDS.has(name)
+        ? (selfHosted && SELF_HOSTED_FOUR_STACK_SHARDS.has(name)
+          ? SELF_HOSTED_MOCKED_LOCAL_CONCURRENCY
+          : HOSTED_MOCKED_LOCAL_CONCURRENCY)
+        : 1,
     };
   });
   // One worker per isolated mocked stack. The ceiling guards against a plan that

@@ -255,7 +255,15 @@ test("a queued run whose frozen model was deleted emits a structured recovery er
   const events = await state.store.listSessionRunEvents(session.id, run.id, 0);
   const failure = events.find(record => record.event.type === "run.failed");
   assert.ok(failure);
-  assert.deepEqual(failure.event, { type: "run.failed", error: "The session model is not available", errorCode: "SESSION_MODEL_UNAVAILABLE" });
+  // The terminal failure carries the workspace listing too (#1605), so the
+  // reader can offer a file the run wrote before the model was rejected. This
+  // session never wrote one, so the list is empty rather than absent.
+  assert.deepEqual(failure.event, {
+    error: "The session model is not available",
+    errorCode: "SESSION_MODEL_UNAVAILABLE",
+    files: [],
+    type: "run.failed",
+  });
 });
 
 

@@ -249,6 +249,23 @@ test("only a terminal status marks the run terminal", () => {
   assert.equal(fold([{ status: "blocked", type: "run.status" } as RunStreamEvent]).terminal, false);
 });
 
+test("a blocked run keeps the wait name until it moves on", () => {
+  const blocked = fold([
+    { run: { id: "run-1", status: "blocked", blockedReason: { kind: "permission", requestId: "perm-1" } },
+      status: "blocked", type: "run.status" } as RunStreamEvent,
+  ]);
+  assert.deepEqual(blocked.blockedReason, { kind: "permission", requestId: "perm-1" });
+  // An old record has no field: the state stays undefined rather than guessing.
+  assert.equal(fold([{ status: "blocked", type: "run.status" } as RunStreamEvent]).blockedReason, undefined);
+  // Resuming clears it, so the fold line stops claiming the run is waiting.
+  const resumed = fold([
+    { run: { id: "run-1", status: "blocked", blockedReason: { kind: "permission", requestId: "perm-1" } },
+      status: "blocked", type: "run.status" } as RunStreamEvent,
+    { run: { id: "run-1", status: "running" }, status: "running", type: "run.status" } as RunStreamEvent,
+  ]);
+  assert.equal(resumed.blockedReason, undefined);
+});
+
 test("terminality is sticky: a later non-terminal status cannot reopen a run", () => {
   const state = fold([
     { status: "cancelled", type: "run.status" } as RunStreamEvent,
@@ -445,6 +462,26 @@ test("a permission request is keyed, and its decision sticks", () => {
   assert.equal(state.permissions[0]!.request.state, "allowed");
 });
 
+test("an auto-approved sandbox network grant is keyed and survives a replay", () => {
+  const event = {
+    agentId: "main",
+    authorizationId: "authorization-1",
+    executionId: "r1",
+    hosts: ["pubmed.ncbi.nlm.nih.gov:443"],
+    purpose: "Retrieve requested PubMed records",
+    runId: "r1",
+    runnerId: "local",
+    scope: "execution",
+    source: "always_allow",
+    type: "permission.auto_authorized",
+  } as RunStreamEvent;
+  const state = fold([event, event]);
+  assert.equal(state.autoAuthorizedNetworks.length, 1);
+  assert.deepEqual(state.autoAuthorizedNetworks[0]!.hosts, ["pubmed.ncbi.nlm.nih.gov:443"]);
+  assert.equal(state.autoAuthorizedNetworks[0]!.runnerId, "local");
+  assert.equal(state.unknownEvents, 0, "the record is understood rather than counted as unknown");
+});
+
 function toolStarted(
   id: string,
   name: string,
@@ -465,6 +502,32 @@ test("failure and cancellation both keep their reason", () => {
 
   const cancelled = fold([{ reason: "用户取消", type: "run.cancelled" } as RunStreamEvent]);
   assert.equal(cancelled.cancelledReason, "用户取消");
+});
+
+test("a terminal cancel or failure keeps the workspace files the run left behind", () => {
+  // A run stopped before the model's `declare_artifact` call has no artifact
+  // version; the event's file list is what the status line offers to publish,
+  // and the cancel event is where the run id for that publish comes from.
+  const files = [{ modifiedAt: "2026-01-01T00:00:00.000Z", path: "stats.csv", size: 8 }];
+  const cancelled = fold([
+    { files, reason: "Run cancelled", runId: "run-9", type: "run.cancelled" } as RunStreamEvent,
+  ]);
+  assert.deepEqual(cancelled.terminalFiles, files);
+  assert.equal(cancelled.runId, "run-9");
+
+  const failed = fold([
+    { error: "Agent run timeout", errorCode: "timeout", files, type: "run.failed" } as RunStreamEvent,
+  ]);
+  assert.deepEqual(failed.terminalFiles, files);
+  assert.equal(failed.error?.code, "timeout");
+});
+
+test("a cancel record written before the field existed keeps no file list", () => {
+  // Older records carry only the reason; the transcript must not invent a
+  // notice for them.
+  const cancelled = fold([{ reason: "Run cancelled", type: "run.cancelled" } as RunStreamEvent]);
+  assert.equal(cancelled.terminalFiles, undefined);
+  assert.equal(cancelled.cancelledReason, "Run cancelled");
 });
 
 test("the replay cursor only ever moves forward", () => {
@@ -642,4 +705,26 @@ test("thinking paragraphs split into steps on a blank line only", () => {
     "three",
   ]);
   assert.deepEqual(thinkingSteps("   "), []);
+});
+
+
+test("a preamble continuation is counted once, and its stalled outcome is recorded separately", () => {
+  // The API sends one `turn.continued` when the extra invocation starts, and
+  // another with `stalled` when that invocation also stopped on a preamble.
+  // Only the first increments the continuation count; the second sets the
+  // stalled state, which the desktop renders as its own distinct line (#1583).
+  const state = fold([
+    { type: "turn.continued" } as RunStreamEvent,
+    { type: "turn.continued", stalled: true } as RunStreamEvent,
+    { type: "turn.continued", stalled: true } as RunStreamEvent,
+  ]);
+  assert.equal(state.continuedTurns, 1);
+  assert.equal(state.continuationStalled, true);
+  assert.equal(state.unknownEvents, 0);
+});
+
+test("a run without a continuation carries no continuation state", () => {
+  const state = fold([responseStarted("r1"), delta("an answer", "r1")]);
+  assert.equal(state.continuedTurns, 0);
+  assert.equal(state.continuationStalled, undefined);
 });

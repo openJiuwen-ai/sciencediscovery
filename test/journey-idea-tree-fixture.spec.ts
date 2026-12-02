@@ -3,6 +3,7 @@ import { test } from "./helpers/e2e.ts";
 import { apiBaseUrl, authorizationHeader } from "./e2e-auth.js";
 import { cleanupJourney, createProjectAndSession, openProjectSession } from "./helpers/journeys.ts";
 import { ideaResearchModel } from "./helpers/idea-research-model.ts";
+import { getIdeaResearchView, listIdeaResearches } from "./helpers/idea-research-api.ts";
 
 // Static suite metadata is inherited by each framework-expanded journey.
 test.describe("journey-idea-tree-fixture.spec", { tag: ["@isolation:global", "@category:e2e", "@os:linux", "@arch:amd64", "@model:mock", "@sandbox:bubblewrap"] }, () => {
@@ -21,7 +22,7 @@ test.use({ locale: "zh-CN" });
  * Purpose: Start autonomous research, pause an in-flight design, manually continue three rounds, inspect persisted results and end another research.
  * Steps:
  *   1. Choose the research template and exploration intensity in system settings, then start from the composer without an input dialog.
- *   2. Pause during design and verify no assessments start from the late response.
+ *   2. Pause during design: it settles immediately without the held response; the late response is not used.
  *   3. Continue manually and inspect three rounds, independent assessments and persisted ROOT insight after reload.
  *   4. End another research using the confirmation control.
  * Environment: Isolated API/web, Runner and evolve Python processes; no Neo4j.
@@ -48,12 +49,13 @@ test("Idea Tree autonomous research can pause, resume and iterate", { tag: "@moc
   const read = async () => {
     // Retry connection resets only for this idempotent status read. HTTP
     // errors and an incorrect research state must still fail the journey.
-    const response = await page.request.get(`${apiBaseUrl()}/api/sessions/${fixture!.session.id}/idea-tree/research`, {
+    return await listIdeaResearches(page.request, fixture!.session.id, {
       headers: authorizationHeader(), maxRetries: 2, timeout: 10_000,
     });
-    expect(response.ok()).toBe(true);
-    return (await response.json()).items;
   };
+  const viewOf = async (researchId: string) => getIdeaResearchView(page.request, fixture!.session.id, researchId, {
+    headers: authorizationHeader(), maxRetries: 2, timeout: 10_000,
+  });
   journey.scenario({goal: "从给定材料自主探索多个方向，暂停后手动继续，并完成多轮改进", preconditions: ["隔离 API 与 Python evolve 服务", "本地模拟模型，实际主 Agent 工具交接、Python 后端与文件持久化，无 Subagent 或 Neo4j"]});
   try {
     await journey.step("在系统设置选定研究模板与探索强度", "选水处理材料模板与标准强度（预设 3 轮），再从会话启动，不创建输入弹窗或聊天计划", async () => {
@@ -103,15 +105,50 @@ test("Idea Tree autonomous research can pause, resume and iterate", { tag: "@moc
       await card.getByRole("button", {name: /查看研究进度/}).click();
       await expect(panel.getByRole("list", {name: "研究执行进度"})).toContainText("设计候选");
     });
-    await journey.step("暂停正在设计的候选", "先显示正在暂停，响应结束后保持暂停且尚无评分", async () => {
+    await journey.step("暂停正在设计的候选时立即结算", "点击暂停后不等在途响应即显示已暂停；无评分、无后续评估请求，放行晚到响应后仍保持暂停", async () => {
+      // The design call is held by the provider stub: it cannot answer until
+      // `stub.resume()`, so a status that settles before that call is released
+      // is the fix under test. Before the fix the panel stayed on the
+      // unreachable 正在暂停 state until the response arrived.
+      const designRequests = () => stub.requests.filter(r => r.payload.hypothesis && !r.payload.candidate && !r.payload.children);
+      const assessments = () => stub.requests.filter(r => r.payload.perspective).length;
+      // Wait until the design call has reached the stub: it is the request the
+      // stub holds until `stub.resume()` below.
+      await expect.poll(() => designRequests().length, {timeout: 10_000}).toBe(1);
+      const designsBefore = designRequests().length;
       await panel.getByRole("button", {name: "暂停", exact: true}).click();
-      await expect(panel).toContainText("正在暂停");
-      stub.resume();
-      await expect(panel).toContainText("已暂停");
-      const [{graph, research}] = await read();
+      // The explorer header ends with "{count} 个节点", so the joined panel text
+      // reads "5 个节点已暂停": a bare 已暂停 substring is also satisfied by an
+      // unrelated node count. The status line itself carries the state word, the
+      // round and the batch progress, so match that line and its settled state.
+      const statusLine = panel.locator(".idea-research-progress > p").first();
+      await expect(statusLine).toHaveText(/^已暂停 · 第 1 \/ 3 轮/, {timeout: 10_000});
+      await expect(panel).toContainText("用户已暂停");
+      await expect(panel).not.toContainText("正在暂停");
+      const [{ research }] = await read();
       expect(research.status).toBe("paused");
-      expect(graph.nodes.filter((n: any) => n.kind === "candidate")[0].score).toBeNull();
-      expect(stub.requests.some(r => r.payload.perspective)).toBe(false);
+      expect(research.pendingStop ?? null).toBeNull();
+      const { graph } = await viewOf(research.id);
+      const pausedCandidate = graph.nodes.filter((n: any) => n.kind === "candidate")[0];
+      expect(pausedCandidate.score).toBeNull();
+      expect(pausedCandidate.stages?.design).toBeUndefined();
+      expect(designsBefore).toBe(1);
+      expect(designRequests()).toHaveLength(designsBefore);
+      expect(assessments()).toBe(0);
+      // Release the held response: the abandoned call may finish, but it must
+      // not write into the paused research or start a follow-up stage.
+      stub.resume();
+      await page.waitForTimeout(1_000);
+      await expect(statusLine).toHaveText(/^已暂停 · 第 1 \/ 3 轮/);
+      await expect(panel).not.toContainText("正在暂停");
+      const after = await viewOf(research.id);
+      expect(after.research.status).toBe("paused");
+      expect(after.research.pendingStop ?? null).toBeNull();
+      const candidateAfter = after.graph.nodes.filter((n: any) => n.kind === "candidate")[0];
+      expect(candidateAfter.score).toBeNull();
+      expect(candidateAfter.stages?.design).toBeUndefined();
+      expect(designRequests()).toHaveLength(designsBefore);
+      expect(assessments()).toBe(0);
     });
     await journey.step("手动继续并完成三轮", "三个候选完成独立评估，后续构思拿到前轮洞察，刷新后结果仍存在", async () => {
       stub.holdAssessments();
@@ -131,7 +168,8 @@ test("Idea Tree autonomous research can pause, resume and iterate", { tag: "@moc
       await expect(progress.getByRole("listitem").filter({hasText: "执行中"})).toHaveCount(3);
       stub.releaseAssessments();
       await expect.poll(async () => (await read())[0].research.status, {timeout: 30_000}).toBe("completed");
-      const [{graph, research}] = await read();
+      const [{ research }] = await read();
+      const { graph } = await viewOf(research.id);
       // Three rounds because `标准` maps to maxRounds 3; one candidate per round
       // because the journey's own stub answers each ideation with a single
       // proposal and the engine takes `candidates[:maximumCandidates]`. The
@@ -175,6 +213,8 @@ test("Idea Tree autonomous research can pause, resume and iterate", { tag: "@moc
       stub.resume();
       await expect.poll(async () => (await read())[0].research.status).toBe("ended");
       await expect(panel).toContainText("已结束");
+      // The engine settles an end as `Ended by user`; the zh panel names it too.
+      await expect(panel).toContainText("用户已结束");
     });
   } finally {
     if (fixture) await cleanupJourney(page, fixture);

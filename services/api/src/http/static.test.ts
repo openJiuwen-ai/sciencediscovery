@@ -15,12 +15,14 @@
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import fs, { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import type { TestContext } from "node:test";
 
+import { loadServerConfig, repositoryRoot } from "../bootstrap/config.js";
 import { serveStatic } from "./static.js";
 
 type PathMode = "native" | "win32";
@@ -145,3 +147,24 @@ for (const mode of ["native", "win32"] as const) {
     assert.match(result.body, /ScienceDiscovery API is running/);
   });
 }
+
+test("an unset SCIENCE_AGENT_WEB_DIR serves the built desktop workbench at /", async (context) => {
+  // The API's default is the desktop bundle now. The alternative is not a 404:
+  // a missing index answers 200 with the placeholder page, so compare bytes to
+  // the built file rather than trusting the status.
+  const index = path.resolve(repositoryRoot, "apps/desktop/dist/index.html");
+  if (!existsSync(index)) {
+    context.skip("apps/desktop/dist is not built");
+    return;
+  }
+  await mkdir(".tmp", { recursive: true });
+  const dataDir = await mkdtemp(path.resolve(".tmp/default-static-"));
+  context.after(() => rm(dataDir, { recursive: true, force: true }));
+  const config = loadServerConfig({ SCIENCE_AGENT_DATA_DIR: dataDir });
+  assert.equal(config.staticDir, path.resolve(repositoryRoot, "apps/desktop/dist"));
+  assert.deepEqual(await requestStatic(config.staticDir, "/"), {
+    status: 200,
+    contentType: "text/html; charset=utf-8",
+    body: await readFile(index, "utf8"),
+  });
+});

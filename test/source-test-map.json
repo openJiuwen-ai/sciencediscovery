@@ -32,6 +32,18 @@
       ]
     },
     {
+      "source": "apps/web/src/ProxySettingsEditor.tsx",
+      "risk": "P1",
+      "owner": "web",
+      "tests": [
+        {
+          "source": "apps/web/tests/ProxySettingsEditor.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "apps/web/src/McpInspector.tsx",
       "risk": "P1",
       "owner": "web",
@@ -169,6 +181,42 @@
       ]
     },
     {
+      "source": "services/api/src/search/searchability.ts",
+      "risk": "P2",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/search/searchability.test.ts",
+          "layer": "ut",
+          "complexity": "C1"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/search/artifact-text.ts",
+      "risk": "P2",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/search/artifact-text.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/search/snippet.ts",
+      "risk": "P2",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/search/snippet.test.ts",
+          "layer": "ut",
+          "complexity": "C1"
+        }
+      ]
+    },
+    {
       "source": "services/api/src/artifacts/index.ts",
       "risk": "P1",
       "owner": "api",
@@ -266,6 +314,18 @@
           "source": "packages/schema/src/session.test.ts",
           "layer": "ut",
           "complexity": "C3"
+        }
+      ]
+    },
+    {
+      "source": "packages/schema/src/evolve-budget.ts",
+      "risk": "P1",
+      "owner": "schema",
+      "tests": [
+        {
+          "source": "packages/schema/src/evolve-budget.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
         }
       ]
     },
@@ -397,6 +457,11 @@
         },
         {
           "source": "apps/desktop/e2e/settings.spec.ts",
+          "layer": "e2e",
+          "complexity": "C3"
+        },
+        {
+          "source": "apps/desktop/e2e/settings-keyboard.spec.ts",
           "layer": "e2e",
           "complexity": "C3"
         }
@@ -1158,6 +1223,18 @@
       "tests": [
         {
           "source": "packages/provenance/src/recorder.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "packages/runtime-core/src/preamble.ts",
+      "risk": "P2",
+      "owner": "runtime-core",
+      "tests": [
+        {
+          "source": "packages/runtime-core/src/preamble.test.ts",
           "layer": "ut",
           "complexity": "C2"
         }
@@ -1942,6 +2019,23 @@
       ]
     },
     {
+      "source": "apps/desktop/src/views/idea/IdeaResearchLabels.ts",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/idea-tree-card.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "apps/desktop/tests/idea-tree-panel.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "apps/desktop/src/views/Landing.tsx",
       "risk": "P1",
       "owner": "desktop",
@@ -2671,6 +2765,11 @@
         },
         {
           "source": "apps/desktop/tests/timeout-ordering.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "apps/desktop/tests/timeouts-settings.test.tsx",
           "layer": "ut",
           "complexity": "C2"
         },
@@ -4191,6 +4290,18 @@
           "complexity": "C2",
           "layer": "ut",
           "source": "apps/desktop/tests/browser-signin.test.ts"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/views/model-test-failure.ts",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/model-test-failure.test.ts",
+          "layer": "ut",
+          "complexity": "C1"
         }
       ]
     }

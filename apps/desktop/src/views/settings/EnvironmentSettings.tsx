@@ -27,10 +27,8 @@ export function EnvironmentSources({ client }: { client: ApiClient }) {
   const loaded = useLoaded(() => getEnvironmentSource(client));
   const write = useSettingsWrite();
   const text = TEXT.settings.system.migrated.environments;
-  const options = [
-    { value: "upstream", label: "Official upstream" }, { value: "tsinghua", label: "Tsinghua TUNA" },
-    { value: "ustc", label: "USTC" }, { value: "huawei", label: "Huawei Cloud" },
-  ] as const;
+  const options = (["upstream", "tsinghua", "ustc", "huawei"] as const)
+    .map(value => ({ value, label: text.sourceLabels[value] }));
   return <LoadGate loaded={loaded}>{settings => <Group heading={text.sources}>
     <p className="settings-note">{text.sourcesHint}</p>
     {(["condaSource", "pipSource"] as const).map(field => <Row key={field} title={field === "condaSource" ? text.conda : text.pip}>

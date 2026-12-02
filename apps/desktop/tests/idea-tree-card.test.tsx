@@ -16,7 +16,7 @@ const t = TEXT.ideaTree;
 function view(patch: Partial<IdeaResearchView["research"]> = {}): IdeaResearchView {
   return {
     research: {
-      id: "research-1", objective: "提升水处理膜的膜通量，同时保持截留率", status: "running", phase: "building_tree",
+      id: "research-1", objective: "提升水处理膜的膜通量，同时保持截留率", status: "running", phase: "ideate",
       round: 2, batch: ["a", "b", "c", "d"], batchCompleted: 1, tokens: 0, usageKnown: false,
       reason: null, modelId: "model-x", currentNodeId: null,
       settings: { maxRounds: 3, candidatesPerRound: 2, maxSearchRounds: 2, maxNodes: 20, maxDepth: 3, maxActiveDirections: 2, pruneThreshold: 0.2 },
@@ -59,12 +59,49 @@ test("the card carries the engine's phase, round, batch and an honest token coun
   let card!: ReactTestRenderer;
   await act(async () => { card = create(React.createElement(IdeaResearchCard, { onOpen: () => undefined, view: view() })); });
   const text = JSON.stringify(card.toJSON());
-  assert.ok(text.includes(t.phase.building_tree));
+  assert.ok(text.includes("构思方向与改进"), "the real engine phase is localized");
   assert.ok(text.includes(t.round(2)));
   assert.ok(text.includes(t.batch(1, 4)));
   assert.ok(text.includes(t.tokensUnknown), "reported as unknown, not as 0");
   assert.equal(text.includes("0 tokens"), false);
   assert.equal(text.includes(t.open), false, "no \"open the panel\" control");
+});
+
+test("every engine phase and assessor id is shown as its localized name, never raw", async () => {
+  const template = {
+    id: "scientific-hypothesis-general/v1",
+    label: "通用科研假设探索",
+    assessors: [{ id: "scientificValidity", label: "科学合理性" }],
+  };
+  const cases: Array<[string, string]> = [
+    ["ideate", "构思方向与改进"],
+    ["select_directions", "选择研究方向"],
+    ["design", "设计候选"],
+    ["aggregate", "聚合评估"],
+    ["propagate", "汇总研究发现"],
+    ["complete", "已完成"],
+    ["scientificValidity", "科学合理性"],
+  ];
+  for (const [phase, label] of cases) {
+    let card!: ReactTestRenderer;
+    await act(async () => { card = create(React.createElement(IdeaResearchCard, { onOpen: () => undefined, view: view({ phase, template }) })); });
+    const text = JSON.stringify(card.toJSON());
+    assert.ok(text.includes(label), `${phase} is localized`);
+    assert.equal(text.includes(phase), false, `${phase} is not printed raw`);
+    card.unmount();
+  }
+});
+
+test("a role the build does not know still renders as itself, but a template assessor uses its label", async () => {
+  const template = {
+    id: "scientific-hypothesis-general/v1",
+    label: "通用科研假设探索",
+    assessors: [{ id: "scientificValidity", label: "科学合理性" }],
+  };
+  let card!: ReactTestRenderer;
+  await act(async () => { card = create(React.createElement(IdeaResearchCard, { onOpen: () => undefined, view: view({ phase: "brand-new-role", template }) })); });
+  assert.ok(JSON.stringify(card.toJSON()).includes("brand-new-role"), "an unknown role is shown verbatim");
+  card.unmount();
 });
 
 test("a live research shows the working state, a finished one its own status", async () => {
@@ -111,4 +148,26 @@ test("the card shortens its visible label but its tooltip keeps the whole object
   assert.equal(rendered, ideaCardTitle(objective));
   assert.equal(rendered.endsWith("…"), true, "what the reader sees is marked at the cut");
   card.unmount();
+});
+
+test("a queued stop names the action instead of hiding it behind the working chip", async () => {
+  // #1625: the live card replaced every active status with a generic "Working"
+  // chip, so even "Pausing" was invisible, and a queued "end" looked lost.
+  for (const [pendingStop, expected, unexpected] of [
+    ["pause", t.status.pausing, t.ending],
+    ["end", t.ending, t.status.pausing],
+  ] as const) {
+    let card!: ReactTestRenderer;
+    await act(async () => {
+      card = create(React.createElement(IdeaResearchCard, {
+        onOpen: () => undefined,
+        view: view({ status: "pausing", pendingStop }),
+      }));
+    });
+    const text = JSON.stringify(card.toJSON());
+    assert.ok(text.includes(expected), `the ${pendingStop} chip is shown`);
+    assert.equal(text.includes(unexpected), false, `the ${pendingStop} chip is not replaced by the other action`);
+    assert.equal(text.includes(TEXT.evolve.working), false, "the queued stop is not swallowed by the working chip");
+    card.unmount();
+  }
 });

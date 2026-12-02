@@ -75,20 +75,32 @@ for (const profile of ['daily', 'release']) {
   });
 }
 
-test('L3 starts only after all L1/L2 jobs succeed, including a one-PR merge group', () => {
-  assert.deepEqual(dependencies('real-merge'), ['policy', ...hermetic]);
+test('L3 starts once policy and L1 succeed and runs beside UT, ST and L2, including a one-PR merge group', () => {
+  assert.deepEqual(dependencies('real-merge'), ['policy', 'l1']);
   for (const requested of ['pr', 'merge', 'daily', 'release']) {
     const needs = results(requested, 'merge_group');
     assert.equal(runnable('real-merge', needs, { event: 'merge_group' }), true);
     assert.equal(runnable('real-scheduled', needs, { event: 'merge_group' }), false);
   }
-  for (const name of ['policy', ...hermetic]) {
+  // UT, ST and the L2 jobs may still be queued or running, or already failed.
+  for (const name of hermetic.filter(name => name !== 'l1')) {
+    for (const result of ['queued', 'in_progress', 'failure', 'skipped', 'cancelled']) {
+      const needs = results('merge'); needs[name].result = result;
+      assert.equal(runnable('real-merge', needs), true, `${name}: ${result}`);
+    }
+  }
+  for (const name of ['policy', 'l1']) {
     for (const result of ['queued', 'in_progress', 'failure', 'skipped', 'cancelled']) {
       const needs = results('merge'); needs[name].result = result;
       assert.equal(runnable('real-merge', needs), false, `${name}: ${result}`);
     }
   }
   assert.equal(runnable('real-merge', results('merge'), { cancelled: true }), false);
+  // Starting early does not weaken the gate: it still requires every layer and L3.
+  for (const name of ['policy', ...hermetic, 'real-merge']) assert.ok(required.includes(name), name);
+  for (const name of [...hermetic, 'real-merge']) {
+    assert.ok(gate('merge', { ...results('merge'), [name]: { result: 'failure' } }).length, name);
+  }
 });
 
 test('Desktop real smoke runs and reconciles only for L3 after the frozen plan', () => {
@@ -183,15 +195,13 @@ test('real workers require their own plan and respect cancellation', () => {
   }
 });
 
-test('only L3 downloads and reconciles mocked artifacts before freezing real cases', () => {
-  const steps = jobs['real-plan'].split(/\n      - /).filter(step => step.includes('.ci-mocked-'));
+test('real planning never waits for mocked artifacts; merge-gate reconciles them for L3', () => {
+  assert.doesNotMatch(jobs['real-plan'], /\.ci-mocked-|mocked-e2e-|mocked-report/);
+  const steps = jobs['merge-gate'].split(/\n      - /).filter(step => /name: mocked-e2e-plan|pattern: mocked-e2e-results-\*|run: node \.ci\/mocked-report\.mjs/.test(step));
   assert.equal(steps.length, 3, 'parent plan, worker artifacts and reconciliation');
-  for (const step of steps) {
-    for (const profile of ['merge', 'daily', 'release']) {
-      assert.equal(eligible(condition(step), {}, { profile }), profile === 'merge');
-    }
-    assert.equal(eligible(condition(step), {}, { profile: 'merge', success: false }), false);
-  }
+  assert.match(steps[2], /run: node \.ci\/mocked-report\.mjs \.ci-mocked-plan\/plan\.json \.ci-mocked-results/);
+  const needs = results('merge', 'merge_group');
+  for (const step of steps) assert.equal(eligible(condition(step), needs, { event: 'merge_group', profile: 'merge' }), true, step.split('\n')[0]);
 });
 
 test('PR events never enable real entry points or credentialed workers', () => {

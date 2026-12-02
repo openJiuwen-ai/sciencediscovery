@@ -19,7 +19,7 @@ import { filterEnabledMcpSources } from "@sciencediscovery/mcp-sources";
 import type { ConfigurationLiveActivation, ConfigurationSnapshot } from "./configuration/types.js";
 import { normalizeSpecialistRuntime } from "./specialist-runtime/config.js";
 import type { ConfigurationScope, ConfigurationValues as ScopedConfigurationValues } from "@sciencediscovery/schema";
-import { DEFAULT_MODEL_API_VARIANT, DEFAULT_MODEL_DISCOVERY, effectiveRunnerIds, isEvidenceSessionReadOnly, normalizePermissionDescription } from "@sciencediscovery/schema";
+import { DEFAULT_MODEL_API_VARIANT, DEFAULT_MODEL_DISCOVERY, effectiveRunnerIds, isEvidenceSessionReadOnly, normalizePermissionDescription, specialistCapabilityAccess } from "@sciencediscovery/schema";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { ExecutionBlocks } from "@sciencediscovery/governance";
 import { createHash, randomUUID } from "node:crypto";
@@ -646,6 +646,24 @@ export class SessionEvidenceLockedError extends SessionStoreHttpError {
   constructor() { super("导入证据快照为只读，请创建新会话继续研究。", 409); }
 }
 
+/**
+ * Identity of an Artifact's logical workspace path on the desktop targets.
+ *
+ * Windows and macOS compare workspace paths case-insensitively, and macOS also
+ * treats canonically equivalent Unicode as the same file. Artifact names are
+ * stored with their original spelling, so two catalog rows can otherwise alias
+ * one physical path. Lower-then-upper folding is locale-independent, folds the
+ * cases plain `toLowerCase()` misses (Greek final sigma `ς`/`σ`, Turkish
+ * dotless i `ı`/`i`, German sharp s `ß`/`ẞ`/`SS`), and is idempotent: the folded
+ * result folds to itself. NFC keeps canonically equivalent spellings equal
+ * before and after folding. This intentionally uses the case fold as a
+ * conservative conflict test, not only pure letter case: `ß` and `ss` (and
+ * similar case-fold expansions) are refused too because macOS may alias them.
+ */
+export function artifactNameKey(name: string): string {
+  return name.normalize("NFC").toLowerCase().toUpperCase().normalize("NFC");
+}
+
 export class SessionStore {
   private readonly researchRestoration = new AsyncLocalStorage<string>();
 
@@ -1199,7 +1217,11 @@ export class SessionStore {
     // (every other field is overwritten by the pinned definition on each load,
     // so pinned upgrades always propagate).
     const specialists = [
-      ...savedSpecialists.filter((specialist) => !specialist.builtIn).map(specialist => ({ ...specialist, runtime: normalizeSpecialistRuntime(specialist.runtime) })),
+      ...savedSpecialists.filter((specialist) => !specialist.builtIn).map(specialist => ({
+        ...specialist,
+        capabilityAccess: specialistCapabilityAccess(specialist),
+        runtime: normalizeSpecialistRuntime(specialist.runtime),
+      })),
       ...BUILTIN_SPECIALISTS.map((builtin) => {
         const existing = savedSpecialists.find((candidate) => candidate.id === builtin.id);
         return existing?.builtIn
@@ -2542,6 +2564,11 @@ export class SessionStore {
     return { ids: [...this.skillIds].sort(), libraries: structuredClone(this.configurationSkillLibrarySource()), selectionAvailable: this.skillSelectionAvailable };
   }
 
+  /** Installed connector ids, so a Specialist's list can narrow but never grant one. */
+  configurationConnectorResources(): { ids: string[] } {
+    return { ids: [...this.connectorIds].sort() };
+  }
+
   private configurationMcpHeaderCredentialSource?: (target: string) => import("./configuration/mcp-header-credential-adapter.js").McpHeaderCredentialSnapshot;
   setConfigurationMcpHeaderCredentialSource(source: (target: string) => import("./configuration/mcp-header-credential-adapter.js").McpHeaderCredentialSnapshot): void { this.configurationMcpHeaderCredentialSource = source; }
   configurationMcpHeaderCredential(target: string) { return this.configurationMcpHeaderCredentialSource?.(target) ?? { items: [], current: undefined, header: undefined, version: undefined, target: "", destination: undefined }; }
@@ -3708,6 +3735,7 @@ export class SessionStore {
       if (source.status !== "blocked" || !source.configurationWait) return structuredClone(source);
       source.status = "queued";
       source.configurationWait = false;
+      source.blockedReason = undefined;
       source.configurationResume = { requestId: input.requestId, decision: current.view.state === "applied" ? "apply" : "dismiss",
         connectorName: current.view.capabilityId === "connector.enable" ? String(current.input.connectorId) : current.view.capabilityId };
       source.configurationNoticeMessageId = `configuration:${input.requestId}`;
@@ -3748,6 +3776,7 @@ export class SessionStore {
         }
         source.status = "queued";
         source.configurationWait = false;
+        source.blockedReason = undefined;
         source.configurationResume = { requestId: proposal.id,
           decision: proposal.state === "applied" ? "apply" : "dismiss", connectorName: proposal.connectorName };
         if (proposal.state === "applied" && choice?.view.protocolVersion !== 3) source.settingsSnapshot.enabledConnectorIds =
@@ -4955,12 +4984,16 @@ export class SessionStore {
     const connectorIds = [...new Set(input.connectorIds ?? [])];
     const unavailableConnectors = connectorIds.filter((id) => !this.connectorIds.has(id));
     if (unavailableConnectors.length) throw new Error(`Specialist connectors are unavailable: ${unavailableConnectors.join(", ")}`);
+    if (input.capabilityAccess !== undefined && input.capabilityAccess !== "all" && input.capabilityAccess !== "specific") {
+      throw new Error("Specialist capabilityAccess must be all or specific");
+    }
+    const capabilityAccess = specialistCapabilityAccess({ capabilityAccess: input.capabilityAccess, connectorIds, enabledSkillIds });
     const examples = input.promptExamples === undefined ? [] : input.promptExamples;
     if (!Array.isArray(examples) || examples.length > 10
       || examples.some((value) => typeof value !== "string" || value.trim() === "" || value.trim().length > 1000)) {
       throw new Error("Specialist prompt examples must contain at most 10 nonempty strings of 1-1000 characters");
     }
-    return { connectorIds, description, enabledSkillIds, instructions, name,
+    return { capabilityAccess, connectorIds, description, enabledSkillIds, instructions, name,
       ...(input.promptExamples === undefined ? {} : { promptExamples: examples.map((value) => value.trim()) }),
       runtime: normalizeSpecialistRuntime(input.runtime) };
   }
@@ -4981,7 +5014,7 @@ export class SessionStore {
     const specialist = this.catalog.specialists.find((candidate) => candidate.id === specialistId);
     if (!specialist) throw new Error("Specialist not found");
     const touchedCoreField = "name" in input || "description" in input || "instructions" in input
-      || "connectorIds" in input || "enabledSkillIds" in input || "runtime" in input || "promptExamples" in input;
+      || "connectorIds" in input || "enabledSkillIds" in input || "capabilityAccess" in input || "runtime" in input || "promptExamples" in input;
     if (specialist.builtIn) {
       // Built-in specialists are read-only except for the on/off `enabled` toggle.
       if (touchedCoreField) {
@@ -5693,11 +5726,63 @@ export class SessionStore {
     return structuredClone(artifact);
   }
 
+  /**
+   * Refuse a name that would create a second Artifact aliasing one physical
+   * workspace path. Exact same-name publishing is allowed: it appends to the
+   * existing chain. Callers that write a file first (upload/user-file routes)
+   * use this before the write so a refusal cannot overwrite existing bytes.
+   */
+  assertArtifactNameAvailable(sessionId: string, logicalName: string): void {
+    const session = this.getSession(sessionId);
+    if (!session) throw new SessionStoreHttpError("Session not found", 404);
+    // createArtifactVersion trims before it stores the name. Do the same here:
+    // a trailing space (which Windows ignores on disk) must not slip past the
+    // route's preflight and only fail after the file was written.
+    const name = logicalName.trim();
+    if (!name) throw new SessionStoreHttpError("Artifact name must not be empty", 400, "ARTIFACT_NAME_INVALID");
+    const collision = this.artifactNameCollision(sessionId, session.projectId, name);
+    if (!collision) return;
+    const current = this.catalog.artifactVersions.find((version) =>
+      version.artifactId === collision.id && version.projectId === session.projectId && version.version === collision.currentVersion)
+      ?? this.catalog.artifactVersions
+        .filter((version) => version.artifactId === collision.id && version.projectId === session.projectId)
+        .reduce<ScientificArtifactVersion | undefined>((newest, version) =>
+          !newest || version.version > newest.version ? version : newest, undefined);
+    const continueAdvice = current
+      ? `To continue that Artifact deliberately, pass artifact_id=${JSON.stringify(collision.id)} and base_version_id=${JSON.stringify(current.id)} (the base makes a stale write fail instead of overwriting).`
+      : `To continue that Artifact deliberately, pass its artifact_id=${JSON.stringify(collision.id)}.`;
+    throw new SessionStoreHttpError(
+      `ARTIFACT_NAME_COLLISION: ${JSON.stringify(name)} and existing Artifact ${collision.id} (${JSON.stringify(collision.name)}) name the same path on a case-insensitive filesystem. `
+      + `Use the existing spelling ${JSON.stringify(collision.name)} to publish a new version. ${continueAdvice}`,
+      409,
+      "ARTIFACT_NAME_COLLISION",
+    );
+  }
+
+  private artifactNameCollision(sessionId: string, projectId: string, logicalName: string): ScientificArtifact | undefined {
+    const key = artifactNameKey(logicalName);
+    return this.catalog.artifacts.find((candidate) =>
+      candidate.projectId === projectId && !candidate.deletedAt
+      && candidate.name !== logicalName
+      && artifactNameKey(candidate.name) === key
+      && this.artifactSharesResearchScope(sessionId, candidate.createdInSessionId));
+  }
+
   getArtifactByName(sessionId: string, name: string): ScientificArtifact | undefined {
     const session = this.getSession(sessionId);
     if (!session) return undefined;
-    const candidates = this.catalog.artifacts.filter((candidate) => candidate.projectId === session.projectId && candidate.name === name && !candidate.deletedAt);
-    const artifact = candidates.find((candidate) => candidate.createdInSessionId === sessionId)
+    const key = artifactNameKey(name);
+    // Names written before the case-insensitive identity guard can still differ
+    // only by case. Resolve them by their shared key so the Artifact stays
+    // readable, but prefer the exact spelling requested (this Session first,
+    // then the shared scope) over this Session's case-only row: a caller asking
+    // for REPORT.md must not receive our report.md when another row spells it
+    // exactly.
+    const candidates = this.catalog.artifacts.filter((candidate) => candidate.projectId === session.projectId
+      && artifactNameKey(candidate.name) === key && !candidate.deletedAt);
+    const artifact = candidates.find((candidate) => candidate.name === name && candidate.createdInSessionId === sessionId)
+      ?? candidates.find((candidate) => candidate.name === name && this.artifactSharesResearchScope(sessionId, candidate.createdInSessionId))
+      ?? candidates.find((candidate) => candidate.createdInSessionId === sessionId)
       ?? candidates.find((candidate) => this.artifactSharesResearchScope(sessionId, candidate.createdInSessionId));
     return artifact ? structuredClone(artifact) : undefined;
   }
@@ -5788,6 +5873,19 @@ export class SessionStore {
     if (!message || message.references?.length) return;
     message.references = structuredClone(references);
     await this.writeArray(this.messagesPath(sessionId), messages);
+  }
+
+  /**
+   * #1660/#1300: the newest stored version by number. `artifact.currentVersion`
+   * may lag behind the versions on disk, so it is never the parent of a
+   * continuation.
+   */
+  private newestArtifactVersion(projectId: string, artifactId: string): ScientificArtifactVersion | undefined {
+    return this.catalog.artifactVersions.reduce<ScientificArtifactVersion | undefined>(
+      (newest, candidate) => (candidate.artifactId === artifactId && candidate.projectId === projectId
+        && (!newest || candidate.version > newest.version)) ? candidate : newest,
+      undefined,
+    );
   }
 
   /**
@@ -5882,10 +5980,61 @@ export class SessionStore {
       throw new Error("Artifact dependency must reference a version in the same Project");
     }
     const now = new Date().toISOString();
-    let artifact = explicit ?? (input.forceNewArtifact ? undefined : this.catalog.artifacts.find((candidate) =>
+    const implicitCandidates = explicit || input.forceNewArtifact ? [] : this.catalog.artifacts.filter((candidate) =>
       candidate.projectId === projectId && candidate.name === logicalName && !candidate.deletedAt
       && this.artifactSharesResearchScope(input.sessionId, candidate.createdInSessionId)
-      && (!isEvidenceSessionReadOnly(this.getSession(candidate.createdInSessionId)) || this.isResearchRestoring(candidate.createdInSessionId))));
+      && (!isEvidenceSessionReadOnly(this.getSession(candidate.createdInSessionId)) || this.isResearchRestoring(candidate.createdInSessionId)));
+    // Prefer the Artifact this Session already created, as getArtifactByName
+    // does. Without that order, new_artifact=true could publish a Session's own
+    // product and the next path-only declaration in the same Session would still
+    // resolve to the other Session's older same-named Artifact and be refused.
+    const implicit = implicitCandidates.find((candidate) => candidate.createdInSessionId === input.sessionId)
+      ?? implicitCandidates[0];
+    // A path-only agent declaration used to join any same-named Artifact in the
+    // Project, whichever Session had created it: a fresh conversation's first
+    // product silently became v4 of another conversation's chain, and the
+    // owning Session's product changed underneath it. The chain stays
+    // Project-level, but the join is now a decision: continue deliberately with
+    // the resolved artifact_id plus its current version as base_version_id (so
+    // CAS applies), or ask for a separate Artifact. Without this gate the tool
+    // error could not be answered at all, because artifact_id and
+    // base_version_id must be supplied together. Uploads (and other explicit
+    // non-agent origins) keep their documented Project-chain behaviour: the
+    // user chose that file, and the upload surface has its own conflict policy.
+    if ((input.origin ?? "llm_declared") === "llm_declared"
+      && implicit && implicit.createdInSessionId !== input.sessionId) {
+      // The current version record may be missing from the catalog; fall back to
+      // the newest stored version so the suggested base_version_id is never an
+      // empty string (the tool schema requires at least one character).
+      const current = this.catalog.artifactVersions.find((version) =>
+        version.artifactId === implicit.id && version.projectId === projectId && version.version === implicit.currentVersion)
+        ?? this.catalog.artifactVersions
+          .filter((version) => version.artifactId === implicit.id && version.projectId === projectId)
+          .reduce<ScientificArtifactVersion | undefined>((newest, version) =>
+            !newest || version.version > newest.version ? version : newest, undefined);
+      const continueAdvice = current
+        ? `To continue it deliberately, call declare_artifact with path plus artifact_id=${JSON.stringify(implicit.id)} and base_version_id=${JSON.stringify(current.id)} `
+          + `(the base makes a stale write fail instead of overwriting). `
+        : "";
+      throw new SessionStoreHttpError(
+        `ARTIFACT_SESSION_CONFLICT: ${JSON.stringify(implicit.name)} resolves to Artifact ${implicit.id}, created in another Session `
+        + `(${JSON.stringify(implicit.createdInSessionTitle)}, ${implicit.createdInSessionId}), now at v${implicit.currentVersion}. `
+        + `Appending here would silently continue that Session's version chain. `
+        + continueAdvice
+        + `To publish this work as a new Artifact instead, call declare_artifact with path and new_artifact=true.`,
+        409,
+        "ARTIFACT_SESSION_CONFLICT",
+      );
+    }
+    let artifact = explicit ?? implicit;
+    // A new Artifact may not differ from an existing one only by case (or
+    // canonical Unicode spelling): on Windows/macOS both names resolve to one
+    // workspace file, so materialize_artifact would write them to the same path
+    // and one catalog row would hide the other. This check runs outside
+    // implicitCandidates on purpose: `forceNewArtifact` deliberately skips that
+    // exact-name lookup, and research-package restore uses it too. The same
+    // assertion is used by upload routes before they write a file.
+    if (!artifact) this.assertArtifactNameAvailable(input.sessionId, logicalName);
     if (artifact && artifact.kind !== input.kind) throw new Error("Artifact kind cannot change across versions");
     if (artifact?.origin === "server_generated" && (input.origin ?? "llm_declared") !== "server_generated") {
       throw new Error("Server-generated Artifacts accept new versions only from a server-generated writer");
@@ -5897,17 +6046,26 @@ export class SessionStore {
     // version instead; `forceNewVersion` is the caller's explicit opt-out. The
     // kind and origin guards above still run, and description/title are left
     // untouched because this is a no-op.
-    if (explicit && !input.forceNewVersion) {
-      const latest = this.catalog.artifactVersions.reduce<ScientificArtifactVersion | undefined>(
-        (newest, candidate) => (candidate.artifactId === explicit.id && candidate.projectId === projectId
-          && (!newest || candidate.version > newest.version)) ? candidate : newest,
-        undefined,
-      );
+    // #1660: the comparison runs against the resolved Artifact (`explicit ??
+    // implicit`), not only an explicitly named one. `declare_artifact` passes no
+    // artifact_id, so a path-only re-declaration in the Artifact's own Session
+    // used to append a byte-identical version with no parent. Uploads keep their
+    // documented behaviour: an explicit upload still gets the #1317 no-op, a
+    // path-only upload is not compared (a user uploading a file means it).
+    if (artifact && !input.forceNewVersion && (explicit || (input.origin ?? "llm_declared") === "llm_declared")) {
+      const latest = this.newestArtifactVersion(projectId, artifact.id);
       if (latest && latest.content.hash === input.content.hash
         && latest.content.size === input.content.size && latest.mediaType === input.mediaType) {
-        return { artifact: structuredClone(explicit), version: structuredClone(latest) };
+        return { artifact: structuredClone(artifact), version: structuredClone(latest) };
       }
     }
+    // #1660: a path-only declaration that continues an existing chain records
+    // the newest stored version as its parent, so the version is not a new
+    // first version (`currentVersion` may lag, per #1300). Deliberately NOT an
+    // input dependency: the run did not read that version, and branch copies
+    // derive their `input` (read) edges from inputArtifactVersionIds, so folding
+    // the parent in there would fabricate a read the run never performed.
+    const continuationBase = base ?? (explicit || !artifact ? undefined : this.newestArtifactVersion(projectId, artifact.id));
     if (!artifact) {
       artifact = {
         createdAt: now,
@@ -5931,8 +6089,16 @@ export class SessionStore {
       if (input.description?.trim()) artifact.description = input.description.trim();
       if (input.title?.trim()) artifact.title = input.title.trim();
     }
+    // #1660: the parent this version continues — an explicit base, or the
+    // newest stored version of a path-only continuation — also supplies the chip
+    // references when the caller sends none, exactly as an explicit revision
+    // inherits its base's chips. Without it, a path-only re-declaration that
+    // recorded a parent would still lose the references of the version it
+    // replaced.
+    const referenceSource = base ?? continuationBase;
     const version: ScientificArtifactVersion = {
-      ...(base ? { baseVersionId: base.id, ...(input.publicationId ? { publicationId: input.publicationId } : {}) } : {}),
+      ...(base ? { baseVersionId: base.id, ...(input.publicationId ? { publicationId: input.publicationId } : {}) }
+        : continuationBase ? { baseVersionId: continuationBase.id } : {}),
       artifactId: artifact.id,
       content: structuredClone(input.content),
       createdAt: now,
@@ -5941,7 +6107,8 @@ export class SessionStore {
       inputArtifactVersionIds: dependencies,
       mediaType: input.mediaType,
       projectId,
-      ...((input.references ?? base?.references)?.length ? { references: structuredClone(input.references ?? base!.references!) } : {}),
+      ...((input.references ?? referenceSource?.references)?.length
+        ? { references: structuredClone(input.references ?? referenceSource!.references!) } : {}),
       sessionId: input.sessionId,
       ...(input.sourcePath ? { sourcePath: input.sourcePath } : {}),
       ...(input.turnId ? { turnId: input.turnId } : {}),
@@ -6563,7 +6730,9 @@ export class SessionStore {
     const session = this.getSession(sessionId);
     if (!session) throw new Error("Session not found");
     if (isEvidenceSessionReadOnly(session) && !this.isResearchRestoring(sessionId)) throw new SessionEvidenceLockedError();
-    if (session.archivedAt) throw new Error("Session is archived and read-only");
+    // Typed like the evidence refusal beside it: both are the Session's own
+    // write policy, so every caller answers 409 instead of a generic 500.
+    if (session.archivedAt) throw new SessionStoreHttpError("Session is archived and read-only", 409);
     return session;
   }
 
@@ -6921,6 +7090,7 @@ export class SessionStore {
 
   private createPermissionAuthorization(input: {
     action: PermissionAction;
+    description?: PermissionDescription;
     executionId?: string;
     outcome: "allowed" | "denied";
     permissionEpochId: string;
@@ -6931,10 +7101,12 @@ export class SessionStore {
     source: PermissionAuthorizationSource;
     toolCallId?: string;
   }): PermissionAuthorization {
+    const description = normalizePermissionDescription(input.description);
     return {
       action: input.action,
       approvalMode: input.session.approvalMode,
       createdAt: new Date().toISOString(),
+      ...(description ? { description } : {}),
       ...(input.executionId ? { executionId: input.executionId } : {}),
       id: randomUUID(),
       outcome: input.outcome,
@@ -7149,6 +7321,7 @@ export class SessionStore {
       if (grant) resolvedRequest.grantId = grant.id;
       const authorization = this.createPermissionAuthorization({
         action: resolvedRequest.action,
+        ...(resolvedRequest.description ? { description: resolvedRequest.description } : {}),
         ...(resolvedRequest.executionId ? { executionId: resolvedRequest.executionId } : {}),
         outcome: allowed ? "allowed" : "denied",
         permissionEpochId: permissionEpoch.id,
@@ -7249,6 +7422,7 @@ export class SessionStore {
       request.state = "allowed";
       const authorization = this.createPermissionAuthorization({
         action: request.action,
+        ...(request.description ? { description: request.description } : {}),
         ...(request.executionId ? { executionId: request.executionId } : {}),
         outcome: "allowed",
         permissionEpochId: permissionEpoch.id,
@@ -7454,7 +7628,7 @@ export class SessionStore {
     sessionId: string,
     runId: string,
     status: SessionRunStatus,
-    details: Partial<Pick<SessionRun, "assistantMessageId" | "error" | "finishedAt" | "startedAt" | "userMessageId">> = {},
+    details: Partial<Pick<SessionRun, "assistantMessageId" | "blockedReason" | "error" | "finishedAt" | "startedAt" | "userMessageId">> = {},
   ): Promise<SessionRun> {
     return await this.updateSessionRun(sessionId, runId, { ...details, status });
   }
@@ -7464,7 +7638,7 @@ export class SessionStore {
     runId: string,
     expectedStatus: SessionRunStatus,
     status: SessionRunStatus,
-    details: Partial<Pick<SessionRun, "assistantMessageId" | "error" | "finishedAt" | "startedAt" | "userMessageId">> = {},
+    details: Partial<Pick<SessionRun, "assistantMessageId" | "blockedReason" | "error" | "finishedAt" | "startedAt" | "userMessageId">> = {},
   ): Promise<SessionRun | undefined> {
     if (!this.getSession(sessionId)) throw new Error("Session not found");
     return await this.mutateArray<SessionRun, SessionRun | undefined>(this.sessionRunsPath(sessionId), (runs) => {

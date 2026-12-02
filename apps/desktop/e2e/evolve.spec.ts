@@ -58,6 +58,65 @@ test.beforeEach(async ({ page }) => {
   );
 });
 
+/** One search that the user stopped after it had already produced a candidate,
+ *  leaving another selected but never measured. The engine's own sentence is on
+ *  both `error` and `reason`, exactly as `cancelled_text()` writes it. */
+function stoppedBeforeEvaluation(): EvolveFixture {
+  const fixture = liveRun();
+  const reason = "not evaluated: cancelled by a user stop";
+  fixture.events = [
+    ...fixture.events,
+    {
+      codeHash: "sha256:b",
+      depth: 1,
+      error: reason,
+      nodeIndex: 2,
+      parentIndex: 0,
+      score: null,
+      type: "expanded",
+      valid: false,
+    },
+    { accepted: false, category: "cancelled", nodeIndex: 2, reason, type: "merged" },
+    {
+      depth: 1,
+      error: "Traceback (most recent call last): boom",
+      nodeIndex: 3,
+      parentIndex: 0,
+      score: null,
+      type: "expanded",
+      valid: false,
+    },
+    {
+      accepted: false,
+      category: "candidate-failed",
+      nodeIndex: 3,
+      reason: "the candidate did not run",
+      type: "merged",
+    },
+  ];
+  fixture.run = {
+    ...fixture.run,
+    candidates: 4,
+    lastSeq: fixture.events.length,
+    status: "stopped",
+    stopReason: "user",
+  };
+  return fixture;
+}
+
+/** Open the Session's search and its 任务 tab, the way a reader does. A
+ *  reload can restore the Session itself, so only click the sidebar row when it
+ *  is offered. */
+async function openStoppedSearch(page: Page): Promise<void> {
+  await page.goto("/");
+  const session = page.locator(".side-session-name", { hasText: "晶体结构分析" });
+  if (await session.count() > 0) await session.click();
+  await expect(page.locator(".evolve-run-card")).toBeVisible();
+  await page.locator(".evolve-run-open").first().click();
+  await expect(page.locator("#evolve-panel-title")).toHaveText("让压缩比更高");
+  await expect(page.locator(".evolve-node-row")).toHaveCount(4);
+}
+
 /** One live search that has produced one accepted candidate. */
 function liveRun(): EvolveFixture {
   return {
@@ -225,6 +284,76 @@ test("a search stays reachable after its turn and opens in the task tab", { tag:
   // The card remains in the transcript: leaving the task is not stopping the
   // search.
   await expect(page.locator(".evolve-run-card")).toBeVisible();
+});
+
+test("a stopped candidate reads as not evaluated in the drawer, the tree and the list", async ({ page }, testInfo) => {
+  await installMockApi(page, {
+    evolveRunsBySession: { "session-1": [stoppedBeforeEvaluation()] },
+    evolveSources: {
+      "sha256:a": "def fit(x):\n    cache = {}\n    return x\n",
+      "sha256:b": "def fit(x):\n    return x * x\n",
+      "sha256:root": "def fit(x):\n    return x\n",
+    },
+    sessions: [makeSession({
+      messages: [
+        { content: "让压缩比更高", createdAt: CREATED_AT, id: "message-user", role: "user" },
+        {
+          content: "评分装置能明确区分好坏候选，搜索已在后台启动。",
+          createdAt: CREATED_AT,
+          id: "message-assistant",
+          role: "assistant",
+        },
+      ],
+    })],
+  });
+
+  await openStoppedSearch(page);
+  await page.locator(".evolve-tree-layout").screenshot({ path: testInfo.outputPath("1611-cancelled-tree-zh.png") });
+
+  // The tree and the list must not borrow the failure colour for a candidate
+  // the search never measured.
+  await expect(page.locator(".evolve-node-row.is-cancelled")).toHaveCount(1);
+  await expect(page.locator(".evolve-node-row.is-failed")).toHaveCount(1);
+  await expect(page.locator(".evolve-tree-node.is-cancelled")).toHaveCount(1);
+  await expect(page.locator(".evolve-tree-node.is-failed")).toHaveCount(1);
+
+  await page.locator(".evolve-node-row").filter({ hasText: "Node #2" }).click();
+  const drawer = page.locator(".evolve-drawer");
+  await expect(drawer).toBeVisible();
+  await drawer.screenshot({ path: testInfo.outputPath("1611-cancelled-drawer-zh.png") });
+
+  // 未评估（被停止） is the product's explanation; the engine's sentence is
+  // reachable only behind 原始信息, and the failure section is not shown at all.
+  await expect(drawer.locator(".evolve-drawer-note")).toHaveText("未评估（被停止）");
+  await expect(drawer.locator(".evolve-drawer-error.is-not-evaluated h3")).toHaveText("未评估");
+  await expect(drawer.locator(".evolve-drawer-error.is-not-evaluated")).toContainText("还没有参与评估");
+  await expect(drawer.getByRole("heading", { name: "失败原因", exact: true })).toHaveCount(0);
+  await expect(drawer.getByRole("heading", { name: "评估失败", exact: true })).toHaveCount(0);
+  const raw = drawer.locator("details.evolve-drawer-raw");
+  await expect(raw).not.toHaveAttribute("open", "");
+  await expect(raw.locator("summary")).toHaveText("原始信息");
+  await raw.locator("summary").click();
+  await expect(raw.locator("pre")).toHaveText("not evaluated: cancelled by a user stop");
+
+  // A real failure keeps the failure section and its message.
+  await page.locator(".evolve-drawer-close").first().click();
+  await page.locator(".evolve-node-row").filter({ hasText: "Node #3" }).click();
+  await expect(drawer.getByRole("heading", { name: "评估失败", exact: true })).toBeVisible();
+  await expect(drawer).toContainText("Traceback (most recent call last): boom");
+  await page.locator(".evolve-drawer-close").first().click();
+
+  // The English dictionary carries the same state, not the raw sentence.
+  await page.addInitScript(
+    ([key, value]) => localStorage.setItem(key, value),
+    ["sciencediscovery-desktop:locale", "en"] as const,
+  );
+  await page.reload();
+  await openStoppedSearch(page);
+  await page.locator(".evolve-node-row").filter({ hasText: "Node #2" }).click();
+  await expect(drawer.locator(".evolve-drawer-note")).toHaveText("Not evaluated (search stopped)");
+  await expect(drawer.locator(".evolve-drawer-error.is-not-evaluated h3")).toHaveText("Not evaluated");
+  await expect(drawer.getByRole("heading", { name: "Failure", exact: true })).toHaveCount(0);
+  await drawer.screenshot({ path: testInfo.outputPath("1611-cancelled-drawer-en.png") });
 });
 
 test("a long goal reads back in full, and full screen leaves it where it was", async ({ page }) => {
@@ -473,6 +602,12 @@ test("a short window scrolls the fields and keeps the start reachable", async ({
   const start = await dialog.getByRole("button", { name: "开始设计" }).boundingBox();
   expect(start).not.toBeNull();
   expect(start!.y + start!.height).toBeLessThanOrEqual(560);
+
+  // Switching the parameter panel on is a request to edit parameters, so the
+  // panel comes into view instead of opening under the fold.
+  await dialog.getByRole("switch", { name: "自定义演进参数" }).check();
+  await expect(dialog.locator(".evolve-json-budget")).toBeInViewport();
+  await expect(dialog.getByRole("button", { name: /添加参数/ })).toBeInViewport();
 });
 
 test("the create dialog can send a design that does not pause at checkpoints", async ({ page }) => {
@@ -953,3 +1088,80 @@ function posts(mock: Mock): RecordedCall[] {
     (call) => call.method === "POST" && call.path === "/api/sessions/session-1/messages",
   );
 }
+
+test("the custom-parameter panel states the run limits and never rewrites a program field", async ({ page }) => {
+  await installMockApi(page, { sessions: [makeSession()] });
+  // The contract's desktop viewport: the editor, not the reference rules, must
+  // be the thing on the first screen.
+  await page.setViewportSize({ width: 1500, height: 950 });
+  await page.goto("/");
+
+  await openEvolve(page);
+  const dialog = page.getByRole("dialog", { name: "新建程序演进实验" });
+  await dialog.getByLabel("任务描述").fill("让压缩比更高");
+
+  // The reference is folded at rest so it cannot push the editor off the first
+  // screen; the summary still carries the bounds.
+  const budget = dialog.locator(".evolve-json-budget");
+  await expect(budget).toContainText("运行限制参考（不是本面板的设置）");
+  expect(await budget.evaluate((node) => (node as HTMLDetailsElement).open)).toBe(false);
+  await expect(budget.locator("summary")).toContainText("expansions 1–40 次");
+  await expect(budget.locator("summary")).toContainText("maxTokens 上限 600000 tokens");
+  await expect(budget.locator("summary")).toContainText("maxSeconds 固定 7200 秒");
+  // A visible control says the reference opens; a static-looking block hid the
+  // rules it holds.
+  const indicator = () => budget.locator("summary").evaluate((node) => {
+    const style = getComputedStyle(node, "::after");
+    return { content: style.content, width: style.width, transform: style.transform };
+  });
+  const closed = await indicator();
+  expect(closed.content).not.toBe("none");
+  expect(Number.parseFloat(closed.width)).toBeGreaterThan(0);
+
+  await dialog.getByRole("switch", { name: "自定义演进参数" }).check();
+  // The one thing the panel is for is on screen without scrolling.
+  await expect(dialog.getByRole("button", { name: /添加参数/ })).toBeInViewport({ ratio: 1 });
+
+  // Opening it shows each limit, the fixed value, and all three derivations.
+  await budget.locator("summary").click();
+  expect(await budget.evaluate((node) => (node as HTMLDetailsElement).open)).toBe(true);
+  // The chevron turns when the block opens.
+  await expect.poll(async () => (await indicator()).transform).not.toBe(closed.transform);
+  await expect(budget.locator('[data-budget-field="expansions"]')).toContainText("整数 1–40 次");
+  await expect(budget.locator('[data-budget-field="workers"]')).toContainText("expansions ≥ 4 × workers");
+  await expect(budget.locator('[data-budget-field="maxTokens"]')).toContainText("上限 600000 tokens");
+  await expect(budget.locator('[data-budget-field="maxSeconds"]')).toContainText("服务端固定 7200 秒，不可设置");
+  const derivation = budget.locator("[data-budget-derivation]");
+  await expect(derivation).toContainText("最多 37 次");
+  await expect(derivation).toContainText("最多 6 次");
+  await expect(derivation).toContainText("最多 4 次");
+  // zh-CN terminology matches the rest of the surface; internal tool names and
+  // literal translations stay out.
+  await expect(budget).toContainText("检查点 3");
+  await expect(budget).not.toContainText("checkpoint");
+  await expect(budget).not.toContainText("get_evolve_budget");
+  await expect(budget).not.toContainText("create_evolve_run");
+  await expect(budget).not.toContainText("工具边界");
+
+  await dialog.getByLabel("上传 JSON").setInputFiles({
+    name: "params.json",
+    mimeType: "application/json",
+    buffer: Buffer.from('{"expansions":41,"maxSeconds":30}'),
+  });
+  await dialog.getByRole("checkbox", { name: "参与搜索 expansions" }).check();
+
+  // 41 is a legal field of the evolved program even though the run budget would
+  // refuse it: the value is carried as typed, the form still starts, and the
+  // hint describes the field rather than claiming a rewrite.
+  await expect(dialog.getByLabel("expansions", { exact: true })).toHaveValue("41");
+  await expect(dialog.getByLabel("maxSeconds", { exact: true })).toHaveValue("30");
+  // The row's hint is the accessible description of its value control.
+  await expect(dialog.getByLabel("expansions", { exact: true }))
+    .toHaveAttribute("aria-describedby", /-budget$/);
+  await expect(dialog.locator('[data-param-field="expansions"]')).toHaveAttribute("id", /-budget$/);
+  await expect(dialog.locator('[data-param-field="expansions"]')).toContainText("程序字段「expansions」");
+  await expect(dialog.locator('[data-param-field="expansions"]')).toContainText("不会改变本次运行的预算");
+  await expect(dialog.getByRole("button", { name: "开始设计" })).toBeEnabled();
+  await expect(dialog).not.toContainText("实际生效");
+  await expect(dialog).not.toContainText("请先改正");
+});

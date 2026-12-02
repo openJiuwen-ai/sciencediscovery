@@ -17,6 +17,7 @@ const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux",
 import assert from "node:assert/strict";
 
 
+import { isPreambleWithoutAnswer } from "./preamble.js";
 import { AgentLoop, ExternalWaitController, RuntimeBuilder, reduceRunState, type RunEvent, type RuntimeMessage } from "./runtime.js";
 
 interface Input { history: RuntimeMessage[] }
@@ -359,6 +360,47 @@ test("provider input overflow forces one context rebuild and retries the same tu
   assert.deepEqual(result.history.map((message) => message.role), ["summary", "assistant"]);
 });
 
+test("input-overflow and output-limit recovery share one monotone attempt counter", async () => {
+  let calls = 0;
+  const events: RunEvent<never>[] = [];
+  const recoveries: Array<{ attempt: number; reason: string }> = [];
+  const loop = new AgentLoop<RuntimeMessage, Input, never>({
+    maxModelTurns: 1,
+    contextAssembler: {
+      async assemble({ history, recovery }) {
+        if (recovery) recoveries.push({ attempt: recovery.attempt, reason: recovery.reason });
+        return { history: [...history], modelInput: { history: [...history] } };
+      },
+    },
+    modelClient: {
+      isInputTooLargeError(error) { return error instanceof Error && error.message === "context too large"; },
+      async invoke() {
+        calls += 1;
+        if (calls === 1) throw new Error("context too large");
+        if (calls === 2) {
+          return { assistantMessage: { role: "assistant", content: "cut off" }, toolCalls: [], truncated: true };
+        }
+        return { assistantMessage: { role: "assistant", content: "done" }, toolCalls: [] };
+      },
+    },
+    toolDispatcher: { async execute() { throw new Error("not called"); } },
+    eventSink: (event) => events.push(event),
+    outputRecovery: { feedback: () => ({ role: "user", content: "continue" }) },
+  });
+  const result = await loop.run([{ role: "user", content: "large" }], new AbortController().signal, () => undefined);
+
+  assert.equal(calls, 3);
+  assert.deepEqual(recoveries, [
+    { attempt: 1, reason: "model-input-overflow" },
+    { attempt: 2, reason: "output-limit" },
+  ]);
+  assert.deepEqual(
+    events.filter((event) => event.type === "context_recovery").map((event) => ({ attempt: event.attempt, reason: event.reason })),
+    recoveries,
+  );
+  assert.equal(result.history.at(-1)?.content, "done");
+});
+
 test("a second provider input overflow is surfaced without an infinite recovery loop", async () => {
   let calls = 0;
   const loop = new AgentLoop<RuntimeMessage, Input, never>({
@@ -624,4 +666,216 @@ test("a recovery attempt settles even when it fails or is cancelled", async () =
     assert.notEqual(lifecycle[0]!.responseId, lifecycle[2]!.responseId);
     assert.equal(loop.snapshot().phase, cancel ? "cancelled" : "failed");
   }
+});
+
+
+/** The reported failing turn (#1583): two tool calls, then a promise of work. */
+const REPORTED_PREAMBLE = "I'll start by inspecting the workspace to see the uploaded file. "
+  + "The file is there, so the columns can be summed. "
+  + "Let me inspect it programmatically before computing anything.";
+
+
+test("a tool-using turn that stops on a preamble is continued once inside the same turn", async () => {
+  let calls = 0;
+  const events: RunEvent<{ tokens: number }>[] = [];
+  const recoveries: Array<{ attempt: number; reason: string }> = [];
+  const loop = new AgentLoop<RuntimeMessage, Input, { tokens: number }>({
+    accumulateUsage: (previous, next) => ({ tokens: (previous?.tokens ?? 0) + next.tokens }),
+    maxModelTurns: 2,
+    contextAssembler: {
+      async assemble({ history, recovery }) {
+        if (recovery) recoveries.push({ attempt: recovery.attempt, reason: recovery.reason });
+        return { history: [...history], modelInput: { history: [...history] } };
+      },
+    },
+    modelClient: {
+      async invoke() {
+        calls += 1;
+        if (calls === 1) {
+          return {
+            assistantMessage: { role: "assistant", content: "reading" },
+            toolCalls: [{ id: "read", name: "read_file", args: { path: "sales.csv" } }],
+            usage: { tokens: 3 },
+          };
+        }
+        if (calls === 2) {
+          return {
+            assistantMessage: { role: "assistant", content: REPORTED_PREAMBLE },
+            toolCalls: [],
+            usage: { tokens: 5 },
+          };
+        }
+        return {
+          assistantMessage: { role: "assistant", content: "The revenue column totals 1,234,567." },
+          toolCalls: [],
+          usage: { tokens: 7 },
+        };
+      },
+    },
+    toolDispatcher: {
+      async execute() {
+        return { content: "20 rows", isError: false, message: { role: "tool", content: "20 rows" } };
+      },
+    },
+    eventSink: (event) => events.push(event),
+    preambleRecovery: {
+      eligible: ({ turn, usedTool }) => usedTool
+        && isPreambleWithoutAnswer(String(turn.assistantMessage.content)),
+      feedback: () => ({ role: "user", content: "continue with the work, not the plan" }),
+    },
+  });
+  const result = await loop.run([{ role: "user", content: "sum the CSV and write report.md" }], new AbortController().signal, () => undefined);
+
+  assert.equal(calls, 3, "one tool turn, one preamble, one continuation");
+  assert.equal(result.turns, 2, "the continuation stays inside the second turn");
+  assert.deepEqual(result.usage, { tokens: 15 }, "both invocations count toward the run's usage");
+  assert.deepEqual(recoveries, [{ attempt: 1, reason: "preamble" }]);
+  assert.equal(events.filter((event) => event.type === "turn_start").length, 2,
+    "no extra turn_start is emitted for the continuation");
+  assert.equal(events.filter((event) => event.type === "completed")[0]?.preamblePersisted, undefined);
+  assert.equal(result.history.at(-1)?.content, "The revenue column totals 1,234,567.");
+});
+
+test("a preamble continuation cut at the output limit is recovered instead of failing", async () => {
+  let calls = 0;
+  const feedbacks: string[] = [];
+  const events: RunEvent<never>[] = [];
+  const loop = new AgentLoop<RuntimeMessage, Input, never>({
+    maxModelTurns: 2,
+    contextAssembler: { async assemble({ history }) { return { history: [...history], modelInput: { history: [...history] } }; } },
+    modelClient: {
+      async invoke() {
+        calls += 1;
+        if (calls === 1) {
+          return { assistantMessage: { role: "assistant", content: "" }, toolCalls: [{ id: "read", name: "read_file", args: {} }] };
+        }
+        if (calls === 2) {
+          return { assistantMessage: { role: "assistant", content: REPORTED_PREAMBLE }, toolCalls: [] };
+        }
+        if (calls === 3) {
+          return { assistantMessage: { role: "assistant", content: "Here is the first half" }, toolCalls: [], truncated: true };
+        }
+        return { assistantMessage: { role: "assistant", content: "The revenue column totals 1,234,567." }, toolCalls: [] };
+      },
+    },
+    toolDispatcher: { async execute() { return { content: "ok", isError: false, message: { role: "tool", content: "ok" } }; } },
+    eventSink: (event) => events.push(event),
+    outputRecovery: {
+      maxRecoveries: 2,
+      feedback: (_turn, attempt) => { feedbacks.push(`output ${attempt}`); return { role: "user", content: `output ${attempt}` }; },
+    },
+    preambleRecovery: {
+      eligible: ({ turn, usedTool }) => usedTool
+        && isPreambleWithoutAnswer(String(turn.assistantMessage.content)),
+      feedback: () => { feedbacks.push("preamble"); return { role: "user", content: "preamble" }; },
+    },
+  });
+  const result = await loop.run([{ role: "user", content: "sum the CSV" }], new AbortController().signal, () => undefined);
+
+  assert.equal(calls, 4, "the cut-off continuation gets one output-limit recovery");
+  assert.deepEqual(feedbacks, ["preamble", "output 1"], "each feedback keeps its own recovery budget");
+  assert.deepEqual(
+    events.filter((event) => event.type === "context_recovery").map((event) => ({ attempt: event.attempt, reason: event.reason })),
+    [{ attempt: 1, reason: "preamble" }, { attempt: 2, reason: "output-limit" }],
+    "context_recovery attempts stay monotone within the turn",
+  );
+  assert.equal(result.history.at(-1)?.content, "The revenue column totals 1,234,567.");
+  assert.equal(events.filter((event) => event.type === "completed")[0]?.truncated, undefined,
+    "the recovered continuation is a complete answer");
+});
+
+test("a second preamble ends the run and is recorded without chaining", async () => {
+  let calls = 0;
+  const events: RunEvent<never>[] = [];
+  const loop = new AgentLoop<RuntimeMessage, Input, never>({
+    maxModelTurns: 2,
+    contextAssembler: { async assemble({ history }) { return { history: [...history], modelInput: { history: [...history] } }; } },
+    modelClient: {
+      async invoke() {
+        calls += 1;
+        if (calls === 1) {
+          return {
+            assistantMessage: { role: "assistant", content: "" },
+            toolCalls: [{ id: "read", name: "read_file", args: {} }],
+          };
+        }
+        return { assistantMessage: { role: "assistant", content: REPORTED_PREAMBLE }, toolCalls: [] };
+      },
+    },
+    toolDispatcher: { async execute() { return { content: "ok", isError: false, message: { role: "tool", content: "ok" } }; } },
+    eventSink: (event) => events.push(event),
+    preambleRecovery: {
+      eligible: ({ turn, usedTool }) => usedTool
+        && isPreambleWithoutAnswer(String(turn.assistantMessage.content)),
+      feedback: () => ({ role: "user", content: "continue" }),
+    },
+  });
+  const result = await loop.run([{ role: "user", content: "do the task" }], new AbortController().signal, () => undefined);
+
+  assert.equal(calls, 3, "the continuation is attempted exactly once");
+  assert.equal(result.history.at(-1)?.content, REPORTED_PREAMBLE, "the second preamble is kept as the outcome");
+  assert.equal(events.filter((event) => event.type === "completed")[0]?.preamblePersisted, true,
+    "the stalled continuation is recorded on the completed event");
+});
+
+test("a preamble continuation is not re-earned after its invocation uses tools", async () => {
+  let calls = 0;
+  const events: RunEvent<never>[] = [];
+  const loop = new AgentLoop<RuntimeMessage, Input, never>({
+    maxModelTurns: 3,
+    contextAssembler: { async assemble({ history }) { return { history: [...history], modelInput: { history: [...history] } }; } },
+    modelClient: {
+      async invoke() {
+        calls += 1;
+        if (calls === 1) {
+          return { assistantMessage: { role: "assistant", content: "" }, toolCalls: [{ id: "first", name: "read_file", args: {} }] };
+        }
+        if (calls === 2) {
+          return { assistantMessage: { role: "assistant", content: REPORTED_PREAMBLE }, toolCalls: [] };
+        }
+        if (calls === 3) {
+          return { assistantMessage: { role: "assistant", content: "" }, toolCalls: [{ id: "second", name: "read_file", args: {} }] };
+        }
+        return { assistantMessage: { role: "assistant", content: REPORTED_PREAMBLE }, toolCalls: [] };
+      },
+    },
+    toolDispatcher: { async execute() { return { content: "ok", isError: false, message: { role: "tool", content: "ok" } }; } },
+    eventSink: (event) => events.push(event),
+    preambleRecovery: {
+      eligible: ({ turn, usedTool }) => usedTool
+        && isPreambleWithoutAnswer(String(turn.assistantMessage.content)),
+      feedback: () => ({ role: "user", content: "continue" }),
+    },
+  });
+  const result = await loop.run([{ role: "user", content: "do the task" }], new AbortController().signal, () => undefined);
+
+  assert.equal(calls, 4, "the later preamble is terminal; the run has already spent its continuation");
+  assert.equal(result.history.at(-1)?.content, REPORTED_PREAMBLE);
+});
+
+test("a text-only turn with no tool does not trigger the preamble continuation", async () => {
+  let calls = 0;
+  const events: RunEvent<never>[] = [];
+  const loop = new AgentLoop<RuntimeMessage, Input, never>({
+    maxModelTurns: 1,
+    contextAssembler: { async assemble({ history }) { return { history: [...history], modelInput: { history: [...history] } }; } },
+    modelClient: {
+      async invoke() {
+        calls += 1;
+        return { assistantMessage: { role: "assistant", content: REPORTED_PREAMBLE }, toolCalls: [] };
+      },
+    },
+    toolDispatcher: { async execute() { throw new Error("not called"); } },
+    eventSink: (event) => events.push(event),
+    preambleRecovery: {
+      // Even a permissive predicate cannot fire without a tool: the #953
+      // empty-turn recovery path and this one must not overlap.
+      eligible: () => true,
+      feedback: () => ({ role: "user", content: "continue" }),
+    },
+  });
+  await loop.run([{ role: "user", content: "answer" }], new AbortController().signal, () => undefined);
+
+  assert.equal(calls, 1);
+  assert.equal(events.some((event) => event.type === "context_recovery" && event.reason === "preamble"), false);
 });

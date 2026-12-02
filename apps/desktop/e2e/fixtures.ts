@@ -25,7 +25,7 @@
  * answer would let a spec pass while the app was calling an endpoint nobody
  * taught the mock about.
  */
-import type { Page, Route } from "@playwright/test";
+import type { Locator, Page, Route } from "@playwright/test";
 
 export const TOKEN = "e2e-token";
 export const TOKEN_STORAGE_KEY = "sciencediscovery-token";
@@ -112,9 +112,9 @@ export interface MockOptions {
   projects?: ProjectRecord[];
   sessions?: SessionRecord[];
   /** The hits `GET /api/search` holds, already in the shape the route answers.
-   *  The mock matches them the way the service does — a hit whose `label`
-   *  contains the query — so a spec can type a word and watch the list narrow,
-   *  and a query nothing matches answers an empty list. */
+   *  The mock matches them the way the service does — a hit whose `label` or
+   *  `snippet` contains the query — so a spec can type a word and watch the
+   *  list narrow, and a query nothing matches answers an empty list. */
   search?: { hasMore?: boolean; results: JsonRecord[]; total?: number };
   artifacts?: unknown[];
   /** One Session's outputs, for the cases where the panel has to draw more
@@ -202,6 +202,9 @@ export interface MockOptions {
   };
   mcpServers?: JsonRecord[];
   mcpSources?: JsonRecord[];
+  /** Providers the catalog already has, for the add-model form's reuse path
+   *  (same baseUrl/presetId) and the proxy policy that comes with it. */
+  providers?: JsonRecord[];
   timeouts?: Record<string, number>;
   projectSettings?: JsonRecord;
   /** The entries `GET /api/remote-hosts/ssh-config` offers to import. */
@@ -227,7 +230,8 @@ export interface MockOptions {
   /** What `POST /api/mcp/servers/:id/test` answers. The default is a healthy
    *  server; `error` is the provider's own refusal, not an HTTP failure. */
   mcpTest?: "error" | "ok";
-  /** What `POST /api/models/:id/test` answers. */
+  /** What `POST /api/models/:id/test` and the draft probe
+   *  `POST /api/providers/test-connection` answer. */
   modelTest?: { category?: string; latencyMs?: number; message?: string; ok: boolean };
   /** The sandbox network policy behind 设置 › 网络. 开放网络 by default, so a
    *  spec can save something by moving to 无网络 — the only info-tone notice the
@@ -408,7 +412,7 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
       ...(options.projectSettings ?? {}),
     },
     projects: [...(options.projects ?? [DEFAULT_PROJECT])],
-    providers: [],
+    providers: structuredClone(options.providers ?? []),
     queuedRuns: {},
     reviewer: {
       reviews: structuredClone(options.reviewer?.reviews ?? []),
@@ -542,8 +546,9 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
 
       if (path === "/api/providers" && method === "POST") {
         const input = JSON.parse(body ?? "{}") as Record<string, unknown>;
-        // The form saves before testing and again before continuing, so the
-        // server's own idempotence is part of what this mock has to reproduce.
+        // A save reuses the provider that already answers this endpoint, so
+        // the server's own idempotence is part of what this mock reproduces.
+        // 测试连接 no longer reaches this route: it probes the draft.
         const existing = state.providers.find(
           (entry) => entry.baseUrl === input.baseUrl && entry.presetId === input.presetId,
         );
@@ -564,6 +569,18 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
 
       if (path === "/api/providers/preview-models" && method === "POST") {
         return json(route, 200, { models: [] });
+      }
+
+      // The draft probe of the add-model form. Like the server it answers with
+      // the connectivity result and records no provider or model; the spec
+      // asserts that through `mock.calls`.
+      if (path === "/api/providers/test-connection" && method === "POST") {
+        return json(route, 200, options.modelTest ?? {
+          category: "ok",
+          latencyMs: 12,
+          message: "",
+          ok: true,
+        });
       }
 
       const providerModel = /^\/api\/providers\/([^/]+)\/models$/.exec(path);
@@ -832,15 +849,17 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
       }
 
       if (path === "/api/search" && method === "GET") {
-        // The route matches names and titles, never message text. It does answer
-        // hits for an archived Session and for its artifacts — the `archived`
-        // flag exists for a client that marks them — so a fixture proving the
-        // page's own rule seeds one and watches it disappear.
+        // The route matches names, titles and message bodies; a content hit is
+        // still a Session hit and carries the matching line in `snippet`. The
+        // fixture filters on what the row would show, including that snippet.
+        // It does answer hits for an archived Session and for its artifacts —
+        // the `archived` flag exists for a client that marks them — so a
+        // fixture proving the page's own rule seeds one and watches it disappear.
         const term = (url.searchParams.get("q") ?? "").trim().toLowerCase();
         const hits = options.search?.results ?? [];
         const results = term === ""
           ? hits
-          : hits.filter((hit) => String(hit.label ?? "").toLowerCase().includes(term));
+          : hits.filter((hit) => `${String(hit.label ?? "")}\n${String(hit.snippet ?? "")}`.toLowerCase().includes(term));
         const limit = Number(url.searchParams.get("limit") ?? 20);
         const offset = Number(url.searchParams.get("offset") ?? 0);
         return json(route, 200, {
@@ -1555,4 +1574,21 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
     },
     state,
   };
+}
+
+/**
+ * Presses one of the column's row controls, arriving on the row first.
+ *
+ * The column keeps a row's `+` and `⋯` out of sight until the pointer is on the
+ * row or the row holds focus (`opacity: 0` with `pointer-events: none`).
+ * Playwright hit-tests a click point before it moves the mouse, so a bare
+ * `.click()` is answered by whatever lies under the invisible control — a
+ * Session's clock, or the label the 新建项目 `+` belongs to — and retries until
+ * it times out. Pointing at the row is part of the gesture here rather than a
+ * workaround: it is what a reader does before pressing either control, and the
+ * row that reveals a control is the one that contains it.
+ */
+export async function revealAndClick(page: Page, control: Locator): Promise<void> {
+  await page.locator(".side-row, .side-label-row").filter({ has: control }).first().hover();
+  await control.click();
 }

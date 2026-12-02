@@ -1,0 +1,192 @@
+// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+import { createTest } from "../../../test/support/tagged/compat.mjs";
+const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "arch:amd64", "arch:arm64"] });
+import assert from "node:assert/strict";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { resolve } from "node:path";
+import type { AddressInfo } from "node:net";
+import type { TestContext } from "node:test";
+
+import { SYSTEM_SHELL_ENVIRONMENT_REVISION_ID, type PermissionEpoch, type RunnerExecutionCapability } from "@sciencediscovery/schema";
+
+import { EgressGatewayRegistry } from "./egress-gateway.js";
+import type { EnvironmentRuntime, EnvironmentStore } from "./environment-store.js";
+import { executeShell } from "./executor.js";
+import { condaActivationPaths } from "./platform/index.js";
+import { RunnerReadiness, hostShellCapability } from "./readiness.js";
+import { loadRunnerConfig, startRunnerServer } from "./server.js";
+
+function epoch(): PermissionEpoch {
+  return {
+    createdAt: new Date().toISOString(),
+    environmentRevisionId: "rev-python",
+    id: "epoch-test",
+    mounts: [{ mode: "read-write", source: "workspace" }],
+    networkPolicy: "none",
+    reason: "test",
+    secretRefs: [],
+    sessionId: "session-test",
+  };
+}
+
+/** The none provider fails closed even for the "none" network policy, so every run needs a real registry. */
+function gatewaysFor(context: TestContext, dataDir: string): EgressGatewayRegistry {
+  const gateways = new EgressGatewayRegistry(dataDir, () => undefined);
+  context.after(() => gateways.close());
+  return gateways;
+}
+
+async function workspace(context: TestContext): Promise<{ dataDir: string; workspaceRoot: string }> {
+  const dataDir = await mkdtemp(resolve(tmpdir(), "sd-host-shell-"));
+  context.after(() => rm(dataDir, { force: true, recursive: true }));
+  const workspaceRoot = resolve(dataDir, "projects", "project", "sessions", "session", "workspace");
+  await mkdir(workspaceRoot, { recursive: true });
+  return { dataDir, workspaceRoot };
+}
+
+const noneConfig = (dataDir: string) => ({
+  bwrapPath: "unused", dataDir, sandboxProvider: "none" as const,
+  execTimeoutMs: 30_000, maxOutputBytes: 1_000_000, maxWorkspaceBytes: 0,
+});
+
+test("none-provider run_shell runs the host /bin/bash with the managed environment on PATH", async (context) => {
+  const { dataDir, workspaceRoot } = await workspace(context);
+  // A managed conda prefix ships python but no bash. The old none path looked
+  // for m2-bash inside the prefix and refused this exact layout on macOS/Linux.
+  const prefix = resolve(dataDir, "managed-env");
+  await mkdir(resolve(prefix, "bin"), { recursive: true });
+  const python = resolve(prefix, "bin", "python");
+  await writeFile(python, "#!/bin/sh\nprintf 'MANAGED_PYTHON=yes\\n'\n");
+  await chmod(python, 0o755);
+  const store = {
+    capability: { available: true },
+    resolveRuntime: () => ({ interpreterPath: python, prefixPath: prefix, revision: { id: "rev-managed" } }),
+  } as unknown as EnvironmentStore;
+  const result = await executeShell(
+    noneConfig(dataDir),
+    {
+      agentId: "main",
+      code: [
+        "printf 'SHELL_OK\\n'",
+        "printf 'BASH=%s\\n' \"$BASH\"",
+        "python",
+        "mkdir -p sub && printf text > sub/out.txt",
+      ].join("\n"),
+      executionId: "shell-none-posix",
+      permissionEpoch: epoch(),
+      workspaceRoot,
+    },
+    // The server passes the selected runtime to the executor; it is what puts
+    // the managed environment on PATH.
+    undefined, undefined, gatewaysFor(context, dataDir),
+    { interpreterPath: python, prefixPath: prefix, revision: { id: "rev-managed" } } as unknown as EnvironmentRuntime,
+    undefined, store,
+  );
+  assert.equal(result.exitCode, 0, result.stderr);
+  assert.match(result.stdout, /SHELL_OK/);
+  // The host shell, not something inside the managed prefix.
+  assert.match(result.stdout, /^BASH=\/bin\/bash$/m);
+  // The managed interpreter resolves through PATH, exactly as executePython's
+  // direct branch arranges it.
+  assert.match(result.stdout, /MANAGED_PYTHON=yes/);
+  assert.deepEqual(result.environmentVariables.PATH?.split(":").slice(0, condaActivationPaths(prefix).length),
+    condaActivationPaths(prefix));
+  assert.ok(result.createdFiles.includes("sub/out.txt"), result.createdFiles.join(","));
+  assert.equal(result.environmentRevisionId, "rev-managed");
+  assert.equal(result.sandbox, "none");
+  assert.equal(result.kernelMode, "ephemeral");
+});
+
+test("none-provider run_shell needs no managed environment at all", async (context) => {
+  const { dataDir, workspaceRoot } = await workspace(context);
+  const result = await executeShell(
+    noneConfig(dataDir),
+    {
+      agentId: "main",
+      code: "printf 'BASH=%s\\n' \"$BASH\"\nprintf 'NO_ENV_OK\\n'",
+      executionId: "shell-none-no-env",
+      permissionEpoch: epoch(),
+      workspaceRoot,
+    },
+    undefined, undefined, gatewaysFor(context, dataDir),
+  );
+  assert.equal(result.exitCode, 0, result.stderr);
+  assert.match(result.stdout, /^BASH=\/bin\/bash$/m);
+  assert.match(result.stdout, /NO_ENV_OK/);
+  // No managed runtime is selected, so provenance names the same system shell
+  // the sandboxed POSIX paths report.
+  assert.equal(result.environmentRevisionId, SYSTEM_SHELL_ENVIRONMENT_REVISION_ID);
+});
+
+test("none-provider run_shell keeps the sandboxed shell's errexit and pipefail contract", async (context) => {
+  const { dataDir, workspaceRoot } = await workspace(context);
+  const result = await executeShell(
+    noneConfig(dataDir),
+    {
+      agentId: "main",
+      code: "printf x | false\nprintf 'SHOULD_NOT_RUN\\n'\nexit 0",
+      executionId: "shell-none-contract",
+      permissionEpoch: epoch(),
+      workspaceRoot,
+    },
+    undefined, undefined, gatewaysFor(context, dataDir),
+  );
+  // `-euo pipefail` must stop the script at the failing pipeline; without it
+  // the trailing `exit 0` would swallow the failure and report success.
+  assert.notEqual(result.exitCode, 0);
+  assert.doesNotMatch(result.stdout, /SHOULD_NOT_RUN/);
+});
+
+test("none-provider readiness reports the host shell it will actually run", async () => {
+  const capability = await new RunnerReadiness("none", "unused", hostShellCapability).get();
+  assert.equal(capability.ready, true);
+  assert.equal(capability.reason, "ready");
+  assert.deepEqual(capability.readyFor, { python: true, shell: true });
+  assert.equal(capability.shell?.name, "bash");
+  assert.equal(capability.shell?.available, true);
+  assert.equal(capability.platform, process.platform === "darwin" ? "macos" : "linux");
+});
+
+test("a host shell that is not executable is reported as shell-unavailable, not ready", async () => {
+  const missing = await hostShellCapability("/nonexistent/definitely-not-bash");
+  assert.equal(missing.available, false);
+  assert.match(missing.unavailableReason ?? "", /unavailable or not executable/);
+  // The Python channel stays ready; only the Shell route is refused.
+  const capability = await new RunnerReadiness("none", "unused",
+    () => hostShellCapability("/nonexistent/definitely-not-bash")).get();
+  assert.equal(capability.ready, true);
+  assert.equal(capability.reason, "shell-unavailable");
+  assert.deepEqual(capability.readyFor, { python: true, shell: false });
+  assert.match(capability.detail ?? "", /definitely-not-bash/);
+});
+
+test("a none-provider Runner advertises the host Shell it will run", async (context) => {
+  const { dataDir } = await workspace(context);
+  const server = await startRunnerServer({ ...loadRunnerConfig(), ...noneConfig(dataDir),
+    authToken: "test-token", host: "127.0.0.1", port: 0, scientificEnvsEnabled: false, npuBrokerEnabled: false });
+  context.after(() => new Promise<void>((done, reject) => server.close(error => error ? reject(error) : done())));
+  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const capability = await fetch(`${origin}/execution-capability`, {
+    headers: { authorization: "Bearer test-token" },
+  }).then(response => response.json()) as RunnerExecutionCapability;
+  assert.equal(capability.sandbox, "none");
+  // Before this probe the none provider reported no Shell field at all on
+  // POSIX, so `check_runner` could not tell whether Shell routes worked.
+  assert.equal(capability.shell?.name, "bash");
+  assert.equal(capability.shell?.available, true);
+  assert.deepEqual(capability.readyFor, { python: true, shell: true });
+});

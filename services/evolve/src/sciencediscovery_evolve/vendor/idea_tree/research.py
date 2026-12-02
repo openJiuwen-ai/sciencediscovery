@@ -13,9 +13,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from ...logging_config import get_logger
 from . import prompts
 from .research_tree import ResearchTree
 from .templates import snapshot
+
+log = get_logger('idea_research')
 
 
 def now() -> str:
@@ -144,18 +147,20 @@ class ResearchStore:
                 raise ValueError("Invalid research scope")
         return self.root / project / session / f"{research}.json"
 
-    def save(self, state: dict) -> None:
-        path = self.path(state['projectId'], state['sessionId'], state['id'])
+    def summary_path(self, project: str, session: str, research: str) -> Path:
+        """The list projection's companion file, beside the full document.
+
+        It lives in a subdirectory so the full-document scans (`list`, restart
+        reconciliation) never mistake it for a research.
+        """
+        return self.path(project, session, research).parent / '.summaries' / f'{research}.json'
+
+    def _write(self, path: Path, value: dict) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        # One durable checkpoint, one revision. A live frame names the revision its
-        # changes were computed from, so the counter has to move with every save
-        # rather than with the tree shape: token counts and activities change too.
-        state['revision'] = int(state.get('revision', 0)) + 1
-        state['updatedAt'] = now()
         with tempfile.NamedTemporaryFile(mode='w', dir=path.parent, delete=False, encoding='utf-8') as out:
             temporary = out.name
             try:
-                json.dump(state, out, ensure_ascii=False, allow_nan=False)
+                json.dump(value, out, ensure_ascii=False, allow_nan=False)
                 out.flush()
                 os.fsync(out.fileno())
             except BaseException:
@@ -166,6 +171,54 @@ class ResearchStore:
         finally:
             if os.path.exists(temporary):
                 os.unlink(temporary)
+
+    def write_summary(self, state: dict) -> None:
+        document = self.path(state['projectId'], state['sessionId'], state['id']).stat()
+        summary = {key: value for key, value in state.items() if key not in ('nodes', 'materials', 'revision')}
+        # The marker ties the projection to the document it was built from. Size and
+        # nanosecond mtime catch a truncated or replaced document without reading it;
+        # this is not a cryptographic digest, so a same-size rewrite with a preserved
+        # timestamp remains a documented residual limit.
+        summary['_document'] = {'size': document.st_size, 'mtimeNs': document.st_mtime_ns}
+        self._write(self.summary_path(state['projectId'], state['sessionId'], state['id']), summary)
+
+    def read_summary(self, project: str, session: str, research: str) -> dict | None:
+        """The projection, only when it is an object whose marker still matches."""
+        full, companion = self.path(project, session, research), self.summary_path(project, session, research)
+        try:
+            document = full.stat()
+            summary = json.loads(companion.read_text(encoding='utf-8'))
+            # Any valid JSON is not necessarily a projection: a truncated or
+            # hand-edited file can be `[]`, `null`, a string or a number. Treat
+            # that as stale/corrupt so `list` falls back to the document.
+            if not isinstance(summary, dict):
+                return None
+            marker = summary.pop('_document', None)
+            if not isinstance(marker, dict) or marker.get('size') != document.st_size or marker.get('mtimeNs') != document.st_mtime_ns:
+                return None
+            return summary
+        except (OSError, ValueError, TypeError, AttributeError):
+            return None
+
+    def summary_is_current(self, project: str, session: str, research: str) -> bool:
+        return self.read_summary(project, session, research) is not None
+
+    def save(self, state: dict) -> None:
+        path = self.path(state['projectId'], state['sessionId'], state['id'])
+        # One durable checkpoint, one revision. A live frame names the revision its
+        # changes were computed from, so the counter has to move with every save
+        # rather than with the tree shape: token counts and activities change too.
+        state['revision'] = int(state.get('revision', 0)) + 1
+        state['updatedAt'] = now()
+        # `list` is polled every few seconds while a research is live. Persist its
+        # projection beside the document so that read never parses or rebuilds the
+        # full tree; an explicit `get` still reads the document and builds the graph.
+        self._write(path, state)
+        try:
+            self.write_summary(state)
+        except Exception as error:  # noqa: BLE001 - the projection is a cache, the document is already durable
+            log.warning('could not write research summary %s/%s/%s: %s',
+                        state['projectId'], state['sessionId'], state['id'], error)
 
         # Publish only after the checkpoint is durable. Each subscriber needs the
         # latest state, not a backlog of full trees while its network is slow.
@@ -180,8 +233,40 @@ class ResearchStore:
         return json.loads(self.path(project, session, research).read_text(encoding='utf-8'))
 
     def list(self, project: str, session: str) -> list[dict]:
+        """The session's researches as their saved projections.
+
+        The projection excludes `nodes`, `materials` and the tree `revision`; a
+        document written before this companion file existed falls back to one full
+        read and is projected in memory, never rewritten by a read.
+        """
         directory = self.path(project, session, 'unused').parent
-        return sorted((json.loads(p.read_text(encoding='utf-8')) for p in directory.glob('*.json')), key=lambda s: s['createdAt'], reverse=True)
+        records = []
+        for path in directory.glob('*.json'):
+            state = self.read_summary(project, session, path.stem)
+            if state is None:
+                state = json.loads(path.read_text(encoding='utf-8'))
+                state = {key: value for key, value in state.items() if key not in ('nodes', 'materials', 'revision')}
+            records.append(state)
+        return sorted(records, key=lambda s: s['createdAt'], reverse=True)
+
+    def revisions(self, project: str, session: str) -> list[dict]:
+        """A stat-only fingerprint of this Session's research files.
+
+        The export preview needs to know that research changed without building
+        every tree: a `list`/`get` answer is the package payload, and measuring a
+        preview with it made the preview cost as much as the export. Each save
+        replaces the JSON file, so size plus both timestamps move with every
+        durable checkpoint while this read parses nothing.
+        """
+        directory = self.path(project, session, 'unused').parent
+        items = []
+        for path in sorted(directory.glob('*.json')):
+            try:
+                info = path.stat()
+            except OSError:
+                continue
+            items.append(dict(id=path.stem, size=info.st_size, mtimeNs=str(info.st_mtime_ns), ctimeNs=str(info.st_ctime_ns)))
+        return items
 
 
 def node(identifier: str, parent: str | None, hypothesis: str, kind: str, depth: int) -> dict:
@@ -258,8 +343,14 @@ class IdeaTreeEngine:
     # Longest single backoff wait. A provider may ask for more, but the wait
     # must stay bounded and pause/cancel must stay responsive.
     MAX_RETRY_AFTER_SECONDS = 60.0
+    # How often a queued pause/end is re-checked while a model call is in flight.
+    # A stop therefore settles within about this long instead of after the whole
+    # response; clients report it as the wait bound (#1625). This is the single
+    # source of truth: `IDEA_RESEARCH_STOP_POLL_MS` in packages/schema is only the
+    # fallback for an older server and must be changed with this number.
+    STOP_POLL_SECONDS = 0.25
     # Poll interval while waiting out a retry, so a pause/end lands promptly.
-    RETRY_POLL_SECONDS = 0.25
+    RETRY_POLL_SECONDS = STOP_POLL_SECONDS
 
     def __init__(self, state: dict, store: ResearchStore, endpoint: dict, call=None):
         self.state, self.store, self.endpoint = state, store, endpoint
@@ -347,6 +438,28 @@ class IdeaTreeEngine:
             except (urllib.error.URLError, TimeoutError):
                 raise
 
+    async def await_model_call(self, call):
+        """Wait for one model call, but not past a queued pause/end.
+
+        `transport` is a blocking `urllib` request run in a worker thread, so the
+        thread itself cannot be interrupted. Cancelling the await abandons the
+        response instead: the request has already been sent, so it may still be
+        billed and its usage may be unreported, but its result is dropped rather
+        than written into a research the user has already settled (#1625). A
+        stop during the transport's retry backoff is raised from the worker
+        thread by `wait_for_retry`, and lands here the same way.
+        """
+        task = asyncio.ensure_future(call)
+        try:
+            while True:
+                self.check_stop()
+                done, _ = await asyncio.wait({task}, timeout=self.STOP_POLL_SECONDS)
+                if task in done:
+                    return task.result()
+        finally:
+            if not task.done():
+                task.cancel()
+
     async def ask(self, role: str, payload: dict, check=None) -> dict:
         activity = dict(role=role, nodeId=self.state.get('currentNodeId'),
                         round=self.state['round'] + (1 if role == 'ideate' else 0), status='running', startedAt=now(), finishedAt=None, error=None)
@@ -384,10 +497,9 @@ class IdeaTreeEngine:
             usage = None
             received = False
             try:
-                if self.call_override:
-                    raw, usage = await self.call_override(role, payload)
-                else:
-                    raw, usage = await asyncio.to_thread(self.transport, system, payload)
+                call = (self.call_override(role, payload) if self.call_override
+                        else asyncio.to_thread(self.transport, system, payload))
+                raw, usage = await self.await_model_call(call)
                 received = True
             finally:
                 async with self.usage_lock:
@@ -674,6 +786,11 @@ class IdeaTreeEngine:
 
     async def run(self):
         s = self.state
+        # A run that finds nothing to do (round budget already spent and no pending
+        # batch) performs no stage, so the only reason it can report is the one it came
+        # in with. Capture it before the run clears the field: `start()` keeps that
+        # reason on purpose, and this is the last point that can read it (#1617).
+        previous_reason = s.get('reason')
         s.update(status='running', reason=None)
         self.save()
         try:
@@ -791,7 +908,15 @@ class IdeaTreeEngine:
                     self.save()
                 s['batch'] = []
                 self.save()
-            s.update(status='completed', phase='complete', reason=s['reason'] or 'Exploration round limit reached')
+            if any(n['kind'] == 'candidate' for n in s['nodes']):
+                s.update(status='completed', phase='complete', reason=s['reason'] or 'Exploration round limit reached')
+            else:
+                # A tree with no candidate is not a success (#1617). This branch is how
+                # a resume of an already-spent round budget used to report `completed`
+                # without running a stage or producing a hypothesis: keep the failure
+                # the research came in with instead of inventing a completion.
+                s.update(status='interrupted',
+                         reason=s['reason'] or previous_reason or 'No candidate was produced; start a new research')
         except Interrupted:
             s.update(status='ended' if self.stop_action == 'end' else 'paused', reason='Ended by user' if self.stop_action == 'end' else 'Paused by user')
         except BudgetReached as error:
@@ -817,7 +942,11 @@ class IdeaTreeEngine:
                 s.update(status='budget_exhausted', reason=f'{error}. {spent}')
         except Exception as error:
             if self.stop_action:
-                s.update(status='ended' if self.stop_action == 'end' else 'paused', reason='Stopped by user')
+                # The queued stop is the user's verdict even when the abandoned
+                # call surfaced its own error. Keep the same wording as the
+                # settled branches so `end` never reads as a generic stop (#1625).
+                s.update(status='ended' if self.stop_action == 'end' else 'paused',
+                         reason='Ended by user' if self.stop_action == 'end' else 'Paused by user')
             else:
                 s.update(status='interrupted', reason=str(error))
         finally:

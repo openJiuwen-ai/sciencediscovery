@@ -18,6 +18,11 @@ import { createServer } from "node:net";
 import { createRequire } from "node:module";
 import { mkdir, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
+// These browser assertions drive the web UI. The API's default static
+// directory is now apps/desktop/dist, so point this owned stack at the web
+// build; remove this together with apps/web and these journeys.
+process.env.SCIENCE_AGENT_WEB_DIR ??= "apps/web/dist";
+
 const directory = resolve(".tmp", `idea-template-stack-${randomUUID()}`); await mkdir(directory, { recursive: true });
 const token = `owned-${randomUUID()}`, steps = [], requests = [];
 let outcome = "BLOCKED", sha, origin, product, project, session, baseline, browser, context, logs = "";

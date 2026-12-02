@@ -15,10 +15,51 @@ const explicitPaths = args.filter((value, index) => value && !optionValueIndexes
 // Explicit paths are treated as additions for direct policy checks.
 let changed = explicitPaths.map(path => ({ status: "A", path: path.replaceAll("\\", "/") }));
 const hasBase = base && !/^0+$/u.test(base);
+const isSha = value => typeof value === "string" && /^[0-9a-f]{40}$/iu.test(value) && !/^0+$/u.test(value);
+
+/**
+ * The base a pull request's own changes are measured against (#1343).
+ *
+ * A `pull_request` run checks out the merge commit `github.sha`, which GitHub
+ * built from `main` at merge time and the pull request head, while the event's
+ * `base.sha` is the merge base recorded when the pull request was opened.
+ * Diffing the recorded base therefore attributes every commit `main` gained in
+ * between to the pull request: on #1297 seven files `main` had added were
+ * reported as `added source has no test mapping` and L1 failed on a rule the
+ * pull request never broke. `git merge-base <recorded base> <merge commit>` is
+ * the recorded base itself, so it is no substitute; the merge commit's own
+ * first parent is.
+ *
+ * That only means anything if the checkout is that merge, so the topology is
+ * checked first. A checkout of the pull request head itself is the one other
+ * shape a `pull_request` run legitimately has, and there the recorded base is
+ * the right one. Anything else is refused by name rather than guessed at.
+ */
+function pullRequestBase(prHead, recordedBase, head) {
+  const parents = spawnSync("git", ["rev-list", "--parents", "-n", "1", head], { cwd: root, encoding: "utf8" });
+  if (parents.status !== 0) {
+    throw new Error(`Unable to read the parents of ${head}: ${parents.stderr || parents.error || parents.status}`);
+  }
+  const fields = parents.stdout.trim().split(/\s+/u);
+  if (fields[0] === prHead) {
+    console.log(`Checking the pull request head ${prHead} from the recorded base ${recordedBase}`);
+    return recordedBase;
+  }
+  if (fields.length === 3 && fields[2] === prHead) {
+    console.log(`Checking pull request ${prHead} from its merge commit's first parent ${fields[1]}`);
+    return fields[1];
+  }
+  throw new Error(
+    `Changed-path range check failed: ${head} is neither the merge commit of the pull request head ${prHead} nor that head itself, `
+    + "so the range this policy compares cannot be trusted",
+  );
+}
 if (!changed.length && head && (hasBase || process.env.CI_FORK_UPSTREAM)) {
   let comparisonBase = base;
   const forkUpstream = process.env.CI_FORK_UPSTREAM;
-  if (forkUpstream) {
+  if (isSha(process.env.CI_PR_HEAD_SHA)) {
+    comparisonBase = pullRequestBase(process.env.CI_PR_HEAD_SHA, base, head);
+  } else if (forkUpstream) {
     // A rebased fork push includes commits already accepted upstream. Check
     // the fork's full contribution using its common ancestor with upstream.
     const fetch = spawnSync("git", ["fetch", "--no-tags", "--no-recurse-submodules", forkUpstream, "refs/heads/main"], {

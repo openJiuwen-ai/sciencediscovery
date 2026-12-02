@@ -29,8 +29,10 @@ import type {
   CasObjectRef,
   ConnectorManifest,
   ExecutionRun,
+  ScientificArtifact,
   ScientificArtifactVersion,
   WorkspaceFile,
+  WorkspaceFileOrigin,
   WorkspaceFileProvenance,
 } from "@sciencediscovery/schema";
 
@@ -88,10 +90,14 @@ export function listWorkspaceFiles(
   store: SessionStore,
   sessionId: string,
   complete = false,
-  options: { onMutation?: () => void } = {},
+  options: { fresh?: boolean; onMutation?: () => void } = {},
 ): Promise<WorkspaceFile[]> {
   // Complete export scans must never reuse a bounded UI listing.
   if (complete) return readWorkspaceFiles(store, sessionId, true, options);
+  // A caller that has to see a write made this instant (the terminal listing of
+  // a run that was just stopped) takes a bounded scan of its own rather than
+  // joining one that may predate the write.
+  if (options.fresh) return readWorkspaceFiles(store, sessionId, false, options);
   let bySession = inflightWorkspaceListings.get(store);
   if (!bySession) {
     bySession = new Map();
@@ -132,6 +138,105 @@ async function readWorkspaceFiles(
       ...(summary ? { provenance: summary } : {}),
     };
   });
+}
+
+/**
+ * Workspace origins that are imports, not run output. A run can later modify an
+ * imported file, but its newest revision then carries that run's id and the
+ * file is run output again; as long as the import is the newest revision the
+ * run did not write it.
+ */
+const IMPORTED_WORKSPACE_ORIGINS: ReadonlySet<WorkspaceFileOrigin> = new Set([
+  "mcp-download",
+  "remote-compute",
+  "upload",
+]);
+
+/**
+ * Turn one existing workspace file into a Project Artifact on the reader's
+ * behalf.
+ *
+ * The model declares artifacts through `declare_artifact`; a run that is
+ * stopped or fails before that call leaves its files in the workspace with no
+ * Artifact version, and `artifact-outputs` only lists versions that carry a
+ * `turnId`. Publishing therefore goes through `declareWorkspaceArtifact`,
+ * which re-attaches the recorded derivation and makes the version visible in
+ * 产物. The explicit user action is what keeps intermediate files the model
+ * never meant to publish out of the artifact set.
+ *
+ * Attribution rule: `turnId` is the run recorded as the newest revision's
+ * producer (`WorkspaceFileRevision.runId` / `executionRunId`) when that id is a
+ * Session run, so a file written by an earlier run is not published under the
+ * run whose cancellation notice happens to list it. When the newest revision
+ * does not name a Session run — a file no execution recorded (an aborted
+ * write), or a producer that is not a Session run such as a paper-analysis job
+ * id or a `system` transfer — the caller's `runId` is the fallback, because the
+ * reader is publishing from that turn's notice and the file needs a turn to be
+ * listed. Imported files (uploads, MCP downloads, remote computes) are already
+ * registered when they arrive and are never stamped with a run that did not
+ * write them.
+ *
+ * The file's current stat is reconciled before the producer is chosen: bytes
+ * that changed after the newest revision would otherwise be published under
+ * the run that wrote the previous bytes.
+ */
+export async function publishWorkspaceArtifact(
+  store: SessionStore,
+  recorder: ProvenanceRecorder,
+  input: { path: string; runId: string; sessionId: string },
+): Promise<{ artifact: ScientificArtifact; version: ScientificArtifactVersion }> {
+  const run = await store.getSessionRun(input.sessionId, input.runId);
+  if (!run) throw new SessionStoreHttpError("Run not found in this Session", 404);
+  const workspaceRoot = store.workspacePath(input.sessionId);
+  let path: string;
+  try {
+    path = normalizeWorkspaceRelativePath(workspaceRoot, input.path);
+  } catch {
+    // `assertWorkspacePath` refuses escapes and empty paths; both are the
+    // caller's own input, not a fault here, so the route answers 400.
+    throw new SessionStoreHttpError("The path must name a file inside the Session workspace", 400);
+  }
+  if (!path) throw new SessionStoreHttpError("A workspace file path is required", 400);
+  // Directories, symlinks (checked segment by segment) and missing files are
+  // not publishable: the CAS needs real bytes behind the path.
+  const metadata = await workspaceFileMetadata(workspaceRoot, path);
+  if (!metadata) throw new SessionStoreHttpError("Workspace file not found", 404);
+  // Reconcile the stat the route just read before choosing the producer, the
+  // same way `workspaceFileProvenance` does. A file changed after its newest
+  // revision becomes a new `unknown` revision, so the previous run is not
+  // credited with bytes it never wrote.
+  await store.reconcileWorkspaceFiles(input.sessionId, [{
+    modifiedAt: metadata.mtime.toISOString(),
+    path,
+    size: metadata.size,
+  }], store.snapshotWorkspaceFileRevisions(input.sessionId), { scanComplete: false });
+  const revision = store.getWorkspaceFileProvenance(input.sessionId, path)?.currentRevision;
+  const recordedRunId = revision?.runId ?? revision?.executionRunId;
+  const recordedRun = recordedRunId === undefined
+    ? undefined
+    : await store.getSessionRun(input.sessionId, recordedRunId);
+  if (!recordedRun && revision !== undefined && IMPORTED_WORKSPACE_ORIGINS.has(revision.origin)) {
+    throw new SessionStoreHttpError(
+      "This file was imported rather than written by a run; it is already registered as an imported Artifact",
+      409,
+      "WORKSPACE_FILE_NOT_RUN_OUTPUT",
+    );
+  }
+  const turnId = recordedRun?.id ?? run.id;
+  const { artifact, version } = await recorder.declareWorkspaceArtifact({
+    name: path,
+    path,
+    // The reader pressed "publish as artifact" on this run's notice. The
+    // version stays `llm_declared` (the reviewer-candidate audit reads that
+    // origin), but its originMeta records the reader and the run they acted
+    // from, so it is not mistaken for a model declaration.
+    publishedByRunId: run.id,
+    sessionId: input.sessionId,
+    sourcePath: path,
+    turnId,
+    workspaceRoot,
+  });
+  return { artifact, version };
 }
 
 export async function workspaceFileProvenance(

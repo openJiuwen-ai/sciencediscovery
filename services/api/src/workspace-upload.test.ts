@@ -15,7 +15,7 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
-import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import type { IncomingMessage } from "node:http";
 import { resolve } from "node:path";
 import { Readable } from "node:stream";
@@ -203,6 +203,27 @@ test("writeWorkspaceUpload enforces file and workspace quotas", async (context) 
   );
   assert.equal(await measureWorkspaceBytes(workspace), 1_000);
   assert.equal((await readFile(resolve(workspace, "a.bin"))).length, 1_000);
+});
+
+test("writeWorkspaceUpload checks the allocated Artifact path before writing", async (context) => {
+  const workspace = await tempWorkspace(context, "artifact-preflight");
+  await writeFile(resolve(workspace, "report.md"), "original\n");
+  await assert.rejects(
+    writeWorkspaceUpload({
+      assertArtifactPath: (path) => {
+        if (path === "REPORT.md") throw Object.assign(new Error("ARTIFACT_NAME_COLLISION"), { code: "ARTIFACT_NAME_COLLISION" });
+      },
+      bytes: Buffer.from("replacement\n"),
+      conflict: "overwrite",
+      filename: "REPORT.md",
+      limits,
+      workspaceRoot: workspace,
+    }),
+    /ARTIFACT_NAME_COLLISION/,
+  );
+  assert.equal(await readFile(resolve(workspace, "report.md"), "utf8"), "original\n");
+  assert.deepEqual((await readdir(workspace)).sort(), ["report.md"],
+    "the refused variant must not create or overwrite a second directory entry");
 });
 
 function multipartUpload(

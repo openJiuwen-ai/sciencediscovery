@@ -64,6 +64,7 @@ import {
   listRuns,
   listSessions,
   listWorkspaceFiles,
+  publishWorkspaceArtifact as publishWorkspaceArtifactRequest,
   readArtifactVersion,
   readWorkspaceFile,
   restoreSession as restoreSessionRequest,
@@ -291,6 +292,10 @@ export interface WorkspaceActions {
   /** `projectId` is the Project the row came from: naming it lets the app file
    *  later writes under it before the Session read comes back. */
   openSession: (sessionId: string, projectId?: string) => Promise<void>;
+  /** Publish one workspace file a stopped run's notice listed as an Artifact.
+   *  `runId` is that notice's run; the service records the version under the
+   *  file's recorded producer when it names a Session run. */
+  publishWorkspaceArtifact: (path: string, runId: string) => Promise<void>;
   renameProject: (project: Project, name: string) => Promise<void>;
   renameSession: (session: Session, title: string) => Promise<void>;
   /** Re-read the model catalog after the wizard or settings changed it. */
@@ -1044,9 +1049,10 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
 
   /** Ask the route for a query, once it settles.
    *
-   *  The route matches names and titles; the field's copy says so. Each request
-   *  takes a ticket so an answer for an older query cannot paint over a newer
-   *  one, and the timer is cleared on every keystroke. */
+   *  The route matches names, titles and — for a non-empty query — message
+   *  bodies; the field's copy says so. Each request takes a ticket so an answer
+   *  for an older query cannot paint over a newer one, and the timer is cleared
+   *  on every keystroke. */
   const search = useCallback((query: string) => {
     setSearchQuery(query);
     setSearchError(undefined);
@@ -1209,6 +1215,26 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       reloadOpenFiles(target, changedFiles(previous, files.value));
     },
     [client, publishArtifacts, reloadOpenFiles],
+  );
+
+  /**
+   * Publish one workspace file a stopped run's notice listed.
+   *
+   * A cancelled or failed run never reaches the model's `declare_artifact`
+   * call, so the reader chooses a file here. `runId` is the notice's run; the
+   * service resolves the version's `turnId` from the file's newest recorded
+   * producer (the notice's run is only the fallback), and `artifact-outputs`
+   * lists the result. Re-reading the panel afterwards is what makes the new
+   * version appear without waiting for anything else.
+   */
+  const publishWorkspaceArtifact = useCallback(
+    async (path: string, runId: string) => {
+      const target = sessionRef.current;
+      if (!target) return;
+      await publishWorkspaceArtifactRequest(client, target, { path, runId });
+      await refreshPanel(target);
+    },
+    [client, refreshPanel],
   );
 
   /**
@@ -3080,6 +3106,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       openArtifact,
       openFile,
       openSession,
+      publishWorkspaceArtifact,
       renameProject: async (project, name) => {
         try {
           const updated = await renameProjectRequest(client, project.id, name);
@@ -3149,6 +3176,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       openArtifact,
       openFile,
       openSession,
+      publishWorkspaceArtifact,
       refreshCatalog,
       refreshConfiguration,
       refreshSessionLists,
