@@ -33,6 +33,10 @@ interface Props {
   kind: SearchKindFilter;
   onClose: () => void;
   onKind: (kind: SearchKindFilter) => void;
+  /** Ask for the next page; only drawn when the route reported more. */
+  onMore: () => void;
+  /** The next page is on its way. */
+  moreBusy: boolean;
   onPick: (result: WorkbenchSearchResult) => void;
   onQuery: (query: string) => void;
   onRetry: () => void;
@@ -54,6 +58,8 @@ export function SearchDialog({
   kind,
   onClose,
   onKind,
+  onMore,
+  moreBusy,
   onPick,
   onQuery,
   onRetry,
@@ -177,6 +183,23 @@ export function SearchDialog({
               </div>
             ))
           )}
+          {results !== undefined && results.hasMore ? (
+            <div className="search-panel-more">
+              {/* The route counts past the page it sent; say so rather than
+                  letting the list look complete at the first 20 hits. */}
+              <span className="search-panel-more-count">
+                {TEXT.sidebar.searchShown(results.results.length, results.total)}
+              </span>
+              <button
+                className="search-panel-more-button"
+                disabled={moreBusy}
+                onClick={onMore}
+                type="button"
+              >
+                {TEXT.sidebar.searchMore}
+              </button>
+            </div>
+          ) : null}
         </div>
 
         <div className="search-panel-foot" role="group" aria-label={TEXT.sidebar.searchKinds}>

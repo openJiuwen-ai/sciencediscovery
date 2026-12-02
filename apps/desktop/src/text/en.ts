@@ -365,6 +365,8 @@ export const EN: Text = {
     searchArtifacts: "Artifacts",
     searchEmpty: (query: string) => `Nothing matches "${query}". Search matches names, titles and messages inside a session.`,
     searchFailed: "Search failed. Try again.",
+    searchShown: (shown: number, total: number) => `Showing ${shown} of ${total}`,
+    searchMore: "Load more",
     collapseSidebar: "Collapse sidebar",
     expandSidebar: "Show sidebar",
     renameHint: "Double-click to rename",
