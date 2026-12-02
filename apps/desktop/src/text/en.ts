@@ -646,6 +646,9 @@ export const EN: Text = {
     readOnly: "This session is read-only and cannot be written to.",
     unlimited: "unlimited",
     busy: "Uploading…",
+    /** A second batch is refused while the first is on the wire; "Uploading…"
+     *  alone would have read as a status, not as an answer to the gesture. */
+    busyRefusal: "An attachment is still uploading. Add more when the current upload finishes.",
     tooLarge: (name: string, limit: string) => `${name} exceeds ${limit} and was not uploaded.`,
     tooMany: (max: number) => `A message holds at most ${max} attachments.`,
     failed: (name: string, reason: string) => `${name}: ${reason}`,

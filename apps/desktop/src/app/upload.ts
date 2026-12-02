@@ -17,7 +17,8 @@
  * the components so they can be tested: this repository's test environment has
  * no DOM, so anything that reads a `DataTransfer` or a rendered node is out of
  * reach. What is left here is what the upload actually depends on — which files
- * are small enough, and whether a drag is carrying files at all.
+ * are small enough, whether a drag is carrying files at all, and why a batch
+ * cannot start.
  */
 
 /** What the app assumes when `GET /api/health` cannot be read — the route's own
@@ -25,6 +26,8 @@
  *  server refuses comes back as a per-file error the user can read, while
  *  refusing locally on a guess the server would have accepted is a dead end
  *  with no way around it. */
+import { TEXT } from "../text.js";
+import type { SessionReadOnly } from "./session-read-only.js";
 import { sizeInUnit } from "./size-units.js";
 
 export const DEFAULT_MAX_FILE_BYTES = 1_073_741_824;
@@ -71,17 +74,67 @@ export function splitBySize<T extends { name: string; size: number }>(
  * Why a batch of files cannot be taken right now.
  *
  * The three ways into the tray — the plus, a drop and a paste — end at the same
- * upload, so they also share its refusals. `blocked` is the Session saying it
- * takes no writes (archived or a read-only evidence import); `busy` is another
- * batch still on the wire. Neither may fail silently: a gesture the app answers
- * with nothing is the one outcome the reader cannot diagnose.
+ * upload, so they also share its refusals. `archived` and `readOnly` are the
+ * two Session states that take no writes, kept apart because their remedies
+ * differ: restore an archived Session, but copy an imported evidence Session.
+ * `busy` is another batch still on the wire. Neither may fail silently: a
+ * gesture the app answers with nothing is the one outcome the reader cannot
+ * diagnose.
  */
-export type UploadRefusal = "blocked" | "busy";
+export type UploadRefusal = "archived" | "busy" | "readOnly";
 
-export function uploadRefusal(canUpload: boolean, uploading: boolean): UploadRefusal | undefined {
-  if (!canUpload) return "blocked";
+export function uploadRefusal(
+  canUpload: boolean,
+  readOnly: SessionReadOnly | undefined,
+  uploading: boolean,
+): UploadRefusal | undefined {
+  if (!canUpload) return readOnly === "archived" ? "archived" : "readOnly";
   if (uploading) return "busy";
   return undefined;
+}
+
+/** What `startUpload` needs from the shell: the gate, the reason it is closed,
+ *  the batch sender, where a landed file is shown, and the way the app speaks
+ *  to the reader. */
+export interface UploadStart {
+  canUpload: boolean;
+  readOnly: SessionReadOnly | undefined;
+  reveal: () => void;
+  toast: (message: string, tone?: "error" | "info") => void;
+  uploadFiles: (files: File[]) => Promise<boolean>;
+  uploading: boolean;
+}
+
+/**
+ * The one way a batch of files reaches the tray.
+ *
+ * The plus, a drop and a paste all end here, so the refusal and the reveal are
+ * the same for the three of them, and so is the promise that a refused gesture
+ * says why instead of looking ignored. The decision is separate from the view
+ * so a test can prove the guard still runs before `uploadFiles`: a second batch
+ * sent while one is in flight would clear `uploading` in its own `finally` and
+ * make the first batch look settled.
+ *
+ * Returns whether a batch was started and landed; a refusal or a failed batch
+ * returns `false` without revealing the panel.
+ */
+export async function startUpload(files: File[], options: UploadStart): Promise<boolean> {
+  const refusal = uploadRefusal(options.canUpload, options.readOnly, options.uploading);
+  if (refusal === "archived") {
+    options.toast(TEXT.upload.archived, "error");
+    return false;
+  }
+  if (refusal === "readOnly") {
+    options.toast(TEXT.upload.readOnly, "error");
+    return false;
+  }
+  if (refusal === "busy") {
+    options.toast(TEXT.upload.busyRefusal);
+    return false;
+  }
+  if (!(await options.uploadFiles(files))) return false;
+  options.reveal();
+  return true;
 }
 
 /**

@@ -52,6 +52,29 @@ describe("toasts", () => {
     // Each row can be dismissed on its own, not just collectively.
     assert.equal(markup.split(`aria-label="${TEXT.menu.cancel}"`).length - 1, 2);
   });
+
+  // A static render never runs effects, so the shown state has to be read from
+  // a mounted row: `.toast` sits at opacity 0 in the stylesheet and only
+  // `.visible` puts it on screen. A row that never carries it is in the DOM but
+  // unreadable — which is how an upload refusal became a gesture the reader
+  // saw no answer to.
+  it("puts every row on screen by carrying the stylesheet's shown state", async () => {
+    const toasts: Toast[] = [
+      { id: 1, message: "上传成功", tone: "info" },
+      { id: 2, message: "上传失败", tone: "error" },
+    ];
+    let view: any;
+    await act(async () => { view = create(<Toasts onDismiss={noop} toasts={toasts} />); });
+    try {
+      const rows = view.root.findAll(
+        (node: any) => node.type === "div" && String(node.props.className ?? "").startsWith("toast toast-"),
+      );
+      assert.equal(rows.length, 2);
+      for (const row of rows) assert.match(row.props.className, / visible$/u);
+    } finally {
+      await act(async () => { view.unmount(); });
+    }
+  });
 });
 
 describe("the confirmation dialog", () => {

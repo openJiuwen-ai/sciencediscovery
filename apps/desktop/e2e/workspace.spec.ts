@@ -47,6 +47,38 @@ function transfer(page: Page, name: string) {
   }, name);
 }
 
+/** A paste handed to the composer the way Chromium delivers a screenshot: an
+ *  image file item and no plain text. `dispatchEvent` answers false when the
+ *  handler stopped the browser's default paste. */
+function pasteImage(page: Page, name: string) {
+  return page.evaluate((fileName) => {
+    const target = document.querySelector("#composer-textarea");
+    if (target === null) throw new Error("the composer textarea was not drawn");
+    const data = new DataTransfer();
+    data.items.add(new File([new Uint8Array([137, 80, 78, 71])], fileName, { type: "image/png" }));
+    return target.dispatchEvent(new ClipboardEvent("paste", {
+      bubbles: true,
+      cancelable: true,
+      clipboardData: data,
+    }));
+  }, name);
+}
+
+/** A paste carrying plain text only. */
+function pasteText(page: Page, text: string) {
+  return page.evaluate((value) => {
+    const target = document.querySelector("#composer-textarea");
+    if (target === null) throw new Error("the composer textarea was not drawn");
+    const data = new DataTransfer();
+    data.setData("text/plain", value);
+    return target.dispatchEvent(new ClipboardEvent("paste", {
+      bubbles: true,
+      cancelable: true,
+      clipboardData: data,
+    }));
+  }, text);
+}
+
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(
     ([key, value]) => localStorage.setItem(key, value),
@@ -85,6 +117,91 @@ test("a chosen file is uploaded to the open session and held in the composer's t
         call.path === "/api/sessions/session-1/workspace/upload",
     ),
   ).toBe(true);
+});
+
+test("an image pasted into the composer becomes an attachment card and uploads", async ({ page }) => {
+  const mock = await installMockApi(page, { sessions: [makeSession()] });
+  await page.goto("/");
+  // See the picker test: the resumed Session takes the tray with it when it
+  // opens, so the paste has to wait for that to have happened.
+  await expect(page.locator(".side-row.is-active .side-session-name")).toHaveCount(1);
+
+  // The real handler reads `clipboardData.items`; an image-only clipboard has
+  // no text to insert, so the event must be prevented rather than ignored.
+  expect(await pasteImage(page, "pasted.png")).toBe(false);
+
+  const card = page.locator(".attach-card");
+  await expect(card).toHaveCount(1);
+  await expect(card).toHaveClass(/is-uploaded/u);
+  await expect(card.locator(".attach-name")).toHaveText("pasted.png");
+  expect(mock.state.files.map((file) => (file as { path: string }).path)).toEqual(["pasted.png"]);
+  expect(
+    mock.calls.filter(
+      (call) =>
+        call.method === "POST" && call.path === "/api/sessions/session-1/workspace/upload",
+    ),
+  ).toHaveLength(1);
+});
+
+test("a text-only paste adds no attachment and leaves the browser's paste alone", async ({ page }) => {
+  const mock = await installMockApi(page, { sessions: [makeSession()] });
+  await page.goto("/");
+  await expect(page.locator(".side-row.is-active .side-session-name")).toHaveCount(1);
+
+  // Not prevented: the browser still owns the insertion. A synthetic paste does
+  // not perform that insertion itself, so the event's outcome is the assertion.
+  expect(await pasteText(page, "一段文字")).toBe(true);
+
+  await expect(page.locator(".attach-card")).toHaveCount(0);
+  expect(
+    mock.calls.some((call) => call.path.endsWith("/workspace/upload")),
+  ).toBe(false);
+});
+
+test("a paste in a read-only evidence session is refused with the read-only reason", async ({ page }) => {
+  const mock = await installMockApi(page, {
+    sessions: [makeSession({
+      researchSnapshot: { role: "imported_snapshot", state: "ready" },
+    })],
+  });
+  await page.goto("/");
+  await expect(page.locator(".side-row.is-active .side-session-name")).toHaveCount(1);
+  // The imported snapshot opens on the landing arrangement, where the composer
+  // is drawn after the record is read.
+  await expect(page.locator("#composer-textarea")).toBeVisible();
+
+  // The evidence Session's textarea is enabled but the Session takes no
+  // writes, so the paste has to say why rather than disappear.
+  expect(await pasteImage(page, "pasted.png")).toBe(false);
+
+  await expect(page.getByText("这个会话是只读的，不能再写入。", { exact: false })).toBeVisible();
+  await expect(page.locator(".attach-card")).toHaveCount(0);
+  expect(mock.state.files).toHaveLength(0);
+  expect(mock.calls.some((call) => call.path.endsWith("/workspace/upload"))).toBe(false);
+});
+
+test("a paste while another upload is on the wire is refused with its own message", async ({ page }) => {
+  const mock = await installMockApi(page, {
+    sessions: [makeSession()],
+    uploadDelayMs: 750,
+  });
+  await page.goto("/");
+  await expect(page.locator(".side-row.is-active .side-session-name")).toHaveCount(1);
+
+  expect(await pasteImage(page, "first.png")).toBe(false);
+  await expect(page.locator(".attach-card.is-uploading")).toHaveCount(1);
+
+  expect(await pasteImage(page, "second.png")).toBe(false);
+  await expect(page.getByText("还有附件在上传，等当前上传完成后再添加。", { exact: false })).toBeVisible();
+
+  // The second file is not queued: one card, one request, and the first file
+  // is the only one that lands.
+  await expect(page.locator(".attach-card.is-uploaded")).toHaveCount(1);
+  await expect(page.locator(".attach-card")).toHaveCount(1);
+  expect(mock.state.files.map((file) => (file as { path: string }).path)).toEqual(["first.png"]);
+  expect(
+    mock.calls.filter((call) => call.path.endsWith("/workspace/upload")),
+  ).toHaveLength(1);
 });
 
 test("a file over the health-reported ceiling is refused without a request", async ({ page }) => {

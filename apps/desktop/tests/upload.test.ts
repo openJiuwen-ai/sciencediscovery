@@ -16,7 +16,8 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 
-import { carriesFiles, formatByteLimit, splitBySize, uploadRefusal } from "../src/app/upload.js";
+import { carriesFiles, formatByteLimit, splitBySize, startUpload, uploadRefusal } from "../src/app/upload.js";
+import { TEXT } from "../src/text.js";
 
 /** Only the two fields the size check reads; a real `File` has neither a name
  *  the test controls nor a size it can set. */
@@ -69,10 +70,82 @@ test("only a drag carrying files can become an upload", () => {
 });
 
 test("a refused batch names the reason, and a read-only Session wins over a busy upload", () => {
-  assert.equal(uploadRefusal(false, false), "blocked");
+  assert.equal(uploadRefusal(false, "archived", false), "archived");
   // The Session takes no writes at all: saying "uploading" would invite the
   // reader to try again in a moment, which can never work.
-  assert.equal(uploadRefusal(false, true), "blocked");
-  assert.equal(uploadRefusal(true, true), "busy");
-  assert.equal(uploadRefusal(true, false), undefined);
+  assert.equal(uploadRefusal(false, "archived", true), "archived");
+  assert.equal(uploadRefusal(false, "evidence", false), "readOnly");
+  // The composer is not usable before boot finishes either; a read-only reason
+  // is the truthful one when there is no Session to call archived.
+  assert.equal(uploadRefusal(false, undefined, false), "readOnly");
+  assert.equal(uploadRefusal(true, "archived", false), undefined);
+  assert.equal(uploadRefusal(true, undefined, true), "busy");
+  assert.equal(uploadRefusal(true, undefined, false), undefined);
+});
+
+/** The shell around `startUpload`, with every call it can make recorded. */
+function trial(outcome: boolean, overrides: Partial<Parameters<typeof startUpload>[1]> = {}) {
+  const calls = {
+    reveals: 0,
+    toasts: [] as Array<{ message: string; tone?: "error" | "info" }>,
+    uploads: [] as File[][],
+  };
+  const options: Parameters<typeof startUpload>[1] = {
+    canUpload: true,
+    readOnly: undefined,
+    reveal: () => { calls.reveals += 1; },
+    toast: (message, tone) => { calls.toasts.push({ message, tone }); },
+    uploadFiles: async (files) => { calls.uploads.push(files); return outcome; },
+    uploading: false,
+    ...overrides,
+  };
+  return { calls, options };
+}
+
+const pasted = [new File(["png"], "shot.png", { type: "image/png" })];
+
+test("an archived Session refuses the batch with its own reason, before any upload starts", async () => {
+  const { calls, options } = trial(true, { canUpload: false, readOnly: "archived" });
+  assert.equal(await startUpload(pasted, options), false);
+  assert.deepEqual(calls.toasts, [{ message: TEXT.upload.archived, tone: "error" }]);
+  assert.deepEqual(calls.uploads, [], "the guard runs before uploadFiles, not after it");
+  assert.equal(calls.reveals, 0);
+});
+
+test("an imported evidence Session refuses with the read-only reason, not the archived one", async () => {
+  const { calls, options } = trial(true, { canUpload: false, readOnly: "evidence" });
+  assert.equal(await startUpload(pasted, options), false);
+  assert.deepEqual(calls.toasts, [{ message: TEXT.upload.readOnly, tone: "error" }]);
+  // The remedies differ: an evidence snapshot is continued through a copy, so
+  // "restore the archived Session" would send the reader down a dead end.
+  assert.notEqual(TEXT.upload.readOnly, TEXT.upload.archived);
+  assert.deepEqual(calls.uploads, []);
+  assert.equal(calls.reveals, 0);
+});
+
+test("a batch refused while another is uploading says the current one must finish", async () => {
+  const { calls, options } = trial(true, { uploading: true });
+  assert.equal(await startUpload(pasted, options), false);
+  assert.deepEqual(calls.toasts, [{ message: TEXT.upload.busyRefusal, tone: undefined }]);
+  // "Uploading…" is the spinner's status, not an answer to a gesture; the
+  // refusal has to say that the pasted file was not queued.
+  assert.notEqual(TEXT.upload.busyRefusal, TEXT.upload.busy);
+  assert.deepEqual(calls.uploads, []);
+  assert.equal(calls.reveals, 0);
+});
+
+test("an allowed batch uploads once, reveals the workspace and says nothing", async () => {
+  const { calls, options } = trial(true);
+  assert.equal(await startUpload(pasted, options), true);
+  assert.deepEqual(calls.uploads, [pasted]);
+  assert.equal(calls.reveals, 1);
+  assert.deepEqual(calls.toasts, []);
+});
+
+test("a failed batch does not reveal a workspace that has nothing new", async () => {
+  const { calls, options } = trial(false);
+  assert.equal(await startUpload(pasted, options), false);
+  assert.deepEqual(calls.uploads, [pasted]);
+  assert.equal(calls.reveals, 0);
+  assert.deepEqual(calls.toasts, [], "the card and the route's per-file toast already report the failure");
 });
