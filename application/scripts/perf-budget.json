@@ -45,6 +45,38 @@
       "warmup-done": {
         "hangMs": 60000,
         "baselineMs": 1260
+      },
+      "run-enqueue": {
+        "hangMs": 10000,
+        "baselineMs": 100
+      },
+      "run-schedule": {
+        "hangMs": 15000,
+        "baselineMs": 200
+      },
+      "agent-build": {
+        "hangMs": 30000,
+        "baselineMs": 1500
+      },
+      "skills-list": {
+        "hangMs": 30000,
+        "baselineMs": 500
+      },
+      "skills-import": {
+        "hangMs": 30000,
+        "baselineMs": 800
+      },
+      "model-dispatch": {
+        "hangMs": 60000,
+        "baselineMs": 2000
+      },
+      "first-byte": {
+        "hangMs": 120000,
+        "baselineMs": 3000
+      },
+      "recording-done": {
+        "hangMs": 30000,
+        "baselineMs": 1000
       }
     },
     "warm": {
@@ -83,6 +115,38 @@
       "warmup-done": {
         "hangMs": 60000,
         "baselineMs": 623
+      },
+      "run-enqueue": {
+        "hangMs": 10000,
+        "baselineMs": 100
+      },
+      "run-schedule": {
+        "hangMs": 15000,
+        "baselineMs": 200
+      },
+      "agent-build": {
+        "hangMs": 30000,
+        "baselineMs": 1500
+      },
+      "skills-list": {
+        "hangMs": 30000,
+        "baselineMs": 500
+      },
+      "skills-import": {
+        "hangMs": 30000,
+        "baselineMs": 800
+      },
+      "model-dispatch": {
+        "hangMs": 60000,
+        "baselineMs": 2000
+      },
+      "first-byte": {
+        "hangMs": 120000,
+        "baselineMs": 3000
+      },
+      "recording-done": {
+        "hangMs": 30000,
+        "baselineMs": 1000
       }
     }
   }
