@@ -252,7 +252,7 @@ export function EvolveCreateDialog({
       >
         <header className="modal-header">
           <h2 id="evolve-create-title">{TEXT.evolve.create.title}</h2>
-          <button aria-label={TEXT.evolve.create.cancel} className="modal-close" onClick={onClose} type="button">
+          <button aria-label={TEXT.dialog.close} className="modal-close" onClick={onClose} type="button">
             ×
           </button>
         </header>
@@ -470,7 +470,7 @@ export function EvolveCreateDialog({
         {/* Closing any way but the continue button is "no": the ×, Escape and
             the backdrop all leave the command without `--allow-direct`. */}
         <button
-          aria-label={TEXT.evolve.create.unisolatedConfirmClose}
+          aria-label={TEXT.dialog.close}
           className="modal-close"
           onClick={() => setConfirming(false)}
           type="button"

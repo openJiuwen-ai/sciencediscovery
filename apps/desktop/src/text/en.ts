@@ -470,6 +470,17 @@ export const EN: Text = {
       inputs: "Could not read the new input rows",
     },
   },
+  /** The accessible name of every dialog's top-right ×. The footer's Cancel
+   *  is a different action; two of them in one dialog are indistinguishable to
+   *  a screen reader or voice control (#1790). */
+  dialog: {
+    close: "Close",
+  },
+
+  /** The × on a notification dismisses that notification; it cancels nothing. */
+  toast: {
+    dismiss: "Dismiss notification",
+  },
 
   composer: {
     placeholder: "What can I help you with? Type “/” to reference a skill or instruction",
