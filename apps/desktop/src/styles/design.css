@@ -2934,7 +2934,7 @@ body.is-resizing {
   margin: 0 0 12px;
   padding: 0 10px;
   border: 1px solid #e6e6e6;
-  border-radius: 8px;
+  border-radius: 12px;
   color: #a6a6a6;
 }
 

@@ -8,7 +8,7 @@
 .specialist-drawer-body .specialist-source-tabs { display: flex; gap: 26px; min-width: 0; }
 .specialist-drawer-body .specialist-source-tabs button { border: 0; border-bottom: 2px solid transparent; background: transparent; padding: 12px 0; color: #484848; white-space: nowrap; font-size: 14px; }
 .specialist-drawer-body .specialist-source-tabs button[aria-selected="true"] { border-color: #191919; color: #191919; font-weight: 650; }
-.specialist-search { display: flex; align-items: center; gap: 7px; border: 1px solid #ccc; border-radius: 8px; min-width: 160px; padding: 0 10px; width: 240px; height: 34px; color: #bfbfbf; }
+.specialist-search { display: flex; align-items: center; gap: 7px; border: 1px solid #ccc; border-radius: 12px; min-width: 160px; padding: 0 10px; width: 240px; height: 36px; color: #bfbfbf; }
 .specialist-search input { min-width: 0; width: 100%; border: 0; outline: 0; color: #191919; font: inherit; font-size: 13px; background: transparent; }
 .specialist-search:focus-within { border-color: #1677ff; box-shadow: 0 0 0 2px #1677ff1a; }
 .specialist-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
