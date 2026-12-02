@@ -2132,7 +2132,7 @@ body.is-resizing {
   flex: 0 0 auto;
   min-height: 48px;
   padding: 0 16px;
-  border-radius: 10px;
+  border-radius: 12px;
   color: #191919;
   font-size: 15px;
   text-align: left;
@@ -3784,7 +3784,7 @@ body.is-resizing {
   height: 28px;
   display: grid;
   place-items: center;
-  border-radius: 6px;
+  border-radius: 8px;
   color: #4d4d4d;
 }
 
