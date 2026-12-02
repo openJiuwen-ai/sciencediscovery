@@ -134,3 +134,11 @@ test("a query whose own lowercase form changes length keeps its window too", () 
   assert.ok(snippet !== undefined);
   assert.match(snippet, /İstanbul/u, `the match survives: ${JSON.stringify(snippet)}`);
 });
+
+test("a word-final sigma that lowercases to the other form still matches", () => {
+  // Lowering is context-sensitive: "ΟΣ".toLocaleLowerCase() is "ος" (final ς),
+  // which does not contain the needle "σ", so asking the lowered copy first
+  // would report no hit for a line that literally contains Σ.
+  assert.equal(snippetFor("ΟΣ", "Σ"), "ΟΣ");
+  assert.equal(snippetFor("ΑΣ", "Σ"), "ΑΣ");
+});
