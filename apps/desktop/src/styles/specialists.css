@@ -38,7 +38,7 @@
 .specialist-more:hover, .specialist-more[aria-expanded="true"] { background: #f2f2f2; }
 .specialist-action-menu { position: absolute; z-index: 10; top: calc(100% + 5px); right: 0; width: 160px; padding: 6px; border: 1px solid #eee; border-radius: 10px; background: #fff; box-shadow: 0 8px 25px #0002; }
 .specialist-action-menu.is-up { top: auto; bottom: calc(100% + 5px); }
-.specialist-action-menu button { display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px; border: 0; border-radius: 6px; background: transparent; color: #333; font: inherit; text-align: left; }
+.specialist-action-menu button { display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px; border: 0; border-radius: 12px; background: transparent; color: #333; font: inherit; text-align: left; }
 .specialist-action-menu button:hover:not(:disabled) { background: #f5f5f5; }
 .specialist-action-menu button.is-danger { color: #d93025; }
 .specialist-action-menu button:disabled { color: #bbb; cursor: default; }
@@ -63,7 +63,7 @@
 .specialist-runtime select { width: 100%; height: 34px; border: 1px solid #ccc; border-radius: 6px; background: #fff; padding: 4px 12px; color: #333; }
 .specialist-runtime small { color: #999; font-size: 13px; }
 .specialist-access { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); max-width: 940px; gap: 14px; }
-.specialist-access > button { display: flex; flex-direction: column; gap: 12px; padding: 22px; border: 1px solid #ccc; border-radius: 9px; background: #fff; text-align: left; color: #222; }
+.specialist-access > button { display: flex; flex-direction: column; gap: 12px; padding: 22px; border: 1px solid #ccc; border-radius: 12px; background: #fff; text-align: left; color: #222; }
 .specialist-access > button.is-selected { border-color: #1677ff; box-shadow: 0 0 0 1px #1677ff; background: #f0f7ff; }
 .specialist-access strong { font-size: 17px; }
 .specialist-access > button > span { color: var(--text-hint); font-size: 13px; line-height: 1.7; }
@@ -82,7 +82,7 @@
 .specialist-remove { display: grid; place-items: center; border: 0; background: transparent; color: #8c8c8c; padding: 4px; }
 .specialist-example-field { display: flex; align-items: center; gap: 12px; margin-top: 10px; }
 .specialist-example-field .field-input { min-width: 0; flex: 1; }
-.specialist-example-field > button { border: 1px solid #ddd; border-radius: 4px; width: 20px; height: 20px; background: #fff; color: #999; padding: 0; }
+.specialist-example-field > button { border: 1px solid #ddd; border-radius: 8px; width: 20px; height: 20px; background: #fff; color: #999; padding: 0; }
 .specialist-editor-footer { flex: 0 0 auto; display: flex; justify-content: flex-end; gap: 10px; padding: 20px max(32px, calc((100% - 1404px) / 2)); border-top: 1px solid #eee; background: #fff; box-shadow: 0 -4px 14px #00000005; }
 .specialist-editor-footer .pill-button { min-width: 100px; }
 .specialist-detail-head { display: flex; align-items: center; gap: 20px; justify-content: space-between; flex-wrap: wrap; margin-bottom: 36px; }
@@ -97,7 +97,7 @@
 .specialist-capability-chips { display: flex; flex-wrap: wrap; gap: 8px; }
 .specialist-capability-chip { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid #e5e5e5; border-radius: 7px; font-size: 13px; overflow-wrap: anywhere; max-width: 100%; }
 .specialist-example-list { display: grid; gap: 10px; max-width: 760px; }
-.specialist-example-list button { display: flex; align-items: center; justify-content: space-between; gap: 18px; text-align: left; background: #fafafa; border: 1px solid #f0f0f0; border-radius: 8px; padding: 10px 14px; color: #666; font-size: 14px; line-height: 1.7; }
+.specialist-example-list button { display: flex; align-items: center; justify-content: space-between; gap: 18px; text-align: left; background: #fafafa; border: 1px solid #f0f0f0; border-radius: 12px; padding: 10px 14px; color: #666; font-size: 14px; line-height: 1.7; }
 .specialist-example-list button span { min-width: 0; overflow-wrap: anywhere; }
 .specialist-example-list button:hover:not(:disabled) { background: #e8f2ff; color: #1677ff; }
 .specialist-example-list button:disabled { color: #aaa; cursor: default; }

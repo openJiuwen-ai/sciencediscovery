@@ -1421,7 +1421,7 @@ a.secondary-button {
   width: 28px;
   height: 28px;
   border: 0;
-  border-radius: 7px;
+  border-radius: 8px;
   background: transparent;
   color: var(--text-secondary);
   font-size: 18px;
@@ -1442,7 +1442,7 @@ a.secondary-button {
 .skill-editor-mode button {
   padding: 4px 11px;
   border: 0;
-  border-radius: 7px;
+  border-radius: 12px;
   background: transparent;
   color: var(--text-secondary);
   font: inherit;
@@ -1660,7 +1660,7 @@ a.secondary-button {
   height: 24px;
   padding: 0;
   border: 1px solid transparent;
-  border-radius: 4px;
+  border-radius: 8px;
   background: transparent;
   color: #191919;
   transition: background 0.15s ease, color 0.15s ease;
@@ -1699,7 +1699,7 @@ a.secondary-button {
   height: 34px;
   padding: 0 8px;
   border: 0;
-  border-radius: 8px;
+  border-radius: 12px;
   background: transparent;
   color: #191919;
   font: inherit;
@@ -1755,7 +1755,7 @@ a.secondary-button {
   place-items: center;
   width: 24px;
   height: 24px;
-  border-radius: 6px;
+  border-radius: 8px;
   color: #808080;
 }
 .skill-dialog-close:hover { background: #f0f0f0; color: #191919; }
@@ -1773,7 +1773,7 @@ a.secondary-button {
   height: 28px;
   min-width: 84px;
   padding: 0 16px;
-  border-radius: 999px;
+  border-radius: 12px;
   font-size: 12px;
 }
 
@@ -1860,7 +1860,7 @@ a.secondary-button {
   border-radius: 6px;
 }
 .skill-git-url-row .field-input.is-error { border-color: #f23030; background: #fce3e1; }
-.skill-git-url-row .secondary-button { height: 32px; border-radius: 999px; }
+.skill-git-url-row .secondary-button { height: 32px; border-radius: 12px; }
 .skill-git-advanced { margin-top: 4px; }
 .skill-git-advanced summary { margin-bottom: 8px; color: #808080; font-size: 12px; cursor: pointer; }
 .skill-dialog .skill-git-results {
@@ -1946,7 +1946,7 @@ a.secondary-button {
   place-items: center;
   width: 20px;
   height: 20px;
-  border-radius: 4px;
+  border-radius: 8px;
   color: #808080;
 }
 .skill-toast-close:hover { background: rgba(0, 0, 0, .06); color: #191919; }
@@ -2307,7 +2307,7 @@ a.secondary-button {
   justify-content: center;
   width: 24px;
   height: 24px;
-  border-radius: 4px;
+  border-radius: 8px;
   color: #191919;
 }
 .skill-tree-action:hover { background: #f0f0f0; }
@@ -2408,7 +2408,7 @@ a.secondary-button {
   height: 28px;
   min-width: 84px;
   padding: 0 16px;
-  border-radius: 999px;
+  border-radius: 12px;
   font-size: 12px;
 }
 .skill-confirm-accept {
@@ -2423,3 +2423,5 @@ a.secondary-button {
    switch and the delete live here now, and their failure used to be drawn in
    a list branch that is no longer mounted. */
 .skill-subpage-notices { display: grid; gap: 6px; margin: 0 0 12px; }
+
+.settings-catalog-actions .skill-add-trigger { border-radius: 12px; }
