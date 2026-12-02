@@ -20,9 +20,10 @@ import pytest
 
 pytestmark = pytest.mark.science_tags(category='ut', os='linux', arch=('amd64', 'arm64'))
 
+import asyncio
 import json
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 
@@ -46,12 +47,23 @@ def blackhole(request: httpx.Request) -> httpx.Response:
     raise httpx.ConnectTimeout("", request=request)
 
 
-def transport_patch(module):
+def refused(request: httpx.Request) -> httpx.Response:
+    raise httpx.ConnectError("[Errno 111] Connection refused", request=request)
+
+
+def transport_patch(module, handler=blackhole):
     client = httpx.AsyncClient
     return patch.object(
         module.httpx, "AsyncClient",
-        side_effect=lambda **kwargs: client(transport=httpx.MockTransport(blackhole), **kwargs),
+        side_effect=lambda **kwargs: client(transport=httpx.MockTransport(handler), **kwargs),
     )
+
+
+def marker_of(text: str) -> dict:
+    head, sep, tail = text.partition(TRANSPORT_FAILURE_MARKER)
+    if not sep:
+        raise AssertionError(f"no {TRANSPORT_FAILURE_MARKER} marker in: {text}")
+    return json.loads(tail)
 
 
 class DescribeTransportFailureTests(unittest.TestCase):
@@ -73,14 +85,12 @@ class DescribeTransportFailureTests(unittest.TestCase):
         described = describe_transport_failure(
             httpx.ReadTimeout(""), method="post", url="https://api.example.org/v1", timeout=12.5,
         )
-        marker = str(described).split(TRANSPORT_FAILURE_MARKER, 1)
-        self.assertEqual(len(marker), 2)
-        metadata = json.loads(marker[1])
+        metadata = marker_of(str(described))
         self.assertEqual(metadata["exception"], "ReadTimeout")
         self.assertEqual(metadata["method"], "POST")
         self.assertEqual(metadata["endpoint"], "https://api.example.org")
         self.assertEqual(metadata["host"], "api.example.org")
-        self.assertEqual(metadata["timeoutS"], 12.5)
+        self.assertEqual(metadata["budgetS"], 12.5)
         self.assertEqual(metadata["phase"], "request")
         self.assertEqual(metadata["failureScope"], "unknown")
 
@@ -98,6 +108,40 @@ class DescribeTransportFailureTests(unittest.TestCase):
         described = describe_transport_failure(error, method="GET", url=BLACKHOLE, timeout=30)
         self.assertIs(described.cause, error)
         self.assertIn("peer closed connection", str(described))
+
+    def test_a_refused_connection_is_not_reported_as_a_timeout(self) -> None:
+        described = describe_transport_failure(
+            httpx.ConnectError("[Errno 111] Connection refused"),
+            method="GET", url="https://rest.uniprot.org/uniprotkb/search", timeout=25,
+        )
+        text = str(described)
+        self.assertIn("ConnectError", text)
+        # The Node client classifies by substring with its timeout branch first,
+        # so a non-timeout failure may not carry the word anywhere — not in the
+        # sentence, and not even in a JSON key.
+        self.assertNotIn("timeout", text.lower())
+        self.assertIn("never produced a response", text)
+        for key in marker_of(text):
+            self.assertNotIn("timeout", key.lower())
+
+    def test_the_endpoint_keeps_a_non_default_port_and_brackets_ipv6(self) -> None:
+        described = describe_transport_failure(
+            httpx.ConnectTimeout(""), method="GET", url="http://127.0.0.1:8100/api/v1", timeout=55,
+        )
+        metadata = marker_of(str(described))
+        self.assertEqual(metadata["endpoint"], "http://127.0.0.1:8100")
+        self.assertEqual(metadata["host"], "127.0.0.1:8100")
+
+        ipv6 = describe_transport_failure(
+            httpx.ConnectTimeout(""), method="GET", url="http://[::1]:8100/api/v1", timeout=55,
+        )
+        self.assertEqual(marker_of(str(ipv6))["endpoint"], "http://[::1]:8100")
+
+    def test_a_default_port_is_not_restated(self) -> None:
+        described = describe_transport_failure(
+            httpx.ConnectTimeout(""), method="GET", url="https://api.example.org:443/v1", timeout=30,
+        )
+        self.assertEqual(marker_of(str(described))["endpoint"], "https://api.example.org")
 
 
 class BundledServerDiagnosticTests(unittest.IsolatedAsyncioTestCase):
@@ -146,6 +190,44 @@ class BundledServerDiagnosticTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIsInstance(caught.exception, UnreachableProvider)
         self.assertIn("SOURCE_HTTP_ERROR", str(caught.exception))
         self.assertIn("HTTP 404", str(caught.exception))
+
+    async def test_a_wrapped_timeout_drops_only_its_own_page(self) -> None:
+        total = 100
+
+        def page(cursor: int) -> dict:
+            return {
+                "messages": [{"status": "ok", "total": total}],
+                "collection": [{
+                    "abstract": "",
+                    "authors": "A. Author",
+                    "date": "2026-01-01",
+                    "doi": f"10.1101/2026.01.01.{cursor}",
+                    "title": "Other" if cursor == 70 else "Preprint",
+                    "version": "1",
+                }],
+            }
+
+        async def fake_get_json(url: str, *, params=None, client=None):
+            cursor = int(url.rsplit("/", 2)[1])
+            if cursor == 10:
+                # What the helper now raises for a page that timed out.
+                raise describe_transport_failure(
+                    httpx.ReadTimeout(""), method="GET", url=url, timeout=public_biomed_mcp.TIMEOUT,
+                )
+            if cursor == 40:
+                return page(cursor)
+            return page(cursor)
+
+        with patch(
+            "sciencediscovery_gateway.public_biomed_mcp._get_json",
+            new=AsyncMock(side_effect=fake_get_json),
+        ), patch("sciencediscovery_gateway.public_biomed_mcp._PREPRINT_SCAN_SECONDS", 0.5):
+            result = await public_biomed_mcp._preprint_search("biorxiv", "preprint", 30, 10, None)
+
+        # The page that timed out is dropped; the page that answered in the same
+        # batch is still matched into the result.
+        self.assertEqual([record["identifier"] for record in result["records"]], ["10.1101/2026.01.01.40"])
+        self.assertIn("time budget", result["warnings"][0])
 
 
 if __name__ == "__main__":

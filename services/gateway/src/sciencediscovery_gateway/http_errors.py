@@ -54,26 +54,49 @@ def describe_transport_failure(
     """Name what failed and where a request never reached the provider.
 
     Same channel as SOURCE_HTTP_ERROR: one sentence an operator can act on, then
-    the same facts as JSON for the consumer that wants them. Only scheme and
-    host are reported — a provider URL can carry an identifier or a credential
-    in its path or query, and this diagnostic is not a place to leak either.
-    The message never depends on the exception's own text, which is empty for
-    the timeouts that motivated #1747.
+    the same facts as JSON for the consumer that wants them. Only scheme, host
+    and — when it is not the scheme default — port are reported: a provider URL
+    can carry an identifier or a credential in its path or query, and this
+    diagnostic is not a place to leak either. The message never depends on the
+    exception's own text, which is empty for the timeouts that motivated #1747.
+
+    Two constraints come from the Node consumer, which classifies this text by
+    substring with a timeout branch that runs before its transport branch
+    (`services/api/src/mcp/node-client.ts`):
+
+    - only a timeout may say a budget expired, because a refused connection or a
+      DNS failure told that story is a wrong cause in the one channel #1747
+      exists to make attributable;
+    - no non-timeout failure may carry the word "timeout" anywhere, not even in
+      a key name, or it is classified as a timeout — which is not a retryable
+      status, so the retry and the stdio reconnect both stop happening.
+
+    Hence the budget is `budgetS` in the JSON and is only spent on timeouts.
     """
     target = url if isinstance(url, httpx.URL) else httpx.URL(url)
     host = target.host or "<unknown host>"
+    if ":" in host and not host.startswith("["):
+        # A raw IPv6 literal needs brackets to be a usable origin.
+        host = f"[{host}]"
+    default_port = {"http": 80, "https": 443}.get((target.scheme or "").lower())
+    port = target.port
+    authority = host if port is None or port == default_port else f"{host}:{port}"
     exception = type(error).__name__
-    budget = "unset" if timeout is None else f"{timeout:g}s"
-    message = f"{exception} from {host}: no response within the {budget} {method.upper()} budget"
     detail = str(error).strip()
+    timed_out = isinstance(error, (TimeoutError, httpx.TimeoutException))
+    if timed_out:
+        budget = "unset" if timeout is None else f"{timeout:g}s"
+        message = f"{exception} from {authority}: no response within the {budget} {method.upper()} budget"
+    else:
+        message = f"{exception} from {authority}: the request never produced a response"
     if detail:
         message += f": {detail}"
     metadata = {
         "exception": exception,
         "method": method.upper(),
-        "endpoint": f"{target.scheme or 'https'}://{host}",
-        "host": host,
-        "timeoutS": timeout,
+        "endpoint": f"{target.scheme or 'https'}://{authority}",
+        "host": authority,
+        "budgetS": timeout,
         "phase": "request",
         # A request that never arrived says nothing about the endpoint's
         # health, so this stays unclassified rather than blaming the provider.
