@@ -152,6 +152,7 @@ import {
   handleRetryRun as handleEvolveRetryRun,
   handleRunEvents as handleEvolveRunEvents,
   handleStopRun as handleEvolveStopRun,
+  importedSnapshotSessions,
 } from "../evolution/routes.js";
 import type {
   ArtifactCandidate,
@@ -4366,7 +4367,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
 
       if (url.pathname === "/api/evolve/runs" && request.method === "GET") {
         await handleEvolveListRuns(response, evolutionStore, url.searchParams.get("sessionId"),
-          (id) => store.getSession(id)?.researchSnapshot?.role === "imported_snapshot");
+          importedSnapshotSessions(store));
         return;
       }
 
