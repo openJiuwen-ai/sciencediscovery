@@ -18,6 +18,7 @@ import type { SkillMarketplaceCatalog, SkillMarketplaceEntry } from "../../api/t
 import { skillMark } from "../../app/slash.js";
 import { getLanguage, TEXT } from "../../text.js";
 import { CatalogSearch, Select } from "./rows.js";
+import { SkillRowMenu } from "./SkillRowMenu.js";
 import { markTone } from "./skill-tone.js";
 import {
   disciplineOf,
@@ -45,6 +46,8 @@ interface Props {
   onOpenDetail: (entry: SkillMarketplaceEntry) => void;
   onOpenInstalled: (skillId: string, name: string) => void;
   onRefresh: () => void;
+  /** Remove an installed entry's files; the page asks for confirmation. */
+  onUninstall: (entry: SkillMarketplaceEntry) => void;
   refreshing: boolean;
 }
 
@@ -95,6 +98,7 @@ export function SkillMarketplaceView({
   onOpenDetail,
   onOpenInstalled,
   onRefresh,
+  onUninstall,
   refreshing,
 }: Props) {
   const [discipline, setDiscipline] = useState("all");
@@ -343,7 +347,23 @@ export function SkillMarketplaceView({
                       {cardTags(entry).map((tag, index) => <span className="skill-card-tag" key={`${tag}-${index}`}>{tag}</span>)}
                     </span>
                   </button>
-                  <div className="settings-card-actions">{control(entry)}</div>
+                  <div className="settings-card-actions">
+                    {control(entry)}
+                    {/* An installed entry can leave from here as well as from
+                        its page; older cards already put their one destructive
+                        action behind this menu. */}
+                    {entry.installation.kind === "installed" ? (
+                      <SkillRowMenu
+                        canDelete
+                        canEdit={false}
+                        canExport={false}
+                        deleteLabel={copy.detail.uninstall}
+                        disabled={installing.has(entry.assetId)}
+                        name={entry.name}
+                        onAction={() => onUninstall(entry)}
+                      />
+                    ) : null}
+                  </div>
                 </div>
                 <p className="skill-card-desc">{entry.description}</p>
                 {failure === undefined ? null : (

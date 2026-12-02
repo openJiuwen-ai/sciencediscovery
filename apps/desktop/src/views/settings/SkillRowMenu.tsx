@@ -30,6 +30,9 @@ interface Props {
    *  alone, and Specialists reuse this menu for edit/delete without a package
    *  export. */
   canExport?: boolean;
+  /** The word for the delete entry, where the caller means something narrower
+   *  than 删除: the marketplace calls removing an install 卸载. */
+  deleteLabel?: string;
   disabled?: boolean;
   name: string;
   onAction: (action: SkillRowAction) => void;
@@ -81,7 +84,7 @@ const DeleteGlyph = () => (
  * containing block, so scrolling the pane brings it into view, and staying in
  * the tree keeps it usable where there is no document body to portal into.
  */
-export function SkillRowMenu({ canDelete = true, canEdit, canExport = true, disabled, name, onAction }: Props) {
+export function SkillRowMenu({ canDelete = true, canEdit, canExport = true, deleteLabel, disabled, name, onAction }: Props) {
   const [open, setOpen] = useState(false);
   /** Whether the popover opens upwards, because the row sits too close to the
    *  bottom of the pane to show it below. */
@@ -202,7 +205,7 @@ export function SkillRowMenu({ canDelete = true, canEdit, canExport = true, disa
           {canExport ? entry("export", <ExportGlyph />, TEXT.settings.skills.rowMenu.export) : null}
           {canEdit ? entry("edit", <EditGlyph />, TEXT.settings.skills.rowMenu.edit) : null}
           {canDelete && (canExport || canEdit) ? <div className="skill-row-menu-divider" /> : null}
-          {canDelete ? entry("delete", <DeleteGlyph />, TEXT.settings.skills.rowMenu.delete) : null}
+          {canDelete ? entry("delete", <DeleteGlyph />, deleteLabel ?? TEXT.settings.skills.rowMenu.delete) : null}
         </div>
       ) : null}
     </div>

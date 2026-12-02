@@ -50,13 +50,14 @@ export function isSkillHubDisabled(reason: unknown): boolean {
 export function marketplaceRemedy(reason: unknown): MarketplaceRemedy {
   if (!(reason instanceof ApiRequestError)) return "none";
   if (reason.code === "SKILL_HUB_UNAVAILABLE" || reason.status === 503) return "retry";
-  if (reason.code === "SKILL_HUB_CONTENT_CHANGED") return "refresh";
+  // The listing moved on under the reader: the remedy is to read it again.
+  if (reason.code === "SKILL_HUB_CONTENT_CHANGED"
+    || reason.code === "SKILL_MARKETPLACE_SNAPSHOT"
+    || reason.code === "SKILL_MARKETPLACE_NOT_FOUND") return "refresh";
   // `SKILL_CONFLICT` travels without its code (the HTTP layer answers 409 for
-  // every catalog conflict), so a conflict is any 409 that is not the hub
-  // content's own code. A stale snapshot is not one either; it asks for a
-  // fresh listing, but only the content code is specified as that remedy.
-  if (reason.code === "SKILL_CONFLICT"
-    || (reason.status === 409 && reason.code !== "SKILL_HUB_CONTENT_CHANGED")) return "installed";
+  // every catalog conflict), so a conflict is any 409 the codes above did not
+  // claim: the name belongs to a package the reader can open instead.
+  if (reason.code === "SKILL_CONFLICT" || reason.status === 409) return "installed";
   return "none";
 }
 

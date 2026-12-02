@@ -1229,6 +1229,9 @@ export function SkillsSettings({ client, onConfirm }: Props) {
           onOpenDetail={(entry) => goTo({ assetId: entry.assetId, kind: "marketplace-detail", name: entry.name })}
           onOpenInstalled={openInstalledSkill}
           onRefresh={() => void loadMarketplace(true)}
+          onUninstall={(entry) => {
+            if (entry.installation.kind === "installed") void uninstallEntry(entry, entry.installation.skillId);
+          }}
           refreshing={marketplaceRefreshing}
         />
       ) : null}
