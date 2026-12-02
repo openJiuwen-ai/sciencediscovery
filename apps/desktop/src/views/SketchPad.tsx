@@ -210,7 +210,11 @@ export function SketchPad({ client, image, models, onClose, onInsert, onStrokes,
   const onPointerDown = (event: ReactPointerEvent<HTMLCanvasElement>) => {
     if (phase !== "draw" || (event.pointerType === "mouse" && event.button !== 0)) return;
     const canvas = event.currentTarget;
-    canvas.setPointerCapture(event.pointerId);
+    try {
+      canvas.setPointerCapture(event.pointerId);
+    } catch {
+      // A pointer the browser no longer counts as active cannot be captured; the stroke is still drawn.
+    }
     event.preventDefault();
     const native = event.nativeEvent;
     if (isEraser(native)) {
