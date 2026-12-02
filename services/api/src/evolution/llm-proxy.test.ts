@@ -601,3 +601,43 @@ test('provider errors preserve original status and bounded redacted causes for p
     assert.equal(recorded.length, 0, 'Failed requests do not manufacture reported usage or zero cost');
   }
 });
+
+test("a grant that names its kind and body ceiling is recorded as that kind, and a search's grant is as before", async () => {
+  // The ink worker sends an image inside the JSON, so its grant carries a
+  // higher ceiling and its own usage kind. A search's grant names neither and
+  // must keep the API's ordinary ceiling and the "evolve" kind.
+  const tokens = new RunTokenRegistry();
+  const { recorded, store } = fakeStore();
+  let upstreamCalls = 0;
+  const { origin } = await mount({
+    fetchImpl: (async () => {
+      upstreamCalls += 1;
+      return new Response(JSON.stringify({
+        choices: [{ message: { content: "x^2" } }],
+        usage: { completion_tokens: 4, prompt_tokens: 10, total_tokens: 14 },
+      }), { headers: { "content-type": "application/json" }, status: 200 });
+    }) as never,
+    store,
+    tokens,
+  });
+  const large = (runId: string, token: string) => fetch(`${origin}/internal/evolve-llm/${runId}/v1/chat/completions`, {
+    body: JSON.stringify({ messages: [{ content: [{ text: "read this", type: "text" }, { image_url: { url: `data:image/png;base64,${"A".repeat(2_000_000)}` }, type: "image_url" }], role: "user" }] }),
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    method: "POST",
+  });
+
+  const ink = tokens.issue("ink-1", "s1", "model-1", undefined, { invocationKind: "ink-reading", maxBodyBytes: 12 * 1024 * 1024 });
+  assert.equal((await large("ink-1", ink)).status, 200);
+  assert.equal(recorded[0]?.invocationKind, "ink-reading");
+  assert.match(recorded[0]?.invocationId ?? "", /^ink-reading:ink-1:/);
+
+  const search = tokens.issue("run-1", "s1", "model-1");
+  const refused = await large("run-1", search);
+  assert.notEqual(refused.status, 200);
+  assert.match(await refused.text(), /exceeds its size limit/);
+  assert.equal(upstreamCalls, 1, "the search's oversized body never reached the provider");
+
+  assert.equal((await completion(origin, "run-1", search)).status, 200);
+  assert.equal(recorded[1]?.invocationKind, "evolve");
+  assert.match(recorded[1]?.invocationId ?? "", /^evolve:run-1:/);
+});
