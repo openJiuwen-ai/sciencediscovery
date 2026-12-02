@@ -83,6 +83,52 @@ function render(
   );
 }
 
+/** A mounted composer with the minimum the handler tests need; individual
+ *  cases override the parts they are about. */
+function composerElement(overrides: Partial<React.ComponentProps<typeof Composer>> = {}) {
+  return (
+    <Composer
+      attachments={[]}
+      models={[{ id: "m1", name: "测试模型" } as never]}
+      onApprovalMode={() => {}}
+      onClearAttachments={() => {}}
+      onCreateProject={() => {}}
+      onOpenSettings={() => {}}
+      onRemoveAttachment={() => {}}
+      onRetryAttachment={() => {}}
+      onSelectModel={() => {}}
+      onSelectProject={() => {}}
+      onSend={() => {}}
+      onStop={() => {}}
+      onUpload={() => {}}
+      projects={[]}
+      running={false}
+      selectedModelId="m1"
+      surfaceKey="s1"
+      uploading={false}
+      {...overrides}
+    />
+  );
+}
+
+/** The part of a paste event the handler reads: the clipboard entries and the
+ *  plain text beside them, plus whether the browser's own paste was stopped. */
+function pasteEvent(items: unknown[], text: string) {
+  const event = {
+    clipboardData: {
+      getData: (type: string) => (type === "text/plain" ? text : ""),
+      items,
+    },
+    preventDefault: () => { event.prevented += 1; },
+    prevented: 0,
+  };
+  return event;
+}
+
+function imageItem(name: string, type = "image/png") {
+  return { getAsFile: () => new File(["x"], name, { type }), kind: "file", type };
+}
+
 /** 会话设置's rows are rendered directly, since the menu they belong to is
  *  only mounted while open. */
 function settingsMenu(evolve = false, ideaTree = false, onIdeaTree?: (draft: string) => void): string {
@@ -1030,5 +1076,70 @@ test("a seed belongs to the session that created it, not to the one opened next"
   } finally {
     if (originalDocument === undefined) delete (globalThis as { document?: unknown }).document;
     else (globalThis as { document?: unknown }).document = originalDocument;
+  }
+});
+
+test("a pasted image joins the attachment route, and its empty default insertion is stopped", async () => {
+  const uploaded: File[][] = [];
+  let view;
+  await act(async () => {
+    view = create(composerElement({ onUpload: (files) => { uploaded.push(files); } }));
+  });
+  try {
+    const area = view.root.findByProps({ id: "composer-textarea" });
+    const event = pasteEvent([imageItem("shot.png")], "");
+    await act(async () => {
+      (area.props.onPaste as (given: unknown) => void)(event);
+    });
+    assert.equal(uploaded.length, 1, "the paste reaches the same upload path as the plus");
+    assert.deepEqual(uploaded[0].map((file) => file.name), ["shot.png"]);
+    // Chrome inserts nothing for an image-only clipboard; stopping the default
+    // keeps the browser from trying.
+    assert.equal(event.prevented, 1);
+  } finally {
+    await act(async () => { view.unmount(); });
+  }
+});
+
+test("pasting text stays a text paste: no attachment and no preventDefault", async () => {
+  const uploaded: File[][] = [];
+  let view;
+  await act(async () => {
+    view = create(composerElement({ onUpload: (files) => { uploaded.push(files); } }));
+  });
+  try {
+    const area = view.root.findByProps({ id: "composer-textarea" });
+    const event = pasteEvent([{ getAsFile: () => null, kind: "string", type: "text/plain" }], "一段文字");
+    await act(async () => {
+      (area.props.onPaste as (given: unknown) => void)(event);
+    });
+    assert.deepEqual(uploaded, []);
+    assert.equal(event.prevented, 0, "the browser's own text insertion stays untouched");
+  } finally {
+    await act(async () => { view.unmount(); });
+  }
+});
+
+test("a clipboard carrying text and an image uploads the image and still inserts the text", async () => {
+  const uploaded: File[][] = [];
+  let view;
+  await act(async () => {
+    view = create(composerElement({ onUpload: (files) => { uploaded.push(files); } }));
+  });
+  try {
+    const area = view.root.findByProps({ id: "composer-textarea" });
+    const event = pasteEvent(
+      [{ getAsFile: () => null, kind: "string", type: "text/plain" }, imageItem("chart.png")],
+      "看这张图",
+    );
+    await act(async () => {
+      (area.props.onPaste as (given: unknown) => void)(event);
+    });
+    assert.deepEqual(uploaded.map((files) => files.map((file) => file.name)), [["chart.png"]]);
+    // Both halves of the clipboard land: stopping the default here would drop
+    // the sentence the user also copied.
+    assert.equal(event.prevented, 0);
+  } finally {
+    await act(async () => { view.unmount(); });
   }
 });

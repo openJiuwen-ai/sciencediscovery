@@ -55,6 +55,7 @@ import { useJiuwenReadiness, jwReadyFromBridge, wizardIntroHandled } from "./app
 import type { ToolDetail } from "./app/tool-io.js";
 import { followSubagent } from "./app/follow-subagent.js";
 import { useFileDrop } from "./app/use-file-drop.js";
+import { uploadRefusal } from "./app/upload.js";
 import { useLanguage } from "./app/use-language.js";
 import { usePanelWidth } from "./app/use-panel-width.js";
 import { useWorkspace } from "./app/use-workspace.js";
@@ -842,6 +843,13 @@ export function App({ initialToken }: Props) {
     [actions],
   );
 
+  // Uploading needs a session, and opens one if there is none — so the only
+  // thing it cannot survive is an archived session, which the server refuses
+  // to write into. The listeners are installed regardless of that: a file
+  // dropped on a page that ignores it would otherwise navigate away from the
+  // app entirely.
+  const canUpload = boot === "ready" && sessionReadOnly(state.detail) === undefined;
+
   /**
    * Upload, then show where the file went.
    *
@@ -851,22 +859,23 @@ export function App({ initialToken }: Props) {
    * question this answers: where is it now. Only a file that actually landed
    * moves the panel; a refusal already says so, and rearranging the screen
    * around a failure would be motion about nothing.
+   *
+   * The plus button is disabled in both refusing states, but a drop and a
+   * paste arrive here directly: their refusal has to be said out loud rather
+   * than looking like a gesture the app never saw.
    */
   const upload = useCallback(
     async (files: File[]) => {
+      const refusal = uploadRefusal(canUpload, state.uploading);
+      if (refusal === "blocked") { actions.toast(TEXT.composer.attachArchived, "error"); return; }
+      if (refusal === "busy") { actions.toast(TEXT.upload.busy); return; }
       if (!(await actions.uploadFiles(files))) return;
       setPanelGroup("files");
       setWorkspaceOpen(true);
     },
-    [actions],
+    [actions, canUpload, state.uploading],
   );
 
-  // Uploading needs a session, and opens one if there is none — so the only
-  // thing it cannot survive is an archived session, which the server refuses
-  // to write into. The listeners are installed regardless of that: a file
-  // dropped on a page that ignores it would otherwise navigate away from the
-  // app entirely.
-  const canUpload = boot === "ready" && sessionReadOnly(state.detail) === undefined;
   const dragging = useFileDrop((files) => void upload(files), canUpload);
 
   /** A session with nothing to read yet shows the welcome page instead of an
