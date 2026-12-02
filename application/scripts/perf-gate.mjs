@@ -30,11 +30,26 @@
 //         they are reported "no baseline for this machine" instead of
 //         being judged; first-run CI data collection sets a baseline
 //         later, P3-2)
+//   SD_PERF_JSON_DIR=<dir> (env, optional)
+//        write the same D3 JSON (whether or not --json was passed) to
+//        <dir>/sessions.json — CI concatenates every gate's file into the
+//        perf-metrics artifact without scraping mixed stdout. Best-effort:
+//         a failure to write is logged, never fatal.
 //
 // Pure reading and judging: this script never mutates the log, never
 // writes baselines (refreshing baselines is the release-run flow, P3-2)
 // and never touches the budget file beyond reading it.
-import { readFileSync } from "node:fs";
+//
+// The --json shape is the D3 unified-metrics contract (frozen):
+//   { machine, generatedAt, log, toleranceRatio, budgetSource, sessions,
+//     exitCode }
+// Each session carries { kind, rows, summary }; each row carries
+// { component, durationMs, verdict, budget, sessionKind? } — the same row
+// shape Phase 2 collectors (package size, install duration) will emit, so
+// CI jobs concatenate one artifact from all collectors. `machine` comes
+// from SD_PERF_MACHINE (set by CI: runner name/label); "unknown" keeps
+// the file loadable when the env is absent.
+import { readFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parsePerfTimeline, splitSessions } from "./lib/parse-perf-timeline.mjs";
@@ -78,20 +93,23 @@ const escalated =
   failOnRegression && judged.some((j) => j.summary.regression > 0) ? 1 : code;
 
 // --- report ------------------------------------------------------------------
+// The D3 JSON document is built once; --json prints it, SD_PERF_JSON_DIR
+// files it (both are optional and independent).
+const doc = {
+  machine: process.env.SD_PERF_MACHINE || "unknown",
+  generatedAt: new Date().toISOString(),
+  log: logPath,
+  toleranceRatio: TOLERANCE_RATIO,
+  budgetSource: join(here, "perf-budget.json"),
+  mode: hangOnly ? "hang-only" : "full",
+  sessions: judged.map((j) => ({
+    ...j,
+    rows: j.rows.map((r) => ({ ...r, sessionKind: j.kind })),
+  })),
+  exitCode: escalated,
+};
 if (jsonOut) {
-  console.log(
-    JSON.stringify(
-      {
-        log: logPath,
-        toleranceRatio: TOLERANCE_RATIO,
-        budgetSource: join(here, "perf-budget.json"),
-        sessions: judged,
-        exitCode: escalated,
-      },
-      null,
-      2,
-    ),
-  );
+  console.log(JSON.stringify(doc, null, 2));
 } else {
   console.log(`perf-gate: ${logPath}`);
   console.log(`  budgets: perf-budget.json (tolerance x${TOLERANCE_RATIO})`);
@@ -119,6 +137,18 @@ if (jsonOut) {
   }
   if (escalated === 1 && code === 0) {
     console.log("  (escalated: --fail-on-regression and regressions present)");
+  }
+}
+
+// SD_PERF_JSON_DIR: file the same D3 JSON for CI artifact collection.
+// Best-effort — an unwritable dir is a collection problem, not a gate
+// verdict; the stdout report above is always the evidence of record.
+if (process.env.SD_PERF_JSON_DIR) {
+  try {
+    mkdirSync(process.env.SD_PERF_JSON_DIR, { recursive: true });
+    writeFileSync(join(process.env.SD_PERF_JSON_DIR, "sessions.json"), JSON.stringify(doc, null, 2) + "\n");
+  } catch (e) {
+    console.error(`perf-gate: SD_PERF_JSON_DIR write failed: ${e.message}`);
   }
 }
 

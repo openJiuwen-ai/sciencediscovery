@@ -22,6 +22,7 @@ import { TOOL_SEARCH_NAME, TOOL_SEARCH_SPEC, requiredArgumentsOf, type AgentTool
 import { DurableContextStore } from "@sciencediscovery/context";
 
 import { startModelGateway, withoutWithheldNotice, type ModelGateway } from "./jiuwenswarm-model-gateway.js";
+import { sdPerfApi } from "./sd-perf.js";
 import { importSkillsToJiuwenSwarm, listJiuwenSwarmSkills, skillLoadedBy } from "./jiuwenswarm-skills.js";
 import { seedHistoryText } from "./history-seed.js";
 import { JiuwenSwarmTrajectory, stateProvider } from "./jiuwenswarm-trajectory.js";
@@ -320,6 +321,17 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
   async execute(text: string): Promise<{ finalMessages: Awaited<ReturnType<NativeAgentHandle["execute"]>>["finalMessages"] }> {
     if (this.executed) throw new Error("Agent handle has already been executed");
     this.executed = true;
+    // [SD-PERF] api agent-build enter: first-chat S5.3 (context store,
+    // plugin scope, tool registry, skills, bridge, model gateway) opens at
+    // execute(). The construction below runs inside this try/finally so a
+    // build-phase throw (plugin scope, skills, registry, bridge, gateway)
+    // still closes the pair with its real elapsed — the alternative was a
+    // finally the construction-failure path never reached, whose guard was
+    // therefore dead code and the enter dangled as a judged hang (W25).
+    const sdPerfBuildStarted = Date.now();
+    sdPerfApi("agent-build", "enter", 0);
+    let agentBuildClosed = false;
+    try {
     const durable = new DurableContextStore({
       history: this.options.gatewayHistory,
       ...(this.options.runContract ? { runContract: this.options.runContract } : {}),
@@ -433,6 +445,14 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
     for (let wait = 0; wait < this.pendingWaits; wait += 1) deadlines.beginWait();
     deadlines.start();
     this.markProgress("run_started");
+    // [SD-PERF] api agent-build done: S5.3 closes right before the first turn
+    // is streamed (everything above is per-run construction, not model time).
+    // The flag marks the pair closed; the finally right below emits it —
+    // construction-failure paths reach the SAME finally with the flag still
+    // false and emit there instead, so both shapes close exactly once and
+    // no dangling enter survives a failed build.
+    sdPerfApi("agent-build", "done", Date.now() - sdPerfBuildStarted);
+    agentBuildClosed = true;
     const progressTimer = process.env.SCIENCE_AGENT_TRACE_GATEWAY_PROGRESS === "1"
       ? setInterval(() => this.logGatewayProgress("heartbeat", modelGateway), 30_000) : undefined;
     progressTimer?.unref();
@@ -476,6 +496,10 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
       }
       throw error;
     } finally {
+      // Component cleanup for the stream section. The agent-build pair is
+      // NOT closed here: this finally only runs post-construction (the flag
+      // is already true), so the pair's closure lives in the OUTER finally
+      // below, which both paths reach.
       if (progressTimer) clearInterval(progressTimer);
       deadlines.stop();
       await bridge.close();
@@ -484,6 +508,12 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
       const draining = trajectory.finish().catch((error: unknown) => console.warn(`[jiuwenswarm-agent] trajectory not committed: ${error instanceof Error ? error.message : String(error)}`));
       await waitForRecording(draining, this.controller.signal).catch(() => undefined);
       await plugins.dispose();
+    }
+    } finally {
+      // [SD-PERF] agent-build pair closure: the construction-failure path
+      // lands here with the flag still false (the happy path set it above);
+      // the pair closes with the real elapsed either way, exactly once.
+      if (!agentBuildClosed) sdPerfApi("agent-build", "done", Date.now() - sdPerfBuildStarted);
     }
   }
 
@@ -496,24 +526,40 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
   /** Filter before plugins register readers, resources and skill-dependent tools. */
   private async skillRuntimeOptions(): Promise<NativeAgentOptions> {
     const skills = this.options.skills ?? [];
-    if (!this.usesJiuwenSwarmSkills()) {
-      this.enabledSkillIds = new Set(skills.map((skill) => skill.id));
+    // [SD-PERF] api skills-list: first-chat S5.3a, an independent HTTP round
+    // trip to the jw adapter — timed apart from agent-build so a slow jw and
+    // a slow api side each keep their own attribution. The pair is emitted
+    // unconditionally (elapsed 0 on the no-jw-skills early exit and when no
+    // skill work exists): the pair's presence is what keeps the verdict
+    // layer's chatStarted semantics honest — once a chat ran, a MISSING pair
+    // reads as a hang, so every path that legitimately skips the jw round
+    // trip must still close its own pair (W25 discipline).
+    const sdPerfSkillsListStarted = Date.now();
+    sdPerfApi("skills-list", "enter", 0);
+    try {
+      if (!this.usesJiuwenSwarmSkills()) {
+        this.enabledSkillIds = new Set(skills.map((skill) => skill.id));
+        return this.options;
+      }
+      if (skills.length) {
+        // A failed read must not silently turn off skills or bypass the global switches.
+        const installed = await listJiuwenSwarmSkills(this.config, this.controller.signal);
+        const installedById = new Map(installed.flatMap((skill) => skill.skillId ? [[skill.skillId, skill] as const] : []));
+        this.enabledSkillIds = new Set(skills.filter((skill) => {
+          const existing = installedById.get(skill.id);
+          if (existing) return existing.enabled;
+          // Bundled skills default to enabled until JiuwenSwarm has a saved switch.
+          // Managed Desktop packages still require explicit enable; Library references
+          // and non-Desktop runs retain first-use import.
+          return BUNDLED_SKILL_IDS.some((id) => id === skill.id)
+            || this.config.skillSelection !== "desktop" || skill.importOnRun === true;
+        }).map((skill) => skill.id));
+        return { ...this.options, skills: skills.filter((skill) => this.enabledSkillIds.has(skill.id)) };
+      }
       return this.options;
+    } finally {
+      sdPerfApi("skills-list", "done", Date.now() - sdPerfSkillsListStarted);
     }
-    if (!skills.length) return this.options;
-    // A failed read must not silently turn off skills or bypass the global switches.
-    const installed = await listJiuwenSwarmSkills(this.config, this.controller.signal);
-    const installedById = new Map(installed.flatMap((skill) => skill.skillId ? [[skill.skillId, skill] as const] : []));
-    this.enabledSkillIds = new Set(skills.filter((skill) => {
-      const existing = installedById.get(skill.id);
-      if (existing) return existing.enabled;
-      // Bundled skills default to enabled until JiuwenSwarm has a saved switch.
-      // Managed Desktop packages still require explicit enable; Library references
-      // and non-Desktop runs retain first-use import.
-      return BUNDLED_SKILL_IDS.some((id) => id === skill.id)
-        || this.config.skillSelection !== "desktop" || skill.importOnRun === true;
-    }).map((skill) => skill.id));
-    return { ...this.options, skills: skills.filter((skill) => this.enabledSkillIds.has(skill.id)) };
   }
 
   /**
@@ -524,15 +570,32 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
   private async installSkills(tools: Map<string, AgentTool>, allJiuwenSwarmTools: boolean): Promise<void> {
     const skills = this.options.skills ?? [];
     const root = this.options.skillPackagesRoot;
-    if (!this.usesJiuwenSwarmSkills() || !allJiuwenSwarmTools || !root || !tools.has("read_skill")) return;
+    // [SD-PERF] api skills-import: first-chat S5.3c, the second independent
+    // HTTP round trip to the jw adapter (skills.import_local). The pair is
+    // emitted unconditionally — including the early-exit paths below (no
+    // jw skill mechanism, no read_skill tool): once a chat ran, a MISSING
+    // pair reads as a hang, and "this stack has no skill staging" is not a
+    // hang, it is a 0ms no-op (W25 discipline).
+    const sdPerfSkillsImportStarted = Date.now();
+    sdPerfApi("skills-import", "enter", 0);
+    if (!this.usesJiuwenSwarmSkills() || !allJiuwenSwarmTools || !root || !tools.has("read_skill")) {
+      sdPerfApi("skills-import", "done", Date.now() - sdPerfSkillsImportStarted);
+      return;
+    }
     const skillsToStage = skills.filter((skill) => this.enabledSkillIds.has(skill.id));
-    const imported = skillsToStage.length && root
-      ? await importSkillsToJiuwenSwarm(this.config, skillsToStage.map(({ hash, id }) => ({ hash, id })), root, this.controller.signal)
-      : new Map<string, string>();
+    // nothing to stage still closes the pair at ~0ms — "no import work this
+    // run" is not a hang.
+    try {
+      const imported = skillsToStage.length
+        ? await importSkillsToJiuwenSwarm(this.config, skillsToStage.map(({ hash, id }) => ({ hash, id })), root, this.controller.signal)
+        : new Map<string, string>();
 
-    for (const [id, name] of imported) {
-      this.skillNames.set(id, name);
-      this.skillIds.set(name, id);
+      for (const [id, name] of imported) {
+        this.skillNames.set(id, name);
+        this.skillIds.set(name, id);
+      }
+    } finally {
+      sdPerfApi("skills-import", "done", Date.now() - sdPerfSkillsImportStarted);
     }
   }
 

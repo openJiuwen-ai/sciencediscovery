@@ -17,6 +17,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import { recordingStage, waitForRecording } from "./recording-wait.js";
 import { recordInvalidArguments } from "./model-argument-diagnostics.js";
+import { sdPerfApi } from "./sd-perf.js";
 
 import {
   ModelRequestError,
@@ -476,6 +477,25 @@ export async function startModelGateway(
     let upstreamChunks = 0, downstreamChunks = 0, toolArgumentChars = 0;
     let lastUpstreamAt = streamStarted, lastDownstreamAt = streamStarted, lastLogAt = 0;
     let phase = "preparing";
+    // [SD-PERF] pair-closing flags: each segment's done fires exactly once —
+    // its success-phase site sets the flag, and the request-level catch only
+    // closes pairs still open (a failed request must not read as a perf hang;
+    // the pair closes with the real elapsed so the gate judges the timing the
+    // failed attempt actually took). recording-done's enter rides record(),
+    // not the request-open anchor (it is a phase-local pair): recordingEntered
+    // tracks whether that enter exists at all, because closing a pair whose
+    // enter was never written is the mirror image of the dangling-enter bug —
+    // an orphan done the verdict layer reads as "enter not in log" hang.
+    const pairDone = { dispatched: false, firstByte: false, recorded: false };
+    let recordingEntered = false;
+    // [SD-PERF] S5.4/5.6 enter anchor: the request-open moment. One pair per
+    // task request; the done fires in its own phase below. The timeline
+    // parser pairs them per segment, wall-clock arithmetic. S5.7 recording
+    // is a phase-local pair (see record()) and has no request-open enter.
+    if (!auxiliary) {
+      sdPerfApi("model-dispatch", "enter", 0);
+      sdPerfApi("first-byte", "enter", 0);
+    }
     active.set(id, () => ({ id, purpose: auxiliary ? "auxiliary" : "task", phase,
       elapsedMs: Date.now() - streamStarted, upstreamChunks, downstreamChunks,
       upstreamIdleMs: Date.now() - lastUpstreamAt, downstreamIdleMs: Date.now() - lastDownstreamAt }));
@@ -504,10 +524,25 @@ export async function startModelGateway(
       controller.signal.throwIfAborted();
       phase = "upstream_dispatched";
       trace("upstream_dispatched", true);
+      // [SD-PERF] S5.4: first-turn dispatch. enter rode the request-open
+      // (streamStarted) moment; this done closes the pair for the model's
+      // first wire dispatch (prompt assembly + recording-input + dispatch).
+      // Multi-turn runs emit one pair per request; the gate reads the FIRST.
+      if (!auxiliary) { pairDone.dispatched = true; sdPerfApi("model-dispatch", "done", Date.now() - streamStarted); }
     };
     const record = async (turn: ModelTurn) => {
       if (!auxiliary) lifecycle?.onUsage?.(turn.usage);
-      if (observed) await observe("completion", () => observed.completed(turn, history, call));
+      // [SD-PERF] S5.7: recording wrap-up. enter/done bracket the recording
+      // phase ITSELF (the completion-record write), not the whole turn —
+      // the whole-turn wall clock is first-byte's job (S5.6), and this
+      // segment must stay independent of model latency.
+      const recordingStartedAt = Date.now();
+      if (!auxiliary) { recordingEntered = true; sdPerfApi("recording-done", "enter", 0); }
+      try {
+        if (observed) await observe("completion", () => observed.completed(turn, history, call));
+      } finally {
+        if (!auxiliary) { pairDone.recorded = true; sdPerfApi("recording-done", "done", Date.now() - recordingStartedAt); }
+      }
     };
     const streamTurn = async (
       callbacks: ModelStreamRetryCallbacks,
@@ -561,6 +596,11 @@ export async function startModelGateway(
             ...(call ? { [MODEL_RESPONSE_ID_HEADER]: call.responseId } : {}),
           });
           response.write(chunk({ role: "assistant" }));
+          // [SD-PERF] S5.6: SSE first byte (TTFT proxy). Headers wait for
+          // the first answer byte, so this line fires when the client can
+          // first read — the wall-clock gap to the request-open enter is
+          // the time-to-first-token figure the budget judges.
+          if (!auxiliary) { pairDone.firstByte = true; sdPerfApi("first-byte", "done", Date.now() - streamStarted); }
         };
         const writeDelta = (delta: Record<string, unknown>) => {
           controller.signal.throwIfAborted();
@@ -644,6 +684,21 @@ export async function startModelGateway(
         ...(usage ? { usage } : {}),
       }));
     } catch (error) {
+      // [SD-PERF] close any pair this request still leaves open (see the
+      // pairDone flags at the top): a failed request must not read as a perf
+      // hang — the pair closes with the real elapsed so the gate judges the
+      // timing the failed attempt actually took; the failure itself is
+      // reported by the error path below, not by a dangling pair.
+      if (!auxiliary) {
+        const elapsed = Date.now() - streamStarted;
+        if (!pairDone.dispatched) sdPerfApi("model-dispatch", "done", elapsed);
+        if (!pairDone.firstByte) sdPerfApi("first-byte", "done", elapsed);
+        // recording-done only closes when its enter exists (record() ran):
+        // a request failing before the first turn has no recording phase, so
+        // writing a done here would be an orphan the gate reads as a hang
+        // — the exact shape this catch exists to prevent.
+        if (recordingEntered && !pairDone.recorded) sdPerfApi("recording-done", "done", elapsed);
+      }
       // The request ends here, so the one line it writes names this class even
       // when the transport already reported the wire on its success path.
       // The transport's own empty-terminal rejection (including one from an
