@@ -167,7 +167,7 @@ async def read(request: dict[str, Any], ink: ModuleType, environ: dict[str, str]
         png_path = str(target)
     answer: dict[str, Any] = {
         "ok": ok,
-        "why": _text(_field(reading, "why")),
+        "why": _text(_field(reading, "why") or _field(reading, "error")),
         "kind": _field(reading, "kind") if _field(reading, "kind") in KINDS else None,
         "text": _text(_field(reading, "text")),
         "description": _text(_field(reading, "description")),
