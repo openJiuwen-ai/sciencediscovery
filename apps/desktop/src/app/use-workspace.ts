@@ -399,6 +399,23 @@ function modelStorage(): ReadableStorage | undefined {
  *    a run, which is why leaving a session mid-run is refused rather than
  *    silently abandoned.
  */
+/** Append a page of hits, keeping the first occurrence of an id: the route
+ *  pages over a list that is re-sorted per request, so a row updated between
+ *  two calls can arrive twice. */
+function mergeSearchHits(
+  existing: WorkbenchSearchResult[],
+  incoming: WorkbenchSearchResult[],
+): WorkbenchSearchResult[] {
+  const seen = new Set(existing.map((hit) => hit.id));
+  const merged = [...existing];
+  for (const hit of incoming) {
+    if (seen.has(hit.id)) continue;
+    seen.add(hit.id);
+    merged.push(hit);
+  }
+  return merged;
+}
+
 export function useWorkspace(client: ApiClient, onAuthRejected: () => void): WorkspaceHandle {
   const [boot, setBoot] = useState<BootState>("loading");
   const [attempt, setAttempt] = useState(0);
@@ -422,6 +439,8 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
    *  answer has to re-run the filter, not leave archived hits on screen. */
   const [archivedIds, setArchivedIds] = useState<ReadonlySet<string>>(new Set());
   const searchTicket = useRef(0);
+  /** The query `searchAnswer` belongs to, so an append cannot mix two answers. */
+  const searchAnswerQuery = useRef("");
   const searchTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   /** A search hit for an artifact, waiting for the panel to list it. */
   const pendingArtifact = useRef<PendingArtifact | undefined>(undefined);
@@ -956,6 +975,8 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   const search = useCallback((query: string) => {
     setSearchQuery(query);
     setSearchError(undefined);
+    // A new query supersedes any page in flight; its own flag must not stay on.
+    setSearchMoreBusy(false);
     searchTicket.current += 1;
     const ticket = searchTicket.current;
     if (searchTimer.current !== undefined) clearTimeout(searchTimer.current);
@@ -968,6 +989,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         .then((response) => {
           if (ticket !== searchTicket.current) return;
           setSearchResults(response);
+          searchAnswerQuery.current = query.trim();
         })
         .catch((reason: unknown) => {
           if (ticket !== searchTicket.current) return;
@@ -987,10 +1009,12 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
    */
   const searchMore = useCallback(() => {
     const current = searchAnswer;
-    if (current === undefined || !current.hasMore) return;
+    if (current === undefined || !current.hasMore || searchMoreBusy) return;
     const query = searchQuery.trim();
-    if (!isSearchable(query)) return;
-    searchTicket.current += 1;
+    // The answer on screen must belong to the query still in the field: during
+    // the debounce the offset would be the old answer's and its first page lost.
+    if (!isSearchable(query) || searchAnswerQuery.current !== query) return;
+    // Not a ticket bump: a pending search has to stay able to win.
     const ticket = searchTicket.current;
     setSearchMoreBusy(true);
     void searchWorkbench(client, query, { offset: current.results.length })
@@ -998,7 +1022,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         if (ticket !== searchTicket.current) return;
         setSearchResults({
           ...response,
-          results: [...current.results, ...response.results],
+          results: mergeSearchHits(current.results, response.results),
         });
       })
       .catch((reason: unknown) => {
@@ -1008,7 +1032,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       .finally(() => {
         if (ticket === searchTicket.current) setSearchMoreBusy(false);
       });
-  }, [client, searchAnswer, searchQuery]);
+  }, [client, searchAnswer, searchMoreBusy, searchQuery]);
 
 
   /**
@@ -2701,8 +2725,8 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       closeTab,
       confirmAction,
       search,
-    searchMore,
-    searchMoreBusy,
+      searchMore,
+      searchMoreBusy,
       openSearchResult,
       createProject: createProjectAndOpen,
       deleteProject: (project) =>

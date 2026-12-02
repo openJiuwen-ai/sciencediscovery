@@ -228,3 +228,19 @@ test("the next-page button is disabled while a page is on its way", () => {
   const html = render({ moreBusy: true, results: answer(list, { hasMore: true, total: 300 }) });
   assert.match(html, /class="search-panel-more-button" disabled=""/);
 });
+
+test("under a kind filter the row says only that more exist", () => {
+  // The totals describe every kind, so printing them under 项目 would contradict
+  // the rows on screen (#1729's acceptance asks the two to agree).
+  const list = [hit("project", "膜分离项目", "2026-01-01T00:00:00.000Z")];
+  const html = render({ kind: "project", results: answer(list, { hasMore: true, total: 300 }) });
+  assert.match(html, /还有更多结果/);
+  assert.doesNotMatch(html, /已显示 1 条/);
+});
+
+test("a kind with no hit shows its empty state and no more row", () => {
+  const list = [hit("project", "膜分离项目", "2026-01-01T00:00:00.000Z")];
+  const html = render({ kind: "session", results: answer(list, { hasMore: true, total: 300 }) });
+  assert.match(html, /没有匹配/);
+  assert.doesNotMatch(html, /search-panel-more/);
+});

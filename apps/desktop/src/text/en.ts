@@ -363,6 +363,7 @@ export const EN: Text = {
     searchFailed: "Search failed. Try again.",
     searchShown: (shown: number, total: number) => `Showing ${shown} of ${total}`,
     searchMore: "Load more",
+    searchMoreAny: "More results",
     collapseSidebar: "Collapse sidebar",
     expandSidebar: "Show sidebar",
     renameHint: "Double-click to rename",
