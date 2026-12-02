@@ -334,6 +334,8 @@ export interface WorkspaceAgentOptions {
   runnerReadiness?: WorkspaceToolOptions["runnerReadiness"];
   mcpReadiness?: WorkspaceToolOptions["mcpReadiness"];
   sandboxNetwork?: WorkspaceToolOptions["sandboxNetwork"];
+  /** D1: in-conversation read-only host-directory authorization. */
+  directoryAccess?: WorkspaceToolOptions["directoryAccess"];
   directExecution?: WorkspaceToolOptions["directExecution"];
   remoteRunners?: WorkspaceToolOptions["remoteRunners"];
   config: AgentConfig;
