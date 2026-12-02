@@ -131,7 +131,7 @@ const hubRelease = (sha256 = DIGEST_A): SkillHubInstallation => ({ assetId: ABAL
 
 /** A marketplace over a throwaway data directory, with a clock the test moves
  *  and an installed catalog the test sets. */
-async function marketplaceFor(context: TestContext, hub: FakeHub, options: { timeoutMs?: number } = {}) {
+async function marketplaceFor(context: TestContext, hub: FakeHub, options: { readCacheFile?: (path: string) => Promise<string>; timeoutMs?: number } = {}) {
   const scratch = resolve(process.cwd(), ".tmp");
   await mkdir(scratch, { recursive: true });
   const root = await mkdtemp(resolve(scratch, "skill-marketplace-"));
@@ -144,6 +144,7 @@ async function marketplaceFor(context: TestContext, hub: FakeHub, options: { tim
     cachePath,
     client: new SkillHubClient({ baseUrl: hub.url, ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }) }),
     installedSkills: () => skills,
+    ...(options.readCacheFile === undefined ? {} : { readCacheFile: options.readCacheFile }),
     now: () => clock,
   });
   return {
@@ -431,6 +432,39 @@ test("a restart reads the catalog back from disk without the hub", async (contex
     assert.equal(after.snapshotId, before.snapshotId);
     assert.equal(after.fetchedAt, before.fetchedAt);
     assert.equal(after.stale, true, "the hub was asked again and could not be reached");
+  } finally {
+    await hub.close();
+  }
+});
+
+test("a read that starts while the cache is loading waits for it instead of reporting an outage", async (context) => {
+  const hub = await fakeHub();
+  try {
+    const first = await marketplaceFor(context, hub);
+    const before = await first.marketplace.list();
+    await hub.close();
+    // The next process reads the catalog this one wrote; its read is held open
+    // so the second caller is certain to arrive while it is still loading.
+    let release!: () => void;
+    const gate = new Promise<void>((done) => { release = done; });
+    const restarted = new SkillMarketplace({
+      baseUrl: hub.url,
+      cachePath: first.cachePath,
+      client: new SkillHubClient({ baseUrl: hub.url }),
+      installedSkills: () => [],
+      readCacheFile: async (path) => {
+        await gate;
+        return readFile(path, "utf8");
+      },
+      now: () => Date.parse("2026-12-02T08:00:00.000Z"),
+    });
+    const loading = restarted.list();
+    const interleaved = restarted.list();
+    release();
+    const [one, two] = await Promise.all([loading, interleaved]);
+    // Both read the catalog on disk, even though the hub behind it is gone.
+    assert.equal(one.snapshotId, before.snapshotId);
+    assert.equal(two.snapshotId, before.snapshotId);
   } finally {
     await hub.close();
   }

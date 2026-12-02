@@ -199,6 +199,9 @@ export interface SkillMarketplaceOptions {
   client: Pick<SkillHubClientLike, "catalog" | "readme">;
   /** The installed catalog, read on every call so a change made a moment ago is already in the answer. */
   installedSkills: () => readonly SkillDescriptor[];
+  /** Reads the catalog kept on disk. A test replaces it to hold the first read
+   *  open and see what a second caller does while it is still loading. */
+  readCacheFile?: (path: string) => Promise<string>;
   now?: () => number;
 }
 
@@ -213,6 +216,7 @@ export class SkillMarketplace {
   private readonly cachePath: string;
   private readonly client: SkillMarketplaceOptions["client"];
   private readonly installedSkills: () => readonly SkillDescriptor[];
+  private readonly readCacheFile: (path: string) => Promise<string>;
   private readonly now: () => number;
   private current?: { snapshot: Snapshot; stale: boolean };
   /** When the hub last answered, and when it was last asked. */
@@ -220,7 +224,9 @@ export class SkillMarketplace {
   private attemptedAt = Number.NEGATIVE_INFINITY;
   private pending?: Promise<Snapshot>;
   private failure?: SkillMarketplaceError;
-  private cacheLoaded = false;
+  /** The one disk read this process shares, so a caller that arrives while it
+   *  is still in flight waits for it rather than reading an empty catalog. */
+  private cacheLoading?: Promise<void>;
   private readonly snapshots = new Map<string, Snapshot>();
   private readonly instructions = new Map<string, Promise<string>>();
 
@@ -229,6 +235,7 @@ export class SkillMarketplace {
     this.cachePath = options.cachePath;
     this.client = options.client;
     this.installedSkills = options.installedSkills;
+    this.readCacheFile = options.readCacheFile ?? ((path) => readFile(path, "utf8"));
     this.now = options.now ?? Date.now;
   }
 
@@ -372,14 +379,22 @@ export class SkillMarketplace {
     };
   }
 
-  /** The last good catalog from the previous run, if there is one. A file that
-   *  cannot be read is ignored rather than failing the first read of the catalog. */
-  private async loadCache(): Promise<void> {
-    if (this.cacheLoaded) return;
-    this.cacheLoaded = true;
+  /** The last good catalog from the previous run, if there is one.
+   *
+   *  Every caller waits on the same read. Marking the cache loaded before the
+   *  read finished would let a second caller, arriving while the first is still
+   *  reading, see no cache and report an outage the file on disk contradicts. */
+  private loadCache(): Promise<void> {
+    this.cacheLoading ??= this.readCache();
+    return this.cacheLoading;
+  }
+
+  /** A cache file that cannot be read is ignored rather than failing the first
+   *  read of the catalog. */
+  private async readCache(): Promise<void> {
     let file: unknown;
     try {
-      file = JSON.parse(await readFile(this.cachePath, "utf8")) as unknown;
+      file = JSON.parse(await this.readCacheFile(this.cachePath)) as unknown;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
         apiLog.warn("skill_hub_catalog_cache_unreadable", { errorMessage: error instanceof Error ? error.message : String(error) });
