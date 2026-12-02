@@ -84,9 +84,28 @@ const documentStub = {
   addEventListener() {},
   removeEventListener() {},
 };
-Object.defineProperty(globalThis, "document", { configurable: true, value: documentStub });
-Object.defineProperty(globalThis, "HTMLElement", { configurable: true, value: FakeNode });
-Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, writable: true, value: true });
+
+/**
+ * The collector imports every UT source in one process, so the stubs are put in
+ * place for one case and taken out again — a module-scope replacement would
+ * change the environment the sources imported after this one are collected in.
+ */
+function installStubs(): () => void {
+  const before = {
+    document: Object.getOwnPropertyDescriptor(globalThis, "document"),
+    HTMLElement: Object.getOwnPropertyDescriptor(globalThis, "HTMLElement"),
+    act: Object.getOwnPropertyDescriptor(globalThis, "IS_REACT_ACT_ENVIRONMENT"),
+  };
+  Object.defineProperty(globalThis, "document", { configurable: true, value: documentStub });
+  Object.defineProperty(globalThis, "HTMLElement", { configurable: true, value: FakeNode });
+  Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, writable: true, value: true });
+  return () => {
+    for (const [key, descriptor] of Object.entries(before)) {
+      if (descriptor === undefined) delete (globalThis as Record<string, unknown>)[key];
+      else Object.defineProperty(globalThis, key, descriptor);
+    }
+  };
+}
 
 /** Mounts the hook the way a dialog does: a panel ref, and the hook pointed at it. */
 async function mountProbe(options: { initial?: "first" | "panel"; returnFocus?: FakeNode } = {}) {
@@ -102,7 +121,7 @@ async function mountProbe(options: { initial?: "first" | "panel"; returnFocus?: 
     const panelRef = useRef<HTMLElement>(null);
     useDialogFocusTrap(panelRef, {
       initial: options.initial ?? "first",
-      returnFocus: options.returnFocus,
+      returnFocus: options.returnFocus as unknown as HTMLElement | undefined,
     });
     // No JSX: this file stays .ts so the map entry keeps pointing at it.
     return React.createElement("div", { className: "probe-panel", ref: panelRef });
@@ -111,7 +130,8 @@ async function mountProbe(options: { initial?: "first" | "panel"; returnFocus?: 
   let view!: ReactTestRenderer;
   await act(async () => {
     view = create(React.createElement(Probe), {
-      createNodeMock: (node) => (node.props["className"] === "probe-panel" ? panel : new FakeNode("other")),
+      createNodeMock: (node: { props: Record<string, unknown> }) =>
+        node.props["className"] === "probe-panel" ? panel : new FakeNode("other"),
     });
   });
   return { first, last, middle, opener, panel, view };
@@ -122,7 +142,9 @@ async function pressTab(panel: FakeNode, shiftKey: boolean, alreadyPrevented = f
   const event = {
     defaultPrevented: alreadyPrevented,
     key: "Tab",
+    preventDefaultCalls: 0,
     preventDefault() {
+      event.preventDefaultCalls += 1;
       event.defaultPrevented = true;
     },
     shiftKey,
@@ -135,6 +157,7 @@ async function pressTab(panel: FakeNode, shiftKey: boolean, alreadyPrevented = f
 }
 
 test("the trap focuses in on open, wraps both ways, and gives the focus back on close", async () => {
+  const restore = installStubs();
   const stage = await mountProbe();
   try {
     assert.equal(activeElement, stage.first, "the first control takes the focus on open");
@@ -149,18 +172,24 @@ test("the trap focuses in on open, wraps both ways, and gives the focus back on 
     assert.equal(backward.defaultPrevented, true, "Shift+Tab at the first control is the hook's");
     assert.equal(activeElement, stage.last, "and wraps to the last");
 
-    // A key another layer has already claimed is left alone.
-    activeElement = stage.middle;
+    // A key another layer has already claimed is left alone. The active element
+    // is `first` and the key is Shift+Tab, which is exactly the case the shift
+    // branch would wrap: without the `defaultPrevented` guard the focus would
+    // land on `last`, so this pins the ordering the settings panel relies on.
+    activeElement = stage.first;
     const claimed = await pressTab(stage.panel, true, true);
     assert.equal(claimed.defaultPrevented, true, "the claim is not undone");
-    assert.equal(activeElement, stage.middle, "and the focus does not move");
+    assert.equal(activeElement, stage.first, "and the focus does not move out from under the claim");
+    assert.equal(claimed.preventDefaultCalls, 0, "the hook did not claim the key a second time");
   } finally {
     await act(async () => stage.view.unmount());
   }
   assert.equal(activeElement, stage.opener, "closing hands the focus back to the opener");
+  restore();
 });
 
 test("a panel that wants the keyboard itself takes the focus, not its first control", async () => {
+  const restore = installStubs();
   const stage = await mountProbe({ initial: "panel" });
   try {
     assert.equal(activeElement, stage.panel, "the panel holds the focus");
@@ -170,5 +199,6 @@ test("a panel that wants the keyboard itself takes the focus, not its first cont
     assert.equal(activeElement, stage.first, "and Tab enters the dialog's first control");
   } finally {
     await act(async () => stage.view.unmount());
+    restore();
   }
 });
