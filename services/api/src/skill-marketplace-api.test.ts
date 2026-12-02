@@ -365,3 +365,18 @@ test("a package that is not the release the catalog listed is refused and nothin
   const skills = await fetch(`${origin}/api/skills`, { headers: authorization });
   assert.ok(!(await skills.json() as Array<{ id: string }>).some((entry) => entry.id === "abalign"));
 });
+
+test("a package that declares another Skill is refused for the listing that named it", async (context) => {
+  const repository = await temporaryRepository();
+  // The listing is for abalign; the bytes declare a different Skill.
+  const hub = await fakeHub(context, { package: skillPackage("other-skill") });
+  const { origin } = await startApi(context, repository, hub.url);
+
+  const listed = await get(origin, "/api/skill-marketplace/catalog");
+  const refused = await post(origin, "/api/skill-marketplace/install", { assetId: ABALIGN, snapshotId: String(listed.body.snapshotId) });
+  assert.equal(refused.status, 409);
+  assert.equal(refused.body.code, "SKILL_HUB_CONTENT_CHANGED");
+
+  const installed = await (await fetch(`${origin}/api/skills`, { headers: authorization })).json() as Array<{ id: string }>;
+  assert.ok(!installed.some((entry) => entry.id === "abalign" || entry.id === "other-skill"), "neither Skill was written");
+});

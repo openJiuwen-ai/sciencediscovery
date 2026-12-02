@@ -2669,9 +2669,9 @@ export class SkillCatalog {
    */
   async installPackage(
     bytes: Buffer,
-    options: { expectedRevision?: number; provenance: SkillVersionProvenance },
+    options: { expectedRevision?: number; expectedSkillId?: string; provenance: SkillVersionProvenance },
   ): Promise<{ detail: SkillDetail; status: "imported" | "unchanged" | "updated" }> {
-    const { expectedRevision, provenance } = options;
+    const { expectedRevision, expectedSkillId, provenance } = options;
     const hubRelease = provenance.source === "skill-hub" ? provenance.skillHub : undefined;
     if (provenance.source === "skill-hub") assertSkillHubRelease(hubRelease);
     if (expectedRevision !== undefined && (!Number.isInteger(expectedRevision) || expectedRevision < 1)) {
@@ -2689,6 +2689,16 @@ export class SkillCatalog {
       }
       const unpacked = packageFromUpload("release.zip", bytes);
       const id = unpacked.detail.id;
+      // A release is installed as the Skill its source named, not as whichever
+      // Skill its package happens to declare. The caller resolved the guards
+      // (revision, name ownership) against the former; writing the latter would
+      // apply them to a different Skill.
+      if (expectedSkillId !== undefined && id !== expectedSkillId) {
+        throw new SkillCatalogError(
+          "SKILL_HUB_CONTENT_CHANGED",
+          `Package declares Skill ${id}, but the Skill hub listing names ${expectedSkillId}`,
+        );
+      }
       if (this.builtIns.has(id)) {
         throw new SkillCatalogError("SKILL_READ_ONLY", `Built-in skill is read-only: ${id}`);
       }

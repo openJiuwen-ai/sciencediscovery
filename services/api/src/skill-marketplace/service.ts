@@ -220,7 +220,7 @@ interface SkillHubClientLike {
 
 export type SkillPackageInstaller = (
   bytes: Buffer,
-  options: { expectedRevision?: number; provenance: SkillVersionProvenance },
+  options: { expectedRevision?: number; expectedSkillId: string; provenance: SkillVersionProvenance },
 ) => Promise<SkillMarketplaceInstallResult>;
 
 /** What the hub lists, with what each listing means on this machine. */
@@ -364,6 +364,11 @@ export class SkillMarketplace {
     }
     return this.installPackage(bytes, {
       expectedRevision,
+      // The listing names the Skill this install is for; the package must
+      // declare the same one. Without this, a package whose SKILL.md names B
+      // served under a listing for A would overwrite B, whose name the guard
+      // above checked and found free.
+      expectedSkillId: listing.name,
       provenance: {
         skillHub: { assetId: listing.assetId, sha256: listing.sha256, size: listing.size, version: listing.version },
         source: "skill-hub",

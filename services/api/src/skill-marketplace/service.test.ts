@@ -167,10 +167,15 @@ async function marketplaceFor(context: TestContext, hub: FakeHub, options: { rea
   const cachePath = resolve(root, "skill-marketplace", "catalog.json");
   /** What the catalog was asked to write, in order. The real catalog is not in
    *  these tests; what it does with a package is its own suite's to prove. */
-  const writes: Array<{ bytes: Buffer; expectedRevision?: number; provenance: SkillVersionProvenance }> = [];
+  const writes: Array<{ bytes: Buffer; expectedRevision?: number; expectedSkillId?: string; provenance: SkillVersionProvenance }> = [];
   let outcome: SkillMarketplaceInstallResult["status"] = "imported";
-  const installPackage: SkillPackageInstaller = async (bytes, { expectedRevision, provenance }) => {
-    writes.push({ bytes, ...(expectedRevision === undefined ? {} : { expectedRevision }), provenance });
+  const installPackage: SkillPackageInstaller = async (bytes, { expectedRevision, expectedSkillId, provenance }) => {
+    writes.push({
+      bytes,
+      ...(expectedRevision === undefined ? {} : { expectedRevision }),
+      ...(expectedSkillId === undefined ? {} : { expectedSkillId }),
+      provenance,
+    });
     return { status: outcome, skill: { ...installed(), frontmatter: {}, instructions: "", resources: [] } };
   };
   const build = () => new SkillMarketplace({
@@ -679,6 +684,7 @@ test("a first install fetches the listed release and hands it to the catalog wit
     assert.equal(hub.requests[1]?.headers.accept, "application/octet-stream");
     assert.deepEqual(writes, [{
       bytes,
+      expectedSkillId: "abalign",
       provenance: {
         skillHub: { assetId: ABALIGN, sha256: sha256(bytes), size: bytes.length, version: "snapshot-20261125" },
         source: "skill-hub",
