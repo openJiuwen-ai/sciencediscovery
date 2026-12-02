@@ -234,7 +234,12 @@ export interface PreparedSkillReviewDraft {
 }
 
 export class SkillCatalogError extends Error {
-  code: "SKILL_CONFLICT" | "SKILL_NOT_FOUND" | "SKILL_READ_ONLY" | "SKILL_VALIDATION";
+  code:
+    | "SKILL_CONFLICT"
+    | "SKILL_HUB_CONTENT_CHANGED"
+    | "SKILL_NOT_FOUND"
+    | "SKILL_READ_ONLY"
+    | "SKILL_VALIDATION";
 
   constructor(
     code: SkillCatalogError["code"],
@@ -2447,17 +2452,23 @@ export class SkillCatalog {
   }
 
   /**
-   * Install a Skill from a release source that has already verified the bytes,
-   * or bring an installed one up to that source's next release.
+   * Install a Skill from a package a release source delivered, or bring an
+   * installed one up to that source's next release.
    *
-   * The first delivery writes revision 1. Delivering the same bytes again is a
-   * no-op, so a retry after a lost answer never leaves an empty revision. New
-   * bytes replace an installed Skill only when the caller names the revision it
-   * read, which is what keeps an edit made in between from being overwritten
-   * unseen. Either way the earlier revision stays on disk.
+   * When the provenance names a hub release, the package is measured against
+   * it here, by length and by SHA-256, before anything else happens. The
+   * release a stored revision records is therefore one this method checked,
+   * not one the caller vouched for. A package that is not the release it
+   * claims to be is `SKILL_HUB_CONTENT_CHANGED`, and nothing is written.
+   *
+   * The first delivery writes revision 1. Delivering the bytes that are already
+   * installed is a no-op, so a retry after a lost answer never leaves an empty
+   * revision. New bytes replace an installed Skill only when the caller names
+   * the revision it read, which is what keeps an edit made in between from
+   * being overwritten unseen. Either way the earlier revision stays on disk.
    */
   async installPackage(
-    files: ReadonlyMap<string, Buffer>,
+    bytes: Buffer,
     options: { expectedRevision?: number; provenance: SkillVersionProvenance },
   ): Promise<{ detail: SkillDetail; status: "imported" | "unchanged" | "updated" }> {
     const { expectedRevision, provenance } = options;
@@ -2468,14 +2479,22 @@ export class SkillCatalog {
     }
     return await this.mutate(async () => {
       this.assertLoaded();
-      const preview = validateSkillPackage(files);
-      const id = preview.detail.id;
+      const digest = sha256(bytes);
+      if (hubRelease && (bytes.length !== hubRelease.size || digest !== hubRelease.sha256)) {
+        throw new SkillCatalogError(
+          "SKILL_HUB_CONTENT_CHANGED",
+          `Package is not the Skill hub release ${hubRelease.assetId}@${hubRelease.version}: `
+          + `${bytes.length} bytes against ${hubRelease.size}, sha256 ${digest.slice(0, 12)} against ${hubRelease.sha256.slice(0, 12)}`,
+        );
+      }
+      const unpacked = packageFromUpload("release.zip", bytes);
+      const id = unpacked.detail.id;
       if (this.builtIns.has(id)) {
         throw new SkillCatalogError("SKILL_READ_ONLY", `Built-in skill is read-only: ${id}`);
       }
       const current = this.managed.get(id);
       // Delivering the bytes that are already installed is not a new revision.
-      if (current && current.detail.hash === preview.detail.hash) {
+      if (current && current.detail.hash === unpacked.detail.hash) {
         return { detail: structuredClone(current.detail), status: "unchanged" as const };
       }
       if (current && expectedRevision === undefined) {
@@ -2489,7 +2508,7 @@ export class SkillCatalog {
       }
       const revision = current ? current.detail.currentRevision + 1 : 1;
       const committed = await this.commitManaged(
-        validateSkillPackage(files, { revision }),
+        validateSkillPackage(unpacked.files, { revision }),
         revision,
         new Date().toISOString(),
         provenance,

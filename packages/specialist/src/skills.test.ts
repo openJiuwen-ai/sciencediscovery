@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { SkillHubRelease } from "@sciencediscovery/schema";
+import { sha256 } from "@sciencediscovery/cas";
 import { strToU8, zipSync } from "fflate";
 import { packageFromUpload, SkillCatalog, SkillCatalogError, validateSkillPackage } from "./skills.js";
 
@@ -160,22 +161,32 @@ test("several top-level directories are refused as several package roots", () =>
   assert.deepEqual(refusal.skillRefusal, { reason: "several-roots" });
 });
 
-/** A package as the Skill hub serves one: a SKILL.md at the root. */
-function hubPackage(name: string, body = "Follow the upstream guide."): Map<string, Buffer> {
-  return new Map([["SKILL.md", Buffer.from(
-    `---\nname: ${name}\ndescription: Use when a task needs ${name}.\nmetadata:\n  version: 1.0.0\n---\n\n# ${name}\n\n${body}\n`,
-  )]]);
+/** The SKILL.md of a package as the Skill hub serves one. */
+function hubMarkdown(name: string, body = "Follow the upstream guide."): string {
+  return `---\nname: ${name}\ndescription: Use when a task needs ${name}.\nmetadata:\n  version: 1.0.0\n---\n\n# ${name}\n\n${body}\n`;
+}
+
+/** A Skill package zipped the way the hub serves it: the files at the archive root. */
+function hubZip(name: string, body?: string): Buffer {
+  return Buffer.from(zipSync({ "SKILL.md": strToU8(hubMarkdown(name, body)) }));
 }
 
 function hubRelease(overrides: Partial<SkillHubRelease> = {}): SkillHubRelease {
   return { assetId: "biology/bioinformatics/abalign", sha256: "1a".repeat(32), size: 1859, version: "snapshot-20261125", ...overrides };
 }
 
-/** What the installer is asked for when a release comes from the hub. */
-const fromHub = (release: SkillHubRelease, expectedRevision?: number) => ({
-  provenance: { skillHub: release, source: "skill-hub" as const },
-  ...(expectedRevision === undefined ? {} : { expectedRevision }),
-});
+/** The release the hub lists for exactly these bytes. */
+function releaseOf(bytes: Buffer, overrides: Partial<SkillHubRelease> = {}): SkillHubRelease {
+  return hubRelease({ sha256: sha256(bytes), size: bytes.length, ...overrides });
+}
+
+/** What the installer is asked for when a package comes from the hub. */
+function fromHub(bytes: Buffer, overrides: Partial<SkillHubRelease> = {}, expectedRevision?: number) {
+  return {
+    provenance: { skillHub: releaseOf(bytes, overrides), source: "skill-hub" as const },
+    ...(expectedRevision === undefined ? {} : { expectedRevision }),
+  };
+}
 
 /** A loaded catalog over a throwaway repository. Nothing of the caller's survives it. */
 async function freshCatalog() {
@@ -212,14 +223,15 @@ async function assertNoSkillWritten(dataDir: string): Promise<void> {
 test("a hub release installs as revision 1 and the catalog says where it came from", async () => {
   const { catalog, dataDir, dispose } = await freshCatalog();
   try {
-    const files = hubPackage("abalign");
-    const release = hubRelease();
-    const installed = await catalog.installPackage(files, fromHub(release));
+    const bytes = hubZip("abalign");
+    const release = releaseOf(bytes);
+    const installed = await catalog.installPackage(bytes, fromHub(bytes));
     assert.deepEqual(installed.status, "imported");
     assert.equal(installed.detail.currentRevision, 1);
     assert.deepEqual(installed.detail.skillHub, { ...release, revision: 1 });
     assert.deepEqual(catalog.get("abalign")?.skillHub, { ...release, revision: 1 });
     assert.deepEqual(catalog.list().find((skill) => skill.id === "abalign")?.skillHub, { ...release, revision: 1 });
+    assert.match(catalog.readSkillMarkdown("abalign").content, /Follow the upstream guide\./u);
 
     const [version] = await catalog.listSkillVersions("abalign");
     assert.equal(version.revision, 1);
@@ -228,10 +240,20 @@ test("a hub release installs as revision 1 and the catalog says where it came fr
     const stored = JSON.parse(await readFile(resolve(revisionsOf(dataDir, "abalign"), "1", "revision.json"), "utf8"));
     assert.equal(stored.revision, 1);
     assert.deepEqual(stored.provenance, { skillHub: release, source: "skill-hub" });
-    assert.deepEqual(
-      await readFile(resolve(revisionsOf(dataDir, "abalign"), "1", "package", "SKILL.md")),
-      files.get("SKILL.md"),
-    );
+  } finally {
+    await dispose();
+  }
+});
+
+test("a package wrapped in a directory of its own name installs the same way", async () => {
+  const { catalog, dispose } = await freshCatalog();
+  try {
+    const bytes = Buffer.from(zipSync({ "abalign/SKILL.md": strToU8(hubMarkdown("abalign")) }));
+    const installed = await catalog.installPackage(bytes, fromHub(bytes));
+    assert.deepEqual(installed.status, "imported");
+    assert.equal(installed.detail.id, "abalign");
+    assert.equal(installed.detail.currentRevision, 1);
+    assert.deepEqual(installed.detail.skillHub, { ...releaseOf(bytes), revision: 1 });
   } finally {
     await dispose();
   }
@@ -240,8 +262,9 @@ test("a hub release installs as revision 1 and the catalog says where it came fr
 test("delivering the bytes that are already installed is not a new revision", async () => {
   const { catalog, dataDir, dispose } = await freshCatalog();
   try {
-    await catalog.installPackage(hubPackage("abalign"), fromHub(hubRelease()));
-    const again = await catalog.installPackage(hubPackage("abalign"), fromHub(hubRelease()));
+    const bytes = hubZip("abalign");
+    await catalog.installPackage(bytes, fromHub(bytes));
+    const again = await catalog.installPackage(bytes, fromHub(bytes));
     assert.deepEqual(again.status, "unchanged");
     assert.equal(again.detail.currentRevision, 1);
     assert.deepEqual(await revisionNumbers(dataDir, "abalign"), ["1"]);
@@ -253,20 +276,16 @@ test("delivering the bytes that are already installed is not a new revision", as
 test("new bytes from the hub become the next revision and keep the one before", async () => {
   const { catalog, dataDir, dispose } = await freshCatalog();
   try {
-    const first = hubPackage("abalign", "First release.");
-    const next = hubRelease({ sha256: "2b".repeat(32), version: "1.1.0" });
-    await catalog.installPackage(first, fromHub(hubRelease()));
-    const updated = await catalog.installPackage(hubPackage("abalign", "Second release."), fromHub(next, 1));
+    await catalog.installPackage(hubZip("abalign", "First release."), fromHub(hubZip("abalign", "First release.")));
+    const next = hubZip("abalign", "Second release.");
+    const updated = await catalog.installPackage(next, fromHub(next, { version: "1.1.0" }, 1));
     assert.deepEqual(updated.status, "updated");
     assert.equal(updated.detail.currentRevision, 2);
-    assert.deepEqual(updated.detail.skillHub, { ...next, revision: 2 });
-    assert.match(updated.detail.instructions, /Second release\./u);
-    assert.equal(catalog.list().find((skill) => skill.id === "abalign")?.skillHub?.sha256, next.sha256);
+    assert.deepEqual(updated.detail.skillHub, { ...releaseOf(next, { version: "1.1.0" }), revision: 2 });
+    assert.match(catalog.readSkillMarkdown("abalign").content, /Second release\./u);
     assert.deepEqual(await revisionNumbers(dataDir, "abalign"), ["1", "2"]);
-    assert.deepEqual(
-      await readFile(resolve(revisionsOf(dataDir, "abalign"), "1", "package", "SKILL.md")),
-      first.get("SKILL.md"),
-    );
+    const before = await readFile(resolve(revisionsOf(dataDir, "abalign"), "1", "package", "SKILL.md"), "utf8");
+    assert.match(before, /First release\./u);
   } finally {
     await dispose();
   }
@@ -275,22 +294,21 @@ test("new bytes from the hub become the next revision and keep the one before", 
 test("an update has to name the revision the caller read", async () => {
   const { catalog, dataDir, dispose } = await freshCatalog();
   try {
-    await catalog.installPackage(hubPackage("abalign"), fromHub(hubRelease()));
-    const release = hubRelease({ sha256: "2b".repeat(32) });
-    const second = hubPackage("abalign", "Second release.");
+    await catalog.installPackage(hubZip("abalign"), fromHub(hubZip("abalign")));
+    const second = hubZip("abalign", "Second release.");
 
-    const unnamed = await refusalOfCall(catalog.installPackage(second, fromHub(release)));
+    const unnamed = await refusalOfCall(catalog.installPackage(second, fromHub(second)));
     assert.equal(unnamed.code, "SKILL_VALIDATION");
     assert.match(unnamed.message, /expectedRevision/u);
 
-    const stale = await refusalOfCall(catalog.installPackage(second, fromHub(release, 7)));
+    const stale = await refusalOfCall(catalog.installPackage(second, fromHub(second, {}, 7)));
     assert.equal(stale.code, "SKILL_CONFLICT");
     assert.match(stale.message, /expected 7, current 1/u);
 
-    const notARevision = await refusalOfCall(catalog.installPackage(second, fromHub(release, 0)));
+    const notARevision = await refusalOfCall(catalog.installPackage(second, fromHub(second, {}, 0)));
     assert.equal(notARevision.code, "SKILL_VALIDATION");
 
-    const missing = await refusalOfCall(catalog.installPackage(hubPackage("astropy"), fromHub(release, 1)));
+    const missing = await refusalOfCall(catalog.installPackage(hubZip("astropy"), fromHub(hubZip("astropy"), {}, 1)));
     assert.equal(missing.code, "SKILL_CONFLICT");
 
     assert.equal(catalog.get("abalign")?.currentRevision, 1);
@@ -304,7 +322,8 @@ test("an update has to name the revision the caller read", async () => {
 test("a built-in name stays read-only for the hub", async () => {
   const { catalog, dataDir, dispose } = await freshCatalog();
   try {
-    const refused = await refusalOfCall(catalog.installPackage(hubPackage("literature-searcher"), fromHub(hubRelease())));
+    const bytes = hubZip("literature-searcher");
+    const refused = await refusalOfCall(catalog.installPackage(bytes, fromHub(bytes)));
     assert.equal(refused.code, "SKILL_READ_ONLY");
     assert.equal(catalog.get("literature-searcher")?.source, "built-in");
     assert.equal(catalog.get("literature-searcher")?.skillHub, undefined);
@@ -317,7 +336,7 @@ test("a built-in name stays read-only for the hub", async () => {
 test("a local edit keeps naming the hub release it followed", async () => {
   const { catalog, dispose } = await freshCatalog();
   try {
-    await catalog.installPackage(hubPackage("abalign"), fromHub(hubRelease()));
+    await catalog.installPackage(hubZip("abalign"), fromHub(hubZip("abalign")));
     const edited = await catalog.updateSkillMarkdown("abalign", {
       content: catalog.readSkillMarkdown("abalign").content.replace("Follow the upstream guide.", "Edited on this machine."),
       expectedRevision: 1,
@@ -328,10 +347,10 @@ test("a local edit keeps naming the hub release it followed", async () => {
     assert.equal((await catalog.listSkillVersions("abalign"))[0]?.provenance?.source, "manual");
 
     // The hub's next release lands once the caller names the edited revision.
-    const next = hubRelease({ sha256: "2b".repeat(32) });
-    const updated = await catalog.installPackage(hubPackage("abalign", "Second release."), fromHub(next, 2));
+    const next = hubZip("abalign", "Second release.");
+    const updated = await catalog.installPackage(next, fromHub(next, {}, 2));
     assert.equal(updated.status, "updated");
-    assert.deepEqual(updated.detail.skillHub, { ...next, revision: 3 });
+    assert.deepEqual(updated.detail.skillHub, { ...releaseOf(next), revision: 3 });
   } finally {
     await dispose();
   }
@@ -340,23 +359,46 @@ test("a local edit keeps naming the hub release it followed", async () => {
 test("a reload recovers each hub release from the stored revisions", async () => {
   const { catalog, dataDir, repository, dispose } = await freshCatalog();
   try {
-    const abalign = hubRelease();
-    const astropy = hubRelease({ assetId: "astronomy/astronomical_analysis/astropy", sha256: "3c".repeat(32) });
-    await catalog.installPackage(hubPackage("abalign"), fromHub(abalign));
+    const abalignBytes = hubZip("abalign");
+    const astropyBytes = hubZip("astropy");
+    await catalog.installPackage(abalignBytes, fromHub(abalignBytes));
     await catalog.updateSkillMarkdown("abalign", {
       content: catalog.readSkillMarkdown("abalign").content.replace("Follow the upstream guide.", "Edited on this machine."),
       expectedRevision: 1,
     });
-    await catalog.installPackage(hubPackage("astropy"), fromHub(astropy));
+    await catalog.installPackage(astropyBytes, fromHub(astropyBytes, { assetId: "astronomy/astronomical_analysis/astropy" }));
     await catalog.createPackage({ name: "local-tool", description: "Written here.", instructions: "Do it." });
 
     const reloaded = new SkillCatalog(dataDir, repository);
     await reloaded.load();
     assert.equal(reloaded.get("abalign")?.currentRevision, 2);
-    assert.deepEqual(reloaded.get("abalign")?.skillHub, { ...abalign, revision: 1 });
-    assert.deepEqual(reloaded.get("astropy")?.skillHub, { ...astropy, revision: 1 });
+    assert.deepEqual(reloaded.get("abalign")?.skillHub, { ...releaseOf(abalignBytes), revision: 1 });
+    assert.deepEqual(reloaded.get("astropy")?.skillHub, { ...releaseOf(astropyBytes, { assetId: "astronomy/astronomical_analysis/astropy" }), revision: 1 });
     assert.equal(reloaded.get("local-tool")?.skillHub, undefined);
     assert.equal(reloaded.get("literature-searcher")?.skillHub, undefined);
+  } finally {
+    await dispose();
+  }
+});
+
+test("a package that is not the release it claims to be is refused untouched", async () => {
+  const { catalog, dataDir, dispose } = await freshCatalog();
+  try {
+    const bytes = hubZip("abalign");
+    const sameLength = await refusalOfCall(catalog.installPackage(bytes, {
+      provenance: { skillHub: hubRelease({ sha256: "0".repeat(64), size: bytes.length }), source: "skill-hub" },
+    }));
+    assert.equal(sameLength.code, "SKILL_HUB_CONTENT_CHANGED");
+    assert.match(sameLength.message, /sha256 [0-9a-f]{12} against 000000000000/u);
+
+    const sameDigest = await refusalOfCall(catalog.installPackage(bytes, {
+      provenance: { skillHub: hubRelease({ sha256: sha256(bytes), size: bytes.length + 1 }), source: "skill-hub" },
+    }));
+    assert.equal(sameDigest.code, "SKILL_HUB_CONTENT_CHANGED");
+    assert.match(sameDigest.message, new RegExp(`${bytes.length} bytes against ${bytes.length + 1}`, "u"));
+
+    assert.equal(catalog.get("abalign"), undefined);
+    await assertNoSkillWritten(dataDir);
   } finally {
     await dispose();
   }
@@ -365,19 +407,18 @@ test("a reload recovers each hub release from the stored revisions", async () =>
 test("a package the catalog refuses from an upload is refused from the hub too", async () => {
   const { catalog, dataDir, dispose } = await freshCatalog();
   try {
-    const tooMany = hubPackage("many-files");
-    for (let index = 0; index < 500; index += 1) tooMany.set(`references/${index}.md`, Buffer.from("#"));
+    const manyEntries: Record<string, Uint8Array> = { "SKILL.md": strToU8(hubMarkdown("many-files")) };
+    for (let index = 0; index < 500; index += 1) manyEntries[`references/${index}.md`] = strToU8("#");
+    const text = (value: string) => strToU8(value);
     const cases = [
-      { code: "SKILL_VALIDATION", files: new Map([
-        ["SKILL.md", hubPackage("abalign").get("SKILL.md")!],
-        ["../escape.md", Buffer.from("outside the package")],
-      ]), message: /Unsafe skill package path: \.\.\/escape\.md/u, name: "a path that climbs out of the package" },
-      { code: "SKILL_VALIDATION", files: hubPackage("Not_A_Name"), message: /name must/u, name: "a name outside the rule" },
-      { code: "SKILL_VALIDATION", files: new Map([["README.md", Buffer.from("# nothing")]]), message: /SKILL\.md/u, name: "no SKILL.md at the root" },
-      { code: "PAYLOAD_TOO_LARGE", files: tooMany, message: /exceeds 500 files/u, name: "more files than the limit" },
+      { code: "SKILL_VALIDATION", files: { "../escape.md": text("outside the package"), "SKILL.md": text(hubMarkdown("abalign")) }, message: /Unsafe skill package path: \.\.\/escape\.md/u, name: "a path that climbs out of the package" },
+      { code: "SKILL_VALIDATION", files: { "SKILL.md": text(hubMarkdown("Not_A_Name")) }, message: /name must/u, name: "a name outside the rule" },
+      { code: "SKILL_VALIDATION", files: { "README.md": text("# nothing") }, message: /SKILL\.md/u, name: "no SKILL.md at the root" },
+      { code: "PAYLOAD_TOO_LARGE", files: manyEntries, message: /exceeds 500 entries/u, name: "more entries than the limit" },
     ];
     for (const { code, files, message, name } of cases) {
-      const refused = await refusalOfCall(catalog.installPackage(files, fromHub(hubRelease())));
+      const bytes = Buffer.from(zipSync(files));
+      const refused = await refusalOfCall(catalog.installPackage(bytes, fromHub(bytes)));
       assert.equal(refused.code, code, name);
       assert.match(refused.message, message, name);
     }
@@ -390,7 +431,7 @@ test("a package the catalog refuses from an upload is refused from the hub too",
 test("a hub release missing its facts is refused before anything is written", async () => {
   const { catalog, dataDir, dispose } = await freshCatalog();
   try {
-    const files = hubPackage("abalign");
+    const bytes = hubZip("abalign");
     const releases = [
       undefined,
       hubRelease({ assetId: "" }),
@@ -400,7 +441,7 @@ test("a hub release missing its facts is refused before anything is written", as
       hubRelease({ size: 1859.5 }),
     ];
     for (const skillHub of releases) {
-      const refused = await refusalOfCall(catalog.installPackage(files, { provenance: { skillHub, source: "skill-hub" } }));
+      const refused = await refusalOfCall(catalog.installPackage(bytes, { provenance: { skillHub, source: "skill-hub" } }));
       assert.equal(refused.code, "SKILL_VALIDATION");
       assert.match(refused.message, /Skill hub release/u);
     }
@@ -414,15 +455,16 @@ test("a hub release missing its facts is refused before anything is written", as
 test("another source installs without a hub record, and deleting forgets the release", async () => {
   const { catalog, dispose } = await freshCatalog();
   try {
-    const installed = await catalog.installPackage(hubPackage("abalign"), { provenance: { source: "local-import" } });
+    const installed = await catalog.installPackage(hubZip("abalign"), { provenance: { source: "local-import" } });
     assert.equal(installed.status, "imported");
     assert.equal(installed.detail.skillHub, undefined);
     assert.equal(catalog.get("abalign")?.skillHub, undefined);
 
-    await catalog.installPackage(hubPackage("astropy"), fromHub(hubRelease()));
+    const astropy = hubZip("astropy");
+    await catalog.installPackage(astropy, fromHub(astropy));
     await catalog.delete("astropy");
     assert.equal(catalog.get("astropy"), undefined);
-    const reinstalled = await catalog.installPackage(hubPackage("astropy"), fromHub(hubRelease()));
+    const reinstalled = await catalog.installPackage(astropy, fromHub(astropy));
     assert.equal(reinstalled.detail.currentRevision, 1);
     assert.equal(reinstalled.detail.skillHub?.revision, 1);
   } finally {
