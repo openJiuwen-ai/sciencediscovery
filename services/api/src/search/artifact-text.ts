@@ -12,9 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-/** How much of an artifact body a search may read. The same ceiling block A
- *  uses to decide a body is small enough to read at all. */
-export const MAX_ARTIFACT_TEXT_BYTES = 2 * 1024 * 1024;
+import { MAX_SEARCHABLE_ARTIFACT_BYTES } from "./searchability.js";
+
+/** How much of an artifact body a search may read. Derived from block A's
+ *  ceiling rather than repeated: A decides a body is small enough to read, so
+ *  the two must move together and a single edit keeps them aligned. */
+export const MAX_ARTIFACT_TEXT_BYTES = MAX_SEARCHABLE_ARTIFACT_BYTES;
 
 export type ArtifactTextResult =
   | { ok: true; truncated: boolean; text: string }
@@ -64,7 +67,14 @@ export async function readArtifactText(
   version: { hash: string },
   options: { limit?: number } = {},
 ): Promise<ArtifactTextResult> {
-  const limit = Math.max(1, Math.trunc(options.limit ?? MAX_ARTIFACT_TEXT_BYTES));
+  const requested = options.limit ?? MAX_ARTIFACT_TEXT_BYTES;
+  if (!Number.isFinite(requested) || requested < 1) {
+    // `NaN` would make every comparison false and report an empty body, and
+    // `Infinity` would remove the memory bound this module exists for.
+    throw new RangeError("artifact text limit must be a positive finite number");
+  }
+  // A caller may ask for more than the block reads; the ceiling still applies.
+  const limit = Math.min(MAX_ARTIFACT_TEXT_BYTES, Math.trunc(requested));
   const iterator = cas.stream(version.hash)[Symbol.asyncIterator]();
   const chunks: Buffer[] = [];
   let received = 0;
