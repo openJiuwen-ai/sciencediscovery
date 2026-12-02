@@ -2833,7 +2833,8 @@ export const EN: Text = {
     modelRequired: "No model is available yet. Configure one in Settings.",
     rename: "Rename failed",
     deleteWarning: (title: string) =>
-      `Deleting "${title}" also removes its workspace data, and cannot be undone.`,
+      `Deleting "${title}" is permanent: its workspace files and artifact version records go with it.`,
+    typeToConfirm: (name: string) => `Type the project name "${name}" to confirm`,
     archivedBanner: "This session is archived and read-only. Restore it to send messages and run again.",
     archivedComposer: "An archived session cannot send messages. Restore it to continue.",
     draftNotSent: "The message was not sent: the conversation changed, and the text already in the composer was left untouched.",

@@ -2889,7 +2889,10 @@ export const ZH = {
     modelSignInRequired: "积分模型需要登录华为账号后才能使用",
     modelRequired: "还没有可用的模型，请先在设置里配置。",
     rename: "重命名失败",
-    deleteWarning: (title: string) => `删除「${title}」会连同它的工作区数据一起清掉，且无法恢复。`,
+    deleteWarning: (title: string) =>
+      `删除「${title}」不可恢复：它的工作区文件与产物版本记录会一并删除。`,
+    /** The label above the name the reader has to retype before a Project goes. */
+    typeToConfirm: (name: string) => `输入项目名称「${name}」以确认`,
     archivedBanner: "这条会话已归档，处于只读状态。恢复后可以继续发消息与运行。",
     archivedComposer: "已归档的会话不能发消息，恢复后即可继续。",
     draftNotSent: "这条消息没有发送：会话已切换，当前输入框里已有内容，未被覆盖。",
