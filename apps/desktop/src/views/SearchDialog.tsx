@@ -67,6 +67,9 @@ export function SearchDialog({
   const field = useRef<HTMLInputElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const [active, setActive] = useState(-1);
+  /** Picking a hit is not closing: the app is about to move the reader there, so
+   *  the focus follows the reader instead of coming back to the magnifier. */
+  const moving = useRef(false);
 
   /**
    * This dialog is modal, so the rest of the window is not part of what the
@@ -94,7 +97,10 @@ export function SearchDialog({
     field.current?.focus();
     return () => {
       for (const element of inerted) element.removeAttribute("inert");
-      opener?.focus();
+      // One owner of the focus return: this effect captured the opener, and it
+      // is the only place that gives the focus back (the sidebar used to do it
+      // again, which pulled the focus back even when a hit had been picked).
+      if (!moving.current) opener?.focus();
     };
   }, []);
 
@@ -171,6 +177,7 @@ export function SearchDialog({
                 const hit = hits[active];
                 if (hit !== undefined) {
                   event.preventDefault();
+                  moving.current = true;
                   onPick(hit);
                 }
               }
@@ -219,7 +226,10 @@ export function SearchDialog({
                   <button
                     className={`search-hit${hits[active] === result ? " is-active" : ""}`}
                     key={`${result.kind}:${result.id}`}
-                    onClick={() => onPick(result)}
+                    onClick={() => {
+                      moving.current = true;
+                      onPick(result);
+                    }}
                     type="button"
                   >
                     <SearchHitIcon kind={result.kind} path={result.path} />

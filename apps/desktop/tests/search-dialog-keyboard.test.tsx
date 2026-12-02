@@ -1,17 +1,23 @@
 // Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
 // Licensed under the Apache License, Version 2.0 (the "License");
+import { createTest } from "../../../test/support/tagged/compat.mjs";
+const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "os:windows", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
-import { test } from "node:test";
 import React from "react";
-import { act, create, type ReactTestRenderer } from "react-test-renderer";
 
+import { act, create } from "./support/dom-renderer.js";
+import type { ReactTestRenderer } from "./support/dom-renderer.js";
+import type { WorkbenchSearchResponse, WorkbenchSearchResult } from "../src/api/types.js";
+import type { WorkspaceActions } from "../src/app/use-workspace.js";
 import { SearchDialog } from "../src/views/SearchDialog.js";
+import { Sidebar } from "../src/views/Sidebar.js";
+import { enterDialog, hasOpenDialog, leaveDialog } from "../src/views/dialog-escape.js";
 
 /**
- * `apps/desktop` has no DOM (tests/TEST-PLAN.md), so the browser objects the
- * dialog leans on are stood in for here, the way `settings-row-menu.test.tsx`
- * does for the MCP menu: the component's own handler is driven, and the stubs
- * record who took the focus and which nodes went inert.
+ * `apps/desktop` has no DOM (tests/TEST-PLAN.md), so the browser objects these
+ * views lean on are stood in for here, the way `settings-row-menu.test.tsx` does
+ * for the MCP menu: the component's own handler is driven, and the stubs record
+ * who took the focus, which nodes went inert, and which window-level keys fired.
  *
  * The browser-level half of the same behaviour is in the frames attached to the
  * pull request (40 Tabs stay inside the panel, six nodes inert).
@@ -61,15 +67,22 @@ class FakeNode {
 }
 
 let activeElement: FakeNode | null = null;
+const windowKeys: Array<(event: unknown) => void> = [];
 const documentStub = {
   get activeElement(): FakeNode | null {
     return activeElement;
   },
-  addEventListener() {},
-  removeEventListener() {},
+  addEventListener(type: string, listener: (event: unknown) => void) {
+    if (type === "keydown") windowKeys.push(listener);
+  },
+  removeEventListener(type: string, listener: (event: unknown) => void) {
+    const at = windowKeys.indexOf(listener);
+    if (type === "keydown" && at >= 0) windowKeys.splice(at, 1);
+  },
 };
 Object.defineProperty(globalThis, "document", { configurable: true, value: documentStub });
 Object.defineProperty(globalThis, "HTMLElement", { configurable: true, value: FakeNode });
+Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, writable: true, value: true });
 
 interface Stage {
   close: FakeNode;
@@ -88,7 +101,11 @@ interface Stage {
 const noop = () => {};
 
 /** The tree a modal search sits in: a panel inside an overlay inside a page. */
-async function mount(): Promise<Stage> {
+async function mount(over: {
+  onPick?: (result: WorkbenchSearchResult) => void;
+  query?: string;
+  results?: WorkbenchSearchResponse;
+} = {}): Promise<Stage> {
   const opener = new FakeNode("opener");
   const field = new FakeNode("field");
   const close = new FakeNode("close");
@@ -113,10 +130,11 @@ async function mount(): Promise<Stage> {
         kind="all"
         onClose={noop}
         onKind={noop}
-        onPick={noop}
+        onPick={over.onPick ?? noop}
         onQuery={noop}
         onRetry={noop}
-        query=""
+        query={over.query ?? ""}
+        results={over.results}
       />,
       {
         createNodeMock: (node) => {
@@ -217,4 +235,89 @@ test("closing gives the focus back to the magnifier that opened it, and undoes t
   assert.equal(activeElement, stage.opener, "the focus returns to whatever opened the search");
   assert.equal(stage.siblingA.inert, false, "the page behind is reachable again");
   assert.equal(stage.siblingB.inert, false);
+});
+
+test("picking a hit leaves the focus where the reader is going, not back on the opener", async () => {
+  const picked: WorkbenchSearchResult[] = [];
+  const stage = await mount({
+    onPick: (result) => picked.push(result),
+    query: "crystal",
+    results: {
+      hasMore: false,
+      limit: 20,
+      offset: 0,
+      results: [
+        { detail: "", id: "session:s1", kind: "session", label: "晶体实验", projectId: "p1", updatedAt: "2026-01-03T00:00:00.000Z" } as WorkbenchSearchResult,
+      ],
+      total: 1,
+    },
+  });
+  try {
+    const row = stage.view.root.findByProps({ className: "search-hit" });
+    await act(async () => row.props["onClick"]());
+    assert.equal(picked.length, 1, "the hit is handed to the app");
+    await act(async () => stage.view.unmount());
+    assert.notEqual(activeElement, stage.opener, "the focus does not jump back to the magnifier");
+    assert.equal(stage.siblingA.inert, false, "the page is still handed back");
+  } finally {
+    // The case unmounts the dialog itself; unmounting twice would throw.
+  }
+});
+
+test("Cmd/Ctrl+K does not open the search over a dialog that is already open", async () => {
+  const actions = { createProject: async () => {}, newSession: () => {}, openSession: async () => {} } as unknown as WorkspaceActions;
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async () => ({ ok: false })) as unknown as typeof fetch;
+  let view: ReactTestRenderer | undefined;
+  const sidebar = () => (
+    <Sidebar actions={actions} onSearch={() => {}} projects={[]} recent={[]} sessionsByProject={{}} />
+  );
+  const press = async () => {
+    const event = {
+      ctrlKey: true,
+      defaultPrevented: false,
+      key: "k",
+      metaKey: false,
+      preventDefault() {
+        event.defaultPrevented = true;
+      },
+    };
+    await act(async () => {
+      for (const listener of [...windowKeys]) listener(event);
+    });
+    return event;
+  };
+  const overlay = () => (view ? view.root.findAll((node) => node.props["className"] === "search-overlay").length : 0);
+  try {
+    await act(async () => {
+      view = create(sidebar());
+    });
+    const open = await press();
+    assert.equal(overlay(), 1, "with nothing above it, the shortcut opens the search");
+    assert.equal(open.defaultPrevented, true, "and takes the key");
+
+    await act(async () => view!.unmount());
+    view = undefined;
+    const token = enterDialog();
+    try {
+      assert.equal(hasOpenDialog(), true, "a dialog is open");
+      await act(async () => {
+        view = create(sidebar());
+      });
+      const blocked = await press();
+      assert.equal(overlay(), 0, "the search does not mount under the open dialog");
+      assert.equal(blocked.defaultPrevented, false, "and the key is left to the dialog");
+    } finally {
+      leaveDialog(token);
+      assert.equal(hasOpenDialog(), false, "and the stack is empty again");
+    }
+  } finally {
+    if (view !== undefined) {
+      const open = view;
+      view = undefined;
+      await act(async () => open.unmount());
+    }
+    globalThis.fetch = realFetch;
+    windowKeys.length = 0;
+  }
 });
