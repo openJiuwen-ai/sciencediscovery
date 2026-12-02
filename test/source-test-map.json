@@ -229,6 +229,18 @@
       ]
     },
     {
+      "source": "services/api/src/agent-run/directory-consent.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/agent-run/directory-consent.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "services/api/src/agent-run/jiuwenswarm-skills.ts",
       "risk": "P1",
       "owner": "api",
