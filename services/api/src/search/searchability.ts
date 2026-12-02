@@ -17,6 +17,11 @@
  *  in block D is spent on the artifacts a reader is likely to remember. */
 export const MAX_SEARCHABLE_ARTIFACT_BYTES = 2 * 1024 * 1024;
 
+/** What the store says when it has no type for a file: `artifactMediaType`
+ *  returns this for every extension outside its small map, so it means "no
+ *  opinion", not "binary" — the extension has to decide. */
+const UNTYPED_MIME = "application/octet-stream";
+
 /** Why an artifact's body is not searched. `binary` means the type says it is
  *  not text; `not_text` means neither the type nor the extension says it is;
  *  `too_large` means the type is fine and the size is not. */
@@ -25,10 +30,11 @@ export type ArtifactSearchability =
   | { searchable: false; reason: "binary" | "not_text" | "too_large" };
 
 const TEXT_EXTENSIONS = new Set([
-  ".c", ".cfg", ".conf", ".cpp", ".css", ".csv", ".go", ".h", ".hpp",
+  ".c", ".cif", ".cfg", ".conf", ".cpp", ".css", ".csv", ".go", ".h", ".hpp",
   ".html", ".ini", ".ipynb", ".java", ".js", ".jsx", ".json", ".jsonl", ".kt",
-  ".log", ".md", ".mdx", ".mjs", ".py", ".r", ".rst", ".rs", ".sh", ".sql",
-  ".svg", ".tex", ".toml", ".ts", ".tsx", ".txt", ".xml", ".yaml", ".yml",
+  ".log", ".md", ".mdx", ".mjs", ".mmcif", ".mol2", ".pdb", ".py", ".r",
+  ".rst", ".rs", ".sdf", ".sh", ".sql", ".svg", ".tex", ".toml", ".ts",
+  ".tsx", ".txt", ".xml", ".xyz", ".yaml", ".yml",
 ]);
 
 const BINARY_EXTENSIONS = new Set([
@@ -50,12 +56,15 @@ const TEXT_MIMES = new Set([
   "application/yaml", "image/svg+xml",
 ]);
 
-const TEXT_MIME_PATTERN = /^text\//iu;
-const BINARY_MIME_PATTERN = /^(?:image|audio|video)\//iu;
+/** `text/*`, and `chemical/x-*` — the repository's own structural formats
+ *  (`.cif`, `.pdb`, `.xyz`, `.sdf`, `.mol2`, `.mmcif`) are plain text. */
+const TEXT_MIME_PATTERN = /^(?:text|chemical)\//iu;
+/** Families that are never text, whatever the extension says. */
+const BINARY_MIME_PATTERN = /^(?:image|audio|video|font)\//iu;
 const BINARY_APPLICATION_MIMES = new Set([
-  "application/gzip", "application/octet-stream", "application/pdf",
-  "application/x-7z-compressed", "application/x-bzip2", "application/x-tar",
-  "application/x-xz", "application/zip",
+  "application/gzip", "application/pdf", "application/x-7z-compressed",
+  "application/x-bzip2", "application/x-tar", "application/x-xz",
+  "application/zip",
 ]);
 
 function extensionOf(name: string): string {
@@ -64,8 +73,11 @@ function extensionOf(name: string): string {
   return name.slice(dot).toLocaleLowerCase();
 }
 
-function kindOf(name: string, mime: string): "text" | "binary" | "not_text" {
-  if (mime) {
+function kindOf(name: string, rawMime: string): "text" | "binary" | "not_text" {
+  // A media type may carry parameters (`; charset=utf-8`), which defeat every
+  // exact-match set; the type is what comes before the first `;`.
+  const mime = (rawMime.split(";")[0] ?? "").trim().toLocaleLowerCase();
+  if (mime && mime !== UNTYPED_MIME) {
     if (TEXT_MIME_PATTERN.test(mime) || TEXT_MIMES.has(mime)) return "text";
     if (BINARY_MIME_PATTERN.test(mime) || BINARY_APPLICATION_MIMES.has(mime)) return "binary";
     // A vendor type such as `application/vnd.api+json` is structured text.
@@ -73,8 +85,8 @@ function kindOf(name: string, mime: string): "text" | "binary" | "not_text" {
   }
   const extension = extensionOf(name);
   if (extension) {
-    if (BINARY_EXTENSIONS.has(extension)) return "binary";
     if (TEXT_EXTENSIONS.has(extension)) return "text";
+    if (BINARY_EXTENSIONS.has(extension)) return "binary";
   }
   return "not_text";
 }
@@ -83,13 +95,16 @@ function kindOf(name: string, mime: string): "text" | "binary" | "not_text" {
  * Whether an artifact's body may be read during a search, and why not when the
  * answer is no.
  *
- * The type decides first: an image or an archive is not text whatever its size,
- * so `binary` outranks `too_large`. When neither the mime nor the extension says
- * anything the body is not guessed at, because a wrong guess would read a
- * binary file as UTF-8 and put mojibake in a result row.
+ * The type decides first: an image, archive, document or font is not text
+ * whatever its size, so `binary` outranks `too_large`. `application/octet-stream`
+ * is the store's "no type", not a binary verdict — it falls through to the
+ * extension, which is how `.py`, `.log`, `.yml` and the other code and config
+ * artifacts stay searchable. When neither says anything the body is not guessed
+ * at, because a wrong guess would read a binary file as UTF-8 and put mojibake
+ * in a result row.
  */
 export function artifactSearchability(file: { name: string; mime?: string; bytes: number }): ArtifactSearchability {
-  const kind = kindOf(file.name, file.mime?.trim().toLocaleLowerCase() ?? "");
+  const kind = kindOf(file.name, file.mime?.trim() ?? "");
   if (kind === "binary") return { searchable: false, reason: "binary" };
   if (kind === "not_text") return { searchable: false, reason: "not_text" };
   if (file.bytes > MAX_SEARCHABLE_ARTIFACT_BYTES) return { searchable: false, reason: "too_large" };
