@@ -311,7 +311,7 @@ export const EN: Text = {
     saved: "Display name saved",
     saveFailed: "Could not save. Try again.",
     rulesTitle: "Credit rules",
-    rulesBody: "The first sign-in grants 500 credits; each day's first sign-in grants 100; every 7 accumulated check-ins adds 50. The token estimate is illustrative; actual usage is settled from model usage.",
+    rulesBody: "The first sign-in grants 500 credits; each day's first sign-in grants 100; every 7 consecutive check-ins adds 50. The token estimate is illustrative; actual usage is settled from model usage.",
     signOut: "Sign out",
     signOutTitle: "Confirm signing out of your HUAWEI account",
     signOutBody: "The HUAWEI credit model becomes unavailable after signing out.",

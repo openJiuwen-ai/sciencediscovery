@@ -265,7 +265,7 @@ export const ZH = {
     biz: {
       REGISTER: "注册赠送",
       CHECKIN: "每日签到",
-      BONUS: "累计签到奖励",
+      BONUS: "连续 7 天签到奖励",
       LLM_USAGE: "模型调用",
       ADMIN: "人工调整",
       REFUND: "退还",
@@ -308,7 +308,7 @@ export const ZH = {
     saved: "昵称已保存",
     saveFailed: "保存失败，请重试",
     rulesTitle: "积分规则",
-    rulesBody: "首次登录赠送 500 积分，每日首次登录赠送 100 积分，累计签到每满 7 天额外赠送 50 积分。1 积分约合 4 万 token 的展示估值，实际消耗以模型用量结算为准。",
+    rulesBody: "首次登录赠送 500 积分，每日首次登录赠送 100 积分，连续签到每满 7 天额外赠送 50 积分。1 积分约合 4 万 token 的展示估值，实际消耗以模型用量结算为准。",
     signOut: "退出登录",
     signOutTitle: "确认退出华为账号",
     signOutBody: "退出后，华为账号积分模型将不可用",
