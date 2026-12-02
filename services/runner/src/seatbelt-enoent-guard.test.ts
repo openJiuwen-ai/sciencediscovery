@@ -101,7 +101,7 @@ test("spawnSandboxProcess reports the missing workspace directory, not the execu
   // Simulate an external cleaner removing the tree after the launch was built.
   await rm(join(dataDir, "projects", "project", "session-b"), { recursive: true, force: true });
   await assert.rejects(
-    spawnSandboxProcess(config(), launch, ["/bin/bash"]),
+    spawnSandboxProcess(config(), launch, ["/bin/bash"], "baseline"),
     /Sandbox workspace directory does not exist: .*session-b.*workspace/,
   );
 });
@@ -124,7 +124,7 @@ test("spawnSandboxProcess reports a missing sandbox executable separately from a
   const broken = { ...config(), seatbeltPath: "/nonexistent/sandbox-exec" };
   const launch = await prepareSandboxLaunch(broken, options);
   await assert.rejects(
-    spawnSandboxProcess(broken, launch, ["/bin/bash"]),
+    spawnSandboxProcess(broken, launch, ["/bin/bash"], "baseline"),
     /Sandbox executable is missing or not executable: \/nonexistent\/sandbox-exec/,
   );
 });
@@ -150,7 +150,7 @@ test("spawnSandboxProcess still prechecks an absolute seatbelt executable that e
   const echoConfig = { ...config(), seatbeltPath: "/bin/echo" };
   const built = await prepareSandboxLaunch(echoConfig, options);
   const launch = { ...built, executable: "/bin/echo", hostCwd: workspaceRoot, sandbox: "none" as const };
-  const child = await spawnSandboxProcess(echoConfig, launch, []);
+  const child = await spawnSandboxProcess(echoConfig, launch, [], "baseline");
   child.stdout.resume();
   child.stderr.resume();
   // /bin/echo exits by itself; waiting without kill() avoids blocking on a
