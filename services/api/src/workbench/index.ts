@@ -15,7 +15,7 @@
 import { INBOX_PROJECT_KIND, type ChatMessage, type ComposerReference, type Project, type Session, type WorkbenchSearchResponse, type WorkbenchSearchResult } from "@sciencediscovery/schema";
 
 import { SkillCatalog } from "@sciencediscovery/specialist";
-import { scanArtifacts, type ArtifactScanCandidate } from "../search/artifact-scan.js";
+import { MAX_SCAN_ARTIFACTS, scanArtifacts, type ArtifactScanCandidate } from "../search/artifact-scan.js";
 import type { ArtifactTextReader } from "../search/artifact-text.js";
 import { snippetFor } from "../search/snippet.js";
 import { SessionStore } from "../store.js";
@@ -199,7 +199,12 @@ export async function searchWorkbench(
         continue;
       }
       // The name did not match: the body may still carry the query (#1687).
-      if (!needle || options.cas === undefined) continue;
+      // An exact Session-id lookup is a request to open that Session, never a
+      // content search, so it does not pay for one (F1). The gathering is also
+      // bounded by the same ceiling the scan uses, because listing an
+      // Artifact's versions is itself a catalog-wide read (F2).
+      if (!needle || options.cas === undefined || idLookup) continue;
+      if (contentCandidates.length >= MAX_SCAN_ARTIFACTS) continue;
       const versions = store.listProjectArtifactVersions(project.id, artifact.id);
       const latest = versions.at(-1);
       if (latest === undefined) continue;
@@ -215,11 +220,32 @@ export async function searchWorkbench(
   }
   if (needle && options.cas !== undefined && contentCandidates.length > 0) {
     const scan = await scanArtifacts(options.cas, contentCandidates, query);
+    const byProject = new Map<string, WorkbenchSearchResult[]>();
     for (const hit of scan.hits) {
       if (hit.matched !== "content" || hit.snippet === undefined) continue;
       const row = artifactRows.get(hit.id);
-      if (row !== undefined) results.push({ ...row, snippet: hit.snippet });
+      if (row === undefined) continue;
+      const bucket = byProject.get(row.projectId) ?? [];
+      bucket.push({ ...row, snippet: hit.snippet });
+      byProject.set(row.projectId, bucket);
     }
+    // Each Project's content hits sit right after its own artifacts, so a page
+    // that only carries the first rows still reaches them (F3).
+    const ordered: WorkbenchSearchResult[] = [];
+    for (let index = 0; index < results.length; index += 1) {
+      const row = results[index]!;
+      ordered.push(row);
+      const bucket = byProject.get(row.projectId);
+      if (bucket === undefined) continue;
+      const next = results[index + 1];
+      if (row.kind === "artifact" && (next === undefined || next.projectId !== row.projectId || next.kind !== "artifact")) {
+        ordered.push(...bucket);
+        byProject.delete(row.projectId);
+      }
+    }
+    for (const bucket of byProject.values()) ordered.push(...bucket);
+    results.length = 0;
+    results.push(...ordered);
   }
   const total = results.length;
   const page = results.slice(offset, offset + limit);
