@@ -771,46 +771,68 @@ test.describe("列表分隔条", () => {
 });
 
 test.describe("三栏的窄端", () => {
-  // #1634 review P2: with the task column also up, the three-column row left the
-  // middle column 249-290px wide at 1101-1142, and the composer row's send
-  // control stuck out of the column's overflow clip. The third column now stands
-  // down below 1143 so the transcript keeps the width; at 1280 all three fit.
-  for (const width of [1101, 1142]) {
-    test(`at ${width}px the panel stands down and the composer still fits`, async ({ page }) => {
+  // #1634 review F1/F2/F3: with the task column also up, the three-column row
+  // needs the middle one to hold the composer footer (297px). Below 1149 the
+  // panel is *closed*, not merely hidden, so `panel-open`, the bar's 工作区面板
+  // control and the panel all agree with what is on screen; the toggle then
+  // takes the sidebar's place rather than doing nothing.
+  for (const width of [1101, 1142, 1148]) {
+    test(`at ${width}px a narrowed window closes the panel and keeps its control`, async ({ page }) => {
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await installMockApi(page, { sessions: [makeSession()] });
+      await page.goto("/");
+      await page.locator(".side-session-name", { hasText: "晶体结构分析" }).click();
+      await page.getByRole("button", { name: "工作区面板" }).click();
+      await expect(page.locator(".workspace-panel")).toBeVisible();
+
+      // Narrowing under the boundary: the panel goes away and the control that
+      // can bring it back is on screen — the click did not destroy its own
+      // affordance.
+      await page.setViewportSize({ width, height: 800 });
+      await expect(page.locator(".workspace-panel")).toBeHidden();
+      await expect(page.getByRole("button", { name: "工作区面板" })).toBeVisible();
+      await expect(page.locator(".app-shell")).not.toHaveClass(/panel-open/u);
+
+      // With the third column gone the transcript has the width back, so the
+      // composer footer holds its content.
+      const footer = page.locator(".composer-footer").first();
+      await expect(footer).toBeVisible();
+      expect(await footer.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(0);
+    });
+
+    test(`at ${width}px the toggle takes the sidebar's place`, async ({ page }) => {
       await page.setViewportSize({ width, height: 800 });
       await installMockApi(page, { sessions: [makeSession()] });
       await page.goto("/");
       await page.locator(".side-session-name", { hasText: "晶体结构分析" }).click();
       await expect(page.locator(".sidebar")).toBeVisible();
 
-      // The panel is asked for and stands down: three columns cannot fit here.
       await page.getByRole("button", { name: "工作区面板" }).click();
-      await expect(page.locator(".workspace-panel")).toBeHidden();
+      // One of the two columns, never both: the panel opens and the sidebar
+      // folds, so the click always shows something.
+      await expect(page.locator(".workspace-panel")).toBeVisible();
+      await expect(page.locator(".sidebar")).toBeHidden();
 
-      // What the review measured instead: the composer row fits inside the
-      // middle column, and the send control sits entirely inside it.
-      const main = page.locator(".main-area");
-      const composer = page.locator(".composer-input").first();
-      await expect(composer).toBeVisible();
-      const overflow = await composer.evaluate((node) => node.scrollWidth - node.clientWidth);
-      expect(overflow, "the composer row does not overflow its column").toBeLessThanOrEqual(0);
-
-      const mainBox = await main.boundingBox();
+      const footer = page.locator(".composer-footer").first();
+      expect(await footer.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(0);
+      const mainBox = await page.locator(".main-area").boundingBox();
       const sendBox = await page.locator(".send-button-icon").first().boundingBox();
-      expect(mainBox, "the middle column has a box").not.toBeNull();
-      expect(sendBox, "the send control has a box").not.toBeNull();
+      expect(mainBox).not.toBeNull();
+      expect(sendBox).not.toBeNull();
       expect(sendBox!.x).toBeGreaterThanOrEqual(mainBox!.x);
       expect(sendBox!.x + sendBox!.width).toBeLessThanOrEqual(mainBox!.x + mainBox!.width + 1);
     });
   }
 
-  test("at 1280 the three columns still stand together", async ({ page }) => {
-    await page.setViewportSize({ width: 1280, height: 800 });
+  test("at 1150 the three columns stand together", async ({ page }) => {
+    await page.setViewportSize({ width: 1150, height: 800 });
     await installMockApi(page, { sessions: [makeSession()] });
     await page.goto("/");
     await page.locator(".side-session-name", { hasText: "晶体结构分析" }).click();
     await page.getByRole("button", { name: "工作区面板" }).click();
     await expect(page.locator(".workspace-panel")).toBeVisible();
     await expect(page.locator(".sidebar")).toBeVisible();
+    const footer = page.locator(".composer-footer").first();
+    expect(await footer.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(0);
   });
 });

@@ -57,6 +57,7 @@ import type { ToolDetail } from "./app/tool-io.js";
 import { followSubagent } from "./app/follow-subagent.js";
 import { useFileDrop } from "./app/use-file-drop.js";
 import { useLanguage } from "./app/use-language.js";
+import { panelStandsOpen } from "./app/panel-width.js";
 import { usePanelWidth } from "./app/use-panel-width.js";
 import { useWorkspace } from "./app/use-workspace.js";
 import { useConfigurationRequests } from "./app/use-configuration-requests.js";
@@ -1364,7 +1365,12 @@ export function App({ initialToken }: Props) {
     );
   }
 
-  const panelOpen = workspaceOpen;
+  // The panel and the sidebar only stand together where the composer still
+  // fits beside them. Narrower than that the panel is *closed*, not merely
+  // hidden: `panel-open`/`workspace-hidden`, the bar's 工作区面板 control and
+  // the panel's own 收起面板 have to describe the same thing, or the click that
+  // opens it destroys its own affordance (review F2 on #1634).
+  const panelOpen = panelStandsOpen(workspaceOpen, sidebarOpen, resize.viewport);
 
   /** The ceiling as a phrase, for the two places that state it: the attach
    *  button's tooltip and the drop overlay. `undefined` means the service never
@@ -1613,7 +1619,7 @@ export function App({ initialToken }: Props) {
     (tab) => tab.id === state.tabs.activeTabId,
   )?.artifactId;
   const linkedToPanel = linkedArtifactId !== undefined
-    && workspaceOpen
+    && panelOpen
     && panelGroup === "artifacts"
     && activeArtifactId === linkedArtifactId;
 
@@ -1792,13 +1798,19 @@ export function App({ initialToken }: Props) {
             actions={actions}
             detail={state.detail}
             onExpandSidebar={expandSidebar}
-            onToggleWorkspace={() => setWorkspaceOpen(true)}
+            onToggleWorkspace={() => {
+              // Where three columns cannot fit, opening the panel takes the
+              // sidebar's place instead of leaving both states on with nothing
+              // to show — the control always does what it says (F2).
+              if (!resize.fitsThreeColumns && sidebarOpen) setSidebarOpen(false);
+              setWorkspaceOpen(true);
+            }}
             // A Session outside every Project is not "in 会话": that is
             // the column's name for the list, not a place to print beside the
             // title, so the bar carries no Project at all for one.
             projectName={state.activeProject?.kind === "inbox" ? undefined : state.activeProjectName}
             sidebarCollapsed={showExpand}
-            workspaceOpen={workspaceOpen}
+            workspaceOpen={panelOpen}
           />
           {landing ? (
             /* The page's category and its open topic row belong to one

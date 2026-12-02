@@ -86,24 +86,49 @@ export const PANEL_SIDEBAR_WIDTH = 296;
 /**
  * The middle column's floor while the sidebar is also up.
  *
- * The composer row needs 241px and the column keeps 25px on each side of it, so
- * 291. Measured in the browser during the review of #1634 (P2): at 1101px with
- * both columns up the column was 249px and the send control stuck 17px past its
- * overflow clip. `PANEL_MIN_CHAT_WIDTH` (512) is the transcript's own comfort
- * floor and stays as it is; this one only decides when three columns can exist
- * at all.
+ * The composer footer needs 235px of content, the composer spends 12px of its
+ * own padding and 2px of border, and the column keeps 24px on each side, so the
+ * composer is 249 and the column 297. Measured at this PR's second review (F1,
+ * F3 on #1634): at 1101 the composer was 201 with a 187/235 footer, at 1143 it
+ * was 243 with 229/235, and at 1150 it fits exactly (236/236). The first
+ * boundary in this file was 291, which left the composer 6px short in a
+ * 1143-1148 band — it is the footer, not the textarea row, that sets the floor.
+ * `PANEL_MIN_CHAT_WIDTH` (512) is the transcript's own comfort floor and stays
+ * as it is; this one only decides when three columns can exist at all.
  */
-export const PANEL_THREE_COLUMN_MIN_CHAT_WIDTH = 291;
+export const PANEL_THREE_COLUMN_MIN_CHAT_WIDTH = 297;
 
 /**
  * The narrowest window that can show three columns: rail, sidebar, gutters, the
- * panel's floor and the composer's floor. Below this the panel stands down and
- * the width goes back to the transcript, which is the trade the review asked
- * for — `shell.css` carries the same number as a media query, and the test
- * reads it back so the two cannot drift.
+ * panel's floor and the composer's floor — 76 + 296 + 480 + 297 = 1149.
+ *
+ * Below this the panel does not stand beside the sidebar: `App` treats it as
+ * closed, so `panel-open`/`workspace-hidden`, the bar's 工作区面板 control and
+ * the panel itself agree with what is on screen. `shell.css` carries the same
+ * number as a media query for the frame between a resize and React's update,
+ * and the test reads both back so neither can drift.
  */
 export const PANEL_THREE_COLUMN_MIN_WIDTH = PANEL_SHELL_RESERVE + PANEL_SIDEBAR_WIDTH
   + PANEL_MIN_WIDTH + PANEL_THREE_COLUMN_MIN_CHAT_WIDTH;
+
+/** Whether the window is wide enough to show the panel beside the sidebar. */
+export function threeColumnsFit(viewportWidth: number): boolean {
+  return viewportWidth >= PANEL_THREE_COLUMN_MIN_WIDTH;
+}
+
+/**
+ * Whether the panel is on screen at all, given what the user asked for.
+ *
+ * Where the sidebar is up and three columns do not fit, the panel is closed —
+ * not hidden. The distinction is the whole point: `panel-open` drives the
+ * shell's classes and the bar's 工作区面板 control, so a panel that is hidden
+ * while the state says it is open leaves the only control that could change it
+ * with nothing to change (review F2 on #1634). The stored preference is not
+ * touched, so widening the window brings the panel back.
+ */
+export function panelStandsOpen(workspaceOpen: boolean, sidebarOpen: boolean, viewportWidth: number): boolean {
+  return workspaceOpen && (!sidebarOpen || threeColumnsFit(viewportWidth));
+}
 
 /** What the row spends on everything that is not the panel: rail, gutters, and
  *  the task column when it shares the window with the panel. */
