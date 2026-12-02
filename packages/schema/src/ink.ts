@@ -36,7 +36,8 @@ export interface InkStroke {
  *  well inside the API's ordinary JSON body ceiling. */
 export const INK_MAX_STROKES = 400;
 export const INK_MAX_POINTS_PER_STROKE = 4000;
-export const INK_MAX_POINTS = 60_000;
+// About 30 bytes a point in JSON: 40 000 points stay under the 1.5 MB body ceiling.
+export const INK_MAX_POINTS = 40_000;
 /** An attached image the worker may read: PNG or JPEG, at most this size. */
 export const INK_MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 export const INK_IMAGE_EXTENSIONS = [".png", ".jpg", ".jpeg"] as const;
