@@ -4470,6 +4470,18 @@
       ]
     },
     {
+      "source": "apps/desktop/src/views/use-dialog-focus-trap.ts",
+      "risk": "P2",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/use-dialog-focus-trap.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "apps/desktop/src/views/settings/McpModal.tsx",
       "risk": "P2",
       "owner": "desktop",
