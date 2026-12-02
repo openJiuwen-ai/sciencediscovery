@@ -98,6 +98,11 @@ export interface SkillDescriptor {
   name: string;
   readOnly: boolean;
   resourceSummary: SkillResourceSummary;
+  /** Set on a managed Skill the Skill hub wrote a revision for: the newest
+   *  such release and the revision it wrote. Computed from the stored
+   *  revisions and never read from frontmatter. `currentRevision` is greater
+   *  than `skillHub.revision` once the Skill has been edited locally. */
+  skillHub?: SkillHubInstallation;
   source: SkillSource;
   version: string;
 }
@@ -111,7 +116,7 @@ export interface ManagedSkillRevision {
   version: string;
 }
 
-export type SkillVersionSource = "agent" | "built-in" | "git" | "local-import" | "manual" | "session-distill";
+export type SkillVersionSource = "agent" | "built-in" | "git" | "local-import" | "manual" | "session-distill" | "skill-hub";
 
 export interface SkillGitProvenance {
   /** Exact commit used to build this immutable Skill version. */
@@ -121,9 +126,30 @@ export interface SkillGitProvenance {
   subdirectory: string;
 }
 
+/** One release of a Skill as the Skill hub published it. */
+export interface SkillHubRelease {
+  /** The hub's id for the asset. External Skills use a `<domain>/<subdomain>/<name>` path. */
+  assetId: string;
+  /** SHA-256 of the package the hub served, as its catalog lists it. */
+  sha256: string;
+  /** Length of the package in bytes. */
+  size: number;
+  /** The hub's own version string. Shown to the reader, never compared: the
+   *  hub may refresh the bytes behind a version in place. */
+  version: string;
+}
+
+/** The release a Skill was last installed from, with the revision it wrote. */
+export interface SkillHubInstallation extends SkillHubRelease {
+  /** The revision this release wrote. */
+  revision: number;
+}
+
 export interface SkillVersionProvenance {
   git?: SkillGitProvenance;
   sessionId?: string;
+  /** The release this revision was installed from. Present whenever `source` is `skill-hub`. */
+  skillHub?: SkillHubRelease;
   source: SkillVersionSource;
 }
 
