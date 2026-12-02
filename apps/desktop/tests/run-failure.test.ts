@@ -52,7 +52,16 @@ describe("formatRunFailure", () => {
   });
 
   it("maps unauthorized to an actionable message", () => {
-    assert.match(formatRunFailure("unauthorized"), /rejected the credentials/i);
+    const message = formatRunFailure("unauthorized");
+    assert.match(message, /rejected the credentials/i);
+    assert.match(message, /HUAWEI ID credits model.*sign in again/i);
+  });
+
+  it("points a credits-model reader at the account page in Chinese", () => {
+    setLanguage("zh-CN");
+    const message = formatRunFailure("unauthorized");
+    assert.match(message, /华为账号积分模型/);
+    assert.match(message, /重新登录/);
   });
 
   it("maps invalid-tool-call to an actionable message", () => {

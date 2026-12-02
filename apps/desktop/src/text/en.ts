@@ -2791,7 +2791,7 @@ export const EN: Text = {
     "semantic-error": "An unexpected issue prevented the task from completing. Retry; if this persists, open the technical details to investigate.",
     "server-error": "The model service returned a server error and the run has stopped. Retry later; if this persists, check the service status or switch models.",
     "transport-error": "The model service could not be reached and the run has stopped. Check your network, proxy settings and model service URL, then retry.",
-    unauthorized: "The model service rejected the credentials and the run has stopped. Check the API key and access permissions in System settings' model registry, then retry.",
+    unauthorized: "The model service rejected the credentials and the run has stopped. Check the API key and access permissions in System settings' model registry, then retry. If you use the HUAWEI ID credits model, sign in again from the account page first.",
     "invalid-tool-call": "The model's tool call arguments could not be parsed. That call was not executed and the run has stopped. Retry; if this persists, switch models.",
     "model-credential-missing": "This model has no saved API key, so the run cannot start. Add one in Settings › Models and try again.",
     unknown: "The task stopped before it could finish. Retry; if it fails again, open the technical details to investigate.",
@@ -2834,6 +2834,7 @@ export const EN: Text = {
       `Deleting "${title}" also removes its workspace data, and cannot be undone.`,
     archivedBanner: "This session is archived and read-only. Restore it to send messages and run again.",
     archivedComposer: "An archived session cannot send messages. Restore it to continue.",
+    draftNotSent: "The message was not sent: the conversation changed, and the text already in the composer was left untouched.",
     archiveBlockedByRun: "This session is running. Wait for it to finish before archiving or restoring.",
     archiveTearsDownKernel: "Archiving stops the scientific kernels it is running, and memory not yet on disk does not come back with it.",
     deleteProjectWarning: (name: string) =>

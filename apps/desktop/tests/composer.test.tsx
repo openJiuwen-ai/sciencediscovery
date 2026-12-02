@@ -820,6 +820,75 @@ test("a send that answers false keeps the draft, and the same send then goes out
   }
 });
 
+test("a send preparing the account session keeps the draft and blocks a second press", async () => {
+  // The desktop refreshes a due account session before a credits-model send.
+  // While that wait runs the draft has to stay visible and the press has to be
+  // taken already, or it reads as "gone, not sent" and invites a duplicate.
+  const attempts: string[] = [];
+  let release: ((sent: boolean) => void) | undefined;
+  const pending = new Promise<boolean>((resolve) => { release = resolve; });
+  let view: ReturnType<typeof create> | undefined;
+  const originalDocument = (globalThis as { document?: unknown }).document;
+  (globalThis as { document?: unknown }).document = { addEventListener() {}, removeEventListener() {} };
+  await act(async () => {
+    view = create(
+      <Composer
+        surfaceKey="s1"
+        attachments={[]}
+        models={[{ id: "m1", name: "测试模型" } as never]}
+        onApprovalMode={() => {}}
+        onClearAttachments={() => {}}
+        onCreateProject={() => {}}
+        onOpenSettings={() => {}}
+        onRemoveAttachment={() => {}}
+        onRetryAttachment={() => {}}
+        onSelectModel={() => {}}
+        onSelectProject={() => {}}
+        onSend={(content) => { attempts.push(content); return pending; }}
+        onStop={() => {}}
+        onUpload={() => {}}
+        projects={[]}
+        selectedModelId="m1"
+        uploading={false}
+      />,
+    );
+  });
+  assert.ok(view);
+  try {
+    const textarea = view.root.findByType("textarea");
+    const onChange = textarea.props.onChange as ((event: { target: { value: string } }) => void) | undefined;
+    await act(async () => { onChange?.({ target: { value: "准备发送的消息" } }); });
+
+    const send = view.root.findAllByType("button")
+      .find((node) => node.props["aria-label"] === TEXT.composer.send);
+    assert.ok(send, "the send button is drawn");
+    const onClick = send.props.onClick as (() => void) | undefined;
+
+    await act(async () => { onClick?.(); });
+    assert.deepEqual(attempts, ["准备发送的消息"], "the send was attempted once");
+
+    const waiting = view.root.findAllByType("button")
+      .find((node) => node.props["aria-label"] === TEXT.composer.send);
+    assert.ok(waiting, "the send button is still drawn");
+    assert.equal(textarea.props.value, "准备发送的消息", "the draft stays while the session is prepared");
+    assert.equal(textarea.props.disabled, true, "the input waits with the draft");
+    assert.equal(waiting.props.disabled, true, "a second press cannot start a second send");
+
+    const waitingClick = waiting.props.onClick as (() => void) | undefined;
+    await act(async () => { waitingClick?.(); });
+    assert.deepEqual(attempts, ["准备发送的消息"], "the waiting press is not duplicated");
+
+    assert.ok(release);
+    await act(async () => { release(true); await pending; });
+    assert.equal(textarea.props.value, "", "the draft clears once the send starts");
+    assert.equal(textarea.props.disabled, false);
+  } finally {
+    await act(async () => { view?.unmount(); });
+    if (originalDocument === undefined) delete (globalThis as { document?: unknown }).document;
+    else (globalThis as { document?: unknown }).document = originalDocument;
+  }
+});
+
 test("the idea-tree row hands the composer draft to the parameters card", async () => {
   // The card's token carries the objective, and `create_idea_research` needs
   // one, so a sentence the reader already wrote is handed to the card instead of

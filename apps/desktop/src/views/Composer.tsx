@@ -76,6 +76,14 @@ export interface SeededCommand {
   /** What the dialog collected, written after the token for the user to
    *  finish or replace. */
   text: string;
+  /** Adopt the sentence only while the field is still empty.
+   *
+   *  A dropped draft is restored for the reader, never over them: the send
+   *  that was skipped decided that from a report the field publishes in an
+   *  effect, which a refresh resolving in the same tick can outrun. Checking
+   *  the field where the seed lands makes the guard atomic. Deliberate seeds
+   *  (a starter prompt, a design command) keep replacing, as they always have. */
+  onlyIfEmpty?: boolean;
 }
 
 interface Props {
@@ -154,7 +162,13 @@ interface Props {
   /** `command` is the seeded token when the draft started from a setup
    *  dialog; the two are one message, but only the caller knows how to join
    *  them. */
-  onSend: (content: string, command?: string, direction?: EvolveDirectionInput) => boolean | void;
+  /** Returning a promise keeps the draft visible (and the input disabled)
+   *  while a send prepares an account session; `false` means the send was
+   *  dropped and the draft stays. */
+  onSend: (content: string, command?: string, direction?: EvolveDirectionInput) => boolean | void | Promise<boolean | void>;
+  /** Reports whether the input holds text, so a draft restored from another
+   *  surface never replaces what the reader typed here. */
+  onDraftChange?: (hasText: boolean) => void;
   onStop: () => void;
   onUpload: (files: File[]) => void;
   /** Shown in the landing strip, beside the folder. Absent when the next
@@ -1001,6 +1015,7 @@ export function Composer({
   onSelectProject,
   onSelectSpecialist,
   onSend,
+  onDraftChange,
   onStop,
   onUpload,
   projectName,
@@ -1040,6 +1055,19 @@ export function Composer({
    *  initial state as well as in the effect below, so a composer mounted with
    *  a token already in hand draws it on the first frame. */
   const [command, setCommand] = useState<string | undefined>(ownSeed?.command);
+  /** True while a send awaits the account session. The draft stays in the
+   *  field, so a slow refresh cannot look like a press that was dropped. */
+  const [sending, setSending] = useState(false);
+  /** The field text as of the latest commit. The seed effect below cannot list
+   *  `text` as a dependency without reapplying itself on every keystroke, and a
+   *  report published from a passive effect can lag a refresh that resolves in
+   *  the same tick. This effect runs before the seed effect on a commit that
+   *  carries both, so the ref is the atomic answer to "is the field empty". */
+  const latestText = useRef(text);
+  useEffect(() => {
+    latestText.current = text;
+    onDraftChange?.(text.trim() !== "");
+  }, [text, onDraftChange]);
   const [menu, setMenu] = useState<Menu>();
   const area = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
@@ -1112,7 +1140,7 @@ export function Composer({
   /** The stored name is the server's; the pill shows it in the interface's
    *  language. */
   const selectedName = selected ? providerName(selected.name) : undefined;
-  const canSend = text.trim() !== "" && !running && jwBlocked === undefined
+  const canSend = text.trim() !== "" && !running && !sending && jwBlocked === undefined
     && readOnlyReason === undefined && selected !== undefined;
 
   // Grow with the content up to the CSS max-height, then scroll. Done by hand
@@ -1192,9 +1220,13 @@ export function Composer({
       setCommand(undefined);
       return;
     }
+    const node = area.current;
+    // A seed that may only fill an empty field is dropped rather than
+    // replacing text already typed: the shell decided this from a report that
+    // a same-tick keystroke can outrun, so the field as drawn now decides.
+    if (ownSeed.onlyIfEmpty === true && latestText.current !== "") return;
     setCommand(ownSeed.command);
     setText(ownSeed.text);
-    const node = area.current;
     if (!node) return;
     return focusAtEnd(node);
   }, [ownSeed]);
@@ -1206,12 +1238,20 @@ export function Composer({
     return () => document.removeEventListener("pointerdown", dismiss);
   }, [menu]);
 
-  const sendDraft = (content: string, selectedCommand?: string, direction?: EvolveDirectionInput) => {
+  const sendDraft = async (content: string, selectedCommand?: string, direction?: EvolveDirectionInput) => {
     // `false` means the shell took the draft somewhere else — the Idea Tree card
     // asks for parameters before the command leaves (#1277). The draft stays,
     // because nothing was sent.
     const sent = direction ? onSend(content, selectedCommand, direction) : onSend(content, selectedCommand);
     if (sent === false) return;
+    if (sent instanceof Promise) {
+      setSending(true);
+      try {
+        if (await sent === false) return;
+      } finally {
+        setSending(false);
+      }
+    }
     setText("");
     setCommand(undefined);
   };
@@ -1221,7 +1261,7 @@ export function Composer({
     // The token and the sentence are one message; the parameters the dialog
     // confirmed belong to that token, so they leave with it and with nothing
     // else.
-    sendDraft(text, command, command === undefined ? undefined : ownSeed?.direction);
+    void sendDraft(text, command, command === undefined ? undefined : ownSeed?.direction);
   };
 
   /** Drop the dialog's flags and keep the sentence: the reader changed their
@@ -1311,7 +1351,7 @@ export function Composer({
           </button>
         </span>}
         <textarea
-          disabled={running || jwBlocked !== undefined || readOnlyReason !== undefined}
+          disabled={running || sending || jwBlocked !== undefined || readOnlyReason !== undefined}
           id="composer-textarea"
           onChange={(event) => setText(event.target.value)}
           onKeyDown={(event) => {

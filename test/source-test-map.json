@@ -4393,6 +4393,30 @@
           "complexity": "C1"
         }
       ]
+    },
+    {
+      "source": "apps/desktop/src/auth/run-session.ts",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/run-session.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/App.tsx",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/app-model-setup-render.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
+        }
+      ]
     }
   ]
 }

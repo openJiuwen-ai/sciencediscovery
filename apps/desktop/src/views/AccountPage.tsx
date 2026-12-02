@@ -25,6 +25,8 @@ import {
 } from "../auth/account.js";
 import { useLanguage } from "../app/use-language.js";
 import { browserSignInAvailable, startBrowserSignIn, type BrowserSignInFlow } from "../auth/browser-signin.js";
+import { ensureFreshAccountSession } from "../auth/session-refresh.js";
+import { recoverDeniedSession } from "../auth/run-session.js";
 import type { UserSession } from "../auth/session.js";
 import { TEXT } from "../text.js";
 import {
@@ -233,8 +235,18 @@ export function AccountPage({
       setCredit({ balance: me.credit.balance, earned: me.credit.totalEarned });
       setCheckinSummary(me.checkins);
     } catch (reason) {
-      if (reason instanceof AccountApiError && reason.denied) onSignOutRef.current();
-      else setError(reason instanceof Error ? reason.message : TEXT.account.loadFailed);
+      if (reason instanceof AccountApiError && reason.denied) {
+        // An access token lives 15 minutes. A page that was suspended can load
+        // with an expired one; refresh before treating the account as revoked.
+        const next = await recoverDeniedSession(accountRef.current, ensureFreshAccountSession);
+        if (next) {
+          onAccountChangeRef.current(next);
+          return;
+        }
+        onSignOutRef.current();
+      } else {
+        setError(reason instanceof Error ? reason.message : TEXT.account.loadFailed);
+      }
     }
   }, [accessToken]);
 
