@@ -65,7 +65,7 @@ test("one byte more than the limit is truncated", async () => {
 
 test("bytes that are not UTF-8 are reported, not decoded", async () => {
   const store = storeOf([Buffer.from([0xff, 0xfe, 0x00, 0x41])]);
-  assert.deepEqual(await readArtifactText(store, { hash: "h" }), { ok: false, reason: "not_text" });
+  assert.deepEqual(await readArtifactText(store, { hash: "h" }), { ok: false, bytesRead: 4, reason: "not_text" });
 });
 
 test("an empty body is empty text", async () => {
@@ -74,7 +74,7 @@ test("an empty body is empty text", async () => {
 
 test("a missing object is reported as missing", async () => {
   const error = Object.assign(new Error("CAS object not found"), { code: "ENOENT" });
-  assert.deepEqual(await readArtifactText(storeOf([], error), { hash: "h" }), { ok: false, reason: "missing" });
+  assert.deepEqual(await readArtifactText(storeOf([], error), { hash: "h" }), { ok: false, bytesRead: 0, reason: "missing" });
 });
 
 test("another store failure is not swallowed", async () => {
