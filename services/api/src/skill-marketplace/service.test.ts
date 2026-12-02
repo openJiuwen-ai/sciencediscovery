@@ -171,7 +171,7 @@ async function marketplaceFor(context: TestContext, hub: FakeHub, options: { rea
   let outcome: SkillMarketplaceInstallResult["status"] = "imported";
   const installPackage: SkillPackageInstaller = async (bytes, { expectedRevision, provenance }) => {
     writes.push({ bytes, ...(expectedRevision === undefined ? {} : { expectedRevision }), provenance });
-    return { status: outcome, skill: installed() };
+    return { status: outcome, skill: { ...installed(), frontmatter: {}, instructions: "", resources: [] } };
   };
   const build = () => new SkillMarketplace({
     baseUrl: hub.url,

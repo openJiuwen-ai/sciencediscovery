@@ -337,7 +337,7 @@ test("an install is refused before anything is fetched when the request or the l
     assert.equal(refused.status, 400, JSON.stringify(body));
     assert.equal(refused.body.code, "INVALID_SKILL_MARKETPLACE_REQUEST");
   }
-  assert.deepEqual(hub.requests, [], "a refused request never reaches the hub");
+  assert.equal(hub.requests.length, 0, "a refused request never reaches the hub");
 
   const listed = await get(origin, "/api/skill-marketplace/catalog");
   const snapshotId = String(listed.body.snapshotId);
