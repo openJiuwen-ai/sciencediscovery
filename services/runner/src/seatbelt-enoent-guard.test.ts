@@ -61,7 +61,7 @@ function config(): ExecutorConfig {
   };
 }
 
-test("prepareSandboxLaunch recreates a workspace directory that vanished before the launch", async () => {
+test("prepareSandboxLaunch recreates a workspace directory that vanished before the launch, and names the loss", async () => {
   if (process.platform !== "darwin") return;
   const workspaceRoot = join(dataDir, "projects", "project", "session-a", "workspace");
   await mkdir(workspaceRoot, { recursive: true });
@@ -77,9 +77,19 @@ test("prepareSandboxLaunch recreates a workspace directory that vanished before 
     workspaceBindArgs: [],
     workspaceRoot,
   };
-  const launch = await prepareSandboxLaunch(config(), options);
-  assert.equal(launch.sandbox, "seatbelt");
-  assert.equal((await stat(workspaceRoot)).isDirectory(), true);
+  // The recreation is a loss signal: an externally deleted tree must stay
+  // observable from the runner log, not silently become an empty workspace.
+  const warnings: string[] = [];
+  const originalWarn = console.warn;
+  console.warn = (message: string) => { warnings.push(message); };
+  try {
+    const launch = await prepareSandboxLaunch(config(), options);
+    assert.equal(launch.sandbox, "seatbelt");
+    assert.equal((await stat(workspaceRoot)).isDirectory(), true);
+    assert.equal(warnings.filter((message) => message.includes(workspaceRoot)).length, 1);
+  } finally {
+    console.warn = originalWarn;
+  }
 });
 
 test("spawnSandboxProcess reports the missing workspace directory, not the executable", async () => {

@@ -1170,9 +1170,14 @@ export async function prepareSandboxLaunch(
   // real missing path is the cwd. Recreating here — idempotent, and the
   // validatedWorkspace guard upstream already proved the caller expected
   // these directories to exist — shrinks that window to milliseconds.
-  await mkdir(options.workspaceRoot, { recursive: true }).catch(() => undefined);
+  // A recreation is a loss signal, not a non-event: stat first and warn with
+  // the recreated path, so an externally deleted tree stays observable from
+  // the runner log instead of silently becoming an empty workspace. A real
+  // mkdir failure still propagates — swallowing it would trade a diagnosable
+  // error for an opaque spawn failure.
+  await ensureWorkspaceRootExists(options.workspaceRoot);
   if (options.readOnlyWorkspaceRoot) {
-    await mkdir(options.readOnlyWorkspaceRoot, { recursive: true }).catch(() => undefined);
+    await ensureWorkspaceRootExists(options.readOnlyWorkspaceRoot);
   }
   if (executorSandboxKind(config) === "seatbelt") {
     return await buildSeatbeltLaunch(config, { ...options, readPaths: options.environmentPaths });
@@ -1183,6 +1188,19 @@ export async function prepareSandboxLaunch(
   });
   launch.executable = config.bwrapPath;
   return launch;
+}
+
+/** Recreate a vanished workspace root once, naming the loss on the runner log. */
+async function ensureWorkspaceRootExists(workspaceRoot: string): Promise<void> {
+  let present = true;
+  try {
+    present = (await stat(workspaceRoot)).isDirectory();
+  } catch {
+    present = false;
+  }
+  if (present) return;
+  console.warn(`Sandbox workspace directory vanished and was recreated empty: ${workspaceRoot}`);
+  await mkdir(workspaceRoot, { recursive: true });
 }
 
 /** Check link targets in the execution namespace, never by dereferencing host data. */
