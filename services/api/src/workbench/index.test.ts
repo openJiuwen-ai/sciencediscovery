@@ -587,3 +587,51 @@ test("an artifact found by name is not read, so it carries no snippet", async ()
   assert.equal(hit!.snippet, undefined, "a name hit has no line to show");
   assert.deepEqual(reads, [], "the body stays closed");
 });
+
+test("an exact Session-id lookup does not open artifact bodies", async () => {
+  // The id hit already answers the request; the content scan is for queries,
+  // not for opening a Session (F1).
+  const version = {
+    artifactId: "artifact-body", content: { hash: "hash-body", size: 10 },
+    id: "version-body", mediaType: "text/markdown", version: 1,
+  };
+  const body = { ...artifact(0), id: "artifact-body", logicalName: "notes.md", name: "notes.md" };
+  const store = {
+    listProjectArtifactVersions: () => [version],
+    listProjectArtifacts: () => [body],
+    listProjects: () => [project],
+    listSessions: () => [session(0)],
+    readMessages: async () => [],
+  } as unknown as SessionStore;
+  const reads: string[] = [];
+  const cas = {
+    async *stream(hash: string) { reads.push(hash); yield Buffer.from("anything", "utf8"); },
+  };
+  const answer = await searchWorkbench(store, "session-0", { cas });
+  assert.ok(answer.results.some((row) => row.kind === "session"), "the Session is the hit");
+  assert.deepEqual(reads, [], "no artifact body was opened for a lookup");
+});
+
+test("a content hit follows its own Project's artifacts, not the whole name pass", async () => {
+  const named = { ...artifact(0), id: "artifact-named", logicalName: "membrane-notes.md", name: "membrane-notes.md" };
+  const body = { ...artifact(1), id: "artifact-body", logicalName: "notes.md", name: "notes.md" };
+  const version = {
+    artifactId: "artifact-body", content: { hash: "hash-body", size: 10 },
+    id: "version-body", mediaType: "text/markdown", version: 1,
+  };
+  const store = {
+    listProjectArtifactVersions: () => [version],
+    listProjectArtifacts: () => [named, body],
+    listProjects: () => [project],
+    listSessions: () => [session(0)],
+    readMessages: async () => [],
+  } as unknown as SessionStore;
+  const cas = {
+    async *stream() { yield Buffer.from("membrane pressure here", "utf8"); },
+  };
+  const answer = await searchWorkbench(store, "membrane", { cas });
+  const ids = answer.results.map((row) => row.id);
+  const at = (id: string) => ids.indexOf(id);
+  assert.ok(at("artifact:artifact-named") >= 0, "the name hit is first");
+  assert.ok(at("artifact:artifact-body") > at("artifact:artifact-named"), "the body hit follows it");
+});
