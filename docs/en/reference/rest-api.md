@@ -107,6 +107,17 @@ A minimal Run requires only `content`:
 
 Stop (`POST /api/sessions/:sessionId/runs/current/cancel`) cancels only the current `running`/`blocked` run: the `queued` messages behind it stay in the queue as `queued` and do not start on their own; on an idle queue, Stop only holds the queue (returning `{ "cancelled": false, "sessionId": "..." }`) without touching any waiting row. While the queue is held (`SessionDetail.queuePaused === true`), sending a message delivers and runs it directly (marked `directSend: true`), not behind the old queue; the old waiting rows stay held. `POST /api/sessions/:sessionId/runs/:runId/send-now` backs the desktop queue row's **Send now** when the queue is held and idle: it marks only that waiting row `directSend: true` and schedules it, leaving the other waiting rows held; on a non-waiting row it is idempotent and returns the row. Neither Stop nor `send-now` withdraws a message already written to the conversation, and a directly sent message is answered once. The queue is persisted with the Session, so the held state survives a restart.
 
+## Handwriting and sketches
+
+The composer's sketchpad uses these routes; see [Handwriting and sketches](../core/handwriting.md).
+
+| Method and path | Request/query | Success |
+|---|---|---|
+| `GET /api/ink` | none | `200`, `InkStatus`: `available`, the `profiles` to choose from, and `why` when reading is not installed |
+| `POST /api/sessions/:sessionId/ink/read` | `InkReadRequest` | `200`, `InkReading`; `ok: false` with `why` when the model's answer could not be read |
+
+`InkReadRequest` is `{ modelId, profile?, items?, source }`, where `source` is `{ kind: "strokes", strokes }` (at most 400 strokes, 4000 points each and 40 000 in all; a point is `[x, y, pressure, tiltX, tiltY, dt]`) or `{ kind: "workspace-file", path }` (a PNG or JPEG of at most 5 MB inside the Session's workspace). The model must be marked as reading images (`vision`) and have a saved key. Refusals carry a `code`: `400 INK_REQUEST_INVALID`, `404 INK_MODEL_NOT_FOUND` or `INK_FILE_NOT_FOUND`, `409 INK_MODEL_NOT_VISION`, `INK_MODEL_NO_TOKEN` or `INK_BUSY` (one reading per Session at a time), `413 INK_IMAGE_TOO_LARGE`, `502 INK_WORKER_FAILED`, `503 INK_UNAVAILABLE` (the library is not installed), `504 INK_TIMEOUT` (two minutes). The model's spend is recorded in the Session's usage as `ink-reading`.
+
 ## Evolution searches
 
 Read-only views of `/evolve-design` runs, plus stopping one and retrying a failed one from its own

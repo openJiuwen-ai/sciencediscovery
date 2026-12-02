@@ -111,6 +111,17 @@ curl -X POST http://127.0.0.1:4310/api/projects \
 
 停止（`POST /api/sessions/:sessionId/runs/current/cancel`）只取消当前 `running`/`blocked` 的运行：后面的 `queued` 消息留在队列中保持 `queued`，不会自动开始执行；队列空闲时停止只停住队列（返回 `{ "cancelled": false, "sessionId": "..." }`），不改动任何等待行。停住期间（`SessionDetail.queuePaused === true`）再发一条消息会直接发送并立即执行（该运行标为 `directSend: true`），不排到旧队列后面，旧等待行继续停住。`POST /api/sessions/:sessionId/runs/:runId/send-now` 是桌面端队列行「立即发送」在停住空闲时使用的接口：只把目标等待行标为 `directSend: true` 并立即调度，其余等待行保持停住；对非等待行幂等返回该行。停止与 `send-now` 都不撤回已写进对话的消息，被直接发送的消息只回答一次。队列随会话持久化，重启后停住状态仍生效。
 
+## 手写与草图
+
+输入框的画板使用以下接口；参见[手写与草图](../core/handwriting.md)。
+
+| 方法与路径 | 请求/查询 | 成功 |
+|---|---|---|
+| `GET /api/ink` | 无 | `200`，`InkStatus`：`available`、可选的 `profiles`，以及未安装时说明原因的 `why` |
+| `POST /api/sessions/:sessionId/ink/read` | `InkReadRequest` | `200`，`InkReading`；模型的回答无法读出时为 `ok: false` 并附 `why` |
+
+`InkReadRequest` 为 `{ modelId, profile?, items?, source }`，其中 `source` 是 `{ kind: "strokes", strokes }`（最多 400 笔、每笔 4000 个点、总计 40 000 个点；每个点为 `[x, y, pressure, tiltX, tiltY, dt]`），或 `{ kind: "workspace-file", path }`（Session 工作区内不超过 5 MB 的 PNG 或 JPEG）。所选模型必须标记为可读取图像（`vision`）且已保存密钥。拒绝时附带 `code`：`400 INK_REQUEST_INVALID`；`404 INK_MODEL_NOT_FOUND` 或 `INK_FILE_NOT_FOUND`；`409 INK_MODEL_NOT_VISION`、`INK_MODEL_NO_TOKEN` 或 `INK_BUSY`（每个 Session 同时只识别一项）；`413 INK_IMAGE_TOO_LARGE`；`502 INK_WORKER_FAILED`；`503 INK_UNAVAILABLE`（未安装识别库）；`504 INK_TIMEOUT`（两分钟）。模型消耗记入该 Session 的用量，类型为 `ink-reading`。
+
 ## 演进搜索
 
 `/evolve-design` 运行的只读视图，以及停止一次运行、从失败运行自己持久化的目标重试。新的搜索通常由 Agent 通过 `create_evolve_run` 工具发起，不经由本 API。参见[程序演进](../core/evolve.md)。

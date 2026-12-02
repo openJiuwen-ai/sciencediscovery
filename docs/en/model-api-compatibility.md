@@ -74,6 +74,14 @@ content part fails precisely instead of dropping the image. Native reasoning
 items, Messages thinking signatures, tool IDs and parallel result history stay
 attached to assistant history. Truncation remains distinct from completion.
 
+Handwriting reading (the composer's sketchpad) goes through the same proxy and
+handler as Evolve, on a grant of its own: one per reading, pinned to the model the
+person chose, revoked when the reading ends, with a 12 MB request ceiling for the
+image and its spend recorded as `ink-reading`. The model must explicitly have
+vision enabled. The reader sends one non-streaming Chat Completions request per
+call, so the configured upstream family still determines the wire request; see
+[Handwriting and sketches](core/handwriting.md).
+
 The Evolve/IdeaTree HTTP proxy is a non-streaming completion interface; streaming
 requests there return a precise limitation. Streaming Agent/Swarm requests use
 the existing gateway. That gateway preserves explicit token ceilings, temperature and top_p,

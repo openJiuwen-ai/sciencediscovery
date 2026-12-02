@@ -31,13 +31,14 @@
 | `src/app/use-language.ts` | 界面语言的状态：一次订阅，语言一变就让调用方重渲染 |
 | `src/app/remote-format.ts` | 执行机器的取值换算（目的地址、密钥指纹、可达性、可用性、可用机器白名单），纯函数 |
 | `src/app/resource-format.ts` | 把机器汇报的资源做成条与数字（磁盘、内存、负载、运行时长、NPU 卡），纯函数 |
+| `src/app/ink-strokes.ts` | 画板的笔画，纯函数：指针采样变成 `[x, y, pressure, tiltX, tiltY, dt]`、长笔画的切分、撤销、请求上限、笔宽随压力的变化，以及识别结果如何接在草稿之后 |
 | `src/molecular.ts` | 判断一个产物是不是分子／晶体结构、是哪一种格式，纯函数、不引入 Mol* |
 | `src/app/tool-io.ts` | 把工具的入参与结果拆成可展示的分节：每个值一节，按值的形状而不是它被起的名字来分；纯函数 |
 | `src/app/turn-files.ts` | 一次已结束的 run 写入、又没有登记为产物的文件：从执行记录里读出，并按 run 分组；纯函数 |
 | `src/views/FileDiffView.tsx` | 一次 run 对一个工作区文件做了什么：按行对照的前后内容；从本轮文件列表点击进入右侧面板 |
 | `src/app/chat-timing.ts` | 一次对话回合的前端计时，从按下发送到回答上屏；默认关闭，开启后每个阶段写一行控制台记录；纯函数，不依赖 React |
 | `src/run-stream/` | `model.ts`（状态形状、文本合并）、`reducer.ts`（事件折叠）、`permission.ts`（哪些请求还没答复、一条授权会覆盖哪些请求）与 `replay.ts`（用事件重建一次已结束的 run，以及它在 transcript 里的落点） |
-| `src/views/` | 一个界面一个文件：`Sidebar`、`SessionBar`、`Conversation`、`AssistantTurn`、`Composer`、`WorkspacePanel`、`StructureViewer`、`SystemSettingsDialog`、`SetupWizard`、`ModelForm`、`Rail`，以及若干对话框 |
+| `src/views/` | 一个界面一个文件：`Sidebar`、`SessionBar`、`Conversation`、`AssistantTurn`、`Composer`、`WorkspacePanel`、`StructureViewer`、`SystemSettingsDialog`、`SetupWizard`、`ModelForm`、`Rail`，以及若干对话框（其中 `SketchPad` 是输入框的手写画板：基于 Pointer Events 的 canvas，读取合并采样与压力，经 portal 挂到 body；本应用不渲染数学公式，识别结果以 LaTeX 源文本显示） |
 | `src/views/settings/` | 设置页（`GeneralSettings`、`ModelSettings`、`ModelUsageSettings`、`RuntimeSettings`、`EnvironmentSettings`、`NetworkSettings`、`ProxySettings`、`WebSearchSettings`、`QuotaSettings`、`HyperbotSettings`、`IdeaTreeSettings`、`AboutSettings`、`SkillsSettings`），以及 `system/`（`McpServers`、`MemorySettings`、`Specialists`、`Timeouts`、`Sessions`、`ExportHistory`）、`rows.tsx`（共用的行、开关与加载态）、`RemoteHosts.tsx`（机器列表与登记）、`RunnerResources.tsx`（资源、NPU、`ssh_config` 与私钥浏览面板）和 Skill 导入/编辑子视图 |
 | `src/text.ts` | 当前语言、语言 store，以及所有组件读取的 `TEXT` proxy |
 | `src/text/zh.ts`、`src/text/en.ts` | 两种语言的全部用户可见文案；`Text` 即 `typeof ZH`，英文词典会逐 key 校验 |
