@@ -621,15 +621,50 @@ function gitFilterRefused(error: unknown): boolean {
 
 /** Fetch the files under `roots` that a partial checkout left on the server.
  *  The caller only passes a checkout the transport marked partial, so these
- *  files really are missing; a failed fetch is an error, not an empty package. */
-async function expandGitSparseCheckout(checkout: string, roots: readonly string[]): Promise<void> {
-  const { stdout } = await runGit(["-C", checkout, "sparse-checkout", "list"], 30_000);
-  const current = stdout.split("\n").map((line) => line.trim()).filter((line) => line && !line.startsWith("-"));
+ *  files really are missing; a failed fetch is an error, not an empty package.
+ *
+ *  Every call that adds a pattern fetches once, so a caller with several roots
+ *  passes them together: one call is one fetch, however many packages it names.
+ *  `current` is the pattern list the caller already holds for this checkout;
+ *  without it Git is asked. The list held afterwards comes back, so a caller
+ *  that keeps the checkout does not ask again for the next package. */
+async function expandGitSparseCheckout(
+  checkout: string,
+  roots: readonly string[],
+  current?: readonly string[],
+): Promise<readonly string[]> {
+  const patterns = current ?? (await runGit(["-C", checkout, "sparse-checkout", "list"], 30_000)).stdout
+    .split("\n").map((line) => line.trim()).filter((line) => line && !line.startsWith("-"));
   const wanted = roots.map((root) => (root === "." ? "/*" : `/${root}`));
-  const missing = wanted.filter((pattern) => !current.includes(pattern));
-  if (!missing.length) return;
-  await runGit(["-C", checkout, "sparse-checkout", "set", "--no-cone", ...current, ...missing]);
+  const missing = wanted.filter((pattern) => !patterns.includes(pattern));
+  if (!missing.length) return patterns;
+  await runGit(["-C", checkout, "sparse-checkout", "set", "--no-cone", ...patterns, ...missing]);
   await runGitRetry(["-C", checkout, ...GIT_TRANSPORT_CONFIG, "checkout"]);
+  return [...patterns, ...missing];
+}
+
+/** The tree at the checkout's `HEAD` that holds each of `roots`, named by one
+ *  Git command. Only a checkout that is a repository of its own is asked: one
+ *  laid out to look like a clone, inside some other repository, must not be
+ *  answered from that repository. A lookup Git does not answer in full names
+ *  no tree, and the package is read from disk instead. */
+async function gitTreesAtHead(checkout: string, roots: readonly string[]): Promise<Map<string, string>> {
+  const trees = new Map<string, string>();
+  // Only a checkout that is a repository of its own holds the trees at HEAD;
+  // one laid out to look like a clone, inside some other repository, must not
+  // be answered from that repository.
+  if (roots.length && (await lstat(resolve(checkout, ".git")).catch(() => undefined))) {
+    const { stdout } = await runGit([
+      "-C", checkout, "rev-parse",
+      ...roots.map((root) => (root === "." ? "HEAD^{tree}" : `HEAD:${root}`)),
+    ], 30_000);
+    // `rev-parse` echoes a revision it cannot resolve in place of its object id.
+    const oids = stdout.trim().split("\n").map((line) => line.trim());
+    if (oids.length === roots.length && oids.every((oid) => /^[0-9a-f]{40,64}$/.test(oid))) {
+      roots.forEach((root, index) => trees.set(root, oids[index]!));
+    }
+  }
+  return trees;
 }
 
 export async function checkoutGitSkillRepository(
@@ -1190,6 +1225,16 @@ export class SkillCatalog {
    *  time; two imports reading the same checkout must not lose each other's
    *  paths, which would install a package without its resources. */
   private sparseCheckoutQueue: Promise<void> = Promise.resolve();
+
+  /** What this process has already established about a checkout it made, so
+   *  that the next package read from it does not ask Git for it again: the
+   *  sparse patterns it holds, and the trees at its `HEAD`. A checkout's path
+   *  is unique to it, and its `HEAD` never moves, so both stay true for as
+   *  long as the checkout is read. */
+  private readonly checkoutFacts = new Map<string, {
+    patterns?: readonly string[];
+    trees?: Map<string, string>;
+  }>();
 
   constructor(dataDir: string, repositoryRoot: string, options: { checkoutGit?: GitSkillCheckout } = {}) {
     this.root = resolve(dataDir, "skills");
@@ -2080,72 +2125,150 @@ export class SkillCatalog {
     };
   }
 
+  /** Read one page of packages. A partial checkout holds each package's
+   *  `SKILL.md` and nothing else, so a first read names every package and
+   *  settles the ones that need no other file. What is left is a package that
+   *  is installed and cannot be recognised from its recorded tree: those have
+   *  their files fetched together and are read again. Every fetch is a round
+   *  trip to the repository, and one for the whole page costs what one for a
+   *  single package costs. */
   private async inspectGitRoots(
     checkout: string,
     roots: readonly string[],
     partial: boolean,
   ): Promise<Array<{ candidate: GitSkillImportCandidate; loaded?: LoadedPackage }>> {
-    const results: Array<{ candidate: GitSkillImportCandidate; loaded?: LoadedPackage }> = [];
+    type Outcome = { candidate: GitSkillImportCandidate; loaded?: LoadedPackage };
+    const outcomes = new Map<string, Outcome>();
+    const read = async (root: string): Promise<LoadedPackage> => {
+      const packageRoot = root === "." ? checkout : resolve(checkout, ...root.split("/"));
+      return validateSkillPackage(await readPackageDirectory(packageRoot, packageRoot, "", true));
+    };
+    const describe = (
+      root: string,
+      loaded: LoadedPackage,
+      status: GitSkillImportCandidate["status"],
+      options: { builtIn?: boolean; current?: ManagedPackage; packageHash?: string } = {},
+    ): Outcome => ({
+      candidate: {
+        ...(options.current ? { currentRevision: options.current.detail.currentRevision } : {}),
+        description: loaded.detail.description,
+        diagnostics: [
+          ...(options.builtIn ? [`${loaded.detail.id} is built in and read-only`] : []),
+          ...loaded.detail.diagnostics.map((diagnostic) => diagnostic.message),
+        ],
+        name: loaded.detail.name,
+        ...(options.packageHash ? { packageHash: options.packageHash } : {}),
+        status,
+        subdirectory: root,
+      },
+      ...(options.builtIn ? {} : { loaded }),
+    });
+    const refused = (root: string, error: unknown): Outcome => ({
+      candidate: {
+        diagnostics: [error instanceof Error ? error.message : String(error)],
+        status: "invalid",
+        subdirectory: root,
+      },
+    });
+    const statusOf = (current: ManagedPackage, loaded: LoadedPackage): GitSkillImportCandidate["status"] =>
+      current.detail.hash === loaded.detail.hash ? "unchanged" : "update";
+    // A package that is installed and whose files this read did not hold.
+    const installed: Array<{ current: ManagedPackage; loaded: LoadedPackage; root: string }> = [];
+
     for (const root of roots) {
+      let loaded: LoadedPackage;
       try {
-        const packageRoot = root === "." ? checkout : resolve(checkout, ...root.split("/"));
-        let files = await readPackageDirectory(packageRoot, packageRoot, "", true);
-        let loaded = validateSkillPackage(files);
-        const builtIn = this.builtIns.get(loaded.detail.id);
-        const current = this.managed.get(loaded.detail.id);
-        // A partial checkout holds the SKILL.md files only: enough to name a
-        // package and describe it, not enough to answer "unchanged or update".
-        // That question belongs to the few packages that are already installed,
-        // so those are the only ones whose resources are fetched here.
-        let complete = !partial;
-        if (partial && !builtIn && current) {
-          await this.expandCheckout(checkout, [root]);
-          files = await readPackageDirectory(packageRoot, packageRoot, "", true);
-          loaded = validateSkillPackage(files);
-          complete = true;
-        }
-        const status: GitSkillImportCandidate["status"] = builtIn
-          ? "invalid"
-          : !current
-            ? "new"
-            : current.detail.hash === loaded.detail.hash
-              ? "unchanged"
-              : "update";
-        results.push({
-          candidate: {
-            ...(current ? { currentRevision: current.detail.currentRevision } : {}),
-            description: loaded.detail.description,
-            diagnostics: [
-              ...(builtIn ? [`${loaded.detail.id} is built in and read-only`] : []),
-              ...loaded.detail.diagnostics.map((diagnostic) => diagnostic.message),
-            ],
-            name: loaded.detail.name,
-            ...(complete ? { packageHash: loaded.detail.hash } : {}),
-            status,
-            subdirectory: root,
-          },
-          ...(builtIn ? {} : { loaded }),
-        });
+        loaded = await read(root);
       } catch (error) {
-        results.push({
-          candidate: {
-            diagnostics: [error instanceof Error ? error.message : String(error)],
-            status: "invalid",
-            subdirectory: root,
-          },
-        });
+        outcomes.set(root, refused(root, error));
+        continue;
+      }
+      const builtIn = this.builtIns.get(loaded.detail.id);
+      const current = this.managed.get(loaded.detail.id);
+      if (builtIn) {
+        outcomes.set(root, describe(root, loaded, "invalid", {
+          builtIn: true,
+          current,
+          packageHash: partial ? undefined : loaded.detail.hash,
+        }));
+      } else if (!current) {
+        outcomes.set(root, describe(root, loaded, "new", { packageHash: partial ? undefined : loaded.detail.hash }));
+      } else if (!partial) {
+        outcomes.set(root, describe(root, loaded, statusOf(current, loaded), { current, packageHash: loaded.detail.hash }));
+      } else {
+        installed.push({ current, loaded, root });
       }
     }
-    return results;
+
+    // A package installed straight from a repository carries the tree its bytes
+    // came from. When that tree is the one at `HEAD`, the package is unchanged
+    // and its files stay on the server: naming the trees is one Git command,
+    // where fetching every installed package cost a round trip each.
+    const recorded = installed.filter(({ current }) => current.provenance.git?.tree !== undefined);
+    const trees = await this.gitTrees(checkout, recorded.map(({ root }) => root));
+    const fetched: typeof installed = [];
+    for (const entry of installed) {
+      const tree = entry.current.provenance.git?.tree;
+      if (tree !== undefined && trees.get(entry.root) === tree) {
+        outcomes.set(entry.root, describe(entry.root, entry.loaded, "unchanged", {
+          current: entry.current,
+          packageHash: entry.current.detail.hash,
+        }));
+      } else {
+        fetched.push(entry);
+      }
+    }
+    if (fetched.length) await this.expandCheckout(checkout, fetched.map(({ root }) => root));
+    for (const { current, root } of fetched) {
+      try {
+        const loaded = await read(root);
+        outcomes.set(root, describe(root, loaded, statusOf(current, loaded), { current, packageHash: loaded.detail.hash }));
+      } catch (error) {
+        outcomes.set(root, refused(root, error));
+      }
+    }
+    return roots.map((root) => outcomes.get(root)!);
+  }
+
+  private checkoutFactsFor(checkout: string): { patterns?: readonly string[]; trees?: Map<string, string> } {
+    let facts = this.checkoutFacts.get(checkout);
+    if (!facts) {
+      facts = {};
+      this.checkoutFacts.set(checkout, facts);
+    }
+    return facts;
+  }
+
+  /** Remove a checkout this catalog will not read again, together with what it
+   *  learned about that checkout. */
+  private async discardCheckout(checkout: string): Promise<void> {
+    this.checkoutFacts.delete(checkout);
+    await rm(checkout, { force: true, recursive: true });
   }
 
   private async expandCheckout(checkout: string, roots: readonly string[]): Promise<void> {
-    const run = this.sparseCheckoutQueue.then(
-      () => expandGitSparseCheckout(checkout, roots),
-      () => expandGitSparseCheckout(checkout, roots),
-    );
+    const expand = async () => {
+      const facts = this.checkoutFactsFor(checkout);
+      // Kept only once both commands succeeded. A list that named a pattern Git
+      // has not written would make a later package skip fetching its own files.
+      facts.patterns = await expandGitSparseCheckout(checkout, roots, facts.patterns);
+    };
+    const run = this.sparseCheckoutQueue.then(expand, expand);
     this.sparseCheckoutQueue = run.catch(() => undefined);
     await run;
+  }
+
+  /** The tree at the checkout's `HEAD` that holds each of `roots`. The roots
+   *  not looked up in this checkout yet are named by one Git command. */
+  private async gitTrees(checkout: string, roots: readonly string[]): Promise<ReadonlyMap<string, string>> {
+    const facts = this.checkoutFactsFor(checkout);
+    const trees = facts.trees ?? (facts.trees = new Map());
+    const missing = roots.filter((root) => !trees.has(root));
+    // A tree Git cannot name is not remembered, so a later call can ask again.
+    if (missing.length) {
+      for (const [root, tree] of await gitTreesAtHead(checkout, missing).catch(() => [])) trees.set(root, tree);
+    }
+    return trees;
   }
 
   /** A checkout an inspection left behind, when this request is about the same
@@ -2160,7 +2283,7 @@ export class SkillCatalog {
       // The retention window is only a hint about reuse; a stale checkout is
       // dropped the next time one is made or asked for.
       this.retainedGitCheckout = undefined;
-      void rm(retained.checkout, { force: true, recursive: true }).catch(() => undefined);
+      void this.discardCheckout(retained.checkout).catch(() => undefined);
       return undefined;
     }
     if (retained.key !== gitCheckoutKey(normalized)) return undefined;
@@ -2187,7 +2310,7 @@ export class SkillCatalog {
       partial,
     };
     if (previous && previous.checkout !== checkout) {
-      await rm(previous.checkout, { force: true, recursive: true }).catch(() => undefined);
+      await this.discardCheckout(previous.checkout).catch(() => undefined);
     }
   }
 
@@ -2224,7 +2347,7 @@ export class SkillCatalog {
         total: inspected.total,
       };
     } finally {
-      if (!retained) await rm(checkout, { force: true, recursive: true });
+      if (!retained) await this.discardCheckout(checkout);
     }
   }
 
@@ -2290,6 +2413,9 @@ export class SkillCatalog {
           const created: SkillReviewDraftSummary[] = [];
           for (const { loaded, subdirectory } of selected) {
             created.push(await this.upsertReviewDraft(loaded, {
+              // A draft can be edited before it is installed, so it names no
+              // tree: only a version whose bytes are the checkout's own can be
+              // recognised as unchanged without reading its files.
               git: {
                 commit,
                 ...(normalized.ref ? { ref: normalized.ref } : {}),
@@ -2317,7 +2443,7 @@ export class SkillCatalog {
       });
       return { commit, drafts };
     } finally {
-      if (reused === undefined) await rm(checkout, { force: true, recursive: true });
+      if (reused === undefined) await this.discardCheckout(checkout);
     }
   }
 
@@ -2358,6 +2484,9 @@ export class SkillCatalog {
       );
     }
     if (partial) await this.expandCheckout(checkout, roots);
+    // Every import below records the tree its package came from. Naming them
+    // all here is one Git command; left to the imports it would be one each.
+    await this.gitTrees(checkout, roots);
     await this.retainCheckout(checkout, commit, normalized, partial);
     return { commit };
   }
@@ -2403,6 +2532,8 @@ export class SkillCatalog {
       }
       const files = await readPackageDirectory(packageRoot, packageRoot, "", true);
       const loaded = validateSkillPackage(files);
+      const root = checked.subdirectory ?? ".";
+      const tree = (await this.gitTrees(checkout, [root])).get(root);
       return await this.mutate(async () => {
         if (this.builtIns.has(loaded.detail.id)) {
           throw new SkillCatalogError("SKILL_READ_ONLY", `Built-in skill is read-only: ${loaded.detail.id}`);
@@ -2429,7 +2560,10 @@ export class SkillCatalog {
             commit,
             ...(checked.ref ? { ref: checked.ref } : {}),
             repositoryUrl: checked.repositoryUrl,
-            subdirectory: checked.subdirectory ?? ".",
+            subdirectory: root,
+            // The tree these bytes came from, so that a later inspection can
+            // tell this package is unchanged without fetching its files.
+            ...(tree ? { tree } : {}),
           },
           source: "git",
         });
@@ -2447,7 +2581,7 @@ export class SkillCatalog {
         return structuredClone(committed.detail);
       });
     } finally {
-      if (reused === undefined) await rm(checkout, { force: true, recursive: true });
+      if (reused === undefined) await this.discardCheckout(checkout);
     }
   }
 
