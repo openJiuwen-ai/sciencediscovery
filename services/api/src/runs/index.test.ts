@@ -20,6 +20,7 @@ import { resolve } from "node:path";
 
 
 import type { PermissionRequest, RunStreamEvent, ScientificArtifact, ScientificArtifactVersion, SessionRun } from "@sciencediscovery/schema";
+import { BUILTIN_SPECIALISTS } from "@sciencediscovery/specialist";
 
 import { installApiTestModelCatalog } from "../model-catalog.fixture.js";
 import { SessionStore } from "../store.js";
@@ -642,6 +643,23 @@ test("delegated child capabilities follow the target Specialist mode", () => {
   }, inherited, { installedConnectorIds, installedSkillIds });
   assert.deepEqual(stale.connectorIds, ["pubmed"], "an uninstalled connector is not granted by a stored list");
   assert.deepEqual(stale.skillIds, [], "an uninstalled skill is not granted by a stored list");
+});
+
+test("the mathematician keeps its Skills and drops Stevin when the Stevin connector is switched off", () => {
+  const mathematician = BUILTIN_SPECIALISTS.find(({ id }) => id === "builtin-mathematician");
+  assert.ok(mathematician);
+  const installedConnectorIds = new Set(["pubmed", "stevin"]);
+  const installedSkillIds = new Set(["derivation-planning", "stevin-mathematics", "report-writer"]);
+  const inherited = { connectorIds: ["pubmed"], skillIds: ["report-writer"] };
+  const on = resolveSpecialistCapabilities(mathematician, inherited, { installedConnectorIds, installedSkillIds });
+  assert.deepEqual(on.connectorIds, ["pubmed", "stevin"], "binding the mathematician adds Stevin to what the Session has");
+  assert.deepEqual(on.skillIds, ["report-writer", "stevin-mathematics", "derivation-planning"]);
+  const switchedOff: Record<string, { enabled?: boolean }>[] = [{ "connector.stevin": { enabled: false } }, { mcp: { enabled: false } }];
+  for (const plugins of switchedOff) {
+    const off = resolveSpecialistCapabilities(mathematician, inherited, { installedConnectorIds, installedSkillIds, plugins });
+    assert.equal(off.connectorIds.includes("stevin"), false, "a switched-off Stevin is not mounted");
+    assert.deepEqual(off.skillIds, ["report-writer", "stevin-mathematics", "derivation-planning"], "the mathematics Skills stay");
+  }
 });
 
 test("computeSettingsSnapshot rejects a session whose effective model was deleted", async (context) => {

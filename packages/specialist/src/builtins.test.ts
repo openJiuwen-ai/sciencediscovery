@@ -18,7 +18,7 @@ import assert from "node:assert/strict";
 
 
 import { BUNDLED_SKILL_IDS } from "./skills.js";
-import { BUILTIN_SPECIALISTS, validateBuiltinSpecialistSkills } from "./builtins.js";
+import { BUILTIN_SPECIALISTS, BUILTIN_SPECIALIST_IDS, validateBuiltinSpecialistSkills } from "./builtins.js";
 
 test("literature Specialist instructions require governed MCP retrieval", () => {
   const literature = BUILTIN_SPECIALISTS.find(({ id }) => id === "builtin-literature-searcher");
@@ -46,4 +46,39 @@ test("all built-in specialist roles resolve their bundled methodology, including
   assert.deepEqual(validateBuiltinSpecialistSkills(BUILTIN_SPECIALISTS, missing), ["builtin-assessment-screener: expected bundled skill assessment-screening"]);
   const drifted = BUILTIN_SPECIALISTS.map(item => ({ ...item, enabledSkillIds: ["unknown"] }));
   assert.equal(validateBuiltinSpecialistSkills(drifted, new Set(BUNDLED_SKILL_IDS)).length, BUILTIN_SPECIALISTS.length);
+});
+
+test("every built-in Specialist mounts bundled Skills only and has a unique id and name", () => {
+  const bundled = new Set<string>(BUNDLED_SKILL_IDS);
+  for (const specialist of BUILTIN_SPECIALISTS) {
+    for (const id of specialist.enabledSkillIds) assert.ok(bundled.has(id), `${specialist.id} mounts ${id}, which is not bundled`);
+  }
+  assert.equal(new Set(BUILTIN_SPECIALIST_IDS).size, BUILTIN_SPECIALISTS.length);
+  assert.equal(new Set(BUILTIN_SPECIALISTS.map(({ name }) => name)).size, BUILTIN_SPECIALISTS.length);
+});
+
+test("the mathematician mounts the two mathematics Skills and the Stevin connector, and nothing else", () => {
+  const mathematician = BUILTIN_SPECIALISTS.find(({ id }) => id === "builtin-mathematician");
+  assert.ok(mathematician);
+  assert.equal(mathematician.name, "mathematician");
+  assert.equal(mathematician.builtIn, true);
+  assert.equal(mathematician.capabilityAccess, "all");
+  assert.deepEqual([...mathematician.enabledSkillIds].sort(), ["derivation-planning", "stevin-mathematics"]);
+  assert.deepEqual(mathematician.connectorIds, ["stevin"]);
+  // What the instructions must hold: which Skill does what, that only Stevin's
+  // record marks a row proved, that only the person signs, that Stevin's work
+  // is paid by Stevin, and what to deliver without Stevin.
+  assert.match(mathematician.instructions, /derivation-planning skill for the argument/u);
+  assert.match(mathematician.instructions, /stevin-mathematics skill to conduct a Stevin page/u);
+  assert.match(mathematician.instructions, /Hyperbot requires native read_skill/u);
+  const withoutStevinSkill = new Set<string>(BUNDLED_SKILL_IDS);
+  withoutStevinSkill.delete("stevin-mathematics");
+  assert.deepEqual(validateBuiltinSpecialistSkills([mathematician], withoutStevinSkill),
+    ["builtin-mathematician: expected bundled skills derivation-planning, stevin-mathematics"]);
+  assert.deepEqual(validateBuiltinSpecialistSkills([{ ...mathematician, enabledSkillIds: ["derivation-planning"] }], new Set(BUNDLED_SKILL_IDS)).length, 1);
+  assert.match(mathematician.instructions, /Nothing you write is a proof/u);
+  assert.match(mathematician.instructions, /proved only when Stevin's record marks it proved/u);
+  assert.match(mathematician.instructions, /never ask a tool to/u);
+  assert.match(mathematician.instructions, /Stevin installation's own model key and daily limit/u);
+  assert.match(mathematician.instructions, /Without the Stevin connector, deliver the labelled derivation and say that it is unchecked/u);
 });

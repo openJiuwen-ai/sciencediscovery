@@ -19,9 +19,9 @@ function skillLoadingInstructions(name: string): string {
 }
 
 /**
- * Built-in specialists seeded by the application. Each mirrors one of the
- * science-research-team role skills and is dispatched by name from the
- * orchestrator skill via the `task` tool's specialistId.
+ * Built-in specialists seeded by the application. Each but the mathematician
+ * mirrors one of the science-research-team role skills and is dispatched by
+ * name from the orchestrator skill via the `task` tool's specialistId.
  *
  * Every field except `enabled` is intentionally fixed (read-only): the store
  * rejects edits to instructions/description/name/connectorIds/enabledSkillIds
@@ -33,8 +33,12 @@ function skillLoadingInstructions(name: string): string {
  * leader will not dispatch a disabled role.
  *
  * `enabledSkillIds` points at the bundled skill of the same name so the role's
- * methodology (SKILL.md) is injected alongside these instructions. Only
- * literature-searcher mounts governed literature MCP connectors.
+ * methodology (SKILL.md) is injected alongside these instructions; the
+ * mathematician mounts derivation-planning and stevin-mathematics. Only
+ * literature-searcher mounts governed literature MCP connectors, and only the
+ * mathematician mounts the Stevin connector. A connector that is switched off
+ * or not ready leaves its tools out of the run, so the mathematician still
+ * answers without Stevin.
  *
  * `capabilityAccess: "all"` is deliberate: these read-only roles are dispatched
  * inside a Session that may already hold the connectors and Skill Libraries the
@@ -211,6 +215,27 @@ export const BUILTIN_SPECIALISTS: readonly Specialist[] = Object.freeze([
     name: "report-writer",
     updatedAt: "1970-01-01T00:00:00.000Z",
   },
+  {
+    builtIn: true,
+    capabilityAccess: "all",
+    connectorIds: ["stevin"],
+    createdAt: "1970-01-01T00:00:00.000Z",
+    description:
+      "Mathematics agent: answers a question as a derivation in labelled steps and, where a Stevin workspace is connected, has the steps stated in Lean, signed by the person, and checked by Stevin's kernel.",
+    enabledSkillIds: ["stevin-mathematics", "derivation-planning"],
+    id: "builtin-mathematician",
+    instructions:
+      "You are mathematician, the mathematics specialist for the research workflow.\n"
+      + "Use the derivation-planning skill for the argument: numbered, self-contained steps, each labelled derived, remembered, assumed or defined.\n"
+      + "Use the stevin-mathematics skill to conduct a Stevin page: the rows, their Lean statements, the proofs and the record.\n"
+      + skillLoadingInstructions("derivation-planning and stevin-mathematics")
+      + "Nothing you write is a proof. A row is proved only when Stevin's record marks it proved; never call a row proved, refuted or known otherwise.\n"
+      + "The person signs every statement on Stevin's page. Never sign one and never ask a tool to; give the person the row's url and wait.\n"
+      + "Stevin's work spends the Stevin installation's own model key and daily limit. Start only the work the user asked for, and say so before starting it.\n"
+      + "Without the Stevin connector, deliver the labelled derivation and say that it is unchecked.",
+    name: "mathematician",
+    updatedAt: "1970-01-01T00:00:00.000Z",
+  },
 ]);
 
 export const BUILTIN_SPECIALIST_IDS: readonly string[] = Object.freeze(
@@ -222,10 +247,25 @@ export const BUILTIN_SPECIALIST_SKILL_ALIASES: Readonly<Record<string, string>> 
   "assessment-screener": "assessment-screening",
 });
 
+/**
+ * Roles that do not mirror one role Skill: the mathematician argues with
+ * derivation-planning and conducts a Stevin page with stevin-mathematics.
+ */
+export const BUILTIN_SPECIALIST_SKILL_SETS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  mathematician: Object.freeze(["derivation-planning", "stevin-mathematics"]),
+});
+
 export function validateBuiltinSpecialistSkills(
   specialists: readonly Specialist[], skillIds: ReadonlySet<string>,
 ): string[] {
   return specialists.flatMap((specialist) => {
+    const set = BUILTIN_SPECIALIST_SKILL_SETS[specialist.name];
+    if (set) {
+      const mounted = [...specialist.enabledSkillIds].sort();
+      return specialist.builtIn && specialist.id === `builtin-${specialist.name}`
+        && JSON.stringify(mounted) === JSON.stringify([...set].sort()) && set.every(id => skillIds.has(id))
+        ? [] : [`${specialist.id}: expected bundled skills ${set.join(", ")}`];
+    }
     const expected = BUILTIN_SPECIALIST_SKILL_ALIASES[specialist.name] ?? specialist.name;
     return specialist.builtIn && specialist.id === `builtin-${specialist.name}`
       && specialist.enabledSkillIds.length === 1 && specialist.enabledSkillIds[0] === expected && skillIds.has(expected)
