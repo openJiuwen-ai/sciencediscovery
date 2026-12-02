@@ -62,6 +62,10 @@ Packages responsibilities, methods, and tools into reusable research roles.
 
 Uses `science-research-team` to coordinate specialist roles through research, analysis, review, and reporting.
 
+### [Handwriting and sketches](handwriting.md)
+
+Write or sketch in the composer, or attach a photo, and have a model that reads images turn it into text with LaTeX for your message.
+
 These capabilities answer:
 
 > How does an Agent perform research tasks?
