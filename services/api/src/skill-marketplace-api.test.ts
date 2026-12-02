@@ -20,7 +20,9 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { resolve } from "node:path";
 import type { TestContext } from "node:test";
+import { strToU8, zipSync } from "fflate";
 
+import { sha256 } from "@sciencediscovery/cas";
 import { closeApiServer, createApiServer } from "./http/index.js";
 import { offlineMcpTransport } from "./mcp/offline-transport.fixture.js";
 import type { ServerConfig } from "./bootstrap/config.js";
@@ -73,8 +75,17 @@ async function temporaryRepository(): Promise<string> {
   return repository;
 }
 
+/** A Skill package the hub can serve: a zip of one SKILL.md. */
+function skillPackage(name = "abalign"): Buffer {
+  return Buffer.from(zipSync({ "SKILL.md": strToU8(["---", `name: ${name}`, "description: A fixture Skill.", "---", "", `# ${name}`, ""].join("\n")) }));
+}
+
 /** The hub as the marketplace finds it on the loopback interface. */
-async function fakeHub(context: TestContext) {
+async function fakeHub(context: TestContext, options: { package?: Buffer; advertisedSha256?: string } = {}) {
+  const pkg = options.package;
+  const download = pkg === undefined
+    ? { sha256: DIGEST, size: 1859 }
+    : { sha256: options.advertisedSha256 ?? sha256(pkg), size: pkg.length };
   const requests: string[] = [];
   let catalogBody = JSON.stringify({
     code: 200,
@@ -92,7 +103,7 @@ async function fakeHub(context: TestContext) {
           source: "mindscience",
           author: "Yang Cao Lab",
           category: { domain: "biology", subdomain: "bioinformatics" },
-          download: { sha256: DIGEST, size: 1859 },
+          download,
           hardware: "cpu",
           type: "know-how",
         },
@@ -113,6 +124,11 @@ async function fakeHub(context: TestContext) {
     if (request.url?.startsWith(`/api/v1/assets/${encodeURIComponent(ABALIGN)}/readme`)) {
       response.writeHead(200, { "content-type": "text/markdown" });
       response.end("# Abalign\n\nAlign antibody repertoires.\n");
+      return;
+    }
+    if (pkg && request.url?.startsWith(`/api/v1/artifacts/${encodeURIComponent(ABALIGN)}/content`)) {
+      response.writeHead(200, { "content-type": "application/octet-stream", "content-length": String(pkg.length) });
+      response.end(pkg);
       return;
     }
     response.writeHead(404);
@@ -151,6 +167,15 @@ async function startApi(context: TestContext, repository: string, skillHubBaseUr
 
 async function get(origin: string, path: string, auth: Record<string, string> = authorization): Promise<{ status: number; body: Record<string, unknown> }> {
   const response = await fetch(`${origin}${path}`, { headers: auth });
+  return { status: response.status, body: await response.json() as Record<string, unknown> };
+}
+
+async function post(origin: string, path: string, body: unknown, auth: Record<string, string> = authorization): Promise<{ status: number; body: Record<string, unknown> }> {
+  const response = await fetch(`${origin}${path}`, {
+    method: "POST",
+    headers: { ...auth, "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
   return { status: response.status, body: await response.json() as Record<string, unknown> };
 }
 
@@ -249,4 +274,94 @@ test("without a hub configured the marketplace is disabled and the hub is never 
   const skills = await fetch(`${origin}/api/skills`, { headers: authorization });
   assert.equal(skills.status, 200);
   assert.ok((await skills.json() as Array<{ id: string }>).some((skill) => skill.id === "literature-searcher"));
+});
+
+test("installing an entry writes the Skill, and the next catalog read says it came from the hub", async (context) => {
+  const repository = await temporaryRepository();
+  const pkg = skillPackage();
+  const hub = await fakeHub(context, { package: pkg });
+  const { origin } = await startApi(context, repository, hub.url);
+
+  const listed = await get(origin, "/api/skill-marketplace/catalog");
+  const snapshotId = String(listed.body.snapshotId);
+  const installed = await post(origin, "/api/skill-marketplace/install", { assetId: ABALIGN, snapshotId });
+  assert.equal(installed.status, 201, JSON.stringify(installed.body));
+  assert.equal(installed.body.status, "imported");
+  const skill = installed.body.skill as { currentRevision: number; id: string; skillHub?: { assetId: string } };
+  assert.equal(skill.id, "abalign");
+  assert.equal(skill.currentRevision, 1);
+  assert.equal(skill.skillHub?.assetId, ABALIGN);
+  // The package was fetched for the version the listing named, and named as a binary.
+  assert.equal(hub.requests.at(-1), `/api/v1/artifacts/${encodeURIComponent(ABALIGN)}/content?version=snapshot-20261125`);
+
+  // The rest of the app learns of the new Skill at once, as after an upload.
+  const skills = await fetch(`${origin}/api/skills`, { headers: authorization });
+  assert.ok((await skills.json() as Array<{ id: string }>).some((entry) => entry.id === "abalign"));
+
+  // The state is projected from the installed catalog, not from the hub's answer.
+  const after = await get(origin, "/api/skill-marketplace/catalog");
+  assert.equal(after.status, 200);
+  const entries = after.body.entries as Array<{ installation: unknown; name: string }>;
+  assert.deepEqual(entries.map((entry) => entry.name), ["abalign"]);
+  assert.deepEqual(entries[0]?.installation, {
+    kind: "installed", locallyModified: false, revision: 1, skillId: "abalign", updateAvailable: false,
+  });
+});
+
+test("installing the release that is already installed answers unchanged and writes no revision", async (context) => {
+  const repository = await temporaryRepository();
+  const hub = await fakeHub(context, { package: skillPackage() });
+  const { origin } = await startApi(context, repository, hub.url);
+
+  const listed = await get(origin, "/api/skill-marketplace/catalog");
+  const snapshotId = String(listed.body.snapshotId);
+  const first = await post(origin, "/api/skill-marketplace/install", { assetId: ABALIGN, snapshotId });
+  assert.equal(first.status, 201);
+
+  const again = await post(origin, "/api/skill-marketplace/install", { assetId: ABALIGN, snapshotId });
+  assert.equal(again.status, 200);
+  assert.equal(again.body.status, "unchanged");
+  assert.equal((again.body.skill as { currentRevision: number }).currentRevision, 1);
+});
+
+test("an install is refused before anything is fetched when the request or the listing cannot be acted on", async (context) => {
+  const repository = await temporaryRepository();
+  const hub = await fakeHub(context, { package: skillPackage() });
+  const { origin } = await startApi(context, repository, hub.url);
+
+  const anonymous = await post(origin, "/api/skill-marketplace/install", { assetId: ABALIGN, snapshotId: "0".repeat(64) }, {});
+  assert.equal(anonymous.status, 401);
+
+  for (const body of [{}, { assetId: ABALIGN }, { assetId: ABALIGN, snapshotId: "not-a-snapshot" }, { assetId: "", snapshotId: "0".repeat(64) }]) {
+    const refused = await post(origin, "/api/skill-marketplace/install", body);
+    assert.equal(refused.status, 400, JSON.stringify(body));
+    assert.equal(refused.body.code, "INVALID_SKILL_MARKETPLACE_REQUEST");
+  }
+  assert.deepEqual(hub.requests, [], "a refused request never reaches the hub");
+
+  const listed = await get(origin, "/api/skill-marketplace/catalog");
+  const snapshotId = String(listed.body.snapshotId);
+  const unknownSnapshot = await post(origin, "/api/skill-marketplace/install", { assetId: ABALIGN, snapshotId: "0".repeat(64) });
+  assert.equal(unknownSnapshot.status, 409);
+  assert.equal(unknownSnapshot.body.code, "SKILL_MARKETPLACE_SNAPSHOT");
+
+  const unknownEntry = await post(origin, "/api/skill-marketplace/install", { assetId: "biology/bioinformatics/absent", snapshotId });
+  assert.equal(unknownEntry.status, 404);
+  assert.equal(unknownEntry.body.code, "SKILL_MARKETPLACE_NOT_FOUND");
+  assert.ok(!hub.requests.some((path) => path.startsWith("/api/v1/artifacts/")), "no package was fetched for a request that cannot be granted");
+});
+
+test("a package that is not the release the catalog listed is refused and nothing is installed", async (context) => {
+  const repository = await temporaryRepository();
+  // The listing names one digest; the hub serves bytes that do not produce it.
+  const hub = await fakeHub(context, { package: skillPackage(), advertisedSha256: "1a".repeat(32) });
+  const { origin } = await startApi(context, repository, hub.url);
+
+  const listed = await get(origin, "/api/skill-marketplace/catalog");
+  const refused = await post(origin, "/api/skill-marketplace/install", { assetId: ABALIGN, snapshotId: String(listed.body.snapshotId) });
+  assert.equal(refused.status, 409);
+  assert.equal(refused.body.code, "SKILL_HUB_CONTENT_CHANGED");
+
+  const skills = await fetch(`${origin}/api/skills`, { headers: authorization });
+  assert.ok(!(await skills.json() as Array<{ id: string }>).some((entry) => entry.id === "abalign"));
 });
