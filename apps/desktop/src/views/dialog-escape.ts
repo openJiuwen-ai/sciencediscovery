@@ -64,3 +64,14 @@ export function leaveDialog(token: symbol): void {
 export function isTopDialog(token: symbol): boolean {
   return openDialogs.at(-1) === token;
 }
+
+/**
+ * Whether any dialog is open.
+ *
+ * A shortcut that opens a surface of its own asks this first: the surface would
+ * otherwise mount behind the dialog the reader is looking at, put the focus in a
+ * field they cannot see, and take the visible dialog out of reach.
+ */
+export function hasOpenDialog(): boolean {
+  return openDialogs.length > 0;
+}
