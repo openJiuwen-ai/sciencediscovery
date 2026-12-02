@@ -472,3 +472,64 @@ test("another source installs without a hub record, and deleting forgets the rel
     await dispose();
   }
 });
+
+test("a hub release over an upload of the same files makes the Skill hub-tracked", async () => {
+  const { catalog, dispose } = await freshCatalog();
+  try {
+    const bytes = hubZip("abalign");
+    await catalog.import("abalign.zip", bytes);
+    assert.equal(catalog.get("abalign")?.source, "managed");
+    assert.equal(catalog.get("abalign")?.skillHub, undefined);
+
+    // The files are the ones the hub lists, but this revision did not come from
+    // it, so the delivery is a change like any other: it has to name a revision.
+    const unnamed = await refusalOfCall(catalog.installPackage(bytes, fromHub(bytes)));
+    assert.equal(unnamed.code, "SKILL_VALIDATION");
+
+    const adopted = await catalog.installPackage(bytes, fromHub(bytes, {}, 1));
+    assert.deepEqual(adopted.status, "updated");
+    assert.equal(adopted.detail.currentRevision, 2);
+    assert.deepEqual(adopted.detail.skillHub, { ...releaseOf(bytes), revision: 2 });
+  } finally {
+    await dispose();
+  }
+});
+
+test("the same files under another hub release write the next revision", async () => {
+  const { catalog, dispose } = await freshCatalog();
+  try {
+    const first = hubZip("abalign");
+    await catalog.installPackage(first, fromHub(first));
+    // The same files packed differently are another release: another package,
+    // another digest, and for the catalog another delivery to record.
+    const repacked = Buffer.from(zipSync({ "SKILL.md": strToU8(hubMarkdown("abalign")) }, { mtime: new Date("2020-01-01T00:00:00Z") }));
+    assert.notEqual(sha256(repacked), sha256(first));
+
+    const unnamed = await refusalOfCall(catalog.installPackage(repacked, fromHub(repacked)));
+    assert.equal(unnamed.code, "SKILL_VALIDATION");
+    const rereleased = await catalog.installPackage(repacked, fromHub(repacked, { version: "1.1.0" }, 1));
+    assert.deepEqual(rereleased.status, "updated");
+    assert.equal(rereleased.detail.currentRevision, 2);
+    assert.deepEqual(rereleased.detail.skillHub, { ...releaseOf(repacked, { version: "1.1.0" }), revision: 2 });
+  } finally {
+    await dispose();
+  }
+});
+
+test("a retry of a release that is already installed is accepted whatever revision it names", async () => {
+  const { catalog, dispose } = await freshCatalog();
+  try {
+    const first = hubZip("abalign", "First release.");
+    const next = hubZip("abalign", "Second release.");
+    await catalog.installPackage(first, fromHub(first));
+    await catalog.installPackage(next, fromHub(next, {}, 1));
+    // The retry repeats the first attempt word for word, including the
+    // revision that attempt read before it was answered.
+    const retry = await catalog.installPackage(next, fromHub(next, {}, 1));
+    assert.deepEqual(retry.status, "unchanged");
+    assert.equal(retry.detail.currentRevision, 2);
+    assert.deepEqual(retry.detail.skillHub, { ...releaseOf(next), revision: 2 });
+  } finally {
+    await dispose();
+  }
+});

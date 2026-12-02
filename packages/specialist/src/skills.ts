@@ -2595,11 +2595,15 @@ export class SkillCatalog {
    * not one the caller vouched for. A package that is not the release it
    * claims to be is `SKILL_HUB_CONTENT_CHANGED`, and nothing is written.
    *
-   * The first delivery writes revision 1. Delivering the bytes that are already
+   * The first delivery writes revision 1. Delivering a package that is already
    * installed is a no-op, so a retry after a lost answer never leaves an empty
-   * revision. New bytes replace an installed Skill only when the caller names
-   * the revision it read, which is what keeps an edit made in between from
-   * being overwritten unseen. Either way the earlier revision stays on disk.
+   * revision. "Already installed" means the installed revision came from the
+   * same source and, for the hub, is the same release: the same files put
+   * there by an upload are a different answer, because they are not
+   * hub-tracked, and they take the guarded path below like any other change.
+   * New bytes replace an installed Skill only when the caller names the
+   * revision it read, which is what keeps an edit made in between from being
+   * overwritten unseen. Either way the earlier revision stays on disk.
    */
   async installPackage(
     bytes: Buffer,
@@ -2627,8 +2631,15 @@ export class SkillCatalog {
         throw new SkillCatalogError("SKILL_READ_ONLY", `Built-in skill is read-only: ${id}`);
       }
       const current = this.managed.get(id);
-      // Delivering the bytes that are already installed is not a new revision.
-      if (current && current.detail.hash === unpacked.detail.hash) {
+      // Delivering a package that is already installed is not a new revision.
+      // The installed revision has to be this delivery's own: same source, and
+      // for the hub the same package. Files that merely look the same but came
+      // from elsewhere are not tracked as this release, so they do not qualify.
+      const installedRelease = current?.provenance.skillHub;
+      const sameRelease = hubRelease === undefined
+        || (installedRelease?.sha256 === hubRelease.sha256 && installedRelease.size === hubRelease.size);
+      if (current && current.provenance.source === provenance.source
+        && current.detail.hash === unpacked.detail.hash && sameRelease) {
         return { detail: structuredClone(current.detail), status: "unchanged" as const };
       }
       if (current && expectedRevision === undefined) {
