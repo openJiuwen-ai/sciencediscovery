@@ -124,7 +124,8 @@ definition step a definition row, in the step's own words, definitions first.
 
 ## Tools
 
-Use what the session offers, and say what each result is:
+Use what the session offers, and say what each result is. When you cannot hand work to another agent, do it
+yourself with the tools you have, or leave the step labelled as it is and say what was not checked:
 
 - **A program** (a sandbox, `code-engineer`): to compute, to test small cases, to search for a counterexample. Its
   result is evidence, not proof.
@@ -144,7 +145,7 @@ objection, and the full answer is written again, revised.
 
 ## Output
 
-```
+```text
 Question as read: <one sentence>
 Outcome: answered | unanswered | ill-posed
 Answer: <one or two sentences, at most 50 words>
@@ -173,3 +174,7 @@ Mathematics in LaTeX between dollars.
 - Do not hide an assumption, and do not label as derived what you only remember.
 - Do not guess the parts of a reference.
 - Do not work out facts the question did not ask for.
+
+## Origin
+
+Written from the method of the Genius in Stevin, a Lean-checked mathematics workspace (its prompts `GENIUS`, `GENIUS_QUICK`, `GENIUS_IDEAS` and `GENIUS_REVISE`, and the Critic's `VERIFIER_PLAN`). Stevin enforces parts of this method in code; here it is asked for in prose.
