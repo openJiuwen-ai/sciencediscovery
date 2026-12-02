@@ -769,3 +769,48 @@ test.describe("列表分隔条", () => {
     );
   });
 });
+
+test.describe("三栏的窄端", () => {
+  // #1634 review P2: with the task column also up, the three-column row left the
+  // middle column 249-290px wide at 1101-1142, and the composer row's send
+  // control stuck out of the column's overflow clip. The third column now stands
+  // down below 1143 so the transcript keeps the width; at 1280 all three fit.
+  for (const width of [1101, 1142]) {
+    test(`at ${width}px the panel stands down and the composer still fits`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 800 });
+      await installMockApi(page, { sessions: [makeSession()] });
+      await page.goto("/");
+      await page.locator(".side-session-name", { hasText: "晶体结构分析" }).click();
+      await expect(page.locator(".sidebar")).toBeVisible();
+
+      // The panel is asked for and stands down: three columns cannot fit here.
+      await page.getByRole("button", { name: "工作区面板" }).click();
+      await expect(page.locator(".workspace-panel")).toBeHidden();
+
+      // What the review measured instead: the composer row fits inside the
+      // middle column, and the send control sits entirely inside it.
+      const main = page.locator(".main-area");
+      const composer = page.locator(".composer-input").first();
+      await expect(composer).toBeVisible();
+      const overflow = await composer.evaluate((node) => node.scrollWidth - node.clientWidth);
+      expect(overflow, "the composer row does not overflow its column").toBeLessThanOrEqual(0);
+
+      const mainBox = await main.boundingBox();
+      const sendBox = await page.locator(".send-button-icon").first().boundingBox();
+      expect(mainBox, "the middle column has a box").not.toBeNull();
+      expect(sendBox, "the send control has a box").not.toBeNull();
+      expect(sendBox!.x).toBeGreaterThanOrEqual(mainBox!.x);
+      expect(sendBox!.x + sendBox!.width).toBeLessThanOrEqual(mainBox!.x + mainBox!.width + 1);
+    });
+  }
+
+  test("at 1280 the three columns still stand together", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await installMockApi(page, { sessions: [makeSession()] });
+    await page.goto("/");
+    await page.locator(".side-session-name", { hasText: "晶体结构分析" }).click();
+    await page.getByRole("button", { name: "工作区面板" }).click();
+    await expect(page.locator(".workspace-panel")).toBeVisible();
+    await expect(page.locator(".sidebar")).toBeVisible();
+  });
+});

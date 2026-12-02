@@ -77,10 +77,33 @@ export const PANEL_MIN_CHAT_WIDTH = 512;
  *
  * It is only in the panel's budget while the sidebar is on screen; see
  * `panelShellReserve`. The narrow-width rule in `design.css` takes the sidebar to
- * 256px, but that is below 1101px, where the same sheet hides the panel
- * outright, so 296 is the width the two columns actually meet at.
+ * 256px, but that is below the width at which the three columns stop being
+ * shown (`PANEL_THREE_COLUMN_MIN_WIDTH`), so 296 is the width the two columns
+ * actually meet at.
  */
 export const PANEL_SIDEBAR_WIDTH = 296;
+
+/**
+ * The middle column's floor while the sidebar is also up.
+ *
+ * The composer row needs 241px and the column keeps 25px on each side of it, so
+ * 291. Measured in the browser during the review of #1634 (P2): at 1101px with
+ * both columns up the column was 249px and the send control stuck 17px past its
+ * overflow clip. `PANEL_MIN_CHAT_WIDTH` (512) is the transcript's own comfort
+ * floor and stays as it is; this one only decides when three columns can exist
+ * at all.
+ */
+export const PANEL_THREE_COLUMN_MIN_CHAT_WIDTH = 291;
+
+/**
+ * The narrowest window that can show three columns: rail, sidebar, gutters, the
+ * panel's floor and the composer's floor. Below this the panel stands down and
+ * the width goes back to the transcript, which is the trade the review asked
+ * for — `shell.css` carries the same number as a media query, and the test
+ * reads it back so the two cannot drift.
+ */
+export const PANEL_THREE_COLUMN_MIN_WIDTH = PANEL_SHELL_RESERVE + PANEL_SIDEBAR_WIDTH
+  + PANEL_MIN_WIDTH + PANEL_THREE_COLUMN_MIN_CHAT_WIDTH;
 
 /** What the row spends on everything that is not the panel: rail, gutters, and
  *  the task column when it shares the window with the panel. */
@@ -134,11 +157,13 @@ export function panelCeiling(viewportWidth: number, sidebarOpen = false): number
  * Fold a width into what the current window can actually show.
  *
  * A window too narrow for the floor keeps the floor. The panel is not on
- * screen that narrow anyway: `shell.css` hides it at 1100px and below with
- * `display: none !important`, which no later `design.css` rule can override
- * (`design.css` also hides it, with the sidebar, at 820px). So this is only
- * ever reached on the way down, and a panel that is briefly wider than its
- * column beats one that collapses to nothing while the window is being resized.
+ * screen that narrow anyway: `shell.css` hides it below
+ * `PANEL_THREE_COLUMN_MIN_WIDTH` while the sidebar is up, and at 1100px and
+ * below whether or not it is, with `display: none !important`, which no later
+ * `design.css` rule can override (`design.css` also hides it, with the sidebar,
+ * at 820px). So this is only ever reached on the way down, and a panel that is
+ * briefly wider than its column beats one that collapses to nothing while the
+ * window is being resized.
  *
  * This is applied to what is rendered, not to what is remembered. A window that
  * is narrowed and widened again has to give the panel back, and a width that had
