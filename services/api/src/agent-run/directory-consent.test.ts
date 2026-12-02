@@ -1,0 +1,171 @@
+// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+import { createTest } from "../../../../test/support/tagged/compat.mjs";
+const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { epochDirectoryMounts, type PermissionAuthorization, type PermissionEpoch } from "@sciencediscovery/schema";
+import type { AgentPermissionRuntime } from "@sciencediscovery/governance";
+import type { SessionStore } from "../store.js";
+import { createDirectoryConsent } from "./directory-consent.js";
+
+function fixture() {
+  const epoch = { id: "epoch", directoryMounts: [], mounts: [{ mode: "read-write", source: "workspace" }] } as PermissionEpoch;
+  let active = true, granted = true, allowed = true;
+  const requests: Array<{ action: string; resource: string; summary: string; description?: unknown }> = [];
+  const store = { assertSessionWritable() {}, getSessionRun: async () => ({ status: active ? "running" : "completed" }),
+    getPermissionGrant: () => ({ state: granted ? "active" : "revoked" }),
+  } as unknown as SessionStore;
+  const permission = { getEpoch: () => epoch, requirePrivilege: async (input: { action: string; resource: string; summary: string; description?: unknown }) => {
+    requests.push(input); if (!allowed) throw new Error("Permission denied/dismissed");
+    return { action: input.action, outcome: "allowed", resource: input.resource, id: randomUUID(), permissionGrantId: "grant" };
+  } } as unknown as AgentPermissionRuntime;
+  const make = (agentId = "main", executionId = "run") => createDirectoryConsent({ store, permission,
+    sessionId: "s", agentId, executionId, rootRunId: "root", assertRunner(runnerId) { if (runnerId === "foreign") throw new Error("Runner forbidden"); } });
+  return { store, permission, epoch, make, requests, consent: make(), revoke: () => { granted = false; }, end: () => { active = false; }, deny: () => { allowed = false; } };
+}
+const input = { paths: ["/data/reports"], purpose: "Read the report the user named" };
+
+test("consent leaves the epoch without mounts and consumes a ticket exactly once", async () => {
+  const f = fixture();
+  assert.deepEqual(epochDirectoryMounts(await f.consent.consume(undefined, "local")), []);
+  const decision = await f.consent.request(input);
+  assert.equal(decision.state, "allowed");
+  assert.match(f.requests[0]!.summary, /\/data\/reports.*Read the report/);
+  // The standing epoch is untouched until consumption.
+  assert.deepEqual(f.epoch.directoryMounts, []);
+  const grantedEpoch = await f.consent.consume(decision.authorizationId!, "local");
+  assert.deepEqual(epochDirectoryMounts(grantedEpoch), [{ path: "/data/reports" }]);
+  assert.notEqual(grantedEpoch.id, f.epoch.id);
+  assert.match(grantedEpoch.id, /:directory:/);
+  await assert.rejects(f.consent.consume(decision.authorizationId!, "local"), /consumed/);
+  assert.deepEqual(epochDirectoryMounts(await f.consent.consume(undefined, "local")), []);
+});
+
+test("directory tokens cannot cross Runner, Agent or run and concurrent consumption succeeds once", async () => {
+  const f = fixture();
+  const decision = await f.consent.request(input);
+  await assert.rejects(f.consent.consume(decision.authorizationId!, "remote"), /foreign/);
+  await assert.rejects(f.make("child").consume(decision.authorizationId!, "local"), /foreign/);
+  await assert.rejects(f.make("main", "next-run").consume(decision.authorizationId!, "local"), /foreign/);
+  const results = await Promise.allSettled([
+    f.consent.consume(decision.authorizationId!, "local"),
+    f.consent.consume(decision.authorizationId!, "local"),
+  ]);
+  assert.equal(results.filter((x) => x.status === "fulfilled").length, 1);
+});
+
+for (const change of ["revoke", "end"] as const) test(`directory token rejects ${change} before dispatch`, async () => {
+  const f = fixture();
+  const decision = await f.consent.request(input);
+  f[change]();
+  await assert.rejects(f.consent.consume(decision.authorizationId!, "local"));
+});
+
+test("consumption merges the ticket onto the epoch's standing snapshot, deduplicated", async () => {
+  const f = fixture();
+  f.epoch.directoryMounts = [{ path: "/data/standing" }];
+  const decision = await f.consent.request({ ...input, paths: ["/data/standing", "/data/new"] });
+  const merged = await f.consent.consume(decision.authorizationId!, "local");
+  assert.deepEqual(epochDirectoryMounts(merged), [{ path: "/data/standing" }, { path: "/data/new" }]);
+});
+
+test("denial/dismissal is visibly blocked and issues no token", async () => {
+  const f = fixture();
+  f.deny();
+  const decision = await f.consent.request(input);
+  assert.equal(decision.state, "blocked");
+  assert.equal(decision.authorizationId, undefined);
+  assert.match(decision.instruction, /remains blocked/);
+  assert.equal(f.requests.length, 1);
+});
+
+test("rejects non-absolute, relative-segment, sensitive and broad roots before asking", async () => {
+  const f = fixture();
+  const invalid = ["relative/path", "/data/../etc", "/etc", "/root", "/proc/sys", "/run/secrets", "/home", "/tmp", "/", ""];
+  for (const path of invalid) {
+    const decision = await f.consent.request({ ...input, paths: [path] });
+    assert.equal(decision.state, "blocked", `${path} must be refused`);
+    assert.equal(decision.authorizationId, undefined);
+  }
+  // Duplicate separators and a trailing slash still normalize to the path.
+  const normalized = await f.consent.request({ ...input, paths: ["/data//reports/"] });
+  assert.equal(normalized.state, "allowed");
+  assert.deepEqual(normalized.paths, ["/data/reports"]);
+  assert.equal(f.requests.length, 1, "only the valid request opened a card");
+});
+
+test("mixed declarations keep invalid paths blocked but ask about the valid ones", async () => {
+  const f = fixture();
+  const decision = await f.consent.request({ ...input, paths: ["/etc", "/data/reports"] });
+  assert.equal(decision.state, "allowed");
+  assert.deepEqual(decision.paths, ["/data/reports"]);
+  assert.equal(decision.blockedPaths?.[0]?.path, "/etc");
+});
+
+test("declaration validates purpose, path count, owning run and Runner before creating a card", async () => {
+  const f = fixture();
+  for (const purpose of [" ", "x".repeat(101)]) {
+    await assert.rejects(f.consent.request({ ...input, purpose }), /purpose/);
+  }
+  await assert.rejects(f.consent.request({ ...input, paths: Array.from({ length: 9 }, (_, i) => `/data/dir-${i}`) }), /1-8/);
+  await assert.rejects(f.consent.request({ ...input, runnerId: "foreign" }), /forbidden/);
+  const unowned = createDirectoryConsent({ sessionId: "s", agentId: "main", executionId: "r", store: f.store, permission: f.permission, assertRunner() {} });
+  await assert.rejects(unowned.request(input), /owning run/);
+  f.store.getSessionRun = async () => undefined;
+  await assert.rejects(f.consent.request(input), /ended with its run/);
+  assert.equal(f.requests.length, 0);
+});
+
+test("the card description carries the exact paths, read-only mode and runner", async () => {
+  const f = fixture();
+  await f.consent.request(input);
+  const description = f.requests[0]!.description as { kind: string; mode: string; paths: string[]; purpose: string; runnerId: string };
+  assert.equal(description.kind, "directory");
+  assert.equal(description.mode, "read-only");
+  assert.deepEqual(description.paths, ["/data/reports"]);
+  assert.equal(description.purpose, input.purpose);
+  assert.equal(description.runnerId, "local");
+});
+
+for (const mismatch of ["action", "outcome", "resource"] as const) test(`authorization ${mismatch} mismatch never issues an executable token`, async () => {
+  const f = fixture();
+  f.permission.requirePrivilege = async request => ({ id: "bad", action: request.action, resource: request.resource,
+    outcome: "allowed", [mismatch]: "mismatch" } as unknown as PermissionAuthorization);
+  await assert.rejects(f.consent.request(input), /scope mismatch/);
+  await assert.rejects(f.consent.consume("bad", "local"), /foreign/);
+});
+
+test("one-use authorization without a standing grant is consumed and pending approvals are bounded", async () => {
+  const f = fixture();
+  f.permission.requirePrivilege = async request => ({ id: randomUUID(), action: request.action, resource: request.resource, outcome: "allowed" } as PermissionAuthorization);
+  const once = await f.consent.request(input);
+  await f.consent.consume(once.authorizationId!, "local");
+  await assert.rejects(f.consent.consume(once.authorizationId!, "local"), /consumed/);
+  for (let i = 0; i < 64; i++) await f.consent.request(input);
+  await assert.rejects(f.consent.request(input), /Too many unused/);
+});
+
+test("matching resources include exact paths, run, Agent and target", async () => {
+  const f = fixture();
+  await f.consent.request(input);
+  await f.consent.request(input);
+  assert.equal(f.requests[0]!.resource, f.requests[1]!.resource);
+  await f.consent.request({ ...input, paths: ["/data/other"] });
+  await f.consent.request({ ...input, runnerId: "remote" });
+  await f.make("child").request(input);
+  await f.make("main", "next-run").request(input);
+  assert.equal(new Set(f.requests.map((x) => x.resource)).size, 5);
+});
