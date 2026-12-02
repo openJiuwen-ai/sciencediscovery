@@ -266,6 +266,20 @@ test("preview deletion ends the poll quietly while shutdown and the one-shot rea
 
 test("the first-install sample supports all five preview profiles without unshipped state objects", async (context) => {
   const f = await fixture(context, false, true);
+  // [W37-②] The sample seed runs from the ready.then hook after listen, so
+  // the projects listing is briefly empty. Wait for the sample session to
+  // exist before reading it — the same milestone the assertions observe.
+  const seedDeadline = Date.now() + 30_000;
+  for (;;) {
+    const projects = await (await f.request("/api/projects")).json() as { id: string; name: string }[];
+    const sample = projects.find((candidate) => candidate.name === "示例项目");
+    if (sample) {
+      const sessions = await (await f.request(`/api/projects/${sample.id}/sessions`)).json() as { id: string }[];
+      if (sessions.length > 0) break;
+    }
+    if (Date.now() >= seedDeadline) assert.fail("sample session did not appear within 30s");
+    await new Promise((done) => setTimeout(done, 100));
+  }
   const projects = await (await f.request("/api/projects")).json() as { id: string }[];
   const projectId = projects[0]!.id;
   const sessions = await (await f.request(`/api/projects/${projectId}/sessions`)).json() as { id: string }[];
