@@ -260,6 +260,22 @@ test("a package wrapped in a directory of its own name installs the same way", a
   }
 });
 
+test("a release is written as the Skill its listing named, never as the one its package declares", async () => {
+  const { catalog, dispose } = await freshCatalog();
+  try {
+    // The listing said abalign; the package's SKILL.md says another Skill.
+    const bytes = hubZip("other-skill");
+    await assert.rejects(
+      catalog.installPackage(bytes, { ...fromHub(bytes), expectedSkillId: "abalign" }),
+      (error: unknown) => error instanceof SkillCatalogError && error.code === "SKILL_HUB_CONTENT_CHANGED",
+    );
+    assert.equal(catalog.get("abalign"), undefined);
+    assert.equal(catalog.get("other-skill"), undefined);
+  } finally {
+    await dispose();
+  }
+});
+
 test("delivering the bytes that are already installed is not a new revision", async () => {
   const { catalog, dataDir, dispose } = await freshCatalog();
   try {
