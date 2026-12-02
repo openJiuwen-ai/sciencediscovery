@@ -7200,6 +7200,30 @@
           "complexity": "C2"
         }
       ]
+    },
+    {
+      "source": "apps/desktop/src/views/SketchPad.tsx",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/sketchpad.test.tsx",
+          "layer": "ut",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/api/ink.ts",
+      "risk": "P2",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/sketchpad.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
     }
   ]
 }

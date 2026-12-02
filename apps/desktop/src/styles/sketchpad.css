@@ -1,0 +1,110 @@
+/* Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+/* The composer's sketchpad: a dialog built on the shared modal, every colour a token. */
+.sketch-panel { width: min(760px, calc(100vw - 40px)); }
+.sketch-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 28px;
+  overflow-y: auto;
+}
+/* The pen owns every gesture on the pad: no scroll, no zoom, no text selection. */
+.sketch-canvas {
+  display: block;
+  width: 100%;
+  height: min(360px, 45vh);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-m);
+  background: var(--surface);
+  color: var(--text);
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.sketch-tools,
+.sketch-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px 16px;
+}
+.sketch-options .form-field { margin-bottom: 0; min-width: 200px; }
+.sketch-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+.sketch-note {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.55;
+}
+.sketch-note-warning {
+  padding: 8px 12px;
+  border: 1px solid var(--warning-border);
+  border-radius: var(--radius-s);
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+.sketch-result { display: flex; flex-direction: column; gap: 10px; }
+.sketch-result-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-strong);
+  font-size: 14px;
+}
+.sketch-kind,
+.sketch-item-kind {
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--primary-soft);
+  color: var(--primary-strong);
+  font-size: 11px;
+  font-weight: 650;
+}
+.sketch-by { margin-left: auto; color: var(--muted); font-size: 12px; }
+.sketch-shown {
+  max-width: 100%;
+  max-height: 200px;
+  align-self: flex-start;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-s);
+  background: var(--surface);
+  object-fit: contain;
+}
+/* The reading as text: LaTeX source, written as it will be sent. */
+.sketch-text {
+  width: 100%;
+  padding: 8px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-s);
+  background: var(--surface);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.5;
+  resize: vertical;
+}
+.sketch-items > span { color: var(--text-secondary); font-size: 13px; font-weight: 650; }
+.sketch-items ul { margin: 6px 0 0; padding-left: 0; list-style: none; display: grid; gap: 4px; }
+.sketch-items li { color: var(--text); font-size: 13px; line-height: 1.5; }
