@@ -572,6 +572,24 @@ export async function cmdSetup(cfg = jwConfig()) {
         ...(process.env.SCIENCE_AGENT_PYPI_INDEX ? { UV_DEFAULT_INDEX: process.env.SCIENCE_AGENT_PYPI_INDEX } : {}),
       },
     });
+    // [W39] assemble-backend's freeze build runs PyInstaller FROM THIS venv
+    // ("Build contract: PyInstaller runs from the staged tree's OWN venv
+    // python"), but PyInstaller lives in the jw pyproject's `dev` extra —
+    // which --no-default-groups just excluded. Install the build tool
+    // exactly as the jw uv.lock pins BOTH halves (pyinstaller 6.20.0 +
+    // hooks-contrib 2026.4 — the assemble preflight compares the staged
+    // venv against that lock; a >= range or an unpinned dependency
+    // resolves to a newer release and fails the preflight); the dev group
+    // stays out. Node twin of scripts/jiuwenswarm.sh's W39 block — the CI
+    // windows-desktop job drives this path (scripts/jiuwenswarm.mjs setup),
+    // so both entry points need the same install.
+    await run("uv", ["pip", "install", "pyinstaller==6.20.0", "pyinstaller-hooks-contrib==2026.4"], {
+      cwd: cfg.src,
+      env: {
+        UV_HTTP_TIMEOUT: process.env.UV_HTTP_TIMEOUT ?? "300",
+        ...(process.env.SCIENCE_AGENT_PYPI_INDEX ? { UV_DEFAULT_INDEX: process.env.SCIENCE_AGENT_PYPI_INDEX } : {}),
+      },
+    });
   }
   await mkdir(cfg.dataDir, { recursive: true });
   if (!existsSync(instanceWorkspace(cfg))) {
