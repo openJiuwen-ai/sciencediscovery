@@ -273,7 +273,7 @@ body.is-resizing .workspace-splitter::after {
   height: 16px;
   display: grid;
   place-items: center;
-  border-radius: 4px;
+  border-radius: 8px;
   border: 0;
   background: none;
   color: var(--text-faint);
@@ -287,7 +287,7 @@ body.is-resizing .workspace-splitter::after {
   height: 28px;
   display: grid;
   place-items: center;
-  border-radius: 6px;
+  border-radius: 8px;
   border: 0;
   background: none;
   color: var(--text-secondary);
@@ -613,7 +613,7 @@ button.tree-filecount:hover { color: var(--primary-strong); }
 .bulk-button {
   padding: 4px 11px;
   border: 1px solid var(--primary-border-soft);
-  border-radius: var(--radius-s);
+  border-radius: 12px;
   background: var(--surface);
   color: var(--primary-strong);
   font-size: 12px;
@@ -650,7 +650,7 @@ button.tree-filecount:hover { color: var(--primary-strong); }
   height: 21px;
   display: grid;
   place-items: center;
-  border-radius: 5px;
+  border-radius: 8px;
   color: var(--text-faint);
   font-size: 11px;
 }
@@ -1030,7 +1030,7 @@ button.tree-filecount:hover { color: var(--primary-strong); }
 .sheet-tab {
   flex: 0 0 auto;
   padding: 3px 10px;
-  border-radius: var(--radius-xs);
+  border-radius: 12px;
   color: var(--text-secondary);
   font-size: 12px;
   white-space: nowrap;
@@ -1164,7 +1164,7 @@ button.tree-filecount:hover { color: var(--primary-strong); }
   width: 30px;
   height: 30px;
   border: 1px solid var(--border);
-  border-radius: var(--radius-s);
+  border-radius: 8px;
   background: rgba(255, 255, 255, .92);
   color: var(--text-secondary);
   font-size: 13px;
