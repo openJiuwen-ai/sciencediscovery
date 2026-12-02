@@ -33,7 +33,7 @@ export function ResearchSnapshotComposer({ client, snapshot, sessionId, onCreate
     <strong>{t("researchPackage.snapshotReadonly")}</strong>
     <ContinueResearchButton client={client} disabled={!snapshot?.continuationAvailable || snapshot?.state !== "ready"} key={sessionId} onCreated={onCreated} sessionId={sessionId} />
     {stateSentence ? <p>{stateSentence}</p> : null}
-    <DegradedEvidenceNotice items={missing} />
+    <DegradedEvidenceNotice continuationAvailable={snapshot?.continuationAvailable === true} items={missing} />
     {(snapshot?.sessionIds.length ?? 0) > 1 ? <p>{t("researchPackage.snapshotRelated", { count: snapshot?.sessionIds.length ?? 0 })}</p> : null}
     {snapshot?.historyLimited ? <p>{t("researchPackage.snapshotHistoryLimited")}</p> : null}
     {snapshot?.state === "ready" && !snapshot.continuationAvailable ? <p>{t("researchPackage.snapshotNoContinuation")}</p> : null}

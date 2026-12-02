@@ -477,7 +477,7 @@ function PackageImportDialog({ client, target, onClose, onImported, onContinued 
       {/* A receipt can say the copy was imported and is continuable while the
           package declared immutable evidence it did not carry: the dialog must
           not read as a whole copy (#1532, web half). */}
-      <DegradedEvidenceNotice items={receipt?.continuationDowngraded === true ? receipt.missingImmutableEvidence ?? [] : []} />
+      <DegradedEvidenceNotice continuationAvailable={receipt?.continuationAvailable === true} items={receipt?.continuationDowngraded === true ? receipt.missingImmutableEvidence ?? [] : []} />
       {receipt?.continuationAvailable === false ? <p role="alert">{t("researchPackage.incompleteRestore")}</p> : null}
       {receipt?.omissions?.length ? <details className="research-export-details"><summary>{t("researchPackage.viewLimitations", { count: receipt.omissions.length })}</summary><ul>{receipt.omissions.map((item, index) => <li key={index}>{item}</li>)}</ul></details> : null}
       {error ? <p role="alert" className="research-export-error">{error}</p> : null}</div>

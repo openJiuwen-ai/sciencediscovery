@@ -90,6 +90,35 @@ test("the degraded statement is localized while the missing objects stay verbati
   }
 });
 
+test("a degraded copy that cannot be continued never promises a continuation", async () => {
+  const missing = ["cas:sha256:dddd:unavailable source object"];
+  const renderer = await render(snapshot({ continuationAvailable: false, continuationDowngraded: true, missingImmutableEvidence: missing }));
+  try {
+    const text = textOf(renderer.toJSON());
+    // #1559 review F1: the composer prints snapshotNoContinuation and disables
+    // Continue, so the degraded statement must not say the copy can continue.
+    assert.doesNotMatch(text, /can still be continued/);
+    assert.match(text, /Some immutable evidence is missing \(1 item\): results from this copy are not reproducible\./);
+    assert.match(text, /This evidence package lacks the data needed to create a research copy\./);
+    assert.equal(renderer.root.findAll((item) => item.type === "li").map((row) => row.children.join("")).join("|"), missing.join("|"));
+    assert.equal(continueButton(renderer).props.disabled, true);
+  } finally {
+    await act(async () => renderer.unmount());
+  }
+});
+
+test("a single missing object reads as one item, not one items", async () => {
+  const renderer = await render(snapshot({ continuationDowngraded: true, missingImmutableEvidence: ["version:sha256:eeee:missing object"] }));
+  try {
+    const text = textOf(renderer.toJSON());
+    // #1559 review F2: the English message hardcoded the plural noun.
+    assert.match(text, /Some immutable evidence is missing \(1 item\): this copy can still be continued, but results are not reproducible\./);
+    assert.doesNotMatch(text, /1 items/);
+  } finally {
+    await act(async () => renderer.unmount());
+  }
+});
+
 test("a whole copy still renders the ready sentence and no degraded statement", async () => {
   const renderer = await render(snapshot({
     sessionIds: ["session-1", "session-2"],
