@@ -5350,6 +5350,10 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       else if (code === "UNSUPPORTED_MEDIA_TYPE") sendError(response, 415, message);
       else if (code === "SKILL_NOT_FOUND") sendError(response, 404, message);
       else if (code === "SKILL_CONFLICT" || code === "SKILL_READ_ONLY") sendError(response, 409, message);
+      // A package that is not the hub release it claims means the hub changed
+      // what it serves under the same listing. The reader's remedy is to
+      // refresh and look again, which is the conflict answer.
+      else if (code === "SKILL_HUB_CONTENT_CHANGED") sendError(response, 409, message);
       // A package the caller handed over is wrong, whatever wording the
       // validator chose: the code is the stable signal, not its prose.
       else if (code === "SKILL_VALIDATION") sendError(response, 400, message);
