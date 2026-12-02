@@ -883,7 +883,7 @@
  * card away first — otherwise it only recolours the top edge of a box that
  * already has a border all round (F2). */
 .settings-group-detail .settings-page-network .settings-section {
-  padding-bottom: 40px;
+  padding-bottom: 0;
   margin-bottom: 40px;
   border-bottom: 0;
 }
