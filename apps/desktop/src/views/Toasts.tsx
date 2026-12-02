@@ -34,7 +34,10 @@ export function Toasts({
   return (
     <div className="toast-viewport" role="status">
       {toasts.map((toast) => (
-        <div className={`toast toast-${toast.tone}`} key={toast.id}>
+        // `.toast` starts at opacity 0; `.visible` is the stylesheet's shown
+        // state. Without it every toast is in the DOM but invisible, which is
+        // how a refusal became a gesture the reader never saw an answer to.
+        <div className={`toast toast-${toast.tone} visible`} key={toast.id}>
           <span className="toast-icon">{GLYPH[toast.tone]}</span>
           <span>{toast.message}</span>
           <button

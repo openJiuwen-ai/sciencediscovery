@@ -55,7 +55,7 @@ import { useJiuwenReadiness, jwReadyFromBridge, wizardIntroHandled } from "./app
 import type { ToolDetail } from "./app/tool-io.js";
 import { followSubagent } from "./app/follow-subagent.js";
 import { useFileDrop } from "./app/use-file-drop.js";
-import { uploadRefusal } from "./app/upload.js";
+import { startUpload } from "./app/upload.js";
 import { useLanguage } from "./app/use-language.js";
 import { usePanelWidth } from "./app/use-panel-width.js";
 import { useWorkspace } from "./app/use-workspace.js";
@@ -844,11 +844,17 @@ export function App({ initialToken }: Props) {
   );
 
   // Uploading needs a session, and opens one if there is none — so the only
-  // thing it cannot survive is an archived session, which the server refuses
-  // to write into. The listeners are installed regardless of that: a file
-  // dropped on a page that ignores it would otherwise navigate away from the
-  // app entirely.
-  const canUpload = boot === "ready" && sessionReadOnly(state.detail) === undefined;
+  // things it cannot survive are the two read-only states: an archived Session
+  // and an imported evidence snapshot, which the server refuses to write into.
+  // The listeners are installed regardless of that: a file dropped on a page
+  // that ignores it would otherwise navigate away from the app entirely.
+  const readOnly = sessionReadOnly(state.detail);
+  const canUpload = boot === "ready" && readOnly === undefined;
+  /** The same reason the upload refusal gives, so the plus and a paste cannot
+   *  disagree about why nothing can be attached. */
+  const attachBlocked = canUpload
+    ? undefined
+    : readOnly === "archived" ? TEXT.upload.archived : TEXT.upload.readOnly;
 
   /**
    * Upload, then show where the file went.
@@ -866,14 +872,19 @@ export function App({ initialToken }: Props) {
    */
   const upload = useCallback(
     async (files: File[]) => {
-      const refusal = uploadRefusal(canUpload, state.uploading);
-      if (refusal === "blocked") { actions.toast(TEXT.composer.attachArchived, "error"); return; }
-      if (refusal === "busy") { actions.toast(TEXT.upload.busy); return; }
-      if (!(await actions.uploadFiles(files))) return;
-      setPanelGroup("files");
-      setWorkspaceOpen(true);
+      await startUpload(files, {
+        canUpload,
+        readOnly,
+        reveal: () => {
+          setPanelGroup("files");
+          setWorkspaceOpen(true);
+        },
+        toast: actions.toast,
+        uploadFiles: actions.uploadFiles,
+        uploading: state.uploading,
+      });
     },
-    [actions, canUpload, state.uploading],
+    [actions, canUpload, readOnly, state.uploading],
   );
 
   const dragging = useFileDrop((files) => void upload(files), canUpload);
@@ -1534,7 +1545,7 @@ export function App({ initialToken }: Props) {
       : (level) => void actions.setReviewLevel(level),
     onRunReview: state.sessionId === undefined ? undefined : () => void actions.runReview(),
     onStopReview: state.sessionId === undefined ? undefined : () => void actions.stopReview(),
-    attachBlocked: canUpload ? undefined : TEXT.composer.attachArchived,
+    attachBlocked,
     attachLimit,
     attachments: state.attachments,
     client,

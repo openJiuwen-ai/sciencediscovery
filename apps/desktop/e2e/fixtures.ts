@@ -68,6 +68,9 @@ export interface SessionRecord {
   projectId: string;
   title: string;
   updatedAt: string;
+  /** An imported evidence snapshot, which the composer's upload refusal reads
+   *  as read-only. Only the role and state matter to `isEvidenceSessionReadOnly`. */
+  researchSnapshot?: { role?: string; state?: string };
 }
 
 /** The title the service stores for a Session nobody has written in yet. */
@@ -150,6 +153,9 @@ export interface MockOptions {
     neo4jUser?: string;
   };
   files?: unknown[];
+  /** Hold the upload answer for this long, so a spec can exercise a gesture
+   *  that arrives while another batch is still on the wire. */
+  uploadDelayMs?: number;
   /** The runs each Session already took, keyed by Session id. A Session with no
    *  entry has taken none, which is the fresh workspace every other spec opens
    *  on. The transcript is rebuilt from these alone — the stored messages stay
@@ -303,6 +309,8 @@ export interface MockState {
   timeouts: Record<string, number>;
   /** Names the upload route refuses, per file. See `MockOptions.uploadRejects`. */
   uploadRejects: string[];
+  /** How long the upload route holds its answer. See `MockOptions.uploadDelayMs`. */
+  uploadDelayMs: number;
 }
 
 export interface Mock {
@@ -423,6 +431,7 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
     jiuwenSwarmSkills: structuredClone(options.jiuwenSwarmSkills ?? []),
     specialists: [...(options.specialists ?? [])],
     uploadRejects: [...(options.uploadRejects ?? [])],
+    uploadDelayMs: options.uploadDelayMs ?? 0,
     timeouts: {
       gatewayIdleTimeoutMs: 240_000,
       gatewayTurnTimeoutMs: 0,
@@ -1193,6 +1202,9 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
 
       const upload = /^\/api\/sessions\/([^/]+)\/workspace\/upload$/.exec(path);
       if (upload && method === "POST") {
+        if (state.uploadDelayMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, state.uploadDelayMs));
+        }
         // The filenames live in the multipart framing; reading them back is what
         // lets the result carry the path the server says each file landed on.
         const raw = request.postDataBuffer()?.toString("latin1") ?? "";

@@ -634,6 +634,9 @@ export const ZH = {
     /** Stands in for the size when the service reports no per-file limit. */
     unlimited: "不限",
     busy: "上传中…",
+    /** A second batch is refused while the first is on the wire; "上传中…"
+     *  alone would have read as a status, not as an answer to the gesture. */
+    busyRefusal: "还有附件在上传，等当前上传完成后再添加。",
     tooLarge: (name: string, limit: string) => `${name} 超过 ${limit}，没有上传。`,
     tooMany: (max: number) => `单次对话最多上传${max}个附件。`,
     failed: (name: string, reason: string) => `${name}：${reason}`,
