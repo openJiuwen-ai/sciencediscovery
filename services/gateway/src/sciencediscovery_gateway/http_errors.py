@@ -23,6 +23,67 @@ from email.utils import parsedate_to_datetime
 
 import httpx
 
+TRANSPORT_FAILURE_MARKER = "SOURCE_TRANSPORT_ERROR:"
+
+
+class UnreachableProvider(RuntimeError):
+    """A provider request that never produced a response.
+
+    `raise_for_status` decorates a response that already exists, so a request
+    that dies before one — connect failure, TLS stall, read timeout — used to
+    reach the client as an empty tail. The MCP SDK renders a failed `tools/call`
+    as `Error executing tool {name}: {exc}`, which makes `str(exc)` the entire
+    diagnostic, and httpx leaves that empty for the timeouts observed in #1747.
+
+    The original exception stays on `cause` because one call site retries a
+    plain transport fault and must still tell it apart from a status failure.
+    """
+
+    def __init__(self, message: str, *, cause: BaseException | None = None) -> None:
+        super().__init__(message)
+        self.cause = cause
+
+
+def describe_transport_failure(
+    error: BaseException,
+    *,
+    method: str,
+    url: str | httpx.URL,
+    timeout: float | None = None,
+) -> UnreachableProvider:
+    """Name what failed and where a request never reached the provider.
+
+    Same channel as SOURCE_HTTP_ERROR: one sentence an operator can act on, then
+    the same facts as JSON for the consumer that wants them. Only scheme and
+    host are reported — a provider URL can carry an identifier or a credential
+    in its path or query, and this diagnostic is not a place to leak either.
+    The message never depends on the exception's own text, which is empty for
+    the timeouts that motivated #1747.
+    """
+    target = url if isinstance(url, httpx.URL) else httpx.URL(url)
+    host = target.host or "<unknown host>"
+    exception = type(error).__name__
+    budget = "unset" if timeout is None else f"{timeout:g}s"
+    message = f"{exception} from {host}: no response within the {budget} {method.upper()} budget"
+    detail = str(error).strip()
+    if detail:
+        message += f": {detail}"
+    metadata = {
+        "exception": exception,
+        "method": method.upper(),
+        "endpoint": f"{target.scheme or 'https'}://{host}",
+        "host": host,
+        "timeoutS": timeout,
+        "phase": "request",
+        # A request that never arrived says nothing about the endpoint's
+        # health, so this stays unclassified rather than blaming the provider.
+        "failureScope": "unknown",
+    }
+    return UnreachableProvider(
+        message + " " + TRANSPORT_FAILURE_MARKER + json.dumps(metadata, separators=(",", ":")),
+        cause=error,
+    )
+
 
 def raise_for_status(response: httpx.Response, *, fixed_endpoint: bool = False) -> None:
     """Preserve status, Retry-After and refusal attribution without raw URLs/bodies.
