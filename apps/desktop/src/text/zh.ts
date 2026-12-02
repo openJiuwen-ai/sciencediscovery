@@ -2889,8 +2889,13 @@ export const ZH = {
     modelSignInRequired: "积分模型需要登录华为账号后才能使用",
     modelRequired: "还没有可用的模型，请先在设置里配置。",
     rename: "重命名失败",
+    /** What deleting one Session really removes. `SessionStore.deleteSession`
+     *  drops the transcript, run records, workspace files and tool outputs; the
+     *  Project's artifact and version records stay, since only `deleteProject`
+     *  filters those. The sentence therefore names what goes and not what
+     *  stays behind. */
     deleteWarning: (title: string) =>
-      `删除「${title}」不可恢复：它的工作区文件与产物版本记录会一并删除。`,
+      `删除「${title}」不可恢复：它的消息、运行记录、工作区文件与工具输出会一并删除。`,
     /** The label above the name the reader has to retype before a Project goes. */
     typeToConfirm: (name: string) => `输入项目名称「${name}」以确认`,
     archivedBanner: "这条会话已归档，处于只读状态。恢复后可以继续发消息与运行。",
