@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import type { SkillDetail } from "./skills.js";
+
 /** An interface-language name for one item of the hub's vocabulary. */
 export interface SkillHubLabel {
   en: string;
@@ -87,4 +89,22 @@ export interface SkillMarketplaceCatalog {
   snapshotId: string;
   /** The hub could not be reached since `fetchedAt`, so this is the last good answer. */
   stale: boolean;
+}
+
+/** What an install asks for. */
+export interface SkillMarketplaceInstallRequest {
+  /** The entry, by the hub's id for it. */
+  assetId: string;
+  /** For a Skill with local changes only: its current revision as the reader
+   *  saw it, to confirm that those changes are to be replaced. */
+  expectedRevision?: number;
+  /** Names the listing this install acts on: the one the reader was looking at. */
+  snapshotId: string;
+}
+
+export interface SkillMarketplaceInstallResult {
+  /** The installed Skill as the catalog holds it now. */
+  skill: SkillDetail;
+  /** `unchanged` when that release was already installed and nothing was written. */
+  status: "imported" | "unchanged" | "updated";
 }

@@ -21,10 +21,13 @@ import type {
   SkillMarketplaceCatalog,
   SkillMarketplaceEntry,
   SkillMarketplaceEntryDetail,
+  SkillMarketplaceInstallRequest,
+  SkillMarketplaceInstallResult,
+  SkillVersionProvenance,
 } from "@sciencediscovery/schema";
 
 import { sha256 } from "@sciencediscovery/cas";
-import { BUNDLED_SKILL_IDS } from "@sciencediscovery/specialist";
+import { BUNDLED_SKILL_IDS, SkillCatalogError } from "@sciencediscovery/specialist";
 
 import { apiLog } from "../logging.js";
 import { SkillHubRequestError } from "./hub-client.js";
@@ -196,19 +199,29 @@ export interface SkillMarketplaceOptions {
   baseUrl: string;
   /** Where the last good catalog is kept, so a restart or an outage still has something to show. */
   cachePath: string;
-  client: Pick<SkillHubClientLike, "catalog" | "readme">;
+  client: Pick<SkillHubClientLike, "catalog" | "package" | "readme">;
   /** The installed catalog, read on every call so a change made a moment ago is already in the answer. */
   installedSkills: () => readonly SkillDescriptor[];
   /** Reads the catalog kept on disk. A test replaces it to hold the first read
    *  open and see what a second caller does while it is still loading. */
   readCacheFile?: (path: string) => Promise<string>;
+  /** Writes a package into the installed catalog: the catalog's own method, which
+   *  measures the bytes against the release, holds them to every rule an upload
+   *  meets, and refuses to replace a Skill whose revision is not the one named. */
+  installPackage: SkillPackageInstaller;
   now?: () => number;
 }
 
 interface SkillHubClientLike {
   catalog(): Promise<{ bytes: Buffer; data: unknown }>;
+  package(assetId: string, version: string): Promise<Buffer>;
   readme(assetId: string): Promise<string>;
 }
+
+export type SkillPackageInstaller = (
+  bytes: Buffer,
+  options: { expectedRevision?: number; provenance: SkillVersionProvenance },
+) => Promise<SkillMarketplaceInstallResult>;
 
 /** What the hub lists, with what each listing means on this machine. */
 export class SkillMarketplace {
@@ -217,6 +230,7 @@ export class SkillMarketplace {
   private readonly client: SkillMarketplaceOptions["client"];
   private readonly installedSkills: () => readonly SkillDescriptor[];
   private readonly readCacheFile: (path: string) => Promise<string>;
+  private readonly installPackage: SkillPackageInstaller;
   private readonly now: () => number;
   private current?: { snapshot: Snapshot; stale: boolean };
   /** When the hub last answered, and when it was last asked. */
@@ -236,6 +250,7 @@ export class SkillMarketplace {
     this.client = options.client;
     this.installedSkills = options.installedSkills;
     this.readCacheFile = options.readCacheFile ?? ((path) => readFile(path, "utf8"));
+    this.installPackage = options.installPackage;
     this.now = options.now ?? Date.now;
   }
 
@@ -294,6 +309,66 @@ export class SkillMarketplace {
       while (this.instructions.size > 64) this.instructions.delete(this.instructions.keys().next().value!);
     }
     return { ...this.project(listing, this.installedById()), instructions: await instructions, resources: listing.resources };
+  }
+
+  /**
+   * Install a Skill from one listing, or bring an installed one up to it.
+   *
+   * The listing is the one the reader saw, named by `snapshotId`, and the
+   * package is measured against it: the hub is asked for exactly that release
+   * and the catalog refuses bytes that are not what the listing promised. That
+   * is what keeps a hub that changed in between from installing something
+   * nobody looked at.
+   *
+   * A Skill installed from the hub and unedited since is replaced by its next
+   * release without further ado. One edited here is replaced only when the
+   * caller names the revision it read: that answer is what tells a request
+   * that saw the edits apart from one that never did. A name owned by a Skill
+   * from elsewhere is not touched.
+   */
+  async install(request: SkillMarketplaceInstallRequest): Promise<SkillMarketplaceInstallResult> {
+    this.assertConfigured();
+    await this.loadCache();
+    const snapshot = this.snapshots.get(request.snapshotId);
+    if (!snapshot) {
+      throw new SkillMarketplaceError("SKILL_MARKETPLACE_SNAPSHOT", "The Skill marketplace listing this refers to is no longer available; read the catalog again");
+    }
+    const listing = snapshot.skills.find((skill) => skill.assetId === request.assetId);
+    if (!listing) throw new SkillMarketplaceError("SKILL_MARKETPLACE_NOT_FOUND", `Skill hub does not list ${request.assetId}`);
+    const state = projectInstallation(listing, this.installedById().get(listing.name));
+    if (state.kind === "incompatible") {
+      throw new SkillCatalogError("SKILL_VALIDATION", `Skill hub lists "${listing.name}", which cannot be a Skill id`);
+    }
+    if (state.kind === "name-taken") {
+      throw new SkillCatalogError("SKILL_CONFLICT", `Skill "${listing.name}" is already installed from another source; remove it before installing the hub's`);
+    }
+    let expectedRevision = request.expectedRevision;
+    if (state.kind === "installed") {
+      if (state.locallyModified) {
+        if (expectedRevision === undefined) {
+          throw new SkillCatalogError(
+            "SKILL_CONFLICT",
+            `Skill "${listing.name}" has local changes; name its current revision ${state.revision} in expectedRevision to confirm replacing them`,
+          );
+        }
+      } else if (expectedRevision === undefined) {
+        // The installed revision is the hub's own: replacing it loses nothing the reader made.
+        expectedRevision = state.revision;
+      }
+    }
+    let bytes: Buffer;
+    try {
+      bytes = await this.client.package(listing.assetId, listing.version);
+    } catch (error) {
+      throw marketplaceError(error);
+    }
+    return this.installPackage(bytes, {
+      expectedRevision,
+      provenance: {
+        skillHub: { assetId: listing.assetId, sha256: listing.sha256, size: listing.size, version: listing.version },
+        source: "skill-hub",
+      },
+    });
   }
 
   private assertConfigured(): void {
