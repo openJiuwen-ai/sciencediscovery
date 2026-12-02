@@ -2465,7 +2465,15 @@ a.secondary-button {
   min-width: 140px;
   max-width: 320px;
 }
-.skill-marketplace-filters .scale-select { height: 32px; }
+/* The hub's own selects size to their longest option, so the search and the
+   four filters share one row; they wrap only when the pane is too narrow. */
+.skill-marketplace-filters .field-select {
+  flex: 0 1 auto;
+  width: auto;
+  min-width: 112px;
+  max-width: 220px;
+  height: 32px;
+}
 .skill-marketplace-toolbar-end {
   display: flex;
   flex: 0 0 auto;
