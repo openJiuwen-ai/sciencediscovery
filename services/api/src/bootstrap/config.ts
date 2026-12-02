@@ -57,6 +57,9 @@ export interface ServerConfig {
   publicPort?: number;
   runnerToken: string;
   runnerUrl: string;
+  /** Origin of the Skill hub the Skill marketplace reads. Empty or absent
+   *  means no marketplace: its routes answer `SKILL_HUB_DISABLED`. */
+  skillHubBaseUrl?: string;
   sshConfigPath: string;
   staticDir: string;
   /**
@@ -245,6 +248,7 @@ export function loadServerConfig(env: NodeJS.ProcessEnv = process.env): ServerCo
     runnerMaxWorkspaceBytes,
     runnerToken: env.SCIENCE_AGENT_RUNNER_TOKEN?.trim() || "sciencediscovery-runner-local",
     runnerUrl: env.SCIENCE_AGENT_RUNNER_URL?.trim().replace(/\/$/, "") || "http://127.0.0.1:4311",
+    skillHubBaseUrl: (env.SCIENCE_AGENT_SKILL_HUB_URL ?? "").trim().replace(/\/+$/u, ""),
     sampleSession: parseBooleanFlag(env.SCIENCE_AGENT_SAMPLE_SESSION, true),
     sshConfigPath: resolve(env.SCIENCE_AGENT_SSH_CONFIG_PATH?.trim() || resolve(homedir(), ".ssh/config")),
     staticDir: resolve(repositoryRoot, env.SCIENCE_AGENT_WEB_DIR?.trim() || "apps/desktop/dist"),
