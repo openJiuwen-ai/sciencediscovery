@@ -673,8 +673,12 @@ async def _preprint_search(server: str, query: str, days: int, limit: int, categ
             for attempt in range(2):
                 try:
                     return await _get_json(url, params=params, client=client)
-                except UnreachableProvider as error:
-                    if isinstance(error.cause, httpx.TimeoutException):
+                except (UnreachableProvider, httpx.TransportError) as error:
+                    # A decorated failure keeps the provider-side exception on
+                    # `cause`; a transport error raised at this seam directly
+                    # (a mock, or a caller that skips the helper) is its own.
+                    cause = getattr(error, "cause", None) or error
+                    if isinstance(cause, httpx.TimeoutException):
                         raise
                     # The provider can close an idle keep-alive connection
                     # between pages; one retry reconnects instead of failing
