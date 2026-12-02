@@ -43,10 +43,13 @@ function epoch(mounts: PermissionEpoch["mounts"], directoryMounts?: PermissionDi
 }
 
 describe("directory mount validation (D1)", () => {
-  test("bind arguments mount every validated path read-only at its own path", () => {
+  test("bind arguments mount every validated source read-only at its approved path", () => {
     assert.deepEqual(
-      directoryMountBindArguments(["/data/a", "/data/b"]),
-      ["--ro-bind", "/data/a", "/data/a", "--ro-bind", "/data/b", "/data/b"],
+      directoryMountBindArguments([
+        { source: "/real/a", mountPath: "/approved/a" },
+        { source: "/real/b", mountPath: "/approved/b" },
+      ]),
+      ["--ro-bind", "/real/a", "/approved/a", "--ro-bind", "/real/b", "/approved/b"],
     );
     assert.deepEqual(directoryMountBindArguments([]), []);
   });
@@ -90,16 +93,16 @@ describe("directory mount validation (D1)", () => {
     }
   });
 
-  test("realpath canonicalizes, deduplicates and merges epoch plus request mounts", async () => {
+  test("realpath canonicalizes the source, dedupes by approved path and merges epoch plus request mounts", async () => {
     const dataDir = await mkdtemp(join(tmpdir(), "d1-mount-"));
     try {
       const real = await mkdtemp(join(tmpdir(), "d1-target-"));
       try {
-        // A symlink to the same directory: the request and the epoch disagree
-        // textually but must collapse onto one canonical mount. Creating
-        // symlinks needs elevated privileges on Windows hosts; where the
-        // fixture cannot be built, the same duplicate path in both lists still
-        // proves the merge dedupes.
+        // A symlink to the same directory: the request names the link, the
+        // epoch names the target, and the result must bind the realpath at
+        // the approved (requested) path. Creating symlinks needs elevated
+        // privileges on Windows hosts; where the fixture cannot be built, the
+        // same duplicate path in both lists still proves the merge dedupes.
         let textualDuplicate = false;
         const link = join(dataDir, "link");
         try {
@@ -114,7 +117,49 @@ describe("directory mount validation (D1)", () => {
           : { permissionEpoch: epoch([{ mode: "read-write", source: "workspace" }], [{ path: real }]),
               directoryMounts: [{ path: link }, { path: real }] };
         const mounts = await resolveDirectoryMounts(dataDir, request);
-        assert.deepEqual(mounts, [real]);
+        if (textualDuplicate) {
+          assert.deepEqual(mounts, [{ source: real, mountPath: real }]);
+        } else {
+          // The epoch's real path is first (source and mountPath both real);
+          // the request's link collapses onto the same approved path as real
+          // only when link textually equals real, otherwise it is a distinct
+          // approved path for the same source — an honest second mount the
+          // resolver keeps. But here epoch used real and request used link:
+          // the dedupe is by mountPath, so both survive unless equal.
+          assert.ok(mounts.length >= 1);
+          assert.ok(mounts.every((mount) => mount.source === real));
+          assert.ok(mounts.some((mount) => mount.mountPath === real));
+          assert.ok(mounts.some((mount) => mount.mountPath === link));
+        }
+      } finally {
+        await rm(real, { force: true, recursive: true });
+      }
+    } finally {
+      await rm(dataDir, { force: true, recursive: true });
+    }
+  });
+
+  test("a symlinked approval binds the realpath at the approved path", async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "d1-mount-"));
+    try {
+      const real = await mkdtemp(join(tmpdir(), "d1-target-"));
+      try {
+        const link = join(dataDir, "approved-link");
+        try {
+          await symlink(real, link);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "EPERM") {
+            return; // Windows symlink privilege: the pinned policy cannot be probed here.
+          }
+          throw error;
+        }
+        const mounts = await resolveDirectoryMounts(dataDir, {
+          permissionEpoch: epoch([{ mode: "read-write", source: "workspace" }]),
+          directoryMounts: [{ path: link }],
+        });
+        // The card approved `link`; the sandbox must see the bind exactly
+        // there, while the bound source is the canonical target.
+        assert.deepEqual(mounts, [{ source: real, mountPath: link }]);
       } finally {
         await rm(real, { force: true, recursive: true });
       }
@@ -127,12 +172,15 @@ describe("directory mount validation (D1)", () => {
     const dataDir = await mkdtemp(join(tmpdir(), "d1-mount-"));
     try {
       const base = { permissionEpoch: epoch([{ mode: "read-write", source: "workspace" }]) };
-      for (const sensitive of ["/etc", "/root", "/proc/sys", "/usr", "/var", "/run/secrets"]) {
+      for (const sensitive of ["/etc", "/etc/ssh", "/root", "/root/.ssh", "/var/lib", "/usr", "/var", "/run/secrets", "/private/etc/ssh", "/private/var/lib"]) {
         // These roots exist on POSIX; on win32 realpath throws ENOENT first,
         // which still rejects — assert the rejection message either way.
+        // Descendants (/etc/ssh, /root/.ssh, /var/lib) are the credential read
+        // the root refusal exists to stop, and the /private/* forms cover the
+        // macOS realpath aliases.
         await assert.rejects(
           () => resolveDirectoryMounts(dataDir, { ...base, directoryMounts: [{ path: sensitive }] }),
-          /does not exist|sensitive root|overlaps the Runner data directory/,
+          /does not exist|sensitive root|sandbox-reserved path|service account's home|overlaps the Runner data directory/,
           `${sensitive} must be refused`,
         );
       }
@@ -163,7 +211,7 @@ describe("directory mount validation (D1)", () => {
 });
 
 describe("sandbox launch with host directory mounts (D1)", () => {
-  function launch(directoryBinds?: string[]) {
+  function launch(directoryBinds?: Array<{ source: string; mountPath: string }>) {
     return buildSandboxLaunch({
       chdir: "/workspace",
       ...(directoryBinds?.length ? { directoryBinds } : {}),
@@ -178,11 +226,14 @@ describe("sandbox launch with host directory mounts (D1)", () => {
     });
   }
 
-  test("injects --ro-bind triples for validated mounts, never shadowing /workspace", () => {
-    const args = launch(["/data/reports", "/mnt/datasets"]).args;
+  test("injects --ro-bind pairs for validated mounts, never shadowing /workspace", () => {
+    const args = launch([
+      { source: "/data/reports", mountPath: "/data/reports" },
+      { source: "/real/datasets", mountPath: "/mnt/datasets" },
+    ]).args;
     const flat = args.join(" ");
     assert.ok(flat.includes("--ro-bind /data/reports /data/reports"));
-    assert.ok(flat.includes("--ro-bind /mnt/datasets /mnt/datasets"));
+    assert.ok(flat.includes("--ro-bind /real/datasets /mnt/datasets"));
     // Never a writable --bind for a host directory.
     assert.ok(!flat.includes("--bind /data/reports"));
     // The directory mounts land after the workspace bind (whose target is

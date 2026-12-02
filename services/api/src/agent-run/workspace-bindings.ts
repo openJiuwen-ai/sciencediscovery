@@ -23,7 +23,7 @@ import type {
 } from "@sciencediscovery/schema";
 import type { WorkspaceAgentOptions } from "@sciencediscovery/workspace";
 import { RunnerUnavailableError } from "@sciencediscovery/workspace";
-import { epochSandboxNetworkAccess } from "@sciencediscovery/schema";
+import { epochDirectoryMounts, epochSandboxNetworkAccess } from "@sciencediscovery/schema";
 import { createHash, randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { resolve as resolvePath } from "node:path";
@@ -772,6 +772,7 @@ export function createWorkspaceExecutionBindings(
             readOnlyWorkspaceRoot: prepared.readOnlyWorkspaceRoot ?? null, skillPackagesRoot: prepared.skillPackagesRoot ?? null,
             npuDevices: prepared.npuDevices ?? [], networkAccess: epochSandboxNetworkAccess(prepared.permissionEpoch),
             mounts: prepared.permissionEpoch.mounts, explicitHandoff: prepared.explicitHandoff ?? false,
+            directoryMounts: epochDirectoryMounts(prepared.permissionEpoch),
             maxOutputBytes: prepared.maxOutputBytes ?? null, maxWorkspaceBytes: prepared.maxWorkspaceBytes ?? null,
           })).digest("hex") } : undefined));
       },

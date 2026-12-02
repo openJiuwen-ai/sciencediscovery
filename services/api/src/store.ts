@@ -7208,7 +7208,9 @@ export class SessionStore {
         }
       }
     }
-    if (session.approvalMode === "always_allow" && action !== "direct_code") {
+    // A host-directory grant exposes host data to a model-driven caller, so
+    // it belongs with direct_code: always a card, never auto-approved.
+    if (session.approvalMode === "always_allow" && action !== "direct_code" && action !== "directory") {
       const authorization = this.createPermissionAuthorization({
         action,
         ...context,

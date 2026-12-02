@@ -85,7 +85,7 @@ Docker 默认的 readonlyPaths / maskedPaths 会让内核拒绝在沙箱自己�
 --proc /proc | --ro-bind /proc /proc              # 默认新建 procfs；被拒时回退为 bind 并告警
 --ro-bind /dev/null /usr/bin/{python3*,R,Rscript}   # 启用科学环境时屏蔽宿主解释器
 --ro-bind <所选环境前缀> /opt/science-env          # 科学环境只读挂载
---ro-bind <授权宿主目录> <同名路径>                # D1 对话内目录授权：每执行额外只读挂载（≤16，realpath 校验+敏感根拒绝）
+--ro-bind <realpath(授权宿主目录)> <批准路径>    # D1 对话内目录授权：每执行额外只读挂载（≤16，按挂载路径去重；敏感根及其子目录/服务账号 home/dataDir 全拒绝，含 macOS /private 别名；挂载点=用户批准的路径）
 --bind <Agent×Runner 工作区> /workspace --chdir /workspace|<本次显式 cwd>
 --clearenv --setenv HOME /tmp --setenv PATH …（Python 另加 PYTHONNOUSERSITE=1；不注入历史 profile）
 --seccomp 3                                          # BPF 过滤器经 fd 3 传入
@@ -174,16 +174,23 @@ Skill 脚本或命令需要 HTTP 访问前，Agent 调用 `request_sandbox_netwo
 
 批准返回一次性 `authorizationId`，在新的 `run_shell` 调用中作为
 `directory_authorization_id` 传入。Runner 在挂载前逐条 re-validate：`realpath` 归一、必须是
-目录、拒绝敏感根（`/`、`/etc`、`/root`、`/proc/sys`、`/run/secrets`、Runner dataDir 及其
-父目录等）、与 dataDir 重叠拒绝、最多 16 条、去重；随后以 `--ro-bind <path> <path>` 并入该
-次执行的 bwrap 参数。挂载**只读**：沙箱内对该目录的写操作在文件系统层直接失败（EROFS），
-不做拦截代码。需修改的输入应先复制进 `/workspace`。
+目录、拒绝敏感根（`/`、`/etc`、`/root` 等根目录**及其全部子目录**——`/etc/ssh`、`/root/.ssh`
+这类凭据目录正是拒绝要阻止的读取；含 macOS realpath 别名 `/private/etc`、`/private/var`；
+服务账号 home 树整棵拒绝；Runner dataDir 及其父目录等）、与 dataDir 重叠拒绝、挂载点不得
+占用沙箱保留路径（`/workspace`、`/skills`、`/usr` 等）、最多 16 条、按挂载路径去重；随后以
+`--ro-bind <realpath> <批准路径>` 并入该次执行的 bwrap 参数——**沙箱树看到的就是用户批准的
+那条路径**，即便批准路径是宿主 symlink，也在批准位置挂载 canonical 目标。挂载**只读**：沙箱
+内对该目录的写操作在文件系统层直接失败（EROFS），不做拦截代码。需修改的输入应先复制进
+`/workspace`。
 
 授权语义与网络授权同构：令牌属于当前 Agent、运行和 Runner，提交前消耗、不可重放、不跨
 执行累积；授权快照记入派生 Permission Epoch 的 `directoryMounts`（Epoch id 加
 `:directory:` 后缀），持久 kernel/持久 shell 会话因此自动重启绑定新快照。持久会话不接受
 请求级一次性令牌。拒绝、消费、跨 Runner 或撤销的令牌都会在弹出任何卡片之前被拒绝。旧
-Epoch / 旧 Runner（无 `directoryMounts` 字段）行为不变（读取函数降级为“无额外挂载”）。
+Epoch / 旧 Runner（无 `directoryMounts` 字段）行为不变（读取函数降级为“无额外挂载”）。与
+网络授权的一点刻意差异：**目录授权永不自动批准**——`always_allow`（全放行）模式下也必须
+弹卡（与 `direct_code` 同类：这一授权把宿主数据交给模型驱动的调用方，属于必须由人确认的
+动作），因此不存在 `permission.auto_authorized` 的时间线记录路径。
 
 Windows（provider `none`）不解析 POSIX 挂载，行为不变；macOS Seatbelt 侧授权目录并入
 `readPaths`，保持“可读不可写”的跨平台语义。

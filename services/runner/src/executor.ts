@@ -389,23 +389,70 @@ export interface SandboxSkillRoots {
  * deliberately short and concrete: broad patterns would silently reject
  * legitimate data roots like /data or /mnt on lab servers. Anything that is
  * the whole filesystem, the OS identity/state, or this deployment's own
- * trust boundary (data dir, home of the service account) is refused.
+ * trust boundary (data dir, home of the service account) is refused —
+ * together with every directory under those roots: a mount of /etc/ssh or
+ * /root/.ssh is the credential read the root refusal exists to stop.
  */
-const DENIED_DIRECTORY_MOUNT_ROOTS = new Set(["/", "/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/libx32", "/proc", "/root", "/run", "/sbin", "/sys", "/usr", "/var"]);
+const DENIED_DIRECTORY_MOUNT_ROOTS = ["/", "/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/libx32", "/proc", "/root", "/run", "/sbin", "/sys", "/usr", "/var"];
 
-/** Root prefixes whose subtrees stay unmountable (secrets and Runner state). */
-const DENIED_DIRECTORY_MOUNT_PREFIXES = ["/proc/sys", "/run/secrets", "/run/shm", "/var/run"];
+/**
+ * macOS canonicalises /etc to /private/etc and /var to /private/var, so the
+ * same roots arrive under a different name after realpath; the aliases are
+ * denied with everything under them.
+ */
+const DENIED_DIRECTORY_MOUNT_ROOT_ALIASES = ["/private/etc", "/private/var"];
+
+function isUnder(path: string, root: string): boolean {
+  return path === root || path.startsWith(`${root}/`);
+}
+
+/**
+ * The service account's home is this deployment's trust boundary: its
+ * credential subtrees (SSH keys, cloud credentials, agent sockets) are what
+ * a directory grant must never read. The home itself and everything under
+ * it are refused, so the boundary does not depend on listing every subtree
+ * that happens to hold secrets.
+ */
+function isServiceAccountHome(path: string): boolean {
+  let home: string | undefined;
+  try {
+    home = userInfo().homedir;
+  } catch {
+    // userInfo() throws UV_ENOENT when the account has no passwd entry; the
+    // boundary then simply does not apply (the data-dir check still does).
+    return false;
+  }
+  return typeof home === "string" && home !== "/" && isAbsolute(home) && isUnder(path, home);
+}
 
 /**
  * Validate and canonicalize one host directory the epoch/request asks to bind
  * read-only into the sandbox. Fails closed on anything that does not exist,
  * is not a directory, escapes canonicalization, or names a sensitive root.
  * Windows drive roots (provider "none") never reach this code path.
+ *
+ * The resolved source is what gets bound; the mount path is the approved,
+ * non-canonical path, so the sandbox tree matches what the user's card said
+ * even when the approved path is a host symlink.
  */
-export async function validatedDirectoryMount(dataDir: string, mount: PermissionDirectoryMount): Promise<string> {
+export interface ValidatedDirectoryMount {
+  /** The realpath-resolved host directory that is bound read-only. */
+  source: string;
+  /** The approved path where the sandbox sees the bind. */
+  mountPath: string;
+}
+
+/** Sandbox paths the launch already owns; a directory bind must not collide. */
+const RESERVED_SANDBOX_MOUNT_PATHS = ["/dev", "/proc", "/skills", "/skill-extensions", "/tmp", "/usr", "/workspace"];
+
+export async function validatedDirectoryMount(dataDir: string, mount: PermissionDirectoryMount): Promise<ValidatedDirectoryMount> {
   const raw = mount.path?.trim();
   if (!raw || !isAbsolute(raw) || raw.includes("\0")) {
     throw new Error("Host directory mount requires an absolute path");
+  }
+  const mountPath = raw.replace(/\/+/g, "/").replace(/\/$/, "") || "/";
+  if (RESERVED_SANDBOX_MOUNT_PATHS.includes(mountPath)) {
+    throw new Error(`Host directory mount path collides with a sandbox-reserved path: ${mountPath}`);
   }
   const real = await realpath(raw).catch((error: NodeJS.ErrnoException) => {
     throw new Error(`Host directory mount target does not exist: ${raw}${error.code === "ENOENT" ? "" : ` (${error.code})`}`);
@@ -413,8 +460,13 @@ export async function validatedDirectoryMount(dataDir: string, mount: Permission
   if (!(await stat(real)).isDirectory()) {
     throw new Error(`Host directory mount target is not a directory: ${raw}`);
   }
-  if (DENIED_DIRECTORY_MOUNT_ROOTS.has(real) || DENIED_DIRECTORY_MOUNT_PREFIXES.some((prefix) => real === prefix || real.startsWith(`${prefix}/`))) {
+  const deniedRoot = [...DENIED_DIRECTORY_MOUNT_ROOTS, ...DENIED_DIRECTORY_MOUNT_ROOT_ALIASES]
+    .find((root) => isUnder(real, root));
+  if (deniedRoot) {
     throw new Error(`Host directory mount target is a sensitive root: ${real}`);
+  }
+  if (isServiceAccountHome(real)) {
+    throw new Error(`Host directory mount target is the service account's home tree: ${real}`);
   }
   const dataRoot = await realpath(dataDir).catch(() => undefined);
   if (dataRoot && (real === dataRoot || real.startsWith(`${dataRoot}${sep}`) || dataRoot.startsWith(`${real}${sep}`))) {
@@ -423,12 +475,12 @@ export async function validatedDirectoryMount(dataDir: string, mount: Permission
     // a parent would re-expose the data dir's secrets inside the sandbox.
     throw new Error(`Host directory mount overlaps the Runner data directory: ${real}`);
   }
-  return real;
+  return { source: real, mountPath };
 }
 
-/** Bind arguments mounting the validated host directories read-only at their own paths. */
-export function directoryMountBindArguments(targets: readonly string[]): string[] {
-  return targets.flatMap((target) => ["--ro-bind", target, target]);
+/** Bind arguments mounting each validated source read-only at its approved path. */
+export function directoryMountBindArguments(binds: readonly ValidatedDirectoryMount[]): string[] {
+  return binds.flatMap(({ source, mountPath }) => ["--ro-bind", source, mountPath]);
 }
 
 /**
@@ -441,17 +493,21 @@ export function directoryMountBindArguments(targets: readonly string[]): string[
 export async function resolveDirectoryMounts(
   dataDir: string,
   request: Pick<ShellExecutionRequest, "directoryMounts" | "permissionEpoch">,
-): Promise<string[]> {
+): Promise<ValidatedDirectoryMount[]> {
   const requested = [
     ...epochDirectoryMounts(request.permissionEpoch),
     ...(Array.isArray(request.directoryMounts) ? request.directoryMounts : []),
   ];
   if (!requested.length) return [];
   if (requested.length > 16) throw new Error("At most 16 host directory mounts per execution");
-  const validated: string[] = [];
+  const validated: ValidatedDirectoryMount[] = [];
   for (const mount of requested) {
-    const target = await validatedDirectoryMount(dataDir, mount);
-    if (!validated.includes(target)) validated.push(target);
+    const bind = await validatedDirectoryMount(dataDir, mount);
+    // Deduplicate by mount path: the same approved path twice is one mount
+    // (the epoch's standing snapshot wins, being processed first), while the
+    // same source under two different approved paths is two honest mounts.
+    if (validated.some((existing) => existing.mountPath === bind.mountPath)) continue;
+    validated.push(bind);
   }
   return validated;
 }
@@ -1055,8 +1111,8 @@ export async function resolveProfileChdir(
 
 export function buildSandboxLaunch(options: {
   chdir: string;
-  /** Validated host directories bound read-only at their own paths (D1). */
-  directoryBinds?: string[];
+  /** Validated host directories bound read-only at their approved paths (D1). */
+  directoryBinds?: ValidatedDirectoryMount[];
   disableUserns: boolean;
   /** Sandbox network access plumbing; absent keeps the sandbox without network. */
   egress?: SandboxEgress;
@@ -1319,8 +1375,8 @@ async function buildSeatbeltLaunch(
 
 export interface PreparedSandboxOptions {
   chdir: string;
-  /** Validated host directories bound read-only at their own paths (D1). */
-  directoryBinds?: string[];
+  /** Validated host directories bound read-only at their approved paths (D1). */
+  directoryBinds?: ValidatedDirectoryMount[];
   egress?: SandboxEgress;
   environmentBinds: string[];
   /** Host paths corresponding to environmentBinds for native Seatbelt. */
@@ -1421,10 +1477,11 @@ export async function prepareSandboxLaunch(
   }
   if (executorSandboxKind(config) === "seatbelt") {
     // D1 read-only host directories join the Seatbelt read paths, keeping the
-    // cross-platform contract: readable, never writable.
+    // cross-platform contract: readable, never writable. Seatbelt has no
+    // separate mount point, so the readable path is the approved path itself.
     return await buildSeatbeltLaunch(config, {
       ...options,
-      readPaths: [...options.environmentPaths, ...(options.directoryBinds ?? [])],
+      readPaths: [...options.environmentPaths, ...(options.directoryBinds?.map(({ mountPath }) => mountPath) ?? [])],
     });
   }
   const launch = buildSandboxLaunch({

@@ -60,6 +60,7 @@ import {
   workspaceUsageBytes,
   type SandboxLaunch,
   type SandboxSkillRoots,
+  type ValidatedDirectoryMount,
 } from "./executor.js";
 import { agentExecutionKey, KeyedTaskQueue } from "./agent-execution.js";
 import type { SessionEnvProfile } from "./session-env-profile.js";
@@ -358,6 +359,7 @@ export class KernelManager {
     // D1: a persistent kernel is a resident sandbox; its mount set is fixed
     // at start, from the epoch snapshot only.
     const directoryMounts = await resolveDirectoryMounts(this.config.dataDir, request);
+    const directoryMountsKey = directoryMounts.map(({ source, mountPath }) => `${source}->${mountPath}`).join("\n");
     const workspaceRoot = await validatedWorkspace(this.config.dataDir, request.workspaceRoot, this.config.extraWorkspaceRoots);
     const readOnlyWorkspaceRoot = request.readOnlyWorkspaceRoot
       ? await validatedWorkspace(this.config.dataDir, request.readOnlyWorkspaceRoot, this.config.extraWorkspaceRoots)
@@ -424,7 +426,7 @@ export class KernelManager {
     } else if (kernel.workspaceRoot !== workspaceRoot
       || kernel.readOnlyWorkspaceRoot !== readOnlyWorkspaceRoot
       || kernel.skillPackagesRoot !== skillRoots?.packagesRoot
-      || kernel.directoryMountsKey !== directoryMounts.join("\n")) {
+      || kernel.directoryMountsKey !== directoryMountsKey) {
       throw new Error("Persistent kernel Session-Agent identity cannot be reused with different workspace mounts");
     }
 
@@ -555,7 +557,7 @@ export class KernelManager {
     readOnlyWorkspaceRoot: string | undefined,
     skillRoots: SandboxSkillRoots | undefined,
     networkAccess: SandboxNetworkAccess,
-    directoryMounts: string[],
+    directoryMounts: ValidatedDirectoryMount[],
   ): Promise<ManagedKernel> {
     const id = `kernel-${randomUUID()}`;
     const linuxInterpreter = `/opt/science-env/bin/${language === "python" ? "python" : "R"}`;
