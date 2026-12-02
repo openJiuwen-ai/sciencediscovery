@@ -172,6 +172,19 @@ export interface SandboxNetworkPermissionResult {
   instruction: string;
 }
 
+/**
+ * D1 result shape for the in-conversation host-directory authorization, the
+ * read-only-mount sibling of {@link SandboxNetworkPermissionResult}.
+ */
+export interface DirectoryAccessPermissionResult {
+  /** Canonicalized paths this consent path cannot authorize; they stay unmounted. */
+  blockedPaths?: Array<{ path: string; reason: string }>;
+  state: "allowed" | "blocked";
+  authorizationId?: string;
+  paths: string[];
+  instruction: string;
+}
+
 export interface ScientificExecutionResult {
   /** Policy denials observed by this execution's gateway; never inferred from stderr. */
   networkDeniedHosts?: string[];
