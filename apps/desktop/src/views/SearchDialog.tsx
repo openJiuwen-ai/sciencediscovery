@@ -137,6 +137,14 @@ export function SearchDialog({
 
   const groups = groupsFor(results?.results ?? [], kind);
   const hits = groups.flatMap((group) => group.results);
+  /** The list exists only when there is something in it: an empty answer, a
+   *  failure or an untouched field draws a note, not a listbox. */
+  const list = error === undefined && query.trim() !== "" && results !== undefined && hits.length > 0;
+  /** One id per hit, stable across ArrowDown/ArrowUp, so the field can point at
+   *  the highlighted row with `aria-activedescendant` (the focus itself never
+   *  leaves the field while the reader walks the list). */
+  const optionId = (hit: WorkbenchSearchResult) => `search-option-${hit.kind}-${hit.id}`;
+  const activeHit = hits[active];
 
   return (
     <div
@@ -159,9 +167,14 @@ export function SearchDialog({
             <path d="m16.5 16.5 4 4" />
           </svg>
           <input
+            aria-activedescendant={activeHit === undefined ? undefined : optionId(activeHit)}
+            aria-autocomplete="list"
+            aria-controls={list ? "search-results" : undefined}
+            aria-expanded={list}
             aria-label={TEXT.sidebar.searchLabel}
             className="search-panel-input"
             ref={field}
+            role="combobox"
             onChange={(event) => {
               setActive(-1);
               onQuery(event.target.value);
@@ -199,7 +212,12 @@ export function SearchDialog({
           </button>
         </div>
 
-        <div className="search-panel-body">
+        <div
+          aria-label={list ? TEXT.sidebar.searchLabel : undefined}
+          className="search-panel-body"
+          id={list ? "search-results" : undefined}
+          role={list ? "listbox" : undefined}
+        >
           {error !== undefined ? (
             <p className="search-panel-note is-error" role="alert">
               {error}
@@ -222,8 +240,11 @@ export function SearchDialog({
                 ) : null}
                 {group.results.map((result) => (
                   <button
+                    aria-selected={hits[active] === result}
                     className={`search-hit${hits[active] === result ? " is-active" : ""}`}
+                    id={optionId(result)}
                     key={`${result.kind}:${result.id}`}
+                    role="option"
                     onClick={() => {
                       moving.current = true;
                       onPick(result);

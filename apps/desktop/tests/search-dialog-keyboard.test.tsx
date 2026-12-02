@@ -423,3 +423,97 @@ test("Cmd/Ctrl+K does not open the search over a dialog that is already open", a
     windowKeys.length = 0;
   }
 });
+
+/** Deliver a key to the field, the way the browser does while the reader walks
+ *  the list: the focus stays in the input and `aria-activedescendant` moves. */
+async function pressKey(view: ReactTestRenderer, key: string) {
+  const field = view.root.findByProps({ className: "search-panel-input" });
+  const event = {
+    defaultPrevented: false,
+    key,
+    preventDefault() {
+      event.defaultPrevented = true;
+    },
+  };
+  await act(async () => field.props["onKeyDown"](event));
+  return event;
+}
+
+const TWO_HITS = {
+  hasMore: false,
+  limit: 20,
+  offset: 0,
+  results: [
+    { detail: "p1", id: "s1", kind: "session", label: "晶体实验", projectId: "p1", updatedAt: "2026-01-03T00:00:00.000Z" },
+    { detail: "p1", id: "f1", kind: "artifact", label: "figure.png", projectId: "p1", updatedAt: "2026-01-04T00:00:00.000Z" },
+  ],
+  total: 2,
+} as unknown as WorkbenchSearchResponse;
+
+test("the field points at the highlighted hit instead of moving the focus into the list", async () => {
+  // #1791: ArrowDown only changed a React state, so a screen reader had no way
+  // to know which row was highlighted. The field is a combobox now and names the
+  // row with aria-activedescendant; the focus itself never leaves the input.
+  const picked: WorkbenchSearchResult[] = [];
+  const stage = await mount({ onPick: (hit) => picked.push(hit), query: "晶体", results: TWO_HITS });
+  try {
+    const field = () => stage.view.root.findByProps({ className: "search-panel-input" }).props;
+    assert.equal(field()["role"], "combobox", "the field is the combobox");
+    assert.equal(field()["aria-autocomplete"], "list");
+    assert.equal(field()["aria-controls"], "search-results");
+    assert.equal(field()["aria-expanded"], true, "a drawn list means expanded");
+    assert.equal(field()["aria-activedescendant"], undefined, "nothing is highlighted at rest");
+
+    await pressKey(stage.view, "ArrowDown");
+    assert.equal(field()["aria-activedescendant"], "search-option-session-s1", "the first hit is named");
+    const first = stage.view.root.findByProps({ id: "search-option-session-s1" });
+    assert.equal(first.props["role"], "option");
+    assert.equal(first.props["aria-selected"], true, "and reads as selected");
+
+    await pressKey(stage.view, "ArrowUp");
+    assert.equal(field()["aria-activedescendant"], "search-option-artifact-f1", "the walk wraps backwards");
+    assert.equal(
+      stage.view.root.findByProps({ id: "search-option-artifact-f1" }).props["aria-selected"],
+      true,
+    );
+    assert.equal(first.props["aria-selected"], false, "only one row is selected at a time");
+
+    // Enter acts on that row, as before.
+    await pressKey(stage.view, "Enter");
+    assert.equal(picked.length, 1);
+    assert.equal(picked[0]!.id, "f1", "Enter picks the highlighted hit");
+
+    // One listbox, one id per option.
+    const listbox = stage.view.root.findAll((node) => node.props["role"] === "listbox");
+    assert.equal(listbox.length, 1, "one list");
+    const options = stage.view.root.findAll((node) => node.props["role"] === "option");
+    assert.equal(options.length, 2);
+    const ids = new Set(options.map((node) => node.props["id"]));
+    assert.equal(ids.size, 2, "ids are unique");
+  } finally {
+    await act(async () => stage.view.unmount());
+  }
+});
+
+test("no list means no listbox: an empty answer, a failure or an untouched field", async () => {
+  for (const state of [
+    { label: "empty answer", query: "nothing", results: { hasMore: false, limit: 20, offset: 0, results: [], total: 0 } },
+    { label: "failure", error: "boom" },
+    { label: "untouched field", query: "" },
+  ]) {
+    const stage = await mount(state as never);
+    try {
+      const field = stage.view.root.findByProps({ className: "search-panel-input" }).props;
+      assert.equal(field["aria-expanded"], false, `${state.label}: nothing is expanded`);
+      assert.equal(field["aria-controls"], undefined, `${state.label}: nothing to control`);
+      assert.equal(field["aria-activedescendant"], undefined, `${state.label}: nothing to point at`);
+      assert.equal(
+        stage.view.root.findAll((node) => node.props["role"] === "listbox").length,
+        0,
+        `${state.label}: no listbox is drawn`,
+      );
+    } finally {
+      await act(async () => stage.view.unmount());
+    }
+  }
+});
