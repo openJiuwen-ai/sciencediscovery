@@ -30,6 +30,7 @@ import { CREDITS_PROVIDER_NAME, ensureCreditsModel } from "./auth/credits-model.
 import { requiresLocalToken } from "./auth/gate.js";
 import { clearSession, readSession, saveSession, sessionRefreshDelayMs, type UserSession } from "./auth/session.js";
 import { ensureFreshAccountSession } from "./auth/session-refresh.js";
+import { sendWithFreshSession } from "./auth/run-session.js";
 import { LoginPage, hasAuthCallback, settleAuthCallback, settleAuthTicket } from "./views/LoginPage.js";
 import { AccountPage, SignedOutAccount } from "./views/AccountPage.js";
 import { cancelRun, createSession, ensureInbox, getSubagent } from "./api/sessions.js";
@@ -265,6 +266,31 @@ export function App({ initialToken }: Props) {
     });
   }, [actions]);
   const creditsModelToken = useRef<string | undefined>(undefined);
+  /** Provider syncs run one at a time. Deduping by token alone would let a
+   *  rotation start a second update while the first is still in flight, and
+   *  the older request could finish last, leaving the provider with the token
+   *  the run no longer holds. */
+  const creditsSync = useRef<{ token: string; promise: Promise<void> } | undefined>(undefined);
+  const syncCreditsModel = useCallback((session: UserSession): Promise<void> => {
+    const token = session.accessToken;
+    if (creditsSync.current?.token === token) return creditsSync.current.promise;
+    const previous = creditsSync.current?.promise ?? Promise.resolve();
+    const entry = { token, promise: Promise.resolve() };
+    const promise = previous
+      .catch(() => undefined)
+      .then(() => ensureCreditsModel(client, session))
+      .then((models) => {
+        creditsModelToken.current = token;
+        if (models) void actions.refreshCatalog();
+      })
+      .catch(() => {
+        // Leave the token unset so the next send or effect retries the sync.
+        if (creditsSync.current === entry) creditsSync.current = undefined;
+      });
+    entry.promise = promise;
+    creditsSync.current = entry;
+    return promise;
+  }, [client, actions]);
 
   useEffect(() => {
     if (!accountSession || boot !== "ready") return;
@@ -273,13 +299,8 @@ export function App({ initialToken }: Props) {
     // the SPA's index.html. Skip it instead of failing invisibly.
     if (!accountsConfigured()) return;
     if (creditsModelToken.current === accountSession.accessToken) return;
-    creditsModelToken.current = accountSession.accessToken;
-    void ensureCreditsModel(client, accountSession)
-      .then((models) => {
-        if (models) void actions.refreshCatalog();
-      })
-      .catch(() => undefined);
-  }, [accountSession, actions, boot, client]);
+    void syncCreditsModel(accountSession);
+  }, [accountSession, actions, boot, client, syncCreditsModel]);
   // The account session is what the composer's balance and the sidebar's user
   // card read. The local service token alone is not an account: it is only the
   // credential that lets the shell reach this machine.
@@ -307,6 +328,29 @@ export function App({ initialToken }: Props) {
     return () => {
       cancelled = true;
       if (timerId !== undefined) window.clearTimeout(timerId);
+    };
+  }, [accountSession]);
+
+  // A suspended window does not run the refresh timer, so the first request
+  // after sleep can carry a token that expired while the machine was idle.
+  // Refresh as soon as the window comes back instead of waiting for the timer.
+  useEffect(() => {
+    if (!accountSession || !accountsConfigured()) return;
+    const refreshNow = () => {
+      void ensureFreshAccountSession(accountSession).then((next) => {
+        if (next && next.accessToken !== accountSession.accessToken) setAccountSession(next);
+      }).catch(() => undefined);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") refreshNow();
+    };
+    window.addEventListener("focus", refreshNow);
+    window.addEventListener("online", refreshNow);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("focus", refreshNow);
+      window.removeEventListener("online", refreshNow);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [accountSession]);
   const resize = usePanelWidth();
@@ -1011,7 +1055,105 @@ export function App({ initialToken }: Props) {
     setAwaitingIdea(true);
   };
 
-  const sendMessage = (content: string, command?: string, direction?: EvolveDirectionInput): boolean => {
+  /** The Session open at each render, read by a send that had to wait. */
+  const sessionIdRef = useRef(state.sessionId);
+  useEffect(() => {
+    sessionIdRef.current = state.sessionId;
+  }, [state.sessionId]);
+  /** The composer surface drawn now; a dropped draft falls back to it. */
+  const surfaceKeyRef = useRef(landingKey(state));
+  surfaceKeyRef.current = landingKey(state);
+  /** Whether the composer drawn now already holds text the reader typed. */
+  const draftRef = useRef<{ owner: string; hasText: boolean }>({ owner: "", hasText: false });
+  const reportDraft = useCallback((hasText: boolean) => {
+    draftRef.current = { owner: surfaceKeyRef.current, hasText };
+  }, []);
+
+  /** Whether a model belongs to the credits provider. */
+  const creditsProviderIds = new Set(
+    state.providers
+      .filter((provider) => provider.name === CREDITS_PROVIDER_NAME)
+      .map((provider) => provider.id)
+      .filter((id): id is string => Boolean(id)),
+  );
+  const isCreditsModel = (model: { providerId?: string }) => model.providerId !== undefined && creditsProviderIds.has(model.providerId);
+
+  /** Whether the run will call the account gateway through the credits model. */
+  const selectedModelUsesCredits = (): boolean => state.models.some(
+    (model) => model.id === state.selectedModelId && isCreditsModel(model),
+  );
+
+  /**
+   * Sends after the credits model is known to carry a usable token.
+   *
+   * A window that was suspended (sleep, or App Nap) does not run the refresh
+   * timer, so the first run after a wake can otherwise reach the account
+   * gateway with an expired token and be reported as a model-authentication
+   * failure. Only a credits run reads that token, so only a credits run waits;
+   * the wait is bounded, and both the refresh and the provider sync are allowed
+   * to fail — the run then starts and reports its own error.
+   */
+  const sendAfterRefresh = (
+    content: string,
+    command: string | undefined,
+    direction: EvolveDirectionInput | undefined,
+    send: () => Promise<unknown>,
+  ): boolean | Promise<boolean> => {
+    const targetSessionId = state.sessionId;
+    const surfaceKey = landingKey(state);
+    const refreshToken = accountSession?.refreshToken;
+    const needsWait = accountsConfigured() && selectedModelUsesCredits() && accountSession !== undefined;
+    let started: ((sent: boolean) => void) | undefined;
+    const startedPromise = needsWait
+      ? new Promise<boolean>((resolve) => { started = resolve; })
+      : undefined;
+    const run = sendWithFreshSession({
+      session: accountSession,
+      needsAccountSession: accountsConfigured() && selectedModelUsesCredits(),
+      targetSessionId,
+      currentSessionId: () => sessionIdRef.current,
+      ensureFreshSession: ensureFreshAccountSession,
+      onSessionRenewed: (session) => {
+        // A refresh that outlived a sign-out must not sign the user back in.
+        if (accountSessionRef.current?.refreshToken === refreshToken) setAccountSession(session);
+      },
+      // The composer holds the draft until the run starts; the run itself then
+      // owns the turn, so this resolves at the start, not at its end.
+      onSendStarted: () => started?.(true),
+      syncProvider: syncCreditsModel,
+      send,
+    });
+    if (!needsWait || startedPromise === undefined) {
+      // A send that does not read the account token keeps the composer's
+      // existing synchronous verdict: the press starts it immediately.
+      void run;
+      return true;
+    }
+    void run.then((outcome) => {
+      if (outcome !== "skipped") return;
+      // The message was written for the surface that was open at the press and
+      // the reader moved on. Keep the sentence there; a draft has no stable
+      // surface to return to, so it lands in the composer drawn now — unless
+      // that composer already holds text, which must not be replaced.
+      if (targetSessionId === undefined && draftRef.current.owner === surfaceKeyRef.current && draftRef.current.hasText) {
+        actions.toast(TEXT.errors.draftNotSent, "error");
+        started?.(false);
+        return;
+      }
+      setSeededCommand({
+        command,
+        direction,
+        nonce: Date.now(),
+        owner: targetSessionId === undefined ? surfaceKeyRef.current : surfaceKey,
+        onlyIfEmpty: true,
+        text: content,
+      });
+      started?.(false);
+    }).catch(() => started?.(false));
+    return startedPromise;
+  };
+
+  const sendMessage = (content: string, command?: string, direction?: EvolveDirectionInput): boolean | Promise<boolean> => {
     if (isEvidenceSessionReadOnly(state.detail)) { actions.toast(TEXT.researchPackage.readOnly, "error"); return true; }
     // An archived Session is read-only on the server, and the composer alone is
     // not enough: a Session with no transcript opens on the welcome page, whose
@@ -1024,8 +1166,7 @@ export function App({ initialToken }: Props) {
     if (command !== undefined && isIdeaTreeCommand(command)) {
       setSeededCommand(undefined);
       rememberAwaitingIdea();
-      void actions.send(composeIdeaMessage(command, content));
-      return true;
+      return sendAfterRefresh(content, command, undefined, () => actions.send(composeIdeaMessage(command, content)));
     }
     // The token came from the design dialog, which collected the goal, the
     // search and the no-sandbox consent before placing it. Sending it is a
@@ -1036,8 +1177,7 @@ export function App({ initialToken }: Props) {
       awaitingSince.current = Date.now();
       setAwaitingRun(true);
       const message = composeEvolveMessage(command, content);
-      void actions.send(direction ? appendEvolveDirection(message, direction) : message);
-      return true;
+      return sendAfterRefresh(content, command, direction, () => actions.send(direction ? appendEvolveDirection(message, direction) : message));
     }
     const goal = evolveCommandGoal(content);
     if (goal !== undefined) {
@@ -1064,8 +1204,7 @@ export function App({ initialToken }: Props) {
     if (isIdeaTreeCommand(content)) {
       rememberAwaitingIdea();
     }
-    void actions.send(content);
-    return true;
+    return sendAfterRefresh(content, undefined, undefined, () => actions.send(content));
   };
 
   /** The current `sendMessage`, read at press time. Holding it in a ref is
@@ -1492,13 +1631,6 @@ export function App({ initialToken }: Props) {
   // picker would offer a model whose every run fails with 401. The provider
   // stays in the catalog — signing back in needs no setup — it just is not
   // offered until there is an account again.
-  const creditsProviderIds = new Set(
-    state.providers
-      .filter((provider) => provider.name === CREDITS_PROVIDER_NAME)
-      .map((provider) => provider.id)
-      .filter((id): id is string => Boolean(id)),
-  );
-  const isCreditsModel = (model: { providerId?: string }) => model.providerId !== undefined && creditsProviderIds.has(model.providerId);
   const offeredModels = accountSession ? state.models : state.models.filter((model) => !isCreditsModel(model));
   const creditsModelSignedOut = !accountSession
     && state.models.some((model) => model.id === state.selectedModelId && isCreditsModel(model));
@@ -1567,6 +1699,7 @@ export function App({ initialToken }: Props) {
     onSelectProject: (projectId) => actions.selectProject(projectId),
     onSelectSpecialist: (specialistId) => void actions.selectSpecialist(specialistId),
     onSend: sendMessage,
+    onDraftChange: reportDraft,
     onStop: () => void actions.stop(),
     onUpload: (files) => void upload(files),
     // No name when the next conversation goes into no Project: the strip then
