@@ -77,27 +77,61 @@ export function splitBySize<T extends { name: string; size: number }>(
  * upload, so they also share its refusals. `archived` and `readOnly` are the
  * two Session states that take no writes, kept apart because their remedies
  * differ: restore an archived Session, but copy an imported evidence Session.
- * `busy` is another batch still on the wire. Neither may fail silently: a
- * gesture the app answers with nothing is the one outcome the reader cannot
- * diagnose.
+ * `starting` is neither: the shell has not opened its Session yet, and the
+ * refusal clears itself once boot finishes, so it must not borrow either
+ * read-only sentence. `busy` is another batch still on the wire. None may fail
+ * silently: a gesture the app answers with nothing is the one outcome the
+ * reader cannot diagnose.
+ *
+ * Boot is a separate argument rather than part of `canUpload` because a false
+ * gate cannot say which of the three it is. Folding them together is how a
+ * startup drag came to be reported as a read-only Session.
  */
-export type UploadRefusal = "archived" | "busy" | "readOnly";
+export type UploadRefusal = "archived" | "busy" | "readOnly" | "starting";
 
 export function uploadRefusal(
-  canUpload: boolean,
+  bootReady: boolean,
   readOnly: SessionReadOnly | undefined,
   uploading: boolean,
 ): UploadRefusal | undefined {
-  if (!canUpload) return readOnly === "archived" ? "archived" : "readOnly";
+  if (!bootReady) return "starting";
+  if (readOnly !== undefined) return readOnly === "archived" ? "archived" : "readOnly";
   if (uploading) return "busy";
   return undefined;
+}
+
+/** The one sentence a refusal is shown as.
+ *
+ * The toast, the plus button's tooltip and the drop card all read their words
+ * here, so the three surfaces cannot drift into describing the same state
+ * differently.
+ */
+export function uploadRefusalMessage(refusal: UploadRefusal): string {
+  switch (refusal) {
+    case "archived": return TEXT.upload.archived;
+    case "readOnly": return TEXT.upload.readOnly;
+    case "starting": return TEXT.upload.starting;
+    case "busy": return TEXT.upload.busyRefusal;
+  }
+}
+
+/** Why the plus button and the drop card take no files, or `undefined` when
+ *  they do. A batch already on the wire is not part of this: it disables the
+ *  controls for a moment, but it is not what the tooltip has to explain.
+ */
+export function uploadBlocked(
+  bootReady: boolean,
+  readOnly: SessionReadOnly | undefined,
+): string | undefined {
+  const refusal = uploadRefusal(bootReady, readOnly, false);
+  return refusal === undefined ? undefined : uploadRefusalMessage(refusal);
 }
 
 /** What `startUpload` needs from the shell: the gate, the reason it is closed,
  *  the batch sender, where a landed file is shown, and the way the app speaks
  *  to the reader. */
 export interface UploadStart {
-  canUpload: boolean;
+  bootReady: boolean;
   readOnly: SessionReadOnly | undefined;
   reveal: () => void;
   toast: (message: string, tone?: "error" | "info") => void;
@@ -119,17 +153,13 @@ export interface UploadStart {
  * returns `false` without revealing the panel.
  */
 export async function startUpload(files: File[], options: UploadStart): Promise<boolean> {
-  const refusal = uploadRefusal(options.canUpload, options.readOnly, options.uploading);
-  if (refusal === "archived") {
-    options.toast(TEXT.upload.archived, "error");
-    return false;
-  }
-  if (refusal === "readOnly") {
-    options.toast(TEXT.upload.readOnly, "error");
-    return false;
-  }
-  if (refusal === "busy") {
-    options.toast(TEXT.upload.busyRefusal);
+  const refusal = uploadRefusal(options.bootReady, options.readOnly, options.uploading);
+  if (refusal !== undefined) {
+    // The two Session states are a failure the reader has to act on; `busy`
+    // and `starting` are states that clear themselves, so they get the neutral
+    // tone the status line would have used.
+    const tone = refusal === "archived" || refusal === "readOnly" ? "error" : undefined;
+    options.toast(uploadRefusalMessage(refusal), tone);
     return false;
   }
   if (!(await options.uploadFiles(files))) return false;

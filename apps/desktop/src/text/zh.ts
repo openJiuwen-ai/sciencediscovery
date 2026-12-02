@@ -631,6 +631,9 @@ export const ZH = {
       : `文件会放进工作区，智能体就能读到。单个文件最大 ${limit}。`,
     archived: "这个会话已经归档，不能再写入。",
     readOnly: "这个会话是只读的，不能再写入。",
+    /** The shell has not opened its Session yet: nothing is read-only, the
+     *  gesture just arrived too early. */
+    starting: "工作区正在启动，请稍候再试。",
     /** Stands in for the size when the service reports no per-file limit. */
     unlimited: "不限",
     busy: "上传中…",

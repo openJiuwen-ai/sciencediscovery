@@ -632,6 +632,9 @@ export const EN: Text = {
       : `The files go into the workspace, where the agent can read them. A single file may be up to ${limit}.`,
     archived: "This session is archived and cannot be written to.",
     readOnly: "This session is read-only and cannot be written to.",
+    /** The shell has not opened its Session yet: nothing is read-only, the
+     *  gesture just arrived too early. */
+    starting: "The workspace is still starting. Try again in a moment.",
     unlimited: "unlimited",
     busy: "Uploading…",
     /** A second batch is refused while the first is on the wire; "Uploading…"
