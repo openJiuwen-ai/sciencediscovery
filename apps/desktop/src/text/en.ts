@@ -706,6 +706,7 @@ export const EN: Text = {
     pillLocked: "You can switch models when this run finishes",
     stopHint: "Closing the page or reloading will not stop the run. Stop it here explicitly.",
     uploadFile: "Upload files",
+    sketch: "Write or sketch",
     sessionSettings: "Session settings",
     /** The action at the top of 会话设置: the way into program evolution. */
     evolveExperiment: "Program evolution experiment",
@@ -977,6 +978,42 @@ export const EN: Text = {
     /** The line under the name once the upload landed. */
     detail: (type: string, size: string) => (type === "" ? size : `${type} ${size}`),
     tray: "Attached files",
+    /** An uploaded image card's action: read the handwriting or drawing in it. */
+    read: "Read",
+    readLabel: (name: string) => `Read the handwriting or drawing in ${name}`,
+  },
+
+  sketch: {
+    /** The composer's pen button. */
+    open: "Write or sketch",
+    title: "Write or sketch",
+    hint: "Write with a pen, a finger or the mouse. A model that reads images reads it, and you check the text before it goes into your message.",
+    canvas: "Drawing area",
+    undo: "Undo",
+    clear: "Clear",
+    read: "Read",
+    reading: "Reading…",
+    cancel: "Cancel",
+    model: "Read by",
+    profile: "Subject",
+    items: "Also list claims, definitions and questions",
+    empty: "Write or draw something first.",
+    full: "The pad is full: read what is there, or clear it.",
+    checking: "Checking whether handwriting can be read here…",
+    noVisionModel: "No configured model reads images. Add a model that accepts images (for example one whose provider lists image input) in Settings → Models.",
+    result: "What was read",
+    kinds: { diagram: "Drawing", expression: "Formula", group: "Several lines" } as Record<string, string>,
+    shown: "The image the model was shown",
+    textLabel: "Text, with LaTeX between $ signs. Edit it before inserting.",
+    descriptionLabel: "Description",
+    itemsLabel: "Items",
+    notRead: (why: string) => `Nothing was read: ${why}`,
+    readBy: (model: string) => `Read by ${model}`,
+    insert: "Insert into message",
+    again: "Read again",
+    back: "Back to drawing",
+    /** The file name of a drawing kept with the message. */
+    fileName: (stamp: string) => `sketch-${stamp}.png`,
   },
 
   conversation: {

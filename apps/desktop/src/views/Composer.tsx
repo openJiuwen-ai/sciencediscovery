@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 import type { ApiClient } from "../api/client.js";
 import { listSkills, listSpecialists } from "../api/settings.js";
@@ -37,6 +38,7 @@ import {
   type LocalContextEntry,
 } from "../app/local-context.js";
 import type { ComposerDraft } from "../app/draft-store.js";
+import { appendToDraft } from "../app/ink-strokes.js";
 import { commitsOnEnter } from "../app/ime-enter.js";
 import type { LandingCategory, LandingSeed } from "../app/landing.js";
 import { skillChoices, skillDraft, skillMark, slashQuery } from "../app/slash.js";
@@ -45,8 +47,9 @@ import { isCreditsModel } from "../auth/credits-model.js";
 import { ideaTaskMissing, isIdeaTreeCommand } from "../idea/command.js";
 import type { EffectiveThinking } from "../app/model-thinking.js";
 import { TEXT } from "../text.js";
-import type { EvolveDirectionInput } from "@sciencediscovery/schema";
+import type { EvolveDirectionInput, InkStroke } from "@sciencediscovery/schema";
 import { AttachmentTray } from "./AttachmentTray.js";
+import { SketchPad } from "./SketchPad.js";
 import { EvolveGlyph, EvolveTreeGlyph } from "./evolve/glyphs.js";
 import { IdeaTreeGlyph } from "./idea/glyphs.js";
 import { filterExperts } from "./expert-catalog.js";
@@ -148,7 +151,9 @@ interface Props {
   /** Reads the expert catalog for 专家's flyout. Absent in a static render,
    *  where the flyout is never opened and there is nothing to fetch. */
   client?: ApiClient;
-  /** The open Session, for settings rows that read the session record. */
+  /** The open Session, for settings rows that read the session record, and
+   *  the conversation the sketchpad reads into: without one (the welcome page)
+   *  the pen button is not offered. */
   sessionId?: string;
   /** The per-file ceiling to state in that tooltip, already formatted. */
   attachLimit?: string;
@@ -274,6 +279,16 @@ interface Props {
 }
 
 type Menu = "context" | "model" | "permission" | "settings";
+
+/** The pen beside the plus: write or sketch, and have it read. */
+function PenGlyph() {
+  return (
+    <svg aria-hidden="true" fill="none" height="17" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.7" viewBox="0 0 24 24" width="17">
+      <path d="M4 20l1.2-4.6L15.6 5a2.1 2.1 0 0 1 3 3L8.2 18.4z" />
+      <path d="M13.8 6.8l3 3" />
+    </svg>
+  );
+}
 
 function PlusGlyph() {
   return (
@@ -1517,6 +1532,15 @@ export function Composer({
     });
   }, [command, direction, onDraftChange, text]);
   const [menu, setMenu] = useState<Menu>();
+  /** The sketchpad: open or not, the image it was opened to read, and the
+   *  strokes it holds, kept here so closing it does not lose the drawing. */
+  const [sketch, setSketch] = useState<{ image?: { name: string; path: string } }>();
+  const [sketchStrokes, setSketchStrokes] = useState<InkStroke[]>([]);
+  // A drawing belongs to the conversation it was begun in.
+  useEffect(() => {
+    setSketch(undefined);
+    setSketchStrokes([]);
+  }, [sessionId]);
   const area = useRef<HTMLTextAreaElement>(null);
   // A restored sentence should read as "where I left off": the caret goes to
   // its end, without pulling focus back from the project picker the reader used
@@ -1850,6 +1874,9 @@ export function Composer({
         <AttachmentTray
           attachments={attachments}
           onClear={onClearAttachments}
+          {...(client && sessionId && !readOnlyReason
+            ? { onRead: (item: Attachment) => setSketch({ image: { name: item.name, path: item.path! } }) }
+            : {})}
           onRemove={onRemoveAttachment}
           onRetry={onRetryAttachment}
         />
@@ -1983,6 +2010,18 @@ export function Composer({
         >
           {uploading ? <span className="spinner" /> : <PlusGlyph />}
         </button>
+
+        {client && sessionId && !readOnlyReason ? (
+          <button
+            aria-label={TEXT.composer.sketch}
+            className="composer-plus composer-sketch"
+            onClick={() => setSketch({})}
+            title={TEXT.composer.sketch}
+            type="button"
+          >
+            <PenGlyph />
+          </button>
+        ) : null}
 
         <span className="composer-menu-anchor is-context">
           <button
@@ -2182,5 +2221,27 @@ export function Composer({
         </div>
       ) : null}
     </div>
+    {/* In the body, not in the composer: a fixed dialog must not be clipped
+        or placed by the composer's own layout. */}
+    {sketch && client && sessionId ? createPortal(
+      <SketchPad
+        client={client}
+        {...(sketch.image ? { image: sketch.image } : {})}
+        models={models}
+        onClose={() => setSketch(undefined)}
+        onInsert={(inserted, drawing) => {
+          setText((draft) => appendToDraft(draft, inserted));
+          if (drawing) onUpload([drawing]);
+          if (!sketch.image) setSketchStrokes([]);
+          setSketch(undefined);
+          area.current?.focus();
+        }}
+        onStrokes={setSketchStrokes}
+        {...(selectedModelId ? { selectedModelId } : {})}
+        sessionId={sessionId}
+        strokes={sketchStrokes}
+      />,
+      document.body,
+    ) : null}
   </>;
 }

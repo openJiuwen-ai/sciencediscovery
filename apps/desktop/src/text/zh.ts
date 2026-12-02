@@ -715,6 +715,7 @@ export const ZH = {
     pillLocked: "这一轮跑完才能切换模型",
     stopHint: "关闭页面或刷新不会停止运行，必须在这里显式停止。",
     uploadFile: "上传文件",
+    sketch: "手写或草图",
     sessionSettings: "会话设置",
     /** 会话设置最上面的一项：进入程序演进。 */
     evolveExperiment: "程序演进实验",
@@ -984,6 +985,42 @@ export const ZH = {
     /** The line under the name once the upload landed. */
     detail: (type: string, size: string) => (type === "" ? size : `${type} ${size}`),
     tray: "已选择的附件",
+    /** An uploaded image card's action: read the handwriting or drawing in it. */
+    read: "识别",
+    readLabel: (name: string) => `识别 ${name} 中的手写或图`,
+  },
+
+  sketch: {
+    /** The composer's pen button. */
+    open: "手写或草图",
+    title: "手写或草图",
+    hint: "用手写笔、手指或鼠标书写。由能读图的模型识别，插入消息前你可以先核对文字。",
+    canvas: "绘图区",
+    undo: "撤销",
+    clear: "清除",
+    read: "识别",
+    reading: "正在识别…",
+    cancel: "取消",
+    model: "识别模型",
+    profile: "领域",
+    items: "同时列出命题、定义和问题",
+    empty: "请先书写或绘制。",
+    full: "画板已满：请先识别已有内容，或清除后再写。",
+    checking: "正在检查此处能否识别手写…",
+    noVisionModel: "没有已配置的模型能读取图像。请在“设置 → 模型”中添加一个支持图像输入的模型（例如其服务商标明支持图像输入的模型）。",
+    result: "识别结果",
+    kinds: { diagram: "图", expression: "公式", group: "多行" } as Record<string, string>,
+    shown: "模型看到的图像",
+    textLabel: "文字（LaTeX 写在 $ 之间），插入前可以修改。",
+    descriptionLabel: "描述",
+    itemsLabel: "条目",
+    notRead: (why: string) => `未能识别：${why}`,
+    readBy: (model: string) => `由 ${model} 识别`,
+    insert: "插入消息",
+    again: "重新识别",
+    back: "返回绘制",
+    /** The file name of a drawing kept with the message. */
+    fileName: (stamp: string) => `sketch-${stamp}.png`,
   },
 
   conversation: {

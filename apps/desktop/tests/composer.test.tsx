@@ -50,9 +50,11 @@ function render(
     modelName?: string;
     approvalMode?: "ask_for_dangerous" | "always_allow" | "auto";
     selectedModelId?: string | null;
+    sessionId?: string;
     unavailableModel?: boolean;
     readOnlyReason?: string;
     jwBlocked?: string;
+    withClient?: boolean;
   } = {},
 ): string {
   return renderToStaticMarkup(
@@ -62,6 +64,7 @@ function render(
       attachBlocked={options.blocked}
       attachLimit={options.limit}
       attachments={options.attachments ?? []}
+      client={options.withClient ? ({ request: async () => [] } as never) : undefined}
       landing={options.landing}
       models={[{ id: "m1", name: options.modelName ?? "测试模型" } as never]}
       onApprovalMode={() => {}}
@@ -81,6 +84,7 @@ function render(
       projects={(options.projects ?? []) as never}
       running={running}
       seededCommand={options.seededCommand}
+      sessionId={options.sessionId}
       surfaceKey={options.surfaceKey}
       selectedModelId={options.selectedModelId === null ? undefined : options.selectedModelId ?? "m1"}
       unavailableModel={options.unavailableModel}
@@ -1797,4 +1801,14 @@ test("a globally disabled reviewer shows a disabled switch and says why", () => 
     />,
   );
   assert.doesNotMatch(enabled, new RegExp(TEXT.reviewer.unavailable));
+});
+
+test("the pen opens the sketchpad in an open conversation, and is not offered without one", () => {
+  const pen = `aria-label="${TEXT.composer.sketch}"`;
+  assert.ok(render(false, { sessionId: "s1", withClient: true }).includes(pen));
+  assert.ok(!render(false, { withClient: true }).includes(pen), "the welcome page has no conversation to read into");
+  assert.ok(!render(false, { sessionId: "s1" }).includes(pen));
+  const attachment: Attachment = { file: new File(["x"], "board.png"), id: "a", name: "board.png", path: "board.png", size: 10, status: "uploaded" };
+  assert.ok(render(false, { attachments: [attachment], sessionId: "s1", withClient: true }).includes(TEXT.attachment.readLabel("board.png")));
+  assert.ok(!render(false, { attachments: [attachment] }).includes(TEXT.attachment.readLabel("board.png")));
 });

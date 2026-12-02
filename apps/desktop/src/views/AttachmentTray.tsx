@@ -33,6 +33,13 @@ interface Props {
   onRemove: (id: string) => void;
   /** Upload one failed card again. */
   onRetry: (id: string) => void;
+  /** Read the handwriting or drawing in an uploaded image; absent where reading is not offered. */
+  onRead?: (attachment: Attachment) => void;
+}
+
+/** An uploaded PNG or JPEG: what the handwriting reader takes. */
+export function readable(item: Attachment): boolean {
+  return item.status === "uploaded" && item.path !== undefined && /\.(png|jpe?g)$/i.test(item.path);
 }
 
 /** How long a press on the delete button has to last to mean the menu rather
@@ -65,7 +72,7 @@ function WarningMark() {
  * why the strip stays visible after an upload — it is what the turn will carry,
  * not a progress bar that can disappear.
  */
-export function AttachmentTray({ attachments, onClear, onRemove, onRetry }: Props) {
+export function AttachmentTray({ attachments, onClear, onRead, onRemove, onRetry }: Props) {
   /** The card whose menu is open, if any. */
   const [menu, setMenu] = useState<MenuState>();
   const timer = useRef<number | undefined>(undefined);
@@ -144,6 +151,16 @@ export function AttachmentTray({ attachments, onClear, onRemove, onRetry }: Prop
                     {item.status === "uploading"
                       ? TEXT.attachment.uploading
                       : TEXT.attachment.detail(attachmentType(item.name), formatFileSize(item.size))}
+                    {onRead && readable(item) ? (
+                      <button
+                        aria-label={TEXT.attachment.readLabel(item.name)}
+                        className="attach-retry"
+                        onClick={() => onRead(item)}
+                        type="button"
+                      >
+                        {TEXT.attachment.read}
+                      </button>
+                    ) : null}
                   </span>
                 )}
               </span>
