@@ -70,6 +70,7 @@ never be counted as mock evidence.
 | `workspace.spec.ts` | file picker upload, and the health-reported size ceiling |
 | `uploaded-artifacts.spec.ts` | an uploaded Artifact without a turn appears in 产物 and opens from its citation chip, in Chinese and English |
 | `session-environment.spec.ts` | a Session follows the global environment by default and pins an external environment from its settings |
+| `sketch-reading.spec.ts` | write on the composer's sketchpad, read it, correct and insert it; read an attached photo; no model that reads images, and reading not installed |
 
 `failure-cards.spec.ts` uses the same per-page API isolation and shares only the
 step reporter with `test/helpers/journey-report.ts`. It requires no API server,
