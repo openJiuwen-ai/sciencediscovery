@@ -1175,6 +1175,14 @@ test("a rebuilt service reconciles a finished stored child instead of relaunchin
   assert.ok(deliveries.includes(stale.engineRunId), "the finished stored child is published, not rerun");
   const reconciled = target.store.scienceFlowResearchOperations.get(stale.operationId)!;
   assert.notEqual(reconciled.state, "running");
+  // The launch count advances before the worker finishes writing its receipt
+  // and delivery evidence. Join that work before the fixture removes its root.
+  const settleDeadline = Date.now() + 5_000;
+  while (target.store.scienceFlowResearchOperations.get(started.operation.operationId)?.delivery.state === "pending"
+    && Date.now() < settleDeadline) {
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 10));
+  }
+  assert.equal(target.store.scienceFlowResearchOperations.get(started.operation.operationId)?.delivery.state, "failed");
 });
 
 

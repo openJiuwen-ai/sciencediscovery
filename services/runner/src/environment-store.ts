@@ -1635,6 +1635,9 @@ export class EnvironmentStore {
       await this.upgradeStarterPackages(language, true);
       this.starterUpgradeNotice = undefined;
     } catch (error) {
+      // A retained execution is a safety fence, not an optional package upgrade
+      // failure. Startup must keep this environment unavailable until recovery.
+      if (error instanceof Error && "code" in error && error.code === "ENVIRONMENT_EXECUTION_UNVERIFIED") throw error;
       // Recorded as a notice: the success paths that follow must not erase it,
       // and the setup getter appends it to the final message.
       const reason = error instanceof Error ? error.message : String(error);

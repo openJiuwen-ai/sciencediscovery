@@ -346,4 +346,3 @@ test("a rename is a tracked change and its two NUL fields are not confused", asy
   assert.equal(result.untrackedRunnable, false);
   assert.equal(result.dirty, true);
 });
-
