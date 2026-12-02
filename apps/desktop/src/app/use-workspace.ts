@@ -486,6 +486,8 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   const searchTicket = useRef(0);
   /** The query `searchAnswer` belongs to, so an append cannot mix two answers. */
   const searchAnswerQuery = useRef("");
+  /** The route's own cursor: offset + rows it returned, which a dedupe does not move. */
+  const searchCursor = useRef(0);
   const searchTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   /** A search hit for an artifact, waiting for the panel to list it. */
   const pendingArtifact = useRef<PendingArtifact | undefined>(undefined);
@@ -1078,6 +1080,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
           if (ticket !== searchTicket.current) return;
           setSearchResults(response);
           searchAnswerQuery.current = query.trim();
+          searchCursor.current = response.offset + response.results.length;
         })
         .catch((reason: unknown) => {
           if (ticket !== searchTicket.current) return;
@@ -1105,9 +1108,10 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     // Not a ticket bump: a pending search has to stay able to win.
     const ticket = searchTicket.current;
     setSearchMoreBusy(true);
-    void searchWorkbench(client, query, { offset: current.results.length })
+    void searchWorkbench(client, query, { offset: searchCursor.current })
       .then((response) => {
         if (ticket !== searchTicket.current) return;
+        searchCursor.current = response.offset + response.results.length;
         setSearchResults({
           ...response,
           results: mergeSearchHits(current.results, response.results),

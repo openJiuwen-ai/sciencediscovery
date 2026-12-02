@@ -238,9 +238,20 @@ test("under a kind filter the row says only that more exist", () => {
   assert.doesNotMatch(html, /已显示 1 条/);
 });
 
-test("a kind with no hit shows its empty state and no more row", () => {
+test("a kind with no hit on the loaded page keeps the way to the next one", () => {
+  // #1729's F9: while pages remain, "nothing matches" would be a claim about the
+  // whole query — this kind simply has no hit inside what was loaded.
   const list = [hit("project", "膜分离项目", "2026-01-01T00:00:00.000Z")];
   const html = render({ kind: "session", results: answer(list, { hasMore: true, total: 300 }) });
+  assert.match(html, /还有更多结果/);
+  assert.doesNotMatch(html, /没有匹配/);
+  assert.match(html, /search-panel-more/);
+  assert.match(html, /加载更多/);
+});
+
+test("a kind with no hit and nothing left does show the empty state", () => {
+  const list = [hit("project", "膜分离项目", "2026-01-01T00:00:00.000Z")];
+  const html = render({ kind: "session", results: answer(list) });
   assert.match(html, /没有匹配/);
   assert.doesNotMatch(html, /search-panel-more/);
 });
