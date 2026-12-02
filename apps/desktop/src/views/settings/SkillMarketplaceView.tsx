@@ -42,7 +42,9 @@ interface Props {
   installFailures: Readonly<Record<string, MarketplaceInstallFailure>>;
   /** Entries whose install is in flight. Other cards stay interactive. */
   installing: ReadonlySet<string>;
-  onInstall: (entry: SkillMarketplaceEntry) => void;
+  /** The second argument is the snapshot the card was rendered from: the
+   *  confirmation installs exactly the listing the reader saw. */
+  onInstall: (entry: SkillMarketplaceEntry, snapshotId: string) => void;
   onOpenDetail: (entry: SkillMarketplaceEntry) => void;
   onOpenInstalled: (skillId: string, name: string) => void;
   onRefresh: () => void;
@@ -203,7 +205,7 @@ export function SkillMarketplaceView({
         const skillId = state.skillId;
         return state.updateAvailable
           ? (
-            <button className="primary-button skill-marketplace-action" onClick={() => onInstall(entry)} type="button">
+            <button className="primary-button skill-marketplace-action" onClick={() => onInstall(entry, catalog.snapshotId)} type="button">
               {marketCopy.update}
             </button>
           )
@@ -219,7 +221,7 @@ export function SkillMarketplaceView({
       }
       case "not-installed":
         return (
-          <button className="primary-button skill-marketplace-action" onClick={() => onInstall(entry)} type="button">
+          <button className="primary-button skill-marketplace-action" onClick={() => onInstall(entry, catalog.snapshotId)} type="button">
             {marketCopy.install}
           </button>
         );
@@ -260,7 +262,7 @@ export function SkillMarketplaceView({
 
   const chooseRemedy = (entry: SkillMarketplaceEntry, failure: MarketplaceInstallFailure) => {
     switch (failure.remedy) {
-      case "retry": onInstall(entry); break;
+      case "retry": onInstall(entry, catalog.snapshotId); break;
       case "refresh": onRefresh(); break;
       case "installed": onOpenInstalled(failure.skillId ?? entry.name, failure.skillName ?? entry.name); break;
       case "none": break;

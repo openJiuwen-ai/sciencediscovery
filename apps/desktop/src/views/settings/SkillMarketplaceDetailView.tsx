@@ -28,14 +28,6 @@ import { LoadGate, Switch } from "./rows.js";
 import { markTone } from "./skill-tone.js";
 import { hubLabel, type MarketplaceInstallFailure } from "./skill-marketplace.js";
 
-/** The public hub. The client is not told the configured hub's URL, so the
- *  link a reader can copy is the product's public one. */
-const SKILL_HUB_PUBLIC_URL = "https://agentichub.sciencediscoveryai.com";
-
-function hubHref(assetId: string): string {
-  return `${SKILL_HUB_PUBLIC_URL}/skills/${assetId.split("/").map(encodeURIComponent).join("/")}`;
-}
-
 interface Props {
   assetId: string;
   client: ApiClient;
@@ -46,7 +38,7 @@ interface Props {
   installation?: SkillMarketplaceInstallation;
   installing: boolean;
   name: string;
-  onInstall: (entry: SkillMarketplaceEntry) => void;
+  onInstall: (entry: SkillMarketplaceEntry, snapshotId: string) => void;
   onOpenInstalled: (skillId: string, name: string) => void;
   onRefreshCatalog: () => void;
   onToggle: (skillId: string, next: boolean) => void;
@@ -92,7 +84,9 @@ export function SkillMarketplaceDetailView({
 }: Props) {
   const loaded = useLoaded(
     () => getSkillMarketplaceEntry(client, assetId, snapshotId),
-    { client, key: `skill-marketplace:${assetId}` },
+    // The snapshot is part of the identity: a refresh must re-read the
+    // instructions and digest the next install will name.
+    { client, key: `skill-marketplace:${assetId}:${snapshotId ?? "current"}` },
   );
 
   return (
@@ -125,7 +119,7 @@ export function SkillMarketplaceDetailView({
             <button
               className="secondary-button skill-marketplace-remedy"
               onClick={() => {
-                if (installFailure.remedy === "retry") onInstall(entry);
+                if (installFailure.remedy === "retry") onInstall(entry, snapshotId ?? "");
                 else if (installFailure.remedy === "refresh") onRefreshCatalog();
                 else if (installFailure.remedy === "installed") onOpenInstalled(
                   installFailure.skillId ?? entry.name,
@@ -154,13 +148,13 @@ export function SkillMarketplaceDetailView({
                     {TEXT.settings.skills.marketplace.installing}
                   </button>
                 ) : liveInstallation.kind === "not-installed" ? (
-                  <button className="primary-button skill-marketplace-action" onClick={() => onInstall(entry)} type="button">
+                  <button className="primary-button skill-marketplace-action" onClick={() => onInstall(entry, snapshotId ?? "")} type="button">
                     {TEXT.settings.skills.marketplace.install}
                   </button>
                 ) : liveInstallation.kind === "installed" ? (
                   <>
                     {liveInstallation.updateAvailable ? (
-                      <button className="primary-button skill-marketplace-action" onClick={() => onInstall(entry)} type="button">
+                      <button className="primary-button skill-marketplace-action" onClick={() => onInstall(entry, snapshotId ?? "")} type="button">
                         {TEXT.settings.skills.marketplace.update}
                       </button>
                     ) : null}
@@ -230,19 +224,13 @@ export function SkillMarketplaceDetailView({
 
             <section className="skill-detail-facts skill-marketplace-provenance">
               <h4>{copy.sourceSection}</h4>
+              {/* No hub page link: the client is not told which hub the API
+                  reads, and pointing at the public one would verify the wrong
+                  package on a mirror or internal deployment. */}
               <div className="skill-detail-meta-card">
-                <Fact label={copy.hub} value={hubHref(entry.assetId)} />
                 <Fact label={copy.version} value={entry.version} />
                 <Fact label={copy.sha256} value={entry.download.sha256} />
               </div>
-              <a
-                className="secondary-button skill-marketplace-hub-link"
-                href={hubHref(entry.assetId)}
-                rel="noopener noreferrer"
-                target="_blank"
-              >
-                {copy.viewInHub}
-              </a>
             </section>
           </div>
         );

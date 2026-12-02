@@ -167,6 +167,19 @@ async function pressInstall(view: ReactTestRenderer, name: string, asks: Confirm
   return asks.at(-1)!;
 }
 
+/** Press one install-like control in `scope` and return the confirmation it made. */
+async function pressAction(
+  scope: ReactTestRenderer | ReactTestInstance,
+  label: string,
+  asks: ConfirmRequest[],
+): Promise<ConfirmRequest> {
+  const before = asks.length;
+  await act(async () => { button(scope, label).props.onClick(); });
+  await settle();
+  assert.equal(asks.length, before + 1, `${label} did not ask for confirmation`);
+  return asks.at(-1)!;
+}
+
 const marketplacePage = (
   stub: StubClient,
   skills: SkillDescriptor[] = [],
@@ -318,6 +331,106 @@ test("install confirms, posts the listing, flips the card, enables the Skill and
     assert.deepEqual(JSON.parse(String(enable.init.body)), { enabled: true });
     assert.ok(JSON.stringify(view.toJSON()).includes(TEXT.settings.skills.marketplace.installedToast("alpha")),
       "no success toast");
+  } finally { await act(async () => { view.unmount(); }); }
+});
+
+test("an update of a clean install asks, posts no revision and leaves the switch alone", async () => {
+  const alpha = entry({
+    name: "alpha",
+    installation: installation({ kind: "installed", locallyModified: false, revision: 2, skillId: "alpha", updateAvailable: true }),
+  });
+  const stub = marketplacePage(new StubClient(), [installed({ name: "alpha", currentRevision: 2 })], [{ name: "alpha", skillId: "alpha", enabled: false, source: "sciencediscovery", description: "" }]);
+  stub.replyMarketplace(catalog([alpha]));
+  const asks: ConfirmRequest[] = [];
+  const view = await mount(<SkillsSettings client={stub.asClient()} onConfirm={(request) => asks.push(request)} />);
+  try {
+    await openMarketplace(view);
+    const ask = await pressAction(marketplaceCard(view, "alpha"), TEXT.settings.skills.marketplace.update, asks);
+    assert.equal(ask.title, TEXT.settings.skills.marketplace.confirmUpdateTitle("alpha"));
+    assert.equal(ask.body, TEXT.settings.skills.marketplace.confirmUpdateBody);
+
+    stub.replyMarketplace({ skill: skillDetail("alpha"), status: "updated" });
+    marketplacePage(stub, [installed({ name: "alpha", currentRevision: 3 })], [{ name: "alpha", skillId: "alpha", enabled: false, source: "sciencediscovery", description: "" }]);
+    await act(async () => { await ask.onAccept(); });
+    await settle(8);
+
+    const install = stub.calls.find((call) => call.path === "/api/skill-marketplace/install");
+    assert.ok(install, "the update route was not called");
+    // The server names the installed revision itself for an unedited Skill.
+    assert.deepEqual(JSON.parse(String(install.init.body)), { assetId: alpha.assetId, snapshotId: SNAPSHOT });
+    assert.ok(!stub.calls.some((call) => call.path.startsWith("/api/jiuwenswarm/skills-by-id/")),
+      "an update touched the enable switch");
+  } finally { await act(async () => { view.unmount(); }); }
+});
+
+test("an update of a locally edited install warns, names the revision and keeps the switch off", async () => {
+  const alpha = entry({
+    name: "alpha",
+    installation: installation({ kind: "installed", locallyModified: true, revision: 3, skillId: "alpha", updateAvailable: true }),
+  });
+  const stub = marketplacePage(new StubClient(), [installed({ name: "alpha", currentRevision: 3 })], [{ name: "alpha", skillId: "alpha", enabled: false, source: "sciencediscovery", description: "" }]);
+  stub.replyMarketplace(catalog([alpha]));
+  const asks: ConfirmRequest[] = [];
+  const view = await mount(<SkillsSettings client={stub.asClient()} onConfirm={(request) => asks.push(request)} />);
+  try {
+    await openMarketplace(view);
+    const ask = await pressAction(marketplaceCard(view, "alpha"), TEXT.settings.skills.marketplace.update, asks);
+    assert.match(ask.body, new RegExp(TEXT.settings.skills.marketplace.locallyModified));
+
+    stub.replyMarketplace({ skill: skillDetail("alpha"), status: "updated" });
+    marketplacePage(stub, [installed({ name: "alpha", currentRevision: 4 })], [{ name: "alpha", skillId: "alpha", enabled: false, source: "sciencediscovery", description: "" }]);
+    await act(async () => { await ask.onAccept(); });
+    await settle(8);
+
+    const install = stub.calls.find((call) => call.path === "/api/skill-marketplace/install");
+    assert.ok(install, "the update route was not called");
+    assert.deepEqual(JSON.parse(String(install.init.body)), {
+      assetId: alpha.assetId,
+      expectedRevision: 3,
+      snapshotId: SNAPSHOT,
+    });
+    // The reader had the Skill switched off; replacing its files must not switch it on.
+    assert.ok(!stub.calls.some((call) => call.path.startsWith("/api/jiuwenswarm/skills-by-id/")),
+      "an update touched the enable switch");
+  } finally { await act(async () => { view.unmount(); }); }
+});
+
+test("after content changed, 刷新 re-reads the listing, and the next install names that listing", async () => {
+  const SECOND = "c".repeat(64);
+  const alpha = entry({ name: "alpha" });
+  const updated = entry({ name: "alpha", download: { sha256: SECOND, size: 4_096 } });
+  const stub = marketplacePage(new StubClient());
+  stub.replyMarketplace(catalog([alpha]));
+  const asks: ConfirmRequest[] = [];
+  const view = await mount(<SkillsSettings client={stub.asClient()} onConfirm={(request) => asks.push(request)} />);
+  try {
+    await openMarketplace(view);
+    stub.replyMarketplace(entryDetail(alpha));
+    await act(async () => {
+      marketplaceCard(view, "alpha").findAllByProps({ className: "settings-card-main" })[0]!.props.onClick();
+    });
+    await settle();
+    const ask = await pressAction(view, TEXT.settings.skills.marketplace.install, asks);
+    stub.failMarketplace(new ApiRequestError("package changed", 409, "SKILL_HUB_CONTENT_CHANGED"));
+    await act(async () => { await ask.onAccept(); });
+    await settle();
+    assert.ok(JSON.stringify(view.toJSON()).includes("b".repeat(64)), "the digest the first listing named is gone");
+
+    // 刷新 brings a new snapshot and the document that belongs to it.
+    stub.replyMarketplace(catalog([updated], { snapshotId: SECOND }));
+    stub.replyMarketplace(entryDetail(updated));
+    await act(async () => { button(view, TEXT.settings.skills.marketplace.remedy.refresh).props.onClick(); });
+    await settle(8);
+    assert.ok(JSON.stringify(view.toJSON()).includes(SECOND), "the refreshed digest is not shown");
+    assert.ok(!JSON.stringify(view.toJSON()).includes("b".repeat(64)), "the old digest is still on screen");
+
+    const next = await pressAction(view, TEXT.settings.skills.marketplace.install, asks);
+    stub.replyMarketplace({ skill: skillDetail("alpha"), status: "imported" });
+    await act(async () => { await next.onAccept(); });
+    await settle(8);
+    const installs = stub.calls.filter((call) => call.path === "/api/skill-marketplace/install");
+    const body = JSON.parse(String(installs.at(-1)!.init.body));
+    assert.equal(body.snapshotId, SECOND, "the install named a listing the reader did not see");
   } finally { await act(async () => { view.unmount(); }); }
 });
 

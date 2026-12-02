@@ -637,6 +637,9 @@ export function SkillsSettings({ client, onConfirm }: Props) {
     try {
       const next = await getSkillMarketplaceCatalog(client, { refresh });
       setMarketplace(next);
+      // Failures named a listing that is no longer on screen; the cards (and
+      // the detail, which reloads on the new snapshot) now describe the new one.
+      setInstallFailures({});
       setHubAvailable(true);
     } catch (reason) {
       if (isSkillHubDisabled(reason)) setHubAvailable(false);
@@ -673,13 +676,19 @@ export function SkillsSettings({ client, onConfirm }: Props) {
   /**
    * Install or update one entry, after the confirmation the reader agreed to.
    *
-   * The install names the listing the page is showing, so a hub that changed
-   * meanwhile is refused rather than installed unseen. A new package is then
-   * switched on exactly as an upload is; an update never touches the switch.
+   * The install names the listing the reader was looking at when the action
+   * was offered, not the one in memory when the confirmation is accepted: a
+   * refresh between the two must not install a release nobody reviewed. A new
+   * package is then switched on exactly as an upload is; an update never
+   * touches the switch.
    */
-  const installEntry = async (entry: SkillMarketplaceEntry, update: boolean, replaceLocalChanges: boolean) => {
-    const catalog = marketplace;
-    if (catalog === undefined) return;
+  const installEntry = async (
+    entry: SkillMarketplaceEntry,
+    update: boolean,
+    replaceLocalChanges: boolean,
+    snapshotId: string,
+  ) => {
+    if (snapshotId === "") return;
     setInstallFailures((current) => {
       const next = { ...current };
       delete next[entry.assetId];
@@ -689,7 +698,7 @@ export function SkillsSettings({ client, onConfirm }: Props) {
     try {
       const result = await installSkillMarketplaceEntry(client, {
         assetId: entry.assetId,
-        snapshotId: catalog.snapshotId,
+        snapshotId,
         ...(update && replaceLocalChanges && entry.installation.kind === "installed"
           ? { expectedRevision: entry.installation.revision }
           : {}),
@@ -736,8 +745,10 @@ export function SkillsSettings({ client, onConfirm }: Props) {
     }
   };
 
-  /** Ask before writing; a locally edited install says what the update costs. */
-  const requestInstall = (entry: SkillMarketplaceEntry) => {
+  /** Ask before writing; a locally edited install says what the update costs.
+   *  The snapshot travels with the confirmation, so what is installed is the
+   *  listing whose digest the reader saw. */
+  const requestInstall = (entry: SkillMarketplaceEntry, snapshotId: string) => {
     const installation = entry.installation;
     const update = installation.kind === "installed" && installation.updateAvailable;
     const replaceLocalChanges = update && installation.kind === "installed" && installation.locallyModified;
@@ -748,7 +759,7 @@ export function SkillsSettings({ client, onConfirm }: Props) {
       accept: update ? copy.update : copy.install,
       body: replaceLocalChanges ? `${body} ${copy.locallyModified}` : body,
       eyebrow: copy.title,
-      onAccept: () => installEntry(entry, update, replaceLocalChanges),
+      onAccept: () => installEntry(entry, update, replaceLocalChanges, snapshotId),
       title: update ? copy.confirmUpdateTitle(entry.name) : copy.confirmInstallTitle(entry.name),
     });
   };
