@@ -307,7 +307,10 @@ import {
 } from "@sciencediscovery/specialist";
 import { SkillLibraryCatalog, SkillLibraryCatalogError } from "../skill-library-catalog.js";
 import { ModelCatalogStore } from "../model-catalog.js";
+import { SkillHubClient } from "../skill-marketplace/hub-client.js";
+import { SkillMarketplace, SkillMarketplaceError, skillMarketplaceErrorStatus } from "../skill-marketplace/service.js";
 import { handleSkillLibraryRequest, skillLibraryErrorStatus } from "./skill-libraries.js";
+import { handleSkillMarketplaceRequest } from "./skill-marketplace.js";
 import {
   createEvidenceReferenceTracer,
   isReviewerReportCandidate,
@@ -699,6 +702,16 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
   /** How much room a package operation has. The test seam lets a case report a
    *  short volume without filling one; production measures `dataDir`'s. */
   const skillLibraryCatalog = new SkillLibraryCatalog(config.dataDir);
+  /** The Skill marketplace reads the hub and keeps the last good catalog under
+   *  the data directory. Its proxy policy is read per request, like every other
+   *  outbound caller's, so a setting changed in between applies to the next one. */
+  const skillHubBaseUrl = config.skillHubBaseUrl ?? "";
+  const skillMarketplace = new SkillMarketplace({
+    baseUrl: skillHubBaseUrl,
+    cachePath: resolve(config.dataDir, "skill-marketplace", "catalog.json"),
+    client: new SkillHubClient({ baseUrl: skillHubBaseUrl, resolveProxy: () => store.resolveProxy() }),
+    installedSkills: () => skillCatalog.list(),
+  });
   const modelConnectivityTests = new ModelConnectivityTestCoordinator();
   /** Availability plus the isolation a run would actually get.
    *
@@ -2739,6 +2752,9 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       }
       if (url.pathname.startsWith("/api/skill-libraries") || url.pathname.startsWith("/api/skill-library-proposals")) {
         if (await handleSkillLibraryRequest({ catalog: skillLibraryCatalog, request, response, url })) return;
+      }
+      if (url.pathname.startsWith("/api/skill-marketplace/")) {
+        if (await handleSkillMarketplaceRequest({ marketplace: skillMarketplace, request, response, url })) return;
       }
       if (request.method === "GET" && url.pathname === "/api/skill-review-drafts") {
         sendJson(response, 200, skillCatalog.listReviewDrafts());
@@ -5297,6 +5313,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       const code = (error as NodeJS.ErrnoException).code;
       const message = error instanceof Error ? error.message : "Request failed";
       const skillLibraryStatus = skillLibraryErrorStatus(error);
+      const skillMarketplaceFailure = error instanceof SkillMarketplaceError ? error : undefined;
       // A `.sdresearch` upload the parser refused is the caller's file: the
       // status and the sentence the dialog shows follow that file, not the
       // generic 500 an unclassified fault gets (#1540).
@@ -5349,6 +5366,9 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       else if (code === "CONFLICT") sendError(response, 409, message);
       else if (code === "UNSUPPORTED_MEDIA_TYPE") sendError(response, 415, message);
       else if (code === "SKILL_NOT_FOUND") sendError(response, 404, message);
+      // The marketplace's own refusals carry their status and their code: the
+      // client shows a different remedy for each one.
+      else if (skillMarketplaceFailure) sendError(response, skillMarketplaceErrorStatus(skillMarketplaceFailure)!, message, skillMarketplaceFailure.code);
       else if (code === "SKILL_CONFLICT" || code === "SKILL_READ_ONLY") sendError(response, 409, message);
       // A package that is not the hub release it claims means the hub changed
       // what it serves under the same listing. The reader's remedy is to

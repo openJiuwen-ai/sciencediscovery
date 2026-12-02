@@ -131,6 +131,13 @@ const FRONTMATTER_KEYS = new Set([
   "name",
 ]);
 const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+/** Whether `name` can be a Skill id: 1-64 lowercase letters, digits or single
+ *  hyphens. This is the rule `validateSkillPackage` holds a package's name to,
+ *  offered on its own so a reader can tell a name that could never be
+ *  installed from one that is merely not installed yet. */
+export function isUsableSkillName(name: string): boolean {
+  return name.length > 0 && name.length <= 64 && SKILL_NAME.test(name);
+}
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
 const execFileAsync = promisify(execFile);
 /** How many packages one inspection response carries. A repository can hold
