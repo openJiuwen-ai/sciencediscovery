@@ -2425,3 +2425,115 @@ a.secondary-button {
 .skill-subpage-notices { display: grid; gap: 6px; margin: 0 0 12px; }
 
 .settings-catalog-actions .pill-button { border-radius: var(--radius-m); }
+/* ── 技能广场: the hub's catalog as a page of 技能 ──────────────────────────
+   The cards are the installed list's, so the page keeps one visual system. The
+   toolbar is its own row because it carries five filters and a refresh where
+   the installed list carries a search and one add menu. */
+.settings-group-detail.is-skill-marketplace {
+  padding: 32px max(36px, calc((100% - 1400px) / 2)) 48px;
+  container: settings-catalog / inline-size;
+}
+.skill-marketplace-head { margin-bottom: 24px; }
+.skill-marketplace-entry-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.skill-marketplace-entry {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.skill-marketplace-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 16px;
+}
+.skill-marketplace-filters {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.skill-marketplace-filters .settings-catalog-search {
+  flex: 1 1 180px;
+  min-width: 140px;
+  max-width: 320px;
+}
+.skill-marketplace-filters .scale-select { height: 32px; }
+.skill-marketplace-toolbar-end {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 12px;
+  margin-left: auto;
+}
+.skill-marketplace-count {
+  color: #595959;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.skill-marketplace-card-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+/* A hub name can be longer than a card: wrapping it is better than hiding the
+   part that tells two similarly named skills apart. */
+.settings-list.skill-marketplace-grid .settings-card-main strong {
+  overflow: visible;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+  white-space: normal;
+}
+.skill-marketplace-action {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.skill-marketplace-failure {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.skill-marketplace-failure .row-note { margin: 0; }
+.skill-marketplace-remedy { height: 28px; }
+.skill-marketplace-more {
+  display: flex;
+  justify-content: center;
+  margin-top: 16px;
+}
+.skill-marketplace-empty { display: grid; justify-items: start; gap: 8px; }
+.skill-marketplace-detail-description {
+  margin: 0;
+  color: #595959;
+  font-size: 14px;
+  line-height: 22px;
+}
+.skill-marketplace-meta { margin-top: 24px; }
+/* The detail header carries a switch and two actions; on a narrow window
+   they move under the identity instead of squeezing the name. */
+.skill-marketplace-detail .skill-detail-page-head { flex-wrap: wrap; }
+.skill-marketplace-detail .skill-detail-page-actions { flex-wrap: wrap; }
+.skill-marketplace-doc { max-width: 820px; }
+.skill-marketplace-provenance .skill-detail-meta-card { max-width: 820px; }
+.skill-marketplace-provenance .skill-detail-row > strong { overflow-wrap: anywhere; }
+.skill-marketplace-hub-link {
+  display: inline-flex;
+  align-items: center;
+  height: 32px;
+  margin-top: 16px;
+  text-decoration: none;
+}
+@container settings-catalog (max-width: 900px) {
+  .skill-marketplace-toolbar-end {
+    width: 100%;
+    justify-content: space-between;
+    margin-left: 0;
+  }
+}

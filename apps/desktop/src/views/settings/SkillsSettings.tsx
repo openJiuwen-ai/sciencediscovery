@@ -20,6 +20,8 @@ import {
   exportSkillPackage,
   getJiuwenSwarmSkills,
   getSkillDeletionImpact,
+  getSkillMarketplaceCatalog,
+  installSkillMarketplaceEntry,
   listSkills,
   setJiuwenSwarmSkillEnabled,
   setJiuwenSwarmSkillEnabledById,
@@ -32,6 +34,9 @@ import type {
   JiuwenSwarmSkillSwitchTarget,
   SkillDescriptor,
   SkillDetail,
+  SkillMarketplaceCatalog,
+  SkillMarketplaceEntry,
+  SkillMarketplaceInstallation,
   StartGitSkillImportJobRequest,
 } from "../../api/types.js";
 import type { ConfirmRequest } from "../../app/use-workspace.js";
@@ -56,7 +61,15 @@ import { SkillDetailView } from "./SkillDetailView.js";
 import { SkillFileEditorView } from "./SkillFileEditorView.js";
 import { SkillForm } from "./SkillForm.js";
 import { SkillGitImportView } from "./SkillGitImportView.js";
+import { SkillMarketplaceDetailView } from "./SkillMarketplaceDetailView.js";
+import { SkillMarketplaceView } from "./SkillMarketplaceView.js";
 import { SkillRowMenu, type SkillRowAction } from "./SkillRowMenu.js";
+import {
+  isSkillHubDisabled,
+  marketplaceRemedy,
+  withInstallation,
+  type MarketplaceInstallFailure,
+} from "./skill-marketplace.js";
 import { markTone } from "./skill-tone.js";
 import { SkillUploadView } from "./SkillUploadView.js";
 import { BulkToggles, CatalogSearch, LoadGate, Switch } from "./rows.js";
@@ -80,7 +93,9 @@ type SkillView =
   | { kind: "list" }
   | { kind: "create" }
   | { description: string; id: string; kind: "detail"; name: string; tab?: "basic" | "files" }
-  | { id: string; kind: "edit"; name: string };
+  | { id: string; kind: "edit"; name: string }
+  | { kind: "marketplace" }
+  | { assetId: string; kind: "marketplace-detail"; name: string };
 
 /** The two ways in that stay on the list: both are dialogs over it, as the
  *  handoff draws them, so the page behind them keeps its scroll and its rows. */
@@ -231,6 +246,13 @@ function subviewCopy(view: Exclude<SkillView, { kind: "list" }>): { description:
         description: TEXT.settings.skills.editor.hint,
         title: TEXT.settings.skills.editor.title(view.name),
       };
+    case "marketplace":
+      return {
+        description: TEXT.settings.skills.marketplace.subtitle,
+        title: TEXT.settings.skills.marketplace.title,
+      };
+    case "marketplace-detail":
+      return { description: "", title: view.name };
   }
 }
 
@@ -276,6 +298,50 @@ export function SkillsSettings({ client, onConfirm }: Props) {
   /** The last Git import request, so a failed result can be retried in place. */
   const [lastGitRequest, setLastGitRequest] = useState<StartGitSkillImportJobRequest>();
   const handledImportJob = useRef<string | undefined>(undefined);
+
+  /** 技能广场's entry point exists only when a hub is configured. The probe is
+   *  one read per client: the server caches the hub's catalog, and a deployment
+   *  without a hub answers 404 for good. */
+  const [hubAvailable, setHubAvailable] = useState(false);
+  const [marketplace, setMarketplace] = useState<SkillMarketplaceCatalog>();
+  const [marketplaceError, setMarketplaceError] = useState<string>();
+  const [marketplaceLoading, setMarketplaceLoading] = useState(false);
+  const [marketplaceRefreshing, setMarketplaceRefreshing] = useState(false);
+  const [installing, setInstalling] = useState<ReadonlySet<string>>(() => new Set());
+  const [installFailures, setInstallFailures] = useState<Record<string, MarketplaceInstallFailure>>({});
+  const [marketplaceToast, setMarketplaceToast] = useState<{ detail?: string; id: number; kind: "error" | "success"; message: string }>();
+  const probedClient = useRef<ApiClient | undefined>(undefined);
+
+  useEffect(() => {
+    if (probedClient.current === client) return;
+    probedClient.current = client;
+    let cancelled = false;
+    setMarketplace(undefined);
+    setMarketplaceError(undefined);
+    getSkillMarketplaceCatalog(client).then(
+      (catalog) => {
+        if (cancelled) return;
+        setHubAvailable(true);
+        setMarketplace(catalog);
+      },
+      (reason: unknown) => {
+        if (cancelled) return;
+        // 404 `SKILL_HUB_DISABLED` is the one answer that means there is no
+        // marketplace here; every other failure leaves the page reachable so
+        // it can report the problem itself.
+        setHubAvailable(!isSkillHubDisabled(reason));
+      },
+    );
+    return () => { cancelled = true; };
+  }, [client]);
+
+  // A passing install is news about a card that just changed, so it leaves by
+  // itself; a failed one stays under its card until the next attempt.
+  useEffect(() => {
+    if (!marketplaceToast) return;
+    const timer = setTimeout(() => setMarketplaceToast(undefined), 4_000);
+    return () => clearTimeout(timer);
+  }, [marketplaceToast]);
 
   // An export's outcome is a passing confirmation, not a property of the row:
   // it says what just happened, then leaves. A failure stays long enough to be
@@ -556,6 +622,188 @@ export function SkillsSettings({ client, onConfirm }: Props) {
     await afterInstall(skill);
   };
 
+  /**
+   * Read the hub's catalog again.
+   *
+   * `refresh` makes the server wait for the hub instead of answering from its
+   * ten-minute cache. With a catalog on screen the cards stay where they are;
+   * the page says it is refreshing above them.
+   */
+  const loadMarketplace = async (refresh: boolean) => {
+    setMarketplaceError(undefined);
+    if (marketplace === undefined) setMarketplaceLoading(true);
+    else setMarketplaceRefreshing(true);
+    try {
+      const next = await getSkillMarketplaceCatalog(client, { refresh });
+      setMarketplace(next);
+      setHubAvailable(true);
+    } catch (reason) {
+      if (isSkillHubDisabled(reason)) setHubAvailable(false);
+      setMarketplaceError(reason instanceof Error ? reason.message : TEXT.settings.skills.marketplace.installFailed);
+    } finally {
+      setMarketplaceLoading(false);
+      setMarketplaceRefreshing(false);
+    }
+  };
+
+  const openMarketplace = () => {
+    goTo({ kind: "marketplace" });
+    if (marketplace === undefined && !marketplaceLoading) void loadMarketplace(false);
+  };
+
+  const openInstalledSkill = (skillId: string, name: string) => {
+    const descriptor = loaded.value?.skills.find((skill) => skill.id === skillId);
+    goTo({
+      description: descriptor?.description ?? "",
+      id: skillId,
+      kind: "detail",
+      name: descriptor?.name ?? name,
+    });
+  };
+
+  /** The card's 已安装 / detail's 卸载 both refer to the installed package by
+   *  its catalog id; a conflict names the package that owns the name. */
+  const conflictSkill = (entry: SkillMarketplaceEntry): { skillId?: string; skillName?: string } => (
+    entry.installation.kind === "name-taken"
+      ? { skillId: entry.installation.skillId, skillName: entry.name }
+      : {}
+  );
+
+  /**
+   * Install or update one entry, after the confirmation the reader agreed to.
+   *
+   * The install names the listing the page is showing, so a hub that changed
+   * meanwhile is refused rather than installed unseen. A new package is then
+   * switched on exactly as an upload is; an update never touches the switch.
+   */
+  const installEntry = async (entry: SkillMarketplaceEntry, update: boolean, replaceLocalChanges: boolean) => {
+    const catalog = marketplace;
+    if (catalog === undefined) return;
+    setInstallFailures((current) => {
+      const next = { ...current };
+      delete next[entry.assetId];
+      return next;
+    });
+    setInstalling((current) => new Set(current).add(entry.assetId));
+    try {
+      const result = await installSkillMarketplaceEntry(client, {
+        assetId: entry.assetId,
+        snapshotId: catalog.snapshotId,
+        ...(update && replaceLocalChanges && entry.installation.kind === "installed"
+          ? { expectedRevision: entry.installation.revision }
+          : {}),
+      });
+      const installed: SkillMarketplaceInstallation = {
+        kind: "installed",
+        locallyModified: false,
+        revision: result.skill.currentRevision,
+        skillId: result.skill.id,
+        updateAvailable: false,
+      };
+      setMarketplace((current) => current === undefined
+        ? current
+        : withInstallation(current, entry.assetId, installed));
+      const problem = await afterInstall(result.skill);
+      setMarketplaceToast(problem === undefined
+        ? {
+          id: Date.now(),
+          kind: "success",
+          message: TEXT.settings.skills.marketplace.installedToast(entry.name),
+        }
+        : {
+          detail: problem,
+          id: Date.now(),
+          kind: "error",
+          message: TEXT.settings.skills.toastUploadNotEnabled(entry.name),
+        });
+    } catch (reason) {
+      const remedy = marketplaceRemedy(reason);
+      setInstallFailures((current) => ({
+        ...current,
+        [entry.assetId]: {
+          message: reason instanceof Error ? reason.message : TEXT.settings.skills.marketplace.installFailed,
+          remedy,
+          ...(remedy === "installed" ? conflictSkill(entry) : {}),
+        },
+      }));
+    } finally {
+      setInstalling((current) => {
+        const next = new Set(current);
+        next.delete(entry.assetId);
+        return next;
+      });
+    }
+  };
+
+  /** Ask before writing; a locally edited install says what the update costs. */
+  const requestInstall = (entry: SkillMarketplaceEntry) => {
+    const installation = entry.installation;
+    const update = installation.kind === "installed" && installation.updateAvailable;
+    const replaceLocalChanges = update && installation.kind === "installed" && installation.locallyModified;
+    if (!onConfirm) return;
+    const copy = TEXT.settings.skills.marketplace;
+    const body = update ? copy.confirmUpdateBody : copy.confirmInstallBody;
+    onConfirm({
+      accept: update ? copy.update : copy.install,
+      body: replaceLocalChanges ? `${body} ${copy.locallyModified}` : body,
+      eyebrow: copy.title,
+      onAccept: () => installEntry(entry, update, replaceLocalChanges),
+      title: update ? copy.confirmUpdateTitle(entry.name) : copy.confirmInstallTitle(entry.name),
+    });
+  };
+
+  /**
+   * Remove a Skill installed from the hub.
+   *
+   * The reference check comes first, as it does in the installed list: a
+   * package named by a Project or Session selection is not deleted behind that
+   * document's back. A successful delete returns to the marketplace list,
+   * where the card now reads as not installed.
+   */
+  const uninstallEntry = async (entry: SkillMarketplaceEntry, skillId: string) => {
+    setBusy(true);
+    setFailure(undefined);
+    setNotice(undefined);
+    try {
+      const impact = await getSkillDeletionImpact(client, skillId);
+      if (impact.references.length > 0) {
+        setFailure(TEXT.settings.skills.marketplace.detail.uninstallReferenced(entry.name, impact.references.length));
+        return;
+      }
+      if (!onConfirm) return;
+      onConfirm({
+        accept: TEXT.settings.skills.marketplace.detail.uninstall,
+        body: TEXT.settings.skills.marketplace.detail.uninstallBody(entry.name),
+        eyebrow: TEXT.settings.skills.heading,
+        onAccept: async () => {
+          setBusy(true);
+          try {
+            await deleteSkill(client, skillId);
+            setMarketplace((current) => current === undefined
+              ? current
+              : withInstallation(current, entry.assetId, { kind: "not-installed" }));
+            goTo({ kind: "marketplace" });
+            setNotice(TEXT.settings.skills.rowMenu.deleted(entry.name));
+          } catch (reason) {
+            setFailure(reason instanceof Error
+              ? reason.message
+              : TEXT.settings.skills.marketplace.detail.uninstallFailed);
+          } finally {
+            setBusy(false);
+            loaded.reload();
+          }
+        },
+        title: TEXT.settings.skills.marketplace.detail.uninstallTitle(entry.name),
+      });
+    } catch (reason) {
+      setFailure(reason instanceof Error
+        ? reason.message
+        : TEXT.settings.skills.marketplace.detail.uninstallFailed);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   // A passing upload is news about a dialog that just closed, so it leaves by
   // itself; a failed Git import stays until it is dismissed or retried. An
   // upload that arrived but stayed switched off is a failure, too.
@@ -566,6 +814,16 @@ export function SkillsSettings({ client, onConfirm }: Props) {
   }, [uploadToast]);
 
   const toasts: SkillToastItem[] = [];
+  if (marketplaceToast) {
+    const toast = marketplaceToast;
+    toasts.push({
+      id: `marketplace-${toast.id}`,
+      kind: toast.kind,
+      message: toast.message,
+      ...(toast.detail === undefined ? {} : { detail: toast.detail }),
+      onClose: () => setMarketplaceToast(undefined),
+    });
+  }
   if (uploadToast) {
     toasts.push({
       id: `upload-${uploadToast.id}`,
@@ -648,6 +906,13 @@ export function SkillsSettings({ client, onConfirm }: Props) {
 
   const copy = view.kind === "list" ? undefined : subviewCopy(view);
   const back = () => goTo({ kind: "list" });
+  const marketplaceEntry = view.kind === "marketplace-detail"
+    ? marketplace?.entries.find((entry) => entry.assetId === view.assetId)
+    : undefined;
+  const marketplaceSkillId = marketplaceEntry?.installation.kind === "installed"
+    || marketplaceEntry?.installation.kind === "name-taken"
+    ? marketplaceEntry.installation.skillId
+    : undefined;
 
   // The list's title is one block: the filters and the add control sit on the
   // tab row below it, where the handoff puts them.
@@ -658,10 +923,10 @@ export function SkillsSettings({ client, onConfirm }: Props) {
         <p>{TEXT.settings.skills.listDescription}</p>
       </div>
     </header>
-  ) : view.kind === "detail" || view.kind === "edit" ? null : (() => {
+  ) : view.kind === "detail" || view.kind === "edit" || view.kind === "marketplace-detail" ? null : (() => {
     const pageCopy = subviewCopy(view);
     return (
-      <header className="settings-detail-header skill-subview-head">
+      <header className={`settings-detail-header skill-subview-head${view.kind === "marketplace" ? " skill-marketplace-head" : ""}`}>
         <div className="skill-subview-copy">
           <h3>{pageCopy.title}</h3>
           <p>{pageCopy.description}</p>
@@ -676,31 +941,49 @@ export function SkillsSettings({ client, onConfirm }: Props) {
   // and description start where 文件 does.
   // A package's own page draws its own 返回 link at the top of its column,
   // as the handoff does; the other sub-pages keep the trail bar.
-  const trail = copy === undefined || view.kind === "detail" || view.kind === "edit" ? null : (
-    <div className="skill-pane-bar">
-      <button
-        aria-label={TEXT.settings.skills.backToList}
-        className="skill-pane-back"
-        onClick={back}
-        type="button"
-      >
-        <svg fill="none" height="15" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.9" viewBox="0 0 24 24" width="15">
-          <path d="M15 5l-7 7 7 7" />
-        </svg>
-      </button>
-      <span aria-hidden="true" className="skill-pane-divider" />
-      <nav aria-label={TEXT.settings.system.groups.skills.label} className="skill-breadcrumb">
-        <button onClick={back} type="button">{TEXT.settings.system.groups.skills.label}</button>
-        <span aria-hidden="true">›</span>
-        <span className="skill-breadcrumb-current">{copy.title}</span>
-      </nav>
-    </div>
-  );
+  const trail = copy === undefined || view.kind === "detail" || view.kind === "edit" ? null : (() => {
+    // 技能广场's detail page is a trail below the marketplace, not the list:
+    // 返回 goes one level up, to the cards the reader came from.
+    const inMarketplaceDetail = view.kind === "marketplace-detail";
+    const leave = () => (inMarketplaceDetail ? goTo({ kind: "marketplace" }) : back());
+    return (
+      <div className="skill-pane-bar">
+        <button
+          aria-label={inMarketplaceDetail
+            ? TEXT.settings.skills.marketplace.backToMarketplace
+            : TEXT.settings.skills.backToList}
+          className="skill-pane-back"
+          onClick={leave}
+          type="button"
+        >
+          <svg fill="none" height="15" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.9" viewBox="0 0 24 24" width="15">
+            <path d="M15 5l-7 7 7 7" />
+          </svg>
+        </button>
+        <span aria-hidden="true" className="skill-pane-divider" />
+        <nav aria-label={TEXT.settings.system.groups.skills.label} className="skill-breadcrumb">
+          <button onClick={back} type="button">{TEXT.settings.system.groups.skills.label}</button>
+          <span aria-hidden="true">›</span>
+          {inMarketplaceDetail ? (
+            <>
+              <button onClick={() => goTo({ kind: "marketplace" })} type="button">
+                {TEXT.settings.skills.marketplace.title}
+              </button>
+              <span aria-hidden="true">›</span>
+              <span className="skill-breadcrumb-current">{view.name}</span>
+            </>
+          ) : (
+            <span className="skill-breadcrumb-current">{copy.title}</span>
+          )}
+        </nav>
+      </div>
+    );
+  })();
 
   return (
     <div className="skill-pane">
       {trail}
-      <div className={`settings-group-detail${view.kind === "list" ? " is-skill-list" : ""}${view.kind === "detail" ? " is-skill-detail" : ""}${view.kind === "edit" ? " is-skill-file-editor" : ""}`}>
+      <div className={`settings-group-detail${view.kind === "list" ? " is-skill-list" : ""}${view.kind === "detail" ? " is-skill-detail" : ""}${view.kind === "edit" ? " is-skill-file-editor" : ""}${view.kind === "marketplace" || view.kind === "marketplace-detail" ? " is-skill-marketplace" : ""}`}>
       {header}
       {view.kind !== "list" && (failure !== undefined || notice !== undefined || exportStatus !== undefined) ? (
         <div className="skill-subpage-notices">
@@ -761,12 +1044,19 @@ export function SkillsSettings({ client, onConfirm }: Props) {
                 />
                 : null}
               <CatalogSearch label={TEXT.settings.skills.search} placeholder={TEXT.settings.skills.searchPlaceholder} value={query} onChange={setQuery} />
-              <SkillAddMenu
-                onChoose={(choice) => {
-                  if (choice === "create") goTo({ kind: "create" });
-                  else setDialog(choice);
-                }}
-              />
+              <div className="skill-marketplace-entry-group">
+                {hubAvailable ? (
+                  <button className="primary-button skill-marketplace-entry" onClick={openMarketplace} type="button">
+                    {TEXT.settings.skills.marketplace.entry}
+                  </button>
+                ) : null}
+                <SkillAddMenu
+                  onChoose={(choice) => {
+                    if (choice === "create") goTo({ kind: "create" });
+                    else setDialog(choice);
+                  }}
+                />
+              </div>
             </div>
           </div>
         );
@@ -787,7 +1077,9 @@ export function SkillsSettings({ client, onConfirm }: Props) {
             const tagFor = (skill: SkillDescriptor | JiuwenSwarmSkill) =>
               rowScope(skill) === "official"
                 ? TEXT.settings.skills.cardTag.builtIn
-                : TEXT.settings.skills.cardTag.external;
+                : "skillHub" in skill && skill.skillHub !== undefined
+                  ? TEXT.settings.skills.cardTag.marketplace
+                  : TEXT.settings.skills.cardTag.external;
             const markFor = (skill: { name: string }) => (
               <span
                 aria-hidden="true"
@@ -909,13 +1201,58 @@ export function SkillsSettings({ client, onConfirm }: Props) {
                       ))}
                     </div>
                   ) : (
-                    <p className="settings-empty">{emptyMessage}</p>
+                    <div className="skill-marketplace-empty">
+                      <p className="settings-empty">{emptyMessage}</p>
+                      {scope === "mine" && hubAvailable ? (
+                        <button className="secondary-button skill-marketplace-empty-cta" onClick={openMarketplace} type="button">
+                          {TEXT.settings.skills.marketplace.emptyCta}
+                        </button>
+                      ) : null}
+                    </div>
                   )}
                 </div>
               </>
             );
           }}
         </LoadGate>
+      ) : null}
+
+      {view.kind === "marketplace" ? (
+        <SkillMarketplaceView
+          catalog={marketplace}
+          error={marketplaceError}
+          installFailures={installFailures}
+          installing={installing}
+          loading={marketplaceLoading}
+          onInstall={requestInstall}
+          onOpenDetail={(entry) => goTo({ assetId: entry.assetId, kind: "marketplace-detail", name: entry.name })}
+          onOpenInstalled={openInstalledSkill}
+          onRefresh={() => void loadMarketplace(true)}
+          refreshing={marketplaceRefreshing}
+        />
+      ) : null}
+
+      {view.kind === "marketplace-detail" ? (
+        <SkillMarketplaceDetailView
+          assetId={view.assetId}
+          client={client}
+          enabled={marketplaceSkillId === undefined ? false : loaded.value?.enabled.includes(marketplaceSkillId) ?? false}
+          installFailure={installFailures[view.assetId]}
+          installation={marketplaceEntry?.installation}
+          installing={installing.has(view.assetId)}
+          name={view.name}
+          onInstall={requestInstall}
+          onOpenInstalled={openInstalledSkill}
+          onRefreshCatalog={() => void loadMarketplace(true)}
+          onToggle={(skillId, next) => {
+            const descriptor = loaded.value?.skills.find((skill) => skill.id === skillId);
+            if (descriptor !== undefined) void toggle(catalogKey(skillId), descriptor, next);
+          }}
+          onUninstall={(entry, skillId) => void uninstallEntry(entry, skillId)}
+          pending={busy || bulkPending}
+          snapshotId={marketplace?.snapshotId}
+          switchesAvailable={loaded.value?.switchesAvailable ?? false}
+        />
       ) : null}
 
       {view.kind === "create" ? (
