@@ -22,6 +22,8 @@ import assert from "node:assert/strict";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
+import { act, create } from "./support/dom-renderer.js";
+
 import type { ConfirmRequest, Toast } from "../src/app/use-workspace.js";
 import { TEXT } from "../src/text.js";
 import { ConfirmDialog } from "../src/views/ConfirmDialog.js";
@@ -174,5 +176,49 @@ describe("confirm dialog eyebrow", () => {
 
   it("still shows the default chip when a dialog passes none", () => {
     assert.match(markup({ accept: TEXT.menu.confirm, eyebrow: undefined }), /modal-eyebrow/u);
+  });
+});
+
+describe("the typed-name gate in front of a Project", () => {
+  const guarded: ConfirmRequest = {
+    accept: TEXT.menu.delete,
+    body: TEXT.errors.deleteProjectWarning("膜分离项目"),
+    onAccept: noop,
+    requireTypedName: "膜分离项目",
+    title: "膜分离项目",
+  };
+
+  it("stays disabled until the name is typed exactly", async (t) => {
+    // The dialog registers its Escape handler on `document`; this file renders
+    // to a string elsewhere, so give the hook the object it expects.
+    const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
+    Object.defineProperty(globalThis, "document", { configurable: true, writable: true, value: new EventTarget() });
+    t.after(() => {
+      if (previous) Object.defineProperty(globalThis, "document", previous);
+      else Reflect.deleteProperty(globalThis, "document");
+    });
+    let view: any;
+    await act(async () => { view = create(<ConfirmDialog onDismiss={noop} request={guarded} />); });
+    try {
+      const acceptButton = () => view.root.find((node: any) => node.type === "button" && node.props.className === "primary-button");
+      const field = () => view.root.find((node: any) => node.type === "input" && node.props.className === "field-input");
+      assert.equal(acceptButton().props.disabled, true, "an empty field keeps 删除 disabled");
+      await act(async () => { field().props.onChange({ target: { value: "膜分离" } }); });
+      assert.equal(acceptButton().props.disabled, true, "a partial name is not enough");
+      await act(async () => { field().props.onChange({ target: { value: "膜分离项目 " } }); });
+      assert.equal(acceptButton().props.disabled, true, "a trailing space is not the name either");
+      await act(async () => { field().props.onChange({ target: { value: "膜分离项目" } }); });
+      assert.equal(acceptButton().props.disabled, false, "the exact name enables it");
+    } finally {
+      await act(async () => { view.unmount(); });
+    }
+  });
+
+  it("draws no field when the caller requires no name", () => {
+    const markup = renderToStaticMarkup(
+      <ConfirmDialog onDismiss={noop} request={{ ...guarded, requireTypedName: undefined }} />,
+    );
+    assert.doesNotMatch(markup, /field-input/u, "the prompt dialog's field is not borrowed here");
+    assert.doesNotMatch(markup, /输入项目名称/u);
   });
 });

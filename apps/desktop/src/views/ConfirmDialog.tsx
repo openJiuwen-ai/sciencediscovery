@@ -33,6 +33,9 @@ export function ConfirmDialog({
   request: ConfirmRequest;
 }) {
   const [replacement, setReplacement] = useState(request.modelReplacement?.models.length === 1 ? request.modelReplacement.models[0]?.id ?? "" : "");
+  // The typed name is compared exactly: no trimming, no case folding, so a
+  // paste of something almost right cannot pass by accident (#1775).
+  const [typedName, setTypedName] = useState("");
   // The confirmation is the topmost dialog whenever it is up: it is the one
   // the reader opened last, and the surface behind it — settings on `window`,
   // a card on `document` — stays open until the question is answered.
@@ -85,6 +88,17 @@ export function ConfirmDialog({
             ) : null}
             {request.body}
           </p>
+          {request.requireTypedName === undefined ? null : (
+            <label className="form-field">
+              <span>{TEXT.errors.typeToConfirm(request.requireTypedName)}</span>
+              <input
+                aria-label={TEXT.errors.typeToConfirm(request.requireTypedName)}
+                className="field-input"
+                onChange={(event) => setTypedName(event.target.value)}
+                value={typedName}
+              />
+            </label>
+          )}
           {request.modelReplacement ? <label className="form-field">
             <span>{request.modelReplacement.label}</span>
             <select value={replacement} onChange={(event) => setReplacement(event.target.value)}>
@@ -99,6 +113,7 @@ export function ConfirmDialog({
           </button>
           <button
             className="primary-button"
+            disabled={request.requireTypedName !== undefined && typedName !== request.requireTypedName}
             onClick={() => {
               // Dismiss first: the work may replace the screen underneath, and
               // a modal that outlives its own action is a trap.
@@ -114,5 +129,3 @@ export function ConfirmDialog({
     </div>
   );
 }
-
-// #1775: the typed-name gate lands here; see the PR body.

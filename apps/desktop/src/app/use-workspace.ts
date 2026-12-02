@@ -135,6 +135,10 @@ export interface ConfirmRequest {
   eyebrow?: string;
   modelReplacement?: { label: string; emptyLabel: string; models: ModelProfile[] };
   onAccept: (replacementModelId?: string) => void | Promise<void>;
+  /** When set, the accept button stays disabled until the reader types exactly
+   *  this text. For an action that destroys a whole Project in one press, the
+   *  reader has to name what they are destroying (#1775). */
+  requireTypedName?: string;
   title: string;
   /** Leads the body with a warning triangle instead of a bare sentence. */
   warning?: boolean;
@@ -2674,6 +2678,9 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
           // No chip: it said 删除 above a button that already says 删除. An empty
           // eyebrow is the dialog's "plain decision" form.
           eyebrow: "",
+          // #1775: one press used to take every Session, workspace and artifact
+          // with it, and nothing in the dialog asked the reader to name it.
+          requireTypedName: project.name,
           onAccept: async () => {
             try {
               await deleteProjectRequest(client, project.id);
