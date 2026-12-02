@@ -68,6 +68,12 @@ import type {
   SkillDeletionImpact,
   SkillDescriptor,
   SkillDetail,
+  SkillHubLabel,
+  SkillMarketplaceCatalog,
+  SkillMarketplaceEntryDetail,
+  SkillMarketplaceInstallRequest,
+  SkillMarketplaceInstallResult,
+  SkillMarketplaceInstallation,
   SkillMarkdownContent,
   SkillResourceContent,
   DeleteSkillFileRequest,
@@ -377,6 +383,45 @@ export function getSkillDeletionImpact(client: ApiClient, skillId: string): Prom
 export function deleteSkill(client: ApiClient, skillId: string): Promise<{ deleted: string }> {
   return client.request<{ deleted: string }>(`/api/skills/${encodeURIComponent(skillId)}`, {
     method: "DELETE",
+  });
+}
+
+/**
+ * What the Skill hub offers, and how each entry stands on this machine.
+ *
+ * The server keeps the hub's answer for ten minutes, so a plain read is cheap.
+ * `refresh` asks it to wait for the hub instead of answering from that cache,
+ * which is what the marketplace's 刷新 control does.
+ */
+export function getSkillMarketplaceCatalog(
+  client: ApiClient,
+  options: { refresh?: boolean } = {},
+): Promise<SkillMarketplaceCatalog> {
+  return client.request<SkillMarketplaceCatalog>(
+    `/api/skill-marketplace/catalog${options.refresh ? "?refresh=wait" : ""}`,
+  );
+}
+
+/** One listing with its instructions, read against the catalog the reader saw. */
+export function getSkillMarketplaceEntry(
+  client: ApiClient,
+  assetId: string,
+  snapshotId?: string,
+): Promise<SkillMarketplaceEntryDetail> {
+  const query = snapshotId === undefined ? "" : `?snapshotId=${encodeURIComponent(snapshotId)}`;
+  return client.request<SkillMarketplaceEntryDetail>(
+    `/api/skill-marketplace/entries/${encodeURIComponent(assetId)}${query}`,
+  );
+}
+
+/** Install one listing, or bring an installed one up to it. */
+export function installSkillMarketplaceEntry(
+  client: ApiClient,
+  body: SkillMarketplaceInstallRequest,
+): Promise<SkillMarketplaceInstallResult> {
+  return client.request<SkillMarketplaceInstallResult>("/api/skill-marketplace/install", {
+    body: JSON.stringify(body),
+    method: "POST",
   });
 }
 
