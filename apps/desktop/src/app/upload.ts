@@ -68,6 +68,23 @@ export function splitBySize<T extends { name: string; size: number }>(
 }
 
 /**
+ * Why a batch of files cannot be taken right now.
+ *
+ * The three ways into the tray — the plus, a drop and a paste — end at the same
+ * upload, so they also share its refusals. `blocked` is the Session saying it
+ * takes no writes (archived or a read-only evidence import); `busy` is another
+ * batch still on the wire. Neither may fail silently: a gesture the app answers
+ * with nothing is the one outcome the reader cannot diagnose.
+ */
+export type UploadRefusal = "blocked" | "busy";
+
+export function uploadRefusal(canUpload: boolean, uploading: boolean): UploadRefusal | undefined {
+  if (!canUpload) return "blocked";
+  if (uploading) return "busy";
+  return undefined;
+}
+
+/**
  * Whether a drag is carrying files, which is the only kind this app takes.
  *
  * A drag of selected text also fires `dragenter`/`dragover` on the window, so

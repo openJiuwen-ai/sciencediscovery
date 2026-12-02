@@ -26,7 +26,7 @@ import type {
   Specialist,
 } from "../api/types.js";
 import { REVIEWER_LEVELS } from "../api/reviewer.js";
-import type { Attachment } from "../app/attachments.js";
+import { clipboardImageFiles, type Attachment } from "../app/attachments.js";
 import { commitsOnEnter } from "../app/ime-enter.js";
 import type { LandingCategory, LandingSeed } from "../app/landing.js";
 import { skillChoices, skillDraft, skillMark, slashQuery } from "../app/slash.js";
@@ -1385,6 +1385,20 @@ export function Composer({
               event.preventDefault();
               submit();
             }
+          }}
+          onPaste={(event) => {
+            // A pasted screenshot is a file item, not text: Chrome inserts
+            // nothing for it, so without this the paste looks ignored. The
+            // files take the same route as the plus and a drop.
+            const files = clipboardImageFiles(
+              Array.from(event.clipboardData?.items ?? []),
+            );
+            if (files.length === 0) return;
+            // A clipboard that also carries text keeps the browser's paste:
+            // the sentence must land at the caret. Only an image alone (no
+            // plain text) loses its default, which would insert nothing.
+            if ((event.clipboardData?.getData("text/plain") ?? "") === "") event.preventDefault();
+            onUpload(files);
           }}
           onScroll={(event) => {
             // The token is out of flow, so it does not scroll with the text on

@@ -16,7 +16,7 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 
-import { carriesFiles, formatByteLimit, splitBySize } from "../src/app/upload.js";
+import { carriesFiles, formatByteLimit, splitBySize, uploadRefusal } from "../src/app/upload.js";
 
 /** Only the two fields the size check reads; a real `File` has neither a name
  *  the test controls nor a size it can set. */
@@ -66,4 +66,13 @@ test("only a drag carrying files can become an upload", () => {
   assert.equal(carriesFiles(["text/plain"]), false);
   assert.equal(carriesFiles([]), false);
   assert.equal(carriesFiles(["text/plain", "Files"]), true);
+});
+
+test("a refused batch names the reason, and a read-only Session wins over a busy upload", () => {
+  assert.equal(uploadRefusal(false, false), "blocked");
+  // The Session takes no writes at all: saying "uploading" would invite the
+  // reader to try again in a moment, which can never work.
+  assert.equal(uploadRefusal(false, true), "blocked");
+  assert.equal(uploadRefusal(true, true), "busy");
+  assert.equal(uploadRefusal(true, false), undefined);
 });
