@@ -4,7 +4,10 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "os:windows", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import React, { useRef } from "react";
 
+import { act, create } from "./support/dom-renderer.js";
+import type { ReactTestRenderer } from "./support/dom-renderer.js";
 import { DIALOG_FOCUSABLE, useDialogFocusTrap } from "../src/views/use-dialog-focus-trap.js";
 
 function source(path: string): string {
@@ -13,14 +16,159 @@ function source(path: string): string {
 
 test("the focus trap is one hook, and the dialogs that had their own now use it", () => {
   // #1745 slice A: four dialogs each grew a version of this before the hook
-  // existed. The two converted here must call it, and the hook must still be
-  // the single place the behaviour lives.
+  // existed. All three converted here must call it — the settings panel most of
+  // all, since its private trap was the largest block this change deleted.
   assert.equal(typeof useDialogFocusTrap, "function", "the hook is exported");
   assert.match(DIALOG_FOCUSABLE, /button/u, "and carries the control selector the dialogs share");
 
-  for (const path of ["views/settings/McpModal.tsx", "views/settings/SettingsModal.tsx"]) {
+  for (const path of [
+    "views/SystemSettingsDialog.tsx",
+    "views/settings/McpModal.tsx",
+    "views/settings/SettingsModal.tsx",
+  ]) {
     const text = source(path);
     assert.match(text, /useDialogFocusTrap\(/u, `${path} uses the shared trap`);
     assert.doesNotMatch(text, /addEventListener\("keydown", trap\)/u, `${path} no longer keeps its own trap`);
+  }
+});
+
+/**
+ * The hook is a keyboard behaviour and this app has no DOM in its unit layer, so
+ * a probe calls it against a fake panel and a fake `document` — the same shape
+ * `use-dialog-escape.test.tsx` uses for the Escape stack (F2 on #1746).
+ */
+class FakeNode {
+  readonly children: FakeNode[] = [];
+  controls: FakeNode[] = [];
+  focusCount = 0;
+  isConnected = true;
+  readonly listeners: Array<(event: unknown) => void> = [];
+  readonly name: string;
+
+  constructor(name: string) {
+    this.name = name;
+  }
+
+  focus(): void {
+    this.focusCount += 1;
+    activeElement = this;
+  }
+
+  getClientRects(): Array<{ height: number; width: number }> {
+    return [{ height: 24, width: 80 }];
+  }
+
+  matches(): boolean {
+    return false;
+  }
+
+  querySelectorAll(): FakeNode[] {
+    return this.controls;
+  }
+
+  addEventListener(type: string, listener: (event: unknown) => void): void {
+    if (type === "keydown") this.listeners.push(listener);
+  }
+
+  removeEventListener(type: string, listener: (event: unknown) => void): void {
+    const at = this.listeners.indexOf(listener);
+    if (type === "keydown" && at >= 0) this.listeners.splice(at, 1);
+  }
+}
+
+let activeElement: FakeNode | null = null;
+const documentStub = {
+  get activeElement(): FakeNode | null {
+    return activeElement;
+  },
+  addEventListener() {},
+  removeEventListener() {},
+};
+Object.defineProperty(globalThis, "document", { configurable: true, value: documentStub });
+Object.defineProperty(globalThis, "HTMLElement", { configurable: true, value: FakeNode });
+Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, writable: true, value: true });
+
+/** Mounts the hook the way a dialog does: a panel ref, and the hook pointed at it. */
+async function mountProbe(options: { initial?: "first" | "panel"; returnFocus?: FakeNode } = {}) {
+  const opener = new FakeNode("opener");
+  const first = new FakeNode("first");
+  const middle = new FakeNode("middle");
+  const last = new FakeNode("last");
+  const panel = new FakeNode("panel");
+  panel.controls = [first, middle, last];
+  activeElement = opener;
+
+  function Probe() {
+    const panelRef = useRef<HTMLElement>(null);
+    useDialogFocusTrap(panelRef, {
+      initial: options.initial ?? "first",
+      returnFocus: options.returnFocus,
+    });
+    // No JSX: this file stays .ts so the map entry keeps pointing at it.
+    return React.createElement("div", { className: "probe-panel", ref: panelRef });
+  }
+
+  let view!: ReactTestRenderer;
+  await act(async () => {
+    view = create(React.createElement(Probe), {
+      createNodeMock: (node) => (node.props["className"] === "probe-panel" ? panel : new FakeNode("other")),
+    });
+  });
+  return { first, last, middle, opener, panel, view };
+}
+
+/** Deliver a Tab the way the panel's own listener would receive it. */
+async function pressTab(panel: FakeNode, shiftKey: boolean, alreadyPrevented = false) {
+  const event = {
+    defaultPrevented: alreadyPrevented,
+    key: "Tab",
+    preventDefault() {
+      event.defaultPrevented = true;
+    },
+    shiftKey,
+  };
+  // The hook listens on the panel when scope is "panel", which is the default.
+  const listener = panel.listeners[0];
+  assert.ok(listener, "the hook attached its listener to the panel");
+  await act(async () => listener!(event));
+  return event;
+}
+
+test("the trap focuses in on open, wraps both ways, and gives the focus back on close", async () => {
+  const stage = await mountProbe();
+  try {
+    assert.equal(activeElement, stage.first, "the first control takes the focus on open");
+
+    activeElement = stage.last;
+    const forward = await pressTab(stage.panel, false);
+    assert.equal(forward.defaultPrevented, true, "Tab at the last control is the hook's");
+    assert.equal(activeElement, stage.first, "and wraps to the first");
+
+    activeElement = stage.first;
+    const backward = await pressTab(stage.panel, true);
+    assert.equal(backward.defaultPrevented, true, "Shift+Tab at the first control is the hook's");
+    assert.equal(activeElement, stage.last, "and wraps to the last");
+
+    // A key another layer has already claimed is left alone.
+    activeElement = stage.middle;
+    const claimed = await pressTab(stage.panel, true, true);
+    assert.equal(claimed.defaultPrevented, true, "the claim is not undone");
+    assert.equal(activeElement, stage.middle, "and the focus does not move");
+  } finally {
+    await act(async () => stage.view.unmount());
+  }
+  assert.equal(activeElement, stage.opener, "closing hands the focus back to the opener");
+});
+
+test("a panel that wants the keyboard itself takes the focus, not its first control", async () => {
+  const stage = await mountProbe({ initial: "panel" });
+  try {
+    assert.equal(activeElement, stage.panel, "the panel holds the focus");
+    // From the panel itself, Tab wraps to the first control rather than leaving.
+    const forward = await pressTab(stage.panel, false);
+    assert.equal(forward.defaultPrevented, true);
+    assert.equal(activeElement, stage.first, "and Tab enters the dialog's first control");
+  } finally {
+    await act(async () => stage.view.unmount());
   }
 });
