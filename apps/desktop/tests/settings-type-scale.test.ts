@@ -1,6 +1,7 @@
 // Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
 // Licensed under the Apache License, Version 2.0 (the "License");
-import { test } from "node:test";
+import { createTest } from "../../../test/support/tagged/compat.mjs";
+const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "os:windows", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
@@ -10,7 +11,16 @@ function stylesheet(name: string): string {
     .replace(/\/\*[\s\S]*?\*\//g, "");
 }
 
-test("the settings surface has exactly three declared type sizes", () => {
+/**
+ * Scope: this pins the **declaration**, not the conversion.
+ *
+ * The guard #1642 asks for — every settings selector resolving to one of these
+ * three sizes, with no literal and no half pixel left — cannot be true while the
+ * five stylesheets still carry 25 sizes, so it arrives with the conversion
+ * commits under that issue. This case only stops a later edit from changing the
+ * scale itself, or from introducing a fourth step here.
+ */
+test("the settings type scale is declared once, in three sizes", () => {
   // #1642: the owner chose three sizes — 15 / 13 / 11 — with page headers held
   // to the same scale, separated by weight and colour instead of another step.
   const tokens = stylesheet("tokens.css");
