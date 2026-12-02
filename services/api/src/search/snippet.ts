@@ -31,21 +31,38 @@ function escapeRegExp(text: string): string {
 }
 
 /**
+ * Where the character that produced lowered unit `loweredIndex` starts in
+ * `line`. Lowercasing is not length-preserving: U+0130 `İ` becomes two UTF-16
+ * units, so an offset taken from the lowered copy drifts right by one per such
+ * character and a long enough prefix puts the window past the match. This walks
+ * the original string and counts what each code point produced, which is what
+ * turns a lowered offset back into one `slice` can use.
+ */
+function toOriginalIndex(line: string, loweredIndex: number): number {
+  let original = 0;
+  let lowered = 0;
+  for (const char of line) {
+    if (lowered + char.toLocaleLowerCase().length > loweredIndex) return original;
+    lowered += char.toLocaleLowerCase().length;
+    original += char.length;
+  }
+  return original;
+}
+
+/**
  * Where `needle` starts in `line`, in units of the original string.
  *
- * Lowercasing is not length-preserving: U+0130 `İ` becomes two UTF-16 units, so
- * an offset taken from `line.toLocaleLowerCase()` drifts right by one for every
- * such character before the match, and a long enough prefix puts the window past
- * the match entirely. A case-insensitive match on the original string is the
- * offset the slice needs; the lowered offset stays as the fallback for a pair
- * whose case folding `i` does not cover (it still finds the line, it only keeps
- * the old, approximate window).
+ * A case-insensitive match on the original string is the offset the slice needs.
+ * When the `i` flag cannot fold a character in the needle (a query containing
+ * `İ`, whose lowercase is the two-unit `i̇`), the lowered offset is translated
+ * back through `toOriginalIndex` instead of being used as-is, so the fallback
+ * cannot shift the window either.
  */
 function matchIndex(line: string, needle: string): number {
   const lowered = line.toLocaleLowerCase().indexOf(needle);
   if (lowered < 0) return -1;
   const direct = new RegExp(escapeRegExp(needle), "iu").exec(line);
-  return direct ? direct.index : lowered;
+  return direct ? direct.index : toOriginalIndex(line, lowered);
 }
 
 /** True when `text` holds the second half of a surrogate pair at `index`. */
