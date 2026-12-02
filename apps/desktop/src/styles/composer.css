@@ -279,7 +279,7 @@
      wider than that box aligns to its start rather than to the circle's
      centre — the × came out three pixels right of the middle. */
   padding: 0;
-  border-radius: 50%;
+  border-radius: 8px;
   background: #bdbdbd;
   box-shadow: 0 0 0 2px var(--surface);
   color: #fff;
