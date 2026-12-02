@@ -16,7 +16,7 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -451,6 +451,56 @@ test("a prepared import asks Git for the trees once and nothing for each package
   } finally {
     await rm(dataDir, { force: true, recursive: true });
     await recorder.restore();
+  }
+});
+
+test("an inspection a reader cancels stops before cloning", async () => {
+  const dataDir = await temporaryDataDir();
+  const repositoryUrl = "https://example.com/skills.git";
+  let cloned = false;
+  const checkout: GitSkillCheckout = async (importRoot, input) => {
+    cloned = true;
+    return await fakeGitCheckout({ commit: "a".repeat(40) })(importRoot, input);
+  };
+  try {
+    const catalog = new SkillCatalog(dataDir, repositoryRoot, { checkoutGit: checkout });
+    await catalog.load();
+    const stop = new AbortController();
+    stop.abort();
+    await assert.rejects(
+      catalog.inspectGitRepository({ repositoryUrl }, { signal: stop.signal }),
+      (error: unknown) => (error as { name?: string }).name === "AbortError",
+    );
+    assert.equal(cloned, false, "nothing is cloned for a reader who has already left");
+    assert.deepEqual(await readdir(resolve(dataDir, "skills", ".imports")).catch(() => []), []);
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});
+
+test("an inspection cancelled after its clone removes the checkout", async () => {
+  const dataDir = await temporaryDataDir();
+  const repositoryUrl = "https://example.com/skills.git";
+  const stop = new AbortController();
+  let checkout: string | undefined;
+  const fetch: GitSkillCheckout = async (importRoot, input) => {
+    const result = await fakeGitCheckout({ commit: "b".repeat(40) })(importRoot, input);
+    checkout = result.checkout;
+    // The reader closes the dialog while the inspection is still reading.
+    stop.abort();
+    return { ...result, partial: true };
+  };
+  try {
+    const catalog = new SkillCatalog(dataDir, repositoryRoot, { checkoutGit: fetch });
+    await catalog.load();
+    await assert.rejects(
+      catalog.inspectGitRepository({ repositoryUrl }, { signal: stop.signal }),
+      (error: unknown) => (error as { name?: string }).name === "AbortError",
+    );
+    assert.ok(checkout !== undefined);
+    await assert.rejects(lstat(checkout!), "the abandoned checkout is removed");
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
   }
 });
 

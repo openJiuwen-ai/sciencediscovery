@@ -2933,9 +2933,23 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         }
       }
       if (request.method === "POST" && url.pathname === "/api/skills/import-git/inspect") {
-        sendJson(response, 200, await skillCatalog.inspectGitRepository(
-          await readJson<InspectGitSkillRepositoryRequest>(request),
-        ));
+        // The dialog's 取消 closes this request; the clone and the fetches
+        // behind it stop with it rather than running to completion for a
+        // reader who is no longer there.
+        const stop = new AbortController();
+        response.once("close", () => {
+          if (!response.writableEnded) stop.abort();
+        });
+        try {
+          sendJson(response, 200, await skillCatalog.inspectGitRepository(
+            await readJson<InspectGitSkillRepositoryRequest>(request),
+            { signal: stop.signal },
+          ));
+        } catch (error) {
+          // Nobody is waiting for an answer to a request they closed.
+          if ((error as { name?: unknown } | undefined)?.name === "AbortError") return;
+          throw error;
+        }
         return;
       }
       if (request.method === "POST" && url.pathname === "/api/skills/import-git/review") {

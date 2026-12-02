@@ -29,13 +29,16 @@ const JOB_RETENTION_MS = 30 * 60_000;
 interface RunningJob extends GitSkillImportJob {
   cancelRequested: boolean;
   items: GitSkillImportJobItem[];
+  /** Aborted when the reader cancels: the one long step a job cannot check
+   *  between packages — fetching the selection's files — stops with it. */
+  stop: AbortController;
 }
 
 const jobs = new Map<string, RunningJob>();
 let activeJobId: string | undefined;
 
 function publicJob(job: RunningJob): GitSkillImportJob {
-  const { cancelRequested: _cancelRequested, items: _items, ...visible } = job;
+  const { cancelRequested: _cancelRequested, items: _items, stop: _stop, ...visible } = job;
   return structuredClone(visible);
 }
 
@@ -85,6 +88,7 @@ export function startGitSkillImportJob(
     items: request.items.map((item) => ({ ...item })),
     startedAt: new Date().toISOString(),
     status: "queued",
+    stop: new AbortController(),
     total: request.items.length,
     ...(request.commit ? { commit: request.commit } : {}),
   };
@@ -102,7 +106,13 @@ export function getGitSkillImportJob(id: string): GitSkillImportJob | undefined 
 export function cancelGitSkillImportJob(id: string): GitSkillImportJob | undefined {
   const job = jobs.get(id);
   if (job === undefined) return undefined;
-  if (job.status === "queued" || job.status === "running") job.cancelRequested = true;
+  if (job.status === "queued" || job.status === "running") {
+    job.cancelRequested = true;
+    // The packages are installed one at a time, so the loop sees the flag on
+    // its own; the fetch of the selection's files is a single step and only
+    // this stops it.
+    job.stop.abort();
+  }
   return publicJob(job);
 }
 
@@ -117,7 +127,7 @@ async function run(
   try {
     // Fetch every selected package's files in one sparse-checkout expansion;
     // each import below then reads them from disk.
-    await catalog.prepareGitImport(request);
+    await catalog.prepareGitImport(request, { signal: job.stop.signal });
     const before = new Set(catalog.ids());
     for (const item of job.items) {
       if (job.cancelRequested) {
@@ -146,11 +156,17 @@ async function run(
     }
     if (job.status !== "cancelled") job.status = "done";
   } catch (error) {
-    job.status = "failed";
-    job.failures.push({
-      message: error instanceof Error ? error.message : String(error),
-      subdirectory: "*",
-    });
+    // A job whose reader asked it to stop ends as cancelled: the abandoned
+    // fetch is not a failure, and it is not something to retry.
+    if (job.cancelRequested) {
+      job.status = "cancelled";
+    } else {
+      job.status = "failed";
+      job.failures.push({
+        message: error instanceof Error ? error.message : String(error),
+        subdirectory: "*",
+      });
+    }
   } finally {
     job.finishedAt = new Date().toISOString();
     if (activeJobId === job.id) activeJobId = undefined;

@@ -154,8 +154,9 @@ export function SkillGitImportView({ client, job, onCancel, onStart }: Props) {
     }
   };
 
-  /** Stop waiting for the clone. The server finishes its own work; what this
-   *  ends is the dialog being unusable while it does. */
+  /** Stop the inspection. Closing the request is what stops the server too:
+   *  the clone and the fetches behind it are abandoned, not finished for a
+   *  reader who has left. */
   const cancelInspect = () => {
     inspectionRequest.current?.abort();
   };
