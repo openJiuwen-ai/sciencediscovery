@@ -1282,6 +1282,35 @@ export function killSandboxProcess(child: ChildProcessWithoutNullStreams): boole
   }
 }
 
+/**
+ * Distinguish the two ENOENT sources an absolute-path spawn can hit. libuv's
+ * message always names the executable, so a missing cwd reads as "the sandbox
+ * binary is gone" — the exact misdirection of a support case where the
+ * workspace directory had been removed by an external cleaner and twelve
+ * consecutive shells failed with `spawn /usr/bin/sandbox-exec ENOENT` while
+ * the binary was present and the seatbelt probe passed. Failing closed here,
+ * with the path that is actually missing in the message, keeps that failure
+ * diagnosable from the execution record alone.
+ */
+async function assertLaunchPaths(launch: SandboxLaunch, executable: string): Promise<void> {
+  try {
+    await access(executable, constants.X_OK);
+  } catch {
+    throw new Error(`Sandbox executable is missing or not executable: ${executable}`);
+  }
+  if (launch.hostCwd !== undefined) {
+    let exists = true;
+    try {
+      exists = (await stat(launch.hostCwd)).isDirectory();
+    } catch {
+      exists = false;
+    }
+    if (!exists) {
+      throw new Error(`Sandbox workspace directory does not exist: ${launch.hostCwd}`);
+    }
+  }
+}
+
 /** Spawn through the selected sandbox and attach Linux seccomp when applicable. */
 export async function spawnSandboxProcess(
   config: SandboxRuntimeConfig,
@@ -1296,6 +1325,7 @@ export async function spawnSandboxProcess(
     // interpreter directly. killSandboxProcess routes this through
     // terminateTree (taskkill /T on win32), so timeout/abort still work.
     try {
+      await assertLaunchPaths(launch, launch.executable!);
       return spawn(launch.executable!, [...launch.commandPrefix, ...commandArguments], {
         cwd: launch.hostCwd,
         env: launch.env,
@@ -1312,6 +1342,7 @@ export async function spawnSandboxProcess(
     if (kind === "bubblewrap") {
       filter = await open(await ensureSeccompFilter(config.dataDir, seccompVariant), "r");
     }
+    await assertLaunchPaths(launch, launch.executable ?? config.bwrapPath);
     const processGroup = kind === "bubblewrap";
     const child = spawn(launch.executable ?? config.bwrapPath, [
       // Node establishes a new session before exec. Keep bwrap's namespace init
