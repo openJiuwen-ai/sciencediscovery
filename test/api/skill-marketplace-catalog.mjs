@@ -55,7 +55,7 @@ const catalogAnswer = () => ({
     ],
   },
 });
-hubAnswer = catalogAnswer;
+hubAnswer = catalogAnswer();
 
 async function listen(server) { await new Promise((done) => server.listen(0, '127.0.0.1', done)); return server.address().port; }
 
@@ -133,20 +133,26 @@ try {
     });
     hubPort = await listen(hub);
     await startProduct();
+    // Before anything else asks the hub: a caller without the token is refused
+    // and the refusal never reaches the hub.
+    const anonymous = await api('/api/skill-marketplace/catalog', 401, false);
+    assert.equal(anonymous.error, 'Unauthorized');
+    assert.deepEqual(hubRequests, []);
   });
   outcome = 'FAIL';
-  let catalog, detail;
+  let catalog, detail, lastGood;
   await step('2. Opening the marketplace lists the hub\'s Skills, without the one the app ships, each not installed', async () => {
     catalog = await api('/api/skill-marketplace/catalog');
     assert.equal(catalog.stale, false);
     assert.equal(catalog.refreshing, false);
     assert.match(catalog.snapshotId, /^[a-f0-9]{64}$/);
-    assert.deepEqual(catalog.entries.map((entry) => entry.name), ['abalign', 'astropy']);
+    // Listed by the hub's id, so the astronomy Skill comes before the biology one.
+    assert.deepEqual(catalog.entries.map((entry) => entry.name), ['astropy', 'abalign']);
     assert.ok(catalog.entries.every((entry) => entry.installation.kind === 'not-installed'));
-    const abalign = catalog.entries[0];
+    const abalign = catalog.entries[1];
     assert.equal(abalign.download.sha256, digest('1'));
     assert.deepEqual(abalign.labels.domain, {en: 'Biology', zh: '生物学'});
-    assert.deepEqual(catalog.entries[1].labels.hardware, {en: 'CPU + GPU', zh: 'CPU + GPU'});
+    assert.deepEqual(catalog.entries[0].labels.hardware, {en: 'CPU + GPU', zh: 'CPU + GPU'});
     assert.deepEqual(hubRequests.map((request) => request.path), ['/api/v1/catalog']);
     assert.equal(hubRequests[0].userAgent, 'ScienceDiscovery-API');
     assert.equal(hubRequests[0].authorization, null);
@@ -179,7 +185,7 @@ try {
     const stale = await api('/api/skill-marketplace/catalog');
     assert.equal(stale.stale, true);
     assert.equal(stale.snapshotId, catalog.snapshotId);
-    assert.deepEqual(stale.entries.map((entry) => entry.name), ['abalign', 'astropy']);
+    assert.deepEqual(stale.entries.map((entry) => entry.name), ['astropy', 'abalign']);
     // The document read before is still at hand; one never read cannot be fetched now.
     await api('/api/skill-marketplace/entries/' + encodeURIComponent(ABALIGN) + '?snapshotId=' + catalog.snapshotId);
     const unread = await api('/api/skill-marketplace/entries/' + encodeURIComponent(ASTROPY) + '?snapshotId=' + catalog.snapshotId, 503);
@@ -193,9 +199,9 @@ try {
     hubAnswer = {code: 200, message: 'ok', data: {schemaVersion: 2, assets: []}};
     const unreadable = await api('/api/skill-marketplace/catalog?refresh=wait', 502);
     assert.equal(unreadable.code, 'SKILL_HUB_INVALID_RESPONSE');
-    const kept = await api('/api/skill-marketplace/catalog');
-    assert.equal(kept.stale, true);
-    assert.equal(kept.snapshotId, catalog.snapshotId);
+    lastGood = await api('/api/skill-marketplace/catalog');
+    assert.equal(lastGood.stale, true);
+    assert.equal(lastGood.snapshotId, catalog.snapshotId);
   });
   await step('7. After a restart the first opening is answered from the catalog kept on disk', async () => {
     hubServing = false;
@@ -204,14 +210,9 @@ try {
     await startProduct();
     const restarted = await api('/api/skill-marketplace/catalog');
     assert.equal(restarted.snapshotId, catalog.snapshotId);
-    assert.equal(restarted.fetchedAt, catalog.fetchedAt);
-    assert.deepEqual(restarted.entries.map((entry) => entry.name), ['abalign', 'astropy']);
-  });
-  await step('8. A caller without the token is refused before the marketplace is consulted', async () => {
-    const before = hubRequests.length;
-    const refused = await api('/api/skill-marketplace/catalog', 401, false);
-    assert.equal(refused.error, 'Unauthorized');
-    assert.equal(hubRequests.length, before);
+    // The time of the last good answer, which the explicit refresh in step 3 moved forward.
+    assert.equal(restarted.fetchedAt, lastGood.fetchedAt);
+    assert.deepEqual(restarted.entries.map((entry) => entry.name), ['astropy', 'abalign']);
   });
   outcome = 'PASS';
 } catch (error) {
