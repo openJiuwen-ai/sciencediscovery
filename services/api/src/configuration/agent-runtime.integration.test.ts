@@ -156,8 +156,14 @@ async function fixture(context: TestContext, decision: "apply" | "dismiss", auto
         const health = await fetch(`${target}/api/health`, { signal: AbortSignal.timeout(2_000) });
         if (health.status === 200) {
           const sources = await fetch(`${target}/api/mcp/sources`, { headers: { authorization: "Bearer configuration-agent-token" }, signal: AbortSignal.timeout(2_000) });
-          const listed = sources.status === 200 ? await sources.json() as Array<{ status: { status: string } }> : [];
-          if (listed.length > 0 && listed.every(source => source.status.status === "ready")) return;
+          const listed = sources.status === 200 ? await sources.json() as Array<{ manifest: { id: string }; status: { status: string } }> : [];
+          // Only the fixture's pubmed connector can ever be ready here — the
+          // builtin registry also lists arxiv/europe-pmc/biorxiv/medrxiv/pdb/
+          // uniprot/llm-wiki, none of which the offline catalog serves, so an
+          // "every source ready" gate would never open. The run's discovery
+          // needs exactly one ready configurable connector: pubmed.
+          const pubmed = listed.find(source => source.manifest.id === "pubmed");
+          if (pubmed?.status.status === "ready") return;
         }
       } catch { /* boot still settling; keep polling */ }
       await new Promise(done => setTimeout(done, 100));
