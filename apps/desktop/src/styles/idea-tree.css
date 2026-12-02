@@ -65,7 +65,11 @@
   min-height: 0;
   min-width: 0;
   padding: 12px 12px 14px;
-  overflow: hidden;
+  /* The column scrolls as a whole: a long objective is allowed to be tall, and
+   * the reader reaches the drawing and the actions by scrolling this panel,
+   * not by having them squeezed out of it. */
+  overflow-x: hidden;
+  overflow-y: auto;
 }
 
 .idea-panel-header {
@@ -116,8 +120,10 @@
 /* The drawing scrolls by itself and the detail scrolls under it, so a deep tree
  * never pushes the controls off the bottom of the column. */
 .idea-panel-body {
-  flex: 1;
-  min-height: 0;
+  /* Floor for the drawing: however tall the header grows, the canvas keeps a
+   * usable band and the panel scrolls instead of collapsing it to nothing. */
+  flex: 1 1 auto;
+  min-height: 220px;
   display: flex;
   flex-direction: column;
   gap: 12px;
