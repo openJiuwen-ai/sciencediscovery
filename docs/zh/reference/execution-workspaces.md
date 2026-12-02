@@ -40,6 +40,22 @@ Session 文件面板的 **Executions & reminders** 展示执行、日志、复�
 `workspace_transfer` 用于受管 Workspace 之间的文件复制，不导入任意宿主目录。
 修正数据后重新执行计算并核对真实产物，不应以合成数据替代被阻塞的数据。
 
+### 读取沙箱外的宿主路径（只读授权）
+
+数据已经在宿主机上（如 `/HyperAI-Data/.../报告.md`）且不便复制时，可直接在对话中告诉
+Agent 该路径。沙箱默认看不到它（挂载白名单隔离）；Agent 会调用
+`request_directory_access` 申请**只读**挂载：对话权限卡显示具体路径与用途，用户批准或
+拒绝。批准后 Agent 在下一次 `run_shell` 中携带一次性令牌，该次执行的沙箱即以只读方式挂载
+该目录：文件可读、写操作直接失败（EROFS）。需要修改的内容应先复制进工作区。
+
+- 授权按路径精确匹配：批准的是用户确认的那一条（或几条，一次声明）绝对路径，不自动扩展
+  到父目录、不含通配。
+- 令牌一次性，仅当次执行、当前 Agent、当前 Runner 有效；拒绝则路径保持不可见，Agent 会
+  明确报告读取被阻塞。
+- 不提供读写挂载：需要写宿主时走 `request_direct_execution` 的显式直连授权。
+- 持久会话（`persistent` 内核/Shell）不接受一次性目录令牌；目录授权对临时执行生效。
+- 细节（校验、敏感根拒绝、Epoch 快照语义）见开发者文档《沙箱执行》3.1.5。
+
 ## 环境管理
 
 用 `environment_create`、`environment_install`、`environment_uninstall` 管理依赖。创建时的语言只是初始工具；之后可用 conda 增加 Python 或 R，再在同一环境用 pip、CRAN/Bioconductor 安装包。更新在原前缀进行，不为每个 Revision clone 环境；执行按环境 ID 使用最新版并记录实际 Revision。历史重建不开放给 Agent。

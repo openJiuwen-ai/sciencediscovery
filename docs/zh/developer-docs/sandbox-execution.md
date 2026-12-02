@@ -85,6 +85,7 @@ Docker 默认的 readonlyPaths / maskedPaths 会让内核拒绝在沙箱自己�
 --proc /proc | --ro-bind /proc /proc              # 默认新建 procfs；被拒时回退为 bind 并告警
 --ro-bind /dev/null /usr/bin/{python3*,R,Rscript}   # 启用科学环境时屏蔽宿主解释器
 --ro-bind <所选环境前缀> /opt/science-env          # 科学环境只读挂载
+--ro-bind <授权宿主目录> <同名路径>                # D1 对话内目录授权：每执行额外只读挂载（≤16，realpath 校验+敏感根拒绝）
 --bind <Agent×Runner 工作区> /workspace --chdir /workspace|<本次显式 cwd>
 --clearenv --setenv HOME /tmp --setenv PATH …（Python 另加 PYTHONNOUSERSITE=1；不注入历史 profile）
 --seccomp 3                                          # BPF 过滤器经 fd 3 传入
@@ -162,6 +163,30 @@ Skill 脚本或命令需要 HTTP 访问前，Agent 调用 `request_sandbox_netwo
 不透明脚本失败不能可靠揭示主机，因此不保证自动弹出带具体域名的卡片。Agent/Skill 必须显式
 声明已知主机；Skill 作者应写明所需主机并要求执行前申请。MCP/Web 的宿主访问和系统配置的
 持久网络白名单独立管理；预检横幅只是辅助，不能替代执行时的对话授权。
+
+#### 对话内目录授权（D1，只读）
+
+用户在对话中让 Agent 读取沙箱外的宿主路径（如 `/HyperAI-Data/.../报告.md`）时，bwrap
+挂载白名单默认使该路径不可见（`ENOENT`）。Agent 调用 `request_directory_access`，显式提供
+用户点名的**绝对路径**（1–8 条目录路径）、简短 `purpose` 与目标 `runner_id`。询问模式暂停并
+展示对话权限卡，用户**批准（只读）或拒绝**——不存在读写选项（读写需走
+`request_direct_execution`）。
+
+批准返回一次性 `authorizationId`，在新的 `run_shell` 调用中作为
+`directory_authorization_id` 传入。Runner 在挂载前逐条 re-validate：`realpath` 归一、必须是
+目录、拒绝敏感根（`/`、`/etc`、`/root`、`/proc/sys`、`/run/secrets`、Runner dataDir 及其
+父目录等）、与 dataDir 重叠拒绝、最多 16 条、去重；随后以 `--ro-bind <path> <path>` 并入该
+次执行的 bwrap 参数。挂载**只读**：沙箱内对该目录的写操作在文件系统层直接失败（EROFS），
+不做拦截代码。需修改的输入应先复制进 `/workspace`。
+
+授权语义与网络授权同构：令牌属于当前 Agent、运行和 Runner，提交前消耗、不可重放、不跨
+执行累积；授权快照记入派生 Permission Epoch 的 `directoryMounts`（Epoch id 加
+`:directory:` 后缀），持久 kernel/持久 shell 会话因此自动重启绑定新快照。持久会话不接受
+请求级一次性令牌。拒绝、消费、跨 Runner 或撤销的令牌都会在弹出任何卡片之前被拒绝。旧
+Epoch / 旧 Runner（无 `directoryMounts` 字段）行为不变（读取函数降级为“无额外挂载”）。
+
+Windows（provider `none`）不解析 POSIX 挂载，行为不变；macOS Seatbelt 侧授权目录并入
+`readPaths`，保持“可读不可写”的跨平台语义。
 
 ### 3.2 沙箱内的 Ascend NPU
 
