@@ -41,7 +41,7 @@ import { resolveProxyForUrl } from "@sciencediscovery/data-source";
 
 import {
   MODEL_THINKING_EFFORTS, roleThinking,
-  type ModelInvocationUsage, type ModelThinkingEffort, type ModelThinkingMode,
+  type ModelInvocationKind, type ModelInvocationUsage, type ModelThinkingEffort, type ModelThinkingMode,
 } from "@sciencediscovery/schema";
 
 import { readJson } from "../http/body.js";
@@ -58,6 +58,16 @@ interface RunGrant {
   token: string;
   controller: AbortController;
   thinking?: { thinkingMode?: ModelThinkingMode; thinkingEffort?: ModelThinkingEffort };
+  /** What the spend is recorded as; a search's grant leaves it out and is "evolve". */
+  invocationKind?: ModelInvocationKind;
+  /** The request body's ceiling; a search's grant leaves it out and keeps the API's default. */
+  maxBodyBytes?: number;
+}
+
+/** What a grant other than a search's says about itself. */
+export interface RunGrantOptions {
+  invocationKind?: ModelInvocationKind;
+  maxBodyBytes?: number;
 }
 
 /**
@@ -79,10 +89,15 @@ export class RunTokenRegistry {
    */
   private readonly grants = new Map<string, RunGrant[]>();
 
-  issue(runId: string, sessionId: string, modelId: string, thinking?: RunGrant["thinking"]): string {
+  issue(runId: string, sessionId: string, modelId: string, thinking?: RunGrant["thinking"], options: RunGrantOptions = {}): string {
     const token = randomBytes(32).toString("base64url");
     const existing = this.grants.get(runId) ?? [];
-    existing.push({ modelId, runId, sessionId, token, controller: new AbortController(), ...(thinking ? { thinking: { ...thinking } } : {}) });
+    existing.push({
+      modelId, runId, sessionId, token, controller: new AbortController(),
+      ...(thinking ? { thinking: { ...thinking } } : {}),
+      ...(options.invocationKind ? { invocationKind: options.invocationKind } : {}),
+      ...(options.maxBodyBytes ? { maxBodyBytes: options.maxBodyBytes } : {}),
+    });
     this.grants.set(runId, existing);
     return token;
   }
@@ -150,7 +165,7 @@ export async function handleEvolveCompletion(
     return sendError(response, 503, "The model this run was created with has no API token");
   }
 
-  const { reasoning_effort: requestedEffort, ...body } = await readJson<ChatCompletionRequest & { reasoning_effort?: unknown }>(request);
+  const { reasoning_effort: requestedEffort, ...body } = await readJson<ChatCompletionRequest & { reasoning_effort?: unknown }>(request, grant.maxBodyBytes);
   if (!Array.isArray(body.messages) || !body.messages.length) {
     return sendError(response, 400, "messages is required");
   }
@@ -303,10 +318,10 @@ async function recordUsage(
     // one row per run, 0.8% of the run's tokens recorded (#1132). The run stays
     // addressable through `runId` below, and `direction-draft.ts` already keys
     // its own evolve usage per call.
-    invocationId: `evolve:${grant.runId}:${randomUUID()}`,
+    invocationId: `${grant.invocationKind ?? "evolve"}:${grant.runId}:${randomUUID()}`,
     // Its own kind: a search's spend is not a chat turn, and the usage page has
     // to be able to say "this month went on evolution" rather than burying it.
-    invocationKind: "evolve",
+    invocationKind: grant.invocationKind ?? "evolve",
     model: model.model,
     modelProfileId: model.id,
     modelProfileName: model.name,

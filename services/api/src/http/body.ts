@@ -76,8 +76,8 @@ export async function readBytesToFile(request: IncomingMessage, maxBytes: number
  * `packages` and answer `packages must be an array of strings` for `{}`, a
  * `null` body or a non-list, which is the contract `main` pins.
  */
-export async function readJsonValue<T>(request: IncomingMessage): Promise<T> {
-  const bytes = await readBytes(request, MAX_BODY_BYTES, "Request body");
+export async function readJsonValue<T>(request: IncomingMessage, maxBytes: number = MAX_BODY_BYTES): Promise<T> {
+  const bytes = await readBytes(request, maxBytes, "Request body");
   try {
     return JSON.parse(bytes.toString("utf8")) as T;
   } catch {
@@ -94,9 +94,12 @@ export async function readJsonValue<T>(request: IncomingMessage): Promise<T> {
  * caller's own malformed body would have been answered as a server fault; the
  * shape is refused here, at the one place every object body enters, with an
  * error that knows the input was wrong.
+ *
+ * `maxBytes` raises the ceiling for the one route that carries an image in its
+ * JSON (the ink worker's completions); every other caller keeps the default.
  */
-export async function readJson<T>(request: IncomingMessage): Promise<T> {
-  const body = await readJsonValue<unknown>(request);
+export async function readJson<T>(request: IncomingMessage, maxBytes: number = MAX_BODY_BYTES): Promise<T> {
+  const body = await readJsonValue<unknown>(request, maxBytes);
   if (body === null || typeof body !== "object" || Array.isArray(body)) {
     throw new ApiStatusError(400, "Request body must be a JSON object");
   }
