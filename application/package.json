@@ -10,7 +10,7 @@
     "build": "node scripts/build.mjs",
     "dev": "node scripts/dev.mjs",
     "start": "node scripts/build.mjs && electron .",
-    "test": "node --experimental-strip-types --no-warnings --test test/*.test.ts",
+    "test": "node --experimental-strip-types --no-warnings --test test/*.test.ts test/*.test.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "make-icon": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/make-icon.ps1",
     "assemble": "node scripts/assemble-backend.mjs",

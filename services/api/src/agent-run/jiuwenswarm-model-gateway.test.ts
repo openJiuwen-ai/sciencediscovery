@@ -21,6 +21,7 @@ import { join } from "node:path";
 
 import { ModelRequestError, type ModelTurn, type ModelUsage, type ModelWireDiagnostics, type streamModelTurn } from "@sciencediscovery/model";
 
+import { configureApiLogging } from "../logging.js";
 import { isSwarmCompaction, MODEL_RESPONSE_ID_HEADER, startModelGateway, toModelRequest, withoutWithheldNotice, type ModelGatewayLifecycle } from "./jiuwenswarm-model-gateway.js";
 
 const POLICY = { maxRetries: 0, maxTokens: 1000, requestTimeoutMs: 1000 };
@@ -1557,5 +1558,47 @@ test("an auto thinking mode lets the Swarm reasoning_split flag decide", async (
       assert.equal((calls[0]!.endpoint as { thinkingMode?: string }).thinkingMode, expected,
         `thinkingMode:${configured ?? "undefined"} plus reasoning_split:${flag} must follow the flag`);
     } finally { await g.close(); }
+  }
+});
+
+// [SD-PERF] F13 pin: a request failing BEFORE record() runs must not write a
+// recording-done done whose enter never existed — the verdict layer reads
+// an orphan done as "enter not in log" hang, the mirror of the dangling
+// enter the request-level catch was added to close. model-dispatch /
+// first-byte have request-open enters, so their catch-closed dones are
+// sound; recording-done's enter rides record() and must gate the catch.
+test("sd-perf pairs on a failed first model request: dispatch/first-byte close, recording-done writes no orphan", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "gateway-sdperf-"));
+  const previousInvalidFile = process.env.SCIENCE_AGENT_INVALID_TOOL_ARGUMENTS_FILE;
+  try {
+    configureApiLogging(join(dir, "data"));
+    // A transport failure thrown by the streamer: dispatch happened (enter
+    // at request open), first byte never arrived, record() never ran.
+    const { streamer } = fakeStreamer(new Error("upstream connection reset"));
+    const g = await gateway(streamer);
+    try {
+      const response = await post(g, { stream: true, messages: [{ role: "user", content: "hi" }] });
+      assert.ok(response.status >= 500, `the failed request must fail, got ${response.status}`);
+    } finally { await g.close(); }
+    const apiLogPath = join(dir, "data", "logs", "api.log");
+    const sdPerf = (await readFile(apiLogPath, "utf8")).split("\n").filter((l) => l.includes("event=sd-perf"));
+    const bySegment = (segment: string) => sdPerf.filter((l) => l.includes(`component=${segment} `));
+    for (const line of sdPerf) assert.match(line, /component=[\w-]+ phase=(enter|done) elapsed=\d+ms/);
+    // model-dispatch: enter (request open) + catch-closed done — a sound pair
+    const dispatch = bySegment("model-dispatch");
+    assert.equal(dispatch.filter((l) => l.includes("phase=enter")).length, 1);
+    assert.equal(dispatch.filter((l) => l.includes("phase=done")).length, 1);
+    // first-byte: same request-open anchor, catch closes
+    const firstByte = bySegment("first-byte");
+    assert.equal(firstByte.filter((l) => l.includes("phase=enter")).length, 1);
+    assert.equal(firstByte.filter((l) => l.includes("phase=done")).length, 1);
+    // recording-done: NO enter (record() never ran) -> NO done either. An
+    // orphan done here is what the parser reads as a missing-enter hang.
+    const recording = bySegment("recording-done");
+    assert.equal(recording.length, 0, `recording-done must stay absent when record() never ran, got: ${recording.join(" | ")}`);
+  } finally {
+    if (previousInvalidFile === undefined) delete process.env.SCIENCE_AGENT_INVALID_TOOL_ARGUMENTS_FILE;
+    else process.env.SCIENCE_AGENT_INVALID_TOOL_ARGUMENTS_FILE = previousInvalidFile;
+    await rm(dir, { recursive: true, force: true });
   }
 });

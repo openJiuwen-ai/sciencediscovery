@@ -34,7 +34,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { componentDurations, sessionKind } from "./parse-perf-timeline.mjs";
+import { componentDurations, sessionKind, API_DOMAIN_COMPONENTS } from "./parse-perf-timeline.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -162,10 +162,26 @@ export function judgeSession(session, budgets = BUDGETS, options = {}) {
     };
   }
   const skipCopyPair = copyPathSkipped(session);
+  // First-chat segments (api-domain pairs): a session that never saw a
+  // chat (a pure launch smoke — round 2 of the warm-start smoke sends
+  // nothing) has no api events at all, and judging the absent pairs as
+  // hang would false-red a healthy launch. A session WITH at least one
+  // api enter event did start a chat: missing pairs there ARE hangs.
+  const chatStarted = session.some((e) => e.domain === "api" && e.event.endsWith("-enter"));
   const judgedRows = [];
   for (const d of durations) {
     const budget = table[d.component];
     if (!budget) continue; // unbudgeted component: parser-only, not judged
+    if (!chatStarted && API_DOMAIN_COMPONENTS.includes(d.component)) {
+      judgedRows.push({
+        component: d.component,
+        verdict: "skipped",
+        durationMs: null,
+        budget: budget.hangMs,
+        note: "no chat in this session (pure launch smoke) — first-chat segments not judged",
+      });
+      continue;
+    }
     // The copy path never ran (warm short-circuit, or the win32 in-place
     // branch which returns before unpack-enter): a missing unpack pair
     // is expected, not a hang (F2).

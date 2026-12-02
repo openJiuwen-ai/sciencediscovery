@@ -433,9 +433,10 @@ function watchAgentReady(endpoints: Endpoints, dataDir: string | null): void {
           // catalog load (stdio spawn + tools/list) overlaps the ready screen
           // instead of the first chat run. Best-effort, off the critical path;
           // failures are logged only and never surface to the user.
+          const warmupStartedAt = Date.now();
           void runFirstChatWarmup(endpoints.ui, token).then(
-            (status) => logToDisk(`[warmup] first-chat ${FIRST_CHAT_WARMUP_PATH} -> ${status}`),
-            (err: unknown) => logToDisk(`[warmup] first-chat ${FIRST_CHAT_WARMUP_PATH} failed: ${String(err)}`),
+            (status) => logToDisk(`[warmup] first-chat ${FIRST_CHAT_WARMUP_PATH} -> ${status} elapsed=${Date.now() - warmupStartedAt}ms`),
+            (err: unknown) => logToDisk(`[warmup] first-chat ${FIRST_CHAT_WARMUP_PATH} failed after ${Date.now() - warmupStartedAt}ms: ${String(err)}`),
           );
           send({ ready: true });
           clearAgentWatch();
