@@ -41,13 +41,14 @@ import { rm } from "node:fs/promises";
 import { resolve } from "node:path";
 
 
-import type { EvolveEvent, EvolveGoal, EvolveRun } from "@sciencediscovery/schema";
+import type { EvolveEvent, EvolveGoal, EvolveRun, Session } from "@sciencediscovery/schema";
 import { isEvolveRunActive, isEvolveRunLive } from "@sciencediscovery/schema";
 
 import { EvolveOrchestrator } from "./orchestrator.js";
 import {
   handleGetCandidate,
   handleListRuns,
+  importedSnapshotSessions,
   handleRetryRun,
   handleRunEvents,
   handleStopRun,
@@ -141,14 +142,21 @@ interface ApiOptions {
 /** The same URL shapes `http/index.ts` matches, mounted on a bare server. */
 async function startApi(
   options: ApiOptions = {},
-): Promise<{ orchestrator: EvolveOrchestrator; origin: string; store: EvolutionStore; legacySnapshotSessions: Set<string> }> {
+): Promise<{ orchestrator: EvolveOrchestrator; origin: string; store: EvolutionStore; snapshotRoles: Map<string, "imported_snapshot" | "research_copy"> }> {
   const sidecar = await startFakeSidecar({ delayMs: options.sidecarDelayMs });
   const dataDir = resolve(process.cwd(), ".tmp", `evolve-routes-${Date.now()}-${process.pid}-${counter++}`);
   const store = new EvolutionStore(dataDir);
   await store.initialize();
-  // Sessions this test declares as imported snapshots. The real caller reads the
-  // Session's `researchSnapshot.role`; the bare harness has no Session store.
-  const legacySnapshotSessions = new Set<string>();
+  // The bare harness has no Session store, so a Session's role is declared here
+  // and read back through the production predicate. A stand-in that answered the
+  // filter itself would leave the route's expression untested (#1572 review F3).
+  const snapshotRoles = new Map<string, "imported_snapshot" | "research_copy">();
+  const sessions: Pick<SessionStore, "getSession"> = {
+    getSession: (id: string) => {
+      const role = snapshotRoles.get(id);
+      return role ? ({ researchSnapshot: { role } } as unknown as Session) : undefined;
+    },
+  };
   const orchestrator = new EvolveOrchestrator(
     store,
     new EvolveSidecarClient({ internalToken: "test", url: sidecar.url }),
@@ -163,7 +171,7 @@ async function startApi(
       const url = new URL(request.url ?? "/", "http://127.0.0.1");
       if (url.pathname === "/api/evolve/runs" && request.method === "GET") {
         return handleListRuns(response, store, url.searchParams.get("sessionId"),
-          (id) => legacySnapshotSessions.has(id));
+          importedSnapshotSessions(sessions));
       }
       const events = url.pathname.match(/^\/api\/evolve\/runs\/([^/]+)\/events$/);
       if (events && request.method === "GET") {
@@ -205,7 +213,7 @@ async function startApi(
   });
   const address = server.address();
   const port = typeof address === "object" && address ? address.port : 0;
-  return { orchestrator, origin: `http://127.0.0.1:${port}`, store, legacySnapshotSessions };
+  return { orchestrator, origin: `http://127.0.0.1:${port}`, store, snapshotRoles };
 }
 
 let counter = 0;
@@ -505,7 +513,7 @@ test("a legacy imported-snapshot run without sourceRunId stays out of the cross-
   // An imported snapshot is read-only, so every run it holds is a restored copy; the
   // Session's role is what excludes it, not a field later versions added.
   const api = await startApi();
-  api.legacySnapshotSessions.add("legacy-snapshot");
+  api.snapshotRoles.set("legacy-snapshot", "imported_snapshot");
   await api.store.createRun({ goal: goal(), id: "live-run", sessionId: "session-live" });
   await api.store.createRun({ goal: goal(), id: "legacy-copy", sessionId: "legacy-snapshot" });
 
@@ -518,4 +526,18 @@ test("a legacy imported-snapshot run without sourceRunId stays out of the cross-
   assert.deepEqual(own.map((run) => run.id), ["legacy-copy"],
     "the snapshot Session still shows its own run");
   assert.equal(own[0]?.sourceRunId, undefined, "the legacy row itself is unchanged");
+});
+
+test("an editable research_copy Session keeps its marker-less runs in the cross-session list", async () => {
+  // The filter is the exact role, not "has a snapshot": a `research_copy` Session is
+  // editable, so the runs it holds may have been started there as its own work.
+  // Excluding them would hide a live search (#1368, review F3 on #1572).
+  const api = await startApi();
+  api.snapshotRoles.set("editable-copy", "research_copy");
+  await api.store.createRun({ goal: goal(), id: "live-run", sessionId: "session-live" });
+  await api.store.createRun({ goal: goal(), id: "copy-run", sessionId: "editable-copy" });
+
+  const cross = await (await fetch(`${api.origin}/api/evolve/runs`)).json() as EvolveRun[];
+  assert.deepEqual(cross.map((run) => run.id).sort(), ["copy-run", "live-run"],
+    "only imported snapshots leave the cross-Session list");
 });
