@@ -259,7 +259,7 @@ export function CheckpointCard({ checkpoint, trailing }: {
                 it writes nothing, and a busy card with no visible way back is the
                 defect this adds the button for. */}
             <button
-              className="evolve-checkpoint-adjust"
+              className="evolve-checkpoint-cancel"
               onClick={() => closeAdjust()}
               type="button"
             >
