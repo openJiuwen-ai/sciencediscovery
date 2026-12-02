@@ -3892,6 +3892,35 @@
       ]
     },
     {
+      "source": "apps/web/src/research-package/ResearchSnapshotComposer.tsx",
+      "risk": "P1",
+      "owner": "web",
+      "tests": [
+        {
+          "source": "apps/web/tests/ResearchSnapshotComposer.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "apps/web/src/research-package/DegradedEvidenceNotice.tsx",
+      "risk": "P1",
+      "owner": "web",
+      "tests": [
+        {
+          "source": "apps/web/tests/ResearchSnapshotComposer.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "apps/web/tests/ResearchPackageActions.test.tsx",
+          "layer": "ut",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
       "source": "apps/web/src/research-package/save-stream.ts",
       "risk": "P1",
       "owner": "web",
