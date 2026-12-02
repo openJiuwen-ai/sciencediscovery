@@ -2096,7 +2096,7 @@ body.is-resizing {
   width: 340px;
   max-height: none;
   padding: 10px;
-  border-radius: 16px;
+  border-radius: 12px;
   overflow: visible;
 }
 
@@ -3878,6 +3878,7 @@ body.is-resizing {
   background: #fff;
   font-size: 13px;
 }
+.field-select { border-radius: 12px; }
 
 .field-input:focus,
 .field-select:focus {
@@ -4035,7 +4036,7 @@ body.is-resizing {
   max-height: inherit;
   overflow: hidden;
   border: 1px solid var(--border-strong);
-  border-radius: 10px;
+  border-radius: 12px;
   background: var(--surface);
   box-shadow: 0 14px 36px rgba(15, 23, 42, .18);
 }
@@ -4081,7 +4082,7 @@ body.is-resizing {
   gap: 8px;
   min-height: 36px;
   padding: 6px 9px;
-  border-radius: var(--radius-xs);
+  border-radius: 12px;
   cursor: pointer;
 }
 
@@ -4296,7 +4297,7 @@ body.is-resizing {
 .settings-modal .model-form .list-select-trigger {
   height: 36px;
   border-color: var(--border-strong);
-  border-radius: 9px;
+  border-radius: 12px;
   font-size: 13px;
 }
 
@@ -4307,7 +4308,7 @@ body.is-resizing {
 .wizard-page .model-form .list-select-trigger {
   height: 32px;
   border-color: var(--wizard-line);
-  border-radius: 6px;
+  border-radius: 12px;
   font-size: 14px;
 }
 
@@ -5108,7 +5109,7 @@ body.is-resizing {
   height: 34px;
   padding: 0 10px;
   border: 1px solid #e2e2e2;
-  border-radius: 8px;
+  border-radius: 12px;
   background: #fff;
   color: #191919;
   font-size: 13px;
@@ -5165,7 +5166,7 @@ body.is-resizing {
   overscroll-behavior: contain;
   padding: 5px;
   border: 1px solid var(--border-strong);
-  border-radius: 10px;
+  border-radius: 12px;
   background: var(--surface);
   box-shadow: 0 14px 36px rgba(15, 23, 42, .18);
   outline: none;
@@ -5188,7 +5189,7 @@ body.is-resizing {
   gap: 8px;
   min-height: 36px;
   padding: 7px 10px;
-  border-radius: var(--radius-xs);
+  border-radius: 12px;
   color: var(--text-strong);
   font-size: 13px;
   cursor: pointer;
@@ -5944,3 +5945,8 @@ body.is-resizing {
 .search-hit-icon { flex: none; color: var(--muted); }
 .search-hit-text { min-width: 0; }
 .search-hit-label, .search-hit-detail, .search-hit-snippet { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+select,
+.field-combo-input,
+.settings-modal .model-form .field-combo-input,
+.wizard-page .model-form .field-combo-input { border-radius: 12px; }

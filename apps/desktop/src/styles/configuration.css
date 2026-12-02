@@ -131,6 +131,7 @@
   font-size: 13px;
   line-height: 20px;
 }
+.desktop-configuration select { border-radius: 12px; }
 
 .desktop-configuration textarea { resize: vertical; }
 .desktop-configuration select[multiple] { min-height: 104px; }

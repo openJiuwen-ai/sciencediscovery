@@ -386,6 +386,7 @@
   font: inherit;
   font-size: 12px;
 }
+.account-page-size select { border-radius: 12px; }
 
 .account-page-size select { padding: 0 6px; cursor: pointer; }
 

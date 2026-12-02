@@ -284,6 +284,7 @@
   line-height: 30px;
   outline: 0;
 }
+.wizard-page .field-select { border-radius: 12px; }
 .wizard-page .field-select {
   appearance: none;
   padding-right: 34px;
@@ -493,6 +494,7 @@
   font-size: 13px;
   outline: 0;
 }
+.field-select { border-radius: 12px; }
 .field-input:focus, .field-select:focus { border-color: var(--primary); }
 .field-input::placeholder { color: var(--text-faint); }
 .field-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }

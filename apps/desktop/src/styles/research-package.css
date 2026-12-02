@@ -61,7 +61,7 @@
 /* The arrow's stroke stays a literal hex: it lives inside a data URI, which
    cannot read a CSS custom property. `#667085` is that arrow's existing colour,
    kept so this stays a pure token pass rather than a visual change. */
-.research-import-project select { width:100%; min-height:38px; margin-top:6px; padding:8px 12px; appearance:none; border:1px solid var(--border-strong); border-radius:var(--radius-s); background:var(--surface); color:var(--text); font-size:14px; background-image:url("data:image/svg+xml;charset=US-ASCII,%3Csvg width='10' height='6' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M1 1l4 4 4-4' stroke='%23667085' stroke-width='1.5' fill='none' stroke-linecap='round'/%3E%3C/svg%3E"); background-repeat:no-repeat; background-position:right 12px center; padding-right:30px; }
+.research-import-project select { width:100%; min-height:38px; margin-top:6px; padding:8px 12px; appearance:none; border:1px solid var(--border-strong); border-radius: 12px; background:var(--surface); color:var(--text); font-size:14px; background-image:url("data:image/svg+xml;charset=US-ASCII,%3Csvg width='10' height='6' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M1 1l4 4 4-4' stroke='%23667085' stroke-width='1.5' fill='none' stroke-linecap='round'/%3E%3C/svg%3E"); background-repeat:no-repeat; background-position:right 12px center; padding-right:30px; }
 .research-import-project > span { display:block; font-size:11px; font-weight:400; color:var(--muted); margin-top:6px; }
 .research-package-options { display: flex; flex-direction: column; gap: 10px; margin: 12px 0 0; }
 .research-package-options label { align-items: center; display: flex; gap: 8px; font-size: 13px; }
@@ -150,7 +150,7 @@
 /* Import: destination, upload area, and selected package. */
 .research-import-select {
   width: 100%; min-height: 38px; padding: 8px 12px; appearance: none;
-  border: 1px solid var(--border-strong); border-radius: 8px; background: var(--surface);
+  border: 1px solid var(--border-strong); border-radius: 12px; background: var(--surface);
   color: var(--text); font-size: 14px;
   background-image: url("data:image/svg+xml;charset=US-ASCII,%3Csvg width='10' height='6' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M1 1l4 4 4-4' stroke='%23667085' stroke-width='1.5' fill='none' stroke-linecap='round'/%3E%3C/svg%3E");
   background-repeat: no-repeat; background-position: right 12px center; padding-right: 30px;

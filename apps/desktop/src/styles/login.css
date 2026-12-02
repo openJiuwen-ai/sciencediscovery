@@ -224,6 +224,7 @@
   font: inherit;
   font-size: 14px;
 }
+.login-page .field-select { border-radius: 12px; }
 .login-page .field-input:focus,
 .login-page .field-select:focus { border-color: var(--login-ink); outline: 0; }
 .login-page .field-input::placeholder { color: #b3b3b3; }

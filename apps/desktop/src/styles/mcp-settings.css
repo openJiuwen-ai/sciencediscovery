@@ -52,6 +52,7 @@
 .mcp-config-modal .row-control > .field-input, .mcp-config-modal .row-control > .field-select, .mcp-config-modal .row-control > .field-textarea { width: 100%; max-width: 100%; }
 .mcp-config-modal .row-title strong { font-weight: 500; }
 .mcp-config-modal .field-input, .mcp-config-modal .field-select, .mcp-config-modal .field-textarea { border-radius: 6px; }
+.mcp-config-modal .field-select { border-radius: 12px; }
 .mcp-config-modal .field-input:user-invalid, .mcp-config-modal .field-textarea:user-invalid { border-color: #da5656; }
 .mcp-config-modal .field-input[aria-invalid="true"] { border-color: #da5656; background: #fff7f6; }
 .mcp-config-modal .mcp-secret-fields { gap: 10px; }

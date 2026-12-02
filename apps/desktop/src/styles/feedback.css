@@ -82,6 +82,7 @@
   font-size: 14px;
   font-family: inherit;
 }
+.feedback-meta-grid select { border-radius: 12px; }
 .feedback-body { resize: vertical; min-height: 150px; }
 
 .feedback-counter {

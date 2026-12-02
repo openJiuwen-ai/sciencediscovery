@@ -2384,6 +2384,7 @@
   min-width: 0; width: 100%; min-height: 32px; box-sizing: border-box; padding: 4px 7px;
   border: 1px solid var(--border, #d9e0eb); border-radius: 7px; background: var(--surface); color: inherit; font: inherit;
 }
+.evolve-json-value select { border-radius: 12px; }
 .evolve-json-value { display: flex; align-items: flex-start; gap: 6px; min-width: 0; }
 .evolve-json-value > select:last-child { width: auto; max-width: 44%; }
 .evolve-json-value > :first-child { flex: 1; min-width: 0; }
