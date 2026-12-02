@@ -29,13 +29,48 @@ test("a code artifact is searched: the extension carries the type", () => {
   assert.deepEqual(artifactSearchability({ bytes: 4_000, name: "metrics.json" }), { searchable: true });
 });
 
+test("the store's untyped mime is not a binary verdict, so code and logs stay searchable", () => {
+  // `artifactMediaType` returns application/octet-stream for every extension
+  // outside its map — `.py`, `.log`, `.yml` and most config formats — so treating
+  // it as binary would hide the ordinary way a session creates a script.
+  for (const name of ["analysis.py", "run.log", "config.yml", "query.sql", "setup.toml", "chart.xml", "data.jsonl"]) {
+    assert.deepEqual(
+      artifactSearchability({ bytes: 4_000, mime: "application/octet-stream", name }),
+      { searchable: true },
+      `${name} is text despite the untyped mime`,
+    );
+  }
+});
+
 test("a structured type is text even when it is not text/*", () => {
   assert.deepEqual(artifactSearchability({ bytes: 900, mime: "application/json", name: "result.json" }), { searchable: true });
   assert.deepEqual(artifactSearchability({ bytes: 900, mime: "application/vnd.api+json", name: "result" }), { searchable: true });
   assert.deepEqual(artifactSearchability({ bytes: 900, mime: "image/svg+xml", name: "plot.svg" }), { searchable: true });
 });
 
-test("an image, archive or document is binary whatever its size", () => {
+test("a media type with parameters is read by its type, not rejected for the parameter", () => {
+  assert.deepEqual(
+    artifactSearchability({ bytes: 900, mime: "image/svg+xml; charset=utf-8", name: "plot" }),
+    { searchable: true },
+    "a parameter must not turn a text type into a binary family match",
+  );
+  assert.deepEqual(artifactSearchability({ bytes: 900, mime: "application/json; charset=utf-8", name: "result" }), { searchable: true });
+  assert.deepEqual(artifactSearchability({ bytes: 900, mime: "text/plain; charset=utf-8", name: "notes" }), { searchable: true });
+});
+
+test("the repository's structural formats are text", () => {
+  for (const entry of [
+    { mime: "chemical/x-cif", name: "structure" },
+    { mime: "chemical/x-pdb", name: "protein" },
+    { name: "crystal.cif" },
+    { name: "ligand.sdf" },
+    { name: "frame.xyz" },
+  ]) {
+    assert.deepEqual(artifactSearchability({ bytes: 2_000, ...entry }), { searchable: true }, `${entry.name} is text`);
+  }
+});
+
+test("an image, archive, document or font is binary whatever its size", () => {
   assert.deepEqual(artifactSearchability({ bytes: 2_000, name: "plot.png" }), { searchable: false, reason: "binary" });
   assert.deepEqual(
     artifactSearchability({ bytes: 2_000, mime: "application/pdf", name: "paper.pdf" }),
@@ -75,16 +110,16 @@ test("a name and type that say nothing are not guessed at", () => {
   assert.deepEqual(artifactSearchability({ bytes: 500, name: "no-extension" }), { searchable: false, reason: "not_text" });
   assert.deepEqual(
     artifactSearchability({ bytes: 500, mime: "application/octet-stream", name: "payload" }),
-    { searchable: false, reason: "binary" },
-    "an unknown binary type outranks a guessy extension",
+    { searchable: false, reason: "not_text" },
+    "an untyped mime with no extension to fall back on stays unread",
   );
 });
 
-test("the extension is a fallback, so an unhelpful type does not hide a text file", () => {
+test("an explicit text or binary type outranks the extension", () => {
   assert.deepEqual(
-    artifactSearchability({ bytes: 500, mime: "application/octet-stream", name: "readme.md" }),
+    artifactSearchability({ bytes: 500, mime: "font/woff2", name: "readme.md" }),
     { searchable: false, reason: "binary" },
-    "the explicit binary type wins over the extension",
+    "the explicit binary type wins over a text extension",
   );
   assert.deepEqual(
     artifactSearchability({ bytes: 500, mime: "application/x-custom-thing", name: "readme.md" }),
