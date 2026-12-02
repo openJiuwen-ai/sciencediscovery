@@ -21,10 +21,18 @@ import type { AddressInfo } from "node:net";
 import { resolve } from "node:path";
 import type { TestContext } from "node:test";
 
-import type { SkillDescriptor, SkillHubInstallation } from "@sciencediscovery/schema";
+import type {
+  SkillDescriptor,
+  SkillHubInstallation,
+  SkillMarketplaceInstallResult,
+  SkillVersionProvenance,
+} from "@sciencediscovery/schema";
 
-import { SkillHubClient, SKILL_HUB_CATALOG_MAX_BYTES } from "./hub-client.js";
-import { SkillMarketplace, SkillMarketplaceError } from "./service.js";
+import { sha256 } from "@sciencediscovery/cas";
+import { SkillCatalogError } from "@sciencediscovery/specialist";
+
+import { SkillHubClient, SKILL_HUB_CATALOG_MAX_BYTES, SKILL_HUB_PACKAGE_MAX_BYTES } from "./hub-client.js";
+import { SkillMarketplace, SkillMarketplaceError, type SkillPackageInstaller } from "./service.js";
 
 const DIGEST_A = "1a".repeat(32);
 const DIGEST_B = "2b".repeat(32);
@@ -84,6 +92,10 @@ interface FakeHub {
   requests: HubRequest[];
   /** What the catalog path answers. A test replaces it to change the hub's mind. */
   catalog: Reply;
+  /** The package each asset is served as, by asset id. */
+  packages: Map<string, Buffer>;
+  /** Replaces how a package is served, to make the hub misbehave. */
+  package?: Reply;
   close(): Promise<void>;
 }
 
@@ -93,6 +105,7 @@ async function fakeHub(catalog: Reply = json(catalogAnswer([hubAsset()]))): Prom
     url: "",
     requests: [],
     catalog,
+    packages: new Map(),
     close: () => new Promise<void>((done) => {
       server.closeAllConnections();
       server.close(() => done());
@@ -103,6 +116,19 @@ async function fakeHub(catalog: Reply = json(catalogAnswer([hubAsset()]))): Prom
     hub.requests.push(received);
     if (request.url === "/api/v1/catalog") return void hub.catalog(received, response);
     if (request.url?.startsWith("/api/v1/assets/")) return void readme(received, response);
+    const artifact = request.url?.match(/^\/api\/v1\/artifacts\/([^/]+)\/content(?:\?.*)?$/u);
+    if (artifact) {
+      if (hub.package) return void hub.package(received, response);
+      const bytes = hub.packages.get(decodeURIComponent(artifact[1]!));
+      if (!bytes) {
+        response.writeHead(404);
+        response.end();
+        return;
+      }
+      response.writeHead(200, { "content-type": "application/octet-stream", "content-length": String(bytes.length) });
+      response.end(bytes);
+      return;
+    }
     response.writeHead(404);
     response.end();
   });
@@ -139,29 +165,51 @@ async function marketplaceFor(context: TestContext, hub: FakeHub, options: { rea
   let clock = Date.parse("2026-12-02T08:00:00.000Z");
   let skills: readonly SkillDescriptor[] = [];
   const cachePath = resolve(root, "skill-marketplace", "catalog.json");
+  /** What the catalog was asked to write, in order. The real catalog is not in
+   *  these tests; what it does with a package is its own suite's to prove. */
+  const writes: Array<{ bytes: Buffer; expectedRevision?: number; provenance: SkillVersionProvenance }> = [];
+  let outcome: SkillMarketplaceInstallResult["status"] = "imported";
+  const installPackage: SkillPackageInstaller = async (bytes, { expectedRevision, provenance }) => {
+    writes.push({ bytes, ...(expectedRevision === undefined ? {} : { expectedRevision }), provenance });
+    return { status: outcome, skill: installed() };
+  };
   const build = () => new SkillMarketplace({
     baseUrl: hub.url,
     cachePath,
     client: new SkillHubClient({ baseUrl: hub.url, ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }) }),
     installedSkills: () => skills,
     ...(options.readCacheFile === undefined ? {} : { readCacheFile: options.readCacheFile }),
+    installPackage,
     now: () => clock,
   });
   return {
+    answerInstallsWith: (status: SkillMarketplaceInstallResult["status"]) => { outcome = status; },
     build,
     cachePath,
     marketplace: build(),
     advance: (ms: number) => { clock += ms; },
     setInstalled: (next: readonly SkillDescriptor[]) => { skills = next; },
+    writes,
   };
 }
 
-/** The refusal a call answers with. */
-async function refusalOf(promise: Promise<unknown>): Promise<SkillMarketplaceError> {
+/** A hub that lists `bytes` as abalign's release and serves exactly those bytes. */
+async function hubServing(bytes: Buffer, overrides: Record<string, unknown> = {}): Promise<FakeHub> {
+  const hub = await fakeHub(json(catalogAnswer([hubAsset({ ...overrides, download: { sha256: sha256(bytes), size: bytes.length } })])));
+  hub.packages.set(ABALIGN, bytes);
+  return hub;
+}
+
+const packagePath = (assetId = ABALIGN, version = "snapshot-20261125") =>
+  `/api/v1/artifacts/${encodeURIComponent(assetId)}/content?version=${encodeURIComponent(version)}`;
+
+
+/** The refusal a call answers with: the marketplace's own, or the catalog's. */
+async function refusalOf(promise: Promise<unknown>): Promise<SkillMarketplaceError | SkillCatalogError> {
   try {
     await promise;
   } catch (error) {
-    assert.ok(error instanceof SkillMarketplaceError, `a marketplace error, got ${String(error)}`);
+    assert.ok(error instanceof SkillMarketplaceError || error instanceof SkillCatalogError, `a refusal, got ${String(error)}`);
     return error;
   }
   throw new Error("the call was accepted");
@@ -607,10 +655,204 @@ test("without a configured hub the marketplace is disabled and nothing is sent a
       cachePath: resolve(process.cwd(), ".tmp", "skill-marketplace-disabled", "catalog.json"),
       client: new SkillHubClient({ baseUrl: "" }),
       installedSkills: () => [],
+      installPackage: async () => { throw new Error("nothing is installed in this test"); },
     });
     assert.equal((await refusalOf(disabled.list())).code, "SKILL_HUB_DISABLED");
     assert.equal((await refusalOf(disabled.list({ forceRefresh: true }))).code, "SKILL_HUB_DISABLED");
     assert.equal((await refusalOf(disabled.entry(ABALIGN))).code, "SKILL_HUB_DISABLED");
+    assert.equal(hub.requests.length, 0);
+  } finally {
+    await hub.close();
+  }
+});
+
+test("a first install fetches the listed release and hands it to the catalog with that release as its provenance", async (context) => {
+  const bytes = Buffer.from("the package the hub serves", "latin1");
+  const hub = await hubServing(bytes);
+  try {
+    const { marketplace, writes } = await marketplaceFor(context, hub);
+    const { snapshotId } = await marketplace.list();
+    const result = await marketplace.install({ assetId: ABALIGN, snapshotId });
+    assert.deepEqual(result.status, "imported");
+    assert.deepEqual(hub.requests.map((request) => request.path), ["/api/v1/catalog", packagePath()]);
+    assert.equal(hub.requests[1]?.headers.accept, "application/octet-stream");
+    assert.deepEqual(writes, [{
+      bytes,
+      provenance: {
+        skillHub: { assetId: ABALIGN, sha256: sha256(bytes), size: bytes.length, version: "snapshot-20261125" },
+        source: "skill-hub",
+      },
+    }]);
+  } finally {
+    await hub.close();
+  }
+});
+
+test("a Skill installed from the hub and unedited since is replaced by its next release without a further confirmation", async (context) => {
+  const bytes = Buffer.from("the next release", "latin1");
+  const hub = await hubServing(bytes);
+  try {
+    const { marketplace, writes, setInstalled } = await marketplaceFor(context, hub);
+    // Revision 2 is the one the hub wrote; nothing was changed here since.
+    setInstalled([installed({ currentRevision: 2, skillHub: { ...hubRelease(DIGEST_A), revision: 2 } })]);
+    const { snapshotId } = await marketplace.list();
+    await marketplace.install({ assetId: ABALIGN, snapshotId });
+    // The installed revision is the hub's own, so the catalog is told it may replace it.
+    assert.equal(writes[0]?.expectedRevision, 2);
+    // A caller may name it all the same.
+    await marketplace.install({ assetId: ABALIGN, snapshotId, expectedRevision: 2 });
+    assert.equal(writes[1]?.expectedRevision, 2);
+  } finally {
+    await hub.close();
+  }
+});
+
+test("a Skill edited here is replaced only when the caller names the revision it read", async (context) => {
+  const bytes = Buffer.from("the next release", "latin1");
+  const hub = await hubServing(bytes);
+  try {
+    const { marketplace, writes, setInstalled } = await marketplaceFor(context, hub);
+    setInstalled([installed({ currentRevision: 3, skillHub: hubRelease(DIGEST_A) })]);
+    const { snapshotId } = await marketplace.list();
+
+    const unnamed = await refusalOf(marketplace.install({ assetId: ABALIGN, snapshotId }));
+    assert.equal(unnamed.code, "SKILL_CONFLICT");
+    assert.match(unnamed.message, /revision 3/u);
+    assert.match(unnamed.message, /expectedRevision/u);
+    assert.equal(hub.requests.length, 1, "no package was fetched for a request that cannot be granted");
+
+    await marketplace.install({ assetId: ABALIGN, snapshotId, expectedRevision: 3 });
+    assert.equal(writes[0]?.expectedRevision, 3);
+    // A revision other than the current one is the catalog's to refuse; it is passed on as named.
+    await marketplace.install({ assetId: ABALIGN, snapshotId, expectedRevision: 7 });
+    assert.equal(writes[1]?.expectedRevision, 7);
+  } finally {
+    await hub.close();
+  }
+});
+
+test("a name owned by a Skill from elsewhere is not replaced, and the hub is not asked for a package", async (context) => {
+  const bytes = Buffer.from("the package the hub serves", "latin1");
+  const hub = await hubServing(bytes);
+  try {
+    const { marketplace, writes, setInstalled } = await marketplaceFor(context, hub);
+    setInstalled([installed({ hash: "same-bytes-as-the-release" })]);
+    const { snapshotId } = await marketplace.list();
+    const refusal = await refusalOf(marketplace.install({ assetId: ABALIGN, snapshotId, expectedRevision: 1 }));
+    assert.equal(refusal.code, "SKILL_CONFLICT");
+    assert.equal(writes.length, 0);
+    assert.equal(hub.requests.length, 1);
+  } finally {
+    await hub.close();
+  }
+});
+
+test("a name the catalog could never hold is refused before the hub is asked", async (context) => {
+  const bytes = Buffer.from("the package the hub serves", "latin1");
+  const hub = await hubServing(bytes, { name: "Bad_Name" });
+  try {
+    const { marketplace, writes } = await marketplaceFor(context, hub);
+    const { snapshotId } = await marketplace.list();
+    const refusal = await refusalOf(marketplace.install({ assetId: ABALIGN, snapshotId }));
+    assert.equal(refusal.code, "SKILL_VALIDATION");
+    assert.equal(writes.length, 0);
+    assert.equal(hub.requests.length, 1);
+  } finally {
+    await hub.close();
+  }
+});
+
+test("a listing there never was, or an entry it does not hold, is refused before the hub is asked", async (context) => {
+  const bytes = Buffer.from("the package the hub serves", "latin1");
+  const hub = await hubServing(bytes);
+  try {
+    const { marketplace, writes } = await marketplaceFor(context, hub);
+    assert.equal((await refusalOf(marketplace.install({ assetId: ABALIGN, snapshotId: "0".repeat(64) }))).code, "SKILL_MARKETPLACE_SNAPSHOT");
+    const { snapshotId } = await marketplace.list();
+    assert.equal((await refusalOf(marketplace.install({ assetId: "astronomy/astronomical_analysis/astropy", snapshotId }))).code, "SKILL_MARKETPLACE_NOT_FOUND");
+    assert.equal(writes.length, 0);
+    assert.equal(hub.requests.length, 1);
+  } finally {
+    await hub.close();
+  }
+});
+
+test("a package the hub cannot serve is not written, whichever way the hub failed", async (context) => {
+  const bytes = Buffer.from("the package the hub serves", "latin1");
+  const hub = await hubServing(bytes);
+  try {
+    const { marketplace, writes } = await marketplaceFor(context, hub);
+    const { snapshotId } = await marketplace.list();
+
+    hub.package = unreachable;
+    assert.equal((await refusalOf(marketplace.install({ assetId: ABALIGN, snapshotId }))).code, "SKILL_HUB_UNAVAILABLE");
+
+    // A declared length past the limit is refused before a byte of the body is read.
+    hub.package = (_request, response) => {
+      response.writeHead(200, { "content-type": "application/octet-stream", "content-length": String(SKILL_HUB_PACKAGE_MAX_BYTES + 1) });
+      response.end();
+    };
+    assert.equal((await refusalOf(marketplace.install({ assetId: ABALIGN, snapshotId }))).code, "SKILL_HUB_INVALID_RESPONSE");
+
+    hub.package = (_request, response) => { response.writeHead(404); response.end(); };
+    assert.equal((await refusalOf(marketplace.install({ assetId: ABALIGN, snapshotId }))).code, "SKILL_HUB_UNAVAILABLE");
+    assert.equal(writes.length, 0);
+  } finally {
+    await hub.close();
+  }
+});
+
+test("a package is fetched for exactly the release the listing named, whichever listing the reader acted on", async (context) => {
+  const first = Buffer.from("the first release", "latin1");
+  const second = Buffer.from("the second release", "latin1");
+  const hub = await hubServing(first);
+  try {
+    const { marketplace, writes } = await marketplaceFor(context, hub);
+    const before = (await marketplace.list()).snapshotId;
+    hub.catalog = json(catalogAnswer([hubAsset({ version: "snapshot-20261201", download: { sha256: sha256(second), size: second.length } })]));
+    hub.packages.set(ABALIGN, second);
+    const after = (await marketplace.list({ forceRefresh: true })).snapshotId;
+    assert.notEqual(before, after);
+
+    await marketplace.install({ assetId: ABALIGN, snapshotId: before });
+    await marketplace.install({ assetId: ABALIGN, snapshotId: after });
+    assert.deepEqual(hub.requests.slice(2).map((request) => request.path), [packagePath(), packagePath(ABALIGN, "snapshot-20261201")]);
+    // (The hub now serves only the second release, so the first fetch got those bytes; what the
+    // catalog does with them is below.)
+    assert.equal(writes.length, 2);
+    assert.deepEqual(writes[0]?.provenance.skillHub, { assetId: ABALIGN, sha256: sha256(first), size: first.length, version: "snapshot-20261125" });
+    assert.deepEqual(writes[1]?.provenance.skillHub, { assetId: ABALIGN, sha256: sha256(second), size: second.length, version: "snapshot-20261201" });
+  } finally {
+    await hub.close();
+  }
+});
+
+test("the catalog's own answer comes back as the install's outcome", async (context) => {
+  const bytes = Buffer.from("the package the hub serves", "latin1");
+  const hub = await hubServing(bytes);
+  try {
+    const { marketplace, answerInstallsWith } = await marketplaceFor(context, hub);
+    const { snapshotId } = await marketplace.list();
+    for (const status of ["imported", "updated", "unchanged"] as const) {
+      answerInstallsWith(status);
+      assert.equal((await marketplace.install({ assetId: ABALIGN, snapshotId })).status, status);
+    }
+  } finally {
+    await hub.close();
+  }
+});
+
+test("without a configured hub an install is disabled and nothing is fetched", async () => {
+  const hub = await fakeHub();
+  try {
+    const disabled = new SkillMarketplace({
+      baseUrl: "",
+      cachePath: resolve(process.cwd(), ".tmp", "skill-marketplace-disabled", "catalog.json"),
+      client: new SkillHubClient({ baseUrl: "" }),
+      installedSkills: () => [],
+      installPackage: async () => { throw new Error("nothing is installed in this test"); },
+    });
+    assert.equal((await refusalOf(disabled.install({ assetId: ABALIGN, snapshotId: "0".repeat(64) }))).code, "SKILL_HUB_DISABLED");
     assert.equal(hub.requests.length, 0);
   } finally {
     await hub.close();
