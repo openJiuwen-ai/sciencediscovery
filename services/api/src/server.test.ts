@@ -22,7 +22,7 @@ import { existsSync, writeFileSync } from "node:fs";
 import { access, chmod, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer as createHttpServer, type ServerResponse } from "node:http";
 import { connect, createServer as createTcpServer, type AddressInfo } from "node:net";
-import { resolve } from "node:path";
+import { delimiter, resolve } from "node:path";
 import type { TestContext } from "node:test";
 
 import { DatabaseSync } from "node:sqlite";
@@ -59,6 +59,8 @@ import type {
   ModelProvider,
   ModelProviderPreset,
   McpInvocation,
+  InkReading,
+  InkStatus,
   McpToolResult,
   PaperAcquisition,
   PaperVisionRun,
@@ -6018,6 +6020,97 @@ test("PDF upload extracts full text and tables into the session workspace", asyn
   assert.equal(visionProvenance.body.currentRevision.originMeta?.kind, "paper-vision-analysis");
   assert.equal(visionProvenance.body.lineage[0]?.revisionId, sourceProvenance.body.currentRevision.id);
   assert.doesNotMatch(await readFile(resolve(tempRoot, "catalog.sqlite"), "utf8"), /ephemeral-vision-token/);
+});
+
+test("strokes drawn on the sketchpad are read by a vision model through the ink worker's own grant", async (context) => {
+  // The real worker module and the real loopback grant, with a stand-in for the
+  // reading library that makes one chat-completions call with an image.
+  const python = [process.env.SCIENCE_TEST_PYTHON, resolve(process.cwd(), "../gateway/.venv/bin/python")]
+    .find((candidate): candidate is string => Boolean(candidate && existsSync(candidate)));
+  if (!python) {
+    context.skip("no gateway Python on this machine");
+    return;
+  }
+  const tempRoot = resolve(process.cwd(), ".tmp", `ink-read-${randomUUID()}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => removeTestRoot(tempRoot));
+  const previousPythonPath = process.env.PYTHONPATH;
+  process.env.PYTHONPATH = [resolve(process.cwd(), "../../test/fixtures/stevin-ink-standin"), resolve(process.cwd(), "../gateway/src")].join(delimiter);
+  context.after(() => { if (previousPythonPath === undefined) delete process.env.PYTHONPATH; else process.env.PYTHONPATH = previousPythonPath; });
+
+  const seen: Array<{ authorization: string; body: { messages?: Array<{ content?: Array<{ type?: string }> }>; model?: string; stream?: boolean } }> = [];
+  const visionServer = createHttpServer(async (request, response) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(Buffer.from(chunk));
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as (typeof seen)[number]["body"];
+    seen.push({ authorization: request.headers.authorization ?? "", body });
+    const content = "$\\int_0^1 x\\,dx = \\tfrac12$";
+    if (body.stream) {
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.write(`data: ${JSON.stringify({ choices: [{ delta: { content }, finish_reason: null, index: 0 }], created: 1, id: "ink", model: "vision-test", object: "chat.completion.chunk" })}\n\n`);
+      response.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop", index: 0 }], created: 1, id: "ink", model: "vision-test", object: "chat.completion.chunk", usage: { completion_tokens: 9, prompt_tokens: 90, total_tokens: 99 } })}\n\n`);
+      response.end("data: [DONE]\n\n");
+      return;
+    }
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ choices: [{ message: { content } }], usage: { completion_tokens: 9, prompt_tokens: 90, total_tokens: 99 } }));
+  });
+  await new Promise<void>((resolveListen) => visionServer.listen(0, "127.0.0.1", resolveListen));
+  context.after(() => new Promise<void>((resolveClose) => visionServer.close(() => resolveClose())));
+
+  // The worker dials the API at its configured port, so the API listens on a known one.
+  const probe = createTcpServer();
+  await new Promise<void>((resolveListen) => probe.listen(0, "127.0.0.1", resolveListen));
+  const port = (probe.address() as AddressInfo).port;
+  await new Promise<void>((resolveClose) => probe.close(() => resolveClose()));
+  const server = createApiServer({ ...testConfig(tempRoot), inkPythonPath: python, port });
+  await new Promise<void>((resolveListen) => server.listen(port, "127.0.0.1", resolveListen));
+  context.after(() => new Promise<void>((resolveClose) => { server.close(() => resolveClose()); server.closeAllConnections(); }));
+  const origin = `http://127.0.0.1:${port}`;
+
+  const status = await jsonRequest<InkStatus>(`${origin}/api/ink`, { headers: authorization });
+  assert.equal(status.body.available, true);
+  assert.deepEqual(status.body.profiles.map((profile) => profile.id), ["mathematics"]);
+
+  const textModel = await createTestModel(origin, { name: "Text only" });
+  const visionModel = await createTestModel(origin, {
+    apiToken: "provider-vision-key", baseUrl: `http://127.0.0.1:${(visionServer.address() as AddressInfo).port}/v1`,
+    model: "vision-test", name: "Vision test", vision: true,
+  });
+  const project = await jsonRequest<Project>(`${origin}/api/projects`, {
+    body: JSON.stringify({ name: "Sketch" }), headers: { ...authorization, "content-type": "application/json" }, method: "POST",
+  });
+  const session = await jsonRequest<Session>(`${origin}/api/projects/${project.body.id}/sessions`, {
+    body: JSON.stringify({ modelId: visionModel.id, title: "Sketch" }), headers: { ...authorization, "content-type": "application/json" }, method: "POST",
+  });
+  const stroke = { id: "s1", pointerId: 1, pointerType: "pen", points: [[10, 10, 0.5, 0, 0, 0], [40, 12, 0.6, 0, 0, 16]], t0: Date.now() };
+  const read = (body: unknown) => jsonRequest<InkReading & { code?: string; error?: string }>(`${origin}/api/sessions/${session.body.id}/ink/read`, {
+    body: JSON.stringify(body), headers: { ...authorization, "content-type": "application/json" }, method: "POST",
+  });
+
+  const refused = await read({ modelId: textModel.id, source: { kind: "strokes", strokes: [stroke] } });
+  assert.equal(refused.response.status, 409);
+  assert.equal(refused.body.code, "INK_MODEL_NOT_VISION");
+  assert.equal(seen.length, 0);
+
+  const reading = await read({ items: true, modelId: visionModel.id, source: { kind: "strokes", strokes: [stroke] } });
+  assert.equal(reading.response.status, 200, JSON.stringify(reading.body));
+  assert.equal(reading.body.ok, true);
+  assert.equal(reading.body.text, "$\\int_0^1 x\\,dx = \\tfrac12$");
+  assert.equal(reading.body.modelName, "Vision test");
+  assert.deepEqual(reading.body.items, [{ kind: "claim", text: reading.body.text }]);
+  assert.ok(reading.body.png);
+  // The provider saw its own key and an image; the worker only ever held the grant.
+  assert.equal(seen[0]?.authorization, "Bearer provider-vision-key");
+  assert.equal(seen[0]?.body.model, "vision-test");
+  assert.deepEqual(seen[0]?.body.messages?.[0]?.content?.map((part) => part.type), ["text", "image_url"]);
+
+  // The spend is the session's, under its own kind.
+  const ledger = JSON.parse(await readFile(resolve(tempRoot, "model-usage", `${session.body.id}.json`), "utf8")) as Array<{ invocationKind: string; totalTokens: number | null }>;
+  assert.deepEqual(ledger.map((row) => [row.invocationKind, row.totalTokens]), [["ink-reading", 99]]);
+
+  const outside = await read({ modelId: visionModel.id, source: { kind: "workspace-file", path: "../catalog.sqlite.png" } });
+  assert.equal(outside.response.status, 400);
 });
 
 test("legacy Reviewer does not inject findings or block the main agent", { tags: ["swarm:required"] }, async (context) => {
