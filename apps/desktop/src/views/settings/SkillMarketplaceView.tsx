@@ -105,7 +105,7 @@ export function SkillMarketplaceView({
   const [installation, setInstallation] = useState<InstallationFilter>("all");
   const [limit, setLimit] = useState(PAGE_SIZE);
   const [query, setQuery] = useState("");
-  const [sort, setSort] = useState<SortOrder>("catalog");
+  const [sort, setSort] = useState<SortOrder>("name");
   const [type, setType] = useState("all");
 
   // A new question starts the grid over: the first 36 answers to the old one
