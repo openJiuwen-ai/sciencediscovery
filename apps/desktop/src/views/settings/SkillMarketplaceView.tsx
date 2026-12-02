@@ -158,7 +158,9 @@ export function SkillMarketplaceView({
   const shown = ordered.slice(0, limit);
 
   const disciplineOptions = [
-    { label: copy.all(entries.length), value: "all" },
+    // Closed, each select names what it filters, as the reference page does;
+    // choosing it again is how the filter is cleared.
+    { label: copy.discipline, value: "all" },
     ...disciplines.map((value) => ({
       label: copy.option(
         hubLabel(
@@ -172,7 +174,7 @@ export function SkillMarketplaceView({
     })),
   ];
   const typeOptions = [
-    { label: copy.all(entries.length), value: "all" },
+    { label: copy.type, value: "all" },
     ...types.map((value) => {
       const matching = entries.filter((entry) => entry.type === value);
       const label = matching
@@ -182,7 +184,7 @@ export function SkillMarketplaceView({
     }),
   ];
   const installationSelectOptions = [
-    { label: copy.all(entries.length), value: "all" },
+    { label: copy.installation, value: "all" },
     ...installationOptions.map((value) => ({
       label: copy.option(installationLabel(value), countInstallation(value)),
       value,
@@ -268,7 +270,6 @@ export function SkillMarketplaceView({
   return (
     <div className="settings-section skill-marketplace">
       {catalog.stale ? <p className="row-note">{copy.stale}</p> : null}
-      {catalog.refreshing || refreshing ? <p className="row-note" role="status">{copy.refreshing}</p> : null}
       {error === undefined ? null : (
         <div className="row-note is-error" role="alert">
           {error}

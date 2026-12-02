@@ -196,7 +196,6 @@ test("entering the marketplace shows its breadcrumb and one card per listed entr
     await openMarketplace(view);
     const markup = JSON.stringify(view.toJSON());
     assert.ok(markup.includes(TEXT.settings.skills.marketplace.title), "the breadcrumb does not name 技能广场");
-    assert.ok(markup.includes(TEXT.settings.skills.marketplace.subtitle), "the page subtitle is missing");
     assert.equal(view.root.findAllByProps({ className: "settings-card skill-card skill-marketplace-card" }).length, entries.length);
     assert.ok(markup.includes(TEXT.settings.skills.marketplace.results(entries.length, entries.length)));
   } finally { await act(async () => { view.unmount(); }); }

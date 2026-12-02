@@ -248,7 +248,7 @@ function subviewCopy(view: Exclude<SkillView, { kind: "list" }>): { description:
       };
     case "marketplace":
       return {
-        description: TEXT.settings.skills.marketplace.subtitle,
+        description: "",
         title: TEXT.settings.skills.marketplace.title,
       };
     case "marketplace-detail":
@@ -930,7 +930,7 @@ export function SkillsSettings({ client, onConfirm }: Props) {
       <header className={`settings-detail-header skill-subview-head${view.kind === "marketplace" ? " skill-marketplace-head" : ""}`}>
         <div className="skill-subview-copy">
           <h3>{pageCopy.title}</h3>
-          <p>{pageCopy.description}</p>
+          {pageCopy.description === "" ? null : <p>{pageCopy.description}</p>}
         </div>
       </header>
     );

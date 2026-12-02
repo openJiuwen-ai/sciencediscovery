@@ -135,7 +135,7 @@ for (const viewport of [
     await expect(settings.locator(".skill-breadcrumb")).toContainText("技能广场");
     const cards = settings.locator(".skill-marketplace-card");
     await expect(cards).toHaveCount(ENTRIES.length);
-    await expect(settings.getByText(`结果：${ENTRIES.length} / ${ENTRIES.length}`)).toBeVisible();
+    await expect(settings.getByText(`显示 ${ENTRIES.length} 个 / 共 ${ENTRIES.length} 个`)).toBeVisible();
 
     // Long English names wrap instead of clipping, and cards do not overlap.
     const names = cards.locator(".settings-card-main strong");
@@ -165,12 +165,12 @@ for (const viewport of [
     const search = settings.getByRole("searchbox", { name: "搜索技能" });
     await search.fill("mitochondrial");
     await expect(cards).toHaveCount(1);
-    await expect(settings.getByText("结果：1 / 5")).toBeVisible();
+    await expect(settings.getByText("显示 1 个 / 共 5 个")).toBeVisible();
     await search.fill("");
     await settings.getByRole("combobox", { name: "学科" }).selectOption({ label: "化学（2）" });
     await expect(cards).toHaveCount(2);
-    await expect(settings.getByText("结果：2 / 5")).toBeVisible();
-    await settings.getByRole("combobox", { name: "学科" }).selectOption({ label: "全部（5）" });
+    await expect(settings.getByText("显示 2 个 / 共 5 个")).toBeVisible();
+    await settings.getByRole("combobox", { name: "学科" }).selectOption({ label: "学科" });
     await expect(cards).toHaveCount(ENTRIES.length);
 
     // Install the first listing; the card flips in place and the toast says so.
