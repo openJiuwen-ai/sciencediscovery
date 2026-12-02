@@ -45,11 +45,10 @@ test("a name hit is reported without reading the body", async () => {
   const result = await scanArtifacts(cas, [candidate("a", "membrane-runs.csv")], "membrane");
   assert.deepEqual(result.hits, [{ id: "a", matched: "name" }]);
   assert.equal(cas.reads.length, 0, "the body stays closed");
-  assert.equal(result.read, 0);
+  assert.equal(result.attempts, 0);
 });
 
 test("name hits come first even when a content hit was earlier in the candidate list", async () => {
-  // The result list relies on this order, so it is pinned rather than incidental.
   const cas = casOf({ "hash-content": "the needle lives here", "hash-name": "unread" });
   const result = await scanArtifacts(cas, [
     candidate("content", "notes.md"),
@@ -85,7 +84,17 @@ test("binary and oversized artifacts are counted as skipped, not read", async ()
   assert.equal(result.skipped.too_large, 1);
 });
 
-test("a zero-byte artifact costs nothing and does not stop the scan", async () => {
+test("a recorded size of zero is unknown, so the body is still read", async () => {
+  // #1687's review noted `storedSize` can be missing when the layouts disagree;
+  // treating 0 as "known empty" would hide a real content hit.
+  const cas = casOf({ "hash-z": "a needle after all" });
+  const result = await scanArtifacts(cas, [candidate("z", "z.md", { bytes: 0 })], "needle");
+  assert.deepEqual(result.hits.map((hit) => hit.id), ["z"]);
+  assert.deepEqual(cas.reads, ["hash-z"]);
+  assert.equal(result.skipped.empty, 0);
+});
+
+test("a truly empty body is counted empty and costs nothing", async () => {
   const cas = casOf({ "hash-empty": "", "hash-real": "a needle here" });
   const result = await scanArtifacts(cas, [
     candidate("empty", "empty.md", { bytes: 0 }),
@@ -94,7 +103,6 @@ test("a zero-byte artifact costs nothing and does not stop the scan", async () =
   assert.deepEqual(result.hits.map((hit) => hit.id), ["real"]);
   assert.equal(result.skipped.empty, 1);
   assert.equal(result.chargedBytes, 13, "only the real body's 13 bytes are charged");
-  assert.equal(result.read, 1);
   assert.equal(result.truncated, false);
 });
 
@@ -105,18 +113,49 @@ test("a missing object is counted, charged nothing, and the scan continues", asy
   ], "needle");
   assert.deepEqual(result.hits.map((hit) => hit.id), ["real"]);
   assert.equal(result.skipped.missing, 1);
-  assert.equal(result.read, 1, "the miss is not counted as a body read");
-  assert.equal(result.chargedBytes, 13);
+  assert.equal(result.chargedBytes, 13, "the miss read nothing");
 });
 
-test("an unreadable object does not sink the query", async () => {
+test("an unreadable object does not sink the query, and its window is charged", async () => {
   const cas = casOf({ "hash-real": "a needle here" }, ["hash-broken"]);
   const result = await scanArtifacts(cas, [
-    candidate("broken", "broken.md"),
+    candidate("broken", "broken.md", { bytes: 40 }),
     candidate("real", "real.md"),
   ], "needle");
   assert.deepEqual(result.hits.map((hit) => hit.id), ["real"]);
   assert.equal(result.skipped.unreadable, 1);
+  assert.equal(result.chargedBytes, 40 + 13, "the failed read is charged its window");
+});
+
+test("a body that is not UTF-8 is counted and charged what it streamed", async () => {
+  const result = await scanArtifacts(casOf({ "hash-bin": Buffer.from([0xff, 0x00, 0xfe, 0x41]) }), [candidate("bin", "data.txt", { bytes: 4 })], "needle");
+  assert.deepEqual(result.hits, []);
+  assert.equal(result.skipped.not_text, 1);
+  assert.equal(result.chargedBytes, 4, "the bytes it streamed before failing to decode are spent");
+});
+
+test("non-UTF-8 bodies still count against the artifact budget", async () => {
+  // The round-2 shape charged nothing for these, so 300 of them were all read.
+  const bodies: Record<string, Buffer> = {};
+  for (let index = 0; index < 300; index += 1) bodies[`hash-${index}`] = Buffer.from([0xff, 0xfe]);
+  const cas = casOf(bodies);
+  const candidates = Array.from({ length: 300 }, (_, index) => candidate(`${index}`, `${index}.log`, { bytes: 2 }));
+  const result = await scanArtifacts(cas, candidates, "needle", { maxArtifacts: 200 });
+  assert.equal(result.attempts, 200, "only the cap is opened");
+  assert.equal(cas.reads.length, 200);
+  assert.equal(result.skipped.budget, 100);
+  assert.equal(result.truncated, true);
+});
+
+test("unreadable bodies still count against the artifact budget", async () => {
+  const bodies: Record<string, string> = {};
+  const broken: string[] = [];
+  for (let index = 0; index < 10; index += 1) broken.push(`hash-${index}`);
+  const cas = casOf(bodies, broken);
+  const candidates = Array.from({ length: 10 }, (_, index) => candidate(`${index}`, `${index}.md`));
+  const result = await scanArtifacts(cas, candidates, "needle", { maxArtifacts: 2 });
+  assert.equal(result.attempts, 2);
+  assert.equal(cas.reads.length, 2);
 });
 
 test("a body read only in part is reported as truncated and counted as capped", async () => {
@@ -127,19 +166,6 @@ test("a body read only in part is reported as truncated and counted as capped", 
   assert.equal(result.truncated, true, "a miss past the cut must not read as a complete answer");
   assert.equal(result.skipped.capped, 1);
   assert.equal(result.chargedBytes, 100, "charged the bytes actually read");
-});
-
-test("the artifact budget stops the scan and says so", async () => {
-  const cas = casOf({ "hash-1": "needle one", "hash-2": "needle two", "hash-3": "needle three" });
-  const result = await scanArtifacts(cas, [
-    candidate("1", "one.md"),
-    candidate("2", "two.md"),
-    candidate("3", "three.md"),
-  ], "needle", { maxArtifacts: 2 });
-  assert.equal(result.read, 2);
-  assert.equal(result.truncated, true);
-  assert.equal(result.skipped.budget, 1);
-  assert.deepEqual(result.hits.map((hit) => hit.id), ["1", "2"]);
 });
 
 test("the byte budget charges what was read, not the catalog row", async () => {
@@ -169,12 +195,6 @@ test("a repeated id is scanned once", async () => {
   const result = await scanArtifacts(cas, [candidate("a", "one.md"), candidate("a", "one.md")], "needle");
   assert.equal(result.hits.length, 1);
   assert.equal(cas.reads.length, 1);
-});
-
-test("a body that is not UTF-8 is counted as not text", async () => {
-  const result = await scanArtifacts(casOf({ "hash-bin": Buffer.from([0xff, 0x00, 0xfe]) }), [candidate("bin", "data.txt")], "needle");
-  assert.deepEqual(result.hits, []);
-  assert.equal(result.skipped.not_text, 1);
 });
 
 test("an empty query matches every candidate by name", async () => {
