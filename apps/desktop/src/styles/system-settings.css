@@ -444,7 +444,7 @@
   width: 100%;
   padding: 9px 10px;
   border: 0;
-  border-radius: var(--radius-s);
+  border-radius: 12px;
   background: transparent;
   color: var(--text-strong);
   font: inherit;

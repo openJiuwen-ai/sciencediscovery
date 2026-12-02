@@ -28,14 +28,14 @@
 .is-builtin + .mcp-card-name .mcp-kind { background: #f0f5ff; color: #3179df; border-color: #d6e6ff; }
 .mcp-card-controls { display: flex; align-items: center; gap: 6px; padding-top: 2px; }
 .mcp-card-controls .switch.is-on { background: #1677ff; }
-.mcp-more-button { border: 0; background: transparent; cursor: pointer; color: #686e78; font-size: 23px; width: 24px; height: 28px; padding: 0; border-radius: 4px; }
+.mcp-more-button { border: 0; background: transparent; cursor: pointer; color: #686e78; font-size: 23px; width: 24px; height: 28px; padding: 0; border-radius: 8px; }
 .mcp-more-button:hover { background: #f1f3f6; }
 .mcp-action-menu { position: relative; }
 .mcp-action-popover { position: absolute; right: 0; top: 32px; z-index: 5; min-width: 172px; padding: 5px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); box-shadow: 0 6px 20px #18243b18; }
-.mcp-action-popover button { display: flex; align-items: center; gap: 10px; width: 100%; border: 0; border-radius: 5px; background: transparent; text-align: left; padding: 9px 10px; cursor: pointer; font-size: 13px; color: inherit; }
+.mcp-action-popover button { display: flex; align-items: center; gap: 10px; width: 100%; border: 0; border-radius: 12px; background: transparent; text-align: left; padding: 9px 10px; cursor: pointer; font-size: 13px; color: inherit; }
 .mcp-action-popover button:hover, .mcp-action-popover button:focus-visible { background: #f3f5f8; }
 .mcp-action-popover button:disabled { color: #a7abb3; cursor: default; }
-.mcp-action-popover button.is-danger { color: #d84c4c; border-top: 1px solid var(--border); margin-top: 4px; padding-top: 12px; border-radius: 0 0 5px 5px; }
+.mcp-action-popover button.is-danger { color: #d84c4c; border-top: 1px solid var(--border); margin-top: 4px; padding-top: 12px; border-radius: 12px; }
 .mcp-action-popover small { display: block; padding: 8px 10px; font-size: 11px; color: var(--muted); line-height: 1.5; }
 .mcp-card-description { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; text-align: left; border: 0; background: transparent; color: var(--muted); padding: 0; margin: 16px 0 20px; line-height: 1.7; height: 44px; font-size: 12px; cursor: pointer; overflow-wrap: anywhere; }
 .mcp-card-status { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: auto; color: var(--muted); font-size: 11px; }
@@ -96,7 +96,7 @@
 .mcp-config-modal .mcp-form-actions { position: sticky; bottom: -24px; background: var(--surface); padding: 20px 0 4px; z-index: 1; }
 .mcp-config-modal .settings-card.is-form { border: 0; padding: 0; }
 .mcp-config-modal .primary-button, .mcp-details-modal .primary-button { background: #191919; border-color: #191919; }
-.mcp-config-modal .primary-button, .mcp-config-modal .secondary-button, .mcp-details-modal .primary-button, .mcp-details-modal .secondary-button { border-radius: 999px; }
+.mcp-config-modal .primary-button, .mcp-config-modal .secondary-button, .mcp-details-modal .primary-button, .mcp-details-modal .secondary-button { border-radius: 12px; }
 .mcp-json-source { flex-shrink: 0; margin-bottom: 20px; padding: 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-subtle); }
 .mcp-json-source summary { cursor: pointer; font-size: 13px; font-weight: 500; overflow-wrap: anywhere; }
 .mcp-json-source summary small { display: inline-block; margin-left: 10px; font-weight: 400; color: var(--muted); }
@@ -112,3 +112,5 @@
 
 .mcp-settings .primary-button { background: #191919; border-color: #191919; }
 .mcp-settings .primary-button:hover { background: #353535; border-color: #353535; }
+
+.mcp-import-menu > .pill-button, .mcp-form-actions > button { border-radius: 12px; }
