@@ -525,3 +525,65 @@ test("a clipped snippet never splits an emoji in half", async () => {
   assert.doesNotMatch(snippet, /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u,
     "a surrogate pair is never cut in half");
 });
+
+test("an artifact the name pass misses is found by its body, with the matching line", async () => {
+  const version = {
+    artifactId: "artifact-body",
+    content: { hash: "hash-body", size: 40 },
+    id: "version-body",
+    mediaType: "text/markdown",
+    version: 1,
+  };
+  const body = { ...artifact(0), id: "artifact-body", logicalName: "notes.md", name: "notes.md", title: undefined };
+  const store = {
+    listProjectArtifactVersions: () => [version],
+    listProjectArtifacts: () => [body],
+    listProjects: () => [project],
+    listSessions: () => [session(0)],
+    readMessages: async () => [],
+  } as unknown as SessionStore;
+  const reads: string[] = [];
+  const cas = {
+    async *stream(hash: string) {
+      reads.push(hash);
+      yield Buffer.from("first line\nmembrane pressure rose 8%\n", "utf8");
+    },
+  };
+
+  const answer = await searchWorkbench(store, "membrane pressure", { cas });
+  const hit = answer.results.find((row) => row.id === "artifact:artifact-body");
+  assert.ok(hit, "the artifact is a result");
+  assert.equal(hit!.snippet, "membrane pressure rose 8%", "the body's matching line rides along");
+  assert.deepEqual(reads, ["hash-body"], "only the body that had to be searched was read");
+});
+
+test("an artifact found by name is not read, so it carries no snippet", async () => {
+  const version = {
+    artifactId: "artifact-name",
+    content: { hash: "hash-name", size: 40 },
+    id: "version-name",
+    mediaType: "text/markdown",
+    version: 1,
+  };
+  const named = { ...artifact(0), id: "artifact-name", logicalName: "membrane-notes.md", name: "membrane-notes.md" };
+  const store = {
+    listProjectArtifactVersions: () => [version],
+    listProjectArtifacts: () => [named],
+    listProjects: () => [project],
+    listSessions: () => [session(0)],
+    readMessages: async () => [],
+  } as unknown as SessionStore;
+  const reads: string[] = [];
+  const cas = {
+    async *stream(hash: string) {
+      reads.push(hash);
+      yield Buffer.from("nothing relevant here", "utf8");
+    },
+  };
+
+  const answer = await searchWorkbench(store, "membrane", { cas });
+  const hit = answer.results.find((row) => row.id === "artifact:artifact-name");
+  assert.ok(hit);
+  assert.equal(hit!.snippet, undefined, "a name hit has no line to show");
+  assert.deepEqual(reads, [], "the body stays closed");
+});
