@@ -140,6 +140,8 @@ export class CustomMcpServers {
   private deletionJournal = false;
   private readonly checks = new Map<string, { checkedAt: string; tools: McpCatalogTool[]; error?: string; durationMs?: number }>();
   private key?: Buffer;
+  /** [W33-1 regression fix] Set once the OAuth vault key has been resolved; guards the lazy path below. */
+  private oauthReady = false;
   private queue: Promise<unknown> = Promise.resolve();
   private readonly path: string;
   private backgroundRefresh: Promise<void> = Promise.resolve();
@@ -208,6 +210,7 @@ export class CustomMcpServers {
       // belt-and-braces for the decrypt path's own ENOENT-class failures.
     }
     await this.oauth.load(this.key);
+    this.oauthReady = true;
     this.sync();
     for (const operationId of Object.keys(this.pendingConfigurationDeletions)) { await this.finishConfigurationDeletion(operationId); }
   }
@@ -287,8 +290,28 @@ export class CustomMcpServers {
     });
   }
 
+  /**
+   * [W33-1 regression fix] The lazy-key load() returns early on a fresh data
+   * dir (no custom-mcp-servers.enc) without ever calling oauth.load(), so the
+   * OAuth vault had no key and its first persist() threw "MCP OAuth storage is
+   * not initialized". Every OAuth mutation in practice follows a server
+   * mutation (save/remove/import/delete all serialize through mutate()), so
+   * resolving the key here on first write — the same "first use" moment the
+   * comment above already pays for — initializes the vault with zero extra
+   * boot cost (the W31-① memo dedupes the unwrap).
+   */
+  private async ensureOauthReady(): Promise<void> {
+    if (this.oauthReady) return;
+    if (!this.key) this.key = await modelSecretKey(resolve(this.dataDir, "model-secrets.key"));
+    await this.oauth.load(this.key);
+    this.oauthReady = true;
+  }
+
   private mutate<T>(operation: () => Promise<T>): Promise<T> {
-    const result = this.queue.then(operation);
+    const result = this.queue.then(async () => {
+      await this.ensureOauthReady();
+      return operation();
+    });
     this.queue = result.catch(() => undefined);
     return result;
   }
