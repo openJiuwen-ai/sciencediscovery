@@ -1,21 +1,22 @@
 <div align="center">
 
-<img src="docs/images/logo.png" width="120" alt="ScienceDiscovery 应用图标">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/logo-horizontal-dark.png">
+  <img src="docs/images/readme/logo-horizontal-light.png" width="420" alt="ScienceDiscovery">
+</picture>
 
-# ScienceDiscovery
-
-**专为科研打造的一站式 AI 科研工作站。** · [前往官网 →](https://sciencediscovery.github.io/zh/index.html)
+**专为科研打造的一站式 AI 科研工作站。** · [前往官网 →](https://sciencediscovery-ai.com/zh/) · [ScienceDiscovery Hub →](https://agentichub.sciencediscovery-ai.com/)
 
 文献阅读、假设提出、代码编写、实验试错、参数调优 —— 一站式里完成，每一步都留痕，每一个结果都可溯源。
 
 [![Release](https://img.shields.io/github/v/release/openJiuwen-ai/sciencediscovery?label=Release&style=flat-square)](https://github.com/openJiuwen-ai/sciencediscovery/releases)
 [![License](https://img.shields.io/badge/License-Apache%202.0-1f6feb?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux-6e7781?style=flat-square)](#系统要求)
-[![Docs](https://img.shields.io/badge/Docs-EN%20%7C%20ZH-6e7781?style=flat-square)](https://sciencediscovery.github.io/zh/docs/)
+[![Docs](https://img.shields.io/badge/Docs-EN%20%7C%20ZH-6e7781?style=flat-square)](https://sciencediscovery-ai.com/zh/docs/)
 
 [English](README.md) · 简体中文
 
-[下载](#快速开始) · [产品导览](#产品导览) · [文档](https://sciencediscovery.github.io/zh/docs/) · [贡献指南](CONTRIBUTING.md) · [获取 Slides](https://github.com/ScienceDiscovery/sciencediscovery.github.io/blob/main/site/src/media/ScienceDiscovery-Slides.pdf)
+[下载](#快速开始) · [产品导览](#产品导览) · [文档](https://sciencediscovery-ai.com/zh/docs/) · [贡献指南](CONTRIBUTING.md) · [获取 Slides](https://github.com/ScienceDiscovery/sciencediscovery.github.io/blob/main/site/src/media/ScienceDiscovery-Slides.pdf)
 
 <a href="https://github.com/ScienceDiscovery/sciencediscovery.github.io/blob/main/site/src/media/demo.gif"><img src="https://raw.githubusercontent.com/ScienceDiscovery/sciencediscovery.github.io/main/site/src/media/demo.gif" width="720" alt="ScienceDiscovery 产品演示：科学 MCP 配置、蛋白质 3D 结构、产物自进化与溯源"></a>
 
@@ -73,7 +74,7 @@ ScienceDiscovery 本地完成：智能体阅读文献、编写并运行代码、
 
 ## 快速开始
 
-当前支持 Windows 和 Linux 两个版本，可以从 [Releases 页面](https://github.com/openJiuwen-ai/sciencediscovery/releases) 下载 Windows 安装包 `ScienceDiscovery-<version>-win-x64-setup.exe`，以及 Linux 执行程序 `ScienceDiscovery-<version>-linux-x86_64`（x86_64）或 `ScienceDiscovery-<version>-linux-aarch64`（arm64）二进制；详细的安装与启动步骤见[官网安装指导](https://sciencediscovery.github.io/zh/docs/getting-started/deployment.html)。
+当前支持 Windows 和 Linux 两个版本，可以从 [Releases 页面](https://github.com/openJiuwen-ai/sciencediscovery/releases) 下载 Windows 安装包 `ScienceDiscovery-<version>-win-x64-setup.exe`，以及 Linux 执行程序 `ScienceDiscovery-<version>-linux-x86_64`（x86_64）或 `ScienceDiscovery-<version>-linux-aarch64`（arm64）二进制；详细的安装与启动步骤见[官网安装指导](https://sciencediscovery-ai.com/zh/docs/getting-started/deployment.html)。
 
 ### 连接模型
 
