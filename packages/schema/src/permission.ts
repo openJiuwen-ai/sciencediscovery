@@ -21,8 +21,25 @@ export interface PermissionMount {
   source: "workspace";
 }
 
+/**
+ * A host directory this epoch authorizes mounting read-only into the sandbox.
+ * D1 (2026-12-02): only read-only is expressible — a writable host mount would
+ * bypass workspace attribution/quota/provenance and is deliberately not part
+ * of the schema (host writes go through request_direct_execution instead).
+ */
+export interface PermissionDirectoryMount {
+  /** Canonical host path (realpath-resolved, absolute, no ".." segments). */
+  path: string;
+}
+
 export interface PermissionEpoch {
   createdAt: string;
+  /**
+   * Host directories this epoch additionally mounts read-only into the
+   * sandbox. Absent on epochs created before D1 — read it through
+   * {@link epochDirectoryMounts} so those degrade to "no extra mounts".
+   */
+  directoryMounts?: PermissionDirectoryMount[];
   executeGrantScope?: "conversation" | "global" | "once" | "project" | "session";
   environmentRevisionId: string;
   id: string;
@@ -49,6 +66,11 @@ export interface PermissionEpoch {
 export function epochSandboxNetworkAccess(epoch: Pick<PermissionEpoch, "networkAccess" | "networkPolicy">): SandboxNetworkAccess {
   if (epoch.networkAccess && epoch.networkAccess.mode === epoch.networkPolicy) return epoch.networkAccess;
   return NO_SANDBOX_NETWORK_ACCESS;
+}
+
+/** The epoch's host-directory mounts, falling back to none for old epochs. */
+export function epochDirectoryMounts(epoch: Pick<PermissionEpoch, "directoryMounts">): PermissionDirectoryMount[] {
+  return Array.isArray(epoch.directoryMounts) ? epoch.directoryMounts : [];
 }
 
 export type PermissionAction = "sandbox_network" | "direct_code" | "artifact_download" | "code" | "connector" | "directory" | "host" | "remote_job";

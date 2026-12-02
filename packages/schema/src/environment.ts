@@ -17,7 +17,7 @@ import { externalUrl, externalUrlList } from "@sciencediscovery/external-urls";
 
 import type { ScientificArtifactKind } from "./artifact-provenance.js";
 import type { NpuBrokerCapability } from "./npu-job.js";
-import type { PermissionEpoch } from "./permission.js";
+import type { PermissionDirectoryMount, PermissionEpoch } from "./permission.js";
 import type { ResolvedProxy } from "./proxy.js";
 import type { SandboxNetworkMode } from "./sandbox-network.js";
 import type { CasObjectRef } from "./provenance.js";
@@ -108,6 +108,14 @@ export interface ScientificExecutionRequest {
   maxOutputBytes?: number;
   /** Per-run workspace total quota; 0 disables the quota. */
   maxWorkspaceBytes?: number;
+  /**
+   * Host directories to bind read-only into this execution's sandbox, beyond
+   * the epoch's own snapshot. Carried per request (not inside the epoch) so
+   * a one-use directory authorization is dispatched exactly once, mirroring
+   * how the network token flows: the API resolves consent to concrete mounts
+   * and the Runner re-validates each path before binding. Read-only only.
+   */
+  directoryMounts?: PermissionDirectoryMount[];
   /**
    * Host indices of the NPU cards this execution may use, as ticked by an
    * operator against the Runner's probe. The Runner re-validates them against

@@ -49,6 +49,7 @@ export type PermissionDescription =
   }
   | { kind: "specialist-runtime"; runtime: string; workspaceRoot: string }
   | { hosts: string[]; kind: "network"; purpose: string; runnerId: string }
+  | { kind: "directory"; mode: "read-only"; path: string; purpose: string; runnerId: string; subagentId?: string }
   | {
     environmentId?: string;
     kind: "environment";
@@ -176,6 +177,15 @@ export function normalizePermissionDescription(value: unknown): PermissionDescri
       const hosts = texts(raw.hosts, MAX_HOSTS);
       const purpose = text(raw.purpose);
       return runnerId && hosts && purpose ? { hosts, kind: "network", purpose, runnerId } : undefined;
+    }
+    case "directory": {
+      if (raw.mode !== "read-only") return undefined;
+      const runnerId = text(raw.runnerId);
+      const path = text(raw.path, MAX_PATH);
+      const purpose = text(raw.purpose);
+      if (!runnerId || !path || !purpose) return undefined;
+      const subagentId = text(raw.subagentId);
+      return { kind: "directory", mode: "read-only", path, purpose, runnerId, ...(subagentId ? { subagentId } : {}) };
     }
     case "environment": {
       if (!["create", "delete", "install", "setup", "uninstall"].includes(String(raw.operation))) return undefined;
