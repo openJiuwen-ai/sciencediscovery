@@ -514,6 +514,15 @@ body.is-resizing * {
   .app-shell { grid-template-columns: 220px minmax(0, 1fr); }
   .workspace-panel { display: none !important; }
 }
+/* With the task column also up, three columns need the middle one to still hold
+   the composer row: 64 rail + 296 sidebar + 12 gutters + 480 panel + 291
+   composer = 1143. Below that the panel stands down rather than squeezing the
+   transcript and clipping the send control (#1634 review P2). The 1142 and the
+   arithmetic are mirrored in `panel-width.ts` as PANEL_THREE_COLUMN_MIN_WIDTH,
+   and the test reads this rule back. */
+@media (max-width: 1142px) {
+  .app-shell:not(.sidebar-hidden) .workspace-panel { display: none !important; }
+}
 @media (max-width: 720px) {
   .app-shell { grid-template-columns: 1fr; }
   .sidebar { display: none; }

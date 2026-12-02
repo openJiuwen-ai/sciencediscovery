@@ -28,6 +28,8 @@ import {
   PANEL_SHELL_GUTTER,
   PANEL_SHELL_RESERVE,
   PANEL_SIDEBAR_WIDTH,
+  PANEL_THREE_COLUMN_MIN_CHAT_WIDTH,
+  PANEL_THREE_COLUMN_MIN_WIDTH,
   clampPanelWidth,
   panelCeiling,
   panelShellReserve,
@@ -222,6 +224,33 @@ test("with the sidebar open the reserve carries its column too (#1634)", () => {
   assert.equal(1280 - panelShellReserve(true) - PANEL_MIN_WIDTH, 428);
   // Wide enough for the panel's own maximum, the sidebar does not shrink it.
   assert.equal(clampPanelWidth(PANEL_MAX_WIDTH, 2400, true), PANEL_MAX_WIDTH);
+});
+
+test("three columns are only drawn while the composer row still fits (#1634 P2)", () => {
+  // 64 rail + 296 sidebar + 12 gutters + 480 panel + 291 composer = 1143. The
+  // review measured the band this closes: at 1101-1142 the middle column is
+  // 249-290px, the composer row needs 241, and the send control used to stick
+  // out of the column's overflow clip.
+  assert.equal(PANEL_THREE_COLUMN_MIN_WIDTH, 1143);
+  assert.equal(
+    PANEL_THREE_COLUMN_MIN_WIDTH,
+    panelShellReserve(true) + PANEL_MIN_WIDTH + PANEL_THREE_COLUMN_MIN_CHAT_WIDTH,
+  );
+  // One pixel narrower, the middle column is under the composer's floor.
+  const middle = PANEL_THREE_COLUMN_MIN_WIDTH - 1
+    - (PANEL_SHELL_RESERVE + PANEL_SIDEBAR_WIDTH + PANEL_MIN_WIDTH);
+  assert.ok(middle < PANEL_THREE_COLUMN_MIN_CHAT_WIDTH, "the edge is where the composer stops fitting");
+  // 1280, the window the report opens at, is above it: the coexistence stays.
+  assert.ok(1280 > PANEL_THREE_COLUMN_MIN_WIDTH);
+
+  // The stylesheet drops the panel at that width, and only while the task
+  // column is up — the guard is what makes the rule sidebar-aware.
+  const shell = readFileSync(new URL("../src/styles/shell.css", import.meta.url), "utf8");
+  assert.match(
+    shell,
+    /@media \(max-width: 1142px\) \{\s*\.app-shell:not\(\.sidebar-hidden\) \.workspace-panel \{ display: none !important; \}/u,
+    "shell.css drops the third column below PANEL_THREE_COLUMN_MIN_WIDTH with the sidebar up",
+  );
 });
 
 test("the sidebar width is the one design.css lays out", () => {
