@@ -38,7 +38,7 @@ import certifi
 import httpx
 from mcp.server.fastmcp import FastMCP
 
-from .http_errors import raise_for_status as _raise_for_status
+from .http_errors import UnreachableProvider, describe_transport_failure, raise_for_status as _raise_for_status
 from .external_urls import external_url, format_external_url
 
 SERVER = FastMCP("biomed")
@@ -91,7 +91,10 @@ async def _get_json(
     if client is None:
         async with httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=False) as owned:
             return await _get_json(url, params=params, client=owned, fixed_endpoint=fixed_endpoint)
-    response = await client.get(url, params=params, headers={"accept": "application/json"})
+    try:
+        response = await client.get(url, params=params, headers={"accept": "application/json"})
+    except httpx.TransportError as error:
+        raise describe_transport_failure(error, method="GET", url=url, timeout=TIMEOUT) from error
     _raise_for_status(response, fixed_endpoint=fixed_endpoint)
     return response.json()
 
@@ -112,11 +115,16 @@ async def _get_text(
         response: httpx.Response | None = None
         error_type: str | None = None
         try:
-            response = await client.get(url, params=params, headers={"accept": accept})
+            try:
+                response = await client.get(url, params=params, headers={"accept": accept})
+            except httpx.TransportError as error:
+                raise describe_transport_failure(error, method="GET", url=url, timeout=TIMEOUT) from error
             _raise_for_status(response, fixed_endpoint=fixed_endpoint)
             return response.text
         except Exception as error:
-            error_type = type(error).__name__
+            # Keep the provider-side class in the arXiv diagnostic even when the
+            # failure was decorated for the wire.
+            error_type = type(error.__cause__ or error).__name__
             raise
         finally:
             if arxiv_diagnostics:
@@ -128,7 +136,10 @@ async def _get_text(
 
 async def _post_json(url: str, payload: Any) -> Any:
     async with httpx.AsyncClient(timeout=60, follow_redirects=False) as client:
-        response = await client.post(url, json=payload, headers={"accept": "application/json"})
+        try:
+            response = await client.post(url, json=payload, headers={"accept": "application/json"})
+        except httpx.TransportError as error:
+            raise describe_transport_failure(error, method="POST", url=url, timeout=60) from error
         _raise_for_status(response)
         return response.json()
 
@@ -662,9 +673,9 @@ async def _preprint_search(server: str, query: str, days: int, limit: int, categ
             for attempt in range(2):
                 try:
                     return await _get_json(url, params=params, client=client)
-                except httpx.TimeoutException:
-                    raise
-                except httpx.TransportError:
+                except UnreachableProvider as error:
+                    if isinstance(error.cause, httpx.TimeoutException):
+                        raise
                     # The provider can close an idle keep-alive connection
                     # between pages; one retry reconnects instead of failing
                     # the whole scan. The pool discards the broken connection.
@@ -1041,12 +1052,16 @@ async def reactome_enrichment(identifiers: list[str], species: str = "Homo sapie
     if not identifiers or len(identifiers) > 500:
         raise ValueError("identifiers must contain 1 to 500 values")
     async with httpx.AsyncClient(timeout=60, follow_redirects=False) as client:
-        response = await client.post(
-            external_url("data_sources.reactome.analysis_api"),
-            content="\n".join(identifiers),
-            params={"pageSize": 100, "page": 1, "species": species},
-            headers={"accept": "application/json", "content-type": "text/plain"},
-        )
+        analysis_url = external_url("data_sources.reactome.analysis_api")
+        try:
+            response = await client.post(
+                analysis_url,
+                content="\n".join(identifiers),
+                params={"pageSize": 100, "page": 1, "species": species},
+                headers={"accept": "application/json", "content-type": "text/plain"},
+            )
+        except httpx.TransportError as error:
+            raise describe_transport_failure(error, method="POST", url=analysis_url, timeout=60) from error
         _raise_for_status(response, fixed_endpoint=True)
         data = response.json()
     pathways = data.get("pathways", [])
