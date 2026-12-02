@@ -1,0 +1,199 @@
+# Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+import pytest
+
+pytestmark = pytest.mark.science_tags(category='ut', os='linux', arch=('amd64', 'arm64'))
+
+import io
+import json
+import sys
+import tempfile
+import types
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from sciencediscovery_gateway import ink_profiles, ink_read
+
+GRANT = {
+    "SCIENCE_AGENT_INK_MODEL_URL": "http://127.0.0.1:4310/internal/ink-llm/r1/v1",
+    "SCIENCE_AGENT_INK_MODEL_TOKEN": "grant-secret-token",
+    "SCIENCE_AGENT_INK_MODEL": "vision-model",
+}
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+STROKE = {"id": "s1", "t0": 1_700_000_000_000, "pointerId": 1, "pointerType": "pen",
+          "points": [[10, 10, 0.5, 0, 0, 0], [20, 12, 0.6, 0, 0, 8]]}
+
+
+def fake_library(answer=None, fail=None, items=None):
+    """Just the names ink_read and ink_profiles use: Model, MATHEMATICS, read, items."""
+    calls = []
+    ink = types.ModuleType("stevin_ink")
+    ink.MATHEMATICS = object()
+
+    class Model:
+        def __init__(self, *, url, key, model):
+            self.url, self.key, self.model = url, key, model
+
+    async def read(model, *, profile, strokes=None, image=None):
+        calls.append(("read", model, profile, strokes, image))
+        if fail:
+            raise fail
+        return answer if answer is not None else types.SimpleNamespace(
+            ok=True, why=None, kind="expression", text="$x^2 + 1$", description=None, png=PNG)
+
+    async def items_of(model, reading, *, profile):
+        calls.append(("items", model, reading, profile))
+        return items if items is not None else types.SimpleNamespace(items=[
+            types.SimpleNamespace(kind="claim", text="x^2 + 1 > 0"), {"kind": "question", "text": "Is it?"}])
+
+    ink.Model, ink.read, ink.items = Model, read, items_of
+    return ink, calls
+
+
+def run(request, ink, argv=None, environ=None):
+    stdin = io.StringIO(request if isinstance(request, str) else json.dumps(request))
+    stdout = io.StringIO()
+    with patch.object(ink_read, "load_library", lambda: ink), patch.object(sys, "stdin", stdin), patch.object(sys, "stdout", stdout):
+        code = ink_read.main([] if argv is None else argv, GRANT if environ is None else environ)
+    return code, json.loads(stdout.getvalue())
+
+
+class InkReadTest(unittest.TestCase):
+    def setUp(self):
+        self.staging = tempfile.TemporaryDirectory()
+        self.addCleanup(self.staging.cleanup)
+        self.out = self.staging.name
+
+    def request(self, **overrides):
+        return {"source": {"kind": "strokes", "strokes": [STROKE]}, "profile": "mathematics", "items": False, "out_dir": self.out,
+                **overrides}
+
+    def test_strokes_are_read_with_the_grant_and_the_profile(self):
+        ink, calls = fake_library()
+        code, answer = run(self.request(), ink)
+        self.assertEqual(code, 0)
+        self.assertEqual(answer, {"ok": True, "why": None, "kind": "expression", "text": "$x^2 + 1$", "description": None,
+                                  "png_path": str(Path(self.out) / "reading.png"), "items": None})
+        self.assertEqual((Path(self.out) / "reading.png").read_bytes(), PNG)
+        _, model, profile, strokes, image = calls[0]
+        self.assertEqual((model.url, model.key, model.model), (GRANT["SCIENCE_AGENT_INK_MODEL_URL"], "grant-secret-token", "vision-model"))
+        self.assertIs(profile, ink.MATHEMATICS)
+        self.assertEqual(strokes, [STROKE], "the strokes reach the library in Stevin's full shape")
+        self.assertIsNone(image)
+
+    def test_items_are_a_second_call_only_when_asked(self):
+        ink, calls = fake_library()
+        code, answer = run(self.request(items=True), ink)
+        self.assertEqual(code, 0)
+        self.assertEqual(answer["items"], [{"kind": "claim", "text": "x^2 + 1 > 0"}, {"kind": "question", "text": "Is it?"}])
+        self.assertEqual([call[0] for call in calls], ["read", "items"])
+        ink, calls = fake_library(items=[{"kind": "note", "text": "plain list"}])
+        self.assertEqual(run(self.request(items=True), ink)[1]["items"], [{"kind": "note", "text": "plain list"}])
+
+    def test_an_image_is_read_as_its_bytes(self):
+        image = Path(self.out) / "photo.png"
+        image.write_bytes(PNG)
+        ink, calls = fake_library()
+        code, _ = run(self.request(source={"kind": "image", "path": str(image)}), ink)
+        self.assertEqual(code, 0)
+        self.assertEqual(calls[0][4], PNG)
+        self.assertIsNone(calls[0][3])
+
+    def test_an_image_that_is_not_png_or_jpeg_or_too_large_is_refused(self):
+        ink, calls = fake_library()
+        text = Path(self.out) / "notes.png"
+        text.write_bytes(b"not an image")
+        self.assertEqual(run(self.request(source={"kind": "image", "path": str(text)}), ink), (2, {"error": "Only PNG and JPEG images can be read."}))
+        big = Path(self.out) / "big.png"
+        big.write_bytes(PNG + b"\x00" * (5 * 1024 * 1024))
+        self.assertEqual(run(self.request(source={"kind": "image", "path": str(big)}), ink)[0], 2)
+        self.assertEqual(calls, [])
+
+    def test_an_unreadable_answer_is_the_libraries_sentence_not_a_failure(self):
+        ink, _ = fake_library(answer=types.SimpleNamespace(ok=False, why="Nothing legible was found.", kind=None, text=None,
+                                                         description=None, png=None))
+        code, answer = run(self.request(items=True), ink)
+        self.assertEqual(code, 0)
+        self.assertEqual(answer["ok"], False)
+        self.assertEqual(answer["why"], "Nothing legible was found.")
+        self.assertIsNone(answer["items"], "no items are asked of a reading that failed")
+
+    def test_a_model_failure_is_a_sentence_without_the_grant(self):
+        ink, _ = fake_library(fail=RuntimeError("401 for token grant-secret-token"))
+        code, answer = run(self.request(), ink)
+        self.assertEqual(code, 0)
+        self.assertFalse(answer["ok"])
+        self.assertNotIn("grant-secret-token", json.dumps(answer))
+        self.assertIn("[redacted]", answer["why"])
+
+    def test_only_the_loopback_grant_is_accepted_as_the_model(self):
+        ink, calls = fake_library()
+        for url in ("https://api.provider.example/v1", "http://127.0.0.1:4310/internal/ink-llm/r1", "http://10.0.0.2:4310/v1"):
+            code, answer = run(self.request(), ink, environ={**GRANT, "SCIENCE_AGENT_INK_MODEL_URL": url})
+            self.assertEqual(code, 2, url)
+            self.assertIn("loopback", answer["error"])
+        self.assertEqual(run(self.request(), ink, environ={**GRANT, "SCIENCE_AGENT_INK_MODEL_TOKEN": ""})[0], 2)
+        self.assertEqual(calls, [])
+
+    def test_a_bad_request_is_refused_in_a_sentence(self):
+        ink, calls = fake_library()
+        self.assertEqual(run("{", ink), (2, {"error": "The request is not valid JSON."}))
+        self.assertEqual(run(self.request(profile="chemistry"), ink)[0], 2)
+        self.assertEqual(run(self.request(source={"kind": "strokes", "strokes": []}), ink), (2, {"error": "There is nothing drawn to read."}))
+        self.assertEqual(run(self.request(out_dir="relative"), ink)[0], 2)
+        self.assertEqual(run(self.request(), ink, argv=["--other"])[0], 2)
+        self.assertEqual(calls, [])
+
+    def test_without_the_library_the_worker_says_so(self):
+        code, answer = run(self.request(), None)
+        self.assertEqual(code, ink_read.EXIT_NOT_INSTALLED)
+        self.assertEqual(answer, {"error": ink_read.NOT_INSTALLED})
+        code, status = run("", None, argv=["--profiles"])
+        self.assertEqual(code, 0)
+        self.assertEqual(status["available"], False)
+        self.assertEqual(status["why"], ink_read.NOT_INSTALLED)
+        self.assertEqual([p["id"] for p in status["profiles"]], ["mathematics"])
+
+    def test_the_real_import_is_none_when_the_module_is_absent(self):
+        with patch.dict(sys.modules, {"stevin_ink": None}):
+            self.assertIsNone(ink_read.load_library())
+
+    def test_profiles_are_listed_with_the_library_present(self):
+        ink, _ = fake_library()
+        code, status = run("", ink, argv=["--profiles"])
+        self.assertEqual((code, status["available"], status["why"]), (0, True, None))
+        self.assertEqual(status["profiles"], ink_profiles.summaries())
+
+
+class InkProfilesTest(unittest.TestCase):
+    def test_every_profile_builds_from_the_library_and_says_what_it_reads(self):
+        ink, _ = fake_library()
+        self.assertIn(ink_profiles.DEFAULT, ink_profiles.PROFILES)
+        for profile_id, profile in ink_profiles.PROFILES.items():
+            self.assertRegex(profile_id, r"^[a-z][a-z0-9-]{0,39}$")
+            self.assertTrue(profile.label and profile.description)
+            self.assertIsNotNone(ink_profiles.resolve(ink, profile_id))
+        self.assertIs(ink_profiles.resolve(ink, "mathematics"), ink.MATHEMATICS)
+
+    def test_an_unknown_profile_is_named(self):
+        ink, _ = fake_library()
+        with self.assertRaises(KeyError) as raised:
+            ink_profiles.resolve(ink, "chemistry")
+        self.assertIn("chemistry", raised.exception.args[0])
+
+
+if __name__ == "__main__":
+    unittest.main()
