@@ -1162,6 +1162,18 @@ export async function prepareSandboxLaunch(
   config: SandboxRuntimeConfig,
   options: PreparedSandboxOptions,
 ): Promise<SandboxLaunch> {
+  // Re-establish the workspace directories right before the launch is built.
+  // Every upstream creator (session creation, workspace listing) mkdirs its
+  // own copy, but an external cleaner can remove the tree between those
+  // calls and the spawn below; spawn then fails with a misleading
+  // "spawn <sandbox executable> ENOENT" that names the executable while the
+  // real missing path is the cwd. Recreating here — idempotent, and the
+  // validatedWorkspace guard upstream already proved the caller expected
+  // these directories to exist — shrinks that window to milliseconds.
+  await mkdir(options.workspaceRoot, { recursive: true }).catch(() => undefined);
+  if (options.readOnlyWorkspaceRoot) {
+    await mkdir(options.readOnlyWorkspaceRoot, { recursive: true }).catch(() => undefined);
+  }
   if (executorSandboxKind(config) === "seatbelt") {
     return await buildSeatbeltLaunch(config, { ...options, readPaths: options.environmentPaths });
   }
