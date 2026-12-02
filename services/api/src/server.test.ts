@@ -3580,7 +3580,9 @@ test("workbench search and Composer references use authenticated authoritative i
     method: "POST",
   });
   const upload = await fetch(`${origin}/api/sessions/${session.body.id}/files`, {
-    body: JSON.stringify({ content: "# Result\n", path: "reports/result.md" }),
+    // The body carries a word the name does not, so the request below can only
+    // be answered by the content pass the route wires up (F4).
+    body: JSON.stringify({ content: "# Result\nmembrane pressure rose 8%\n", path: "reports/result.md" }),
     headers: { ...authorization, "content-type": "application/json" },
     method: "POST",
   });
@@ -3596,6 +3598,18 @@ test("workbench search and Composer references use authenticated authoritative i
     { hasMore: search.body.hasMore, limit: search.body.limit, offset: search.body.offset, total: search.body.total },
     { hasMore: false, limit: 1, offset: 0, total: 1 },
   );
+
+  // A word from the file's body, absent from every name: this is the route-level
+  // proof that `cas: provenanceRecorder.cas` is wired. Deleting that line leaves
+  // every assertion above green and this one red, which is what the inline
+  // review asked for (F4).
+  const content = await jsonRequest<WorkbenchSearchResponse>(`${origin}/api/search?q=membrane`, {
+    headers: authorization,
+  });
+  assert.deepEqual(content.body.results.map((result) => result.kind), ["artifact"]);
+  assert.equal(content.body.results[0]?.path, "reports/result.md");
+  assert.equal(content.body.results[0]?.snippet, "membrane pressure rose 8%", "the body's line rides along");
+  assert.equal(content.body.total, 1);
 
   const catalog = await jsonRequest<ScientificArtifact[]>(
     `${origin}/api/projects/${project.body.id}/artifacts`,

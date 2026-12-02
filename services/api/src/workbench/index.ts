@@ -136,6 +136,8 @@ export async function searchWorkbench(
   const results: WorkbenchSearchResult[] = [];
   /** Bodies to search after the name pass, with the row they belong to. */
   const contentCandidates: ArtifactScanCandidate[] = [];
+  /** Project id -> the index just past that Project's rows in `results`. */
+  const blockEnds = new Map<string, number>();
   const artifactRows = new Map<string, WorkbenchSearchResult>();
 
   for (const project of projects) {
@@ -217,6 +219,9 @@ export async function searchWorkbench(
         name: artifact.name,
       });
     }
+    // The rows of one Project are contiguous, so this is the end of its block —
+    // whether or not any of its Artifacts produced a row (F5).
+    blockEnds.set(project.id, results.length);
   }
   if (needle && options.cas !== undefined && contentCandidates.length > 0) {
     const scan = await scanArtifacts(options.cas, contentCandidates, query);
@@ -229,21 +234,23 @@ export async function searchWorkbench(
       bucket.push({ ...row, snippet: hit.snippet });
       byProject.set(row.projectId, bucket);
     }
-    // Each Project's content hits sit right after its own artifacts, so a page
-    // that only carries the first rows still reaches them (F3).
+    // Each Project's content hits sit at the end of that Project's own block,
+    // so a page that only carries the first rows still reaches them (F3). The
+    // boundary comes from where the Project's rows were built to end, not from
+    // the kind of its last row: a Project whose Artifacts all missed by name
+    // contributes no Artifact row at all — the ordinary case for a body-only hit
+    // — and a Project with no other row contributes no row at all, so neither
+    // case may leave its hit behind every later Project's rows (F5).
     const ordered: WorkbenchSearchResult[] = [];
-    for (let index = 0; index < results.length; index += 1) {
-      const row = results[index]!;
-      ordered.push(row);
-      const bucket = byProject.get(row.projectId);
-      if (bucket === undefined) continue;
-      const next = results[index + 1];
-      if (row.kind === "artifact" && (next === undefined || next.projectId !== row.projectId || next.kind !== "artifact")) {
-        ordered.push(...bucket);
-        byProject.delete(row.projectId);
-      }
+    let cursor = 0;
+    for (const project of projects) {
+      const end = blockEnds.get(project.id) ?? results.length;
+      ordered.push(...results.slice(cursor, end));
+      cursor = end;
+      const bucket = byProject.get(project.id);
+      if (bucket !== undefined) ordered.push(...bucket);
     }
-    for (const bucket of byProject.values()) ordered.push(...bucket);
+    ordered.push(...results.slice(cursor));
     results.length = 0;
     results.push(...ordered);
   }
