@@ -91,3 +91,24 @@ test("a large body is not buffered past the default limit", async () => {
   assert.equal(result.text.length, MAX_ARTIFACT_TEXT_BYTES);
   assert.equal(result.truncated, true);
 });
+
+test("a limit that is not a positive finite number is refused", async () => {
+  // `NaN` would silently report an empty body for every artifact, and
+  // `Infinity` would buffer the whole object — both defeat the caller's intent.
+  for (const limit of [Number.NaN, Number.POSITIVE_INFINITY, 0, -5, 0.5]) {
+    await assert.rejects(
+      () => readArtifactText(storeOf([Buffer.from("abc", "utf8")]), { hash: "h" }, { limit }),
+      /positive finite number/u,
+      `limit ${String(limit)} is refused`,
+    );
+  }
+});
+
+test("a limit above the ceiling is clamped to it", async () => {
+  const chunk = Buffer.alloc(1024 * 1024, 0x61);
+  const result = await readArtifactText(storeOf([chunk, chunk, chunk]), { hash: "h" }, { limit: MAX_ARTIFACT_TEXT_BYTES * 4 });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.text.length, MAX_ARTIFACT_TEXT_BYTES, "the block ceiling still applies");
+  assert.equal(result.truncated, true);
+});
