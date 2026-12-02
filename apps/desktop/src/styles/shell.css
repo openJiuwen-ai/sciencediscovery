@@ -399,7 +399,7 @@ body.is-resizing * {
   font-size: 13px;
   transition: background .12s ease, color .12s ease;
 }
-.side-mini-button:hover { background: var(--surface-sunk); color: var(--text-heading); }
+.side-mini-button:hover { color: var(--text-heading); }
 .side-mini-button.is-add { font-size: 14px; }
 .side-mini-button:hover.is-add { color: var(--primary-strong); }
 
