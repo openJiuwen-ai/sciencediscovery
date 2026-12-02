@@ -854,6 +854,10 @@ test("an incomplete restore still warns and cannot continue, with the degraded l
     const text = renderedText(renderer);
     assert.ok(text.includes("Some records were not fully restored. Check the import limitations and import again. Existing content remains viewable."), text);
     assert.ok(text.includes("cas:sha256:cccc:unavailable source object"), text);
+    // #1559 review F1: this receipt cannot be continued, so the degraded
+    // statement may not promise a continuation next to the disabled action.
+    assert.equal(text.includes("can still be continued"), false, text);
+    assert.ok(text.includes("Some immutable evidence is missing (1 item): results from this copy are not reproducible."), text);
     assert.equal(button(renderer, "Continue research in a new session").props.disabled, true);
   } finally { await restore(); }
 });
