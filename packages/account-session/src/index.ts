@@ -52,6 +52,9 @@ export interface AccountMe {
     total: number;
     /** The China-local date of the newest check-in, `YYYY-MM-DD`. */
     lastDate: string | null;
+    /** The run of consecutive days ending at the newest check-in. The seven-day
+     *  strip follows this, not the accumulated total; older services omit it. */
+    streak?: number | undefined;
   } | undefined;
   onlineSessions: number;
   activeSessions: number;

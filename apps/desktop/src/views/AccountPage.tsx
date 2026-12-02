@@ -111,23 +111,50 @@ export interface RewardProgress {
   doneDays: number;
   /** The slot to mark as the current day; -1 when this cycle is complete. */
   todaySlot: number;
-  /** Days of signing in still needed to collect the seventh-day bonus. */
+  /** Consecutive check-ins still needed after the highlighted day. */
   remaining: number;
 }
 
 /**
  * The seven-day strip's state.
  *
- * Today's reward is already a ledger row, so the cycle counts it: four
- * check-ins mean days 1–4 are done and the fourth slot is the one to mark.
- * Highlighting `cycle` instead would point at day five while the hint still
- * says three days are missing.
+ * `streak` is the run of consecutive days ending at the latest check-in. Today's
+ * reward is already a ledger row, so the run counts it: four consecutive days
+ * mean days 1–4 are done and the fourth slot is the one to mark. Highlighting
+ * `cycle` instead would point at day five while the hint still says three days
+ * are missing.
  */
-export function rewardProgress(checkins: number, checkedInToday: boolean): RewardProgress {
-  const cycle = checkins % WEEK_DAYS;
-  const remaining = cycle === 0 ? WEEK_DAYS : WEEK_DAYS - cycle;
-  const doneDays = checkedInToday ? (cycle === 0 && checkins > 0 ? WEEK_DAYS : cycle) : cycle;
+export function rewardProgress(streak: number, checkedInToday: boolean): RewardProgress {
+  const cycle = streak % WEEK_DAYS;
+  const doneDays = checkedInToday ? (cycle === 0 && streak > 0 ? WEEK_DAYS : cycle) : cycle;
+  // The hint counts the days after the highlighted one, so every pending state
+  // keeps the invariant todaySlot + 1 + remaining === 7. A fresh account has
+  // today as day one and needs six more days; a finished seventh day starts a
+  // new cycle and needs seven again.
+  const remaining = doneDays === WEEK_DAYS
+    ? WEEK_DAYS
+    : WEEK_DAYS - doneDays - (checkedInToday ? 0 : 1);
   return { doneDays, todaySlot: checkedInToday ? doneDays - 1 : doneDays, remaining };
+}
+
+/**
+ * The streak the seven-day strip should follow.
+ *
+ * `streak` describes the run ending at `lastDate`. A run that ended before
+ * yesterday is already broken: the next check-in starts at day one, so showing
+ * the old run's progress would promise a bonus that is further away. Older
+ * services omit `streak`; their accumulated total is the only number available
+ * and stays the fallback.
+ */
+export function stripStreak(
+  summary: { total: number; lastDate: string | null; streak?: number } | undefined,
+  today: string,
+  yesterday: string,
+  ledgerCheckins: number,
+): number {
+  if (!summary) return ledgerCheckins;
+  if (summary.streak === undefined) return summary.total;
+  return summary.lastDate === today || summary.lastDate === yesterday ? summary.streak : 0;
 }
 
 export function AccountPage({
@@ -152,7 +179,7 @@ export function AccountPage({
   const [ledgerCapped, setLedgerCapped] = useState(false);
   /** The service's own count of daily check-ins. Counting the loaded ledger page
    *  instead loses today's row once enough newer usage rows fill it. */
-  const [checkinSummary, setCheckinSummary] = useState<{ total: number; lastDate: string | null }>();
+  const [checkinSummary, setCheckinSummary] = useState<{ total: number; lastDate: string | null; streak?: number }>();
   const [filter, setFilter] = useState<Filter>("all");
   const [openRecord, setOpenRecord] = useState<number>();
   const [editingName, setEditingName] = useState(false);
@@ -222,16 +249,17 @@ export function AccountPage({
   const balance = totals.available;
   const tokenEstimate = balance * 40_000;
   const today = chinaDay();
+  const yesterday = chinaDay(-1);
   const checkedInToday = checkinSummary
     ? checkinSummary.lastDate === today
     : ledger.some((row) => row.bizType === "CHECKIN" && chinaDate(row.createdAt) === today);
-  // Seven slots name the reward each accumulated day pays. Day one is the
+  // Seven slots name the reward each consecutive day pays. Day one is the
   // registration grant plus the first daily reward; the seventh adds 50.
-  // The count comes from the service when it offers one (older services do not),
-  // because the loaded ledger page is capped and a busy account pushes today's
-  // CHECKIN out of it.
-  const checkins = checkinSummary?.total ?? ledger.filter((row) => row.bizType === "CHECKIN").length;
-  const { doneDays, todaySlot, remaining } = rewardProgress(checkins, checkedInToday);
+  // The streak comes from the service when it offers one; a run that ended
+  // before yesterday is over, so the strip starts again at day one.
+  const ledgerCheckins = ledger.filter((row) => row.bizType === "CHECKIN").length;
+  const streak = stripStreak(checkinSummary, today, yesterday, ledgerCheckins);
+  const { doneDays, todaySlot, remaining } = rewardProgress(streak, checkedInToday);
 
   const filteredAll = useMemo(
     () => ledger.filter((row) => matchesFilter(row, filter)),
