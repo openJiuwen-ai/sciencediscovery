@@ -29,6 +29,7 @@
 | 材料方案探索 | `creative-material-design`、`assessment-screening`、`insight-aggregator` | 生成候选、分视角评价并汇总反馈 |
 | 自主研究与产物改进 | `idea-tree-team`、`evolve-design` | 准备 Idea Tree 输入、设计和发起产物演进 |
 | 结构与抗体工作流 | `structure-pocket-inspection`、`antibody-design` | 检查结构并组织抗体设计流程 |
+| 数学 | `derivation-planning`、`stevin-mathematics` | 以带标注的分步推导作答，并在 Stevin 页面上推进由人签署陈述、由 Stevin 的 Lean 内核检查的工作 |
 | 方法沉淀 | `skill-creator` | 起草可审核的 Skill 包 |
 
 Skill 是否安装或可用，不等于模型本次一定读取或执行。应以执行记录和最终产物为准。
@@ -45,6 +46,7 @@ Skill 是否安装或可用，不等于模型本次一定读取或执行。应�
 | `creative-material-design` | 提出材料候选方案 | 候选材料设计 |
 | `assessment-screener` | 按指定视角评价材料候选 | 分维度评价和验证建议 |
 | `insight-aggregator` | 比较多个评估结果 | 共识、分歧与改进洞察 |
+| `mathematician` | 回答数学问题；接入 Stevin 连接器时，把各步写成 Lean 陈述并交由内核检查 | 带标注的分步推导，未接入 Stevin 时注明未经检查；接入时给出内核标记为 `proved` 的行 |
 
 预置角色名称不代表专业资格，也不意味着多个角色提供独立科学验证。
 

@@ -29,6 +29,7 @@ Bundled integration does not guarantee service availability, unrestricted downlo
 | Material-design exploration | `creative-material-design`, `assessment-screening`, `insight-aggregator` | Propose candidates, assess perspectives, and summarize feedback |
 | Autonomous research and artifact improvement | `idea-tree-team`, `evolve-design` | Prepare Idea Tree inputs and design/launch artifact evolution |
 | Structures and antibody workflows | `structure-pocket-inspection`, `antibody-design` | Inspect structures and organize antibody-design workflows |
+| Mathematics | `derivation-planning`, `stevin-mathematics` | Answer as a derivation in labelled steps, and conduct a Stevin page whose statements a person signs and Stevin's Lean kernel checks |
 | Reusable methods | `skill-creator` | Draft reviewable Skill packages |
 
 A Skill being installed or available does not mean the model used it in a particular run. Inspect execution records and outputs.
@@ -45,6 +46,7 @@ A Skill being installed or available does not mean the model used it in a partic
 | `creative-material-design` | Propose material candidates | Candidate material designs |
 | `assessment-screener` | Assess material candidates from specified perspectives | Dimension-level evaluation and verification notes |
 | `insight-aggregator` | Compare assessment results | Agreements, disagreements, and improvement insights |
+| `mathematician` | Answer a mathematical question; with the Stevin connector, have the steps stated in Lean and checked | A derivation in labelled steps, marked unchecked without Stevin; with Stevin, the rows the kernel marked `proved` |
 
 Preset role names do not imply professional qualifications or independent scientific validation.
 

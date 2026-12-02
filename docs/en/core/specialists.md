@@ -8,7 +8,7 @@ The relationship to MCP and Skills is simple: **MCP is a tool, Skill is a method
 
 ## Preset roles are a starting point
 
-ScienceDiscovery provides preset Specialists for literature retrieval, evidence extraction, code analysis, result evaluation, report writing, and selected material-design work. Combine them as needed; every investigation does not require a full team.
+ScienceDiscovery provides preset Specialists for literature retrieval, evidence extraction, code analysis, result evaluation, report writing, selected material-design work, and mathematics. Combine them as needed; every investigation does not require a full team.
 
 For a bird-migration review, retrieval can prepare sources, evidence extraction can preserve species and experimental conditions, and writing can synthesize the findings. Data analysis may benefit more from separating code implementation and result evaluation.
 
