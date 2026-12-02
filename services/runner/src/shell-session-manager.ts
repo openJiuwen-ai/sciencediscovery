@@ -55,6 +55,7 @@ import {
   workspaceUsageBytes,
   type SandboxLaunch,
   type SandboxSkillRoots,
+  type ValidatedDirectoryMount,
 } from "./executor.js";
 import { agentExecutionKey, KeyedTaskQueue } from "./agent-execution.js";
 import { SessionEnvProfileStore } from "./session-env-profile.js";
@@ -447,7 +448,7 @@ export class ShellSessionManager {
     // at start. The epoch snapshot is the standing authorization, so resolve
     // it here once — a re-used session must see exactly the same set.
     const directoryMounts = await resolveDirectoryMounts(this.config.dataDir, request);
-    const directoryMountsKey = directoryMounts.join("\n");
+    const directoryMountsKey = directoryMounts.map(({ source, mountPath }) => `${source}->${mountPath}`).join("\n");
     if (!shellSession) {
       shellSession = await this.startSession(request, key, workspaceRoot, readOnlyWorkspaceRoot, skillRoots, networkAccess, directoryMounts);
       this.sessions.set(key, shellSession);
@@ -571,7 +572,7 @@ export class ShellSessionManager {
     readOnlyWorkspaceRoot: string | undefined,
     skillRoots: SandboxSkillRoots | undefined,
     networkAccess: SandboxNetworkAccess,
-    directoryMounts: string[],
+    directoryMounts: ValidatedDirectoryMount[],
   ): Promise<ManagedShellSession> {
     const id = `shell-${randomUUID()}`;
     const workspaceBinds = workspaceBindArguments(workspaceRoot, readOnlyWorkspaceRoot);

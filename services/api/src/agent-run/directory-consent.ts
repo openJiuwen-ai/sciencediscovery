@@ -15,10 +15,9 @@
 import { createHash } from "node:crypto";
 import { epochDirectoryMounts,
   type DirectoryAccessPermissionResult, type PermissionDirectoryMount, type PermissionEpoch,
-  type PermissionAuthorizationSource, type RunStreamEvent } from "@sciencediscovery/schema";
+  type PermissionAuthorizationSource } from "@sciencediscovery/schema";
 import type { AgentPermissionRuntime } from "@sciencediscovery/governance";
 import type { SessionStore } from "../store.js";
-import { runLog } from "../logging.js";
 
 const RETRY = "No code was executed by this decision. Pass directory_authorization_id in a NEW run_shell call on the same Runner, Agent and run. Never replay a running or unknown execution. Until approved, the host path stays invisible to the sandbox; report reads as blocked.";
 
@@ -29,9 +28,14 @@ const RETRY = "No code was executed by this decision. Pass directory_authorizati
  * Permission Epoch, which the Runner re-validates before binding.
  */
 
-/** Paths that can never be consented, mirrored from the Runner's blacklist. */
-const DENIED_ROOTS = new Set(["/", "/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/libx32", "/proc", "/root", "/run", "/sbin", "/sys", "/usr", "/var"]);
-const DENIED_PREFIXES = ["/proc/sys", "/run/secrets", "/run/shm", "/var/run"];
+/** Paths that can never be consented, mirrored from the Runner's blacklist: the root itself and every directory under it. */
+const DENIED_ROOTS = ["/", "/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/libx32", "/proc", "/root", "/run", "/sbin", "/sys", "/usr", "/var"];
+/** macOS realpath aliases of the denied roots (/etc -> /private/etc, /var -> /private/var). */
+const DENIED_ROOT_ALIASES = ["/private/etc", "/private/var"];
+
+function isUnder(path: string, root: string): boolean {
+  return path === root || path.startsWith(`${root}/`);
+}
 
 /**
  * Normalize one consent path. The API does not canonicalize with realpath —
@@ -49,7 +53,7 @@ function normalizeConsentPath(raw: string): { path?: string; error?: string } {
   if (collapsed.split("/").some((segment) => segment === "." || segment === "..")) {
     return { error: "relative segments (., ..) are not allowed" };
   }
-  if (DENIED_ROOTS.has(collapsed) || DENIED_PREFIXES.some((prefix) => collapsed === prefix || collapsed.startsWith(`${prefix}/`))) {
+  if ([...DENIED_ROOTS, ...DENIED_ROOT_ALIASES].some((root) => isUnder(collapsed, root))) {
     return { error: `sensitive root ${collapsed}` };
   }
   if (collapsed === "/home" || collapsed === "/Users" || collapsed === "/tmp") {
@@ -63,8 +67,6 @@ export function createDirectoryConsent(options: {
   sessionId: string; agentId: string; executionId: string; rootRunId?: string;
   store: SessionStore; permission: AgentPermissionRuntime;
   assertRunner(runnerId: string): void;
-  /** Store a record on the owning run's timeline so it survives a reload. */
-  publishRunEvent?: (event: RunStreamEvent) => Promise<unknown> | unknown;
 }) {
   const tickets = new Map<string, { runnerId: string; mounts: PermissionDirectoryMount[]; grantId?: string }>();
   const active = async (runnerId: string, signal?: AbortSignal) => {
@@ -117,30 +119,11 @@ export function createDirectoryConsent(options: {
     }
     if (tickets.size >= 64) throw new Error("Too many unused directory approvals; consume existing tokens first");
     tickets.set(authorization.id, { runnerId, mounts: paths.map((path) => ({ path })), grantId: authorization.permissionGrantId });
-    // Full access settled this without a card, so the timeline is the only
-    // place the person can read what was opened. A failure to record it must
-    // not revoke a decision that is already persisted.
-    if (authorization.source === "always_allow") {
-      try {
-        await options.publishRunEvent?.({
-          agentId: options.agentId,
-          authorizationId: authorization.id,
-          executionId: options.executionId,
-          paths,
-          purpose,
-          runId: options.rootRunId!,
-          runnerId,
-          source: "always_allow",
-          type: "permission.auto_authorized",
-        } as unknown as RunStreamEvent);
-      } catch (error) {
-        runLog.warn("directory_auto_authorization_publish_failed", {
-          authorizationId: authorization.id,
-          errorMessage: error instanceof Error ? error.message : String(error),
-          sessionId: options.sessionId,
-        });
-      }
-    }
+    // No always_allow timeline event here, unlike sandbox-network-consent:
+    // store.requestPermission never auto-approves a directory action (it is
+    // excluded the way direct_code is), so every grant has a visible card and
+    // the card's own record is the audit trail. The unreachable branch is
+    // omitted rather than kept as a malformed network-event lookalike.
     return { state: "allowed", paths,
       ...(blockedPaths.length ? { blockedPaths } : {}),
       authorizationId: authorization.id, instruction: RETRY };

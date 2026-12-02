@@ -4805,6 +4805,29 @@ test("SessionStore always-allow bypasses permission cards without leaving reusab
   assert.equal(manual.allowed, false, "always-allow authorizations must not leak into ask mode");
 });
 
+test("SessionStore never auto-approves a host-directory grant, even under always-allow", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `catalog-directory-card-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => rm(tempRoot, { force: true, recursive: true }));
+  const store = new SessionStore(tempRoot);
+  await store.load();
+  const model = await store.createModel({
+    apiToken: "directory-card-test-token",
+    baseUrl: "https://models.example.test/v1",
+    model: "science-model",
+    name: "Directory card test model",
+  });
+  const project = await store.createProject("Directory cards", { modelId: model.id, reviewModelId: model.id });
+  const session = await store.createSession(project.id, "Directory session", {}, { approvalMode: "always_allow" });
+  // A directory action exposes host data to a model-driven caller, so it
+  // belongs with direct_code: a card is always required.
+  const decision = await store.requestPermission(
+    session.id, "directory", "sandbox-directory:abc", "Read-only host directories on local for this Agent run",
+  );
+  assert.equal(decision.allowed, false, "directory must not be auto-approved under always_allow");
+  assert.equal(store.listPermissionAuthorizations(session.id).length, 0, "no silent authorization record either");
+});
+
 test("SessionStore resolves every pending action when always-allow is enabled and cancels orphaned executions", async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `catalog-mode-switch-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });
