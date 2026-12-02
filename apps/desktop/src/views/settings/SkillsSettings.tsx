@@ -1047,7 +1047,7 @@ export function SkillsSettings({ client, onConfirm }: Props) {
               <CatalogSearch label={TEXT.settings.skills.search} placeholder={TEXT.settings.skills.searchPlaceholder} value={query} onChange={setQuery} />
               <div className="skill-marketplace-entry-group">
                 {hubAvailable ? (
-                  <button className="primary-button skill-marketplace-entry" onClick={openMarketplace} type="button">
+                  <button className="pill-button is-dark skill-marketplace-entry" onClick={openMarketplace} type="button">
                     {TEXT.settings.skills.marketplace.entry}
                   </button>
                 ) : null}
