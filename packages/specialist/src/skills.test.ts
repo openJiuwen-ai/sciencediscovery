@@ -233,7 +233,8 @@ test("a hub release installs as revision 1 and the catalog says where it came fr
     assert.deepEqual(catalog.list().find((skill) => skill.id === "abalign")?.skillHub, { ...release, revision: 1 });
     assert.match(catalog.readSkillMarkdown("abalign").content, /Follow the upstream guide\./u);
 
-    const [version] = await catalog.listSkillVersions("abalign");
+    const version = (await catalog.listSkillVersions("abalign"))[0];
+    assert.ok(version, "the revision the hub wrote is listed");
     assert.equal(version.revision, 1);
     assert.deepEqual(version.provenance, { skillHub: release, source: "skill-hub" });
 
