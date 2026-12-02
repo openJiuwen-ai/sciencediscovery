@@ -58,8 +58,9 @@ services:
       # Account service the local API verifies sign-in tokens against. Empty
       # disables the HUAWEI sign-in path; the custom-model path still works.
       SCIENCE_AGENT_ACCOUNTS_URL: "${SCIENCE_AGENT_ACCOUNTS_URL:-https://sciencediscovery.openjiuwen.com/accounts}"
-      # Skill hub the Skill marketplace reads. Empty disables the marketplace.
-      SCIENCE_AGENT_SKILL_HUB_URL: "${SCIENCE_AGENT_SKILL_HUB_URL:-https://agentichub.sciencediscoveryai.com}"
+      # Skill hub the Skill marketplace reads. Empty disables the marketplace,
+      # so the default applies only when the variable is unset (`-`, not `:-`).
+      SCIENCE_AGENT_SKILL_HUB_URL: "${SCIENCE_AGENT_SKILL_HUB_URL-https://agentichub.sciencediscoveryai.com}"
       SCIENCE_AGENT_LOG_LEVEL: "${SCIENCE_AGENT_LOG_LEVEL:-INFO}"
       SCIENCE_AGENT_LOG_DIR: "${SCIENCE_AGENT_LOG_DIR:-}"
       SCIENCE_AGENT_LOG_MAX_BYTES: "${SCIENCE_AGENT_LOG_MAX_BYTES:-10485760}"
