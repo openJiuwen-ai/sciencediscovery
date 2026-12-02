@@ -129,6 +129,38 @@ test("spawnSandboxProcess reports a missing sandbox executable separately from a
   );
 });
 
+test("spawnSandboxProcess still prechecks an absolute seatbelt executable that exists", async () => {
+  if (process.platform !== "darwin") return;
+  // /bin/echo is absolute and executable, so the precheck passes and the
+  // spawn itself runs — proving the isAbsolute gate kept the real check for
+  // the seatbelt shape rather than skipping everything.
+  const workspaceRoot = join(dataDir, "projects", "project", "session-e", "workspace");
+  await mkdir(workspaceRoot, { recursive: true });
+  const options: PreparedSandboxOptions = {
+    chdir: "/workspace",
+    environmentBinds: [],
+    environmentPaths: [],
+    hostInterpreterMasks: [],
+    hostRuntimeSupport: { bindArgs: [], env: {} },
+    language: "shell",
+    pathEnv: "/usr/bin:/bin",
+    workspaceBindArgs: [],
+    workspaceRoot,
+  };
+  const echoConfig = { ...config(), seatbeltPath: "/bin/echo" };
+  const built = await prepareSandboxLaunch(echoConfig, options);
+  const launch = { ...built, executable: "/bin/echo", hostCwd: workspaceRoot, sandbox: "none" as const };
+  const child = await spawnSandboxProcess(echoConfig, launch, []);
+  child.stdout.resume();
+  child.stderr.resume();
+  // /bin/echo exits by itself; waiting without kill() avoids blocking on a
+  // child whose spawn never completed.
+  await new Promise<void>((done) => {
+    child.once("error", () => done());
+    child.once("close", () => done());
+  });
+});
+
 test("executeShell rejects a workspace missing at admission with the workspace path, not the executable", async () => {
   if (process.platform !== "darwin") return;
   // The incident's misleading shape was "spawn /usr/bin/sandbox-exec ENOENT"

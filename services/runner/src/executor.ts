@@ -1291,12 +1291,22 @@ export function killSandboxProcess(child: ChildProcessWithoutNullStreams): boole
  * the binary was present and the seatbelt probe passed. Failing closed here,
  * with the path that is actually missing in the message, keeps that failure
  * diagnosable from the execution record alone.
+ *
+ * The executable precheck applies to absolute paths only. `access()` resolves
+ * a bare command name against the runner's own CWD, while the spawn itself
+ * resolves it against the child environment's PATH — two different lookup
+ * semantics, so a bare name can be resolvable at spawn time while the
+ * precheck reports it missing (Linux bubblewrap configurations use the bare
+ * `bwrap` command). A bare name is left to the spawn's own ENOENT, which
+ * names the executable and is therefore already unambiguous.
  */
 async function assertLaunchPaths(launch: SandboxLaunch, executable: string): Promise<void> {
-  try {
-    await access(executable, constants.X_OK);
-  } catch {
-    throw new Error(`Sandbox executable is missing or not executable: ${executable}`);
+  if (isAbsolute(executable)) {
+    try {
+      await access(executable, constants.X_OK);
+    } catch {
+      throw new Error(`Sandbox executable is missing or not executable: ${executable}`);
+    }
   }
   if (launch.hostCwd !== undefined) {
     let exists = true;
