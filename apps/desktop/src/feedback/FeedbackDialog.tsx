@@ -365,7 +365,7 @@ export function FeedbackDialog({ client }: { client?: Pick<ApiClient, "request">
         <header className="modal-header">
           {/* No chip: the title already says what this dialog is (#1712). */}
           <h2 id="feedback-title">{fb.dialogTitle}</h2>
-          <button aria-label={fb.close} className="modal-close" onClick={close} title={fb.close} type="button">
+          <button aria-label={TEXT.dialog.close} className="modal-close" onClick={close} title={TEXT.dialog.close} type="button">
             ×
           </button>
         </header>

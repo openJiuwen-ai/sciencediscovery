@@ -109,7 +109,7 @@ export function SettingsModal({ children, closeDisabled = false, hint, label, on
             {hint ? <p className="settings-modal-hint">{hint}</p> : null}
           </div>
           <button
-            aria-label={TEXT.settings.close}
+            aria-label={TEXT.dialog.close}
             className="settings-modal-close"
             disabled={closeDisabled}
             onClick={onClose}

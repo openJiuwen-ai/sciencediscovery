@@ -121,7 +121,7 @@ export function McpModal({ children, closeDisabled = false, hint, label, onClose
             {heading ?? <><h2>{label}</h2>{hint ? <p className="settings-modal-hint">{hint}</p> : null}</>}
           </div>
           <button
-            aria-label={TEXT.settings.close}
+            aria-label={TEXT.dialog.close}
             className="settings-modal-close"
             disabled={closeDisabled}
             onClick={onClose}

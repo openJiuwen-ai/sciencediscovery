@@ -38,7 +38,7 @@ function ToastRow({ onDismiss, toast }: { onDismiss: (id: number) => void; toast
         </button>
       ) : null}
       <button
-        aria-label={TEXT.menu.cancel}
+        aria-label={TEXT.toast.dismiss}
         className="side-mini-button"
         onClick={() => onDismiss(toast.id)}
         type="button"
