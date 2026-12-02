@@ -9,6 +9,7 @@ export const BUNDLED_SKILL_IDS = [
   "computation-reviewer",
   "citation-reviewer",
   "creative-material-design",
+  "derivation-planning",
   "evidence-extractor",
   "evolve-design",
   "idea-tree-team",
@@ -19,6 +20,7 @@ export const BUNDLED_SKILL_IDS = [
   "result-evaluator",
   "science-research-team",
   "skill-creator",
+  "stevin-mathematics",
   "structure-pocket-inspection",
 ] as const;
 
@@ -43,6 +45,7 @@ export const BUILT_IN_VERSIONS: Record<(typeof BUNDLED_SKILL_IDS)[number], strin
   "computation-reviewer": "1.0.0",
   "citation-reviewer": "1.0.0",
   "creative-material-design": "1.0.0",
+  "derivation-planning": "1.0.0",
   "evidence-extractor": "1.0.0",
   "evolve-design": "1.1.0",
   "idea-tree-team": "4.0.0",
@@ -53,5 +56,6 @@ export const BUILT_IN_VERSIONS: Record<(typeof BUNDLED_SKILL_IDS)[number], strin
   "result-evaluator": "1.0.0",
   "science-research-team": "1.1.0",
   "skill-creator": "1.3.0",
+  "stevin-mathematics": "1.0.0",
   "structure-pocket-inspection": "1.0.0",
 };

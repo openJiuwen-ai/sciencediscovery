@@ -84,6 +84,31 @@ test("every bundled package in this checkout still validates", async () => {
   }
 });
 
+test("the two mathematics Skills validate as bundled packages and load read-only", async () => {
+  const dataDir = await temporaryDataDir();
+  try {
+    for (const id of ["derivation-planning", "stevin-mathematics"]) {
+      assert.ok((BUNDLED_SKILL_IDS as readonly string[]).includes(id), `${id} is bundled`);
+      const bytes = await readFile(resolve(repositoryRoot, "skills", id, "SKILL.md"));
+      assert.ok(bytes.length <= SKILL_LIMITS.skillMarkdownBytes);
+      const loaded = validateSkillPackage(new Map([["SKILL.md", bytes]]), { directoryName: id });
+      assert.equal(loaded.detail.name, id);
+      assert.deepEqual(Object.keys(loaded.detail.frontmatter).sort(), ["description", "name"]);
+      assert.deepEqual(loaded.detail.diagnostics, []);
+      assert.ok(loaded.detail.description.trim());
+    }
+    const catalog = new SkillCatalog(dataDir, repositoryRoot);
+    await catalog.load();
+    for (const id of ["derivation-planning", "stevin-mathematics"]) {
+      const skill = catalog.get(id);
+      assert.equal(skill?.readOnly, true);
+      assert.equal(skill?.version, "1.0.0");
+    }
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});
+
 test("parses Agent Skills frontmatter and rejects invalid metadata", () => {
   const parsed = parseSkillMarkdown(markdown());
   assert.equal(parsed.frontmatter.name, "portable-skill");

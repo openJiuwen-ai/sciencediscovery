@@ -4829,6 +4829,7 @@ test("skill lifecycle APIs author, import, edit, select, audit impact, and delet
     "code-engineer",
     "computation-reviewer",
     "creative-material-design",
+    "derivation-planning",
     "evidence-extractor",
     "evolve-design",
     "idea-tree-team",
@@ -4839,6 +4840,7 @@ test("skill lifecycle APIs author, import, edit, select, audit impact, and delet
     "result-evaluator",
     "science-research-team",
     "skill-creator",
+    "stevin-mathematics",
     "structure-pocket-inspection",
   ]);
   assert.equal(initial.body[0]?.readOnly, true);
