@@ -31,7 +31,8 @@ import {
   type Attachment,
   type ClipboardImageItem,
 } from "../src/app/attachments.js";
-import { AttachmentTray } from "../src/views/AttachmentTray.js";
+import { TEXT } from "../src/text.js";
+import { AttachmentTray, readable } from "../src/views/AttachmentTray.js";
 
 function card(overrides: Partial<Attachment> & { id: string; name: string }): Attachment {
   return {
@@ -227,4 +228,22 @@ test("a card is the file's name, type, size and status", () => {
   assert.match(markup, /上传失败/u);
   assert.match(markup, /class="attach-retry"[^>]*>重试</u);
   assert.equal([...markup.matchAll(/class="file-badge"/gu)].length, 2);
+});
+
+test("an uploaded PNG or JPEG offers to read its handwriting; other files and unfinished uploads do not", () => {
+  const image = (name: string, status: Attachment["status"] = "uploaded"): Attachment => ({
+    file: new File(["x"], name), id: name, name, size: 10, status, ...(status === "uploaded" ? { path: `uploads/${name}` } : {}),
+  });
+  assert.equal(readable(image("board.png")), true);
+  assert.equal(readable(image("photo.JPG")), true);
+  assert.equal(readable(image("notes.pdf")), false);
+  assert.equal(readable(image("board.png", "uploading")), false);
+  const read: Attachment[] = [];
+  const offered = renderToStaticMarkup(
+    <AttachmentTray attachments={[image("board.png"), image("notes.pdf")]} onClear={() => {}} onRead={(item) => read.push(item)} onRemove={() => {}} onRetry={() => {}} />,
+  );
+  assert.equal(offered.split(`aria-label="${TEXT.attachment.readLabel("board.png")}"`).length, 2);
+  assert.ok(!offered.includes(TEXT.attachment.readLabel("notes.pdf")));
+  const silent = renderToStaticMarkup(<AttachmentTray attachments={[image("board.png")]} onClear={() => {}} onRemove={() => {}} onRetry={() => {}} />);
+  assert.ok(!silent.includes(TEXT.attachment.readLabel("board.png")), "where reading is not offered, the card has no action for it");
 });
