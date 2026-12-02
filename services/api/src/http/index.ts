@@ -1293,9 +1293,17 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
   // unchanged: the same warn lines fire on failure, the seed's store writes
   // stay serialized on the settingsMutationQueue, and a mid-seed failure
   // still rolls back for the next start to retry.
-  void ready.then(async () => {
+  const catalogBootRefresh = ready.then(async () => {
     await delay(2_000, undefined, undefined).catch(() => undefined);
-    void mcpCatalog.refresh().catch((error) => {
+    // [W37-② regression, CFG-T31] Await the refresh before any recovery that
+    // compares resource versions: the configuration outbox tick starts as
+    // soon as the catalog's first refresh lands (see catalogBootRefresh below),
+    // and its isCurrent gate digests the catalog snapshot — an un-refreshed
+    // catalog made every crash recovery look like a connectorCatalog baseline
+    // change, suppressing the activation permanently (one verdict, no retry).
+    // A failed refresh resolves (not rejects) so the tick still starts and
+    // recovery runs exactly as it did pre-W37-②.
+    await mcpCatalog.refresh().catch((error) => {
       apiLog.warn("mcp_catalog_startup_failed", { errorMessage: shortErrorMessage(error) });
       console.warn("MCP catalog was unavailable during API startup:", error);
     });
@@ -5769,14 +5777,22 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       }
     } finally { configurationBusy = false; }
   };
-  void ready.then(() => {
+  void (async () => {
+    // [W37-② regression, CFG-T31] The recovery tick must not start before the
+    // catalog's first refresh: settle() digests the catalog snapshot in its
+    // isCurrent gate, and an empty (un-refreshed) catalog suppresses crash
+    // recovery permanently. catalogBootRefresh is the same ready.then hook
+    // that performs the first refresh; awaiting it delays the first tick by
+    // exactly the refresh, while a failed refresh still unblocks the tick
+    // (recovery then behaves as it did pre-W37-②).
+    await catalogBootRefresh;
     if (configurationClosed) return;
     configurationTimer = setInterval(() => {
       void processConfigurationTimers().catch((error) => apiLog.warn("configuration_timer_failed", { errorMessage: shortErrorMessage(error) }));
     }, 1_000);
     configurationTimer.unref();
     void processConfigurationTimers().catch((error) => apiLog.warn("configuration_timer_failed", { errorMessage: shortErrorMessage(error) }));
-  }).catch(() => undefined);
+  })().catch(() => undefined);
   server.once("close", () => { configurationClosed = true; clearInterval(configurationTimer); });
   server.on("close", () => {
     store.close();
