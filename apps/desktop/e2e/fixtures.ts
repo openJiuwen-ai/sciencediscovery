@@ -689,12 +689,14 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
         }
         return json(route, 200, state.marketplace);
       }
-      const marketplaceEntry = /^\/api\/skill-marketplace\/entries\/([^/]+)$/u.exec(path);
+      // `path` is already decoded, and a hub id is a path of its own
+      // (`biology/bioinformatics/abalign`), so the segment may hold slashes.
+      const marketplaceEntry = /^\/api\/skill-marketplace\/entries\/(.+)$/u.exec(path);
       if (marketplaceEntry && method === "GET") {
         if (state.marketplace === undefined) {
           return json(route, 404, { code: "SKILL_HUB_DISABLED", error: "No Skill hub is configured" });
         }
-        const assetId = decodeURIComponent(marketplaceEntry[1]!);
+        const assetId = marketplaceEntry[1]!;
         const entries = state.marketplace.entries as JsonRecord[];
         const listing = entries.find((candidate) => candidate.assetId === assetId);
         const detail = state.marketplaceEntries[assetId];
