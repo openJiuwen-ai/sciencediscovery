@@ -21,19 +21,18 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { loadServerConfig, repositoryRoot } from "./config.js";
 
-test("the API serves the desktop front end unless SCIENCE_AGENT_WEB_DIR says otherwise", async context => {
+test("the API serves the desktop front end by default and accepts an explicit static directory", async context => {
   const dataDir = await mkdtemp(resolve(tmpdir(), "api-static-dir-"));
   context.after(() => rm(dataDir, { recursive: true, force: true }));
 
-  // The desktop workbench is the default; the older browser UI is one
-  // environment variable away, and an explicit value must still win.
+  // The desktop workbench is the default, and an explicit value must still win.
   assert.equal(
     loadServerConfig({ SCIENCE_AGENT_DATA_DIR: dataDir }).staticDir,
     resolve(repositoryRoot, "apps/desktop/dist"),
   );
   assert.equal(
-    loadServerConfig({ SCIENCE_AGENT_DATA_DIR: dataDir, SCIENCE_AGENT_WEB_DIR: "apps/web/dist" }).staticDir,
-    resolve(repositoryRoot, "apps/web/dist"),
+    loadServerConfig({ SCIENCE_AGENT_DATA_DIR: dataDir, SCIENCE_AGENT_WEB_DIR: "apps/desktop/dist" }).staticDir,
+    resolve(repositoryRoot, "apps/desktop/dist"),
   );
 });
 

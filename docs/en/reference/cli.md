@@ -5,7 +5,7 @@ This page records the command-line behavior of the ScienceDiscovery single-file 
 ## Commands
 
 ```text
-ScienceDiscovery serve [options]       Start the Web UI, API, runner, and default JiuwenSwarm/adapter
+ScienceDiscovery serve [options]       Start the Desktop client, API, runner, and default JiuwenSwarm/adapter
 ScienceDiscovery run [input] [options] Run an Agent task against an already running serve
 ScienceDiscovery extract --to <dir>    Extract the embedded runtime without starting services
 ScienceDiscovery version               Print the build and embedded Node / CPython / micromamba versions
@@ -25,8 +25,8 @@ Common options:
 | Option | Default | Purpose |
 | --- | --- | --- |
 | `--data-dir <path>` | `./.sciencediscovery-data` | Runtime data directory |
-| `--host <address>` | `127.0.0.1` | Web UI / API bind address |
-| `--port <port>` | `4310` | Web UI / API port |
+| `--host <address>` | `127.0.0.1` | Desktop client / API bind address |
+| `--port <port>` | `4310` | Desktop client / API port |
 | `--runner-port <port>` | `4311` | Runner port, loopback only |
 | `--env-file <path>` | — | Read `KEY=VALUE` before startup; existing environment values win |
 | `--bwrap <path>` | `bwrap` on PATH | Bubblewrap executable |

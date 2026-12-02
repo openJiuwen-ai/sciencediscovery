@@ -393,7 +393,7 @@ class GeneratedWorkspaceBoundaryTests(unittest.TestCase):
 
     def test_the_positive_probe_lives_in_the_root_the_issue_names(self) -> None:
         # The assertions above only say the walk still speaks; this one says where.
-        # Without it, moving the probe back to `apps/web` (or anywhere the egress
+        # Without it, moving the probe back to the desktop client (or anywhere the egress
         # worker never scans) would keep the whole class green.
         relative = self.positive_probe_path().relative_to(REPOSITORY_ROOT).as_posix()
         self.assertIn("services/api/src/", relative)

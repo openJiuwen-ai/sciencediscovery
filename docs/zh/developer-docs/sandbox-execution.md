@@ -227,7 +227,7 @@ curl -s -X PUT -H "authorization: Bearer $TOKEN" -H "content-type: application/j
   -d '{"runnerMaxWorkspaceBytes":10737418240,"runnerMaxOutputBytes":1073741824,"uploadMaxFileBytes":1073741824,"uploadMaxRequestBytes":10737418240}'
 ```
 
-也可在 Web → Settings → **Quotas** 中调整（Upload per file / Upload per request / Workspace total / Execution output，单位均为 GiB；勾选 Unlimited = 0）。上传区提示与 `/health.workspace` 使用同一套持久化值。
+也可在 Desktop → 设置 → **配额** 中调整（Upload per file / Upload per request / Workspace total / Execution output，单位均为 GiB；勾选 Unlimited = 0）。上传区提示与 `/health.workspace` 使用同一套持久化值。
 
 环境变量（需重启对应服务；首次播种系统设置初始值）：
 
@@ -274,7 +274,7 @@ HTTP `/execute`、`/execute-shell`、`/shell-executions` 在创建 Workspace 或
 
 ## 8. Runner 恢复的真实模型 E2E
 
-[`test/journey-runner-recovery-real.spec.ts`](../../../test/journey-runner-recovery-real.spec.ts)
+[`apps/desktop/e2e-real/runner.real.spec.ts`](../../../apps/desktop/e2e-real/runner.real.spec.ts)
 包含两条 `tier:l3` 用例，由 merge queue 的 `merge` profile 选入串行 basic
 worker，每日与 release 测试也继承执行；普通 PR L2 不调用真实模型。
 
@@ -293,7 +293,7 @@ Runner 的执行端点。另有不使用模型的 ST 检查故障环境仍可连
 
 ```bash
 cd .e2e
-E2E_REAL=1 npx playwright test ../test/journey-runner-recovery-real.spec.ts --project=real
+E2E_REAL=1 npx playwright test ../apps/desktop/e2e-real/runner.real.spec.ts --project=real
 ```
 
 每例限时四分钟，不自动重试。不使用 LLM Judge，保留标准 journey 报告、模型输入与工具协议、

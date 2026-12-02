@@ -32,13 +32,13 @@ const CURRENT_PREFIX = "sciencediscovery";
 /**
  * The token key is not this app's to choose: `test/e2e-auth.ts` hardcodes it,
  * and the Electron shell injects the credential through the same fragment. It
- * is also the one key shared with `apps/web`, which is what lets a user move
+ * is also the one key shared with the legacy browser client, which is what lets a user move
  * between the two front ends on the same origin without signing in twice.
  */
 export const TOKEN_STORAGE_KEY = `${CURRENT_PREFIX}-token`;
 
 /** Everything else this app stores is namespaced separately, so a future shape
- *  change cannot collide with a key `apps/web` already owns. */
+ *  change cannot collide with a key the legacy browser client already owns. */
 
 export const RIGHT_PANEL_STORAGE_KEY = `${CURRENT_PREFIX}-desktop:right-panel`;
 /** Whether the task column is open ("1") or folded away ("0"). Unlike the
@@ -47,7 +47,7 @@ export const RIGHT_PANEL_STORAGE_KEY = `${CURRENT_PREFIX}-desktop:right-panel`;
  *  (#1291). */
 export const SIDEBAR_STORAGE_KEY = `${CURRENT_PREFIX}-desktop:sidebar`;
 /** The interface language picked in 设置 › 通用. Namespaced rather than shared
- *  with `apps/web`: the two front ends may be read on the same origin, and a
+ *  with the legacy browser client: the two front ends may be read on the same origin, and a
  *  choice made here should not reword the other one without being asked. */
 export const LOCALE_STORAGE_KEY = `${CURRENT_PREFIX}-desktop:locale`;
 /** How wide the user dragged the workspace panel, in CSS pixels. */

@@ -102,7 +102,7 @@ export function unverifiedDelivery(review: ArtifactReviewRun): boolean {
  * Port of the server's `reviewDeclaredGap`. A card whose header says
  * "未发现问题" while its own gap rows say "未检查" contradicts itself: what ran
  * did not raise anything, but part of the claim was never examined, so the
- * verdict is not a pass. The web client counts these separately for the same
+ * verdict is not a pass. The Desktop client counts these separately for the same
  * reason.
  */
 export function declaredGap(review: Pick<ArtifactReviewRun, "notChecked">): boolean {
@@ -117,7 +117,7 @@ function deliveryFindings(review: ArtifactReviewRun): ArtifactReviewRun["finding
  * A Quick pass that only looked at citation format.
  *
  * It did not check whether the claims are supported, so the card must not let
- * "no issues found" stand for the whole review. The web client has the same
+ * "no issues found" stand for the whole review. The Desktop client has the same
  * rule and states it in the verdict; the desktop card has a note line for it.
  */
 export function citationOnlyReview(review: ArtifactReviewRun): boolean {
@@ -142,7 +142,7 @@ export function citationOnlyReview(review: ArtifactReviewRun): boolean {
  *
  *  A warning is not a revision request. Its row is amber and its badge reads
  *  提醒, so a red frame over it would claim a severity the finding itself does
- *  not; the web client's `resultLabel` splits the two the same way. An
+ *  not; the Desktop client's `resultLabel` splits the two the same way. An
  *  unverified delivery or an unperformed check is not a finding, so it does not
  *  paint the card amber either: the rows below say what was not checked, in the
  *  same grey, and the summary says it in words (未验证交付 / 未发现问题，但有

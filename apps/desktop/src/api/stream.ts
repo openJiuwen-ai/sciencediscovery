@@ -397,7 +397,7 @@ export function listRunEvents(
  * A tool that reports progress appends those frames to this same stream, and
  * the final result normally repeats their text. Joining every chunk would print
  * the output twice, so progress and result are kept apart — the split
- * `apps/web` makes — and the rule separator only appears when both exist.
+ * the legacy browser client makes — and the rule separator only appears when both exist.
  */
 export async function readToolOutput(
   client: ApiClient,

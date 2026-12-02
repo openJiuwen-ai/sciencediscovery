@@ -22,7 +22,7 @@
  * Only for answers that are cheap to show stale: a list, a status, a flag.
  * Anything the user is about to act on is still read from the server first.
  *
- * The web app keeps the same cache in `apps/web/src/settings-cache.ts`; this is
+ * The settings cache is kept in the desktop app. This is
  * the desktop copy, deliberately with the same names and shape.
  */
 const stores = new WeakMap<object, Map<string, unknown>>();

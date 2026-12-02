@@ -84,7 +84,7 @@ Open two or three references and confirm they say what the summary attributes to
 
 ScienceDiscovery can also reach external tools you choose over MCP. This step uses a public server that needs no installation, account or key, to check the statistical method that step 1 relied on.
 
-Open **System settings → MCP servers → Custom** and choose **Add server**:
+Open **MCP** in the Desktop left rail and choose **Add MCP server → Manual entry**:
 
 | Field | Value |
 | --- | --- |
@@ -93,7 +93,7 @@ Open **System settings → MCP servers → Custom** and choose **Add server**:
 | URL | `https://mcp.deepwiki.com/mcp` |
 | Authentication | None / request headers, with no headers |
 
-Tick **Enable this MCP server**, select **Save**, then click the server name to expand it and select **Test connection**. Once the status is **Connected**, open **Data connectors** under the message box and turn on **DeepWiki** under **Custom MCP** for the current Session — enabling a server in settings does not give every Session its tools.
+Turn on **Enable service**, then select **Confirm add** to save and test the connection. Use **Test** on the server card to retry if needed. Once connected, open the card's **⋮** menu and choose **Try it** to start a Session with **DeepWiki** selected.
 
 Send:
 

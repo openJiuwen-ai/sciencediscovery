@@ -7,8 +7,7 @@
 ```text
 sciencediscovery/
 ├── apps/
-│   ├── web/                  # React/Vite 浏览器工作台
-│   └── desktop/              # v0.1 工作台，目标是替换 apps/web
+│   └── desktop/              # Electron 和 HTTP 共用的 React/Vite Desktop 工作台
 ├── services/
 │   ├── api/                  # Node 控制面与 composition root
 │   ├── adapter/              # JiuwenSwarm front door / 协议适配

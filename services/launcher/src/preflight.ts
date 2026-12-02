@@ -53,7 +53,7 @@ export function missingBwrapMessage(bwrapPath: string): string {
     "",
     BWRAP_INSTALL_HINT,
     "",
-    "To start the Web UI and control API anyway, with sandboxed execution",
+    "To start the Desktop client and control API anyway, with sandboxed execution",
     "unavailable, re-run with --skip-sandbox-check.",
   ].join("\n");
 }

@@ -6,10 +6,10 @@ import { subplan, validatePlan } from '../test/support/tagged/plan.mjs';
 import { biomniCase, realShards } from '../test/support/tagged/execution.mjs';
 import { l5Tasks } from './biomni-gate.mjs';
 
-/** Curated 20-case validation set of slow L4/L5 real E2E journeys (>30 min baseline). */
+/** Curated validation set of slow L4/L5 real E2E journeys. */
 export const LONG_RUNNING_REAL_CASES = [
-  'da-19-4', 'TC-E2E-01', 'da-11-1', 'evolve-rubric-real', 'da-15-2',
-  'da-24-3', 'da-20-4', 'desktop-literature-review-immune-liver-real', 'da-10-3', 'da-26-4',
+  'da-19-4', 'TC-E2E-01', 'da-11-1', 'evolve-rubric.real', 'da-15-2',
+  'da-24-3', 'da-20-4', 'literature-review-immune-liver.real', 'da-10-3', 'da-26-4',
   'DRB-75', 'da-15-8', 'Resume a materials research', 'da-10-1', 'DRB-64',
   'da-13-1', 'da-16-1', 'da-20-3', 'da-6-2', 'DRB-58',
 ];
@@ -43,7 +43,9 @@ export function applyRealCaseFilter(plan, filterIds) {
     const title = full.split('::').at(-1);
     const spec = entry.source.split('/').at(-1).replace(/\.spec\.ts$/, '');
     const aliases = [realCaseId(entry), full, title, spec];
-    if (title.startsWith('L5 Idea Tree: ')) aliases.push(title.slice('L5 Idea Tree: '.length));
+    const ideaTreePrefix = 'L5 Idea Tree: ';
+    const testTitle = decodeURIComponent(entry.id.split('/').at(-1));
+    if (testTitle.startsWith(ideaTreePrefix)) aliases.push(testTitle, testTitle.slice(ideaTreePrefix.length));
     for (const alias of new Set(aliases)) {
       if (!byExact.has(alias)) byExact.set(alias, []);
       byExact.get(alias).push(entry);

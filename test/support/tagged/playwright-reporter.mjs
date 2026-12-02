@@ -12,63 +12,114 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { readFileSync, writeFileSync } from 'node:fs';
-import { relative, resolve } from 'node:path';
+import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { basename, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { fileDigest, validatePlan, canonical } from './plan.mjs';
+import { fileDigest, validatePlan } from './plan.mjs';
+import { assertPlaywrightCatalog } from './playwright-selection.mjs';
 import { normalizeTags } from './tags.mjs';
 import { hostPlatform, hostArch } from './environment.mjs';
-import { backendName, assertMockedOrder } from './execution.mjs';
+import { backendName } from './execution.mjs';
 import { PROVIDER_FAULT, detectProviderFaultFromErrors } from './provider-fault.mjs';
+import { MANAGED_ENVIRONMENT_DISABLED } from './retry.mjs';
 const root = fileURLToPath(new URL('../../../', import.meta.url));
+// Historical identities keep the original research order and dashboard keys.
+// Desktop smoke has its own workflow job and is outside this catalog.
+const migratedSources = new Map(Object.entries({
+  'biomnibench-da.real.spec.ts': 'biomnibench-da-swarm.spec.ts',
+  'deepresearchbench.real.spec.ts': 'deepresearchbench-swarm.spec.ts',
+  'evolve-compression.real.spec.ts': 'evolve-compression-real.spec.ts',
+  'evolve-openevolve.real.spec.ts': 'evolve-openevolve-real.spec.ts',
+  'evolve-rubric.real.spec.ts': 'evolve-rubric-real.spec.ts',
+  'evolve-srbench.real.spec.ts': 'desktop-evolve-srbench-real.spec.ts',
+  'issue-67-34-inline-cards.real.spec.ts': 'issue-67-34-inline-cards.spec.ts',
+  'journey-basic-real-api.real.spec.ts': 'journey-basic-real-api.spec.ts',
+  'journey-idea-tree-l5.real.spec.ts': 'journey-idea-tree-l5.spec.ts',
+  'journey-idea-tree-real.real.spec.ts': 'journey-idea-tree-real.spec.ts',
+  'journey-real-request.real.spec.ts': 'journey-real-request.spec.ts',
+  'journey-runner-recovery-real.real.spec.ts': 'journey-runner-recovery-real.spec.ts',
+  'literature-review-immune-liver.real.spec.ts': 'desktop-literature-review-immune-liver-real.spec.ts',
+  'memory-declare.real.spec.ts': 'memory-declare-real.spec.ts',
+  'research-team.real.spec.ts': 'science-research-team-real.spec.ts',
+  'reviewer.real.spec.ts': 'reviewer-real.spec.ts',
+}));
+
 function descriptor(test) {
+  if (test.tags.includes('@desktop-smoke')) return undefined;
   const source = relative(root, test.location.file).replaceAll('\\','/');
-  return { id: `playwright:${source}::${test.titlePath().filter(Boolean).map(encodeURIComponent).join('/')}`,
-    source, sourceHash: fileDigest(readFileSync(resolve(root, source))), runner: 'playwright',
+  const historical = migratedSources.get(basename(source));
+  const desktopTitle = test.titlePath().filter(Boolean);
+  const identity = historical ? ['real', historical, ...desktopTitle.slice(2)] : desktopTitle;
+  const identitySource = historical ? `test/${historical}` : source;
+  return { id: `playwright:${identitySource}::${identity.map(encodeURIComponent).join('/')}`,
+    source, desktopTitle, sourceHash: fileDigest(readFileSync(resolve(root, source))), runner: 'playwright',
     requirements: test.annotations.filter(a=>a.type==='capability').map(a=>a.description).sort(),
     tags: normalizeTags(test.tags.filter(t=>t.startsWith('@') && t.includes(':')).map(t=>t.slice(1))) };
 }
 export default class TaggedReporter {
   results = []; errors = []; entries = new Map();
-  onBegin(config, suite) {
-    const tests=suite.allTests();
-    const catalog=tests.map(descriptor);
+  started = new Set();
+  planDigest;
+  onBegin(_config, suite) {
+    const tests = suite.allTests();
+    const catalog = tests.map(descriptor).filter(Boolean);
     if (process.env.SCIENCE_TAG_PW_CATALOG) {
       writeFileSync(process.env.SCIENCE_TAG_PW_CATALOG, JSON.stringify({catalog},null,2));
       return;
     }
     const plan=validatePlan(JSON.parse(readFileSync(process.env.SCIENCE_TAG_PLAN,'utf8')));
-    this.entries=new Map(plan.entries.filter(e=>e.runner==='playwright').map(e=>[e.id,e]));
-    for (const d of catalog) {
-      const e=this.entries.get(d.id);
-      if(!e || e.sourceHash!==d.sourceHash || canonical(e.tags)!==canonical(d.tags) || canonical(e.requirements)!==canonical(d.requirements)) throw new Error(`COLLECTION_DRIFT: ${d.id}`);
-    }
-    if(catalog.length!==this.entries.size) throw new Error('PLAYWRIGHT_PLAN_MISMATCH');
-    assertMockedOrder(catalog, config);
+    const entries = plan.entries.filter(entry => entry.runner === 'playwright');
+    if (tests.length !== catalog.length) throw new Error('PLAYWRIGHT_PLAN_MISMATCH: collected Desktop smoke in a scheduled shard');
+    assertPlaywrightCatalog(entries, catalog);
+    this.entries = new Map(entries.map(entry => [entry.id, entry]));
+    this.planDigest = plan.digest;
+    this.checkpoint();
+  }
+  checkpoint(complete = false) {
+    if (!this.planDigest) return;
+    const path = process.env.SCIENCE_TAG_PW_REPORT;
+    writeFileSync(`${path}.tmp`, JSON.stringify({
+      planDigest: this.planDigest, complete, started: [...this.started],
+      results: this.results, errors: this.errors,
+    }));
+    renameSync(`${path}.tmp`, path);
+  }
+  onTestBegin(test) {
+    const entry = this.entries.get(descriptor(test)?.id);
+    if (!entry) return;
+    this.started.add(entry.key);
+    this.checkpoint();
   }
   onTestEnd(test,result) {
-    const d=descriptor(test), e=this.entries.get(d.id);
-    if(!e) { this.errors.push(`UNEXPECTED_RESULT: ${d.id}`);return; }
+    const d = descriptor(test), e = this.entries.get(d?.id);
+    if (!e) { this.errors.push(`UNEXPECTED_RESULT: ${d?.id ?? test.title}`); return; }
+    this.started.add(e.key);
     const errors=result.errors.map(error=>error.message);
+    const managedEnvironmentDisabled = result.status === 'failed' && errors.some(error =>
+      error?.startsWith(`${MANAGED_ENVIRONMENT_DISABLED}:`) || error?.startsWith(`Error: ${MANAGED_ENVIRONMENT_DISABLED}:`));
     // A live-model case that failed on a transient gateway fault is not the
     // product's failure. The provider's own words stay in `errors`; only the
     // outcome changes, so the accounting can tell the two apart.
-    const fault=e.tags.includes('model:real')&&result.status==='failed'
+    const fault=!managedEnvironmentDisabled&&e.tags.includes('model:real')&&result.status==='failed'
       ? detectProviderFaultFromErrors(errors) : null;
-    this.results.push({key:e.key, outcome:fault?PROVIDER_FAULT:result.status==='passed'?'PASS':result.status==='skipped'?'SKIPPED':'FAIL',
+    this.results.push({key:e.key, outcome:fault?PROVIDER_FAULT:result.status==='passed'?'PASS':result.status==='skipped'?'SKIPPED':result.status==='interrupted'?'INTERRUPTED':'FAIL',
       ...(fault?{providerFault:fault}:{}),
+      ...(errors.some(error => error?.includes('DESKTOP_UI_PREREQUISITE:')) ? { desktopUiPrerequisite: true } : {}),
+      ...(managedEnvironmentDisabled ? { managedEnvironmentDisabled } : {}),
       durationMs:result.duration,
       actualTarget:{os:hostPlatform(process.platform),arch:hostArch(process.arch)},
       actualBackend:e.backend === 'hyperbot' ? process.env.SCIENCE_TAG_OBSERVED_BACKEND : backendName(process.env.CI_E2E_BACKEND ?? 'jiuwenswarm'),
       errors});
+    this.checkpoint();
   }
   onError(error) {
-    this.errors.push(error.message);
     if (process.env.SCIENCE_TAG_PW_CATALOG) console.error(error.message);
+    this.errors.push(error.message);
+    this.checkpoint();
   }
-  onEnd() {
-    if(process.env.SCIENCE_TAG_PW_CATALOG) return;
-    writeFileSync(process.env.SCIENCE_TAG_PW_REPORT,JSON.stringify({results:this.results,errors:this.errors},null,2));
+  onEnd(result) {
+    if(process.env.SCIENCE_TAG_PW_CATALOG || result?.status === 'interrupted') return;
+    this.checkpoint(true);
     if(this.errors.length || this.results.length!==this.entries.size || this.results.some(r=>r.outcome!=='PASS')) return {status:'failed'};
   }
 }

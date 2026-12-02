@@ -278,7 +278,7 @@ function uniqueNodes(nodes: MemoryGraphNode[]): MemoryGraphNode[] {
 /**
  * Evidence's sources: what the evidence was extracted from, and nothing more.
  *
- * This is the old web UI's provenance tab. Which claims cite the evidence, and
+ * This is the previous client's provenance tab. Which claims cite the evidence, and
  * which reports state those claims, describe the report rather than the
  * evidence — the citation already tells the reader where the report stands.
  */

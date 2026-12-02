@@ -14,7 +14,7 @@
 
 # ScienceDiscovery — one image carrying the whole local stack. The container uses
 # start-stack.sh --mode docker for the same two-process order as local mode
-# (bubblewrap runner → control API with the web UI), so no cross-container
+# (bubblewrap runner → control API with the Desktop client), so no cross-container
 # rewiring of the loopback runner URL is needed.
 #
 # The uv-managed Python environments are baked into the image under

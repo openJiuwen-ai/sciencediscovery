@@ -28,7 +28,7 @@ const assertion = [
   "",
   "Expected: \u001b[32m\"passed\"\u001b[39m",
   "Received: \u001b[31m\"failed\"\u001b[39m",
-  "    at /work/test/deepresearchbench-swarm.spec.ts:95:7",
+  "    at /work/apps/desktop/e2e/research-package.spec.ts:95:7",
 ].join("\n");
 
 test("a failure headline says what failed and what was received, without colors or stack", () => {

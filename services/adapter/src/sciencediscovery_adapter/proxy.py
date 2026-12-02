@@ -15,7 +15,7 @@
 """Streaming reverse proxy to the legacy API.
 
 Everything the adapter has not taken over is forwarded byte for byte, including
-Server-Sent Events, so the web UI sees one origin whether a route is migrated or
+Server-Sent Events, so the Desktop client sees one origin whether a route is migrated or
 not.
 """
 

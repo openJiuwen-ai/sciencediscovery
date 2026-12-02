@@ -11,7 +11,7 @@ import { createPlan, fileDigest, subplan, verifyResults } from '../test/support/
 import { hostPlatform, hostArch } from '../test/support/tagged/environment.mjs';
 import { realShards } from '../test/support/tagged/execution.mjs';
 import { PROVIDER_FAULT, detectProviderFault, detectProviderFaultFromErrors, isProviderFaultOnlyWorkerFailure } from '../test/support/tagged/provider-fault.mjs';
-import { retryableCaseFailures, retryFailed, retryProblem, retryReportMissing, shouldRetryFailedCases } from '../test/support/tagged/retry.mjs';
+import { MANAGED_ENVIRONMENT_DISABLED, retryableCaseFailures, retryFailed, retryProblem, retryReportMissing, shouldRetryFailedCases } from '../test/support/tagged/retry.mjs';
 import TaggedReporter from '../test/support/tagged/playwright-reporter.mjs';
 import { reconcile } from './real-report.mjs';
 
@@ -37,10 +37,13 @@ const directory = t => {
   return path;
 };
 
+const source = 'apps/desktop/e2e-real/journey-basic-real-api.real.spec.ts';
+const historicalFile = 'journey-basic-real-api.spec.ts';
+
 /** One browser identity, as the tagged plan records it. */
 const identity = (id, tags) => ({
-  id, source: 'test/journey-basic-real-api.spec.ts',
-  sourceHash: fileDigest(readFileSync(join(root, 'test/journey-basic-real-api.spec.ts'))),
+  id, source,
+  sourceHash: fileDigest(readFileSync(join(root, source))),
   runner: 'playwright', requirements: [], tags,
 });
 const realTags = ['category:e2e', `os:${target.os}`, `arch:${target.arch}`, 'model:real', 'tier:l4'];
@@ -50,18 +53,21 @@ const mockedCaseTags = mockedTags.map(tag => `@${tag}`);
 
 /** A Playwright test case, as the reporter sees it. */
 const browserCase = (title, tags) => ({
-  location: { file: join(root, 'test/journey-basic-real-api.spec.ts') },
-  titlePath: () => ['real', title],
+  location: { file: join(root, source) },
+  titlePath: () => ['desktop-real', 'journey-basic-real-api.real.spec.ts', title],
   annotations: [],
   tags,
 });
 
 /** The identity the reporter derives from one browser case. */
-const browserId = title => `playwright:test/journey-basic-real-api.spec.ts::real/${encodeURIComponent(title)}`;
+const browserId = title => `playwright:test/${historicalFile}::real/${historicalFile}/${encodeURIComponent(title)}`;
 
 /** Run the tagged reporter over one browser result and return what it wrote. */
 function report(t, { title, tags, status, errors, duration }) {
-  const plan = createPlan([identity(browserId(title), tags.map(tag => tag.slice(1)))], {
+  const testCase = browserCase(title, tags);
+  const plan = createPlan([{
+    ...identity(browserId(title), tags.map(tag => tag.slice(1))), desktopTitle: testCase.titlePath(),
+  }], {
     revision: 'candidate', targets: [target], execution: { backend: 'jiuwenswarm', model: 'generator', judge: null },
   });
   const home = directory(t);
@@ -73,7 +79,6 @@ function report(t, { title, tags, status, errors, duration }) {
   process.env.SCIENCE_TAG_PW_REPORT = reportPath;
   try {
     const reporter = new TaggedReporter();
-    const testCase = browserCase(title, tags);
     reporter.onBegin({ workers: 1, fullyParallel: false }, { allTests: () => [testCase] });
     reporter.onTestEnd(testCase, { status, errors: errors.map(message => ({ message })), duration });
     reporter.onEnd();
@@ -377,13 +382,6 @@ test('a mocked case is never soft-classified, however its failure reads', t => {
   assert.equal(verifyResults(plan, written.results).status, 'FAIL');
 });
 
-test('the visible-gateway-error journey stays a mocked case', () => {
-  const source = readFileSync(join(root, 'test/issue-67-34-inline-cards.spec.ts'), 'utf8');
-  const journey = source.slice(source.indexOf('visible gateway errors fail promptly'));
-  assert.match(journey, /@mocked/);
-  assert.match(journey, /@model:mock/);
-});
-
 test('a provider fault is reported under its own code and does not pass the gate', () => {
   const plan = createPlan([identity('case-a', realTags)], {
     revision: 'candidate', targets: [target], execution: { backend: 'jiuwenswarm', model: 'generator', judge: null },
@@ -651,13 +649,23 @@ test('the retry audit reads the report the retry actually writes, not a verdict'
   assert.equal(retryProblem({ code: 1, reported: caseFailed }), undefined, 'a reported FAIL became a provider fault again');
 });
 
-test('every executed failure is eligible for one complete retry', () => {
+test('every executed failure is eligible for one complete retry', t => {
   const transport = { outcome: PROVIDER_FAULT, providerFault: { code: 'provider-transport', status: null } };
   const serverError = { outcome: PROVIDER_FAULT, providerFault: { code: 'provider-server-error', status: 503 } };
   const product = { outcome: 'FAIL' };
   const skipped = { outcome: 'SKIPPED' };
   const passed = { outcome: 'PASS' };
   assert.deepEqual(retryableCaseFailures([transport, serverError, product, skipped, passed]), [transport, serverError, product]);
+
+  const { plan, written } = report(t, {
+    title: 'the Runner has scientific environments disabled', tags: realCaseTags, status: 'failed',
+    errors: [`Error: ${MANAGED_ENVIRONMENT_DISABLED}: Scientific environments are disabled by configuration`], duration: 10,
+  });
+  assert.equal(written.results[0].managedEnvironmentDisabled, true);
+  assert.deepEqual(retryableCaseFailures(written.results), []);
+  const verdict = verifyResults(plan, written.results);
+  assert.equal(verdict.status, 'FAIL');
+  assert.deepEqual(verdict.problems, [`${MANAGED_ENVIRONMENT_DISABLED}: ${plan.entries[0].key}`]);
 });
 
 test('a retry pass gates green while retaining the first failure record', () => {

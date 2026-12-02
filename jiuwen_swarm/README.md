@@ -514,67 +514,7 @@ pnpm exec tsx --test packages/tools/src/registry.test.ts \
 pnpm exec tsx --test services/api/src/agent-run/jiuwenswarm-agent.test.ts
 ```
 
-The browser regressions use an **isolated** stack and data directory. Set
-`E2E_BASE_URL` to its public adapter URL, `E2E_API_TOKEN` to its local access
-token, and `E2E_SWARM_TASK=1` to acknowledge that it runs Swarm with platform
-`task` delegation. The flag does not configure the backend: start the stack
-with `--jiuwenswarm` and the delegation settings above first.
-
-```bash
-node test/sync-e2e.mjs --write
-npm --prefix .e2e run test:mocked -- swarm-research-mocked.spec.ts
-```
-
-This Mock E2E uses a local scripted model, real Swarm loops, the platform MCP
-bridge, real sandbox execution, artifact persistence and the browser UI. A
-child command deliberately fails; the next call recovers, declares source
-notes, and the parent continues to declare the final report. Scientific source
-content is synthetic: this does not test public literature services or measure
-model recovery intelligence. The CI Swarm stack enables this test automatically;
-for an explicit local run, `CI_E2E_SPEC=swarm-research-mocked.spec.ts pnpm ci:e2e`
-selects only this spec. The mocked journey remains in the default PR gate;
-only the real research journey requires `E2E_RESEARCH=1`. Do not set that
-real-research switch in PR gates.
-
-`test/swarm-specialist-mcp-mocked.spec.ts` also runs in the default mocked gate.
-It registers a custom Specialist and a real local stdio MCP echo server, binds
-the connector only through the Specialist, and delegates through platform `task`.
-Assertions inspect the actual child LLM system prompt and tool list, the MCP
-result in child history, the handoff in the parent's next LLM input, persisted
-Specialist identity/completion, and parent/child browser output. The model is
-scripted; no public literature service or paid API is called. Temporary server,
-Specialist, model and project are cleaned up after the test.
-
-```bash
-E2E_SWARM_TASK=1 npm --prefix .e2e run test:mocked -- swarm-specialist-mcp-mocked.spec.ts
-```
-
-The live test requires `E2E_REAL=1` and either a preconfigured live model ID in
-`E2E_LLM_MODEL_ID`, or all three of `E2E_LLM_BASE_URL`, `E2E_LLM_MODEL` and
-`E2E_LLM_TOKEN`. Keys should come from the environment/secret store, never from
-committed fixtures. It makes billable model calls and public-source requests.
-
-```bash
-E2E_RESEARCH=1 E2E_REAL=1 npm --prefix .e2e run test:real -- deepresearchbench-swarm.spec.ts
-```
-
-The live case uses DeepResearchBench task 59 (bird migration navigation), with
-two bounded literature-specialist tasks (20 turns / 600 seconds each). It
-checks child completion, successful literature MCP use, parent continuation,
-a declared report and a nonempty final handoff. The test allows up to 18
-minutes for the run and 20 minutes overall, then cleans up its project and any
-model it registered. Its attachment records the run identity and terminal
-metadata, **not a research-quality score**. It does not run the official DRB
-grader, prove citation correctness, or reproduce the official leaderboard
-protocol. Do not report a passing integration check as a benchmark score.
-
-On memory-constrained hosts, build **before** starting the live stack and run
-browser tests serially, without concurrent builds or test suites. Node's
-`--max-old-space-size` does not bound the native TypeScript 7 compiler launched
-by `tsc`; use an OS-level resource-limited test environment when a hard limit
-is required. A host interruption is an incomplete test, never a passing run.
-
-Additional opt-in gateway tests are in
+The legacy browser regressions and their Web Playwright driver were retired with the Web frontend. Service, adapter, Runner, and Desktop coverage remain the maintained verification paths. Additional opt-in gateway tests are in
 `services/adapter/tests/test_gateway_live.py`: `agent_run_slow` checks a call
 lasting more than the former 30-second fallback, and `agent_run_recover`
 checks that a timed-out request does not poison the next run. Their module

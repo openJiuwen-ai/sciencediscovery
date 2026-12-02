@@ -28,7 +28,7 @@
    size and only draws the capsule. `vertical-align: baseline` keeps it on
    the text line instead of lifting the paragraph.
 
-   The shape and palette are the old web UI's, not this window's: a monospace
+   The shape and palette are the previous client's, not this window's: a monospace
    alias in a sunk capsule, uniform across every kind, that turns the accent
    colour under the pointer. Colour-coding the kinds made the reader learn a
    legend for a citation that already says its own name. */
@@ -268,7 +268,7 @@
 
 /* ── evidence preview ───────────────────────────────────────────────────── */
 
-/* The old web UI's EvidenceModal header: one line of evidence text, with the
+/* The previous client's EvidenceModal header: one line of evidence text, with the
    full claim on hover. */
 .memory-dialog-head h2.evidence-title {
   overflow: hidden;
@@ -344,7 +344,7 @@
 
 /* An evidence's sources are cards, not numbered steps: each card's own kind
    label says what it is, so a "来源" heading would only repeat it. This is the
-   old web UI's `evidence-source-paper` card. */
+   previous client's `evidence-source-paper` card. */
 .evidence-source-papers { display: grid; gap: 10px; }
 .evidence-source-paper {
   border: 1px solid var(--border);
@@ -442,7 +442,7 @@
 
 /* ── artifact provenance ────────────────────────────────────────────────── */
 
-/* The old web UI's provenance tab, laid out as blocks rather than numbered
+/* The previous client's provenance tab, laid out as blocks rather than numbered
    steps: parents, code, execution log, environment. The dialog is the only
    place that scrolls, so a long log grows the body instead of the card. */
 .memory-artifact-provenance {
@@ -598,7 +598,7 @@ button.memory-dependency:hover {
 /* ── artifact dialog ────────────────────────────────────────────────────── */
 
 /* A chip opens the artifact itself, in the middle of the window, the way the
-   old web UI did. The dialog only supplies the frame: the document is drawn by
+   previous client did. The dialog only supplies the frame: the document is drawn by
    the same renderer the right panel uses, so a CSV is a table and a report is
    Markdown with its own chips. Tall enough for a report, but narrower than the
    window so the passage that cited it stays visible behind the scrim. */

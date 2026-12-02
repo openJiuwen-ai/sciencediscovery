@@ -1,6 +1,6 @@
 # 插件化机制
 
-ScienceDiscovery 按能力归属组织 `packages/`，组件通过插件入口接入 API 和 Web 宿主。插件是**可信、构建期安装的扩展**，不是与领域包并列的另一份功能实现。`services/` 负责进程启动和装配；当前整改保留 AgentLoop、工具名、权限、项目配置及存储语义。
+ScienceDiscovery 按能力归属组织 `packages/`，组件通过插件入口接入 API 和 Desktop 宿主。插件是**可信、构建期安装的扩展**，不是与领域包并列的另一份功能实现。`services/` 负责进程启动和装配；当前整改保留 AgentLoop、工具名、权限、项目配置及存储语义。
 
 本文描述当前实现。需求见 [Issue #80](https://gitcode.com/openJiuwen/sciencediscovery/issues/80)，相关运行原理见 [Agent 后端](agent-backend.md)、[子 Agent 编排](subagent-orchestration.md) 和 [CAS](cas.md)。
 
@@ -37,14 +37,14 @@ Web 插件入口 → 设置、项目面板、Artifact 视图
 | API 宿主 | NativeAgent 装配、领域 Ports、配置冻结、状态检查点和 Recorder 接线 | `services/api/src/native-agent/`、`services/api/src/plugins/` |
 | SDK | manifest、生命周期、服务合同、配置验证、Bridge 和运行贡献类型 | `packages/plugin-sdk/src/` |
 | 安装清单 | 明确哪些可信包已随产品安装，不执行用户提供的入口字符串 | `services/api/src/plugins/catalog.ts` |
-| Web 宿主 | 设置、项目视图、预览入口登记；提供 UI 能力与认证 Bridge | `apps/web/src/plugins/` |
+| Desktop 宿主 | 设置、项目视图、预览入口登记；提供 UI 能力与认证 Bridge | `apps/desktop/src/plugins/` |
 | 能力组件 | 领域实现、贡献、manifest、配置与视图归同一包；通过 Ports 使用外部能力 | `packages/*` 的 `./plugin`、`./manifest`、`./web` 公开入口 |
 
 运行贡献的类型是 `RuntimeContribution`：`tools`、`contextFactories`、`stateProviders`、`batchPolicies`，以及可选 `commitResult`。它不是任意回调注册表：写状态要经领域命令，通知不能旁路修改权威数据；工具仍受 ToolRegistry、原权限和审批约束。
 
 ### 目录归属与单向依赖
 
-`packages/` 回答“谁拥有这项能力”，不要求必须是公共库。`services/` 回答“启动和部署哪个进程”。`apps/web` 是浏览器外壳。顶层不再维护第二套 `plugins/` 功能树；`services/api/src/plugins` 和 `apps/web/src/plugins` 是宿主装配目录，不是领域实现副本。
+`packages/` 回答“谁拥有这项能力”，不要求必须是公共库。`services/` 回答“启动和部署哪个进程”。`apps/desktop` 是浏览器外壳。顶层不再维护第二套 `plugins/` 功能树；`services/api/src/plugins` 和 `apps/desktop/src/plugins` 是宿主装配目录，不是领域实现副本。
 
 代码依赖应为 `services/apps → 能力组件 → 公共合同/基础能力`，package 图必须无环。运行时回调可以指向宿主实现，但组件不能反向 import 宿主。例如 Plan 声明 `PlanStore`，API 注入其实现；组件拥有状态命令和投影，宿主提供权威存储与事务，不能因此建立两份数据库双写。
 

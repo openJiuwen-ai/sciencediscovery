@@ -12,4 +12,4 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""ScienceDiscovery adapter: the web UI contract in front of JiuwenSwarm."""
+"""ScienceDiscovery adapter: the Desktop client contract in front of JiuwenSwarm."""

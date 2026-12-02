@@ -10,21 +10,21 @@ ScienceDiscovery provides an instance-level proxy registry and unified policy mo
 | `environment` | Reads uppercase/lowercase HTTP(S)/ALL proxy and NO_PROXY variables | Container, systemd, or launcher injection |
 | `system` | Reads manual Windows proxy settings or the GNOME HTTP/HTTPS proxy for the backend user | Windows or GNOME Linux workstation |
 
-Module policies are `inherit` (LLM/Web/default MCP behavior), `none` (explicit direct access ignoring proxy environment), or `proxy:<id>`. The global default is only `none` or `proxy:<id>` to avoid recursive inheritance. A referenced proxy cannot be deleted until global/model/Web/MCP references change.
+Module policies are `inherit` (LLM/Web/default MCP behavior), `none` (explicit direct access ignoring proxy environment), or `proxy:<id>`. The global default is only `none` or `proxy:<id>` to avoid recursive inheritance. A referenced proxy cannot be deleted until global, model or MCP references change.
 
 ## Outbound integration
 
 The Node control plane owns registry, policy, and ciphertext. `SessionStore.resolveProxy(policy)` yields storage-independent `direct`, `environment`, or `{mode:"url",url}`. Node fetch paths use `proxyDispatcher(resolved,targetUrl)` with protocol and NO_PROXY handling; subprocesses use `proxyEnvOverlay`. Logs may record mode/use but never the full URL.
 
 - LLM: Node resolves model policy at run start and projects environment policy against the base URL into final URL/direct. `packages/model/src/client.ts` pins the request-scoped undici dispatcher. Native runs call that client directly; JiuwenSwarm model calls return through the adapter and API model gateway to the same product model layer.
-- Web: `WebBroker` resolves the Web policy once per call and hands the resolved result straight to the in-process provider layer, which dispatches through the same shared helper.
+- Provider access: `WebBroker` resolves the policy once per call and hands the resolved result to the in-process provider layer, which dispatches through the same shared helper.
 - MCP/paper sources: Node resolves independently by `mcpServerId`; built-in stdio servers receive a process-environment overlay. Artifact-byte downloads reuse the server policy and Node dispatcher.
 
 New outbound code should accept `ProxyPolicy`, resolve closest to the request, and use the shared dispatch/environment helpers. The bundled Python MCP servers receive an already resolved environment overlay from Node and never read Node storage.
 
 ## Migration, security, and limitations
 
-- Legacy Web settings migrate once into the registry and old ciphertext is removed.
+- Legacy settings migrate once into the registry and old ciphertext is removed.
 - Custom URLs use the model-token AES-256-GCM key; protect the key with the data directory during backup/migration.
 - Custom URLs remain available for editing through the authenticated settings API. Environment summaries mask credentials. Logs, audit, and diagnostic errors must not expose proxy credentials; protect the bearer token and browser session.
 - `system` uses one proxy address. On Windows it reads the current user's manual settings and prefers the HTTPS entry, then HTTP, a common address, or the SOCKS entry. Windows automatic detection and proxy scripts are unsupported, and a PAC-only setup returns an error. GNOME automatic mode and unreadable desktop settings also return an error. Results and errors are cached for about 60 seconds.

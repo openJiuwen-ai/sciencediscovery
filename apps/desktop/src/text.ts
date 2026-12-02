@@ -45,7 +45,7 @@ function isLanguage(value: string | null): value is Language {
  * The stored choice, or Chinese.
  *
  * The default is deliberately not taken from `navigator.languages`, which is
- * how `apps/web` picks its first language: this UI ships for a Chinese-first
+ * the Chinese-first language default: this UI ships for a Chinese-first
  * deployment, and an English-configured browser would otherwise open it in
  * English without ever saying that a setting exists.
  */

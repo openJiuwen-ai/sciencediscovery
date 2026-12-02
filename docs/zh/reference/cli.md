@@ -5,7 +5,7 @@
 ## 命令
 
 ```text
-ScienceDiscovery serve [选项]        启动 Web UI、API、沙箱 runner 与默认的 JiuwenSwarm/adapter
+ScienceDiscovery serve [选项]        启动 Desktop 客户端、API、沙箱 runner 与默认的 JiuwenSwarm/adapter
 ScienceDiscovery run [输入] [选项]    作为命令行客户端连接一个已运行的 serve，执行 Agent 任务
 ScienceDiscovery extract --to <目录>  只解包内嵌运行时，不启动
 ScienceDiscovery version             打印版本及内置 Node / CPython / micromamba 版本
@@ -25,8 +25,8 @@ node services/launcher/dist/main.js run ...
 | 选项 | 默认值 | 作用 |
 | --- | --- | --- |
 | `--data-dir <路径>` | `./.sciencediscovery-data` | 运行时数据目录 |
-| `--host <地址>` | `127.0.0.1` | Web UI / API 绑定地址 |
-| `--port <端口>` | `4310` | Web UI / API 端口 |
+| `--host <地址>` | `127.0.0.1` | Desktop 客户端 / API 绑定地址 |
+| `--port <端口>` | `4310` | Desktop 客户端 / API 端口 |
 | `--runner-port <端口>` | `4311` | Runner 端口，仅回环 |
 | `--env-file <路径>` | — | 启动前读取 `KEY=VALUE`；已存在的环境变量优先 |
 | `--bwrap <路径>` | PATH 中的 `bwrap` | Bubblewrap 可执行文件 |

@@ -15,7 +15,7 @@
 /**
  * `/api/evolve/*`: one search's status, its event log and its candidate text.
  *
- * The desktop reads the same control plane as `apps/web`. Three sources feed
+ * The desktop reads the same control plane as the legacy browser client. Three sources feed
  * one view — the run list, the event stream, and a candidate's source on
  * demand — and the stream is used for both a live search and a finished one,
  * because replaying the log is what makes a panel opened after the fact render

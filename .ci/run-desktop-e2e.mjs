@@ -1,10 +1,11 @@
 #!/usr/bin/env node
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { basename, resolve } from "node:path";
 import { desktopReportTests, summarizePlaywrightReport } from "./desktop-result.mjs";
+import { desktopSystemSlice } from "./st-selection.mjs";
 import { startSwarm, verifySwarmRuntime } from "../test/support/tagged/swarm.mjs";
 import { runDesktopSystemLanes } from "./desktop-system-lanes.mjs";
 
@@ -12,6 +13,7 @@ const [mode] = process.argv.slice(2);
 const startedAt = new Date().toISOString();
 
 async function run() {
+  const system = mode === "round2-system";
   if (!["mocked", "ui-st", "real", "round2-system", "round2-native", "round2-macos", "round2-store-ui"].includes(mode)) {
     console.error("Usage: node .ci/run-desktop-e2e.mjs mocked|ui-st|real|round2-system|round2-native|round2-macos|round2-store-ui");
     return 2;
@@ -51,11 +53,16 @@ async function run() {
   if (mode === "round2-macos" && process.platform !== "darwin") return block("requires a real macOS host, native Electron and a signed-in graphical desktop; no Windows platform substitution");
   const cli = resolve(".e2e/node_modules/playwright/cli.js");
   if (!existsSync(cli)) return block("Playwright is not installed in .e2e");
+  const desktopDir = mode === "real" ? "apps/desktop/e2e-real" : "apps/desktop/e2e";
   const config = resolve(mode.startsWith("round2-")
-    ? `apps/desktop/e2e/${mode.slice("round2-".length)}.config.ts`
-    : `apps/desktop/e2e${mode === "real" ? "-real" : ""}/playwright.config.ts`);
+    ? `${desktopDir}/${mode.slice("round2-".length)}.config.ts`
+    : `${desktopDir}/playwright.config.ts`);
+  if (system && !existsSync(config)) return block("Desktop System Playwright configuration is missing");
   const args = [cli, "test", "--config", config];
   if (mode === "ui-st") args.push("--grep", "@ui-st");
+  if (mode === "real" && process.env.CI_DESKTOP_GREP?.trim()) {
+    args.push("--grep", process.env.CI_DESKTOP_GREP.trim());
+  }
   let swarm;
   let executionEnv = process.env;
   const playwright = (output, extra = []) => spawnSync(process.execPath, [...args, "--output", resolve(resultDir, "test-results"), ...extra], {
@@ -66,13 +73,34 @@ async function run() {
   let plan = { suites: [] };
   try {
     const selection = process.env.CI_DESKTOP_SPECS || "all";
+    const specPattern = file => "(?:^|[\\\\/])" + basename(file).replaceAll(".", "\\.") + "$";
     let specs;
-    if (["mocked", "round2-system"].includes(mode) && selection !== "all") {
+    if (mode === "mocked" && selection !== "all") {
       specs = JSON.parse(selection);
       if (!Array.isArray(specs) || !specs.length || specs.some(file => !/^apps\/desktop\/e2e\/[\w-]+\.spec\.ts$/u.test(file) || !existsSync(resolve(file)))) {
         throw new Error("Invalid Desktop changed-path selection");
       }
-      args.push(...specs.map(file => `${file.replaceAll(".", "\\.")}$`));
+      args.push(...specs.map(specPattern));
+    }
+    if (system) {
+      const slice = process.env.CI_DESKTOP_SYSTEM_SLICE || "main";
+      const available = readdirSync(desktopDir).filter(name => desktopSystemSlice(name) === slice)
+        .map(name => desktopDir + "/" + name).sort();
+      const selected = selection === "all" ? available : JSON.parse(selection);
+      if (!Array.isArray(selected) || !selected.length || selected.some(file => !available.includes(file))) {
+        throw new Error("Invalid Desktop System slice or spec selection: " + slice);
+      }
+      if (selection !== "all") specs = selected;
+      args.push(...selected.map(specPattern));
+    } else if (mode === "ui-st" || (mode === "mocked" && !specs)) {
+      args.push("(?:^|[\\\\/])(?!system-)[^\\\\/]+\\.spec\\.ts$");
+    }
+    if (mode === "real" && process.env.CI_DESKTOP_FILE?.trim()) {
+      const file = process.env.CI_DESKTOP_FILE.trim();
+      if (!/^apps\/desktop\/e2e-real\/[\w-]+\.real\.spec\.ts$/u.test(file) || !existsSync(resolve(file))) {
+        throw new Error("Invalid Desktop real file selection");
+      }
+      args.push(specPattern(file));
     }
     const collection = playwright(planPath, ["--list"]);
     if (collection.status !== 0) throw new Error("Playwright collection failed");

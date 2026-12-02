@@ -73,7 +73,7 @@ Session entry ── authenticated TrajectoryPort ── trajectory/web
 
 `packages/trajectory` owns the contract, read-only projections, and viewer.
 `services/api/src/trajectory.ts` injects Session Agent scope and events. The HTTP host
-authenticates, and the Web host supplies only the entry and authenticated requests.
+authenticates, and Desktop supplies the entry point and authenticated requests.
 Components do not depend back on services/apps and do not change AgentLoop or tool policy.
 
 Model input is `ModelContextSnapshot.input` at the `ProviderModelClient.invoke` boundary,

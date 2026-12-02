@@ -111,7 +111,7 @@ Once Neo4j is running (and Storage backend is set to Neo4j server), all configur
 
 ### 2.1 Open settings
 
-1. Open the ScienceDiscovery Web UI (default <http://127.0.0.1:4310>) and sign in.
+1. Open the ScienceDiscovery Desktop client (default <http://127.0.0.1:4310>) and sign in.
 2. Click the System configuration button at the bottom of the left sidebar to open the settings dialog.
 3. Select Memory in the left-hand group list.
 

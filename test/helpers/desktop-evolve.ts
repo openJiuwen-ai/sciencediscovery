@@ -175,7 +175,7 @@ async function resolveModel(
 /**
  * What one journey calls its own records, and the model policy it runs under.
  * The defaults keep the evolve smoke as it was; a shared-catalog case passes
- * the same API variant and thinking policy the web journeys use.
+ * the same API variant and thinking policy as the Desktop journeys.
  */
 export interface DesktopFixtureOptions {
   /** Base name for the Project, the Session and an owned model profile. */

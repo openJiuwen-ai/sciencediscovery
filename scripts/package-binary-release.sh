@@ -16,7 +16,7 @@
 # Produce the ScienceDiscovery single-file release binaries.
 #
 # Each supported architecture yields exactly one executable that carries the
-# product: Web UI, control API, sandbox runner, their Node and
+# product: Desktop client, control API, sandbox runner, their Node and
 # CPython runtimes and micromamba. uv and the gateway's Python dependency tree
 # are deliberately not packaged; the first `serve` on the user's machine
 # downloads them from a configurable package index (Huawei Cloud mirror by

@@ -6,8 +6,6 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { createTest } from '../test/support/tagged/compat.mjs';
-import { createPlan } from '../test/support/tagged/plan.mjs';
-import { SELF_HOSTED_MOCKED_SHARDS, buildMockedMatrix } from './mocked-matrix.mjs';
 import {
   SELF_HOSTED_LIGHT_RUNNER,
   SELF_HOSTED_PR_ARM64_RUNNER,
@@ -123,7 +121,7 @@ test('a trusted pull request uses the self-hosted pool without a repo variable',
   assert.equal(route('pull_request').self_hosted_pr, false);
 });
 
-test('the architecture sampled by the policy job pins the PR pool, its target and the mocked matrix', () => {
+test('the architecture sampled by the policy job pins the PR pool, and its target', () => {
   const priorArch = process.env.CI_RUNNER_ARCH;
   try {
     process.env.CI_RUNNER_ARCH = 'ARM64';
@@ -135,20 +133,6 @@ test('the architecture sampled by the policy job pins the PR pool, its target an
     }
     // The policy job samples the shared pool, so it never pins an architecture.
     assert.deepEqual(evaluate(runsOf(ci.policy), { policy: arm }), [...SELF_HOSTED_PR_POLICY_RUNNER]);
-
-    const plan = createPlan([{
-      id: 'fresh', source: 'test/fresh.spec.ts', sourceHash: 'a'.repeat(64), runner: 'playwright',
-      tags: ['category:e2e', 'os:linux', 'arch:amd64', 'arch:arm64', 'model:mock', 'isolation:fresh'],
-    }], {
-      revision: 'candidate', profile: 'pr', targets: [{ os: 'linux', arch: 'arm64' }],
-      execution: { backend: 'jiuwenswarm' },
-    });
-    const matrix = buildMockedMatrix(plan, { selfHostedPr: true, runnerArch: 'ARM64' });
-    assert.ok(matrix.include.length > 0);
-    for (const entry of matrix.include) {
-      assert.deepEqual(entry.runner, [...SELF_HOSTED_PR_ARM64_RUNNER], entry.shard);
-      assert.equal(entry.target_arch, 'arm64', entry.shard);
-    }
 
     process.env.CI_RUNNER_ARCH = 'X64';
     const x64 = policyFor('pull_request');
@@ -190,37 +174,6 @@ test('trustedPr never routes other events, and the merge queue keeps its own poo
   }
 });
 
-test('mocked E2E shards of a trusted pull request run on the PR pool', () => {
-  const descriptor = (id, extra) => ({
-    id,
-    source: `test/${id}.spec.ts`,
-    sourceHash: 'a'.repeat(64),
-    runner: 'playwright',
-    tags: ['category:e2e', 'os:linux', 'arch:amd64', 'model:mock', ...extra],
-  });
-  const plan = createPlan([
-    descriptor('fresh', ['isolation:fresh']),
-    descriptor('journey', ['isolation:session']),
-    descriptor('research', ['fixture:research']),
-  ], { revision: 'candidate', profile: 'pr', targets: [{ os: 'linux', arch: 'amd64' }], execution: { backend: 'jiuwenswarm' } });
-
-  const pr = buildMockedMatrix(plan, { selfHostedPr: true });
-  assert.ok(pr.include.length > 0);
-  for (const entry of pr.include) {
-    assert.ok(SELF_HOSTED_MOCKED_SHARDS.has(entry.shard), entry.shard);
-    assert.deepEqual(entry.runner, [...SELF_HOSTED_PR_RUNNER], entry.shard);
-    assert.equal(entry.self_hosted, true, entry.shard);
-  }
-  for (const entry of buildMockedMatrix(plan, {}).include) {
-    assert.equal(entry.runner, 'ubuntu-latest', entry.shard);
-    assert.equal(entry.self_hosted, false, entry.shard);
-  }
-  // The merge-queue pool wins if both were ever set.
-  for (const entry of buildMockedMatrix(plan, { selfHostedMergeQueue: true, selfHostedPr: true }).include) {
-    assert.deepEqual(entry.runner, [...SELF_HOSTED_HEAVY_RUNNER], entry.shard);
-  }
-});
-
 test('ci.yml routes trusted PR jobs to the PR pool after sampling the shared runner pool', () => {
   const trusted = policyFor('pull_request');
   const untrusted = policyFor('pull_request', { trusted: false });
@@ -234,9 +187,8 @@ test('ci.yml routes trusted PR jobs to the PR pool after sampling the shared run
   for (const output of ['self_hosted_pr', 'self_hosted', 'light_runner']) {
     assert.match(ci.policy, new RegExp(`${output}: \\$\\{\\{ steps\\.policy\\.outputs\\.${output} \\}\\}`), output);
   }
-  assert.match(ci['e2e-plan'], /CI_SELF_HOSTED_PR: \$\{\{ needs\.policy\.outputs\.self_hosted_pr \}\}/);
 
-  for (const name of ['l1', 'e2e-plan', 'coverage', 'merge-gate', 'ut', 'st', 'desktop-mocked']) {
+  for (const name of ['l1', 'coverage', 'merge-gate', 'ut', 'st', 'desktop-mocked']) {
     const expression = runsOf(ci[name]);
     assert.ok(expression, `${name} has a dynamic runs-on`);
     assert.deepEqual(evaluate(expression, { policy: trusted }), pool, `${name} trusted`);
@@ -246,7 +198,7 @@ test('ci.yml routes trusted PR jobs to the PR pool after sampling the shared run
   assert.equal(evaluate(runsOf(ci['merge-gate']), { policy: trusted, failed: true }), 'ubuntu-latest');
 
   // Self-hosted runs use the local cache instead of the remote caches.
-  for (const name of ['l1', 'e2e-plan', 'ut', 'st', 'desktop-mocked']) {
+  for (const name of ['l1', 'ut', 'st', 'desktop-mocked']) {
     const cache = ci[name].match(/^          cache: \$\{\{ (.+) \}\}$/m)[1];
     assert.equal(evaluate(cache, { policy: trusted }), '', name);
     assert.equal(evaluate(cache, { policy: untrusted }), 'pnpm', name);

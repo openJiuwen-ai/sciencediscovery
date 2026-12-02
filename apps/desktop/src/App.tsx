@@ -192,7 +192,7 @@ export function App({ initialToken }: Props) {
     sessionId?: string;
   } | undefined>();
   /** The artifact whose preview dialog is open. An artifact citation opens the
-   *  document itself in the middle of the window, as the old web UI did, so
+   *  document itself in the middle of the window, as the previous client did, so
    *  the reader never leaves the report they were reading. */
   const [artifactReference, setArtifactReference] = useState<{
     reference: ComposerReference;
@@ -2115,7 +2115,7 @@ export function App({ initialToken }: Props) {
   };
 
   /** Save the Session's trajectory evidence. The file is the API's own export,
-   *  so it says the same thing as the apps/web viewer's download. A cancel is
+   *  so it says the same thing as the previous viewer's download. A cancel is
    *  not a failure and says nothing. */
   const exportTrajectory = async (session: Session) => {
     const title = sessionTitle(session.title);

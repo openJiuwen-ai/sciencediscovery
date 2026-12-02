@@ -29,7 +29,7 @@ The conversation's thinking, set in the composer or with `run --thinking` / `--e
 
 Idea Tree stages have no effort setting of their own: `ideate`, `design`, every assessor, `aggregate` and `propagate` each follow the research model's own thinking level. A map stored by an older build is dropped when the settings load and is ignored if a client still sends it.
 
-A role effort turns thinking on at that level, narrowed to the nearest level the model accepts, as a saved conversation effort is; a model without an effort control ignores it. The Web UI has no control for this setting yet.
+A role effort turns thinking on at that level, narrowed to the nearest level the model accepts, as a saved conversation effort is; a model without an effort control ignores it. The Desktop client has no control for this setting yet.
 
 ## Skill management
 

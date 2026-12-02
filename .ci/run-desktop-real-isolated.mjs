@@ -16,7 +16,7 @@ async function run(env) {
 }
 
 async function runIsolated() {
-  const env = { ...process.env, E2E_MODEL_ID: "" };
+  const env = { ...process.env, CI_DESKTOP_GREP: process.env.CI_DESKTOP_GREP || "@desktop-smoke", E2E_MODEL_ID: "" };
   const modelVariables = ["E2E_LLM_BASE_URL", "E2E_LLM_MODEL", "E2E_LLM_TOKEN"];
   if (env.CI_ALLOW_REAL !== "1" || modelVariables.some(name => !env[name]?.trim())) {
     // Let the normal wrapper produce its BLOCKED summary without starting services.

@@ -4,7 +4,6 @@ import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createTest } from "../test/support/tagged/compat.mjs";
-import { combinationJourneyProblems } from "./combination-journeys.mjs";
 
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 
@@ -21,8 +20,4 @@ test("overlap report is reviewable and does not delete shared evidence", async (
   } finally {
     await rm(root, { force: true, recursive: true });
   }
-});
-
-test("combination journey contract remains complete", async () => {
-  assert.deepEqual(await combinationJourneyProblems(), []);
 });

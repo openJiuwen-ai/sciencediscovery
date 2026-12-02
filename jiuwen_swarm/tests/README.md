@@ -27,27 +27,7 @@ pnpm --filter @sciencediscovery/api exec tsx --test \
   src/agent-run/jiuwenswarm-agent.test.ts
 ```
 
-For the browser cases, start an isolated Swarm stack configured for platform
-`task` delegation. Set `E2E_BASE_URL` to its API/UI and `E2E_API_TOKEN` to its
-local access token, then run:
-
-```bash
-node test/sync-e2e.mjs --write
-E2E_SWARM_TASK=1 npm --prefix .e2e run test:mocked -- \
-  swarm-research-mocked.spec.ts swarm-specialist-mcp-mocked.spec.ts \
-  swarm-tool-failure-mocked.spec.ts --workers=1 --retries=0
-```
-
-`E2E_SWARM_TASK` describes the actual backend; it does not switch a native stack
-to Swarm. These cases intentionally skip without that backend prerequisite.
-The September 23 audit supplied it, and executed all three cases. Paid API
-credentials are not needed. Do not run fault injection against a shared user
-installation.
-
-The fault tests remain ordinary assertions. Do not mark them
-`xfail`, skip them, or assert that all callers permanently fail just to turn
-the suite green. The previous test that blessed permanent transport failure
-has been replaced with diagnostic-log coverage and explicit recovery contracts.
+The legacy Web browser cases and their `.e2e` driver were retired with the Web frontend. The maintained coverage for this directory is the API, adapter, SDK boundary, and Python test suites described below.
 
 ## Coverage matrix
 
@@ -78,9 +58,6 @@ for the newly discovered faults.
 | Bridge result plus Swarm completion | One start/end, both success and business error | API `jiuwenswarm-agent.test.ts` | Pass |
 | Diagnostic exception chain | Types/status/code locations survive; credentials do not | `test_sci_http_client.py` | Pass |
 | Patch installation | Clean pinned source; apply twice; installed client equals shipped patch | `test_patch_installation.py` | Pass |
-| Research browser workflow | Child tool error, recovery, artifacts, parent receipt, new run in same session | `test/swarm-research-mocked.spec.ts` | Pass |
-| Custom Specialist browser workflow | Instructions/tool injection, dedicated MCP call, parent receipt, child UI | `test/swarm-specialist-mcp-mocked.spec.ts` | Pass |
-| Pre-bridge failure browser workflow | Model receives validation failure and recovers; persisted trace and UI must retain the failure | `test/swarm-tool-failure-mocked.spec.ts` | Fail |
 
 ### Audit results
 

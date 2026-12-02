@@ -180,7 +180,7 @@
 3. **已验证修复：设置页确认框支持鼠标删除。** 当前 `.modal-backdrop`
    的 `z-index: 1300` 高于 `.config-backdrop` 的 `1200`。
    `settings-interactions.spec.ts` 的专家删除已使用真实 `click()`；
-   `journey-desktop-specialist-toggle.spec.ts` 在真实 API 上覆盖中英文取消及
+   `apps/desktop/e2e/settings.spec.ts` 在真实 API 上覆盖中英文取消及
    鼠标确认删除。其他用例保留 Enter 不代表指针操作不可用。
 4. **设置页没有任何关闭控件，“点遮罩关闭”也永远触发不了。** 关闭逻辑挂在
    `.config-backdrop` 的 `onMouseDown`（只有 `event.target === currentTarget`

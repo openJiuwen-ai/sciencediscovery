@@ -16,6 +16,7 @@ import { createHash } from 'node:crypto';
 import { normalizeTags, compileSelector, schema } from './tags.mjs';
 import { backendName } from './execution.mjs';
 import { PROVIDER_FAULT, providerFaultProblem, isProviderFaultProblem } from './provider-fault.mjs';
+import { MANAGED_ENVIRONMENT_DISABLED } from './retry.mjs';
 
 export function canonical(value) {
   if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
@@ -130,6 +131,7 @@ export function verifyResults(plan, results, errors = []) {
     // is reported under its own code and never counted as a failed case — but
     // it is an unverified case, and it does not pass the gate either.
     if (r.outcome === PROVIDER_FAULT) problems.push(providerFaultProblem(r.key));
+    else if (r.outcome === 'FAIL' && r.managedEnvironmentDisabled) problems.push(`${MANAGED_ENVIRONMENT_DISABLED}: ${r.key}`);
     else if (r.outcome !== 'PASS') problems.push(`${r.outcome || 'INVALID_OUTCOME'}: ${r.key}`);
     if (canonical(r.actualTarget) !== canonical(expected.get(r.key).target)) problems.push(`TARGET_MISMATCH: ${r.key}`);
     if (expected.get(r.key).backend && r.actualBackend !== expected.get(r.key).backend) problems.push(`BACKEND_MISMATCH: ${r.key}`);
@@ -151,7 +153,8 @@ export function verifyResults(plan, results, errors = []) {
     status: productProblems.length ? 'FAIL' : providerFaultProblems.length ? 'PROVIDER_FAULT' : 'PASS',
     exitCode: productProblems.length || providerFaultProblems.length ? 1 : 0,
     planDigest: plan.digest, planned: expected.size, collected: expected.size, reported: results.length,
-    executed: [...seen.values()].filter(r => ["PASS", "FAIL", PROVIDER_FAULT].includes(r.outcome)).length,
+    executed: [...seen.values()].filter(r => ["PASS", "FAIL", PROVIDER_FAULT, "INTERRUPTED"].includes(r.outcome)).length,
+    interrupted: [...seen.values()].filter(r => r.outcome === "INTERRUPTED").length,
     failed: [...seen.values()].filter(r => r.outcome === "FAIL").length,
     passed: new Set(results.filter(r => r.outcome === 'PASS' && expected.has(r.key)
       && canonical(r.actualTarget) === canonical(expected.get(r.key).target)

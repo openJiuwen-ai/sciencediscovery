@@ -275,7 +275,7 @@ export function seatbeltUnusableMessage(
 ): string {
   return `Seatbelt at "${seatbeltPath}" could not apply the sandbox profile`
     + `${capability.detail ? `: ${capability.detail}` : "."} `
-    + "The Web UI and control API may start, but run_python and run_shell must remain unavailable; "
+    + "The Desktop client and control API may start, but run_python and run_shell must remain unavailable; "
     + "ScienceAgent never falls back to an unsandboxed process.";
 }
 
@@ -285,7 +285,7 @@ export function seatbeltUnusableMessage(
  */
 export const SANDBOX_UNUSABLE_HINT = [
   "bubblewrap is installed but cannot create a sandbox on this host.",
-  "The Web UI and control API still start; run_python and run_shell will fail.",
+  "The Desktop client and control API still start; run_python and run_shell will fail.",
   "Check, in this order:",
   "  1. A container security profile is not blocking it. Docker Compose needs",
   "     seccomp, apparmor and systempaths all unconfined.",

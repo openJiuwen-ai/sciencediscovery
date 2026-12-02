@@ -109,7 +109,7 @@ async function served(t: import("node:test").TestContext, system: Awaited<Return
     SCIENCE_AGENT_AUTH_TOKEN: "owned-payload-token", SCIENCE_AGENT_RUNNER_TOKEN: "owned-payload-token", SD_OWNED_API_EXIT_FILE: exitFile },
     ["serve", "--no-jiuwenswarm", "--no-scientific-envs", "--data-dir", resolve(system.root, "data"), "--port", String(apiPort), "--runner-port", String(runnerPort)]);
   t.after(async () => { if (child.child.exitCode === null && child.child.signalCode === null) { child.child.kill("SIGTERM"); await child.done; } });
-  await observe(async () => child.output(), output => output.includes("Web UI is available") || child.child.exitCode !== null,
+  await observe(async () => child.output(), output => output.includes("Desktop client is available") || child.child.exitCode !== null,
     "actual packaged serve ready", 90_000);
   assert.equal(child.child.exitCode, null, child.output());
   const settings = await fetch(`http://127.0.0.1:${apiPort}/api/web/settings`, {

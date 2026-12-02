@@ -10,8 +10,10 @@ import { measureSession, writeCaseMetrics } from "./case-measurements.ts";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "arch:amd64", "arch:arm64"] });
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
-const file = "journey-basic-real-api.spec.ts", title = "L3-response: Short response and stream completion";
-const id = `playwright:test/${file}::real/${file}/${encodeURIComponent(title)}`;
+const file = "apps/desktop/e2e-real/conversation.real.spec.ts";
+const title = "a real model answer streams into the turn and is persisted";
+const project = "desktop-real-chromium";
+const id = `playwright:${file}::${project}/${encodeURIComponent(file)}/${encodeURIComponent(title)}`;
 
 function workspace(t: { after: (fn: () => void) => void }) {
   mkdirSync(tmpdir(), { recursive: true });
@@ -21,7 +23,7 @@ function workspace(t: { after: (fn: () => void) => void }) {
 }
 function testInfo(dir: string, timeout: number) {
   const timeouts: number[] = [];
-  const info = { timeout, file: join(root, "test", file), project: { name: "real" }, titlePath: [file, title],
+  const info = { timeout, file: join(root, file), project: { name: project }, titlePath: [file, title],
     outputPath: (name: string) => join(dir, name),
     setTimeout(ms: number) { timeouts.push(ms); info.timeout = ms; } };
   return { info: info as never, timeouts, current: () => info.timeout };
@@ -64,7 +66,7 @@ test("case-metrics.json holds the plan identity and numbers only", async t => {
   assert.doesNotMatch(text, /PRIVATE_FIXTURE/);
   assert.deepEqual(JSON.parse(text), { schema_version: 1, case: id,
     measurements: { generation_output_tokens: 70006, total_tokens: 90006, tool_calls: 1 } });
-  writeFileSync(plan, JSON.stringify({ entries: [{ id, key: `${id}@linux/amd64#jiuwenswarm`, source: `test/${file}` }] }));
+  writeFileSync(plan, JSON.stringify({ entries: [{ id, key: `${id}@linux/amd64#jiuwenswarm`, source: file }] }));
   process.env.SCIENCE_TAG_PLAN = plan;
   await writeCaseMetrics(request({}), testInfo(dir, 1_000).info, "s");
   assert.deepEqual(JSON.parse(readFileSync(join(dir, "case-metrics.json"), "utf8")),

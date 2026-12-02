@@ -16,7 +16,7 @@
  * Ordered process supervision for `serve`.
  *
  * The start order and health gating mirror `scripts/start-stack.sh` local
- * mode — gateway, then runner, then the control API that serves the Web UI —
+ * mode — gateway, then runner, then the control API that serves the Desktop client —
  * so the binary and the repository launcher bring the same stack up the same
  * way. Any service exiting takes the whole stack down, because a half-running
  * stack silently loses tool execution or agent turns.

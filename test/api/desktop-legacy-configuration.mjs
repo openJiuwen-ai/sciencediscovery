@@ -15,7 +15,7 @@
  * Run: E2E_LEGACY_DESKTOP_ISOLATED=1 node test/api/desktop-legacy-configuration.mjs
  * Preconditions: build API dependencies, install desktop dependencies, assemble .e2e and install its pinned Chromium.
  * Boundary: historical fixtures are seeded offline because no public endpoint creates legacy requests anymore.
- * CI: journey-desktop-configuration-migration.spec.ts uses --browser to own Chromium and automatic step reports.
+ * CI: test/api/desktop-legacy-configuration.mjs owns the Desktop browser flow and its automatic step reports.
  * --browser: starts only the actual API/Vite and historical fixtures; private readiness is emitted to the parent pipe, SIGTERM cleans owned data.
  */
 import assert from "node:assert/strict";
@@ -100,7 +100,7 @@ try {
     origin = `http://127.0.0.1:${port}`; desktopOrigin = `http://127.0.0.1:${desktopPort}`;
     const env = { ...process.env, SCIENCE_AGENT_HOST: "127.0.0.1", SCIENCE_AGENT_PORT: String(port), SCIENCE_AGENT_AUTH_TOKEN: token,
       SCIENCE_AGENT_DATA_DIR: data, SCIENCE_DISCOVERY_DATA_DIR: data, SCIENCE_AGENT_SAMPLE_SESSION: "0",
-      SCIENCE_AGENT_EXECUTOR: process.env.SCIENCE_AGENT_EXECUTOR ?? (process.env.CI_E2E_BACKEND === "jiuwenswarm" ? "jiuwenswarm" : "native"),
+      SCIENCE_AGENT_EXECUTOR: process.env.SCIENCE_AGENT_EXECUTOR ?? "native",
       // Configuration-only journey: retain CI's executor without contacting its
       // shared adapter. The adapter and Runner are intentionally unavailable;
       // only an inert model profile exists; no Run, execution or full-stack claim is made.
@@ -135,7 +135,7 @@ try {
     // Consumed only from a private child pipe, never printed by the journey.
     // This is readiness, not a passing browser result. The Playwright fixture owns that verdict.
     console.log(JSON.stringify({ desktopLegacyReady: 1, sha, origin, desktopOrigin, token, fixtures, fixtureModel,
-      executor: process.env.SCIENCE_AGENT_EXECUTOR ?? (process.env.CI_E2E_BACKEND === "jiuwenswarm" ? "jiuwenswarm" : "native"),
+      executor: process.env.SCIENCE_AGENT_EXECUTOR ?? "native",
       health: { status: health.status, runner: health.runner?.status },
       boundary: "Offline historical migration fixtures; actual product API and desktop. Adapter and Runner are not started. An inert credential-free profile unlocks setup; no model invocation, Run, tool execution or full-stack-health claim." }));
     await stopped;

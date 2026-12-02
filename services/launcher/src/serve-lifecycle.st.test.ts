@@ -149,7 +149,10 @@ async function launch(t: TestContext, modes: Partial<Record<Service, Mode>> = {}
     return await result.json() as Endpoint;
   };
   const untilLog = (pattern: RegExp) => observe(async () => log(), text => pattern.test(text) || child.exitCode !== null, `launcher reaches ${pattern}`);
-  const ready = async () => { assert.match(await untilLog(/ScienceDiscovery Web UI is available/), /ScienceDiscovery Web UI is available/); };
+  const ready = async () => {
+    const banner = await untilLog(/ScienceDiscovery Desktop client is available/);
+    assert.match(banner, /ScienceDiscovery Desktop client is available/);
+  };
   const env = async () => JSON.parse(await readFile(resolve(data, "api-env.json"), "utf8")) as {
     mode: string; url?: string; runnerUrl: string; tokenMatches: boolean; runnerToken: string;
   };
@@ -216,15 +219,15 @@ test("a live control API exit becomes the Launcher exit code and drains both own
   await stack.health("memory");
   await stack.terminate("api", 23);
   assert.deepEqual(await stack.ended, [23, null]);
-  assert.match(stack.log(), /control API and Web UI exited \(status 23\)/);
+  assert.match(stack.log(), /control API and Desktop client exited \(status 23\)/);
   await Promise.all([stack.gone("api"), stack.gone("runner"), stack.gone("memory")]);
 });
 
 test("a control API that exits before health stops already-started children and reports no ready banner", { timeout: 60_000 }, async t => {
   const stack = await launch(t, { api: "startup-exit" });
   assert.deepEqual(await stack.ended, [1, null]);
-  assert.match(stack.log(), /control API and Web UI exited before becoming healthy \(status 17\)/);
-  assert.doesNotMatch(stack.log(), /ScienceDiscovery Web UI is available/);
+  assert.match(stack.log(), /control API and Desktop client exited before becoming healthy \(status 17\)/);
+  assert.doesNotMatch(stack.log(), /ScienceDiscovery Desktop client is available/);
   await access(resolve(stack.data, "runner.health"));
   await access(resolve(stack.data, "memory.health"));
   await Promise.all([stack.gone("runner"), stack.gone("memory")]);
@@ -266,7 +269,7 @@ test("Runner readiness delays starting both the memory sidecar and the API", { t
   await stack.awaitUnhealthyProbe("runner");
   await assert.rejects(access(resolve(stack.data, "memory.pid")), { code: "ENOENT" });
   await assert.rejects(access(resolve(stack.data, "api.pid")), { code: "ENOENT" });
-  assert.doesNotMatch(stack.log(), /Web UI is available/);
+  assert.doesNotMatch(stack.log(), /Desktop client is available/);
   await stack.markReady("runner");
   await stack.ready();
   await Promise.all([stack.health("runner"), stack.health("memory"), stack.health("api")]);
@@ -275,7 +278,7 @@ test("Runner readiness delays starting both the memory sidecar and the API", { t
 test("API 503 holds the ready banner while already healthy dependencies stay reachable", { timeout: 60_000 }, async t => {
   const stack = await launch(t, { api: "held" });
   await stack.awaitUnhealthyProbe("api");
-  assert.doesNotMatch(stack.log(), /Web UI is available/);
+  assert.doesNotMatch(stack.log(), /Desktop client is available/);
   const runner = await stack.health("runner");
   const memory = await stack.health("memory");
   await stack.markReady("api");
@@ -310,6 +313,6 @@ test("stopping while waiting for API health drains every child without announcin
   stack.child.kill("SIGTERM");
   assert.deepEqual(await stack.ended, [0, null]);
   assert.match(stack.log(), /Received SIGTERM; stopping the ScienceDiscovery stack/);
-  assert.doesNotMatch(stack.log(), /Web UI is available/);
+  assert.doesNotMatch(stack.log(), /Desktop client is available/);
   await Promise.all([stack.gone("api"), stack.gone("runner"), stack.gone("memory")]);
 });

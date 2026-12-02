@@ -85,7 +85,6 @@ Runner remains loopback-only on `:4311` by default in either executor.
 
 | Component | Shape | Current responsibility |
 | --- | --- | --- |
-| `apps/web` | static Web / dev server | UI, SSE rendering, permission cards, settings |
 | `services/api` | resident Node | control plane, run orchestration, authoritative state, tools/permission/Artifact/provenance |
 | `services/adapter` | resident Python in JiuwenSwarm mode | public front door, JiuwenSwarm run bridge, LLM/MCP adaptation, legacy API proxy |
 | `services/runner` | resident Node | Bubblewrap/Seatbelt execution, scientific environments, optional NPU broker |
@@ -117,7 +116,6 @@ The key architecture rules are enforced by `scripts/check-architecture.mjs`:
 
 - **Capability implementation belongs in `packages/`.**
 - `services/` owns process entry points, HTTP/protocol adapters, and composition; it should not duplicate capability policy.
-- `apps/web` owns browser UX, not authoritative business state.
 - `packages/` may not import `services/` or `apps/`.
 - production services may not depend on the old `@sciencediscovery/agent-runtime` compatibility facade.
 - `packages/runtime-core` may use relative imports only and forms the lowest-level runtime contract.

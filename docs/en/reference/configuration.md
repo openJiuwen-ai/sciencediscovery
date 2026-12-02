@@ -65,7 +65,7 @@ set -a && source .env && set +a
 | `SCIENCE_AGENT_PACKAGE_CACHE_DIR` | — | Optional pre-populated offline cache; source safety checks still apply. Also the only knob that relocates the package cache: on Windows the cache does not follow the data directory, because a member path has to stay at or under 259 characters. Re-seed it with the current starter-package set (including `pysocks`) before upgrading: a starter upgrade that cannot be served from the cache is skipped with a setup message, and SOCKS-routed pip installs into old task environments expect the package in the cache |
 | `SCIENCE_AGENT_SCIENTIFIC_CHANNELS` | `conda-forge` | Comma-separated allowed channels; built-in TUNA/USTC presets are always recognized |
 | `SCIENCE_AGENT_KERNEL_IDLE_MS` | `0` | Initial persistent-kernel idle timeout (`0` is unlimited) |
-| `SCIENCE_AGENT_WEB_DIR` | `apps/desktop/dist` | Static UI assets; point at `apps/web/dist` to keep serving the older browser UI |
+| `SCIENCE_AGENT_WEB_DIR` | `apps/desktop/dist` | Static Desktop UI assets served by the API |
 | `SCIENCE_AGENT_SKILL_HUB_URL` | unset | Skill hub the Skill marketplace reads its catalog from. The desktop shell and the Docker image default to the public hub; unset or empty elsewhere hides the marketplace |
 | `SCIENCE_AGENT_SAMPLE_SESSION` | `1` | Seed one sample Project and Session — a finished analysis with its transcript, runs and workspace — into a data directory that has no conversation of its own. A marker in the data directory keeps a deleted sample from coming back; a data directory that already has conversations is never touched. Set to `0` to start empty |
 | `SCIENCE_AGENT_PAPER_PYTHON_PATH` | `<data-dir>/envs/paper/bin/python` | PDF-worker Python |

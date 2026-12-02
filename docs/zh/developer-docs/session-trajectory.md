@@ -33,7 +33,7 @@ API 鉴权与 Session 范围适配 ── trajectory/server
 Session 入口 ── 认证 TrajectoryPort ── trajectory/web
 ```
 
-`packages/trajectory` 拥有合同、只读投影和查看器；`services/api/src/trajectory.ts` 注入 Session 的 Agent 范围和事件；HTTP 宿主负责认证，Web 宿主只负责入口和认证请求。组件不反向依赖 services/apps，不改 AgentLoop 或工具权限。
+`packages/trajectory` 拥有合同、只读投影和查看器；`services/api/src/trajectory.ts` 注入 Session 的 Agent 范围和事件；HTTP 宿主负责认证，Desktop 提供入口和认证请求。组件不反向依赖 services/apps，不改 AgentLoop 或工具权限。
 
 模型输入来自 `ModelContextSnapshot.input`，边界是 `ProviderModelClient.invoke`，不是当前重新组装的上下文，也不是供应商协议转换后的网络报文。对应 `ContextAssemblyRecord.state` 指向固定状态版本。新事件记录 `contextRef` 和 `recordedAt`，通过引用关联具体调用；同一 turn 输入超限重试仍可区分各次输入。模型只返回了部分思考时，只展示这部分，不生成缺失内容。
 

@@ -15,10 +15,10 @@
 import { createTest } from "../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 
@@ -29,13 +29,37 @@ import {
   utContractProblems,
   workspaceProjects,
 } from "./ci-contract.mjs";
-import * as catalog from "./test-catalog.mjs";
 import { prepareRealE2EResults } from "./prepare-real-e2e-results.mjs";
+import * as catalog from "./test-catalog.mjs";
 import { coverageSourceMapStep, resultsLabel } from "../test/support/tagged/shared.mjs";
 
 // Repository-local, like the other script tests, so a fixture never lands
 // outside the checkout CI cleans up.
 const testRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", ".tmp", "ci-script-tests");
+
+test("coverage source-map preparation selects TypeScript workspaces, not source-loaded JavaScript", async t => {
+  await mkdir(testRoot, { recursive: true });
+  const root = await mkdtemp(join(testRoot, "coverage-projects-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  for (const directory of ["packages/network", "packages/model", "services/api", "config"]) {
+    await mkdir(join(root, directory), { recursive: true });
+    await writeFile(join(root, directory, "package.json"), "{}");
+    if (directory !== "packages/network") await writeFile(join(root, directory, "tsconfig.json"), "{}");
+  }
+  assert.deepEqual(coverageSourceMapStep(root), ["pnpm", ["--recursive", "--filter", "./config", "--filter", "./packages/model", "--filter", "./services/api", "exec", "tsc", "-p", "tsconfig.json", "--sourceMap"]]);
+  // Invalid configuration is still selected: tsc must report it, not silently skip it.
+  await writeFile(join(root, "packages/model/tsconfig.json"), "invalid-json");
+  assert.ok(coverageSourceMapStep(root)[1].includes("./packages/model"));
+});
+
+test("coverage source-map preparation does not run an unfiltered command without TS projects", async t => {
+  await mkdir(testRoot, { recursive: true });
+  const root = await mkdtemp(join(testRoot, "coverage-js-only-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, "packages/network"), { recursive: true });
+  await writeFile(join(root, "packages/network/package.json"), "{}");
+  assert.equal(coverageSourceMapStep(root), undefined);
+});
 
 test("the Hyperbot SBOM covers both vendored API dependencies at the bundled server revision", async () => {
   const root = defaultRepositoryRoot;
@@ -65,30 +89,6 @@ test("the Hyperbot SBOM covers both vendored API dependencies at the bundled ser
   }
 });
 
-test("coverage source-map preparation selects TypeScript workspaces, not source-loaded JavaScript", async t => {
-  await mkdir(testRoot, { recursive: true });
-  const root = await mkdtemp(join(testRoot, "coverage-projects-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  for (const directory of ["packages/network", "packages/model", "services/api", "config", "apps/web"]) {
-    await mkdir(join(root, directory), { recursive: true });
-    await writeFile(join(root, directory, "package.json"), "{}");
-    if (directory !== "packages/network") await writeFile(join(root, directory, "tsconfig.json"), "{}");
-  }
-  assert.deepEqual(coverageSourceMapStep(root), ["pnpm", ["--recursive", "--filter", "./config", "--filter", "./packages/model", "--filter", "./services/api", "exec", "tsc", "-p", "tsconfig.json", "--sourceMap"]]);
-  // Invalid configuration is still selected: tsc must report it, not silently skip it.
-  await writeFile(join(root, "packages/model/tsconfig.json"), "invalid-json");
-  assert.ok(coverageSourceMapStep(root)[1].includes("./packages/model"));
-});
-
-test("coverage source-map preparation does not run an unfiltered command without TS projects", async t => {
-  await mkdir(testRoot, { recursive: true });
-  const root = await mkdtemp(join(testRoot, "coverage-js-only-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "packages/network"), { recursive: true });
-  await writeFile(join(root, "packages/network/package.json"), "{}");
-  assert.equal(coverageSourceMapStep(root), undefined);
-});
-
 test("real E2E isolates Ubuntu APT sources for both commands and refuses a missing source file", async t => {
   await mkdir(testRoot, { recursive: true });
   const root = await mkdtemp(join(testRoot, "apt-sources-"));
@@ -112,106 +112,6 @@ test("real E2E isolates Ubuntu APT sources for both commands and refuses a missi
   ]);
 });
 
-const tsinghuaCondaChannel = "https://mirrors.tuna.tsinghua.edu.cn/anaconda/cloud/conda-forge";
-const ustcCondaChannel = "https://mirrors.ustc.edu.cn/anaconda/cloud/conda-forge";
-for (const { name, group, githubActions, channels, unreachable, expectedChannels, absoluteRuntime } of [
-  { name: "mocked with a relative runtime path", group: "mocked", githubActions: "true", expectedChannels: "" },
-  { name: "mocked with an absolute runtime path", group: "mocked", githubActions: "true", expectedChannels: "", absoluteRuntime: true },
-  { name: "real in GitHub Actions", group: "real", githubActions: "true", expectedChannels: tsinghuaCondaChannel },
-  { name: "real in GitHub Actions when TUNA refuses the probe", group: "real", githubActions: "true",
-    unreachable: tsinghuaCondaChannel, expectedChannels: ustcCondaChannel },
-  { name: "real when the Linux index is missing", group: "real", githubActions: "true",
-    unreachable: `${tsinghuaCondaChannel}/linux-64/`, expectedChannels: ustcCondaChannel },
-  { name: "real when the noarch index is missing", group: "real", githubActions: "true",
-    unreachable: `${tsinghuaCondaChannel}/noarch/`, expectedChannels: ustcCondaChannel },
-  { name: "real in GitHub Actions when TUNA and USTC refuse the probe", group: "real", githubActions: "true",
-    unreachable: `${tsinghuaCondaChannel} ${ustcCondaChannel}`, expectedChannels: "conda-forge" },
-  { name: "real in GitHub Actions with an explicit Conda source", group: "real", githubActions: "true", channels: "conda-forge", expectedChannels: "conda-forge" },
-  { name: "real outside GitHub Actions", group: "real", githubActions: "", expectedChannels: "" },
-]) {
-  test(`E2E passes the isolated data directory and Conda source to the stack for ${name}`, async (t) => {
-    await mkdir(testRoot, { recursive: true });
-    const root = await mkdtemp(join(testRoot, "e2e runtime "));
-    t.after(() => rm(root, { force: true, recursive: true }));
-    for (const directory of [".ci", ".e2e/node_modules/.bin", "config", "scripts", "test", "bin"]) {
-      await mkdir(join(root, directory), { recursive: true });
-    }
-    await writeFile(join(root, ".ci/run-e2e.sh"), await readFile(join(defaultRepositoryRoot, ".ci/run-e2e.sh")));
-    await writeFile(join(root, "config/external-urls.json"), await readFile(join(defaultRepositoryRoot, "config/external-urls.json")));
-    await writeFile(join(root, ".ci/api-diagnostics.mjs"), "");
-    await writeFile(join(root, ".ci/configure-real-e2e.mjs"), "");
-    for (const name of ["e2e.package.json", "e2e.package-lock.json", "playwright.config.ts", "sync-e2e.mjs"]) {
-      await writeFile(join(root, "test", name), await readFile(join(defaultRepositoryRoot, "test", name)));
-    }
-    const sync = spawnSync(process.execPath, ["test/sync-e2e.mjs", "--write"], { cwd: root, encoding: "utf8" });
-    assert.equal(sync.status, 0, sync.stderr);
-    await writeFile(join(root, "test/check-e2e-meta.mjs"), "// No browser or metadata collection in this fixture.\n");
-    const executable = (file, body) => writeFile(join(root, file), `#!/usr/bin/env bash\nset -eu\n${body}\n`, { mode: 0o755 });
-    // Exercise the real entry script, replacing only services and external tools.
-    // The stack writes a marker before the launcher changes to the Playwright workspace.
-    await executable("scripts/start-stack.sh", `
-mkdir -p "$SCIENCE_DISCOVERY_DATA_DIR"
-printf started > "$SCIENCE_DISCOVERY_DATA_DIR/started.txt"
-printf '%s' "$SCIENCE_DISCOVERY_DATA_DIR" > "$PROBE_STACK"
-printf '%s' "\${SCIENCE_AGENT_SCIENTIFIC_CHANNELS:-}" > "$PROBE_CONDA_CHANNELS"
-exec sleep 30`);
-    // The launcher probes each Conda source with a ranged repodata request
-    // before starting the stack, then polls health. PROBE_CONDA_UNREACHABLE
-    // names a source that must fail the probe; any other reads as reachable.
-    await executable("bin/curl", `
-for argument in "$@"; do
-  case "$argument" in
-    */repodata.json.zst)
-      case "$argument" in https://*/repodata.json.zst) ;; *) exit 6 ;; esac
-      for refused in \${PROBE_CONDA_UNREACHABLE:-}; do
-        case "$argument" in *"$refused"*) exit 22 ;; esac
-      done
-      exit 0 ;;
-  esac
-done
-test -f "$PROBE_STACK"`);
-    await executable("bin/ss", "exit 0");
-    await executable(".e2e/node_modules/.bin/playwright", `
-test "$1" = test
-test "$2" = --project=${group}
-node -e 'const fs = require("node:fs"), path = require("node:path");
-fs.writeFileSync(process.env.PROBE_BROWSER, JSON.stringify({
-  startup: process.env.E2E_STARTUP_COMMAND,
-  cwd: process.cwd(), data: process.env.SCIENCE_DISCOVERY_DATA_DIR,
-  reports: process.env.E2E_JOURNEY_REPORTS, output: process.env.E2E_OUTPUT_DIR,
-  marker: fs.existsSync(path.resolve(process.env.SCIENCE_DISCOVERY_DATA_DIR, "started.txt"))
-}));'`);
-    const runtime = absoluteRuntime ? join(root, ".tmp/absolute runtime") : ".tmp/runtime with spaces";
-    const layer = group === "real" ? "e2e-real-legacy" : "e2e-legacy";
-    const result = spawnSync("bash", [join(root, ".ci/run-e2e.sh"), group], {
-      cwd: root,
-      env: {
-        ...process.env, PATH: `${join(root, "bin")}:${process.env.PATH}`,
-        CI_E2E_BACKEND: "legacy", CI_E2E_FIXTURE: "standard", CI_E2E_PREPARED: "1", CI_E2E_PREPARE_ONLY: "0",
-        E2E_STARTUP_COMMAND: "", CI_E2E_BROWSERS_DIR: "", CI_E2E_STACK_TIMEOUT_SECONDS: "5",
-        GITHUB_ACTIONS: githubActions, SCIENCE_AGENT_SCIENTIFIC_CHANNELS: channels ?? "",
-        PROBE_CONDA_UNREACHABLE: unreachable ?? "",
-        CI_ALLOW_REAL: "1", E2E_LLM_BASE_URL: "http://127.0.0.1", E2E_LLM_MODEL: "test-model", E2E_LLM_TOKEN: "test-token",
-        CI_RUNTIME_DIR: runtime, CI_RESULTS_DIR: ".tmp/results with spaces",
-        PROBE_STACK: join(root, "stack-data.txt"), PROBE_BROWSER: join(root, "browser-data.json"),
-        PROBE_CONDA_CHANNELS: join(root, "conda-channels.txt"),
-      },
-      encoding: "utf8", timeout: 15_000,
-    });
-    assert.equal(result.status, 0, `${result.error ?? ""}\n${result.stdout}\n${result.stderr}`);
-    const browser = JSON.parse(await readFile(join(root, "browser-data.json"), "utf8"));
-    assert.equal(browser.startup, "./scripts/start-stack.sh --mode local --no-jiuwenswarm --no-node-build");
-    assert.equal(browser.cwd, join(root, ".e2e"));
-    assert.ok(isAbsolute(browser.data), "Playwright must not receive a relative data directory");
-    assert.equal(browser.data, resolve(root, runtime, "data"));
-    assert.equal(await readFile(join(root, "stack-data.txt"), "utf8"), browser.data);
-    assert.equal(await readFile(join(root, "conda-channels.txt"), "utf8"), expectedChannels);
-    assert.equal(browser.marker, true, "Playwright must see the marker written by the stack");
-    assert.equal(browser.reports, join(root, ".tmp/results with spaces", layer, "journey-reports"));
-    // Written as each test ends, not copied at exit: a cancelled job is killed before its exit trap finishes.
-    assert.equal(browser.output, join(root, ".tmp/results with spaces", layer, "test-results"));
-  });
-}
 
 test("CI uses official PyPI on fixed hosted jobs and preserves runner settings on routed jobs", async () => {
   const ci = await readFile(join(defaultRepositoryRoot, ".github", "workflows", "ci.yml"), "utf8");
@@ -227,7 +127,7 @@ test("CI uses official PyPI on fixed hosted jobs and preserves runner settings o
   assert.match(extJobs["st-external"], /SCIENCE_AGENT_PYPI_INDEX:\s*https:\/\/pypi\.org\/simple/);
 
   const indexOverride = /SCIENCE_AGENT_PYPI_INDEX|UV_DEFAULT_INDEX|select-pypi-index\.sh/;
-  for (const name of ["ut", "st", "e2e", "desktop-mocked"]) {
+  for (const name of ["ut", "st", "desktop-mocked"]) {
     assert.doesNotMatch(ciJobs[name], indexOverride, `ci.yml:${name}`);
   }
   for (const name of ["real-e2e", "desktop-real"]) {
@@ -235,7 +135,83 @@ test("CI uses official PyPI on fixed hosted jobs and preserves runner settings o
   }
 });
 
-/** A structured clone of the real catalog that a test can then break. */
+test("Hyperbot E2E provision creates the Worker venv without requiring .venv first", async (t) => {
+  const scriptPath = join(defaultRepositoryRoot, ".ci", "provision-hyperbot-e2e.sh");
+  const script = await readFile(scriptPath, "utf8");
+  assert.doesNotMatch(
+    script,
+    /venv_dir="\$\(cd "\$\(dirname "\$python"\)\/\.\." && pwd\)"/,
+    "cd into dirname($python)/.. fails before uv venv creates .venv",
+  );
+  assert.match(script, /^\s*venv_dir="\$home\/\.venv"\s*$/m);
+  assert.match(script, /^\s*uv venv --python 3\.12 "\$venv_dir"\s*$/m);
+
+  await mkdir(testRoot, { recursive: true });
+  const root = await mkdtemp(join(testRoot, "hyperbot-provision-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const home = join(root, "hyperbot-home");
+  const checkout = join(root, "hyperbot");
+  await mkdir(join(checkout, "apps", "server"), { recursive: true });
+  await mkdir(join(checkout, "packages", "agent-core", "worker"), { recursive: true });
+  await writeFile(join(checkout, "package.json"), "{}\n");
+  await writeFile(join(checkout, "packages", "agent-core", "worker", "requirements.txt"), "\n");
+
+  const bin = join(root, "bin");
+  await mkdir(bin, { recursive: true });
+  const log = join(root, "commands.log");
+  const shellLog = log.replaceAll("'", "'\\''");
+  await writeFile(join(bin, "npx"), `#!/usr/bin/env bash\nprintf 'npx %s\\n' "$*" >>'${shellLog}'\nexit 0\n`, { mode: 0o755 });
+  await writeFile(join(bin, "uv"), `#!/usr/bin/env bash\nprintf 'uv %s\\n' "$*" >>'${shellLog}'\nexit 0\n`, { mode: 0o755 });
+
+  const python = join(home, ".venv", "bin", "python");
+  const result = spawnSync("bash", [scriptPath], {
+    cwd: defaultRepositoryRoot,
+    env: {
+      ...process.env,
+      PATH: `${bin}:${process.env.PATH || ""}`,
+      HYPERBOT_CHECKOUT: checkout,
+      SCIENCE_E2E_HYPERBOT_HOME: home,
+      SCIENCE_E2E_HYPERBOT_PYTHON: python,
+    },
+    encoding: "utf8",
+  });
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const commands = await readFile(log, "utf8");
+  assert.ok(commands.includes(`uv venv --python 3.12 ${home}/.venv`), commands);
+  assert.match(commands, /uv pip install --python /);
+});
+
+test("GitCode stages a verifiable checksum beside each renamed package", async t => {
+  const workflow = await readFile(join(defaultRepositoryRoot, ".github", "workflows", "publish-gitcode.yml"), "utf8");
+  const job = workflowJobs(workflow)["publish-gitcode"];
+  const stage = job.match(/case "\$GC_BACKEND" in\n[\s\S]+?\n\s*ls -lh upload/)?.[0];
+  assert.ok(stage, "GitCode version check and staging script must be present");
+  await mkdir(testRoot, { recursive: true });
+  const root = await mkdtemp(join(testRoot, "gitcode-checksum-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const artifacts = join(root, "artifacts");
+  await mkdir(artifacts);
+  await writeFile(join(artifacts, "ScienceDiscovery-1.0.0-hyperbot-linux-x86_64"), "linux bytes");
+  await writeFile(join(artifacts, "ScienceDiscovery-1.0.0-mac-arm64.dmg"), "macOS bytes");
+  execFileSync("bash", ["-euc", stage], {
+    cwd: root,
+    env: {
+      ...process.env,
+      GC_BACKEND: "hyperbot",
+      GC_LABEL: "20261210",
+      GC_MACOS_UNSIGNED: "false",
+      GC_REPO: "test/releases",
+      GC_TAG: "daily",
+      GC_UNIFIED_VERSION: "true",
+      GC_VERSION: "1.0.0",
+    },
+  });
+  const upload = join(root, "upload");
+  const names = ["ScienceDiscovery-20261210-linux-x86_64", "ScienceDiscovery-20261210-mac-arm64.dmg"];
+  assert.deepEqual((await readdir(upload)).sort(), names.flatMap(name => [name, `${name}.sha256`]));
+  execFileSync("sha256sum", ["--check", ...names.map(name => `${name}.sha256`)], { cwd: upload });
+});
+
 function mutableCatalog() {
   return {
     layers: structuredClone(catalog.layers),
@@ -259,7 +235,7 @@ async function workspaceFixture(t, testFiles) {
   await writeFile(join(root, "package.json"), JSON.stringify({
     scripts: {
       "ci:l1": "node test/support/tagged/shared.mjs run --profile l1 --slice l1",
-      "ci:e2e": "node test/support/tagged/shared.mjs run --slice e2e",
+      "ci:e2e": "node .ci/run-desktop-e2e.mjs mocked",
       "ci:st": "node .ci/run-layer.mjs st",
       "ci:ut": "node .ci/run-layer.mjs ut",
     },
@@ -270,7 +246,6 @@ async function workspaceFixture(t, testFiles) {
   for (const name of testFiles) await writeFile(join(root, "services", "runner", name), "// a test\n");
   return root;
 }
-
 
 test("the checked-in catalog satisfies the whole CI contract", async () => {
   await assertCiContract();
@@ -361,10 +336,10 @@ test("a second UT entry point is rejected", async (t) => {
 test("an entry point that drifts off the shared runner is rejected", async (t) => {
   const root = await workspaceFixture(t, []);
   const manifest = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
-  manifest.scripts["ci:e2e"] = "bash .ci/run-e2e.sh";
+  manifest.scripts["ci:e2e"] = "bash .ci/removed-browser-runner.sh";
   await writeFile(join(root, "package.json"), JSON.stringify(manifest));
   const problems = await utContractProblems(catalog, root);
-  assert.match(problems.join("\n"), /script ci:e2e must run node test\/support\/tagged\/shared\.mjs run --slice e2e/);
+  assert.match(problems.join("\n"), /script ci:e2e must run node \.ci\/run-desktop-e2e\.mjs mocked/);
 });
 
 test("an entry point's arguments reach the shared runner, also behind the JiuwenSwarm wrapper", () => {
@@ -443,7 +418,7 @@ test("every artifact upload from a dot-directory includes hidden files", async (
   const fromDotDirectories = uploads.filter(throughDotDirectory);
   assert.deepEqual(fromDotDirectories.filter((upload) => !upload.hidden).map((upload) => `${upload.file}: ${upload.name}`), []);
   // Not vacuous: the layers' results are among the uploads it checked.
-  for (const name of ["Upload UT results", "Upload ST results", "Upload E2E results"]) {
+  for (const name of ["Upload UT results", "Upload ST results", "Upload combined E2E results"]) {
     assert.ok(fromDotDirectories.some((upload) => upload.name === name), `${name} was not found`);
   }
   // And it catches the step as it was.
@@ -514,38 +489,6 @@ test("a later job downloads the artifact from the latest attempt", async () => {
   assert.deepEqual(missing, []);
 });
 
-const scoreUploadPath = ".tmp/real-e2e-results";
-
-test("real E2E uploads only staged scores and keeps complete evidence separately", async () => {
-  const directory = join(defaultRepositoryRoot, ".github", "workflows");
-  let checked = 0;
-  for (const file of (await readdir(directory)).filter((name) => /\.ya?ml$/.test(name))) {
-    const jobs = workflowJobs(await readFile(join(directory, file), "utf8"));
-    for (const [jobId, job] of Object.entries(jobs)) {
-      const uploads = artifactUploads(job);
-      const scores = uploads.filter((upload) => upload.artifact?.startsWith("real-e2e-results-"));
-      const evidence = uploads.filter((upload) => upload.artifact?.startsWith("real-e2e-evidence-"));
-      if (!scores.length && !evidence.length) continue;
-      const label = `${file}: ${jobId}`;
-      assert.equal(scores.length, 1, `${label}: one score upload required`);
-      assert.equal(evidence.length, 1, `${label}: one diagnostic upload required`);
-      assert.deepEqual(scores[0].paths, [scoreUploadPath]);
-      assert.deepEqual(evidence[0].paths, [".ci-results"]);
-      for (const upload of [...scores, ...evidence]) {
-        assert.equal(upload.always, true, `${label}: upload even when tests fail`);
-        assert.equal(upload.hidden, true, `${label}: hidden result directories must be included`);
-        assert.equal(upload.retention, 7);
-        assert.equal(upload.missing, "warn");
-        assert.deepEqual(upload.excluded, []);
-      }
-      assert.match(job, /- name: Stage real E2E scores\n\s+if: always\(\)\n\s+run: node \.ci\/prepare-real-e2e-results\.mjs/);
-      assert.ok(job.indexOf("run: node .ci/prepare-real-e2e-results.mjs") < job.indexOf("name: real-e2e-results"));
-      checked++;
-    }
-  }
-  assert.ok(checked > 0, "no real E2E uploads checked");
-});
-
 test("workflows preserve UT defaults and explicitly budget hosted versus self-hosted ST", async () => {
   // UT keeps its fixed default; ST uses a smaller explicit hosted budget.
   const directory = join(defaultRepositoryRoot, ".github", "workflows");
@@ -556,18 +499,6 @@ test("workflows preserve UT defaults and explicitly budget hosted versus self-ho
       assert.ok(workflow.includes("CI_ST_WORKERS: ${{ needs.policy.outputs.self_hosted == 'true' && '6' || '2' }}"));
     } else assert.doesNotMatch(workflow, /CI_ST_WORKERS/, name);
   }
-});
-
-test("mocked E2E keeps the complete HTML and results upload", async () => {
-  const ci = await readFile(join(defaultRepositoryRoot, ".github", "workflows", "ci.yml"), "utf8");
-  const upload = artifactUploads(workflowJobs(ci)["merge-gate"]).find((item) => item.artifact === "e2e-results");
-  assert.ok(upload);
-  assert.deepEqual(upload.paths, [".ci-results"]);
-  assert.deepEqual(upload.excluded, []);
-  assert.equal(upload.hidden, true);
-  assert.equal(upload.condition, "${{ always() && needs.policy.outputs.docs_only != 'true' && needs.policy.outputs.mocked == 'true' }}");
-  assert.equal(upload.missing, "warn");
-  assert.equal(upload.retention, 14);
 });
 
 test("Windows distribution gate builds the native Electron installer", async () => {
@@ -696,83 +627,6 @@ test("the Linux binary job uploads the binary as a single file next to the zippe
   assert.equal(singleFile.overwrite, false);
 });
 
-test("Hyperbot E2E provision creates the Worker venv without requiring .venv first", async (t) => {
-  const scriptPath = join(defaultRepositoryRoot, ".ci", "provision-hyperbot-e2e.sh");
-  const script = await readFile(scriptPath, "utf8");
-  assert.doesNotMatch(
-    script,
-    /venv_dir="\$\(cd "\$\(dirname "\$python"\)\/\.\." && pwd\)"/,
-    "cd into dirname($python)/.. fails before uv venv creates .venv",
-  );
-  assert.match(script, /^\s*venv_dir="\$home\/\.venv"\s*$/m);
-  assert.match(script, /^\s*uv venv --python 3\.12 "\$venv_dir"\s*$/m);
-
-  await mkdir(testRoot, { recursive: true });
-  const root = await mkdtemp(join(testRoot, "hyperbot-provision-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const home = join(root, "hyperbot-home");
-  const checkout = join(root, "hyperbot");
-  await mkdir(join(checkout, "apps", "server"), { recursive: true });
-  await mkdir(join(checkout, "packages", "agent-core", "worker"), { recursive: true });
-  await writeFile(join(checkout, "package.json"), "{}\n");
-  await writeFile(join(checkout, "packages", "agent-core", "worker", "requirements.txt"), "\n");
-
-  const bin = join(root, "bin");
-  await mkdir(bin, { recursive: true });
-  const log = join(root, "commands.log");
-  const shellLog = log.replaceAll("'", "'\\''");
-  await writeFile(join(bin, "npx"), `#!/usr/bin/env bash\nprintf 'npx %s\\n' "$*" >>'${shellLog}'\nexit 0\n`, { mode: 0o755 });
-  await writeFile(join(bin, "uv"), `#!/usr/bin/env bash\nprintf 'uv %s\\n' "$*" >>'${shellLog}'\nexit 0\n`, { mode: 0o755 });
-
-  const python = join(home, ".venv", "bin", "python");
-  const result = spawnSync("bash", [scriptPath], {
-    cwd: defaultRepositoryRoot,
-    env: {
-      ...process.env,
-      PATH: `${bin}:${process.env.PATH || ""}`,
-      HYPERBOT_CHECKOUT: checkout,
-      SCIENCE_E2E_HYPERBOT_HOME: home,
-      SCIENCE_E2E_HYPERBOT_PYTHON: python,
-    },
-    encoding: "utf8",
-  });
-  assert.equal(result.status, 0, result.stderr || result.stdout);
-  const commands = await readFile(log, "utf8");
-  assert.ok(commands.includes(`uv venv --python 3.12 ${home}/.venv`), commands);
-  assert.match(commands, /uv pip install --python /);
-});
-
-test("GitCode stages a verifiable checksum beside each renamed package", async t => {
-  const workflow = await readFile(join(defaultRepositoryRoot, ".github", "workflows", "publish-gitcode.yml"), "utf8");
-  const job = workflowJobs(workflow)["publish-gitcode"];
-  const stage = job.match(/case "\$GC_BACKEND" in\n[\s\S]+?\n\s*ls -lh upload/)?.[0];
-  assert.ok(stage, "GitCode version check and staging script must be present");
-  await mkdir(testRoot, { recursive: true });
-  const root = await mkdtemp(join(testRoot, "gitcode-checksum-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const artifacts = join(root, "artifacts");
-  await mkdir(artifacts);
-  await writeFile(join(artifacts, "ScienceDiscovery-1.0.0-hyperbot-linux-x86_64"), "linux bytes");
-  await writeFile(join(artifacts, "ScienceDiscovery-1.0.0-mac-arm64.dmg"), "macOS bytes");
-  execFileSync("bash", ["-euc", stage], {
-    cwd: root,
-    env: {
-      ...process.env,
-      GC_BACKEND: "hyperbot",
-      GC_LABEL: "20261210",
-      GC_MACOS_UNSIGNED: "false",
-      GC_REPO: "test/releases",
-      GC_TAG: "daily",
-      GC_UNIFIED_VERSION: "true",
-      GC_VERSION: "1.0.0",
-    },
-  });
-  const upload = join(root, "upload");
-  const names = ["ScienceDiscovery-20261210-linux-x86_64", "ScienceDiscovery-20261210-mac-arm64.dmg"];
-  assert.deepEqual((await readdir(upload)).sort(), names.flatMap(name => [name, `${name}.sha256`]));
-  execFileSync("sha256sum", ["--check", ...names.map(name => `${name}.sha256`)], { cwd: upload });
-});
-
 test("the GitCode upload keeps the storage response body out of its status file", async () => {
   // curl writes the response body to stdout next to the -w fields unless -o
   // names a file. The PUT in `start_upload` left the object storage's
@@ -826,6 +680,8 @@ test("both publishers of one date write the release's own names", async () => {
   assert.match(job, /suffix=mac-arm64-unsigned\.dmg/);
   assert.match(job, /mac-arm64-unsigned\.dmg\|macOS \(arm64, unsigned\)/);
 });
+
+const scoreUploadPath = ".tmp/real-e2e-results";
 
 async function filesBelow(root, relative = "") {
   const files = [];

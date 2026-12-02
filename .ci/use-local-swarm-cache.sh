@@ -115,7 +115,7 @@ flock -u 9
 exec 9>&-
 
 # Export only JIUWENSWARM_SRC; callers that actually drive JiuwenSwarm
-# (scripts/with-jiuwenswarm.sh and .ci/run-e2e.sh) opt in via
+# (scripts/with-jiuwenswarm.sh and the Desktop real runner) opt in via
 # SCIENCE_AGENT_JIUWENSWARM_OVERRIDES=1 so non-Swarm unit tests stay unaffected.
 if [[ -n "${GITHUB_ENV:-}" ]]; then
   printf 'JIUWENSWARM_SRC=%s\n' "$target" >> "$GITHUB_ENV"

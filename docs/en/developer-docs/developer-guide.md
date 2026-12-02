@@ -73,9 +73,9 @@ Reusable/domain behavior belongs in `packages/`. Services own:
 
 `scripts/check-architecture.mjs` enforces important parts of this boundary.
 
-### 2.5 Web is not authoritative state
+### 2.5 Desktop consumes API state
 
-`apps/web` consumes API state and renders UX. Browser-local state must not define backend business facts.
+`apps/desktop` consumes API state and renders UX. Browser-local state must not define backend business facts.
 
 ## 3. Questions to answer before editing
 

@@ -13,7 +13,6 @@
  * OtherExternal: sandboxed local shell. Real mode contacts the OpenAI Responses API.
  * Credentials: Random local bearer/fixture key; real key read from SPECIALIST_KEY_FILE and submitted through config API only.
  * CostSideEffects: Real mode uses billable Codex tokens; temporary records/processes are removed; report retained.
- * Browser: SPECIALIST_BROWSER=1 runs the pinned config-card browser journey before API scenarios.
  * Run: node test/api/specialist-runtime-journey.mjs
  * Rejected real auth only: SPECIALIST_REAL=1 SPECIALIST_CASES=fallback-on,fallback-off node test/api/specialist-runtime-journey.mjs
  * Real: SPECIALIST_REAL=1 SPECIALIST_KEY_FILE=<private-key-file> SPECIALIST_MODEL=<model> node test/api/specialist-runtime-journey.mjs
@@ -100,11 +99,9 @@ async function until(check, timeout = 60000) {
 }
 async function start(kind, extra = {}) {
   let origin;
-  // The opt-in browser step drives the web UI; the API's default static
-  // directory is the desktop bundle, so pin this owned stack to the web build.
   const child = spawn(process.execPath, [`services/${kind}/dist/server.js`], { stdio: ["ignore", "pipe", "pipe"], env: {
     PATH: process.env.PATH, TMPDIR: root, SCIENCE_DISCOVERY_DATA_DIR: resolve(root, "data"), SCIENCE_AGENT_DATA_DIR: resolve(root, "data"),
-    SCIENCE_AGENT_WEB_DIR: "apps/web/dist",
+    SCIENCE_AGENT_WEB_DIR: "apps/desktop/dist",
     SCIENCE_AGENT_AUTH_TOKEN: token, SCIENCE_AGENT_RUNNER_TOKEN: token, SCIENCE_AGENT_HOST: "127.0.0.1", SCIENCE_AGENT_PORT: "0",
     SCIENCE_AGENT_RUNNER_HOST: "127.0.0.1", SCIENCE_AGENT_RUNNER_PORT: "0", SCIENTIFIC_ENVS: "0", SCIENCE_AGENT_NPU_BROKER: "0",
     SCIENCE_AGENT_SSH_CONFIG_PATH: resolve(root, "absent-ssh"), SCIENCE_AGENT_MODEL_CATALOG_PATH: resolve(root, "absent-models"),
@@ -137,18 +134,6 @@ try {
     assert.equal((await fetch(`${runner}/health`, { headers: { authorization: `Bearer ${token}` } })).status, 200);
     return "Production API and Runner ready on ephemeral loopback ports";
   });
-  if (process.env.SPECIALIST_BROWSER === "1") {
-    await step("2. Browser config card and cancellation", "Password entry, opt-out and cancellation remain usable at narrow and wide widths", async () => {
-      const browser = spawn(resolve(".e2e/node_modules/.bin/playwright"), ["test", "journey-codex-config.spec.ts", "--project", "mocked"], {
-        cwd: resolve(".e2e"), env: { ...process.env, E2E_BASE_URL: api, E2E_API_TOKEN: token }, stdio: ["ignore", "pipe", "pipe"],
-      });
-      let output = "";
-      for (const stream of [browser.stdout, browser.stderr]) stream.on("data", chunk => { output += redact(chunk); });
-      const code = await new Promise(done => browser.once("exit", done));
-      assert.equal(code, 0, output);
-      return output;
-    });
-  }
   const model = await json("/api/models", { name: "Specialist journey lead", model: "lead", apiToken: token, baseUrl: endpoint });
   project = await json("/api/projects", { name: "Specialist Phase 2 journey" });
   for (const name of cases) {
@@ -214,7 +199,7 @@ finally {
   if (project && api) await json(`/api/projects/${project.id}`, { confirmationId: project.id }, "DELETE").catch(() => {});
   for (const child of processes.reverse()) { child.kill("SIGTERM"); await Promise.race([new Promise(done => child.once("exit", done)), new Promise(done => setTimeout(done, 3000))]); if (child.exitCode === null) child.kill("SIGKILL"); }
   stub.closeAllConnections(); await new Promise(done => stub.close(done));
-  const report = `# Specialist Phase 2: ${outcome}\n\nSHA: ${sha}\nMode: ${real ? "real Codex API-key auth; local lead/native fallback stub" : "mocked providers; real pinned SDK/CLI and Runner sandbox"}\nCommand: node test/api/specialist-runtime-journey.mjs\n\n${steps.map(item => `## ${item.name}: ${item.status}\nExpected: ${item.expected}\nActual: ${item.actual}\n`).join("\n")}\nCounts: ${steps.filter(step => step.status === "PASS").length} passed / ${steps.filter(step => step.status === "FAIL").length} failed / ${cases.length + (process.env.SPECIALIST_BROWSER === "1" ? 2 : 1) - steps.length} unexecuted.\n`;
+  const report = `# Specialist Phase 2: ${outcome}\n\nSHA: ${sha}\nMode: ${real ? "real Codex API-key auth; local lead/native fallback stub" : "mocked providers; real pinned SDK/CLI and Runner sandbox"}\nCommand: node test/api/specialist-runtime-journey.mjs\n\n${steps.map(item => `## ${item.name}: ${item.status}\nExpected: ${item.expected}\nActual: ${item.actual}\n`).join("\n")}\nCounts: ${steps.filter(step => step.status === "PASS").length} passed / ${steps.filter(step => step.status === "FAIL").length} failed / ${cases.length + 1 - steps.length} unexecuted.\n`;
   await writeFile(resolve(root, "report.md"), redact(report));
   await writeFile(resolve(root, "services.log"), logs);
   await rm(resolve(root, "data"), { recursive: true, force: true });

@@ -1347,7 +1347,7 @@ export const EN: Text = {
     },
     openArtifactFailed: "The artifact could not be opened.",
     artifactMissing: "The artifact panel has no record of this artifact.",
-    /** The artifact dialog follows the old web UI: version and download in
+    /** The artifact dialog follows the previous client: version and download in
      *  the header, 预览 / 溯源 as the two tabs. */
     artifactDialog: {
       previewTab: "Preview",
@@ -1363,7 +1363,7 @@ export const EN: Text = {
       loading: "Opening artifact…",
       versionAria: "Artifact version",
     },
-    /** An Artifact's provenance is the old web UI's provenance tab: parents,
+    /** An Artifact's provenance is the previous client's provenance tab: parents,
      *  code, execution log, and the managed environment of the run. */
     artifactProvenance: {
       dependencies: "upstream file",

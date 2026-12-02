@@ -3,7 +3,7 @@
 `lsr_transform_i.34.1_2_0.json` is one problem of the `lsr_transform` subset of
 [`pkuHaowei/llm-srbench`](https://huggingface.co/datasets/pkuHaowei/llm-srbench),
 seeded into the Session's workspace by
-`test/desktop-evolve-srbench-real.spec.ts`.
+`apps/desktop/e2e/evolve.spec.ts`.
 
 The case needs the data in the workspace because the design conversation
 otherwise spends its budget fetching it: `huggingface.co` and the datasets

@@ -68,18 +68,15 @@ logs/
 
 # Local Playwright environment and reports
 .e2e/
+# Generated symlinks/junctions, which are not matched by node_modules/.
+/test/node_modules
+/apps/desktop/e2e/node_modules
+/apps/desktop/e2e-real/node_modules
+/apps/desktop/e2e-stack/node_modules
 # The stack's default data dir (`SCIENCE_AGENT_DATA_DIR`): envs, logs, CAS,
 # run state, staged datasets. Running anything locally creates it.
 /data/
 .e2e-data/
-test/node_modules
-test/playwright-report/
-test/test-results/
-# Generated journey step reports (report.md, report.html, step screenshots).
-# They normally land in .e2e/journey-reports/; these cover a run started from
-# test/ or an E2E_JOURNEY_REPORTS override inside the tree.
-test/journey-reports/
-journey-reports/
 
 # Editors and operating systems
 .vscode/

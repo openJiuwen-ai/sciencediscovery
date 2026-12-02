@@ -94,7 +94,7 @@ function validEvents(value: unknown): EvolveEventRecord[] {
 
 const EVOLVE_ALGORITHMS: ReadonlySet<unknown> = new Set(["puct", "openevolve"]);
 
-/** A goal is restorable only when it carries the fields the web client
+/** A goal is restorable only when it carries the fields the Desktop client
  *  dereferences unconditionally: `EvolveRunCard` reads `goal.budget.expansions`,
  *  and `EvolvePanel` reads `goal.scorecard`, `goal.target` and
  *  `goal.baselineProgramCas`. A goal missing any of them would break the evolve

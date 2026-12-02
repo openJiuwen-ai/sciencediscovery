@@ -23,7 +23,7 @@ import { Group, Row } from "./rows.js";
  * The page holds exactly one preference, and it is this browser's: the
  * language never reaches the service, so there is nothing to read back and
  * nothing to save. Picking a language applies it immediately — the same
- * behaviour as `apps/web`, and the only one that lets the user judge the
+ * behaviour as the previous interface, and the only one that lets the user judge the
  * choice without pressing anything else.
  *
  * The picker is the app's own list rather than a native `<select>`: this is

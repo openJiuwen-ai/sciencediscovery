@@ -3,10 +3,13 @@
 
 import { PROVIDER_FAULT } from './provider-fault.mjs';
 
-/** Results that represent an executed case which did not pass. */
+export const MANAGED_ENVIRONMENT_DISABLED = 'MANAGED_ENVIRONMENT_DISABLED';
+
+/** Executed failures that can benefit from a fresh stack. */
 export function retryableCaseFailures(results = []) {
   return (Array.isArray(results) ? results : []).filter(result =>
-    result?.outcome === 'FAIL' || result?.outcome === PROVIDER_FAULT);
+    !result?.desktopUiPrerequisite && !result?.managedEnvironmentDisabled
+    && (result?.outcome === 'FAIL' || result?.outcome === PROVIDER_FAULT));
 }
 
 /** Profiles that run paid validation can retry each failed case once. */

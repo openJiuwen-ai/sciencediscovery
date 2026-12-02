@@ -453,7 +453,7 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
    *  row is `authorizing` is what turns it into `authorized` when the user comes
    *  back, and it stops the moment the state settles.
    *
-   *  A grant that lands is tested straight away, the way the web client does it:
+   *  A grant that lands is tested straight away, the way the Desktop client does it:
    *  the tool list the row shows is what tells the user the connection works. */
   const authorizingIds = (servers ?? [])
     .filter((server) => server.authorization?.state === "authorizing")

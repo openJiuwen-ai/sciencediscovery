@@ -26,7 +26,7 @@ its local access token, run from the repository root.
 ```bash
 node test/sync-e2e.mjs --write
 npm ci --prefix .e2e
-ln -sfn ../../../.e2e/node_modules apps/desktop/e2e-stack/node_modules
+node test/sync-e2e.mjs --link
 .e2e/node_modules/.bin/playwright install chromium
 .e2e/node_modules/.bin/playwright test \
   --config apps/desktop/e2e-stack/playwright.config.ts
@@ -41,3 +41,19 @@ The test requires no external model credentials. It registers and removes its
 own local model profile. Missing stack credentials or unhealthy required services
 fail the journey. The default desktop mock suite and this stack entry are run
 locally and have not been added to the repository CI catalog.
+
+## Migrated service journeys
+
+The stack entry also drives the migrated deterministic research journeys through the Desktop frontend. They use the isolated API and Runner with local model scripts, and keep the original tool, artifact, source, cancellation, compression, and Specialist assertions.
+
+| File group | Coverage |
+| --- | --- |
+| `literature-review-artifacts.spec.ts` | Artifact isolation, version identity, reload persistence, and delivery |
+| `literature-review-context.spec.ts` | Bounded output recovery and Swarm context compression evidence |
+| `literature-review-lifecycle.spec.ts` | Malformed model output, queueing, failure, deadline, and cancellation recovery |
+| `literature-review-sources.spec.ts` | Offline literature source fallback, governed PDF handling, and source identity |
+| `swarm-research.spec.ts` | Child tool failure recovery and parent artifact delivery |
+| `swarm-tool-failure.spec.ts` | Validation, HTTP 503, and disconnect recovery with concurrent child survival |
+| `swarm-specialist-mcp.spec.ts` | Custom Specialist instructions, dedicated MCP access, and citation isolation |
+
+The benchmark-specific real journeys live in `../e2e-real`. This stack entry is the manual service-backed Desktop path for deterministic cases and is separate from the in-browser API-mocked suite.

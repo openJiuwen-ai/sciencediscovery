@@ -15,7 +15,7 @@ Only the **agent executor** is swapped: the legacy `createAgent` seam
 (`services/api/src/agent-run/jiuwenswarm-agent.ts`), which calls this adapter.
 
 ```text
-browser ──▶ adapter :4310 ──proxy──▶ legacy API :4410 ──createAgent──┐
+Desktop client ──▶ adapter :4310 ──proxy──▶ legacy API :4410 ──createAgent──┐
                 │  ▲                                                  │ POST /agent/runs
                 │  └──── tool calls (loopback bridge, per run) ◀──────┤ (NDJSON events)
                 ▼

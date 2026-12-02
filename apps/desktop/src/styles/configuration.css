@@ -2,7 +2,7 @@
  * Licensed under the Apache License, Version 2.0 (the "License"); */
 
 /* The shared form borrows the desktop's permission-card, field and pill-button
- * vocabulary from design.css. Keep these adapters local: apps/web and the
+ * vocabulary from design.css. Keep these adapters local: the
  * settings/composer controls must retain their own styles. */
 .desktop-configuration {
   min-width: 0;

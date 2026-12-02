@@ -35,7 +35,7 @@
  */
 import { expect, test, type Page } from "@playwright/test";
 
-import { TOKEN, TOKEN_STORAGE_KEY, installMockApi, makeSession } from "./fixtures.js";
+import { TOKEN, TOKEN_STORAGE_KEY, installMockApi, makeSession, makeSessionWithTranscript } from "./fixtures.js";
 
 /** A drag carrying one file. The overlay reads `DataTransfer.types`, so the
  *  transfer has to be a real one rather than an empty object. */
@@ -205,12 +205,16 @@ test("a paste while another upload is on the wire is refused with its own messag
 });
 
 test("a file over the health-reported ceiling is refused without a request", async ({ page }) => {
-  const mock = await installMockApi(page, { sessions: [makeSession()] });
+  const mock = await installMockApi(page, { sessions: [makeSessionWithTranscript()] });
   await page.goto("/");
+  await expect(page.locator("main .message.assistant")).toContainText("晶格常数是 5.43 Å。");
+  const upload = page.locator("main .composer:not(.is-landing)")
+    .getByRole("button", { name: "上传文件", exact: true });
+  await expect(upload).toHaveAttribute("title", /单个文件最大 10 MiB/);
 
   // The fixture reports a 10 MiB ceiling; go one byte over it.
   const chooserPromise = page.waitForEvent("filechooser");
-  await page.getByRole("button", { name: "上传文件" }).click();
+  await upload.click();
   await (await chooserPromise).setFiles({
     buffer: Buffer.alloc(10 * 1024 * 1024 + 1),
     mimeType: "application/octet-stream",

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Shared with apps/web; only the storage namespace differs. The prefix is part
+// The storage namespace is desktop-specific. The prefix is part
 // of the on-disk format: `sciencediscovery-desktop:feedback-install` etc.
 
 import { buildFeedbackRecord, buildFeedbackStatusPatch, createFeedbackStore } from "@sciencediscovery/operational-logging/feedback-client";

@@ -58,12 +58,13 @@ async function stage(t: TestContext) {
   // [#2209] assemble-backend.mjs resolves the sidecar/package list from the
   // repository's shared manifest before any preflight runs, so the staged
   // input tree must carry it at its real repo-relative path.
+  await put(join(repo, "apps", "desktop", "dist", "index.html"), "<main>Desktop fixture</main>\n");
   await mkdir(join(repo, "application", "scripts", "freeze"), { recursive: true });
   await copyFile(
     repositoryPath("application/scripts/freeze/services-packages.json"),
     join(repo, "application", "scripts", "freeze", "services-packages.json"),
   );
-  for (const relative of ["apps/web/dist", "skills"]) await mkdir(join(repo, relative), { recursive: true });
+  await mkdir(join(repo, "skills"), { recursive: true });
   await Promise.all([
     put(join(data, "scientific-envs", "bin", "micromamba"), ""),
     put(join(data, "scientific-envs", "bin", "micromamba.exe"), ""),
@@ -93,8 +94,11 @@ type Stage = Awaited<ReturnType<typeof stage>>;
 
 async function sourceAndDist(stage: Stage, group: string, pkg: string, name: string, stale: boolean) {
   const source = join(stage.repo, group, pkg, "src", "nested", name);
-  const dist = join(stage.repo, group, pkg, "dist", "nested", "built.js");
-  await Promise.all([put(source, "export {};\n"), put(dist, "export {};\n")]);
+  const desktop = group === "apps" && pkg === "desktop";
+  const dist = join(stage.repo, group, pkg, "dist", desktop ? "index.html" : "nested/built.js");
+  await put(source, "export {};\n");
+  // Desktop's staged index is itself the build input that the gate stats.
+  if (!desktop) await put(dist, "export {};\n");
   const old = new Date("2025-05-03T00:00:00.000Z");
   const current = new Date("2025-05-04T00:00:00.000Z");
   await Promise.all([utimes(source, stale ? current : old, stale ? current : old), utimes(dist, old, old)]);

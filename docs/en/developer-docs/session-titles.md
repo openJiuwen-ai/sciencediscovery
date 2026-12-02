@@ -39,7 +39,7 @@ compare-and-set prevents an in-flight naming result from replacing a manual edit
 | Narrow sidebar, then reload | Same complete persisted title and full-title tooltip; visual clipping only |
 
 The unit suite covers budgets, retries, usage and reasoning removal. The mocked
-browser journey `test/journey-session-titles.spec.ts` covers first submission,
+browser journey `apps/desktop/e2e/sessions.spec.ts` covers first submission,
 persisted naming, safe fallback, reload and sidebar styling. Mock outputs verify
 the contract; they do not establish real-model semantic quality.
 

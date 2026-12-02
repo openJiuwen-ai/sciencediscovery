@@ -4,6 +4,7 @@
 import {
   STARTER_BOOTSTRAP_WORST_CASE_WINDOW_MS,
 } from "../../packages/schema/src/starter-bootstrap-timing.ts";
+import { MANAGED_ENVIRONMENT_DISABLED } from "../support/tagged/retry.mjs";
 
 export interface EnvironmentSetupRetryStatus {
   attempt: number;
@@ -24,6 +25,15 @@ export interface EnvironmentSetup {
   error?: string | null;
   message: string;
   state: string;
+}
+
+export function assertScientificEnvironmentReady(setup: EnvironmentSetup, step: string): void {
+  if (setup.state === "disabled") {
+    throw new Error(`${MANAGED_ENVIRONMENT_DISABLED}: ${step}: ${setup.message}`);
+  }
+  if (setup.state !== "ready") {
+    throw new Error(`${step}: expected ready, received ${setup.state}: ${setup.message}`);
+  }
 }
 
 /** Other journeys keep the original cutoff so a stuck setup still fails inside their shorter test timeout. */

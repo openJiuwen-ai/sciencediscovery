@@ -3,20 +3,19 @@
 本手册覆盖「用户反馈功能」上线前的两件手工事项：
 
 1. 部署 Cloudflare Worker（`packages/feedback-worker`）并在控制台配置变量、密钥与 KV 绑定
-2. 在两个前端（Linux Web 端 + Windows 桌面端）点验反馈提交，核对回执码与 GitHub issue
+2. 在通过 HTTP 提供的 Desktop 工作台和 Electron 应用中点验反馈提交，核对回执码与 GitHub issue
 
 ## 架构速览
 
 | 组件 | 作用 |
 | --- | --- |
-| `packages/operational-logging` | 共享契约：payload 构建、脱敏、回执码、端点常量、校验、图片校验；`feedback-client` 子路径还共享两端的草稿/历史存储、打开钩子和提交请求 |
+| `packages/operational-logging` | 共享契约：payload 构建、脱敏、回执码、端点常量、校验、图片校验；`feedback-client` 子路径还提供反馈草稿和历史存储、打开钩子和提交请求 |
 | `packages/feedback-worker` | Cloudflare Worker：每仓库一个 SQLite Durable Object 原子预留去重/限流/配额，保留旧 KV 回执，Origin 白名单、CORS，中转成私有 GitHub issue，并把截图写入仓库 |
-| `apps/web` | **Linux Web 端**（旧界面，改指 `apps/web/dist` 时加载） |
-| `apps/desktop` | **桌面端**新工作台（默认根路径 `apps/desktop/dist`，也是打包 renderer 载荷） |
+| `apps/desktop` | **Desktop 工作台**（默认根路径 `apps/desktop/dist`，也是打包 renderer 载荷） |
 | `application`（sd-shell） | Electron 外壳，拉起后端栈并加载 UI |
 | `services/launcher` | 后端栈入口，4310 服务 UI、4410 服务控制 API |
 
-> `apps/desktop` 是默认前端：API 的 `SCIENCE_AGENT_WEB_DIR` 默认 `apps/desktop/dist`，打包后的桌面端也在 `application/src/bootstrap.ts` 显式指向它；改指 `apps/web/dist` 仍可加载旧 Web 界面。两端反馈功能均已实现。
+> `apps/desktop` 是默认前端：API 的 `SCIENCE_AGENT_WEB_DIR` 默认 `apps/desktop/dist`，打包后的桌面端也在 `application/src/bootstrap.ts` 显式指向它；API 与打包的桌面端都使用同一份 Desktop 静态资源。
 
 > **并发额度由持久协调器预留。** 同一仓库的所有 Worker 都使用同一个命名的 SQLite Durable Object。短事务先写 pending 回执并预留日配额、installId 日额度和 IP 小时额度，再执行 GitHub HTTP 请求；重复请求不会再次扣额度或上传截图。已完成的重复提交返回 `409` 和原回执，正在处理的重复提交返回 `503 processing` 和同一回执。计数包含已创建及尚未确认结果的预留。
 
@@ -113,7 +112,7 @@
    > `packages/operational-logging/src/feedback.ts` 的 `FEEDBACK_ENDPOINT` 必须一致。
 
    ```powershell
-   curl.exe -X POST "https://sciencediscovery-feedback.sciencediscovery.workers.dev/api/feedback" -H "Content-Type: application/json" -H "Origin: http://localhost:5173" -d "{\"v\":1,\"kind\":\"bug\",\"title\":\"deploy smoke test\",\"body\":\"This is a real smoke test feedback sent after deployment.\",\"clientTs\":\"2026-11-04T00:00:00.000Z\"}"
+   curl.exe -X POST "https://sciencediscovery-feedback.sciencediscovery.workers.dev/api/feedback" -H "Content-Type: application/json" -H "Origin: http://localhost:5174" -d "{\"v\":1,\"kind\":\"bug\",\"title\":\"deploy smoke test\",\"body\":\"This is a real smoke test feedback sent after deployment.\",\"clientTs\":\"2026-11-04T00:00:00.000Z\"}"
    ```
 
    > 上面刻意写成**单行**、正文用 ASCII：多行反引号续行在 PowerShell 里粘贴容易失效，
@@ -135,7 +134,7 @@
 
 ## 三、本地点验
 
-### Web 端（Linux）
+### 浏览器中的 Desktop 工作台
 
 1. 起后端：
 
@@ -149,13 +148,13 @@
 2. 起前端（另开终端）：
 
    ```powershell
-   pnpm --filter @sciencediscovery/web dev
-   # 浏览器开 http://localhost:5173（/api、/health 已代理到 4310）
+   pnpm --filter @sciencediscovery/desktop dev
+   # 浏览器开 http://localhost:5174（/api、/health 已代理到 4310）
    ```
 
 3. 登录 → 侧栏底部「反馈」→ 填写提交 → 记录回执码。可选附图后再提交，确认 issue 正文出现截图。
 
-### 桌面端（Windows）
+### Windows Electron 应用
 
 **A. 轻量点验（先做，验证 renderer 反馈流程即可）**
 
@@ -191,7 +190,7 @@ pnpm start        # = node scripts/build.mjs && electron .
 
 | 端口 | 服务 |
 | --- | --- |
-| 4310 | Web UI（adapter） |
+| 4310 | Desktop 静态资源与 adapter |
 | 4311 | runner |
 | 4410 | 控制 API（health + Bearer） |
 | 4313 | evolve |

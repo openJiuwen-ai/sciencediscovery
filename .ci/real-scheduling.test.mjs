@@ -22,12 +22,12 @@ const jobs = Object.fromEntries([workflow, realWorkflow].flatMap(text =>
     .map(block => [block.match(/^  ([\w-]+):/)[1], block])));
 const condition = block => block.match(/\bif: (?:>-\s*)?\$\{\{([\s\S]*?)\}\}/)?.[1].trim();
 const dependencies = name => (jobs[name].match(/^    needs: (.+)/m)?.[1] ?? '').replace(/[\[\]]/g, '').split(', ').filter(Boolean);
-const hermetic = ['l1', 'ut', 'st', 'desktop-system', 'e2e-plan', 'e2e', 'desktop-mocked'];
+const hermetic = ['l1', 'ut', 'st', 'desktop-system', 'desktop-mocked'];
 const required = dependencies('merge-gate');
 function results(profile, event = 'workflow_dispatch') {
   const needs = Object.fromEntries(required.map(name => [name, { result: 'success', outputs: {} }]));
   const desktopSpecFiles = ['system-mcp-oauth.spec.ts', 'system-git-swarm.spec.ts', 'system-swarm-skill-editor.spec.ts'];
-  const policy = route(event, profile, undefined, null, undefined, { desktopSpecFiles });
+  const policy = route(event, profile, 'jiuwenswarm', null, undefined, { desktopSpecFiles });
   needs.policy.outputs = Object.fromEntries(Object.entries(policy).map(([key, value]) => [key, String(value)]));
   for (const name of ['real-merge', 'real-scheduled']) {
     if (name !== (policy.profile === 'merge' ? 'real-merge' : policy.profile === 'pr' ? null : 'real-scheduled')) needs[name].result = 'skipped';
@@ -39,8 +39,9 @@ function results(profile, event = 'workflow_dispatch') {
   if (!['daily', 'release'].includes(policy.profile)) {
     needs['st-real'].result = 'skipped';
   }
-  if (!policy.mocked) for (const name of ['e2e-plan', 'e2e']) needs[name].result = 'skipped';
-  if (!policy.desktop_ui_st && policy.desktop_specs === 'none') needs['desktop-mocked'].result = 'skipped';
+  if (!policy.mocked) needs['desktop-mocked'].result = 'skipped';
+  if (policy.st_suites === '[]') needs['st-legacy'].result = 'skipped';
+  if (policy.desktop_system === '[]') needs['desktop-system'].result = 'skipped';
   return needs;
 }
 
@@ -250,13 +251,14 @@ test('real workers require their own plan and respect cancellation', () => {
   }
 });
 
-test('real planning never waits for mocked artifacts; merge-gate reconciles them for L3', () => {
-  assert.doesNotMatch(jobs['real-plan'], /\.ci-mocked-|mocked-e2e-|mocked-report/);
-  const steps = jobs['merge-gate'].split(/\n      - /).filter(step => /name: mocked-e2e-plan|pattern: mocked-e2e-results-\*|run: node \.ci\/mocked-report\.mjs/.test(step));
-  assert.equal(steps.length, 3, 'parent plan, worker artifacts and reconciliation');
-  assert.match(steps[2], /run: node \.ci\/mocked-report\.mjs \.ci-mocked-plan\/plan\.json \.ci-mocked-results/);
+test('Desktop real planning and Desktop mocked reconciliation use independent evidence', () => {
+  assert.match(jobs['real-plan'], /run: node \.ci\/run-real-e2e\.mjs plan \.ci-real-plan/);
+  assert.match(jobs['real-e2e'], /run: bash \.ci\/observe-real-shard\.sh -- node \.ci\/run-real-e2e\.mjs run \.ci-real-plan\/plan\.json/);
+  assert.doesNotMatch(jobs['real-plan'], /desktop-mocked-results/);
+  const steps = jobs['merge-gate'].split(/\n      - /).filter(step => /name: desktop-mocked-results|run: \|\n[\s\S]*?node \.ci\/desktop-report\.mjs/.test(step));
+  assert.equal(steps.length, 2, 'Desktop evidence and reconciliation');
   const needs = results('merge', 'merge_group');
-  for (const step of steps) assert.equal(eligible(condition(step), needs, { event: 'merge_group', profile: 'merge' }), true, step.split('\n')[0]);
+  for (const step of steps) assert.equal(eligible(condition(step), needs, { event: 'merge_group', profile: 'merge' }), true);
 });
 
 test('PR events never enable real entry points or credentialed workers', () => {
@@ -424,7 +426,7 @@ test('policy does not depend on L1 and other checks retain their original L1 pre
   for (const name of required) {
     if (jobs[name].includes('needs.policy.')) assert.ok(dependencies(name).includes('policy'), name);
   }
-  for (const name of ['ut', 'st', 'e2e-plan', 'e2e', 'binary', 'docker']) {
+  for (const name of ['ut', 'st', 'binary', 'docker']) {
     assert.ok(dependencies(name).includes('l1'), name);
     assert.equal(eligible(condition(jobs[name]), results('daily'), { success: false }), false);
   }

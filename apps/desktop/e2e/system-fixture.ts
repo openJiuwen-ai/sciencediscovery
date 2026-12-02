@@ -9,6 +9,8 @@ import { resolve, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { randomUUID } from "node:crypto";
 import { verifySwarmRuntime } from "../../../test/support/tagged/swarm.mjs";
+import { GUIDE_STORAGE_KEY, LOCALE_STORAGE_KEY, TOKEN_STORAGE_KEY } from "../src/state/storage.js";
+import type { Language } from "../src/text.js";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 export const evidenceDir = process.env.ROUND2_EVIDENCE_DIR || resolve(tmpdir(), "sd-round2-client-electron");
@@ -50,7 +52,13 @@ async function ready(url: string, child: ChildProcess, headers: Record<string, s
   }
   throw new Error(`Owned product readiness timed out: ${url}`);
 }
-export const test = base.extend<{ workspace: { id: string; sessionId: string }; openSettings: (group: string) => Promise<ReturnType<Page["getByRole"]>>; recordExecution: void }, { product: Product; productEnvironment: Record<string, string> }>({
+export const test = base.extend<{
+  desktopLanguage: Language;
+  workspace: { id: string; sessionId: string };
+  openSettings: (group: string) => Promise<ReturnType<Page["getByRole"]>>;
+  recordExecution: void;
+}, { product: Product; productEnvironment: Record<string, string> }>({
+  desktopLanguage: ["en", { option: true }],
   productEnvironment: [{}, { scope: "worker", option: true }],
   recordExecution: [async ({}, use, info) => {
     await use();
@@ -179,7 +187,7 @@ export const test = base.extend<{ workspace: { id: string; sessionId: string }; 
       await rm(directory, { recursive: true, force: true });
     }
   }, { scope: "worker", timeout: 360_000 }],
-  workspace: async ({ product, page }, use, testInfo) => {
+  workspace: async ({ product, page, desktopLanguage }, use, testInfo) => {
     const created = await product.api("/api/projects", { name: `Round2 ${randomUUID()}` });
     const id = created.project?.id ?? created.id, sessionId = created.firstSession.id;
     // This fixture represents an existing conversation. A renamed but empty
@@ -191,7 +199,13 @@ export const test = base.extend<{ workspace: { id: string; sessionId: string }; 
       { role: "assistant", content: "Owned existing conversation history." },
     ]);
     await page.context().route("**/*", route => [product.origin, product.desktop].includes(new URL(route.request().url()).origin) ? route.continue() : route.abort());
-    await page.addInitScript(({ token }) => { localStorage.setItem("sciencediscovery-token", token); localStorage.setItem("sciencediscovery-desktop:guide", "1"); localStorage.setItem("sciencediscovery-desktop:locale", "en"); }, { token: product.token });
+    await page.addInitScript(entries => {
+      for (const [key, value] of entries) localStorage.setItem(key, value);
+    }, [
+      [TOKEN_STORAGE_KEY, product.token],
+      [GUIDE_STORAGE_KEY, "1"],
+      [LOCALE_STORAGE_KEY, desktopLanguage],
+    ] as const);
     await page.goto(product.desktop); await expect(page.locator(".app-shell")).toBeVisible();
     await use({ id, sessionId });
     const failed = testInfo.status !== testInfo.expectedStatus;

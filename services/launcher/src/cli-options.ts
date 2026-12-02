@@ -70,7 +70,7 @@ export interface ParsedInvocation {
 export const USAGE = `Usage: ScienceDiscovery <command> [options]
 
 Commands:
-  serve                    Start the Web UI, control API and sandbox runner
+  serve                    Start the Desktop client, control API and sandbox runner
   run [input] [options]    Run an agent task via a running serve (CLI client)
   extract --to <dir>       Unpack the embedded runtime payload without starting it
   version                  Print the release version and bundled runtime versions
@@ -78,8 +78,8 @@ Commands:
 
 serve options:
   --data-dir <path>        Runtime data directory (default: ./.sciencediscovery-data)
-  --host <address>         Web UI / API bind address (default: 127.0.0.1)
-  --port <number>          Web UI / API port (default: 4310)
+  --host <address>         Desktop client / API bind address (default: 127.0.0.1)
+  --port <number>          Desktop client / API port (default: 4310)
   --runner-port <number>   Loopback runner port (default: 4311)
   --env-file <path>        Load KEY=VALUE settings from this file before starting
   --bwrap <path>           bubblewrap executable (default: bwrap from PATH)

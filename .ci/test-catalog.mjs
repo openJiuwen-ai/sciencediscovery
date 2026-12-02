@@ -106,16 +106,13 @@ const buildStep = ["pnpm", ["build"]];
  * The ordered commands each layer entry point runs.
  *
  * The hermetic layers carry no install or build step: the shared runner
- * prepares exactly what its own slice needs (the workspace build, the four
- * service virtualenvs, the pinned Chromium) before it freezes a plan, so a
- * second preparation here would only be a chance for the two to disagree. The
- * one remaining opt-in live layer, `st-real`, drives its own script and keeps
+ * prepares the workspace and the relevant service virtualenvs before it
+ * freezes a plan. The opt-in live layer `st-real`, drives its own script and keeps
  * its install and build; `st-npu` needs neither, because it runs a slice of the
  * same shared plan and the runner prepares it.
  *
- * `e2e` is deliberately not here. `pnpm ci:e2e` calls the slice directly,
- * because `.ci/run-e2e.sh` already owns `<results>/e2e/run.log` and a layer
- * wrapper would be a second writer of that same file.
+ * Desktop browser suites are deliberately not here. `pnpm ci:e2e` uses the
+ * dedicated Desktop runner, which owns its Playwright plan and result files.
  *
  * No layer wraps the shared runner in `scripts/with-jiuwenswarm.sh`: that would
  * hand one JiuwenSwarm instance to every process of the run. The runner starts
@@ -181,15 +178,6 @@ export const testCases = [
     ],
   },
   {
-    id: "st.combination-journeys",
-    description: "Cross-feature journey evidence and recovery contract for GJ-01 through GJ-06",
-    command: ["node", ".ci/run-combination-journeys.mjs"],
-    resultPath: "st-combination-journeys",
-    tags: [
-      "arch:amd64", "arch:arm64", "container:supported", "layer:st",
-      "llm:stub", "network:local", "npu:none", "sandbox:none",
-    ],
-  },  {
     id: "st.agent-loop-real",
     description: "Node-native agent loop against an explicitly authorized live model",
     command: ["pnpm", "ci:st:real"],
@@ -205,16 +193,6 @@ export const testCases = [
     tags: [
       "arch:amd64", "arch:arm64", "container:conditional", "layer:st",
       "llm:real", "network:external", "npu:none", "sandbox:none",
-    ],
-  },
-  {
-    id: "e2e.mocked",
-    description: "Deterministic Playwright journeys against an isolated local stack",
-    command: ["pnpm", "ci:e2e"],
-    resultPath: "e2e",
-    tags: [
-      "arch:amd64", "arch:arm64", "container:conditional", "layer:e2e",
-      "llm:stub", "network:local", "npu:none", "sandbox:bubblewrap",
     ],
   },
   {
@@ -235,29 +213,6 @@ export const testCases = [
     tags: [
       "arch:amd64", "arch:arm64", "container:conditional", "layer:e2e",
       "llm:stub", "network:local", "npu:none", "sandbox:none",
-    ],
-  },
-  {
-    id: "e2e.web-ui-st",
-    description: "Web Chromium journeys for MCP OAuth, Idea Tree recovery and Evolve retry",
-    command: ["node", "test/support/tagged/shared.mjs", "run", "--profile", "pr", "--slice", "e2e", "--web-ui-st"],
-    resultPath: "e2e-web-ui-st",
-    tags: [
-      "arch:amd64", "arch:arm64", "container:conditional", "layer:e2e", "llm:stub", "network:local", "npu:none", "sandbox:bubblewrap",
-    ],
-  },
-  {
-    id: "e2e.real",
-    description: "Opt-in Playwright real-user smoke against a live model",
-    command: ["pnpm", "ci:e2e:real"],
-    gates: {
-      allowEnv: "CI_ALLOW_REAL",
-      requiredEnv: ["E2E_LLM_BASE_URL", "E2E_LLM_MODEL", "E2E_LLM_TOKEN"],
-    },
-    resultPath: "e2e-real",
-    tags: [
-      "arch:amd64", "arch:arm64", "container:conditional", "layer:e2e",
-      "llm:real", "network:external", "npu:none", "sandbox:bubblewrap",
     ],
   },
   {

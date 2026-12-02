@@ -104,5 +104,5 @@ cleanup controls.
   clearing/restoring inheritance, unknown/unavailable-machine validation, and reload.
 - `services/api/src/remote-runner.test.ts`: when the Project default is empty, main-Agent
   and Subagent workspace operations remain authorized by the Session selection.
-- `test/journey-ssh-remote-runner.spec.ts`: independent Session selection, bottom save,
+- `apps/desktop/e2e/remote-hosts.spec.ts`: independent Session selection, bottom save,
   and global per-Runner management of environments and workspaces.

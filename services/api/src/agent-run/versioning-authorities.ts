@@ -58,7 +58,7 @@ export function versioningAuthorities(store: SessionStore, scope: AgentAuthority
       shellExecutions: store.shellExecutions.snapshot(sessionId, agentId),
       reviews: await store.listReviews(sessionId),
       // The main Agent acts on this snapshot, so it needs the same stale marker as the
-      // Web UI: a review that a newer version superseded must not read as current.
+      // Desktop client: a review that a newer version superseded must not read as current.
       artifactReviews: annotateReviewStaleness(store, sessionId, await store.listArtifactReviews(sessionId)),
       executions,
     };

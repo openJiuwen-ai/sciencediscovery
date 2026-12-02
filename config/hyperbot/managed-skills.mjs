@@ -1,6 +1,7 @@
 // Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
 // Licensed under the Apache License, Version 2.0.
 
+import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -52,48 +53,59 @@ function readPackageResourcesSync(skillDir, directory, files, state) {
   }
 }
 
-/** Stage one managed package revision into a Hyperbot SkillDocument, reusing
- *  the same size/resource planning and header validation the bundled skills
- *  go through. */
-function stageManagedSkill(name, skillDir, cacheDir, revision, grants, readLimits) {
+function readManagedPackage(skillDir) {
   const files = new Map([["SKILL.md", readFileSync(join(skillDir, "SKILL.md"))]]);
   const state = { entries: 0 };
   for (const root of RESOURCE_ROOTS) readPackageResourcesSync(skillDir, root, files, state);
+  return files;
+}
+
+/** Stage one managed package revision using the same planning and header
+ *  validation as bundled skills. */
+function stageManagedSkill(name, files, skillDir, cacheDir, revision, grants, readLimits) {
   const plan = planNativeSkill(name, files, readLimits);
-  const resolvedCacheDir = realpathSync(cacheDir);
   const staged = new Map();
   for (const { path, content } of plan.staged) {
-    const file = join(resolvedCacheDir, "managed", name, String(revision), path);
+    const file = join(cacheDir, "managed", name, String(revision), path);
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
     writeFileSync(file, content, { mode: 0o600 });
     staged.set(path, file);
   }
-  const resolvedSkillDir = realpathSync(skillDir);
   return {
     name,
-    file: pathToFileURL(plan.split ? staged.get("SKILL.md") : join(resolvedSkillDir, "SKILL.md")),
+    file: pathToFileURL(plan.split ? staged.get("SKILL.md") : join(skillDir, "SKILL.md")),
     grants: grants.map((grant) => ({ ...grant })),
     ...(readLimits ? { readLimits: { ...readLimits } } : {}),
     resources: plan.attached.map(({ path, source }) => ({
       path,
-      file: pathToFileURL(staged.get(path) ?? join(resolvedSkillDir, source)),
+      file: pathToFileURL(staged.get(path) ?? join(skillDir, source)),
     })),
   };
 }
 
-/**
- * Identity of a package directory on disk. A revision number alone is not
- * enough: deleting a skill removes its directory and a later package with the
- * same id starts at revision 1 again, so the cache also has to notice the
- * package was replaced even when the revision number matches.
- */
-function packageSignature(packageRoot) {
-  const skill = statSync(join(packageRoot, "SKILL.md"));
-  const directory = statSync(packageRoot);
-  return [
-    directory.ino, directory.birthtimeMs, directory.mtimeMs,
-    skill.ino, skill.birthtimeMs, skill.size, skill.mtimeMs, skill.ctimeMs,
-  ].join(":");
+/** The catalog publishes the immutable package and its hash in one rename. */
+function publishedPackageHash(revisionDir) {
+  try {
+    const metadata = JSON.parse(readFileSync(join(revisionDir, "revision.json"), "utf8"));
+    const hash = metadata?.hash;
+    return typeof hash === "string" && /^[0-9a-f]{64}$/.test(hash) ? hash : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Older revisions may have no published hash. Include nested resource changes
+ * in their identity even when the package directory's metadata stays the same. */
+function packageSignature(skillDir, files) {
+  const hash = createHash("sha256").update(`${skillDir}\0`);
+  for (const path of [...files.keys()].sort()) {
+    const content = files.get(path);
+    // Include the byte length to delimit binary data and distinguish a file
+    // skipped by the size limit from an empty file.
+    hash.update(`${path}\0${content?.byteLength ?? -1}\0`);
+    if (content) hash.update(content);
+  }
+  return hash.digest("hex");
 }
 
 /**
@@ -131,16 +143,31 @@ export function managedSkillSource({ grants, cacheDir, managedSkillsRoot, readLi
       const revision = Number(entry?.currentRevision);
       if (!Number.isInteger(revision) || revision < 1) continue;
       active.add(id);
-      const packageRoot = join(managedSkillsRoot, id, "revisions", String(revision), "package");
+      const revisionDir = join(managedSkillsRoot, id, "revisions", String(revision));
+      let skillDir;
+      let files;
       let signature;
       try {
-        signature = packageSignature(packageRoot);
+        skillDir = realpathSync(join(revisionDir, "package"));
+        const hash = publishedPackageHash(revisionDir);
+        if (hash === undefined) {
+          files = readManagedPackage(skillDir);
+          signature = packageSignature(skillDir, files);
+        } else {
+          signature = `published:${skillDir}\0${hash}`;
+        }
       } catch {
         cache.delete(id);
         continue;
       }
       let cached = cache.get(id);
       if (!cached || cached.revision !== revision || cached.signature !== signature) {
+        try {
+          files ??= readManagedPackage(skillDir);
+        } catch {
+          cache.delete(id);
+          continue;
+        }
         const previous = cached;
         try {
           const resolvedCacheDir = realpathSync(cacheDir);
@@ -153,7 +180,7 @@ export function managedSkillSource({ grants, cacheDir, managedSkillsRoot, readLi
           cached = {
             revision,
             signature,
-            document: stageManagedSkill(id, packageRoot, cacheDir, revision, grants, readLimits),
+            document: stageManagedSkill(id, files, skillDir, resolvedCacheDir, revision, grants, readLimits),
           };
         } catch {
           cached = { revision, signature };

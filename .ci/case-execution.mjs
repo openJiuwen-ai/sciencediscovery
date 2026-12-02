@@ -80,7 +80,7 @@ function metricDocuments(root) {
   visit(root);
   return docs;
 }
-const outcomeStatus = { PASS: 'passed', FAIL: 'failed', SKIPPED: 'skipped', PROVIDER_FAULT: 'provider_fault' };
+const outcomeStatus = { PASS: 'passed', FAIL: 'failed', SKIPPED: 'skipped', PROVIDER_FAULT: 'provider_fault', INTERRUPTED: 'interrupted' };
 const status = value => typeof value === 'string' && /^[a-z][a-z0-9_-]{0,39}$/.test(value) ? value : undefined;
 const realLevels = { merge: 'L3', daily: 'L4', release: 'L5' };
 

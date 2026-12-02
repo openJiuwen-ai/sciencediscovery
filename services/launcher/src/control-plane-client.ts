@@ -14,10 +14,10 @@
 
 /**
  * Control-plane HTTP client for `ScienceDiscovery run`. A thin wrapper over the
- * Web frontend's existing REST routes + Bearer auth, so the CLI and the browser
+ * Desktop client's existing REST routes + Bearer auth, so the CLI and the browser
  * share one backend contract (zero backend customization).
  *
- * Duplicated from `apps/web/src/api/` on purpose: the launcher is built as a
+ * Duplicated from the desktop API client on purpose: the launcher is built as a
  * Single Executable Application whose esbuild bundle cannot pull workspace
  * packages without breaking packaging, so this client stays self-contained.
  *
@@ -172,7 +172,7 @@ export class ControlPlaneClient {
     return this.request(`/api/sessions/${encodeURIComponent(sessionId)}/runs/${encodeURIComponent(runId)}`, { signal });
   }
 
-  /** GET /api/sessions/:id/usage — the same route the Web UI uses for usage. */
+  /** GET /api/sessions/:id/usage — the same route the Desktop client uses for usage. */
   getSessionUsage(sessionId: string): Promise<unknown> {
     return this.request(`/api/sessions/${encodeURIComponent(sessionId)}/usage`);
   }
@@ -195,7 +195,7 @@ export class ControlPlaneClient {
   }
 
   /**
-   * Subscribe to the SSE event stream for a run. Mirrors the Web frontend's
+   * Subscribe to the SSE event stream for a run. Mirrors the Desktop client's
    * `subscribeRunEvents`: fetch with `accept: text/event-stream`, split frames
    * on `\n\n`, parse `id:` / `data:` lines, JSON.parse each payload.
    */

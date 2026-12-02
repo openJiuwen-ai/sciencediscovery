@@ -185,8 +185,13 @@ async function startDesign(page: Page, options: { unisolated?: boolean } = {}): 
 }
 
 async function openEvolve(page: Page): Promise<void> {
-  await page.getByRole("button", { name: "会话设置" }).click();
-  await page.getByRole("button", { name: "程序演进实验" }).click();
+  // Boot replaces the welcome composer when the saved conversation opens.
+  await expect(page.locator("main .message.assistant")).toContainText("晶格常数是 5.43 Å。");
+  const composer = page.locator("main .composer:not(.is-landing)");
+  const settings = composer.getByRole("button", { name: "会话设置", exact: true });
+  await settings.click();
+  await expect(settings).toHaveAttribute("aria-expanded", "true");
+  await composer.getByRole("button", { name: "程序演进实验", exact: true }).click();
 }
 
 test("a search stays reachable after its turn and opens in the task tab", { tag: "@ui-st" }, async ({ page }) => {

@@ -646,7 +646,7 @@ export interface FirstRunLeftovers {
 }
 
 /**
- * Set to `1` only by `.ci/run-e2e.sh`, for the throwaway stack it starts itself
+ * Set to `1` only by the isolated Desktop runner, for the throwaway stack it starts itself
  * on a run-scoped data directory. Nothing else grants it.
  */
 export const STACK_RESET_VARIABLE = "E2E_ALLOW_STACK_RESET";

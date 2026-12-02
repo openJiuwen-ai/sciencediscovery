@@ -269,7 +269,7 @@ describe("gateway environment provisioning", () => {
         apiEntry: "app/services/api/dist/server.js",
             root: "app",
         runnerEntry: "app/services/runner/dist/server.js",
-        webDir: "app/apps/web/dist",
+        webDir: "app/apps/desktop/dist",
       },
       architecture: "x86_64",
       bootstrap,

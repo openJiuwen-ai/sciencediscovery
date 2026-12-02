@@ -70,7 +70,7 @@ async function withOutput(body) {
 
 test("a report is attributed to the directory it measures", () => {
   assert.equal(groupOf("packages/cas/src/store.ts"), "packages/cas");
-  assert.equal(groupOf("apps/web/src/App.tsx"), "apps/web");
+  assert.equal(groupOf("apps/desktop/src/App.tsx"), "apps/desktop");
   assert.equal(groupOf("services/paper/paper_worker.py"), "services/paper");
   assert.equal(groupOf("skills/literature-searcher/scripts/search.py"), "skills");
   assert.equal(groupOf("test/api/agent_loop_smoke.ts"), undefined);

@@ -40,7 +40,7 @@ Open the imported Skill and inspect its name, instructions, and supporting files
 
 Some external automation hosts or file-picker wrappers, such as the Scenario 2 Case A setup reported in [issue #339](https://github.com/openJiuwen-ai/sciencediscovery/issues/339), may reject a directory path even when the browser exposes `webkitdirectory`. This remaining limitation belongs to the host or driver. In that environment, prefer ZIP/Git to preserve the complete package, or use Folder in a real browser with native directory selection.
 
-The repository's Playwright journey **J11** ([`test/journey-skill-folder-import.spec.ts`](../../../test/journey-skill-folder-import.spec.ts)) successfully passes a directory to `setInputFiles` and verifies that the imported Skill retains its supporting file. J11 is not blocked by the external host limitation; it does not reproduce that external picker setup.
+The repository's Playwright journey **J11** ([`apps/desktop/e2e/settings.spec.ts`](../../../apps/desktop/e2e/settings.spec.ts)) successfully passes a directory to `setInputFiles` and verifies that the imported Skill retains its supporting file. J11 is not blocked by the external host limitation; it does not reproduce that external picker setup.
 
 ## 3. Check runtime availability
 

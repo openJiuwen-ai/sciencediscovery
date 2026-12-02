@@ -144,7 +144,7 @@ async function startProduct() {
     SCIENCE_AGENT_RUNNER_URL: fixtureOrigin,
     SCIENCE_AGENT_PROVIDER_URL: fixtureOrigin,
     SCIENCE_AGENT_MCP_URL: fixtureOrigin,
-    SCIENCE_AGENT_WEB_DIR: resolve(root, "apps/web/dist"),
+    SCIENCE_AGENT_WEB_DIR: resolve(root, "apps/desktop/dist"),
   };
   for (const key of ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy"]) env[key] = "";
   product = spawn(process.execPath, ["services/api/dist/server.js"], { cwd: root, env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });

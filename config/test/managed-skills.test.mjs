@@ -2,7 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -235,18 +235,45 @@ test("recreating a deleted package at the same revision is picked up on the next
   await rm(join(managedRoot, "reborn"), { recursive: true, force: true });
   await writeCatalog(managedRoot, {});
   assert.deepEqual(source({}), []);
-  await writePackage(managedRoot, "reborn", 1, "---\nname: reborn\ndescription: Reborn\n---\n\nFresh.\n");
+  const markdown = "---\nname: reborn\ndescription: Reborn\n---\n\nFresh.\n";
+  const packageRoot = await writePackage(managedRoot, "reborn", 1, markdown);
+  const references = join(packageRoot, "references");
+  await mkdir(references);
   await writeCatalog(managedRoot, { reborn: { currentRevision: 1 } });
-  assert.deepEqual(source({}).map(({ name }) => name), ["reborn"]);
+  const documents = source({});
+  assert.deepEqual(documents.map(({ name }) => name), ["reborn"]);
+  assert.deepEqual(documents[0].resources, []);
+  assert.equal(source({})[0], documents[0]);
 
-  // The same revision recreated with a different resource list is re-staged
-  // instead of serving the cached document.
-  await writePackage(managedRoot, "reborn", 1, "---\nname: reborn\ndescription: Reborn\n---\n\nFresh.\n",
-    { "references/extra.md": "extra\n" });
+  // Only touch the resource inside the existing directory. The revision,
+  // package directory and SKILL.md stay the same.
+  const resource = join(references, "extra.md");
+  await writeFile(resource, "extra\n");
   assert.deepEqual(source({})[0].resources.map(({ path }) => path), ["references/extra.md"]);
-  await rm(join(managedRoot, "reborn"), { recursive: true, force: true });
-  await writePackage(managedRoot, "reborn", 1, "---\nname: reborn\ndescription: Reborn\n---\n\nFresh.\n");
+
+  // Same path and byte length, but the NUL byte makes the resource ineligible.
+  await writeFile(resource, "extra\0");
   assert.deepEqual(source({})[0].resources, []);
+  await writeFile(resource, "extra\n");
+  assert.deepEqual(source({})[0].resources.map(({ path }) => path), ["references/extra.md"]);
+
+  await rm(resource);
+  assert.deepEqual(source({})[0].resources, []);
+
+  // Published packages carry their content hash alongside the immutable
+  // revision. Replacing a revision can keep its number and path but change
+  // the published hash, so a lookup must pick up the replacement.
+  const revisionDir = dirname(packageRoot);
+  await writeFile(join(revisionDir, "revision.json"), JSON.stringify({ hash: "a".repeat(64), revision: 1 }));
+  const [published] = source({});
+  assert.equal(source({})[0], published);
+
+  const stagingRoot = join(root, "replacement");
+  const replacement = await writePackage(stagingRoot, "reborn", 1, markdown, { "references/extra.md": "extra\n" });
+  await writeFile(join(dirname(replacement), "revision.json"), JSON.stringify({ hash: "b".repeat(64), revision: 1 }));
+  await rename(revisionDir, join(root, "old-revision"));
+  await rename(dirname(replacement), revisionDir);
+  assert.deepEqual(source({})[0].resources.map(({ path }) => path), ["references/extra.md"]);
 });
 
 test("a managed package with more files than the catalog accepts is skipped", async (t) => {

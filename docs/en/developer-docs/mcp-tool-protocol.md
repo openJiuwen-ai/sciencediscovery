@@ -60,15 +60,14 @@ Custom access reuses the Registry, Catalog, Broker, and Node MCP client. It does
 
 | Component | Responsibility |
 |---|---|
-| `McpServerSettings.tsx` / `McpAuthorization.tsx` | Configuration, import, enablement, connection state, and authorization interaction |
-| `McpInspector.tsx` | Manual tool calls in a selected Session, with raw and normalized results |
+| `views/settings/system/McpServers.tsx` / `views/settings/McpServerDetails.tsx` | Configuration, import, enablement, connection state, and authorization interaction |
 | `http/custom-mcp.ts` | Management, test, Inspector, and OAuth HTTP entry points |
 | `mcp/custom-servers.ts` | Validation, encrypted persistence, serialized mutations, and dynamic Source registration |
 | `mcp/custom-adapter.ts` | Tool identity, input schemas, generic result adaptation, and governance policies |
 | `mcp/oauth.ts` | OAuth discovery, authorization, credential storage, refresh, and invalidation |
 | `mcp/node-client.ts` | STDIO / HTTP / SSE connections, discovery, and protocol calls |
 
-Frontend files are under `apps/web/src/`; HTTP and MCP backend files are under `services/api/src/`. Shared configuration and result types live in `packages/schema/src/custom-mcp.ts`.
+Frontend files are under `apps/desktop/src/`; HTTP and MCP backend files are under `services/api/src/`. Shared configuration and result types live in `packages/schema/src/custom-mcp.ts`.
 
 ```text
 Save -> CustomMcpServers -> encrypted file + Registry -> Catalog discovery
@@ -258,7 +257,7 @@ Custom access additionally requires coverage of:
 - OAuth callback replay, expiry, cancellation, refresh, and configuration changes.
 - Both env and header secret editing: unchanged preservation, blocked rename, successful re-entry, restoring the original name, and explicit clearing.
 
-Existing custom MCP test entry points are `services/api/src/mcp/custom-servers.test.ts`, `oauth.test.ts`, `node-client.test.ts`, `apps/web/tests/McpSecretFields.test.tsx`, and `test/journey-custom-mcp.spec.ts`, `journey-mcp-oauth.spec.ts`, `journey-mcp-secret-edit.spec.ts`.
+Existing custom MCP test entry points are `services/api/src/mcp/custom-servers.test.ts`, `oauth.test.ts`, `node-client.test.ts`, `apps/desktop/tests/mcp-discovery-refresh.test.tsx`, and the Desktop E2E specs `mcp-controls.spec.ts`, `mcp-catalog.spec.ts`, `mcp-import.spec.ts`, `system-mcp-secrets.spec.ts`, and `system-mcp-oauth.spec.ts`.
 
 Local fixtures validate protocol and product behavior, not interoperability with every real third-party service. Real-provider smoke tests remain outside default offline unit tests.
 
@@ -274,8 +273,8 @@ Complete resources/prompts browsing, per-tool enablement settings, and custom co
 
 ## 14. UI
 
-The built-in scientific UI provides basic candidates, job state, cancel/retry, and invocation count. Scientific query/download is Agent-driven and legacy Connector search/import is removed. Settings additionally provide custom server management, tool details, and Inspector, but not a complete Source/Invocation/ExtractionJob management UI. Permission cards expose Allow once, Allow same type, and Deny; Sessions expose Always allow.
+The built-in scientific UI provides basic candidates, job state, cancel/retry, and invocation count. Scientific query/download is Agent-driven and legacy Connector search/import is removed. Settings additionally provide custom server management and tool details. Permission cards expose Allow once, Allow same type, and Deny; Sessions expose Always allow.
 
-Custom server details start collapsed and expose schemas, connection details, authorization status, and access to Inspector when expanded. Enablement applies to the entire server; timeout is always required. See section 5.3 for secret preservation and re-entry rules.
+Custom server details start collapsed and expose schemas, connection details, and authorization status when expanded. Enablement applies to the entire server; timeout is always required. See section 5.3 for secret preservation and re-entry rules.
 
-Inspector displays success/failure, duration, raw and normalized results, and a copyable invocation ID for each call. See section 5.4 for invocation and cancellation semantics.
+The Inspector API returns success/failure, duration, raw and normalized results, and an invocation ID for each call. See section 5.4 for invocation and cancellation semantics.

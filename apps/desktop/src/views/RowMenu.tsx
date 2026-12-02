@@ -92,7 +92,7 @@ export interface MenuState {
  * `document` runs *before* the item's own `onClick` can be delivered, and
  * `stopPropagation` on the item cannot stop a listener that already ran. The
  * menu would unmount on the way down and every entry would be dead — delete
- * included. So the test is containment, exactly as `apps/web`'s menus do it.
+ * included. So the test is containment, with the same containment rule used by this menu.
  *
  * A submenu panel is a descendant of the menu, so a press inside it is kept
  * alive by the same rule.

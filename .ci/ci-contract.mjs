@@ -34,7 +34,7 @@ export const defaultRepositoryRoot = resolve(dirname(fileURLToPath(import.meta.u
 
 const layerEntryPoints = {
   "ci:l1": "node test/support/tagged/shared.mjs run --profile l1 --slice l1",
-  "ci:e2e": "node test/support/tagged/shared.mjs run --slice e2e",
+  "ci:e2e": "node .ci/run-desktop-e2e.mjs mocked",
   "ci:st": "node .ci/run-layer.mjs st",
   "ci:ut": "node .ci/run-layer.mjs ut",
 };
@@ -206,8 +206,8 @@ export async function utContractProblems(catalog = defaultCatalog, repositoryRoo
   }
 
   // The entry points every pipeline calls run that same selector, so a local
-  // run and CI cannot end up on different sets. E2E skips the layer wrapper:
-  // run-e2e.sh already owns that layer's run.log.
+  // run and CI cannot end up on different sets. Desktop browser suites use
+  // their own runner and result format.
   const scripts = await repositoryScripts(repositoryRoot);
   for (const [name, command] of Object.entries(layerEntryPoints)) {
     if (!(name in scripts)) problems.push(`script ${name} is missing`);

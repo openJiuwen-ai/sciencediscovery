@@ -291,7 +291,7 @@ test("a refused credential keeps its own reason instead of reading as an unreach
 test("GET and search reads keep a refused credential distinct from an outage", async () => {
   // The subgraph, web-page hash and search-graph reads share the same defensive
   // "never throw" contract, so they must share the reason split too; otherwise
-  // a token mismatch still reaches the web UI as an unreachable graph.
+  // a token mismatch still reaches the Desktop client as an unreachable graph.
   let status = 401;
   const server = await startFakeMemoryGraph(() => ({ status, json: { detail: "invalid internal token" } }));
   try {

@@ -23,9 +23,9 @@
  * "structure-only is green" is a claim about *why* green is allowed, and a
  * combined fixture could pass while that reason changed.
  *
- * The outcome-matrix case is the desktop reading of the web journey
- * `journey-reviewer-result-matrix.spec.ts`: same eight checkpoints, same
- * distinctions. What is not ported is the half of the web journeys that
+ * The outcome-matrix case is the desktop reading of the former browser journey
+ * `apps/desktop/e2e/reviewer.spec.ts`: same eight checkpoints, same
+ * distinctions. What is not ported is the service-only half of the former browser journeys that
  * asserts the service — a coordinator scheduling an audit, feedback being
  * consumed, records staying byte-identical across a skip. Those run against
  * the real stack and cannot be reached from this file's page-level mock.
