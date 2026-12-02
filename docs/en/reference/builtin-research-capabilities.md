@@ -30,6 +30,7 @@ Bundled integration does not guarantee service availability, unrestricted downlo
 | Autonomous research and artifact improvement | `idea-tree-team`, `evolve-design` | Prepare Idea Tree inputs and design/launch artifact evolution |
 | Structures and antibody workflows | `structure-pocket-inspection`, `antibody-design` | Inspect structures and organize antibody-design workflows |
 | Mathematics | `derivation-planning`, `stevin-mathematics` | Answer as a derivation in labelled steps, and conduct a Stevin page whose statements a person signs and Stevin's Lean kernel checks |
+| Review, citation and testing of theoretical claims | `adversarial-review`, `verbatim-citation`, `claim-testing` | Attack a claim or derivation before agreeing, cite only with the passage quoted word for word and read a second time, and test a statement by a program whose counterexample a second program confirms |
 | Reusable methods | `skill-creator` | Draft reviewable Skill packages |
 
 A Skill being installed or available does not mean the model used it in a particular run. Inspect execution records and outputs.

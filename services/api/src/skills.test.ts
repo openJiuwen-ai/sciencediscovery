@@ -84,10 +84,10 @@ test("every bundled package in this checkout still validates", async () => {
   }
 });
 
-test("the two mathematics Skills validate as bundled packages and load read-only", async () => {
+test("the Skills written from Stevin's method validate as bundled packages and load read-only", async () => {
   const dataDir = await temporaryDataDir();
   try {
-    for (const id of ["derivation-planning", "stevin-mathematics"]) {
+    for (const id of ["adversarial-review", "claim-testing", "derivation-planning", "stevin-mathematics", "verbatim-citation"]) {
       assert.ok((BUNDLED_SKILL_IDS as readonly string[]).includes(id), `${id} is bundled`);
       const bytes = await readFile(resolve(repositoryRoot, "skills", id, "SKILL.md"));
       assert.ok(bytes.length <= SKILL_LIMITS.skillMarkdownBytes);
@@ -99,7 +99,7 @@ test("the two mathematics Skills validate as bundled packages and load read-only
     }
     const catalog = new SkillCatalog(dataDir, repositoryRoot);
     await catalog.load();
-    for (const id of ["derivation-planning", "stevin-mathematics"]) {
+    for (const id of ["adversarial-review", "claim-testing", "derivation-planning", "stevin-mathematics", "verbatim-citation"]) {
       const skill = catalog.get(id);
       assert.equal(skill?.readOnly, true);
       assert.equal(skill?.version, "1.0.0");

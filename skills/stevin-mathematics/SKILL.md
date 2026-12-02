@@ -7,7 +7,7 @@ description: Conduct a page of the user's Stevin workspace through the Stevin co
 
 ## Overview
 
-Stevin is the user's own mathematics workspace. A page holds rows (definitions, assumptions, claims, questions, notes).
+[Stevin](https://github.com/ThinkFlowLab/stevin) is the user's own mathematics workspace. A page holds rows (definitions, assumptions, claims, questions, notes).
 Each claim gets a Lean 4 statement over Mathlib, which **the person reads back and signs**; Stevin's agents then search
 for a proof, and a Lean kernel checks it. This skill is the conduct of such a page from ScienceDiscovery: what to write,
 in which order, what to wait for, and what may be said about the result.

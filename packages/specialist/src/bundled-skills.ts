@@ -3,8 +3,10 @@
 
 /** Domain skills bundled with the first-party Specialist catalog. */
 export const BUNDLED_SKILL_IDS = [
+  "adversarial-review",
   "antibody-design",
   "assessment-screening",
+  "claim-testing",
   "code-engineer",
   "computation-reviewer",
   "citation-reviewer",
@@ -22,6 +24,7 @@ export const BUNDLED_SKILL_IDS = [
   "skill-creator",
   "stevin-mathematics",
   "structure-pocket-inspection",
+  "verbatim-citation",
 ] as const;
 
 /** Legacy role packages remain loadable only after explicit enablement. */
@@ -39,8 +42,10 @@ export const SKILL_LIMITS = {
 } as const;
 
 export const BUILT_IN_VERSIONS: Record<(typeof BUNDLED_SKILL_IDS)[number], string> = {
+  "adversarial-review": "1.0.0",
   "antibody-design": "1.0.0",
   "assessment-screening": "1.0.0",
+  "claim-testing": "1.0.0",
   "code-engineer": "1.0.0",
   "computation-reviewer": "1.0.0",
   "citation-reviewer": "1.0.0",
@@ -58,4 +63,5 @@ export const BUILT_IN_VERSIONS: Record<(typeof BUNDLED_SKILL_IDS)[number], strin
   "skill-creator": "1.3.0",
   "stevin-mathematics": "1.0.0",
   "structure-pocket-inspection": "1.0.0",
+  "verbatim-citation": "1.0.0",
 };

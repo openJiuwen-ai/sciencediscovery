@@ -30,6 +30,7 @@
 | 自主研究与产物改进 | `idea-tree-team`、`evolve-design` | 准备 Idea Tree 输入、设计和发起产物演进 |
 | 结构与抗体工作流 | `structure-pocket-inspection`、`antibody-design` | 检查结构并组织抗体设计流程 |
 | 数学 | `derivation-planning`、`stevin-mathematics` | 以带标注的分步推导作答，并在 Stevin 页面上推进由人签署陈述、由 Stevin 的 Lean 内核检查的工作 |
+| 理论论断的评审、引用与检验 | `adversarial-review`、`verbatim-citation`、`claim-testing` | 先尝试驳倒论断或推导再表示同意；只在逐字引用原文并经第二次阅读确认后才作引用；用程序检验陈述，反例须由第二个程序确认 |
 | 方法沉淀 | `skill-creator` | 起草可审核的 Skill 包 |
 
 Skill 是否安装或可用，不等于模型本次一定读取或执行。应以执行记录和最终产物为准。

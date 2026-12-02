@@ -177,4 +177,4 @@ Mathematics in LaTeX between dollars.
 
 ## Origin
 
-Written from the method of the Genius in Stevin, a Lean-checked mathematics workspace (its prompts `GENIUS`, `GENIUS_QUICK`, `GENIUS_IDEAS` and `GENIUS_REVISE`, and the Critic's `VERIFIER_PLAN`). Stevin enforces parts of this method in code; here it is asked for in prose.
+Written from the method of the Genius in [Stevin](https://github.com/ThinkFlowLab/stevin), a Lean-checked mathematics workspace (its prompts `GENIUS`, `GENIUS_QUICK`, `GENIUS_IDEAS` and `GENIUS_REVISE`, and the Critic's `VERIFIER_PLAN`). Stevin enforces parts of this method in code; here it is asked for in prose.
