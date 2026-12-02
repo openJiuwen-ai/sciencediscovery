@@ -2832,8 +2832,11 @@ export const EN: Text = {
     modelSignInRequired: "Sign in with HUAWEI ID to use the credits model",
     modelRequired: "No model is available yet. Configure one in Settings.",
     rename: "Rename failed",
+    /** The Session twin of the sentence below: messages, run records,
+     *  workspace files and tool outputs go; the Project's artifact and version
+     *  records do not, because `deleteSession` never filters them. */
     deleteWarning: (title: string) =>
-      `Deleting "${title}" is permanent: its workspace files and artifact version records go with it.`,
+      `Deleting "${title}" is permanent: its messages, run records, workspace files and tool outputs go with it.`,
     typeToConfirm: (name: string) => `Type the project name "${name}" to confirm`,
     archivedBanner: "This session is archived and read-only. Restore it to send messages and run again.",
     archivedComposer: "An archived session cannot send messages. Restore it to continue.",

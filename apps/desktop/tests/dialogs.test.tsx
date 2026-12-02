@@ -214,6 +214,50 @@ describe("the typed-name gate in front of a Project", () => {
     }
   });
 
+  it("accepts from the keyboard once the name matches", async (t) => {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
+    Object.defineProperty(globalThis, "document", { configurable: true, writable: true, value: new EventTarget() });
+    t.after(() => {
+      if (previous) Object.defineProperty(globalThis, "document", previous);
+      else Reflect.deleteProperty(globalThis, "document");
+    });
+    let accepted = 0;
+    let dismissed = 0;
+    const request: ConfirmRequest = {
+      ...guarded,
+      onAccept: () => {
+        accepted += 1;
+      },
+    };
+    let view: any;
+    await act(async () => {
+      view = create(<ConfirmDialog onDismiss={() => { dismissed += 1; }} request={request} />);
+    });
+    try {
+      const field = () => view.root.find((node: any) => node.type === "input" && node.props.className === "field-input");
+      // The field takes the focus: the reader's hands are already on the
+      // keyboard, so typing the name starts without reaching for the pointer.
+      assert.equal(field().props.autoFocus, true, "the name field takes the focus");
+
+      // Enter before the name matches does nothing. The dialog exists to make
+      // the reader state what they are destroying, so a stray key must not
+      // confirm it.
+      await act(async () => { field().props.onKeyDown({ key: "Enter" }); });
+      assert.equal(accepted, 0, "an empty field does not confirm on Enter");
+
+      await act(async () => { field().props.onChange({ target: { value: "膜分离项目" } }); });
+      // An IME's candidate-confirming Enter belongs to the IME, not to us.
+      await act(async () => { field().props.onKeyDown({ isComposing: true, key: "Enter" }); });
+      assert.equal(accepted, 0, "an IME Enter is not this dialog's");
+
+      await act(async () => { field().props.onKeyDown({ key: "Enter" }); });
+      assert.equal(accepted, 1, "the exact name plus Enter accepts");
+      assert.equal(dismissed, 1, "and it dismisses the dialog the way the button does");
+    } finally {
+      await act(async () => { view.unmount(); });
+    }
+  });
+
   it("draws no field when the caller requires no name", () => {
     const markup = renderToStaticMarkup(
       <ConfirmDialog onDismiss={noop} request={{ ...guarded, requireTypedName: undefined }} />,
