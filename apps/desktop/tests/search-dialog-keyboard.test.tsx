@@ -12,6 +12,7 @@ import type { WorkspaceActions } from "../src/app/use-workspace.js";
 import { SearchDialog } from "../src/views/SearchDialog.js";
 import { Sidebar } from "../src/views/Sidebar.js";
 import { enterDialog, hasOpenDialog, leaveDialog } from "../src/views/dialog-escape.js";
+import { hasOpenSurface } from "../src/views/SearchDialog.js";
 
 /**
  * `apps/desktop` has no DOM (tests/TEST-PLAN.md), so the browser objects these
@@ -29,9 +30,17 @@ class FakeNode {
   inert = false;
   parentElement: FakeNode | null = null;
   readonly name: string;
+  readonly className: string;
 
-  constructor(name: string) {
+  constructor(name: string, className = "") {
     this.name = name;
+    this.className = className;
+  }
+
+  /** `.a, .b` against this node's own class list, as the browser would. */
+  matches(selector: string): boolean {
+    const classes = this.className.split(/\s+/u).filter(Boolean).map((cls) => `.${cls}`);
+    return selector.split(",").map((part) => part.trim()).some((part) => classes.includes(part));
   }
 
   append(child: FakeNode): FakeNode {
@@ -68,6 +77,7 @@ class FakeNode {
 
 let activeElement: FakeNode | null = null;
 const windowKeys: Array<(event: unknown) => void> = [];
+let openSurface: FakeNode | null = null;
 const documentStub = {
   get activeElement(): FakeNode | null {
     return activeElement;
@@ -78,6 +88,10 @@ const documentStub = {
   removeEventListener(type: string, listener: (event: unknown) => void) {
     const at = windowKeys.indexOf(listener);
     if (type === "keydown" && at >= 0) windowKeys.splice(at, 1);
+  },
+  /** What `hasOpenSurface` asks: is a dialog layer drawn anywhere? */
+  querySelector(selector: string): FakeNode | null {
+    return openSurface !== null && openSurface.matches(selector) ? openSurface : null;
   },
 };
 Object.defineProperty(globalThis, "document", { configurable: true, value: documentStub });
@@ -95,6 +109,7 @@ interface Stage {
   root: FakeNode;
   siblingA: FakeNode;
   siblingB: FakeNode;
+  modal: FakeNode;
   view: ReactTestRenderer;
 }
 
@@ -115,12 +130,15 @@ async function mount(over: {
   const overlay = new FakeNode("overlay");
   const siblingA = new FakeNode("behind-a");
   const siblingB = new FakeNode("behind-b");
+  // A dialog layer drawn beside the search overlay: the settings page.
+  const modal = new FakeNode("settings", "config-backdrop");
   const root = new FakeNode("root");
   panel.controls = [field, close, kindAll, kindProject];
   overlay.append(panel);
   root.append(overlay);
   root.append(siblingA);
   root.append(siblingB);
+  root.append(modal);
 
   activeElement = opener;
   let view!: ReactTestRenderer;
@@ -145,7 +163,7 @@ async function mount(over: {
       },
     );
   });
-  return { close, field, kindAll, kindProject, opener, overlay, panel, root, siblingA, siblingB, view };
+  return { close, field, kindAll, kindProject, modal, opener, overlay, panel, root, siblingA, siblingB, view };
 }
 
 /** Press Tab on the panel, as the browser would deliver it. */
@@ -171,11 +189,14 @@ test("opening the search puts the caret in the field and takes the page behind o
     assert.equal(activeElement, stage.field, "the field holds the focus on open");
     assert.ok(stage.field.focusCount >= 1, "the field was focused, not merely active");
 
-    // Everything outside the dialog's own ancestor chain cannot take the focus.
+    // Everything outside the dialog's own ancestor chain cannot take the focus...
     assert.equal(stage.siblingA.inert, true, "the first page sibling is inert");
     assert.equal(stage.siblingB.inert, true, "the second page sibling is inert");
     assert.equal(stage.overlay.inert, false, "the dialog's own ancestor is not");
     assert.equal(stage.panel.inert, false, "and neither is the panel");
+    // ...except a layer that is itself a dialog: making the settings page inert
+    // because a search opened over it would leave a visible surface unusable.
+    assert.equal(stage.modal.inert, false, "another dialog layer is left alone");
   } finally {
     await act(async () => stage.view.unmount());
   }
@@ -298,6 +319,26 @@ test("Cmd/Ctrl+K does not open the search over a dialog that is already open", a
 
     await act(async () => view!.unmount());
     view = undefined;
+
+    // 设置 does not register in the shared stack; it is found in the document.
+    openSurface = new FakeNode("settings", "config-backdrop");
+    try {
+      assert.equal(hasOpenSurface(), true, "the settings surface is seen");
+      await act(async () => {
+        view = create(sidebar());
+      });
+      const blockedBySurface = await press();
+      assert.equal(overlay(), 0, "no search behind the settings page");
+      assert.equal(blockedBySurface.defaultPrevented, false, "the key stays with it");
+    } finally {
+      openSurface = null;
+      if (view !== undefined) {
+        const open = view;
+        view = undefined;
+        await act(async () => open.unmount());
+      }
+    }
+
     const token = enterDialog();
     try {
       assert.equal(hasOpenDialog(), true, "a dialog is open");

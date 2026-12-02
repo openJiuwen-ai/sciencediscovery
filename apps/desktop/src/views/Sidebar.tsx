@@ -21,8 +21,7 @@ import { byRecency, untitled } from "../app/session-order.js";
 import { formatStars, REPO_URL, useGithubStars } from "../app/use-github-stars.js";
 import { openFeedback } from "../feedback/open.js";
 import type { Project, Session, WorkbenchSearchResponse, WorkbenchSearchResult } from "../api/types.js";
-import { hasOpenDialog } from "./dialog-escape.js";
-import { SearchDialog, type SearchKindFilter } from "./SearchDialog.js";
+import { hasOpenSurface, SearchDialog, type SearchKindFilter } from "./SearchDialog.js";
 import { TEXT } from "../text.js";
 import { PromptDialog } from "./PromptDialog.js";
 import { RowMenu, type MenuState } from "./RowMenu.js";
@@ -243,9 +242,11 @@ export function Sidebar({
     const onKeyDown = (event: KeyboardEvent) => {
       if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k") return;
       // A dialog above owns the keyboard: opening the search under it would
-      // inert the dialog the reader is looking at and put the focus in a field
-      // they cannot see. Escape closes that dialog first.
-      if (hasOpenDialog()) return;
+      // put the focus in a field the reader cannot see, and the visible dialog
+      // would lose its clicks. Escape closes that dialog first. The predicate
+      // reads the shared stack *and* the document, because the settings page
+      // and several other dialogs never register in the stack.
+      if (hasOpenSurface()) return;
       event.preventDefault();
       setSearchOpen(true);
     };
