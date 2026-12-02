@@ -61,7 +61,7 @@ import { useJiuwenReadiness, jwReadyFromBridge, wizardIntroHandled } from "./app
 import type { ToolDetail } from "./app/tool-io.js";
 import { followSubagent } from "./app/follow-subagent.js";
 import { useFileDrop } from "./app/use-file-drop.js";
-import { startUpload } from "./app/upload.js";
+import { startUpload, uploadBlocked } from "./app/upload.js";
 import { useLanguage } from "./app/use-language.js";
 import { panelCanShow, panelStandsOpen } from "./app/panel-width.js";
 import { usePanelWidth } from "./app/use-panel-width.js";
@@ -897,17 +897,18 @@ export function App({ initialToken }: Props) {
   );
 
   // Uploading needs a session, and opens one if there is none — so the only
-  // things it cannot survive are the two read-only states: an archived Session
-  // and an imported evidence snapshot, which the server refuses to write into.
-  // The listeners are installed regardless of that: a file dropped on a page
-  // that ignores it would otherwise navigate away from the app entirely.
+  // things it cannot survive are the boot itself and the two read-only states:
+  // an archived Session and an imported evidence snapshot, which the server
+  // refuses to write into. Boot is read separately from the gate because a
+  // closed gate has three causes and only two of them are read-only. The
+  // listeners are installed regardless of that: a file dropped on a page that
+  // ignores it would otherwise navigate away from the app entirely.
   const readOnly = sessionReadOnly(state.detail);
-  const canUpload = boot === "ready" && readOnly === undefined;
-  /** The same reason the upload refusal gives, so the plus and a paste cannot
-   *  disagree about why nothing can be attached. */
-  const attachBlocked = canUpload
-    ? undefined
-    : readOnly === "archived" ? TEXT.upload.archived : TEXT.upload.readOnly;
+  const bootReady = boot === "ready";
+  const canUpload = bootReady && readOnly === undefined;
+  /** The same reason the upload refusal gives, so the plus, a paste and the drop
+   *  card cannot disagree about why nothing can be attached. */
+  const attachBlocked = uploadBlocked(bootReady, readOnly);
 
   /**
    * Upload, then show where the file went.
@@ -926,7 +927,7 @@ export function App({ initialToken }: Props) {
   const upload = useCallback(
     async (files: File[]) => {
       await startUpload(files, {
-        canUpload,
+        bootReady,
         readOnly,
         reveal: () => {
           setPanelGroup("files");
@@ -937,7 +938,7 @@ export function App({ initialToken }: Props) {
         uploading: state.uploading,
       });
     },
-    [actions, canUpload, readOnly, state.uploading],
+    [actions, bootReady, readOnly, state.uploading],
   );
 
   const dragging = useFileDrop((files) => void upload(files), canUpload);
@@ -2139,11 +2140,7 @@ export function App({ initialToken }: Props) {
           <div className={`drop-card${canUpload ? "" : " is-blocked"}`}>
             <span className="drop-mark" aria-hidden="true">{canUpload ? "⬇" : "⊘"}</span>
             <strong className="drop-title">
-              {canUpload
-                ? TEXT.upload.dropTitle
-                : state.detail?.archivedAt !== undefined
-                  ? TEXT.upload.archived
-                  : TEXT.upload.readOnly}
+              {canUpload ? TEXT.upload.dropTitle : attachBlocked}
             </strong>
             {canUpload ? <span className="drop-body">{TEXT.upload.dropBody(attachLimit)}</span> : null}
           </div>
