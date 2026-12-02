@@ -151,7 +151,11 @@ export function SearchDialog({
           ) : query.trim() === "" ? (
             <p className="search-panel-note">{TEXT.sidebar.searchHint}</p>
           ) : results === undefined ? null : hits.length === 0 ? (
-            <p className="search-panel-note">{TEXT.sidebar.searchEmpty(query.trim())}</p>
+            <p className="search-panel-note">
+              {/* With pages left, "nothing matches" is a claim about the whole
+                  query: this kind simply has no hit inside what was loaded. */}
+              {results.hasMore ? TEXT.sidebar.searchMoreAny : TEXT.sidebar.searchEmpty(query.trim())}
+            </p>
           ) : (
             groups.map((group) => (
               <div className="search-panel-group" key={group.kind}>
@@ -183,7 +187,7 @@ export function SearchDialog({
               </div>
             ))
           )}
-          {results !== undefined && results.hasMore && hits.length > 0 ? (
+          {results !== undefined && results.hasMore ? (
             <div className="search-panel-more">
               {/* The route counts past the page it sent; say so rather than
                   letting the list look complete at the first 20 hits. Under a
