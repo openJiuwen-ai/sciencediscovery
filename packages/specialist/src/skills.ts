@@ -60,6 +60,8 @@ import type {
   SkillVersionSummary,
   SkillVersionProvenance,
   SkillDraft,
+  SkillHubInstallation,
+  SkillHubRelease,
   SkillMarkdownContent,
   SkillValidationDiagnostic,
   UpdateSkillMarkdownRequest,
@@ -173,6 +175,13 @@ interface ManagedPackage extends LoadedPackage {
   provenance: SkillVersionProvenance;
 }
 
+/** What `revision.json` records beside a stored package. */
+interface RevisionMetadata {
+  createdAt?: string;
+  hash?: string;
+  provenance?: SkillVersionProvenance;
+}
+
 /** A bundled package the loader could not install, kept so the failure is
  *  reported instead of the skill silently disappearing. */
 export interface SkillLoadFailure {
@@ -238,6 +247,19 @@ export class SkillCatalogError extends Error {
 
 function validationError(message: string): SkillCatalogError {
   return new SkillCatalogError("SKILL_VALIDATION", message);
+}
+
+const SHA256_HEX = /^[a-f0-9]{64}$/;
+
+/** A release as the Skill hub lists it. The catalog stores nothing it did not check here. */
+function assertSkillHubRelease(release: SkillHubRelease | undefined): asserts release is SkillHubRelease {
+  if (!release
+    || typeof release.assetId !== "string" || release.assetId.length === 0 || release.assetId.length > 191
+    || typeof release.version !== "string" || release.version.length === 0 || release.version.length > 64
+    || typeof release.sha256 !== "string" || !SHA256_HEX.test(release.sha256)
+    || !Number.isInteger(release.size) || release.size < 1) {
+    throw validationError("Skill hub release must name an asset, a version, a sha256 and a positive size");
+  }
 }
 
 function slugify(value: string): string {
@@ -1132,6 +1154,10 @@ export class SkillCatalog {
   private index: CatalogIndex = { managed: {}, schemaVersion: 1 };
   private loaded = false;
   private managed = new Map<string, ManagedPackage>();
+  /** The newest hub release of each managed Skill the hub wrote a revision
+   *  for, by Skill id. Read back from the revisions at load, so there is no
+   *  second copy on disk to keep in step. */
+  private skillHubReleases = new Map<string, SkillHubInstallation>();
   private mutationQueue: Promise<void> = Promise.resolve();
   private reviewDrafts = new Map<string, StoredSkillReviewDraft>();
   private readonly checkoutGit: GitSkillCheckout;
@@ -1189,22 +1215,42 @@ export class SkillCatalog {
     await rename(temporary, this.indexPath);
   }
 
+  /** The record beside a revision's package: when it was written and by what.
+   *  Absent for a revision stored before the record existed. */
+  private async readRevisionMetadata(id: string, revision: number): Promise<RevisionMetadata | undefined> {
+    try {
+      return JSON.parse(await readFile(resolve(this.revisionRoot(id, revision), "revision.json"), "utf8")) as RevisionMetadata;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      return undefined;
+    }
+  }
+
+  /** The newest revision the hub wrote for a Skill, if it wrote any. */
+  private async newestSkillHubRevision(id: string, currentRevision: number): Promise<SkillHubInstallation | undefined> {
+    for (let revision = currentRevision; revision >= 1; revision -= 1) {
+      const provenance = (await this.readRevisionMetadata(id, revision))?.provenance;
+      if (provenance?.source === "skill-hub" && provenance.skillHub) return { ...provenance.skillHub, revision };
+    }
+    return undefined;
+  }
+
   private async loadManaged(id: string, revision: number): Promise<ManagedPackage> {
     const root = this.revisionRoot(id, revision);
     const files = await readPackageDirectory(resolve(root, "package"));
     const loaded = validateSkillPackage(files, { allowLegacyDescription: true, directoryName: id, revision });
     let createdAt = new Date(0).toISOString();
     let provenance: SkillVersionProvenance = { source: "manual" };
-    try {
-      const metadata = JSON.parse(await readFile(resolve(root, "revision.json"), "utf8")) as { createdAt?: string; hash?: string; provenance?: SkillVersionProvenance };
+    const metadata = await this.readRevisionMetadata(id, revision);
+    if (metadata) {
       if (metadata.createdAt) createdAt = metadata.createdAt;
       if (metadata.provenance) provenance = metadata.provenance;
       if (metadata.hash && metadata.hash !== loaded.detail.hash) {
         throw validationError(`Managed skill revision hash does not match stored package: ${id}@${revision}`);
       }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
+    const skillHub = this.skillHubReleases.get(id);
+    if (skillHub) loaded.detail.skillHub = skillHub;
     return { ...loaded, createdAt, provenance };
   }
 
@@ -1282,6 +1328,8 @@ export class SkillCatalog {
       if (!SKILL_NAME.test(id) || !Number.isInteger(entry.currentRevision) || entry.currentRevision < 1) {
         throw validationError(`Managed skill catalog entry is invalid: ${id}`);
       }
+      const skillHub = await this.newestSkillHubRevision(id, entry.currentRevision);
+      if (skillHub) this.skillHubReleases.set(id, skillHub);
       this.managed.set(id, await this.loadManaged(id, entry.currentRevision));
     }
     const storedReviewDrafts: Array<{ draft: StoredSkillReviewDraft; filename: string }> = [];
@@ -1908,6 +1956,10 @@ export class SkillCatalog {
       await rm(staging, { force: true, recursive: true });
       throw error;
     }
+    // Every revision after a hub install still answers where the Skill came
+    // from, so the descriptor carries the release whichever source wrote this one.
+    const skillHub = this.skillHubReleases.get(id);
+    if (skillHub) loaded.detail.skillHub = skillHub;
     return { ...loaded, createdAt, provenance };
   }
 
@@ -2394,6 +2446,72 @@ export class SkillCatalog {
     }
   }
 
+  /**
+   * Install a Skill from a release source that has already verified the bytes,
+   * or bring an installed one up to that source's next release.
+   *
+   * The first delivery writes revision 1. Delivering the same bytes again is a
+   * no-op, so a retry after a lost answer never leaves an empty revision. New
+   * bytes replace an installed Skill only when the caller names the revision it
+   * read, which is what keeps an edit made in between from being overwritten
+   * unseen. Either way the earlier revision stays on disk.
+   */
+  async installPackage(
+    files: ReadonlyMap<string, Buffer>,
+    options: { expectedRevision?: number; provenance: SkillVersionProvenance },
+  ): Promise<{ detail: SkillDetail; status: "imported" | "unchanged" | "updated" }> {
+    const { expectedRevision, provenance } = options;
+    const hubRelease = provenance.source === "skill-hub" ? provenance.skillHub : undefined;
+    if (provenance.source === "skill-hub") assertSkillHubRelease(hubRelease);
+    if (expectedRevision !== undefined && (!Number.isInteger(expectedRevision) || expectedRevision < 1)) {
+      throw validationError("expectedRevision must be a positive integer");
+    }
+    return await this.mutate(async () => {
+      this.assertLoaded();
+      const preview = validateSkillPackage(files);
+      const id = preview.detail.id;
+      if (this.builtIns.has(id)) {
+        throw new SkillCatalogError("SKILL_READ_ONLY", `Built-in skill is read-only: ${id}`);
+      }
+      const current = this.managed.get(id);
+      // Delivering the bytes that are already installed is not a new revision.
+      if (current && current.detail.hash === preview.detail.hash) {
+        return { detail: structuredClone(current.detail), status: "unchanged" as const };
+      }
+      if (current && expectedRevision === undefined) {
+        throw validationError("Overwriting an installed Skill requires expectedRevision");
+      }
+      if (expectedRevision !== undefined && expectedRevision !== current?.detail.currentRevision) {
+        throw new SkillCatalogError(
+          "SKILL_CONFLICT",
+          `Skill revision conflict: expected ${expectedRevision}, current ${current?.detail.currentRevision ?? "none"}`,
+        );
+      }
+      const revision = current ? current.detail.currentRevision + 1 : 1;
+      const committed = await this.commitManaged(
+        validateSkillPackage(files, { revision }),
+        revision,
+        new Date().toISOString(),
+        provenance,
+      );
+      const release = hubRelease ? { ...hubRelease, revision } : undefined;
+      if (release) committed.detail.skillHub = release;
+      const previous = this.index.managed[id];
+      this.index.managed[id] = { currentRevision: revision };
+      try {
+        await this.saveIndex();
+      } catch (error) {
+        if (previous) this.index.managed[id] = previous;
+        else delete this.index.managed[id];
+        await rm(this.revisionRoot(id, revision), { force: true, recursive: true });
+        throw error;
+      }
+      this.managed.set(id, committed);
+      if (release) this.skillHubReleases.set(id, release);
+      return { detail: structuredClone(committed.detail), status: current ? "updated" as const : "imported" as const };
+    });
+  }
+
   async update(id: string, input: UpdateSkillRequest): Promise<SkillDetail> {
     return await this.mutate(async () => {
       this.assertLoaded();
@@ -2610,6 +2728,7 @@ export class SkillCatalog {
         throw error;
       }
       this.managed.delete(id);
+      this.skillHubReleases.delete(id);
       await rm(staged, { force: true, recursive: true });
     });
   }
