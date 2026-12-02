@@ -249,6 +249,10 @@ export interface WorkspaceActions {
   restoreSession: (session: Session) => Promise<void>;
   /** The sidebar's search field: debounced `GET /api/search`. */
   search: (query: string) => void;
+  /** Ask the route for the page after the hits already on screen. */
+  searchMore: () => void;
+  /** That page is in flight. */
+  searchMoreBusy: boolean;
   /** Open what a result names. */
   openSearchResult: (result: WorkbenchSearchResult) => void;
   /** The same gate for a Project: accepting removes it with every Session it
@@ -411,6 +415,8 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   const [searchQuery, setSearchQuery] = useState("");
   const [searchAnswer, setSearchResults] = useState<WorkbenchSearchResponse>();
   const [searchError, setSearchError] = useState<string>();
+  /** The next page of the same query is on its way. */
+  const [searchMoreBusy, setSearchMoreBusy] = useState(false);
   /** Ids of the Sessions the last listing read as archived, for the search
    *  rules. Kept as state rather than a ref: a listing that lands after the
    *  answer has to re-run the filter, not leave archived hits on screen. */
@@ -970,6 +976,39 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         });
     }, SEARCH_DEBOUNCE_MS);
   }, [client]);
+
+  /**
+   * The next page of the query on screen.
+   *
+   * The route already counts the whole match set (`total`) and says whether it
+   * sent everything (`hasMore`); this adds one page after what is already
+   * listed, keeping the total the route reported. The ticket is shared with
+   * `search`, so a keystroke during an append wins and the append is dropped.
+   */
+  const searchMore = useCallback(() => {
+    const current = searchAnswer;
+    if (current === undefined || !current.hasMore) return;
+    const query = searchQuery.trim();
+    if (!isSearchable(query)) return;
+    searchTicket.current += 1;
+    const ticket = searchTicket.current;
+    setSearchMoreBusy(true);
+    void searchWorkbench(client, query, { offset: current.results.length })
+      .then((response) => {
+        if (ticket !== searchTicket.current) return;
+        setSearchResults({
+          ...response,
+          results: [...current.results, ...response.results],
+        });
+      })
+      .catch((reason: unknown) => {
+        if (ticket !== searchTicket.current) return;
+        setSearchError(reason instanceof Error ? reason.message : TEXT.sidebar.searchFailed);
+      })
+      .finally(() => {
+        if (ticket === searchTicket.current) setSearchMoreBusy(false);
+      });
+  }, [client, searchAnswer, searchQuery]);
 
 
   /**
@@ -2662,6 +2701,8 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       closeTab,
       confirmAction,
       search,
+    searchMore,
+    searchMoreBusy,
       openSearchResult,
       createProject: createProjectAndOpen,
       deleteProject: (project) =>

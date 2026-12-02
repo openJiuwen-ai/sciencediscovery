@@ -45,6 +45,8 @@ function render(
   over: {
     error?: string;
     kind?: SearchKindFilter;
+    moreBusy?: boolean;
+    onMore?: () => void;
     query?: string;
     results?: ReturnType<typeof answer>;
   } = {},
@@ -53,8 +55,10 @@ function render(
     <SearchDialog
       error={over.error}
       kind={over.kind ?? "all"}
+      moreBusy={over.moreBusy ?? false}
       onClose={noop}
       onKind={noop}
+      onMore={over.onMore ?? noop}
       onPick={noop}
       onQuery={noop}
       onRetry={noop}
@@ -201,4 +205,26 @@ test("the hint and empty state say message text is searched, in both languages",
     setLanguage("zh-CN");
   }
   assert.equal(getLanguage(), "zh-CN");
+});
+
+test("a truncated result set says so and offers the next page", () => {
+  // #1729: the route already counts the whole match set; the dialog used to
+  // drop those fields and let the first page look complete.
+  const list = [hit("session", "会话一", "2026-01-01T00:00:00.000Z")];
+  const html = render({ results: answer(list, { hasMore: true, total: 300 }) });
+  assert.match(html, /search-panel-more/, "the footer row is drawn");
+  assert.match(html, /已显示 1 条，共 300 条/);
+  assert.match(html, /加载更多/);
+});
+
+test("a complete result set has no footer row", () => {
+  const html = render({ results: answer([hit("session", "会话一", "2026-01-01T00:00:00.000Z")]) });
+  assert.doesNotMatch(html, /search-panel-more/);
+  assert.doesNotMatch(html, /加载更多/);
+});
+
+test("the next-page button is disabled while a page is on its way", () => {
+  const list = [hit("session", "会话一", "2026-01-01T00:00:00.000Z")];
+  const html = render({ moreBusy: true, results: answer(list, { hasMore: true, total: 300 }) });
+  assert.match(html, /class="search-panel-more-button" disabled=""/);
 });

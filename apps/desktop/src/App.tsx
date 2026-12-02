@@ -1646,6 +1646,7 @@ export function App({ initialToken }: Props) {
             searchQuery={state.searchQuery}
             searchResults={state.searchResults}
             onSearch={(query) => actions.search(query)}
+            onSearchMore={() => actions.searchMore()}
             onSearchOpen={(result) => actions.openSearchResult(result)}
             sessionsByProject={state.sessionsByProject}
           />
