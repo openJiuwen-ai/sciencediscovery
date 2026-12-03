@@ -678,6 +678,7 @@ export const ZH = {
     configurationRefreshFailed: "配置请求未能刷新。已显示的状态可能已过时，请重试后再确认。",
     retryConfiguration: "重试",
     copyAnswer: "复制回答",
+    copyPrompt: "复制提问",
     usage: {
       label: "用量", heading: "本轮用量", models: "模型", input: "输入", output: "输出",
       cacheRead: "缓存读取", cacheWrite: "缓存写入", reasoning: "推理",

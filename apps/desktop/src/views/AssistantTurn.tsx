@@ -34,6 +34,7 @@ import type {
   WorkspaceFileOrigin,
 } from "../api/types.js";
 import { CheckpointAnsweredProvider } from "./CheckpointCard.js";
+import { CopyButton } from "./CopyButton.js";
 import { collapseHint } from "./collapse-hint.js";
 import { PermissionCard } from "./PermissionCard.js";
 import { ThinkingBlock } from "./ThinkingBlock.js";
@@ -58,33 +59,11 @@ export function AssistantAvatar() {
 
 /** Actions belong to the completed reply they act on. */
 function AnswerTools({ content, onBranch, usage }: { content: string; onBranch?: () => void; usage?: ReactNode }) {
-  const [copied, setCopied] = useState(false);
   const [menu, setMenu] = useState<MenuState>();
-
-  useEffect(() => {
-    if (!copied) return;
-    const timer = window.setTimeout(() => setCopied(false), 1600);
-    return () => window.clearTimeout(timer);
-  }, [copied]);
 
   return (
     <div className="answer-tools">
-      <button
-        aria-label={TEXT.conversation.copyAnswer}
-        className="answer-tool"
-        onClick={() => {
-          void navigator.clipboard?.writeText(content).then(() => setCopied(true));
-        }}
-        title={copied ? TEXT.conversation.copied : TEXT.conversation.copyAnswer}
-        type="button"
-      >
-        {copied ? "✓" : (
-          <svg aria-hidden="true" fill="none" height="15" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6" viewBox="0 0 24 24" width="15">
-            <rect height="12" rx="2.4" width="12" x="8" y="8" />
-            <path d="M16 8V5.5A1.5 1.5 0 0 0 14.5 4h-9A1.5 1.5 0 0 0 4 5.5v9A1.5 1.5 0 0 0 5.5 16H8" />
-          </svg>
-        )}
-      </button>
+      <CopyButton content={content} label={TEXT.conversation.copyAnswer} />
       {onBranch ? <button className="answer-tool" aria-label={TEXT.researchPackage.messageMenu} aria-haspopup="menu" type="button" onClick={event => setMenu({ x: event.clientX, y: event.clientY, items: [{ label: TEXT.researchPackage.branch, onSelect: onBranch }] })}>⋯</button> : null}
       {usage}
       <RowMenu menu={menu} onClose={() => setMenu(undefined)} />

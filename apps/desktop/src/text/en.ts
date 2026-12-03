@@ -679,6 +679,7 @@ export const EN: Text = {
     configurationRefreshFailed: "Configuration requests could not refresh. The displayed state may be out of date; retry before confirming.",
     retryConfiguration: "Retry",
     copyAnswer: "Copy answer",
+    copyPrompt: "Copy prompt",
     usage: {
       label: "Usage", heading: "Usage this turn", models: "Models", input: "Input", output: "Output",
       cacheRead: "Cache read", cacheWrite: "Cache write", reasoning: "Reasoning",
