@@ -90,17 +90,20 @@ export const PANEL_SIDEBAR_WIDTH = 296;
  * floor is one number and the locale is not. The footer needs 235px of content
  * in zh-CN and 273 in English — "Ask for approval" is 125px against 87 — and the
  * composer adds 12px of padding and 2px of border while the column keeps 24px on
- * each side: 273 + 14 + 48 = 335. A floor measured only in zh-CN (297) let
- * English overflow from 1149 to 1186 and clipped the send control at
- * 1149-1154 (F4 on #1634). `PANEL_MIN_CHAT_WIDTH` (512) is the transcript's own
+ * each side: 273 + 14 + 48 = 335 — and 335 still left the English footer 12px
+ * too wide when the desktop job measured it (`en: at 1187 the three columns
+ * stand together`: `scrollWidth - clientWidth` was 12), so the floor carries
+ * that measurement: 348. A floor measured only in zh-CN (297) let English
+ * overflow from 1149 to 1186 and clipped the send control at 1149-1154 (F4 on
+ * #1634). `PANEL_MIN_CHAT_WIDTH` (512) is the transcript's own
  * comfort floor and stays as it is; this one only decides when three columns can
  * exist at all.
  */
-export const PANEL_THREE_COLUMN_MIN_CHAT_WIDTH = 335;
+export const PANEL_THREE_COLUMN_MIN_CHAT_WIDTH = 348;
 
 /**
  * The narrowest window that can show three columns: rail, sidebar, gutters, the
- * panel's floor and the composer's floor — 76 + 296 + 480 + 335 = 1187.
+ * panel's floor and the composer's floor — 76 + 296 + 480 + 348 = 1200.
  *
  * Below this the panel does not stand beside the sidebar: `App` treats it as
  * closed, so `panel-open`/`workspace-hidden`, the bar's 工作区面板 control and
