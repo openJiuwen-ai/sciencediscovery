@@ -28,6 +28,11 @@ const globals = globalThis as { window?: unknown; IS_REACT_ACT_ENVIRONMENT?: boo
 globals.window = { clearTimeout, setTimeout };
 globals.IS_REACT_ACT_ENVIRONMENT = true;
 
+/** Stable across renders, the way `App` passes its own: an inline arrow here
+ *  would rebuild `report` on every render, and with it the `actions` memo — which
+ *  would hide exactly the stale-handler case this file exists to catch (F7). */
+const onAuthRejected = () => {};
+
 /** One page of results; `hasMore` only on the first, so the second is the last. */
 function page(offset: number) {
   return {
@@ -71,7 +76,7 @@ test("加载更多 asks for the page after the one on screen, and says it is in 
 
   let handle: ReturnType<typeof useWorkspace> | undefined;
   function Harness() {
-    handle = useWorkspace(client, () => {});
+    handle = useWorkspace(client, onAuthRejected);
     return null;
   }
 
