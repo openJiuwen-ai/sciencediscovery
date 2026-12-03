@@ -521,11 +521,16 @@ async function awaitBootTestBoot(origin: string, options: { connectors?: readonl
           if (!sample) {
             // seed has not started writing yet; keep polling
           } else if (options.sampleSessionTitle) {
-            // seedSampleSession writes project → session → files → marker,
-            // so a test that reads the session (or its runs/files/artifacts)
-            // needs the session row, not just the project listing.
+            // seedSampleSession writes project → session → dozens of run-events
+            // files → session-runs row → marker, so a test that reads the
+            // session (or its runs/files/artifacts) must wait for the seeded
+            // RUN, not just the session row: the session exists before the
+            // transcript that makes it worth opening does.
             const sessions = await jsonRequest<Session[]>(`${origin}/api/projects/${sample.id}/sessions`, { headers: authorization, signal: AbortSignal.timeout(2_000) });
-            if (sessions.body.some((session) => session.title === options.sampleSessionTitle)) return;
+            const seeded = sessions.body.find((session) => session.title === options.sampleSessionTitle);
+            if (!seeded) continue;
+            const runs = await jsonRequest<unknown[]>(`${origin}/api/sessions/${seeded.id}/runs`, { headers: authorization, signal: AbortSignal.timeout(2_000) });
+            if (runs.body.length > 0) return;
           } else {
             return;
           }
