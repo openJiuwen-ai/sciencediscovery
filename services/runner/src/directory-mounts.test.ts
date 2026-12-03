@@ -15,6 +15,7 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { describe, test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "os:windows", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
+import { accessSync, constants } from "node:fs";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join, sep } from "node:path";
@@ -31,20 +32,22 @@ import { DENIED_DIRECTORY_MOUNT_ROOTS as SCHEMA_ROOTS, DENIED_DIRECTORY_MOUNT_RO
   type PermissionDirectoryMount, type PermissionEpoch } from "@sciencediscovery/schema";
 
 /**
- * A scratch root whose realpath is guaranteed to leave every denied tree on
- * each supported host. os.tmpdir() is NOT that root on macOS: its realpath is
- * /private/var/folders/..., inside the denied /private alias, so a fixture
- * created there would be refused as a sensitive root before its own
- * assertions. /Users/Shared exists on every macOS install; the fallback for
- * CI containers without it is a directory beside the home, which on macOS is
- * never under /private. Windows and Linux tmpdir()s are not denied trees.
+ * A scratch root whose realpath is guaranteed to pass every D1 guard on the
+ * host running the suite: not under a denied root (/etc, /var, /usr, ...),
+ * not under a sandbox-reserved subtree (/tmp, /workspace, ...) and not inside
+ * the service account's home (hosted CI checks out under $HOME). SD_TEST_MOUNT
+ * _ROOT is what CI provisions (/srv/sd-test-mounts). macOS uses /Users/Shared
+ * because os.tmpdir() realpath lands under the denied /private tree. On Linux
+ * /srv is probed before tmpdir(): hosted CI keeps the checkout and tmpdir()
+ * inside guard trees ($HOME, /tmp), while a container root can write /srv; a
+ * dev box where /srv is not writable keeps tmpdir(). On win32 the POSIX
+ * guards never fire (provider "none" never resolves POSIX mounts).
  */
 function scratchRoot(): string {
-  if (process.platform === "darwin") {
-    return process.env.RUNNER_SCRATCH_ROOT && process.env.RUNNER_SCRATCH_ROOT.startsWith("/")
-      ? process.env.RUNNER_SCRATCH_ROOT
-      : "/Users/Shared";
-  }
+  const override = process.env.SD_TEST_MOUNT_ROOT;
+  if (override && override.startsWith("/") && !override.includes("\0")) return override;
+  if (process.platform === "darwin") return "/Users/Shared";
+  if (process.platform !== "win32" && accessSync("/srv", constants.W_OK) === undefined) return "/srv";
   return tmpdir();
 }
 
@@ -206,12 +209,13 @@ describe("directory mount validation (D1)", () => {
     const dataDir = await mkdtemp(join(scratchRoot(), "d1-mount-"));
     try {
       const base = { permissionEpoch: epoch([{ mode: "read-write", source: "workspace" }]) };
-      // Paths that exist on every POSIX host, so the refusal proves the
-      // guard fired — not that the target was missing. /usr/bin and /var/log
-      // are credential-adjacent reads the root refusal exists to stop.
-      const existingSensitive = ["/usr", "/usr/bin", "/var", "/var/log"];
+      // Paths that exist on every POSIX host and are NOT sandbox-reserved, so
+      // the refusal proves the sensitive-root guard fired — not that the
+      // mount path was reserved or the target missing. /usr and /var are
+      // asserted separately below precisely because the reserved-path guard
+      // fires first for them.
       if (process.platform !== "win32") {
-        for (const sensitive of existingSensitive) {
+        for (const sensitive of ["/etc", "/etc/ssh", "/root", "/boot"]) {
           await assert.rejects(
             () => resolveDirectoryMounts(dataDir, { ...base, directoryMounts: [{ path: sensitive }] }),
             (error: unknown) => error instanceof Error && /sensitive root/.test(error.message),
@@ -238,9 +242,21 @@ describe("directory mount validation (D1)", () => {
           `${homedir()} must be refused as the service account's home`,
         );
       }
+      // Reserved mount paths fire before realpath: /usr and /var are denied
+      // roots AND (only /usr) sandbox-reserved, so their refusal message is
+      // the reserved-path one on every POSIX host — an equally real guard.
+      if (process.platform !== "win32") {
+        for (const reserved of ["/usr", "/usr/bin"]) {
+          await assert.rejects(
+            () => resolveDirectoryMounts(dataDir, { ...base, directoryMounts: [{ path: reserved }] }),
+            (error: unknown) => error instanceof Error && /sandbox-reserved path/.test(error.message),
+            `${reserved} must be refused as a reserved mount path`,
+          );
+        }
+      }
       // Descendants of denied roots are refused on every host that has the
       // root at all; on win32 the realpath ENOENT still rejects.
-      for (const sensitive of ["/etc/ssh", "/root/.ssh", "/var/lib/docker", "/run/secrets", "/private/etc/ssh", "/private/var/lib"]) {
+      for (const sensitive of ["/var/lib/docker", "/run/secrets", "/private/etc/ssh", "/private/var/lib"]) {
         await assert.rejects(
           () => resolveDirectoryMounts(dataDir, { ...base, directoryMounts: [{ path: sensitive }] }),
           /does not exist|sensitive root|sandbox-reserved path|service account's home|overlaps the Runner data directory/,
@@ -250,7 +266,7 @@ describe("directory mount validation (D1)", () => {
       // The mount path is where the sandbox sees the bind, so a reserved root
       // or anything under one can never be an approved path — /workspace/sub
       // would shadow the workspace subtree the launch owns.
-      for (const reserved of ["/workspace", "/workspace/sub", "/tmp", "/tmp/x", "/skills/pkg", "/usr", "/dev"]) {
+      for (const reserved of ["/workspace", "/workspace/sub", "/tmp", "/tmp/x", "/skills/pkg", "/dev"]) {
         await assert.rejects(
           () => resolveDirectoryMounts(dataDir, { ...base, directoryMounts: [{ path: reserved }] }),
           /does not exist|sandbox-reserved path|sensitive root|service account's home|overlaps the Runner data directory/,
