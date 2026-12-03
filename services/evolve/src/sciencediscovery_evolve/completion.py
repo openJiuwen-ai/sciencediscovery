@@ -251,9 +251,10 @@ def completion_for(
             retry_limit = min(max_retries, 2)
             attempt = 0
             retried_broken_stream = False
-            # A 422 body is consumed to classify it; keep it so the failure text
-            # still carries the provider's own sentence.
-            body_seen = [""]
+            # A 422 body has to be read to classify it, and the error that
+            # finally ends the call may be a later one. Keep the body together
+            # with the status it came with, so a 502 that follows reuses nothing.
+            body_seen = {"code": None, "detail": ""}
             while True:
                 if should_stop is not None and should_stop():
                     return "", True
@@ -271,10 +272,11 @@ def completion_for(
                     # one retry of its own, whatever `max_retries` says, because the
                     # alternative is losing the expansion outright (#1669).
                     if error.code == 422 and not retried_broken_stream:
-                        body_seen[0] = error.read().decode("utf-8", "replace")[:300]
+                        body_seen["code"] = error.code
+                        body_seen["detail"] = error.read().decode("utf-8", "replace")[:300]
                         # Only the truncation is re-sent. A structural 422 keeps the
                         # documented single-shot rule (docs/*/model-api-compatibility.md).
-                        if _is_truncated_stream(body_seen[0]):
+                        if _is_truncated_stream(body_seen["detail"]):
                             retried_broken_stream = True
                             error.close()
                             log.warning("completion broken stream HTTP 422; retrying once after %ss",
@@ -294,7 +296,8 @@ def completion_for(
                     if not wait(max(0.0, retry_backoff) * 2 ** (attempt - 1)):
                         return "", True
         except urllib.error.HTTPError as error:
-            detail = body_seen[0] or error.read().decode("utf-8", "replace")[:300]
+            detail = body_seen["detail"] if body_seen["code"] == error.code \
+                else error.read().decode("utf-8", "replace")[:300]
             # Returned rather than raised: a failed model call is a failed
             # expansion, and the node is appended either way. Losing the run
             # because one call failed would throw away everything before it.

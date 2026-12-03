@@ -220,6 +220,31 @@ def test_two_broken_streams_drop_the_expansion_and_keep_the_http_reason(monkeypa
     assert "HTTP 422" in failures[0] and "Model stream did not produce a valid completed response" in failures[0]
 
 
+def test_the_reason_is_the_status_that_ended_the_call_not_the_one_that_was_retried(monkeypatch):
+    # Review F6 on #1733: the 422 body is read to decide whether to re-send, and
+    # the call can still end on a different error. The record must name the body
+    # of the failure that ended it, not the truncated-stream one from before.
+    import io
+    import urllib.error
+    calls, failures = [], []
+
+    def respond(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise urllib.error.HTTPError("http://synthetic.test", 422, "broken stream", {},
+                                         io.BytesIO(b'{"code":"model_stream_truncated"}'))
+        raise urllib.error.HTTPError("http://synthetic.test", 502, "upstream", {},
+                                     io.BytesIO(b"gateway said no"))
+
+    monkeypatch.setattr("urllib.request.urlopen", respond)
+    complete = completion_for("http://synthetic.test", "token", retry_backoff=0, broken_stream_backoff=0)
+    assert complete("hello", on_failure=failures.append) == ""
+    assert len(calls) == 4, "one stream retry, then the 5xx budget"
+    assert len(failures) == 1
+    assert "HTTP 502" in failures[0] and "gateway said no" in failures[0]
+    assert "model_stream_truncated" not in failures[0], "the retried 422 body is not reused"
+
+
 def test_capped_empty_completion_is_charged_once_without_retry(monkeypatch):
     import io
     calls, usage = [], []
