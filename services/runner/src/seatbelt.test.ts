@@ -60,3 +60,61 @@ test("Seatbelt pwd shim reports the host workspace as /workspace", async () => {
   const result = spawnSync("/bin/bash", ["--noprofile", "--norc", "-c", script], { cwd: root, encoding: "utf8" });
   assert.equal(result.stdout, "/workspace\n/workspace/a b\n/\n");
 });
+
+test("Seatbelt cd shim translates the logical /workspace path to the host root", async () => {
+  const root = await canonicalPath(await mkdtemp(join(tmpdir(), "seatbelt-cd-")));
+  const nested = join(root, "a b");
+  await mkdir(nested);
+  await mkdir(join(root, "sub"));
+  // The incident shape: a model-generated `cd /workspace` (the bubblewrap
+  // convention the prompt suggests) previously failed with "No such file
+  // or directory" because Seatbelt never mounts /workspace.
+  const script = `${seatbeltPwdShim(root)}`
+    + `cd /workspace && pwd; `
+    + `cd "/workspace/a b" && pwd; `
+    + `cd / && pwd; `
+    + `cd /workspace/a\\ b && pwd; `
+    + `cd nonexistent 2>/dev/null || echo "cd-error-propagates"; `
+    // A bare `cd` must keep going to $HOME like the unshadowed builtin.
+    + `cd /workspace && cd && pwd`;
+  const result = spawnSync("/bin/bash", ["--noprofile", "--norc", "-c", script], {
+    cwd: root,
+    encoding: "utf8",
+    env: { ...process.env, HOME: join(root, "sub") },
+  });
+  assert.equal(result.status, 0);
+  assert.equal(
+    result.stdout,
+    "/workspace\n/workspace/a b\n/\n/workspace/a b\ncd-error-propagates\n/workspace/sub\n",
+  );
+});
+
+test("Seatbelt cd shim normalizes dot segments like the kernel would resolve them", async () => {
+  const root = await canonicalPath(await mkdtemp(join(tmpdir(), "seatbelt-cd-")));
+  await mkdir(join(root, "sub"));
+  // /workspace/.. is / (the bubblewrap convention), not the host parent;
+  // /workspace/sub/.. is /workspace; /workspace/../tmp is /tmp.
+  const script = `${seatbeltPwdShim(root)}`
+    + `cd /workspace/.. && pwd; `
+    + `cd /workspace/sub/.. && pwd; `
+    + `cd /workspace/../tmp && pwd; `
+    // A path that leaves the prefix and re-enters it normalizes to the
+    // logical name again; the shim must translate it back through the root
+    // instead of cd-ing to a literal /workspace (F6).
+    + `cd /workspace/../workspace && pwd; `
+    + `cd /workspace/sub/../../workspace/sub && pwd`;
+  const result = spawnSync("/bin/bash", ["--noprofile", "--norc", "-c", script], { cwd: root, encoding: "utf8" });
+  assert.equal(result.status, 0);
+  assert.equal(result.stdout, "/\n/workspace\n/tmp\n/workspace\n/workspace/sub\n");
+});
+
+test("Seatbelt cd shim stays injection-safe for hostile workspace roots", async () => {
+  // A host root containing a backtick pair must not execute when the
+  // prelude is sourced: the cd argument is rebuilt from the same
+  // single-quoted `root` the pwd half uses.
+  const booby = await canonicalPath(await mkdtemp(join(tmpdir(), "seatbelt-cd-bt`echo PWNED`-")));
+  const script = `${seatbeltPwdShim(booby)}cd /workspace && pwd`;
+  const result = spawnSync("/bin/bash", ["--noprofile", "--norc", "-c", script], { cwd: booby, encoding: "utf8" });
+  assert.equal(result.status, 0);
+  assert.equal(result.stdout, "/workspace\n");
+});
