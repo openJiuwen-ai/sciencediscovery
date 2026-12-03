@@ -65,14 +65,32 @@
   min-height: 0;
   min-width: 0;
   padding: 12px 12px 14px;
-  overflow: hidden;
+  /* The objective is bounded below, so the column does not scroll in normal
+   * use. This is the residual path: with the objective expanded, or the tab
+   * short, the content can still exceed the column, and then the panel has to
+   * be the scroller that reaches the tree and the controls instead of hiding
+   * them (#1643). */
+  overflow-x: hidden;
+  overflow-y: auto;
 }
 
 .idea-panel-header {
+  flex: 0 0 auto;
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
+}
+
+/* The heading holds the only unbounded text in the column: it takes the room
+ * that is left and wraps there, rather than pushing the close control out. It
+ * stays a block, not a flex container, so the eyebrow keeps the same 21px line
+ * box it had before this panel grew a bounded objective: a flex item there
+ * shrinks it to its own font metrics and lifts the h2 4.5px, which a short
+ * objective must not show (it has to look exactly as it did). */
+.idea-panel-heading {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .idea-panel-header h2 {
@@ -80,6 +98,48 @@
   font-size: 15px;
   line-height: 21px;
   color: var(--text-heading);
+}
+
+/* The objective is the reader's brief, not the panel's frame: four lines here
+ * and the rest behind 展开, so a pathological description cannot spend the
+ * column on itself and leave the canvas and the controls off screen (#1643).
+ * 84px is the four 21px lines of the rule above, and is also what an engine
+ * without line-clamp falls back to. */
+.idea-panel-header h2.idea-panel-objective {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  max-height: 84px;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+/* Expanded, the text scrolls inside the header instead of growing the column
+ * without end — the same shape Evolve's task disclosure uses. 189px is nine of
+ * the 21px lines above, so the box ends on a line boundary rather than through
+ * the middle of one. */
+.idea-panel-header h2.idea-panel-objective.is-expanded {
+  display: block;
+  -webkit-line-clamp: unset;
+  max-height: 189px;
+  overflow-y: auto;
+}
+
+.idea-panel-objective-toggle {
+  width: fit-content;
+  margin-top: 2px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--primary);
+  font: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  cursor: pointer;
+}
+
+.idea-panel-objective-toggle:hover {
+  text-decoration: underline;
 }
 
 .idea-panel-header .eyebrow {
@@ -114,10 +174,14 @@
 }
 
 /* The drawing scrolls by itself and the detail scrolls under it, so a deep tree
- * never pushes the controls off the bottom of the column. */
+ * never pushes the controls off the bottom of the column. The floor is the
+ * residual guard for the same column: the header is bounded, but a flex child
+ * with `min-height: 0` is still squeezed to nothing when something else grows,
+ * and a canvas of zero height is unreachable however far the panel scrolls
+ * (#1643). */
 .idea-panel-body {
   flex: 1;
-  min-height: 0;
+  min-height: 220px;
   display: flex;
   flex-direction: column;
   gap: 12px;

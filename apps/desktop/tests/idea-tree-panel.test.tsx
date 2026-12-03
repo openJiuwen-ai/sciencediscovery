@@ -2,12 +2,13 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import React from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 
 import { ApiRequestError, type ApiClient } from "../src/api/client.js";
 import type { IdeaResearchView } from "@sciencediscovery/schema";
-import { IdeaResearchPanel } from "../src/views/idea/IdeaResearchPanel.js";
+import { IdeaResearchPanel, objectiveOverflows } from "../src/views/idea/IdeaResearchPanel.js";
 import { TEXT } from "../src/text.js";
 
 const t = TEXT.ideaTree;
@@ -455,4 +456,179 @@ test("the panel explains a queued stop with its bound and the round", async () =
   assert.ok(text.includes(t.pending.end(250, 1, 3)), "the bound and the round are stated");
   assert.equal(text.includes(t.pending.pause(250, 1, 3)), false, "the queued end is not reported as a pause");
   panel.unmount();
+});
+
+/** A header that is four lines tall with far more text inside it: the metrics a
+ *  `-webkit-line-clamp` box reports when the clamp is really cutting the text. */
+const CLAMPED = { clientHeight: 84, scrollHeight: 378 };
+
+/** `react-test-renderer` has no layout, so a ref gets whatever `createNodeMock`
+ *  returns for the element. Only the objective heading needs a box. */
+function nodeMockFor(box: { clientHeight: number; scrollHeight: number } | null) {
+  return (element: { type: unknown }) => (element.type === "h2" && box !== null ? { ...box } : null);
+}
+
+async function renderWithBox(objective: string, box: { clientHeight: number; scrollHeight: number } | null) {
+  const api = fakeClient({ objective });
+  let panel!: ReactTestRenderer;
+  await act(async () => {
+    panel = create(
+      React.createElement(IdeaResearchPanel, { client: api, sessionId: "s1", researchId: "research-1" }),
+      { createNodeMock: nodeMockFor(box) },
+    );
+  });
+  await act(async () => { await flush(); });
+  return panel;
+}
+
+function objectiveHeading(panel: ReactTestRenderer) {
+  return panel.root.findAll((node) => node.type === "h2")[0]!;
+}
+
+function objectiveToggle(panel: ReactTestRenderer) {
+  return panel.root.findAll((node) => node.type === "button" && node.props.className === "idea-panel-objective-toggle")[0];
+}
+
+const LONG_OBJECTIVE = "评估不同预处理工艺对水处理膜通量衰减的影响，并给出最优参数组合与运行条件。".repeat(9);
+
+test("a long objective cannot spend the column: it is clamped and the body keeps a floor (#1643)", async () => {
+  const css = await readFile(new URL("../src/styles/idea-tree.css", import.meta.url), "utf8");
+  const rule = (selector: string) => {
+    const start = css.indexOf(`${selector} {`);
+    assert.ok(start >= 0, `${selector} exists`);
+    return css.slice(start, css.indexOf("}", start));
+  };
+
+  // The panel used to forbid scrolling, so a header that outgrew the tab hid
+  // the canvas and the controls with nothing able to reach them.
+  const panel = rule(".idea-panel");
+  assert.match(panel, /overflow-y:\s*auto/, "the panel scrolls as the residual path");
+  assert.doesNotMatch(panel, /overflow:\s*hidden/, "the panel no longer hides what overflows it");
+  assert.match(panel, /overflow-x:\s*hidden/);
+
+  // A floor under the drawing's column: `min-height: 0` is what let flex
+  // squeeze the canvas to nothing once the header was large.
+  const body = rule(".idea-panel-body");
+  const floor = /min-height:\s*(\d+)px/.exec(body);
+  assert.ok(floor, "the canvas column carries a min-height");
+  assert.ok(Number(floor[1]) >= 200, `the canvas keeps a usable height (${floor[1]}px >= 200px)`);
+
+  // The primary fix: the objective itself is bounded, with an explicit way to
+  // read the rest.
+  const objective = rule(".idea-panel-header h2.idea-panel-objective");
+  assert.match(objective, /-webkit-line-clamp:\s*4/, "the objective is four lines");
+  assert.match(objective, /max-height:\s*84px/, "four 21px lines is the bound an engine without line-clamp gets");
+  assert.match(objective, /overflow:\s*hidden/);
+  assert.match(rule(".idea-panel-header h2.idea-panel-objective.is-expanded"), /max-height:\s*189px/,
+    "expanded, the text scrolls in the header instead of growing the column without end");
+
+  // The heading wrapper has to stay layout-neutral: as a flex container it
+  // turned the eyebrow into an item with its own 16.5px line box, lifted the h2
+  // by 4.5px and took the short-objective header from 44px to 39.5px.
+  const heading = rule(".idea-panel-heading");
+  assert.doesNotMatch(heading, /display:\s*(inline-)?flex/,
+    "the heading is a block, so the eyebrow keeps the line box a short objective was measured with");
+  assert.match(heading, /min-width:\s*0/, "a long unbroken objective still shrinks to the column");
+});
+
+test("expanding the clamped objective keeps the whole brief readable", async () => {
+  const panel = await renderWithBox(LONG_OBJECTIVE, CLAMPED);
+  const heading = objectiveHeading(panel);
+  assert.equal(String(heading.children.join("")), LONG_OBJECTIVE, "the clamp is visual: the header still holds every character");
+  assert.equal(heading.props.className, "idea-panel-objective");
+
+  const toggle = objectiveToggle(panel);
+  assert.ok(toggle, "the clamp is cut, so it says how to read the rest");
+  assert.equal(String(toggle.props.children), t.expand);
+  assert.equal(toggle.props["aria-expanded"], false);
+  assert.equal(toggle.props["aria-controls"], heading.props.id, "the control names the text it expands");
+
+  await act(async () => { toggle.props.onClick(); });
+  assert.equal(objectiveHeading(panel).props.className, "idea-panel-objective is-expanded");
+  assert.equal(String(objectiveToggle(panel)!.props.children), t.collapse);
+  assert.equal(String(objectiveHeading(panel).children.join("")), LONG_OBJECTIVE, "展开 shows the brief, it does not replace it");
+
+  await act(async () => { objectiveToggle(panel)!.props.onClick(); });
+  assert.equal(objectiveHeading(panel).props.className, "idea-panel-objective");
+});
+
+test("a short objective keeps today's header: no control that would reveal nothing", async () => {
+  const panel = await renderWithBox("提升膜通量", { clientHeight: 21, scrollHeight: 21 });
+  assert.equal(objectiveToggle(panel), undefined);
+  assert.equal(String(objectiveHeading(panel).children.join("")), "提升膜通量");
+  panel.unmount();
+});
+
+test("the clamp measurement follows the heading restored after a 503", async () => {
+  /** One entry per attached observer: the node it watches and whether the panel
+   *  let go of it. A stub, because `react-test-renderer` has no layout. */
+  class StubObserver {
+    node: { clientHeight: number; scrollHeight: number } | undefined;
+    disconnected = false;
+    constructor(readonly callback: () => void) { observers.push(this); }
+    observe(node: { clientHeight: number; scrollHeight: number }) { this.node = node; }
+    disconnect() { this.disconnected = true; }
+  }
+  const observers: StubObserver[] = [];
+  /** Every heading is a new element, so every mount is a new mocked box. It
+   *  starts exactly four lines tall: nothing is cut and no control is offered. */
+  const boxes: Array<{ clientHeight: number; scrollHeight: number }> = [];
+
+  const api = {
+    request: async () => view("running", LONG_OBJECTIVE),
+    fetchStream: async () => { throw new ApiRequestError("Evolve is not initialized or unavailable", 503); },
+  } as unknown as ApiClient;
+
+  const globals = globalThis as { ResizeObserver?: unknown };
+  const previous = globals.ResizeObserver;
+  globals.ResizeObserver = StubObserver;
+  try {
+    let panel!: ReactTestRenderer;
+    await act(async () => {
+      panel = create(React.createElement(IdeaResearchPanel, { client: api, sessionId: "s1", researchId: "research-1" }), {
+        createNodeMock: (element: { type: unknown }) => {
+          if (element.type !== "h2") return null;
+          const box = { clientHeight: 84, scrollHeight: 84 };
+          boxes.push(box);
+          return box;
+        },
+      });
+    });
+    await act(async () => { await flush(); });
+    // The event stream answers 503, so the panel renders its prerequisite notice
+    // and the heading that was measured is unmounted.
+    assert.equal(panel.root.findAll((node) => node.type === "h2").length, 0, "the 503 replaces the section");
+    assert.equal(observers.length, 1, "the first heading was measured");
+    assert.equal(observers[0]!.node, boxes[0]);
+    assert.equal(observers[0]!.disconnected, true, "the removed heading is no longer measured");
+
+    await act(async () => { buttonWith(panel, t.retry).props.onClick(); });
+    await act(async () => { await flush(); });
+    assert.equal(panel.root.findAll((node) => node.type === "h2").length, 1, "重试 restores the section");
+    assert.equal(boxes.length, 2, "the restored heading is a different element");
+    assert.notEqual(boxes[1], boxes[0]);
+    // The whole point: the measurement follows the element that is on screen, so
+    // a panel that is narrowed after the recovery still offers 展开.
+    assert.equal(observers.length, 2, "the measurement re-attached to the restored heading");
+    assert.equal(observers[1]!.node, boxes[1], "it observes the heading the reader sees");
+    assert.equal(observers[1]!.disconnected, false);
+    assert.notEqual(observers[1]!.node, boxes[0], "it does not keep measuring the heading that was removed");
+
+    // At this box the clamp cuts nothing, so there is nothing to offer...
+    assert.equal(objectiveToggle(panel), undefined, "no control while the objective fits");
+    // ...and once the column narrows under the same heading, the restored
+    // measurement is what notices and offers it.
+    boxes[1]!.scrollHeight = 378;
+    await act(async () => { observers[1]!.callback(); });
+    assert.equal(String(objectiveToggle(panel)!.props.children), t.expand, "the restored heading is measured");
+    panel.unmount();
+  } finally {
+    globals.ResizeObserver = previous;
+  }
+});
+
+test("only a box whose scroll height exceeds its client height counts as clamped", () => {
+  assert.equal(objectiveOverflows({ clientHeight: 84, scrollHeight: 378 }), true);
+  assert.equal(objectiveOverflows({ clientHeight: 84, scrollHeight: 84 }), false);
+  assert.equal(objectiveOverflows({ clientHeight: 84, scrollHeight: 85 }), false, "a pixels-worth of rounding is not hidden text");
 });

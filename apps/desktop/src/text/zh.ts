@@ -2752,6 +2752,10 @@ export const ZH = {
       const cap = limit === null ? "未设置上限" : `上限 ${limit} tokens`;
       return `token 预算已用尽，研究已结束（${spent}，${cap}）。如需继续，请提高 token 上限后新建研究。`;
     },
+    /** The header clamps a long objective to four lines (#1643); these two
+     *  labels are the only way to the whole text, so they say what they do. */
+    expand: "展开",
+    collapse: "收起",
     pause: "暂停",
     resume: "继续",
     end: "结束",
