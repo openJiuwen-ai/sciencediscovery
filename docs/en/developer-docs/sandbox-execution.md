@@ -159,6 +159,56 @@ them before running their scripts. MCP/Web host-side access and durable System
 configuration → Sandbox network settings remain separate. A preflight banner
 may assist discovery but does not replace live conversation consent.
 
+#### In-conversation directory consent (D1, read-only)
+
+When the user asks the Agent to read a host path outside the sandbox (for
+example `/HyperAI-Data/.../report.md`), the bwrap mount allowlist leaves that
+path invisible (`ENOENT`) by default. The Agent calls `request_directory_access`
+with the exact **absolute directory paths** the user named (1–8 per
+declaration), a short `purpose` and the target `runner_id`. In Ask mode this
+pauses on a conversation permission card; the user **approves (read-only) or
+denies** — no read-write option exists (host writes go through
+`request_direct_execution`).
+
+Approval returns a one-use `authorizationId`, passed as
+`directory_authorization_id` on a **new** `run_shell` call. The Runner
+re-validates each mount before binding: `realpath` canonicalization, must be a
+directory, denied roots (the root itself and every directory under it — a mount
+of `/etc/ssh` or `/root/.ssh` is the credential read the root refusal exists to
+stop; macOS denies the whole `/private` tree and its data-volume alias
+`/System/Volumes/Data`, because realpath resolves `/etc` and `/var` underneath
+it; the service account's home tree; the Runner data dir and its parents), no
+overlap with the data dir, a mount path that never collides with a
+sandbox-reserved root or subtree (`/workspace`, `/skills`, `/tmp`, `/usr`, …
+— `/workspace/sub` would shadow a workspace subtree the launch owns), no
+`.`/`..` segments in the approved path, at most 16 mounts, deduplicated by
+mount path. The bind is `--ro-bind <realpath> <approved path>` — **the sandbox
+tree sees the bind exactly at the path the user's card showed**, even when the
+approved path is a host symlink. The mount is **read-only**: writes fail at
+the filesystem layer (EROFS) with no interception code. Inputs that need
+changes should be copied into `/workspace` first. The denied-root list is
+defined once in the schema package (`DENIED_DIRECTORY_MOUNT_ROOTS` /
+`DENIED_DIRECTORY_MOUNT_ROOT_ALIASES`) and imported by both the API consent
+gate and the Runner guard, so the two layers cannot drift apart.
+
+Token semantics mirror the network consent: the token belongs to this Agent,
+run and Runner; it is consumed before submission and cannot be replayed or
+accumulated across executions; the authorized snapshot lands on a derived
+Permission Epoch's `directoryMounts` (epoch id gains a `:directory:` suffix),
+which restarts persistent kernels/shell sessions onto the new binding.
+Persistent sessions do not accept request-level one-use tokens. Denied,
+consumed, foreign or revoked tokens are rejected before any card appears.
+Old epochs / old Runners (no `directoryMounts` field) keep their behaviour
+(readers degrade to "no extra mounts"). One deliberate difference from network
+consent: **directory consent is never auto-approved** — even under
+`always_allow` (Full access) the card must appear (like `direct_code`: this
+grant hands host data to a model-driven caller and requires a human decision),
+so no `permission.auto_authorized` timeline path exists.
+
+Windows (provider `none`) does not resolve POSIX mounts and is unchanged; on
+macOS the Seatbelt side adds consented directories to `readPaths`, preserving
+the readable-not-writable cross-platform semantics.
+
 ### 3.2 Ascend NPU inside the sandbox
 
 Selected Ascend chips are handed to the sandbox. An earlier revision of this document said they could not be, because a probe inside the bwrap namespace failed with `Container ID verify failed (session ct_id=0; device ct_id=...)`. That was measured while the host's whole `/dev` was visible, and it is what the driver does in that situation rather than a limit on device passthrough: inside a mount namespace the driver enumerates the cards it can see under the caller's `/dev`, all-or-nothing, so one card claimed by another tenant fails the call for every card. Exposing only the selected chips removes the condition, and `npu-smi info` and MindSpore both run inside the sandbox on a 910B3.

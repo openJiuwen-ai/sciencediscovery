@@ -172,16 +172,24 @@ Skill 脚本或命令需要 HTTP 访问前，Agent 调用 `request_sandbox_netwo
 展示对话权限卡，用户**批准（只读）或拒绝**——不存在读写选项（读写需走
 `request_direct_execution`）。
 
+![目录权限卡（zh-CN）](../../images/directory-card.png)
+
+![Directory permission card (en)](../../images/directory-card-en.png)
+
 批准返回一次性 `authorizationId`，在新的 `run_shell` 调用中作为
 `directory_authorization_id` 传入。Runner 在挂载前逐条 re-validate：`realpath` 归一、必须是
 目录、拒绝敏感根（`/`、`/etc`、`/root` 等根目录**及其全部子目录**——`/etc/ssh`、`/root/.ssh`
-这类凭据目录正是拒绝要阻止的读取；含 macOS realpath 别名 `/private/etc`、`/private/var`；
-服务账号 home 树整棵拒绝；Runner dataDir 及其父目录等）、与 dataDir 重叠拒绝、挂载点不得
-占用沙箱保留路径（`/workspace`、`/skills`、`/usr` 等）、最多 16 条、按挂载路径去重；随后以
-`--ro-bind <realpath> <批准路径>` 并入该次执行的 bwrap 参数——**沙箱树看到的就是用户批准的
-那条路径**，即便批准路径是宿主 symlink，也在批准位置挂载 canonical 目标。挂载**只读**：沙箱
-内对该目录的写操作在文件系统层直接失败（EROFS），不做拦截代码。需修改的输入应先复制进
-`/workspace`。
+这类凭据目录正是拒绝要阻止的读取；macOS 的 `/private` 整树及其数据卷别名
+`/System/Volumes/Data`——realpath 会把 `/etc`、`/var` 解析到 `/private` 之下，拒绝父树才能
+封住别名子树；服务账号 home 树整棵拒绝；Runner dataDir 及其父目录等）、与 dataDir 重叠
+拒绝、挂载点不得占用沙箱保留路径（`/workspace`、`/skills`、`/tmp`、`/usr` 等**及其子树**
+——`/workspace/sub` 这类批准会遮蔽 launch 拥有的 workspace 子树）、挂载路径含 `.`/`..` 段
+拒绝、最多 16 条、按挂载路径去重；随后以 `--ro-bind <realpath> <批准路径>` 并入该次执行的
+bwrap 参数——**沙箱树看到的就是用户批准的那条路径**，即便批准路径是宿主 symlink，也在批准
+位置挂载 canonical 目标。挂载**只读**：沙箱内对该目录的写操作在文件系统层直接失败
+（EROFS），不做拦截代码。需修改的输入应先复制进 `/workspace`。敏感根清单在 schema 包定义
+一次（`DENIED_DIRECTORY_MOUNT_ROOTS` / `DENIED_DIRECTORY_MOUNT_ROOT_ALIASES`），API
+consent 关卡与 Runner 守卫导入同一常量，两层不会漂移。
 
 授权语义与网络授权同构：令牌属于当前 Agent、运行和 Runner，提交前消耗、不可重放、不跨
 执行累积；授权快照记入派生 Permission Epoch 的 `directoryMounts`（Epoch id 加

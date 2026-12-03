@@ -149,6 +149,28 @@ test("a network card states the per-execution widening and that denial leaves th
   assert.match(english, /direct host execution is not subject to the sandbox network policy/);
 });
 
+test("a directory card states read-only scope and that denial keeps the paths invisible", () => {
+  const description: PermissionDescription = {
+    kind: "directory",
+    mode: "read-only",
+    paths: ["/data/reports", "/data/references"],
+    purpose: "Read the report the user named in the conversation.",
+    runnerId: "local",
+  };
+  const value = { ...request(description, "Mount host directories read-only"), action: "directory" as const };
+  const chinese = card(value);
+  assert.match(chinese, /只读方式挂载进 local 上的沙箱/);
+  assert.match(chinese, /\/data\/reports、\/data\/references/);
+  assert.match(chinese, /沙箱内可读取、不可写入（写入会失败）/);
+  assert.match(chinese, /本次批准不修改任何全局设置/);
+  assert.match(chinese, /拒绝则保持现状：这些路径在沙箱内不可见/);
+  setLanguage("en");
+  const english = card(value);
+  assert.match(english, /Mount host directories read-only into the sandbox on local/);
+  assert.match(english, /readable inside the sandbox, never writable \(writes fail\)/);
+  assert.match(english, /Deny keeps the status quo: these paths stay invisible to the sandbox/);
+});
+
 test("a direct-host card says the sandbox network policy and its allowlist do not apply", () => {
   const description: PermissionDescription = {
     account: "user:1000:1000",
