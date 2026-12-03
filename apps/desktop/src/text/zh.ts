@@ -1479,6 +1479,10 @@ export const ZH = {
     cancel: "取消",
     model: {
       add: "添加模型",
+      discardTitle: "放弃未保存的修改？",
+      discardBody: "这个表单里的内容还没有保存。",
+      discardAccept: "放弃",
+      discardKeep: "继续编辑",
       addHint: "选择服务商，填入地址与密钥，再从服务商返回的列表中选择模型。",
       save: "保存",
       default: "主模型",
