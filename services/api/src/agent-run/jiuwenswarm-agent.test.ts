@@ -2778,7 +2778,7 @@ test("SDK skill catalogs follow each session selection without changing global s
 });
 
 test("SDK builtin summaries follow the adapter's source identity", async () => {
-  const xlsx = "Open, create, read, analyze, edit, repair, or validate spreadsheet files. " + "Builtin workflow detail. ".repeat(40);
+  const dailyReport = "进阶版日报生成器，支持多数据源采集、工作分析、趋势对比、周报月报聚合";
   let listing: unknown[] = [];
   const adapter = await fakeAdapter(async ({ body, method, url }, response) => {
     if (method === "GET" && url === "/agent/skills") {
@@ -2795,21 +2795,22 @@ test("SDK builtin summaries follow the adapter's source identity", async () => {
   try {
     const factory = createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url, skillSelection: "desktop" });
     listing = [
-      { name: "xlsx", description: xlsx, enabled: true, source: "builtin" },
+      // Default-disabled in production; this run simulates the user explicitly enabling it.
+      { name: "advanced-daily-report", description: dailyReport, enabled: true, source: "builtin" },
       { name: "project-maintainer", description: "Custom cache helper. ".repeat(40), enabled: true, source: "local" },
-      { name: "skill-creator", description: "Unified entry point for all Skill creators. " + "Disabled detail. ".repeat(40), enabled: false, source: "builtin" },
+      { name: "skill-creator", description: "Disabled detail. ".repeat(40), enabled: false, source: "builtin" },
     ];
     await factory(skillOptions({ skills: [], inheritGlobalSdkSkills: true })).execute("hello");
     // A package with the builtin name but a different origin must not inherit the SDK summary.
-    listing = [{ name: "xlsx", description: xlsx, enabled: true, source: "local" }];
+    listing = [{ name: "advanced-daily-report", description: dailyReport, enabled: true, source: "local" }];
     await factory(skillOptions({ skills: [], inheritGlobalSdkSkills: true })).execute("hello");
     const runs = adapter.requests.filter(r => r.body.tools).map(r => r.body.systemPrompt);
-    assert.match(runs[0], /unpack\/edit\/pack/);
-    assert.doesNotMatch(runs[0], /Builtin workflow detail/);
+    assert.match(runs[0], /plus email when configured/);
+    assert.doesNotMatch(runs[0], /进阶版日报生成器/);
     assert.doesNotMatch(runs[0], /"name":"skill-creator"|Disabled detail/);
     assert.match(runs[0], /Custom cache helper/);
-    assert.match(runs[1], /Builtin workflow detail/);
-    assert.doesNotMatch(runs[1], /unpack\/edit\/pack/);
+    assert.match(runs[1], /进阶版日报生成器/);
+    assert.doesNotMatch(runs[1], /plus email when configured/);
   } finally { await adapter.close(); }
 });
 

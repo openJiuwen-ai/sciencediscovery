@@ -85,37 +85,45 @@ test("workflow summaries keep explicit triggers even for short packages and SDK 
   assert.equal(native[0]?.description, "Native purpose");
 });
 
-test("reviewed SDK builtin summaries replace full descriptions only for builtin source", () => {
-  // Descriptions follow the reviewed workswarm0.2.6 packages; the long tail is what the summary should remove.
-  const xlsx = "Open, create, read, analyze, edit, repair, or validate spreadsheet files. " + "Detailed workflow background. ".repeat(40);
-  const huawei = "引导用户完成华为云 MaaS 服务购买和 API 配置。 " + "Detailed setup background. ".repeat(40);
+// Exact frontmatter descriptions from the reviewed workswarm0.2.6 packages.
+const DOC_UPDATE_DESCRIPTION = "以源码为唯一事实来源，系统性核对并更新项目文档，确保内容与实现一致、多语言文档 1:1 对齐、结构完整。";
+const DAILY_REPORT_DESCRIPTION = "进阶版日报生成器，支持多数据源采集、工作分析、趋势对比、周报月报聚合";
+const DELAYED_RESTART_DESCRIPTION = "安排延迟重启本 Agent 所在的服务（JiuwenSwarm app）。执行后当前 Agent 进程会被终止并重新启动，当前会话会断开。用于用户要求重启、配置更新需生效、或服务异常需重载时。使用 bash 调用脚本。";
+
+test("reviewed SDK builtin summaries replace full descriptions only for an exact builtin match", () => {
   const skills: SessionSkill[] = [
-    { name: "xlsx", description: xlsx, loader: "skill_tool", source: "builtin" },
+    { name: "doc-update", description: DOC_UPDATE_DESCRIPTION, loader: "skill_tool", source: "builtin" },
     // Default-disabled packages can be enabled explicitly later, so they are summarized too.
-    { name: "huawei-cloud-maas-setup", description: huawei, loader: "skill_tool", source: "builtin" },
+    { name: "advanced-daily-report", description: DAILY_REPORT_DESCRIPTION, loader: "skill_tool", source: "builtin" },
+    // A compact original that already carries its triggers and boundaries stays intact.
+    { name: "delayed-restart-app", description: DELAYED_RESTART_DESCRIPTION, loader: "skill_tool", source: "builtin" },
     { name: "project-maintainer", description: "Custom unrelated helper. ".repeat(40), loader: "skill_tool", source: "local" },
   ];
   const before = structuredClone(skills);
   const entries = skillCatalogEntries(skills);
-  assert.match(entries[0]?.description ?? "", /unpack\/edit\/pack.*openpyxl round-trip/);
-  assert.match(entries[1]?.description ?? "", /user performs login, recharge, real-name verification/);
-  assert.doesNotMatch(entries[0]?.description ?? "", /Detailed workflow background/);
+  assert.match(entries[0]?.description ?? "", /refresh, check or audit docs/);
+  assert.match(entries[1]?.description ?? "", /plus email when configured/);
+  assert.equal(entries[2]?.description, DELAYED_RESTART_DESCRIPTION);
   // A custom package reusing a builtin name keeps its own description.
-  assert.equal(entries[2]?.description, "Custom unrelated helper. ".repeat(40).trim());
+  assert.equal(entries[3]?.description, "Custom unrelated helper. ".repeat(40).trim());
   assert.ok(entries.every(entry => !("source" in entry)));
   assert.deepEqual(skills, before);
 });
 
-test("builtin metadata that no longer matches the reviewed package keeps its full description", () => {
-  // Same name, but a changed or user-replaced description: applying the SDK summary would misroute it.
-  const description = "A user-replaced skill that manages local build caches. " + "Unrelated detail. ".repeat(40);
+test("builtin metadata that keeps reviewed wording but changes a restriction keeps its full description", () => {
+  // The opening wording is unchanged, but the added restriction makes the reviewed summary stale.
+  const changed = `${DOC_UPDATE_DESCRIPTION} 不要更新生成目录中的文件。`;
   const entries = skillCatalogEntries([
-    { name: "xlsx", description, loader: "skill_tool", source: "builtin" },
+    { name: "doc-update", description: changed, loader: "skill_tool", source: "builtin" },
+    { name: "xlsx", description: "A user-replaced skill that manages local build caches.", loader: "skill_tool", source: "builtin" },
+    { name: "brand-new-builtin", description: "A future builtin without a reviewed summary.", loader: "skill_tool", source: "builtin" },
     { name: "pdf-extraction", description: "Scanned PDF helper", loader: "skill_tool" },
     { name: "docx-pro", description: " \n ", loader: "skill_tool", source: "builtin" },
   ]);
-  assert.equal(entries[0]?.description, description.trim());
-  assert.equal(entries[1]?.description, "Scanned PDF helper");
-  assert.equal(entries[2]?.description, undefined);
-  assert.doesNotMatch(entries[0]?.description ?? "", /unpack\/edit\/pack/);
+  assert.equal(entries[0]?.description, changed);
+  assert.equal(entries[1]?.description, "A user-replaced skill that manages local build caches.");
+  assert.equal(entries[2]?.description, "A future builtin without a reviewed summary.");
+  assert.equal(entries[3]?.description, "Scanned PDF helper");
+  assert.equal(entries[4]?.description, undefined);
+  assert.doesNotMatch(entries[0]?.description ?? "", /refresh, check or audit docs/);
 });

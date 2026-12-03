@@ -1,6 +1,8 @@
 // Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
 // Licensed under the Apache License, Version 2.0 (the "License");
 
+import { createHash } from "node:crypto";
+
 export interface SessionSkill {
   id?: string;
   name: string;
@@ -44,145 +46,76 @@ const WORKFLOW_SUMMARIES = new Map<string, string>([
 
 /**
  * Routing summaries for JiuwenSwarm builtin skills, reviewed against the packages in
- * workswarm0.2.6-ef7e6eb05aae722d6e3e (`…/resources/agent/workspace/skills/`). Re-review
- * a package when its SKILL.md changes; `anchor` is a phrase from the reviewed SDK
- * description, and a builtin whose current description no longer contains it keeps its
- * full description instead of receiving a stale summary.
+ * workswarm0.2.6-ef7e6eb05aae722d6e3e (`…/resources/agent/workspace/skills/`).
  *
- * Default-disabled packages are included on purpose: enabling one later should not
- * reintroduce an unbudgeted full description.
+ * `digest` is the SHA-256 of the complete reviewed frontmatter description after
+ * `normalizeDescription()` (collapse whitespace, trim). The installed description must match
+ * it exactly; any changed trigger, restriction or package identity keeps the full description
+ * instead of receiving a stale summary. To re-review a package at a new SDK revision, normalize
+ * its SKILL.md frontmatter description the same way and replace the digest and summary.
+ *
+ * Packages deliberately absent keep their original description because it already states the
+ * purpose, triggers and consequential boundaries more compactly than a summary would.
  */
-const SDK_BUILTIN_SUMMARIES = new Map<string, { anchor: string; summary: string }>([
+const SDK_BUILTIN_SUMMARIES = new Map<string, { digest: string; summary: string }>([
   ["advanced-daily-report", {
-    anchor: "进阶版日报生成器",
-    summary: "Draft daily, weekly or monthly work reports from git, email, memory and todo data. Use only when the user requests those reports; requires the configured repository and email credentials, and runs the report script via bash.",
+    digest: "e3117cd84921cf1f750695b5c364ee5909b0e68177d5e6c145c4a7d1fa9b6622",
+    summary: "Generate daily, weekly or monthly work reports from git, memory and todo data, plus email when configured. Use when the user asks for those reports; the bundled report script runs via bash.",
   }],
   ["agent-creator", {
-    anchor: "agent 模板包的创建与更新器",
+    digest: "89bd6c1c63b91ea3692d546cea6004cf83e40f557d29324b857ec98667c6f852",
     summary: "Create or update local JiuwenSwarm agent template packages. Use when the user asks for a new or changed custom expert; validate and register the package, never modify built-in templates, and do not add MCPs.",
   }],
-  ["akg-agents", {
-    anchor: "AKG 算子任务",
-    summary: "Execute AKG operator tasks: prepare the fixed AKG repository and environment, then generate and validate backend code. Use for writing, modifying or verifying AKG operators; requires the user's ~/.akg/settings.json and runs the kernelgen workflow in the foreground; not general code generation.",
-  }],
-  ["ascend-moe-optimizer-auto-trace", {
-    anchor: "MoeTracing",
-    summary: "Add Ascend operator profiling with TRACE_POINT/MoeTracing and connect the build, sample and trace-collection chain to produce Chrome traces. Use for explicit operator instrumentation or profiling in an Ascend/CANN project; does not change operator business logic and must complete the full chain rather than only inserting markers.",
-  }],
-  ["ascend-moe-optimizer-trace-analyzer", {
-    anchor: "Chrome/Perfetto",
-    summary: "Analyze a supplied Chrome/Perfetto trace.json into phase, core-group, overlap and bubble reports with deterministic diagnosis. Use for Ascend operator performance investigation; requires a trace file, and the default phase map covers UMDK FusedDeepMoe traces only until a replacement mapping is supplied.",
-  }],
   ["baoyu-image-gen", {
-    anchor: "AI image generation",
+    digest: "58c40acdf9d9089eb6878ccb8ba771fa6d162f8222e6435ec49951c631af68fa",
     summary: "Generate images through configured AI image-provider APIs, including reference images and batch runs. Use when the user explicitly asks to create or draw images; requires provider credentials and first-run preference setup, and needs a dedicated backend for Codex or ChatGPT subscriptions.",
   }],
-  ["cross-channel-history-retrieval", {
-    anchor: "跨会话检索聊天原文",
-    summary: "Search prior chat history across sessions when memory cannot answer questions about past conversations. Use for retrospective questions about earlier events, dates or people; requires local session history and mcp_exec_command, and reports the searched scope when nothing matches.",
-  }],
-  ["deepep-to-cam-converter", {
-    anchor: "CAM算子",
-    summary: "Convert DeepEP MoE code in place from CUDA/NCCL to Ascend CAM operators. Use when the user asks to migrate code that imports deep_ep to NPU; verify actual runtime parameters and require the user to choose the A2/A3 operator mode and how unsupported features are handled.",
-  }],
-  ["delayed-restart-app", {
-    anchor: "延迟重启",
-    summary: "Restart the JiuwenSwarm app that hosts the current agent. Use only when the user explicitly asks to restart the service after a configuration change or a fault; it terminates the agent process and disconnects the session.",
-  }],
   ["doc-update", {
-    anchor: "以源码为唯一事实来源",
-    summary: "Audit and update project documentation using source code as the authority, keeping translations paired and section numbering continuous. Use when the user asks to refresh or audit project docs; content errors are fixed directly, while scope and new language documents need user confirmation.",
+    digest: "137356b845bbd09d822ea82841a8fd1debc85466d0b08f5b1123fa5bbbec98a7",
+    summary: "Audit and update project documentation against source code, keeping translations paired and numbering continuous. Use when the user asks to refresh, check or audit docs; fix content errors directly, but confirm scope and new language documents.",
   }],
   ["docx-pro", {
-    anchor: "Professional Word (.docx)",
+    digest: "84e12eea35478dbb10a9e6e011ee11588e50a8f4d75c493e20ac9a365791136a",
     summary: "Create, convert, inspect and edit Word .docx documents, including format-preserving text replacement, TOC insertion and text watermarks. Use when the user needs a rich-formatted Word report or changes to an existing docx; Markdown conversion drops theme styling and any inserted TOC must be updated in Word.",
   }],
   ["dynamic-memory-cli", {
-    anchor: "UT-backed agent memory",
+    digest: "8632020ccaeba3ecbef204683b44a2591c3e095322bd6c1f0143b56c8080ea36",
     summary: "Operate a dynamic agent-memory project through the bundled CLI, including atomic Pending publication, merged search, snapshots, cursors and migration. Use when a harness or builder agent integrates long-lived conversation memory; do not edit the SQLite store manually or change stable unit IDs.",
   }],
-  ["financial-document-parser", {
-    anchor: "invoices, receipts, bank statements",
-    summary: "Parse invoices, receipts and bank statements into structured totals, line items and expense categories. Use when the user supplies financial PDFs, images or statements to analyze; amounts must stay exact and parsed account data is redacted.",
-  }],
-  ["gitcode-api", {
-    anchor: "gitcode-api 命令行",
-    summary: "Query GitCode repositories, issues, pull requests, files, users and search results through the gitcode-api CLI. Use for GitCode data lookups or repository change summaries; requires GITCODE_ACCESS_TOKEN, and it does not perform the wider development workflow.",
-  }],
   ["harmonyos-dev-suite", {
-    anchor: "Unified HarmonyOS development entry skill",
+    digest: "9c7b0dfa65767b11f7dce86296580d0cde12b4cee7da2644d694241a112f3f29",
     summary: "Entry point for HarmonyOS development: ArkTS, ArkUI, DevEco builds and devices, testing, multi-device adaptation and native code. Use when the user mentions HarmonyOS or its project files; identify the target project before building or using devices, prefer devecocli, and do not install optional atomic skills unless requested.",
   }],
-  ["huawei-cloud-maas-setup", {
-    anchor: "华为云 MaaS",
-    summary: "Guide Huawei Cloud MaaS subscription and API configuration with browser-automation scripts. Use for first-time MaaS setup or API credential configuration; the user performs login, recharge, real-name verification and model selection, and writes only additive configuration that takes effect after a restart.",
-  }],
-  ["llm-wiki", {
-    anchor: "persistent knowledge base (LLM Wiki)",
-    summary: "Maintain a persistent local knowledge base from ingested PDFs, Markdown and text files, including queries and link linting. Use when the user adds to or asks from their own wiki; raw sources stay immutable and only compiled wiki pages are edited.",
-  }],
-  ["local-doc-ocr", {
-    anchor: "本地离线 OCR",
-    summary: "Extract text from scanned PDFs and images with a local offline OCR engine, or optionally by multimodal page reading for tables, handwriting and seals. Use when normal PDF text extraction returns nothing or the user asks to OCR a scan; the offline path keeps data on the machine, while multimodal privacy depends on the runtime, and sensitive material should not be sent out.",
-  }],
-  ["openJiuwen-DeepSearch", {
-    anchor: "知识增强型深度检索",
-    summary: "Run a multi-agent deep-research workflow that plans queries, collects information and writes a Markdown, Word or HTML report. Use when the user asks for a deep research report; requires the skill's own Python environment and a user-created .env, runs as a background process for about 15 minutes, and never accepts API keys from chat.",
-  }],
-  ["pdf-extraction", {
-    anchor: "pdfplumber",
-    summary: "Extract text, tables and metadata from native-text PDFs with pdfplumber. Use when the user supplies a PDF to read, inspect or convert; scanned image PDFs need OCR first, and this skill does not edit PDFs.",
-  }],
-  ["plugin-creator", {
-    anchor: "Plugin 插件包的创建与更新器",
-    summary: "Create or update local JiuwenSwarm plugin packages with skills, tools or rails. Use when the user explicitly asks for a new plugin or capability pack; work only under the local plugin tree, never modify built-ins, validate before registering, and include at least one real component.",
-  }],
-  ["ppt-creation", {
-    anchor: "创建、读取、解析、提取、编辑",
-    summary: "Create, read or edit PowerPoint decks using the bundled template, evidence plan and visual QA. Use when the user asks for a presentation or deck revision; record evidence sources, never fabricate facts or citations, and preserve an existing user template.",
-  }],
-  ["pptx-generator", {
-    anchor: "Generate, edit, and read PowerPoint presentations",
-    summary: "Generate, edit or read PowerPoint presentations with PptxGenJS and XML workflows. Use for generic PPTX creation, editing or text extraction, especially when the richer ppt-creation skill is unavailable.",
-  }],
   ["project-maintainer", {
-    anchor: "project-maintenance docs",
+    digest: "35a61c6538a0f35c89ec0ba039dba614aa9ebb26040a0930d1a04e4b082a05bb",
     summary: "Build and maintain the repository's .doc_project_maintainer knowledge base covering modules, directories, cross-boundary flows, code symbols and git history. Use for project-wide analysis or documentation synchronization; it supplies context around a fix but is not the primary debugging workflow, and large repositories are delivered in explicit slices.",
   }],
   ["rsi-program-dataset-creator", {
-    anchor: "program evolution",
+    digest: "c728eee0596d3c746bd2450889e203bd2729753b66720d1c47f9216d6c38b195",
     summary: "Design and stage the task folder for repeated program evolution against a measured, runnable score. Use when the user asks to improve a working program by search or needs a task folder or evaluator checked; scoring must execute the program, the folder must be complete and self-contained, and the search rather than a chosen algorithm decides the approach.",
   }],
   ["skill-creator", {
-    anchor: "Unified entry point for all Skill creators",
+    digest: "28dd8cad67bc1faec69c8bfc3ce0bf302814cd517d29d18517ff12ebac25918a",
     summary: "Unified entry for creating or editing skills: choose single-agent, Swarm or URL/video creation and deliver a reviewable package. Use whenever the user asks to create or modify a skill; do not bypass this routing, and do not install the result without the user saving it.",
   }],
   ["skill-creator-normal", {
-    anchor: "single-agent skills",
+    digest: "6c5eb6eddcd76a30884049eaa1303c3b7dc0cec56aba00b68b1db28936a28116",
     summary: "Create, revise and evaluate single-agent skills, including optional trigger-description optimization. Use when the user wants a new or improved ordinary skill; multi-role or SwarmFlow skills belong to their dedicated creator.",
   }],
   ["skill-gen-4-enterprise-doc", {
-    anchor: "Turn SOPs, URLs, or stated intent into an installed skill package",
+    digest: "b82efe2945f08ac7b9fc4bd0a35e0e9a007f5625764382df70664c6c0c16923b",
     summary: "Turn an SOP, document, URL or stated intent into an installed skill package. Use when the user asks to generate a skill from enterprise material; read the supplied source first, ask once for a missing document before falling back to intent, and install the draft in the same workflow.",
   }],
-  ["skill-omni-creation", {
-    anchor: "从这个链接/URL生成skill",
-    summary: "Build a skill from a URL, web page or video by scraping content, downloading images or extracting frames, then writing the skill files and any verified scripts. Use when the user asks to make a skill from a link or video; requires its Python, Playwright, ffmpeg and yt-dlp tooling, and does not cover image- or audio-only sources.",
-  }],
-  ["skvm-general", {
-    anchor: "Drive the skvm CLI",
-    summary: "Drive the skvm CLI to profile models, AOT-compile skills, run a skill task, benchmark variants and review proposals. Use when the user asks for skvm profiling, compilation, benchmarking or proposal inspection; requires the skvm binary and LLM API keys for model-calling commands, and never accepts a proposal without an explicit deploy request.",
-  }],
   ["skvm-jit", {
-    anchor: "jit-optimize",
+    digest: "86e4559c47ae02dc8da3a30e5e0410dba58a7abf342dff343a9516df20b2235f",
     summary: "Submit post-task evidence so skvm generates a reviewable optimization proposal for a skill. Use only after a failed, partial or visibly confusing skill-driven task; clean successful runs need no optimization pass, and the proposal is never accepted automatically.",
   }],
   ["swarmskill-creator", {
-    anchor: "Creates, converts, or modifies Swarm Skills",
+    digest: "af0294f1926aa849bac5793e027ed0e264abe2bfb5c899e256e8f168a458f042",
     summary: "Create, convert or modify multi-role Swarm Skills, optionally with an executable SwarmFlow orchestration script. Use only for explicit team, workflow or SwarmFlow requests; ordinary single-agent skills belong to another creator.",
   }],
   ["xlsx", {
-    anchor: "Open, create, read, analyze, edit, repair, or validate spreadsheet files",
+    digest: "47f67b85a083be7f41fb1cf1697d3e51c2269ff8660825e937718228817e943e",
     summary: "Read, create, analyze, edit, repair and validate spreadsheet files, including CJK content, while preserving formulas, macros, pivots, charts and formatting. Use for Excel, CSV or other tabular-data work; edit existing files through the unpack/edit/pack path rather than an openpyxl round-trip.",
   }],
 ]);
@@ -191,12 +124,17 @@ function normalizeDescription(description: unknown): string {
   return typeof description === "string" ? description.replace(/\s+/gu, " ").trim() : "";
 }
 
+function reviewedDescriptionDigest(description: string): string {
+  return createHash("sha256").update(description).digest("hex");
+}
+
 function builtinSummary(skill: SessionSkill, description: string): string | undefined {
   // Source identity is required: a package that reuses a builtin name is not that builtin.
   if (skill.source !== "builtin" || skill.id !== undefined) return undefined;
   const reviewed = SDK_BUILTIN_SUMMARIES.get(skill.name);
-  // A changed or replaced package keeps its full description instead of a stale summary.
-  return reviewed && description.toLowerCase().includes(reviewed.anchor.toLowerCase())
+  // Compare the complete description: a changed trigger or restriction must fall back
+  // even when it keeps the reviewed wording, and a replaced package must not inherit it.
+  return reviewed && reviewedDescriptionDigest(description) === reviewed.digest
     ? reviewed.summary : undefined;
 }
 
