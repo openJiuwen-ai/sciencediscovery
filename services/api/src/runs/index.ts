@@ -20,7 +20,7 @@ import { routeSpecialistPermissions } from "../specialist-runtime/permissions.js
 import { createNativeAgent } from "../native-agent/index.js";
 import { mainRuntimeConfigTool } from "../specialist-runtime/main-config.js";
 import { codexAgentFactory } from "../specialist-runtime/agent.js";
-import { createSessionTitleTool, sessionTitleInstructions } from "./session-title-tool.js";
+import { createSessionTitleTool } from "./session-title-tool.js";
 import { materializeArtifact } from "../artifacts/materialize.js";
 import { CONFIGURATION_PENDING_STATES, configurationDecisionReady, getConfigurationInteraction, listConfigurationInteractions } from "../configuration/interaction-wait.js";
 import { persistNativeConfigurationWait } from "../configuration/runtime-bridge.js";
@@ -969,7 +969,6 @@ async function executeAgentRun(
   const workflowInstructions = [
     CONFIGURATION_CONNECTOR_DISCOVERY_INSTRUCTIONS,
     ideaTreeLeadInstructions(settingsSnapshot.ideaTreeSettings),
-    sessionTitleInstructions(session.title),
   ].filter(Boolean).join("\n\n");
   let leaseHeartbeatQueue = Promise.resolve();
   let leaseHeartbeatTimer: ReturnType<typeof setInterval> | undefined;
