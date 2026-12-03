@@ -215,6 +215,7 @@ export async function waitForGateway(
       if (gatewayMatch?.[1] && webMatch?.[1]) {
         // Measured in scripts/jiuwenswarm.sh: the gateway accepts connections a few seconds before the agent server does.
         await new Promise((resolveDelay) => setTimeout(resolveDelay, 6_000));
+        if (isSettled()) throw new Error("JiuwenSwarm exited before its gateway came up. See the output above.");
         return { gatewayPort: Number(gatewayMatch[1]), webPort: Number(webMatch[1]) };
       }
     }

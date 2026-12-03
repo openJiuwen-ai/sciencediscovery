@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 export const sourceRoots = ["apps/web/src", "apps/desktop/src", "services/api/src", "services/runner/src", "packages"];
-const excluded = /(?:^|\/)(?:dist|node_modules|coverage|\.tmp|__snapshots__)(?:\/|$)|(?:\.test|\.spec)\.[cm]?[jt]sx?$/u;
+const excluded = /(?:^|\/)(?:dist|node_modules|coverage|\.tmp|__snapshots__)(?:\/|$)|\.(?:test|spec|fixture)\.[cm]?[jt]sx?$/u;
 
 export function isInventorySource(path) {
   return /\.[cm]?[jt]sx?$/u.test(path)

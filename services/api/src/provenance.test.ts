@@ -264,7 +264,9 @@ test("multi-step persistent R executions create separate runs and an artifact de
   });
   assert.deepEqual(store.listEnvironments(), [localEnvironment]);
   assert.ok(store.listEnvironmentRevisions().some((candidate) => candidate.id === revision.id));
-  assert.equal((await store.listExecutionRuns(session.id)).at(-1)?.runnerId, "remote-one");
+  const remoteRun = (await store.listExecutionRuns(session.id)).at(-1)!;
+  assert.equal(remoteRun.runnerId, "remote-one");
+  assert.equal(remoteRun.workspaceSnapshot, undefined);
 
   runnerClient.executeShell = async (request) => {
     assert.equal(request.environmentId, environment.id);
@@ -852,7 +854,7 @@ test("artifact saves create immutable versions, dependencies, and attachable ann
   );
 });
 
-test("declaring an execution output preserves inferred input provenance without auto-cataloging the file", async (context) => {
+test("declaring an execution output links the input version captured in the local snapshot", async (context) => {
   const dataDir = resolve(process.cwd(), ".tmp", `derived-from-${process.pid}-${Date.now()}`);
   context.after(() => rm(dataDir, { force: true, recursive: true }));
   const store = new SessionStore(dataDir);
@@ -912,12 +914,17 @@ test("declaring an execution output preserves inferred input provenance without 
 
   assert.equal(result.producedArtifacts, undefined);
   assert.equal(store.listArtifacts(session.id).length, 1, "only the explicit input is cataloged");
+  await writeFile(resolve(workspaceRoot, "squares.csv"), "x,y\n3,9\n");
+  const newerInput = await recorder.registerWorkspaceArtifact({
+    artifactId: input.artifact.id, baseVersionId: input.version.id, path: "squares.csv", sessionId: session.id, workspaceRoot,
+  });
+  assert.notEqual(newerInput.version.id, input.version.id);
 
   const plot = await recorder.declareWorkspaceArtifact({
     name: "plot.svg", path: "plot.svg", sessionId: session.id,
     sourcePath: "plot.svg", turnId: "turn-1", workspaceRoot,
   });
-  assert.deepEqual(plot.version.inputArtifactVersionIds, [input!.version.id]);
+  assert.deepEqual(plot.version.inputArtifactVersionIds, [input.version.id]);
   assert.deepEqual(plot.version.executionRunIds, [(await store.listExecutionRuns(session.id))[0]!.id]);
 });
 

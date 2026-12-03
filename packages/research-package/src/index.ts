@@ -598,7 +598,7 @@ class ArchiveDigest extends Transform {
   }
 }
 
-type StreamEntry = { path: string; size: number; open: () => AsyncIterable<Uint8Array> };
+type StreamEntry = { path: string; size: number; checksum?: string; open: () => AsyncIterable<Uint8Array> };
 
 /**
  * The tar stream for a set of entries: one header, the payload, then its padding.
@@ -610,12 +610,15 @@ async function* tarChunks(entries: readonly StreamEntry[]): AsyncIterable<Uint8A
   for (const entry of entries) {
     yield tarHeader(entry.path, entry.size);
     let written = 0;
+    const digest = entry.checksum ? createHash("sha256") : undefined;
     for await (const chunk of entry.open()) {
       written += chunk.byteLength;
       if (written > entry.size) throw new Error(`Package entry grew while writing: ${entry.path}`);
+      digest?.update(chunk);
       yield chunk;
     }
     if (written !== entry.size) throw new Error(`Package entry shrank while writing: ${entry.path}`);
+    if (digest && digest.digest("hex") !== entry.checksum) throw new Error(`Package entry checksum changed while writing: ${entry.path}`);
     const padding = (TAR_BLOCK - (entry.size % TAR_BLOCK)) % TAR_BLOCK;
     if (padding) yield new Uint8Array(padding);
   }
@@ -670,7 +673,7 @@ export async function writeResearchPackage(
     if (size > MAX_FILE_BYTES) throw new Error("Package object exceeds the size limit");
     totalBytes += size;
     inventory.push({ path, sizeBytes: size, checksum, kind: "object" });
-    objectEntries.push({ path, size, open });
+    objectEntries.push({ path, size, checksum, open });
   }
 
   const trajectoryEntries: StreamEntry[] = []; const trajectorySeen = new Set<string>();
@@ -921,7 +924,10 @@ export async function importResearchPackageStreamed(
     write(chunk: Buffer, _encoding, done) { queue.offer(chunk).then(() => done(), (error: Error) => done(error)); },
     final(done) { queue.end(); done(); },
   });
-  const conveying = pipeline(Readable.from(source), meter, createGunzip(), sink);
+  // Keep ownership of a real input stream: wrapping it in an async iterator can
+  // park iterator.return() behind the very read cancellation must interrupt.
+  const incoming = source instanceof Readable ? source : Readable.from(source);
+  const conveying = pipeline(incoming, meter, createGunzip(), sink, { signal: options.signal });
   conveying.catch((error: Error) => queue.fail(error));
   try {
     const files = new Map<string, Uint8Array>();

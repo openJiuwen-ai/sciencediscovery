@@ -1,0 +1,62 @@
+// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+// Licensed under the Apache License, Version 2.0 (the "License");
+
+import { boundPort, requireValue, responseJson } from "../../../test/helpers/st-assertions.js";
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { resolve } from "node:path";
+import type { RunnerExecutionCapability, ScientificEnvironmentSetup, ShellExecutionRequest } from "@sciencediscovery/schema";
+import { createTest } from "../../../test/support/tagged/compat.mjs";
+import { observe, runnerProcess, systemEpoch } from "../../../test/helpers/runner-process.js";
+
+const { test } = createTest(import.meta.url, { tags: ["category:st", "os:windows", "arch:amd64", "status:external"] });
+test("R2-SVC-020 actual Windows managed Bash catches denial but durable attribution stays failed and execution gateway closes", { timeout: 600_000 }, async t => {
+  const provisioner = process.env.SCIENCE_AGENT_TEST_MICROMAMBA; assert.ok(provisioner, "provide actual pinned Windows micromamba executable");
+  const root = await mkdtemp("D:/sd-r2-win-");
+  const programData = process.env.SCIENCE_AGENT_TEST_WINDOWS_PACKAGE_CACHE || "D:/sd-r2-owned-cache";
+  const configuration = { sandboxProvider: "none" as const, scientificEnvsEnabled: true, scientificAllowedChannels: ["conda-forge"], provisionerPath: provisioner };
+  const environment = { ProgramData: programData, PROGRAMDATA: programData, OWNED_RUNNER_PRIVATE_VALUE: "owned-test-marker" };
+  const runner = await runnerProcess(t, configuration, root, undefined, environment);
+  let current = runner;
+  t.after(async () => { await current.stop(); await rm(root, { recursive: true, force: true }); });
+  const setup = await observe(async () => (await runner.request("/environment-setup")).json() as Promise<ScientificEnvironmentSetup>, value => ["ready", "failed"].includes(value.state), "real Windows starter and m2-bash setup", 540_000);
+  assert.equal(setup.state, "ready", JSON.stringify(setup) + runner.output());
+  const capability = await responseJson<RunnerExecutionCapability>(await runner.request("/execution-capability", "POST", {}));
+  assert.equal(capability.shell?.available, true); assert.equal(capability.ready, true);
+  let originRequests = 0;
+  const origin = createServer((_request, response) => { originRequests++; response.end("actual allowed origin"); });
+  await new Promise<void>(done => origin.listen(0, "::", done));
+  t.after(async () => { origin.closeAllConnections(); await new Promise<void>(done => origin.close(() => done())); });
+  const port = boundPort(origin);
+  const access = { mode: "domain-allowlist" as const, allowedDomains: [`localtest.me:${port}`], allowPrivateNetwork: true, egressProxyPolicy: "none" as const, revision: "owned-windows-shared-policy" };
+  const epoch = systemEpoch({ networkPolicy: "domain-allowlist", networkAccess: access });
+  const code = (target: string) => "python - <<'PY'\nimport os,urllib.request,urllib.error\nassert 'OWNED_RUNNER_PRIVATE_VALUE' not in os.environ\nurllib.request.proxy_bypass=lambda host:False\nopener=urllib.request.build_opener(urllib.request.ProxyHandler({'http':os.environ['HTTP_PROXY']}))\ntry:\n print(opener.open('http://" + target + "/',timeout=5).read().decode())\nexcept urllib.error.HTTPError as error:\n print('caught-http',error.code)\nPY\n";
+  const denied = code(`denied.localtest.me:${port}`), allowed = code(`localtest.me:${port}`);
+  assert.equal((await runner.submit("windows-denied", denied, { permissionEpoch: epoch })).status, 202);
+  const final = await runner.terminal("windows-denied");
+  assert.equal(final.result?.exitCode, 0, final.result?.stderr ?? "managed Bash did not return an exit code"); assert.equal(final.result?.sandbox, "none");
+  assert.match(final.result?.stdout ?? "", /caught-http 403/u); assert.equal(originRequests, 0);
+  assert.equal(final.state, "failed"); assert.deepEqual(final.result.networkDeniedHosts, [`denied.localtest.me:${port}`]);
+  assert.equal(final.result.environmentVariables.OWNED_RUNNER_PRIVATE_VALUE, undefined);
+  const proxy = final.result.environmentVariables.HTTP_PROXY; assert.ok(proxy);
+  await assert.rejects(fetch(proxy), /fetch failed/iu, "finished execution closes its actual TCP gateway");
+  const other = resolve(root, "projects", "parallel", "sessions", "safe", "workspace"); await mkdir(other, { recursive: true });
+  const controls: Array<[string, string, Partial<ShellExecutionRequest>]> = [["windows-parallel-deny", denied, { permissionEpoch: epoch }], ["windows-parallel-allow", allowed, { permissionEpoch: epoch, workspaceRoot: other }]];
+  for (const [id, source, request] of controls) assert.equal((await runner.submit(id, source, request)).status, 202);
+  const [blocked, successful] = await Promise.all(controls.map(([id]) => runner.terminal(id)));
+  assert.equal(requireValue(blocked, "blocked").state, "failed"); assert.equal(requireValue(successful, "successful").state, "completed", requireValue(successful, "successful").result?.stderr ?? "parallel execution did not complete"); assert.deepEqual(requireValue(successful, "successful").result?.networkDeniedHosts, []); assert.equal(originRequests, 1);
+  await runner.stop();
+  const restarted = await runnerProcess(t, configuration, root, undefined, environment);
+  current = restarted;
+  const retained = await restarted.get("windows-denied"); assert.equal(retained.state, "failed"); assert.deepEqual(retained.result, final.result);
+  const restartedSetup = await observe(async () => (await restarted.request("/environment-setup")).json() as Promise<ScientificEnvironmentSetup>, value => ["ready", "failed"].includes(value.state), "Windows restart managed setup settles");
+  assert.equal(restartedSetup.state, "ready", JSON.stringify(restartedSetup) + restarted.output());
+  const acceptedAfter = await observe(async () => {
+    const response = await restarted.submit("windows-after-restart", allowed, { permissionEpoch: epoch });
+    if (response.status === 503) assert.equal((await response.clone().json() as { code: string }).code, "EXECUTION_RECOVERY_PENDING");
+    return response;
+  }, response => response.status !== 503, "restart verifies prior publications before accepting new execution");
+  assert.equal(acceptedAfter.status, 202, await acceptedAfter.text());
+  const after = await restarted.terminal("windows-after-restart"); assert.equal(after.state, "completed"); assert.deepEqual(after.result?.networkDeniedHosts, []); assert.equal(originRequests, 2);
+});

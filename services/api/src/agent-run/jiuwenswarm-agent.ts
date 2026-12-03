@@ -276,7 +276,7 @@ export function jiuwenSwarmConfigFromEnv(env: NodeJS.ProcessEnv = process.env): 
     ...(env.SCIENCE_AGENT_JIUWENSWARM_PROMPT?.trim() === "replace" ? { prompt: "replace" as const } : {}),
     ...(env.SCIENCE_AGENT_JIUWENSWARM_TOOLS?.trim() === "ours" ? { tools: "ours" as const } : {}),
     // The product Web tools answer by default; `jiuwenswarm` restores JiuwenSwarm's own Web tools.
-    ...(env.SCIENCE_AGENT_JIUWENSWARM_WEB_TOOLS?.trim() === "jiuwenswarm" ? {} : { webTools: "ours" as const }),
+    webTools: env.SCIENCE_AGENT_JIUWENSWARM_WEB_TOOLS?.trim() === "jiuwenswarm" ? "jiuwenswarm" : "ours",
     ...(env.SCIENCE_AGENT_JIUWENSWARM_SKILLS?.trim() === "ours" ? { skills: "ours" as const } : {}),
     ...(env.SCIENCE_AGENT_SKILL_SELECTION?.trim() === "desktop" ? { skillSelection: "desktop" as const } : {}),
     subagents,
@@ -523,6 +523,8 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
       } : undefined,
       { progress: () => this.markProgress("model:upstream"), beforeTurn: () => this.emit({ type: "turn_start" }),
         onUsage: usage => this.usage.record(usage),
+        onToolBatch: calls => announcements.registerBatch(calls.filter(call => tools.has(call.name))),
+        ...(this.options.turnReviewFeedback ? { turnReviewFeedback: this.options.turnReviewFeedback } : {}),
         // Only the run's own instance has the output-recovery boundary; JiuwenSwarm's sub-agents do not.
         recoversWithheldCalls: !jiuwenSwarmSubagents,
         // A call that leaves out an argument its tool cannot run without is withheld and re-issued
@@ -993,17 +995,28 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
  * produces them (the response of the model call first, then the tool) and lets the tool run
  * under the id the model gave it.
  */
+type ScheduledToolCall = { args: Record<string, unknown>; batch: number; id: string; name: string; seq: number };
+
 class ToolAnnouncements {
   private readonly pending: Array<{ args: unknown; id: string; input: string; name: string }> = [];
   private readonly waiters = new Set<() => void>();
   /** Every call announced so far, in the order the model made them, with the response it belongs to. */
-  readonly all: Array<{ args: Record<string, unknown>; batch: number; id: string; name: string; seq: number }> = [];
+  readonly all: ScheduledToolCall[] = [];
+  readonly completedModelBatches = new Map<string, { own: ScheduledToolCall; calls: ScheduledToolCall[] }>();
   private batch = 0;
+  private modelBatch = 0;
   readonly failedBeforeBridge = new Set<string>();
 
   /** A new model response begins: its calls form the next batch. */
   newResponse(): void {
     this.batch += 1;
+  }
+
+  /** The gateway knows the whole batch before Swarm can dispatch its first call. */
+  registerBatch(calls: ReadonlyArray<Pick<ScheduledToolCall, "args" | "id" | "name">>): void {
+    const batch = --this.modelBatch;
+    const scheduled = calls.map((call, seq) => ({ ...call, batch, seq }));
+    for (const own of scheduled) this.completedModelBatches.set(own.id, { own, calls: scheduled });
   }
 
   announce(call: { args: unknown; id: string; input: string; name: string }): void {
@@ -1071,14 +1084,15 @@ class ToolScheduler {
   ) {}
 
   async run(call: { args: Record<string, unknown>; id: string; name: string }, signal: AbortSignal, started: () => void): Promise<Dispatch> {
-    const own = this.announcements.all.find((item) => item.id === call.id);
+    const modelBatch = this.announcements.completedModelBatches.get(call.id);
+    const own = modelBatch?.own ?? this.announcements.all.find((item) => item.id === call.id);
     // A call nobody announced (see claim) has no place in an order: run it as it comes.
     if (!own) { signal.throwIfAborted(); started(); return await this.registry.execute(call as never, signal); }
     this.arrived.add(call.id);
     try {
-      // Announcements of one response arrive back to back; let them all in before deciding.
-      await new Promise((resolve) => setImmediate(resolve));
-      const batchCalls = this.announcements.all.filter((item) => item.batch === own.batch);
+      // Some adapter-only calls have no model batch to register.
+      if (!modelBatch) await new Promise((resolve) => setImmediate(resolve));
+      const batchCalls = modelBatch?.calls ?? this.announcements.all.filter((item) => item.batch === own.batch);
       let prepared = this.prepared.get(own.batch);
       if (!prepared) {
         prepared = this.registry.prepareBatch(batchCalls.map(({ args, id, name }) => ({ args, id, name })) as never);

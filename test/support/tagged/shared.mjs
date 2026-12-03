@@ -17,7 +17,8 @@ import { spawn, spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync, globSync, readdirSync } from 'node:fs';
 import { resolve, join, delimiter } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { sourceTestIdentityProblems } from '../../../.ci/source-test-map.mjs';
+import { loadSourceTestMap, sourceTestIdentityProblems } from '../../../.ci/source-test-map.mjs';
+import { selectMainSt } from '../../../.ci/st-selection.mjs';
 import { webUiStEntries } from '../../../.ci/web-ui-st.mjs';
 import { combinationBrowserEntries } from '../../../.ci/combination-browser-evidence.mjs';
 import { collect, execute } from './coordinator.mjs';
@@ -200,6 +201,18 @@ export function nodeSourcesForCategories(categories, repositoryRoot = root) {
   });
 }
 
+export function pythonSourcesForCategories(categories, repositoryRoot = root) {
+  const includeUnit = categories.includes('ut');
+  const includeSystem = categories.includes('st');
+  if (!includeUnit && !includeSystem) return [];
+  return pythonProjects.flatMap(project => {
+    const files = globSync(pythonSources(project), { cwd: repositoryRoot }).sort();
+    const sources = includeUnit ? files : files.filter(file =>
+      /pytest\.mark\.science_tags\s*\([^)]*\bcategory\s*=\s*(['"])st\1/s.test(readFileSync(join(repositoryRoot, file), 'utf8')));
+    return sources.length ? [{ project, sources }] : [];
+  });
+}
+
 export async function main(args=process.argv.slice(2)) {
   const action=args.shift()??'run';let slice,output,profileName='pr',coverage=false,backend,shard,targetArch;const query={};
   let webUiSt = process.env.CI_WEB_UI_ST_SPECS;
@@ -260,6 +273,7 @@ export async function main(args=process.argv.slice(2)) {
   const workers=slice==='ut'?utWorkers(process.env.CI_UT_WORKERS):1;
   const categories=query.category??(light?['ut']:slice==='shared'?['ut','st','e2e']:[slice === 'e2e-real' ? 'e2e' : slice]);
   const needUT=!light&&categories.includes('ut'), needPW=categories.includes('e2e');
+  const pythonSuites = light ? [] : pythonSourcesForCategories(categories);
   env.CI_E2E_BACKEND=execution.backend;
   // The E2E group can split preparation from execution: a host installs
   // everything and hands the workspace over, and this half only runs.
@@ -268,12 +282,15 @@ export async function main(args=process.argv.slice(2)) {
   if(prepared && process.env.CI_E2E_PREPARE_ONLY==='1')throw new Error('CI_E2E_PREPARE_ONLY and CI_E2E_PREPARED are mutually exclusive');
   if(action!=='list' && !prepared) {
     const steps=[['pnpm',['install','--frozen-lockfile']],...(!light?[['pnpm',['build']]]:[])];
+    // The Electron shell is its own pnpm workspace. Its process STs build
+    // with that workspace's esbuild, without launching the Electron binary.
+    if(!light&&categories.includes('st'))steps.push(['pnpm',['--dir','application','install','--frozen-lockfile'],{ELECTRON_SKIP_BINARY_DOWNLOAD:'1'}]);
     // A step may carry environment overrides as a third element; they merge
     // over the run-wide `env`.
-    if(needUT)for(const project of pythonProjects)steps.push(['uv',['sync','--project',`services/${project}`,'--locked',...(project==='evolve'?['--extra','test','--extra','candidates']:['memory-graph','adapter'].includes(project)?['--extra','test']:[])],{UV_PROJECT_ENVIRONMENT:pythonVenv(project)}]);
+    for(const {project} of pythonSuites)steps.push(['uv',['sync','--project',`services/${project}`,'--locked',...(project==='evolve'?['--extra','test','--extra','candidates']:['memory-graph','adapter'].includes(project)?['--extra','test']:[])],{UV_PROJECT_ENVIRONMENT:pythonVenv(project)}]);
     // Into the project's own environment, after the locked sync, so the tests
     // run on exactly the interpreter and packages they run on without it.
-    if(needUT&&coverage)for(const project of pythonProjects)steps.push(['uv',['pip','install','--python',python(project),coverageRequirement]]);
+    if(coverage)for(const {project} of pythonSuites)steps.push(['uv',['pip','install','--python',python(project),coverageRequirement]]);
     // The research checks' evaluator checkout, interpreter and wheels, downloaded
     // here rather than on a cold cache inside a UT case's own time budget.
     if(needUT)steps.push(['bash',['.ci/run-research-python.sh','prepare']]);
@@ -288,9 +305,8 @@ export async function main(args=process.argv.slice(2)) {
   const files = light ? [] : nodeSourcesForCategories(categories);
   let catalog=[];
   if(files.length)catalog.push(...collect({root,files,outputDir,nodeImports:['tsx'],env}));
-  if(needUT)for(const project of pythonProjects){
+  for(const {project,sources} of pythonSuites){
     const dir=join(outputDir,`collect-${project}`);mkdirSync(dir,{recursive:true});
-    const sources=[...globSync(pythonSources(project),{cwd:root})].sort();
     catalog.push(...collect({root,files:sources,outputDir:dir,python:python(project),pytestPlugins:pythonPlugins[project]??[],env:projectEnv(env,project)}));
   }
   if(needPW){
@@ -318,6 +334,16 @@ export async function main(args=process.argv.slice(2)) {
     ?(requestedOs??[profile.targets[0].os]).flatMap(os=>(requestedArch??[profile.targets[0].arch]).map(arch=>({os,arch})))
     :profile.targets.map(t=>targetArch?{...t,arch:targetArch}:t);
   let plan=createPlan(catalog,{revision,selector:selector||'',targets,execution,...(dimensions.length?{}:{profile:profileName})});
+  if (slice === 'st' && !dimensions.length && ['pr', 'merge'].includes(profileName) && process.env.CI_ST_PATHS) {
+    const paths = JSON.parse(process.env.CI_ST_PATHS);
+    if (paths !== null) {
+      if (!Array.isArray(paths) || paths.some(path => typeof path !== 'string')) throw new Error('Invalid CI_ST_PATHS');
+      const { entries, ...selection } = selectMainSt(plan.entries, paths, await loadSourceTestMap(root));
+      json(join(outputDir, 'affected-selection.json'), { paths, selected: entries.map(entry => entry.key), ...selection });
+      plan = subplan(plan, entries);
+      console.log(`Affected ST: ${selection.groupCount}/${selection.budget} worker groups; ${selection.deferred.length} affected identities deferred to full ST`);
+    }
+  }
   if(needPW){
     // Pin the evaluator/input implementation independently of the candidate
     // product SHA so stored scores identify their judge/rubric version.

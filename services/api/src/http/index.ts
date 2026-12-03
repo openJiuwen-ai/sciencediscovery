@@ -298,7 +298,7 @@ import { createMemoryWatch } from "../memory-watch.js";
 import { heapBudget } from "../heap-budget.js";
 import { shortErrorMessage } from "@sciencediscovery/operational-logging";
 import { createPromptManifest } from "../prompt-manifest.js";
-import { createMcpWorkspaceTools } from "@sciencediscovery/artifact-manager";
+import { ArtifactDownloadCommitInProgressError, createMcpWorkspaceTools } from "@sciencediscovery/artifact-manager";
 import { createWebWorkspaceTools } from "@sciencediscovery/data-source";
 import {
   BUNDLED_SKILL_IDS,
@@ -1132,7 +1132,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         });
         if (task.origin === "artifact_registered" && !result.reviews.length) return { skipped: true };
         await store.updateReviewerCheckpointMessage(task.sessionId, task.checkpointMessageId, {
-          content: reviewerCheckpointPromptContent(result.reviews), status: "completed",
+          content: reviewerCheckpointPromptContent(result.reviews), status: "running",
         });
         return result.reviews;
       } catch (error) {
@@ -1273,8 +1273,8 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
   const webBackends = webSettingsBackends(jiuwenSwarm);
   // The UI's language as JiuwenSwarm's; remembered so that each page load does not rewrite JiuwenSwarm's config.
   let jiuwenSwarmLanguage: "en" | "zh" | undefined;
-  const syncJiuwenSwarmWeb = async () => jiuwenSwarm
-    ? await syncWebSettingsToJiuwenSwarm(jiuwenSwarm, store.getWebSettings(), (provider) => store.getWebProviderApiKey(provider))
+  const syncJiuwenSwarmWeb = async (signal?: AbortSignal) => jiuwenSwarm
+    ? await syncWebSettingsToJiuwenSwarm(jiuwenSwarm, store.getWebSettings(), (provider) => store.getWebProviderApiKey(provider), signal)
     : { ok: true };
   // Up to 5 retries, 3s apart: with one JiuwenSwarm+adapter shared by every process that starts an API
   // server (scripts/with-jiuwenswarm.sh), a server that is closed well inside that 15s window — as a
@@ -1291,7 +1291,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
   // cold-start tail. Still bounded and abortable so a test server that
   // closes early kills the chain.
   const WEB_SYNC_RETRY_DELAYS_MS = [3_000, 3_000, 5_000, 10_000, 20_000];
-  const jiuwenSwarmWebSyncAbort = new AbortController();
+  const shutdown = new AbortController();
   // [W33-1] The model-secret key is now resolved lazily ([W33-1] in
   // store.ts / custom-servers.ts: fresh installs skip the DPAPI unwrap —
   // a powershell.exe child measured ~5s inside the startup contention
@@ -1300,8 +1300,9 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
   // instead of paying the spawn on a request. Best-effort: a failure here
   // surfaces only when real usage hits the same memoized promise, and
   // short-lived test servers simply never reach the 10s delay.
-  void ready.then(async () => {
-    await delay(10_000, undefined, undefined).catch(() => undefined);
+  const modelKeyWarmup = ready.then(async () => {
+    await delay(10_000, undefined, { signal: shutdown.signal });
+    if (shutdown.signal.aborted) return;
     await modelSecretKey(resolve(config.dataDir, "model-secrets.key")).catch(() => undefined);
   }).catch(() => undefined);
   // [W37-②] Two boot-window companions now wait for `ready` instead of
@@ -1318,7 +1319,8 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
   // stay serialized on the settingsMutationQueue, and a mid-seed failure
   // still rolls back for the next start to retry.
   const catalogBootRefresh = ready.then(async () => {
-    await delay(2_000, undefined, undefined).catch(() => undefined);
+    await delay(2_000, undefined, { signal: shutdown.signal });
+    if (shutdown.signal.aborted) return;
     // [W37-② regression, CFG-T31] Await the refresh before any recovery that
     // compares resource versions: the configuration outbox tick starts as
     // soon as the catalog's first refresh lands (see catalogBootRefresh below),
@@ -1331,20 +1333,20 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       apiLog.warn("mcp_catalog_startup_failed", { errorMessage: shortErrorMessage(error) });
       console.warn("MCP catalog was unavailable during API startup:", error);
     });
-    if (config.sampleSession) {
-      void seedSampleSession(store).catch((error: unknown) => {
+  }).catch(() => undefined);
+  const sampleSessionSeed = catalogBootRefresh.then(() => {
+    if (config.sampleSession && !shutdown.signal.aborted) {
+      return seedSampleSession(store).catch((error: unknown) => {
         apiLog.warn("sample_session_failed", { reason: shortErrorMessage(error) });
       });
     }
-  }).catch(() => undefined);
-  if (jiuwenSwarm) {
-    void ready.then(async () => {
-      for (let attempt = 0; attempt < WEB_SYNC_RETRY_DELAYS_MS.length && !jiuwenSwarmWebSyncAbort.signal.aborted; attempt += 1) {
-        if ((await syncJiuwenSwarmWeb()).ok) return;
-        await delay(WEB_SYNC_RETRY_DELAYS_MS[attempt]!, undefined, { signal: jiuwenSwarmWebSyncAbort.signal }).catch(() => undefined);
-      }
-    }).catch(() => undefined);
-  }
+  });
+  const swarmWebBootSync = jiuwenSwarm ? ready.then(async () => {
+    for (const retryDelay of WEB_SYNC_RETRY_DELAYS_MS) {
+      if (shutdown.signal.aborted || (await syncJiuwenSwarmWeb(shutdown.signal)).ok) return;
+      await delay(retryDelay, undefined, { signal: shutdown.signal });
+    }
+  }).catch(() => undefined) : undefined;
 
   /**
    * Register or re-probe one execution machine.
@@ -2209,10 +2211,15 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       }
       const artifactJobActionMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/mcp\/artifact-jobs\/([^/]+)\/(cancel|retry)$/);
       if (artifactJobActionMatch && request.method === "POST") {
-        const job = artifactJobActionMatch[3] === "cancel"
-          ? await artifactManager.cancel(artifactJobActionMatch[1]!, artifactJobActionMatch[2]!)
-          : await artifactManager.retry(artifactJobActionMatch[1]!, artifactJobActionMatch[2]!);
-        sendJson(response, 200, job);
+        try {
+          const job = artifactJobActionMatch[3] === "cancel"
+            ? await artifactManager.cancel(artifactJobActionMatch[1]!, artifactJobActionMatch[2]!)
+            : await artifactManager.retry(artifactJobActionMatch[1]!, artifactJobActionMatch[2]!);
+          sendJson(response, 200, job);
+        } catch (error) {
+          if (!(error instanceof ArtifactDownloadCommitInProgressError)) throw error;
+          sendError(response, 409, error.message, "ARTIFACT_DOWNLOAD_COMMITTING");
+        }
         return;
       }
       const artifactExtractionJobsMatch = url.pathname.match(
@@ -2547,7 +2554,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           const password = store.getMemoryGraphNeo4jPassword();
           if (password) {
             mgLog.info("GET /api/memory/settings: auto-repushing stored password (health=%s)", health);
-            await memoryGraphClient.pushNeo4jPassword(password).catch((error: unknown) => {
+            await memoryGraphClient.pushNeo4jPassword(password, { httpUri: details.neo4jHttp, user: details.neo4jUser }).catch((error: unknown) => {
               mgLog.warn("GET /api/memory/settings: auto-repush failed (non-fatal): %s",
                 error instanceof Error ? error.message : String(error));
             });
@@ -3527,7 +3534,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         try {
           // The catalog is a plain HTTPS download, so it follows the global
           // default proxy rather than any single provider's policy.
-          sendJson(response, 200, await modelCatalog.refresh(store.resolveProxy("inherit")));
+          sendJson(response, 200, await modelCatalog.refresh(await store.resolveDefaultProxy()));
         } catch (error) {
           if (error instanceof ModelCatalogFetchError) {
             // The previously installed snapshot is still in place; say what
@@ -3836,11 +3843,8 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           }
         }
         const body = await readJson<DeleteResourceRequest>(request);
-        const health = await runnerClient.health().catch(() => undefined);
-        if (health?.scientificEnvs?.available) {
-          for (const sessionId of impact.sessionIds) {
-            await runnerClient.teardownKernels(sessionId, "Project was deleted; persistent memory was lost");
-          }
+        for (const sessionId of impact.sessionIds) {
+          await teardownSessionKernels(sessionId, "Project was deleted; persistent memory was lost");
         }
         await store.deleteProject(projectMatch[1]!, body.confirmationId ?? "");
         exportPreviews.cancel(projectMatch[1]!);
@@ -4036,9 +4040,10 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         if (isArchive) {
           await teardownSessionKernels(sessionArchiveMatch[1]!, "Session was archived; persistent memory was lost");
         }
-        const updated = isArchive
-          ? await store.archiveSession(sessionArchiveMatch[1]!)
-          : await store.restoreSession(sessionArchiveMatch[1]!);
+        const sessionId = sessionArchiveMatch[1]!;
+        if (!isArchive) conversationalConfiguration().cancelArchivedRequests(sessionId);
+        const updated = isArchive ? await store.archiveSession(sessionId) : await store.restoreSession(sessionId);
+        if (isArchive) conversationalConfiguration().cancelArchivedRequests(sessionId);
         sendJson(response, 200, updated);
         return;
       }
@@ -5047,7 +5052,9 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           response.end();
         } catch (error) {
           if (!controller.signal.aborted) {
-            if (response.headersSent) response.destroy(error instanceof Error ? error : new Error(String(error)));
+            // Finish the downstream SSE response even if the sidecar socket died.
+            // The desktop reloads the current research before following it again.
+            if (response.headersSent) response.end();
             else sendError(response, 502, error instanceof Error ? error.message : String(error));
           }
         }
@@ -5704,6 +5711,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       // later edit could reword. Only the validation is tagged: a catalog write
       // failure in the same save keeps its 500 and the log line below.
       else if (code === "INVALID_SANDBOX_NETWORK_SETTINGS") sendError(response, 400, message);
+      else if (code === "INVALID_IDEA_TREE_SETTINGS") sendError(response, 400, message);
       // A refused upload name is the caller's own input, whatever the wording of
       // the guard that refused it: `sanitizeUploadFilename` tags every branch with
       // this code, so the status follows the code rather than the prose of a
@@ -5756,13 +5764,14 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
   let resolveClosed!: () => void;
   const closed = new Promise<void>((resolveClose) => { resolveClosed = resolveClose; });
   const cleanup = () => cleanupPromise ??= (async () => {
-    // Startup may still be opening stores when a short-lived test server is
-    // closed. Wait for that work to settle before closing the store; otherwise
-    // its async writers can access a data directory after the caller removes it.
-    await ready.catch(() => undefined);
+    shutdown.abort();
+    reviewerAuditCoordinator.close();
+    // Cancel delayed startup work and drain anything already running before
+    // closing the store and transport. A late refresh can reopen an MCP child,
+    // and a late key warmup can recreate files in a retired data directory.
+    await Promise.all([ready.catch(() => undefined), modelKeyWarmup, sampleSessionSeed, swarmWebBootSync]);
     await exportPreviews.close();
     await packageExports.close();
-    jiuwenSwarmWebSyncAbort.abort();
     // Deletions answer from the catalog and reclaim files afterwards; leaving
     // them mid-flight would hand the next start a journal to finish.
     await store.whenDeletionsSettle();
@@ -5901,9 +5910,6 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
     void processConfigurationTimers().catch((error) => apiLog.warn("configuration_timer_failed", { errorMessage: shortErrorMessage(error) }));
   })().catch(() => undefined);
   server.once("close", () => { configurationClosed = true; clearInterval(configurationTimer); });
-  server.on("close", () => {
-    store.close();
-  });
   patchEphemeralCallback(server);
   return server;
 }

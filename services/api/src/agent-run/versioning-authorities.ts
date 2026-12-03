@@ -29,8 +29,11 @@ export function versioningAuthorities(store: SessionStore, scope: AgentAuthority
   return async () => {
     const session = store.getSession(sessionId);
     const executions = await Promise.all((await store.listExecutionRuns(sessionId))
-      .filter((execution) => execution.turnId === executionId).map(async (execution) => ({
+      .filter((execution) => execution.turnId === executionId).map(async ({ workspaceSnapshot, ...execution }) => ({
         ...execution,
+        // Older remote runs may hold a Runner-owned ref that cannot be a dependency of this record.
+        ...(workspaceSnapshot && !execution.remoteHostAlias && (execution.runnerId ?? "local") === "local"
+          ? { workspaceSnapshot } : {}),
         code: await retain(execution.code), stdout: await retain(execution.stdout), stderr: await retain(execution.stderr),
         envSnapshot: execution.envSnapshot ? await retain(execution.envSnapshot) : null,
       })));

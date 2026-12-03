@@ -33,7 +33,7 @@ import { resolveWorkspaceFile, scanWorkspace } from "@sciencediscovery/workspace
 import { CasStore } from "@sciencediscovery/cas";
 import { normalizeUsage } from "@sciencediscovery/model";
 
-import { SessionStore } from "./store.js";
+import { SessionStore, SessionStoreHttpError } from "./store.js";
 
 const execFileAsync = promisify(execFile);
 export const MAX_PAPER_PDF_BYTES = 50 * 1024 * 1024;
@@ -240,7 +240,7 @@ export class PaperService {
     this.store.assertSessionWritable(input.sessionId);
     const acquisition = (await this.store.listPaperAcquisitions(input.sessionId))
       .find((paper) => paper.id === input.paperId);
-    if (!acquisition) throw new Error("Paper not found");
+    if (!acquisition) throw new SessionStoreHttpError("Paper not found", 404);
     const model = this.store.getModel(input.modelId);
     if (!model) throw new Error("Vision model not found");
     if (!model.vision) throw new Error("The selected model is not marked as vision capable");
@@ -309,7 +309,12 @@ export class PaperService {
     const content = responseBody.choices?.[0]?.message?.content?.trim();
     if (!content) throw new Error("Vision model returned no content");
     const usage = normalizeUsage(responseBody.usage, "openai-chat-completions");
-    const modelUsage = usage && { inputTokens: usage.inputTokens, outputTokens: usage.outputTokens, reasoningTokens: usage.reasoningTokens ?? null, totalTokens: usage.totalTokens };
+    const modelUsage = usage && {
+      ...(typeof usage.cacheReadTokens === "number" ? { cacheReadTokens: usage.cacheReadTokens } : {}),
+      ...(typeof usage.cacheWriteTokens === "number" ? { cacheWriteTokens: usage.cacheWriteTokens } : {}),
+      inputTokens: usage.inputTokens, outputTokens: usage.outputTokens,
+      reasoningTokens: usage.reasoningTokens ?? null, totalTokens: usage.totalTokens,
+    };
 
     const id = randomUUID();
     const resultPath = `${dirname(acquisition.pdfPath)}/vision/${id}.md`;

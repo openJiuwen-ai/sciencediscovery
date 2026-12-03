@@ -114,3 +114,7 @@ data-*/
 # runs, so without this rule every post-failure re-run trips the clean-tree
 # gate on the leftover untracked dir.
 application/build/freeze-work/
+
+# Audit reports and ledgers are working notes for the person who produced them;
+# they stay on that machine and are not part of the delivered test suite.
+/reports/

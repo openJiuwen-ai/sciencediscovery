@@ -15,6 +15,10 @@
 import { createReadStream, rmSync } from "node:fs";
 import { chmod, link, lstat, mkdir, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+// Embedders of createRunnerServer use the same concrete manager types as its
+// built declaration, including their private implementation identities.
+export { EnvironmentStore } from "./environment-store.js";
+export { KernelManager } from "./kernel-manager.js";
 import { userInfo } from "node:os";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { randomUUID, timingSafeEqual } from "node:crypto";

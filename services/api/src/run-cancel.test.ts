@@ -911,7 +911,7 @@ test("stopping a stuck run ends the stream as cancelled and frees the Session", 
 
   const cancelBeforeRun = await cancelRun(api, sessionId);
   assert.equal(cancelBeforeRun.status, 200, "Stop closes automatic wakeups even without a foreground run");
-  assert.deepEqual(await cancelBeforeRun.json(), { cancelled: true, sessionId });
+  assert.deepEqual(await cancelBeforeRun.json(), { cancelled: false, sessionId });
   assert.equal(wakeStopped(api, sessionId), true);
 
   const run = await startRun(api, sessionId, "Analyze the dataset");
@@ -922,7 +922,10 @@ test("stopping a stuck run ends the stream as cancelled and frees the Session", 
 
   const queued = await startRun(api, sessionId, "Second run while the first is stuck");
   assert.equal(queued.status, 200, "a second prompt queues behind the active run");
+  const queuedRunId = queued.headers.get("x-sciencediscovery-run-id");
+  assert.ok(queuedRunId);
   const queuedStream = readUntilTerminal(queued);
+  await waitForRunStatus(api, sessionId, queuedRunId, "queued");
 
   const cancel = await cancelRun(api, sessionId);
   assert.equal(cancel.status, 200);
@@ -937,11 +940,17 @@ test("stopping a stuck run ends the stream as cancelled and frees the Session", 
   assert.ok(types.includes("run.cancelled"), `expected a cancel terminal event, saw ${types.join(",")}`);
   assert.ok(!types.includes("run.failed"), "a user stop is not reported as a run failure");
 
-  await waitForGatewayTurn(api, 1);
+  // The Session is free once its queued run is promoted. Observe that run's
+  // state directly instead of counting requests made while Swarm starts it.
+  await waitForRunStatus(api, sessionId, queuedRunId, "running", true);
   const queuedCancel = await cancelRun(api, sessionId);
   assert.equal(queuedCancel.status, 200, "the queued follow-up becomes the current run and can be stopped");
+  assert.deepEqual(await queuedCancel.json(), { cancelled: true, runId: queuedRunId, sessionId });
   assert.ok((await queuedStream).includes("run.cancelled"));
-  assert.equal((await cancelRun(api, sessionId)).status, 200, "a repeated Stop after the queue drains is a safe no-op");
+  await waitForRunStatus(api, sessionId, queuedRunId, "cancelled", true);
+  const cancelAfterRun = await cancelRun(api, sessionId);
+  assert.equal(cancelAfterRun.status, 200, "a repeated Stop after the queue drains is a safe no-op");
+  assert.deepEqual(await cancelAfterRun.json(), { cancelled: false, sessionId });
 });
 
 test("a cancelled run reports the workspace files it left behind", { tags: ["swarm:required"] }, async (context) => {

@@ -641,7 +641,8 @@ function normalizeArtifactVersionNumbers(
         seen.add(number);
         continue;
       }
-      while (seen.has(next) || taken.has(next)) next += 1;
+      while (Number.isSafeInteger(next) && (seen.has(next) || taken.has(next))) next += 1;
+      if (!Number.isSafeInteger(next)) throw new Error("Artifact version safe integer range exhausted");
       entry.version = next;
       seen.add(next);
       assigned.add(next);
@@ -2090,44 +2091,46 @@ export class SessionStore {
     }
   }
 
-  private async saveCatalogWithAuthorizations(authorizations: PermissionAuthorization[]): Promise<void> {
-    const records = structuredClone(authorizations);
-    this.saveQueue = this.saveQueue.then(() => {
-      if (!this.database) throw new Error("Catalog database is not initialized");
-      this.database.exec("BEGIN IMMEDIATE");
+  private async saveCatalogWithAuthorizations<T extends { authorizations: PermissionAuthorization[] }>(mutation: () => T): Promise<T> {
+    let result!: T;
+    this.saveQueue = this.saveQueue.catch(() => {}).then(() => {
+      const database = this.database;
+      if (!database) throw new Error("Catalog database is not initialized");
+      // Permission decisions update catalog state and authorization rows as one
+      // synchronous queued operation. Roll back memory too if SQLite refuses it.
+      const previous = this.snapshotCatalogForRollback();
       try {
-        this.database.prepare(
+        result = mutation();
+        const records = structuredClone(result.authorizations);
+        database.exec("BEGIN IMMEDIATE");
+        database.prepare(
           "INSERT INTO catalog_state (id, json) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json",
         ).run(JSON.stringify(this.persistedCatalog()));
-        const insert = this.database.prepare(`
+        const insert = database.prepare(`
           INSERT INTO permission_authorizations
             (id, session_id, project_id, execution_id, created_at, record_json)
           VALUES (?, ?, ?, ?, ?, ?)
         `);
         for (const authorization of records) {
-          insert.run(
-            authorization.id,
-            authorization.sessionId,
-            authorization.projectId,
-            authorization.executionId ?? null,
-            authorization.createdAt,
-            JSON.stringify(authorization),
-          );
+          insert.run(authorization.id, authorization.sessionId, authorization.projectId,
+            authorization.executionId ?? null, authorization.createdAt, JSON.stringify(authorization));
         }
-        this.flushSideTables(this.database);
-        this.database.exec("COMMIT");
+        this.flushSideTables(database);
+        database.exec("COMMIT");
         this.clearPendingSideTables();
       } catch (error) {
-        this.database.exec("ROLLBACK");
+        if (database.isTransaction) database.exec("ROLLBACK");
+        this.restoreCatalog(previous);
         throw error;
       }
     });
     await this.saveQueue;
+    return result;
   }
 
   private async appendPermissionAuthorizations(authorizations: PermissionAuthorization[]): Promise<void> {
     const records = structuredClone(authorizations);
-    this.saveQueue = this.saveQueue.then(() => {
+    this.saveQueue = this.saveQueue.catch(() => {}).then(() => {
       if (!this.database) throw new Error("Catalog database is not initialized");
       const insert = this.database.prepare(`
         INSERT INTO permission_authorizations
@@ -3309,6 +3312,15 @@ export class SessionStore {
   resolveProxy(policy?: ProxyPolicy): ResolvedProxy {
     const resolved = resolveProxyPolicy(policy, this.proxyRegistryView());
     return this.catalog.proxyNoProxy !== undefined ? { ...resolved, noProxy: this.catalog.proxyNoProxy } : resolved;
+  }
+
+  /** An outbound request can be the first consumer of the saved proxy after startup. */
+  async resolveDefaultProxy(): Promise<ResolvedProxy> {
+    const policy = this.catalog.proxyDefaultPolicy;
+    if (policy.startsWith("proxy:") && this.getProxyServer(policy.slice("proxy:".length))?.kind === "custom_url") {
+      await this.ensureSecretKey();
+    }
+    return this.resolveProxy("inherit");
   }
 
   /**
@@ -6065,11 +6077,11 @@ export class SessionStore {
    * reloads. No-op when the message is gone or already carries references. */
   async updateMessageReferences(sessionId: string, messageId: string, references: ComposerReference[]): Promise<void> {
     if (!references.length) return;
-    const messages = await this.readMessages(sessionId);
-    const message = messages.find((candidate) => candidate.id === messageId);
-    if (!message || message.references?.length) return;
-    message.references = structuredClone(references);
-    await this.writeArray(this.messagesPath(sessionId), messages);
+    await this.mutateArray<ChatMessage, void>(this.messagesPath(sessionId), messages => {
+      const message = messages.find((candidate) => candidate.id === messageId);
+      if (!message || message.references?.length) return;
+      message.references = structuredClone(references);
+    });
   }
 
   /**
@@ -6730,15 +6742,20 @@ export class SessionStore {
     await this.ensureSecretKey();
     if (!this.secretKey) return;
     for (const row of rows) {
+      let token: string;
       try {
-        const token = decryptSecretValue(this.secretKey, `remote-host:${row.host_id}`, row.encrypted_token);
-        this.setRemoteHostSecret(row.host_id, "token", token);
+        token = decryptSecretValue(this.secretKey, `remote-host:${row.host_id}`, row.encrypted_token);
       } catch {
         // An unreadable row cannot be used anyway; dropping it lets the user
         // re-enter the token instead of failing every later host read.
+        this.database.prepare("DELETE FROM remote_host_secrets WHERE host_id = ?").run(row.host_id);
+        continue;
       }
+      // Storage faults must propagate before deleting the recoverable old row.
+      // Retrying an interrupted migration upserts the same new credential.
+      this.setRemoteHostSecret(row.host_id, "token", token);
+      this.database.prepare("DELETE FROM remote_host_secrets WHERE host_id = ?").run(row.host_id);
     }
-    this.database.exec("DELETE FROM remote_host_secrets");
   }
 
   private setRemoteHostSecret(hostId: string, kind: RemoteHostSecretKind, value: string | null): void {
@@ -7445,21 +7462,24 @@ export class SessionStore {
       && candidate.sessionId === session.id
       && (candidate.usesRemaining ?? 0) > 0);
     if (grant) {
-      if (grant.scope === "once") {
-        this.catalog.permissionGrants = this.catalog.permissionGrants.filter((candidate) => candidate.id !== grant.id);
-      }
-      const authorization = this.createPermissionAuthorization({
-        action,
-        ...context,
-        outcome: "allowed",
-        permissionEpochId: session.permissionEpochId,
-        permissionGrantId: grant.id,
-        resource,
-        session,
-        source: "existing_grant",
+      const authorize = (currentSession: Session) => this.createPermissionAuthorization({
+        action, ...context, outcome: "allowed", permissionEpochId: currentSession.permissionEpochId,
+        permissionGrantId: grant.id, resource, session: currentSession, source: "existing_grant",
       });
-      if (grant.scope === "once") await this.saveCatalogWithAuthorizations([authorization]);
-      else await this.appendPermissionAuthorizations([authorization]);
+      if (grant.scope === "once") {
+        const result = await this.saveCatalogWithAuthorizations(() => {
+          const current = this.catalog.permissionGrants.find((candidate) => candidate.id === grant.id);
+          if (!current || current.state !== "active" || (current.usesRemaining ?? 0) < 1) {
+            throw new SessionStoreHttpError("Permission grant changed; retry authorization", 409);
+          }
+          this.catalog.permissionGrants = this.catalog.permissionGrants.filter((candidate) => candidate.id !== grant.id);
+          const authorization = authorize(this.assertSessionWritable(sessionId));
+          return { authorizations: [authorization], authorization };
+        });
+        return { allowed: true, authorization: structuredClone(result.authorization) };
+      }
+      const authorization = authorize(this.assertSessionWritable(sessionId));
+      await this.appendPermissionAuthorizations([authorization]);
       return { allowed: true, authorization: structuredClone(authorization) };
     }
     const description = normalizePermissionDescription(context.description);
@@ -7497,97 +7517,98 @@ export class SessionStore {
     request: PermissionRequest;
     resolvedRequests: PermissionRequest[];
   }> {
-    const request = this.catalog.permissionRequests.find((candidate) => candidate.id === requestId);
-    if (!request) throw new Error("Permission request not found");
-    // An expired question stays on screen as evidence, so a decision can still
-    // arrive for it — from a stale window, a retried click, or a client that
-    // rendered before the wait ran out. It must not grant anything: the run it
-    // belonged to is gone, and `allow_matching` would write a session-wide
-    // grant from a card the user only thought they were answering (#1765).
-    if (request.state === "expired") throw new PermissionRequestExpiredError(requestId);
-    if (request.state !== "pending") throw new Error("Permission request was already decided");
-    if (!new Set<PermissionDecision>(["allow_once", "allow_matching", "deny"]).has(decision)) {
-      throw new Error("Invalid permission decision");
-    }
-    if (!request.sessionId) throw new Error("Permission decisions require a Session");
-    const session = this.assertSessionWritable(request.sessionId);
-    const decidedAt = new Date().toISOString();
-    const allowed = decision !== "deny";
-    let grant: PermissionGrant | undefined;
-    if (decision === "allow_matching") {
-      grant = {
-        action: request.action,
-        createdAt: decidedAt,
-        id: randomUUID(),
-        resource: request.description?.kind === "direct-host"
-          ? directCommandClass(request.description.command, request.description)
-          : permissionMatcherResource(request.action, request.resource),
-        scope: "session",
-        sessionId: request.sessionId,
-        state: "active",
-      };
-      this.catalog.permissionGrants.push(grant);
-    }
-    const resolvedRequests = decision === "allow_matching"
-      ? this.catalog.permissionRequests.filter((candidate) =>
-          candidate.state === "pending"
-          && candidate.sessionId === session.id
-          && candidate.action === request.action
-          && (permissionMatcherResource(candidate.action, candidate.resource) === grant!.resource
-            || (candidate.description?.kind === "direct-host"
-              && directCommandClass(candidate.description.command, candidate.description) === grant!.resource)))
-      : [request];
-    const permissionEpoch = createPermissionEpoch(
-      session.id,
-      decision === "allow_matching" && resolvedRequests.length > 1
-        ? `${resolvedRequests.length} matching ${request.action} permissions allowed`
-        : `${request.action} permission ${allowed ? "allowed" : "denied"}`,
-      memoryLostReason,
-      grant?.scope,
-      this.currentSandboxNetworkAccess(),
-    );
-    this.catalog.permissionEpochs.push(permissionEpoch);
-    session.permissionEpochId = permissionEpoch.id;
-    session.updatedAt = permissionEpoch.createdAt;
-    const authorizations = resolvedRequests.map((resolvedRequest) => {
-      resolvedRequest.decidedAt = decidedAt;
-      resolvedRequest.decision = allowed ? "allowed" : "denied";
-      resolvedRequest.state = allowed ? "allowed" : "denied";
-      resolvedRequest.decisionEpochId = permissionEpoch.id;
-      if (grant) resolvedRequest.grantId = grant.id;
-      const authorization = this.createPermissionAuthorization({
-        action: resolvedRequest.action,
-        ...(resolvedRequest.description ? { description: resolvedRequest.description } : {}),
-        ...(resolvedRequest.executionId ? { executionId: resolvedRequest.executionId } : {}),
-        outcome: allowed ? "allowed" : "denied",
-        permissionEpochId: permissionEpoch.id,
-        ...(grant ? { permissionGrantId: grant.id } : {}),
-        permissionRequestId: resolvedRequest.id,
-        resource: resolvedRequest.resource,
-        session,
-        source: decision === "deny"
-          ? "user_deny"
-          : decision === "allow_matching" && resolvedRequest.id !== request.id
-            ? "existing_grant"
-            : decision === "allow_matching"
-              ? "user_grant"
-              : "user_once",
-        ...(resolvedRequest.toolCallId ? { toolCallId: resolvedRequest.toolCallId } : {}),
+    return await this.saveCatalogWithAuthorizations(() => {
+      const request = this.catalog.permissionRequests.find((candidate) => candidate.id === requestId);
+      if (!request) throw new Error("Permission request not found");
+      // An expired question stays on screen as evidence, so a decision can still
+      // arrive for it — from a stale window, a retried click, or a client that
+      // rendered before the wait ran out. It must not grant anything: the run it
+      // belonged to is gone, and `allow_matching` would write a session-wide
+      // grant from a card the user only thought they were answering (#1765).
+      if (request.state === "expired") throw new PermissionRequestExpiredError(requestId);
+      if (request.state !== "pending") throw new Error("Permission request was already decided");
+      if (!new Set<PermissionDecision>(["allow_once", "allow_matching", "deny"]).has(decision)) {
+        throw new Error("Invalid permission decision");
+      }
+      if (!request.sessionId) throw new Error("Permission decisions require a Session");
+      const session = this.assertSessionWritable(request.sessionId);
+      const decidedAt = new Date().toISOString();
+      const allowed = decision !== "deny";
+      let grant: PermissionGrant | undefined;
+      if (decision === "allow_matching") {
+        grant = {
+          action: request.action,
+          createdAt: decidedAt,
+          id: randomUUID(),
+          resource: request.description?.kind === "direct-host"
+            ? directCommandClass(request.description.command, request.description)
+            : permissionMatcherResource(request.action, request.resource),
+          scope: "session",
+          sessionId: request.sessionId,
+          state: "active",
+        };
+        this.catalog.permissionGrants.push(grant);
+      }
+      const resolvedRequests = decision === "allow_matching"
+        ? this.catalog.permissionRequests.filter((candidate) =>
+            candidate.state === "pending"
+            && candidate.sessionId === session.id
+            && candidate.action === request.action
+            && (permissionMatcherResource(candidate.action, candidate.resource) === grant!.resource
+              || (candidate.description?.kind === "direct-host"
+                && directCommandClass(candidate.description.command, candidate.description) === grant!.resource)))
+        : [request];
+      const permissionEpoch = createPermissionEpoch(
+        session.id,
+        decision === "allow_matching" && resolvedRequests.length > 1
+          ? `${resolvedRequests.length} matching ${request.action} permissions allowed`
+          : `${request.action} permission ${allowed ? "allowed" : "denied"}`,
+        memoryLostReason,
+        grant?.scope,
+        this.currentSandboxNetworkAccess(),
+      );
+      this.catalog.permissionEpochs.push(permissionEpoch);
+      session.permissionEpochId = permissionEpoch.id;
+      session.updatedAt = permissionEpoch.createdAt;
+      const authorizations = resolvedRequests.map((resolvedRequest) => {
+        resolvedRequest.decidedAt = decidedAt;
+        resolvedRequest.decision = allowed ? "allowed" : "denied";
+        resolvedRequest.state = allowed ? "allowed" : "denied";
+        resolvedRequest.decisionEpochId = permissionEpoch.id;
+        if (grant) resolvedRequest.grantId = grant.id;
+        const authorization = this.createPermissionAuthorization({
+          action: resolvedRequest.action,
+          ...(resolvedRequest.description ? { description: resolvedRequest.description } : {}),
+          ...(resolvedRequest.executionId ? { executionId: resolvedRequest.executionId } : {}),
+          outcome: allowed ? "allowed" : "denied",
+          permissionEpochId: permissionEpoch.id,
+          ...(grant ? { permissionGrantId: grant.id } : {}),
+          permissionRequestId: resolvedRequest.id,
+          resource: resolvedRequest.resource,
+          session,
+          source: decision === "deny"
+            ? "user_deny"
+            : decision === "allow_matching" && resolvedRequest.id !== request.id
+              ? "existing_grant"
+              : decision === "allow_matching"
+                ? "user_grant"
+                : "user_once",
+          ...(resolvedRequest.toolCallId ? { toolCallId: resolvedRequest.toolCallId } : {}),
+        });
+        resolvedRequest.permissionAuthorizationId = authorization.id;
+        return authorization;
       });
-      resolvedRequest.permissionAuthorizationId = authorization.id;
-      return authorization;
+      const authorization = authorizations.find((candidate) => candidate.permissionRequestId === request.id);
+      if (!authorization) throw new Error("Permission decision did not authorize the selected request");
+      return {
+        authorization: structuredClone(authorization),
+        authorizations: structuredClone(authorizations),
+        ...(grant ? { grant: structuredClone(grant) } : {}),
+        permissionEpoch: structuredClone(permissionEpoch),
+        request: structuredClone(request),
+        resolvedRequests: structuredClone(resolvedRequests),
+      };
     });
-    const authorization = authorizations.find((candidate) => candidate.permissionRequestId === request.id);
-    if (!authorization) throw new Error("Permission decision did not authorize the selected request");
-    await this.saveCatalogWithAuthorizations(authorizations);
-    return {
-      authorization: structuredClone(authorization),
-      authorizations: structuredClone(authorizations),
-      ...(grant ? { grant: structuredClone(grant) } : {}),
-      permissionEpoch: structuredClone(permissionEpoch),
-      request: structuredClone(request),
-      resolvedRequests: structuredClone(resolvedRequests),
-    };
   }
 
   async cancelPendingPermissionRequest(requestId: string): Promise<PermissionRequest | undefined> {
@@ -7657,48 +7678,50 @@ export class SessionStore {
         session: structuredClone(session),
       };
     }
-    const permissionEpoch = createPermissionEpoch(
-      session.id,
-      `Approval mode changed to ${approvalMode}`,
-      memoryLostReason,
-      undefined,
-      this.currentSandboxNetworkAccess(),
-    );
-    session.approvalMode = approvalMode;
-    session.permissionEpochId = permissionEpoch.id;
-    session.updatedAt = permissionEpoch.createdAt;
-    this.catalog.permissionEpochs.push(permissionEpoch);
-    const resolvedPendingRequests = approvalMode === "always_allow"
-      ? this.catalog.permissionRequests.filter((request) =>
-          request.sessionId === session.id && request.state === "pending")
-      : [];
-    const authorizations = resolvedPendingRequests.map((request) => {
-      request.decidedAt = permissionEpoch.createdAt;
-      request.decision = "allowed";
-      request.decisionEpochId = permissionEpoch.id;
-      request.state = "allowed";
-      const authorization = this.createPermissionAuthorization({
-        action: request.action,
-        ...(request.description ? { description: request.description } : {}),
-        ...(request.executionId ? { executionId: request.executionId } : {}),
-        outcome: "allowed",
-        permissionEpochId: permissionEpoch.id,
-        permissionRequestId: request.id,
-        resource: request.resource,
-        session,
-        source: "always_allow",
-        ...(request.toolCallId ? { toolCallId: request.toolCallId } : {}),
+    return await this.saveCatalogWithAuthorizations(() => {
+      const session = this.assertSessionWritable(sessionId);
+      const permissionEpoch = createPermissionEpoch(
+        session.id,
+        `Approval mode changed to ${approvalMode}`,
+        memoryLostReason,
+        undefined,
+        this.currentSandboxNetworkAccess(),
+      );
+      session.approvalMode = approvalMode;
+      session.permissionEpochId = permissionEpoch.id;
+      session.updatedAt = permissionEpoch.createdAt;
+      this.catalog.permissionEpochs.push(permissionEpoch);
+      const resolvedPendingRequests = approvalMode === "always_allow"
+        ? this.catalog.permissionRequests.filter((request) =>
+            request.sessionId === session.id && request.state === "pending")
+        : [];
+      const authorizations = resolvedPendingRequests.map((request) => {
+        request.decidedAt = permissionEpoch.createdAt;
+        request.decision = "allowed";
+        request.decisionEpochId = permissionEpoch.id;
+        request.state = "allowed";
+        const authorization = this.createPermissionAuthorization({
+          action: request.action,
+          ...(request.description ? { description: request.description } : {}),
+          ...(request.executionId ? { executionId: request.executionId } : {}),
+          outcome: "allowed",
+          permissionEpochId: permissionEpoch.id,
+          permissionRequestId: request.id,
+          resource: request.resource,
+          session,
+          source: "always_allow",
+          ...(request.toolCallId ? { toolCallId: request.toolCallId } : {}),
+        });
+        request.permissionAuthorizationId = authorization.id;
+        return authorization;
       });
-      request.permissionAuthorizationId = authorization.id;
-      return authorization;
+      return {
+        authorizations: structuredClone(authorizations),
+        permissionEpoch: structuredClone(permissionEpoch),
+        resolvedPendingRequests: structuredClone(resolvedPendingRequests),
+        session: structuredClone(session),
+      };
     });
-    await this.saveCatalogWithAuthorizations(authorizations);
-    return {
-      authorizations: structuredClone(authorizations),
-      permissionEpoch: structuredClone(permissionEpoch),
-      resolvedPendingRequests: structuredClone(resolvedPendingRequests),
-      session: structuredClone(session),
-    };
   }
 
   async revokePermissionGrant(grantId: string, memoryLostReason?: string): Promise<PermissionGrant> {
@@ -8652,10 +8675,7 @@ export class SessionStore {
     if (role === "user" && annotationIds?.length) {
       message.annotations = await this.attachArtifactAnnotations(sessionId, annotationIds, message.id);
     }
-    const messages = await this.readMessages(sessionId);
-    messages.push(message);
-    await mkdir(resolve(this.dataDir, "messages"), { recursive: true });
-    await this.writeArray(this.messagesPath(sessionId), messages);
+    await this.mutateArray<ChatMessage, void>(this.messagesPath(sessionId), messages => { messages.push(message); });
     // The first message names the Session. A run names it as it is queued, but
     // a message can also arrive without a run — an Idea Tree research started
     // from the composer is one — and an unnamed Session that holds messages is
@@ -8679,25 +8699,25 @@ export class SessionStore {
     toolCallId: string,
   ): Promise<ChatMessage> {
     const session = this.assertSessionWritable(sessionId);
-    const messages = await this.readMessages(sessionId);
-    const existing = messages.find((message) => message.id === messageId);
-    if (existing) {
-      if (existing.kind !== "reviewer_checkpoint" || existing.reviewerCheckpoint?.toolCallId !== toolCallId) {
-        throw new Error("Reviewer checkpoint message id is already in use");
+    const message = await this.mutateArray<ChatMessage, ChatMessage>(this.messagesPath(sessionId), messages => {
+      const existing = messages.find((message) => message.id === messageId);
+      if (existing) {
+        if (existing.kind !== "reviewer_checkpoint" || existing.reviewerCheckpoint?.toolCallId !== toolCallId) {
+          throw new Error("Reviewer checkpoint message id is already in use");
+        }
+        return structuredClone(existing);
       }
-      return structuredClone(existing);
-    }
-    const message: ChatMessage = {
-      content: "Reviewer Specialist review",
-      createdAt: new Date().toISOString(),
-      id: messageId,
-      kind: "reviewer_checkpoint",
-      reviewerCheckpoint: { status: "running", toolCallId },
-      role: "assistant",
-    };
-    messages.push(message);
-    await mkdir(resolve(this.dataDir, "messages"), { recursive: true });
-    await this.writeArray(this.messagesPath(sessionId), messages);
+      const message: ChatMessage = {
+        content: "Reviewer Specialist review",
+        createdAt: new Date().toISOString(),
+        id: messageId,
+        kind: "reviewer_checkpoint",
+        reviewerCheckpoint: { status: "running", toolCallId },
+        role: "assistant",
+      };
+      messages.push(message);
+      return structuredClone(message);
+    });
     session.updatedAt = message.createdAt;
     await this.saveCatalog();
     return structuredClone(message);
@@ -8714,24 +8734,24 @@ export class SessionStore {
     },
   ): Promise<ChatMessage> {
     this.assertSessionWritable(sessionId);
-    const messages = await this.readMessages(sessionId);
-    const message = messages.find((candidate) => candidate.id === messageId);
-    if (!message || message.kind !== "reviewer_checkpoint" || !message.reviewerCheckpoint) {
-      throw new Error("Reviewer checkpoint message not found");
-    }
-    // A cancellation may be persisted by a different API process after this
-    // worker has started. Never let a late progress/completion update revive a
-    // checkpoint that has already reached a terminal state.
-    if (message.reviewerCheckpoint.status !== "running") return structuredClone(message);
-    message.reviewerCheckpoint = {
-      ...message.reviewerCheckpoint,
-      status: update.status,
-      ...(update.error ? { error: update.error } : {}),
-      ...(update.skipReason ? { skipReason: update.skipReason } : {}),
-    };
-    message.content = update.content;
-    await this.writeArray(this.messagesPath(sessionId), messages);
-    return structuredClone(message);
+    return await this.mutateArray<ChatMessage, ChatMessage>(this.messagesPath(sessionId), messages => {
+      const message = messages.find((candidate) => candidate.id === messageId);
+      if (!message || message.kind !== "reviewer_checkpoint" || !message.reviewerCheckpoint) {
+        throw new Error("Reviewer checkpoint message not found");
+      }
+      // A cancellation may be persisted by a different API process after this
+      // worker has started. Never let a late progress/completion update revive a
+      // checkpoint that has already reached a terminal state.
+      if (message.reviewerCheckpoint.status !== "running") return structuredClone(message);
+      message.reviewerCheckpoint = {
+        ...message.reviewerCheckpoint,
+        status: update.status,
+        ...(update.error ? { error: update.error } : {}),
+        ...(update.skipReason ? { skipReason: update.skipReason } : {}),
+      };
+      message.content = update.content;
+      return structuredClone(message);
+    });
   }
 
   /** Persist a small reviewer queue snapshot while the checkpoint is running. */
@@ -8741,28 +8761,28 @@ export class SessionStore {
     progress: NonNullable<ChatMessage["reviewerCheckpoint"]>["progress"],
   ): Promise<ChatMessage> {
     this.assertSessionWritable(sessionId);
-    const messages = await this.readMessages(sessionId);
-    const message = messages.find((candidate) => candidate.id === messageId);
-    if (!message || message.kind !== "reviewer_checkpoint" || !message.reviewerCheckpoint) {
-      throw new Error("Reviewer checkpoint message not found");
-    }
-    if (message.reviewerCheckpoint.status !== "running") return structuredClone(message);
-    message.reviewerCheckpoint = { ...message.reviewerCheckpoint, ...(progress ? { progress } : {}) };
-    await this.writeArray(this.messagesPath(sessionId), messages);
-    return structuredClone(message);
+    return await this.mutateArray<ChatMessage, ChatMessage>(this.messagesPath(sessionId), messages => {
+      const message = messages.find((candidate) => candidate.id === messageId);
+      if (!message || message.kind !== "reviewer_checkpoint" || !message.reviewerCheckpoint) {
+        throw new Error("Reviewer checkpoint message not found");
+      }
+      if (message.reviewerCheckpoint.status !== "running") return structuredClone(message);
+      message.reviewerCheckpoint = { ...message.reviewerCheckpoint, ...(progress ? { progress } : {}) };
+      return structuredClone(message);
+    });
   }
 
   /** Remove a transient automatic-audit shell before it reaches the lead Agent. */
   async deleteReviewerCheckpointMessage(sessionId: string, messageId: string): Promise<void> {
     this.assertSessionWritable(sessionId);
-    const messages = await this.readMessages(sessionId);
-    const index = messages.findIndex((message) => message.id === messageId);
-    if (index < 0) return;
-    if (messages[index]!.kind !== "reviewer_checkpoint") {
-      throw new Error("Reviewer checkpoint message id is already in use");
-    }
-    messages.splice(index, 1);
-    await this.writeArray(this.messagesPath(sessionId), messages);
+    return await this.mutateArray<ChatMessage, void>(this.messagesPath(sessionId), messages => {
+      const index = messages.findIndex((message) => message.id === messageId);
+      if (index < 0) return;
+      if (messages[index]!.kind !== "reviewer_checkpoint") {
+        throw new Error("Reviewer checkpoint message id is already in use");
+      }
+      messages.splice(index, 1);
+    });
   }
 
   async appendTimeoutMessage(
@@ -8780,12 +8800,12 @@ export class SessionStore {
       undefined,
       "timeout_notice",
     );
-    const messages = await this.readMessages(sessionId);
-    const stored = messages.find((candidate) => candidate.id === message.id);
-    if (!stored) throw new Error("Timeout message disappeared before metadata persistence");
-    stored.timeout = structuredClone(timeout);
-    await this.writeArray(this.messagesPath(sessionId), messages);
-    return structuredClone(stored);
+    return await this.mutateArray<ChatMessage, ChatMessage>(this.messagesPath(sessionId), messages => {
+      const stored = messages.find((candidate) => candidate.id === message.id);
+      if (!stored) throw new Error("Timeout message disappeared before metadata persistence");
+      stored.timeout = structuredClone(timeout);
+      return structuredClone(stored);
+    });
   }
 
   workspacePath(sessionId: string): string {

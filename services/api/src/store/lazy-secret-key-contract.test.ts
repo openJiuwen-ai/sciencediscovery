@@ -147,7 +147,7 @@ test("ensureSecretKey emits resolution telemetry with the boot anchor (W34-4)", 
     "load() must record the boot anchor for ensureSecretKey's bootMs field");
 });
 
-test("the sample-session seed is fire-and-forget off the ready path (W37-1)", async () => {
+test("the sample-session seed runs after the ready path and drains at shutdown (W37-1)", async () => {
   // Live regression context: the 18th package's first-install boot measured
   // initialize_platform_services at 6307ms, of which 5426ms was the DPAPI
   // key resolution parked there by the seed chain — seedSampleSession →
@@ -155,32 +155,15 @@ test("the sample-session seed is fire-and-forget off the ready path (W37-1)", as
   // though a fresh data dir has no ciphertext and the seed itself never
   // touches a secrets surface. The store-level lazy design (W33/W34) is
   // correct; the leak was awaiting the seed inside the ready chain. Lock
-  // the fix in: the call must be `void ... .catch(...)` (fire-and-forget,
-  // failures logged, never blocking the health gate) — an `await` here is
-  // the exact regression shape the 18th package shipped.
-  // W35 lesson applied: assert the FORM (void + catch), not mere existence
-  // of the call — "the instruction exists" passed while the behavior was
-  // broken.
-  // [W37-②] The call site moved from bootstrap/platform.ts to http/index.ts's
-  // ready.then hook: E1's three-arm attribution measured even the
-  // fire-and-forget seed still competing inside the boot window (arm B, mcp
-  // neutered, kept a 4.27s hole matching the seed's DPAPI chain at 4614ms;
-  // arm C, seed off, collapsed the step to 104ms). The contract follows the
-  // call: fire-and-forget in the ready hook, and the boot path stays clean.
+  // the fix in: the seed follows the delayed catalog refresh. The ready
+  // chain and catalog refresh do not wait for it, but shutdown must do so.
   const httpSource = await readFile(resolve(srcRoot, "http/index.ts"), "utf8");
   const seedCall = "seedSampleSession(store)";
-  assert.ok(
-    httpSource.includes(`void ${seedCall}.catch(`),
-    "http/index.ts must call the seed as void seedSampleSession(store).catch(...) inside the ready hook — fire-and-forget off the boot window",
-  );
-  assert.ok(
-    !httpSource.includes(`await ${seedCall}`),
-    "http/index.ts must NOT await seedSampleSession — the 18th package parked 5.4s of DPAPI key resolution inside initialize_platform_services that way",
-  );
-  assert.ok(
-    httpSource.includes("config.sampleSession"),
-    "the ready-hook seed must stay gated on config.sampleSession (hand-built test configs leave the flag off)",
-  );
+  const seedHook = httpSource.split("const sampleSessionSeed = catalogBootRefresh.then(")[1]?.split("const swarmWebBootSync")[0] ?? "";
+  assert.ok(seedHook.includes(`return ${seedCall}.catch(`), "track the seed after the delayed catalog refresh");
+  assert.ok(seedHook.includes("config.sampleSession") && seedHook.includes("!shutdown.signal.aborted"));
+  const cleanup = httpSource.split("const cleanup = () => cleanupPromise")[1]?.split("server.once(\"listening\"")[0] ?? "";
+  assert.match(cleanup, /await Promise\.all\(\[[^\n]*sampleSessionSeed/u);
   const platformSource = await readFile(resolve(srcRoot, "bootstrap/platform.ts"), "utf8");
   assert.ok(
     !platformSource.includes(seedCall),
