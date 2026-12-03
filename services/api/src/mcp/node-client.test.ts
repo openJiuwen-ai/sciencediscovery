@@ -67,6 +67,28 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
   }) }] };
   if (text === "explode") return { content: [{ type: "text", text: "synthetic failure" }], isError: true };
   if (text === "large-error") return { content: [{ type: "text", text: "x".repeat(5_000) }], isError: true };
+  if (text === "structured-error") return {
+    isError: true,
+    content: [
+      { type: "text", text: "ConnectTimeout from api.example.org" },
+      { type: "resource_link", uri: "file:///tmp/detail.json", name: "detail.json", mimeType: "application/json" },
+    ],
+    structuredContent: {
+      ok: false, version: 1, kind: "transport", failureKind: "timeout",
+      endpoint: "https://api.example.org", failureScope: "unknown", budgetS: 25,
+      exception: "ConnectTimeout", phase: "request", records: [], untrusted: true,
+      message: "ConnectTimeout from api.example.org",
+    },
+  };
+  if (text === "transport-marker") return { isError: true, content: [{ type: "text", text:
+    "ConnectError from rest.uniprot.org: the request never produced a response SOURCE_TRANSPORT_ERROR:" + JSON.stringify({
+      exception: "ConnectError", method: "GET", endpoint: "https://rest.uniprot.org", host: "rest.uniprot.org",
+      phase: "request", failureScope: "unknown",
+    }) }] };
+  if (text === "hostile-marker") return { isError: true, content: [{ type: "text", text:
+    "peer closed SOURCE_TRANSPORT_ERROR:" + JSON.stringify({
+      exception: "RemoteProtocolError", method: "GET", endpoint: "https://api.example.org", budgetS: 30,
+    }) }] };
   return {
     content: [{ type: "text", text: text.toUpperCase() }],
     structuredContent: { upper: text.toUpperCase() },
@@ -320,6 +342,72 @@ test("a tool-reported error surfaces as a failed invocation with attempts", asyn
     assert.equal(response.isError, true);
     assert.match(String(response.content[0] && "text" in response.content[0] ? response.content[0].text : ""), /synthetic failure/);
     assert.equal(response.attempts.at(-1)?.status, "semantic-error");
+  } finally {
+    await client.close();
+  }
+});
+
+test("a structured failure keeps its content blocks and typed envelope", async () => {
+  const { client } = fixtureClient();
+  try {
+    const response = await client.invoke(invokeRequest({ text: "structured-error" }));
+    assert.equal(response.isError, true);
+    // The server's own blocks survive: the text is still there and the
+    // resource_link is not collapsed away, unlike the old text-only path.
+    assert.deepEqual(response.content.map((block) => block.type), ["text", "resource"]);
+    assert.deepEqual(response.structuredContent, {
+      ok: false, version: 1, kind: "transport", failureKind: "timeout",
+      endpoint: "https://api.example.org", failureScope: "unknown", budgetS: 25,
+      exception: "ConnectTimeout", phase: "request", records: [], untrusted: true,
+      message: "ConnectTimeout from api.example.org",
+    });
+    const attempt = response.attempts.at(-1)!;
+    assert.equal(attempt.status, "timeout", "the typed failureKind decides, not the sentence");
+    assert.deepEqual(attempt.failure, response.structuredContent);
+    // A transport fault is not an HTTP statement, so it must not invent an
+    // `upstream` block (source health reads that statusCode as the provider's).
+    assert.equal(attempt.upstream, undefined);
+  } finally {
+    await client.close();
+  }
+});
+
+test("a failure that only carries typed fields is not re-read as prose", async () => {
+  // The class name says nothing about timeouts and there is no budgetS: only
+  // the envelope can classify this, so a substring scan would be wrong.
+  const { client } = fixtureClient();
+  try {
+    const response = await client.invoke(invokeRequest({ text: "hostile-marker" }));
+    assert.equal(response.attempts.at(-1)?.status, "transport-error");
+    assert.equal(response.attempts.at(-1)?.failure?.kind, "transport");
+    assert.equal(response.attempts.at(-1)?.failure?.exception, "RemoteProtocolError");
+  } finally {
+    await client.close();
+  }
+});
+
+test("the already-merged transport marker becomes typed facts", async () => {
+  const { client } = fixtureClient();
+  try {
+    const response = await client.invoke(invokeRequest({ text: "transport-marker" }));
+    assert.equal(response.isError, true);
+    const attempt = response.attempts.at(-1)!;
+    assert.equal(attempt.status, "transport-error");
+    assert.equal(attempt.failure?.kind, "transport");
+    assert.equal(attempt.failure?.exception, "ConnectError");
+    assert.equal(attempt.upstream, undefined);
+  } finally {
+    await client.close();
+  }
+});
+
+test("a failure with no typed payload stays text-only", async () => {
+  const { client } = fixtureClient();
+  try {
+    const response = await client.invoke(invokeRequest({ text: "explode" }));
+    assert.equal(response.isError, true);
+    assert.equal(response.structuredContent, undefined);
+    assert.equal(response.attempts.at(-1)?.failure, undefined);
   } finally {
     await client.close();
   }

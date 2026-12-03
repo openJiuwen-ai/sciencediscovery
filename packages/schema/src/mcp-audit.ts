@@ -25,12 +25,41 @@ export type McpAttemptStatus =
   | "timeout"
   | "transport-error";
 
+/** The typed cause a failed `tools/call` reported (or that the client derived
+ * from a decorated marker). It is what lets retry/attribution decisions read
+ * fields instead of parsing the error sentence (#1774). */
+export interface McpFailureEnvelope {
+  /** False for every failure. `isError` stays true on the wire; this marks the
+   * payload as a failure so it can never be mistaken for a result. */
+  ok: false;
+  version?: number;
+  /** Coarse origin of the failure: a provider HTTP status or a transport fault. */
+  kind: string;
+  /** Finer discriminator when the producer supplies one (timeout, refused, ...). */
+  failureKind?: string;
+  statusCode?: number;
+  /** Sanitized origin only (scheme://host[:port]); never a path/query/userinfo. */
+  endpoint?: string;
+  failureScope?: "endpoint" | "request" | "unknown";
+  retryAfterMs?: number;
+  exception?: string;
+  phase?: string;
+  /** Present only for a timeout; other failures must not carry it. */
+  budgetS?: number;
+  toolId?: string;
+  message?: string;
+  records: JsonValue[];
+  untrusted: true;
+}
+
 export interface McpAttempt {
   /** Provider-owned, sanitized HTTP failure metadata; never request URLs/headers. */
   upstream?: { endpoint: string; statusCode: number; failureScope: "endpoint" | "request" | "unknown" };
   attempt: number;
   durationMs: number;
   errorCode?: string;
+  /** Typed failure facts when the failed response carried them. */
+  failure?: McpFailureEnvelope;
   errorMessage?: string;
   finishedAt: string;
   retryAfterMs?: number;

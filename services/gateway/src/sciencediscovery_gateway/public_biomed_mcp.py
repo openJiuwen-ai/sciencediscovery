@@ -38,7 +38,12 @@ import certifi
 import httpx
 from mcp.server.fastmcp import FastMCP
 
-from .http_errors import UnreachableProvider, describe_transport_failure, raise_for_status as _raise_for_status
+from .http_errors import (
+    UnreachableProvider,
+    attach_tool_failure_envelopes,
+    describe_transport_failure,
+    raise_for_status as _raise_for_status,
+)
 from .external_urls import external_url, format_external_url
 
 SERVER = FastMCP("biomed")
@@ -1299,6 +1304,12 @@ async def geo_prepare_dataset_download(accession: str, format: str = "series-mat
         "sourceRecordId": normalized,
         "sourceUrl": url,
     }], warnings=["Large GEO files are downloaded asynchronously after explicit permission."])
+
+
+# Attach once at import: every module-level tool is registered by now, and the
+# wrapper is what turns a decorated failure into `isError` + `structuredContent`
+# at the protocol boundary (see http_errors.attach_tool_failure_envelopes).
+attach_tool_failure_envelopes(SERVER)
 
 
 def main() -> None:
