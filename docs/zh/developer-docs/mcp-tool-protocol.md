@@ -59,6 +59,14 @@ MCP 只产生 Record、Citation、ArtifactCandidate、Warning 和结构化数据
 
 上述接口是 Node 内部标准化结果，不是要求任意自定义服务器直接返回的协议格式。通用自定义适配器将 MCP 的 `content` 和可选 `structuredContent` 放入 `data`，并标记 `untrusted: true`。当工具的载荷包含 `structuredContent.records` 数组时，每个带有可识别字段（`doi`、`identifier`、`id`、`url`、`pmid`、`pmcid` 或 `accession`）的条目会转换为标准 `McpRecord`——标识符、标题、URL、一条合成引用，以及作为 `structuredData` 的原始条目——因此审计账本的 `resultCount` 反映提供方实际返回的数量。无法识别标识符的条目会被跳过；不带 `records` 数组的载荷仍标准化为空 `records`。适配器不会把自由文本或链接解释为科研证据或下载候选。
 
+### 3.1 失败契约
+
+失败调用始终保留 `isError: true`，不会进入成功结果标准化或缓存。内置服务器在 `structuredContent` 中返回 `ok: false`、`version: 1`、`kind`（`http` 或 `transport`）、`failureKind`、`records: []` 和 `untrusted: true`。可选事实包括 `statusCode`、仅含 origin 的 `endpoint`、`failureScope`、`retryAfterMs`、`exception`、`phase`，以及仅超时携带的 `budgetS`。调用账本提供权威的 `sourceId`、`toolId`；`attempts[].failure` 保留类型化原因，原始响应 CAS 对象保留已脱敏的内容块和结构化载荷。
+
+分类、重试等待、HTTP 归因和错误码均优先读取结构化事实。没有结构化 envelope 时，才依次回退到旧 marker 和文本分类。传输故障不会生成 HTTP `upstream`；Agent 仍能读取错误文本。
+
+内置工具保留宽松的字典 `outputSchema`，同时接受成功字典和失败 envelope。gateway 包装器在带元数据的异常路径返回 `CallToolResult`，绕过服务端仅适用于成功结果的校验；Node SDK 仍会按公布的输出 schema 校验结构化错误。测试同时验证 schema 兼容性和实际客户端调用。自定义服务器若采用更严格的 schema，须在其中包含错误形状，或不公布该 schema。
+
 ## 4. Source Manifest
 
 首期保留：

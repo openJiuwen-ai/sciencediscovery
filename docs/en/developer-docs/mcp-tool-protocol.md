@@ -40,6 +40,14 @@ MCP returns records, citations, candidates, warnings, and structured data. Claim
 
 The interface above is Node's normalized result, not a wire format required from arbitrary custom servers. The generic adapter places MCP `content` and optional `structuredContent` in `data` and marks the result `untrusted: true`. When a tool’s payload carries a `structuredContent.records` array, each entry with an identifiable field (`doi`, `identifier`, `id`, `url`, `pmid`, `pmcid` or `accession`) becomes a standard `McpRecord` — identifier, title, URL, one synthesized citation, and the original entry as `structuredData` — so the audit ledger’s `resultCount` reflects what the provider returned. Entries with no identifiable field are left out, and a payload with no `records` array still normalizes to empty `records`; the adapter never interprets free text or links as scientific evidence or download candidates.
 
+### 3.1 Failure contract
+
+A failed call remains `isError: true`; it never enters success normalization or caching. Bundled servers attach `structuredContent` with `ok: false`, `version: 1`, `kind` (`http` or `transport`), `failureKind`, `records: []` and `untrusted: true`. Optional facts include `statusCode`, origin-only `endpoint`, `failureScope`, `retryAfterMs`, `exception`, `phase` and timeout-only `budgetS`. The invocation supplies the authoritative `sourceId` and `toolId`; `attempts[].failure` retains the typed cause and the raw-response CAS blob retains the sanitized content blocks and structured payload.
+
+Structured facts take priority over legacy markers and prose for classification, retry timing, HTTP attribution and error codes. Legacy markers and then text classification remain fallbacks when no structured envelope is supplied. Transport faults do not acquire an HTTP `upstream` entry. Error text remains available to the Agent.
+
+Bundled tools retain their permissive dictionary `outputSchema`, which accepts both success dictionaries and failure envelopes. The gateway wrapper returns `CallToolResult` on the decorated error path to bypass success-only server validation. The Node SDK still validates structured failures against the advertised output schema; tests check both schema compatibility and actual client calls. A custom server with a stricter schema must include its error shape in that schema or omit the schema.
+
 ## 4. Source Manifest
 
 The initial manifest retains source identity/display/version/type, MCP server ID, tool/schema/description/routing, license/attribution/classification/allowed domains, response/rate/concurrency limits, TTL cache, and retry. It deliberately omits direct transport, credential-cache scope, stale-if-error, generic version policy, remote Artifact destinations, adapter cache/version hooks, Artifact export, request DAG/`dependsOn`, unimplemented public idempotency keys, and arbitrary server metadata containers.
