@@ -101,8 +101,14 @@ test("the panel header shows the whole objective the transcript card shortened",
   let panel!: ReactTestRenderer;
   await act(async () => { panel = create(React.createElement(IdeaResearchPanel, { client: api, sessionId: "s1", researchId: "research-1" })); });
   await act(async () => { await flush(); });
-  const headings = panel.root.findAll((node) => node.type === "h2");
-  assert.equal(String(headings[0]!.children.join("")), objective);
+  // The description is a paragraph now, not the bold heading it used to be; the
+  // point of this case is unchanged: the panel shows the text in full, not the
+  // shortened title the transcript card folds it into.
+  const blocks = panel.root.findAll((node) =>
+    typeof node.type === "string"
+    && String(node.props?.className ?? "").split(" ").includes("idea-panel-objective"));
+  assert.equal(blocks.length, 1, "one description block");
+  assert.equal(String(blocks[0]!.props.children), objective);
   panel.unmount();
 });
 
@@ -483,4 +489,111 @@ test("a long objective scrolls the panel instead of collapsing the drawing", () 
   const floor = /min-height:\s*([0-9.]+)px/u.exec(body);
   assert.ok(floor, "the drawing's column declares a floor");
   assert.ok(Number(floor![1]) >= 200, `the floor is at least 200px, saw ${floor![1]}px`);
+});
+
+function objectiveParagraphs(panel: ReactTestRenderer): Array<{ props: Record<string, unknown> }> {
+  return panel.root.findAll((node) =>
+    typeof node.type === "string"
+    && String(node.props?.className ?? "").split(" ").includes("idea-panel-objective")) as never;
+}
+
+test("the objective reads as body text and keeps the lines its author wrote", async () => {
+  const objective = [
+    "目标：提升薄膜通量并保持选择性",
+    "约束：入口压力 ≤ 3 bar，清洗周期 ≥ 7 天",
+    "1. 给出三组候选方向并说明取舍",
+    "超长标记：" + "unbreakabletoken".repeat(8),
+  ].join("\n");
+  const api = fakeClient({ objective });
+  let panel!: ReactTestRenderer;
+  await act(async () => { panel = create(React.createElement(IdeaResearchPanel, { client: api, sessionId: "s1", researchId: "research-1" })); });
+  await act(async () => { await flush(); });
+
+  const blocks = objectiveParagraphs(panel);
+  assert.equal(blocks.length, 1, "the description is drawn as a paragraph, not a heading");
+  assert.equal(String(blocks[0]!.props.children), objective, "every line break survives");
+  assert.equal(panel.root.findAll((node) => node.type === "h2" && String(node.props.children) === objective).length, 0,
+    "and it is not the bold heading block");
+  panel.unmount();
+});
+
+/** `react-test-renderer` has no layout, so the paragraph is given the two
+ *  numbers a browser would report. The component reads exactly those. */
+function withBox(scrollHeight: number, clientHeight: number) {
+  return { createNodeMock: (element: { type?: unknown }) => (element.type === "p" ? { clientHeight, scrollHeight } : null) };
+}
+
+async function mountPanel(objective: string, box: { createNodeMock: (element: { type?: unknown }) => unknown }) {
+  const api = fakeClient({ objective });
+  let panel!: ReactTestRenderer;
+  await act(async () => {
+    panel = create(
+      React.createElement(IdeaResearchPanel, { client: api, sessionId: "s1", researchId: "research-1" }),
+      box as never,
+    );
+  });
+  await act(async () => { await flush(); });
+  return panel;
+}
+
+function toggleOf(panel: ReactTestRenderer) {
+  return panel.root.findAll((node) => node.type === "button" && node.props["aria-expanded"] !== undefined)[0];
+}
+
+test("a clamped objective gets the control, and it shows the rest", async () => {
+  // Four authored lines of ~60 CJK characters: neither "more than six lines" nor
+  // "longer than 280 characters" would have caught this one, yet at the default
+  // panel width it wraps past the six-line clamp.
+  const objective = Array.from({ length: 4 }, () => "评估不同预处理工艺对膜通量衰减的影响并给出参数组合与运行条件，同时说明取舍理由").join("\n");
+  const panel = await mountPanel(objective, withBox(300, 143));
+
+  const toggle = toggleOf(panel)!;
+  assert.ok(toggle, "clipped text gets a way to the rest");
+  assert.equal(toggle.props["aria-expanded"], false, "it starts clamped");
+  await act(async () => { toggle.props.onClick(); });
+  const toggled = toggleOf(panel)!;
+  assert.equal(toggled.props["aria-expanded"], true, "the control opens the full text");
+  assert.equal(String(objectiveParagraphs(panel)[0]!.props.children), objective, "the full text is always in the document");
+
+  await act(async () => { toggled.props.onClick(); });
+  assert.equal(toggleOf(panel)!.props["aria-expanded"], false, "and closes it again");
+  panel.unmount();
+});
+
+test("text that fits the clamp gets no control, however many lines were authored", async () => {
+  // Nine authored lines, but the box says nothing is hidden: the control follows
+  // the rendered box, not the text.
+  const objective = Array.from({ length: 9 }, (_, index) => `第 ${index + 1} 行`).join("\n");
+  const panel = await mountPanel(objective, withBox(143, 143));
+  assert.equal(toggleOf(panel), undefined, "nothing is clipped, so there is nothing to expand");
+  panel.unmount();
+});
+
+test("the description's stylesheet contract is body text that wraps and clamps", () => {
+  const css = readFileSync(new URL("../src/styles/idea-tree.css", import.meta.url), "utf8")
+    .replace(/\/\*[\s\S]*?\*\//g, "");
+  const bodies: string[] = [];
+  for (const match of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    if (match[1].split(",").map((part) => part.trim()).includes(".idea-panel-objective")) bodies.push(match[2]);
+  }
+  const block = bodies.join("\n");
+  assert.match(block, /font-weight:\s*(400|500)/u, "not the heading's default bold");
+  assert.match(block, /white-space:\s*pre-wrap/u, "the author's line breaks are kept");
+  assert.match(block, /overflow-wrap:\s*anywhere/u, "an unbroken token wraps inside the column");
+  assert.match(block, /-webkit-line-clamp:\s*6/u, "six lines before the control");
+});
+
+test("an expanded description is bounded, so the header cannot hide the way back", () => {
+  // #1657 review: the clamp was lifted on expand with nothing bounding the
+  // header; the panel scrolls, but an unbounded header still pushes the drawing
+  // and the close control off the screen.
+  const css = readFileSync(new URL("../src/styles/idea-tree.css", import.meta.url), "utf8")
+    .replace(/\/\*[\s\S]*?\*\//g, "");
+  const expanded: string[] = [];
+  for (const match of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    if (match[1].split(",").map((part) => part.trim()).includes(".idea-panel-objective.is-expanded")) expanded.push(match[2]);
+  }
+  const block = expanded.join("\n");
+  assert.match(block, /max-height:/u, "the expanded block has a ceiling");
+  assert.match(block, /overflow-y:\s*auto/u, "and scrolls inside itself past it");
 });
