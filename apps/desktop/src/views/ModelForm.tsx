@@ -64,6 +64,10 @@ interface Props {
    *  this. */
   onCancel?: () => void;
   onProvidersChanged: () => void;
+  /** Whether the form holds edits that a close would throw away. The form does
+   *  not decide what closing means — 取消, Escape and the backdrop all leave
+   *  through the caller — so the answer is reported and the caller asks. */
+  onDirtyChange?: (dirty: boolean) => void;
   presets: ModelProviderPreset[];
   providers: ModelProvider[];
   /** The save button's own wording: the wizard continues, settings saves. */
@@ -496,6 +500,7 @@ export function ModelForm({
   client,
   onCancel,
   onConfigured,
+  onDirtyChange,
   onProvidersChanged,
   presets,
   providers,
@@ -508,6 +513,15 @@ export function ModelForm({
   const preset = presets.find((candidate) => candidate.id === presetId);
   const custom = preset === undefined;
 
+  /** What the form held when it opened. A close that would throw away a
+   *  difference from this asks first (#1837). */
+  const initial = useRef({
+    apiKey: "",
+    baseUrl: presets[0]?.baseUrl ?? "",
+    modelName: "",
+    presetId: presets[0]?.id ?? CUSTOM,
+    protocol: "openai-chat-completions" as Protocol,
+  });
   const [baseUrl, setBaseUrl] = useState(presets[0]?.baseUrl ?? "");
   const [protocol, setProtocol] = useState<Protocol>("openai-chat-completions");
   const [apiKey, setApiKey] = useState("");
@@ -520,6 +534,16 @@ export function ModelForm({
   const [busy, setBusy] = useState<"" | "fetch" | "submit" | "test">("");
   const [verdict, setVerdict] = useState<Verdict>();
   const [testPassed, setTestPassed] = useState(false);
+
+  const dirty = presetId !== initial.current.presetId
+    || baseUrl !== initial.current.baseUrl
+    || protocol !== initial.current.protocol
+    || apiKey !== initial.current.apiKey
+    || modelName !== initial.current.modelName;
+
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+  }, [dirty, onDirtyChange]);
 
   const tokenOptional = preset?.tokenOptional === true;
   const keyMissing = !tokenOptional && apiKey.trim() === "";
