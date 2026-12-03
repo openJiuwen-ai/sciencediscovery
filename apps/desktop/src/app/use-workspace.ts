@@ -134,6 +134,9 @@ export interface Toast {
 export interface ConfirmRequest {
   accept: string;
   body: string;
+  /** The button that keeps things as they are. Defaults to 取消; a question
+   *  whose "no" is *not* abandoning work names it (继续编辑). */
+  dismiss?: string;
   /** Pass "" to omit the context chip above the title. */
   eyebrow?: string;
   modelReplacement?: { label: string; emptyLabel: string; models: ModelProfile[] };

@@ -2077,6 +2077,11 @@
       "owner": "desktop",
       "tests": [
         {
+          "complexity": "C2",
+          "layer": "ut",
+          "source": "apps/desktop/tests/model-form-dirty.test.tsx"
+        },
+        {
           "source": "apps/desktop/tests/model-form-combo.test.tsx",
           "layer": "ut",
           "complexity": "C3"
