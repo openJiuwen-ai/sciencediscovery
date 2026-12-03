@@ -1983,6 +1983,18 @@
       ]
     },
     {
+      "source": "apps/desktop/src/views/CopyButton.tsx",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/conversation-prompt-copy.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "apps/desktop/src/views/QueueCard.tsx",
       "risk": "P1",
       "owner": "desktop",
