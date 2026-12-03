@@ -20,6 +20,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import {
   DEFAULT_READER_FONT,
   READER_FONT_SIZES,
+  createReaderFontStore,
   enterReaderSurface,
   isReaderFont,
   isReaderShortcut,
@@ -29,6 +30,7 @@ import {
   readerFontStyle,
   readerScalesText,
   writeReaderFont,
+  type ReaderFont,
 } from "../src/app/document-reader.js";
 import { READER_FONT_STORAGE_KEY, type ReadableStorage } from "../src/state/storage.js";
 import { setLanguage } from "../src/text.js";
@@ -86,6 +88,41 @@ describe("the reading type size", () => {
 
   it("hands the size to the stylesheet as one custom property", () => {
     assert.deepEqual(readerFontStyle(20), { "--doc-font-size": "20px" });
+  });
+});
+
+describe("the size every surface reads", () => {
+  it("gives both readers the value one of them picked", () => {
+    // The panel's reader is mounted for the whole session and the dialog's is
+    // mounted when a citation opens. The size lives in the store they share,
+    // so the pick reaches the surface that did not make it (review round 4).
+    const storage = memoryStorage();
+    const store = createReaderFontStore(storage);
+    assert.equal(store.get(), DEFAULT_READER_FONT);
+
+    const seen: ReaderFont[] = [];
+    const unsubscribe = store.subscribe(() => seen.push(store.get()));
+    store.set(20);
+    assert.equal(store.get(), 20);
+    assert.deepEqual(seen, [20]);
+    // The preference still outlives the session, so a restart opens at 20.
+    assert.equal(readReaderFont(storage), 20);
+
+    // A surface that has gone away must not be woken up.
+    unsubscribe();
+    store.set(17);
+    assert.deepEqual(seen, [20]);
+    assert.equal(readReaderFont(storage), 17);
+  });
+
+  it("starts from the stored size, and keeps one when there is no storage", () => {
+    const stored = createReaderFontStore(memoryStorage({ [READER_FONT_STORAGE_KEY]: "17" }));
+    assert.equal(stored.get(), 17);
+    assert.equal(createReaderFontStore(undefined).get(), DEFAULT_READER_FONT);
+    // Nothing to persist, so the pick applies to the surface and is kept here.
+    const memory = createReaderFontStore(undefined);
+    memory.set(20);
+    assert.equal(memory.get(), 20);
   });
 });
 
@@ -169,6 +206,7 @@ describe("the reading bar", () => {
         onExit={() => {}}
         onFont={() => {}}
         scales
+        toolbarRef={createRef<HTMLDivElement>()}
       />,
     );
 
@@ -192,6 +230,7 @@ describe("the reading bar", () => {
         onExit={() => {}}
         onFont={() => {}}
         scales={false}
+        toolbarRef={createRef<HTMLDivElement>()}
       />,
     );
 
@@ -212,6 +251,7 @@ describe("the reading bar", () => {
         onExit={() => {}}
         onFont={() => {}}
         scales
+        toolbarRef={createRef<HTMLDivElement>()}
       />,
     );
     assert.match(markup, /aria-label="Text size 20 pixels"/u);

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type RefObject } from "react";
 
 import { claimsEscape, enterDialog, isTopDialog, leaveDialog } from "./dialog-escape.js";
 
@@ -24,8 +24,12 @@ import { claimsEscape, enterDialog, isTopDialog, leaveDialog } from "./dialog-es
  * one answers: a dialog opened over this one takes the key, and this one stays
  * open. `enabled` is for a dialog standing back on purpose — an artifact whose
  * full-screen viewer is above it leaves the key to the viewer.
+ *
+ * The token is returned so a surface inside the dialog can prove it is the one
+ * in front: the reading mode asks `topDialog` whether anything was opened over
+ * the dialog before it fills the window (review round 4).
  */
-export function useTopmostEscape(onEscape: () => void, enabled = true): void {
+export function useTopmostEscape(onEscape: () => void, enabled = true): RefObject<symbol | null> {
   const token = useRef<symbol | null>(null);
 
   useEffect(() => {
@@ -48,4 +52,6 @@ export function useTopmostEscape(onEscape: () => void, enabled = true): void {
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [enabled, onEscape]);
+
+  return token;
 }

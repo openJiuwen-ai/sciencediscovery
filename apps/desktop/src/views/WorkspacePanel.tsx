@@ -616,6 +616,7 @@ export function WorkspacePanel({
       aria-valuemin={0}
       aria-valuenow={listClosed ? 0 : Math.min(listPx, listMax)}
       className="panel-splitter"
+      inert={reader.open}
       onKeyDown={(event) => {
         if (closed && (event.key === "Enter" || event.key === " ")) {
           event.preventDefault();
@@ -697,8 +698,11 @@ export function WorkspacePanel({
         <>
           {/* The strip and its actions share a row; the strips must not be the
               same element, or the tablist inherits the 46px height rule as a
-              width and clips every tab but the first. */}
-          <div className="doc-tabbar">
+              width and clips every tab but the first. Both are inert while the
+              reading overlay is open: the overlay paints over them, so a
+              control that kept the keyboard could download the file or switch
+              the tab under the document (review round 4). */}
+          <div className="doc-tabbar" inert={reader.open}>
             <div className="doc-tabs" role="tablist">
               {docs.map((slot) => {
                 const isActive = slot.id === tabs.activeTabId;
@@ -795,6 +799,7 @@ export function WorkspacePanel({
               onExit={reader.exit}
               onFont={reader.setFont}
               scales={active !== undefined && readerScalesText(active)}
+              toolbarRef={reader.toolbarRef}
             />
           ) : null}
           <div
@@ -836,6 +841,7 @@ export function WorkspacePanel({
         aria-valuemin={PANEL_MIN_WIDTH}
         aria-valuenow={resize.width}
         className="workspace-splitter"
+        inert={reader.open}
         onKeyDown={(event) => {
           const grow = event.key === "ArrowLeft";
           if (!grow && event.key !== "ArrowRight") return;
@@ -847,7 +853,7 @@ export function WorkspacePanel({
         role="separator"
         tabIndex={0}
       />
-      <header className={`panel-head${subagent === undefined && tool === undefined ? "" : " is-subagent"}`}>
+      <header className={`panel-head${subagent === undefined && tool === undefined ? "" : " is-subagent"}`} inert={reader.open}>
         {/* A child's record and a tool's text are modes of the panel, not tabs
             beside 产物 and 工作区, so the way back has to be drawn here. The
             line that opened it is in the transcript, which the reader is no
@@ -922,7 +928,7 @@ export function WorkspacePanel({
         >
           {activeGroup === "artifacts" ? (
             <>
-              <div className="panel-list">
+              <div className="panel-list" inert={reader.open}>
                 <div className="panel-list-title">{TEXT.workspace.allArtifacts}</div>
                 <PanelSearch
                   label={TEXT.workspace.searchArtifacts}
@@ -943,7 +949,7 @@ export function WorkspacePanel({
             </>
           ) : (
             <>
-              <div className="panel-list">
+              <div className="panel-list" inert={reader.open}>
                 <div className="panel-list-title">{TEXT.workspace.collapsible}</div>
                 <PanelSearch
                   label={TEXT.workspace.searchFiles}

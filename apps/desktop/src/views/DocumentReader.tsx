@@ -24,22 +24,20 @@
  * the type sizes stay put while the document moves under it.
  */
 
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type RefObject } from "react";
 
 import {
   READER_FONT_SIZES,
-  DEFAULT_READER_FONT,
   enterReaderSurface,
   isReaderShortcut,
   leaveReaderSurface,
   ownsReaderShortcut,
-  readReaderFont,
   readerFontStyle,
-  writeReaderFont,
+  sharedReaderFontStore,
   type ReaderFont,
 } from "../app/document-reader.js";
 import { TEXT } from "../text.js";
-import { claimsEscape, enterDialog, isTopDialog, leaveDialog } from "./dialog-escape.js";
+import { claimsEscape, enterDialog, isTopDialog, leaveDialog, topDialog } from "./dialog-escape.js";
 
 export interface DocumentReader {
   /** The exit button in the bar: focus lands there when the mode opens. */
@@ -54,6 +52,8 @@ export interface DocumentReader {
   enter: (trigger?: HTMLElement | null) => void;
   exit: () => void;
   setFont: (font: ReaderFont) => void;
+  /** The bar itself, so the keyboard scope knows the two boxes the layer has. */
+  toolbarRef: RefObject<HTMLDivElement | null>;
 }
 
 /** What the shortcut needs to know about the surface it would fill: whether
@@ -62,19 +62,25 @@ export interface DocumentReader {
  *  still loading, or the panel's placeholder have nothing to read full screen. */
 export interface DocumentReaderOptions {
   enabled: boolean;
+  /** The dialog this surface lives in, when it lives in one: the key is refused
+   *  while anything was opened over that dialog (see `topDialog`). */
+  host?: RefObject<symbol | null>;
   /** The control the keyboard path hands focus back to when it leaves: an
    *  entry opened with a key has no button of its own to return to. */
   returnFocus?: RefObject<HTMLElement | null>;
   surface: RefObject<HTMLElement | null>;
 }
 
-export function useDocumentReader({ enabled, returnFocus, surface }: DocumentReaderOptions): DocumentReader {
+export function useDocumentReader({ enabled, host, returnFocus, surface }: DocumentReaderOptions): DocumentReader {
   const [open, setOpen] = useState(false);
-  const [font, setFontState] = useState<ReaderFont>(() => (
-    typeof localStorage === "undefined" ? DEFAULT_READER_FONT : readReaderFont(localStorage)
-  ));
+  // One size for the whole page: the panel's hook and the dialog's are two
+  // instances over the same store, so a choice made in either reaches both
+  // without a reload (review round 4).
+  const store = useMemo(sharedReaderFontStore, []);
+  const font = useSyncExternalStore(store.subscribe, store.get, store.get);
   const trigger = useRef<HTMLElement | null>(null);
   const exitButtonRef = useRef<HTMLButtonElement | null>(null);
+  const toolbarRef = useRef<HTMLDivElement | null>(null);
   // Read from the listeners, which are registered once rather than on every
   // open: re-registering them would also move this surface's place in the
   // shortcut stack.
@@ -93,10 +99,7 @@ export function useDocumentReader({ enabled, returnFocus, surface }: DocumentRea
     setOpen(true);
   }, []);
   const exit = useCallback(() => setOpen(false), []);
-  const setFont = useCallback((next: ReaderFont) => {
-    setFontState(next);
-    if (typeof localStorage !== "undefined") writeReaderFont(localStorage, next);
-  }, []);
+  const setFont = useCallback((next: ReaderFont) => store.set(next), [store]);
 
   // The shortcut is the way in from the keyboard; Esc and the bar's own button
   // are the two ways out. A surface that is not the one in front stands back,
@@ -106,6 +109,12 @@ export function useDocumentReader({ enabled, returnFocus, surface }: DocumentRea
     const onKeyDown = (event: KeyboardEvent) => {
       if (openRef.current || !enabledRef.current || !isReaderShortcut(event)) return;
       if (!ownsReaderShortcut(owner)) return;
+      // A dialog already above this surface would paint over the layer this key
+      // adds, and the layer's Escape token would then sit on top of it: the
+      // next Escape would close something nobody can see. The surface's own
+      // host dialog is not "above" it — everything below 1300 belongs to the
+      // layer (review round 4).
+      if (topDialog() !== (host?.current ?? null)) return;
       // A surface the window is not drawing — the panel folded away, a dialog
       // still loading — has no boxes, and filling it would open an overlay
       // over nothing.
@@ -122,6 +131,37 @@ export function useDocumentReader({ enabled, returnFocus, surface }: DocumentRea
       leaveReaderSurface(owner);
     };
   }, [surface]);
+
+  // The layer covers the window, so Tab stays inside it: the chrome it paints
+  // over is still in the document, and a covered control would take the focus
+  // where the reader cannot see it — Enter there downloads the file or
+  // switches the tab under the document (review round 4). `inert` keeps those
+  // controls out of the accessibility tree too; this keeps the keyboard in.
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Tab") return;
+      const stops = focusStops(toolbarRef.current, surface.current);
+      const first = stops[0];
+      const last = stops.at(-1);
+      if (first === undefined || last === undefined) return;
+      const active = document.activeElement;
+      if (!(active instanceof HTMLElement) || !stops.includes(active)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+        return;
+      }
+      if (event.shiftKey && active === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && active === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => document.removeEventListener("keydown", onKeyDown, true);
+  }, [open, surface]);
 
   // Escape leaves the overlay, and only the topmost surface hears it: a
   // structure's full-screen view opened over the document, or a card opened
@@ -163,7 +203,32 @@ export function useDocumentReader({ enabled, returnFocus, surface }: DocumentRea
     fontStyle: readerFontStyle(font) as CSSProperties,
     open,
     setFont,
+    toolbarRef,
   };
+}
+
+/** Everything a Tab can land on inside a box. */
+const FOCUS_STOPS = "a[href], button, iframe, input, select, textarea, [tabindex]";
+
+/**
+ * The controls Tab reaches inside the reading layer, in document order: the bar
+ * first, then the document. A disabled control, a box with no layout or one
+ * inside an `inert` region is left out, because the browser would not stop on
+ * it either.
+ */
+function focusStops(bar: HTMLElement | null, body: HTMLElement | null): HTMLElement[] {
+  const stops: HTMLElement[] = [];
+  for (const root of [bar, body]) {
+    if (root === null) continue;
+    for (const element of root.querySelectorAll<HTMLElement>(FOCUS_STOPS)) {
+      if (element.tabIndex < 0) continue;
+      if (element.matches(":disabled")) continue;
+      if (element.closest("[inert]") !== null) continue;
+      if (element.getClientRects().length === 0) continue;
+      stops.push(element);
+    }
+  }
+  return stops;
 }
 
 /** The corners glyph the entry controls share: the page leaving its column. */
@@ -190,6 +255,7 @@ export function ReaderToolbar({
   onExit,
   onFont,
   scales,
+  toolbarRef,
 }: {
   exitButtonRef: RefObject<HTMLButtonElement | null>;
   font: ReaderFont;
@@ -201,9 +267,11 @@ export function ReaderToolbar({
    *  table is set in its own columns, so the group is left out instead of
    *  offering a choice that changes nothing (review 6164255610). */
   scales: boolean;
+  /** The bar's own box: half of the reading layer the keyboard scope walks. */
+  toolbarRef: RefObject<HTMLDivElement | null>;
 }) {
   return (
-    <div aria-label={TEXT.workspace.readerToolbar} className="reader-toolbar" role="toolbar">
+    <div aria-label={TEXT.workspace.readerToolbar} className="reader-toolbar" ref={toolbarRef} role="toolbar">
       <span className="reader-toolbar-title" title={name}>{name}</span>
       {scales ? (
         <div aria-label={TEXT.workspace.readerFont} className="reader-fonts" role="group">

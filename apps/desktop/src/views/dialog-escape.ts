@@ -64,3 +64,16 @@ export function leaveDialog(token: symbol): void {
 export function isTopDialog(token: symbol): boolean {
   return openDialogs.at(-1) === token;
 }
+
+/**
+ * The dialog in front, or null when none is open.
+ *
+ * A surface that would open a layer of its own asks this before answering the
+ * keyboard: a modal already above it hides the new layer while taking its
+ * place in the stack, so the Escape that follows would close something the
+ * reader never saw (review round 4). It is also how a surface says "I am the
+ * dialog itself": passing its own token proves nothing is above it.
+ */
+export function topDialog(): symbol | null {
+  return openDialogs.at(-1) ?? null;
+}

@@ -176,6 +176,14 @@ export function ArtifactDialog({
    *  it is the same body with a state class, and its offset is the thing that
    *  mode promises to keep (review F4). */
   const bodyRef = useRef<HTMLDivElement>(null);
+  // A structure's full-screen view sits above the dialog and is the first
+  // thing Escape should leave; the viewer handles it, so the dialog stands
+  // back until the document is back to its box. The card a citation opens over
+  // this dialog is above it too, and takes the key first for the same reason:
+  // the reader goes back one surface at a time. The token is also how the
+  // reading mode proves nothing was opened over this dialog before it fills
+  // the window.
+  const escapeToken = useTopmostEscape(onClose, !expanded);
   // The preview's own full-screen mode, beside the structure viewer's
   // `expanded`: that one is a 3D canvas over the dialog, this one is the
   // document's scroll container taking the window instead. While the structure
@@ -184,6 +192,7 @@ export function ArtifactDialog({
   const readerReturn = useRef<HTMLButtonElement>(null);
   const reader = useDocumentReader({
     enabled: mode === "preview" && preview.status === "ready" && !expanded,
+    host: escapeToken,
     returnFocus: readerReturn,
     surface: bodyRef,
   });
@@ -192,13 +201,6 @@ export function ArtifactDialog({
   }, [mode, versionId]);
   /** Re-reads the version's record without touching the selection. */
   const [provenanceAttempt, setProvenanceAttempt] = useState(0);
-
-  // A structure's full-screen view sits above the dialog and is the first
-  // thing Escape should leave; the viewer handles it, so the dialog stands
-  // back until the document is back to its box. The card a citation opens over
-  // this dialog is above it too, and takes the key first for the same reason:
-  // the reader goes back one surface at a time.
-  useTopmostEscape(onClose, !expanded);
 
   // The artifact and every version it has. A citation may pin a version
   // number (the one the report cited); that pin wins over the newest version,
@@ -470,7 +472,10 @@ export function ArtifactDialog({
         onPointerDown={(event) => event.stopPropagation()}
         role="dialog"
       >
-        <header className="artifact-dialog-head">
+        {/* The chrome under the reading overlay is inert while it is open: it
+            is painted over, so a control that kept the keyboard could be
+            activated where the reader cannot see it (review round 4). */}
+        <header className="artifact-dialog-head" inert={reader.open}>
           <div className="artifact-dialog-title">
             <div className="artifact-dialog-eyebrow">
               <span className="memory-kind-chip is-artifact">{artifact?.kind ?? "artifact"}</span>
@@ -528,7 +533,7 @@ export function ArtifactDialog({
           </div>
         </header>
 
-        <nav className="memory-tabs artifact-dialog-tabs">
+        <nav className="memory-tabs artifact-dialog-tabs" inert={reader.open}>
           <button
             aria-pressed={mode === "preview"}
             className={mode === "preview" ? "is-active" : ""}
@@ -563,6 +568,7 @@ export function ArtifactDialog({
             onExit={reader.exit}
             onFont={reader.setFont}
             scales={preview.status === "ready" && readerScalesText(preview.slot)}
+            toolbarRef={reader.toolbarRef}
           />
         ) : null}
         <div

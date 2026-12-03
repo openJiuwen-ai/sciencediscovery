@@ -619,6 +619,116 @@ test("Escape closes the card opened over a report's dialog, not the dialog under
   await expect(panel.locator(".doc-tab.is-active .doc-tab-name")).toHaveText("summary.md");
 });
 
+/**
+ * E2E-META
+ * Purpose: Prove the reading shortcut does not fill the window under a card that is already open.
+ * Steps:
+ *   1. Open the panel report and press its evidence chip so a card sits over the document.
+ *   2. Press Ctrl+Shift+F and assert the document did not become a full-screen layer.
+ *   3. Press Escape once and assert it left the card, then press the shortcut again and assert it enters.
+ * Environment: Isolated Desktop Vite app with deterministic local API mocks.
+ * Type: mocked
+ * LLM: none; model behavior is deterministic fixture data.
+ * WebSearch: none
+ * PaperSources: none
+ * MCP: deterministic fixture responses only where the journey requires them.
+ * OtherExternal: none
+ * Credentials: none
+ * CostSideEffects: none
+ */
+test("the reading shortcut does not fill the window under an open card", async ({ page }) => {
+  await installMockApi(page, {
+    artifactContents: {
+      "input-version-1": "样品,强度\nA,12.5\n",
+      "version-1": REPORT_BODY,
+    },
+    artifactsBySession: { [SESSION]: [REPORT_OUTPUT, INPUT_OUTPUT] },
+    memory: MEMORY,
+    sessions: [makeSession()],
+  });
+  await page.goto("/");
+  const panel = await openReport(page);
+  await panel.locator(".graph-chip").filter({ hasText: "evidence1" }).click();
+  const card = page.locator(".memory-dialog");
+  await expect(card).toBeVisible();
+
+  // The card paints at 1300 over the reading layer's 380, so an overlay opened
+  // from here would be invisible while its Escape token sat on top of the
+  // card's — the next Escape would close a layer nobody saw.
+  await page.keyboard.press("Control+Shift+F");
+  await expect(panel.locator(".doc-body.is-reader")).toHaveCount(0);
+
+  // One Escape still undoes the press that opened the card.
+  await page.keyboard.press("Escape");
+  await expect(card).toHaveCount(0);
+  await expect(panel.locator(".doc-body.is-reader")).toHaveCount(0);
+
+  // With nothing above the document the key works: the gate refuses only a
+  // key pressed under a modal, not the keyboard path.
+  await page.keyboard.press("Control+Shift+F");
+  await expect(panel.locator(".doc-body")).toHaveClass(/is-reader/u);
+});
+
+/**
+ * E2E-META
+ * Purpose: Prove the reading size is one preference shared by the panel and the dialog.
+ * Steps:
+ *   1. Open summary.md in the panel, then open its citation so report.md is read in the artifact dialog.
+ *   2. Enter the dialog's reading mode, pick 20px, and leave both layers.
+ *   3. Assert the panel, already mounted before the choice, reads at 20px and marks 20px as its size.
+ * Environment: Isolated Desktop Vite app with deterministic local API mocks.
+ * Type: mocked
+ * LLM: none; model behavior is deterministic fixture data.
+ * WebSearch: none
+ * PaperSources: none
+ * MCP: deterministic fixture responses only where the journey requires them.
+ * OtherExternal: none
+ * Credentials: none
+ * CostSideEffects: none
+ */
+test("a size picked in the dialog's reader is the panel's size too", async ({ page }) => {
+  await installMockApi(page, {
+    artifactContents: {
+      "summary-version-1": "本轮结论汇总见 [artifact1]。\n",
+      "version-1": REPORT_BODY,
+    },
+    artifactVersions: { [`${SESSION}|artifact-report`]: [REPORT_OUTPUT.version] },
+    artifactsBySession: { [SESSION]: [SUMMARY_OUTPUT, REPORT_OUTPUT] },
+    memory: MEMORY,
+    sessions: [makeSession()],
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "工作区面板" }).click();
+  const panel = page.locator(".workspace-panel");
+  await panel.getByRole("tab", { name: "产物" }).click();
+  await panel.getByRole("button", { name: "summary.md" }).click();
+  const summary = panel.locator(".doc-body .text p").first();
+  await expect(summary).toHaveCSS("font-size", "15px");
+
+  // The choice is made in the dialog's reader ...
+  await panel.locator(".graph-chip").click();
+  const dialog = page.locator(".artifact-dialog");
+  await expect(dialog.locator("h2")).toHaveText("report.md");
+  await dialog.getByRole("button", { name: "全屏阅读" }).click();
+  await expect(dialog.locator(".doc-body")).toHaveClass(/is-reader/u);
+  await dialog.getByRole("button", { name: "字号 20 像素" }).click();
+  await expect(dialog.locator(".doc-body .text p").first()).toHaveCSS("font-size", "20px");
+  expect(await page.evaluate(() => localStorage.getItem("sciencediscovery-desktop:reader-font"))).toBe("20");
+
+  await page.keyboard.press("Escape");
+  await expect(dialog.locator(".doc-body")).not.toHaveClass(/is-reader/u);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+
+  // ... and the panel's reader, mounted for the whole session, shows it: one
+  // stored preference, not one per surface (review round 4).
+  await expect(summary).toHaveCSS("font-size", "20px");
+  await panel.getByRole("button", { name: "全屏阅读" }).click();
+  await expect(panel.getByRole("button", { name: "字号 20 像素" })).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("Escape");
+  await expect(summary).toHaveCSS("font-size", "20px");
+});
+
 test("a chip press draws the dialog's frame before the version's bytes land", async ({ page }) => {
   await installMockApi(page, {
     artifactContents: {

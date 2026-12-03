@@ -488,6 +488,64 @@ test.describe("全屏阅读", () => {
 
   /**
    * E2E-META
+   * Purpose: Prove the keyboard stays inside the window-filling reading layer.
+   * Steps:
+   *   1. Open a report and enter the reading mode from its control.
+   *   2. Assert the chrome the overlay covers is inert, then walk backwards from the exit control and assert every stop is inside the layer.
+   *   3. Press Tab from the exit control and assert it wraps to the first control of the layer.
+   * Environment: Isolated Desktop Vite app with deterministic local API mocks.
+   * Type: mocked
+   * LLM: none; model behavior is deterministic fixture data.
+   * WebSearch: none
+   * PaperSources: none
+   * MCP: deterministic fixture responses only where the journey requires them.
+   * OtherExternal: none
+   * Credentials: none
+   * CostSideEffects: none
+   */
+  test("the keyboard stays inside the reading layer instead of walking onto covered controls", async ({ page }) => {
+    const panel = await readFullScreen(
+      page,
+      file("report.md", { body: longReport(), contentType: "text/markdown" }),
+      "report.md",
+    );
+    const exit = panel.getByRole("button", { name: "退出全屏" });
+    await expect(exit).toBeFocused();
+
+    // The strip, its actions and the list paint under the 380 layer, so they
+    // leave the tab order and the accessibility tree while it is open: a
+    // control that kept them could download the file or switch the tab where
+    // the reader cannot see it (review round 4).
+    await expect(panel.locator(".doc-tabbar")).toHaveAttribute("inert", "");
+    await expect(panel.locator(".panel-list")).toHaveAttribute("inert", "");
+
+    // Backwards from the way out: the three sizes, then the way out again. The
+    // covered controls are not in this list, which is what the covered column
+    // used to hand the focus to.
+    const stops: string[] = [];
+    for (let press = 0; press < 4; press += 1) {
+      await page.keyboard.press("Shift+Tab");
+      stops.push(await page.evaluate(() => {
+        const active = document.activeElement as HTMLElement | null;
+        const inside = active?.closest(".reader-toolbar, .doc-body.is-reader") !== null && active !== null;
+        return `${inside ? "inside" : "outside"}:${active?.getAttribute("aria-label") ?? active?.textContent?.trim() ?? ""}`;
+      }));
+    }
+    expect(stops).toEqual([
+      "inside:字号 20 像素",
+      "inside:字号 17 像素",
+      "inside:字号 15 像素",
+      "inside:退出全屏",
+    ]);
+
+    // Forwards from the last control wraps to the first one, so the layer has
+    // two ends and nothing outside them.
+    await page.keyboard.press("Tab");
+    await expect(panel.getByRole("button", { name: "字号 15 像素" })).toBeFocused();
+  });
+
+  /**
+   * E2E-META
    * Purpose: Prove a full-screen table scrolls under its own sticky header instead of the page scrolling.
    * Steps:
    *   1. Open a 120-row CSV and enter full screen.

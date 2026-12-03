@@ -61,6 +61,63 @@ export function writeReaderFont(storage: ReadableStorage, font: ReaderFont): voi
   writeStoredText(storage, READER_FONT_STORAGE_KEY, String(font));
 }
 
+/**
+ * The chosen size, kept where every surface reads it.
+ *
+ * Each surface mounts its own `useDocumentReader` — the panel's lives as long
+ * as the app does — so a size held in component state reaches only the surface
+ * that picked it. A reader who enlarges a cited report in the dialog would come
+ * back to a panel still painting the old size while storage already said the
+ * new one, and the bar's active marker would contradict both (review round 4).
+ * The store is the single value: `get` for the render, `subscribe` for the
+ * update, and `set` writes the preference through to storage.
+ */
+export interface ReaderFontStore {
+  get(): ReaderFont;
+  set(font: ReaderFont): void;
+  subscribe(listener: () => void): () => void;
+}
+
+/** A store over one storage, or over no storage at all (a host that has none):
+ *  the size still applies to the session, it just does not outlive it. */
+export function createReaderFontStore(storage: ReadableStorage | undefined): ReaderFontStore {
+  let font = storage === undefined ? DEFAULT_READER_FONT : readReaderFont(storage);
+  const listeners = new Set<() => void>();
+  return {
+    get: () => font,
+    set: (next) => {
+      if (next === font) return;
+      font = next;
+      if (storage !== undefined) writeReaderFont(storage, next);
+      for (const listener of [...listeners]) listener();
+    },
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
+}
+
+/** The browser's storage, or none: a test or a restricted host has neither. */
+function browserStorage(): ReadableStorage | undefined {
+  try {
+    return typeof localStorage === "undefined" ? undefined : localStorage;
+  } catch {
+    return undefined;
+  }
+}
+
+let sharedReaderFont: ReaderFontStore | undefined;
+
+/** The store the panel and the dialog share: one per page, created on first use
+ *  so it reads the storage this page actually has. */
+export function sharedReaderFontStore(): ReaderFontStore {
+  sharedReaderFont ??= createReaderFontStore(browserStorage());
+  return sharedReaderFont;
+}
+
 /** The custom property the document body reads its body text size from, so one
  *  inline value covers paragraphs, lists and headings. */
 export function readerFontStyle(font: ReaderFont): Record<string, string> {
