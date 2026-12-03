@@ -1,0 +1,151 @@
+// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// The runner compiles JSX with the classic runtime, so React has to be in scope.
+import React from "react";
+import assert from "node:assert/strict";
+import { renderToStaticMarkup } from "react-dom/server";
+
+import { createTest } from "../../../test/support/tagged/compat.mjs";
+import type { ApiClient } from "../src/api/client.js";
+import type { ChatMessage } from "../src/api/types.js";
+import { emptyRunStream, type RunStreamState } from "../src/run-stream/model.js";
+import type { RunReplay } from "../src/run-stream/replay.js";
+import { isRetryableRunFailure } from "../src/run-failure.js";
+import { TEXT } from "../src/text.js";
+import { AssistantTurns } from "../src/views/AssistantTurn.js";
+import { retryAnchorContent } from "../src/views/retry-prompt.js";
+import { act, create, type ReactTestInstance, type ReactTestRenderer } from "./support/dom-renderer.js";
+
+const { describe, it } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
+
+const client = new Proxy({} as ApiClient, {
+  get: () => () => Promise.reject(new Error("no request is expected from a static render")),
+});
+
+function render(
+  run: Partial<RunStreamState>,
+  options: { onRetry?: () => void; retryBlockedReason?: string } = {},
+): string {
+  return renderToStaticMarkup(
+    <AssistantTurns
+      client={client}
+      onDecide={() => Promise.resolve()}
+      onRetry={options.onRetry}
+      retryBlockedReason={options.retryBlockedReason}
+      run={{ ...emptyRunStream(), modelName: "m", runId: "r1", ...run }}
+      sessionId="s1"
+    />,
+  );
+}
+
+function button(root: ReactTestInstance): ReactTestInstance | undefined {
+  return root.findAll((node) => node.type === "button" && node.props.className === "run-failure-retry")[0];
+}
+
+describe("retry on a failed run (#1844)", () => {
+  it("offers 重试 for a failure a second send can clear, and calls it", async () => {
+    let calls = 0;
+    let renderer: ReactTestRenderer | undefined;
+    await act(async () => {
+      renderer = create(
+        <AssistantTurns
+          client={client}
+          onDecide={() => Promise.resolve()}
+          onRetry={() => { calls += 1; }}
+          run={{ ...emptyRunStream(), error: { code: "timeout", message: "gateway stalled" }, modelName: "m", runId: "r1", status: "failed", terminal: true }}
+          sessionId="s1"
+        />,
+      );
+    });
+    assert.ok(renderer !== undefined);
+    const control = button(renderer.root);
+    assert.ok(control !== undefined, "the card draws no retry control");
+    assert.equal(control.props.disabled, false);
+    await act(async () => { control.props.onClick(); });
+    assert.equal(calls, 1);
+
+    // The static render carries the same control under the technical details.
+    const html = render({ error: { code: "timeout", message: "gateway stalled" }, status: "failed", terminal: true }, { onRetry: () => {} });
+    assert.match(html, /class="run-failure-actions"/u);
+    assert.ok(html.includes(TEXT.runFailure.retry));
+  });
+
+  it("does not offer retry when the model is missing", () => {
+    // The transcript already shows its own route to the setting, and a resend
+    // would fail the same way. No card, so no control either.
+    const html = render(
+      { error: { code: "SESSION_MODEL_UNAVAILABLE", message: "The session model is not available" }, status: "failed", terminal: true },
+      { onRetry: () => {} },
+    );
+    assert.doesNotMatch(html, /run-failure-row/u);
+    assert.doesNotMatch(html, /run-failure-retry/u);
+  });
+
+  it("leaves the control off a failure a second send cannot clear", () => {
+    // A rejected credential and a missing key are settings, not a transient
+    // failure: the card explains them and offers no button (#1844).
+    for (const code of ["unauthorized", "model-credential-missing", "invalid-tool-call"]) {
+      const html = render({ error: { code, message: "refused" }, status: "failed", terminal: true }, { onRetry: () => {} });
+      if (code === "invalid-tool-call") {
+        // The model can write a valid call on the next attempt, so this one is
+        // offered.
+        assert.match(html, /class="run-failure-retry"/u, code);
+      } else {
+        assert.doesNotMatch(html, /class="run-failure-retry"/u, code);
+      }
+    }
+  });
+
+  it("keeps the control but explains why a read-only transcript cannot use it", () => {
+    const html = render(
+      { error: { code: "server-error", message: "upstream 502" }, status: "failed", terminal: true },
+      { onRetry: () => {}, retryBlockedReason: TEXT.runFailure.retryBlockedReadOnly },
+    );
+    assert.match(html, /class="run-failure-retry"/u);
+    assert.match(html, /disabled=""/u);
+    assert.ok(html.includes(TEXT.runFailure.retryBlockedReadOnly));
+  });
+
+  it("offers the same control for an interruption, but not for a cancellation", () => {
+    const interrupted = render({ status: "interrupted", terminal: true }, { onRetry: () => {} });
+    assert.match(interrupted, /status-divider-retry/u);
+    assert.ok(interrupted.includes(TEXT.runFailure.retry));
+
+    const cancelled = render({ status: "cancelled", terminal: true }, { onRetry: () => {} });
+    assert.doesNotMatch(cancelled, /status-divider-retry/u);
+  });
+
+  it("sorts the codes a retry can clear from the ones that need a setting first", () => {
+    for (const code of ["timeout", "rate-limited", "semantic-error", "server-error", "transport-error", "invalid-tool-call"]) {
+      assert.equal(isRetryableRunFailure(code), true, code);
+    }
+    for (const code of ["SESSION_MODEL_UNAVAILABLE", "unauthorized", "model-credential-missing", undefined, "unknown-code"]) {
+      assert.equal(isRetryableRunFailure(code), false, String(code));
+    }
+  });
+
+  it("re-sends the user message the run started from, and only that", () => {
+    const question: ChatMessage = { content: "把三次测量做成一张图", createdAt: "2026-01-01T00:00:00.000Z", id: "q1", role: "user" };
+    const answer: ChatMessage = { content: "好的", createdAt: "2026-01-01T00:01:00.000Z", id: "a1", role: "assistant" };
+    const replay = (userMessageId?: string): RunReplay => ({ runId: "r1", state: emptyRunStream(), userMessageId });
+
+    assert.equal(retryAnchorContent(replay("q1"), [question, answer]), "把三次测量做成一张图");
+    // An anchor that is no longer in the transcript is not guessed at.
+    assert.equal(retryAnchorContent(replay("gone"), [question, answer]), undefined);
+    // Nor is an anchor that is not the reader's own message.
+    assert.equal(retryAnchorContent(replay("a1"), [question, answer]), undefined);
+    assert.equal(retryAnchorContent(replay(), [question, answer]), undefined);
+  });
+});

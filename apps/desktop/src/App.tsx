@@ -2036,6 +2036,16 @@ export function App({ initialToken }: Props) {
                   configuration={configuration}
                   onConfigurationChange={actions.refreshConfiguration}
                   configurationReadOnly={sessionReadOnly(state.detail) !== undefined}
+                  // The failure card's 重试 re-sends the message through this
+                  // app's one send entry, and says why it cannot when the
+                  // composer could not send either (#1844).
+                  onRetryMessage={(text) => latestSend.current(text)}
+                  retryBlockedReason={
+                    state.running ? TEXT.runFailure.retryBlockedRunning
+                      : readOnly !== undefined ? TEXT.runFailure.retryBlockedReadOnly
+                        : offeredModels.length === 0 ? TEXT.runFailure.retryBlockedNoModel
+                          : undefined
+                  }
                   // One card per research; the panel is where the tree and the
                   // controls live, so the card itself only opens it. These are
                   // the transcript's foot, not its header: `Conversation` draws

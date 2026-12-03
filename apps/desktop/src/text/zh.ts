@@ -2917,6 +2917,10 @@ export const ZH = {
     "invalid-tool-call": "模型生成的工具调用参数无法解析，该调用未执行，运行已停止。建议重试；若反复出现，可更换模型。",
     "model-credential-missing": "这个模型在设置里没有保存 API Key，运行无法开始。到 设置 › 模型 补上后重试。",
     unknown: "任务未能完成，运行已停止。建议重试；若再次失败，请展开技术详情排查原因。",
+    retry: "重试",
+    retryBlockedRunning: "当前有运行正在进行，结束后再重试。",
+    retryBlockedReadOnly: "只读会话不能重新发送消息。",
+    retryBlockedNoModel: "当前没有可用模型，先在设置中添加模型再重试。",
     technicalDetails: "技术详情",
   },
 

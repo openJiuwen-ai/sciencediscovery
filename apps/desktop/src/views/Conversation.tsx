@@ -46,6 +46,7 @@ import { allSubagents } from "../run-stream/model.js";
 import { TEXT } from "../text.js";
 import { coalesceTimeoutNotices } from "../run-failure.js";
 import { RunFailureCard } from "./RunFailureCard.js";
+import { retryAnchorContent } from "./retry-prompt.js";
 import { AnswerBlock, AssistantAvatar, AssistantTurns } from "./AssistantTurn.js";
 import { CopyButton } from "./CopyButton.js";
 import { UploadCards } from "./UploadCards.js";
@@ -80,6 +81,13 @@ interface Props {
   /** Show one of a turn's artifacts in the right panel, at the version its card
    *  names. The strip is a door into the panel, not the dialog. */
   onPreviewArtifact?: (row: TurnArtifact) => void;
+  /** Re-send one message through the composer's own send path — the failure
+   *  card's 重试 (#1844). Absent where the transcript has no writer, such as an
+   *  imported read-only snapshot. */
+  onRetryMessage?: (content: string) => void;
+  /** Why a retry cannot start right now — a run in flight, a read-only
+   *  transcript, no model. The control carries it as its explanation. */
+  retryBlockedReason?: string;
   /** Publish one file a stopped run's notice listed. The run id is the notice's
    *  turn, not a claim of authorship: the service records the producer it
    *  already has. Absent in a read-only transcript, where the notice lists
@@ -380,6 +388,8 @@ export function Conversation({
   onOpenArtifactPanel,
   onPreviewArtifact,
   onPublishArtifact,
+  onRetryMessage,
+  retryBlockedReason,
   onReferenceClick,
   outputs,
   executionRuns,
@@ -484,6 +494,25 @@ export function Conversation({
     return byToolCall;
   }, [reviews]);
   const { following, replacing, trailing } = placeReplays(failures.replays, messages);
+  /**
+   * A retry is the same message sent again, so it needs the text of the user
+   * message the run started from (#1844). A replay names that message, so the
+   * text is read once here instead of being recovered per card. A run whose
+   * anchor is no longer in the transcript gets no retry: sending a guess would
+   * be a different message.
+   */
+  const promptByRunId = new Map<string, string>();
+  for (const replay of failures.replays) {
+    const content = retryAnchorContent(replay, messages);
+    if (content !== undefined) promptByRunId.set(replay.runId, content);
+  }
+  const lastUserPrompt = [...messages].reverse().find((message) => message.role === "user")?.content;
+  const retryFor = (runId: string | undefined, fallback?: string): (() => void) | undefined => {
+    if (onRetryMessage === undefined || runId === undefined) return undefined;
+    const content = promptByRunId.get(runId) ?? fallback;
+    if (content === undefined) return undefined;
+    return () => onRetryMessage(content);
+  };
   /** The transcript in the order it is drawn: checkpoints at their turn's end,
    *  the persisted order otherwise. */
   const placed = useMemo(() => placeCheckpoints(messages), [messages]);
@@ -699,6 +728,8 @@ export function Conversation({
                   // `[alias]` tokens in the reconstructed text links.
                   references={message.references}
                   run={replacement}
+                  onRetry={retryFor(replacement.runId)}
+                  retryBlockedReason={retryBlockedReason}
                   onBranch={onBranch ? () => onBranch(message.id) : undefined}
                   sessionId={detail?.id}
                 />
@@ -723,6 +754,8 @@ export function Conversation({
                   onOpenTool={onOpenTool}
                   onReferenceClick={referenceClick}
                   run={replay.state}
+                  onRetry={retryFor(replay.runId)}
+                  retryBlockedReason={retryBlockedReason}
                   sessionId={detail?.id}
                 />
               ))}
@@ -746,6 +779,8 @@ export function Conversation({
             onOpenTool={onOpenTool}
             onReferenceClick={referenceClick}
             run={replay.state}
+            onRetry={retryFor(replay.runId, lastUserPrompt)}
+            retryBlockedReason={retryBlockedReason}
             sessionId={detail?.id}
           />
         ))}
@@ -778,6 +813,8 @@ export function Conversation({
             onOpenTool={onOpenTool}
             onReferenceClick={referenceClick}
             run={visibleRun}
+            onRetry={retryFor(visibleRun.runId, pending?.content ?? lastUserPrompt)}
+            retryBlockedReason={retryBlockedReason}
             sessionId={detail?.id}
           />
         ) : null}
