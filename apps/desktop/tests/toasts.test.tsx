@@ -15,12 +15,18 @@
 // A toast used to leave on a timer its reader could not stop (#1803). These
 // cases own the clock, so they can show the count stopping under the pointer
 // and the focus ring, and continuing from where it stopped.
+//
+// The second half is the stack's bound (#1828): a batch reports one toast per
+// file, so the view shows three rows and folds the older ones. The folded rows
+// are still mounted — their own timers are what make them expire — so the count
+// of rows in the tree stays whole while only three are visible.
 
 import React from "react";
 import assert from "node:assert/strict";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import { createTest } from "../../../test/support/tagged/compat.mjs";
+import { pushToast, TOAST_VISIBLE_LIMIT } from "../src/app/toast-stack.js";
 import type { Toast } from "../src/app/use-workspace.js";
 import { TEXT } from "../src/text.js";
 import { Toasts } from "../src/views/Toasts.js";
@@ -31,8 +37,17 @@ const { test } = createTest(import.meta.url, {
 });
 Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, writable: true, value: true });
 
-const INFO: Toast = { id: 1, message: "已保存", tone: "info" };
-const ERROR: Toast = { id: 2, message: "保存失败", tone: "error" };
+const INFO: Toast = { id: 1, message: "已保存", tone: "info", count: 1 };
+const ERROR: Toast = { id: 2, message: "保存失败", tone: "error", count: 1 };
+
+function burst(size: number): Toast[] {
+  return Array.from({ length: size }, (_, index) => ({
+    id: index + 1,
+    message: `第 ${index + 1} 个文件上传失败`,
+    tone: "error",
+    count: 1,
+  }));
+}
 
 /**
  * The row calls `window.setTimeout`, as browser code should, so the node test
@@ -62,6 +77,17 @@ async function mount(toasts: Toast[], dismissed: number[]): Promise<ReactTestRen
 function rows(view: ReactTestRenderer) {
   return view.root.findAll((node) => typeof node.type === "string"
     && String(node.props.className ?? "").startsWith("toast toast-"));
+}
+
+/** The wrapper that the fold hides; a row inside one is still mounted. */
+function slots(view: ReactTestRenderer) {
+  return view.root.findAll((node) => typeof node.type === "string"
+    && node.props.className === "toast-row-slot");
+}
+
+function fold(view: ReactTestRenderer) {
+  return view.root.findAll((node) => typeof node.type === "string"
+    && node.props.className === "toast-more")[0];
 }
 
 test("a notice leaves at four seconds; an error is still there at eight", async (context) => {
@@ -221,4 +247,140 @@ test("the close control dismisses at once, with the name #1790 gave it", async (
     await act(async () => view.unmount());
     restore();
   }
+});
+
+// ── the folded stack (#1828) ────────────────────────────────────────────────
+
+test("ten messages show three rows and fold the other seven", async () => {
+  const restore = stubWindowTimers();
+  let view!: ReactTestRenderer;
+  try {
+    const list = burst(10);
+    view = await mount(list, []);
+
+    assert.equal(TOAST_VISIBLE_LIMIT, 3);
+    // Every row stays mounted: a folded one is hidden, not unmounted, because
+    // its own countdown is what makes it leave.
+    assert.equal(rows(view).length, 10);
+    assert.equal(slots(view).filter((slot) => slot.props.hidden === true).length, 7);
+    assert.equal(slots(view).filter((slot) => slot.props.hidden !== true).length, 3);
+
+    const control = fold(view);
+    assert.ok(control, "the fold offers a way to open it");
+    assert.equal(control!.props["aria-expanded"], false);
+    assert.equal(control!.props.children, TEXT.toast.more(7));
+    assert.match(TEXT.toast.more(7), /还有 7 条通知/);
+  } finally {
+    await act(async () => view.unmount());
+    restore();
+  }
+});
+
+test("the fold opens to every row and closes again", async () => {
+  const restore = stubWindowTimers();
+  let view!: ReactTestRenderer;
+  try {
+    view = await mount(burst(10), []);
+    const control = fold(view);
+    assert.ok(control, "the fold control is there");
+
+    await act(async () => { control!.props.onClick(); });
+
+    assert.equal(slots(view).filter((slot) => slot.props.hidden === true).length, 0,
+      "every row is visible once the fold is open");
+    assert.equal(fold(view)!.props["aria-expanded"], true);
+    assert.equal(fold(view)!.props.children, TEXT.toast.collapse);
+
+    await act(async () => { fold(view)!.props.onClick(); });
+
+    assert.equal(slots(view).filter((slot) => slot.props.hidden === true).length, 7,
+      "closing folds the older rows again");
+    assert.equal(fold(view)!.props["aria-expanded"], false);
+  } finally {
+    await act(async () => view.unmount());
+    restore();
+  }
+});
+
+test("closing a row recomputes how many are folded", async () => {
+  const restore = stubWindowTimers();
+  const start = burst(10);
+  let view!: ReactTestRenderer;
+
+  function Harness() {
+    const [toasts, setToasts] = React.useState(start);
+    return (
+      <Toasts
+        onDismiss={(id) => setToasts((list) => list.filter((toast) => toast.id !== id))}
+        toasts={toasts}
+      />
+    );
+  }
+
+  try {
+    await act(async () => { view = create(<Harness />); });
+    const visible = slots(view).filter((slot) => slot.props.hidden !== true);
+    const buttons = visible.flatMap((slot) => slot.findAllByType("button"));
+    assert.equal(buttons.length, 3, "each visible row has one close control");
+
+    await act(async () => { buttons[buttons.length - 1]!.props.onClick(); });
+
+    assert.equal(rows(view).length, 9, "the row the reader closed is gone");
+    assert.equal(slots(view).filter((slot) => slot.props.hidden === true).length, 6);
+    assert.equal(fold(view)!.props.children, TEXT.toast.more(6));
+  } finally {
+    await act(async () => view.unmount());
+    restore();
+  }
+});
+
+test("a folded row keeps the clock it started with", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const restore = stubWindowTimers();
+  const dismissed: number[] = [];
+  let view!: ReactTestRenderer;
+  try {
+    view = await mount(burst(10), dismissed);
+
+    // The oldest row is folded but still mounted, so its eight seconds keep
+    // running; unmounting it would have silently stopped them.
+    await act(async () => { context.mock.timers.tick(8_100); });
+
+    assert.ok(dismissed.includes(1), "the folded row expired on its own");
+  } finally {
+    await act(async () => view.unmount());
+    restore();
+  }
+});
+
+test("a repeated message shows its count and a single one does not", () => {
+  const repeated = renderToStaticMarkup(
+    <Toasts onDismiss={() => undefined} toasts={[{ ...ERROR, count: 3 }]} />,
+  );
+  assert.match(repeated, /class="toast-count"[^>]*>×3</);
+  assert.match(repeated, /保存失败/);
+
+  const once = renderToStaticMarkup(<Toasts onDismiss={() => undefined} toasts={[ERROR]} />);
+  assert.doesNotMatch(once, /toast-count/);
+});
+
+test("consecutive repeats fold into one row; a new sentence starts a new one", () => {
+  const first: Toast = { id: 1, message: "上传失败", tone: "error", count: 1 };
+  const repeat: Toast = { id: 2, message: "上传失败", tone: "error", count: 1 };
+  const notice: Toast = { id: 3, message: "已保存", tone: "info", count: 1 };
+
+  const once = pushToast([], first);
+  const twice = pushToast(once, repeat);
+  assert.equal(twice.length, 1);
+  assert.equal(twice[0]!.id, first.id, "the row on screen keeps its identity and its clock");
+  assert.equal(twice[0]!.count, 2);
+
+  const three = pushToast(twice, { ...repeat, id: 4 });
+  assert.equal(three[0]!.count, 3);
+
+  assert.equal(pushToast(three, notice).length, 2, "a different sentence is its own row");
+  assert.equal(pushToast(three, { ...repeat, id: 5, tone: "info" }).length, 2,
+    "the same sentence in another tone is its own row");
+  assert.equal(pushToast(pushToast(once, notice), repeat).length, 3,
+    "only the row directly above can be folded into");
 });

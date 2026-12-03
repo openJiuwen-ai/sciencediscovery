@@ -521,6 +521,9 @@ export const ZH = {
   /** 通知条上的 × 不是「取消」某个动作，而是关掉这条通知（#1790）。 */
   toast: {
     dismiss: "关闭通知",
+    /** #1828：超过可见上限的旧通知折叠在这条入口后面。 */
+    more: (count: number) => `还有 ${count} 条通知`,
+    collapse: "收起",
   },
 
   composer: {
