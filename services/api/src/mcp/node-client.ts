@@ -41,7 +41,7 @@ import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { ErrorCode } from "@modelcontextprotocol/sdk/types.js";
 import { resolveProxyForUrl } from "@sciencediscovery/data-source";
 
-import { shortErrorMessage, type LogFields, type OperationalLogger } from "@sciencediscovery/operational-logging";
+import { redactLogText, shortErrorMessage, type LogFields, type OperationalLogger } from "@sciencediscovery/operational-logging";
 import type {
   JsonValue,
   McpAttempt,
@@ -314,7 +314,7 @@ export function readFailureEnvelope(value: unknown): McpFailureEnvelope | undefi
     kind: record.kind,
     ...(string("failureKind") !== undefined ? { failureKind: string("failureKind") } : {}),
     ...(integer("statusCode") !== undefined ? { statusCode: integer("statusCode") } : {}),
-    ...(string("endpoint") !== undefined ? { endpoint: string("endpoint") } : {}),
+    ...(failureOrigin(record.endpoint) !== undefined ? { endpoint: failureOrigin(record.endpoint) } : {}),
     ...(scope === "endpoint" || scope === "request" || scope === "unknown" ? { failureScope: scope } : {}),
     ...(integer("retryAfterMs") !== undefined ? { retryAfterMs: integer("retryAfterMs") } : {}),
     ...(string("exception") !== undefined ? { exception: string("exception") } : {}),
@@ -325,6 +325,40 @@ export function readFailureEnvelope(value: unknown): McpFailureEnvelope | undefi
     records: Array.isArray(record.records) ? record.records as JsonValue[] : [],
     untrusted: true,
   };
+}
+
+function failureOrigin(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  try {
+    const url = new URL(value);
+    return ["http:", "https:"].includes(url.protocol) ? url.origin : undefined;
+  } catch { return undefined; }
+}
+
+/** Keep error blocks useful without reintroducing the credentials stripped
+ * from legacy HTTP/transport diagnostics. Never mutate the server's payload. */
+function safeFailureText(value: string): string {
+  return redactLogText(value.replace(/SOURCE_(?:HTTP|TRANSPORT)_ERROR:(\{[^\n]*?\})/g, (marker, json: string) => {
+    try {
+      const facts = JSON.parse(json) as Record<string, JsonValue>;
+      if (typeof facts.endpoint === "string") facts.endpoint = failureOrigin(facts.endpoint) ?? "[invalid endpoint]";
+      return `${marker.slice(0, marker.indexOf(":"))}:${JSON.stringify(facts)}`;
+    } catch { return marker; }
+  }));
+}
+
+function safeFailureValue(value: JsonValue, depth = 0): JsonValue {
+  if (typeof value === "string") return safeFailureText(value);
+  if (value === null || typeof value !== "object") return value;
+  if (depth >= 64) return "[max-depth]";
+  if (Array.isArray(value)) return value.map(item => safeFailureValue(item, depth + 1));
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key,
+    /^(?:authorization|cookie|api[-_]?key|(?:access|refresh)[-_]?token|token|password|secret)$/i.test(key)
+      ? "[REDACTED]"
+      : key === "endpoint"
+        ? failureOrigin(item) ?? "[invalid endpoint]"
+        : safeFailureValue(item, depth + 1),
+  ]));
 }
 
 /** The status an envelope stands for. Reads typed fields only, so a JSON key or
@@ -391,12 +425,17 @@ export class ToolReportedError extends Error {
     const text = blocks
       .map((block) => (block.type === "text" ? block.text : ""))
       .filter(Boolean)
+      .map(safeFailureText)
       .join("\n");
     super(text || "MCP tool reported an error");
     this.name = "ToolReportedError";
-    this.blocks = blocks;
-    this.structured = structured;
-    this.envelope = readFailureEnvelope(structured);
+    this.blocks = blocks.map(block => block.type === "text"
+      ? { ...block, text: safeFailureText(block.text) }
+      : block.type === "json"
+        ? { ...block, value: safeFailureValue(block.value) }
+        : { ...block, uri: redactLogText(block.uri) });
+    this.structured = structured === undefined ? undefined : safeFailureValue(structured);
+    this.envelope = readFailureEnvelope(this.structured);
     this.text = text;
   }
 }

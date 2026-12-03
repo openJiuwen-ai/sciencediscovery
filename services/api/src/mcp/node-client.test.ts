@@ -15,6 +15,7 @@
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -24,7 +25,7 @@ import type { LogFields, OperationalLogger } from "@sciencediscovery/operational
 import type { McpInvokeRequest, ResolvedProxy } from "@sciencediscovery/schema";
 
 import { effectiveRouting, loadExtensionsConfig } from "./extensions-config.js";
-import { McpNodeClient, proxyEnvOverlay, resolveMcpPython, sourceHttpFailure } from "./node-client.js";
+import { McpNodeClient, proxyEnvOverlay, readFailureEnvelope, resolveMcpPython, sourceHttpFailure, ToolReportedError } from "./node-client.js";
 
 const SDK_SERVER = import.meta.resolve("@modelcontextprotocol/sdk/server/index.js");
 const SDK_STDIO = import.meta.resolve("@modelcontextprotocol/sdk/server/stdio.js");
@@ -411,6 +412,30 @@ test("a failure with no typed payload stays text-only", async () => {
   } finally {
     await client.close();
   }
+});
+
+test("failure blocks and envelopes are sanitized without mutating the server payload", () => {
+  const secret = randomUUID();
+  const endpoint = `https://user:${secret}@api.example.org/private/path?token=${secret}`;
+  const structured = {
+    ok: false, kind: "http", statusCode: 503, endpoint, records: [], untrusted: true,
+    details: { apiKey: secret, message: `Authorization: Bearer ${secret}` },
+  };
+  const blocks = [
+    { type: "text" as const, text: `unavailable SOURCE_HTTP_ERROR:${JSON.stringify({ statusCode: 503, endpoint, failureScope: "unknown" })}` },
+    { type: "json" as const, value: { endpoint, token: secret } },
+    { type: "resource" as const, uri: "file:///tmp/detail.json" },
+  ];
+  const original = structuredClone({ blocks, structured });
+  const failure = new ToolReportedError(blocks, structured);
+  const retained = JSON.stringify({ blocks: failure.blocks, structured: failure.structured, envelope: failure.envelope });
+  assert.ok(!retained.includes(secret));
+  assert.doesNotMatch(retained, /private\/path/);
+  assert.equal(failure.envelope?.endpoint, "https://api.example.org");
+  assert.deepEqual(failure.blocks.map(block => block.type), ["text", "json", "resource"]);
+  assert.deepEqual({ blocks, structured }, original);
+  assert.equal(readFailureEnvelope(structured)?.endpoint, "https://api.example.org");
+  assert.equal(readFailureEnvelope({ ...structured, endpoint: "file:///private" })?.endpoint, undefined);
 });
 
 test("unknown server rejects with a 404-tagged error", async () => {

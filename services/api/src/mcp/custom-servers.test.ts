@@ -365,7 +365,8 @@ test("a custom server's records reach the ledger count and the normalized result
   ].join("\n"));
   try {
     const saved = await f.manager.save({ name: "Records", transport: "stdio", command: process.execPath, args: [recordsServer], enabled: true });
-    assert.equal(saved.status, "ready");
+    const tested = await f.manager.test(saved.id);
+    assert.equal(tested.status, "ready");
     const project = await f.store.createProject("Records");
     const session = await f.store.createSession(project.id, "records", { enabledConnectorIds: [saved.sourceId] }, {}, { allowUnconfiguredModel: true });
     const broker = new McpGovernanceBroker(f.dir, f.store, f.registry, f.catalog, f.client);
