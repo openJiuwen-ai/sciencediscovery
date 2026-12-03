@@ -544,6 +544,11 @@ class AgentRunner:
                 ))
                 # The gateway names each call it dispatches; announce its responses with those ids (#1133).
                 mapper.response_ids = route.response_ids
+                # Remember this model for JiuwenSwarm's own calls, which outlive
+                # the run: a scheduled task fires as its own `chat.send`, and
+                # `/llm/default/v1` has to answer it after `latest()` is gone.
+                self.routes.set_platform_default(
+                    base_url=request.model.baseUrl, api_key=request.model.apiKey, model=request.model.model)
                 params["model_name"] = request.model.model
                 # Private, in-memory session binding. Never publish per-run credentials
                 # into Swarm's global model list or trigger a global model reload.

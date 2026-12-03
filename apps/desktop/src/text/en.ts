@@ -426,6 +426,8 @@ export const EN: Text = {
     expertsBindingHint: "Binding applies this role's instructions to the main agent; the external runtime starts only when work is delegated explicitly with the Specialist's ID.",
     expertsDisabled: "Disabled",
     boundExpertDisabledHint: "Disabled for new selections; this session keeps its binding. Choose None to stop using it in subsequent turns.",
+    expertsBoundUnavailable: "Expert bound (unavailable)",
+    boundExpertUnavailableHint: "This session still holds an expert binding, but its name or availability cannot be read right now. Check or clear it in Settings → Experts; this is not treated as unbound.",
     expertsSearch: "Search by name",
     expertsEmpty: "No matching experts.",
     expertsLoading: "Loading experts…",

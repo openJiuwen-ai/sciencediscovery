@@ -427,6 +427,8 @@ export const ZH = {
     expertsBindingHint: "绑定只把该角色的指令应用到主智能体；外部运行时仅在你用该专家 ID 显式委派任务时启动。",
     expertsDisabled: "已停用",
     boundExpertDisabledHint: "该专家已从新选择中停用，但当前会话仍保留绑定。选择“无”后，后续轮次不再使用它。",
+    expertsBoundUnavailable: "已绑定专家（不可用）",
+    boundExpertUnavailableHint: "当前会话仍保留着一位专家的绑定，只是暂时读不到它的名称或可用状态。请在“设置 → 专家”中确认或解除绑定；这里不会把它当成未绑定。",
     expertsSearch: "请输入关键字搜索",
     expertsEmpty: "没有匹配的专家。",
     expertsLoading: "正在读取专家…",

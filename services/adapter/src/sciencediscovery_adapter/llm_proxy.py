@@ -93,11 +93,22 @@ class LlmRoute:
         return None
 
 
+# Keys a platform default route has to carry to answer for a model call.
+_PLATFORM_DEFAULT_FIELDS = ("base_url", "api_key", "model")
+
+
 @dataclass
 class LlmRoutes:
     _routes: dict[str, LlmRoute] = field(default_factory=dict)
     # Bearer key of JiuwenSwarm's default-model entry (see `default_completions`).
     default_key: str = field(default_factory=lambda: secrets.token_hex(16))
+    # The model JiuwenSwarm may use when no run owns the moment: a scheduled
+    # task fires, or its housekeeping titles a conversation, with no
+    # ScienceDiscovery run in flight. Each run publishes its own model here
+    # (see `AgentRunner.stream`); it lives only in memory, is never written into
+    # JiuwenSwarm's global model list, and `None` keeps the old behaviour where
+    # `/llm/default/v1` refuses with 503.
+    _platform_default: LlmRoute | None = None
 
     def add(self, route: LlmRoute) -> str:
         token = secrets.token_hex(16)
@@ -113,6 +124,35 @@ class LlmRoutes:
     def latest(self) -> LlmRoute | None:
         """The model of the run that started last and is still going."""
         return next(reversed(self._routes.values()), None)
+
+    def set_platform_default(self, *, base_url: str, api_key: str, model: str) -> None:
+        """Point JiuwenSwarm's default-model entry at the platform's own model.
+
+        A route carries tool and prompt rewriting, which a default call must
+        not have: `default_completions` forwards it untouched. What it does
+        need is a real endpoint, so those three fields are all that is stored.
+
+        The run's own route stops existing when the run ends, so without this
+        the default entry would answer 503 for any task JiuwenSwarm starts on
+        its own (a cron firing, say) after the creating run is over.
+        """
+        values = {"base_url": base_url.rstrip("/"), "api_key": api_key, "model": model}
+        if not all(str(values[field]).strip() for field in _PLATFORM_DEFAULT_FIELDS):
+            raise ValueError("platform default model needs base_url, api_key and model")
+        self._platform_default = LlmRoute(
+            base_url=values["base_url"], api_key=values["api_key"], model=values["model"],
+            tool_prefix="", tool_names=frozenset(),
+        )
+
+    def platform_default(self) -> LlmRoute | None:
+        return self._platform_default
+
+    def remove_platform_default(self) -> None:
+        self._platform_default = None
+
+    def default_route(self) -> LlmRoute | None:
+        """What `/llm/default/v1` forwards to: the live run, else the platform default."""
+        return self.latest() or self._platform_default
 
 
 # The prefix JiuwenSwarm gave the tools of each run's own MCP server, before there was one server for all (`mcp_` + the server name `sci` + 10 characters,
@@ -434,7 +474,10 @@ def llm_router(routes: LlmRoutes, client_getter) -> APIRouter:
         """
         if request.headers.get("authorization") != f"Bearer {routes.default_key}":
             return JSONResponse({"error": {"message": "unauthorized"}}, status_code=401)
-        route = routes.latest()
+        # A live run's model is the most accurate answer while one is going;
+        # with none, the platform default is what makes JiuwenSwarm's own work
+        # (a scheduled task firing, a title being written) possible at all.
+        route = routes.default_route()
         if route is None:
             return JSONResponse({"error": {"message": "no run in progress: no model to use"}}, status_code=503)
         return await forward(route, {**await request.json(), "model": route.model}, restore_names=False)
