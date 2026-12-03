@@ -88,6 +88,12 @@ def create_app(settings: Settings | None = None, *, transport: httpx.AsyncBaseTr
     registry = ToolsetRegistry()
     app.include_router(mcp_router(registry))
     routes = LlmRoutes()
+    # A stable API endpoint resolves the current global model for each call,
+    # including cron jobs after a run ends or either process restarts.
+    routes.set_platform_default(
+        base_url=f"{settings.legacy_url}/api/internal/llm/default/v1",
+        api_key=settings.api_token, model=DEFAULT_ALIAS,
+    )
     app.include_router(llm_router(routes, lambda: app.state.models))
     app.state.agent_runner = AgentRunner(settings, registry, lambda: app.state.bridge, routes)
     app.include_router(agent_router(app.state.agent_runner, settings))

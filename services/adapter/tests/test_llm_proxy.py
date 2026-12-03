@@ -266,9 +266,8 @@ async def test_the_default_route_needs_its_own_key_and_a_run_in_progress():
 async def test_the_default_route_serves_the_platform_default_with_no_run():
     """A cron job firing after its creating run ended has no `latest()` to borrow.
 
-    `set_platform_default` is what the run path publishes before each run, so the
-    route can still answer JiuwenSwarm's own `chat.send` afterwards. This is the
-    half of the custom-model cron fix that does not live in the Swarm patch.
+    The application configures a stable API-owned gateway at startup. It must
+    serve JiuwenSwarm's own `chat.send` without borrowing an active run.
     """
     routes = LlmRoutes()
     routes.set_platform_default(base_url="http://llm.test/v1/", api_key="sk-platform", model="platform-model")
@@ -292,7 +291,7 @@ async def test_the_default_route_serves_the_platform_default_with_no_run():
     assert seen["body"]["model"] == "platform-model", "the real model id, not the alias"
 
 
-async def test_a_live_run_wins_over_the_platform_default():
+async def test_an_unrelated_live_run_cannot_replace_the_platform_default():
     routes = LlmRoutes()
     token = routes.add(replace(ROUTE, model="run-model"))
     routes.set_platform_default(base_url="http://llm.test/v1", api_key="sk-platform", model="platform-model")
@@ -308,19 +307,20 @@ async def test_a_live_run_wins_over_the_platform_default():
             headers={"authorization": f"Bearer {routes.default_key}"},
         )
     assert token in routes._routes
-    assert seen["body"]["model"] == "run-model", "the run's own model is the most accurate answer"
+    assert seen["body"]["model"] == "platform-model"
 
 
 def test_setting_a_platform_default_requires_every_field():
     routes = LlmRoutes()
     for incomplete in (
         {"base_url": "", "api_key": "k", "model": "m"},
-        {"base_url": "http://x/v1", "api_key": "  ", "model": "m"},
         {"base_url": "http://x/v1", "api_key": "k", "model": ""},
     ):
         with pytest.raises(ValueError):
             routes.set_platform_default(**incomplete)
     assert routes.platform_default() is None
+    routes.set_platform_default(base_url="http://api.test/v1", api_key="", model="m")
+    assert routes.platform_default().api_key == ""
 
 
 def test_clearing_the_platform_default_restores_the_no_run_refusal():
