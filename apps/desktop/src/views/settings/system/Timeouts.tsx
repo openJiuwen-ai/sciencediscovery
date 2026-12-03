@@ -79,7 +79,7 @@ function localizedRefusal(message: string): string | undefined {
 /**
  * The value an 不限 switch restores when it is turned off.
  *
- * The fixed 60 s this used to seed was below the shipped 240 s idle limit, so
+ * The fixed 60 s this used to seed was below the shipped idle limit, so
  * the first press on 超时 produced a pair the service refuses without the
  * reader typing anything. Seeding from the other limit keeps the pair valid on
  * both sides: a turn limit is raised to the idle limit, an idle limit is

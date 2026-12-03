@@ -995,7 +995,9 @@ test.describe("超时", () => {
     await expect(dialog.getByRole("tooltip")).toHaveCount(0);
 
     const idle = dialog.getByRole("spinbutton", { name: "网关空闲超时" });
-    await expect(idle).toHaveValue("240");
+    // The shipped default (#1821: fifteen minutes), as the fixture reports it
+    // for a data directory that never saved a setting, shown in seconds.
+    await expect(idle).toHaveValue("900");
     // Nothing is written while the field still has focus: the value on screen
     // is a draft until the reader leaves it.
     await idle.fill("90");

@@ -202,7 +202,10 @@ export interface SystemTimeoutSettings {
 }
 
 export const DEFAULT_SYSTEM_TIMEOUT_SETTINGS: SystemTimeoutSettings = {
-  gatewayIdleTimeoutMs: 240_000,
+  // Fifteen minutes without stream output or progress (#1821). The earlier
+  // four minutes ended runs whose model call or tool step was silent but still
+  // working; this is the allowance the real-E2E workflows already run under.
+  gatewayIdleTimeoutMs: 900_000,
   gatewayTurnTimeoutMs: 0,
   kernelIdleTimeoutMs: 0,
   permissionWaitTimeoutMs: 0,

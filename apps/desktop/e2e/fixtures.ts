@@ -423,8 +423,9 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
     jiuwenSwarmSkills: structuredClone(options.jiuwenSwarmSkills ?? []),
     specialists: [...(options.specialists ?? [])],
     uploadRejects: [...(options.uploadRejects ?? [])],
+    // What a fresh data directory reports: the shipped defaults.
     timeouts: {
-      gatewayIdleTimeoutMs: 240_000,
+      gatewayIdleTimeoutMs: 900_000,
       gatewayTurnTimeoutMs: 0,
       kernelIdleTimeoutMs: 0,
       permissionWaitTimeoutMs: 0,
