@@ -93,10 +93,10 @@ describe("the trajectory export's filenames", () => {
 
 describe("opening the export", () => {
   it("asks the API with the Session id encoded and carries the caller's signal", async () => {
-    const calls: { path: string; signal?: AbortSignal }[] = [];
+    const calls: { path: string; signal?: AbortSignal | null }[] = [];
     const client = {
       fetchStream: async (path: string, init: RequestInit) => {
-        calls.push({ path, signal: init.signal as AbortSignal });
+        calls.push({ path, signal: init.signal });
         return response(NDJSON);
       },
     } as unknown as ApiClient;
