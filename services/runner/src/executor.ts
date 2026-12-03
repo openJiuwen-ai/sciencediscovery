@@ -31,6 +31,7 @@ import {
   DENIED_DIRECTORY_MOUNT_ROOTS as SCHEMA_DENIED_DIRECTORY_MOUNT_ROOTS,
   DENIED_DIRECTORY_MOUNT_ROOT_ALIASES as SCHEMA_DENIED_DIRECTORY_MOUNT_ROOT_ALIASES,
   isDeniedDirectoryMountRoot,
+  isReservedSandboxMountPath,
   SANDBOX_SKILL_EXTENSIONS_ROOT,
   SANDBOX_SKILL_PACKAGES_ROOT,
   SKILL_EXTENSIONS_ENVIRONMENT_VARIABLE,
@@ -433,9 +434,6 @@ export interface ValidatedDirectoryMount {
   mountPath: string;
 }
 
-/** Sandbox path roots the launch already owns; a directory bind must not collide with or shadow them. */
-const RESERVED_SANDBOX_MOUNT_PATHS = ["/dev", "/proc", "/skills", "/skill-extensions", "/tmp", "/usr", "/workspace"];
-
 export async function validatedDirectoryMount(dataDir: string, mount: PermissionDirectoryMount): Promise<ValidatedDirectoryMount> {
   const raw = mount.path?.trim();
   if (!raw || !isAbsolute(raw) || raw.includes("\0")) {
@@ -449,7 +447,7 @@ export async function validatedDirectoryMount(dataDir: string, mount: Permission
     // reserved sandbox subtree the exact-match check below never names.
     throw new Error(`Host directory mount path has relative segments: ${mountPath}`);
   }
-  if (RESERVED_SANDBOX_MOUNT_PATHS.some((root) => isUnder(mountPath, root))) {
+  if (isReservedSandboxMountPath(mountPath)) {
     throw new Error(`Host directory mount path collides with a sandbox-reserved path: ${mountPath}`);
   }
   const real = await realpath(raw).catch((error: NodeJS.ErrnoException) => {

@@ -164,11 +164,20 @@ test("a directory card states read-only scope and that denial keeps the paths in
   assert.match(chinese, /沙箱内可读取、不可写入（写入会失败）/);
   assert.match(chinese, /本次批准不修改任何全局设置/);
   assert.match(chinese, /拒绝则保持现状：这些路径在沙箱内不可见/);
+  // The store never auto-approves a directory action, so "allow matching" has
+  // nothing to skip: the card offers only the two answers that exist.
+  assert.match(chinese, /仅允许一次/);
+  assert.match(chinese, /拒绝/);
+  assert.doesNotMatch(chinese, /允许同类操作/);
   setLanguage("en");
   const english = card(value);
   assert.match(english, /Mount host directories read-only into the sandbox on local/);
   assert.match(english, /readable inside the sandbox, never writable \(writes fail\)/);
   assert.match(english, /Deny keeps the status quo: these paths stay invisible to the sandbox/);
+  assert.doesNotMatch(english, /Allow this kind/);
+  // Other actions keep the full three answers.
+  const shell = card(request({ kind: "shell" }, "Run a shell script"));
+  assert.match(shell, /允许同类操作/);
 });
 
 test("a direct-host card says the sandbox network policy and its allowlist do not apply", () => {

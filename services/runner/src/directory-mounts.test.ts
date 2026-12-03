@@ -18,7 +18,7 @@ import assert from "node:assert/strict";
 import { accessSync, constants } from "node:fs";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { join, sep } from "node:path";
+import { join } from "node:path";
 
 import {
   assertSingleWorkspaceMount,
@@ -47,7 +47,15 @@ function scratchRoot(): string {
   const override = process.env.SD_TEST_MOUNT_ROOT;
   if (override && override.startsWith("/") && !override.includes("\0")) return override;
   if (process.platform === "darwin") return "/Users/Shared";
-  if (process.platform !== "win32" && accessSync("/srv", constants.W_OK) === undefined) return "/srv";
+  if (process.platform !== "win32") {
+    // A host where /srv is not writable (EACCES) or missing (ENOENT) keeps
+    // the tmpdir() fallback; the probe must never crash the suite.
+    try {
+      if (accessSync("/srv", constants.W_OK) === undefined) return "/srv";
+    } catch {
+      // Not writable here: fall through to tmpdir().
+    }
+  }
   return tmpdir();
 }
 
@@ -209,13 +217,15 @@ describe("directory mount validation (D1)", () => {
     const dataDir = await mkdtemp(join(scratchRoot(), "d1-mount-"));
     try {
       const base = { permissionEpoch: epoch([{ mode: "read-write", source: "workspace" }]) };
-      // Paths that exist on every POSIX host and are NOT sandbox-reserved, so
-      // the refusal proves the sensitive-root guard fired — not that the
-      // mount path was reserved or the target missing. /usr and /var are
+      // Paths that exist on every POSIX host — Linux and macOS alike — and are
+      // NOT sandbox-reserved, so the refusal proves the sensitive-root guard
+      // fired rather than the target being missing or the path reserved. On
+      // macOS /var realpaths under the denied /private tree, which the alias
+      // list refuses with the same sensitive-root message. /usr and /var are
       // asserted separately below precisely because the reserved-path guard
-      // fires first for them.
+      // fires first for /usr.
       if (process.platform !== "win32") {
-        for (const sensitive of ["/etc", "/etc/ssh", "/root", "/boot"]) {
+        for (const sensitive of ["/etc", "/etc/ssh", "/var", "/var/log"]) {
           await assert.rejects(
             () => resolveDirectoryMounts(dataDir, { ...base, directoryMounts: [{ path: sensitive }] }),
             (error: unknown) => error instanceof Error && /sensitive root/.test(error.message),

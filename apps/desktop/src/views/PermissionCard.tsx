@@ -29,6 +29,18 @@ const DECISIONS: Array<{ decision: PermissionDecision; label: () => string; tone
 ];
 
 /**
+ * A directory grant is never auto-approved (the store excludes the action the
+ * way it excludes `direct_code`), so "allow matching" cannot promise anything
+ * beyond "allow once": there is no later card it could skip. Offering it next
+ * to the card's own sentence "本次批准不修改任何全局设置" would show a button
+ * this consent flow cannot honour, so the directory card keeps the two answers
+ * that exist — the same shape the read-write option is ruled out in.
+ */
+function decisionsFor(action: PermissionRequest["action"]): typeof DECISIONS {
+  return action === "directory" ? DECISIONS.filter((entry) => entry.decision !== "allow_matching") : DECISIONS;
+}
+
+/**
  * A decision the run is waiting on.
  *
  * Rendered only while the request is pending: once it has an answer the card is
@@ -108,7 +120,7 @@ export function PermissionCard({
         </details>
       </div>
       <div className="permission-actions">
-        {DECISIONS.map((entry) => (
+        {decisionsFor(request.action).map((entry) => (
           <button
             className={`${entry.tone}-button`}
             disabled={expired || busy || !interactive}

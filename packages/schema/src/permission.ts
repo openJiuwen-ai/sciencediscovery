@@ -66,6 +66,27 @@ export function isDeniedDirectoryMountRoot(path: string): boolean {
   return DENIED_DIRECTORY_MOUNT_ROOTS.some(isUnder) || DENIED_DIRECTORY_MOUNT_ROOT_ALIASES.some(isUnder);
 }
 
+/**
+ * Sandbox path roots the execution's launch already owns (/workspace is the
+ * read-write workspace, /skills the mounted skill trees, /tmp the sandbox's
+ * own tmpfs, ...). A directory bind at any of these — or anywhere under them —
+ * would shadow a subtree the sandbox depends on, so neither layer may accept
+ * such a mount path. The API consent gate rejects these early, before a card
+ * can promise a path the Runner would always refuse; the Runner re-validates
+ * as the final guard before the bind.
+ */
+export const RESERVED_SANDBOX_MOUNT_ROOTS = ["/dev", "/proc", "/skills", "/skill-extensions", "/tmp", "/usr", "/workspace"];
+
+/**
+ * Whether a proposed mount path collides with a sandbox-owned root or lies
+ * anywhere under one. Shared by both layers for the same reason as the
+ * denied-root predicate above.
+ */
+export function isReservedSandboxMountPath(path: string): boolean {
+  const isUnder = (root: string) => path === root || path.startsWith(`${root}/`);
+  return RESERVED_SANDBOX_MOUNT_ROOTS.some(isUnder);
+}
+
 export interface PermissionEpoch {
   createdAt: string;
   /**

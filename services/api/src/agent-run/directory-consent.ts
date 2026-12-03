@@ -13,7 +13,7 @@
 // limitations under the License.
 
 import { createHash } from "node:crypto";
-import { epochDirectoryMounts, isDeniedDirectoryMountRoot,
+import { epochDirectoryMounts, isDeniedDirectoryMountRoot, isReservedSandboxMountPath,
   type DirectoryAccessPermissionResult, type PermissionDirectoryMount, type PermissionEpoch,
   type PermissionAuthorizationSource } from "@sciencediscovery/schema";
 import type { AgentPermissionRuntime } from "@sciencediscovery/governance";
@@ -31,9 +31,10 @@ const RETRY = "No code was executed by this decision. Pass directory_authorizati
 /**
  * Normalize one consent path. The API does not canonicalize with realpath —
  * the Runner re-validates everything before binding — but rejects early what
- * can never pass: non-absolute, relative segments, sensitive roots. The
- * denied-root trees are shared with the Runner through the schema package
- * (isDeniedDirectoryMountRoot), so the two layers cannot drift apart.
+ * can never pass: non-absolute, relative segments, sensitive roots, and
+ * sandbox-reserved mount paths. The denied-root trees and reserved roots are
+ * shared with the Runner through the schema package, so a card can never
+ * promise a path the Runner would always refuse.
  */
 function normalizeConsentPath(raw: string): { path?: string; error?: string } {
   const value = raw.trim();
@@ -48,7 +49,12 @@ function normalizeConsentPath(raw: string): { path?: string; error?: string } {
   if (isDeniedDirectoryMountRoot(collapsed)) {
     return { error: `sensitive root ${collapsed}` };
   }
-  if (collapsed === "/home" || collapsed === "/Users" || collapsed === "/tmp") {
+  if (isReservedSandboxMountPath(collapsed)) {
+    // The sandbox already owns these paths and everything under them; a card
+    // promising them would be refused at the Runner before any bind.
+    return { error: `sandbox-reserved mount path ${collapsed}` };
+  }
+  if (collapsed === "/home" || collapsed === "/Users") {
     return { error: `too broad: ${collapsed} (authorize the specific data directory)` };
   }
   return { path: collapsed };
