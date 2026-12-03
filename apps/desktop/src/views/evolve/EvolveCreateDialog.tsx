@@ -241,12 +241,21 @@ export function EvolveCreateDialog({
     },
   };
 
+  // A dialog opened from this one (the unisolated gate, or the runtime
+  // details) sits on top while this panel stays mounted. Two 关闭 controls with
+  // different actions in one accessibility tree is the ambiguity #1792 is
+  // about, so the covered panel leaves the tree instead of being reachable
+  // behind: `inert` also stops pointer and keyboard access, which a second
+  // backdrop alone does not.
+  const covered = confirming || details;
   return <>
     <div className="modal-backdrop" onPointerDown={onClose}>
       <div
+        aria-hidden={covered ? true : undefined}
         aria-labelledby="evolve-create-title"
         aria-modal="true"
         className="modal-panel evolve-create"
+        inert={covered ? true : undefined}
         onPointerDown={(event) => event.stopPropagation()}
         role="dialog"
       >

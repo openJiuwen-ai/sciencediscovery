@@ -313,7 +313,10 @@ describe("the close control of a dialog", () => {
         else if (entry.name.endsWith(".tsx")) files.push(child);
       }
     };
-    walk(new URL("../src/views/", import.meta.url));
+    // `src/` rather than `src/views/`: FeedbackDialog is a modal × that lives
+    // under `src/feedback/`, and the class filter is what narrows the walk to
+    // close controls (F2 on #1792).
+    walk(new URL("../src/", import.meta.url));
     const offenders: string[] = [];
     for (const file of files) {
       const source = readFileSync(file, "utf8");
