@@ -49,6 +49,14 @@ export function stackEnvForPorts(p: StackPorts): NodeJS.ProcessEnv {
   return {
     SCIENCE_AGENT_PORT: String(p.publicPort),
     SCIENCE_AGENT_RUNNER_PORT: String(p.runnerPort),
+    // The API's runner client is URL-driven (bootstrap/config.ts reads
+    // SCIENCE_AGENT_RUNNER_URL with a default of :4311), exactly like the
+    // memory-graph client below. Without this line a non-zero epoch leaves
+    // the API pointed at the default :4311 — which epoch 1 hands to the
+    // adapter, so every runner request 404s and run_shell reports
+    // RUNNER_UNAVAILABLE while the runner itself is healthy on its shifted
+    // port.
+    SCIENCE_AGENT_RUNNER_URL: `http://127.0.0.1:${p.runnerPort}`,
     SCIENCE_AGENT_LEGACY_PORT: String(p.legacyPort),
     SCIENCE_AGENT_MEMORY_GRAPH_PORT: String(p.memoryGraphPort),
     // The API's memory-graph client is URL-driven (bootstrap/config.ts), so

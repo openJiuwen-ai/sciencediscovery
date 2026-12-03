@@ -38,6 +38,21 @@ test("epoch N shifts memory-graph and evolve too, URL tracking the port", () => 
   assert.equal(env.SCIENCE_AGENT_EVOLVE_PORT, "4314");
 });
 
+test("epoch N shifts the runner URL with the runner port", () => {
+  // The API's runner client is URL-driven with a :4311 default; without the
+  // shifted URL a non-zero epoch leaves it pointed at whatever epoch 1 put on
+  // 4311 (the adapter), so every runner call 404s and run_shell reports
+  // RUNNER_UNAVAILABLE while the runner is healthy on its shifted port.
+  const p = portsForEpoch(1);
+  const env = stackEnvForPorts(p);
+  assert.equal(env.SCIENCE_AGENT_RUNNER_PORT, "4312");
+  assert.equal(env.SCIENCE_AGENT_RUNNER_URL, "http://127.0.0.1:4312");
+  const p3 = portsForEpoch(3);
+  const env3 = stackEnvForPorts(p3);
+  assert.equal(env3.SCIENCE_AGENT_RUNNER_PORT, "4314");
+  assert.equal(env3.SCIENCE_AGENT_RUNNER_URL, "http://127.0.0.1:4314");
+});
+
 test("epochFromEnv: pinned, garbage and out-of-range", () => {
   assert.equal(epochFromEnv({ SD_SHELL_PORT_EPOCH: "2" }), 2);
   assert.equal(epochFromEnv({ SD_SHELL_PORT_EPOCH: " 5 " }), 5);
