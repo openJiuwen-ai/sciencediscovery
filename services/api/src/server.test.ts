@@ -3762,13 +3762,23 @@ test("running sessions accept queued runs and start them after the active run co
   await waitForRunStatus(origin, session.body.id, second.body.id, "completed", onJiuwenSwarm ? 600 : 100);
   // The queue hand-off frame names the persisted user message the moment it
   // exists (W4): a queued run opens with run.queued, the scheduler's running
-  // snapshot, that hand-off run.status, then run.started.
-  assert.deepEqual((await listRunEvents(origin, session.body.id, second.body.id)).map((event) => event.event.type).slice(0, 4), [
+  // snapshot, that hand-off run.status, then run.started. The payload is the
+  // point of the frame, so pin it too: the hand-off snapshot carries the run
+  // with its userMessageId named (and the question it was created from), the
+  // desktop's leading row hands its slot over on exactly that field.
+  const queuedRunEvents = (await listRunEvents(origin, session.body.id, second.body.id)).map((event) => event.event);
+  assert.deepEqual(queuedRunEvents.map((event) => event.type).slice(0, 4), [
     "run.queued",
     "run.status",
     "run.status",
     "run.started",
   ]);
+  const handOffFrame = queuedRunEvents[2];
+  assert.equal(handOffFrame.type, "run.status");
+  assert.equal(handOffFrame.run.userMessageId, second.body.userMessageId,
+    "the hand-off frame carries the run snapshot with its persisted user message named");
+  assert.equal(handOffFrame.run.prompt, "Queue the second response.",
+    "the hand-off frame carries the queued turn's own question");
 });
 
 test("completed runs persist the assistant message identity used by hydrated timeline deduplication", { tags: ["swarm:required"] }, async (context) => {
