@@ -49,6 +49,12 @@ describe("toasts", () => {
     assert.ok(markup.indexOf("上传成功") < markup.indexOf("上传失败"));
     assert.ok(markup.includes("toast-info"));
     assert.ok(markup.includes("toast-error"));
+    // The stylesheet keeps `.toast` at opacity 0 until `.visible` is present;
+    // a row that never carries it is in the DOM but unreadable on screen.
+    // `visible` is added by `ToastRow` on the frame after it mounts (Toasts.tsx),
+    // so it is not in the static markup; the tone class is what this renders.
+    assert.ok(markup.includes("toast toast-info"));
+    assert.ok(markup.includes("toast toast-error"));
     // Each row can be dismissed on its own, not just collectively.
     assert.equal(markup.split(`aria-label="${TEXT.menu.cancel}"`).length - 1, 2);
   });

@@ -644,8 +644,14 @@ export const EN: Text = {
       : `The files go into the workspace, where the agent can read them. A single file may be up to ${limit}.`,
     archived: "This session is archived and cannot be written to.",
     readOnly: "This session is read-only and cannot be written to.",
+    /** The shell has not opened its Session yet: nothing is read-only, the
+     *  gesture just arrived too early. */
+    starting: "The workspace is still starting. Try again in a moment.",
     unlimited: "unlimited",
     busy: "Uploading…",
+    /** A second batch is refused while the first is on the wire; "Uploading…"
+     *  alone would have read as a status, not as an answer to the gesture. */
+    busyRefusal: "An attachment is still uploading. Add more when the current upload finishes.",
     tooLarge: (name: string, limit: string) => `${name} exceeds ${limit} and was not uploaded.`,
     tooMany: (max: number) => `A message holds at most ${max} attachments.`,
     failed: (name: string, reason: string) => `${name}: ${reason}`,

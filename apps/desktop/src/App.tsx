@@ -61,6 +61,7 @@ import { useJiuwenReadiness, jwReadyFromBridge, wizardIntroHandled } from "./app
 import type { ToolDetail } from "./app/tool-io.js";
 import { followSubagent } from "./app/follow-subagent.js";
 import { useFileDrop } from "./app/use-file-drop.js";
+import { startUpload, uploadBlocked } from "./app/upload.js";
 import { useLanguage } from "./app/use-language.js";
 import { panelCanShow, panelStandsOpen } from "./app/panel-width.js";
 import { usePanelWidth } from "./app/use-panel-width.js";
@@ -895,6 +896,20 @@ export function App({ initialToken }: Props) {
     [actions],
   );
 
+  // Uploading needs a session, and opens one if there is none — so the only
+  // things it cannot survive are the boot itself and the two read-only states:
+  // an archived Session and an imported evidence snapshot, which the server
+  // refuses to write into. Boot is read separately from the gate because a
+  // closed gate has three causes and only two of them are read-only. The
+  // listeners are installed regardless of that: a file dropped on a page that
+  // ignores it would otherwise navigate away from the app entirely.
+  const readOnly = sessionReadOnly(state.detail);
+  const bootReady = boot === "ready";
+  const canUpload = bootReady && readOnly === undefined;
+  /** The same reason the upload refusal gives, so the plus, a paste and the drop
+   *  card cannot disagree about why nothing can be attached. */
+  const attachBlocked = uploadBlocked(bootReady, readOnly);
+
   /**
    * Upload, then show where the file went.
    *
@@ -904,22 +919,28 @@ export function App({ initialToken }: Props) {
    * question this answers: where is it now. Only a file that actually landed
    * moves the panel; a refusal already says so, and rearranging the screen
    * around a failure would be motion about nothing.
+   *
+   * The plus button is disabled in both refusing states, but a drop and a
+   * paste arrive here directly: their refusal has to be said out loud rather
+   * than looking like a gesture the app never saw.
    */
   const upload = useCallback(
     async (files: File[]) => {
-      if (!(await actions.uploadFiles(files))) return;
-      setPanelGroup("files");
-      setWorkspaceOpen(true);
+      await startUpload(files, {
+        bootReady,
+        readOnly,
+        reveal: () => {
+          setPanelGroup("files");
+          setWorkspaceOpen(true);
+        },
+        toast: actions.toast,
+        uploadFiles: actions.uploadFiles,
+        uploading: state.uploading,
+      });
     },
-    [actions],
+    [actions, bootReady, readOnly, state.uploading],
   );
 
-  // Uploading needs a session, and opens one if there is none — so the only
-  // thing it cannot survive is an archived session, which the server refuses
-  // to write into. The listeners are installed regardless of that: a file
-  // dropped on a page that ignores it would otherwise navigate away from the
-  // app entirely.
-  const canUpload = boot === "ready" && sessionReadOnly(state.detail) === undefined;
   const dragging = useFileDrop((files) => void upload(files), canUpload);
 
   /** A session with nothing to read yet shows the welcome page instead of an
@@ -1680,7 +1701,7 @@ export function App({ initialToken }: Props) {
       : (level) => void actions.setReviewLevel(level),
     onRunReview: state.sessionId === undefined ? undefined : () => void actions.runReview(),
     onStopReview: state.sessionId === undefined ? undefined : () => void actions.stopReview(),
-    attachBlocked: canUpload ? undefined : TEXT.composer.attachArchived,
+    attachBlocked,
     attachLimit,
     attachments: state.attachments,
     client,
@@ -2119,11 +2140,7 @@ export function App({ initialToken }: Props) {
           <div className={`drop-card${canUpload ? "" : " is-blocked"}`}>
             <span className="drop-mark" aria-hidden="true">{canUpload ? "⬇" : "⊘"}</span>
             <strong className="drop-title">
-              {canUpload
-                ? TEXT.upload.dropTitle
-                : state.detail?.archivedAt !== undefined
-                  ? TEXT.upload.archived
-                  : TEXT.upload.readOnly}
+              {canUpload ? TEXT.upload.dropTitle : attachBlocked}
             </strong>
             {canUpload ? <span className="drop-body">{TEXT.upload.dropBody(attachLimit)}</span> : null}
           </div>
