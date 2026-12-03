@@ -857,6 +857,56 @@ describe("the specialist form", () => {
     assert.ok(!markup.includes("Failed to load"), "the server's English failure text reached the picker");
     assert.equal(markup.match(/checked=""/gu)?.length, 1, "the failed package is still selected");
   });
+
+  it("puts the way back in the action row, and keeps it there while saving", async () => {
+    // #1649: the back affordance left the block above the title and joined the
+    // page's action row, and that page change is what this PR ships - pinning
+    // BackAction on its own stays green if the top link comes back or the
+    // footer button leaves (#1667 review F3).
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    // The page registers an Escape listener; this harness stands in for it.
+    const previous = (globalThis as { document?: unknown }).document;
+    (globalThis as { document?: unknown }).document = { addEventListener() {}, removeEventListener() {} };
+    let cancels = 0;
+    // A save that never answers holds the page in its busy state.
+    const hanging = { request: () => new Promise(() => undefined) } as unknown as ApiClient;
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(
+        <SpecialistForm
+          client={hanging}
+          connectors={[]}
+          onCancel={() => { cancels += 1; }}
+          onSaved={noConfirm}
+          skills={[]}
+          specialist={existing}
+        />,
+      );
+    });
+    const backAction = () => {
+      const footer = view.root.findAllByType("footer")[0];
+      assert.ok(footer, "the editor has no action row");
+      const [button] = footer.findAll((node) => node.props?.className === "back-action");
+      assert.ok(button, "the action row carries no back action");
+      return button;
+    };
+    try {
+      assert.equal(
+        view.root.findAll((node) => node.props?.className === "specialist-back").length,
+        0,
+        "the title block still carries a back link",
+      );
+      await act(async () => { backAction().props.onClick(); });
+      assert.equal(cancels, 1, "the action row's back button does not cancel the page");
+      await act(async () => {
+        view.root.findAllByType("form")[0]!.props.onSubmit({ preventDefault() {} });
+      });
+      assert.equal(backAction().props.disabled, true, "a saving page still offers a live back button");
+    } finally {
+      await act(async () => { view.unmount(); });
+      (globalThis as { document?: unknown }).document = previous;
+    }
+  });
 });
 
 describe("the add-skill form", () => {
