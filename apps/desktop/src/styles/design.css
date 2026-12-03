@@ -1603,14 +1603,14 @@ body.is-resizing {
 .stopped-file-publish {
   flex: none;
   margin-left: auto;
-  height: 22px;
+  height: 28px;
   padding: 0 8px;
   border: 1px solid var(--border);
   border-radius: 12px;
   background: var(--surface);
   color: var(--text-strong);
   font-size: 12px;
-  line-height: 20px;
+  line-height: 26px;
 }
 
 .stopped-file-publish:hover:not(:disabled) {

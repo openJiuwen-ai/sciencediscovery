@@ -265,18 +265,18 @@
 .attach-retry:hover { text-decoration: underline; }
 
 /* Straddles the card's corner, the way the handoff draws it. Held back until
-   the card is under the pointer or the keyboard — a row of grey circles would
+   the card is under the pointer or the keyboard — a row of grey badges would
    read as the tray's contents rather than as one action per card. */
 .attach-remove {
   position: absolute;
   top: -6px;
   right: -6px;
-  width: 16px;
-  height: 16px;
+  width: 20px;
+  height: 20px;
   display: grid;
   place-items: center;
   /* A button's own padding would be left in the grid's content box, and a glyph
-     wider than that box aligns to its start rather than to the circle's
+     wider than that box aligns to its start rather than to the button's
      centre — the × came out three pixels right of the middle. */
   padding: 0;
   border-radius: 8px;
