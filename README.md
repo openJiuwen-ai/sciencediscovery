@@ -18,7 +18,7 @@ English · [简体中文](README_zh.md)
 
 [Download](#quick-start) · [Product tour](#product-tour) · [Documentation](https://sciencediscovery-ai.com/docs/) · [Contributing](CONTRIBUTING.md) · [Get slides](https://github.com/ScienceDiscovery/sciencediscovery.github.io/blob/main/site/src/media/ScienceDiscovery-Slides.pdf)
 
-<a href="https://github.com/ScienceDiscovery/sciencediscovery.github.io/blob/main/site/src/media/demo.gif"><img src="https://raw.githubusercontent.com/ScienceDiscovery/sciencediscovery.github.io/main/site/src/media/demo.gif" width="720" alt="ScienceDiscovery product demo: scientific MCP, protein 3D viewer, artifact evolution and provenance"></a>
+<a href="docs/images/readme/demo.gif"><img src="docs/images/readme/demo.gif" width="720" alt="ScienceDiscovery product demo: scientific MCP, protein 3D viewer, artifact evolution and provenance"></a>
 
 </div>
 

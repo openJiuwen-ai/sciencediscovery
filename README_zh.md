@@ -18,7 +18,7 @@
 
 [下载](#快速开始) · [产品导览](#产品导览) · [文档](https://sciencediscovery-ai.com/zh/docs/) · [贡献指南](CONTRIBUTING.md) · [获取 Slides](https://github.com/ScienceDiscovery/sciencediscovery.github.io/blob/main/site/src/media/ScienceDiscovery-Slides.pdf)
 
-<a href="https://github.com/ScienceDiscovery/sciencediscovery.github.io/blob/main/site/src/media/demo.gif"><img src="https://raw.githubusercontent.com/ScienceDiscovery/sciencediscovery.github.io/main/site/src/media/demo.gif" width="720" alt="ScienceDiscovery 产品演示：科学 MCP 配置、蛋白质 3D 结构、产物自进化与溯源"></a>
+<a href="docs/images/readme/demo.gif"><img src="docs/images/readme/demo.gif" width="720" alt="ScienceDiscovery 产品演示：科学 MCP 配置、蛋白质 3D 结构、产物自进化与溯源"></a>
 
 </div>
 
