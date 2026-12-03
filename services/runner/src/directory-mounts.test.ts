@@ -43,11 +43,13 @@ import { DENIED_DIRECTORY_MOUNT_ROOTS as SCHEMA_ROOTS, DENIED_DIRECTORY_MOUNT_RO
  * fail later — as a run of confusing per-fixture errors — is refused here
  * with one actionable message instead.
  *
- * Candidates, in order: SD_TEST_MOUNT_ROOT (what CI provisions at
- * /srv/sd-test-mounts; honoured verbatim when it passes the guards, refused
- * with the same message when it does not), /Users/Shared on macOS
- * (os.tmpdir() realpaths under the denied /private tree there), /srv on
- * Linux when writable (a container root can write it), and os.tmpdir() —
+ * SD_TEST_MOUNT_ROOT is fail-closed: an explicit value is a declaration
+ * about where the fixtures must live, so an invalid one is refused with
+ * its reason (CONTRIBUTING promises exactly that) and no other candidate
+ * is tried. Without it, candidates in order: /srv/sd-test-mounts (the
+ * documented convention CI and a dev box both provision), /srv (a
+ * container root can write it), /Users/Shared on macOS (os.tmpdir()
+ * realpaths under the denied /private tree there), and os.tmpdir() —
  * which is only accepted where it actually passes. On win32 the POSIX
  * guards cannot match Windows paths, so tmpdir() always passes and the
  * behaviour is unchanged (provider "none" never resolves POSIX mounts).
@@ -84,8 +86,22 @@ function scratchRootProblem(candidate: string): string | undefined {
 
 function scratchRoot(): string {
   const candidates: string[] = [];
+  // The override is fail-closed, exactly as CONTRIBUTING promises: an
+  // explicit value is a declaration about where the fixtures must live, so
+  // an invalid one is refused with its reason instead of being silently
+  // swapped for some other candidate the operator never asked for.
   const override = process.env.SD_TEST_MOUNT_ROOT;
-  if (override) candidates.push(override);
+  if (override) {
+    const problem = scratchRootProblem(override);
+    if (problem) {
+      throw new Error(
+        `SD_TEST_MOUNT_ROOT is not a usable scratch root for the D1 mount suite: ${problem}. `
+          + "Point it at a writable directory outside the denied roots, the reserved sandbox paths and your home, "
+          + "or unset it and provision /srv/sd-test-mounts the way CI does.",
+      );
+    }
+    return override;
+  }
   if (process.platform === "darwin") candidates.push("/Users/Shared");
   if (process.platform !== "win32") {
     // The CI-convention root is what a dev box provisions too (see the
@@ -153,6 +169,22 @@ describe("directory mount validation (D1)", () => {
       ["--ro-bind", "/real/a", "/approved/a", "--ro-bind", "/real/b", "/approved/b"],
     );
     assert.deepEqual(directoryMountBindArguments([]), []);
+  });
+
+  test("an invalid SD_TEST_MOUNT_ROOT is refused, never silently swapped for another candidate", () => {
+    // CONTRIBUTING promises the override is fail-closed; this pins it. The
+    // probe would otherwise find /srv/sd-test-mounts or /srv on this host
+    // and pass, which is exactly the silent swap the docs rule out.
+    const previous = process.env.SD_TEST_MOUNT_ROOT;
+    try {
+      process.env.SD_TEST_MOUNT_ROOT = "/tmp/d1-fixtures";
+      assert.throws(() => scratchRoot(), (error: unknown) =>
+        error instanceof Error && /SD_TEST_MOUNT_ROOT is not a usable scratch root/.test(error.message)
+          && /sandbox-reserved subtree/.test(error.message));
+    } finally {
+      if (previous === undefined) delete process.env.SD_TEST_MOUNT_ROOT;
+      else process.env.SD_TEST_MOUNT_ROOT = previous;
+    }
   });
 
   test("assertSingleWorkspaceMount keeps the one-rw-workspace invariant and allows extra read-only host mounts", () => {
