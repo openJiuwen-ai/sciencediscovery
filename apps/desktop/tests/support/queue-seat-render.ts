@@ -90,6 +90,18 @@ globalThis.fetch = async (input: RequestInfo | URL, init: RequestInit = {}) => {
   else if (/^\/api\/projects\/[^/]+\/sessions$/u.test(path) && method === "GET") result = [session];
   else if (/^\/api\/sessions\/[^/]+\/(artifact-outputs|files|runs)$/u.test(path)) {
     result = path.endsWith("/runs") ? queued : [];
+  } else if (path.endsWith("/cancel") && method === "POST") {
+    // The queue card's bin (and the pencil's recall): the server answers with
+    // the run's post-cancel snapshot. The scheduler has not taken the row, so
+    // the answer is `cancelled` — the case's own queue empties through the
+    // app's real path (cancelQueuedRun → commitQueuedRuns → the wrapper's
+    // class flip), not through a reassignment only the harness can see.
+    const cancelled = queued.find(entry => path.includes(`/runs/${entry.id}/cancel`));
+    if (cancelled === undefined || cancelled.status !== "queued") {
+      return Response.json({ error: `Unexpected cancel: ${method} ${path}` }, { status: 404 });
+    }
+    queued = queued.filter(entry => entry.id !== cancelled.id);
+    result = { ...cancelled, status: "cancelled" };
   } else if (method === "GET" && /^\/api\/sessions\/[^/]+\/idea-tree\/research$/u.test(path)) result = { items: [] };
   else if (method === "GET" && /^\/api\/sessions\/[^/]+\/idea-tree\/graph$/u.test(path)) result = { graph: null, hasIdeaTreeRun: false, treeIds: [] };
   else if (/^\/api\/sessions\/[^/]+\/usage$/u.test(path)) result = { sessionId, totals: null, byRun: [], byModel: [], byInvocationKind: [], invocations: [] };
@@ -166,17 +178,26 @@ try {
 
   // The scheduler starts the queued run: the queue empties, the card goes
   // away, and the wrapper swaps its class — but the composer must keep its
-  // state, not remount.
+  // state, not remount. The transition is driven through the app's own path
+  // (F6): the card's bin button goes to cancelQueuedRun, whose cancel the
+  // fetch above answers, and whose commit empties queuedRuns — the same
+  // chain the product runs when a reader empties the queue — so the class
+  // flip below is the wrapper's real render, not a harness-side reassignment.
+  const bin = root().findAllByType("button").find(
+    node => node.props["aria-label"] === "移出队列" || node.props.title === "移出队列",
+  );
+  assert.ok(bin, "the queue row renders its remove button");
   await act(async () => {
-    queued = [queued[0]!];
+    const remove = bin.props.onClick;
+    assert.ok(typeof remove === "function");
+    await remove({} as React.MouseEvent);
   });
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 100)); });
-  // Force the re-render the queue change drives in the real app (the state
-  // lives in useWorkspace; the class flip is what this case proves survives).
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 100)); });
+  for (let round = 0; round < 4; round += 1) {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 100)); });
+  }
 
-  assert.ok(String(seat().props.className).includes("composer-seat") || root().findAllByType("textarea").length === 1,
-    "the seat swapped its class without unmounting the composer");
+  assert.ok(String(seat().props.className).includes("composer-seat"),
+    "the seat swapped its class when the queue emptied through the app");
   const after = textarea();
   assert.equal(after, before, "the composer instance survived the queue emptying (F15)");
   assert.equal(after.props.value, "draft the queue must keep", "the draft survived the queue emptying (F15)");

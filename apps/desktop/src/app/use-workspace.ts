@@ -1582,17 +1582,20 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         commitQueuedRuns((current) => current.filter((entry) => entry.id !== runId));
         // The answer is the truth about why the run left the queue; the toast
         // says it in one line instead of leaving the row to explain itself.
-        // `silent` is the edit path: the row's prompt is already back in the
-        // composer, so the row leaving the queue is not news — only a
-        // refusal (the row is still there) still needs a line.
-        if (options?.silent !== true) {
-          if (cancelled.status === "cancelled") {
+        // `silent` quiets only the cancelled line — the row's prompt is already
+        // back in the composer, so a clean recall needs no extra word. A
+        // refusal is still news under `silent`: the row the scheduler already
+        // took runs with its own prompt while the composer holds the recalled
+        // copy, and swallowing that answer would let one gesture schedule the
+        // same question twice.
+        if (cancelled.status === "cancelled") {
+          if (options?.silent !== true) {
             toast(TEXT.conversation.queuedCancelToastCancelled, "info");
-          } else if (cancelled.status === "running" || cancelled.status === "blocked") {
-            toast(TEXT.conversation.queuedCancelToastStarted, "info");
-          } else if (isTerminalRunStatus(cancelled.status)) {
-            toast(TEXT.conversation.queuedCancelToastFinished, "info");
           }
+        } else if (cancelled.status === "running" || cancelled.status === "blocked") {
+          toast(TEXT.conversation.queuedCancelToastStarted, "info");
+        } else if (isTerminalRunStatus(cancelled.status)) {
+          toast(TEXT.conversation.queuedCancelToastFinished, "info");
         }
       } catch (reason) {
         report(reason);

@@ -65,6 +65,13 @@ export interface SeededCommand {
    *  with the token because the dialog closes before the user sends, and are
    *  dropped with the token if the reader takes the flags back. */
   direction?: EvolveDirectionInput;
+  /** `"empty"`: the seed refuses to replace a draft already being typed.
+   *  The queue pencil uses it (F5): its press is reachable mid-sentence, and
+   *  overwriting the reader's in-progress text with the queued sentence —
+   *  in the same gesture that removes the row — would lose the draft with
+   *  no undo. The row still leaves the queue; the sentence simply stays
+   *  available to copy from the card until then. */
+  guard?: "empty";
   /** Bumped on every seed, so choosing the same design twice still lands. */
   nonce: number;
   /** The surface that created it — an open Session's id, or the welcome page's
@@ -1190,11 +1197,15 @@ export function Composer({
   // reader's, and the only thing the dialog contributed is the flags. A seed
   // another surface owns is not this composer's to drop, so it is simply
   // ignored above: nothing was drawn for it here and nothing is taken away.
+  // The `guard: "empty"` seed takes nothing away either: a draft already in
+  // the box is the reader's, and the queue pencil's sentence is not worth
+  // more than the half-typed text it would destroy (F5).
   useEffect(() => {
     if (ownSeed === undefined) {
       setCommand(undefined);
       return;
     }
+    if (ownSeed.guard === "empty" && text.trim() !== "") return;
     setCommand(ownSeed.command);
     setText(ownSeed.text);
     const node = area.current;

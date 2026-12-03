@@ -551,10 +551,20 @@ export function Conversation({
    *  The last comparison is the belt to the snapshot's braces: the server
    *  names the message the moment it persists it, but the frame that carries
    *  the name can still trail the re-read that lands the message — without
-   *  it the two draws side by side (the same question twice) for the gap. */
+   *  it the two draws side by side (the same question twice) for the gap.
+   *  The belt is bounded to this turn: it only matches a user row the run
+   *  itself could have persisted, not any earlier row that happens to carry
+   *  the same sentence — "继续" and a re-sent question are legitimate
+   *  repeats, and matching them would hide the one row that shows what
+   *  this turn is answering. A run with no start stamp yet (the hand-off
+   *  arrives before its first started snapshot) cannot have persisted its
+   *  message either, so it keeps its leading row. */
+  const runStartedMs = visibleRun.startedAt;
   const leadingQuestion = liveRun && pending === undefined && visibleRun.prompt !== undefined
     && (visibleRun.userMessageId === undefined || !messages.some(message => message.id === visibleRun.userMessageId))
-    && !messages.some(message => message.role === "user" && message.content === visibleRun.prompt)
+    && !(runStartedMs !== undefined && messages.some(message => message.role === "user"
+      && message.content === visibleRun.prompt
+      && Date.parse(message.createdAt) >= runStartedMs))
     ? visibleRun.prompt
     : undefined;
   /** When the turn now streaming began. A review card stamped after it belongs

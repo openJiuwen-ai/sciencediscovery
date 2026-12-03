@@ -1403,17 +1403,22 @@ export function App({ initialToken }: Props) {
 
   /** The pencil on a queued row: the prompt comes back to the composer as a
    *  draft to rewrite — the same channel `cancelIdeaSend` uses to hand a
-   *  sentence back, so no new surface is invented. The row leaves the queue
+   *  sentence back, so no new surface is invented. The seed is guarded on an
+   *  empty box (F5): a sentence the reader is already typing is not the
+   *  pencil's to destroy, so the seed only lands on an empty composer and
+   *  a mid-typing press leaves the draft alone. The row leaves the queue
    *  as the text comes back (F16): the edit and the row are one gesture, so
    *  sending the rewrite cannot queue the question twice — the row is
-   *  already out, and the cancel is quiet because the prompt arriving in
-   *  the composer is itself the feedback; a refusal (the scheduler took
-   *  the slot mid-press) still reports, because then the row is still in
-   *  the queue and the reader deserves the line. */
+   *  already out, and the cancel is quiet for the accepted answer because
+   *  the prompt arriving in the composer is itself the feedback; a refusal
+   *  (the scheduler took the slot mid-press) still reports, because then
+   *  the row runs with its own prompt while the composer holds the
+   *  recalled copy — swallowing that answer would let one gesture schedule
+   *  the same question twice. */
   const editQueuedRun = (runId: string) => {
     const run = state.queuedRuns.find((entry) => entry.id === runId);
     if (run === undefined) return;
-    setSeededCommand({ nonce: Date.now(), owner: landingKey(state), text: run.prompt });
+    setSeededCommand({ guard: "empty", nonce: Date.now(), owner: landingKey(state), text: run.prompt });
     void actions.cancelQueuedRun(runId, { silent: true });
   };
 

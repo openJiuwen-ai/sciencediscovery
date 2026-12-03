@@ -22,6 +22,7 @@ import { createElement } from "react";
 import { act, create } from "./support/dom-renderer.js";
 import type { ApiClient } from "../src/api/client.js";
 import { useWorkspace } from "../src/app/use-workspace.js";
+import { TEXT } from "../src/text.js";
 
 // The app's toasts arm a `window.setTimeout`, and `act` needs telling that it
 // is what flushes effects here: neither exists in this process, which is a
@@ -74,7 +75,7 @@ function queuedRun(id: string, prompt: string, queueOrder: number) {
  * `token` is empty on purpose: that is what keeps `useWorkspace` from booting,
  * so the case drives the actions directly.
  */
-function queueBackend(options: { runs?: unknown[]; streams?: Array<(server: { recordQueued: (run: { id: string; status: string }) => void }, index: number) => Response> } = {}) {
+function queueBackend(options: { runs?: unknown[]; cancelAnswer?: (run: { id: string }) => { status: string } | undefined; streams?: Array<(server: { recordQueued: (run: { id: string; status: string }) => void }, index: number) => Response> } = {}) {
   const streams = options.streams ?? [];
   const seen: string[] = [];
   let streamCount = 0;
@@ -94,8 +95,12 @@ function queueBackend(options: { runs?: unknown[]; streams?: Array<(server: { re
       }
       if (/^\/api\/sessions\/[^/]+$/.test(path)) return Promise.resolve(detail([]));
       if (path.endsWith("/cancel") && init?.method === "POST") {
-        // The cancel answer says the run left the queue as asked.
+        // The cancel answer says the run left the queue as asked, unless the
+        // case's own scenario answers otherwise — the scheduler can win the
+        // race and report the run already running, or already finished.
         const run = runs.find((entry) => path.includes(`/runs/${(entry as { id: string }).id}/`));
+        const override = options.cancelAnswer?.(run as { id: string });
+        if (override !== undefined) return Promise.resolve({ ...(run as object), ...override });
         runs = runs.filter((entry) => (entry as { id: string }).id !== (run as { id: string } | undefined)?.id);
         return Promise.resolve({ ...(run as object), status: "cancelled" });
       }
@@ -921,7 +926,43 @@ test("the edit pencil takes the row out of the queue as its prompt comes back (F
   // scheduler that already took the slot leaves the row speaking for itself.
   const queued = queuedRun("q1", "the first question", 1);
   const backend = queueBackend({ runs: [queued] });
-  const toasts: Array<[string, string]> = [];
+  const harness = mount(backend.client);
+  const close = await harness.open();
+  assert.equal(harness.workspace.state.queuedRuns.length, 1, "the queued run opens in the panel");
+  assert.deepEqual(harness.workspace.state.toasts, [], "nothing has been reported yet");
+
+  await act(async () => {
+    await harness.workspace.actions.cancelQueuedRun("q1", { silent: true });
+    for (let round = 0; round < 3; round += 1) await tick();
+  });
+
+  // The row left the queue through the server's own cancelled answer, and
+  // the quiet path raised no toast about it — read from the workspace's own
+  // toast surface, the one the app draws (F7), not a list the case wired
+  // itself: the assertion has to fail if the silent contract breaks.
+  assert.deepEqual(
+    harness.workspace.state.queuedRuns.map((run) => run.id),
+    [],
+    "the edited row left the queue (F16)",
+  );
+  assert.ok(backend.seen.some((entry) => entry === "POST /api/sessions/s/runs/q1/cancel"), "the cancel went out");
+  assert.deepEqual(harness.workspace.state.toasts, [], "the silent edit cancelled without a toast");
+
+  close();
+});
+
+test("a refused recall still reports under silence — the scheduler won the race (F2, F7)", async () => {
+  // The pencil's quiet path quiets only the accepted answer. A recall the
+  // scheduler already overtook — the cancel answers `running` — removes the
+  // row while its own run is about to answer, and the composer holds the
+  // recalled copy: swallowing the report would let one gesture schedule
+  // the same question twice with no notice. The started line must still
+  // land on the workspace's own toast surface.
+  const queued = queuedRun("q1", "the first question", 1);
+  const backend = queueBackend({
+    runs: [queued],
+    cancelAnswer: () => ({ status: "running" }),
+  });
   const harness = mount(backend.client);
   const close = await harness.open();
   assert.equal(harness.workspace.state.queuedRuns.length, 1, "the queued run opens in the panel");
@@ -931,15 +972,14 @@ test("the edit pencil takes the row out of the queue as its prompt comes back (F
     for (let round = 0; round < 3; round += 1) await tick();
   });
 
-  // The row left the queue through the server's own cancelled answer, and
-  // the quiet path raised no toast about it.
-  assert.deepEqual(
-    harness.workspace.state.queuedRuns.map((run) => run.id),
-    [],
-    "the edited row left the queue (F16)",
-  );
   assert.ok(backend.seen.some((entry) => entry === "POST /api/sessions/s/runs/q1/cancel"), "the cancel went out");
-  assert.deepEqual(toasts, [], "the silent edit cancelled without a toast");
+  assert.equal(
+    harness.workspace.state.toasts.length,
+    1,
+    "the refused recall reported on the real toast surface",
+  );
+  assert.equal(harness.workspace.state.toasts[0]?.message, TEXT.conversation.queuedCancelToastStarted,
+    "the report is the started line, not the cancelled one");
 
   close();
 });
