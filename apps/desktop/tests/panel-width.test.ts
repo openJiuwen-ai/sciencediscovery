@@ -27,10 +27,12 @@ import {
   PANEL_RAIL_WIDTH,
   PANEL_SHELL_GUTTER,
   PANEL_SHELL_RESERVE,
+  PANEL_PANEL_MIN_VIEWPORT,
   PANEL_SIDEBAR_WIDTH,
   PANEL_THREE_COLUMN_MIN_CHAT_WIDTH,
   PANEL_THREE_COLUMN_MIN_WIDTH,
   clampPanelWidth,
+  panelCanShow,
   panelCeiling,
   panelShellReserve,
   panelStandsOpen,
@@ -229,11 +231,10 @@ test("with the sidebar open the reserve carries its column too (#1634)", () => {
 });
 
 test("three columns are only drawn while the composer row still fits (#1634 P2)", () => {
-  // 64 rail + 296 sidebar + 12 gutters + 480 panel + 297 composer = 1149. The
-  // review measured the band this closes: at 1101-1142 the middle column is
-  // 249-290px, the composer row needs 241, and the send control used to stick
-  // out of the column's overflow clip.
-  assert.equal(PANEL_THREE_COLUMN_MIN_WIDTH, 1149);
+  // 64 rail + 296 sidebar + 12 gutters + 480 panel + 335 composer = 1187. The
+  // floor takes the widest footer this build draws, not the zh-CN one: English
+  // says "Ask for approval", 125px against 87, which needs a 335 column (F4).
+  assert.equal(PANEL_THREE_COLUMN_MIN_WIDTH, 1187);
   assert.equal(
     PANEL_THREE_COLUMN_MIN_WIDTH,
     panelShellReserve(true) + PANEL_MIN_WIDTH + PANEL_THREE_COLUMN_MIN_CHAT_WIDTH,
@@ -241,27 +242,33 @@ test("three columns are only drawn while the composer row still fits (#1634 P2)"
   // One pixel narrower, the middle column is under the composer's floor.
   const middle = PANEL_THREE_COLUMN_MIN_WIDTH - 1
     - (PANEL_SHELL_RESERVE + PANEL_SIDEBAR_WIDTH + PANEL_MIN_WIDTH);
-  assert.equal(middle, 296);
+  assert.equal(middle, 334);
   assert.ok(middle < PANEL_THREE_COLUMN_MIN_CHAT_WIDTH, "the edge is where the composer stops fitting");
   // The helper `App` gates on flips exactly there.
-  assert.equal(threeColumnsFit(1148), false, "1148 leaves the composer a pixel short");
-  assert.equal(threeColumnsFit(1149), true, "1149 is the first width that holds it");
+  assert.equal(threeColumnsFit(1186), false, "1186 leaves the composer a pixel short");
+  assert.equal(threeColumnsFit(1187), true, "1187 is the first width that holds it");
+
+  // The base rule in shell.css hides the panel at 1100 and below whatever the
+  // columns do, so the gate has to know that width too (F6, F7).
+  assert.equal(panelCanShow(1100), false, "shell.css hides the panel at 1100");
+  assert.equal(panelCanShow(1101), true, "1101 is the first width that can show it");
+  assert.equal(PANEL_PANEL_MIN_VIEWPORT, 1101);
+
   // The gate `App` uses: with the sidebar up the panel is closed below the
   // boundary (not hidden while the state says open), and the stored preference
   // still brings it back on a wider window.
-  assert.equal(panelStandsOpen(true, true, 1148), false, "closed beside the sidebar below the boundary");
-  assert.equal(panelStandsOpen(true, true, 1149), true, "open from the boundary up");
-  assert.equal(panelStandsOpen(true, false, 900), true, "the sidebar is not up, so the width is not shared");
+  assert.equal(panelStandsOpen(true, true, 1186), false, "closed beside the sidebar below the boundary");
+  assert.equal(panelStandsOpen(true, true, 1187), true, "open from the boundary up");
+  assert.equal(panelStandsOpen(true, false, 900), false, "below the panel's own minimum it cannot be open at all");
+  assert.equal(panelStandsOpen(true, false, 1101), true, "once it fits, the sidebar is not in the way");
   assert.equal(panelStandsOpen(false, true, 1280), false, "a closed panel stays closed");
-  // 1280, the window the report opens at, is above it: the coexistence stays.
-  assert.ok(1280 > PANEL_THREE_COLUMN_MIN_WIDTH);
 
   // The stylesheet drops the panel at that width, and only while the task
   // column is up — the guard is what makes the rule sidebar-aware.
   const shell = readFileSync(new URL("../src/styles/shell.css", import.meta.url), "utf8");
   assert.match(
     shell,
-    /@media \(max-width: 1148px\) \{\s*\.app-shell:not\(\.sidebar-hidden\) \.workspace-panel \{ display: none !important; \}/u,
+    /@media \(max-width: 1186px\) \{\s*\.app-shell:not\(\.sidebar-hidden\) \.workspace-panel \{ display: none !important; \}/u,
     "shell.css drops the third column below PANEL_THREE_COLUMN_MIN_WIDTH with the sidebar up",
   );
 });
@@ -491,10 +498,10 @@ test("the hook reports whether three columns fit, and follows a resize", async (
   try {
     const renderer = await mount();
     assert.equal(latest?.fitsThreeColumns, true);
-    await shell.resizeTo(1148);
-    assert.equal(latest?.fitsThreeColumns, false, "1148 leaves the composer a pixel short");
-    await shell.resizeTo(1149);
-    assert.equal(latest?.fitsThreeColumns, true, "1149 is the first width that holds it");
+    await shell.resizeTo(1186);
+    assert.equal(latest?.fitsThreeColumns, false, "1186 leaves the composer a pixel short");
+    await shell.resizeTo(1187);
+    assert.equal(latest?.fitsThreeColumns, true, "1187 is the first width that holds it");
     await act(async () => { renderer.unmount(); });
   } finally {
     shell.restore();
