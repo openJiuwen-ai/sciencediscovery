@@ -293,8 +293,13 @@ jobs:
       # realpath passes every guard they assert against: outside the denied
       # roots (/etc, /var, ...), outside the sandbox-reserved subtrees
       # (/tmp, /workspace, ...) and outside the service account's home (the
-      # checkout lives under $HOME on hosted runners). /srv satisfies all
-      # three; pre-provisioned containers are root and skip the sudo.
+      # checkout lives under $HOME on hosted runners). /srv/sd-test-mounts
+      # satisfies all three and is the documented convention a developer
+      # machine provisions too (CONTRIBUTING and the suite's own fallback
+      # probe it first); pre-provisioned containers are root and skip the
+      # sudo. The UT job's environment change is deliberate: a hosted
+      # runner keeps both its checkout and its tmpdir inside guard trees,
+      # so without this root the positive cases could only pass by accident.
       - name: Provision the host-mount test root
         run: |
           ROOT=/srv/sd-test-mounts

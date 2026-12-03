@@ -15,10 +15,10 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { describe, test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "os:windows", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
-import { accessSync, constants } from "node:fs";
+import { accessSync, constants, realpathSync } from "node:fs";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 
 import {
   assertSingleWorkspaceMount,
@@ -26,37 +26,93 @@ import {
   DENIED_DIRECTORY_MOUNT_ROOTS,
   DENIED_DIRECTORY_MOUNT_ROOT_ALIASES,
   directoryMountBindArguments,
+  isServiceAccountHome,
   resolveDirectoryMounts,
 } from "./executor.js";
-import { DENIED_DIRECTORY_MOUNT_ROOTS as SCHEMA_ROOTS, DENIED_DIRECTORY_MOUNT_ROOT_ALIASES as SCHEMA_ALIASES, isDeniedDirectoryMountRoot,
+import { DENIED_DIRECTORY_MOUNT_ROOTS as SCHEMA_ROOTS, DENIED_DIRECTORY_MOUNT_ROOT_ALIASES as SCHEMA_ALIASES, isDeniedDirectoryMountRoot, isReservedSandboxMountPath,
   type PermissionDirectoryMount, type PermissionEpoch } from "@sciencediscovery/schema";
 
 /**
- * A scratch root whose realpath is guaranteed to pass every D1 guard on the
- * host running the suite: not under a denied root (/etc, /var, /usr, ...),
- * not under a sandbox-reserved subtree (/tmp, /workspace, ...) and not inside
- * the service account's home (hosted CI checks out under $HOME). SD_TEST_MOUNT
- * _ROOT is what CI provisions (/srv/sd-test-mounts). macOS uses /Users/Shared
- * because os.tmpdir() realpath lands under the denied /private tree. On Linux
- * /srv is probed before tmpdir(): hosted CI keeps the checkout and tmpdir()
- * inside guard trees ($HOME, /tmp), while a container root can write /srv; a
- * dev box where /srv is not writable keeps tmpdir(). On win32 the POSIX
- * guards never fire (provider "none" never resolves POSIX mounts).
+ * Why a scratch root needs choosing at all: every fixture directory this
+ * suite creates is also passed through resolveDirectoryMounts, so the root
+ * must lie outside every guard tree the resolver enforces — denied roots
+ * (/etc, /var, ...), sandbox-reserved subtrees (/tmp, /workspace, ...) and
+ * the service account's home (hosted CI checks out under $HOME). Each
+ * candidate is checked with the same predicates, in the same order, as
+ * validatedDirectoryMount checks a real mount, so a root that could only
+ * fail later — as a run of confusing per-fixture errors — is refused here
+ * with one actionable message instead.
+ *
+ * Candidates, in order: SD_TEST_MOUNT_ROOT (what CI provisions at
+ * /srv/sd-test-mounts; honoured verbatim when it passes the guards, refused
+ * with the same message when it does not), /Users/Shared on macOS
+ * (os.tmpdir() realpaths under the denied /private tree there), /srv on
+ * Linux when writable (a container root can write it), and os.tmpdir() —
+ * which is only accepted where it actually passes. On win32 the POSIX
+ * guards cannot match Windows paths, so tmpdir() always passes and the
+ * behaviour is unchanged (provider "none" never resolves POSIX mounts).
  */
+function scratchRootProblem(candidate: string): string | undefined {
+  if (!candidate || candidate.includes("\0")) return "not a usable path";
+  if (!isAbsolute(candidate)) return "not an absolute path";
+  const collapsed = candidate.replace(/\/+/g, "/").replace(/\/$/, "") || "/";
+  if (collapsed.split("/").some((segment) => segment === "." || segment === "..")) {
+    return `relative segments in ${collapsed}`;
+  }
+  if (isReservedSandboxMountPath(collapsed)) {
+    return `${collapsed} is inside a sandbox-reserved subtree (/tmp, /workspace, ...)`;
+  }
+  let real: string;
+  try {
+    real = realpathSync(collapsed);
+  } catch (error) {
+    return `cannot resolve ${collapsed} (${(error as NodeJS.ErrnoException).code ?? "error"})`;
+  }
+  if (isDeniedDirectoryMountRoot(real)) {
+    return `${real} is inside a denied root (/etc, /var, /usr, ...)`;
+  }
+  if (isServiceAccountHome(real)) {
+    return `${real} is inside the service account's home tree`;
+  }
+  try {
+    accessSync(real, constants.W_OK);
+  } catch {
+    return `${real} is not writable`;
+  }
+  return undefined;
+}
+
 function scratchRoot(): string {
+  const candidates: string[] = [];
   const override = process.env.SD_TEST_MOUNT_ROOT;
-  if (override && override.startsWith("/") && !override.includes("\0")) return override;
-  if (process.platform === "darwin") return "/Users/Shared";
+  if (override) candidates.push(override);
+  if (process.platform === "darwin") candidates.push("/Users/Shared");
   if (process.platform !== "win32") {
-    // A host where /srv is not writable (EACCES) or missing (ENOENT) keeps
-    // the tmpdir() fallback; the probe must never crash the suite.
-    try {
-      if (accessSync("/srv", constants.W_OK) === undefined) return "/srv";
-    } catch {
-      // Not writable here: fall through to tmpdir().
+    // The CI-convention root is what a dev box provisions too (see the
+    // message below and CONTRIBUTING), so it is probed before /srv itself:
+    // a non-root developer can own /srv/sd-test-mounts while /srv stays
+    // root-owned. A host where neither is writable (EACCES) or missing
+    // (ENOENT) skips the probe; the remaining candidates still apply.
+    for (const shared of ["/srv/sd-test-mounts", "/srv"]) {
+      try {
+        if (accessSync(shared, constants.W_OK) === undefined) candidates.push(shared);
+      } catch {
+        // Not writable here.
+      }
     }
   }
-  return tmpdir();
+  candidates.push(tmpdir());
+  const failures: string[] = [];
+  for (const candidate of candidates) {
+    const problem = scratchRootProblem(candidate);
+    if (!problem) return candidate;
+    failures.push(problem);
+  }
+  throw new Error(
+    `No usable scratch root for the D1 mount suite on this host. Tried: ${failures.join("; ")}. `
+      + "Provision one the way CI does (sudo mkdir -p /srv/sd-test-mounts && sudo chown \"$(id -un)\" /srv/sd-test-mounts) "
+      + "or point SD_TEST_MOUNT_ROOT at any writable directory outside the denied roots, the reserved sandbox paths and your home.",
+  );
 }
 
 /** Minimal epoch for the mount invariants; directoryMounts is the D1 extra. */
