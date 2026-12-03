@@ -360,7 +360,7 @@ test("the terminal attempt count is the count the run record keeps", async () =>
   assert.equal((await store.readRun(run.id))?.candidates, 6, "six rounds, not one folded event");
 });
 
-test("a run that lost every expansion says why on the event that carries no attempts", async () => {
+test("a run that lost every expansion it tried says why", async () => {
   // Review F1/F3 on #1733: `everythingDropped` used to require `attempts`, which
   // the PUCT engine never sends — so the provider's own sentence could never
   // become the failure message for the only engine that reports losses.
@@ -369,9 +369,11 @@ test("a run that lost every expansion says why on the event that carries no atte
     events: [
       { algorithm: "puct", scorecardHash: "sha256:card", type: "search_started" },
       {
-        bestNodeIndex: null, candidates: 0,
+        // Six planned, three tried, all three lost: a planned-count denominator
+        // would call this "not everything dropped" (review F7).
+        attempts: 3, bestNodeIndex: null, candidates: 0,
         droppedExpansions: 3, droppedReasons: [reason, reason, reason],
-        expansionsPlanned: 3, status: "failed", type: "search_finished",
+        expansionsPlanned: 6, status: "failed", type: "search_finished",
       },
     ],
   });

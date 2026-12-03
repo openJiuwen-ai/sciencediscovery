@@ -948,6 +948,10 @@ class _Reporter:
             gate_evidence=gate_evidence,
             stop_reason=self._stop_reason,
             expansions_planned=self._planned,
+            # The real denominator for "did every attempt fail": slots the tree
+            # actually selected for a model call, which is fewer than planned
+            # when a budget stop ends the loop early (#1669 review F7).
+            attempts=self.attempted,
             dropped_expansions=self.dropped_expansions,
             dropped_reasons=self.dropped_reasons,
         ))
