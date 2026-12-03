@@ -58,7 +58,7 @@ function openAiFunctionSchema(tool: ToolSpec): Record<string, unknown> {
   return {
     name: tool.name,
     description: tool.description,
-    parameters: tool.parameters as unknown as Record<string, unknown>,
+    parameters: tool.parameters,
   };
 }
 

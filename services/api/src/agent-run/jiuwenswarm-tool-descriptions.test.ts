@@ -8,9 +8,12 @@ const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux",
 function withoutDescriptions(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(withoutDescriptions);
   if (typeof value !== "object" || value === null) return value;
-  return Object.fromEntries(Object.entries(value)
-    .filter(([key, child]) => key !== "description" || typeof child !== "string")
-    .map(([key, child]) => [key, withoutDescriptions(child)]));
+  const retained: Array<[string, unknown]> = [];
+  for (const [key, child] of Object.entries(value)) {
+    if (key === "description" && typeof child === "string") continue;
+    retained.push([key, withoutDescriptions(child)]);
+  }
+  return Object.fromEntries(retained);
 }
 
 test("native compaction preserves all schema constraints and source metadata", () => {
