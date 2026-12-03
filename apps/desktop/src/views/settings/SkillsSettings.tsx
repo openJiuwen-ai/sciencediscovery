@@ -727,7 +727,7 @@ export function SkillsSettings({ client, onConfirm }: Props) {
           message: TEXT.settings.skills.toastUploadNotEnabled(entry.name),
         });
     } catch (reason) {
-      const remedy = marketplaceRemedy(reason);
+      const remedy = marketplaceRemedy(reason, entry.installation);
       setInstallFailures((current) => ({
         ...current,
         [entry.assetId]: {
@@ -1251,7 +1251,10 @@ export function SkillsSettings({ client, onConfirm }: Props) {
         <SkillMarketplaceDetailView
           assetId={view.assetId}
           client={client}
-          enabled={marketplaceSkillId === undefined ? false : loaded.value?.enabled.includes(marketplaceSkillId) ?? false}
+          enabled={marketplaceSkillId === undefined
+            ? false
+            : intent[catalogKey(marketplaceSkillId)] ?? loaded.value?.enabled.includes(marketplaceSkillId) ?? false}
+          error={marketplaceError}
           installFailure={installFailures[view.assetId]}
           installation={marketplaceEntry?.installation}
           installing={installing.has(view.assetId)}
@@ -1264,7 +1267,8 @@ export function SkillsSettings({ client, onConfirm }: Props) {
             if (descriptor !== undefined) void toggle(catalogKey(skillId), descriptor, next);
           }}
           onUninstall={(entry, skillId) => void uninstallEntry(entry, skillId)}
-          pending={busy || bulkPending}
+          pending={busy || bulkPending
+            || (marketplaceSkillId !== undefined && pending.has(catalogKey(marketplaceSkillId)))}
           snapshotId={marketplace?.snapshotId}
           switchesAvailable={loaded.value?.switchesAvailable ?? false}
         />

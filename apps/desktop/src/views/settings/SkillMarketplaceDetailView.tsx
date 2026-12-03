@@ -32,6 +32,8 @@ interface Props {
   assetId: string;
   client: ApiClient;
   enabled: boolean;
+  /** Why the last catalog refresh failed, so a failed 刷新 on this page is not silent. */
+  error?: string;
   installFailure?: MarketplaceInstallFailure;
   /** The live install state from the catalog; the detail's own answer is from
    *  the read that opened this page and does not move after an install. */
@@ -69,6 +71,7 @@ export function SkillMarketplaceDetailView({
   assetId,
   client,
   enabled,
+  error,
   installFailure,
   installation,
   installing,
@@ -205,6 +208,17 @@ export function SkillMarketplaceDetailView({
               <div className="skill-marketplace-failure" role="alert">
                 <small className="row-note is-error">{installFailure.message}</small>
                 {remedy}
+              </div>
+            )}
+            {/* A failed refresh keeps the document that is on screen and says
+                why, with the way to ask again; the page is the only place the
+                reader would look for that answer. */}
+            {error === undefined ? null : (
+              <div className="row-note is-error" role="alert">
+                {error}
+                <button className="bulk-button" onClick={onRefreshCatalog} type="button">
+                  {TEXT.settings.skills.marketplace.retry}
+                </button>
               </div>
             )}
 

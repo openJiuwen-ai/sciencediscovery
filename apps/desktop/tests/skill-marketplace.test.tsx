@@ -434,6 +434,29 @@ test("after content changed, 刷新 re-reads the listing, and the next install n
   } finally { await act(async () => { view.unmount(); }); }
 });
 
+test("a revision conflict on an installed entry offers 刷新, not the name's owner", async () => {
+  const alpha = entry({
+    name: "alpha",
+    installation: installation({ kind: "installed", locallyModified: true, revision: 2, skillId: "alpha", updateAvailable: true }),
+  });
+  const stub = marketplacePage(new StubClient(), [installed({ name: "alpha", currentRevision: 2 })]);
+  stub.replyMarketplace(catalog([alpha]));
+  const asks: ConfirmRequest[] = [];
+  const view = await mount(<SkillsSettings client={stub.asClient()} onConfirm={(request) => asks.push(request)} />);
+  try {
+    await openMarketplace(view);
+    const ask = await pressAction(marketplaceCard(view, "alpha"), TEXT.settings.skills.marketplace.update, asks);
+    // The installed revision moved under the reader; both conflicts carry SKILL_CONFLICT.
+    stub.failMarketplace(new ApiRequestError("revision moved", 409, "SKILL_CONFLICT"));
+    await act(async () => { await ask.onAccept(); });
+    await settle();
+    const card = marketplaceCard(view, "alpha");
+    assert.equal(buttons(card, TEXT.settings.skills.marketplace.remedy.refresh).length, 1, "no 刷新 remedy");
+    assert.equal(buttons(card, TEXT.settings.skills.marketplace.remedy.installed).length, 0,
+      "a revision conflict was answered as a name conflict");
+  } finally { await act(async () => { view.unmount(); }); }
+});
+
 test("an install failure keeps its remedy under the card", async () => {
   const cases: Array<{
     error: ApiRequestError;

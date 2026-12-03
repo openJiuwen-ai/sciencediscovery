@@ -1289,7 +1289,7 @@ export const EN: Text = {
         sort: "Sort",
         sortName: "Name A–Z",
         sortCatalog: "Catalog order",
-        results: (shown: number, total: number) => `Showing ${shown} of ${total}`,
+        results: (shown: number, total: number) => `Matched ${shown} of ${total}`,
         refresh: "Refresh",
         refreshing: "Refreshing…",
         loading: "Reading the skill marketplace…",

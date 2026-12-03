@@ -46,8 +46,16 @@ export function isSkillHubDisabled(reason: unknown): boolean {
  * the reader is re-listed so the next install names the new one; a name another
  * package owns is explained on that package's page. Everything else is a
  * package the server refused, and no retry would change that.
+ *
+ * `SKILL_CONFLICT` covers two different refusals, so the entry's own state
+ * chooses the remedy: a `name-taken` entry conflicts over who owns the name,
+ * while an `installed` entry conflicts because its revision moved under the
+ * reader — and that one is resolved by reading the listing again.
  */
-export function marketplaceRemedy(reason: unknown): MarketplaceRemedy {
+export function marketplaceRemedy(
+  reason: unknown,
+  installation?: SkillMarketplaceInstallation,
+): MarketplaceRemedy {
   if (!(reason instanceof ApiRequestError)) return "none";
   if (reason.code === "SKILL_HUB_UNAVAILABLE" || reason.status === 503) return "retry";
   // The listing moved on under the reader: the remedy is to read it again.
@@ -56,8 +64,10 @@ export function marketplaceRemedy(reason: unknown): MarketplaceRemedy {
     || reason.code === "SKILL_MARKETPLACE_NOT_FOUND") return "refresh";
   // `SKILL_CONFLICT` travels without its code (the HTTP layer answers 409 for
   // every catalog conflict), so a conflict is any 409 the codes above did not
-  // claim: the name belongs to a package the reader can open instead.
-  if (reason.code === "SKILL_CONFLICT" || reason.status === 409) return "installed";
+  // claim.
+  if (reason.code === "SKILL_CONFLICT" || reason.status === 409) {
+    return installation?.kind === "installed" ? "refresh" : "installed";
+  }
   return "none";
 }
 

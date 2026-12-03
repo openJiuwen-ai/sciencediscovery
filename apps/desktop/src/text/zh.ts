@@ -1326,7 +1326,7 @@ export const ZH = {
         sort: "排序",
         sortName: "名称 A–Z",
         sortCatalog: "目录顺序",
-        results: (shown: number, total: number) => `显示 ${shown} 个 / 共 ${total} 个`,
+        results: (shown: number, total: number) => `匹配 ${shown} 个 / 共 ${total} 个`,
         refresh: "刷新",
         refreshing: "刷新中…",
         loading: "正在读取技能广场…",
