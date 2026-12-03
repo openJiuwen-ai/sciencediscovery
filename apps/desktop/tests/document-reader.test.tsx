@@ -27,6 +27,7 @@ import {
   ownsReaderShortcut,
   readReaderFont,
   readerFontStyle,
+  readerScalesText,
   writeReaderFont,
 } from "../src/app/document-reader.js";
 import { READER_FONT_STORAGE_KEY, type ReadableStorage } from "../src/state/storage.js";
@@ -137,6 +138,27 @@ describe("which surface answers the shortcut", () => {
   });
 });
 
+describe("which documents the size applies to", () => {
+  it("sets Markdown and plain text, the two documents read as prose", () => {
+    assert.equal(readerScalesText({ content: "# 报告\n", label: "report.md", path: "report.md" }), true);
+    assert.equal(readerScalesText({ content: "一段正文。", label: "notes.txt", path: "notes.txt" }), true);
+    assert.equal(readerScalesText({ content: "正文", label: "notes.txt", mediaType: "text/plain", path: "" }), true);
+  });
+
+  it("leaves the kinds that are set in their own columns alone", () => {
+    // A table's type is its columns', a listing's is the file's own: offering
+    // a size that changes nothing would be a control that does not work.
+    assert.equal(readerScalesText({ content: "a,b\n1,2\n", label: "rows.csv", path: "rows.csv" }), false);
+    assert.equal(readerScalesText({ content: "import math\n", label: "plot.py", path: "plot.py" }), false);
+    assert.equal(readerScalesText({ content: "{}", label: "bundle.json", path: "bundle.json" }), false);
+    assert.equal(readerScalesText({ content: "log line", label: "run.log", path: "run.log" }), false);
+    assert.equal(readerScalesText({ label: "paper.pdf", path: "paper.pdf" }), false);
+    assert.equal(readerScalesText({ label: "figure.png", path: "figure.png" }), false);
+    // A structure is claimed by the 3D viewer before the text kinds are asked.
+    assert.equal(readerScalesText({ content: "ATOM      1  CA  ALA A   1\n", label: "crystal.pdb", path: "crystal.pdb" }), false);
+  });
+});
+
 describe("the reading bar", () => {
   it("offers the three sizes, marks the current one, and leaves by the structure viewer's wording", () => {
     const markup = renderToStaticMarkup(
@@ -146,6 +168,7 @@ describe("the reading bar", () => {
         name="report.md"
         onExit={() => {}}
         onFont={() => {}}
+        scales
       />,
     );
 
@@ -160,6 +183,25 @@ describe("the reading bar", () => {
     assert.match(markup, /退出全屏/u);
   });
 
+  it("leaves the size group out for a document it cannot scale", () => {
+    const markup = renderToStaticMarkup(
+      <ReaderToolbar
+        exitButtonRef={createRef<HTMLButtonElement>()}
+        font={15}
+        name="plot.py"
+        onExit={() => {}}
+        onFont={() => {}}
+        scales={false}
+      />,
+    );
+
+    assert.match(markup, /class="reader-toolbar"/u);
+    // The way out is still there; only the choice that would do nothing is not.
+    assert.match(markup, /退出全屏/u);
+    assert.doesNotMatch(markup, /class="reader-fonts"/u);
+    assert.doesNotMatch(markup, /字号/u);
+  });
+
   it("speaks English when the interface does", () => {
     setLanguage("en");
     const markup = renderToStaticMarkup(
@@ -169,6 +211,7 @@ describe("the reading bar", () => {
         name="report.md"
         onExit={() => {}}
         onFont={() => {}}
+        scales
       />,
     );
     assert.match(markup, /aria-label="Text size 20 pixels"/u);

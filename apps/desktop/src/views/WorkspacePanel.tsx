@@ -18,6 +18,7 @@ import type { PanelResize } from "../app/use-panel-width.js";
 import type { PreviewSlot, TabState, WorkspaceActions } from "../app/use-workspace.js";
 import { artifactGroups, type ArtifactGroup } from "../app/artifact-groups.js";
 import { artifactHints, artifactName, artifactPath, versionsOf } from "../app/artifact-labels.js";
+import { readerScalesText } from "../app/document-reader.js";
 import { buildFileTree, filterFileTree, type FileTreeNode } from "../app/file-tree.js";
 import { DOC_MIN_WIDTH, LIST_MIN_WIDTH, LIST_NUDGE_STEP, isListClosed, listWidth } from "../app/panel-split.js";
 import { usePanelSplit } from "../app/use-panel-split.js";
@@ -554,8 +555,16 @@ export function WorkspacePanel({
   const active = tabs.tabs.find((slot) => slot.id === tabs.activeTabId && docs.includes(slot));
   // The document's full-screen reading mode. It is not the structure's
   // `expanded`: that one is a 3D canvas taking the window, this one is the
-  // document's own scroll container doing it (see `DocumentReader`).
-  const reader = useDocumentReader({ enabled: active !== undefined, surface: body });
+  // document's own scroll container doing it (see `DocumentReader`). The
+  // structure's own full screen is above everything in this column, so the
+  // reader stands back while it is open — no bar over its header, and no new
+  // layer from the shortcut — and comes back when the structure closes.
+  const readerReturn = useRef<HTMLButtonElement>(null);
+  const reader = useDocumentReader({
+    enabled: active !== undefined && !expanded,
+    returnFocus: readerReturn,
+    surface: body,
+  });
   // The list shows every Session's artifacts, grouped by the Session that made
   // them, with the open Session's group first. The versions of the artifact on
   // screen are the picker's business, and it is the newest version that has a
@@ -705,6 +714,7 @@ export function WorkspacePanel({
                       aria-selected={isActive}
                       className="doc-tab-label"
                       onClick={() => actions.selectPanelTab(slot.id)}
+                      ref={isActive ? readerReturn : undefined}
                       role="tab"
                       title={tabTitle(slot)}
                       type="button"
@@ -774,13 +784,14 @@ export function WorkspacePanel({
               ) : null}
             </div>
           </div>
-          {reader.open ? (
+          {reader.open && !expanded ? (
             <ReaderToolbar
               exitButtonRef={reader.exitButtonRef}
               font={reader.font}
               name={activeName}
               onExit={reader.exit}
               onFont={reader.setFont}
+              scales={active !== undefined && readerScalesText(active)}
             />
           ) : null}
           <div

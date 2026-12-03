@@ -386,9 +386,13 @@ test.describe("全屏阅读", () => {
     await page.keyboard.press("Control+Shift+F");
     await expect(body).toHaveClass(/is-reader/u);
 
+    // An entry made with the keyboard has no button of its own, so leaving
+    // hands focus to the document's tab rather than dropping it on the body.
+    await page.keyboard.press("Escape");
+    await expect(panel.getByRole("tab", { name: "report.md" })).toBeFocused();
+
     // With the panel folded away there is no document on screen to fill, and
     // the key must not put an overlay over a column the reader closed.
-    await page.keyboard.press("Escape");
     await panel.getByRole("button", { name: "收起面板" }).click();
     await page.keyboard.press("Control+Shift+F");
     await expect(panel.locator(".doc-body.is-reader")).toHaveCount(0);
@@ -454,9 +458,19 @@ test.describe("全屏阅读", () => {
     // A table is read by its columns, so it keeps the width the measure gives up.
     const tableBox = await body.locator(".text table").boundingBox();
     expect(tableBox!.width).toBeGreaterThan(paragraphBox!.width);
+    // One column, not three: the measure is resolved in the body's type size,
+    // so a 30px h1 starts on the paragraph's left edge instead of drifting to
+    // the page's (review 6164376140).
+    const heading = body.locator(".text h1").first();
+    const headingBox = await heading.boundingBox();
+    expect(Math.abs(headingBox!.x - paragraphBox!.x)).toBeLessThan(2);
 
     await panel.getByRole("button", { name: "字号 20 像素" }).click();
     await expect(paragraph).toHaveCSS("font-size", "20px");
+    // The size changes both, and they keep sharing the edge.
+    const scaledHeading = await heading.boundingBox();
+    const scaledParagraph = await paragraph.boundingBox();
+    expect(Math.abs(scaledHeading!.x - scaledParagraph!.x)).toBeLessThan(2);
     expect(await page.evaluate(() => localStorage.getItem("sciencediscovery-desktop:reader-font"))).toBe("20");
 
     // The column reads at the same size: it is one preference, not a mode.
@@ -582,6 +596,56 @@ test.describe("全屏阅读", () => {
 
   /**
    * E2E-META
+   * Purpose: Prove the type-size control reaches a plain-text page and is not offered where it cannot act.
+   * Steps:
+   *   1. Open a .txt report, enter full screen, and set the size to 17px.
+   *   2. Assert the prose changed size; then open a .py and a .json file and assert no size group is offered.
+   * Environment: Isolated Desktop Vite app with deterministic local API mocks.
+   * Type: mocked
+   * LLM: none; model behavior is deterministic fixture data.
+   * WebSearch: none
+   * PaperSources: none
+   * MCP: deterministic fixture responses only where the journey requires them.
+   * OtherExternal: none
+   * Credentials: none
+   * CostSideEffects: none
+   */
+  test("the size reaches a plain-text page, and a code or JSON page offers none", async ({ page }) => {
+    const panel = await openFile(page, {
+      fileContents: {
+        "notes.txt": { body: longReport(), contentType: "text/plain" },
+        "plot.py": { body: "import math\n", contentType: "text/plain" },
+        "bundle.json": { body: "{\"steps\": [1, 2]}\n", contentType: "application/json" },
+      },
+      files: ["notes.txt", "plot.py", "bundle.json"].map((path) => ({
+        modifiedAt: "2026-10-01T09:30:00.000Z",
+        path,
+        size: 120,
+      })),
+    }, "notes.txt");
+
+    // A .txt is set as a page rather than as a listing: the size must reach it.
+    const prose = panel.locator(".tab-content-source.is-prose");
+    await expect(prose).toHaveCSS("font-size", "15px");
+    await panel.getByRole("button", { name: "全屏阅读" }).click();
+    await panel.getByRole("button", { name: "字号 17 像素" }).click();
+    await expect(prose).toHaveCSS("font-size", "17px");
+    await page.keyboard.press("Escape");
+
+    // A source file and a JSON document are set in their own columns, so the
+    // control is left out rather than offered and ignored.
+    for (const name of ["plot.py", "bundle.json"]) {
+      await panel.getByRole("button", { name: new RegExp(name.replace(/\./gu, "\\."), "u") }).click();
+      await panel.getByRole("button", { name: "全屏阅读" }).click();
+      await expect(panel.locator(".reader-toolbar")).toBeVisible();
+      await expect(panel.getByRole("group", { name: "字号" })).toHaveCount(0);
+      await expect(panel.getByRole("button", { name: /字号 \d+ 像素/u })).toHaveCount(0);
+      await page.keyboard.press("Escape");
+    }
+  });
+
+  /**
+   * E2E-META
    * Purpose: Prove one Escape closes one layer when a structure's full screen is opened over the reading overlay.
    * Steps:
    *   1. Open a structure file, enter the reading mode, and open the model's own full screen over it.
@@ -603,18 +667,49 @@ test.describe("全屏阅读", () => {
       "crystal.pdb",
     );
     const body = panel.locator(".doc-body");
-    await panel.getByRole("button", { name: "全屏阅读" }).click();
-    await expect(body).toHaveClass(/is-reader/u);
-
     // Mol* is loaded on first use, so the box takes a while to draw.
     const viewer = panel.getByRole("group", { name: "crystal.pdb 的三维结构" });
     await expect(viewer).toBeVisible({ timeout: 30_000 });
+    const full = panel.locator(".molstar-shell.is-fullscreen");
+
+    // The structure view owns the window first, so the shortcut must not put a
+    // reading overlay underneath it — the first Escape would then close the
+    // layer nobody can see.
     await viewer.click({ position: { x: 4, y: 4 } });
-    await expect(panel.locator(".molstar-shell.is-fullscreen")).toBeVisible();
+    await expect(full).toBeVisible();
+    await page.keyboard.press("Control+Shift+F");
+    await expect(body).not.toHaveClass(/is-reader/u);
+    await page.keyboard.press("Escape");
+    // That Escape left the structure view, not a layer added behind it.
+    await expect(full).toHaveCount(0);
+
+    await panel.getByRole("button", { name: "全屏阅读" }).click();
+    await expect(body).toHaveClass(/is-reader/u);
+    await viewer.click({ position: { x: 4, y: 4 } });
+    await expect(full).toBeVisible();
+
+    // The reading bar is a sibling of the 380 layer and the structure's own
+    // full screen paints inside it, so a bar left standing would cover the
+    // structure header and its ✕. It is withdrawn while that view is open.
+    await expect(panel.locator(".reader-toolbar")).toHaveCount(0);
+    const head = full.locator(".molstar-head");
+    await expect(head).toBeVisible();
+    const headBox = (await head.boundingBox())!;
+    expect(headBox.y).toBeLessThan(2);
+    // What the pointer reaches at the header is the header, not a bar over it.
+    const reachesHeader = await page.evaluate(({ x, y }) => (
+      document.elementFromPoint(x, y)?.closest(".molstar-head") !== null
+    ), { x: headBox.x + Math.min(20, headBox.width / 4), y: headBox.y + headBox.height / 2 });
+    expect(reachesHeader).toBe(true);
+    // And the structure's own way out is usable, which is the control the bar
+    // used to hide.
+    await expect(full.getByRole("button", { name: "退出全屏" })).toBeVisible();
 
     await page.keyboard.press("Escape");
-    await expect(panel.locator(".molstar-shell.is-fullscreen")).toHaveCount(0);
+    await expect(full).toHaveCount(0);
     await expect(body).toHaveClass(/is-reader/u);
+    // The bar comes back with the document it belongs to.
+    await expect(panel.locator(".reader-toolbar")).toBeVisible();
 
     await page.keyboard.press("Escape");
     await expect(body).not.toHaveClass(/is-reader/u);

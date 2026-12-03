@@ -22,12 +22,14 @@
  * the same shortcut.
  */
 
+import { detectStructureFormat } from "../molecular.js";
 import {
   READER_FONT_STORAGE_KEY,
   readStoredText,
   writeStoredText,
   type ReadableStorage,
 } from "../state/storage.js";
+import { documentKind } from "./preview-kind.js";
 
 /** The three body sizes the reader can choose between, in CSS pixels. 15px is
  *  the size the panel's prose already used, so the default changes nothing;
@@ -63,6 +65,27 @@ export function writeReaderFont(storage: ReadableStorage, font: ReaderFont): voi
  *  inline value covers paragraphs, lists and headings. */
 export function readerFontStyle(font: ReaderFont): Record<string, string> {
   return { "--doc-font-size": `${font}px` };
+}
+
+/**
+ * Whether the reader's type size changes anything in this document.
+ *
+ * A Markdown report and a plain-text page are set in the reading face, so the
+ * size applies to them. A table, a PDF, a picture, a workbook or a code
+ * listing is not: a table's type is its columns' and a source line's is the
+ * file's own, so the size group is left out rather than offered and ignored
+ * (review 6164255610).
+ */
+export function readerScalesText(slot: {
+  content?: string;
+  label: string;
+  mediaType?: string;
+  path: string;
+}): boolean {
+  const name = slot.path === "" ? slot.label : slot.path;
+  if (detectStructureFormat({ content: slot.content ?? "", name }) !== undefined) return false;
+  const kind = documentKind(name, slot.mediaType);
+  return kind === "markdown" || kind === "prose";
 }
 
 /** Ctrl/Cmd+Shift+F, and nothing on its own.

@@ -543,6 +543,9 @@ test("a report's artifact chip opens the artifact itself, in a dialog over the r
   await expect(reading).toHaveClass(/is-reader/u);
   await expect(reading).toHaveAttribute("data-reader-probe", "same-node");
   await expect(dialog.getByRole("button", { name: "退出全屏" })).toBeFocused();
+  // This version is a table: its type is the table's own, so the reading bar
+  // does not offer a size it cannot apply.
+  await expect(dialog.getByRole("group", { name: "字号" })).toHaveCount(0);
   await page.keyboard.press("Escape");
   await expect(reading).not.toHaveClass(/is-reader/u);
   await expect(dialog).toBeVisible();
@@ -728,6 +731,25 @@ test("a 上游文件 link opens the dependency beside the dialog, not in place o
   const panelBox = (await panel.boundingBox())!;
   const dialogBox = (await dialog.boundingBox())!;
   expect(dialogBox.x + dialogBox.width).toBeLessThanOrEqual(panelBox.x + 1);
+
+  // Reading full screen is the whole window, not the dialog's share of it:
+  // the split scrim is the overlay's containing block, so the reading surface
+  // has to take the panel's edge back while it is open.
+  const viewport = page.viewportSize()!;
+  await dialog.getByRole("button", { name: "全屏阅读" }).click();
+  const reading = dialog.locator(".doc-body");
+  await expect(reading).toHaveClass(/is-reader/u);
+  const readingBox = (await reading.boundingBox())!;
+  expect(Math.round(readingBox.x)).toBe(0);
+  expect(Math.round(readingBox.width)).toBe(viewport.width);
+  const barBox = (await dialog.locator(".reader-toolbar").boundingBox())!;
+  expect(Math.round(barBox.x)).toBe(0);
+  expect(Math.round(barBox.width)).toBe(viewport.width);
+  // Leaving gives the split back, so the dialog stops at the panel again.
+  await page.keyboard.press("Escape");
+  await expect(reading).not.toHaveClass(/is-reader/u);
+  const restored = (await dialog.boundingBox())!;
+  expect(restored.x + restored.width).toBeLessThanOrEqual(panelBox.x + 1);
 
   // The version the link named is the one that was read, not the newest.
   expect(lastCall(mock, `/api/sessions/${SESSION}/artifact-versions/trend-version-1/content`)).toBeDefined();

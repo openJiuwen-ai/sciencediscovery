@@ -62,10 +62,13 @@ export interface DocumentReader {
  *  still loading, or the panel's placeholder have nothing to read full screen. */
 export interface DocumentReaderOptions {
   enabled: boolean;
+  /** The control the keyboard path hands focus back to when it leaves: an
+   *  entry opened with a key has no button of its own to return to. */
+  returnFocus?: RefObject<HTMLElement | null>;
   surface: RefObject<HTMLElement | null>;
 }
 
-export function useDocumentReader({ enabled, surface }: DocumentReaderOptions): DocumentReader {
+export function useDocumentReader({ enabled, returnFocus, surface }: DocumentReaderOptions): DocumentReader {
   const [open, setOpen] = useState(false);
   const [font, setFontState] = useState<ReaderFont>(() => (
     typeof localStorage === "undefined" ? DEFAULT_READER_FONT : readReaderFont(localStorage)
@@ -134,14 +137,16 @@ export function useDocumentReader({ enabled, surface }: DocumentReaderOptions): 
   }, [open]);
 
   // Focus follows the mode: the way out while the document fills the window,
-  // and the control that opened it once the column is back.
+  // and the control that opened it once the column is back. A mode opened with
+  // the keyboard has no button of its own, so it returns to the surface's own
+  // control — otherwise the focus would be left on the body.
   const wasOpen = useRef(false);
   useEffect(() => {
     if (wasOpen.current === open) return;
     wasOpen.current = open;
     if (open) exitButtonRef.current?.focus({ preventScroll: true });
-    else trigger.current?.focus({ preventScroll: true });
-  }, [open]);
+    else (trigger.current ?? returnFocus?.current)?.focus({ preventScroll: true });
+  }, [open, returnFocus]);
 
   return {
     enter,
@@ -179,6 +184,7 @@ export function ReaderToolbar({
   name,
   onExit,
   onFont,
+  scales,
 }: {
   exitButtonRef: RefObject<HTMLButtonElement | null>;
   font: ReaderFont;
@@ -186,25 +192,31 @@ export function ReaderToolbar({
   name: string;
   onExit: () => void;
   onFont: (font: ReaderFont) => void;
+  /** Whether this document's type follows the size at all. A code listing or a
+   *  table is set in its own columns, so the group is left out instead of
+   *  offering a choice that changes nothing (review 6164255610). */
+  scales: boolean;
 }) {
   return (
     <div aria-label={TEXT.workspace.readerToolbar} className="reader-toolbar" role="toolbar">
       <span className="reader-toolbar-title" title={name}>{name}</span>
-      <div aria-label={TEXT.workspace.readerFont} className="reader-fonts" role="group">
-        {READER_FONT_SIZES.map((size) => (
-          <button
-            aria-label={TEXT.workspace.readerFontSize(size)}
-            aria-pressed={size === font}
-            className={`reader-font${size === font ? " is-active" : ""}`}
-            key={size}
-            onClick={() => onFont(size)}
-            title={TEXT.workspace.readerFontSize(size)}
-            type="button"
-          >
-            <span aria-hidden="true" style={{ fontSize: `${size}px` }}>A</span>
-          </button>
-        ))}
-      </div>
+      {scales ? (
+        <div aria-label={TEXT.workspace.readerFont} className="reader-fonts" role="group">
+          {READER_FONT_SIZES.map((size) => (
+            <button
+              aria-label={TEXT.workspace.readerFontSize(size)}
+              aria-pressed={size === font}
+              className={`reader-font${size === font ? " is-active" : ""}`}
+              key={size}
+              onClick={() => onFont(size)}
+              title={TEXT.workspace.readerFontSize(size)}
+              type="button"
+            >
+              <span aria-hidden="true" style={{ fontSize: `${size}px` }}>A</span>
+            </button>
+          ))}
+        </div>
+      ) : null}
       {/* The wording is the structure viewer's own: one phrase for leaving a
           full-screen document, wherever it was opened from. */}
       <button

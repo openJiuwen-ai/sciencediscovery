@@ -51,6 +51,7 @@ import type {
 import { artifactName } from "../app/artifact-labels.js";
 import { readCachedDocument } from "../app/document-cache.js";
 import { documentPayload } from "../app/document-payload.js";
+import { readerScalesText } from "../app/document-reader.js";
 import type { PreviewSlot } from "../app/preview-tabs.js";
 import { formatStamp, TEXT } from "../text.js";
 import { useTopmostEscape } from "./use-dialog-escape.js";
@@ -177,8 +178,15 @@ export function ArtifactDialog({
   const bodyRef = useRef<HTMLDivElement>(null);
   // The preview's own full-screen mode, beside the structure viewer's
   // `expanded`: that one is a 3D canvas over the dialog, this one is the
-  // document's scroll container taking the window instead.
-  const reader = useDocumentReader({ enabled: mode === "preview" && preview.status === "ready", surface: bodyRef });
+  // document's scroll container taking the window instead. While the structure
+  // view is expanded it owns the window, so the reader stands back (no bar
+  // over its header, no new layer from the shortcut) and returns afterwards.
+  const readerReturn = useRef<HTMLButtonElement>(null);
+  const reader = useDocumentReader({
+    enabled: mode === "preview" && preview.status === "ready" && !expanded,
+    returnFocus: readerReturn,
+    surface: bodyRef,
+  });
   useEffect(() => {
     if (bodyRef.current !== null) bodyRef.current.scrollTop = 0;
   }, [mode, versionId]);
@@ -499,6 +507,7 @@ export function ArtifactDialog({
                 className="artifact-dialog-download artifact-dialog-reader"
                 disabled={preview.status !== "ready"}
                 onClick={(event) => reader.enter(event.currentTarget)}
+                ref={readerReturn}
                 title={TEXT.workspace.readerEnter}
                 type="button"
               >
@@ -546,13 +555,14 @@ export function ArtifactDialog({
           </button>
         </nav>
 
-        {reader.open ? (
+        {reader.open && !expanded ? (
           <ReaderToolbar
             exitButtonRef={reader.exitButtonRef}
             font={reader.font}
             name={title}
             onExit={reader.exit}
             onFont={reader.setFont}
+            scales={preview.status === "ready" && readerScalesText(preview.slot)}
           />
         ) : null}
         <div

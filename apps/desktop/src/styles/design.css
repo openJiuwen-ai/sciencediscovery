@@ -3376,7 +3376,21 @@ body.is-resizing {
    size picked full screen is not a second, different page. 15px is the size
    this page always used, so the default changes nothing. Headings scale with
    it rather than being fixed steps that stop making sense at 20px. */
+/* The measure is one column for the whole document, resolved once in the body's
+   own type size. A block that scales its own font — h1 is twice the body —
+   would otherwise resolve 70ch against that larger size and start further
+   left, which is three left edges in one page rather than a reading measure
+   (review 6164376140). Registering the value as a length makes the computed
+   length the one every block inherits; tables and code never read it, so they
+   keep the document's full width. */
+@property --doc-measure {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
+}
+
 .doc-body .text {
+  --doc-measure: 70ch;
   font-size: var(--doc-font-size, 15px);
   line-height: 1.7;
 }
@@ -3414,7 +3428,7 @@ body.is-resizing {
    than that is read by turning the head. Tables and code keep the document's
    whole width — their columns and their lines are as wide as they are. */
 .doc-body .text :is(p, li, h1, h2, h3, h4, h5, h6, blockquote, ul, ol) {
-  max-width: 70ch;
+  max-width: var(--doc-measure);
   margin-right: auto;
   margin-left: auto;
 }
@@ -3423,7 +3437,14 @@ body.is-resizing {
    The document's own scroll container is the overlay. The element the reader
    is already in takes the window, so nothing is re-mounted and the offset it
    was read at is the offset it keeps: a wrapper around the content would take
-   it out of flow and let the browser clamp `scrollTop` to 0 (review F4). */
+   it out of flow and let the browser clamp `scrollTop` to 0 (review F4).
+
+   The layering, so a later overlay does not have to guess: the structure
+   viewer's full screen (`.molstar-shell.is-fullscreen`) is a descendant of
+   this 380 layer and paints at 400 **inside it**; the bar below is its
+   sibling at 390 and would therefore cover it, which is why the bar is not
+   rendered while that view is expanded (see `DocumentReader`); the host panel
+   is at 379. Evolve's own full screen uses 390/389. */
 .doc-body.is-reader {
   position: fixed;
   inset: 0;
@@ -3563,7 +3584,10 @@ body.is-resizing {
   background: transparent;
   color: #333;
   font-family: var(--font-sans);
-  font-size: 14px;
+  /* Plain text is read in the reading face, so the reader's size applies to
+     it as it does to Markdown; before this it was fixed at 14px and the size
+     group changed nothing (review 6164255610). */
+  font-size: var(--doc-font-size, 15px);
   line-height: 1.9;
 }
 
