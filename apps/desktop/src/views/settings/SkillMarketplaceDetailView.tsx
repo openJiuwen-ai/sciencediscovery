@@ -122,7 +122,7 @@ export function SkillMarketplaceDetailView({
             <button
               className="secondary-button skill-marketplace-remedy"
               onClick={() => {
-                if (installFailure.remedy === "retry") onInstall(entry, snapshotId ?? "");
+                if (installFailure.remedy === "retry") onInstall({ ...entry, installation: liveInstallation }, snapshotId ?? "");
                 else if (installFailure.remedy === "refresh") onRefreshCatalog();
                 else if (installFailure.remedy === "installed") onOpenInstalled(
                   installFailure.skillId ?? entry.name,
@@ -151,13 +151,13 @@ export function SkillMarketplaceDetailView({
                     {TEXT.settings.skills.marketplace.installing}
                   </button>
                 ) : liveInstallation.kind === "not-installed" ? (
-                  <button className="primary-button skill-marketplace-action" onClick={() => onInstall(entry, snapshotId ?? "")} type="button">
+                  <button className="primary-button skill-marketplace-action" onClick={() => onInstall({ ...entry, installation: liveInstallation }, snapshotId ?? "")} type="button">
                     {TEXT.settings.skills.marketplace.install}
                   </button>
                 ) : liveInstallation.kind === "installed" ? (
                   <>
                     {liveInstallation.updateAvailable ? (
-                      <button className="primary-button skill-marketplace-action" onClick={() => onInstall(entry, snapshotId ?? "")} type="button">
+                      <button className="primary-button skill-marketplace-action" onClick={() => onInstall({ ...entry, installation: liveInstallation }, snapshotId ?? "")} type="button">
                         {TEXT.settings.skills.marketplace.update}
                       </button>
                     ) : null}

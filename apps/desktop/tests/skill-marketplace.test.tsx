@@ -457,6 +457,51 @@ test("a revision conflict on an installed entry offers 刷新, not the name's ow
   } finally { await act(async () => { view.unmount(); }); }
 });
 
+test("a revision conflict recovered on the detail uses the refreshed installation", async () => {
+  const SECOND = "d".repeat(64);
+  const clean = entry({
+    name: "alpha",
+    installation: installation({ kind: "installed", locallyModified: false, revision: 2, skillId: "alpha", updateAvailable: true }),
+  });
+  const edited = entry({
+    name: "alpha",
+    installation: installation({ kind: "installed", locallyModified: true, revision: 3, skillId: "alpha", updateAvailable: true }),
+  });
+  const stub = marketplacePage(new StubClient(), [installed({ name: "alpha", currentRevision: 2 })]);
+  stub.replyMarketplace(catalog([clean])).replyMarketplace(entryDetail(clean));
+  const asks: ConfirmRequest[] = [];
+  const view = await mount(<SkillsSettings client={stub.asClient()} onConfirm={(request) => asks.push(request)} />);
+  try {
+    await openMarketplace(view);
+    await act(async () => {
+      marketplaceCard(view, "alpha").findAllByProps({ className: "settings-card-main" })[0]!.props.onClick();
+    });
+    await settle();
+
+    // The first update believes the entry clean; the server says the revision moved.
+    const first = await pressAction(view, TEXT.settings.skills.marketplace.update, asks);
+    assert.equal(first.body, TEXT.settings.skills.marketplace.confirmUpdateBody);
+    stub.failMarketplace(new ApiRequestError("revision moved", 409, "SKILL_CONFLICT"));
+    await act(async () => { await first.onAccept(); });
+    await settle();
+
+    // 刷新 brings the edited installation; the next confirmation must read it,
+    // not the entry the page opened with.
+    stub.replyMarketplace(catalog([edited], { snapshotId: SECOND })).replyMarketplace(entryDetail(edited));
+    await act(async () => { button(view, TEXT.settings.skills.marketplace.remedy.refresh).props.onClick(); });
+    await settle(8);
+    const second = await pressAction(view, TEXT.settings.skills.marketplace.update, asks);
+    assert.match(second.body, new RegExp(TEXT.settings.skills.marketplace.locallyModified),
+      "the refreshed local changes are not named in the confirmation");
+    stub.replyMarketplace({ skill: skillDetail("alpha"), status: "updated" });
+    await act(async () => { await second.onAccept(); });
+    await settle(8);
+    const body = JSON.parse(String(stub.calls.filter((call) => call.path === "/api/skill-marketplace/install").at(-1)!.init.body));
+    assert.equal(body.expectedRevision, 3, "the install did not name the refreshed revision");
+    assert.equal(body.snapshotId, SECOND);
+  } finally { await act(async () => { view.unmount(); }); }
+});
+
 test("an install failure keeps its remedy under the card", async () => {
   const cases: Array<{
     error: ApiRequestError;
@@ -550,6 +595,7 @@ test("the marketplace draws loading, stale and failed reads", async () => {
         onOpenDetail={() => {}}
         onOpenInstalled={() => {}}
         onRefresh={() => {}}
+        onUninstall={() => {}}
         refreshing={false}
       />,
     );
