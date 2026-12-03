@@ -2144,6 +2144,47 @@
       ]
     },
     {
+      "source": "apps/desktop/src/api/trajectory.ts",
+      "risk": "P2",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/trajectory-export.test.ts",
+          "layer": "ut",
+          "complexity": "C1"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/app/export-name.ts",
+      "risk": "P2",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/trajectory-export.test.ts",
+          "layer": "ut",
+          "complexity": "C1"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/app/trajectory-export.ts",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/trajectory-export.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "apps/desktop/e2e/trajectory-export.spec.ts",
+          "layer": "ui-st",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
       "source": "apps/desktop/src/views/SessionBar.tsx",
       "risk": "P1",
       "owner": "desktop",

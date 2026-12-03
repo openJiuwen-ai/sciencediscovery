@@ -36,7 +36,35 @@ export interface MenuItem {
    *  because it explains why the whole menu is inert, while this is a
    *  consequence worth one look, not a permanent line in the menu. */
   hint?: string;
-  onSelect: () => void;
+  /** Absent on an entry that only opens a submenu. */
+  onSelect?: () => void;
+  /** Entries of the panel this entry opens. One level deep: a submenu entry
+   *  itself does not open another. The trigger is hovered or focused rather
+   *  than clicked, so the panel is reachable without a second press. */
+  submenu?: readonly MenuItem[];
+}
+
+/** Where a submenu's panel goes, measured against the row that opened it.
+ *  `shiftY` is negative when the panel would leave the window's bottom edge,
+ *  and never lifts it above the top margin. */
+export interface SubmenuPlacement {
+  leftward: boolean;
+  shiftY: number;
+}
+
+export function submenuPlacement(
+  row: { left: number; right: number; top: number; bottom: number },
+  panel: { width: number; height: number },
+  viewport: { width: number; height: number },
+  margin = 8,
+  gap = 5,
+): SubmenuPlacement {
+  const top = row.top - gap;
+  const lowest = viewport.height - margin - (top + panel.height);
+  return {
+    leftward: row.right + panel.width + margin > viewport.width,
+    shiftY: Math.min(0, Math.max(margin - top, lowest)),
+  };
 }
 
 /**
@@ -65,6 +93,9 @@ export interface MenuState {
  * menu would unmount on the way down and every entry would be dead — delete
  * included. So the test is containment, exactly as `apps/web`'s menus do it.
  *
+ * A submenu panel is a descendant of the menu, so a press inside it is kept
+ * alive by the same rule.
+ *
  * Only pointer and scroll targets reach this, and both are Nodes, so the cast
  * inside `contains` is the real shape of the argument.
  */
@@ -81,6 +112,13 @@ export function leavesMenu(
   if (menu === null) return true;
   return !menu.contains(target as Node);
 }
+
+/** How long the pointer rests on a row before its submenu opens. Resting is
+ *  the intent; passing over the row on the way to another entry is not. */
+const SUBMENU_OPEN_DELAY_MS = 120;
+/** And how long after leaving a row its panel stays up, so the pointer can
+ *  cross the seam into the panel without the panel vanishing underneath it. */
+const SUBMENU_CLOSE_DELAY_MS = 180;
 
 /**
  * The one menu behind every ⋯ in the app.
@@ -102,13 +140,32 @@ export function RowMenu({ menu, onClose }: { menu?: MenuState; onClose: () => vo
     above: false,
     leftward: false,
   });
+  /** Which entry's submenu is open, by position in `menu.items`. */
+  const [submenu, setSubmenu] = useState<number | undefined>(undefined);
+  const [submenuPlace, setSubmenuPlace] = useState<SubmenuPlacement>({ leftward: false, shiftY: 0 });
+  const submenuRef = useRef<HTMLDivElement>(null);
+  /** The trigger rows, so a panel that closes can hand focus back to the row
+   *  that opened it. */
+  const triggers = useRef(new Map<number, HTMLButtonElement | null>());
+  const hoverTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  const clearHover = () => {
+    if (hoverTimer.current !== undefined) {
+      clearTimeout(hoverTimer.current);
+      hoverTimer.current = undefined;
+    }
+  };
+
+  useEffect(() => clearHover, []);
 
   // A closed menu leaves no mouseleave behind — pressing an item unmounts it —
-  // so the index would survive into the next menu and draw that session's hint
+  // so the state would survive into the next menu and draw that session's hint
   // before the pointer ever arrived.
   useEffect(() => {
     setHinted(undefined);
     setHintPlacement({ above: false, leftward: false });
+    setSubmenu(undefined);
+    setSubmenuPlace({ leftward: false, shiftY: 0 });
   }, [menu]);
 
   useEffect(() => {
@@ -169,51 +226,145 @@ export function RowMenu({ menu, onClose }: { menu?: MenuState; onClose: () => vo
     });
   }, [hinted]);
 
+  // A submenu panel is measured once, when it opens: its size decides whether
+  // it fits to the right of the row and how far up it has to move.
+  useLayoutEffect(() => {
+    const node = submenuRef.current;
+    if (submenu === undefined || !node) return;
+    const row = triggers.current.get(submenu)?.getBoundingClientRect();
+    if (!row) return;
+    const box = node.getBoundingClientRect();
+    setSubmenuPlace(submenuPlacement(row, box, { width: window.innerWidth, height: window.innerHeight }));
+  }, [submenu]);
+
   if (!menu) return null;
+
+  const focusFirstChild = () => {
+    requestAnimationFrame(() => {
+      submenuRef.current?.querySelector<HTMLButtonElement>("button:not([disabled])")?.focus();
+    });
+  };
+
+  const renderEntry = (item: MenuItem, index: number, inPanel = false): ReactNode => {
+    const open = !inPanel && submenu === index && item.submenu !== undefined;
+    const button = (
+      <button
+        aria-current={item.checked ? "true" : undefined}
+        aria-describedby={!inPanel && hinted === index && item.hint !== undefined ? `${hintIdBase}-${index}` : undefined}
+        aria-disabled={item.disabled ? "true" : undefined}
+        aria-expanded={item.submenu === undefined ? undefined : open}
+        aria-haspopup={item.submenu === undefined ? undefined : "menu"}
+        className="ctx-item"
+        disabled={item.disabled}
+        onBlur={() => {
+          if (!item.submenu) setHinted(undefined);
+        }}
+        onClick={() => {
+          if (item.submenu !== undefined) {
+            setSubmenu(open ? undefined : index);
+            return;
+          }
+          onClose();
+          item.onSelect?.();
+        }}
+        onFocus={() => {
+          if (item.submenu !== undefined) setSubmenu(index);
+          else setHinted(item.hint === undefined ? undefined : index);
+        }}
+        onKeyDown={(event) => {
+          if (item.submenu === undefined) return;
+          if (event.key !== "ArrowRight" && event.key !== "Enter" && event.key !== " ") return;
+          event.preventDefault();
+          setSubmenu(index);
+          focusFirstChild();
+        }}
+        onMouseEnter={() => setHinted(item.hint === undefined ? undefined : index)}
+        onMouseLeave={() => setHinted(undefined)}
+        ref={item.submenu === undefined ? undefined : (node) => {
+          triggers.current.set(index, node);
+        }}
+        role="menuitem"
+        type="button"
+      >
+        {item.icon ? <span aria-hidden="true" className="ctx-item-icon">{item.icon}</span> : null}
+        <span className="ctx-item-label">{item.label}</span>
+        {item.checked ? <span aria-hidden="true" className="ctx-item-check">✓</span> : null}
+        {item.submenu !== undefined ? <span aria-hidden="true" className="ctx-item-chev">›</span> : null}
+      </button>
+    );
+    // The hint rides with the entry it explains. It is drawn over the page, not
+    // in the menu's flow, so showing it cannot move the entries below it.
+    const hint = !inPanel && hinted === index && item.hint !== undefined ? (
+      <div
+        className={`ctx-hint${hintPlacement.above ? " is-above" : ""}${hintPlacement.leftward ? " is-leftward" : ""}`}
+        id={`${hintIdBase}-${index}`}
+        ref={hintRef}
+        role="tooltip"
+      >
+        {item.hint}
+      </div>
+    ) : null;
+    if (item.submenu === undefined) {
+      return <Fragment key={index}>{button}{hint}</Fragment>;
+    }
+    return (
+      <div
+        className="ctx-sub"
+        key={index}
+        onMouseEnter={() => {
+          clearHover();
+          hoverTimer.current = setTimeout(() => setSubmenu(index), SUBMENU_OPEN_DELAY_MS);
+        }}
+        onMouseLeave={() => {
+          clearHover();
+          hoverTimer.current = setTimeout(() => {
+            setSubmenu((current) => current === index ? undefined : current);
+          }, SUBMENU_CLOSE_DELAY_MS);
+        }}
+      >
+        {button}
+        {open ? (
+          <div
+            aria-label={item.label}
+            className={`ctx-menu ctx-submenu${submenuPlace.leftward ? " is-leftward" : ""}`}
+            onKeyDown={(event) => {
+              if (event.key === "Escape" || event.key === "ArrowLeft") {
+                // Closing the panel is not closing the menu: the document-level
+                // listener must not see this Escape and take the parent too.
+                event.preventDefault();
+                event.stopPropagation();
+                setSubmenu(undefined);
+                triggers.current.get(index)?.focus();
+                return;
+              }
+              if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+              event.preventDefault();
+              const items = [...(submenuRef.current?.querySelectorAll<HTMLButtonElement>("button:not([disabled])") ?? [])];
+              if (items.length === 0) return;
+              const at = items.indexOf(document.activeElement as HTMLButtonElement);
+              const step = event.key === "ArrowDown" ? 1 : -1;
+              items[(at + step + items.length) % items.length]?.focus();
+            }}
+            onMouseEnter={clearHover}
+            ref={submenuRef}
+            role="menu"
+            style={submenuPlace.shiftY === 0 ? undefined : { transform: `translateY(${submenuPlace.shiftY}px)` }}
+          >
+            {(item.submenu ?? []).map((child, childIndex) => (
+              <Fragment key={childIndex}>
+                {child.separatorBefore ? <div className="ctx-divider" /> : null}
+                {renderEntry(child, childIndex, true)}
+              </Fragment>
+            ))}
+          </div>
+        ) : null}
+      </div>
+    );
+  };
+
   const list = (
     <div className="ctx-menu" ref={ref} role="menu" style={{ left: menu.x, top: menu.y }}>
-      {menu.items.map((item, index) => (
-        // By position: two Projects may share a name, and the label was the
-        // key before this menu listed anything the user names.
-        <Fragment key={index}>
-          {item.separatorBefore ? <div className="ctx-divider" /> : null}
-          <button
-            aria-current={item.checked ? "true" : undefined}
-            aria-describedby={hinted === index && item.hint !== undefined ? `${hintIdBase}-${index}` : undefined}
-            aria-disabled={item.disabled ? "true" : undefined}
-            className="ctx-item"
-            disabled={item.disabled}
-            onBlur={() => setHinted(undefined)}
-            onClick={() => {
-              onClose();
-              item.onSelect();
-            }}
-            onFocus={() => setHinted(item.hint === undefined ? undefined : index)}
-            onMouseEnter={() => setHinted(item.hint === undefined ? undefined : index)}
-            onMouseLeave={() => setHinted(undefined)}
-            role="menuitem"
-            type="button"
-          >
-            {item.icon ? <span aria-hidden="true" className="ctx-item-icon">{item.icon}</span> : null}
-            <span className="ctx-item-label">{item.label}</span>
-            {item.checked ? <span aria-hidden="true" className="ctx-item-check">✓</span> : null}
-          </button>
-          {/* Over the page, not in the menu's flow: showing it must not resize a
-              box that has already been clamped, nor move the entries below it.
-              `aria-describedby` on the button is what makes it readable, since a
-              tooltip role on its own announces nothing. */}
-          {hinted === index && item.hint !== undefined ? (
-            <div
-              className={`ctx-hint${hintPlacement.above ? " is-above" : ""}${hintPlacement.leftward ? " is-leftward" : ""}`}
-              id={`${hintIdBase}-${index}`}
-              ref={hintRef}
-              role="tooltip"
-            >
-              {item.hint}
-            </div>
-          ) : null}
-        </Fragment>
-      ))}
+      {menu.items.map((item, index) => renderEntry(item, index))}
       {menu.note ? <div className="ctx-note">{menu.note}</div> : null}
     </div>
   );

@@ -381,6 +381,18 @@ export const EN: Text = {
     restore: "Restore",
     confirm: "Confirm",
     cancel: "Cancel",
+    export: "Export",
+  },
+
+  trajectory: {
+    export: "Export trajectory…",
+    saveTitle: "Export trajectory (includes the full conversation and tool results; keep it safe)",
+    saveButton: "Save",
+    filterName: "Trajectory file (NDJSON)",
+    untitled: "Session",
+    fileSuffix: "trajectory",
+    exported: (name: string) => `Trajectory exported: ${name}`,
+    failed: "Could not export the trajectory",
   },
 
   composer: {

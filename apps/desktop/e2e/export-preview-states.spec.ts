@@ -62,6 +62,8 @@ const files = [
 
 async function openExportDialog(page: Page, locale: "zh" | "en") {
   await revealAndClick(page, page.getByRole("button", { name: locale === "en" ? "Session menu" : "会话菜单", exact: true }));
+  // 导出 is a panel that opens on hover; the conversation export lives in it.
+  await page.getByRole("menuitem", { name: locale === "en" ? "Export" : "导出", exact: true }).hover();
   await page.getByRole("menuitem", { name: locale === "en" ? "Export conversation" : "导出会话" }).click();
   const dialog = page.getByRole("dialog", { name: locale === "en" ? "Export conversation" : "导出会话" });
   await expect(dialog).toBeVisible();

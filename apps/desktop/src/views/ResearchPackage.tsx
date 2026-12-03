@@ -7,6 +7,7 @@ import { ApiRequestError, isAbortError, type ApiClient } from "../api/client.js"
 import type { Project, SessionDetail } from "../api/types.js";
 import { cancelExport, importPackage, inspectPackage, openExportStream, packagePreview, readCopy, readExport, ResearchPackageDownloadStartTimeoutError, startCopy, startExport, type CopyOperation, type ExportOperation, type PackageInspection, type PackagePreview } from "../api/research-package.js";
 import { canStreamExport, exportHistoryBridge, exportShellBridge, writeExportStream, type ExportHistoryRow } from "../app/export-bridge.js";
+import { exportTimestamp, scrubExportName } from "../app/export-name.js";
 import { ExportHistoryList } from "./ExportHistoryList.js";
 import { getSession } from "../api/sessions.js";
 import { formatBytes } from "../app/format-bytes.js";
@@ -32,17 +33,13 @@ export interface PackageRequest {
 /** Default "save as" name — the session title plus a local timestamp — so the
  *  native dialog opens with a sensible, editable filename. */
 export function suggestedExportName(detail: SessionDetail): string {
-  const scrub = (value: string) => value.trim().replace(/[\\/:*?"<>|]/g, "_").replace(/\s+/g, " ").slice(0, 120);
-  const title = scrub(detail.title ?? "");
+  const title = scrubExportName(detail.title ?? "");
   // An unused session carries the sentinel "Untitled session" (#1398 review F2),
   // so the fallback has to cover it as well as a blank title. The label goes
   // through the same scrub as a real title: a translation with a colon or a
   // slash must not compose a filename the save dialog rejects.
-  const name = untitled(title) ? scrub(TEXT.researchPackage.untitledSession) : title;
-  const d = new Date();
-  const pad = (n: number) => String(n).padStart(2, "0");
-  const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}`;
-  return `${name}_${stamp}.sdresearch`;
+  const name = untitled(title) ? scrubExportName(TEXT.researchPackage.untitledSession) : title;
+  return `${name}_${exportTimestamp()}.sdresearch`;
 }
 
 interface ExportRecord {

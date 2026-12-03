@@ -15,7 +15,7 @@
 import assert from "node:assert/strict";
 
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-import { leavesMenu } from "../src/views/RowMenu.js";
+import { leavesMenu, submenuPlacement } from "../src/views/RowMenu.js";
 
 const { describe, it } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 
@@ -57,5 +57,39 @@ describe("a pointerdown and the row menu", () => {
 
   it("ends the menu when the event carries no target", () => {
     assert.equal(leavesMenu(null, menuHolding({})), true);
+  });
+});
+
+describe("where a submenu's panel opens", () => {
+  const row = { bottom: 120, left: 100, right: 200, top: 100 };
+
+  it("opens to the right when the panel fits there", () => {
+    assert.deepEqual(
+      submenuPlacement(row, { height: 200, width: 150 }, { height: 600, width: 800 }),
+      { leftward: false, shiftY: 0 },
+    );
+  });
+
+  it("flips to the left when the panel would leave the window", () => {
+    // The parent menu has already flipped at this point; the panel has to.
+    assert.equal(
+      submenuPlacement({ ...row, left: 620, right: 700 }, { height: 120, width: 150 }, { height: 600, width: 800 }).leftward,
+      true,
+    );
+  });
+
+  it("moves up by exactly the amount it would overflow the bottom", () => {
+    // Natural top is 495; a 200px panel ends at 695; the window allows 592.
+    assert.equal(
+      submenuPlacement({ ...row, bottom: 520, top: 500 }, { height: 200, width: 150 }, { height: 600, width: 800 }).shiftY,
+      -103,
+    );
+  });
+
+  it("never lifts the panel above the top margin", () => {
+    assert.equal(
+      submenuPlacement(row, { height: 700, width: 150 }, { height: 600, width: 800 }).shiftY,
+      -87,
+    );
   });
 });

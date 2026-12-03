@@ -383,6 +383,18 @@ export const ZH = {
     restore: "恢复",
     confirm: "确认",
     cancel: "取消",
+    export: "导出",
+  },
+
+  trajectory: {
+    export: "导出轨迹…",
+    saveTitle: "导出轨迹（包含完整对话和工具结果，请妥善保管）",
+    saveButton: "保存",
+    filterName: "轨迹文件（NDJSON）",
+    untitled: "会话",
+    fileSuffix: "轨迹",
+    exported: (name: string) => `已导出轨迹：${name}`,
+    failed: "导出轨迹失败",
   },
 
   composer: {
