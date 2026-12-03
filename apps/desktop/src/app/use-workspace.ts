@@ -3356,6 +3356,12 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       runReview,
       retryAttachment,
       retryBoot,
+      // The search handlers read their own state; without these the object
+      // the view holds keeps the closure from the render that built it, and
+      // 加载更多 returns at its first guard (F1 on #1729).
+      search,
+      searchMore,
+      searchMoreBusy,
       selectArtifactVersion,
       selectModel,
       selectPanelTab,
