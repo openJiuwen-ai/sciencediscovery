@@ -501,36 +501,37 @@ async function waitForRemoval(path: string, timeoutMs = 10_000): Promise<void> {
  * every WANTED source is ready (only the fixture's transport can serve them —
  * the built-in registry lists many more sources that stay unavailable here);
  * `sampleSession` waits for the sample Project to appear, and
- * `sampleSessionTitle` deepens it to the sample Session appearing (the seed
- * writes the Project first and the Session later, so "Project listed" alone
- * is shallower than what the session-asserting tests observe). Both only
+ * `sampleSessionTitle` (+ `sampleRoot`) deepens it to the seed's completion
+ * marker: seedSampleSession writes project → session → artifact blobs →
+ * dozens of files → subagents → the .sample-session-seeded marker LAST (its
+ * all-or-nothing completion signal), so any observable the test asserts on
+ * below the project row — runs, workspace files, artifact outputs — can
+ * still be in flight at every earlier milestone. The marker file is the one
+ * gate that covers them all. Both only
  * apply to the tests that need them, keeping the rest of the suite on the
  * pre-W37-② "listening is enough" contract.
  */
-async function awaitBootTestBoot(origin: string, options: { connectors?: readonly string[]; sampleSession?: boolean; sampleSessionTitle?: string } = {}): Promise<void> {
+async function awaitBootTestBoot(origin: string, options: { connectors?: readonly string[]; sampleSession?: boolean; sampleSessionTitle?: string; sampleRoot?: string } = {}): Promise<void> {
   const deadline = Date.now() + 30_000;
   for (;;) {
     try {
       const health = await fetch(`${origin}/api/health`, { signal: AbortSignal.timeout(2_000) });
       if (health.status === 200) {
         if (options.sampleSession) {
-          const projects = await jsonRequest<Project[]>(`${origin}/api/projects`, { headers: authorization, signal: AbortSignal.timeout(2_000) });
-          const sample = projects.body.find((project) => project.name === "示例项目");
-          if (!sample) {
-            // seed has not started writing yet; keep polling
-          } else if (options.sampleSessionTitle) {
-            // seedSampleSession writes project → session → dozens of run-events
-            // files → session-runs row → marker, so a test that reads the
-            // session (or its runs/files/artifacts) must wait for the seeded
-            // RUN, not just the session row: the session exists before the
-            // transcript that makes it worth opening does.
-            const sessions = await jsonRequest<Session[]>(`${origin}/api/projects/${sample.id}/sessions`, { headers: authorization, signal: AbortSignal.timeout(2_000) });
-            const seeded = sessions.body.find((session) => session.title === options.sampleSessionTitle);
-            if (!seeded) continue;
-            const runs = await jsonRequest<unknown[]>(`${origin}/api/sessions/${seeded.id}/runs`, { headers: authorization, signal: AbortSignal.timeout(2_000) });
-            if (runs.body.length > 0) return;
+          if (options.sampleSessionTitle && options.sampleRoot) {
+            // The seed's write order is project → session → artifact blobs →
+            // dozens of files → subagents → marker LAST (its all-or-nothing
+            // completion signal). Every API-visible milestone — sessions
+            // listed, runs non-empty, files served — appears BEFORE the writes
+            // that follow it, so polling any of them races the tail of the
+            // seed (run 47013378955: the files assertion read the workspace
+            // before work/sensitivity_summary.md landed). The marker file is
+            // the one wait that subsumes them all.
+            if (existsSync(resolve(options.sampleRoot, SAMPLE_SESSION_MARKER))) return;
           } else {
-            return;
+            // Shallow tier: the sample Project listing is enough.
+            const projects = await jsonRequest<Project[]>(`${origin}/api/projects`, { headers: authorization, signal: AbortSignal.timeout(2_000) });
+            if (projects.body.some((project) => project.name === "示例项目")) return;
           }
         } else if (options.connectors?.length) {
           const sources = await jsonRequest<Array<{ manifest: { id: string }; status: { status: string } }>>(`${origin}/api/mcp/sources`, { headers: authorization, signal: AbortSignal.timeout(2_000) });
@@ -1172,7 +1173,7 @@ test("a first start seeds the sample Session, and a later one does not repeat it
   await mkdir(root, { recursive: true });
   context.after(() => removeTestRoot(root));
   const { origin } = await startTestApi(context, root, undefined, { sampleSession: true });
-  await awaitBootTestBoot(origin, { sampleSession: true, sampleSessionTitle: "脓毒症内型评分聚类分析" });
+  await awaitBootTestBoot(origin, { sampleSession: true, sampleSessionTitle: "脓毒症内型评分聚类分析", sampleRoot: root });
 
   const projects = await jsonRequest<Project[]>(`${origin}/api/projects`, { headers: authorization });
   const sample = projects.body.find((project) => project.name === "示例项目");
