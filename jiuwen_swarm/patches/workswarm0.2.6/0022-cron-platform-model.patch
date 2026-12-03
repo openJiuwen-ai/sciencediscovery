@@ -85,8 +85,8 @@ index 43a5587..ec678e5 100644
 +# model name is deliberately NOT in the global catalog (the run carries a private
 +# connection), so a scheduled task that inherits that name cannot resolve here.
 +# Falling back to this alias keeps the job storable and runnable: the alias points
-+# at the adapter's `/llm/default/v1`, which forwards to the last model the
-+# platform served (see `services/adapter/.../llm_proxy.py`, LlmRoutes
++# at the adapter's `/llm/default/v1`, which resolves the current global
++# platform model (see `services/adapter/.../llm_proxy.py`, LlmRoutes
 +# .set_platform_default).
 +PLATFORM_DEFAULT_ALIAS = "sciencediscovery-default"
 +
