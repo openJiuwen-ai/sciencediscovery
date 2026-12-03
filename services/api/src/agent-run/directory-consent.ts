@@ -13,7 +13,7 @@
 // limitations under the License.
 
 import { createHash } from "node:crypto";
-import { epochDirectoryMounts,
+import { epochDirectoryMounts, isDeniedDirectoryMountRoot,
   type DirectoryAccessPermissionResult, type PermissionDirectoryMount, type PermissionEpoch,
   type PermissionAuthorizationSource } from "@sciencediscovery/schema";
 import type { AgentPermissionRuntime } from "@sciencediscovery/governance";
@@ -28,20 +28,12 @@ const RETRY = "No code was executed by this decision. Pass directory_authorizati
  * Permission Epoch, which the Runner re-validates before binding.
  */
 
-/** Paths that can never be consented, mirrored from the Runner's blacklist: the root itself and every directory under it. */
-const DENIED_ROOTS = ["/", "/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/libx32", "/proc", "/root", "/run", "/sbin", "/sys", "/usr", "/var"];
-/** macOS realpath aliases of the denied roots (/etc -> /private/etc, /var -> /private/var). */
-const DENIED_ROOT_ALIASES = ["/private/etc", "/private/var"];
-
-function isUnder(path: string, root: string): boolean {
-  return path === root || path.startsWith(`${root}/`);
-}
-
 /**
  * Normalize one consent path. The API does not canonicalize with realpath —
  * the Runner re-validates everything before binding — but rejects early what
- * can never pass: non-absolute, relative segments, sensitive roots. Keep this
- * list synchronized with the Runner's DENIED_DIRECTORY_MOUNT_ROOTS.
+ * can never pass: non-absolute, relative segments, sensitive roots. The
+ * denied-root trees are shared with the Runner through the schema package
+ * (isDeniedDirectoryMountRoot), so the two layers cannot drift apart.
  */
 function normalizeConsentPath(raw: string): { path?: string; error?: string } {
   const value = raw.trim();
@@ -53,7 +45,7 @@ function normalizeConsentPath(raw: string): { path?: string; error?: string } {
   if (collapsed.split("/").some((segment) => segment === "." || segment === "..")) {
     return { error: "relative segments (., ..) are not allowed" };
   }
-  if ([...DENIED_ROOTS, ...DENIED_ROOT_ALIASES].some((root) => isUnder(collapsed, root))) {
+  if (isDeniedDirectoryMountRoot(collapsed)) {
     return { error: `sensitive root ${collapsed}` };
   }
   if (collapsed === "/home" || collapsed === "/Users" || collapsed === "/tmp") {

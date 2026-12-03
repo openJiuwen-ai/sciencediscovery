@@ -16,16 +16,37 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { describe, test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "os:windows", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { join, sep } from "node:path";
 
 import {
   assertSingleWorkspaceMount,
   buildSandboxLaunch,
+  DENIED_DIRECTORY_MOUNT_ROOTS,
+  DENIED_DIRECTORY_MOUNT_ROOT_ALIASES,
   directoryMountBindArguments,
   resolveDirectoryMounts,
 } from "./executor.js";
-import type { PermissionDirectoryMount, PermissionEpoch } from "@sciencediscovery/schema";
+import { DENIED_DIRECTORY_MOUNT_ROOTS as SCHEMA_ROOTS, DENIED_DIRECTORY_MOUNT_ROOT_ALIASES as SCHEMA_ALIASES, isDeniedDirectoryMountRoot,
+  type PermissionDirectoryMount, type PermissionEpoch } from "@sciencediscovery/schema";
+
+/**
+ * A scratch root whose realpath is guaranteed to leave every denied tree on
+ * each supported host. os.tmpdir() is NOT that root on macOS: its realpath is
+ * /private/var/folders/..., inside the denied /private alias, so a fixture
+ * created there would be refused as a sensitive root before its own
+ * assertions. /Users/Shared exists on every macOS install; the fallback for
+ * CI containers without it is a directory beside the home, which on macOS is
+ * never under /private. Windows and Linux tmpdir()s are not denied trees.
+ */
+function scratchRoot(): string {
+  if (process.platform === "darwin") {
+    return process.env.RUNNER_SCRATCH_ROOT && process.env.RUNNER_SCRATCH_ROOT.startsWith("/")
+      ? process.env.RUNNER_SCRATCH_ROOT
+      : "/Users/Shared";
+  }
+  return tmpdir();
+}
 
 /** Minimal epoch for the mount invariants; directoryMounts is the D1 extra. */
 function epoch(mounts: PermissionEpoch["mounts"], directoryMounts?: PermissionDirectoryMount[]): PermissionEpoch {
@@ -43,6 +64,19 @@ function epoch(mounts: PermissionEpoch["mounts"], directoryMounts?: PermissionDi
 }
 
 describe("directory mount validation (D1)", () => {
+  test("both layers share one denied-root policy: the Runner re-exports the schema trees", () => {
+    // The API consent gate imports the same schema constants, so this pins
+    // the two layers to one list; a root added on one side alone would
+    // make the test fail on the other.
+    assert.equal(DENIED_DIRECTORY_MOUNT_ROOTS, SCHEMA_ROOTS);
+    assert.equal(DENIED_DIRECTORY_MOUNT_ROOT_ALIASES, SCHEMA_ALIASES);
+    assert.ok(isDeniedDirectoryMountRoot("/private"));
+    assert.ok(isDeniedDirectoryMountRoot("/private/etc/ssh"));
+    assert.ok(isDeniedDirectoryMountRoot("/etc/ssh"));
+    assert.ok(!isDeniedDirectoryMountRoot("/data/reports"));
+    assert.ok(!isDeniedDirectoryMountRoot("/privateer"));
+  });
+
   test("bind arguments mount every validated source read-only at its approved path", () => {
     assert.deepEqual(
       directoryMountBindArguments([
@@ -76,7 +110,7 @@ describe("directory mount validation (D1)", () => {
   });
 
   test("rejects missing paths, files and symlink targets that do not resolve to directories", async () => {
-    const dataDir = await mkdtemp(join(tmpdir(), "d1-mount-"));
+    const dataDir = await mkdtemp(join(scratchRoot(), "d1-mount-"));
     try {
       const file = join(dataDir, "plain-file");
       await writeFile(file, "x");
@@ -94,9 +128,9 @@ describe("directory mount validation (D1)", () => {
   });
 
   test("realpath canonicalizes the source, dedupes by approved path and merges epoch plus request mounts", async () => {
-    const dataDir = await mkdtemp(join(tmpdir(), "d1-mount-"));
+    const dataDir = await mkdtemp(join(scratchRoot(), "d1-mount-"));
     try {
-      const real = await mkdtemp(join(tmpdir(), "d1-target-"));
+      const real = await mkdtemp(join(scratchRoot(), "d1-target-"));
       try {
         // A symlink to the same directory: the request names the link, the
         // epoch names the target, and the result must bind the realpath at
@@ -140,9 +174,9 @@ describe("directory mount validation (D1)", () => {
   });
 
   test("a symlinked approval binds the realpath at the approved path", async () => {
-    const dataDir = await mkdtemp(join(tmpdir(), "d1-mount-"));
+    const dataDir = await mkdtemp(join(scratchRoot(), "d1-mount-"));
     try {
-      const real = await mkdtemp(join(tmpdir(), "d1-target-"));
+      const real = await mkdtemp(join(scratchRoot(), "d1-target-"));
       try {
         const link = join(dataDir, "approved-link");
         try {
@@ -169,21 +203,66 @@ describe("directory mount validation (D1)", () => {
   });
 
   test("refuses the sensitive roots, data-dir overlap and more than 16 mounts", async () => {
-    const dataDir = await mkdtemp(join(tmpdir(), "d1-mount-"));
+    const dataDir = await mkdtemp(join(scratchRoot(), "d1-mount-"));
     try {
       const base = { permissionEpoch: epoch([{ mode: "read-write", source: "workspace" }]) };
-      for (const sensitive of ["/etc", "/etc/ssh", "/root", "/root/.ssh", "/var/lib", "/usr", "/var", "/run/secrets", "/private/etc/ssh", "/private/var/lib"]) {
-        // These roots exist on POSIX; on win32 realpath throws ENOENT first,
-        // which still rejects — assert the rejection message either way.
-        // Descendants (/etc/ssh, /root/.ssh, /var/lib) are the credential read
-        // the root refusal exists to stop, and the /private/* forms cover the
-        // macOS realpath aliases.
+      // Paths that exist on every POSIX host, so the refusal proves the
+      // guard fired — not that the target was missing. /usr/bin and /var/log
+      // are credential-adjacent reads the root refusal exists to stop.
+      const existingSensitive = ["/usr", "/usr/bin", "/var", "/var/log"];
+      if (process.platform !== "win32") {
+        for (const sensitive of existingSensitive) {
+          await assert.rejects(
+            () => resolveDirectoryMounts(dataDir, { ...base, directoryMounts: [{ path: sensitive }] }),
+            (error: unknown) => error instanceof Error && /sensitive root/.test(error.message),
+            `${sensitive} must be refused as a sensitive root, not as a missing target`,
+          );
+        }
+      }
+      // The macOS alias parent itself: /private backs /private/etc and
+      // /private/var, so a grant of the parent reaches both denied trees.
+      if (process.platform === "darwin") {
+        await assert.rejects(
+          () => resolveDirectoryMounts(dataDir, { ...base, directoryMounts: [{ path: "/private" }] }),
+          (error: unknown) => error instanceof Error && /sensitive root/.test(error.message),
+        );
+      }
+      // The service account's home tree, whatever it is on this host: a
+      // mount of the home itself must be refused before the bind. Skipped
+      // when the home is itself inside a denied root (root's /root): the
+      // root guard fires first there and the home guard is unreachable.
+      if (process.platform !== "win32" && homedir() && homedir() !== "/" && !isDeniedDirectoryMountRoot(homedir())) {
+        await assert.rejects(
+          () => resolveDirectoryMounts(dataDir, { ...base, directoryMounts: [{ path: homedir() }] }),
+          (error: unknown) => error instanceof Error && /service account's home tree/.test(error.message),
+          `${homedir()} must be refused as the service account's home`,
+        );
+      }
+      // Descendants of denied roots are refused on every host that has the
+      // root at all; on win32 the realpath ENOENT still rejects.
+      for (const sensitive of ["/etc/ssh", "/root/.ssh", "/var/lib/docker", "/run/secrets", "/private/etc/ssh", "/private/var/lib"]) {
         await assert.rejects(
           () => resolveDirectoryMounts(dataDir, { ...base, directoryMounts: [{ path: sensitive }] }),
           /does not exist|sensitive root|sandbox-reserved path|service account's home|overlaps the Runner data directory/,
           `${sensitive} must be refused`,
         );
       }
+      // The mount path is where the sandbox sees the bind, so a reserved root
+      // or anything under one can never be an approved path — /workspace/sub
+      // would shadow the workspace subtree the launch owns.
+      for (const reserved of ["/workspace", "/workspace/sub", "/tmp", "/tmp/x", "/skills/pkg", "/usr", "/dev"]) {
+        await assert.rejects(
+          () => resolveDirectoryMounts(dataDir, { ...base, directoryMounts: [{ path: reserved }] }),
+          /does not exist|sandbox-reserved path|sensitive root|service account's home|overlaps the Runner data directory/,
+          `${reserved} must never be an approved mount path`,
+        );
+      }
+      // Relative segments in the approved path would let a caller bypass the
+      // API gate (/data/../workspace) and reach a reserved subtree.
+      await assert.rejects(
+        () => resolveDirectoryMounts(dataDir, { ...base, directoryMounts: [{ path: `${dataDir}/../workspace` }] }),
+        /relative segments/,
+      );
       // The data dir itself and a child of it are both refused: the workspace
       // mounts already cover the authorized trees, and a parent of it would
       // re-expose secrets.
@@ -199,7 +278,7 @@ describe("directory mount validation (D1)", () => {
       );
       // 17 distinct nonexistent paths: the count cap fires before any
       // filesystem probing matters.
-      const many = Array.from({ length: 17 }, (_, index) => ({ path: `/tmp/definitely-missing-${index}` }));
+      const many = Array.from({ length: 17 }, (_, index) => ({ path: `${join(scratchRoot(), `definitely-missing-${index}`)}` }));
       await assert.rejects(
         () => resolveDirectoryMounts(dataDir, { ...base, directoryMounts: many }),
         /At most 16 host directory mounts/,

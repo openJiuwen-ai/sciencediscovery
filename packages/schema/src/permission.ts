@@ -32,6 +32,40 @@ export interface PermissionDirectoryMount {
   path: string;
 }
 
+/**
+ * Host roots a read-only directory mount may never target (D1). Defined once
+ * here because both enforcement layers — the API consent gate that rejects
+ * early for a visible reason and the Runner that re-validates before binding
+ * as the final guard — must refuse exactly the same trees. The list is
+ * deliberately short and concrete: broad patterns would silently reject
+ * legitimate data roots like /data or /mnt on lab servers. Each entry denies
+ * the root itself and every directory under it, because a mount of /etc/ssh
+ * or /root/.ssh is the credential read the root refusal exists to stop.
+ */
+export const DENIED_DIRECTORY_MOUNT_ROOTS = ["/", "/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/libx32", "/proc", "/root", "/run", "/sbin", "/sys", "/usr", "/var"];
+
+/**
+ * macOS-only trees under the same refusal. `/private` backs the canonical
+ * identity and state roots after realpath resolves the system symlinks
+ * (/etc → /private/etc, /var → /private/var), so it is denied as a whole:
+ * a consent for `/private` itself would otherwise reach through it into the
+ * subtrees the explicit roots protect. `/System/Volumes/Data` is the data
+ * volume the host exposes; user paths like /Users/... keep their plain form
+ * through firmlinks, but anything arriving under the volume's own mount name
+ * is inside the system's private state tree.
+ */
+export const DENIED_DIRECTORY_MOUNT_ROOT_ALIASES = ["/private", "/System/Volumes/Data"];
+
+/**
+ * Whether a canonicalized host path lies inside a tree directory consent may
+ * never grant: one of the denied roots, or under any macOS alias tree. Both
+ * layers call this, so their answers cannot drift apart.
+ */
+export function isDeniedDirectoryMountRoot(path: string): boolean {
+  const isUnder = (root: string) => path === root || path.startsWith(`${root}/`);
+  return DENIED_DIRECTORY_MOUNT_ROOTS.some(isUnder) || DENIED_DIRECTORY_MOUNT_ROOT_ALIASES.some(isUnder);
+}
+
 export interface PermissionEpoch {
   createdAt: string;
   /**

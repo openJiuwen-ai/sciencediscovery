@@ -28,6 +28,9 @@ import {
   type SandboxProcMode,
 } from "@sciencediscovery/sandbox-capability";
 import {
+  DENIED_DIRECTORY_MOUNT_ROOTS as SCHEMA_DENIED_DIRECTORY_MOUNT_ROOTS,
+  DENIED_DIRECTORY_MOUNT_ROOT_ALIASES as SCHEMA_DENIED_DIRECTORY_MOUNT_ROOT_ALIASES,
+  isDeniedDirectoryMountRoot,
   SANDBOX_SKILL_EXTENSIONS_ROOT,
   SANDBOX_SKILL_PACKAGES_ROOT,
   SKILL_EXTENSIONS_ENVIRONMENT_VARIABLE,
@@ -384,23 +387,11 @@ export interface SandboxSkillRoots {
   packagesRoot: string;
 }
 
-/**
- * Host roots a read-only directory mount may never target (D1). The list is
- * deliberately short and concrete: broad patterns would silently reject
- * legitimate data roots like /data or /mnt on lab servers. Anything that is
- * the whole filesystem, the OS identity/state, or this deployment's own
- * trust boundary (data dir, home of the service account) is refused —
- * together with every directory under those roots: a mount of /etc/ssh or
- * /root/.ssh is the credential read the root refusal exists to stop.
- */
-const DENIED_DIRECTORY_MOUNT_ROOTS = ["/", "/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/libx32", "/proc", "/root", "/run", "/sbin", "/sys", "/usr", "/var"];
-
-/**
- * macOS canonicalises /etc to /private/etc and /var to /private/var, so the
- * same roots arrive under a different name after realpath; the aliases are
- * denied with everything under them.
- */
-const DENIED_DIRECTORY_MOUNT_ROOT_ALIASES = ["/private/etc", "/private/var"];
+// The denied-root list and its macOS alias trees live in the schema package,
+// shared with the API consent gate: the Runner is the final guard before the
+// bind, and both layers must refuse exactly the same trees.
+export const DENIED_DIRECTORY_MOUNT_ROOTS = SCHEMA_DENIED_DIRECTORY_MOUNT_ROOTS;
+export const DENIED_DIRECTORY_MOUNT_ROOT_ALIASES = SCHEMA_DENIED_DIRECTORY_MOUNT_ROOT_ALIASES;
 
 function isUnder(path: string, root: string): boolean {
   return path === root || path.startsWith(`${root}/`);
@@ -442,7 +433,7 @@ export interface ValidatedDirectoryMount {
   mountPath: string;
 }
 
-/** Sandbox paths the launch already owns; a directory bind must not collide. */
+/** Sandbox path roots the launch already owns; a directory bind must not collide with or shadow them. */
 const RESERVED_SANDBOX_MOUNT_PATHS = ["/dev", "/proc", "/skills", "/skill-extensions", "/tmp", "/usr", "/workspace"];
 
 export async function validatedDirectoryMount(dataDir: string, mount: PermissionDirectoryMount): Promise<ValidatedDirectoryMount> {
@@ -451,7 +442,14 @@ export async function validatedDirectoryMount(dataDir: string, mount: Permission
     throw new Error("Host directory mount requires an absolute path");
   }
   const mountPath = raw.replace(/\/+/g, "/").replace(/\/$/, "") || "/";
-  if (RESERVED_SANDBOX_MOUNT_PATHS.includes(mountPath)) {
+  if (mountPath.split("/").some((segment) => segment === "." || segment === "..")) {
+    // The API consent gate rejects these first with a visible reason; the
+    // Runner re-validates anyway because it is the final guard before the
+    // bind, and a mountPath like /data/../workspace would otherwise reach a
+    // reserved sandbox subtree the exact-match check below never names.
+    throw new Error(`Host directory mount path has relative segments: ${mountPath}`);
+  }
+  if (RESERVED_SANDBOX_MOUNT_PATHS.some((root) => isUnder(mountPath, root))) {
     throw new Error(`Host directory mount path collides with a sandbox-reserved path: ${mountPath}`);
   }
   const real = await realpath(raw).catch((error: NodeJS.ErrnoException) => {
@@ -460,9 +458,7 @@ export async function validatedDirectoryMount(dataDir: string, mount: Permission
   if (!(await stat(real)).isDirectory()) {
     throw new Error(`Host directory mount target is not a directory: ${raw}`);
   }
-  const deniedRoot = [...DENIED_DIRECTORY_MOUNT_ROOTS, ...DENIED_DIRECTORY_MOUNT_ROOT_ALIASES]
-    .find((root) => isUnder(real, root));
-  if (deniedRoot) {
+  if (isDeniedDirectoryMountRoot(real)) {
     throw new Error(`Host directory mount target is a sensitive root: ${real}`);
   }
   if (isServiceAccountHome(real)) {
