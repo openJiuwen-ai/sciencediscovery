@@ -252,6 +252,39 @@ describe("saving the trajectory", () => {
     assert.equal(downloads, 0);
   });
 
+  it("aborts the browser destination when the export request fails", async () => {
+    const events: string[] = [];
+    let downloads = 0;
+    await assert.rejects(
+      saveTrajectoryExport({
+        bridge: null,
+        sessionTitle: "晶体结构分析",
+        fetchExport: async () => {
+          throw new Error("gone");
+        },
+        browserTarget: async () => ({
+          abort: async () => {
+            events.push("abort");
+          },
+          close: async () => {
+            events.push("close");
+          },
+          write: async () => {
+            events.push("write");
+          },
+        }),
+        download: () => {
+          downloads += 1;
+        },
+      }),
+      /gone/u,
+    );
+    // The picker already opened the file; without this its lock would survive
+    // the failed request and refuse a retry.
+    assert.deepEqual(events, ["abort"]);
+    assert.equal(downloads, 0);
+  });
+
   it("reports a refused picker rather than falling back to a download", async () => {
     let downloads = 0;
     await assert.rejects(
