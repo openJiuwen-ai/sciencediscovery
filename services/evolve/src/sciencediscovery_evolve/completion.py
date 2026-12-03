@@ -38,6 +38,21 @@ import threading
 import time
 import urllib.error
 import urllib.request
+
+
+def _is_truncated_stream(detail: str) -> bool:
+    """Whether a 422 is the retriable class: the provider cut the reply off.
+
+    The proxy answers 422 both for this (#1669) and for deterministic rejections
+    — malformed JSON, an invalid envelope, the response byte limit — and only the
+    first may be re-sent. The class is named on the wire so this decision does not
+    have to guess from prose (#1669 review F5, option A).
+    """
+    try:
+        payload = json.loads(detail)
+    except (TypeError, ValueError):
+        return False
+    return isinstance(payload, dict) and payload.get("code") == "model_stream_truncated"
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
@@ -236,6 +251,9 @@ def completion_for(
             retry_limit = min(max_retries, 2)
             attempt = 0
             retried_broken_stream = False
+            # A 422 body is consumed to classify it; keep it so the failure text
+            # still carries the provider's own sentence.
+            body_seen = [""]
             while True:
                 if should_stop is not None and should_stop():
                     return "", True
@@ -253,13 +271,18 @@ def completion_for(
                     # one retry of its own, whatever `max_retries` says, because the
                     # alternative is losing the expansion outright (#1669).
                     if error.code == 422 and not retried_broken_stream:
-                        retried_broken_stream = True
-                        error.close()
-                        log.warning("completion broken stream HTTP 422; retrying once after %ss",
-                                    broken_stream_backoff)
-                        if not wait(broken_stream_backoff):
-                            return "", True
-                        continue
+                        body_seen[0] = error.read().decode("utf-8", "replace")[:300]
+                        # Only the truncation is re-sent. A structural 422 keeps the
+                        # documented single-shot rule (docs/*/model-api-compatibility.md).
+                        if _is_truncated_stream(body_seen[0]):
+                            retried_broken_stream = True
+                            error.close()
+                            log.warning("completion broken stream HTTP 422; retrying once after %ss",
+                                        broken_stream_backoff)
+                            if not wait(broken_stream_backoff):
+                                return "", True
+                            continue
+                        raise
                     # Everything else keeps the existing pre-completion rule: a valid
                     # empty/capped response is never sent again with the same token
                     # ceiling, and a client error is not transient.
@@ -271,7 +294,7 @@ def completion_for(
                     if not wait(max(0.0, retry_backoff) * 2 ** (attempt - 1)):
                         return "", True
         except urllib.error.HTTPError as error:
-            detail = error.read().decode("utf-8", "replace")[:300]
+            detail = body_seen[0] or error.read().decode("utf-8", "replace")[:300]
             # Returned rather than raised: a failed model call is a failed
             # expansion, and the node is appended either way. Losing the run
             # because one call failed would throw away everything before it.

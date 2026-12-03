@@ -593,8 +593,15 @@ class _Reporter:
         prefix = "this call returned nothing: "
         if not empty.startswith(prefix):
             return False
+        reason = empty[len(prefix):]
+        # Only the class the proxy names counts. A structural 422, a 400/401/429
+        # or a spent deadline is a different failure with a different fix, and
+        # folding them here made the card claim "HTTP 422" for all of them
+        # (#1669 review F2/F5, option A).
+        if "model_stream_truncated" not in reason:
+            return False
         self.dropped_expansions += 1
-        self.dropped_reasons.append(empty[len(prefix):])
+        self.dropped_reasons.append(reason)
         return True
 
     def note_failure(self, iteration: int, reason: str) -> None:

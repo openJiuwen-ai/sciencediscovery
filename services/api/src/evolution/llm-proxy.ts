@@ -33,7 +33,9 @@
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
-import { completeChatRequest, InvalidModelResponseError, type ChatCompletionRequest } from "@sciencediscovery/model";
+import {
+  completeChatRequest, InvalidModelResponseError, ModelStreamTruncatedError, type ChatCompletionRequest,
+} from "@sciencediscovery/model";
 
 import { resolveProxyForUrl } from "@sciencediscovery/data-source";
 
@@ -180,11 +182,21 @@ export async function handleEvolveCompletion(
   } catch (error) {
     inFlight.delete(began);
     const invalidResponse = error instanceof InvalidModelResponseError;
+    // A 422 covers both the retriable truncation and deterministic rejections
+    // (malformed JSON, invalid envelope, the byte limit). The sidecar owns the
+    // retry decision, so the class travels with the status: structural 422s stay
+    // single-shot, the truncated stream is the only one that may be re-sent
+    // (#1669 review F5, option A).
+    const truncatedStream = error instanceof ModelStreamTruncatedError;
     apiLog.warn(invalidResponse ? "evolve_llm_invalid_response" : "evolve_llm_unreachable", {
       elapsedMs: Date.now() - began,
       reason: error instanceof Error ? error.message.split(apiToken).join("[redacted]") : "Unknown model failure", runId,
     });
-    return sendError(response, invalidResponse ? 422 : 502, error instanceof Error ? error.message.split(apiToken).join("[redacted]") : "The model provider could not be reached");
+    return sendError(
+      response, invalidResponse ? 422 : 502,
+      error instanceof Error ? error.message.split(apiToken).join("[redacted]") : "The model provider could not be reached",
+      truncatedStream ? "model_stream_truncated" : invalidResponse ? "model_response_invalid" : undefined,
+    );
   }
   inFlight.delete(began);
 

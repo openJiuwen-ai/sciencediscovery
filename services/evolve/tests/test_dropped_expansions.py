@@ -42,13 +42,11 @@ def _bare_reporter() -> _Reporter:
 
 def test_a_failed_call_is_counted_with_the_provider_reason():
     reporter = _bare_reporter()
-    assert reporter._record_provider_loss(
-        "this call returned nothing: HTTP 422：{\"error\":\"Model stream did not produce a valid completed response\"}",
-    ) is True
+    reason = ("HTTP 422：" '{"code":"model_stream_truncated",'
+              '"error":"Model stream did not produce a valid completed response"}')
+    assert reporter._record_provider_loss("this call returned nothing: " + reason) is True
     assert reporter.dropped_expansions == 1
-    assert reporter.dropped_reasons == [
-        "HTTP 422：{\"error\":\"Model stream did not produce a valid completed response\"}",
-    ]
+    assert reporter.dropped_reasons == [reason]
 
 
 def test_an_empty_answer_is_not_a_provider_loss():
@@ -64,10 +62,27 @@ def test_an_empty_answer_is_not_a_provider_loss():
 
 def test_each_lost_expansion_is_counted_once():
     reporter = _bare_reporter()
-    reporter._record_provider_loss("this call returned nothing: HTTP 422：broken stream")
-    reporter._record_provider_loss("this call returned nothing: HTTP 502：upstream")
+    reason = 'this call returned nothing: HTTP 422：{"code":"model_stream_truncated"}'
+    reporter._record_provider_loss(reason)
+    reporter._record_provider_loss(reason)
     assert reporter.dropped_expansions == 2
     assert len(reporter.dropped_reasons) == 2
+
+
+def test_only_the_retriable_class_the_proxy_names_counts():
+    # A structural 422, an upstream 5xx, a client error and a spent deadline are
+    # different failures with different fixes. Counting them made the card name
+    # HTTP 422 for all of them (#1669 review F2/F5, option A).
+    reporter = _bare_reporter()
+    for reason in [
+        'this call returned nothing: HTTP 422：{"code":"model_response_invalid"}',
+        "this call returned nothing: HTTP 502：upstream",
+        "this call returned nothing: HTTP 400：bad request",
+        "this call returned nothing: completion call deadline exceeded",
+    ]:
+        assert reporter._record_provider_loss(reason) is False
+    assert reporter.dropped_expansions == 0
+    assert reporter.dropped_reasons == []
 
 
 def test_the_terminal_event_carries_the_count_and_the_raw_reasons():
