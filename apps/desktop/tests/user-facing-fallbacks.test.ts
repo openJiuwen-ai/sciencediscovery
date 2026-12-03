@@ -117,14 +117,18 @@ test("an untitled export proposes the dictionary name in the active language", (
   assert.match(suggestedExportName(detail("Quantum dots")), /^Quantum dots_\d{8}_\d{4}\.sdresearch$/u);
 });
 
-test("a titled export keeps the illegal-character scrub, the whitespace collapse and the 120-character cap", () => {
+test("a titled export keeps the illegal-character scrub, the whitespace collapse and the encoded-size cap", () => {
   setLanguage("en");
   assert.match(
     suggestedExportName(detail('a/b:c*d?e"f<g>h|i  j')),
     /^a_b_c_d_e_f_g_h_i j_\d{8}_\d{4}\.sdresearch$/u,
   );
+  // Capped by encoded bytes, not code units: 180 ASCII bytes here, and a
+  // 120-character Chinese title stays under the 255-byte name limit.
   const long = suggestedExportName(detail("x".repeat(400)));
-  assert.ok(long.startsWith(`${"x".repeat(120)}_`), "a long title is still capped at 120 characters");
+  assert.ok(long.startsWith(`${"x".repeat(180)}_`), "a long ASCII title is capped by the encoded size");
+  const chinese = suggestedExportName(detail("晶".repeat(120)));
+  assert.ok(new TextEncoder().encode(chinese).length <= 255, "a long Chinese title stays under the 255-byte limit");
   assert.doesNotMatch(long, /[\\/:*?"<>|]/u, "the filename carries no character Windows rejects");
 });
 

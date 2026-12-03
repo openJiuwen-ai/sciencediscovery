@@ -74,6 +74,21 @@ describe("the trajectory export's filenames", () => {
   it("names an untitled session instead of leaving the name empty", () => {
     assert.equal(trajectoryFileName("   ", new Date(2026, 11, 3, 9, 41)), "会话_轨迹_20261203_0941.ndjson");
   });
+
+  it("caps the title by encoded bytes, so a long Chinese title still saves", () => {
+    // 120 Chinese characters were 360 bytes under the old code-unit cap; with
+    // the stamp and suffix the whole name went past the 255-byte limit.
+    const title = "晶".repeat(120);
+    const name = scrubExportName(title);
+    assert.ok(new TextEncoder().encode(name).length <= 180, `title half is ${new TextEncoder().encode(name).length} bytes`);
+    const filename = trajectoryFileName(title, new Date(2026, 11, 3, 9, 41));
+    assert.ok(new TextEncoder().encode(filename).length <= 255, `filename is ${new TextEncoder().encode(filename).length} bytes`);
+    assert.ok(filename.endsWith("_轨迹_20261203_0941.ndjson"));
+  });
+
+  it("still caps an ASCII title the same way", () => {
+    assert.equal(scrubExportName("x".repeat(500)).length, 180);
+  });
 });
 
 describe("opening the export", () => {
@@ -144,33 +159,50 @@ describe("saving the trajectory", () => {
     );
   });
 
-  it("uses the browser's save dialog when one exists", async () => {
+  it("writes through the browser's save dialog when one exists", async () => {
+    const events: string[] = [];
     let downloads = 0;
     const result = await saveTrajectoryExport({
       bridge: null,
       sessionTitle: "晶体结构分析",
       fetchExport: async () => response(NDJSON),
-      browserSave: async () => "saved",
+      browserTarget: async () => ({
+        abort: async () => {
+          events.push("abort");
+        },
+        close: async () => {
+          events.push("close");
+        },
+        write: async (blob) => {
+          events.push(`write:${await blob.text()}`);
+        },
+      }),
       download: () => {
         downloads += 1;
       },
     });
     assert.equal(result?.token, undefined);
+    assert.deepEqual(events, [`write:${NDJSON}`, "close"]);
     assert.equal(downloads, 0);
   });
 
-  it("treats a cancelled browser dialog as cancelled, not as a download", async () => {
+  it("asks for a destination before it fetches, so a cancel costs no request", async () => {
+    let fetched = 0;
     let downloads = 0;
     const result = await saveTrajectoryExport({
       bridge: null,
       sessionTitle: "晶体结构分析",
-      fetchExport: async () => response(NDJSON),
-      browserSave: async () => "canceled",
+      fetchExport: async () => {
+        fetched += 1;
+        return response(NDJSON);
+      },
+      browserTarget: async () => "canceled",
       download: () => {
         downloads += 1;
       },
     });
     assert.equal(result, null);
+    assert.equal(fetched, 0);
     assert.equal(downloads, 0);
   });
 
@@ -180,7 +212,7 @@ describe("saving the trajectory", () => {
       bridge: null,
       sessionTitle: "晶体结构分析",
       fetchExport: async () => response(NDJSON),
-      browserSave: async () => "unavailable",
+      browserTarget: async () => "unavailable",
       download: (blob, filename) => {
         saved.push({ blob, filename });
       },
@@ -189,5 +221,53 @@ describe("saving the trajectory", () => {
     assert.equal(saved.length, 1);
     assert.match(saved[0]!.filename, /^晶体结构分析_轨迹_\d{8}_\d{4}\.ndjson$/u);
     assert.equal(await saved[0]!.blob.text(), NDJSON);
+  });
+
+  it("aborts a failed browser save instead of downloading a second copy", async () => {
+    const events: string[] = [];
+    let downloads = 0;
+    await assert.rejects(
+      saveTrajectoryExport({
+        bridge: null,
+        sessionTitle: "晶体结构分析",
+        fetchExport: async () => response(NDJSON),
+        browserTarget: async () => ({
+          abort: async () => {
+            events.push("abort");
+          },
+          close: async () => {
+            events.push("close");
+          },
+          write: async () => {
+            throw new Error("quota");
+          },
+        }),
+        download: () => {
+          downloads += 1;
+        },
+      }),
+      /quota/u,
+    );
+    assert.deepEqual(events, ["abort"]);
+    assert.equal(downloads, 0);
+  });
+
+  it("reports a refused picker rather than falling back to a download", async () => {
+    let downloads = 0;
+    await assert.rejects(
+      saveTrajectoryExport({
+        bridge: null,
+        sessionTitle: "晶体结构分析",
+        fetchExport: async () => response(NDJSON),
+        browserTarget: async () => {
+          throw new Error("denied");
+        },
+        download: () => {
+          downloads += 1;
+        },
+      }),
+      /denied/u,
+    );
+    assert.equal(downloads, 0);
   });
 });

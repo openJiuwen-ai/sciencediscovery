@@ -147,6 +147,10 @@ export function RowMenu({ menu, onClose }: { menu?: MenuState; onClose: () => vo
   /** The trigger rows, so a panel that closes can hand focus back to the row
    *  that opened it. */
   const triggers = useRef(new Map<number, HTMLButtonElement | null>());
+  /** Set while focus is being handed back from a panel to its trigger. The
+   *  trigger opens its panel on focus, so without this the hand-back would
+   *  reopen the panel the handler just closed. */
+  const suppressFocusOpen = useRef(false);
   const hoverTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   const clearHover = () => {
@@ -245,6 +249,16 @@ export function RowMenu({ menu, onClose }: { menu?: MenuState; onClose: () => vo
     });
   };
 
+  /** Close the panel and put focus back on its trigger without letting the
+   *  trigger's focus handler open the panel again. */
+  const returnFocusToTrigger = (index: number) => {
+    suppressFocusOpen.current = true;
+    triggers.current.get(index)?.focus();
+    requestAnimationFrame(() => {
+      suppressFocusOpen.current = false;
+    });
+  };
+
   const renderEntry = (item: MenuItem, index: number, inPanel = false): ReactNode => {
     const open = !inPanel && submenu === index && item.submenu !== undefined;
     const button = (
@@ -268,8 +282,9 @@ export function RowMenu({ menu, onClose }: { menu?: MenuState; onClose: () => vo
           item.onSelect?.();
         }}
         onFocus={() => {
-          if (item.submenu !== undefined) setSubmenu(index);
-          else setHinted(item.hint === undefined ? undefined : index);
+          if (item.submenu !== undefined) {
+            if (!suppressFocusOpen.current) setSubmenu(index);
+          } else setHinted(item.hint === undefined ? undefined : index);
         }}
         onKeyDown={(event) => {
           if (item.submenu === undefined) return;
@@ -334,7 +349,7 @@ export function RowMenu({ menu, onClose }: { menu?: MenuState; onClose: () => vo
                 event.preventDefault();
                 event.stopPropagation();
                 setSubmenu(undefined);
-                triggers.current.get(index)?.focus();
+                returnFocusToTrigger(index);
                 return;
               }
               if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;

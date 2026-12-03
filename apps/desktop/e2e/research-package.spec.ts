@@ -278,7 +278,7 @@ test("session menu exports research with two scope cards", async ({ page }, info
     // The trigger carries a chevron, so its textContent ends with it.
     await expect(page.getByRole("menuitem")).toHaveText(["✎重命名", "归档", "导出›", "🗑删除"]);
     await page.getByRole("menuitem", { name: "导出", exact: true }).hover();
-    await expect(page.getByRole("menuitem", { name: "导出轨迹…" })).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: "导出轨迹" })).toBeVisible();
     await page.getByRole("menuitem", { name: "导出会话" }).click();
   });
   await test.step("2. Inspect both real UI cards and save the selected scope automatically", async () => {
