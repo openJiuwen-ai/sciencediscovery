@@ -3760,8 +3760,12 @@ test("running sessions accept queued runs and start them after the active run co
   // the first run's completion budget, not only the queued run's budget.
   await waitForRunStatus(origin, session.body.id, first.body.id, "completed", onJiuwenSwarm ? 600 : 100);
   await waitForRunStatus(origin, session.body.id, second.body.id, "completed", onJiuwenSwarm ? 600 : 100);
-  assert.deepEqual((await listRunEvents(origin, session.body.id, second.body.id)).map((event) => event.event.type).slice(0, 3), [
+  // The queue hand-off frame names the persisted user message the moment it
+  // exists (W4): a queued run opens with run.queued, the scheduler's running
+  // snapshot, that hand-off run.status, then run.started.
+  assert.deepEqual((await listRunEvents(origin, session.body.id, second.body.id)).map((event) => event.event.type).slice(0, 4), [
     "run.queued",
+    "run.status",
     "run.status",
     "run.started",
   ]);
