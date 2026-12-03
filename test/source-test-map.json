@@ -2243,6 +2243,30 @@
       ]
     },
     {
+      "source": "apps/desktop/src/app/document-reader.ts",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/document-reader.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/views/DocumentReader.tsx",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/document-reader.test.tsx",
+          "layer": "ut",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
       "source": "apps/desktop/src/views/dialog-escape.ts",
       "risk": "P1",
       "owner": "desktop",

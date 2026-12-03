@@ -231,3 +231,392 @@ test.describe("文件预览", () => {
     await expect(panel.locator(".data-table")).toHaveCount(0);
   });
 });
+
+/** An alanine residue: enough for Mol* to recognise a PDB, and small enough
+ *  that the structure box is about the browser, not the file. */
+const PDB = [
+  "ATOM      1  CA  ALA A   1      11.104  13.207   8.783  1.00 20.00           C",
+  "ATOM      2  CB  ALA A   1      12.560  13.600   8.783  1.00 20.00           C",
+  "END",
+  "",
+].join("\n");
+
+/**
+ * A report long enough to be read somewhere in the middle, with the two things
+ * a reading measure must not narrow: a wide table and a source line.
+ */
+function longReport(): string {
+  const paragraphs = Array.from({ length: 40 }, (_, index) => (
+    `第 ${index + 1} 段：这一节记录的是催化剂在 350 °C 下的转化率，以及每次测量之间的间隔。`
+  )).join("\n\n");
+  const table = [
+    "| 样品 | 温度 | 转化率 | 备注 |",
+    "| --- | --- | --- | --- |",
+    "| 镍基催化剂样品 A | 350 °C | 92% | 每次测量间隔十五分钟，共取三次的平均值 |",
+    "| 镍基催化剂样品 B | 400 °C | 87% | 积碳之后活性下降，第二次读数明显偏低 |",
+  ].join("\n");
+  return `# 实验报告\n\n${paragraphs}\n\n## 数据\n\n${table}\n`;
+}
+
+/** The body of the panel's document, opened full screen by its own control. */
+async function readFullScreen(page: Page, options: MockOptions, path: string): Promise<Locator> {
+  const panel = await openFile(page, options, path);
+  await panel.getByRole("button", { name: "全屏阅读" }).click();
+  const body = panel.locator(".doc-body");
+  await expect(body).toHaveClass(/is-reader/u);
+  return panel;
+}
+
+test.describe("全屏阅读", () => {
+  /**
+   * E2E-META
+   * Purpose: Prove the full-screen reading mode is the same document, not a second copy of it.
+   * Steps:
+   *   1. Open a markdown report, scroll it, and enter full screen from the panel's control.
+   *   2. Assert the scroll container is the window-sized overlay, not re-mounted, and that exiting returns offset and focus.
+   * Environment: Isolated Desktop Vite app with deterministic local API mocks.
+   * Type: mocked
+   * LLM: none; model behavior is deterministic fixture data.
+   * WebSearch: none
+   * PaperSources: none
+   * MCP: deterministic fixture responses only where the journey requires them.
+   * OtherExternal: none
+   * Credentials: none
+   * CostSideEffects: none
+   */
+  test("full screen is the same document: no remount, the same offset, and focus comes back", async ({ page }) => {
+    const panel = await openFile(
+      page,
+      file("report.md", { body: longReport(), contentType: "text/markdown" }),
+      "report.md",
+    );
+    const body = panel.locator(".doc-body");
+    // The page is read somewhere in the middle, and the marker is how a
+    // re-render that threw the element away would show up.
+    await body.evaluate((element) => {
+      element.dataset.readerProbe = "same-node";
+      element.scrollTop = 240;
+    });
+    expect(await body.evaluate((element) => element.scrollTop)).toBe(240);
+
+    const trigger = panel.getByRole("button", { name: "全屏阅读" });
+    await trigger.click();
+
+    await expect(body).toHaveClass(/is-reader/u);
+    await expect(body).toHaveAttribute("data-reader-probe", "same-node");
+    expect(await body.evaluate((element) => element.scrollTop)).toBe(240);
+    // The overlay is the window, not the 720px column it was read in.
+    const box = await body.boundingBox();
+    const viewport = page.viewportSize()!;
+    expect(Math.round(box!.width)).toBe(viewport.width);
+    expect(Math.round(box!.height)).toBe(viewport.height);
+
+    // Focus follows the mode, and Escape hands it back to the control that
+    // opened it — with the offset still where the reader left it.
+    await expect(panel.getByRole("button", { name: "退出全屏" })).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(body).not.toHaveClass(/is-reader/u);
+    await expect(trigger).toBeFocused();
+    expect(await body.evaluate((element) => element.scrollTop)).toBe(240);
+  });
+
+  /**
+   * E2E-META
+   * Purpose: Prove the full-screen document survives the narrow-window breakpoint that hides the panel.
+   * Steps:
+   *   1. Open a report in a 1400px window and enter full screen.
+   *   2. Narrow the window to 1000px and assert the document still fills the window.
+   * Environment: Isolated Desktop Vite app with deterministic local API mocks.
+   * Type: mocked
+   * LLM: none; model behavior is deterministic fixture data.
+   * WebSearch: none
+   * PaperSources: none
+   * MCP: deterministic fixture responses only where the journey requires them.
+   * OtherExternal: none
+   * Credentials: none
+   * CostSideEffects: none
+   */
+  test("the full-screen document stays visible when the window narrows below the panel breakpoint", async ({ page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    const panel = await readFullScreen(
+      page,
+      file("report.md", { body: longReport(), contentType: "text/markdown" }),
+      "report.md",
+    );
+    const body = panel.locator(".doc-body");
+
+    // Below 1100px the shell hides the panel outright; the mode is the sheet,
+    // not the column, so the host has to come back with it.
+    await page.setViewportSize({ width: 1000, height: 800 });
+
+    await expect(body).toBeVisible();
+    await expect(body.locator(".text p").first()).toBeVisible();
+    const box = await body.boundingBox();
+    expect(box!.width).toBeGreaterThanOrEqual(990);
+    expect(box!.height).toBeGreaterThanOrEqual(790);
+  });
+
+  /**
+   * E2E-META
+   * Purpose: Prove the keyboard entry is the modifier combination and nothing on its own.
+   * Steps:
+   *   1. Open a report and press a bare F, then Ctrl+Shift+F.
+   *   2. Assert only the combination enters the reading mode.
+   * Environment: Isolated Desktop Vite app with deterministic local API mocks.
+   * Type: mocked
+   * LLM: none; model behavior is deterministic fixture data.
+   * WebSearch: none
+   * PaperSources: none
+   * MCP: deterministic fixture responses only where the journey requires them.
+   * OtherExternal: none
+   * Credentials: none
+   * CostSideEffects: none
+   */
+  test("Ctrl+Shift+F opens the reading mode and a bare F does not", async ({ page }) => {
+    const panel = await openFile(
+      page,
+      file("report.md", { body: longReport(), contentType: "text/markdown" }),
+      "report.md",
+    );
+    const body = panel.locator(".doc-body");
+
+    await page.keyboard.press("f");
+    await expect(body).not.toHaveClass(/is-reader/u);
+
+    await page.keyboard.press("Control+Shift+F");
+    await expect(body).toHaveClass(/is-reader/u);
+
+    // With the panel folded away there is no document on screen to fill, and
+    // the key must not put an overlay over a column the reader closed.
+    await page.keyboard.press("Escape");
+    await panel.getByRole("button", { name: "收起面板" }).click();
+    await page.keyboard.press("Control+Shift+F");
+    await expect(panel.locator(".doc-body.is-reader")).toHaveCount(0);
+  });
+
+  /**
+   * E2E-META
+   * Purpose: Prove the shortcut is ignored when the panel has no document to fill.
+   * Steps:
+   *   1. Open the panel on an empty list and press Ctrl+Shift+F.
+   *   2. Assert the placeholder did not become a full-screen overlay.
+   * Environment: Isolated Desktop Vite app with deterministic local API mocks.
+   * Type: mocked
+   * LLM: none; model behavior is deterministic fixture data.
+   * WebSearch: none
+   * PaperSources: none
+   * MCP: deterministic fixture responses only where the journey requires them.
+   * OtherExternal: none
+   * Credentials: none
+   * CostSideEffects: none
+   */
+  test("the shortcut does nothing while no document is open", async ({ page }) => {
+    await installMockApi(page, { sessions: [makeSession()] });
+    await page.goto("/");
+    await page.getByRole("button", { name: "工作区面板" }).click();
+    const panel = page.locator(".workspace-panel");
+    await expect(panel.locator(".doc-placeholder")).toBeVisible();
+
+    await page.keyboard.press("Control+Shift+F");
+    // The key is a request to read this document, and a panel saying
+    // "nothing is open" has none: the placeholder must stay where it is.
+    await expect(panel.locator(".doc-body.is-reader")).toHaveCount(0);
+  });
+
+  /**
+   * E2E-META
+   * Purpose: Prove the body is read at a bounded measure and at the size the reader picks.
+   * Steps:
+   *   1. Open a report in a wide window and measure a paragraph against the document's width.
+   *   2. Enter full screen, pick the largest size, and assert the paragraph and the table react.
+   *   3. Reload, reopen the document, and assert the stored size is the one it opens at.
+   * Environment: Isolated Desktop Vite app with deterministic local API mocks.
+   * Type: mocked
+   * LLM: none; model behavior is deterministic fixture data.
+   * WebSearch: none
+   * PaperSources: none
+   * MCP: deterministic fixture responses only where the journey requires them.
+   * OtherExternal: none
+   * Credentials: none
+   * CostSideEffects: none
+   */
+  test("the reader bounds the measure, sets the type size, and remembers it", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const options = file("report.md", { body: longReport(), contentType: "text/markdown" });
+    const panel = await readFullScreen(page, options, "report.md");
+    const body = panel.locator(".doc-body");
+    const paragraph = body.locator(".text p").first();
+
+    // A paragraph is a column of text, not the whole width of a 1440px window.
+    const paragraphBox = await paragraph.boundingBox();
+    const bodyBox = await body.boundingBox();
+    expect(paragraphBox!.width).toBeLessThan(bodyBox!.width * 0.7);
+    // A table is read by its columns, so it keeps the width the measure gives up.
+    const tableBox = await body.locator(".text table").boundingBox();
+    expect(tableBox!.width).toBeGreaterThan(paragraphBox!.width);
+
+    await panel.getByRole("button", { name: "字号 20 像素" }).click();
+    await expect(paragraph).toHaveCSS("font-size", "20px");
+    expect(await page.evaluate(() => localStorage.getItem("sciencediscovery-desktop:reader-font"))).toBe("20");
+
+    // The column reads at the same size: it is one preference, not a mode.
+    await page.keyboard.press("Escape");
+    await expect(paragraph).toHaveCSS("font-size", "20px");
+
+    // A restart reads the stored size: the panel is still open after the
+    // reload, and the document is opened again from its row.
+    await page.reload();
+    const reopened = page.locator(".workspace-panel");
+    await reopened.getByRole("tab", { name: "工作区" }).click();
+    await reopened.getByRole("button", { name: /report\.md/u }).click();
+    await expect(reopened.locator(".doc-body .text p").first()).toHaveCSS("font-size", "20px");
+  });
+
+  /**
+   * E2E-META
+   * Purpose: Prove a full-screen table scrolls under its own sticky header instead of the page scrolling.
+   * Steps:
+   *   1. Open a 120-row CSV and enter full screen.
+   *   2. Scroll the table's own box and assert the header stays at its top edge.
+   * Environment: Isolated Desktop Vite app with deterministic local API mocks.
+   * Type: mocked
+   * LLM: none; model behavior is deterministic fixture data.
+   * WebSearch: none
+   * PaperSources: none
+   * MCP: deterministic fixture responses only where the journey requires them.
+   * OtherExternal: none
+   * Credentials: none
+   * CostSideEffects: none
+   */
+  test("a full-screen table scrolls under its own sticky header", async ({ page }) => {
+    const rows = Array.from({ length: 120 }, (_, index) => `样品${index},${index}`).join("\n");
+    const panel = await readFullScreen(
+      page,
+      file("rows.csv", { body: `样品,强度\n${rows}\n`, contentType: "text/csv" }),
+      "rows.csv",
+    );
+    const scroller = panel.locator(".data-scroll");
+    const body = panel.locator(".doc-body");
+    const header = panel.locator(".data-table thead th").first();
+
+    const scrollerBox = await scroller.boundingBox();
+    const bodyBox = await body.boundingBox();
+    // Bounded: the rows scroll inside the table, not with the page.
+    expect(scrollerBox!.height).toBeLessThan(bodyBox!.height);
+    expect(await scroller.evaluate((element) => element.scrollHeight)).toBeGreaterThan(scrollerBox!.height);
+
+    await scroller.evaluate((element) => {
+      element.scrollTop = 200;
+    });
+    const headerBox = await header.boundingBox();
+    expect(Math.abs(headerBox!.y - scrollerBox!.y)).toBeLessThan(3);
+    // The document itself did not move: only the table's box scrolled.
+    expect(await body.evaluate((element) => element.scrollTop)).toBe(0);
+  });
+
+  /**
+   * E2E-META
+   * Purpose: Prove a full-screen code page keeps its line numbers while the code scrolls sideways.
+   * Steps:
+   *   1. Open a Python file whose lines are wider than the window, and enter full screen.
+   *   2. Scroll the code sideways and assert the gutter stays at the left edge.
+   * Environment: Isolated Desktop Vite app with deterministic local API mocks.
+   * Type: mocked
+   * LLM: none; model behavior is deterministic fixture data.
+   * WebSearch: none
+   * PaperSources: none
+   * MCP: deterministic fixture responses only where the journey requires them.
+   * OtherExternal: none
+   * Credentials: none
+   * CostSideEffects: none
+   */
+  test("a full-screen code page keeps its line numbers while the code scrolls sideways", async ({ page }) => {
+    const source = Array.from(
+      { length: 30 },
+      (_, index) => `value_${index} = "${"x".repeat(260)}"`,
+    ).join("\n");
+    const panel = await readFullScreen(
+      page,
+      file("long.py", { body: `${source}\n`, contentType: "text/plain" }),
+      "long.py",
+    );
+    const block = panel.locator(".code-block");
+    const gutter = panel.locator(".code-line-number").first();
+    const blockBox = await block.boundingBox();
+
+    await block.evaluate((element) => {
+      element.scrollLeft = 240;
+    });
+    expect(await block.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0);
+    const gutterBox = await gutter.boundingBox();
+    // The numbers are a fixed column, not a prefix that scrolls away with the line.
+    expect(Math.abs(gutterBox!.x - blockBox!.x)).toBeLessThan(3);
+  });
+
+  /**
+   * E2E-META
+   * Purpose: Prove a full-screen PDF follows the viewport height instead of the column's box.
+   * Steps:
+   *   1. Open a PDF and enter full screen in a 1440x900 window.
+   *   2. Assert the browser's viewer fills most of the window.
+   * Environment: Isolated Desktop Vite app with deterministic local API mocks.
+   * Type: mocked
+   * LLM: none; model behavior is deterministic fixture data.
+   * WebSearch: none
+   * PaperSources: none
+   * MCP: deterministic fixture responses only where the journey requires them.
+   * OtherExternal: none
+   * Credentials: none
+   * CostSideEffects: none
+   */
+  test("a full-screen PDF follows the viewport", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const panel = await readFullScreen(
+      page,
+      file("paper.pdf", { body: PDF, contentType: "application/pdf" }),
+      "paper.pdf",
+    );
+    const frameBox = await panel.locator(".pdf-view iframe").boundingBox();
+    expect(frameBox!.height).toBeGreaterThan(900 * 0.7);
+  });
+
+  /**
+   * E2E-META
+   * Purpose: Prove one Escape closes one layer when a structure's full screen is opened over the reading overlay.
+   * Steps:
+   *   1. Open a structure file, enter the reading mode, and open the model's own full screen over it.
+   *   2. Press Escape once and assert the structure closes while the document stays full screen; press again to leave the document.
+   * Environment: Isolated Desktop Vite app with deterministic local API mocks.
+   * Type: mocked
+   * LLM: none; model behavior is deterministic fixture data.
+   * WebSearch: none
+   * PaperSources: none
+   * MCP: deterministic fixture responses only where the journey requires them.
+   * OtherExternal: none
+   * Credentials: none
+   * CostSideEffects: none
+   */
+  test("one Escape closes the structure view, the next the reading overlay", async ({ page }) => {
+    const panel = await openFile(
+      page,
+      { fileContents: { "crystal.pdb": PDB }, files: [{ modifiedAt: "2026-10-01T09:30:00.000Z", path: "crystal.pdb", size: PDB.length }] },
+      "crystal.pdb",
+    );
+    const body = panel.locator(".doc-body");
+    await panel.getByRole("button", { name: "全屏阅读" }).click();
+    await expect(body).toHaveClass(/is-reader/u);
+
+    // Mol* is loaded on first use, so the box takes a while to draw.
+    const viewer = panel.getByRole("group", { name: "crystal.pdb 的三维结构" });
+    await expect(viewer).toBeVisible({ timeout: 30_000 });
+    await viewer.click({ position: { x: 4, y: 4 } });
+    await expect(panel.locator(".molstar-shell.is-fullscreen")).toBeVisible();
+
+    await page.keyboard.press("Escape");
+    await expect(panel.locator(".molstar-shell.is-fullscreen")).toHaveCount(0);
+    await expect(body).toHaveClass(/is-reader/u);
+
+    await page.keyboard.press("Escape");
+    await expect(body).not.toHaveClass(/is-reader/u);
+  });
+});

@@ -28,6 +28,7 @@ import { Color } from "molstar/lib/mol-util/color/index.js";
 
 import { cifTrajectoryFormat, type StructureFormat } from "../molecular.js";
 import { TEXT } from "../text.js";
+import { claimsEscape, enterDialog, isTopDialog, leaveDialog } from "./dialog-escape.js";
 
 /** Mol*'s name for each format it can parse. A `.cif` is decided per file (see
  *  `cifTrajectoryFormat`), so it is resolved at load time rather than here. */
@@ -152,14 +153,24 @@ export default function StructureViewer({ content, expanded, format, name, onExp
     };
   }, [expanded, onExpand]);
 
-  /** Esc is the second way out of the full-screen view, next to the ✕. */
+  /** Esc is the second way out of the full-screen view, next to the ✕.
+   *  The token ranks it in the app's dialog stack: the document's reading
+   *  overlay it was opened from, or the artifact dialog behind it, keeps the
+   *  key while this view is on top, so one Escape closes one layer (review
+   *  F3). */
   useEffect(() => {
     if (!expanded) return;
+    const token = enterDialog();
     const close = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onExpand(false);
+      if (!isTopDialog(token) || !claimsEscape(event)) return;
+      event.preventDefault();
+      onExpand(false);
     };
     document.addEventListener("keydown", close);
-    return () => document.removeEventListener("keydown", close);
+    return () => {
+      document.removeEventListener("keydown", close);
+      leaveDialog(token);
+    };
   }, [expanded, onExpand]);
 
   /** Mol*'s panels come back with the full-screen view and go away with it.

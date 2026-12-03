@@ -530,6 +530,24 @@ test("a report's artifact chip opens the artifact itself, in a dialog over the r
   await expect(panel.locator(".doc-tab.is-active .doc-tab-name")).toHaveText("report.md");
   expect(mock.calls.filter((call) => call.path.startsWith("/api/memory/"))).toHaveLength(0);
 
+  // The dialog's preview has the reading mode too, and it is the same body:
+  // the element that holds the table takes the window, and one Escape gives
+  // the window back to the dialog instead of closing both.
+  const reading = dialog.locator(".doc-body");
+  await reading.evaluate((element) => {
+    element.dataset.readerProbe = "same-node";
+  });
+  const reader = dialog.getByRole("button", { name: "全屏阅读" });
+  await expect(reader).toBeEnabled();
+  await reader.click();
+  await expect(reading).toHaveClass(/is-reader/u);
+  await expect(reading).toHaveAttribute("data-reader-probe", "same-node");
+  await expect(dialog.getByRole("button", { name: "退出全屏" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(reading).not.toHaveClass(/is-reader/u);
+  await expect(dialog).toBeVisible();
+  await expect(reader).toBeFocused();
+
   // 溯源 is the version's own record, as the old UI showed it: the file it was
   // derived from, the code that wrote it, the execution log and its
   // environment. Nothing here is a graph read.

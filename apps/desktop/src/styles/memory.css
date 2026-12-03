@@ -711,6 +711,10 @@ button.memory-dependency:hover {
 }
 .artifact-dialog-download:hover:not(:disabled) { background: var(--surface-soft); }
 .artifact-dialog-download:disabled { color: var(--muted-light); cursor: not-allowed; }
+/* The full-screen control is the download button's shape with an icon in it: a
+   square, so the two read as one row of controls. */
+.artifact-dialog-reader { min-width: 34px; padding: 0 8px; }
+.artifact-dialog-reader[aria-pressed="true"] { background: var(--primary-soft); color: var(--primary); }
 .artifact-dialog-tabs {
   flex: 0 0 auto;
   padding: 0 28px;

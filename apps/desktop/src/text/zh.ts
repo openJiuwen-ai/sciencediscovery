@@ -2401,6 +2401,13 @@ export const ZH = {
     tooLarge: "文件太大，暂时无法在面板内预览，请下载后查看。",
     unrenderable: "当前版本无法在面板内预览这种格式，请下载后查看。",
     sourceTruncated: "文件较长，这里只显示了开头部分。",
+    /** The control that opens the document in the whole window. */
+    readerEnter: "全屏阅读",
+    /** The bar that holds the type sizes and the way out of that mode. */
+    readerToolbar: "阅读工具栏",
+    readerFont: "字号",
+    /** One type-size button, named by the size it sets. */
+    readerFontSize: (size: number) => `字号 ${size} 像素`,
   },
 
   /** The 三维 structure view that opens for structure files. */

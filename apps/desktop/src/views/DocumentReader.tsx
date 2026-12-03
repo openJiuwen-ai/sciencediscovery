@@ -1,0 +1,224 @@
+// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+/**
+ * The full-screen reading mode, shared by the right panel and the artifact
+ * dialog: the state it keeps, the key that enters it, the Escape that leaves
+ * it, and the bar across its top.
+ *
+ * What it does *not* do is draw a copy of the document. The scroll container
+ * the reader is already in becomes the overlay (`.doc-body.is-reader`), so the
+ * element is not re-mounted and the offset it was read at survives both
+ * entering and leaving (review F4). The bar is a sibling of that container, so
+ * the type sizes stay put while the document moves under it.
+ */
+
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
+
+import {
+  READER_FONT_SIZES,
+  DEFAULT_READER_FONT,
+  enterReaderSurface,
+  isReaderShortcut,
+  leaveReaderSurface,
+  ownsReaderShortcut,
+  readReaderFont,
+  readerFontStyle,
+  writeReaderFont,
+  type ReaderFont,
+} from "../app/document-reader.js";
+import { TEXT } from "../text.js";
+import { claimsEscape, enterDialog, isTopDialog, leaveDialog } from "./dialog-escape.js";
+
+export interface DocumentReader {
+  /** The exit button in the bar: focus lands there when the mode opens. */
+  exitButtonRef: RefObject<HTMLButtonElement | null>;
+  /** The type size every document body is read at, in both modes. */
+  font: ReaderFont;
+  /** The inline style that hands `font` to the stylesheet. */
+  fontStyle: CSSProperties;
+  open: boolean;
+  /** Enters the mode, remembering the control that asked for it so leaving can
+   *  hand the focus back to it. */
+  enter: (trigger?: HTMLElement | null) => void;
+  exit: () => void;
+  setFont: (font: ReaderFont) => void;
+}
+
+/** What the shortcut needs to know about the surface it would fill: whether
+ *  there is a document to read, and the element that would become the overlay.
+ *  Without both, the key is ignored — a closed panel, a dialog whose bytes are
+ *  still loading, or the panel's placeholder have nothing to read full screen. */
+export interface DocumentReaderOptions {
+  enabled: boolean;
+  surface: RefObject<HTMLElement | null>;
+}
+
+export function useDocumentReader({ enabled, surface }: DocumentReaderOptions): DocumentReader {
+  const [open, setOpen] = useState(false);
+  const [font, setFontState] = useState<ReaderFont>(() => (
+    typeof localStorage === "undefined" ? DEFAULT_READER_FONT : readReaderFont(localStorage)
+  ));
+  const trigger = useRef<HTMLElement | null>(null);
+  const exitButtonRef = useRef<HTMLButtonElement | null>(null);
+  // Read from the listeners, which are registered once rather than on every
+  // open: re-registering them would also move this surface's place in the
+  // shortcut stack.
+  const openRef = useRef(open);
+  openRef.current = open;
+  const enabledRef = useRef(enabled);
+  enabledRef.current = enabled;
+
+  const enter = useCallback((element?: HTMLElement | null) => {
+    trigger.current = element ?? null;
+    setOpen(true);
+  }, []);
+  const exit = useCallback(() => setOpen(false), []);
+  const setFont = useCallback((next: ReaderFont) => {
+    setFontState(next);
+    if (typeof localStorage !== "undefined") writeReaderFont(localStorage, next);
+  }, []);
+
+  // The shortcut is the way in from the keyboard; Esc and the bar's own button
+  // are the two ways out. A surface that is not the one in front stands back,
+  // so a dialog over the panel does not also fill the window behind itself.
+  useEffect(() => {
+    const owner = enterReaderSurface();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (openRef.current || !enabledRef.current || !isReaderShortcut(event)) return;
+      if (!ownsReaderShortcut(owner)) return;
+      // A surface the window is not drawing — the panel folded away, a dialog
+      // still loading — has no boxes, and filling it would open an overlay
+      // over nothing.
+      if (surface.current === null || surface.current.getClientRects().length === 0) return;
+      event.preventDefault();
+      // Opened from the keyboard: there is no control to hand the focus back
+      // to, and the bar's exit button is where the reader is looking.
+      trigger.current = null;
+      setOpen(true);
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      leaveReaderSurface(owner);
+    };
+  }, [surface]);
+
+  // Escape leaves the overlay, and only the topmost surface hears it: a
+  // structure's full-screen view opened over the document, or a card opened
+  // over it, takes the key first — one Escape closes one layer (review F3).
+  useEffect(() => {
+    if (!open) return;
+    const token = enterDialog();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!isTopDialog(token) || !claimsEscape(event)) return;
+      event.preventDefault();
+      setOpen(false);
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      leaveDialog(token);
+    };
+  }, [open]);
+
+  // Focus follows the mode: the way out while the document fills the window,
+  // and the control that opened it once the column is back.
+  const wasOpen = useRef(false);
+  useEffect(() => {
+    if (wasOpen.current === open) return;
+    wasOpen.current = open;
+    if (open) exitButtonRef.current?.focus({ preventScroll: true });
+    else trigger.current?.focus({ preventScroll: true });
+  }, [open]);
+
+  return {
+    enter,
+    exit,
+    exitButtonRef,
+    font,
+    // A custom property is not part of `CSSProperties`; the cast is the one
+    // place the object crosses that line.
+    fontStyle: readerFontStyle(font) as CSSProperties,
+    open,
+    setFont,
+  };
+}
+
+/** The corners glyph the entry controls share: the page leaving its column. */
+export function ReaderEnterIcon() {
+  return (
+    <svg aria-hidden="true" fill="none" height="15" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.7" viewBox="0 0 24 24" width="15">
+      <path d="M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5" />
+    </svg>
+  );
+}
+
+/**
+ * The bar across the top of the full-screen document: what is being read, the
+ * three type sizes, and the way out.
+ *
+ * It is rendered outside the scrolling body on purpose. Inside it, the bar
+ * would either scroll away or need to be sticky against a scroll container
+ * whose offset is the thing this mode promises to keep.
+ */
+export function ReaderToolbar({
+  exitButtonRef,
+  font,
+  name,
+  onExit,
+  onFont,
+}: {
+  exitButtonRef: RefObject<HTMLButtonElement | null>;
+  font: ReaderFont;
+  /** The document's name, so a long report still says which one it is. */
+  name: string;
+  onExit: () => void;
+  onFont: (font: ReaderFont) => void;
+}) {
+  return (
+    <div aria-label={TEXT.workspace.readerToolbar} className="reader-toolbar" role="toolbar">
+      <span className="reader-toolbar-title" title={name}>{name}</span>
+      <div aria-label={TEXT.workspace.readerFont} className="reader-fonts" role="group">
+        {READER_FONT_SIZES.map((size) => (
+          <button
+            aria-label={TEXT.workspace.readerFontSize(size)}
+            aria-pressed={size === font}
+            className={`reader-font${size === font ? " is-active" : ""}`}
+            key={size}
+            onClick={() => onFont(size)}
+            title={TEXT.workspace.readerFontSize(size)}
+            type="button"
+          >
+            <span aria-hidden="true" style={{ fontSize: `${size}px` }}>A</span>
+          </button>
+        ))}
+      </div>
+      {/* The wording is the structure viewer's own: one phrase for leaving a
+          full-screen document, wherever it was opened from. */}
+      <button
+        className="reader-exit"
+        onClick={onExit}
+        ref={exitButtonRef}
+        title={TEXT.molstar.close}
+        type="button"
+      >
+        <svg aria-hidden="true" fill="none" height="14" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.7" viewBox="0 0 24 24" width="14">
+          <path d="M9 9H4V4M15 9h5V4M9 15H4v5M15 15h5v5" />
+        </svg>
+        <span>{TEXT.molstar.close}</span>
+      </button>
+    </div>
+  );
+}

@@ -36,6 +36,7 @@ import type {
 import { subagentTask } from "../run-stream/subagent.js";
 import { TEXT } from "../text.js";
 import { DocumentPreview } from "./DocumentPreview.js";
+import { ReaderEnterIcon, ReaderToolbar, useDocumentReader } from "./DocumentReader.js";
 import { SubagentDetail } from "./SubagentDetail.js";
 import { ToolDetail } from "./ToolDetail.js";
 
@@ -551,6 +552,10 @@ export function WorkspacePanel({
 
   const docs = tabs.tabs.filter((slot) => !slot.home && slot.source === (activeGroup === "files" ? "file" : "artifact"));
   const active = tabs.tabs.find((slot) => slot.id === tabs.activeTabId && docs.includes(slot));
+  // The document's full-screen reading mode. It is not the structure's
+  // `expanded`: that one is a 3D canvas taking the window, this one is the
+  // document's own scroll container doing it (see `DocumentReader`).
+  const reader = useDocumentReader({ enabled: active !== undefined, surface: body });
   // The list shows every Session's artifacts, grouped by the Session that made
   // them, with the open Session's group first. The versions of the artifact on
   // screen are the picker's business, and it is the newest version that has a
@@ -744,6 +749,18 @@ export function WorkspacePanel({
               ) : null}
               {active !== undefined ? (
                 <button
+                  aria-label={TEXT.workspace.readerEnter}
+                  aria-pressed={reader.open}
+                  className="panel-icon-button"
+                  onClick={(event) => reader.enter(event.currentTarget)}
+                  title={TEXT.workspace.readerEnter}
+                  type="button"
+                >
+                  <ReaderEnterIcon />
+                </button>
+              ) : null}
+              {active !== undefined ? (
+                <button
                   aria-label={TEXT.workspace.download}
                   className="panel-icon-button"
                   onClick={() => downloadDocument(active, activeArtifact)}
@@ -757,7 +774,20 @@ export function WorkspacePanel({
               ) : null}
             </div>
           </div>
-          <div className="doc-body" ref={body}>
+          {reader.open ? (
+            <ReaderToolbar
+              exitButtonRef={reader.exitButtonRef}
+              font={reader.font}
+              name={activeName}
+              onExit={reader.exit}
+              onFont={reader.setFont}
+            />
+          ) : null}
+          <div
+            className={`doc-body${reader.open ? " is-reader" : ""}`}
+            ref={body}
+            style={reader.fontStyle}
+          >
             {active === undefined ? (
               <div className="doc-placeholder">{TEXT.workspace.open}</div>
             ) : structure ? (

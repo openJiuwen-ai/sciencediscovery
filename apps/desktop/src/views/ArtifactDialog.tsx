@@ -55,6 +55,7 @@ import type { PreviewSlot } from "../app/preview-tabs.js";
 import { formatStamp, TEXT } from "../text.js";
 import { useTopmostEscape } from "./use-dialog-escape.js";
 import { DocumentPreview } from "./DocumentPreview.js";
+import { ReaderEnterIcon, ReaderToolbar, useDocumentReader } from "./DocumentReader.js";
 import { ReviewArtifactBody } from "./reviewer/ReviewCard.js";
 
 interface Props {
@@ -168,8 +169,16 @@ export function ArtifactDialog({
    *  first line even when the reader had read the preview a few screens down;
    *  picking another version likewise starts that version at the top. The body
    *  keeps its scroll offset across a content swap, which is what put the
-   *  provenance record halfway down its own page. */
+   *  provenance record halfway down its own page.
+   *
+   *  The full-screen reading mode is deliberately not one of these triggers:
+   *  it is the same body with a state class, and its offset is the thing that
+   *  mode promises to keep (review F4). */
   const bodyRef = useRef<HTMLDivElement>(null);
+  // The preview's own full-screen mode, beside the structure viewer's
+  // `expanded`: that one is a 3D canvas over the dialog, this one is the
+  // document's scroll container taking the window instead.
+  const reader = useDocumentReader({ enabled: mode === "preview" && preview.status === "ready", surface: bodyRef });
   useEffect(() => {
     if (bodyRef.current !== null) bodyRef.current.scrollTop = 0;
   }, [mode, versionId]);
@@ -483,6 +492,19 @@ export function ArtifactDialog({
                 </select>
               </label>
             )}
+            {mode === "preview" ? (
+              <button
+                aria-label={TEXT.workspace.readerEnter}
+                aria-pressed={reader.open}
+                className="artifact-dialog-download artifact-dialog-reader"
+                disabled={preview.status !== "ready"}
+                onClick={(event) => reader.enter(event.currentTarget)}
+                title={TEXT.workspace.readerEnter}
+                type="button"
+              >
+                <ReaderEnterIcon />
+              </button>
+            ) : null}
             <button
               className="artifact-dialog-download"
               disabled={version === undefined || preview.status !== "ready"}
@@ -524,7 +546,21 @@ export function ArtifactDialog({
           </button>
         </nav>
 
-        <div aria-busy={bodyLoading} className="doc-body artifact-dialog-body" ref={bodyRef}>
+        {reader.open ? (
+          <ReaderToolbar
+            exitButtonRef={reader.exitButtonRef}
+            font={reader.font}
+            name={title}
+            onExit={reader.exit}
+            onFont={reader.setFont}
+          />
+        ) : null}
+        <div
+          aria-busy={bodyLoading}
+          className={`doc-body artifact-dialog-body${reader.open ? " is-reader" : ""}`}
+          ref={bodyRef}
+          style={reader.fontStyle}
+        >
           {bodyLoading ? <p className="doc-note">{TEXT.memory.artifactDialog.loading}</p> : null}
           {state.status === "error" ? (
             <Failure message={state.message} onRetry={() => setAttempt((value) => value + 1)} />
