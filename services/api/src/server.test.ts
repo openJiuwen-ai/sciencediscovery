@@ -101,7 +101,7 @@ import type {
   WorkspaceFileProvenance,
   WorkspaceUploadResult,
 } from "@sciencediscovery/schema";
-import { createLocalSessionTitle, UNTITLED_SESSION_TITLE } from "@sciencediscovery/schema";
+import { createLocalSessionTitle, DEFAULT_SYSTEM_TIMEOUT_SETTINGS, UNTITLED_SESSION_TITLE } from "@sciencediscovery/schema";
 import {
   createWorkspaceTools,
   DEFAULT_MAX_CONCURRENT_SUBAGENTS,
@@ -129,7 +129,7 @@ import { waitUntil } from "../../../test/helpers/wait-until.js";
 import { offlineMcpTransport } from "./mcp/offline-transport.fixture.js";
 import { createJiuwenSwarmAgentFactory } from "./agent-run/jiuwenswarm-agent.js";
 import { SkillCatalog } from "@sciencediscovery/specialist";
-import type { NativeAgentOptions } from "./native-agent/index.js";
+import { DEFAULT_AGENT_IDLE_TIMEOUT_MS, type NativeAgentOptions } from "./native-agent/index.js";
 import { createPublicBiomedSources } from "@sciencediscovery/mcp-sources";
 import { SAMPLE_SESSION_MARKER } from "./sample-session/index.js";
 import { SessionStore } from "./store.js";
@@ -2291,11 +2291,25 @@ test("loadServerConfig uses safe local defaults", async (context) => {
   assert.equal(config.dataDir, tempRoot);
   assert.equal(config.paperPythonPath, resolve(config.dataDir, "envs/paper/bin/python"));
   assert.equal(config.runnerUrl, "http://127.0.0.1:4311");
-  assert.equal(config.gatewayIdleTimeoutMs, 240_000);
+  assert.equal(config.gatewayIdleTimeoutMs, 900_000);
   assert.equal(config.gatewayTurnTimeoutMs, 0);
   assert.equal(config.runnerExecTimeoutMs, 0);
   assert.equal(config.kernelIdleTimeoutMs, 0);
   assert.equal(config.permissionWaitTimeoutMs, 0);
+});
+
+test("the shipped gateway idle timeout is fifteen minutes wherever it is defined", () => {
+  // #1821: four minutes ended runs whose model call or tool step was silent but
+  // still working. The value is defined twice. The schema default seeds a new
+  // data directory; the agent constant is what an unset
+  // SCIENCE_AGENT_GATEWAY_IDLE_TIMEOUT_MS and a run created without an idle
+  // budget fall back to. Both are pinned here and tied to each other.
+  assert.equal(DEFAULT_SYSTEM_TIMEOUT_SETTINGS.gatewayIdleTimeoutMs, 900_000);
+  assert.equal(DEFAULT_AGENT_IDLE_TIMEOUT_MS, DEFAULT_SYSTEM_TIMEOUT_SETTINGS.gatewayIdleTimeoutMs);
+  assert.equal(
+    loadServerConfig({ ...CONFIGURED_TOKENS }).gatewayIdleTimeoutMs,
+    DEFAULT_SYSTEM_TIMEOUT_SETTINGS.gatewayIdleTimeoutMs,
+  );
 });
 
 test("loadServerConfig defaults the data directory to the repository data dir", () => {

@@ -3028,6 +3028,24 @@ test("SessionStore seeds, validates, and persists product timeout settings", asy
   assert.deepEqual(reopened.getQuotaSettings(), quotas);
 });
 
+test("a new data directory reports the shipped gateway idle timeout; one that saved a value keeps it", async (context) => {
+  // #1821: the raised default reaches a directory that never saved a setting.
+  // A saved value is the user's and is not rewritten by the upgrade.
+  const tempRoot = resolve(process.cwd(), ".tmp", `catalog-timeouts-default-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => rm(tempRoot, { force: true, recursive: true }));
+
+  const fresh = new SessionStore(tempRoot);
+  await fresh.load();
+  assert.equal(fresh.getTimeoutSettings().gatewayIdleTimeoutMs, 900_000);
+
+  const saved = await fresh.replaceTimeoutSettings({ ...fresh.getTimeoutSettings(), gatewayIdleTimeoutMs: 240_000 });
+  const reopened = new SessionStore(tempRoot);
+  await reopened.load();
+  assert.equal(reopened.getTimeoutSettings().gatewayIdleTimeoutMs, 240_000);
+  assert.deepEqual(reopened.getTimeoutSettings(), saved);
+});
+
 test("a new data directory starts with the memory graph on, or off where no sidecar runs; an existing choice stays", async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `catalog-memory-graph-seed-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });

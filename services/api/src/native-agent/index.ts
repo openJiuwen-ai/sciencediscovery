@@ -97,7 +97,9 @@ import { AgentVersionRecorder, jsonValue, type AgentVersioningOptions } from "./
 import { createRuntimePluginScope } from "../plugins/runtime.js";
 import { projectConfigurationHistory } from "../configuration/model-context.js";
 
-export const DEFAULT_AGENT_IDLE_TIMEOUT_MS = 240_000;
+// Keep equal to `DEFAULT_SYSTEM_TIMEOUT_SETTINGS.gatewayIdleTimeoutMs`: a run
+// created without an idle budget falls back to this, a new data directory to that.
+export const DEFAULT_AGENT_IDLE_TIMEOUT_MS = 900_000;
 export const DEFAULT_AGENT_TURN_TIMEOUT_MS = 0;
 
 export function configuredMaxParallelToolCalls(
