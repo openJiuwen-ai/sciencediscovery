@@ -259,8 +259,10 @@ export interface WorkspaceActions {
   /** `onSettled` runs after the delete and the list refresh it causes, so a
    *  pane that opened its own listing can redraw without guessing when. */
   deleteSession: (session: Session, onSettled?: () => void) => void;
-  /** The inverse; nothing is destroyed, so it does not ask. */
-  restoreSession: (session: Session) => Promise<void>;
+  /** The inverse; nothing is destroyed, so it does not ask. The Session an
+   *  archived page holds is the detail, which carries the id the request needs,
+   *  so the action asks for nothing more than that. */
+  restoreSession: (session: Pick<Session, "id">) => Promise<void>;
   /** The sidebar's search field: debounced `GET /api/search`. */
   search: (query: string) => void;
   /** Open what a result names. */

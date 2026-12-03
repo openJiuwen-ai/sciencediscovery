@@ -2942,6 +2942,9 @@ export const ZH = {
     /** The label above the name the reader has to retype before a Project goes. */
     typeToConfirm: (name: string) => `输入项目名称「${name}」以确认`,
     archivedBanner: "这条会话已归档，处于只读状态。恢复后可以继续发消息与运行。",
+    archivedRestore: "恢复",
+    archivedRestoring: "正在恢复…",
+    archivedBackToSessions: "返回会话管理",
     archivedComposer: "已归档的会话不能发消息，恢复后即可继续。",
     draftNotSent: "这条消息没有发送：会话已切换，当前输入框里已有内容，未被覆盖。",
     archiveBlockedByRun: "会话正在运行，等它结束后再归档或恢复。",

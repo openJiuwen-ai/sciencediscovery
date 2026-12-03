@@ -6030,7 +6030,16 @@ body.is-resizing {
 
 /* An archived Session says so where the reader is about to type, not only on the
    会话管理 page they may have left. */
-.session-archived-banner { margin:0; padding:8px 16px; border-top:1px solid var(--border); background:rgba(127,127,127,0.08); color:var(--muted); font-size:12px; line-height:18px; }
+.session-archived-banner { display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin:0; padding:8px 16px; border-top:1px solid var(--border); background:rgba(127,127,127,0.08); color:var(--muted); font-size:12px; line-height:18px; }
+/* The sentence keeps the row and the two actions sit together at its end; on a
+   narrow window the actions wrap under the sentence rather than squeezing it. */
+.session-archived-banner > [role="status"] { flex:1 1 auto; min-width:0; }
+.session-archived-actions { display:flex; gap:8px; margin-left:auto; }
+/* The welcome page stacks its content in a centred column, so the row is a flex
+   item there and would otherwise be sized to its own text: a centred strip whose
+   border and background stop mid-column and whose actions are not at the row's
+   end (#1689 review). It takes the composer's width instead. */
+.landing-inner > .session-archived-banner { align-self: stretch; }
 
 /* The title row: 科研会话, then the two controls that belong to the column — the
    搜索 magnifier and the collapse toggle. Eight pixels keeps them a pair rather

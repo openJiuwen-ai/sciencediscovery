@@ -14,6 +14,8 @@
 
 import { useEffect, useState, type ComponentProps } from "react";
 
+import type { ReactNode } from "react";
+
 import { LANDING_CATEGORIES, type LandingCategory, type LandingSeed } from "../app/landing.js";
 import { TEXT } from "../text.js";
 import { Composer } from "./Composer.js";
@@ -34,7 +36,18 @@ type ComposerProps = Omit<ComponentProps<typeof Composer>, "landing" | "seed" | 
  * the next topic is one click away without losing the chip. The chip keeps the
  * turn's subject attached until the ✕ clears it.
  */
-export function Landing({ composer, externalSeed }: { composer: ComposerProps; externalSeed?: LandingSeed }) {
+export function Landing({
+  composer,
+  externalSeed,
+  notice,
+}: {
+  composer: ComposerProps;
+  externalSeed?: LandingSeed;
+  /** A row about the Session itself, drawn above the composer the way the
+   *  transcript branch draws it — an empty archived Session lands here, and it
+   *  has to offer the same way out (#1686 review F1). */
+  notice?: ReactNode;
+}) {
   const [category, setCategory] = useState<LandingCategory>();
   const [browsing, setBrowsing] = useState(false);
   const [seed, setSeed] = useState<LandingSeed | undefined>(externalSeed);
@@ -93,6 +106,7 @@ export function Landing({ composer, externalSeed }: { composer: ComposerProps; e
               ))}
         </div>
 
+        {notice}
         <Composer {...composer} landing seed={seed} tag={tag} />
       </div>
     </div>
