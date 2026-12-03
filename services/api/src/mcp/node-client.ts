@@ -380,9 +380,12 @@ function failureEnvelope(kind: string, facts: Omit<McpFailureEnvelope, "kind" | 
   return { ...facts, kind, ok: false, records: [], untrusted: true };
 }
 
-function errorCodeFor(status: McpAttemptStatus, message: string, failureScope?: "endpoint" | "request" | "unknown"): string {
-  const lowered = message.toLowerCase();
-  if (message.startsWith("RESPONSE_TOO_LARGE:")) return "RESPONSE_TOO_LARGE";
+function errorCodeFor(status: McpAttemptStatus, message: string, failureScope?: "endpoint" | "request" | "unknown", failure?: McpFailureEnvelope): string {
+  // Typed failures own their code too: a 404 mentioned in prose must not turn
+  // a typed transport fault or 401 into a different recovery decision.
+  const diagnostic = failure ? failure.kind === "http" && failure.statusCode !== undefined ? `HTTP ${failure.statusCode}` : "" : message;
+  const lowered = diagnostic.toLowerCase();
+  if (diagnostic.startsWith("RESPONSE_TOO_LARGE:")) return "RESPONSE_TOO_LARGE";
   if (lowered.includes("401") || lowered.includes("unauthorized")) return "UNAUTHORIZED";
   // A provider that classifies the failure as endpoint-wide is saying the
   // configured service is gone, not that the requested record is absent. Say so
@@ -795,6 +798,9 @@ export class McpNodeClient {
       const remaining = deadline - attemptStarted;
       let retryAfterMs: number | undefined;
       let upstream: McpAttempt["upstream"];
+      failure = undefined;
+      finalBlocks = undefined;
+      finalStructured = undefined;
       if (remaining <= 0) {
         finalStatus = "timeout";
         finalError = "MCP invocation deadline exceeded (timeout)";
@@ -846,8 +852,9 @@ export class McpNodeClient {
           const message = error instanceof Error ? error.message : String(error);
           const reported = error instanceof ToolReportedError ? error : undefined;
           const envelope = reported?.envelope;
-          const http = sourceHttpFailure(message);
-          const transport = http ? undefined : sourceTransportFailure(message);
+          // Only consult legacy markers when no structured contract arrived.
+          const http = envelope ? undefined : sourceHttpFailure(message);
+          const transport = envelope || http ? undefined : sourceTransportFailure(message);
           // `upstream` keeps its exact meaning: sanitized *HTTP* failure
           // metadata. A transport fault never gets one — source health treats
           // an upstream statusCode as a provider statement, and a synthesized
@@ -855,22 +862,22 @@ export class McpNodeClient {
           // third-party server sends no SOURCE_HTTP_ERROR text.
           upstream = http
             ? { endpoint: http.endpoint, statusCode: http.statusCode, failureScope: http.failureScope }
-            : envelope?.statusCode !== undefined && envelope.statusCode >= 400 && envelope.endpoint !== undefined
+            : envelope?.kind === "http" && envelope.statusCode !== undefined && envelope.statusCode >= 400 && envelope.statusCode <= 599 && envelope.endpoint !== undefined
               ? {
                 endpoint: envelope.endpoint,
                 statusCode: envelope.statusCode,
                 failureScope: envelope.failureScope ?? "unknown",
               }
               : undefined;
-          const classified = classifyError(message);
           const envelopeFailure = envelope ?? transport;
+          const classified = envelopeFailure || http ? undefined : classifyError(message);
           finalStatus = http
             ? http.statusCode === 429 ? "rate-limited" : http.statusCode >= 500 ? "server-error" : "semantic-error"
             : envelopeFailure
               ? statusForEnvelope(envelopeFailure)
-              : classified.status;
+              : classified?.status ?? "semantic-error";
           failure = envelopeFailure;
-          retryAfterMs = http?.retryAfterMs ?? envelopeFailure?.retryAfterMs ?? classified.retryAfterMs;
+          retryAfterMs = envelopeFailure ? envelopeFailure.retryAfterMs : http ? http.retryAfterMs : classified?.retryAfterMs;
           finalError = http
             ? `HTTP ${http.statusCode} from ${http.endpoint}`
             : reported && reported.text
@@ -883,7 +890,7 @@ export class McpNodeClient {
           const level = finalStatus === "semantic-error" ? "debug" : "warn";
           this.logger[level]("mcp_invocation_attempt_failed", {
             attempt: attemptNumber,
-            errorCode: errorCodeFor(finalStatus, finalError, upstream?.failureScope),
+            errorCode: errorCodeFor(finalStatus, finalError, upstream?.failureScope, failure),
             errorMessage: finalError,
             ...(upstream ? { endpoint: upstream.endpoint, statusCode: upstream.statusCode, failureScope: upstream.failureScope } : {}),
             retryDecision: request.execution.retryPolicy.maxAttempts === 1 ? "return-to-broker" : "policy",
@@ -904,7 +911,7 @@ export class McpNodeClient {
       attempts.push({
         attempt: attemptNumber,
         durationMs: Date.now() - attemptStarted,
-        errorCode: errorCodeFor(finalStatus, finalError, upstream?.failureScope),
+        errorCode: errorCodeFor(finalStatus, finalError, upstream?.failureScope, failure),
         errorMessage: finalError.slice(0, 1_000),
         ...(failure ? { failure } : {}),
         ...(upstream ? { upstream } : {}),

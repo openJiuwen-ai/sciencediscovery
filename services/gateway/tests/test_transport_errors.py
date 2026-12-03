@@ -27,6 +27,7 @@ from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import httpx
+from jsonschema import Draft202012Validator
 import mcp.types as types
 from mcp.server.fastmcp import FastMCP
 from mcp.shared.memory import create_connected_server_and_client_session
@@ -38,6 +39,7 @@ from sciencediscovery_gateway.http_errors import (
     UnreachableProvider,
     attach_tool_failure_envelopes,
     describe_transport_failure,
+    failure_envelope,
 )
 
 # RFC 5737 TEST-NET-3: a host that is never a real provider.
@@ -268,6 +270,23 @@ class BoundaryEnvelopeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Error executing tool search:", text)
         self.assertIn("ConnectTimeout", text)
         self.assertNotIn("token=secret", text)
+
+    async def test_bundled_output_schemas_accept_failure_envelopes(self) -> None:
+        # The TypeScript SDK validates structuredContent even on isError=true.
+        # Bundled tools retain their dictionary success schemas, which must
+        # also admit the failure payload rather than turning it into InvalidParams.
+        envelope = failure_envelope(
+            "transport", message="Provider unavailable", failure_kind="unreachable",
+            endpoint="https://api.example.org", failure_scope="unknown",
+        )
+        checked = 0
+        for server in (llm_wiki_mcp.SERVER, public_biomed_mcp.SERVER, uniprot_mcp.SERVER):
+            for tool in await server.list_tools():
+                if tool.outputSchema is not None:
+                    with self.subTest(server=server.name, tool=tool.name):
+                        Draft202012Validator(tool.outputSchema).validate(envelope)
+                        checked += 1
+        self.assertGreater(checked, 0, "the success output schemas must stay published")
 
     async def test_the_http_status_envelope_is_typed(self) -> None:
         server = FastMCP("boundary-http")

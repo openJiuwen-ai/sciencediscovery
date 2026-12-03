@@ -48,6 +48,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
   return {
     tools: [{
       name: "echo_upper",
+      outputSchema: { type: "object", additionalProperties: true },
       description: "Uppercase the input text",
       inputSchema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] },
     }],
@@ -68,6 +69,18 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
   }) }] };
   if (text === "explode") return { content: [{ type: "text", text: "synthetic failure" }], isError: true };
   if (text === "large-error") return { content: [{ type: "text", text: "x".repeat(5_000) }], isError: true };
+  if (text === "typed-precedence" || text === "typed-http-code") return {
+    isError: true,
+    content: [{ type: "text", text: "RESPONSE_TOO_LARGE: not found after timeout; legacy SOURCE_HTTP_ERROR:" + JSON.stringify({
+      statusCode: 429, endpoint: "https://legacy.example.org", failureScope: "endpoint", retryAfterMs: 7000,
+    }) }],
+    structuredContent: {
+      ok: false, version: 1, kind: text === "typed-http-code" ? "http" : "transport",
+      failureKind: text === "typed-http-code" ? "semantic-error" : "unreachable",
+      ...(text === "typed-http-code" ? { statusCode: 401 } : {}),
+      endpoint: "https://api.example.org", failureScope: "unknown", records: [], untrusted: true,
+    },
+  };
   if (text === "structured-error") return {
     isError: true,
     content: [
@@ -400,6 +413,26 @@ test("the already-merged transport marker becomes typed facts", async () => {
   } finally {
     await client.close();
   }
+});
+
+test("typed failures control classification, retries and attribution before conflicting prose or markers", async () => {
+  const { client } = fixtureClient();
+  try {
+    const response = await client.invoke(invokeRequest({ text: "typed-precedence" }));
+    assert.equal(response.attempts.length, 2, "a typed transport fault follows the transport retry policy");
+    for (const attempt of response.attempts) {
+      assert.equal(attempt.status, "transport-error");
+      assert.equal(attempt.errorCode, "TRANSPORT_ERROR");
+      assert.equal(attempt.upstream, undefined);
+      assert.equal(attempt.retryAfterMs, undefined, "legacy text cannot supply structured retry facts");
+      assert.equal(attempt.failure?.failureKind, "unreachable");
+    }
+    const http = await client.invoke(invokeRequest({ text: "typed-http-code" }));
+    assert.equal(http.attempts.length, 1);
+    assert.equal(http.attempts[0]?.status, "semantic-error");
+    assert.equal(http.attempts[0]?.errorCode, "UNAUTHORIZED");
+    assert.deepEqual(http.attempts[0]?.upstream, { statusCode: 401, endpoint: "https://api.example.org", failureScope: "unknown" });
+  } finally { await client.close(); }
 });
 
 test("a failure with no typed payload stays text-only", async () => {
