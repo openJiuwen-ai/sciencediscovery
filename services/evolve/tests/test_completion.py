@@ -135,7 +135,9 @@ def test_transient_http_failure_retries_then_succeeds(status, monkeypatch):
     assert 0 < calls[1] < calls[0], "retries share the original deadline"
 
 
-@pytest.mark.parametrize("status,expected", [(524, 3), (400, 1), (401, 1), (422, 2), (429, 1)])
+# A 422 whose body does not name the truncated-stream class is structural
+# (malformed JSON, invalid envelope, byte limit): documented single-shot.
+@pytest.mark.parametrize("status,expected", [(524, 3), (400, 1), (401, 1), (422, 1), (429, 1)])
 def test_http_retry_limit_and_nonretryable_errors(status, expected, monkeypatch):
     import io
     import urllib.error
@@ -164,7 +166,7 @@ def test_a_broken_stream_is_retried_once_and_can_succeed(monkeypatch):
         calls.append(1)
         if len(calls) == 1:
             raise urllib.error.HTTPError("http://synthetic.test", 422, "broken stream", {},
-                                         io.BytesIO(b'{"error":"Model stream did not produce a valid completed response"}'))
+                                         io.BytesIO(b'{"code":"model_stream_truncated","error":"Model stream did not produce a valid completed response"}'))
         return io.BytesIO(b'{"choices":[{"message":{"content":"recovered"}}]}')
 
     monkeypatch.setattr("urllib.request.urlopen", respond)
@@ -185,6 +187,9 @@ def test_a_broken_stream_retry_is_not_paid_for_by_the_transient_budget(monkeypat
         calls.append(1)
         status = 422 if len(calls) == 1 else 502 if len(calls) == 2 else None
         statuses.append(status)
+        if status == 422:
+            raise urllib.error.HTTPError("http://synthetic.test", 422, "broken stream", {},
+                                         io.BytesIO(b'{"code":"model_stream_truncated"}'))
         if status is not None:
             raise urllib.error.HTTPError("http://synthetic.test", status, "failure", {}, io.BytesIO(b"failed"))
         return io.BytesIO(b'{"choices":[{"message":{"content":"recovered"}}]}')
@@ -205,7 +210,7 @@ def test_two_broken_streams_drop_the_expansion_and_keep_the_http_reason(monkeypa
     def respond(*args, **kwargs):
         calls.append(1)
         raise urllib.error.HTTPError("http://synthetic.test", 422, "broken stream", {},
-                                     io.BytesIO(b'{"error":"Model stream did not produce a valid completed response"}'))
+                                     io.BytesIO(b'{"code":"model_stream_truncated","error":"Model stream did not produce a valid completed response"}'))
 
     monkeypatch.setattr("urllib.request.urlopen", respond)
     complete = completion_for("http://synthetic.test", "token", broken_stream_backoff=0)

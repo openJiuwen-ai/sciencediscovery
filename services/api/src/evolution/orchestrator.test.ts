@@ -379,6 +379,33 @@ test("the terminal attempt count is the count the run record keeps", async () =>
   assert.equal((await store.readRun(run.id))?.candidates, 6, "six rounds, not one folded event");
 });
 
+test("a run that lost every expansion says why on the event that carries no attempts", async () => {
+  // Review F1/F3 on #1733: `everythingDropped` used to require `attempts`, which
+  // the PUCT engine never sends — so the provider's own sentence could never
+  // become the failure message for the only engine that reports losses.
+  const reason = 'HTTP 422：{"code":"model_stream_truncated"}';
+  const sidecar = await startFakeSidecar({
+    events: [
+      { algorithm: "puct", scorecardHash: "sha256:card", type: "search_started" },
+      {
+        bestNodeIndex: null, candidates: 0,
+        droppedExpansions: 3, droppedReasons: [reason, reason, reason],
+        expansionsPlanned: 3, status: "failed", type: "search_finished",
+      },
+    ],
+  });
+  cleanup(() => sidecar.close());
+  const { orchestrator, store } = await harness(sidecar.url, "evolve-all-dropped");
+
+  const run = await orchestrator.start({ goal: goal(3), sessionId: "s1" });
+  await waitFor(async () => (await store.readRun(run.id))?.status === "failed", "the run to fail");
+
+  const settled = await store.readRun(run.id);
+  assert.equal(settled?.droppedExpansions, 3);
+  assert.equal(settled?.failure?.message, reason,
+    "the provider's reason replaces the generic failure sentence");
+});
+
 test("stop is carried through to the sidecar and leaves a resumable watermark", async () => {
   const sidecar = await startFakeSidecar({
     events: [
