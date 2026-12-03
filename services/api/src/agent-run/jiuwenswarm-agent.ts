@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import { measureModelInput } from "./capability-observations.js";
 import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -302,7 +303,19 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
     await this.execute(text);
   }
 
+  private readonly fallbackCalls = new Map<string, { skillId: string; toolName: "read_skill" | "read_skill_resource" }>();
+
   private emit(event: AgentEvent): void {
+    if (event.type === "tool_execution_start" && this.usesJiuwenSwarmSkills()
+      && (event.toolName === "read_skill" || event.toolName === "read_skill_resource")
+      && typeof event.args.skillId === "string" && this.enabledSkillIds.has(event.args.skillId)) {
+      this.fallbackCalls.set(event.toolCallId, { skillId: event.args.skillId, toolName: event.toolName });
+    }
+    if (event.type === "tool_execution_end") {
+      const fallback = this.fallbackCalls.get(event.toolCallId);
+      this.fallbackCalls.delete(event.toolCallId);
+      if (fallback && !event.isError) this.emit({ type: "skill_fallback", fallback: { ...fallback, stage: "used", reason: "compatibility-reader" } });
+    }
     this.markProgress(`agent:${event.type}`);
     const evidence = this.trajectory?.evidence(event as { type: string; responseId?: unknown; turn?: unknown });
     const tagged = evidence ? { ...event, evidence } as AgentEvent : event;
@@ -437,11 +450,15 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
           const exposedNames = new Set(exposed.map((tool) => tool.name));
           const scopedPrompt = systemPrompt.replace(this.workspacePrompt(tools), () => this.workspacePrompt(tools, exposedNames));
           return {
+            deferredToolNames: incoming.filter(tool => registry.deferredNames().has(tool.name)).map(tool => tool.name),
             tools: exposed.map((tool) => (allJiuwenSwarmTools || jiuwenSwarmPlans) && !tools.has(tool.name) ? compactNativeTool(tool) : tool),
             systemPrompt: [scopedPrompt, ...registry.promptSections()].filter(Boolean).join("\n\n"),
           };
         },
         progress: () => this.markProgress("model:upstream"), beforeTurn: () => this.emit({ type: "turn_start" }),
+        onRequest: ({ tools: visible, systemPrompt, responseId, deferredToolNames }) => this.emit({
+          type: "model_input", metrics: measureModelInput(systemPrompt, visible, new Set(deferredToolNames), this.usesJiuwenSwarmSkills() ? this.sdkSkillCatalog().length : (this.options.skills?.length ?? 0), responseId),
+        }),
         onUsage: usage => this.usage.record(usage),
         // Only the run's own instance has the output-recovery boundary; JiuwenSwarm's sub-agents do not.
         recoversWithheldCalls: !jiuwenSwarmSubagents,
@@ -555,7 +572,7 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
     if (!this.usesJiuwenSwarmSkills() || !allJiuwenSwarmTools || !root || !tools.has("read_skill")) return;
     const skillsToStage = skills.filter((skill) => this.enabledSkillIds.has(skill.id));
     const imported = skillsToStage.length && root
-      ? await importSkillsToJiuwenSwarm(this.config, skillsToStage.map(({ hash, id }) => ({ hash, id })), root, this.controller.signal)
+      ? await importSkillsToJiuwenSwarm(this.config, skillsToStage.map(({ hash, id }) => ({ hash, id })), root, this.controller.signal, fallback => this.emit({ type: "skill_fallback", fallback }))
       : new Map<string, string>();
 
     for (const [id, name] of imported) {

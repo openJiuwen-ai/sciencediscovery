@@ -44,3 +44,31 @@ The reviewed maps live in `services/api/src/agent-run/jiuwenswarm-skill-catalog.
 Each builtin summary stores the SHA-256 of the complete reviewed frontmatter description after whitespace normalization. The installed description must match that digest exactly: keeping the opening wording while changing a trigger or restriction still falls back to the new full description, as does a replaced package. Summaries are keyed by exact builtin name as well, so a same-named custom package is not mistaken for the builtin. To re-review after an SDK upgrade, normalize the package's frontmatter description and replace both the digest and the summary; summaries do not claim coverage of future builtins.
 
 The catalog omits `name` when it equals `id` and omits the default `skill_tool` loader. An `id` is retained whenever `read_skill` fallback is available; SDK-only entries without an ID have no such fallback. Empty catalogs add no skill section. Disabled skills and skills outside an explicit backend selection or a specific Specialist remain absent. Import failures retain a `read_skill` fallback entry. Skill instructions and resources are never loaded merely by listing the skill. General questions do not by themselves request team orchestration, iterative evolution or skill creation; those workflows require the corresponding user request.
+
+## Tool ownership and discovery decision
+
+| Capability | JiuwenSwarm default owner | Rationale and alternative |
+| --- | --- | --- |
+| Web | `free_search` / `paid_search`, `fetch_webpage` | Reuse SDK retrieval; native or `TOOLS=ours` uses product `web_search` / `web_fetch`. Disabling session Web access removes both. |
+| Planning | SDK todo | One plan state; native or `PLANNING=update_plan` uses product `update_plan`. |
+| Delegation | Platform `task` | Preserve workspace, approvals, handoff and audit; `SUBAGENTS=jiuwenswarm` explicitly opts into SDK child lifecycles. |
+| Visibility | Product model gateway `tool_search` | Register the permitted execution catalog once; expose schemas as discovered. Native uses the product registry's progressive discovery. |
+| Blocked SDK host tools | `bash`, `read_file`, `write_file`, `edit_file`, `glob`, `list_files`, `grep`, `read_pdf` | Prevent host access outside product workspace/sandbox policy. Product handlers still own product `read_file` / `list_files`. |
+
+Abbreviated variables have the `SCIENCE_AGENT_JIUWENSWARM_` prefix. Discovery grants no permission: promoted tools retain existing scope, approval, execution and audit paths.
+
+Keep SDK `progressive_tool_enabled: false`. The product gateway owns the single discovery/promotion state while SDK execution registration stays fixed. `scripts/jiuwenswarm.sh` deliberately resets the setting on setup/start, overriding manual instance edits. This integration choice does not imply missing SDK support. The cost is that SDK-to-gateway requests still carry the full bound schema catalog; only gateway-to-model requests are filtered. Enabling the SDK rail later requires a unified search mapping, source catalog and promotion state, with permission/audit verification, rather than two independent discovery mechanisms.
+
+## Skill validation and fallback records
+
+Retain Specialist and Skill as distinct carriers: dispatch, connectors and runtime configuration belong to the former; methodology and resources belong to the latter. `enabledSkillIds` references the skill catalog, which resolves the run's frozen version; no second Specialist-owned skill body is stored. `pnpm skills:check` validates bundled directories and Specialist mappings through the existing L1 `docs:check` chain. It reads source files directly and needs no workspace build.
+
+Newly imported/edited packages validate frontmatter names against directories, nonblank descriptions up to 1024 characters, Markdown relative resource references and closed fences, plus UTF-8 and structure for Markdown/JSON/YAML. External URLs, anchors and explicit URL templates are not files; code examples are not parsed for links. Stored legacy revisions remain readable; edits must pass current validation. Bundled packages always receive strict validation.
+
+Keep SDK `skill_tool` with `read_skill` / `read_skill_resource` fallback, and native frozen-package `read_file` with compatibility readers. Persisted `skill.fallback` events carry agent ID, skill ID, stage and reason: `available` means import failed or omitted a result; `used` means a compatibility reader succeeded, without inferring an SDK loader failure. Cancelled imports and failed/out-of-scope reads do not report successful fallback. Events contain no raw adapter error text.
+
+## Model input measurements
+
+Lead and platform child runs persist `model.input` events containing `agentId`, `metrics.requestId`, optional `responseId`, `toolsSchemaBytes`, `systemPromptBytes`, `deferredToolCount`, `selectedSkillCount` and `visibleToolCount`. Existing run-event read/export paths expose and replay these records; #1808 can reuse them without another store or public endpoint.
+
+Counts measure compact JSON for the final visible `tools[]` and UTF-8 system prompt bytes before invoking the model client. They are neither characters, provider tokens nor a protocol-specific HTTP request size. Deferred counts include only currently permitted, hidden tools; skill counts use the allowed run catalog. Swarm gateway stream retries receive distinct request IDs; native measures at model-client invoke, not each internal transport retry. SDK compaction and session naming calls are excluded. Provider usage remains separate, and no hard budget is introduced.

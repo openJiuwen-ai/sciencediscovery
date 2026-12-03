@@ -2,7 +2,7 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 
 import type { ModelUsage } from "@sciencediscovery/model";
-import type { AgentEventEvidence, SubagentUsage } from "@sciencediscovery/schema";
+import type { AgentEventEvidence, SubagentUsage, ModelInputMetrics, SkillFallbackObservation } from "@sciencediscovery/schema";
 import type { AgentToolResult } from "@sciencediscovery/tools";
 
 export type AssistantMessageEvent =
@@ -10,6 +10,8 @@ export type AssistantMessageEvent =
   | { delta: string; responseId: string; type: "thinking_delta" };
 
 export type AgentEvent = { evidence?: AgentEventEvidence } & (
+  | { type: "model_input"; metrics: ModelInputMetrics }
+  | { type: "skill_fallback"; fallback: SkillFallbackObservation }
   | { type: "turn_start" }
   /** One actual model invoke attempt begins; its text/thinking deltas carry the
    *  same `responseId`. Legacy compatibility belongs to stored Run events. */

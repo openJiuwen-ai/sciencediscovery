@@ -28,6 +28,7 @@
  * `packages/tools`; history compaction comes from `packages/context`.
  */
 
+import { measureModelInput } from "../agent-run/capability-observations.js";
 import { createHash, randomUUID } from "node:crypto";
 
 import {
@@ -722,6 +723,8 @@ class NativeAgent implements NativeAgentHandle {
         modelClient: {
           isInputTooLargeError: error => modelClient.isInputTooLargeError(error),
           invoke: async (input, signal, observer) => {
+            this.emit({ type: "model_input", metrics: measureModelInput(input.systemPrompt, input.tools,
+              this.toolRegistry.deferredNames(), this.options.skills?.length ?? 0) });
             const result = await modelClient.invoke(input, signal, observer);
             await this.versionRecorder?.modelCompleted(result);
             return result;

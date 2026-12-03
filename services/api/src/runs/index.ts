@@ -13,6 +13,8 @@ import { settingsConfirmationInstruction } from "../configuration/settings-confi
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import { capabilityObservationEvent } from "../agent-run/capability-observations.js";
+
 import { setTimeout as runtimeDelay } from "node:timers/promises";
 import { ApiStatusError } from "../http/api-status-error.js";
 export { ApiStatusError };
@@ -2265,6 +2267,8 @@ async function executeAgentRun(
             workspaceRoot: subagentWorkspaceRoot,
           };
           const observeSubagentEvent = (event: Parameters<NonNullable<import("../agent-run/create-agent-run.js").AgentRunBindings["observer"]>>[0]) => {
+            const observation = capabilityObservationEvent(event, `subagent:${subagent.id}`);
+            if (observation) void emit(observation);
             if (event.type === "turn_start") {
               activeMessageStep = undefined;
               const nextTurn = subagent.turnCount + 1;
@@ -2625,6 +2629,8 @@ async function executeAgentRun(
   });
   const observeMainEvent: NonNullable<import("../agent-run/create-agent-run.js").AgentRunBindings["observer"]> = (event) => {
     const publish = (value: RunStreamEvent) => emit({ ...value, ...(event.evidence ? { evidence: event.evidence } : {}) });
+    const observation = capabilityObservationEvent(event, "main");
+    if (observation) void publish(observation);
     const active = activeSessions.get(sessionId);
     if (active) active.lastActivityAt = new Date().toISOString();
     if (event.type === "model_usage") {

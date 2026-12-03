@@ -248,11 +248,13 @@ export const MODEL_RESPONSE_ID_HEADER = "x-sciencediscovery-response-id";
 export interface ModelGatewayLifecycle {
   progress(): void;
   /** Applied before recording and dispatch; executor registration remains unchanged. */
-  exposeTools?(tools: WireToolSpec[], systemPrompt: string): { tools: WireToolSpec[]; systemPrompt: string };
+  exposeTools?(tools: WireToolSpec[], systemPrompt: string): { tools: WireToolSpec[]; systemPrompt: string; deferredToolNames?: readonly string[] };
   /** Original provider usage, before Swarm can replace unreported fields with zero. Task calls only. */
   onUsage?(usage: ModelUsage | undefined): void;
   /** Synchronous admission, before sending a task model request upstream. */
   beforeTurn?(): void;
+  /** Final visible task input for each gateway stream attempt (including retries). */
+  onRequest?(input: { tools: WireToolSpec[]; systemPrompt: string; responseId?: string; deferredToolNames: readonly string[] }): void;
   /**
    * Whether every task request comes from a Swarm instance with the output-recovery boundary
    * (default true). JiuwenSwarm's own sub-agents share this gateway without it and would take a
@@ -373,7 +375,8 @@ export async function startModelGateway(
       return;
     }
     const { history } = translated;
-    const { systemPrompt, tools } = lifecycle?.exposeTools?.(translated.tools, translated.systemPrompt) ?? translated;
+    const exposed = lifecycle?.exposeTools?.(translated.tools, translated.systemPrompt);
+    const { systemPrompt, tools } = exposed ?? translated;
     const housekeeping = request.headers["x-sciencediscovery-model-purpose"] === "housekeeping";
     const auxiliary = housekeeping || isSwarmCompaction(body);
     // The legacy default-model route selects the latest active endpoint, not
@@ -528,6 +531,7 @@ export async function startModelGateway(
       });
       for (let attempt = 0; ; attempt += 1) {
         try {
+          if (!auxiliary) lifecycle?.onRequest?.({ tools, systemPrompt, responseId: call?.responseId, deferredToolNames: exposed?.deferredToolNames ?? [] });
           return await streamer(requestEndpoint, systemPrompt, history, tools, requestPolicy, controller.signal, replay.callbacksFor(attempt, callbacks));
         } catch (error) {
           // A model stream can fail after sending hidden reasoning or partial

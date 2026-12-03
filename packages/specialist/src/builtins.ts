@@ -201,3 +201,19 @@ export const BUILTIN_SPECIALISTS: readonly Specialist[] = Object.freeze([
 export const BUILTIN_SPECIALIST_IDS: readonly string[] = Object.freeze(
   BUILTIN_SPECIALISTS.map((specialist) => specialist.id),
 );
+
+/** Stable dispatch role -> methodology package. This exception is intentional, not a migration. */
+export const BUILTIN_SPECIALIST_SKILL_ALIASES: Readonly<Record<string, string>> = Object.freeze({
+  "assessment-screener": "assessment-screening",
+});
+
+export function validateBuiltinSpecialistSkills(
+  specialists: readonly Specialist[], skillIds: ReadonlySet<string>,
+): string[] {
+  return specialists.flatMap((specialist) => {
+    const expected = BUILTIN_SPECIALIST_SKILL_ALIASES[specialist.name] ?? specialist.name;
+    return specialist.builtIn && specialist.id === `builtin-${specialist.name}`
+      && specialist.enabledSkillIds.length === 1 && specialist.enabledSkillIds[0] === expected && skillIds.has(expected)
+      ? [] : [`${specialist.id}: expected bundled skill ${expected}`];
+  });
+}

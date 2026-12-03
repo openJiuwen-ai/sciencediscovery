@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
@@ -30,6 +31,8 @@ import { createToolRegistry, startPluginScope, type NativeAgentOptions } from ".
 import {
   createJiuwenSwarmAgentFactory,
   jiuwenSwarmSessionKey,
+  JIUWENSWARM_HOST_TOOLS,
+  JIUWENSWARM_NATIVE_WEB_TOOLS,
   jiuwenSwarmConfigFromEnv,
 } from "./jiuwenswarm-agent.js";
 
@@ -59,13 +62,21 @@ async function fakeAdapter(
 
 const line = (value: unknown) => JSON.stringify(value) + "\n";
 
+async function readBridgeReply(response: Response): Promise<{ isError: boolean; text: string }> {
+  const value: unknown = await response.json();
+  assert.ok(value && typeof value === "object" && "isError" in value && typeof value.isError === "boolean"
+    && "text" in value && typeof value.text === "string");
+  return { isError: value.isError, text: value.text };
+}
+
+
 async function discoverTools(body: { bridge: { url: string; token: string } }, response: ServerResponse, names: string[]) {
   const args = { query: `select:${names.join(",")}` };
   response.write(line({ event: { type: "tool.started", trace: { id: `discover-${names.join("-")}`, name: "tool_search", args, status: "running" } } }));
   const reply = await fetch(body.bridge.url, { method: "POST", headers: { authorization: `Bearer ${body.bridge.token}` },
     body: JSON.stringify({ name: "tool_search", arguments: args }) });
   assert.equal(reply.status, 200);
-  const result = await reply.json();
+  const result = await readBridgeReply(reply);
   assert.equal(result.isError, false, result.text);
 }
 
@@ -2084,10 +2095,25 @@ test("a skill JiuwenSwarm could not install stays ours: read_skill and our catal
       return;
     }
     response.writeHead(200);
+    const run = async (id: string, name: string, args: Record<string, unknown>) => {
+      response.write(line({ event: { type: "tool.started", trace: { id, name, args, status: "running" } } }));
+      const answer = await fetch(body.bridge.url, { method: "POST", headers: { authorization: `Bearer ${body.bridge.token}` },
+        body: JSON.stringify({ name, arguments: args }) }).then(readBridgeReply);
+      return answer;
+    };
+    await run("discover-fallback", "tool_search", { query: "select:read_skill" });
+    assert.equal((await run("unknown-fallback", "read_skill", { skillId: "unknown" })).isError, true);
+    assert.equal((await run("use-fallback", "read_skill", { skillId: "skill-creator" })).isError, false);
     response.end(line({ done: { finalText: "ok" } }));
   });
   try {
-    await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url })(skillOptions()).execute("go");
+    const agent = createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url })(skillOptions());
+    const events = collect(agent);
+    await agent.execute("go");
+    assert.deepEqual(events.filter(event => event.type === "skill_fallback").map(event => event.type === "skill_fallback" ? event.fallback : undefined), [
+      { skillId: "skill-creator", stage: "available", reason: "import-failed" },
+      { skillId: "skill-creator", stage: "used", reason: "compatibility-reader", toolName: "read_skill" },
+    ]);
     const run = adapter.requests.find((request) => request.body.tools)?.body;
     assert.ok(run);
     assert.ok(run.tools.some((tool: { name: string }) => tool.name === "read_skill"));
@@ -2726,7 +2752,7 @@ test("gateway keeps detailed tools deferred and exposes planning immediately, pr
       headers: { authorization: `Bearer ${body.model.apiKey}` }, body: JSON.stringify({ messages: [{ role: "system", content: body.systemPrompt }, { role: "user", content: "hello" }], tools }) }).then(r => r.text());
     const run = async (id: string, name: string, args: unknown) => {
       response.write(line({ event: { type: "tool.started", trace: { id, name, args, status: "running" } } }));
-      return fetch(body.bridge.url, { method: "POST", headers: { authorization: `Bearer ${body.bridge.token}` }, body: JSON.stringify({ name, arguments: args }) }).then(r => r.json());
+      return fetch(body.bridge.url, { method: "POST", headers: { authorization: `Bearer ${body.bridge.token}` }, body: JSON.stringify({ name, arguments: args }) }).then(readBridgeReply);
     };
     await ask();
     blocked = await run("blocked", bulky.name, { text: "hi" });
@@ -2737,14 +2763,24 @@ test("gateway keeps detailed tools deferred and exposes planning immediately, pr
     response.end(line({ done: { finalText: "ok" } }));
   });
   try {
-    await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url,
+    const agent = createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url,
       modelStreamer: async (_endpoint, prompt, _history, tools) => {
         calls.push({ names: tools.map(t => t.name), prompt, schema: tools.find(t => t.name === "cron_create_job")?.parameters, todo: tools.find(t => t.name === "todo_modify") });
         return { assistantMessage: { role: "assistant", content: "ok" }, toolCalls: [] };
-      } })(options({ memoryGraphEnabled: true, extraTools: [bulky, { ...bulky, name: "environment_fixture", deferred: false }, { ...bulky, name: "declare_claim", deferred: false }] })).execute("hello");
+      } })(options({ memoryGraphEnabled: true, extraTools: [bulky, { ...bulky, name: "environment_fixture", deferred: false }, { ...bulky, name: "declare_claim", deferred: false }] }));
+    const events = collect(agent);
+    await agent.execute("hello");
     assert.equal(blocked?.isError, true);
     assert.match(blocked?.text ?? "", /deferred/);
     assert.equal(calls.length, 2);
+    const metrics = events.filter(event => event.type === "model_input").map(event => event.type === "model_input" ? event.metrics : undefined);
+    assert.equal(metrics.length, 2);
+    assert.ok(metrics[0] && metrics[1]);
+    assert.equal(metrics[0].visibleToolCount, calls[0]!.names.length);
+    assert.equal(metrics[0].systemPromptBytes, Buffer.byteLength(calls[0]!.prompt, "utf8"));
+    assert.ok(metrics[1].deferredToolCount < metrics[0].deferredToolCount);
+    assert.ok(metrics[1].toolsSchemaBytes > metrics[0].toolsSchemaBytes);
+    assert.notEqual(metrics[0].requestId, metrics[1].requestId);
     assert.doesNotMatch(calls[0]!.prompt, /Citation chain —|SUBAGENT MODE ACTIVE|Managed scientific environments/);
     assert.match(calls[0]!.prompt, /Tool discovery never grants permission/);
     assert.match(calls[1]!.prompt, /Citation chain —/);
@@ -2793,7 +2829,7 @@ test("core tools are visible immediately, unknown SDK tools require discovery, a
       response.write(line({ event: { type: "tool.started", trace: { id: `core-${name}`, name, args, status: "running" } } }));
       const reply = await fetch(body.bridge.url, { method: "POST", headers: { authorization: `Bearer ${body.bridge.token}` },
         body: JSON.stringify({ name, arguments: args }) });
-      const result = await reply.json();
+      const result = await readBridgeReply(reply);
       assert.equal(result.isError, false, `${name} must execute without discovery: ${result.text}`);
       assert.equal(result.text, "done");
     }
@@ -2967,7 +3003,7 @@ test("unclassified skill catalogs preserve complete descriptions and load fallba
     const call = async (id: string, name: string, args: unknown) => {
       response.write(line({ event: { type: "tool.started", trace: { id, name, args, status: "running" } } }));
       return fetch(body.bridge.url, { method: "POST", headers: { authorization: `Bearer ${body.bridge.token}` },
-        body: JSON.stringify({ name, arguments: args }) }).then(r => r.json());
+        body: JSON.stringify({ name, arguments: args }) }).then(readBridgeReply);
     };
     // The catalog already has the matching description and loader metadata.
     await discoverTools(body, response, ["read_skill"]);
@@ -3011,4 +3047,19 @@ test("legacy Idea Tree skill defaults do not override explicit SDK enablement", 
     assert.match(run.systemPrompt, /assessment-screening/);
     assert.doesNotMatch(run.systemPrompt, /creative-material-design|insight-aggregator/);
   } finally { await adapter.close(); }
+});
+
+
+test("backend ownership docs match SDK host interception and Web replacements", async () => {
+  for (const language of ["en", "zh"]) {
+    const source = await readFile(new URL(`../../../../docs/${language}/reference/agent-backends.md`, import.meta.url), "utf8");
+    const hostRow = source.split("\n").find(line => line.startsWith("| Blocked SDK host tools |") || line.startsWith("| SDK 宿主工具拦截名单 |"));
+    assert.ok(hostRow);
+    const names = [...(hostRow.split("|")[2] ?? "").matchAll(/`([^`]+)`/gu)].map(match => match[1]).sort();
+    assert.deepEqual(names, [...JIUWENSWARM_HOST_TOOLS].sort());
+    for (const name of Object.values(JIUWENSWARM_NATIVE_WEB_TOOLS).flat()) assert.ok(source.includes(`\`${name}\``), `${language}: missing ${name}`);
+    assert.match(source, /progressive_tool_enabled: false/);
+    assert.match(source, /toolsSchemaBytes/);
+    assert.match(source, /skill\.fallback/);
+  }
 });
