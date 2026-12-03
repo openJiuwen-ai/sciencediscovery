@@ -2777,6 +2777,42 @@ test("SDK skill catalogs follow each session selection without changing global s
   } finally { await adapter.close(); }
 });
 
+test("SDK builtin summaries follow the adapter's source identity", async () => {
+  const xlsx = "Open, create, read, analyze, edit, repair, or validate spreadsheet files. " + "Builtin workflow detail. ".repeat(40);
+  let listing: unknown[] = [];
+  const adapter = await fakeAdapter(async ({ body, method, url }, response) => {
+    if (method === "GET" && url === "/agent/skills") {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ skills: listing }));
+    } else if (body.skills) {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ skills: {} }));
+    } else {
+      response.writeHead(200);
+      response.end(line({ done: { finalText: "ok" } }));
+    }
+  });
+  try {
+    const factory = createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url, skillSelection: "desktop" });
+    listing = [
+      { name: "xlsx", description: xlsx, enabled: true, source: "builtin" },
+      { name: "project-maintainer", description: "Custom cache helper. ".repeat(40), enabled: true, source: "local" },
+      { name: "skill-creator", description: "Unified entry point for all Skill creators. " + "Disabled detail. ".repeat(40), enabled: false, source: "builtin" },
+    ];
+    await factory(skillOptions({ skills: [], inheritGlobalSdkSkills: true })).execute("hello");
+    // A package with the builtin name but a different origin must not inherit the SDK summary.
+    listing = [{ name: "xlsx", description: xlsx, enabled: true, source: "local" }];
+    await factory(skillOptions({ skills: [], inheritGlobalSdkSkills: true })).execute("hello");
+    const runs = adapter.requests.filter(r => r.body.tools).map(r => r.body.systemPrompt);
+    assert.match(runs[0], /unpack\/edit\/pack/);
+    assert.doesNotMatch(runs[0], /Builtin workflow detail/);
+    assert.doesNotMatch(runs[0], /"name":"skill-creator"|Disabled detail/);
+    assert.match(runs[0], /Custom cache helper/);
+    assert.match(runs[1], /Builtin workflow detail/);
+    assert.doesNotMatch(runs[1], /unpack\/edit\/pack/);
+  } finally { await adapter.close(); }
+});
+
 test("Desktop global inheritance includes enabled SDK-only skills without overriding disabled skills or expert scope", async () => {
   const adapter = await fakeAdapter(async ({ body, method, url }, response) => {
     if (method === "GET" && url === "/agent/skills") {

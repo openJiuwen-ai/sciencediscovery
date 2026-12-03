@@ -84,3 +84,38 @@ test("workflow summaries keep explicit triggers even for short packages and SDK 
   const native = skillCatalogEntries([{ name: "idea-tree-team", description: "Native purpose", loader: "skill_tool" }]);
   assert.equal(native[0]?.description, "Native purpose");
 });
+
+test("reviewed SDK builtin summaries replace full descriptions only for builtin source", () => {
+  // Descriptions follow the reviewed workswarm0.2.6 packages; the long tail is what the summary should remove.
+  const xlsx = "Open, create, read, analyze, edit, repair, or validate spreadsheet files. " + "Detailed workflow background. ".repeat(40);
+  const huawei = "引导用户完成华为云 MaaS 服务购买和 API 配置。 " + "Detailed setup background. ".repeat(40);
+  const skills: SessionSkill[] = [
+    { name: "xlsx", description: xlsx, loader: "skill_tool", source: "builtin" },
+    // Default-disabled packages can be enabled explicitly later, so they are summarized too.
+    { name: "huawei-cloud-maas-setup", description: huawei, loader: "skill_tool", source: "builtin" },
+    { name: "project-maintainer", description: "Custom unrelated helper. ".repeat(40), loader: "skill_tool", source: "local" },
+  ];
+  const before = structuredClone(skills);
+  const entries = skillCatalogEntries(skills);
+  assert.match(entries[0]?.description ?? "", /unpack\/edit\/pack.*openpyxl round-trip/);
+  assert.match(entries[1]?.description ?? "", /user performs login, recharge, real-name verification/);
+  assert.doesNotMatch(entries[0]?.description ?? "", /Detailed workflow background/);
+  // A custom package reusing a builtin name keeps its own description.
+  assert.equal(entries[2]?.description, "Custom unrelated helper. ".repeat(40).trim());
+  assert.ok(entries.every(entry => !("source" in entry)));
+  assert.deepEqual(skills, before);
+});
+
+test("builtin metadata that no longer matches the reviewed package keeps its full description", () => {
+  // Same name, but a changed or user-replaced description: applying the SDK summary would misroute it.
+  const description = "A user-replaced skill that manages local build caches. " + "Unrelated detail. ".repeat(40);
+  const entries = skillCatalogEntries([
+    { name: "xlsx", description, loader: "skill_tool", source: "builtin" },
+    { name: "pdf-extraction", description: "Scanned PDF helper", loader: "skill_tool" },
+    { name: "docx-pro", description: " \n ", loader: "skill_tool", source: "builtin" },
+  ]);
+  assert.equal(entries[0]?.description, description.trim());
+  assert.equal(entries[1]?.description, "Scanned PDF helper");
+  assert.equal(entries[2]?.description, undefined);
+  assert.doesNotMatch(entries[0]?.description ?? "", /unpack\/edit\/pack/);
+});

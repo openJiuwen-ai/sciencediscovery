@@ -263,7 +263,7 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
   private readonly skillIds = new Map<string, string>();
   /** Skill ids that are enabled in JiuwenSwarm's global switch. Used to keep disabled skills out of the read_skill fallback. */
   private enabledSkillIds = new Set<string>();
-  private globalSdkSkills: Array<{ id?: string; name: string; description: string }> = [];
+  private globalSdkSkills: Array<{ id?: string; name: string; description: string; source?: string }> = [];
   /** Loads a skill the ScienceDiscovery way, so that what depends on a loaded skill (create_skill) sees it. */
   private loadSkill?: (id: string) => void;
   /** The run's trajectory (model inputs, answers, tool observations), recorded as the built-in loop records it. */
@@ -527,7 +527,7 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
     const installed = await listJiuwenSwarmSkills(this.config, this.controller.signal);
     if (this.options.inheritGlobalSdkSkills) {
       this.globalSdkSkills = installed.filter((skill) => skill.enabled)
-        .map((skill) => ({ id: skill.skillId, name: skill.name, description: typeof skill.description === "string" ? skill.description : "" }));
+        .map((skill) => ({ id: skill.skillId, name: skill.name, description: typeof skill.description === "string" ? skill.description : "", source: skill.source }));
     }
     const installedById = new Map(installed.flatMap((skill) => skill.skillId ? [[skill.skillId, skill] as const] : []));
     this.enabledSkillIds = new Set(skills.filter((skill) => {
@@ -670,7 +670,7 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
       if (!this.enabledSkillIds.has(skill.id)) continue;
       const name = this.skillNames.get(skill.id) ?? this.globalSdkSkills.find(item => item.id === skill.id)?.name;
       const entry: SessionSkill = { id: skill.id, name: name ?? skill.id, description: skill.description,
-        loader: name ? "skill_tool" : "read_skill" };
+        loader: name ? "skill_tool" : "read_skill", source: "sciencediscovery" };
       catalog.set(entry.name, entry);
     }
     return [...catalog.values()];
