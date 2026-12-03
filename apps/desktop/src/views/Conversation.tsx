@@ -773,7 +773,7 @@ export function Conversation({
             onOpenTool={onOpenTool}
             onReferenceClick={referenceClick}
             run={replay.state}
-            onRetry={retryFor(replay.runId, lastUserPrompt)}
+            onRetry={retryFor(replay.runId)}
             retryBlockedReason={retryBlockedReason}
             sessionId={detail?.id}
           />

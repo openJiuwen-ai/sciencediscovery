@@ -520,7 +520,7 @@
 .status-divider-retry:disabled { opacity: .5; cursor: default; }
 .run-failure-retry:focus-visible,
 .status-divider-retry:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
-.status-divider-retry { flex: 0 0 auto; }
+.status-divider-actions { display: flex; justify-content: center; margin-top: 6px; }
 
 /* A short note where a body would go: a truncated answer, or a section with
    nothing in it yet. */

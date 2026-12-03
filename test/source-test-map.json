@@ -4592,6 +4592,18 @@
           "complexity": "C2"
         }
       ]
+    },
+    {
+      "source": "apps/desktop/src/app/send-gate.ts",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/run-failure-retry.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
     }
   ]
 }

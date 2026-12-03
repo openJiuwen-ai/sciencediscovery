@@ -19,12 +19,14 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 import type { ApiClient } from "../src/api/client.js";
-import type { ChatMessage } from "../src/api/types.js";
+import type { ChatMessage, SessionDetail } from "../src/api/types.js";
 import { emptyRunStream, type RunStreamState } from "../src/run-stream/model.js";
 import type { RunReplay } from "../src/run-stream/replay.js";
+import { retryBlockedReason } from "../src/app/send-gate.js";
 import { isRetryableRunFailure } from "../src/run-failure.js";
 import { TEXT } from "../src/text.js";
 import { AssistantTurns } from "../src/views/AssistantTurn.js";
+import { Conversation } from "../src/views/Conversation.js";
 import { retryAnchorContent } from "../src/views/retry-prompt.js";
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from "./support/dom-renderer.js";
 
@@ -120,6 +122,8 @@ describe("retry on a failed run (#1844)", () => {
 
   it("offers the same control for an interruption, but not for a cancellation", () => {
     const interrupted = render({ status: "interrupted", terminal: true }, { onRetry: () => {} });
+    // The hairline row keeps its centred word; the control is the row below it.
+    assert.match(interrupted, /<\/div><div class="status-divider-actions">/u);
     assert.match(interrupted, /status-divider-retry/u);
     assert.ok(interrupted.includes(TEXT.runFailure.retry));
 
@@ -147,5 +151,77 @@ describe("retry on a failed run (#1844)", () => {
     // Nor is an anchor that is not the reader's own message.
     assert.equal(retryAnchorContent(replay("a1"), [question, answer]), undefined);
     assert.equal(retryAnchorContent(replay(), [question, answer]), undefined);
+
+    // A wake or a configuration resume is stored as a user-role message with a
+    // synthetic body, sometimes empty. Neither is text the reader wrote, and an
+    // empty one would be a button that sends nothing at all (#1847/F2).
+    const wake: ChatMessage = { content: "", createdAt: "2026-01-01T00:02:00.000Z", id: "wake", kind: "wake_notice", role: "user" };
+    const notice: ChatMessage = { content: "continued automatically", createdAt: "2026-01-01T00:03:00.000Z", id: "notice", kind: "configuration_notice", role: "user" };
+    assert.equal(retryAnchorContent(replay("wake"), [wake]), undefined);
+    assert.equal(retryAnchorContent(replay("notice"), [notice]), undefined);
+  });
+
+  it("refuses what the composer refuses, in the composer's order", () => {
+    const model = { id: "m1" };
+    const base = { jwReady: true, models: [model], running: false, selectedModelId: "m1" };
+    assert.equal(retryBlockedReason(base), undefined);
+    // A run in flight comes first: it is what the reader most needs to know.
+    assert.equal(retryBlockedReason({ ...base, running: true, jwReady: false }),
+      TEXT.runFailure.retryBlockedRunning);
+    // The cluster still booting is not "no model": it clears by itself.
+    assert.equal(retryBlockedReason({ ...base, jwReady: false }), TEXT.composer.jwBlocked);
+    // An archived Session gets the composer's own archived sentence; an
+    // imported snapshot gets the generic read-only one.
+    assert.equal(retryBlockedReason({ ...base, readOnly: "archived" }), TEXT.errors.archivedComposer);
+    assert.equal(retryBlockedReason({ ...base, readOnly: "evidence" }), TEXT.runFailure.retryBlockedReadOnly);
+    // The selected model must be offered, not merely some model: a Session
+    // override that left the catalogue, or a credits model while signed out,
+    // disables the composer and so must disable this.
+    assert.equal(retryBlockedReason({ ...base, selectedModelId: "gone" }), TEXT.runFailure.retryBlockedNoModel);
+    assert.equal(retryBlockedReason({ ...base, models: [], selectedModelId: undefined }), TEXT.runFailure.retryBlockedNoModel);
+  });
+
+  it("wires the control to the failed run's own message, and withholds it otherwise", async () => {
+    const question: ChatMessage = { content: "把三次测量做成一张图", createdAt: "2026-01-01T00:00:00.000Z", id: "q1", role: "user" };
+    const wake: ChatMessage = { content: "", createdAt: "2026-01-01T00:02:00.000Z", id: "wake", kind: "wake_notice", role: "user" };
+    const failedRun = { ...emptyRunStream(), error: { code: "timeout", message: "gateway stalled" }, modelName: "m", runId: "r1", status: "failed" as const, terminal: true };
+    let sent: string[] = [];
+    const props = (messages: ChatMessage[], replay: RunReplay) => ({
+      client,
+      detail: { id: "session-1", messages } as unknown as SessionDetail,
+      loading: false,
+      onDecidePermission: () => Promise.resolve(),
+      onRetryMessage: (content: string) => { sent.push(content); },
+      replays: [replay],
+      run: emptyRunStream(),
+      workspaceFiles: [],
+    });
+
+    // The anchor is in the transcript: the control sends exactly that text.
+    let renderer: ReactTestRenderer | undefined;
+    await act(async () => {
+      renderer = create(<Conversation {...props([question], { runId: "r1", state: failedRun, userMessageId: "q1" })} />);
+    });
+    assert.ok(renderer !== undefined);
+    const control = renderer.root.findAll((node) => node.type === "button" && node.props.className === "run-failure-retry")[0];
+    assert.ok(control !== undefined, "no retry control on a failed replay with an anchor");
+    await act(async () => { control.props.onClick(); });
+    assert.deepEqual(sent, ["把三次测量做成一张图"]);
+
+    // A trailing replay has neither its answer nor its start message in the
+    // transcript. The card is still drawn, but the control must not fall back
+    // to the newest message on screen — that would send a different question.
+    const trailing = renderToStaticMarkup(
+      <Conversation {...props([question], { runId: "r1", state: failedRun })} />,
+    );
+    assert.match(trailing, /run-failure-row/u);
+    assert.doesNotMatch(trailing, /run-failure-retry/u);
+
+    // An automatic wake is not the reader's message either.
+    const wakeHtml = renderToStaticMarkup(
+      <Conversation {...props([wake], { runId: "r1", state: failedRun, userMessageId: "wake" })} />,
+    );
+    assert.match(wakeHtml, /run-failure-row/u);
+    assert.doesNotMatch(wakeHtml, /run-failure-retry/u);
   });
 });
