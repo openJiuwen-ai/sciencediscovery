@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import type { ApiClient } from "../../api/client.js";
 import { CREDITS_PROVIDER_NAME } from "../../auth/credits-model.js";
@@ -26,6 +26,7 @@ import type { ModelProfile, ModelProvider, ProviderModelList } from "../../api/t
 import { useLoaded } from "../../app/use-loaded.js";
 import type { WorkspaceActions, WorkspaceState } from "../../app/use-workspace.js";
 import { formatStamp, TEXT } from "../../text.js";
+import { ConfirmDialog } from "../ConfirmDialog.js";
 import { ModelForm } from "../ModelForm.js";
 import { effectiveModelTimeoutMs, modelTimeoutChange, modelTimeoutSeconds, parseModelTimeoutSeconds } from "../model-timeout.js";
 import { modelTestFailure, modelTestFailureLine } from "../model-test-failure.js";
@@ -68,6 +69,25 @@ const TONES = ["tone-1", "tone-2", "tone-3", "tone-4", "tone-5", "tone-6"];
  * provider to ask, and keeps a free-text name.
  */
 export function ModelSettings({ actions, adding, client, onAddingChange, signedIn, state }: Props) {
+
+  /** Whether the add form holds edits a close would throw away, and whether the
+   *  question is on screen. 取消, Escape, the × and the backdrop all leave
+   *  through `requestClose`, so one guard covers the three ways out (#1837). */
+  const [formDirty, setFormDirty] = useState(false);
+  const [discardOpen, setDiscardOpen] = useState(false);
+  const requestClose = () => {
+    if (formDirty) setDiscardOpen(true);
+    else onAddingChange(false);
+  };
+
+  // The form is gone: nothing is left to lose, so neither the flag nor the
+  // question may outlive it.
+  useEffect(() => {
+    if (!adding) {
+      setFormDirty(false);
+      setDiscardOpen(false);
+    }
+  }, [adding]);
   const [probing, setProbing] = useState<string>();
   const [probe, setProbe] = useState<Record<string, { ok: boolean; text: string }>>({});
   /** Which row is open, and the name being typed into it. */
@@ -441,11 +461,12 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
         <SettingsModal
           hint={TEXT.settings.model.addHint}
           label={TEXT.settings.model.add}
-          onClose={() => onAddingChange(false)}
+          onClose={requestClose}
         >
           <ModelForm
             client={client}
-            onCancel={() => onAddingChange(false)}
+            onCancel={requestClose}
+            onDirtyChange={setFormDirty}
             onConfigured={() => {
               onAddingChange(false);
               void actions.refreshCatalog();
@@ -456,6 +477,24 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
             submitLabel={TEXT.settings.model.save}
           />
         </SettingsModal>
+      ) : null}
+
+      {discardOpen ? (
+        <ConfirmDialog
+          onDismiss={() => setDiscardOpen(false)}
+          request={{
+            accept: TEXT.settings.model.discardAccept,
+            body: TEXT.settings.model.discardBody,
+            dismiss: TEXT.settings.model.discardKeep,
+            // A plain decision wears no chip; only the empty string says "none".
+            eyebrow: "",
+            onAccept: () => {
+              setDiscardOpen(false);
+              onAddingChange(false);
+            },
+            title: TEXT.settings.model.discardTitle,
+          }}
+        />
       ) : null}
     </div>
   );
