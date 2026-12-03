@@ -4638,6 +4638,42 @@
           "complexity": "C2"
         }
       ]
+    },
+    {
+      "source": "apps/desktop/src/app/build-identity.ts",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/build-identity.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/app/use-build-identity.ts",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/about-settings.test.tsx",
+          "layer": "ut",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/views/settings/AboutSettings.tsx",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/about-settings.test.tsx",
+          "layer": "ut",
+          "complexity": "C3"
+        }
+      ]
     }
   ]
 }
