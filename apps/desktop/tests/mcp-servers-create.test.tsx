@@ -499,7 +499,7 @@ test("the common create drawer cannot be dismissed or submitted twice while savi
   await uploadJson(renderer, { name: "servers.json", size: json.length, text: async () => json });
   await submitForm(renderer);
   assert.equal(button(renderer.root, TEXT.settings.cancel).props.disabled, true);
-  assert.equal(renderer.root.findByProps({ "aria-label": TEXT.settings.close }).props.disabled, true);
+  assert.equal(renderer.root.findByProps({ "aria-label": TEXT.dialog.close }).props.disabled, true);
   await submitForm(renderer);
   assert.equal(api.calls.filter((call) => call.method === "POST" && call.path === "/api/mcp/servers").length, 1);
   await act(async () => { finish(); await flush(); });
