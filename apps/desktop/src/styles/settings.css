@@ -2425,3 +2425,20 @@ a.secondary-button {
 .skill-subpage-notices { display: grid; gap: 6px; margin: 0 0 12px; }
 
 .settings-catalog-actions .pill-button { border-radius: var(--radius-m); }
+
+/* The one back affordance (#1649). It sits in a page's action row, which is
+ * what puts it at the bottom-right instead of above the title, and the row's
+ * own `justify-content: flex-end` is what keeps it there: a main-axis auto
+ * margin would absorb the free space and drop it at the far left of the window
+ * again (#1667 review F1). `--text-hint` is the token this size clears AA
+ * with; `--muted` is 4.48:1 on white (#1667 review F2). */
+.back-action {
+  border: 0;
+  background: transparent;
+  color: var(--text-hint);
+  font-size: 13px;
+  padding: 2px 0;
+  cursor: pointer;
+}
+.back-action:hover:not(:disabled) { color: var(--text-heading); }
+.back-action:disabled { opacity: 0.5; cursor: default; }
