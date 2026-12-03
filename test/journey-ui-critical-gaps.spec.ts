@@ -362,6 +362,8 @@ test.describe("Critical UI recovery journeys", { tag: ["@category:e2e", "@os:lin
       await journey.step("Export the actual package", "The backend produces a package that the Desktop UI downloads.", async () => {
         const sourceRow = page.locator(".side-row.side-sub").filter({ hasText: source.session.title }).first();
         await revealSidebarControl(sourceRow, sourceRow.getByRole("button", { name: "会话菜单", exact: true }));
+        // 导出 is a panel that opens on hover; the conversation export lives in it.
+        await page.getByRole("menuitem", { name: "导出", exact: true }).hover();
         await page.getByRole("menuitem", { name: "导出会话", exact: true }).click();
         const dialog = page.getByRole("dialog", { name: "导出会话", exact: true });
         await dialog.getByRole("button", { name: /^完整导出/ }).click();
