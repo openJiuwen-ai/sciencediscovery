@@ -125,6 +125,9 @@ export interface Toast {
   id: number;
   message: string;
   tone: "error" | "info";
+  /** One command the notice can run — 打开所在位置 after a save. It lives on
+   *  the notice itself, so it is gone when the row is. */
+  action?: { label: string; onSelect: () => void };
 }
 
 /** Names the consequence rather than asking "are you sure?". */
@@ -329,7 +332,7 @@ export interface WorkspaceActions {
    *  that future sessions inherit. */
   setDefaultModel: (modelId: string) => Promise<void>;
   stop: () => Promise<void>;
-  toast: (message: string, tone?: Toast["tone"]) => void;
+  toast: (message: string, tone?: Toast["tone"], action?: Toast["action"]) => void;
   /** Put files in the open session's workspace, opening a session first if the
    *  app has none. Resolves true when at least one file was written — the
    *  caller uses that to show where it went rather than opening the workspace
@@ -584,12 +587,14 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   inboxRef.current = inboxProject;
   sessionsByProjectRef.current = sessionsByProject;
 
-  const toast = useCallback((message: string, tone: Toast["tone"] = "error") => {
+  const toast = useCallback((message: string, tone: Toast["tone"] = "error", action?: Toast["action"]) => {
     const id = (toastSeq.current += 1);
-    setToasts((current) => [...current, { id, message, tone }]);
+    setToasts((current) => [...current, { id, message, tone, ...(action ? { action } : {}) }]);
+    // A notice with a command on it waits longer: the pointer has to travel to
+    // the button before the row takes the button away.
     window.setTimeout(
       () => setToasts((current) => current.filter((entry) => entry.id !== id)),
-      tone === "error" ? 8000 : 4000,
+      tone === "error" ? 8000 : action ? 10_000 : 4000,
     );
   }, []);
 

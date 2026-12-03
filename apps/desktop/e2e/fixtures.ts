@@ -916,6 +916,22 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
         }
       }
 
+      const trajectoryExport = /^\/api\/sessions\/([^/]+)\/trajectory\/export$/.exec(path);
+      if (trajectoryExport && method === "GET") {
+        const session = state.sessions.find((entry) => entry.id === trajectoryExport[1]);
+        if (!session) return json(route, 404, { error: "Session not found" });
+        // The shape the API streams: a trajectory line, entries, a complete
+        // line. One of each is enough for a spec that checks the file's ends.
+        return route.fulfill({
+          body: `${JSON.stringify({ type: "trajectory", schemaVersion: 1, sessionId: session.id, capturedAt: CREATED_AT, agents: [], entries: [], warnings: [] })}\n${JSON.stringify({ type: "complete", entries: 0, capturedAt: CREATED_AT })}\n`,
+          headers: {
+            "content-disposition": "attachment; filename=trajectory.ndjson",
+            "content-type": "application/x-ndjson",
+          },
+          status: 200,
+        });
+      }
+
       const sessionRoute = /^\/api\/sessions\/([^/]+)$/.exec(path);
       if (sessionRoute) {
         const id = sessionRoute[1]!;

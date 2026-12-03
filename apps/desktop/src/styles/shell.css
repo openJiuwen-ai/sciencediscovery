@@ -507,6 +507,20 @@ body.is-resizing * {
 .ctx-hint.is-above { top: auto; bottom: 100%; margin: 0 0 4px; }
 .ctx-hint.is-leftward { left: auto; right: 0; }
 
+/* An entry that opens a second panel. The panel is a child of this row's box,
+ *  so the pointer can travel from the row into it without passing over
+ *  anything else — the row's own leave event waits for it. */
+.ctx-sub { position: relative; }
+.ctx-item-chev { flex: 0 0 auto; color: var(--text-faint); font-size: 14px; line-height: 1; }
+.ctx-submenu {
+  position: absolute;
+  top: -5px;
+  left: 100%;
+  z-index: 1;
+  margin-left: 1px;
+}
+.ctx-submenu.is-leftward { left: auto; right: 100%; margin-left: 0; margin-right: 1px; }
+
 
 /* 4006:4014 */
 /* ===== responsiveness ===== */

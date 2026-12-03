@@ -750,6 +750,20 @@
 .toast-success .toast-icon { background: var(--success-soft); color: var(--success); }
 .toast-info .toast-icon { background: var(--primary-soft); color: var(--primary); }
 .toast-error .toast-icon { background: var(--danger-soft); color: var(--danger); }
+/* The one command a notice can offer — 打开所在位置 after a save. */
+.toast-action {
+  flex: 0 0 auto;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.toast-action:hover { background: var(--surface-hover); }
 
 
 /* 3960:3984 */

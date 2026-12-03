@@ -12,10 +12,42 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import { useEffect, useState } from "react";
+
 import type { Toast } from "../app/use-workspace.js";
 import { TEXT } from "../text.js";
 
 const GLYPH: Record<Toast["tone"], string> = { error: "!", info: "i" };
+
+/**
+ * One notice. It enters visible on the frame after it mounts: the stylesheet
+ * draws the row at opacity 0 so it can ease in, and without that class the row
+ * would sit invisible for the whole time it is on screen.
+ */
+function ToastRow({ onDismiss, toast }: { onDismiss: (id: number) => void; toast: Toast }) {
+  const [visible, setVisible] = useState(false);
+  useEffect(() => setVisible(true), []);
+  return (
+    <div className={`toast toast-${toast.tone}${visible ? " visible" : ""}`}>
+      <span className="toast-icon">{GLYPH[toast.tone]}</span>
+      <span>{toast.message}</span>
+      {/* A notice can carry one command — 打开所在位置 after a save. */}
+      {toast.action ? (
+        <button className="toast-action" onClick={toast.action.onSelect} type="button">
+          {toast.action.label}
+        </button>
+      ) : null}
+      <button
+        aria-label={TEXT.menu.cancel}
+        className="side-mini-button"
+        onClick={() => onDismiss(toast.id)}
+        type="button"
+      >
+        ×
+      </button>
+    </div>
+  );
+}
 
 /**
  * Failures land here rather than in a banner: they name what the server said,
@@ -34,18 +66,7 @@ export function Toasts({
   return (
     <div className="toast-viewport" role="status">
       {toasts.map((toast) => (
-        <div className={`toast toast-${toast.tone}`} key={toast.id}>
-          <span className="toast-icon">{GLYPH[toast.tone]}</span>
-          <span>{toast.message}</span>
-          <button
-            aria-label={TEXT.menu.cancel}
-            className="side-mini-button"
-            onClick={() => onDismiss(toast.id)}
-            type="button"
-          >
-            ×
-          </button>
-        </div>
+        <ToastRow key={toast.id} onDismiss={onDismiss} toast={toast} />
       ))}
     </div>
   );

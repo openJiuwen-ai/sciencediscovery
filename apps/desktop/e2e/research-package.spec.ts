@@ -136,6 +136,7 @@ test("a missing project reports a recoverable export error and stacked Escape on
     await page.goto("/");
     await expect(page.locator(".task-head-title")).toHaveText("晶体结构分析");
     await revealAndClick(page, page.getByRole("button", { name: "会话菜单", exact: true }));
+    await page.getByRole("menuitem", { name: "导出", exact: true }).hover();
     await page.getByRole("menuitem", { name: "导出会话" }).click();
     await expect(page.getByRole("dialog").getByRole("alert")).toContainText("会话或所属项目已不存在");
     await expect(page.getByRole("button", { name: "开始导出" })).toBeDisabled();
@@ -178,6 +179,7 @@ for (const locale of ["zh-CN", "en"]) {
     });
     await test.step("2. Inspect export preparation and failure without losing the conversation", async () => {
       await revealAndClick(page, page.getByRole("button", { name: en ? "Session menu" : "会话菜单", exact: true }));
+      await page.getByRole("menuitem", { name: en ? "Export" : "导出", exact: true }).hover();
       await page.getByRole("menuitem", { name: en ? "Export conversation" : "导出会话" }).click();
       await page.getByRole("button", { name: en ? "Start export" : "开始导出" }).click();
       await expect(page.locator(".research-export-progress")).toContainText(en ? "export in progress" : "个导出进行中");
@@ -231,6 +233,7 @@ for (const { locale, phase, expected } of [
         await page.goto("/");
         await expect(page.locator(".conversation")).toContainText("下文结论");
         await revealAndClick(page, page.getByRole("button", { name: en ? "Session menu" : "会话菜单", exact: true }));
+        await page.getByRole("menuitem", { name: en ? "Export" : "导出", exact: true }).hover();
         await page.getByRole("menuitem", { name: en ? "Export conversation" : "导出会话" }).click();
         await page.getByRole("button", { name: en ? "Start export" : "开始导出" }).click();
       });
@@ -269,9 +272,13 @@ test("session menu exports research with two scope cards", async ({ page }, info
     await expect(page.locator(".task-head-title")).toHaveText("晶体结构分析");
     await expect(page.locator(".research-package-bar")).toHaveCount(0);
     await revealAndClick(page, page.getByRole("button", { name: "会话菜单", exact: true }));
-    // 归档 sits between 重命名 and 导出会话: it is a Session action like the other
+    // 归档 sits between 重命名 and 导出: it is a Session action like the other
     // three, so it belongs on this menu rather than in a toolbar of its own.
-    await expect(page.getByRole("menuitem")).toHaveText(["✎重命名", "归档", "导出会话", "🗑删除"]);
+    // 导出 groups the two exports, so the conversation export opens from its panel.
+    // The trigger carries a chevron, so its textContent ends with it.
+    await expect(page.getByRole("menuitem")).toHaveText(["✎重命名", "归档", "导出›", "🗑删除"]);
+    await page.getByRole("menuitem", { name: "导出", exact: true }).hover();
+    await expect(page.getByRole("menuitem", { name: "导出轨迹…" })).toBeVisible();
     await page.getByRole("menuitem", { name: "导出会话" }).click();
   });
   await test.step("2. Inspect both real UI cards and save the selected scope automatically", async () => {

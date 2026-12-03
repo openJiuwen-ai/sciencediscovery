@@ -46,6 +46,7 @@ interface Props {
   /** A result was chosen: a Session opens, a Project switches, an artifact opens. */
   onSearchOpen?: (result: WorkbenchSearchResult) => void;
   onExportSession?: (session: Session) => void;
+  onExportTrajectory?: (session: Session) => void;
   onImportSession?: () => void;
   /** The Project of the open Session, for the fold's highlight. */
   activeProjectId?: string;
@@ -162,6 +163,7 @@ function hiddenCount(sessions: readonly Session[], activeSessionId: string | und
 export function Sidebar({
   actions,
   onExportSession,
+  onExportTrajectory,
   onImportSession,
   activeProjectId,
   activeSessionId,
@@ -341,7 +343,22 @@ export function Sidebar({
                       else actions.restoreSession(session);
                     },
                   },
-                  ...(onExportSession ? [{ icon: <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4" /></svg>, label: TEXT.researchPackage.export, onSelect: () => onExportSession(session) }] : []),
+                  ...(onExportSession || onExportTrajectory ? [{
+                    icon: <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4" /></svg>,
+                    label: TEXT.menu.export,
+                    submenu: [
+                      ...(onExportSession ? [{
+                        icon: <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4" /></svg>,
+                        label: TEXT.researchPackage.export,
+                        onSelect: () => onExportSession(session),
+                      }] : []),
+                      ...(onExportTrajectory ? [{
+                        icon: <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="M3 12h4l2.5-6 4 12 2.5-6H21" /></svg>,
+                        label: TEXT.trajectory.export,
+                        onSelect: () => onExportTrajectory(session),
+                      }] : []),
+                    ],
+                  }] : []),
                   {
                     icon: "🗑",
                     label: TEXT.menu.delete,

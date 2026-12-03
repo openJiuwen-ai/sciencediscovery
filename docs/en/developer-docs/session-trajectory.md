@@ -33,6 +33,12 @@ NDJSON export.
    first message, or newest message.
 5. NDJSON exports trajectory evidence. They can contain sensitive conversation and tool
    result content, so handle them accordingly.
+
+   The desktop app (`apps/desktop`) currently exports without a viewer. The entry is the
+   Session row menu → **Export** → **Export trajectory…**; the Export panel opens on hover.
+   The system save dialog suggests `<session title>_trajectory_<date>_<time>.ndjson`. The
+   response is written as it streams; a finished save offers **Show in folder**, and a
+   cancelled dialog says nothing. The file is the same export the viewer downloads.
 6. The viewer shows only model input, final output, reasoning, tools, and MCP. It hides
    lifecycle categories such as run start/finish/failure/cancellation, recovery, and
    Subagent notifications. Hiding changes presentation only: original evidence remains in
