@@ -157,8 +157,10 @@ export async function startUpload(files: File[], options: UploadStart): Promise<
   if (refusal !== undefined) {
     // The two Session states are a failure the reader has to act on; `busy`
     // and `starting` are states that clear themselves, so they get the neutral
-    // tone the status line would have used.
-    const tone = refusal === "archived" || refusal === "readOnly" ? "error" : undefined;
+    // tone the status line would have used. Named explicitly: the toast sink's
+    // parameter defaults to "error", so `undefined` would select the error tone
+    // (#1748 review).
+    const tone = refusal === "archived" || refusal === "readOnly" ? "error" : "info";
     options.toast(uploadRefusalMessage(refusal), tone);
     return false;
   }

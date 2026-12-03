@@ -169,7 +169,7 @@ test("an imported evidence Session refuses with the read-only reason, not the ar
 test("a batch refused while another is uploading says the current one must finish", async () => {
   const { calls, options } = trial(true, { uploading: true });
   assert.equal(await startUpload(pasted, options), false);
-  assert.deepEqual(calls.toasts, [{ message: TEXT.upload.busyRefusal, tone: undefined }]);
+  assert.deepEqual(calls.toasts, [{ message: TEXT.upload.busyRefusal, tone: "info" }]);
   // "Uploading…" is the spinner's status, not an answer to a gesture; the
   // refusal has to say that the pasted file was not queued.
   assert.notEqual(TEXT.upload.busyRefusal, TEXT.upload.busy);
@@ -182,7 +182,7 @@ test("a batch refused while the shell is still starting says so", async () => {
   assert.equal(await startUpload(pasted, options), false);
   // Neutral tone: nothing failed and nothing has to be undone — the reader only
   // arrived before the Session existed, and the same gesture works afterwards.
-  assert.deepEqual(calls.toasts, [{ message: TEXT.upload.starting, tone: undefined }]);
+  assert.deepEqual(calls.toasts, [{ message: TEXT.upload.starting, tone: "info" }]);
   assert.notEqual(TEXT.upload.starting, TEXT.upload.readOnly);
   assert.notEqual(TEXT.upload.starting, TEXT.upload.archived);
   assert.deepEqual(calls.uploads, [], "the guard runs before uploadFiles, not after it");
