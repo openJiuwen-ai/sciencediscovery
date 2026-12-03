@@ -1750,9 +1750,11 @@ export function App({ initialToken }: Props) {
   const taskSidebar = sidebarOpen && !narrowFoldApplies;
   const showExpand = !taskSidebar;
   const expandSidebar = () => {
-    // Asking for the task column back is the other half of the trade: the panel
-    // goes, and the sidebar the reader asked for returns.
-    setWorkspaceOpen(false);
+    // Where the fold is what hid the column, asking for it back is the other
+    // half of the trade: the panel goes and the column returns. Where both
+    // columns fit, the gesture only restores the column — closing the panel
+    // there would undo exactly what #1634 added (F12).
+    if (narrowFoldApplies) setWorkspaceOpen(false);
     setSidebarOpen(true);
   };
 

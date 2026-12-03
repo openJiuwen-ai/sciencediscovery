@@ -516,13 +516,14 @@ body.is-resizing * {
 }
 /* With the task column also up, three columns need the middle one to hold the
    widest composer footer this build draws: 64 rail + 296 sidebar + 12 gutters +
-   480 panel + 335 composer (English's 273 + padding + margins) = 1187. Below
+   480 panel + 348 composer (English's 273 + padding + margins, plus the 12px
+   the desktop job measured it still over) = 1200. Below
    that `App` treats the panel as closed, so the shell's classes and the bar's
    toggle agree with the screen; this rule is the one-frame belt for the resize
    before React has re-rendered, and it is why a squeezed composer is never
    painted. The 1186 and the arithmetic are mirrored in `panel-width.ts` as
    PANEL_THREE_COLUMN_MIN_WIDTH, and the test reads back both. */
-@media (max-width: 1186px) {
+@media (max-width: 1199px) {
   .app-shell:not(.sidebar-hidden) .workspace-panel { display: none !important; }
 }
 @media (max-width: 720px) {

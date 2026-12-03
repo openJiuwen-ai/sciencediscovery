@@ -231,10 +231,11 @@ test("with the sidebar open the reserve carries its column too (#1634)", () => {
 });
 
 test("three columns are only drawn while the composer row still fits (#1634 P2)", () => {
-  // 64 rail + 296 sidebar + 12 gutters + 480 panel + 335 composer = 1187. The
+  // 64 rail + 296 sidebar + 12 gutters + 480 panel + 348 composer = 1200. The
   // floor takes the widest footer this build draws, not the zh-CN one: English
-  // says "Ask for approval", 125px against 87, which needs a 335 column (F4).
-  assert.equal(PANEL_THREE_COLUMN_MIN_WIDTH, 1187);
+  // says "Ask for approval", and the desktop job measured the English footer 12px
+  // too wide at 335, so the column carries 348 (F4).
+  assert.equal(PANEL_THREE_COLUMN_MIN_WIDTH, 1200);
   assert.equal(
     PANEL_THREE_COLUMN_MIN_WIDTH,
     panelShellReserve(true) + PANEL_MIN_WIDTH + PANEL_THREE_COLUMN_MIN_CHAT_WIDTH,
@@ -242,11 +243,11 @@ test("three columns are only drawn while the composer row still fits (#1634 P2)"
   // One pixel narrower, the middle column is under the composer's floor.
   const middle = PANEL_THREE_COLUMN_MIN_WIDTH - 1
     - (PANEL_SHELL_RESERVE + PANEL_SIDEBAR_WIDTH + PANEL_MIN_WIDTH);
-  assert.equal(middle, 334);
+  assert.equal(middle, 347);
   assert.ok(middle < PANEL_THREE_COLUMN_MIN_CHAT_WIDTH, "the edge is where the composer stops fitting");
   // The helper `App` gates on flips exactly there.
-  assert.equal(threeColumnsFit(1186), false, "1186 leaves the composer a pixel short");
-  assert.equal(threeColumnsFit(1187), true, "1187 is the first width that holds it");
+  assert.equal(threeColumnsFit(1199), false, "1199 leaves the composer a pixel short");
+  assert.equal(threeColumnsFit(1200), true, "1200 is the first width that holds it");
 
   // The base rule in shell.css hides the panel at 1100 and below whatever the
   // columns do, so the gate has to know that width too (F6, F7).
@@ -257,8 +258,8 @@ test("three columns are only drawn while the composer row still fits (#1634 P2)"
   // The gate `App` uses: with the sidebar up the panel is closed below the
   // boundary (not hidden while the state says open), and the stored preference
   // still brings it back on a wider window.
-  assert.equal(panelStandsOpen(true, true, 1186), false, "closed beside the sidebar below the boundary");
-  assert.equal(panelStandsOpen(true, true, 1187), true, "open from the boundary up");
+  assert.equal(panelStandsOpen(true, true, 1199), false, "closed beside the sidebar below the boundary");
+  assert.equal(panelStandsOpen(true, true, 1200), true, "open from the boundary up");
   assert.equal(panelStandsOpen(true, false, 900), false, "below the panel's own minimum it cannot be open at all");
   assert.equal(panelStandsOpen(true, false, 1101), true, "once it fits, the sidebar is not in the way");
   // Inside the band the folded column is what lets the panel through: the gate
@@ -273,7 +274,7 @@ test("three columns are only drawn while the composer row still fits (#1634 P2)"
   const shell = readFileSync(new URL("../src/styles/shell.css", import.meta.url), "utf8");
   assert.match(
     shell,
-    /@media \(max-width: 1186px\) \{\s*\.app-shell:not\(\.sidebar-hidden\) \.workspace-panel \{ display: none !important; \}/u,
+    /@media \(max-width: 1199px\) \{\s*\.app-shell:not\(\.sidebar-hidden\) \.workspace-panel \{ display: none !important; \}/u,
     "shell.css drops the third column below PANEL_THREE_COLUMN_MIN_WIDTH with the sidebar up",
   );
 });
@@ -503,10 +504,10 @@ test("the hook reports whether three columns fit, and follows a resize", async (
   try {
     const renderer = await mount();
     assert.equal(latest?.fitsThreeColumns, true);
-    await shell.resizeTo(1186);
-    assert.equal(latest?.fitsThreeColumns, false, "1186 leaves the composer a pixel short");
-    await shell.resizeTo(1187);
-    assert.equal(latest?.fitsThreeColumns, true, "1187 is the first width that holds it");
+    await shell.resizeTo(1199);
+    assert.equal(latest?.fitsThreeColumns, false, "1199 leaves the composer a pixel short");
+    await shell.resizeTo(1200);
+    assert.equal(latest?.fitsThreeColumns, true, "1200 is the first width that holds it");
     await act(async () => { renderer.unmount(); });
   } finally {
     shell.restore();

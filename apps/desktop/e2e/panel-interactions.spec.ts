@@ -773,7 +773,7 @@ test.describe("列表分隔条", () => {
 test.describe("三栏的窄端", () => {
   // #1634 F4/F6/F7: the three-column row needs the middle one to hold the
   // widest composer footer this build draws (English's 273px, so 335 column and
-  // 1187 window). Below that the panel is *closed*, not hidden, and below 1101
+  // 1200 window). Below that the panel is *closed*, not hidden, and below 1101
   // it cannot be on screen at all, so its control is not offered.
   const LOCALE_KEY = "sciencediscovery-desktop:locale";
   const toggleName = { en: "Workspace panel", zh: "工作区面板" } as const;
@@ -796,7 +796,7 @@ test.describe("三栏的窄端", () => {
       await page.getByRole("button", { name: toggle }).click();
       await expect(page.locator(".workspace-panel")).toBeVisible();
 
-      await page.setViewportSize({ width: 1186, height: 800 });
+      await page.setViewportSize({ width: 1199, height: 800 });
       await expect(page.locator(".workspace-panel")).toBeVisible();
       await expect(page.locator(".sidebar")).toBeHidden();
       await expect(page.locator(".app-shell")).toHaveClass(/panel-open/u);
@@ -812,7 +812,7 @@ test.describe("三栏的窄端", () => {
         ([key, value]) => localStorage.setItem(key, value),
         [LOCALE_KEY, locale === "en" ? "en" : "zh-CN"] as const,
       );
-      await page.setViewportSize({ width: 1186, height: 800 });
+      await page.setViewportSize({ width: 1199, height: 800 });
       await installMockApi(page, { sessions: [makeSession()] });
       await page.goto("/");
       await page.locator(".side-session-name", { hasText: "晶体结构分析" }).click();
@@ -832,12 +832,12 @@ test.describe("三栏的窄端", () => {
       expect(sendBox!.x + sendBox!.width).toBeLessThanOrEqual(mainBox!.x + mainBox!.width + 1);
     });
 
-    test(`${locale}: at 1187 the three columns stand together`, async ({ page }) => {
+    test(`${locale}: at 1200 the three columns stand together`, async ({ page }) => {
       await page.addInitScript(
         ([key, value]) => localStorage.setItem(key, value),
         [LOCALE_KEY, locale === "en" ? "en" : "zh-CN"] as const,
       );
-      await page.setViewportSize({ width: 1187, height: 800 });
+      await page.setViewportSize({ width: 1200, height: 800 });
       await installMockApi(page, { sessions: [makeSession()] });
       await page.goto("/");
       await page.locator(".side-session-name", { hasText: "晶体结构分析" }).click();
@@ -846,6 +846,27 @@ test.describe("三栏的窄端", () => {
       await expect(page.locator(".sidebar")).toBeVisible();
       const footer = page.locator(".composer-footer").first();
       expect(await footer.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(0);
+    });
+
+    test(`${locale}: where both columns fit, 显示侧栏 only restores the column`, async ({ page }) => {
+      // F12: closing the panel here would undo exactly what #1634 added.
+      await page.addInitScript(
+        ([key, value]) => localStorage.setItem(key, value),
+        [LOCALE_KEY, locale === "en" ? "en" : "zh-CN"] as const,
+      );
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await installMockApi(page, { sessions: [makeSession()] });
+      await page.goto("/");
+      await page.locator(".side-session-name", { hasText: "晶体结构分析" }).click();
+      await page.getByRole("button", { name: toggle }).click();
+      await expect(page.locator(".workspace-panel")).toBeVisible();
+
+      // Collapse the task column the way the reader would, then ask for it back.
+      await page.getByRole("button", { name: locale === "en" ? "Collapse sidebar" : "收起侧栏" }).click();
+      await expect(page.locator(".sidebar")).toBeHidden();
+      await page.getByRole("button", { name: locale === "en" ? "Show sidebar" : "显示侧栏" }).click();
+      await expect(page.locator(".sidebar")).toBeVisible();
+      await expect(page.locator(".workspace-panel")).toBeVisible();
     });
 
     test(`${locale}: at 960 the panel is not offered at all`, async ({ page }) => {
