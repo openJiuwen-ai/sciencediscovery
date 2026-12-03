@@ -14,6 +14,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { TOAST_VISIBLE_LIMIT } from "../app/toast-stack.js";
 import type { Toast } from "../app/use-workspace.js";
 import { TEXT } from "../text.js";
 
@@ -25,6 +26,20 @@ const GLYPH: Record<Toast["tone"], string> = { error: "!", info: "i" };
  *  the row takes it away. */
 const LIFETIME_MS: Record<Toast["tone"], number> = { error: 8000, info: 4000 };
 const ACTION_LIFETIME_MS = 10_000;
+
+/** The default gap between the stack and the bottom of the window. */
+const EDGE_GAP = 24;
+/** The stack never grows past this, however many rows are expanded. */
+const MAX_STACK_HEIGHT = 420;
+/** The space kept between the stack and the composer's top edge (#1828). */
+const COMPOSER_GAP = 16;
+
+interface Placement {
+  bottom: number;
+  maxHeight: number;
+}
+
+const DEFAULT_PLACEMENT: Placement = { bottom: EDGE_GAP, maxHeight: MAX_STACK_HEIGHT };
 
 /**
  * One row owns its clock, because pausing belongs to the row the pointer or
@@ -92,6 +107,9 @@ function ToastRow({
           {toast.action.label}
         </button>
       ) : null}
+      {toast.count > 1 ? (
+        <span aria-hidden="true" className="toast-count">×{toast.count}</span>
+      ) : null}
       <button
         aria-label={TEXT.toast.dismiss}
         className="side-mini-button"
@@ -109,6 +127,12 @@ function ToastRow({
  * and they leave on their own so a recovered app is not buried under a stack
  * of stale complaints. Errors wait longer than notices because they carry
  * something the user has to read.
+ *
+ * A batch can report one failure per file, so the stack is bounded twice
+ * (#1828): at most three rows are shown, the older ones folded behind a
+ * "还有 N 条通知" control, and the whole viewport is capped and scrolled. The
+ * folded rows stay mounted, only hidden, so their #1803 clocks keep running —
+ * this component is a view over the list, not a second owner of its lifetime.
  */
 export function Toasts({
   onDismiss,
@@ -117,12 +141,83 @@ export function Toasts({
   onDismiss: (id: number) => void;
   toasts: Toast[];
 }) {
+  const [expanded, setExpanded] = useState(false);
+  const [placement, setPlacement] = useState<Placement>(DEFAULT_PLACEMENT);
+  const viewport = useRef<HTMLDivElement>(null);
+
+  // Sit above the composer rather than on top of it. The composer's height
+  // changes with the window, the attachment tray and the side panel, so the
+  // distance is measured instead of guessed; without a composer (sign-in,
+  // offline) the stack keeps the plain bottom-right corner.
+  useEffect(() => {
+    if (typeof document === "undefined" || typeof window === "undefined") return undefined;
+    // The render harness in tests/ supplies a stub document with no selector
+    // engine and a window with no viewport; without a real layout there is
+    // nothing to measure, so the default corner placement stands.
+    if (typeof document.querySelector !== "function" || typeof window.innerHeight !== "number") return undefined;
+    const composer = document.querySelector<HTMLElement>(".composer");
+    if (composer === null) return undefined;
+    const measure = () => {
+      const top = composer.getBoundingClientRect().top;
+      const bottom = Math.max(EDGE_GAP, Math.round(window.innerHeight - top + COMPOSER_GAP));
+      const room = Math.max(0, window.innerHeight - bottom - COMPOSER_GAP);
+      setPlacement({
+        bottom,
+        maxHeight: Math.max(
+          120,
+          Math.min(Math.round(window.innerHeight * 0.6), MAX_STACK_HEIGHT, room),
+        ),
+      });
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(measure);
+    observer?.observe(composer);
+    return () => {
+      window.removeEventListener("resize", measure);
+      observer?.disconnect();
+    };
+  }, [toasts.length]);
+
+  const overflow = Math.max(0, toasts.length - TOAST_VISIBLE_LIMIT);
+
+  // A burst that has settled back under the cap should not leave the stack
+  // stuck open for the next one.
+  useEffect(() => {
+    if (overflow === 0) setExpanded(false);
+  }, [overflow]);
+
+  // The row that just arrived is the newest, at the bottom — and while the
+  // stack is expanded it is below the fold of a capped viewport.
+  useEffect(() => {
+    const node = viewport.current;
+    if (node !== null) node.scrollTop = node.scrollHeight;
+  }, [expanded, toasts.length]);
+
   if (toasts.length === 0) return null;
+
+  const folded = overflow > 0 && !expanded;
   return (
-    <div className="toast-viewport">
-      {toasts.map((toast) => (
-        <ToastRow key={toast.id} onDismiss={onDismiss} toast={toast} />
-      ))}
+    <div className="toast-viewport" style={{ bottom: `${placement.bottom}px` }}>
+      {overflow > 0 ? (
+        <button
+          aria-expanded={expanded}
+          className="toast-more"
+          onClick={() => setExpanded((current) => !current)}
+          type="button"
+        >
+          {expanded ? TEXT.toast.collapse : TEXT.toast.more(overflow)}
+        </button>
+      ) : null}
+      {/* The cap belongs to the list, not to the control: the fold stays put
+          while the rows scroll under it. */}
+      <div className="toast-scroll" ref={viewport} style={{ maxHeight: `${placement.maxHeight}px` }}>
+        {toasts.map((toast, index) => (
+          <div className="toast-row-slot" hidden={folded && index < overflow} key={toast.id}>
+            <ToastRow onDismiss={onDismiss} toast={toast} />
+          </div>
+        ))}
+      </div>
     </div>
   );
 }

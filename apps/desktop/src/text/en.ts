@@ -480,6 +480,9 @@ export const EN: Text = {
   /** The × on a notification dismisses that notification; it cancels nothing. */
   toast: {
     dismiss: "Dismiss notification",
+    /** #1828: notifications above the visible cap wait behind one control. */
+    more: (count: number) => `${count} more notification${count === 1 ? "" : "s"}`,
+    collapse: "Show fewer",
   },
 
   composer: {
