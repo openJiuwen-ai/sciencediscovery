@@ -179,7 +179,9 @@ globalThis.fetch = async (input, init = {}) => {
   else if (/^\/api\/projects\/[^/]+\/sessions$/u.test(path)) {
     const projectId = path.split("/")[3];
     assert.ok(projectId);
-    result = method === "POST" ? newSession(projectId) : data.sessions.filter(session => session.projectId === projectId);
+    const state = url.searchParams.get("state") ?? "active";
+    result = method === "POST" ? newSession(projectId) : data.sessions.filter(session => session.projectId === projectId
+      && (state === "archived" ? Boolean(session.archivedAt) : !session.archivedAt));
   } else if (/^\/api\/sessions\/[^/]+\/(artifact-outputs|files|runs)$/u.test(path)) result = [];
   // Opening a session reads its Idea Tree researches, and asks the legacy graph
   // route when there are none; both are product calls rather than unexpected
@@ -207,6 +209,17 @@ globalThis.fetch = async (input, init = {}) => {
     // A run's message post opens an event stream. This scenario only asserts
     // that the post happened after the token refresh, not what the run said.
     return new Response("", { status: 200, headers: { "content-type": "text/event-stream" } });
+  }
+  else if (method === "POST" && /^\/api\/sessions\/[^/]+\/restore$/u.test(path)) {
+    // 恢复. The failing scenario answers the 409 an archived write gets, so the
+    // banner's "stays put and says why" path is exercised too.
+    if (scenario === "archived-restore-fails") {
+      return Response.json({ error: "Session is archived and read-only" }, { status: 409 });
+    }
+    const restored = data.sessions.find(session => path.split("/")[3] === session.id);
+    assert.ok(restored, "restore of a Session that is not in the fixture");
+    delete restored.archivedAt;
+    result = { ...restored, messages: [] };
   }
   else if (/^\/api\/sessions\/[^/]+$/u.test(path)) result = { ...data.sessions.find(session => path.endsWith(session.id)), messages: [] };
   else {
@@ -408,6 +421,68 @@ try {
       assert.equal(composerText(), "typed here", "a seed applied in the keystroke's tick must not replace typed text");
     } else {
       assert.equal(composerText(), "written for the draft", "the dropped draft is restored to the composer drawn now");
+    }
+  } else if (scenario === "archived-session" || scenario === "archived-restore-fails") {
+    assertModel();
+    // An archived Session with **no messages**: the page falls back to the
+    // welcome screen, and the row has to be there too (#1686 review F1).
+    const archived = newSession("inbox");
+    archived.archivedAt = now;
+    await act(async () => { fakeWindow.dispatchEvent(new Event("focus")); });
+
+    const rail = root().findAllByProps({ className: "rail-item" })
+      .find(node => node.props.title === TEXT.settings.system.title);
+    assert.ok(rail, "the rail has no 设置 entry");
+    await click(rail);
+    // The group's name follows the reader's language, so match both spellings.
+    const group = root().findAllByType("button")
+      .find(node => /^(Session management|会话管理)$/u.test(text(node)));
+    assert.ok(group, "设置 has no 会话管理 group");
+    await click(group);
+    const open = root().findAllByProps({ className: "session-management-button" })[0];
+    assert.ok(open, "会话管理 has no 打开 action");
+    await click(open);
+
+    const bannerOf = () => root().findAllByProps({ className: "session-archived-banner" });
+    assert.equal(bannerOf().length, 1, "an archived empty Session shows no row, which is the case #1686 reports");
+
+    const actions = () => bannerOf()[0]!.findAllByType("button");
+    const back = actions().find(node => String(node.props.className).includes("secondary-button"));
+    const restore = actions().find(node => String(node.props.className).includes("primary-button"));
+    assert.ok(back && restore, "the row does not carry both actions");
+
+    // 返回会话管理 reopens 设置 on the list the row came from.
+    await click(back!);
+    assert.equal(root().findAllByProps({ role: "dialog" }).length, 1, "返回会话管理 did not open 设置");
+    assert.ok(
+      root().findAllByProps({ className: "session-management-button" }).length > 0,
+      "设置 did not open on the 会话管理 list",
+    );
+    const close = root().findAllByProps({ className: "modal-close" })[0];
+    if (close) await click(close);
+
+    // 恢复 is one request, and the row goes because the reply leaves the archive.
+    await click(restore!);
+    assert.equal(
+      calls.filter(call => call === `POST /api/sessions/${archived.id}/restore`).length,
+      1,
+      "恢复 did not issue exactly one restore",
+    );
+    if (scenario === "archived-session") {
+      assert.equal(bannerOf().length, 0, "the row outlived the restore");
+      assert.equal(
+        JSON.stringify(renderer?.toJSON()).includes(TEXT.errors.archivedBanner),
+        false,
+        "the archived sentence is still on the page after the restore",
+      );
+    } else {
+      assert.equal(bannerOf().length, 1, "a refused restore dropped the row");
+      const viewport = root().findAllByProps({ className: "toast-viewport" });
+      assert.equal(viewport.length, 1, "a refused restore said nothing");
+      assert.ok(
+        viewport.some(node => text(node).includes("archived")),
+        "the toast does not carry the server's reason",
+      );
     }
   } else if (scenario === "sidebar-and-panel") {
     assertModel();

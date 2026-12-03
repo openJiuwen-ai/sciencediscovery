@@ -126,6 +126,7 @@ import {
 } from "./views/SystemSettingsDialog.js";
 import { Sidebar } from "./views/Sidebar.js";
 import { Toasts } from "./views/Toasts.js";
+import { ArchivedSessionBanner } from "./views/ArchivedSessionBanner.js";
 import { WorkspacePanel, type PanelGroup } from "./views/WorkspacePanel.js";
 import type { TurnArtifact } from "./app/turn-artifacts.js";
 
@@ -157,6 +158,9 @@ export function App({ initialToken }: Props) {
    *  replaced by the sign-in page while the ticket is being exchanged. */
   const [accountOpen, setAccountOpen] = useState(() => returnToAccount.current);
   const [settingsGroup, setSettingsGroup] = useState<SettingsGroup>("general");
+  // 恢复 an archived Session is one request; the flag is what keeps a second
+  // press off it while that request is out (#1686).
+  const [restoringArchived, setRestoringArchived] = useState(false);
   /** Bumped when 设置 closes after showing 技能. The composer's `/` palette reads
    *  the skill catalog once, so a skill installed or edited behind that surface
    *  would otherwise stay missing from — or stale in — the palette until the
@@ -1445,6 +1449,33 @@ export function App({ initialToken }: Props) {
 
   const shellStyle = { "--panel-width": `${resize.width}px` } as CSSProperties;
 
+  // The archived row belongs to the Session page in both of its shapes. An
+  // archived Session with no messages falls back to the welcome page, and the
+  // row used to be drawn only on the transcript branch — so that Session had no
+  // way out of the archive at all (#1686 review F1).
+  const archivedBanner = sessionReadOnly(state.detail) === "archived" ? (
+    <ArchivedSessionBanner
+      onBack={() => openSettings("session-management")}
+      onRestore={() => void restoreArchived()}
+      restoring={restoringArchived}
+    />
+  ) : null;
+
+  // 恢复 in place: `restoreSession` adopts the server's reply, so the detail
+  // stops being archived and the banner and the composer gate follow without a
+  // navigation. A failure is `mutate`'s toast, and the banner staying put is the
+  // honest result of that.
+  const restoreArchived = async () => {
+    const detail = state.detail;
+    if (detail === undefined || restoringArchived) return;
+    setRestoringArchived(true);
+    try {
+      await actions.restoreSession(detail);
+    } finally {
+      setRestoringArchived(false);
+    }
+  };
+
   const openSettings = (group: SettingsGroup) => {
     setSettingsGroup(group);
     // 会话 / 设置 / 用户 are peers in the rail: opening one puts the other away,
@@ -1877,7 +1908,12 @@ export function App({ initialToken }: Props) {
           {landing ? (
             /* The page's category and its open topic row belong to one
                session; the key is what ends them when the session does. */
-            <Landing composer={composerProps} externalSeed={specialistSeed?.sessionId === state.sessionId ? specialistSeed : undefined} key={landingKey(state)} />
+            <Landing
+              composer={composerProps}
+              externalSeed={specialistSeed?.sessionId === state.sessionId ? specialistSeed : undefined}
+              key={landingKey(state)}
+              notice={archivedBanner}
+            />
           ) : (
             <>
               {/* A design the client stopped carrying says so on the card it
@@ -1952,9 +1988,7 @@ export function App({ initialToken }: Props) {
                   workspaceFiles={state.panelFiles}
                 />
               </CheckpointRefusedProvider>
-              {sessionReadOnly(state.detail) === "archived" ? (
-            <p className="session-archived-banner" role="status">{TEXT.errors.archivedBanner}</p>
-          ) : null}
+              {archivedBanner}
           {isEvidenceSessionReadOnly(state.detail) ? null : (
             <Composer {...composerProps} key={landingKey(state)} />
           )}

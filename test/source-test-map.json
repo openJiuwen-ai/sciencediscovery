@@ -4471,5 +4471,18 @@
         }
       ]
     }
+,
+    {
+      "source": "apps/desktop/src/views/ArchivedSessionBanner.tsx",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/archived-session-banner.test.tsx",
+          "layer": "ut",
+          "complexity": "C1"
+        }
+      ]
+    }
   ]
 }
