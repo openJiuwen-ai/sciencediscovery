@@ -1615,7 +1615,6 @@ export const EN: Text = {
       toastGitFailed: "GitHub import failed.",
       toastProgress: (done: number, total: number) => `Importing (${done}/${total})`,
       toastRetry: "Retry",
-      toastClose: "Dismiss notice",
       git: {
         title: "Import from GitHub",
         description:
