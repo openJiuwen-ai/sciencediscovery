@@ -118,7 +118,12 @@ export function EvolveRuntimeDialog({
       </div>
 
       <footer className="modal-footer">
-        <button className="secondary-button" onClick={onClose} type="button">
+        <button
+          aria-label={TEXT.evolve.setup.closeSheet}
+          className="secondary-button"
+          onClick={onClose}
+          type="button"
+        >
           {TEXT.evolve.setup.close}
         </button>
         {/* Disabled rather than absent when the deployment does not install:
