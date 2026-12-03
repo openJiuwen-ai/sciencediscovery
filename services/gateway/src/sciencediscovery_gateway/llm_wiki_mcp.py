@@ -25,7 +25,7 @@ import httpx
 from mcp.server.fastmcp import FastMCP
 from pydantic import Field
 
-from .http_errors import describe_transport_failure
+from .http_errors import attach_tool_failure_envelopes, describe_transport_failure
 
 SERVER = FastMCP("llm-wiki")
 
@@ -113,6 +113,11 @@ async def get_pages(
     result["omitted_paths"] = [path for path in normalized if path not in returned and path not in missing]
     result["truncated_by_budget"] = bool(result["omitted_paths"])
     return result
+
+
+# Attach once at import, after every tool is registered: see
+# http_errors.attach_tool_failure_envelopes for why the boundary needs a wrapper.
+attach_tool_failure_envelopes(SERVER)
 
 
 if __name__ == "__main__":

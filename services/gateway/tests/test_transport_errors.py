@@ -23,14 +23,20 @@ pytestmark = pytest.mark.science_tags(category='ut', os='linux', arch=('amd64', 
 import asyncio
 import json
 import unittest
+from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import httpx
+import mcp.types as types
+from mcp.server.fastmcp import FastMCP
+from mcp.shared.memory import create_connected_server_and_client_session
 
 from sciencediscovery_gateway import llm_wiki_mcp, public_biomed_mcp, uniprot_mcp
 from sciencediscovery_gateway.http_errors import (
     TRANSPORT_FAILURE_MARKER,
+    StructuredToolFailure,
     UnreachableProvider,
+    attach_tool_failure_envelopes,
     describe_transport_failure,
 )
 
@@ -228,6 +234,102 @@ class BundledServerDiagnosticTests(unittest.IsolatedAsyncioTestCase):
         # batch is still matched into the result.
         self.assertEqual([record["identifier"] for record in result["records"]], ["10.1101/2026.01.01.40"])
         self.assertIn("time budget", result["warnings"][0])
+
+
+class BoundaryEnvelopeTests(unittest.IsolatedAsyncioTestCase):
+    """The protocol boundary must keep the typed failure, not only its sentence."""
+
+    async def test_a_decorated_failure_carries_structured_content_with_its_text(self) -> None:
+        server = FastMCP("boundary-failure")
+
+        @server.tool()
+        async def search(query: str) -> dict[str, Any]:
+            """Fail through the shared transport path."""
+            raise describe_transport_failure(
+                httpx.ConnectTimeout("", request=httpx.Request("GET", "https://api.example.org/x?token=secret")),
+                method="GET", url="https://api.example.org/x?token=secret", timeout=30,
+            )
+
+        attach_tool_failure_envelopes(server)
+
+        async with create_connected_server_and_client_session(server) as session:
+            result = await session.call_tool("search", {"query": "x"})
+
+        self.assertTrue(result.isError)
+        self.assertEqual(result.structuredContent["kind"], "transport")
+        self.assertEqual(result.structuredContent["failureKind"], "timeout")
+        self.assertEqual(result.structuredContent["endpoint"], "https://api.example.org")
+        self.assertEqual(result.structuredContent["budgetS"], 30)
+        self.assertFalse(result.structuredContent["ok"])
+        self.assertEqual(result.structuredContent["records"], [])
+        # The sentence is still the SDK's own, so a prose-only consumer is
+        # byte-compatible; the JSON never leaks the path or the token.
+        text = result.content[0].text
+        self.assertIn("Error executing tool search:", text)
+        self.assertIn("ConnectTimeout", text)
+        self.assertNotIn("token=secret", text)
+
+    async def test_the_http_status_envelope_is_typed(self) -> None:
+        server = FastMCP("boundary-http")
+
+        @server.tool()
+        async def search(query: str) -> dict[str, Any]:
+            """Answer with a rate limit."""
+            request = httpx.Request("GET", "https://eutils.ncbi.nlm.nih.gov/entrez")
+            public_biomed_mcp._raise_for_status(
+                httpx.Response(429, headers={"retry-after": "3"}, request=request)
+            )
+
+        attach_tool_failure_envelopes(server)
+
+        async with create_connected_server_and_client_session(server) as session:
+            result = await session.call_tool("search", {"query": "x"})
+
+        self.assertTrue(result.isError)
+        envelope = result.structuredContent
+        self.assertEqual(envelope["kind"], "http")
+        self.assertEqual(envelope["failureKind"], "rate-limited")
+        self.assertEqual(envelope["statusCode"], 429)
+        self.assertEqual(envelope["retryAfterMs"], 3000)
+        self.assertEqual(envelope["failureScope"], "unknown")
+
+    async def test_a_plain_tool_error_stays_text_only(self) -> None:
+        server = FastMCP("boundary-plain")
+
+        @server.tool()
+        async def echo(query: str) -> dict[str, Any]:
+            """Reject bad input like a normal tool."""
+            raise ValueError("query must not be empty")
+
+        attach_tool_failure_envelopes(server)
+
+        async with create_connected_server_and_client_session(server) as session:
+            result = await session.call_tool("echo", {"query": "x"})
+
+        self.assertTrue(result.isError)
+        self.assertIsNone(result.structuredContent)
+        self.assertIn("query must not be empty", result.content[0].text)
+
+    async def test_a_returned_call_tool_result_is_untouched(self) -> None:
+        import mcp.types as types
+        server = FastMCP("boundary-own-result")
+
+        @server.tool()
+        async def search(query: str) -> types.CallToolResult:
+            """Own the whole result, envelope included."""
+            return types.CallToolResult(
+                content=[types.TextContent(type="text", text="done")],
+                structuredContent={"custom": True},
+                isError=False,
+            )
+
+        attach_tool_failure_envelopes(server)
+
+        async with create_connected_server_and_client_session(server) as session:
+            result = await session.call_tool("search", {"query": "x"})
+
+        self.assertFalse(result.isError)
+        self.assertEqual(result.structuredContent, {"custom": True})
 
 
 if __name__ == "__main__":
