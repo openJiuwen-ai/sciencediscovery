@@ -399,7 +399,7 @@ body.is-resizing * {
   font-size: 13px;
   transition: background .12s ease, color .12s ease;
 }
-.side-mini-button:hover { background: var(--surface-sunk); color: var(--text-heading); }
+.side-mini-button:hover { color: var(--text-heading); }
 .side-mini-button:hover.is-add { color: var(--primary-strong); }
 
 /* In-place rename: swaps the label for an input, same metrics so nothing shifts. */
