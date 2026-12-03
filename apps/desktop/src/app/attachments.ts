@@ -184,6 +184,55 @@ export function takeWithinLimit<T>(files: readonly T[], room: number): { accepte
   return { accepted: files.slice(0, take), overflow: files.length - take };
 }
 
+/** One entry of a paste's `clipboardData.items`, read structurally so the
+ *  decision can be tested without a browser: this environment has no
+ *  `DataTransferItem`. */
+export interface ClipboardImageItem {
+  getAsFile: () => File | null;
+  kind: string;
+  type: string;
+}
+
+/**
+ * The image files a paste carries.
+ *
+ * A pasted screenshot arrives as a `file` item whose type is an image; the same
+ * clipboard can also carry plain text and other string items, which stay with
+ * the browser's own paste. Anything the browser cannot turn into a file is
+ * skipped rather than guessed at.
+ *
+ * Chromium names a pasted image `image.png`, but a nameless file makes the
+ * upload route throw `Choose a file with a valid name.` — English text in a
+ * Chinese interface. Only such a file is renamed, and the stamp keeps two
+ * pastes of the same clipboard apart.
+ */
+export function clipboardImageFiles(
+  items: readonly ClipboardImageItem[] | undefined,
+  stamp: number = Date.now(),
+): File[] {
+  const files: File[] = [];
+  for (const item of items ?? []) {
+    if (item.kind !== "file" || !item.type.startsWith("image/")) continue;
+    const file = item.getAsFile();
+    if (file === null) continue;
+    files.push(file.name === "" ? namePasted(file, stamp, files.length) : file);
+  }
+  return files;
+}
+
+/** A pasted file the browser left unnamed, made a name the route accepts. The
+ *  extension follows the type so the card and the stored file agree about what
+ *  it is. */
+function namePasted(file: File, stamp: number, index: number): File {
+  const subtype = file.type.split("/")[1]?.replace(/[^a-z0-9]+/giu, "").toLowerCase();
+  const extension = subtype === undefined || subtype === "" ? "png" : subtype;
+  const suffix = index === 0 ? "" : `-${index + 1}`;
+  return new File([file], `pasted-${stamp}${suffix}.${extension}`, {
+    lastModified: file.lastModified,
+    type: file.type,
+  });
+}
+
 /** What the upload route answers, in the shape this module reads. The server
  *  sends one entry per file, failed ones included. */
 export interface UploadAnswer {
