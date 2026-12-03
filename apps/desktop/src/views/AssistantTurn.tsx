@@ -343,7 +343,11 @@ function StopDivider({ reason, word, onRetry, retryBlockedReason }: {
     <div className="message assistant is-divider">
       <div className="status-divider" title={reason}>
         <span>{word}</span>
-        {onRetry === undefined ? null : (
+      </div>
+      {/* Below the line, not in it: the divider's whole shape is two hairlines
+          meeting the word at the centre (#1844). */}
+      {onRetry === undefined ? null : (
+        <div className="status-divider-actions">
           <button
             className="status-divider-retry"
             disabled={retryBlockedReason !== undefined}
@@ -353,8 +357,8 @@ function StopDivider({ reason, word, onRetry, retryBlockedReason }: {
           >
             {TEXT.runFailure.retry}
           </button>
-        )}
-      </div>
+        </div>
+      )}
     </div>
   );
 }

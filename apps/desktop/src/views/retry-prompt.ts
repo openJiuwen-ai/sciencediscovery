@@ -24,8 +24,9 @@ import type { RunReplay } from "../run-stream/replay.js";
  * reconstructed from events: an answer may be pruned, but the question is what
  * the retry needs.
  *
- * `undefined` when the anchor is gone or is not a user message. Sending a guess
- * would be a different message, which is exactly what this feature avoids.
+ * `undefined` when the anchor is gone, is not a user message, or is a synthetic
+ * one (a wake or a configuration resume with no visible text). Sending a guess —
+ * or nothing at all — is exactly what this feature avoids.
  */
 export function retryAnchorContent(
   replay: RunReplay,
@@ -34,5 +35,11 @@ export function retryAnchorContent(
   if (replay.userMessageId === undefined) return undefined;
   const anchor = messages.find((message) => message.id === replay.userMessageId);
   if (anchor === undefined || anchor.role !== "user") return undefined;
+  // An automatic wake and a configuration resume are persisted as user-role
+  // messages with a synthetic body, sometimes empty. Sending one of those would
+  // press a control that does nothing (the send path refuses an empty prompt)
+  // or repeat text the reader never wrote, so neither is re-sendable.
+  if (anchor.kind !== undefined && anchor.kind !== "message") return undefined;
+  if (anchor.content.trim() === "") return undefined;
   return anchor.content;
 }

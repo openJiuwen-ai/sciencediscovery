@@ -55,6 +55,7 @@ import { sessionTitle } from "./app/session-title.js";
 import { saveTrajectoryExport } from "./app/trajectory-export.js";
 import { exportShellBridge } from "./app/export-bridge.js";
 import { openTrajectoryExport } from "./api/trajectory.js";
+import { retryBlockedReason } from "./app/send-gate.js";
 import { sessionReadOnly, writableAction } from "./app/session-read-only.js";
 import { useIdeaResearches } from "./app/use-idea-researches.js";
 import { useJiuwenReadiness, jwReadyFromBridge, wizardIntroHandled } from "./app/shell-bridge.js";
@@ -2040,12 +2041,13 @@ export function App({ initialToken }: Props) {
                   // app's one send entry, and says why it cannot when the
                   // composer could not send either (#1844).
                   onRetryMessage={(text) => latestSend.current(text)}
-                  retryBlockedReason={
-                    state.running ? TEXT.runFailure.retryBlockedRunning
-                      : readOnly !== undefined ? TEXT.runFailure.retryBlockedReadOnly
-                        : offeredModels.length === 0 ? TEXT.runFailure.retryBlockedNoModel
-                          : undefined
-                  }
+                  retryBlockedReason={retryBlockedReason({
+                    jwReady,
+                    models: offeredModels,
+                    readOnly,
+                    running: state.running,
+                    selectedModelId: state.selectedModelId,
+                  })}
                   // One card per research; the panel is where the tree and the
                   // controls live, so the card itself only opens it. These are
                   // the transcript's foot, not its header: `Conversation` draws
