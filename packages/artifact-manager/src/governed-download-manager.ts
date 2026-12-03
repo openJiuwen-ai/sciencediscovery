@@ -101,6 +101,13 @@ export interface CompletedArtifact {
   plan: ArtifactPlan;
 }
 
+export class ArtifactDownloadCommitInProgressError extends Error {
+  constructor() {
+    super("Artifact download commit is in progress and can no longer be cancelled");
+    this.name = "ArtifactDownloadCommitInProgressError";
+  }
+}
+
 function artifactResource(plan: Pick<ArtifactPlan, "destination" | "selectedCandidateId" | "sourceId">): string {
   return `artifact:${plan.sourceId}:${plan.selectedCandidateId ?? "unselected"}:${plan.destination.type}:${plan.destination.path}`;
 }
@@ -140,6 +147,7 @@ export async function assertSafeArtifactPath(root: string, target: string): Prom
 export class GovernedDownloadManager {
   private completedHandler?: (artifact: CompletedArtifact) => Promise<void>;
   private readonly running = new Map<string, AbortController>();
+  private readonly committing = new Set<string>();
   private mutationQueue = Promise.resolve();
 
   constructor(
@@ -378,6 +386,7 @@ export class GovernedDownloadManager {
   async cancel(sessionId: string, jobId: string): Promise<ArtifactJob> {
     const job = await this.getJob(sessionId, jobId);
     if (["completed", "failed", "cancelled"].includes(job.state)) return job;
+    if (this.committing.has(jobId)) throw new ArtifactDownloadCommitInProgressError();
     this.running.get(job.id)?.abort();
     return await this.mutate(async () => {
       const current = await this.getJob(sessionId, jobId);
@@ -554,9 +563,12 @@ export class GovernedDownloadManager {
       ?? { root: this.store.workspacePath(job.sessionId), path: plan.destination.path };
     const workspaceRoot = location.root;
     const operation = () => this.downloadIntoWorkspace(job, plan, candidate, location, signal);
-    const completed = await (this.store.mutateWorkspace ? this.store.mutateWorkspace(workspaceRoot, "governed-download", operation, signal) : operation());
-    // Observers may act on terminal jobs; publish that state only after the file/ref commit.
-    await this.store.replaceArtifactJob(completed);
+    try {
+      const completed = await (this.store.mutateWorkspace ? this.store.mutateWorkspace(workspaceRoot, "governed-download", operation, signal) : operation());
+      // Keep the commit fence through terminal persistence: cancellation must
+      // not acknowledge cancelled between artifact registration and this write.
+      await this.store.replaceArtifactJob(completed);
+    } finally { this.committing.delete(job.id); }
   }
 
   private async downloadIntoWorkspace(job: ArtifactJob, plan: ArtifactPlan, candidate: ArtifactCandidate,
@@ -644,6 +656,8 @@ export class GovernedDownloadManager {
     if (candidate.checksum && actualChecksum !== `${candidate.checksum.algorithm}:${candidate.checksum.value.toLowerCase()}`) {
       throw new ArtifactValidationError("NORMALIZATION_FAILED", "Artifact checksum verification failed");
     }
+    signal.throwIfAborted();
+    this.committing.add(job.id);
     await rename(stagingPath, finalPath);
     const completed: ArtifactJob = {
       ...await this.getJob(job.sessionId, job.id),

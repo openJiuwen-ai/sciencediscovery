@@ -168,6 +168,8 @@ function shellExecutionModelView(execution: Pick<AgentShellExecution,
       ...(networkPermission ? { networkPermission: {
         state: networkPermission.state,
         hosts: networkPermission.hosts,
+        ...(networkPermission.state === "allowed" && networkPermission.authorizationId
+          ? { authorizationId: networkPermission.authorizationId } : {}),
         ...(networkPermission.blockedHosts?.length ? { blockedHosts: networkPermission.blockedHosts } : {}),
         instruction: networkPermission.instruction,
       } } : {}),

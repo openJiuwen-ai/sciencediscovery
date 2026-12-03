@@ -116,6 +116,11 @@ export function createSandboxNetworkConsent(options: {
   };
   return {
     request,
+    /** Model-facing inspection may repeat only a still-owned, unspent ticket. */
+    isAuthorizationActive(id: string): boolean {
+      const ticket = tickets.get(id);
+      return Boolean(ticket && grantActive(ticket.grantId));
+    },
     /**
      * The shell approval a matching token re-run may reuse, or undefined when
      * it must ask again. Reuse requires the exact command/cwd/Runner scope, an

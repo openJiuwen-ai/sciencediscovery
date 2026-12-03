@@ -89,6 +89,7 @@ export const slices = Object.freeze({
  */
 export const nodeSources = Object.freeze([
   '.ci/*.test.mjs',
+  'application/test/*.st.test.ts',
   'apps/desktop/tests/**/*.test.*',
   'apps/web/tests/**/*.test.*',
   'config/test/*.test.mjs',

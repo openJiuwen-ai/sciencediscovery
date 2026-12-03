@@ -76,6 +76,8 @@ export interface RunSendDependencies {
   targetSessionId: string | undefined;
   /** The Session that is open now. */
   currentSessionId: () => string | undefined;
+  /** Whether the composer has stayed on the same visit since the send. */
+  isTargetVisitCurrent?: () => boolean;
   ensureFreshSession: (current: UserSession) => Promise<UserSession | undefined>;
   /** Writes the refreshed token into the credits provider before the run is created. */
   syncProvider: (session: UserSession) => Promise<unknown>;
@@ -123,7 +125,7 @@ export async function sendWithFreshSession(deps: RunSendDependencies): Promise<R
       // failure instead.
     }
   }
-  if (deps.currentSessionId() !== deps.targetSessionId) return "skipped";
+  if (deps.currentSessionId() !== deps.targetSessionId || deps.isTargetVisitCurrent?.() === false) return "skipped";
   deps.onSendStarted?.();
   await deps.send();
   return "sent";

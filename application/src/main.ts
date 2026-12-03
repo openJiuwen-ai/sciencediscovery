@@ -18,7 +18,7 @@ import {
   darwinRoleMenu, IS_DARWIN, shellLogDirFor, shouldInstallRoleMenu, shouldQuitOnAllWindowsClosed, wantsTray,
 } from "./shell-platform.ts";
 import { FIRST_CHAT_WARMUP_PATH, runFirstChatWarmup } from "./first-chat-warmup.ts";
-import { provisioningLineToStage, STAGE_TEXTS, stackLineToStage, stageProgress } from "./loading-stage.ts";
+import { provisioningLineToStage, STAGE_TEXTS, stackLineToStage, stageProgress, startupStageOrder } from "./loading-stage.ts";
 import {
   epochFromEnv, firstFreeEpoch, healthUrlForPorts, MAX_PORT_EPOCH,
   portsForEpoch, probeHealthyEpoch, stackEnvForPorts, uiUrlForPorts, type StackPorts,
@@ -346,6 +346,23 @@ function darwinDirectEnv(): NodeJS.ProcessEnv {
   };
 }
 
+let uiLoadRetries = 0;
+let uiLoadRetryTimer: ReturnType<typeof setTimeout> | undefined;
+
+function resetUiLoadRetries(): void {
+  clearTimeout(uiLoadRetryTimer);
+  uiLoadRetryTimer = undefined;
+  uiLoadRetries = 0;
+}
+
+function navigateUi(window: BrowserWindow, target: string): void {
+  // A failed Chromium navigation can also finish loading its error page.
+  // Only the successful loadURL promise resets the retry budget.
+  void window.loadURL(target).then(() => {
+    if (window === mainWindow) resetUiLoadRetries();
+  }, () => { /* did-fail-load handles connection refusals */ });
+}
+
 async function loadUi(endpoints: Endpoints, token: string | null): Promise<void> {
   if (!mainWindow) return;
   // healthy ≠ loadable — the control API's health gate
@@ -363,7 +380,8 @@ async function loadUi(endpoints: Endpoints, token: string | null): Promise<void>
   attachAuthFallback(endpoints);
   // Preload consumes the fragment before page JS runs.
   const target = token ? `${endpoints.ui}/#token=${encodeURIComponent(token)}` : endpoints.ui;
-  void mainWindow.loadURL(target);
+  resetUiLoadRetries();
+  navigateUi(mainWindow, target);
 }
 
 // --- JiuwenSwarm readiness watch after the UI loads --------------------------
@@ -453,18 +471,20 @@ function watchAgentReady(endpoints: Endpoints, dataDir: string | null): void {
 
 function showFallback(): void {
   if (!mainWindow) return;
+  resetUiLoadRetries();
   void mainWindow.loadFile(join(distDir, "fallback.html"));
 }
 
 // --- loading page ---------------------------------------------------------------
 
 /** Show the local loading page (replaces the blank window during stack start). */
-function showLoading(): Promise<void> {
+function showLoading(uiUnavailable = false): Promise<void> {
   if (!mainWindow) return Promise.resolve();
+  resetUiLoadRetries();
   // Each loading page is a fresh progress session — reset the monotonic
   // stage guard (see pushStage).
-  maxStageStepShown = 0;
-  return mainWindow.loadFile(join(distDir, "loading.html"));
+  latestStartupStage = -1;
+  return mainWindow.loadFile(join(distDir, "loading.html"), uiUnavailable ? { query: { uiUnavailable: "1" } } : undefined);
 }
 
 /** True while this run is provisioning (unpack + precompile) — widens the step total. */
@@ -474,7 +494,7 @@ let provisioningThisRun = false;
  * can arrive AFTER the api/agent lines when the workspace is slow, bouncing
  * the loading page from 10/10 back to 7/10. Within one loading session
  * stages only move forward. */
-let maxStageStepShown = 0;
+let latestStartupStage = -1;
 
 /** Last stderr lines from the stack this shell spawned. start-stack's
  * fail() prints its reason to stderr, so this tail is what turns a dead
@@ -486,14 +506,14 @@ const STACK_ERR_TAIL_MAX = 12;
 /** Push a startup stage to the loading page (no-op once the UI took over).
  * `text` overrides the default stage text (live provisioning sub-progress). */
 function pushStage(stage: string, text?: string): void {
-  const { current, total, estimateSec } = stageProgress(stage, provisioningThisRun);
-  // Monotonic guard (see maxStageStepShown): late-arriving early-stage lines
-  // are dropped instead of rewinding the visible progress. current=0 means
-  // "unknown stage" — let those through untouched.
-  if (current > 0) {
-    if (current < maxStageStepShown) return;
-    maxStageStepShown = current;
+  const order = startupStageOrder(stage);
+  // Unnumbered provisioning updates follow the same order as numbered
+  // steps. Status messages such as error and slow can interrupt any stage.
+  if (order >= 0) {
+    if (order < latestStartupStage) return;
+    latestStartupStage = order;
   }
+  const { current, total, estimateSec } = stageProgress(stage, provisioningThisRun);
   mainWindow?.webContents.send("sd-shell:loading-stage", {
     stage, text: text ?? STAGE_TEXTS[stage] ?? stage,
     current, total, estimate: estimateText(estimateSec),
@@ -1552,23 +1572,25 @@ function createWindow(): void {
   // on the dead error page until a manual reload. Retry the same URL (token
   // fragment included) until the adapter binds or the budget runs out; then
   // fall back to the loading page, which offers a manual retry.
-  let uiLoadRetries = 0;
-  mainWindow.webContents.on("did-finish-load", () => { uiLoadRetries = 0; });
-  mainWindow.webContents.on("did-fail-load", (_e, code, desc, url, isMainFrame) => {
+  const window = mainWindow;
+  window.webContents.on("did-fail-load", (_e, code, desc, url, isMainFrame) => {
     logToDisk(`[renderer:load-fail] ${code} ${desc} ${url}`);
-    if (!currentEndpoints || !shouldRetryUiLoad(code, url, isMainFrame === true, currentEndpoints.ui)) return;
+    if (window !== mainWindow || !currentEndpoints || !shouldRetryUiLoad(code, url, isMainFrame === true, currentEndpoints.ui)) return;
     if (uiLoadRetries >= UI_LOAD_RETRY_LIMIT) {
       logToDisk(`[renderer:load-fail] ui origin still refusing after ${uiLoadRetries} retries; back to loading page`);
-      void showLoading();
-      pushStage("error", "界面服务未能就绪。可点击「重试」重新连接；若持续失败请查看日志。");
+      // Pass the initial error with the navigation so it survives an aborted
+      // Chromium error-page load and is rendered without waiting for IPC.
+      void showLoading(true).catch(() => { /* the window may have closed during navigation */ });
       return;
     }
+    if (uiLoadRetryTimer) return;
     uiLoadRetries += 1;
     const waitMs = uiLoadRetryDelayMs(uiLoadRetries);
     logToDisk(`[renderer:load-fail] ui origin not up yet; retry #${uiLoadRetries} in ${waitMs}ms`);
-    setTimeout(() => {
-      if (!mainWindow || quitConfirmed) return;
-      void mainWindow.loadURL(url);
+    uiLoadRetryTimer = setTimeout(() => {
+      uiLoadRetryTimer = undefined;
+      if (window !== mainWindow || quitConfirmed) return;
+      navigateUi(window, url);
     }, waitMs);
   });
   if (state.maximized) mainWindow.maximize();
@@ -1586,7 +1608,7 @@ function createWindow(): void {
       width, height, x, y, maximized: mainWindow?.isMaximized() === true,
     });
   });
-  mainWindow.on("closed", () => { mainWindow = null; });
+  mainWindow.on("closed", () => { resetUiLoadRetries(); mainWindow = null; });
 }
 
 /**
@@ -2419,6 +2441,20 @@ void app.whenReady().then(async () => {
     void mainWindow?.loadFile(join(distDir, "wizard.html"));
     SD_PERF("wizard-mode-enter");
   } else {
+    // The signed-in SPA can reopen model setup after the shell wizard is done.
+    // Its Back action still runs the environment check. Read the current
+    // backend here rather than the retired wizard's idle/spawn state.
+    ipcMain.handle("sd-shell:wizard-backend-status", async () => {
+      const endpoints = currentEndpoints;
+      const healthy = endpoints ? await waitHealthy(endpoints.health, 1_000, fetch) : false;
+      return { status: healthy ? "healthy" : startupFlowInFlight ? "starting" : "failed", epoch: endpoints?.epoch ?? null };
+    });
+    ipcMain.handle("sd-shell:wizard-self-check", async () => {
+      const base = wizardApiBase();
+      if (!base) throw new Error("后端尚未就绪，请稍候重试。");
+      const token = readToken(effectiveDataDir(process.env, persistedWizard)) ?? "";
+      return runSelfCheck(base, token, wizardRunnerBase(), fetch);
+    });
     // The window shows the local loading page while we probe and (if needed)
     // cold-start the stack; loadUi replaces it once healthy.
     // Extracted into startupFlow so the loading page's retry button reruns

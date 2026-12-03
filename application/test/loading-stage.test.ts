@@ -117,10 +117,10 @@ test("stageProgress: daily run — 9 steps, 1-based, shrinking estimate", () => 
   assert.ok(api.estimateSec > 0 && api.estimateSec <= STAGE_ESTIMATE_SEC.api + STAGE_ESTIMATE_SEC.agent);
 });
 
-test("stageProgress: first run — provisioning prepended, 10 steps (precompile moved to build time)", () => {
+test("stageProgress: first run — connect before provisioning, 10 steps (precompile moved to build time)", () => {
   const totalFirstRun = 80 + 51; // unpack + the daily sequence
-  assert.deepEqual(stageProgress("unpack", true), { current: 1, total: 10, estimateSec: totalFirstRun });
-  assert.deepEqual(stageProgress("connect", true), { current: 2, total: 10, estimateSec: totalFirstRun - 80 });
+  assert.deepEqual(stageProgress("connect", true), { current: 1, total: 10, estimateSec: totalFirstRun });
+  assert.deepEqual(stageProgress("unpack", true), { current: 2, total: 10, estimateSec: totalFirstRun - STAGE_ESTIMATE_SEC.connect });
   assert.equal(stageProgress("api", true).total, 10);
 });
 

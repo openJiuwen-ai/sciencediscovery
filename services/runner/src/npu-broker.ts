@@ -49,6 +49,8 @@ export interface NpuBrokerConfig {
 
 interface PersistedNpuCatalog {
   jobs: NpuJob[];
+  /** A previous Runner died without joining a host process. Never age this fence out. */
+  unverifiedProcesses?: boolean;
 }
 
 interface RunningProcess {
@@ -149,6 +151,7 @@ export class HostNpuJobBroker {
   private readonly workloads: ConfiguredNpuWorkload[];
   private jobs = new Map<string, NpuJob>();
   private queueTail = Promise.resolve();
+  private unverifiedProcesses = false;
 
   constructor(private readonly config: NpuBrokerConfig) {
     this.catalogPath = resolve(config.dataDir, "npu-jobs", "jobs.json");
@@ -192,6 +195,9 @@ export class HostNpuJobBroker {
 
   async submit(input: CreateNpuJobRequest): Promise<NpuJob> {
     this.assertEnabled();
+    if (this.unverifiedProcesses) {
+      throw new Error("NPU_BROKER_PROCESSES_UNCONFIRMED: a previous Runner left unverified host workloads; verify those processes before restoring broker admission");
+    }
     const workload = this.workload(input.workloadId);
     const sessionId = this.nonEmpty(input.sessionId, "sessionId");
     const environmentRevisionId = input.environmentRevisionId?.trim() || "";
@@ -587,6 +593,10 @@ export class HostNpuJobBroker {
     let changed = false;
     for (const job of this.jobs.values()) {
       if (job.state === "queued" || job.state === "running") {
+        // These host children are detached from the Runner and may survive its
+        // crash. No PID/exit evidence was retained that can prove a safe join.
+        // The broker has a single shared device queue, so fence that queue.
+        if (job.state === "running") this.unverifiedProcesses = true;
         this.finish(job, "interrupted", "Runner restarted before the NPU job completed");
         changed = true;
       }
@@ -665,6 +675,7 @@ export class HostNpuJobBroker {
     try {
       const catalog = JSON.parse(readFileSync(this.catalogPath, "utf8")) as PersistedNpuCatalog;
       this.jobs = new Map((catalog.jobs ?? []).map((job) => [job.id, job]));
+      this.unverifiedProcesses = catalog.unverifiedProcesses === true;
     } catch {
       this.jobs = new Map();
     }
@@ -673,7 +684,8 @@ export class HostNpuJobBroker {
   private persistCatalog(): void {
     mkdirSync(dirname(this.catalogPath), { recursive: true });
     const temporaryPath = `${this.catalogPath}.${process.pid}.tmp`;
-    writeFileSync(temporaryPath, `${JSON.stringify({ jobs: this.listJobs(undefined, { includeLogs: true }) } satisfies PersistedNpuCatalog, null, 2)}\n`);
+    writeFileSync(temporaryPath, `${JSON.stringify({ jobs: this.listJobs(undefined, { includeLogs: true }),
+      ...(this.unverifiedProcesses ? { unverifiedProcesses: true } : {}) } satisfies PersistedNpuCatalog, null, 2)}\n`);
     renameSync(temporaryPath, this.catalogPath);
   }
 }

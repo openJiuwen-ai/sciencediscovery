@@ -170,7 +170,11 @@ export function createContinuationOperations({ store, memoryGraphClient }: { sto
       const sessions = store.researchOperationSessions(operation.id);
       if (sessions.length && sessions.every((session) => session.researchSnapshot?.state === "ready")) {
         operation.state = "ready"; operation.sessionIds = sessions.map((session) => session.id);
-        operation.entrySessionId = sessions.find((session) => session.researchSnapshot?.sourceSnapshotSessionId === operation.sourceSessionId)?.id;
+        // Match the live restore path: an imported package still carries its
+        // original source IDs, while this operation names the local snapshot
+        // Session. In that case its first restored Session is the entry.
+        operation.entrySessionId = sessions.find((session) => session.researchSnapshot?.sourceSnapshotSessionId === operation.sourceSessionId)?.id
+          ?? sessions[0]?.id;
         if (!operation.entrySessionId) {
           operation.state = "failed";
           operation.error = "找不到复制后的入口会话，请检查会话列表。";

@@ -15,7 +15,7 @@ test("source inventory scans behavioral source roots and reports unmapped files"
   assert.equal(router?.risk, "P0");
   assert.ok(inventory.some((entry) => entry.source === "services/api/src/trajectory.ts" && entry.mapped));
   assert.ok(inventory.some((entry) => entry.source === "services/runner/src/agent-execution.ts" && entry.mapped));
-  assert.ok(inventory.every((entry) => !/\.(?:test|spec)\.[cm]?[jt]sx?$/.test(entry.source)));
+  assert.ok(inventory.every((entry) => !/\.(?:test|spec|fixture)\.[cm]?[jt]sx?$/.test(entry.source)));
   assert.ok(inventory.some((entry) => entry.source === "apps/web/src/MemoryGraphCanvas.tsx" && entry.mapped));
   assert.ok(inventory.some((entry) => !entry.mapped && entry.classification === "behavioral"));
   assert.ok(inventory.every((entry) => entry.source === entry.source.replaceAll("\\", "/")));
@@ -36,6 +36,7 @@ test("source inventory distinguishes declarations, re-exports and executable cod
     ["incomplete.ts", "export interface {", "behavioral"],
   ];
   for (const [name, content] of fixtures) await writeFile(join(root, dir, name), content);
+  await writeFile(join(root, dir, "server.fixture.ts"), "export const fixturePort = 4321;");
   const inventory = await buildSourceInventory(root);
   assert.deepEqual(new Map(inventory.map(entry => [entry.source, entry.classification])),
     new Map(fixtures.map(([name, , classification]) => [`${dir}/${name}`, classification])));

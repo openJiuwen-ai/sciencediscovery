@@ -35,29 +35,42 @@ export class ConfigurationRequestService {
   /** Persist terminal lifecycle facts before returning an error or deduplicating
    * a new proposal. No provider validation or task submission occurs here. */
   async reconcileLifecycle(sessionId: string, id?: string): Promise<ConfigurationRequestView[]> {
-    return this.transact(sessionId, () => {
-      const changed: ConfigurationRequestView[] = [];
-      const records = id ? [this.getRecord(sessionId, id)] : this.repository.list(sessionId);
-      for (const record of records) {
-        if (!editable.has(record.view.state) && record.view.state !== "validating") continue;
+    return this.transact(sessionId, () => this.reconcileRecords(
+      id ? [this.getRecord(sessionId, id)] : this.repository.list(sessionId),
+      record => {
         const snapshot = this.snapshot(sessionId, record.view.capabilityId, record.target, record.view.runId);
-        const stopped = record.stopGeneration !== snapshot.stopGeneration;
-        const expired = Boolean(record.view.expiresAt && record.view.expiresAt <= this.now());
-        if (!stopped && !expired) continue;
-        const version = record.view.stateVersion;
-        record.view.state = stopped ? "cancelled" : "expired";
-        record.view.stateVersion++; record.view.updatedAt = this.now();
-        record.view.activation.state = "suppressed"; record.view.resumption.state = !stopped && record.view.runId ? "needs_user_action" : "suppressed";
-        record.view.error = { code: stopped ? "CONTINUATION_STOPPED" : "CONFIGURATION_EXPIRED", message: stopped ? "The original task was stopped" : record.view.runId ? "This proposal expired. The original task remains paused. Replanning on the same checkpoint is not available yet; stop this task before retrying." : "This configuration proposal expired. Create a new proposal to continue.", retryable: false };
-        delete record.view.autoApplyAt;
-        this.repository.save(record, version);
-        for (const item of this.repository.listOutbox({ sessionId })) if (item.requestId === record.view.id && ["pending", "claimed"].includes(item.state))
-          this.repository.updateOutbox({ ...item, state: "suppressed", updatedAt: this.now() }, item.state);
-        this.repository.finishPendingIdempotency(record.view.id, this.project(record));
-        changed.push(this.project(record));
-      }
-      return changed;
-    });
+        return record.stopGeneration !== snapshot.stopGeneration;
+      },
+    ));
+  }
+
+  /** Archiving may retire pending confirmation records even though the Session settings are read-only. */
+  cancelArchivedRequests(sessionId: string, stopGeneration: number): ConfigurationRequestView[] {
+    return this.repository.transaction(() => this.reconcileRecords(
+      this.repository.list(sessionId), record => record.stopGeneration !== stopGeneration,
+    ));
+  }
+
+  private reconcileRecords(records: ConfigurationRecord[], isStopped: (record: ConfigurationRecord) => boolean): ConfigurationRequestView[] {
+    const changed: ConfigurationRequestView[] = [];
+    for (const record of records) {
+      if (!editable.has(record.view.state) && record.view.state !== "validating") continue;
+      const stopped = isStopped(record);
+      const expired = Boolean(record.view.expiresAt && record.view.expiresAt <= this.now());
+      if (!stopped && !expired) continue;
+      const version = record.view.stateVersion;
+      record.view.state = stopped ? "cancelled" : "expired";
+      record.view.stateVersion++; record.view.updatedAt = this.now();
+      record.view.activation.state = "suppressed"; record.view.resumption.state = !stopped && record.view.runId ? "needs_user_action" : "suppressed";
+      record.view.error = { code: stopped ? "CONTINUATION_STOPPED" : "CONFIGURATION_EXPIRED", message: stopped ? "The original task was stopped" : record.view.runId ? "This proposal expired. The original task remains paused. Replanning on the same checkpoint is not available yet; stop this task before retrying." : "This configuration proposal expired. Create a new proposal to continue.", retryable: false };
+      delete record.view.autoApplyAt;
+      this.repository.save(record, version);
+      for (const item of this.repository.listOutbox({ sessionId: record.view.sessionId })) if (item.requestId === record.view.id && ["pending", "claimed"].includes(item.state))
+        this.repository.updateOutbox({ ...item, state: "suppressed", updatedAt: this.now() }, item.state);
+      this.repository.finishPendingIdempotency(record.view.id, this.project(record));
+      changed.push(this.project(record));
+    }
+    return changed;
   }
   private assertLifecycle(record: ConfigurationRecord): void {
     if (record.view.state === "expired") throw new ConfigurationError("CONFIGURATION_EXPIRED", "This configuration proposal expired", 410);

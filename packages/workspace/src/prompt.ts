@@ -370,6 +370,8 @@ export interface WorkspaceAgentOptions {
   history?: AgentHistoryMessage[];
   /** Seed the restored conversation into the executor's model context on every run of an imported/research-copy session (#984). */
   seedModelContext?: boolean;
+  /** Reviewer findings for this turn, kept out of JiuwenSwarm's saved conversation. */
+  turnReviewFeedback?: string;
   artifactDownload?: WorkspaceToolOptions["artifactDownload"];
   materializeArtifact?: WorkspaceToolOptions["materializeArtifact"];
   declareArtifact?: WorkspaceToolOptions["declareArtifact"];

@@ -1198,7 +1198,10 @@ def upsert_subagent(
                                     st.created_at      = $created_at,
                                     st.turn_id         = $turn_id,
                                     st.status          = $graph_status,
-                                    st.seq             = $seq
+                                    st.seq             = $seq,
+                                    st.finished_at     = $finished_at,
+                                    st.summary         = $terminal_summary,
+                                    st.failure_reason  = $failure_reason
                       ON MATCH  SET st.status         = $graph_status,
                                     st.finished_at    = $finished_at,
                                     st.summary         = $terminal_summary,

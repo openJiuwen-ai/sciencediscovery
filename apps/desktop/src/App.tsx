@@ -1121,12 +1121,13 @@ export function App({ initialToken }: Props) {
     sessionIdRef.current = state.sessionId;
   }, [state.sessionId]);
   /** The composer surface drawn now; a dropped draft falls back to it. */
-  const surfaceKeyRef = useRef(landingKey(state));
-  surfaceKeyRef.current = landingKey(state);
+  const composerKey = landingKey(state);
+  const composerVisitRef = useRef({ key: composerKey });
+  if (composerVisitRef.current.key !== composerKey) composerVisitRef.current = { key: composerKey };
   /** Whether the composer drawn now already holds text the reader typed. */
   const draftRef = useRef<{ owner: string; hasText: boolean }>({ owner: "", hasText: false });
   const reportDraft = useCallback((hasText: boolean) => {
-    draftRef.current = { owner: surfaceKeyRef.current, hasText };
+    draftRef.current = { owner: composerVisitRef.current.key, hasText };
   }, []);
 
   /** Whether a model belongs to the credits provider. */
@@ -1160,7 +1161,7 @@ export function App({ initialToken }: Props) {
     send: () => Promise<unknown>,
   ): boolean | Promise<boolean> => {
     const targetSessionId = state.sessionId;
-    const surfaceKey = landingKey(state);
+    const visit = composerVisitRef.current;
     const refreshToken = accountSession?.refreshToken;
     const needsWait = accountsConfigured() && selectedModelUsesCredits() && accountSession !== undefined;
     let started: ((sent: boolean) => void) | undefined;
@@ -1172,6 +1173,7 @@ export function App({ initialToken }: Props) {
       needsAccountSession: accountsConfigured() && selectedModelUsesCredits(),
       targetSessionId,
       currentSessionId: () => sessionIdRef.current,
+      isTargetVisitCurrent: () => composerVisitRef.current === visit,
       ensureFreshSession: ensureFreshAccountSession,
       onSessionRenewed: (session) => {
         // A refresh that outlived a sign-out must not sign the user back in.
@@ -1195,7 +1197,8 @@ export function App({ initialToken }: Props) {
       // the reader moved on. Keep the sentence there; a draft has no stable
       // surface to return to, so it lands in the composer drawn now — unless
       // that composer already holds text, which must not be replaced.
-      if (targetSessionId === undefined && draftRef.current.owner === surfaceKeyRef.current && draftRef.current.hasText) {
+      const currentComposerKey = composerVisitRef.current.key;
+      if (targetSessionId === undefined && draftRef.current.owner === currentComposerKey && draftRef.current.hasText) {
         actions.toast(TEXT.errors.draftNotSent, "error");
         started?.(false);
         return;
@@ -1204,7 +1207,7 @@ export function App({ initialToken }: Props) {
         command,
         direction,
         nonce: Date.now(),
-        owner: targetSessionId === undefined ? surfaceKeyRef.current : surfaceKey,
+        owner: targetSessionId === undefined ? currentComposerKey : visit.key,
         onlyIfEmpty: true,
         text: content,
       });

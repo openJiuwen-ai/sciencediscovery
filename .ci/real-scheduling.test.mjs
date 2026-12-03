@@ -18,7 +18,7 @@ const jobs = Object.fromEntries([workflow, realWorkflow].flatMap(text =>
     .map(block => [block.match(/^  ([\w-]+):/)[1], block])));
 const condition = block => block.match(/\bif: (?:>-\s*)?\$\{\{([\s\S]*?)\}\}/)?.[1].trim();
 const dependencies = name => (jobs[name].match(/^    needs: (.+)/m)?.[1] ?? '').replace(/[\[\]]/g, '').split(', ').filter(Boolean);
-const hermetic = ['l1', 'ut', 'st', 'e2e-plan', 'e2e', 'desktop-mocked'];
+const hermetic = ['l1', 'ut', 'st', 'desktop-system', 'e2e-plan', 'e2e', 'desktop-mocked'];
 const required = dependencies('merge-gate');
 function results(profile, event = 'workflow_dispatch') {
   const needs = Object.fromEntries(required.map(name => [name, { result: 'success', outputs: {} }]));
@@ -31,20 +31,23 @@ function results(profile, event = 'workflow_dispatch') {
   if (!policy.distribution) needs.docker.result = 'skipped';
   if (!policy.windows_desktop) needs['windows-desktop'].result = 'skipped';
   if (!policy.macos_desktop) needs['macos-desktop'].result = 'skipped';
+  if (!['daily', 'release'].includes(policy.profile)) {
+    needs['st-real'].result = 'skipped';
+  }
   if (!policy.mocked) for (const name of ['e2e-plan', 'e2e']) needs[name].result = 'skipped';
-  if (policy.desktop_specs === 'none') needs['desktop-mocked'].result = 'skipped';
+  if (!policy.desktop_ui_st && policy.desktop_specs === 'none') needs['desktop-mocked'].result = 'skipped';
   return needs;
 }
 
 // Evaluate actual workflow expressions, including GitHub's implicit success().
 // This suite uses the JS-compatible boolean/string subset; bracket access
 // preserves GitHub job IDs containing hyphens.
-function eligible(expression, needs, { event = 'workflow_dispatch', refType = 'branch', profile = 'daily', cancelled = false, success = true } = {}) {
+function eligible(expression, needs, { event = 'workflow_dispatch', refType = 'branch', profile = 'daily', draft = false, cancelled = false, success = true } = {}) {
   if (!expression) return success;
   if (!/\b(?:always|cancelled|success|failure)\(/.test(expression) && !success) return false;
   const source = expression.replace(/needs\.([\w-]+)/g, (_, name) => `needs[${JSON.stringify(name)}]`);
   return runInNewContext(source, {
-    needs, inputs: { profile }, github: { event_name: event, ref_type: refType }, always: () => true,
+    needs, inputs: { profile }, github: { event_name: event, ref_type: refType, event: { pull_request: { draft } } }, always: () => true,
     cancelled: () => cancelled, success: () => success, failure: () => !success,
   }, { timeout: 100 });
 }
@@ -205,7 +208,7 @@ test('real planning never waits for mocked artifacts; merge-gate reconciles them
 });
 
 test('PR events never enable real entry points or credentialed workers', () => {
-  for (const name of ['real-merge', 'real-scheduled', 'real-plan', 'real-e2e']) {
+  for (const name of ['real-merge', 'real-scheduled', 'real-plan', 'real-e2e', 'st-real']) {
     for (const profile of ['pr', 'merge', 'daily', 'release']) {
       const needs = { ...results(profile), 'real-plan': { result: 'success' } };
       // Exclude PRs even with a malformed paid routing output or direct child call.
@@ -213,6 +216,57 @@ test('PR events never enable real entry points or credentialed workers', () => {
     }
   }
   for (const name of ['real-merge', 'real-scheduled']) assert.equal(runnable(name, results('pr')), false);
+});
+
+test('the affected plan controls service and Desktop ST and scheduled profiles require real ST', () => {
+  const jobsOnEveryProfile = ['st-legacy', 'desktop-system'];
+  for (const [profile, event] of [
+    ['pr', 'pull_request'], ['merge', 'merge_group'], ['daily', 'schedule'], ['release', 'push'],
+  ]) {
+    const needs = results(profile, event);
+    for (const name of jobsOnEveryProfile) {
+      assert.equal(runnable(name, needs, { event }), true, `${profile}: ${name}`);
+      assert.equal(runnable(name, { ...needs, l1: { result: 'failure' } }, { event }), false);
+    }
+    assert.equal(runnable('st-real', needs, { event }), profile === 'daily' || profile === 'release');
+    assert.equal(runnable('st-real', { ...needs, l1: { result: 'failure' } }, { event }), false);
+  }
+  for (const name of jobsOnEveryProfile) {
+    assert.ok(required.includes(name));
+    assert.equal(runnable(name, results('pr', 'pull_request'), { event: 'pull_request', draft: true }), false);
+    assert.equal(runnable(name, results('package')), false);
+  }
+  assert.ok(required.includes('st-real'));
+  assert.match(jobs['desktop-system'], /run: node \.ci\/run-desktop-e2e\.mjs round2-system/);
+  assert.match(jobs['st-real'], /^    environment: nightly-research$/m);
+  assert.match(jobs['st-real'], /SCIENCE_AGENT_LLM_API_TOKEN: \$\{\{ secrets\.E2E_LLM_TOKEN \}\}/);
+  assert.match(jobs['st-real'], /run: pnpm ci:st:real/);
+});
+
+test('Nightly and Release call all external ST groups outside the PR and merge queue workflow', () => {
+  assert.doesNotMatch(workflow, /st-external|external-st\.yml/);
+  const dispatch = workflow.split('  workflow_dispatch:\n')[1].split('  workflow_call:\n')[0];
+  assert.match(dispatch, /options: \[pr, merge\]/);
+
+  const external = readWorkflow('external-st');
+  assert.match(external, /^on:\n  workflow_call:\n\n/m);
+  assert.match(external, /args=\(--category st --tier l2 --status external/);
+  assert.match(external, /fixture: \[standard, sdk, privileged\]/);
+  const worker = external.split('\n  st-external:\n')[1];
+  for (const [event, refType, expected] of [
+    ['pull_request', 'branch', false], ['merge_group', 'branch', false],
+    ['schedule', 'branch', true], ['workflow_dispatch', 'branch', true],
+    ['push', 'branch', false], ['push', 'tag', true],
+  ]) assert.equal(eligible(condition(worker), {}, { event, refType }), expected);
+
+  const nightly = readWorkflow('nightly');
+  const release = readWorkflow('release');
+  for (const caller of [nightly, release]) {
+    assert.match(caller, /\n  st-external:\n[^]*?    uses: \.\/\.github\/workflows\/external-st\.yml\n/u);
+  }
+  assert.match(nightly, /needs: \[guard, stamp, gate, st-external\]/);
+  assert.match(nightly, /EXTERNAL_ST_RESULT: \$\{\{ needs\.st-external\.result \}\}/);
+  assert.match(nightly, /\[\[ "\$\{RESULT\}" == "success" && "\$\{EXTERNAL_ST_RESULT\}" == "success" \]\]/);
 });
 
 test('policy does not depend on L1 and other checks retain their original L1 prerequisite', () => {
@@ -241,7 +295,7 @@ test('accounting and the final gate reject failures and unexpected paid jobs', (
     }
   }
   const publish = readWorkflow('release').split('  publish:\n')[1];
-  assert.match(publish, /^    needs: \[version, gate\]/m);
+  assert.match(publish, /^    needs: \[version, gate, st-external\]/m);
   const tagPush = { event: 'push', refType: 'tag' };
   assert.equal(eligible(condition(publish), {}, tagPush), true);
   assert.equal(eligible(condition(publish), {}, { ...tagPush, success: false }), false);

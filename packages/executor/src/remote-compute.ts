@@ -592,7 +592,11 @@ export class RemoteComputeClient {
       } finally {
         // Only this transfer's staging file is removed; live versions and all
         // remote workspaces remain untouched, including on cancellation.
-        await connection.run(`rm -f -- ${shellQuote(stage)}`, 5_000).catch(() => undefined);
+        const cleanup = `rm -f -- ${shellQuote(stage)}`;
+        const cleaned = await connection.run(cleanup, 5_000).then(result => result.exitCode === 0, () => false);
+        // A transport loss also kills its command channel. Reconnect only to
+        // remove this transfer's exact private stage; never sweep other uploads.
+        if (!cleaned) await this.transport.run(access, cleanup, 5_000).catch(() => undefined);
         connection.close();
       }
       startCommand = shellQuote(destination);

@@ -19,9 +19,8 @@
 # ships is checked by the same UT, ST, mocked E2E, both native binary builds
 # with their four-entry smoke gate, and the Docker deployment contract. Only
 # then does `publish` create the draft Release and its assets: it needs the
-# whole called workflow, so one red job anywhere leaves the tag without a
-# release. A person with write access reviews and publishes the draft from
-# the Releases page before it becomes publicly downloadable.
+# shared gate and all external ST groups to pass. A person with write access
+# reviews and publishes the draft from the Releases page.
 #
 # The binaries are not rebuilt for publication. They are the artifacts the
 # gate already smoke-tested, downloaded and checked against the SHA256SUMS the
@@ -118,9 +117,14 @@ jobs:
       backend: ${{ inputs.backend || '' }}
       max-parallel: ${{ fromJSON(inputs.max-parallel || '2') }}
 
+  st-external:
+    name: External ST
+    needs: version
+    uses: ./.github/workflows/external-st.yml
+
   publish:
     name: Publish the release
-    needs: [version, gate]
+    needs: [version, gate, st-external]
     if: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30

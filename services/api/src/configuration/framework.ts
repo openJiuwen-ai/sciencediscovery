@@ -491,6 +491,15 @@ export class ConversationalConfigurationFramework {
     }
   }
 
+  cancelArchivedRequests(sessionId: string): void {
+    if (!this.store.getSession(sessionId)?.archivedAt) return;
+    const changed = this.service.cancelArchivedRequests(sessionId, this.store.notifications.generation(sessionId));
+    for (const view of changed) {
+      this.credentials.clearRequest(view.id);
+      this.store.executionBlocks.settleConfiguration(this.waitOwner(this.service.getRecord(sessionId, view.id)));
+    }
+  }
+
   private async update(id: string, mutate: (record: ConfigurationRecord) => void | false, commit?: () => void): Promise<void> {
     const current = this.repository.get(id);
     if (!current) return;
