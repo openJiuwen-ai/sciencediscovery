@@ -38,7 +38,7 @@ interface McpToolResult {
 
 MCP returns records, citations, candidates, warnings, and structured data. Claims and Evidence are produced later by Agent reading/reasoning, not directly by query MCP.
 
-The interface above is Node's normalized result, not a wire format required from arbitrary custom servers. The generic adapter places MCP `content` and optional `structuredContent` in `data`, returns empty `records` and `warnings`, and marks the result `untrusted: true`. It does not automatically interpret text or links as scientific evidence or download candidates.
+The interface above is Node's normalized result, not a wire format required from arbitrary custom servers. The generic adapter places MCP `content` and optional `structuredContent` in `data` and marks the result `untrusted: true`. When a tool’s payload carries a `structuredContent.records` array, each entry with an identifiable field (`doi`, `identifier`, `id`, `url`, `pmid`, `pmcid` or `accession`) becomes a standard `McpRecord` — identifier, title, URL, one synthesized citation, and the original entry as `structuredData` — so the audit ledger’s `resultCount` reflects what the provider returned. Entries with no identifiable field are left out, and a payload with no `records` array still normalizes to empty `records`; the adapter never interprets free text or links as scientific evidence or download candidates.
 
 ## 4. Source Manifest
 

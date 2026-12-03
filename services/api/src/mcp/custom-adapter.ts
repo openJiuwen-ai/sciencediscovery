@@ -15,7 +15,67 @@
 import { createHash } from "node:crypto";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { Ajv } from "ajv";
-import type { CustomMcpServerConfig, JsonValue, McpCatalogTool, McpSourceAdapter, McpToolManifest } from "@sciencediscovery/schema";
+import type { CustomMcpServerConfig, JsonValue, McpCatalogTool, McpRecord, McpSourceAdapter, McpToolManifest } from "@sciencediscovery/schema";
+
+/** Provider record lists vary, so only unambiguous fields become a standard
+ * `McpRecord`; when a record cannot be identified it is left out rather than
+ * synthesized into a citation the provider never published. */
+const RECORD_IDENTIFIER_KEYS = ["doi", "identifier", "id", "url", "pmid", "pmcid", "accession"] as const;
+const RECORD_TITLE_KEYS = ["title", "name", "label"] as const;
+
+function textAt(entry: Record<string, unknown>, keys: readonly string[]): string | undefined {
+  for (const key of keys) {
+    const value = entry[key];
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return undefined;
+}
+
+function customRecords(id: string, structured: unknown): McpRecord[] {
+  const list = structured !== null && typeof structured === "object" && !Array.isArray(structured)
+    ? (structured as Record<string, unknown>).records
+    : undefined;
+  if (!Array.isArray(list)) return [];
+  const records: McpRecord[] = [];
+  for (const item of list) {
+    if (item === null || typeof item !== "object" || Array.isArray(item)) continue;
+    const entry = item as Record<string, unknown>;
+    const identifier = textAt(entry, RECORD_IDENTIFIER_KEYS);
+    if (!identifier) continue;
+    const url = typeof entry.url === "string" && entry.url.trim() ? entry.url.trim() : undefined;
+    const title = textAt(entry, RECORD_TITLE_KEYS) ?? identifier;
+    const year = entry.year !== undefined ? String(entry.year) : undefined;
+    const citation = {
+      identifier,
+      identifierType: "custom-record",
+      label: `${title} (${identifier})`,
+      markdown: `[${title}](${url ?? identifier})`,
+      role: "database-record" as const,
+      source: id,
+      url: url ?? identifier,
+    };
+    records.push({
+      citations: [citation],
+      contentScope: "structured-record",
+      crossReferences: [],
+      fullTextRetrieved: false,
+      identifier,
+      identifierType: "custom-record",
+      primaryCitation: citation,
+      source: id,
+      structuredData: entry as JsonValue,
+      title,
+      url: url ?? identifier,
+      warnings: [],
+      ...(typeof entry.abstract === "string" ? { abstract: entry.abstract } : {}),
+      ...(Array.isArray(entry.authors) && entry.authors.every((author) => typeof author === "string")
+        ? { authors: entry.authors as string[] }
+        : {}),
+      ...(year !== undefined ? { year } : {}),
+    });
+  }
+  return records;
+}
 
 /** Keep tool names unique and within the 64-character provider name limit. */
 function toolId(name: string): string {
@@ -43,7 +103,9 @@ export function customMcpAdapter(id: string, config: CustomMcpServerConfig, disc
       kind: "analysis",
       mcpToolName: tool.name,
       permission: { action: "connector", resourceTemplate: `${id}/${localId}`, summaryTemplate: `${config.name}: ${tool.name}` },
-      resultType: "structured-data",
+      // Evidence records when the payload can be mapped; the adapter still
+      // falls back to an empty list for anything it cannot identify.
+      resultType: "evidence-records",
       retryPolicy: { initialDelayMs: 0, jitterRatio: 0, maxAttempts: 1, maxDelayMs: 0, multiplier: 1, respectRetryAfter: false, retryOn: [] },
       routing: { keywords: [], mode: "off", priority: 0 },
       timeoutMs: config.timeoutSeconds * 1_000,
@@ -83,11 +145,16 @@ export function customMcpAdapter(id: string, config: CustomMcpServerConfig, disc
       return { valid: true, input: structuredClone(input) as JsonValue };
     },
     async normalizeResult(context, raw) {
+      // A generic server's payload becomes standard records when it publishes an
+      // identifiable `records` list; otherwise the raw content stays the whole
+      // result, exactly as documented. This is what lets the broker count and
+      // cite what the provider actually returned (#1749).
+      const records = customRecords(id, raw.structuredContent);
       return {
         attribution: config.name,
         data: { content: raw.content as JsonValue, ...(raw.structuredContent !== undefined ? { structuredContent: raw.structuredContent } : {}) },
         license: context.source.governance.license,
-        records: [],
+        records,
         retrievedAt: context.retrievedAt,
         sourceId: id,
         toolId: context.tool.id,
