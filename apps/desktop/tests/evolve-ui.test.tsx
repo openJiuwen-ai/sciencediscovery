@@ -863,7 +863,7 @@ test("a run past its clock budget marks the row rather than clipping the bar", (
   assert.match(html, /class="is-over"/);
 });
 
-test("a legacy failed record is translated in the panel, with its detail only in English", () => {
+test("a legacy failed record is translated in the panel, with its detail in either language", () => {
   const legacy = run({ error: "sidecar exited", status: "failed" });
   const zh = renderToStaticMarkup(
     <EvolveDetail
@@ -875,7 +875,9 @@ test("a legacy failed record is translated in the panel, with its detail only in
   );
   assert.match(zh, /evolve-notice is-error/);
   assert.match(zh, /搜索或评估失败/);
-  assert.doesNotMatch(zh, /sidecar exited/);
+  // The producer's sentence is diagnostic evidence, not UI copy: it is shown in
+  // either language so a Chinese panel is not blind to why the run died.
+  assert.match(zh, /sidecar exited/);
 
   const previous = getLanguage();
   try {
@@ -909,7 +911,7 @@ test("a structured failure is translated in the panel too", () => {
     />,
   );
   assert.match(html, /服务已重启，搜索被中断/);
-  assert.doesNotMatch(html, /the control plane restarted/);
+  assert.match(html, /the control plane restarted/);
 });
 
 test("the chart draws a rising line and says what its axes mean", () => {

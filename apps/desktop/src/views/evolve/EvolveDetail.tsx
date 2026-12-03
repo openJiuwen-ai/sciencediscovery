@@ -277,11 +277,16 @@ export function EvolveDetail({ client, onError, onRunChanged, run }: EvolveDetai
         </p> : null}
         {failure ? <p className="evolve-notice is-error">
           {failure}
-          {getLanguage() === "en" && failureDetail
+          {failureDetail
             ? <span className="evolve-notice-detail"> — {failureDetail}</span>
             : null}
         </p>
           : run.error ? <p className="evolve-notice is-error">{run.error}</p> : null}
+        {run.droppedReasons?.length ? <div className="evolve-notice-detail">
+          <ul className="evolve-dropped-reasons">
+            {run.droppedReasons.map((reason, index) => <li key={`${index}-${reason}`}>{reason}</li>)}
+          </ul>
+        </div> : null}
       </div>
 
       <section className="evolve-overview">

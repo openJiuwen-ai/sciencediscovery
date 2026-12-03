@@ -2376,6 +2376,7 @@ export const EN: Text = {
     /** A provider failure cost the run expansions; the score came from fewer
      *  attempts than planned (#1669). */
     droppedExpansions: (count: number) => `${count} expansion${count === 1 ? "" : "s"} lost to a provider error (HTTP 422) — this score comes from fewer attempts.`,
+    droppedExpansionsFailed: (count: number) => `${count} expansion${count === 1 ? "" : "s"} lost to a provider error (HTTP 422).`,
     title: "Program evolution",
     open: "Program evolution",
     moreRuns: (count: number) => `${count} more`,

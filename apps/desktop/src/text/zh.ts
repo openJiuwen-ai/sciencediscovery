@@ -2425,6 +2425,7 @@ export const ZH = {
     /** A provider failure cost the run expansions; the score came from fewer
      *  attempts than planned (#1669). */
     droppedExpansions: (count: number) => `有 ${count} 个扩展因服务端 422 丢弃，本次评分只基于更少的尝试。`,
+    droppedExpansionsFailed: (count: number) => `有 ${count} 个扩展因服务端 422 丢弃。`,
     title: "程序演进",
     open: "程序演进",
     moreRuns: (count: number) => `还有 ${count} 个`,
