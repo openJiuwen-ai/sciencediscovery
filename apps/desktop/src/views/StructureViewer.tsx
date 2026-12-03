@@ -157,10 +157,15 @@ export default function StructureViewer({ content, expanded, format, name, onExp
    *  The token ranks it in the app's dialog stack: the document's reading
    *  overlay it was opened from, or the artifact dialog behind it, keeps the
    *  key while this view is on top, so one Escape closes one layer (review
-   *  F3). */
+   *  F3).
+   *
+   *  The shell is the box this layer draws in. Registering it is what lets the
+   *  reading layer's keyboard scope, which covers the window, hand Tab to this
+   *  view instead of to the chrome underneath: its own controls are the only
+   *  ones on screen (review 6166249711). */
   useEffect(() => {
     if (!expanded) return;
-    const token = enterDialog();
+    const token = enterDialog(() => shellRef.current);
     const close = (event: KeyboardEvent) => {
       if (!isTopDialog(token) || !claimsEscape(event)) return;
       event.preventDefault();

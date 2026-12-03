@@ -784,7 +784,36 @@ test.describe("全屏阅读", () => {
     expect(reachesHeader).toBe(true);
     // And the structure's own way out is usable, which is the control the bar
     // used to hide.
-    await expect(full.getByRole("button", { name: "退出全屏" })).toBeVisible();
+    const structureClose = full.getByRole("button", { name: "退出全屏" });
+    await expect(structureClose).toBeVisible();
+
+    // The structure's full screen is its own layer, so the window-filling
+    // reading layer hands it the keyboard: from the last control it draws, Tab
+    // wraps inside the structure instead of reaching the covered panel or
+    // sidebar (review 6166249711). Before this, the focus fell to <body> and
+    // then to the sidebar's rail behind the overlay.
+    await structureClose.focus();
+    await expect(structureClose).toBeFocused();
+    const shellStops = await page.evaluate(() => {
+      const shell = document.querySelector<HTMLElement>(".molstar-shell.is-fullscreen");
+      if (shell === null) return 0;
+      const focusable = [...shell.querySelectorAll<HTMLElement>("a[href], button, iframe, input, select, textarea, [tabindex]")]
+        .filter((element) => element.tabIndex >= 0 && !element.matches(":disabled") && element.getClientRects().length > 0);
+      focusable.at(-1)?.focus();
+      return focusable.length;
+    });
+    expect(shellStops).toBeGreaterThan(1);
+    const walked: string[] = [];
+    for (let press = 0; press < 6; press += 1) {
+      await page.keyboard.press("Tab");
+      walked.push(await page.evaluate(() => {
+        const active = document.activeElement as HTMLElement | null;
+        const inside = active !== null && active !== document.body
+          && document.querySelector(".molstar-shell.is-fullscreen")?.contains(active) === true;
+        return `${inside ? "structure" : "outside"}:${active?.tagName ?? ""}`;
+      }));
+    }
+    expect(walked.every((stop) => stop.startsWith("structure:"))).toBe(true);
 
     await page.keyboard.press("Escape");
     await expect(full).toHaveCount(0);
