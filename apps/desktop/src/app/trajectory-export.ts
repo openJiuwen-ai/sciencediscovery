@@ -52,9 +52,14 @@ export interface TrajectoryExportOptions extends TrajectoryExportTargets {
   /** The Session's display name, for the suggested filename and the history
    *  row the shell records after a save. */
   sessionTitle: string;
+  /** The caller's own cancellation. The request is opened only after a
+   *  destination is chosen, so without one an in-flight export cannot be
+   *  stopped; forwarding it is the caller's decision, not a promise this
+   *  function invents. */
+  signal?: AbortSignal;
   /** Opens the authenticated export response. Called only after a destination
    *  has been chosen, so a cancelled dialog asks the server for nothing. */
-  fetchExport: (signal: AbortSignal) => Promise<Response>;
+  fetchExport: (signal?: AbortSignal) => Promise<Response>;
 }
 
 export interface TrajectoryExportResult {
@@ -82,7 +87,7 @@ export async function saveTrajectoryExport(options: TrajectoryExportOptions): Pr
       title: TEXT.trajectory.saveTitle,
     });
     if (destination.canceled || destination.token === null) return null;
-    const response = await options.fetchExport(new AbortController().signal);
+    const response = await options.fetchExport(options.signal);
     // Only the title travels with the write: the shell keeps the path, and a
     // row without a Session id stays out of the research package's per-Session
     // list while still naming its Session in 设置 › 导出记录.
@@ -97,7 +102,7 @@ export async function saveTrajectoryExport(options: TrajectoryExportOptions): Pr
   const target = await (options.browserTarget ?? browserTarget)(filename);
   if (target === "canceled") return null;
   try {
-    const response = await options.fetchExport(new AbortController().signal);
+    const response = await options.fetchExport(options.signal);
     const blob = await response.blob();
     if (target === "unavailable") {
       // No picker on this platform: the download manager is the destination.
