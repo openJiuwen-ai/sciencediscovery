@@ -453,7 +453,7 @@
   height: 28px;
   display: grid;
   place-items: center;
-  border-radius: 12px;
+  border-radius: var(--radius-s);
   color: var(--text-secondary);
   font-size: 16px;
   font-weight: 700;
