@@ -126,7 +126,7 @@ function EvolveRunCard({
     }
   };
   return (
-    <article className={`evolve-run-card${failure ? " is-evolve-failed" : ""}`}>
+    <article className={`evolve-run-card${failure ? " is-evolve-failed" : ""}${dropped ? " has-evolve-notice" : ""}`}>
       <button
         className="evolve-run-open"
         onClick={() => onOpen(run.id)}
@@ -160,7 +160,7 @@ function EvolveRunCard({
           {active ? TEXT.evolve.working : evolveStatusLabel(run.status)}
         </span>
         {failure ? <span className="evolve-run-reason">{failure}</span> : null}
-        {dropped ? <span className="evolve-run-reason">{dropped}</span> : null}
+        {dropped ? <span className="evolve-run-notice">{dropped}</span> : null}
       </button>
       {run.status === "failed" && onRetry ? (
         <button
