@@ -45,6 +45,7 @@ import { TEXT } from "../text.js";
 import { coalesceTimeoutNotices } from "../run-failure.js";
 import { RunFailureCard } from "./RunFailureCard.js";
 import { AnswerBlock, AssistantAvatar, AssistantTurns } from "./AssistantTurn.js";
+import { CopyButton } from "./CopyButton.js";
 import { UploadCards } from "./UploadCards.js";
 import { useTurnUsage } from "../app/use-turn-usage.js";
 import { TurnUsage } from "./TurnUsage.js";
@@ -187,24 +188,22 @@ function InterruptionNotice({ notice, runId }: { notice: RuntimeNotice; runId: s
  * side is the role, and a label saying 你 over every question was furniture.
  *
  * Files sent with the question sit above the bubble, in the same column, so
- * the two read as one turn. A turn with no files keeps the bubble as the
- * row's only child — an empty wrapper around it changes nothing on screen,
- * and this markup is what every transcript assertion in the suite reads.
+ * the two read as one turn. The copy action sits below the bubble, in flow and
+ * always visible: it can be tabbed to, needs no hover, and never covers or
+ * reflows the prompt it copies. Every turn owns the same column whether or not
+ * it carries files, so the bare prompt is wrapped too.
  */
-function UserRow({ content, files }: { content: string; files?: readonly UploadedFile[] }) {
-  const bubble = (
-    <div className="body">
-      <div className="text">{content}</div>
-    </div>
-  );
-  if (files === undefined || files.length === 0) {
-    return <div className="message user">{bubble}</div>;
-  }
+export function UserRow({ content, files }: { content: string; files?: readonly UploadedFile[] }) {
   return (
     <div className="message user">
       <div className="user-turn">
-        <UploadCards files={files} />
-        {bubble}
+        {files === undefined || files.length === 0 ? null : <UploadCards files={files} />}
+        <div className="body">
+          <div className="text">{content}</div>
+        </div>
+        <div className="answer-tools user-answer-tools">
+          <CopyButton content={content} label={TEXT.conversation.copyPrompt} />
+        </div>
       </div>
     </div>
   );

@@ -1671,6 +1671,15 @@ body.is-resizing {
   height: 15px;
 }
 
+/* The prompt's copy action uses the answer toolbar's control, aligned with the
+ *  edge of the bubble it copies. It stays in flow below the bubble and is
+ *  always visible, so it never covers the text, never shifts it, and needs no
+ *  hover to be reachable by keyboard or touch. */
+.user-answer-tools {
+  justify-content: flex-end;
+  margin: 0 2px 0 0;
+}
+
 .answer-tool-meta {
   margin-left: 8px;
   color: #a6a6a6;

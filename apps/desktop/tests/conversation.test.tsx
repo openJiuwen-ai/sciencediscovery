@@ -302,10 +302,24 @@ test("the reader's turn is its text alone, in the grey bubble", () => {
   const markup = render({ detail: detail([message("question-a", "user", "QUESTION-A")]) });
   // The handoff draws the question as a grey bubble against the right edge:
   // the bubble's side is the role, so there is no avatar and no 我 line.
-  assert.match(markup, /class="message user"><div class="body"><div class="text">QUESTION-A<\/div><\/div>/);
+  assert.match(markup, /class="message user"><div class="user-turn"><div class="body"><div class="text">QUESTION-A<\/div><\/div>/);
   assert.doesNotMatch(markup, /avatar-mini/);
   assert.doesNotMatch(markup, /class="role"/);
   assert.doesNotMatch(markup, />我</);
+});
+
+test("every reader's turn carries its own prompt copy action", () => {
+  const markup = render({
+    detail: detail([
+      message("question-a", "user", "QUESTION-A"),
+      message("answer-a", "assistant", "PLAIN-ANSWER-A"),
+      message("question-b", "user", "QUESTION-B"),
+    ]),
+  });
+  assert.equal(markup.match(/aria-label="复制提问"/gu)?.length, 2);
+  assert.match(markup, /<button aria-label="复制提问" class="answer-tool" title="复制提问" type="button">/u);
+  // The answer keeps its own, differently named action.
+  assert.equal(markup.match(/aria-label="复制回答"/gu)?.length, 1);
 });
 
 test("the reviewer's record is not drawn as part of the conversation", () => {
@@ -537,7 +551,8 @@ test("a file uploaded after the last question waits above the next one", () => {
 test("a question without files keeps the bare bubble", () => {
   const markup = render({ detail: detail([asked("q1", "QUESTION-A", "2026-01-01T00:01:00.000Z")]) });
   assert.doesNotMatch(markup, /class="upload-cards"/u);
-  assert.match(markup, /class="message user"><div class="body"><div class="text">QUESTION-A<\/div><\/div>/u);
+  assert.match(markup, /class="message user"><div class="user-turn"><div class="body"><div class="text">QUESTION-A<\/div><\/div>/u);
+  assert.equal(markup.match(/aria-label="复制提问"/gu)?.length, 1);
 });
 
 test("a timeout notice shows a localized summary and hides raw diagnostics in details", () => {
