@@ -1261,6 +1261,32 @@ export const ZH = {
         action: "重新查看",
       },
     },
+    /** 设置 › 关于. Read-only: the values come from the installation's own
+     *  version.json (through the shell) or, without a shell, from `/health`.
+     *  Every row can be copied, and the summary line is the text to paste into
+     *  an Issue. Missing fields say 未知 — never 0.0.0 or an empty row. */
+    about: {
+      heading: "构建身份",
+      appVersion: "版本号",
+      appVersionHint: "安装包声明的应用版本，与 Release note 一致。",
+      repoCommit: "构建提交",
+      repoCommitHint: "打包时所在的 Git 提交；完整 SHA 可以点开 GitHub。",
+      builtAt: "构建时间",
+      builtAtHint: "打包机写入 version.json 的 UTC 时间，同时按本机时区显示。",
+      platform: "平台",
+      platformHint: "安装包面向的系统平台。",
+      copy: "复制",
+      copyRow: (label: string) => `复制${label}`,
+      copied: "已复制",
+      copyFailed: "复制失败",
+      copySummary: "复制版本信息",
+      unknown: "未知",
+      noShell: "未知（当前页面不经过桌面端 shell）",
+      healthSource: "当前页面不经过桌面端 shell；以下构建信息来自本地服务 /health。",
+      shellSource: "来自桌面端安装包的 resources/version.json。",
+      loading: "正在读取构建信息…",
+      builtAtValue: (local: string, utc: string) => `${local}（本地时区） · ${utc}（UTC）`,
+    },
     loading: "正在读取…",
     retry: "重试",
     edit: "编辑",
@@ -1884,6 +1910,7 @@ export const ZH = {
       },
       groups: {
         general: { label: "通用", description: "界面语言与这台设备上的偏好" },
+        about: { label: "关于", description: "应用版本、构建提交与构建时间" },
         memory: { label: "科学记忆", description: "证据与产物的记忆服务" },
         models: { label: "模型", description: "模型档案与服务商凭据" },
         usage: { label: "模型用量", description: "当前服务记录的模型 Token 用量" },

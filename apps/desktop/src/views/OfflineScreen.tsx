@@ -14,10 +14,16 @@
 
 import { formatErrorDiagnostic } from "@sciencediscovery/operational-logging/diagnostics";
 
+import type { ApiClient } from "../api/client.js";
+import { buildVersionLabel } from "../app/build-identity.js";
+import { useBuildIdentity } from "../app/use-build-identity.js";
 import { openFeedback } from "../feedback/open.js";
 import { TEXT } from "../text.js";
 
 interface Props {
+  /** Used only to read `/health`'s build when no desktop shell hosts this
+   *  page; the offline screen itself never needs the API to render. */
+  client?: Pick<ApiClient, "request">;
   onRetry: () => void;
   /** `auth` when the health probe reached the server but the app has no token
    *  it can use, so the two very different causes are not merged into one. */
@@ -26,7 +32,7 @@ interface Props {
 
 /** Hand the failure to the feedback dialog with the diagnostic block already
  *  filled in, so the report carries what the shell could see. */
-function reportProblem(reason: Props["reason"]): void {
+function reportProblem(reason: Props["reason"], version: string): void {
   const detail = [
     `boot: offline (${reason})`,
     "app: desktop",
@@ -40,7 +46,7 @@ function reportProblem(reason: Props["reason"]): void {
     diagnostics: formatErrorDiagnostic({
       title: TEXT.boot.offlineTitle,
       detail,
-      version: "desktop",
+      version,
       os: navigator.platform || navigator.userAgent,
       locale: TEXT.languageTag,
     }),
@@ -54,7 +60,8 @@ function reportProblem(reason: Props["reason"]): void {
  * disconnected shell would be a shell showing stale answers. This says why and
  * offers the one thing worth doing.
  */
-export function OfflineScreen({ onRetry, reason }: Props) {
+export function OfflineScreen({ client, onRetry, reason }: Props) {
+  const build = useBuildIdentity(client);
   return (
     <div className="boot-page">
       <div className="boot-card is-offline">
@@ -68,7 +75,7 @@ export function OfflineScreen({ onRetry, reason }: Props) {
           <button className="primary-button" onClick={onRetry} type="button">
             {TEXT.boot.retry}
           </button>
-          <button className="secondary-button" onClick={() => reportProblem(reason)} type="button">
+          <button className="secondary-button" onClick={() => reportProblem(reason, buildVersionLabel(build.identity))} type="button">
             {TEXT.feedback.entry}
           </button>
         </div>

@@ -149,6 +149,16 @@ export function packagedEnv(paths: PackagedPaths, dataDir: string, platform: She
   // build's precompile missed re-compile in memory on every launch (the
   // payload ships 99.9% coverage, so this is measured noise).
   if (platform === "darwin") env.PYTHONDONTWRITEBYTECODE = "1";
+  // [About] Hand the installation's build identity to the stack, so an
+  // authenticated `/health` can answer "which build is this?" without the
+  // renderer. Only fields the payload actually recorded are injected: an old
+  // payload without appVersion still contributes commit/builtAt, and a
+  // payload with no manifest contributes nothing at all (the API then omits
+  // its `build` object instead of inventing one).
+  const build = readBuildManifest(paths.resourcesPath);
+  if (build?.appVersion) env.SD_BUILD_APP_VERSION = build.appVersion;
+  if (build?.repoCommit) env.SD_BUILD_COMMIT = build.repoCommit;
+  if (build?.builtAt) env.SD_BUILD_AT = build.builtAt;
   return env;
 }
 
@@ -357,6 +367,69 @@ export function payloadIdentity(resourcesPath: string): string | null {
   } catch {
     return null; // no manifest: nothing to compare, and the caller degrades safely
   }
+}
+
+/** A payload's build identity as `resources/version.json` records it. Every
+ *  field is optional: an old payload predates `appVersion`, and a build with
+ *  no git metadata records `repoCommit: "unknown"` rather than lying. */
+export interface BuildIdentity {
+  appVersion?: string;
+  repoCommit?: string;
+  builtAt?: string;
+  platform?: string;
+}
+
+function manifestText(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed === "" ? undefined : trimmed;
+}
+
+/** A commit the About page can show and link. `assemble-backend.mjs` writes
+ *  the literal `"unknown"` when git is unavailable; treating that as an
+ *  identity would send readers to a 404. */
+function manifestCommit(value: unknown): string | undefined {
+  const commit = manifestText(value);
+  return commit !== undefined && commit.toLowerCase() !== "unknown" ? commit : undefined;
+}
+
+/** The structured identity recorded in `resources/version.json`, or null when
+ *  the file is missing/unreadable or carries none of the fields. Deliberately
+ *  separate from `payloadIdentity()`, whose string form keys the unpack stamp
+ *  and must keep its exact semantics (#1254). */
+export function readBuildManifest(resourcesPath: string): BuildIdentity | null {
+  try {
+    const v = JSON.parse(readFileSync(join(resourcesPath, "version.json"), "utf8")) as Record<string, unknown>;
+    const identity: BuildIdentity = {
+      ...(manifestText(v.appVersion) !== undefined ? { appVersion: manifestText(v.appVersion) } : {}),
+      ...(manifestCommit(v.repoCommit) !== undefined ? { repoCommit: manifestCommit(v.repoCommit) } : {}),
+      ...(manifestText(v.builtAt) !== undefined ? { builtAt: manifestText(v.builtAt) } : {}),
+      ...(manifestText(v.platform) !== undefined ? { platform: manifestText(v.platform) } : {}),
+    };
+    return Object.keys(identity).length > 0 ? identity : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The identity the About surface should show, merging what the manifest
+ *  carries with the caller's fallbacks (the shell passes `app.getVersion()`
+ *  and `process.platform`, which a dev checkout needs because it has no
+ *  packaged version.json). A null resources path is a dev shell: fallbacks
+ *  only. */
+export function buildIdentity(
+  resourcesPath: string | null,
+  fallback: { appVersion?: string; platform?: string } = {},
+): BuildIdentity {
+  const manifest = resourcesPath === null ? null : readBuildManifest(resourcesPath);
+  const appVersion = manifest?.appVersion ?? manifestText(fallback.appVersion);
+  const platform = manifest?.platform ?? manifestText(fallback.platform);
+  return {
+    ...(appVersion !== undefined ? { appVersion } : {}),
+    ...(manifest?.repoCommit !== undefined ? { repoCommit: manifest.repoCommit } : {}),
+    ...(manifest?.builtAt !== undefined ? { builtAt: manifest.builtAt } : {}),
+    ...(platform !== undefined ? { platform } : {}),
+  };
 }
 
 /** True when the first-launch bytecode judgement must run again. Deliberately a
