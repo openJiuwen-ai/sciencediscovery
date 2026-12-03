@@ -857,7 +857,9 @@ test.describe("三栏的窄端", () => {
       await page.locator(".side-session-name", { hasText: "晶体结构分析" }).click();
       await expect(page.locator(".sidebar")).toBeVisible();
       await expect(page.getByRole("button", { name: toggle })).toHaveCount(0);
-      await expect(page.locator(".workspace-panel")).toHaveCount(0);
+      // The panel is rendered for the whole task page and only hidden, so the
+      // assertion is about visibility, not existence (F9 on #1634).
+      await expect(page.locator(".workspace-panel")).toBeHidden();
     });
   }
 });

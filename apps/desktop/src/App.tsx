@@ -184,12 +184,6 @@ export function App({ initialToken }: Props) {
   const [sidebarOpen, setSidebarOpen] = useState(() =>
     readStoredFlagOnByDefault(localStorage, SIDEBAR_STORAGE_KEY),
   );
-  // A fold that exists only to make room for the panel in the narrow band. It is
-  // not a sidebar preference: the stored flag is left alone, and the fold stops
-  // applying the moment the panel closes or the window is wide enough again
-  // (#1634 F5). A hook, so it lives with the other state and above the boot
-  // screen's early returns.
-  const [narrowFold, setNarrowFold] = useState(false);
   const [workspaceOpen, setWorkspaceOpen] = useState(() =>
     readStoredFlag(localStorage, RIGHT_PANEL_STORAGE_KEY),
   );
@@ -1376,7 +1370,16 @@ export function App({ initialToken }: Props) {
   // hidden: `panel-open`/`workspace-hidden`, the bar's 工作区面板 control and
   // the panel's own 收起面板 have to describe the same thing, or the click that
   // opens it destroys its own affordance (review F2 on #1634).
-  const panelOpen = panelStandsOpen(workspaceOpen, sidebarOpen, resize.viewport);
+  // Opening the panel where three columns do not fit but the panel can still be
+  // shown folds the task column — and that has to be a fact about the inputs, not
+  // an event: every way into the panel (bar toggle, tool details, artifacts,
+  // uploads, run and search cards, the guide) sets `workspaceOpen` and nothing
+  // else, so an event-local flag would leave all of them silent in the band
+  // (F8, F10 on #1634). It is not a sidebar preference either: the stored flag is
+  // untouched, and the fold stops applying as soon as the panel closes or the
+  // window is wide enough again (F5).
+  const narrowFoldApplies = workspaceOpen && !resize.fitsThreeColumns && panelCanShow(resize.viewport);
+  const panelOpen = panelStandsOpen(workspaceOpen, sidebarOpen && !narrowFoldApplies, resize.viewport);
 
   /** The ceiling as a phrase, for the two places that state it: the attach
    *  button's tooltip and the drop overlay. `undefined` means the service never
@@ -1744,15 +1747,12 @@ export function App({ initialToken }: Props) {
   // session list while looking at the workspace. Each is now opened and closed
   // on its own, and the panel's width budget carries the sidebar while it is up
   // (see `panelShellReserve`).
-  const narrowFoldApplies = narrowFold && workspaceOpen && !resize.fitsThreeColumns
-    && panelCanShow(resize.viewport);
   const taskSidebar = sidebarOpen && !narrowFoldApplies;
   const showExpand = !taskSidebar;
   const expandSidebar = () => {
-    // Asking for the task column back takes it out of the panel's way: the fold
-    // ends and the gate closes the panel, which is the other half of the same
-    // trade.
-    setNarrowFold(false);
+    // Asking for the task column back is the other half of the trade: the panel
+    // goes, and the sidebar the reader asked for returns.
+    setWorkspaceOpen(false);
     setSidebarOpen(true);
   };
 
@@ -1810,17 +1810,7 @@ export function App({ initialToken }: Props) {
             actions={actions}
             detail={state.detail}
             onExpandSidebar={expandSidebar}
-            onToggleWorkspace={() => {
-              // Where three columns cannot fit — but the panel can still be on
-              // screen — opening it folds the task column instead of leaving
-              // both states on with nothing to show. Below the panel's own
-              // minimum width this does nothing, because there is no column to
-              // reveal and folding the sidebar would only lose it (F2, F6).
-              if (panelCanShow(resize.viewport) && !resize.fitsThreeColumns && sidebarOpen) {
-                setNarrowFold(true);
-              }
-              setWorkspaceOpen(true);
-            }}
+            onToggleWorkspace={() => setWorkspaceOpen(true)}
             // A Session outside every Project is not "in 会话": that is
             // the column's name for the list, not a place to print beside the
             // title, so the bar carries no Project at all for one.
