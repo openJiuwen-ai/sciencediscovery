@@ -717,7 +717,7 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
       ...(jiuwenSwarmSubagents ? [SUBAGENT_DELEGATION_SECTION] : []),
     ];
     const delegationRule = jiuwenSwarmSubagents ? [] : [toolNames.has("task")
-      ? "Delegation for this run uses only the platform task tool. Use task to delegate and collect results. Swarm-native subagent tools are unavailable; ignore any generic instructions recommending them."
+      ? "Delegation for this run uses only the platform task tool. Swarm-native subagent tools are unavailable; ignore any generic instructions recommending them. If task is not visible, discover it with tool_search(query=\"select:task\"); then use task to delegate and collect results."
       : "Delegation is unavailable for this run. Ignore any generic instructions recommending Swarm-native subagent tools; complete the assigned work with the available tools."];
     const systemPromptSeed = this.options.seedModelContext && this.options.gatewayHistory?.length
       ? seedHistoryText(this.options.gatewayHistory) : "";
@@ -1179,7 +1179,7 @@ export function jiuwenSwarmSessionKey(options: Pick<NativeAgentOptions, "session
 /** Capabilities that are discovered before their full schemas are sent to the model. */
 function isDeferredWorkspaceTool(name: string): boolean {
   return /^(?:environment_|timer_|execution_|paper_|get_evolve_|create_evolve_|stop_evolve_|create_idea_|get_idea_|propose_skill_|publish_skill_|configure_specialist_)/.test(name)
-    || ["query_graph", "declare_claim", "declare_evidence", "request_sandbox_network", "request_direct_execution", "run_direct_shell",
+    || ["task", "query_graph", "declare_claim", "declare_evidence", "request_sandbox_network", "request_direct_execution", "run_direct_shell",
       "read_skill", "read_skill_resource", "create_skill", "read_tool_output",
       "get_file_provenance", "materialize_artifact", "workspace_transfer", "artifact_download",
       "mcp_readiness", "mcp_recovered_call", "check_runner", "wait_for_runner",

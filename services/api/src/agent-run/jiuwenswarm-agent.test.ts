@@ -1349,8 +1349,7 @@ test("default delegation uses platform task and hides the Swarm-native lifecycle
       assert.ok(sent.hiddenJiuwenSwarmTools.includes(name), `${name} must be hidden even with all native tools enabled`);
     }
     assert.match(sent.systemPrompt, /Delegation for this run uses only the platform task tool/);
-    assert.match(sent.systemPrompt, /Use task to delegate and collect results/);
-    assert.doesNotMatch(sent.systemPrompt, /select:task/);
+    assert.match(sent.systemPrompt, /If task is not visible, discover it with tool_search\(query="select:task"\)/);
   } finally {
     await adapter.close();
   }
@@ -1535,6 +1534,7 @@ test("a task call that leaves out its prompt is withheld, and only the model's r
       method: "POST", headers: { authorization: `Bearer ${body.model.apiKey}` },
       body: JSON.stringify({ stream: true, messages }),
     }).then((reply) => reply.text()));
+    await discoverTools(body, response, ["task"]);
     // The first turn: the model calls task without its instructions.
     await ask([{ role: "user", content: "go" }]);
     // The recovery turn: the model re-issues the call with a prompt.
@@ -2764,8 +2764,8 @@ test("gateway keeps detailed tools deferred and exposes planning immediately, pr
 });
 
 test("core tools are visible immediately, unknown SDK tools require discovery, and promotion is run scoped", async () => {
-  const workspaceCore = ["task", "update_plan", "list_artifacts", "read_artifact", "declare_artifact"];
-  const deferred = ["get_file_provenance", "materialize_artifact",
+  const workspaceCore = ["update_plan", "list_artifacts", "read_artifact", "declare_artifact"];
+  const deferred = ["task", "get_file_provenance", "materialize_artifact",
     "workspace_transfer", "artifact_download", "mcp_readiness", "mcp_recovered_call", "check_runner", "wait_for_runner",
     "read_skill", "read_skill_resource", "create_skill", "read_tool_output"];
   const nativeDeferred = ["write_memory", "edit_memory", "future_sdk_tool"];
@@ -2807,6 +2807,8 @@ test("core tools are visible immediately, unknown SDK tools require discovery, a
     const factory = createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url,
       modelStreamer: async (_endpoint, prompt, _history, tools) => {
         seen.push(tools.map(tool => tool.name));
+        assert.equal(prompt.includes("<subagent_system>"), tools.some(tool => tool.name === "task"),
+          "delegation procedures must follow task schema visibility");
         for (const name of [...deferred, ...nativeDeferred]) assert.ok(prompt.includes(name), name);
         assert.match(prompt, /Before calling a tool listed/);
         const future = tools.find(tool => tool.name === "future_sdk_tool");
