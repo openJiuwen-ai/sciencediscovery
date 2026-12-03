@@ -40,8 +40,8 @@ describe("toasts", () => {
 
   it("keeps the order it was given and marks the tone on each row", () => {
     const toasts: Toast[] = [
-      { id: 1, message: "上传成功", tone: "info" },
-      { id: 2, message: "上传失败", tone: "error" },
+      { id: 1, message: "上传成功", tone: "info", count: 1 },
+      { id: 2, message: "上传失败", tone: "error", count: 1 },
     ];
     const markup = renderToStaticMarkup(<Toasts onDismiss={noop} toasts={toasts} />);
 

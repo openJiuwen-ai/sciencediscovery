@@ -3348,6 +3348,18 @@
       ]
     },
     {
+      "source": "apps/desktop/src/app/toast-stack.ts",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/toasts.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "apps/desktop/src/views/expert-catalog.ts",
       "risk": "P1",
       "owner": "desktop",
