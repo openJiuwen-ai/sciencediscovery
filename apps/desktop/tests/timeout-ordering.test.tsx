@@ -175,8 +175,9 @@ describe("超时 ordering rule", () => {
   });
 
   it("keeps 不限 on either side valid, and seeds a value the pair accepts", async () => {
-    // The shipped defaults: idle 240 s, turn unlimited. Turning 不限 off used
-    // to seed 60 s, so the very first press on this page was refused.
+    // The shipped shape: a finite idle limit and an unlimited turn limit.
+    // Turning 不限 off used to seed 60 s, so the very first press on this page
+    // was refused.
     const stub = new StubClient().reply({ ...LIMITED, gatewayTurnTimeoutMs: 0 });
     const view = await mount(stub.asClient());
     try {
