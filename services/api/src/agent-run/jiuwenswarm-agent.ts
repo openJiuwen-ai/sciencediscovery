@@ -23,7 +23,7 @@ import { DurableContextStore } from "@sciencediscovery/context";
 
 import { startModelGateway, withoutWithheldNotice, type ModelGateway } from "./jiuwenswarm-model-gateway.js";
 import { importSkillsToJiuwenSwarm, listJiuwenSwarmSkills, skillLoadedBy } from "./jiuwenswarm-skills.js";
-import { createSkillDiscoveryTool, skillIndexEntry, type DiscoverableSkill } from "./jiuwenswarm-skill-discovery.js";
+import { sessionSkillSection, type SessionSkill } from "./jiuwenswarm-skill-catalog.js";
 import { compactNativeTool } from "./jiuwenswarm-tool-descriptions.js";
 import { seedHistoryText } from "./history-seed.js";
 import { JiuwenSwarmTrajectory, stateProvider } from "./jiuwenswarm-trajectory.js";
@@ -328,11 +328,7 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
       history: this.options.gatewayHistory,
       ...(this.options.runContract ? { runContract: this.options.runContract } : {}),
     });
-    const skillOptions = await this.skillRuntimeOptions();
-    const runtimeOptions = this.usesJiuwenSwarmSkills() ? {
-      ...skillOptions,
-      extraTools: [...(skillOptions.extraTools ?? []), createSkillDiscoveryTool(() => this.sdkSkillCatalog())],
-    } : skillOptions;
+    const runtimeOptions = await this.skillRuntimeOptions();
     const plugins = await startPluginScope(runtimeOptions, durable, this.controller.signal);
     const trajectory = new JiuwenSwarmTrajectory(this.options);
     this.trajectory = trajectory;
@@ -666,13 +662,13 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
     }
   }
 
-  private sdkSkillCatalog(): DiscoverableSkill[] {
-    const catalog = new Map<string, DiscoverableSkill>(this.globalSdkSkills.map(skill =>
+  private sdkSkillCatalog(): SessionSkill[] {
+    const catalog = new Map<string, SessionSkill>(this.globalSdkSkills.map(skill =>
       [skill.name, { ...skill, loader: "skill_tool" }]));
     for (const skill of this.options.skills ?? []) {
       if (!this.enabledSkillIds.has(skill.id)) continue;
       const name = this.skillNames.get(skill.id) ?? this.globalSdkSkills.find(item => item.id === skill.id)?.name;
-      const entry: DiscoverableSkill = { id: skill.id, name: name ?? skill.id, description: skill.description,
+      const entry: SessionSkill = { id: skill.id, name: name ?? skill.id, description: skill.description,
         loader: name ? "skill_tool" : "read_skill" };
       catalog.set(entry.name, entry);
     }
@@ -720,12 +716,7 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
     const systemPromptSeed = this.options.seedModelContext && this.options.gatewayHistory?.length
       ? seedHistoryText(this.options.gatewayHistory) : "";
     const clarificationRule = "Ask clarification questions in a regular assistant message. Include any choices the user needs and end the turn so they can reply in chat.";
-    const sdkSkills = this.sdkSkillCatalog().map(skillIndexEntry);
-    const sessionSkills = this.usesJiuwenSwarmSkills() ? [
-      ...(this.options.inheritGlobalSdkSkills ? ["This session uses the default all mode and inherits globally enabled SDK skills."] : []),
-      "The following is a compact index of this run's allowed skills. Omitted name equals id; omitted loader means skill_tool. An id also permits read_skill fallback; entries without id have no such fallback. Use discover_skills for full descriptions and loader metadata, then load instructions with the indicated loader. When a skill is explicitly named, load it directly without discovery: skill_tool uses name; read_skill uses id. For a failed SDK load, read_skill is a fallback when an id is present. Summaries are discovery hints, not the skill instructions. Other skills remain outside this run's catalog.",
-      `<session_sdk_skills>\n${JSON.stringify(sdkSkills)}\n</session_sdk_skills>`,
-    ].join("\n") : "";
+    const sessionSkills = this.usesJiuwenSwarmSkills() ? sessionSkillSection(this.sdkSkillCatalog()) : "";
     const systemPrompt = [systemPromptSeed, withHostRule, clarificationRule, ...replacementSections, sessionSkills,
       ...(this.options.unsandboxedExecution === true ? [UNSANDBOXED_SUBAGENT_SECTION] : []), ...delegationRule]
       .filter(Boolean).join("\n\n");

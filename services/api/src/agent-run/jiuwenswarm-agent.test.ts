@@ -1059,9 +1059,9 @@ test("the tools offered are exactly the native registry's, every one with its ow
   try {
     await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url, planning: "update_plan" })(opts).execute("go");
     const names = offered.map((tool) => tool.name).sort();
-    assert.deepEqual(names, [...expected.keys(), "tool_search", "discover_skills"].sort());
+    assert.deepEqual(names, [...expected.keys(), "tool_search"].sort());
     for (const tool of offered) {
-      if (tool.name === "tool_search" || tool.name === "discover_skills") continue;
+      if (tool.name === "tool_search") continue;
       assert.deepEqual(tool.inputSchema, JSON.parse(JSON.stringify(expected.get(tool.name)!.parameters)), `schema of ${tool.name}`);
     }
     assert.ok(names.includes("update_plan"), "a plugin's tool is among them");
@@ -2771,7 +2771,7 @@ test("SDK skill catalogs follow each session selection without changing global s
     assert.equal(runs[0].systemPromptMode, "replace");
     assert.match(runs[0].systemPrompt, /"name":"sdk-selected"/);
     assert.doesNotMatch(runs[0].systemPrompt, /sdk-disabled|globally-installed-unselected/);
-    assert.match(runs[1].systemPrompt, /<session_sdk_skills>\n\[\]\n<\/session_sdk_skills>/);
+    assert.doesNotMatch(runs[1].systemPrompt, /session_sdk_skills|The following catalog/);
     assert.ok(runs.every(r => r.hiddenJiuwenSwarmTools.includes("skill_index") && r.hiddenJiuwenSwarmTools.includes("search_skill")));
     assert.ok(adapter.requests.every(r => !r.url.includes("/enabled")));
   } finally { await adapter.close(); }
@@ -2807,9 +2807,9 @@ test("Desktop global inheritance includes enabled SDK-only skills without overri
   } finally { await adapter.close(); }
 });
 
-test("skill discovery reveals full descriptions on demand while fallback instructions load directly", async () => {
+test("skill catalogs disclose complete descriptions and load fallback instructions without a discovery tool", async () => {
   const description = "Analyze scientific observations " + "with carefully scoped reusable methods ".repeat(20) + " FULL_DESCRIPTION_END";
-  let indexed = "", discovered: any, loaded: any, excluded: any;
+  let indexed = "", loaded: any, excluded: any;
   const adapter = await fakeAdapter(async ({ body, method, url }, response) => {
     if (method === "GET" && url === "/agent/skills") {
       response.writeHead(200, { "content-type": "application/json" });
@@ -2822,26 +2822,28 @@ test("skill discovery reveals full descriptions on demand while fallback instruc
       response.writeHead(200, { "content-type": "application/json" }); response.end(JSON.stringify({ skills: {} })); return;
     }
     indexed = body.systemPrompt;
+    assert.ok(body.tools.every((tool: { name: string }) => tool.name !== "discover_skills"));
     response.writeHead(200);
     const call = async (id: string, name: string, args: unknown) => {
       response.write(line({ event: { type: "tool.started", trace: { id, name, args, status: "running" } } }));
       return fetch(body.bridge.url, { method: "POST", headers: { authorization: `Bearer ${body.bridge.token}` },
         body: JSON.stringify({ name, arguments: args }) }).then(r => r.json());
     };
-    // Explicitly named skills can load without a prior discovery call.
+    // The catalog already has the matching description and loader metadata.
     loaded = await call("load", "read_skill", { skillId: "chosen" });
-    discovered = await call("discover", "discover_skills", { query: "select:chosen" });
-    excluded = await call("excluded", "discover_skills", { query: "select:off,unselected" });
+    excluded = await call("excluded", "read_skill", { skillId: "off" });
     response.end(line({ done: { finalText: "ok" } }));
   });
   try {
     await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url })(skillOptions({ skills: [skill("chosen", description), skill("off")] })).execute("use chosen");
-    assert.match(indexed, /discover_skills/);
-    assert.doesNotMatch(indexed, /FULL_DESCRIPTION_END|Follow the steps\./);
-    assert.equal(discovered.isError, false);
-    assert.equal(JSON.parse(discovered.text).skills[0].description, description);
-    assert.equal(JSON.parse(discovered.text).skills[0].loader, "read_skill");
-    assert.equal(JSON.parse(excluded.text).skills.length, 0);
+    assert.doesNotMatch(indexed, /discover_skills|Follow the steps\./);
+    const normalizedDescription = description.replace(/\s+/gu, " ").trim();
+    assert.ok(indexed.includes(normalizedDescription));
+    const catalogText = /<session_sdk_skills>\n(.*?)\n<\/session_sdk_skills>/s.exec(indexed)?.[1];
+    assert.ok(catalogText);
+    const catalog = JSON.parse(catalogText);
+    assert.deepEqual(catalog, [{ id: "chosen", description: normalizedDescription, loader: "read_skill" }]);
+    assert.equal(excluded.isError, true);
     assert.equal(loaded.isError, false);
     assert.match(loaded.text, /Follow the steps\./);
   } finally { await adapter.close(); }

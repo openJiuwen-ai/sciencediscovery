@@ -289,12 +289,12 @@
       ]
     },
     {
-      "source": "services/api/src/agent-run/jiuwenswarm-skill-discovery.ts",
+      "source": "services/api/src/agent-run/jiuwenswarm-skill-catalog.ts",
       "risk": "P1",
       "owner": "api",
       "tests": [
         {
-          "source": "services/api/src/agent-run/jiuwenswarm-skill-discovery.test.ts",
+          "source": "services/api/src/agent-run/jiuwenswarm-skill-catalog.test.ts",
           "layer": "ut",
           "complexity": "C2"
         }
