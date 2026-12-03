@@ -404,8 +404,12 @@ function isUnder(path: string, root: string): boolean {
  * a directory grant must never read. The home itself and everything under
  * it are refused, so the boundary does not depend on listing every subtree
  * that happens to hold secrets.
+ *
+ * Exported because the D1 test suite checks its scratch root against the
+ * same guards the resolver enforces, and a re-implemented copy here would
+ * drift from the guard it is meant to mirror.
  */
-function isServiceAccountHome(path: string): boolean {
+export function isServiceAccountHome(path: string): boolean {
   let home: string | undefined;
   try {
     home = userInfo().homedir;
