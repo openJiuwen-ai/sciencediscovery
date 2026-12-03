@@ -811,10 +811,18 @@ async def _preprint_lookup(server: str, doi: str) -> dict[str, Any]:
         ))
     return _result(server, "lookup_doi", records)
 
+# bioRxiv and medRxiv mint new DOIs under 10.64898/ while older records keep
+# 10.1101/. The product manifest (`PREPRINT_DOI_PREFIXES`) accepts the same set;
+# keep both lists in step (config/test/external-urls.test.mjs checks them).
+_PREPRINT_DOI_RE = re.compile(r"10\.(?:1101|64898)/.+")
+
+
 async def _preprint_prepare_pdf(server: str, doi: str, version: int | None) -> dict[str, Any]:
     normalized = doi.strip()
-    if not re.fullmatch(r"10\.1101/.+", normalized):
-        raise ValueError("doi must be a bioRxiv/medRxiv DOI beginning with 10.1101/")
+    if not _PREPRINT_DOI_RE.fullmatch(normalized):
+        raise ValueError(
+            "doi must be a bioRxiv/medRxiv DOI beginning with 10.1101/ or 10.64898/"
+        )
     payload = await _get_json(format_external_url(
         "data_sources.preprints.details_by_doi_template", server=server, doi=quote(normalized, safe="/")
     ))
@@ -1186,10 +1194,80 @@ def _chembl_records(kind: str, items: list[dict[str, Any]]) -> list[dict[str, An
     return records
 
 
+# EBI's ChEMBL API answers a burst of identical requests with 500s and then
+# recovers, so one bounded retry turns most of those into a normal answer.
+_CHEMBL_RETRY_SECONDS = 1.5
+# Errors a retry cannot fix: the provider is refusing the request itself.
+_CHEMBL_PERMANENT_HTTP = frozenset({400, 401, 403, 404, 405, 406, 410, 422})
+
+
+async def _chembl_get_json(url: str, params: dict[str, Any]) -> dict[str, Any]:
+    """GET one stable ChEMBL collection, retrying a transient 5xx once.
+
+    Both endpoints are idempotent reads, unlike a governed mutation; one extra
+    attempt after a short pause is what the Windows run's 500s needed. A
+    timeout is not retried here -- the tool's own deadline is nearly spent by
+    then, and the browser-side broker already reports it as retryable.
+    """
+    last: Exception | None = None
+    for attempt in range(2):
+        try:
+            data = await _get_json(url, params=params)
+            return data if isinstance(data, dict) else {}
+        except httpx.TimeoutException:
+            raise
+        except httpx.TransportError as error:
+            last = error
+        except RuntimeError as error:
+            if attempt or not _chembl_is_transient_failure(error):
+                raise
+            last = error
+        if attempt == 0:
+            await asyncio.sleep(_CHEMBL_RETRY_SECONDS)
+    raise last if last is not None else RuntimeError("ChEMBL request failed")
+
+
+def _chembl_is_transient_failure(error: Exception) -> bool:
+    """True for the 5xx/429 shapes a second attempt can clear."""
+    message = str(error)
+    if "SOURCE_HTTP_ERROR:" not in message:
+        return False
+    try:
+        status = int(json.loads(message.split("SOURCE_HTTP_ERROR:", 1)[1]).get("statusCode", 0))
+    except (ValueError, TypeError, AttributeError):
+        return False
+    return status not in _CHEMBL_PERMANENT_HTTP
+
+
+async def _chembl_molecules_by_name(query: str, limit: int) -> list[dict[str, Any]]:
+    """Indexed preferred-name lookup, the fast path for a molecule search.
+
+    The full-text endpoint is what ChEMBL documents for free text, but it is
+    measured at 6-20 s per call against EBI with intermittent HTTP 500s, while
+    filtering the same collection on `pref_name` answers in ~2-15 s and is
+    stable. A name that matches nothing here is still worth the full-text
+    attempt (synonyms, misspellings), so an empty list is not an error.
+    """
+    for params in (
+        {"pref_name__iexact": query, "limit": limit},
+        {"pref_name__istartswith": query, "limit": limit},
+    ):
+        data = await _chembl_get_json(external_url("data_sources.chembl.molecule_api"), params)
+        items = data.get("molecules", [])
+        if items:
+            return _chembl_records("molecule", items)
+    return []
+
+
 async def _chembl_search(resource: str, query: str, limit: int) -> dict[str, Any]:
-    data = await _get_json(
+    bounded = min(limit, 25)
+    if resource == "molecule":
+        records = await _chembl_molecules_by_name(query, bounded)
+        if records:
+            return _result("chembl", "search_molecules", records)
+    data = await _chembl_get_json(
         format_external_url("data_sources.chembl.resource_search_template", resource=resource),
-        params={"q": query, "limit": min(limit, 25)},
+        {"q": query, "limit": bounded},
     )
     plural = {"molecule": "molecules", "target": "targets"}[resource]
     return _result("chembl", f"search_{plural}", _chembl_records(resource, data.get(plural, [])))
