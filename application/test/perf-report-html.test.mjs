@@ -1029,15 +1029,22 @@ test("trend ⑤: skipped api rows render with reasons; model-call rows carry the
 test("trend UI: F44 — big-chart y-axis ticks never print float residue", () => {
   const { parent, dir } = trendFixture();
   try {
-    // durations chosen so ticks are non-integers: yMax = 3*1.18 = 3.54,
-    // tick step 0.885 -> 0.885, 1.77, 2.655, 3.54 (classic residue zone)
+    // F50: the fixture must land in the residue zone or this test is green on
+    // the code it is meant to catch. With a budget on the row, yMax is
+    // budget-dominated (`max(maxV, budget) * 1.12`) and yMax/4 falls on whole
+    // seconds — the pre-fix formatter already prints `0ms / 8.4s / 16.8s …`.
+    // Dropping the budget on the dominant row makes yMax = maxV * 1.18, where
+    // the quarter steps are fractions: 3 * 1.18 = 3.54 -> 0.885 / 1.77 /
+    // 2.655 / 3.54, the classic residue zone for the old `(yMax/4)*k` +
+    // integer fast path.
     mkdirSync(join(parent, "20261201-100000"), { recursive: true });
     writeFileSync(join(parent, "20261201-100000", "sessions.json"), JSON.stringify({
       machine: "ci", generatedAt: "t", mode: "full", exitCode: 0,
       sessions: [{
         kind: "first",
         rows: [
-          { component: "shell-boot", durationMs: 6100, verdict: "ok", budget: 30000, sessionKind: "first" },
+          // no budget on the dominant row: yMax comes from the data, not a budget
+          { component: "shell-boot", durationMs: 3, verdict: "ok", sessionKind: "first" },
           { component: "run-enqueue", durationMs: 1, verdict: "ok", budget: 10000, sessionKind: "first" },
           { component: "model-dispatch", durationMs: 2, verdict: "ok", budget: 60000, sessionKind: "first" },
           { component: "first-byte", durationMs: 3, verdict: "ok", budget: 120000, sessionKind: "first" },
@@ -1049,7 +1056,7 @@ test("trend UI: F44 — big-chart y-axis ticks never print float residue", () =>
       sessions: [{
         kind: "first",
         rows: [
-          { component: "shell-boot", durationMs: 6400, verdict: "ok", budget: 30000, sessionKind: "first" },
+          { component: "shell-boot", durationMs: 3, verdict: "ok", sessionKind: "first" },
           { component: "run-enqueue", durationMs: 2, verdict: "ok", budget: 10000, sessionKind: "first" },
           { component: "model-dispatch", durationMs: 2, verdict: "ok", budget: 60000, sessionKind: "first" },
           { component: "first-byte", durationMs: 2, verdict: "ok", budget: 120000, sessionKind: "first" },
@@ -1071,6 +1078,21 @@ test("trend UI: F44 — big-chart y-axis ticks never print float residue", () =>
         assert.ok(!/\d\.\d{3,}/.test(val), `F44: tick "${val}" carries float residue`);
       }
     }
+    // F50: prove the fixture actually exercises the bug — the OLD formatter
+    // (no rounding for non-integer ticks, `v + "ms"` string concat) must
+    // print residue on these very numbers. Without this the test could go
+    // green on the pre-fix code and pin nothing. maxV is 3 in BOTH runs, so
+    // yMax = 3 * 1.18 = 3.54 and the quarter steps are 0.885 / 1.77 / 2.655 /
+    // 3.54; (3.54/4)*3 in binary float is 2.6550000000000002, which the old
+    // `v + "ms"` concat printed verbatim. maxV = 4 was the wrong pick: its
+    // steps (1.18 / 2.36 / 3.54 / 4.72) all land clean.
+    const yMax = 3 * 1.18;
+    const oldFmt = (ms) => (ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`);
+    const oldTicks = [0, 1, 2, 3, 4].map((k) => oldFmt((yMax / 4) * k));
+    assert.ok(
+      oldTicks.some((t) => /\d\.\d{3,}/.test(t)),
+      `F50: the fixture must produce float residue under the old formatter, got ${oldTicks.join(" / ")}`,
+    );
   } finally {
     rmSync(parent, { recursive: true, force: true });
   }
