@@ -772,8 +772,9 @@ test.describe("列表分隔条", () => {
 
 test.describe("三栏的窄端", () => {
   // #1634 F4/F6/F7: the three-column row needs the middle one to hold the
-  // widest composer footer this build draws (English's 273px, so 335 column and
-  // 1200 window). Below that the panel is *closed*, not hidden, and below 1101
+  // widest composer footer this build draws (English's 273px, plus the 12px the
+  // job measured it over, so a 348 column and a 1200 window). Below that the
+  // panel is *closed*, not hidden, and below 1101
   // it cannot be on screen at all, so its control is not offered.
   const LOCALE_KEY = "sciencediscovery-desktop:locale";
   const toggleName = { en: "Workspace panel", zh: "工作区面板" } as const;
