@@ -388,6 +388,12 @@ export class ToolRegistry<TMessage extends RuntimeMessage> implements ToolDispat
     return autoPromoteFromRouting(this.availableDeferredState(), this.availableTools(), text);
   }
 
+  /** Expose known, currently allowed tools after a trusted runtime dependency appears. */
+  promoteTools(names: readonly string[]): void {
+    const state = this.availableDeferredState();
+    for (const name of names) if (state?.catalog.names.has(name)) state.promoted.add(name);
+  }
+
   deferredNames(): ReadonlySet<string> {
     return this.availableDeferredState()?.catalog.names ?? new Set();
   }
@@ -537,6 +543,7 @@ export class ToolRegistry<TMessage extends RuntimeMessage> implements ToolDispat
       const guarded = await this.options.outputGuard.applyDetailed(call.name, content, selfBounded, retainedContent);
       content = guarded.content;
       outputRecord = guarded.record;
+      if (outputRecord) this.promoteTools(["read_tool_output"]);
     } else if (retainedContent !== undefined) {
       content = retainedOutputNotice(content);
     }

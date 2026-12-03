@@ -11,7 +11,7 @@ import { Type } from "typebox";
 import { ToolOutputGuard } from "./bounded-output.js";
 import { ToolLoopGuard } from "./loop-guard.js";
 import { redactToolDetails, sanitizeToolDetails, ToolRegistry } from "./registry.js";
-import { ToolOutputStore } from "./tool-output-store.js";
+import { createToolOutputTools, ToolOutputStore } from "./tool-output-store.js";
 
 const resultMessage = (call: { id: string; name: string }, content: string, output?: { ref: string }) => ({
   role: "tool", name: call.name, tool_call_id: call.id, content,
@@ -626,6 +626,26 @@ test("every result crosses the output bound before it becomes a history message"
 
   const selfBounded = await registry.execute({ args: {}, id: "2", name: "read_file" }, new AbortController().signal);
   assert.equal(selfBounded.content, "page body", "a tool that paginates itself keeps its own formatting");
+});
+
+test("stored tool output promotes its reader only when needed and preserves paging", async () => {
+  const store = new ToolOutputStore();
+  const registry = new ToolRegistry([
+    { name: "produce", label: "Produce", description: "Produce", parameters: Type.Object({ large: Type.Boolean() }),
+      async execute(_id, args: { large: boolean }) { return { content: [{ type: "text" as const, text: args.large ? "hit\n".repeat(100) : "small" }] }; } },
+    ...createToolOutputTools(store).map(tool => ({ ...tool, deferred: true })),
+  ], { createResultMessage: resultMessage, outputGuard: new ToolOutputGuard({ sink: store, maxBytes: 100 }) });
+  const signal = new AbortController().signal;
+  assert.ok(!registry.visibleSpecs().some(tool => tool.name === "read_tool_output"));
+  await registry.execute({ id: "small", name: "produce", args: { large: false } }, signal);
+  assert.ok(!registry.visibleSpecs().some(tool => tool.name === "read_tool_output"));
+  const large = await registry.execute({ id: "large", name: "produce", args: { large: true } }, signal);
+  const ref = large.message.additional_kwargs?.tool_output?.ref;
+  assert.ok(ref);
+  assert.ok(registry.visibleSpecs().some(tool => tool.name === "read_tool_output"));
+  const page = await registry.execute({ id: "page", name: "read_tool_output", args: { ref, offset: 1, limit: 2 } }, signal);
+  assert.equal(page.isError, false);
+  assert.match(page.content, /hit/);
 });
 
 test("unavailable deferred tools are absent from discovery", async () => {

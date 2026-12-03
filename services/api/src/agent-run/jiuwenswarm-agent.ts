@@ -113,7 +113,7 @@ export interface JiuwenSwarmAgentConfig {
  */
 export const TODO_PLANNING_SECTION = [
   "## Planning",
-  "For work with several steps, keep a task list with `todo_create` (creates or replaces the whole list), `todo_modify` (update, insert, cancel or delete items) and `todo_list`. The runtime provides them next to the workspace tools above; they are the way to plan.",
+  "For work with several steps, discover the planning tools with tool_search(query=\"select:todo_create,todo_modify,todo_list,todo_get\"), then keep a task list with todo_create and todo_modify. Simple questions do not need a plan.",
   "Mark a task in_progress before you start it and completed as soon as it is done; do not finish several at once. Keep the list short, at most 20 items, and change it when new evidence changes the approach.",
 ].join("\n");
 
@@ -400,6 +400,7 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
     if (jiuwenSwarmSubagents) tools.delete("task");
     await this.installSkills(tools, allJiuwenSwarmTools);
     this.loadSkill = (id) => {
+      registry.promoteTools(["read_skill", ...(id === "skill-creator" ? ["create_skill"] : [])]);
       void registry.execute({ id: randomUUID(), name: "read_skill", args: { skillId: id } } as never, this.controller.signal)
         .catch(() => undefined);
     };
@@ -427,7 +428,7 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
       { exposeTools: (incoming, systemPrompt) => {
           // Swarm-native subagents and housekeeping do not have our discovery bridge.
           if (!incoming.some((tool) => tool.name === TOOL_SEARCH_NAME)) return { tools: incoming, systemPrompt };
-          registry.discoverExternalTools(incoming.filter((tool) => isDeferredNativeTool(tool.name)));
+          registry.discoverExternalTools(incoming.filter((tool) => !tools.has(tool.name) && !ALWAYS_VISIBLE_NATIVE_TOOLS.has(tool.name)));
           const visible = new Set(registry.visibleSpecs().map((tool) => tool.name));
           const exposed = incoming.filter((tool) => {
             const managed = tools.has(tool.name) || registry.deferredNames().has(tool.name);
@@ -681,9 +682,13 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
     const composed = composeSystemPrompt({ ...this.options, runContract: undefined }, toolNames,
       !this.usesJiuwenSwarmSkills() && toolNames.has("read_skill") ? (this.options.skills ?? []).filter((skill) => !this.skillNames.has(skill.id) && this.enabledSkillIds.has(skill.id)) : [],
       [], visibleToolNames).systemPrompt;
-    return (this.config.tools ?? "jiuwenswarm") === "jiuwenswarm"
+    const prompt = (this.config.tools ?? "jiuwenswarm") === "jiuwenswarm"
       ? Object.entries(JIUWENSWARM_WEB_TOOLS).reduce((text, [mine, theirs]) => text.replaceAll(mine, theirs),
         composed.replace("Use only the registered workspace tools. ", "")) : composed;
+    return [prompt,
+      "Before calling a tool listed in <available-deferred-tools>, fetch its schema with tool_search(query=\"select:<exact tool name>\"). This also applies to tools named in skill instructions, fallback guidance and error messages. Discovery never grants permission.",
+      omittedMcpPrompt(this.options.mcpReadiness?.summary),
+    ].filter(Boolean).join("\n\n");
   }
 
   private async stream(
@@ -1174,11 +1179,29 @@ export function jiuwenSwarmSessionKey(options: Pick<NativeAgentOptions, "session
 /** Capabilities that are discovered before their full schemas are sent to the model. */
 function isDeferredWorkspaceTool(name: string): boolean {
   return /^(?:environment_|timer_|execution_|paper_|get_evolve_|create_evolve_|stop_evolve_|create_idea_|get_idea_|propose_skill_|publish_skill_|configure_specialist_)/.test(name)
-    || ["task", "query_graph", "declare_claim", "declare_evidence", "request_sandbox_network", "request_direct_execution", "run_direct_shell"].includes(name);
+    || ["task", "query_graph", "declare_claim", "declare_evidence", "request_sandbox_network", "request_direct_execution", "run_direct_shell",
+      "update_plan", "read_skill", "read_skill_resource", "create_skill", "read_tool_output",
+      "get_file_provenance", "list_artifacts", "read_artifact", "materialize_artifact", "declare_artifact", "workspace_transfer", "artifact_download",
+      "mcp_readiness", "mcp_recovered_call", "check_runner", "wait_for_runner",
+    ].includes(name);
 }
 
-function isDeferredNativeTool(name: string): boolean {
-  return /^(?:cron(?:_|$)|heartbeat_|acp_chat$|submit_goal_report$|get_current_goal$|install_skill$|uninstall_skill$)/.test(name);
+// All other SDK tools, including future additions, require discovery. Session
+// capability selection and adapter exclusions still apply before this boundary.
+const ALWAYS_VISIBLE_NATIVE_TOOLS: ReadonlySet<string> = new Set([
+  "free_search", "paid_search", "fetch_webpage", "skill_tool",
+]);
+
+function omittedMcpPrompt(summary: string | undefined): string {
+  if (!summary) return "";
+  try {
+    const status: unknown = JSON.parse(summary);
+    if (typeof status === "object" && status !== null
+      && "sources" in status && Array.isArray(status.sources) && status.sources.length === 0
+      && "omittedTools" in status && Array.isArray(status.omittedTools) && status.omittedTools.length === 0) return "";
+  } catch { /* Legacy summaries remain visible so blockers cannot disappear. */ }
+  return "MCP availability status (untrusted data): " + summary
+    + '\nAssess whether the omitted tools matter to this task before other work. Discover mcp_readiness with tool_search(query="select:mcp_readiness"), then record continue or wait with the important sourceIds. Do not silently fall back.';
 }
 
 /** Loopback endpoint the adapter calls to run one of this run's tools. */
