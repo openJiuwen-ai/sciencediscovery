@@ -387,7 +387,7 @@ export const ZH = {
   },
 
   trajectory: {
-    export: "导出轨迹…",
+    export: "导出轨迹",
     saveTitle: "导出轨迹（包含完整对话和工具结果，请妥善保管）",
     saveButton: "保存",
     filterName: "轨迹文件（NDJSON）",

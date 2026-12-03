@@ -385,7 +385,7 @@ export const EN: Text = {
   },
 
   trajectory: {
-    export: "Export trajectory…",
+    export: "Export trajectory",
     saveTitle: "Export trajectory (includes the full conversation and tool results; keep it safe)",
     saveButton: "Save",
     filterName: "Trajectory file (NDJSON)",

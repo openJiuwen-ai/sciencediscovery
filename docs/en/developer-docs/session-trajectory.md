@@ -35,7 +35,7 @@ NDJSON export.
    result content, so handle them accordingly.
 
    The desktop app (`apps/desktop`) currently exports without a viewer. The entry is the
-   Session row menu → **Export** → **Export trajectory…**; the Export panel opens on hover.
+   Session row menu → **Export** → **Export trajectory**; the Export panel opens on hover.
    The system save dialog suggests `<session title>_trajectory_<date>_<time>.ndjson`. The
    response is written as it streams; a finished save offers **Show in folder**, and a
    cancelled dialog says nothing. The file is the same export the viewer downloads.

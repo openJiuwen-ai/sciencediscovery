@@ -29,12 +29,21 @@ import { canStreamExport, exportShellBridge, writeExportStream, type ExportShell
 import { exportTimestamp, scrubExportName } from "./export-name.js";
 import { TEXT } from "../text.js";
 
+/** A destination the browser's own save dialog opened for this export. */
+export interface BrowserExportTarget {
+  write(blob: Blob): Promise<void>;
+  close(): Promise<void>;
+  abort(): Promise<void>;
+}
+
 export interface TrajectoryExportTargets {
   /** The Electron shell, when one is hosting the page. Defaults to the page's
    *  own bridge; a test supplies its own. */
   bridge?: ExportShellBridge | null;
-  /** The browser's save dialog, where the platform has one. */
-  browserSave?: (blob: Blob, filename: string) => Promise<"saved" | "canceled" | "unavailable">;
+  /** Opens the browser's save dialog and returns its destination. Called
+   *  before the export is fetched: Chromium only shows the picker while the
+   *  click's user activation is still live, and a large fetch can outlast it. */
+  browserTarget?: (filename: string) => Promise<BrowserExportTarget | "canceled" | "unavailable">;
   /** The platform download, the last resort in a browser without a picker. */
   download?: (blob: Blob, filename: string) => void;
 }
@@ -85,32 +94,54 @@ export async function saveTrajectoryExport(options: TrajectoryExportOptions): Pr
     return { filename, token: destination.token };
   }
 
+  const target = await (options.browserTarget ?? browserTarget)(filename);
+  if (target === "canceled") return null;
   const response = await options.fetchExport(new AbortController().signal);
   const blob = await response.blob();
-  const outcome = await (options.browserSave ?? browserSave)(blob, filename);
-  if (outcome === "canceled") return null;
-  if (outcome === "unavailable") (options.download ?? downloadBlob)(blob, filename);
+  if (target === "unavailable") {
+    // No picker on this platform: the download manager is the destination.
+    (options.download ?? downloadBlob)(blob, filename);
+    return { filename };
+  }
+  try {
+    await target.write(blob);
+    await target.close();
+  } catch (reason) {
+    // A half-written file must not look like a save, and must not fall through
+    // to a download the user never asked for.
+    await target.abort().catch(() => undefined);
+    throw reason;
+  }
   return { filename };
 }
 
-/** The Chromium "save as" dialog, where the platform exposes it. Anything but
- *  a user's cancel falls through to the download below. */
-async function browserSave(blob: Blob, filename: string): Promise<"saved" | "canceled" | "unavailable"> {
+/** The Chromium "save as" dialog, where the platform exposes it.
+ *
+ *  A cancelled dialog is not a failure; neither is a platform without the
+ *  picker, which falls back to the download manager. Anything else — a refused
+ *  picker, a destination that cannot be written — is a failure the caller
+ *  reports, never a silent second copy in the downloads folder. */
+async function browserTarget(filename: string): Promise<BrowserExportTarget | "canceled" | "unavailable"> {
   if (typeof window === "undefined") return "unavailable";
   const picker = (window as BrowserFilePickerWindow).showSaveFilePicker;
   if (typeof picker !== "function") return "unavailable";
+  let writable: { abort?: () => Promise<void>; close: () => Promise<void>; write: (data: Blob) => Promise<void> };
   try {
     const handle = await picker.call(window, {
       suggestedName: filename,
       types: [{ accept: { "application/x-ndjson": [".ndjson"] }, description: TEXT.trajectory.filterName }],
     });
-    const writable = await handle.createWritable();
-    await writable.write(blob);
-    await writable.close();
-    return "saved";
+    writable = await handle.createWritable();
   } catch (reason) {
-    return reason instanceof DOMException && reason.name === "AbortError" ? "canceled" : "unavailable";
+    if (reason instanceof DOMException && reason.name === "AbortError") return "canceled";
+    throw reason;
   }
+  const destination = writable;
+  return {
+    abort: async () => { await destination.abort?.(); },
+    close: () => destination.close(),
+    write: (blob) => destination.write(blob),
+  };
 }
 
 function downloadBlob(blob: Blob, filename: string): void {
@@ -131,6 +162,7 @@ interface BrowserFilePickerWindow extends Window {
     types?: Array<{ accept: Record<string, string[]>; description?: string }>;
   }) => Promise<{
     createWritable: () => Promise<{
+      abort?: () => Promise<void>;
       close: () => Promise<void>;
       write: (data: Blob) => Promise<void>;
     }>;
