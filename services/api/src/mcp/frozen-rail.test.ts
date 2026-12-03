@@ -17,7 +17,10 @@ function makeDataDir(withFrozen: boolean): string {
     // the P2-5 assemble layout: <dataDir>/frozen/sd-services/sd-services/sd-services.exe
     const exe = join(root, "frozen", "sd-services", "sd-services", "sd-services.exe");
     mkdirSync(join(root, "frozen", "sd-services", "sd-services"), { recursive: true });
-    writeFileSync(exe, "");
+    // 0o755: the resolver's runnableFile gate requires the execute bit on
+    // POSIX (Windows ignores mode), so a default-mode file would look absent
+    // on the Linux/macOS CI runners the platform matrix declares.
+    writeFileSync(exe, "", { mode: 0o755 });
   } else {
     mkdirSync(root, { recursive: true });
   }
@@ -56,7 +59,8 @@ test("SD_SD_SERVICES_FREEZE=0 forces the venv rail (dual-rail window)", () => {
 test("SCIENCE_AGENT_SD_SERVICES_EXE explicit override wins over the layout probe", () => {
   const dataDir = makeDataDir(false);
   const explicit = join(tmpdir(), `sd-explicit-${Date.now()}.exe`);
-  writeFileSync(explicit, "");
+  // 0o755: same runnableFile execute-bit requirement as the layout probe above.
+  writeFileSync(explicit, "", { mode: 0o755 });
   try {
     const resolved = resolveMcpPython({ ...process.env, SCIENCE_AGENT_GATEWAY_PYTHON_PATH: "", SCIENCE_AGENT_SD_SERVICES_EXE: explicit } as NodeJS.ProcessEnv, dataDir);
     assert.equal(resolved, explicit);
