@@ -104,7 +104,7 @@ test("denial/dismissal is visibly blocked and issues no token", async () => {
 
 test("rejects non-absolute, relative-segment, sensitive and broad roots before asking", async () => {
   const f = fixture();
-  const invalid = ["relative/path", "/data/../etc", "/etc", "/etc/ssh", "/root", "/root/.ssh", "/var/lib/docker", "/proc/sys", "/run/secrets", "/private", "/private/etc/ssh", "/private/var/lib", "/System/Volumes/Data", "/home", "/tmp", "/", ""];
+  const invalid = ["relative/path", "/data/../etc", "/etc", "/etc/ssh", "/root", "/root/.ssh", "/var/lib/docker", "/proc/sys", "/run/secrets", "/private", "/private/etc/ssh", "/private/var/lib", "/System/Volumes/Data", "/home", "/tmp", "/tmp/sub", "/workspace", "/workspace/sub", "/skills/pkg", "/usr/bin", "/", ""];
   for (const path of invalid) {
     const decision = await f.consent.request({ ...input, paths: [path] });
     assert.equal(decision.state, "blocked", `${path} must be refused`);
