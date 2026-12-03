@@ -274,6 +274,54 @@ test("a server that needs authorization says so, and 授权 asks the route for t
   renderer.unmount();
 });
 
+test("授权 hands the consent URL to the desktop shell instead of an in-app window (#1827)", async () => {
+  const windowStub = (globalThis as unknown as { window: Record<string, unknown> }).window;
+  const opened: string[] = [];
+  const popups: unknown[] = [];
+  const previousOpen = windowStub.open;
+  windowStub.open = (...args: unknown[]) => { popups.push(args); return null; };
+  windowStub.sdShell = { openExternal: async (url: string) => { opened.push(url); return true; } };
+  const api = fakeClient({ servers: [server({ authorization: { state: "required" } })] });
+  const renderer = await mount(api);
+  try {
+    await openDetails(renderer);
+    await act(async () => { button(renderer.root, t.authorize).props.onClick(); });
+    await act(async () => { await flush(); });
+    assert.deepEqual(popups, [], "the shell path must not open an in-app window");
+    assert.deepEqual(opened, ["https://provider.test/authorize"], "the consent page goes to the system browser");
+  } finally {
+    delete windowStub.sdShell;
+    windowStub.open = previousOpen;
+    renderer.unmount();
+  }
+});
+
+test("授权 keeps the about:blank popup in a plain browser (#1827)", async () => {
+  const windowStub = (globalThis as unknown as { window: Record<string, unknown> }).window;
+  const popups: Array<{ args: unknown[]; popup: { opener: unknown; location: { replace: (url: string) => void } } }> = [];
+  const replaced: string[] = [];
+  const previousOpen = windowStub.open;
+  windowStub.open = (...args: unknown[]) => {
+    const popup = { closed: false, opener: "not-cleared", location: { replace: (url: string) => { replaced.push(url); } } };
+    popups.push({ args, popup });
+    return popup;
+  };
+  const api = fakeClient({ servers: [server({ authorization: { state: "required" } })] });
+  const renderer = await mount(api);
+  try {
+    await openDetails(renderer);
+    await act(async () => { button(renderer.root, t.authorize).props.onClick(); });
+    await act(async () => { await flush(); });
+    assert.equal(popups.length, 1, "a plain browser keeps its popup handle");
+    assert.deepEqual(popups[0]!.args, ["about:blank", "_blank", "popup,width=620,height=760"]);
+    assert.equal(popups[0]!.popup.opener, null, "opener is cleared before the consent page loads");
+    assert.deepEqual(replaced, ["https://provider.test/authorize"]);
+  } finally {
+    windowStub.open = previousOpen;
+    renderer.unmount();
+  }
+});
+
 test("a stored env secret is never rendered back", async () => {
   const api = fakeClient({ servers: [server({ env: { TOKEN: null } })] });
   const renderer = await mount(api);

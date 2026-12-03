@@ -49,6 +49,11 @@ export interface JiuwenReadiness {
 interface SdShellJiuwen {
   onJiuwenState?: (cb: (state: JiuwenReadiness) => void) => () => void;
   getJiuwenState?: () => Promise<JiuwenReadiness | null>;
+  /** Open an http(s) URL in the system default browser (#1827). The main
+   *  process validates the scheme and opens only http(s); the promise resolves
+   *  false when nothing opened. Absent in a plain browser and in shells whose
+   *  preload predates #1827. */
+  openExternal?: (url: string) => Promise<boolean>;
   /** Takeover marker: the shell already ran its data-directory wizard
    *  and the startup flow before loading this SPA (constant true from the
    *  preload; absent in a plain browser). */
@@ -69,6 +74,40 @@ interface SdShellJiuwen {
    *  verdicts to null because the row's group is darwin-only (review F14).
    *  Absent in a plain browser and in builds whose preload predates U5c. */
   seatbeltStatus?: () => Promise<SeatbeltStatusPayload | null>;
+}
+
+/** `window.sdShell` as this module reads it: no Electron import, and absent in
+ *  a plain browser. */
+function shellBridge(): SdShellJiuwen | undefined {
+  if (typeof window === "undefined") return undefined;
+  return (window as typeof window & { sdShell?: SdShellJiuwen }).sdShell;
+}
+
+/**
+ * True when the desktop shell can hand a URL to the system default browser
+ * (#1827). Screens with their own "open this page" action (the feedback issue
+ * draft, MCP OAuth) use it to choose the shell channel over window.open before
+ * they must decide synchronously whether to open a popup handle.
+ */
+export function canOpenExternalViaShell(): boolean {
+  return typeof shellBridge()?.openExternal === "function";
+}
+
+/**
+ * Ask the desktop shell to open `url` in the system default browser. Returns
+ * false when there is no shell channel to use (a plain browser, or a shell
+ * whose preload predates #1827), so the caller keeps its window.open fallback;
+ * true means the request was handed over and the caller must not also open a
+ * window. A rejected or `false` answer from the main process has no second
+ * window to fall back to — the row's own copyable URL / the dialog's copy
+ * action still let the reader finish.
+ */
+export function openExternalViaShell(url: string): boolean {
+  const shell = shellBridge();
+  const openExternal = shell?.openExternal;
+  if (typeof openExternal !== "function") return false;
+  void openExternal.call(shell, url).catch(() => { /* see above: nothing to open */ });
+  return true;
 }
 
 /** [U5c] The normalized verdict the settings row renders from. [F18]

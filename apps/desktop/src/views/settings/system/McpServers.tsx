@@ -37,6 +37,7 @@ import type {
 } from "../../../api/types.js";
 import type { ConfirmRequest, Toast } from "../../../app/use-workspace.js";
 import { useLoaded } from "../../../app/use-loaded.js";
+import { canOpenExternalViaShell, openExternalViaShell } from "../../../app/shell-bridge.js";
 import { writeSettingsCache } from "../../../app/settings-cache.js";
 import { TEXT } from "../../../text.js";
 import { McpModal } from "../McpModal.js";
@@ -228,13 +229,19 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
   const authorize = async (server: CustomMcpServerDetails) => {
     setBusy(true);
     setFailure(undefined);
-    const popup = typeof window === "undefined" || typeof window.open !== "function"
+    // Desktop shell: the provider's consent page belongs in the system default
+    // browser (#1827), so no in-app window is opened at all. The popup handle
+    // is only for a plain browser, where it must be opened synchronously so the
+    // click's user gesture still allows it.
+    const viaShell = canOpenExternalViaShell();
+    const popup = viaShell || typeof window === "undefined" || typeof window.open !== "function"
       ? null
       : window.open("about:blank", "_blank", "popup,width=620,height=760");
     if (popup !== null) popup.opener = null;
     try {
       const started = await startMcpAuthorization(client, server.id, `${window.location.origin}/api/mcp/oauth/callback`);
-      if (popup !== null && !popup.closed) popup.location.replace(started.authorizationUrl);
+      if (viaShell) openExternalViaShell(started.authorizationUrl);
+      else if (popup !== null && !popup.closed) popup.location.replace(started.authorizationUrl);
       setAuthorizingUrl({ id: server.id, url: started.authorizationUrl });
       loaded.reload();
     } catch (reason) {

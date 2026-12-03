@@ -31,6 +31,7 @@ import {
 import { errorIssueUrl } from "@sciencediscovery/operational-logging/diagnostics";
 
 import { useLanguage } from "../app/use-language.js";
+import { openExternalViaShell } from "../app/shell-bridge.js";
 import { TEXT } from "../text.js";
 import { claimsEscape } from "../views/dialog-escape.js";
 import { subscribeFeedbackOpen, type FeedbackSeed } from "./open.js";
@@ -332,11 +333,16 @@ export function FeedbackDialog() {
   }
 
   function openIssueFromFailure(): void {
+    const url = errorIssueUrl(titleForPayload(), fullText());
+    // Desktop shell: the draft belongs in the system default browser (#1827).
+    // A plain browser keeps the about:blank handle so the opener/referrer are
+    // cleared before the navigation.
+    if (openExternalViaShell(url)) return;
     const tabWindow = window.open("about:blank", "_blank");
     if (!tabWindow) return;
     tabWindow.opener = null;
     tabWindow.document.write('<meta name="referrer" content="no-referrer">');
-    tabWindow.location.replace(errorIssueUrl(titleForPayload(), fullText()));
+    tabWindow.location.replace(url);
   }
 
   if (!open) return null;

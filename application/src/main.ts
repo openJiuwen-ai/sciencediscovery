@@ -27,6 +27,8 @@ import { parseRegDword, parseRegQueryValue, parseScutilProxy, proxyEnvFromSystem
 import { uninstallFootprints, type DataFootprint } from "./uninstall-data.ts";
 import { COLD_BACKEND_TIMEOUT_MS, killStackTree, spawnStack, startupBudgetMs, stopExternalStack, summarizeStackFailure, waitHealthy, waitHealthyOrExited, type StackHandle } from "./stack.ts";
 import { shouldRetryUiLoad, UI_LOAD_RETRY_LIMIT, uiLoadRetryDelayMs, waitForUiOrigin } from "./ui-retry.ts";
+import { externalOpenHandler, externalUrlForOpen } from "./navigation-guard.ts";
+import { installShellNavigation } from "./main-navigation.ts";
 import { loadWindowState, saveWindowState } from "./window-state.ts";
 import { loadExportState, saveExportState } from "./export-state.ts";
 import { ExportSinks } from "./export-sink.ts";
@@ -1564,6 +1566,22 @@ function createWindow(): void {
   });
   if (state.maximized) mainWindow.maximize();
 
+  // Every http(s) link belongs to the system default browser (#1827). The SPA
+  // keeps target="_blank" on external links and a plain anchor would navigate
+  // this window away from its #token= fragment, so both Electron entry points
+  // are routed through the same policy: the UI's own origin and the shell's
+  // local loading/fallback/wizard pages stay in-app; any other http(s) target
+  // opens externally; every other scheme is denied. The policy is a getter
+  // because currentEndpoints only exists once the stack is up.
+  installShellNavigation(mainWindow.webContents, {
+    distDir,
+    // Derived from the live endpoints only: no port or address is assumed here.
+    // The UI origin differs per port epoch and from SD_SHELL_UI_URL.
+    currentUi: () => (currentEndpoints ? currentEndpoints.ui : null),
+    openExternal: (url) => electronShell.openExternal(externalUrlForOpen(url)),
+    log: (line) => logToDisk(`[navigation] ${line}`),
+  });
+
   mainWindow.on("close", event => {
     if (!quitConfirmed && tray) {
       // Hide to tray; full running-task confirmation is out of scope here.
@@ -1791,16 +1809,24 @@ async function beginSignInCallback(): Promise<{ callbackUrl: string }> {
   return { callbackUrl: server.callbackUrl };
 }
 
+/**
+ * Account sign-in keeps its throwing contract; the gate itself is shared with
+ * every other route to the system browser (externalUrlForOpen -> externalHttpUrl).
+ */
 ipcMain.handle("sd-shell:account-signin-begin", () => beginSignInCallback());
-ipcMain.handle("sd-shell:account-signin-open", async (_event, url: unknown) => {
-  if (typeof url !== "string") throw new Error("account sign-in URL must be a string");
-  const target = new URL(url);
-  if (target.protocol !== "https:" && target.protocol !== "http:") {
-    throw new Error("account sign-in URL must be http or https");
-  }
-  await electronShell.openExternal(target.toString());
-});
+ipcMain.handle("sd-shell:account-signin-open", (_event, url: unknown) =>
+  electronShell.openExternal(externalUrlForOpen(url)));
 ipcMain.handle("sd-shell:account-signin-cancel", () => { stopSignInCallback(); });
+
+// A renderer-side http(s) URL with no anchor to click — the feedback dialog's
+// GitHub issue draft (#1827) and the MCP OAuth consent page — asks for the
+// system browser through the SAME tested helper the navigation guard uses
+// (externalOpenHandler wraps openExternalUrl). Only a Boolean answer crosses
+// back: `true` means it was handed to the system browser, `false` means the
+// scheme was refused or the launch failed, so the caller keeps its own
+// affordance instead of assuming a tab.
+const openExternalRequest = externalOpenHandler((target) => electronShell.openExternal(target));
+ipcMain.handle("sd-shell:open-external", (_event, url: unknown) => openExternalRequest(url));
 
 // --- [mac-direct] installation-level opt-in for direct execution ---------------
 // The 设置 › 连接 › 沙箱网络 switch on darwin. Windows never reads or writes it (its

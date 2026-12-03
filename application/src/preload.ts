@@ -179,6 +179,12 @@ const exportHistory = {
 
 contextBridge.exposeInMainWorld("sdShell", {
   tokenInjected: injected,
+  /** Open an http(s) URL in the system default browser (#1827). The main
+   *  process re-validates the scheme and opens only http:// or https://, so a
+   *  page cannot reach an OS protocol handler through this channel. Resolves
+   *  `false` when nothing was opened (denied scheme, malformed URL, or a
+   *  failed launch), which lets the caller keep its own affordance. */
+  openExternal: (url: string): Promise<boolean> => ipcRenderer.invoke("sd-shell:open-external", url),
   /** Platform tag for the shell's own pages ("win32" | "darwin" | "linux"),
    *  so Windows-specific copy (antivirus hints, MAX_PATH advice) can be
    *  swapped without UA sniffing. Truth comes from the main process's world,
