@@ -110,10 +110,9 @@ test("a prompt can be copied from the transcript, keyboard-only, as it was sent"
   // no reflow of the prompt text.
   const bubble = await page.locator(".message.user").last().locator(".body").boundingBox();
   const action = await copy.boundingBox();
-  expect(bubble).not.toBeNull();
-  expect(action).not.toBeNull();
-  expect(action!.y).toBeGreaterThanOrEqual(bubble!.y + bubble!.height);
-  expect(Math.abs(action!.x + action!.width - (bubble!.x + bubble!.width))).toBeLessThanOrEqual(4);
+  if (bubble === null || action === null) throw new Error("the prompt bubble and its copy action must be laid out");
+  expect(action.y).toBeGreaterThanOrEqual(bubble.y + bubble.height);
+  expect(Math.abs(action.x + action.width - (bubble.x + bubble.width))).toBeLessThanOrEqual(4);
   await copy.focus();
   await expect(copy).toBeFocused();
   await page.keyboard.press("Enter");

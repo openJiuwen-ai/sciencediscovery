@@ -548,7 +548,7 @@ test("a file uploaded after the last question waits above the next one", () => {
   assert.equal(markup.match(/class="upload-cards /gu)?.length, 1);
 });
 
-test("a question without files keeps the bare bubble", () => {
+test("a question without files keeps the prompt column", () => {
   const markup = render({ detail: detail([asked("q1", "QUESTION-A", "2026-01-01T00:01:00.000Z")]) });
   assert.doesNotMatch(markup, /class="upload-cards"/u);
   assert.match(markup, /class="message user"><div class="user-turn"><div class="body"><div class="text">QUESTION-A<\/div><\/div>/u);
