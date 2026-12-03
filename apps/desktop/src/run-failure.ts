@@ -26,6 +26,32 @@ function isRunFailureCode(code: string | undefined): code is keyof typeof TEXT.r
   return code !== undefined && Object.hasOwn(TEXT.runFailure.titles, code);
 }
 
+
+/**
+ * The failures a second send can plausibly clear: the service or the wire
+ * failed, the model was rate-limited or ran out of time, the answer stopped on
+ * something unexpected, or the model wrote a tool call the parser rejected.
+ *
+ * A missing credential is not here, and neither is a deleted Session model:
+ * those need a setting changed first, and a retry would fail the same way. The
+ * `SESSION_MODEL_UNAVAILABLE` card is not even this card — the transcript draws
+ * its own guidance for it.
+ */
+const RETRYABLE_RUN_FAILURES: ReadonlySet<string> = new Set([
+  "timeout",
+  "rate-limited",
+  "semantic-error",
+  "server-error",
+  "transport-error",
+  "invalid-tool-call",
+]);
+
+/** Whether this failure is one where re-sending the same message is worth
+ *  offering. Unknown codes are not: the card still explains the failure. */
+export function isRetryableRunFailure(code: string | undefined): boolean {
+  return code !== undefined && RETRYABLE_RUN_FAILURES.has(code);
+}
+
 /** The live error frame carries no timeout metadata. Recognize only the
  * stable producer diagnostics; other timeout messages get generic guidance. */
 function timeoutFromDiagnostic(message: string): FailureTimeout | undefined {

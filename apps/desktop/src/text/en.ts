@@ -2864,6 +2864,10 @@ export const EN: Text = {
     "invalid-tool-call": "The model's tool call arguments could not be parsed. That call was not executed and the run has stopped. Retry; if this persists, switch models.",
     "model-credential-missing": "This model has no saved API key, so the run cannot start. Add one in Settings › Models and try again.",
     unknown: "The task stopped before it could finish. Retry; if it fails again, open the technical details to investigate.",
+    retry: "Retry",
+    retryBlockedRunning: "A run is in progress; retry when it ends.",
+    retryBlockedReadOnly: "This is a read-only snapshot, so a message cannot be sent again.",
+    retryBlockedNoModel: "No model is available; add one in Settings and retry.",
     technicalDetails: "Technical details",
   },
 
