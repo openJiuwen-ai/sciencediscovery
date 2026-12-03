@@ -690,6 +690,7 @@ button.memory-dependency:hover {
   font-size: 12px;
 }
 .artifact-dialog-picker select {
+  min-height: 34px;
   max-width: 24em;
   padding: 4px 8px;
   border: 1px solid var(--border-strong);
@@ -699,10 +700,10 @@ button.memory-dependency:hover {
   font-size: 12px;
 }
 .artifact-dialog-download {
-  min-height: 30px;
+  min-height: 34px;
   padding: 4px 12px;
   border: 1px solid var(--border-strong);
-  border-radius: var(--radius-s);
+  border-radius: var(--radius-m);
   background: var(--surface);
   color: var(--text-secondary);
   font-size: 12px;

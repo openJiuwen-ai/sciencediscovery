@@ -9,7 +9,8 @@
 .export-history-description { color: var(--ink-2, #6b7280); font-size: 12px; line-height: 1.6; margin: 0; max-width: 62ch; }
 .export-history-filters { align-items: center; display: flex; gap: 8px; justify-content: space-between; margin-bottom: 10px; }
 .export-history-filters input { flex: 0 1 240px; }
-.export-history-filters select { flex: 0 0 auto; }
+.export-history-filters select {
+  min-height: 34px; flex: 0 0 auto; }
 
 .export-history {
   background: var(--surface);
@@ -110,6 +111,7 @@
 
 .export-history-filters input,
 .export-history-filters select {
+  min-height: 34px;
   background: var(--surface-1, transparent);
   border: 1px solid var(--border, rgba(127, 127, 127, 0.28));
   border-radius: var(--radius-m);

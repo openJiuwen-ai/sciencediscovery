@@ -55,7 +55,7 @@
 .specialist-editor h3 { margin: 12px 0 0; font-size: 19px; color: #222; }
 .specialist-field { display: flex; flex-direction: column; gap: 10px; color: #444; font-size: 14px; }
 .specialist-input-wrap { position: relative; display: block; }
-.specialist-input-wrap textarea { width: 100%; margin: 0; padding: 12px 14px 28px; line-height: 1.65; border: 1px solid #ccc; border-radius: 6px; resize: vertical; }
+.specialist-input-wrap textarea { width: 100%; margin: 0; padding: 12px 14px 28px; line-height: 1.65; border: 1px solid #ccc; border-radius: var(--radius-m); resize: vertical; }
 .specialist-description { min-height: 74px; }
 .specialist-instructions { min-height: 210px; }
 .specialist-input-wrap > small { position: absolute; bottom: 8px; right: 14px; font-size: 12px; color: #999; pointer-events: none; }

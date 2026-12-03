@@ -5944,8 +5944,3 @@ body.is-resizing {
 .search-hit-icon { flex: none; color: var(--muted); }
 .search-hit-text { min-width: 0; }
 .search-hit-label, .search-hit-detail, .search-hit-snippet { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
-.evolve-json-row select,
-.field-combo-input,
-.settings-modal .model-form .field-combo-input,
-.wizard-page .model-form .field-combo-input { border-radius: var(--radius-m); }
