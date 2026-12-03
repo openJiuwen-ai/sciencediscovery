@@ -94,6 +94,15 @@ def test_the_terminal_event_carries_the_count_and_the_raw_reasons():
     assert finished["droppedReasons"] == ["HTTP 422：broken stream"] * 4
 
 
+def test_the_terminal_event_carries_the_attempted_count():
+    # The denominator for "every attempt was dropped" is what the tree actually
+    # selected, not what the budget planned (#1669 review F7).
+    finished = events.search_finished("failed", None, 3, expansions_planned=6,
+                                      attempts=3, dropped_expansions=3)
+    assert finished["attempts"] == 3
+    assert finished["expansionsPlanned"] == 6
+
+
 def test_the_terminal_event_omits_the_fields_when_nothing_was_lost():
     finished = events.search_finished("succeeded", 8, 9, expansions_planned=8)
     assert "droppedExpansions" not in finished

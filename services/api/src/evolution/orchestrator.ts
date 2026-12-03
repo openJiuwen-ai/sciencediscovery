@@ -907,13 +907,13 @@ export class EvolveOrchestrator {
         const status = gate && reported === "stopped" ? "budget_exhausted" : reported;
         // Every expansion lost to the provider is a different failure from a
         // search that ran and found nothing: the card must be able to say which.
-        // Planned-versus-dropped, not `attempts`: the PUCT engine reports how
-        // many expansions it planned and how many it lost, and never sends
-        // `attempts` — requiring it made this branch unreachable for exactly the
-        // engine that reports losses (#1669 review F1/F3).
+        // Attempts, not planned: a budget stop leaves planned slots that were
+        // never tried, and counting those as "not dropped" hid a run that lost
+        // every call it made. The PUCT engine now sends the slots it actually
+        // selected (#1669 review F1/F3/F7).
         const everythingDropped = typeof event.droppedExpansions === "number" && event.droppedExpansions > 0
-          && typeof event.expansionsPlanned === "number" && event.expansionsPlanned > 0
-          && event.droppedExpansions >= event.expansionsPlanned;
+          && typeof event.attempts === "number" && event.attempts > 0
+          && event.droppedExpansions >= event.attempts;
         const providerReason = Array.isArray(event.droppedReasons) && event.droppedReasons.length
           ? String(event.droppedReasons[0])
           : undefined;
