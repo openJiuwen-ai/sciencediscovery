@@ -261,6 +261,11 @@ test("three columns are only drawn while the composer row still fits (#1634 P2)"
   assert.equal(panelStandsOpen(true, true, 1187), true, "open from the boundary up");
   assert.equal(panelStandsOpen(true, false, 900), false, "below the panel's own minimum it cannot be open at all");
   assert.equal(panelStandsOpen(true, false, 1101), true, "once it fits, the sidebar is not in the way");
+  // Inside the band the folded column is what lets the panel through: the gate
+  // is read with the effective column, so every entry into the panel behaves the
+  // same way (F8, F10).
+  assert.equal(panelStandsOpen(true, false, 1150), true, "with the column folded, the band can show the panel");
+  assert.equal(panelStandsOpen(true, true, 1150), false, "with it up, the band cannot");
   assert.equal(panelStandsOpen(false, true, 1280), false, "a closed panel stays closed");
 
   // The stylesheet drops the panel at that width, and only while the task
