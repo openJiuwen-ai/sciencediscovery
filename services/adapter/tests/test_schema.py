@@ -62,6 +62,35 @@ def test_additional_properties_that_carry_a_schema_are_kept():
     assert relax_schema(schema) == {"type": "object", "additionalProperties": {"type": "string"}}
 
 
+PDB_TOOL = {
+    "type": "object", "additionalProperties": False, "required": ["pdb_id"],
+    "properties": {
+        "pdb_id": {"type": "string", "pattern": "^[A-Za-z0-9]{4}$"},
+        "format": {"type": "string", "default": "cif", "enum": ["cif", "pdb"]},
+    },
+}
+
+
+def test_an_argument_named_like_a_keyword_is_not_dropped():
+    # Under `properties` the key is a caller-chosen argument name, not the JSON
+    # Schema `format` keyword. Dropping it left the JiuwenSwarm card without
+    # `format`, so openjiuwen rejected the argument as an extra input.
+    assert relax_schema(PDB_TOOL)["properties"]["format"] == {
+        "type": "string", "default": "cif", "enum": ["cif", "pdb"]}
+    assert open_schema(PDB_TOOL)["properties"]["format"] == {"type": "string", "default": "cif"}
+
+
+def test_keyword_stripping_still_applies_at_schema_positions():
+    assert relax_schema({"type": "string", "format": "uri", "pattern": "^x$"}) == {"type": "string"}
+    assert open_schema({"type": "object", "enum": ["a"], "required": ["a"]}) == {"type": "object"}
+
+
+def test_argument_names_matching_open_keywords_survive():
+    schema = {"type": "object", "properties": {
+        "enum": {"type": "string"}, "const": {"type": "string"}, "required": {"type": "array"}}}
+    assert set(open_schema(schema)["properties"]) == {"enum", "const", "required"}
+
+
 def test_the_model_gets_the_original_schema_and_description_back():
     route = LlmRoute(base_url="u", api_key="k", model="m", tool_prefix="mcp_sci_", tool_names=frozenset({"task"}),
                      tool_specs={"task": {"description": "Run a subagent.", "parameters": TASK}})
