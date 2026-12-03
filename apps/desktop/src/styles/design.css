@@ -5945,4 +5945,4 @@ body.is-resizing {
 .search-hit-text { min-width: 0; }
 .search-hit-label, .search-hit-detail, .search-hit-snippet { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.panel-head-actions .panel-icon-button { border-radius: 8px; }
+.panel-icon-button { border-radius: var(--radius-s); }

@@ -613,7 +613,7 @@ button.tree-filecount:hover { color: var(--primary-strong); }
 .bulk-button {
   padding: 4px 11px;
   border: 1px solid var(--primary-border-soft);
-  border-radius: 12px;
+  border-radius: var(--radius-m);
   background: var(--surface);
   color: var(--primary-strong);
   font-size: 12px;
@@ -1030,7 +1030,7 @@ button.tree-filecount:hover { color: var(--primary-strong); }
 .sheet-tab {
   flex: 0 0 auto;
   padding: 3px 10px;
-  border-radius: 12px;
+  border-radius: var(--radius-m);
   color: var(--text-secondary);
   font-size: 12px;
   white-space: nowrap;
@@ -1164,7 +1164,7 @@ button.tree-filecount:hover { color: var(--primary-strong); }
   width: 30px;
   height: 30px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-s);
   background: rgba(255, 255, 255, .92);
   color: var(--text-secondary);
   font-size: 13px;
