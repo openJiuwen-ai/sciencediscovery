@@ -337,6 +337,25 @@ function placeCheckpoints(messages: readonly ChatMessage[]): PlacedMessage[] {
 }
 
 /**
+ * Where each Session's transcript was left: the offset the reader put it at and
+ * whether they were following the bottom. The desktop draws one
+ * <Conversation> for every Session, without a key (`App.tsx`), so A's offset
+ * and follow flag would otherwise follow the reader into B. It is written as
+ * the reader scrolls and at every pin rather than read off the node on the way
+ * out of a Session: `openSession` clears the detail before it sets the next
+ * one, and by then the emptied transcript has clamped the node's scrollTop to
+ * 0.
+ *
+ * It lives at module scope because the instance does not outlive the view: `App`
+ * draws its welcome page instead of the transcript whenever the Session has
+ * nothing to read (`landing`, `App.tsx:927`), which is what 新建会话 and an
+ * empty Session both are, and a record that died with that instance would put
+ * A back at its bottom after the reader started a new conversation. One entry
+ * per Session visited in this process; nothing is persisted across restarts.
+ */
+const scrollMemory = new Map<string, { offset: number; stick: boolean }>();
+
+/**
  * The transcript.
  *
  * Two sources have to be merged, and the merge is the whole trick here:
@@ -456,22 +475,14 @@ export function Conversation({
    *  switch re-baselines it rather than measuring the next one against a
    *  transcript that is no longer there. */
   const pinned = useRef({ height: 0 });
-  /** Where each Session's transcript was left: the offset the reader put it at
-   *  and whether they were following the bottom. The desktop draws one
-   *  <Conversation> for every Session, without a key (`App.tsx`), so the refs
-   *  around this one are shared — and A's offset and follow flag would follow
-   *  the reader into B. It is written as the reader scrolls and at every pin
-   *  rather than read off the node on the way out of a Session: `openSession`
-   *  clears the detail before it sets the next one, and by then the emptied
-   *  transcript has clamped the node's scrollTop to 0. */
-  const memory = useRef(new Map<string, { offset: number; stick: boolean }>());
   /** The Session `stick` and `pinned` describe. It is written by the switch
    *  effect below and never during render, so a scroll event can tell a restore
    *  that has not happened yet from a position the reader chose. A report that
    *  arrives in that window carries the outgoing transcript's clamped offset,
    *  written under the Session that is about to be restored: taking it would
    *  erase the record the restore is about to read. Once this names the Session,
-   *  the restore — if that Session had one — has already run. */
+   *  the restore — if that Session had one — has already run. It starts
+   *  undefined, so a mount restores as a switch does. */
   const shown = useRef<string | undefined>(undefined);
   /** The one pin effect that belongs to a switch, not to new content: the
    *  switch effect has already put the transcript back where the reader left
@@ -562,17 +573,19 @@ export function Conversation({
    *  card is drawn as stored rather than guessed at. */
   const liveSince = liveRun ? visibleRun.startedAt : undefined;
 
-  // A switch replaces the transcript under this same <Conversation>. Put it
-  // back where the reader left that Session — or, for a Session opened for the
-  // first time in this process, let the pin below land it at the bottom — and
-  // forget the previous Session's pinned height. Declared before the pin so a
-  // switch and the pin it suppresses happen in the same commit.
+  // A switch replaces the transcript under this same <Conversation>, and a
+  // mount is the same question: the record outlives the instance, so coming
+  // back from the welcome page restores where the reader was. Put it back where
+  // they left that Session — or, for a Session opened for the first time in
+  // this process, let the pin below land it at the bottom — and forget the
+  // previous Session's pinned height. Declared before the pin so a switch and
+  // the pin it suppresses happen in the same commit.
   useEffect(() => {
     if (sessionId === shown.current) return;
     shown.current = sessionId;
     pinned.current = { height: 0 };
     restoring.current = false;
-    const record = sessionId === undefined ? undefined : memory.current.get(sessionId);
+    const record = sessionId === undefined ? undefined : scrollMemory.get(sessionId);
     stick.current = record?.stick ?? true;
     const node = scroller.current;
     if (record === undefined || node === null) return;
@@ -599,7 +612,7 @@ export function Conversation({
     if (!stick.current) return;
     node.scrollTop = node.scrollHeight;
     pinned.current = { height: node.scrollHeight };
-    if (sessionId !== undefined) memory.current.set(sessionId, { offset: node.scrollTop, stick: true });
+    if (sessionId !== undefined) scrollMemory.set(sessionId, { offset: node.scrollTop, stick: true });
   }, [liveRun, messages, pending, replays, run, sessionId]);
 
   // Content that arrives after the pin makes the transcript taller below the
@@ -618,7 +631,7 @@ export function Conversation({
       node.scrollTop = node.scrollHeight;
       pinned.current = { height: node.scrollHeight };
       const id = shown.current;
-      if (id !== undefined) memory.current.set(id, { offset: node.scrollTop, stick: true });
+      if (id !== undefined) scrollMemory.set(id, { offset: node.scrollTop, stick: true });
     });
     observer.observe(inner);
     return () => observer.disconnect();
@@ -639,7 +652,7 @@ export function Conversation({
     // text appended since the last pin is discounted.
     const grown = Math.max(0, node.scrollHeight - pinned.current.height);
     stick.current = node.scrollHeight - node.scrollTop - node.clientHeight <= 80 + grown;
-    memory.current.set(sessionId, { offset: node.scrollTop, stick: stick.current });
+    scrollMemory.set(sessionId, { offset: node.scrollTop, stick: stick.current });
   };
 
   return (
