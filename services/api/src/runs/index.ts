@@ -531,9 +531,28 @@ export function firstUserAuthoredMessage(previousMessages: ChatMessage[], curren
     message.role === "user" && (message.kind === undefined || message.kind === "message"));
 }
 
-function writeSse(response: ServerResponse, event: RunStreamEvent, sequence?: number): void {
+/**
+ * Write one SSE frame.
+ *
+ * `recordedAt` is the moment the record was stored (or published, for a
+ * transient live record). Its age is written as a separate `age:` field so a
+ * client that reopens a quiet run can tell how old the last progress really
+ * is, instead of treating the replay itself as fresh progress (#1630). The
+ * age is computed here, with one clock, so a skewed client clock cannot turn a
+ * recent event into an overdue one.
+ */
+function writeSse(
+  response: ServerResponse,
+  event: RunStreamEvent,
+  sequence?: number,
+  recordedAt?: string,
+): void {
   if (!response.destroyed && !response.writableEnded) {
     if (sequence !== undefined) response.write(`id: ${sequence}\n`);
+    if (recordedAt !== undefined) {
+      const recorded = Date.parse(recordedAt);
+      if (Number.isFinite(recorded)) response.write(`age: ${Math.max(0, Date.now() - recorded)}\n`);
+    }
     response.write(`data: ${JSON.stringify(event)}\n\n`);
   }
 }
@@ -1175,6 +1194,10 @@ async function executeAgentRun(
   });
 
   await emit({
+    // The client shows the real idle budget rather than a fabricated estimate
+    // (#1630). `0` is the server's own "disabled" value; an older replay has
+    // no field and the transcript then says only that no progress is arriving.
+    idleTimeoutMs: timeoutSettings.gatewayIdleTimeoutMs,
     model: { id: selectedModel.id, model: selectedModel.model, name: selectedModel.name },
     runId,
     settings: settingsSnapshot,
@@ -4263,13 +4286,13 @@ export async function streamStoredRunEvents(
     if (record.sequence <= 0) {
       // Live payloads have no durable cursor. A scheduler interruption is
       // replayed from memory until storage can persist its terminal status.
-      writeSse(response, record.event);
+      writeSse(response, record.event, undefined, record.createdAt);
       if (isTerminalRunEvent(record.event)) sawTerminal = true;
       return;
     }
     if (record.sequence <= lastSequence) return;
     lastSequence = record.sequence;
-    writeSse(response, record.event, record.sequence);
+    writeSse(response, record.event, record.sequence, record.createdAt);
     if (isTerminalRunEvent(record.event)) sawTerminal = true;
   };
   const subscriber: RunEventSubscriber = (record) => {
