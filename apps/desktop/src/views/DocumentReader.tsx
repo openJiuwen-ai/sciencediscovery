@@ -84,6 +84,11 @@ export function useDocumentReader({ enabled, returnFocus, surface }: DocumentRea
   enabledRef.current = enabled;
 
   const enter = useCallback((element?: HTMLElement | null) => {
+    // The controls are not rendered while the surface stands back, but the
+    // call is guarded too: an entry that arrived after the structure view took
+    // the window would add a layer nobody can see, and its Escape token would
+    // then be above the structure's (review 6164699354).
+    if (!enabledRef.current) return;
     trigger.current = element ?? null;
     setOpen(true);
   }, []);

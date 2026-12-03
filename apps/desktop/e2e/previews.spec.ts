@@ -611,6 +611,7 @@ test.describe("全屏阅读", () => {
    * CostSideEffects: none
    */
   test("the size reaches a plain-text page, and a code or JSON page offers none", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
     const panel = await openFile(page, {
       fileContents: {
         "notes.txt": { body: longReport(), contentType: "text/plain" },
@@ -630,6 +631,23 @@ test.describe("全屏阅读", () => {
     await panel.getByRole("button", { name: "全屏阅读" }).click();
     await panel.getByRole("button", { name: "字号 17 像素" }).click();
     await expect(prose).toHaveCSS("font-size", "17px");
+
+    // The page is a measured column centred in the window: the slack is shared
+    // between the two sides, not left on the right of a left-pinned block
+    // (review 6164699354).
+    const gaps = await page.evaluate(() => {
+      const body = document.querySelector(".workspace-panel .doc-body")!;
+      const page = body.querySelector(".tab-content-source.is-prose")!;
+      const style = getComputedStyle(body);
+      const frame = body.getBoundingClientRect();
+      const text = page.getBoundingClientRect();
+      return {
+        left: Math.round(text.left - (frame.left + Number.parseFloat(style.paddingLeft))),
+        right: Math.round(frame.right - Number.parseFloat(style.paddingRight) - text.right),
+      };
+    });
+    expect(Math.abs(gaps.left - gaps.right)).toBeLessThan(2);
+    expect(gaps.left).toBeGreaterThan(40);
     await page.keyboard.press("Escape");
 
     // A source file and a JSON document are set in their own columns, so the
@@ -677,11 +695,16 @@ test.describe("全屏阅读", () => {
     // layer nobody can see.
     await viewer.click({ position: { x: 4, y: 4 } });
     await expect(full).toBeVisible();
+    // The entry control is not rendered behind the full screen: a control left
+    // in the tab order would open a layer nobody can see, and its Escape token
+    // would then sit above the structure's.
+    await expect(panel.getByRole("button", { name: "全屏阅读" })).toHaveCount(0);
     await page.keyboard.press("Control+Shift+F");
     await expect(body).not.toHaveClass(/is-reader/u);
     await page.keyboard.press("Escape");
     // That Escape left the structure view, not a layer added behind it.
     await expect(full).toHaveCount(0);
+    await expect(panel.getByRole("button", { name: "全屏阅读" })).toBeVisible();
 
     await panel.getByRole("button", { name: "全屏阅读" }).click();
     await expect(body).toHaveClass(/is-reader/u);

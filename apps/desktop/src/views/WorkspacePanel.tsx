@@ -757,7 +757,10 @@ export function WorkspacePanel({
                   versions={activeVersions}
                 />
               ) : null}
-              {active !== undefined ? (
+              {/* Not rendered while the structure view owns the window: a
+                  control behind a full screen is still in the tab order, and
+                  activating it would open a layer nobody can see. */}
+              {active !== undefined && !expanded ? (
                 <button
                   aria-label={TEXT.workspace.readerEnter}
                   aria-pressed={reader.open}

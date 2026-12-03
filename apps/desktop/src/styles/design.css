@@ -3578,6 +3578,13 @@ body.is-resizing {
   max-width: 70ch;
   max-height: none;
   overflow: visible;
+  /* A measured column is centred, not pinned to the column's left edge. The
+     parent is a flex column (`.artifact-canvas`), so a capped block would
+     otherwise stay at the cross-start with all the slack on the right
+     (review 6164699354). Markdown blocks get the same treatment from their
+     auto margins. */
+  margin-right: auto;
+  margin-left: auto;
   padding: 2px 0;
   border: 0;
   border-radius: 0;

@@ -500,7 +500,7 @@ export function ArtifactDialog({
                 </select>
               </label>
             )}
-            {mode === "preview" ? (
+            {mode === "preview" && !expanded ? (
               <button
                 aria-label={TEXT.workspace.readerEnter}
                 aria-pressed={reader.open}
