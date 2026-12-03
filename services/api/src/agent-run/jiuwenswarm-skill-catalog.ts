@@ -26,7 +26,7 @@ const WORKFLOW_SUMMARIES = new Map<string, string>([
   ["code-engineer", "Write and run reproducible Python/R analyses. Use for data processing, statistics or visualization."],
   ["report-writer", "Synthesize supplied domain summaries into a report. Use after research or analysis; do not research, analyze, evaluate results or resolve contradictions."],
   ["result-evaluator", "Audit supplied analysis results and recommend accept/revise. Use for quality evaluation; do not alter results."],
-  ["science-research-team", "Coordinate literature/evidence and analysis teams. Use only for requested multi-domain research; not general questions."],
+  ["science-research-team", "Coordinate literature/evidence and analysis teams. Use only for an explicitly requested research team, systematic workflow or independently evaluated analysis loop; not Q&A, scans or single tasks."],
   ["idea-tree-team", "Prepare autonomous Idea Tree research and explain results. Use only for /idea-tree, /idea-tree-team or explicit requests."],
   ["evolve-design", "Search iteratively for better designs. Use for /evolve-design or requested measurable optimization; not one-off fixes."],
   ["skill-creator", "Draft or revise reusable skills. Use only when the user explicitly requests skill creation or revision."],

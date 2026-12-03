@@ -23,8 +23,8 @@ import type { Specialist } from "@sciencediscovery/schema";
  * rejects edits to instructions/description/name/connectorIds/enabledSkillIds
  * on built-in specialists. The only user-facing mutation is toggling the
  * specialist's own `enabled` field (via the normal PUT /api/specialists/:id
- * path). Built-ins are seeded without an `enabled` key so they default to
- * enabled; a persisted `enabled: false` is honored on reload. Disabled
+ * path). Research roles default to enabled; legacy Idea Tree roles default to disabled.
+ * Explicit persisted toggles override these defaults on reload. Disabled
  * built-ins are filtered out of the task tool's specialistId enum, so the
  * leader will not dispatch a disabled role.
  *
@@ -88,6 +88,8 @@ export const BUILTIN_SPECIALISTS: readonly Specialist[] = Object.freeze([
     createdAt: "1970-01-01T00:00:00.000Z",
     description:
       "Creative material design agent: generates innovative water treatment material designs with structural descriptions, property predictions, and feasibility analysis.",
+    // Retained for explicit standalone use; Idea Tree now runs in the Python engine.
+    enabled: false,
     enabledSkillIds: ["creative-material-design"],
     id: "builtin-creative-material-design",
     instructions:
@@ -106,6 +108,8 @@ export const BUILTIN_SPECIALISTS: readonly Specialist[] = Object.freeze([
     createdAt: "1970-01-01T00:00:00.000Z",
     description:
       "Assessment screening agent: independently evaluates material design candidates against configurable multi-dimensional scoring rubrics. Each dispatch loads a specific expert perspective (A, B, or C) and produces independent scores without sharing results with other assessors.",
+    // Retained for explicit standalone use; Idea Tree now runs in the Python engine.
+    enabled: false,
     enabledSkillIds: ["assessment-screening"],
     id: "builtin-assessment-screener",
     instructions:
@@ -125,6 +129,8 @@ export const BUILTIN_SPECIALISTS: readonly Specialist[] = Object.freeze([
     createdAt: "1970-01-01T00:00:00.000Z",
     description:
       "Insight aggregator agent: synthesizes insights from multiple independent assessment results into a concise, actionable summary for tree propagation. Cross-validates expert scores, identifies patterns and discrepancies, and produces semantic insight without calculating or overriding scores.",
+    // Retained for explicit standalone use; Idea Tree now runs in the Python engine.
+    enabled: false,
     enabledSkillIds: ["insight-aggregator"],
     id: "builtin-insight-aggregator",
     instructions:

@@ -2849,3 +2849,25 @@ test("unclassified skill catalogs preserve complete descriptions and load fallba
     assert.match(loaded.text, /Follow the steps\./);
   } finally { await adapter.close(); }
 });
+
+test("legacy Idea Tree skill defaults do not override explicit SDK enablement", async () => {
+  const adapter = await fakeAdapter(async ({ body, method, url }, response) => {
+    if (method === "GET" && url === "/agent/skills") {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ skills: [{ name: "assessment-screening", skillId: "assessment-screening", enabled: true, source: "sciencediscovery" }] }));
+    } else if (body.skills) {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ skills: Object.fromEntries(body.skills.map((s: { id: string }) => [s.id, { name: s.id }])) }));
+    } else {
+      response.writeHead(200); response.end(line({ done: { finalText: "ok" } }));
+    }
+  });
+  try {
+    await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url })(skillOptions({
+      skills: [skill("assessment-screening"), skill("creative-material-design"), skill("insight-aggregator")],
+    })).execute("assess this candidate");
+    const run = adapter.requests.find(r => r.body.tools)?.body;
+    assert.match(run.systemPrompt, /assessment-screening/);
+    assert.doesNotMatch(run.systemPrompt, /creative-material-design|insight-aggregator/);
+  } finally { await adapter.close(); }
+});

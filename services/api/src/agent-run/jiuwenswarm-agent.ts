@@ -32,7 +32,7 @@ import { RunDeadlines } from "./run-deadlines.js";
 import { jiuwenSwarmWebResult } from "./jiuwenswarm-web-settings.js";
 
 import { resolveModelClientPolicy, type ModelUsage, type streamModelTurn } from "@sciencediscovery/model";
-import { BUNDLED_SKILL_IDS, subagentCapableParentRunTimeoutMs } from "@sciencediscovery/specialist";
+import { BUNDLED_SKILL_IDS, DEFAULT_DISABLED_BUNDLED_SKILL_IDS, subagentCapableParentRunTimeoutMs } from "@sciencediscovery/specialist";
 
 import {
   composeSystemPrompt,
@@ -533,11 +533,12 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
     this.enabledSkillIds = new Set(skills.filter((skill) => {
       const existing = installedById.get(skill.id);
       if (existing) return existing.enabled;
-      // Bundled skills default to enabled until JiuwenSwarm has a saved switch.
+      // Bundled research skills default on; legacy Idea Tree roles require an explicit SDK switch.
       // Managed Desktop packages still require explicit enable; Library references
       // and non-Desktop runs retain first-use import.
-      return BUNDLED_SKILL_IDS.some((id) => id === skill.id)
-        || this.config.skillSelection !== "desktop" || skill.importOnRun === true;
+      return !DEFAULT_DISABLED_BUNDLED_SKILL_IDS.includes(skill.id)
+        && (BUNDLED_SKILL_IDS.some((id) => id === skill.id)
+          || this.config.skillSelection !== "desktop" || skill.importOnRun === true);
     }).map((skill) => skill.id));
     return { ...this.options, skills: skills.filter((skill) => this.enabledSkillIds.has(skill.id)) };
   }

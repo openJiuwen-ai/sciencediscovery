@@ -1,6 +1,6 @@
 ---
 name: science-research-team
-description: Use this skill to orchestrate a multi-domain research team for literature/evidence research and data analysis. Dispatches the right domain(s) based on the user's request, runs each domain to completion with its own loop, then synthesizes into reports. Load when the user needs rigorous research with knowledge or data analysis.
+description: Coordinate a verified research workflow with specialist retrieval, evidence extraction, analysis and evaluation, then report synthesis. Use only when the user explicitly requests a research team, systematic research workflow, or iterative analysis with independent evaluation. Not for ordinary scientific Q&A, a literature scan, an evidence brief, a single analysis, or report formatting.
 ---
 
 # Science Research Team Skill
@@ -11,16 +11,22 @@ A research-and-analysis orchestrator: takes a research question, runs the right 
 
 ## When to Use This Skill
 
-**Use this skill when:**
+**Use this skill when the user explicitly requests:**
 
-- The user asks a research question that benefits from rigorous literature / evidence work — knowledge domain activated.
-- The user asks for data analysis, statistical testing, modeling, or visualization — data domain activated.
-- The user wants both knowledge and data combined, with the knowledge findings informing the analysis — both domains activated, knowledge runs first.
+- A research team or a systematic workflow with specialist work and verification.
+- Iterative analysis with independent evaluation and revision before final reporting.
+- A coordinated literature/evidence and data-analysis workflow.
+
+Select only the requested domains. A knowledge-only or data-only workflow is valid when explicitly requested.
 
 **Do NOT use this skill for:**
 
-- Pure single-turn Q&A, planning, or reasoning that doesn't need execution or evidence gathering.
-- Tasks where the user just wants raw code run with no verification
+- Ordinary scientific Q&A, gene/protein summaries, literature scans, or short cited evidence briefs. Use `life-science-evidence-brief` when its source scope fits.
+- A single retrieval, extraction, analysis, evaluation, or report-formatting task. Use the matching individual skill.
+- A request described as "rigorous", "research", or "report" without a request for this coordinated workflow.
+- Planning or reasoning that does not need execution or evidence gathering.
+
+Do not upgrade a lightweight request into a team workflow merely because team tools are available.
 
 ## Core Principle
 
