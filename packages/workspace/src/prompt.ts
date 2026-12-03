@@ -38,7 +38,7 @@ import type { ToolFilterPolicy, WorkspaceToolOptions } from "./workspace.js";
 // results) survive replay; the prompt layer only forwards them to the runtime.
 type AgentHistoryMessage = Record<string, unknown> & { role?: string };
 
-export const WORKSPACE_SYSTEM_PROMPT_VERSION = "m8.9.0";
+export const WORKSPACE_SYSTEM_PROMPT_VERSION = "m8.9.1";
 // Bump when the workspace prompt contract changes, including subagent orchestration or skill disclosure rules.
 /** Platform rules shared by the default agent and selected Specialists. */
 const WORKSPACE_RULES = [
@@ -228,6 +228,7 @@ export interface WorkspacePromptGovernance {
   /** Additional locations selected for this Session. */
   remoteRunners?: string[];
   specialist?: { description: string; instructions: string; name: string };
+  /** Compatibility input; the routing catalog is rendered only in task.specialistId. */
   builtinSpecialists?: Array<{ description: string; name: string }>;
   subagent?: { instructions: string; name: string };
   subagentOrchestration?: boolean | {
@@ -280,9 +281,6 @@ function buildWorkspacePromptValues(
     governance?.specialist
       ? `\nApplied user specialist ${governance.specialist.name}:\nDescription: ${governance.specialist.description}\nInstructions:\n${governance.specialist.instructions}`
       : "",
-    capabilityVisible(governance, ["task", "subagent_spawn"]) && governance?.builtinSpecialists?.length
-      ? `\nBuilt-in research specialists available for delegation via the task tool:\n${governance.builtinSpecialists.map((specialist) => `- ${specialist.name}: ${specialist.description}`).join("\n")}`
-      : "",
     governance?.subagent
       ? `\nApplied subagent preset ${governance.subagent.name}:\n${governance.subagent.instructions}`
       : "",
@@ -319,7 +317,6 @@ export function buildWorkspacePromptParts(
     { id: "environment.capabilities", kind: "capabilities", protected: false },
     { id: "remote-environment.capabilities", kind: "capabilities", protected: false },
     { id: "specialist.identity", kind: "identity", protected: true },
-    { id: "specialists.capabilities", kind: "capabilities", protected: false },
     { id: "subagent.identity", kind: "identity", protected: true },
     { id: "subagent.governance", kind: "governance", protected: true },
     { id: "remote-runner.capabilities", kind: "capabilities", protected: false },

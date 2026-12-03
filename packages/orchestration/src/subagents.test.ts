@@ -89,3 +89,12 @@ test("subagent config accepts any requested type as a general-purpose delegation
     /timeoutSeconds/,
   );
 });
+
+test("subagent tool restrictions distinguish omission, null and an empty allowlist", () => {
+  const input = { description: "Inspect", prompt: "Inspect inputs." };
+  assert.equal(resolveSubagentConfig(input).tools, GENERAL_PURPOSE_SUBAGENT.tools);
+  assert.equal(resolveSubagentConfig({ ...input, tools: null }).tools, null);
+  assert.deepEqual(resolveSubagentConfig({ ...input, tools: [] }).tools, []);
+  assert.deepEqual(resolveSubagentConfig({ ...input, tools: ["read_file"] }).tools, ["read_file"]);
+  assert.deepEqual(resolveSubagentConfig({ ...input, tools: null }).disallowedTools, ["task", "propose_remote_job"]);
+});

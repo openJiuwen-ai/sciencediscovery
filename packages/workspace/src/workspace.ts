@@ -2409,11 +2409,11 @@ export function createSubagentTools(options: Pick<WorkspaceToolOptions, "runSuba
       ? Type.Union(
         specialistLiterals as [typeof specialistLiterals[number], ...typeof specialistLiterals],
         {
-          description: `Optional user specialist to apply to this subagent. Choose the id whose description best matches the requested delegated work. Available specialists: ${specialistSummary}`,
+          description: `Explicit specialist configuration (instructions, skills, connectors and runtime); omit to inherit the session specialist. Available specialists: ${specialistSummary}`,
         },
       )
       : Type.String({
-        description: "Optional user specialist id to apply to this subagent.",
+        description: "Explicit specialist id; omit to inherit the session specialist.",
         minLength: 1,
       });
     const briefParameters = Type.Object({
@@ -2422,45 +2422,48 @@ export function createSubagentTools(options: Pick<WorkspaceToolOptions, "runSuba
       goal: Type.String({ maxLength: 2_000, minLength: 1 }),
       outputJsonSchema: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
       outputRequirements: Type.Array(Type.String({ maxLength: 1_000, minLength: 1 }), { maxItems: 20, minItems: 1 }),
-      version: Type.Optional(Type.Integer({ maximum: 1000, minimum: 1 })),
+    }, {
+      description: "Optional structured acceptance contract; takes precedence over conflicting prompt details. List required files as bare relative paths with directories (e.g. output/report.md); these are checked for non-empty content. outputJsonSchema validates the final JSON object.",
     });
     const taskParameters = Type.Object({
       brief: Type.Optional(briefParameters),
-      description: Type.String({ maxLength: 80, minLength: 1 }),
+      description: Type.String({ description: "Short UI label, not task instructions.", maxLength: 80, minLength: 1 }),
       inputPaths: Type.Optional(Type.Array(Type.String({
-        description: "Parent workspace file to deliver to the subagent. Include every file the prompt asks the subagent to read; relative paths and /workspace/... paths are accepted.",
+        description: "Parent workspace file to copy into the independent child workspace; include every input file named in prompt or brief. Relative and /workspace/... paths accepted.",
         maxLength: 2_000,
         minLength: 1,
       }), { maxItems: 50 })),
       max_turns: Type.Optional(Type.Integer({
         default: DEFAULT_SUBAGENT_MAX_TURNS,
-        description: "Optional model-turn budget for this subagent. Set a smaller value for focused work or increase it for unusually deep delegated work.",
+        description: "Model-turn budget; independent of the wall-clock timeout.",
         maximum: MAX_SUBAGENT_MAX_TURNS,
         minimum: 1,
       })),
       prompt: Type.String({
-        description: "Required self-contained instructions; description is only a short label and never substitutes for prompt. For long deliverables, request an Artifact plus a concise handoff with its ID/version and coverage, not a full copy of the file in the final reply.",
+        description: "Required self-contained task instructions; description never substitutes for prompt. Put execution details here; brief, if supplied, defines acceptance criteria.",
         maxLength: 20_000, minLength: 1,
       }),
       specialistId: Type.Optional(specialistIdSchema),
-      subagent_type: Type.Optional(Type.String({ maxLength: 80, minLength: 1 })),
+      subagent_type: Type.Optional(Type.String({
+        description: "Legacy preset/skill label, not a specialist id. general and general-purpose select the general preset; other labels also use it and may match an available skill, subject to scope. An unknown label creates no role.",
+        maxLength: 80, minLength: 1,
+      })),
       timeout_seconds: Type.Optional(Type.Integer({
         default: DEFAULT_SUBAGENT_TIMEOUT_SECONDS,
-        description: "Optional hard wall-clock runtime budget in seconds for this subagent, including model and tool waits.",
+        description: "Hard wall-clock limit in seconds, including model and tool waits.",
         maximum: MAX_SUBAGENT_TIMEOUT_SECONDS,
         minimum: 1,
       })),
       tools: Type.Optional(Type.Union([
         Type.Null(),
         Type.Array(Type.String({ minLength: 1 }), { maxItems: 32 }),
-      ])),
+      ], { description: "Tool allowlist: omitted uses the preset; null adds no caller restriction; [] allows no tools. Session permissions, specialist scope and nesting restrictions still apply." })),
     });
     const task: AgentTool<typeof taskParameters> = {
       description: [
-        "Run one focused task in a subagent. Always include both description (a short label) and prompt (the required self-contained instructions); description never substitutes for prompt. The subagent has an independent workspace: set inputPaths to every parent workspace file it must read, including files named in prompt. Call this tool multiple times in the same turn when independent tasks should run concurrently. For unusually deep tasks, pass max_turns and timeout_seconds explicitly. Prefer passing brief for Brief v1: goal, constraints, outputRequirements, collaborationRules, optional outputJsonSchema, and version. List each required file in outputRequirements as a bare relative path that includes its directory, for example output/cl3/predictions.npy; the Reviewer treats those paths as the task's deliverables and checks that each one exists and is not empty, while prose requirements are not treated as files. When outputJsonSchema is present, instruct the subagent to finish with JSON matching that schema.",
-        "Subagents have isolated workspaces: their file paths are NOT local files in your workspace. Ask them to declare deliverables with declare_artifact and return a concise handoff with the artifact ID/version, key findings and gaps. Do not also request the complete report or source package in the subagent's final reply unless the end user explicitly needs it inline; read the returned artifact with read_artifact using artifact_id and version, or use workspace_transfer when you need a local copy. An undeclared file mentioned in prose is not an artifact reference.",
-        specialistSummary ? `Choose specialistId by semantic match against specialist descriptions. Set specialistId so the specialist's instructions, skills, and connectors are applied. Available specialists: ${specialistSummary}` : "",
-      ].filter(Boolean).join(" "),
+        "Run one focused subagent task and wait for its terminal result. Supply description and prompt. Independent calls may run concurrently; nested delegation is disabled by default.",
+        "The child workspace is isolated: deliver parent inputs via inputPaths. For long deliverables, request declare_artifact plus a concise handoff with artifact ID/version, findings and gaps. Read returned artifacts with read_artifact or copy them with workspace_transfer; child paths are not parent-local files, and an undeclared path is not an artifact reference. Request full inline output only when the user needs it.",
+      ].join(" "),
       execute: async (toolCallId, params, signal) => {
         // A call without its instructions never starts a subagent. It is
         // answered here, before the delegation, so the model is told what to

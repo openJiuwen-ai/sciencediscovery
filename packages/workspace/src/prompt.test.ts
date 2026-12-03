@@ -229,7 +229,7 @@ test("system prompt supports custom lead subagent orchestration limits", () => {
   assert.match(prompt, /Do not ask it to repeat the complete Markdown or source package in its final reply/);
 });
 
-test("system prompt lists enabled built-in specialists by name and description", () => {
+test("system prompt leaves the specialist routing catalog in the task schema", () => {
   const prompt = buildWorkspaceSystemPrompt([], false, {
     builtinSpecialists: [
       { description: "Searches academic sources across arXiv, PubMed, and CrossRef.", name: "literature-searcher" },
@@ -237,11 +237,7 @@ test("system prompt lists enabled built-in specialists by name and description",
     ],
   });
 
-  assert.match(prompt, /Built-in research specialists available for delegation via the task tool/);
-  assert.match(prompt, /- literature-searcher: Searches academic sources across arXiv, PubMed, and CrossRef\./);
-  assert.match(prompt, /- evidence-extractor: Extracts structured evidence from source texts\./);
-  // The built-in roster is a name/description listing only; instructions are not inlined here.
-  assert.doesNotMatch(prompt, /You are literature-searcher/);
+  assert.doesNotMatch(prompt, /Built-in research specialists|literature-searcher|evidence-extractor/);
 });
 
 test("system prompt omits the built-in specialists section when none are enabled", () => {
