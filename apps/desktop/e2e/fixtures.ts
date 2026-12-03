@@ -700,10 +700,10 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
         const entries = state.marketplace.entries as JsonRecord[];
         const listing = entries.find((candidate) => candidate.assetId === assetId);
         const detail = state.marketplaceEntries[assetId];
-        if (listing === undefined && detail === undefined) {
+        const base = detail ?? listing;
+        if (base === undefined) {
           return json(route, 404, { code: "SKILL_MARKETPLACE_NOT_FOUND", error: "not listed" });
         }
-        const base = detail ?? listing!;
         return json(route, 200, {
           ...base,
           instructions: base.instructions ?? `# ${String(base.name)}\n\n${String(base.description ?? "")}`,
