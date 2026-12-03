@@ -276,7 +276,7 @@
   min-height: 32px;
   padding: 0 12px;
   border: 1px solid var(--wizard-line);
-  border-radius: 6px;
+  border-radius: var(--radius-m);
   background: #fff;
   color: var(--wizard-ink);
   font: inherit;
@@ -284,7 +284,6 @@
   line-height: 30px;
   outline: 0;
 }
-.wizard-page .field-select { border-radius: 12px; }
 .wizard-page .field-select {
   appearance: none;
   padding-right: 34px;
@@ -487,14 +486,13 @@
   width: 100%;
   padding: 8px 11px;
   border: 1px solid var(--border-strong);
-  border-radius: var(--radius-s);
+  border-radius: var(--radius-m);
   background: var(--surface);
   color: var(--text);
   font: inherit;
   font-size: 13px;
   outline: 0;
 }
-.field-select { border-radius: 12px; }
 .field-input:focus, .field-select:focus { border-color: var(--primary); }
 .field-input::placeholder { color: var(--text-faint); }
 .field-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }

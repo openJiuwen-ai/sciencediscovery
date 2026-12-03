@@ -218,13 +218,12 @@
   min-height: 32px;
   padding: 0 12px;
   border: 1px solid var(--login-line);
-  border-radius: 6px;
+  border-radius: var(--radius-m);
   background: #fff;
   color: var(--login-ink);
   font: inherit;
   font-size: 14px;
 }
-.login-page .field-select { border-radius: 12px; }
 .login-page .field-input:focus,
 .login-page .field-select:focus { border-color: var(--login-ink); outline: 0; }
 .login-page .field-input::placeholder { color: #b3b3b3; }

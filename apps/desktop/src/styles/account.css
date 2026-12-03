@@ -378,15 +378,14 @@
 .account-page-jump input,
 .account-page-nav button,
 .account-page-jump button {
-  height: 28px;
+  height: 34px;
   border: 1px solid var(--border);
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-m);
   background: var(--surface);
   color: var(--text);
   font: inherit;
   font-size: 12px;
 }
-.account-page-size select { border-radius: 12px; }
 
 .account-page-size select { padding: 0 6px; cursor: pointer; }
 

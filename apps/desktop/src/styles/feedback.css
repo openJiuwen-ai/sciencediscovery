@@ -76,13 +76,12 @@
   min-height: 38px;
   padding: 8px 12px;
   border: 1px solid var(--border-strong);
-  border-radius: var(--radius-s);
+  border-radius: var(--radius-m);
   background: var(--surface);
   color: var(--text);
   font-size: 14px;
   font-family: inherit;
 }
-.feedback-meta-grid select { border-radius: 12px; }
 .feedback-body { resize: vertical; min-height: 150px; }
 
 .feedback-counter {

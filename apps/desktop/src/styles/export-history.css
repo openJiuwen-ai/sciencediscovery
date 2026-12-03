@@ -112,12 +112,11 @@
 .export-history-filters select {
   background: var(--surface-1, transparent);
   border: 1px solid var(--border, rgba(127, 127, 127, 0.28));
-  border-radius: var(--radius, 10px);
+  border-radius: var(--radius-m);
   color: inherit;
   font-size: 13px;
   padding: 6px 10px;
 }
-.export-history-filters select { border-radius: 12px; }
 
 .export-history-notice {
   color: var(--warning-ink, #b45309);
