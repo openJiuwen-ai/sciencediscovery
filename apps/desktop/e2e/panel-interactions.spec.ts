@@ -781,7 +781,10 @@ test.describe("三栏的窄端", () => {
   for (const locale of ["zh", "en"] as const) {
     const toggle = toggleName[locale];
 
-    test(`${locale}: 1186 closes the panel and keeps its control`, async ({ page }) => {
+    test(`${locale}: narrowing into the band keeps the panel and folds the column`, async ({ page }) => {
+      // The fold is derived from what is open, not from how it was opened, so a
+      // panel that is already up keeps the column when the window narrows into
+      // the band and the task column folds instead (F11 on #1634).
       await page.addInitScript(
         ([key, value]) => localStorage.setItem(key, value),
         [LOCALE_KEY, locale === "en" ? "en" : "zh-CN"] as const,
@@ -794,11 +797,12 @@ test.describe("三栏的窄端", () => {
       await expect(page.locator(".workspace-panel")).toBeVisible();
 
       await page.setViewportSize({ width: 1186, height: 800 });
-      await expect(page.locator(".workspace-panel")).toBeHidden();
-      await expect(page.getByRole("button", { name: toggle })).toBeVisible();
-      await expect(page.locator(".app-shell")).not.toHaveClass(/panel-open/u);
-
-      // The footer is what has to fit, in this locale.
+      await expect(page.locator(".workspace-panel")).toBeVisible();
+      await expect(page.locator(".sidebar")).toBeHidden();
+      await expect(page.locator(".app-shell")).toHaveClass(/panel-open/u);
+      // The bar's toggle is gone because the panel is the one on screen.
+      await expect(page.getByRole("button", { name: toggle })).toHaveCount(0);
+      // The space came from the task column, not from the transcript.
       const footer = page.locator(".composer-footer").first();
       expect(await footer.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(0);
     });
