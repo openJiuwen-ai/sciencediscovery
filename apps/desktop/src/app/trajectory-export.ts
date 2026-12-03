@@ -96,23 +96,25 @@ export async function saveTrajectoryExport(options: TrajectoryExportOptions): Pr
 
   const target = await (options.browserTarget ?? browserTarget)(filename);
   if (target === "canceled") return null;
-  const response = await options.fetchExport(new AbortController().signal);
-  const blob = await response.blob();
-  if (target === "unavailable") {
-    // No picker on this platform: the download manager is the destination.
-    (options.download ?? downloadBlob)(blob, filename);
-    return { filename };
-  }
   try {
+    const response = await options.fetchExport(new AbortController().signal);
+    const blob = await response.blob();
+    if (target === "unavailable") {
+      // No picker on this platform: the download manager is the destination.
+      (options.download ?? downloadBlob)(blob, filename);
+      return { filename };
+    }
     await target.write(blob);
     await target.close();
+    return { filename };
   } catch (reason) {
-    // A half-written file must not look like a save, and must not fall through
-    // to a download the user never asked for.
-    await target.abort().catch(() => undefined);
+    // A destination opened by the picker holds a file lock until it is closed
+    // or aborted. A failed fetch or read must release it too, or a retry to the
+    // same file can be refused; and a half-written file must never fall
+    // through to a download the user did not ask for.
+    if (target !== "unavailable") await target.abort().catch(() => undefined);
     throw reason;
   }
-  return { filename };
 }
 
 /** The Chromium "save as" dialog, where the platform exposes it.
