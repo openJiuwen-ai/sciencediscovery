@@ -22,7 +22,17 @@ import type { SessionStore } from "../store.js";
 import { createDirectoryConsent } from "./directory-consent.js";
 
 function fixture() {
-  const epoch = { id: "epoch", directoryMounts: [], mounts: [{ mode: "read-write", source: "workspace" }] } as PermissionEpoch;
+  const epoch: PermissionEpoch = {
+    createdAt: "2026-12-02T00:00:00.000Z",
+    directoryMounts: [],
+    environmentRevisionId: "system-python3-bwrap-v1",
+    id: "epoch",
+    mounts: [{ mode: "read-write", source: "workspace" }],
+    networkPolicy: "none",
+    reason: "test",
+    secretRefs: [],
+    sessionId: "session-test",
+  };
   let active = true, granted = true, allowed = true;
   const requests: Array<{ action: string; resource: string; summary: string; description?: unknown }> = [];
   const store = { assertSessionWritable() {}, getSessionRun: async () => ({ status: active ? "running" : "completed" }),
