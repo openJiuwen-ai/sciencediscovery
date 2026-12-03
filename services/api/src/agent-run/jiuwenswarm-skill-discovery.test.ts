@@ -13,6 +13,22 @@ test("compact skill indices bound Unicode text without mutating complete metadat
   assert.equal(skillIndexEntry({ ...skill, description: "First sentence. More details." }).description, "First sentence");
 });
 
+test("compact indices preserve loader and fallback availability without repeating defaults", () => {
+  const catalog: DiscoverableSkill[] = [
+    { id: "same", name: "same", description: "Same-name imported skill", loader: "skill_tool" },
+    { id: "fallback-id", name: "sdk-alias", description: "Aliased imported skill", loader: "skill_tool" },
+    { name: "sdk-only", description: "SDK-only skill", loader: "skill_tool" },
+    { id: "fallback", name: "fallback", description: "Failed import", loader: "read_skill" },
+  ];
+  const before = structuredClone(catalog);
+  const index = catalog.map(skillIndexEntry);
+  assert.equal(index[0]?.name, undefined);
+  assert.equal(index[0]?.loader, undefined);
+  const expanded = index.map(entry => ({ ...entry, name: entry.name ?? entry.id, loader: entry.loader ?? "skill_tool" }));
+  assert.deepEqual(expanded, catalog);
+  assert.deepEqual(catalog, before);
+});
+
 test("skill discovery returns complete scoped metadata with exact names or ids and bounded results", async () => {
   const description = "Analyze protein sequences. " + "Additional details. ".repeat(100);
   const catalog: DiscoverableSkill[] = [{ id: "protein", name: "sdk-protein", description, loader: "skill_tool" },

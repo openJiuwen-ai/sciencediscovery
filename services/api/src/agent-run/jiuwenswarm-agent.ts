@@ -24,6 +24,7 @@ import { DurableContextStore } from "@sciencediscovery/context";
 import { startModelGateway, withoutWithheldNotice, type ModelGateway } from "./jiuwenswarm-model-gateway.js";
 import { importSkillsToJiuwenSwarm, listJiuwenSwarmSkills, skillLoadedBy } from "./jiuwenswarm-skills.js";
 import { createSkillDiscoveryTool, skillIndexEntry, type DiscoverableSkill } from "./jiuwenswarm-skill-discovery.js";
+import { compactNativeTool } from "./jiuwenswarm-tool-descriptions.js";
 import { seedHistoryText } from "./history-seed.js";
 import { JiuwenSwarmTrajectory, stateProvider } from "./jiuwenswarm-trajectory.js";
 import { waitForRecording } from "./recording-wait.js";
@@ -158,7 +159,7 @@ export const JIUWENSWARM_NATIVE_WEB_TOOLS: Record<string, readonly string[]> = {
 export const JIUWENSWARM_HOST_TOOLS = ["bash", "read_file", "write_file", "edit_file", "glob", "list_files", "grep", "read_pdf"] as const;
 
 /** What the model is told instead: JiuwenSwarm's own prompt still names those tools. */
-export const HOST_TOOLS_SECTION = "Commands, scripts and file writes run in the sandbox through run_shell; read workspace files with read_file and list_files. Use workspace-relative paths in run_shell (for example, report.md): the host working directory shown by JiuwenSwarm is not accessible at the same absolute path inside the sandbox. JiuwenSwarm's bash, write_file, edit_file, glob, grep and read_pdf are not available here. skill_index may show absolute host paths for Skills, but those paths are not workspace paths: never pass them to read_file or run_shell. Load an indexed Skill with skill_tool(skill_name=<name>, relative_file_path=\"SKILL.md\"), and use skill_tool for its referenced package files. If skill_tool fails, including a filesystem lock error, immediately load that Skill with read_skill(skillId=<ScienceDiscovery skill id>) instead; use read_skill_resource for its referenced package files. Do not try to recover a failed skill_tool call by reading its host path with run_shell.";
+export const HOST_TOOLS_SECTION = "Commands, scripts and file writes run in the sandbox through run_shell; read workspace files with read_file and list_files. Use workspace-relative paths in run_shell (for example, report.md): the host working directory shown by JiuwenSwarm is not accessible at the same absolute path inside the sandbox. JiuwenSwarm's bash, write_file, edit_file, glob, grep and read_pdf are not available here. Skill host paths are not workspace paths: never pass them to read_file or run_shell. Load an allowed Skill with skill_tool(skill_name=<name>, relative_file_path=\"SKILL.md\"), and use skill_tool for its referenced package files. If skill_tool fails and its catalog entry has an id, load that Skill with read_skill(skillId=<id>) instead; use read_skill_resource for its referenced package files. Without an id, report the loading failure. Do not try to recover a failed skill_tool call by reading its host path with run_shell.";
 
 /**
  * ScienceDiscovery's tools JiuwenSwarm's permission engine asks the user about: those that needed approval before
@@ -439,7 +440,7 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
           const exposedNames = new Set(exposed.map((tool) => tool.name));
           const scopedPrompt = systemPrompt.replace(this.workspacePrompt(tools), () => this.workspacePrompt(tools, exposedNames));
           return {
-            tools: exposed.map((tool) => allJiuwenSwarmTools || jiuwenSwarmPlans ? compactNativeTool(tool) : tool),
+            tools: exposed.map((tool) => (allJiuwenSwarmTools || jiuwenSwarmPlans) && !tools.has(tool.name) ? compactNativeTool(tool) : tool),
             systemPrompt: [scopedPrompt, ...registry.promptSections()].filter(Boolean).join("\n\n"),
           };
         },
@@ -714,7 +715,7 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
       ...(jiuwenSwarmSubagents ? [SUBAGENT_DELEGATION_SECTION] : []),
     ];
     const delegationRule = jiuwenSwarmSubagents ? [] : [toolNames.has("task")
-      ? "Delegation for this run uses only the platform task tool. Swarm-native subagent tools are unavailable; ignore any generic instructions recommending them. Use task to delegate and collect results."
+      ? "Delegation for this run uses only the platform task tool. Swarm-native subagent tools are unavailable; ignore any generic instructions recommending them. If task is not visible, discover it with tool_search(query=\"select:task\"); then use task to delegate and collect results."
       : "Delegation is unavailable for this run. Ignore any generic instructions recommending Swarm-native subagent tools; complete the assigned work with the available tools."];
     const systemPromptSeed = this.options.seedModelContext && this.options.gatewayHistory?.length
       ? seedHistoryText(this.options.gatewayHistory) : "";
@@ -722,7 +723,7 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
     const sdkSkills = this.sdkSkillCatalog().map(skillIndexEntry);
     const sessionSkills = this.usesJiuwenSwarmSkills() ? [
       ...(this.options.inheritGlobalSdkSkills ? ["This session uses the default all mode and inherits globally enabled SDK skills."] : []),
-      "The following is a compact index of this run's allowed skills. Use discover_skills for full descriptions and loader metadata, then load instructions with the indicated loader. When a skill is explicitly named, load it directly without discovery: skill_tool uses name; read_skill uses id. For a failed SDK load, read_skill is a fallback when an id is present. Summaries are discovery hints, not the skill instructions. Other skills remain outside this run's catalog.",
+      "The following is a compact index of this run's allowed skills. Omitted name equals id; omitted loader means skill_tool. An id also permits read_skill fallback; entries without id have no such fallback. Use discover_skills for full descriptions and loader metadata, then load instructions with the indicated loader. When a skill is explicitly named, load it directly without discovery: skill_tool uses name; read_skill uses id. For a failed SDK load, read_skill is a fallback when an id is present. Summaries are discovery hints, not the skill instructions. Other skills remain outside this run's catalog.",
       `<session_sdk_skills>\n${JSON.stringify(sdkSkills)}\n</session_sdk_skills>`,
     ].join("\n") : "";
     const systemPrompt = [systemPromptSeed, withHostRule, clarificationRule, ...replacementSections, sessionSkills,
@@ -1176,15 +1177,6 @@ export function jiuwenSwarmSessionKey(options: Pick<NativeAgentOptions, "session
   const agentId = options.versioning?.agentId ?? "main";
   if (agentId.startsWith("main")) return options.sessionId;
   return `${options.sessionId}--${agentId.replace(/[^A-Za-z0-9_-]+/g, "-")}`;
-}
-
-function compactNativeTool<T extends { name: string; description: string }>(tool: T): T {
-  const descriptions: Record<string, string> = {
-    todo_create: "Replace the session task list. Use unique semantic task IDs, never UUIDs. First task becomes in_progress; others pending; at most one in_progress. Tasks must be concrete. Use todo_modify to append. Set selected_model_id only when available model information exists; then specify the model for each task.",
-    todo_modify: "Modify tasks by semantic ID. update: todos with id and changed fields only; id is immutable. cancel/delete: ids. append: todos. insert_after/insert_before: todo_data with target_id and items; target must be pending for insert_before, pending or in_progress for insert_after. Batch simultaneous structure changes; update progress as it happens, never mark multiple pending tasks completed. At most one in_progress. Leave empty selected_model_id unchanged; when a nonempty model performs poorly, select a more capable available model and reset pending. Use todo_create to replace the whole list.",
-  };
-  const description = descriptions[tool.name];
-  return description ? { ...tool, description } : tool;
 }
 
 /** Capabilities that are discovered before their full schemas are sent to the model. */

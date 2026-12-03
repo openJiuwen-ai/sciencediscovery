@@ -11,12 +11,26 @@ export interface DiscoverableSkill {
   loader: "skill_tool" | "read_skill";
 }
 
-/** A deterministic index excerpt; full descriptions remain available through discovery. */
-export function skillIndexEntry(skill: DiscoverableSkill): DiscoverableSkill {
+export interface SkillIndexEntry {
+  id?: string;
+  /** Defaults to id when omitted; id also records whether read_skill fallback exists. */
+  name?: string;
+  description: string;
+  /** Defaults to skill_tool in the prompt index only. */
+  loader?: DiscoverableSkill["loader"];
+}
+
+/** A deterministic index excerpt; discovery retains complete, explicit loading metadata. */
+export function skillIndexEntry(skill: DiscoverableSkill): SkillIndexEntry {
   const text = typeof skill.description === "string" ? skill.description.replace(/\s+/gu, " ").trim() : "";
   const sentence = text.split(/[.!?](?:\s|$)|[。！？]/u)[0] ?? text;
   const points = Array.from(sentence);
-  return { ...skill, description: points.length > 120 ? `${points.slice(0, 120).join("")}…` : sentence };
+  return {
+    ...(skill.id !== undefined ? { id: skill.id } : {}),
+    ...(skill.name !== skill.id ? { name: skill.name } : {}),
+    description: points.length > 120 ? `${points.slice(0, 120).join("")}…` : sentence,
+    ...(skill.loader !== "skill_tool" ? { loader: skill.loader } : {}),
+  };
 }
 
 const parameters = Type.Object({

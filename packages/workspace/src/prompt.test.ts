@@ -329,3 +329,34 @@ test("capability rules follow visible tools while identity, scope and workflow r
   assert.match(after, /Before required sandbox HTTP access/);
   assert.match(after, /consumed, foreign, or rejected authorization is never reusable/);
 });
+
+test("runner, transfer and timer rules follow their own tools while execution safeguards remain", () => {
+  const promptFor = (...names: string[]) => buildWorkspaceSystemPrompt([], true, { visibleToolNames: new Set(names) });
+  const transfer = promptFor("workspace_transfer");
+  assert.match(transfer, /Transfer selected files explicitly/);
+  assert.doesNotMatch(transfer, /Foreground wait_ms|Use timer_create|RUNNER_UNAVAILABLE/);
+  const runner = promptFor("wait_for_runner");
+  assert.match(runner, /RUNNER_UNAVAILABLE/);
+  assert.match(runner, /Direct execution requires separate explicit consent/);
+  assert.doesNotMatch(runner, /Sandbox and direct tools are peers|Only a NEW run_direct_shell/);
+  const shell = promptFor("run_shell");
+  assert.match(shell, /wait_ms only limits how long you wait; it never kills the command/);
+  assert.match(shell, /never replay a command merely because a notification arrived/);
+  assert.match(shell, /outcome is unknown/);
+  assert.doesNotMatch(shell, /Use timer_create/);
+  assert.match(promptFor("timer_list"), /Use timer_create\/list\/cancel for reminders/);
+  assert.match(promptFor("execution_logs"), /Discover execution_status\/execution_logs\/execution_cancel/);
+  for (const name of ["request_direct_execution", "run_direct_shell"]) {
+    const direct = promptFor(name);
+    assert.match(direct, /Only a NEW run_direct_shell call with the returned scope/);
+    assert.match(direct, /Direct consent never inherits sandbox Always Allow/);
+  }
+});
+
+test("download prerequisites remain visible before PDF extraction is discovered", () => {
+  const before = buildWorkspaceSystemPrompt([], false, { visibleToolNames: new Set(["artifact_download"]) });
+  assert.match(before, /first call artifact_download.*later model turn call paper_extract_pdf/);
+  assert.doesNotMatch(before, /Multiple independent downloads/);
+  const after = buildWorkspaceSystemPrompt([], false, { visibleToolNames: new Set(["paper_extract_pdf"]) });
+  assert.match(after, /Do not issue a PDF extraction in the same turn/);
+});
