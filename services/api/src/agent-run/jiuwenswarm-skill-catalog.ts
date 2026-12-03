@@ -31,7 +31,7 @@ export interface SkillCatalogEntry {
 const WORKFLOW_SUMMARIES = new Map<string, string>([
   ["literature-searcher", "Retrieve verified academic sources. Use for literature search and deduplicated source packages; not full-text reading, evidence extraction, report writing or coordination."],
   ["evidence-extractor", "Extract cited claims from supplied sources. Use for source-grounded evidence packages; not search, deduplication, report writing, synthesis or coordination."],
-  ["code-engineer", "Write and run reproducible Python/R analyses. Use for data processing, statistics or visualization."],
+  ["code-engineer", "Write and run reproducible Python/R analyses. Always load this skill for data processing, statistics or visualization."],
   ["report-writer", "Synthesize supplied domain summaries into a report. Use after research or analysis; do not research, analyze, evaluate results or resolve contradictions."],
   ["result-evaluator", "Audit supplied analysis results and recommend accept/revise. Use for quality evaluation; do not alter results."],
   ["science-research-team", "Coordinate literature/evidence and analysis teams. Use only for an explicitly requested research team, systematic workflow or independently evaluated analysis loop; not Q&A, scans or single tasks."],

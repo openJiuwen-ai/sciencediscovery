@@ -113,7 +113,7 @@ export interface JiuwenSwarmAgentConfig {
  */
 export const TODO_PLANNING_SECTION = [
   "## Planning",
-  "For work with several steps, discover the planning tools with tool_search(query=\"select:todo_create,todo_modify,todo_list,todo_get\"), then keep a task list with todo_create and todo_modify. Simple questions do not need a plan.",
+  "For work with several steps, keep a task list with todo_create and todo_modify; inspect it with todo_list and todo_get. Simple questions do not need a plan.",
   "Mark a task in_progress before you start it and completed as soon as it is done; do not finish several at once. Keep the list short, at most 20 items, and change it when new evidence changes the approach.",
 ].join("\n");
 
@@ -717,7 +717,7 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
       ...(jiuwenSwarmSubagents ? [SUBAGENT_DELEGATION_SECTION] : []),
     ];
     const delegationRule = jiuwenSwarmSubagents ? [] : [toolNames.has("task")
-      ? "Delegation for this run uses only the platform task tool. Swarm-native subagent tools are unavailable; ignore any generic instructions recommending them. If task is not visible, discover it with tool_search(query=\"select:task\"); then use task to delegate and collect results."
+      ? "Delegation for this run uses only the platform task tool. Use task to delegate and collect results. Swarm-native subagent tools are unavailable; ignore any generic instructions recommending them."
       : "Delegation is unavailable for this run. Ignore any generic instructions recommending Swarm-native subagent tools; complete the assigned work with the available tools."];
     const systemPromptSeed = this.options.seedModelContext && this.options.gatewayHistory?.length
       ? seedHistoryText(this.options.gatewayHistory) : "";
@@ -1179,9 +1179,9 @@ export function jiuwenSwarmSessionKey(options: Pick<NativeAgentOptions, "session
 /** Capabilities that are discovered before their full schemas are sent to the model. */
 function isDeferredWorkspaceTool(name: string): boolean {
   return /^(?:environment_|timer_|execution_|paper_|get_evolve_|create_evolve_|stop_evolve_|create_idea_|get_idea_|propose_skill_|publish_skill_|configure_specialist_)/.test(name)
-    || ["task", "query_graph", "declare_claim", "declare_evidence", "request_sandbox_network", "request_direct_execution", "run_direct_shell",
-      "update_plan", "read_skill", "read_skill_resource", "create_skill", "read_tool_output",
-      "get_file_provenance", "list_artifacts", "read_artifact", "materialize_artifact", "declare_artifact", "workspace_transfer", "artifact_download",
+    || ["query_graph", "declare_claim", "declare_evidence", "request_sandbox_network", "request_direct_execution", "run_direct_shell",
+      "read_skill", "read_skill_resource", "create_skill", "read_tool_output",
+      "get_file_provenance", "materialize_artifact", "workspace_transfer", "artifact_download",
       "mcp_readiness", "mcp_recovered_call", "check_runner", "wait_for_runner",
     ].includes(name);
 }
@@ -1190,6 +1190,8 @@ function isDeferredWorkspaceTool(name: string): boolean {
 // capability selection and adapter exclusions still apply before this boundary.
 const ALWAYS_VISIBLE_NATIVE_TOOLS: ReadonlySet<string> = new Set([
   "free_search", "paid_search", "fetch_webpage", "skill_tool",
+  "todo_create", "todo_modify", "todo_list", "todo_get",
+  "memory_search", "memory_get", "read_memory",
 ]);
 
 function omittedMcpPrompt(summary: string | undefined): string {

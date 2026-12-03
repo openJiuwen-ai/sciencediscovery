@@ -1221,6 +1221,8 @@ test("by default the model plans with JiuwenSwarm's todo tools, not our update_p
     assert.deepEqual(sent.nativeTools, ["todo_create", "todo_modify", "todo_list", "todo_get"]);
     assert.equal(sent.tools.some((tool: { name: string }) => tool.name === "update_plan"), false);
     assert.equal(sent.hiddenJiuwenSwarmTools.includes("todo_create"), false);
+    assert.match(sent.systemPrompt, /keep a task list with todo_create and todo_modify/);
+    assert.doesNotMatch(sent.systemPrompt, /select:todo_create/);
   } finally {
     await adapter.close();
   }
@@ -1347,7 +1349,8 @@ test("default delegation uses platform task and hides the Swarm-native lifecycle
       assert.ok(sent.hiddenJiuwenSwarmTools.includes(name), `${name} must be hidden even with all native tools enabled`);
     }
     assert.match(sent.systemPrompt, /Delegation for this run uses only the platform task tool/);
-    assert.match(sent.systemPrompt, /If task is not visible, discover it with tool_search\(query="select:task"\)/);
+    assert.match(sent.systemPrompt, /Use task to delegate and collect results/);
+    assert.doesNotMatch(sent.systemPrompt, /select:task/);
   } finally {
     await adapter.close();
   }
@@ -1532,10 +1535,6 @@ test("a task call that leaves out its prompt is withheld, and only the model's r
       method: "POST", headers: { authorization: `Bearer ${body.model.apiKey}` },
       body: JSON.stringify({ stream: true, messages }),
     }).then((reply) => reply.text()));
-    // Discovery precedes calling the deferred delegation tool; malformed-argument recovery is unchanged.
-    response.write(line({ event: { type: "tool.started", trace: { id: "discover-task", name: "tool_search", args: { query: "select:task" }, status: "running" } } }));
-    await fetch(body.bridge.url, { method: "POST", headers: { authorization: `Bearer ${body.bridge.token}` },
-      body: JSON.stringify({ name: "tool_search", arguments: { query: "select:task" } }) });
     // The first turn: the model calls task without its instructions.
     await ask([{ role: "user", content: "go" }]);
     // The recovery turn: the model re-issues the call with a prompt.
@@ -2712,7 +2711,7 @@ for (const withMcpReadiness of [false, true]) {
   });
 }
 
-test("gateway reveals registered workspace and native tools only after discovery, preserving wire schemas", async () => {
+test("gateway keeps detailed tools deferred and exposes planning immediately, preserving wire schemas", async () => {
   const bulky = { name: "mcp__fixture__bulky", label: "Bulky", description: "Large MCP tool", deferred: true,
     parameters: Type.Object({ text: Type.String() }),
     execute: async () => ({ content: [{ type: "text" as const, text: "executed" }] }) };
@@ -2731,7 +2730,7 @@ test("gateway reveals registered workspace and native tools only after discovery
     };
     await ask();
     blocked = await run("blocked", bulky.name, { text: "hi" });
-    await run("search", "tool_search", { query: `select:${bulky.name},cron_create_job,todo_modify,environment_fixture,declare_claim` });
+    await run("search", "tool_search", { query: `select:${bulky.name},cron_create_job,environment_fixture,declare_claim` });
     await ask();
     const result = await run("execute", bulky.name, { text: "hi" });
     assert.equal(result.text, "executed");
@@ -2756,7 +2755,7 @@ test("gateway reveals registered workspace and native tools only after discovery
     assert.ok(calls[1]!.names.includes(bulky.name));
     assert.ok(calls[1]!.names.includes("cron_create_job"));
     assert.ok(calls[1]!.names.includes("environment_fixture"));
-    assert.equal(calls[0]!.todo, undefined);
+    assert.deepEqual(calls[0]!.todo, calls[1]!.todo);
     assert.deepEqual(calls[1]!.todo?.parameters, { type: "object", properties: { action: { type: "string" } } });
     assert.match(calls[1]!.todo?.description ?? "", /changed fields only.*id is immutable/);
     assert.match(calls[1]!.todo?.description ?? "", /At most one in_progress/);
@@ -2764,13 +2763,14 @@ test("gateway reveals registered workspace and native tools only after discovery
   } finally { await adapter.close(); }
 });
 
-test("greeting tools stay small, unknown SDK tools require discovery, and promotion is run scoped", async () => {
-  const deferred = ["get_file_provenance", "list_artifacts", "read_artifact", "materialize_artifact", "declare_artifact",
+test("core tools are visible immediately, unknown SDK tools require discovery, and promotion is run scoped", async () => {
+  const workspaceCore = ["task", "update_plan", "list_artifacts", "read_artifact", "declare_artifact"];
+  const deferred = ["get_file_provenance", "materialize_artifact",
     "workspace_transfer", "artifact_download", "mcp_readiness", "mcp_recovered_call", "check_runner", "wait_for_runner",
     "read_skill", "read_skill_resource", "create_skill", "read_tool_output"];
-  const nativeDeferred = ["todo_create", "todo_modify", "todo_list", "todo_get", "memory_search", "memory_get",
-    "read_memory", "write_memory", "edit_memory", "future_sdk_tool"];
-  const core = ["free_search", "paid_search", "fetch_webpage", "skill_tool"];
+  const nativeDeferred = ["write_memory", "edit_memory", "future_sdk_tool"];
+  const core = ["free_search", "paid_search", "fetch_webpage", "skill_tool",
+    "todo_create", "todo_modify", "todo_list", "todo_get", "memory_search", "memory_get", "read_memory"];
   const seen: string[][] = [];
   const fixture = { label: "Fixture", description: "Original contract", parameters: Type.Object({ value: Type.String() }),
     execute: async () => ({ content: [{ type: "text" as const, text: "done" }] }) };
@@ -2788,6 +2788,15 @@ test("greeting tools stay small, unknown SDK tools require discovery, and promot
       assert.equal(result.status, 200); await result.text();
     };
     await ask();
+    for (const name of workspaceCore) {
+      const args = { value: "core capability" };
+      response.write(line({ event: { type: "tool.started", trace: { id: `core-${name}`, name, args, status: "running" } } }));
+      const reply = await fetch(body.bridge.url, { method: "POST", headers: { authorization: `Bearer ${body.bridge.token}` },
+        body: JSON.stringify({ name, arguments: args }) });
+      const result = await reply.json();
+      assert.equal(result.isError, false, `${name} must execute without discovery: ${result.text}`);
+      assert.equal(result.text, "done");
+    }
     if (run++ === 0) {
       await discoverTools(body, response, [...deferred, ...nativeDeferred]);
       await ask();
@@ -2804,11 +2813,11 @@ test("greeting tools stay small, unknown SDK tools require discovery, and promot
         if (future) assert.deepEqual(future, { name: "future_sdk_tool", description: fixture.description, parameters: fixture.parameters });
         return { assistantMessage: { role: "assistant", content: "hello" }, toolCalls: [] };
       } });
-    for (let i = 0; i < 2; i++) await factory(options({ extraTools: deferred.filter(name => name !== "read_tool_output").map(name => ({ ...fixture, name })) })).execute("hello");
+    for (let i = 0; i < 2; i++) await factory(options({ extraTools: [...workspaceCore, ...deferred.filter(name => name !== "read_tool_output")].map(name => ({ ...fixture, name })) })).execute("hello");
     assert.equal(seen.length, 3);
     for (const index of [0, 2]) {
       for (const name of [...deferred, ...nativeDeferred]) assert.ok(!seen[index]?.includes(name), name);
-      for (const name of [...core, "tool_search", "read_file", "list_files"]) assert.ok(seen[index]?.includes(name), name);
+      for (const name of [...core, ...workspaceCore, "tool_search", "read_file", "list_files"]) assert.ok(seen[index]?.includes(name), name);
     }
     for (const name of [...deferred, ...nativeDeferred]) assert.ok(seen[1]?.includes(name), name);
   } finally { await adapter.close(); }
