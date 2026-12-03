@@ -57,7 +57,7 @@ import type { ToolDetail } from "./app/tool-io.js";
 import { followSubagent } from "./app/follow-subagent.js";
 import { useFileDrop } from "./app/use-file-drop.js";
 import { useLanguage } from "./app/use-language.js";
-import { panelStandsOpen } from "./app/panel-width.js";
+import { panelCanShow, panelStandsOpen } from "./app/panel-width.js";
 import { usePanelWidth } from "./app/use-panel-width.js";
 import { useWorkspace } from "./app/use-workspace.js";
 import { useConfigurationRequests } from "./app/use-configuration-requests.js";
@@ -184,6 +184,12 @@ export function App({ initialToken }: Props) {
   const [sidebarOpen, setSidebarOpen] = useState(() =>
     readStoredFlagOnByDefault(localStorage, SIDEBAR_STORAGE_KEY),
   );
+  // A fold that exists only to make room for the panel in the narrow band. It is
+  // not a sidebar preference: the stored flag is left alone, and the fold stops
+  // applying the moment the panel closes or the window is wide enough again
+  // (#1634 F5). A hook, so it lives with the other state and above the boot
+  // screen's early returns.
+  const [narrowFold, setNarrowFold] = useState(false);
   const [workspaceOpen, setWorkspaceOpen] = useState(() =>
     readStoredFlag(localStorage, RIGHT_PANEL_STORAGE_KEY),
   );
@@ -1738,9 +1744,15 @@ export function App({ initialToken }: Props) {
   // session list while looking at the workspace. Each is now opened and closed
   // on its own, and the panel's width budget carries the sidebar while it is up
   // (see `panelShellReserve`).
-  const taskSidebar = sidebarOpen;
+  const narrowFoldApplies = narrowFold && workspaceOpen && !resize.fitsThreeColumns
+    && panelCanShow(resize.viewport);
+  const taskSidebar = sidebarOpen && !narrowFoldApplies;
   const showExpand = !taskSidebar;
   const expandSidebar = () => {
+    // Asking for the task column back takes it out of the panel's way: the fold
+    // ends and the gate closes the panel, which is the other half of the same
+    // trade.
+    setNarrowFold(false);
     setSidebarOpen(true);
   };
 
@@ -1799,10 +1811,14 @@ export function App({ initialToken }: Props) {
             detail={state.detail}
             onExpandSidebar={expandSidebar}
             onToggleWorkspace={() => {
-              // Where three columns cannot fit, opening the panel takes the
-              // sidebar's place instead of leaving both states on with nothing
-              // to show — the control always does what it says (F2).
-              if (!resize.fitsThreeColumns && sidebarOpen) setSidebarOpen(false);
+              // Where three columns cannot fit — but the panel can still be on
+              // screen — opening it folds the task column instead of leaving
+              // both states on with nothing to show. Below the panel's own
+              // minimum width this does nothing, because there is no column to
+              // reveal and folding the sidebar would only lose it (F2, F6).
+              if (panelCanShow(resize.viewport) && !resize.fitsThreeColumns && sidebarOpen) {
+                setNarrowFold(true);
+              }
               setWorkspaceOpen(true);
             }}
             // A Session outside every Project is not "in 会话": that is
@@ -1811,6 +1827,7 @@ export function App({ initialToken }: Props) {
             projectName={state.activeProject?.kind === "inbox" ? undefined : state.activeProjectName}
             sidebarCollapsed={showExpand}
             workspaceOpen={panelOpen}
+            workspaceToggleAvailable={panelCanShow(resize.viewport)}
           />
           {landing ? (
             /* The page's category and its open topic row belong to one

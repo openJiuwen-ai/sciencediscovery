@@ -86,21 +86,21 @@ export const PANEL_SIDEBAR_WIDTH = 296;
 /**
  * The middle column's floor while the sidebar is also up.
  *
- * The composer footer needs 235px of content, the composer spends 12px of its
- * own padding and 2px of border, and the column keeps 24px on each side, so the
- * composer is 249 and the column 297. Measured at this PR's second review (F1,
- * F3 on #1634): at 1101 the composer was 201 with a 187/235 footer, at 1143 it
- * was 243 with 229/235, and at 1150 it fits exactly (236/236). The first
- * boundary in this file was 291, which left the composer 6px short in a
- * 1143-1148 band — it is the footer, not the textarea row, that sets the floor.
- * `PANEL_MIN_CHAT_WIDTH` (512) is the transcript's own comfort floor and stays
- * as it is; this one only decides when three columns can exist at all.
+ * It has to hold the **widest** composer footer this build can draw, because the
+ * floor is one number and the locale is not. The footer needs 235px of content
+ * in zh-CN and 273 in English — "Ask for approval" is 125px against 87 — and the
+ * composer adds 12px of padding and 2px of border while the column keeps 24px on
+ * each side: 273 + 14 + 48 = 335. A floor measured only in zh-CN (297) let
+ * English overflow from 1149 to 1186 and clipped the send control at
+ * 1149-1154 (F4 on #1634). `PANEL_MIN_CHAT_WIDTH` (512) is the transcript's own
+ * comfort floor and stays as it is; this one only decides when three columns can
+ * exist at all.
  */
-export const PANEL_THREE_COLUMN_MIN_CHAT_WIDTH = 297;
+export const PANEL_THREE_COLUMN_MIN_CHAT_WIDTH = 335;
 
 /**
  * The narrowest window that can show three columns: rail, sidebar, gutters, the
- * panel's floor and the composer's floor — 76 + 296 + 480 + 297 = 1149.
+ * panel's floor and the composer's floor — 76 + 296 + 480 + 335 = 1187.
  *
  * Below this the panel does not stand beside the sidebar: `App` treats it as
  * closed, so `panel-open`/`workspace-hidden`, the bar's 工作区面板 control and
@@ -110,6 +110,19 @@ export const PANEL_THREE_COLUMN_MIN_CHAT_WIDTH = 297;
  */
 export const PANEL_THREE_COLUMN_MIN_WIDTH = PANEL_SHELL_RESERVE + PANEL_SIDEBAR_WIDTH
   + PANEL_MIN_WIDTH + PANEL_THREE_COLUMN_MIN_CHAT_WIDTH;
+
+/** The narrowest window in which the panel can be on screen at all.
+ *
+ *  Mirrors the `@media (max-width: 1100px)` rule in `shell.css`, which hides
+ *  the panel whatever the sidebar is doing (and the 820px rule that hides it
+ *  with the sidebar). Named here so the gate and the stylesheet agree about a
+ *  width nobody would guess twice. */
+export const PANEL_PANEL_MIN_VIEWPORT = 1101;
+
+/** Whether the panel can be shown at this window width, sidebar or not. */
+export function panelCanShow(viewportWidth: number): boolean {
+  return viewportWidth >= PANEL_PANEL_MIN_VIEWPORT;
+}
 
 /** Whether the window is wide enough to show the panel beside the sidebar. */
 export function threeColumnsFit(viewportWidth: number): boolean {
@@ -127,7 +140,11 @@ export function threeColumnsFit(viewportWidth: number): boolean {
  * touched, so widening the window brings the panel back.
  */
 export function panelStandsOpen(workspaceOpen: boolean, sidebarOpen: boolean, viewportWidth: number): boolean {
-  return workspaceOpen && (!sidebarOpen || threeColumnsFit(viewportWidth));
+  // The base hide comes first: below 1101 the panel is not on screen whatever
+  // the columns do, so reporting it open there leaves `panel-open` on with no
+  // panel and takes the bar's toggle away with it (F6, F7 on #1634).
+  return workspaceOpen && panelCanShow(viewportWidth)
+    && (!sidebarOpen || threeColumnsFit(viewportWidth));
 }
 
 /** What the row spends on everything that is not the panel: rail, gutters, and
