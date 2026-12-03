@@ -135,15 +135,61 @@ export function seatbeltWorkspaceMapping(
 }
 
 /**
- * Bash prelude that makes `pwd` report the stable `/workspace` path.
+ * Bash prelude that makes `pwd` report — and `cd` accept — the stable
+ * `/workspace` path.
  *
- * Seatbelt cannot mount a workspace at `/workspace`, so the shell really runs in
- * the host directory. Commands that print or compare their cwd (`pwd -P`) would
- * otherwise disagree with the path the API and the agent were told about.
+ * Seatbelt cannot mount a workspace at `/workspace`, so the shell really runs
+ * in the host directory. Commands that print or compare their cwd (`pwd -P`)
+ * would otherwise disagree with the path the API and the agent were told
+ * about; and a model-generated `cd /workspace` — the Linux/bubblewrap
+ * convention the prompt suggests — would fail against a path that does not
+ * exist on the host. The shim keeps `pwd` translating host paths back to
+ * `/workspace` and rewrites a `cd /workspace...` argument to the host root,
+ * leaving every other `cd` untouched — including a bare `cd`, which still
+ * goes to `$HOME`.
+ *
+ * Path arguments are rebuilt from the same single-quoted `root` the `pwd`
+ * half uses: single quotes disable command substitution and every other
+ * expansion, so a host root containing backticks or backslashes cannot
+ * break out of the generated prelude. Dot segments after the prefix are
+ * normalized the way the kernel would resolve them — under the bubblewrap
+ * convention `/workspace/..` is `/` and `/workspace/../x` is `/x`, not the
+ * host parent of the workspace root — so the rewrite can never smuggle a
+ * path that escapes to the host directory holding the workspace.
  */
 export function seatbeltPwdShim(hostRoot: string): string {
   const root = `'${hostRoot.replaceAll("'", "'\\''")}'`;
   return `pwd() { local __p; __p=$(builtin pwd "$@") || return; `
     + `case "$__p" in ${root}) __p=/workspace;; ${root}/*) __p=/workspace\${__p#${root}};; esac; `
-    + `printf '%s\\n' "$__p"; }\n`;
+    + `printf '%s\\n' "$__p"; }\n`
+    + `cd() { local __a __s __seg __out __above; local -a __w=(); for __a in "$@"; do `
+    + `case "$__a" in `
+    + `/workspace) __w+=(${root});; `
+    + `/workspace/*) __out=""; __above=0; __s=\${__a#/workspace}; `
+    + `while [[ -n "\$__s" ]]; do __s=\${__s#/}; __seg=\${__s%%/*}; `
+    + `if [[ "\$__seg" == ".." ]]; then `
+    + `if [[ "\$__above" == 1 ]]; then `
+    + `if [[ "\$__out" == /*/* ]]; then __out=\${__out%/*}; else __out=/; fi; `
+    + `elif [[ -n "\$__out" ]]; then `
+    + `if [[ "\$__out" == */* ]]; then __out=\${__out%/*}; else __out=""; fi; `
+    + `else __above=1; __out=/; fi; `
+    + `elif [[ -n "\$__seg" && "\$__seg" != "." ]]; then `
+    + `if [[ -z "\$__out" ]]; then `
+    + `if [[ "\$__above" == 1 ]]; then __out="/\$__seg"; else __out="\$__seg"; fi; `
+    + `elif [[ "\$__out" == "/" ]]; then __out="/\$__seg"; `
+    + `else __out="\$__out/\$__seg"; fi; fi; `
+    + `if [[ "\$__s" == */* ]]; then __s=\${__s#*/}; else __s=""; fi; done; `
+    // A normalization that leaves the prefix and re-enters it (e.g.
+    // /workspace/../workspace or /workspace/sub/../../workspace/x) lands on
+    // the logical name again; translate that back through the root so the
+    // cd never targets a literal /workspace (F6).
+    + `if [[ "\$__above" == 1 ]]; then `
+    + `case "\$__out" in `
+    + `/workspace) __w+=(${root});; `
+    + `/workspace/*) __w+=(${root}/"\${__out#/workspace}");; `
+    + `*) __w+=("\$__out");; esac; `
+    + `elif [[ -z "\$__out" ]]; then __w+=(${root}); `
+    + `else __w+=(${root}/"\$__out"); fi;; `
+    + `*) __w+=("\$__a");; esac; done; `
+    + `if [[ \${#__w[@]} -eq 0 ]]; then builtin cd; else builtin cd "\${__w[@]}"; fi; }\n`;
 }
