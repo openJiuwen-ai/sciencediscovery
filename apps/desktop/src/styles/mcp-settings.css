@@ -31,7 +31,7 @@
 .mcp-more-button { border: 0; background: transparent; cursor: pointer; color: #686e78; font-size: 23px; width: 24px; height: 28px; padding: 0; border-radius: 8px; }
 .mcp-more-button:hover { background: #f1f3f6; }
 .mcp-action-menu { position: relative; }
-.mcp-action-popover { position: absolute; right: 0; top: 32px; z-index: 5; min-width: 172px; padding: 5px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); box-shadow: 0 6px 20px #18243b18; }
+.mcp-action-popover { position: absolute; right: 0; top: 32px; z-index: 5; min-width: 172px; padding: 5px; border: 1px solid var(--border); border-radius: var(--radius-m); background: var(--surface); box-shadow: 0 6px 20px #18243b18; }
 .mcp-action-popover button { display: flex; align-items: center; gap: 10px; width: 100%; border: 0; border-radius: 12px; background: transparent; text-align: left; padding: 9px 10px; cursor: pointer; font-size: 13px; color: inherit; }
 .mcp-action-popover button:hover, .mcp-action-popover button:focus-visible { background: #f3f5f8; }
 .mcp-action-popover button:disabled { color: #a7abb3; cursor: default; }
