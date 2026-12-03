@@ -1229,6 +1229,32 @@ export const EN: Text = {
         action: "Replay",
       },
     },
+    /** 设置 › 关于. Read-only: the values come from the installation's own
+     *  version.json (through the shell) or, without a shell, from `/health`.
+     *  Every row can be copied, and the summary line is the text to paste into
+     *  an Issue. Missing fields say Unknown — never 0.0.0 or an empty row. */
+    about: {
+      heading: "Build identity",
+      appVersion: "Version",
+      appVersionHint: "The application version the installer declares, matching the release note.",
+      repoCommit: "Build commit",
+      repoCommitHint: "The Git commit this payload was built from; the full SHA opens on GitHub.",
+      builtAt: "Build time",
+      builtAtHint: "The UTC time written into version.json by the build machine, also shown in this device's time zone.",
+      platform: "Platform",
+      platformHint: "The system platform this payload targets.",
+      copy: "Copy",
+      copyRow: (label: string) => `Copy ${label}`,
+      copied: "Copied",
+      copyFailed: "Copy failed",
+      copySummary: "Copy version information",
+      unknown: "Unknown",
+      noShell: "Unknown (this page is not running inside the desktop shell)",
+      healthSource: "This page is not running inside the desktop shell; the build information below comes from the local /health service.",
+      shellSource: "From the desktop package's resources/version.json.",
+      loading: "Reading build information…",
+      builtAtValue: (local: string, utc: string) => `${local} (local time) · ${utc} (UTC)`,
+    },
     loading: "Loading…",
     retry: "Retry",
     edit: "Edit",
@@ -1855,6 +1881,7 @@ export const EN: Text = {
       },
       groups: {
         general: { label: "General", description: "Interface language and preferences for this device" },
+        about: { label: "About", description: "App version, build commit and build time" },
         memory: { label: "Scientific memory", description: "The memory service behind evidence and artifacts" },
         models: { label: "Models", description: "Profiles and provider credentials" },
         usage: { label: "Model usage", description: "Model tokens recorded by the connected service" },

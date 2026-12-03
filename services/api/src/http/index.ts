@@ -1442,6 +1442,10 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         };
         const sandboxNetworkSettings = store.getSandboxNetworkSettings();
         sendJson(response, 200, {
+          // [About] The packaged shell's build identity, when it injected one.
+          // Omitted entirely otherwise — a browser-started stack has no
+          // payload to describe, and an empty object would claim otherwise.
+          ...(config.build !== undefined ? { build: config.build } : {}),
           memoryGraph,
           milestone: "M4",
           sandboxNetwork: {

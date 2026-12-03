@@ -12,7 +12,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync
 import { stat } from "node:fs/promises";
 import { createConnection, createServer } from "node:net";
 import { dirname, join, basename } from "node:path";
-import { bootstrapPackaged, needsUnpack, packagedEnv, packagedPaths, type PackagedPaths } from "./bootstrap.ts";
+import { bootstrapPackaged, buildIdentity, needsUnpack, packagedEnv, packagedPaths, type PackagedPaths } from "./bootstrap.ts";
 import { healthUrl, resolveDataDir, resolveRepoRoot, tokenFilePath, uiUrl } from "./config.ts";
 import {
   darwinRoleMenu, IS_DARWIN, shellLogDirFor, shouldInstallRoleMenu, shouldQuitOnAllWindowsClosed, wantsTray,
@@ -1047,6 +1047,15 @@ async function startupFlow(proxyEnv: NodeJS.ProcessEnv | null): Promise<void> {
   // already surfaced on the loading page by ensureBackend: "slow" keeps
   // watching in the background and "error" offers a retry.
 }
+
+/** [About] The packaged build's identity, for the SPA's 设置 › 关于 page.
+ *  The manifest wins; a dev checkout (no packaged resources) still answers
+ *  `app.getVersion()` and the host platform, which are real values rather
+ *  than a placeholder. */
+ipcMain.handle("sd-shell:build-identity", () => buildIdentity(
+  packaged?.resourcesPath ?? null,
+  { appVersion: app.getVersion(), platform: process.platform },
+));
 
 ipcMain.handle("sd-shell:retry-backend", () => {
   if (startupFlowInFlight || wizardMode) return;

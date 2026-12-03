@@ -826,12 +826,40 @@ test("API health exposes details only with a valid token on both routes", async 
     }
     const response = await fetch(`${origin}${path}`, { headers: authorization });
     assert.equal(response.status, 200);
-    const health = await response.json() as { runner: RunnerHealth; workspace: unknown; sandboxNetwork: unknown; memoryGraph: string };
+    const health = await response.json() as { build?: unknown; runner: RunnerHealth; workspace: unknown; sandboxNetwork: unknown; memoryGraph: string };
     assert.equal(health.runner.platform, process.platform);
     assert.equal(health.runner.executionTimeoutMs, 60_000);
     assert.ok(health.workspace);
     assert.ok(health.sandboxNetwork);
     assert.equal(typeof health.memoryGraph, "string");
+    // This stack was not started by the packaged shell, so it has no build
+    // identity to report — and the response must not invent one.
+    assert.equal(health.build, undefined);
+  }
+});
+
+test("API health adds the packaged build identity only to the authenticated detail", async (context) => {
+  const root = resolve(process.cwd(), ".tmp", `api-health-build-${Date.now()}-${process.pid}`);
+  await mkdir(root, { recursive: true });
+  context.after(() => removeTestRoot(root));
+  const build = {
+    appVersion: "0.4.0",
+    repoCommit: "44d09cd6a1f69f3f0a5c0f70f0a3e6b5c2d1e0f9",
+    builtAt: "2026-11-30T18:26:01.000Z",
+    platform: "win32",
+  };
+  const { origin } = await startTestApi(context, root, undefined, { build });
+  for (const path of ["/health", "/api/health"]) {
+    // The liveness body is exactly what it was before this field existed:
+    // no build, no version, nothing an unauthenticated caller can fingerprint.
+    const anonymous = await fetch(`${origin}${path}`);
+    assert.equal(anonymous.status, 200);
+    assert.deepEqual(await anonymous.json(), { service: "sciencediscovery-api", liveness: "ok" });
+
+    const authenticated = await fetch(`${origin}${path}`, { headers: authorization });
+    assert.equal(authenticated.status, 200);
+    const health = await authenticated.json() as { build?: unknown };
+    assert.deepEqual(health.build, build);
   }
 });
 

@@ -1374,8 +1374,8 @@ export function App({ initialToken }: Props) {
     // that carries the failure's diagnostics, so it must have a listener.
     return (
       <>
-        <OfflineScreen onRetry={actions.retryBoot} reason="unreachable" />
-        <FeedbackDialog />
+        <OfflineScreen client={client} onRetry={actions.retryBoot} reason="unreachable" />
+        <FeedbackDialog client={client} />
       </>
     );
   }
@@ -2349,7 +2349,7 @@ export function App({ initialToken }: Props) {
         <ConfirmDialog onDismiss={actions.dismissConfirm} request={state.confirm} />
       ) : null}
 
-      <FeedbackDialog />
+      <FeedbackDialog client={client} />
     </CheckpointReplyProvider>
   );
 }

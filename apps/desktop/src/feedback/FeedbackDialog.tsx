@@ -14,6 +14,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import type { ApiClient } from "../api/client.js";
 import {
   FEEDBACK_KINDS,
   FEEDBACK_MAX_BODY,
@@ -30,6 +31,8 @@ import {
 } from "@sciencediscovery/operational-logging/feedback";
 import { errorIssueUrl } from "@sciencediscovery/operational-logging/diagnostics";
 
+import { buildVersionLabel } from "../app/build-identity.js";
+import { useBuildIdentity } from "../app/use-build-identity.js";
 import { useLanguage } from "../app/use-language.js";
 import { TEXT } from "../text.js";
 import { useTopmostEscapeWhileOpen } from "../views/use-dialog-escape.js";
@@ -50,8 +53,6 @@ import { submitFeedback, type FeedbackFailure } from "./submit.js";
 
 const REPRODUCIBILITY_OPTIONS = ["always", "sometimes", "once"];
 const IMPACT_OPTIONS = ["blocker", "major", "minor"];
-
-declare const __SCIENCE_DISCOVERY_BUILD__: string;
 
 type SubmitState =
   | { state: "idle" }
@@ -83,9 +84,13 @@ async function copyToClipboard(text: string): Promise<boolean> {
   }
 }
 
-export function FeedbackDialog() {
+export function FeedbackDialog({ client }: { client?: Pick<ApiClient, "request"> } = {}) {
   // Re-render on a language switch so `TEXT.feedback` resolves afresh.
   const locale = useLanguage();
+  // The same identity the About page shows: the shell's version.json first,
+  // then the authenticated /health build. A plain browser has neither and the
+  // payload says "unknown" rather than the desktop bundle's 0.0.0.
+  const build = useBuildIdentity(client);
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<"compose" | "history">("compose");
   const [seed, setSeed] = useState<FeedbackSeed | undefined>(undefined);
@@ -253,7 +258,7 @@ export function FeedbackDialog() {
     const finalBody = `${redactFeedbackText(trimmedBody).slice(0, Math.max(0, FEEDBACK_MAX_BODY - triageSuffix.length))}${triageSuffix}`;
 
     const meta: FeedbackMeta = {
-      version: typeof __SCIENCE_DISCOVERY_BUILD__ === "string" ? __SCIENCE_DISCOVERY_BUILD__ : "unknown",
+      version: buildVersionLabel(build.identity),
       os: typeof navigator === "undefined" ? "unavailable" : navigator.platform || navigator.userAgent,
       locale,
       installId: readFeedbackInstallId(storage()),
