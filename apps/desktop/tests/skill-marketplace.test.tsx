@@ -458,7 +458,6 @@ test("a revision conflict on an installed entry offers 刷新, not the name's ow
 });
 
 test("a revision conflict recovered on the detail uses the refreshed installation", async () => {
-  const SECOND = "d".repeat(64);
   const clean = entry({
     name: "alpha",
     installation: installation({ kind: "installed", locallyModified: false, revision: 2, skillId: "alpha", updateAvailable: true }),
@@ -485,9 +484,10 @@ test("a revision conflict recovered on the detail uses the refreshed installatio
     await act(async () => { await first.onAccept(); });
     await settle();
 
-    // 刷新 brings the edited installation; the next confirmation must read it,
-    // not the entry the page opened with.
-    stub.replyMarketplace(catalog([edited], { snapshotId: SECOND })).replyMarketplace(entryDetail(edited));
+    // A local edit moves the installed revision, not the hub listing, so the
+    // snapshot stays the same and the detail does not re-read: the refreshed
+    // installation can only reach the confirmation through the live prop.
+    stub.replyMarketplace(catalog([edited]));
     await act(async () => { button(view, TEXT.settings.skills.marketplace.remedy.refresh).props.onClick(); });
     await settle(8);
     const second = await pressAction(view, TEXT.settings.skills.marketplace.update, asks);
@@ -498,7 +498,7 @@ test("a revision conflict recovered on the detail uses the refreshed installatio
     await settle(8);
     const body = JSON.parse(String(stub.calls.filter((call) => call.path === "/api/skill-marketplace/install").at(-1)!.init.body));
     assert.equal(body.expectedRevision, 3, "the install did not name the refreshed revision");
-    assert.equal(body.snapshotId, SECOND);
+    assert.equal(body.snapshotId, SNAPSHOT);
   } finally { await act(async () => { view.unmount(); }); }
 });
 
