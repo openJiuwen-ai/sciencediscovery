@@ -5,14 +5,15 @@ import { createTest } from "../../../../test/support/tagged/compat.mjs";
 import { sessionSkillSection, skillCatalogEntries, type SessionSkill } from "./jiuwenswarm-skill-catalog.js";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 
-test("skill catalogs retain complete descriptions including later trigger conditions", () => {
+test("unclassified skills retain late triggers and restrictions until a semantic summary exists", () => {
   const description = "Analyze scientific data. " + "Workflow background. ".repeat(20) + "Use only for explicitly requested sequence analysis.";
   const skill: SessionSkill = { name: "research", description, loader: "skill_tool" };
   assert.equal(skillCatalogEntries([skill])[0]?.description, description);
+  assert.equal(skill.description, description);
   const section = sessionSkillSection([skill]);
   assert.ok(section.includes(description));
-  assert.match(section, /Load a matching skill's instructions directly/);
-  assert.doesNotMatch(section, /discover_skills/);
+  assert.match(section, /Load a named or matching skill's full instructions before taking task actions/);
+  assert.doesNotMatch(section, /discover_skills|may be truncated/);
   assert.match(section, /Availability alone is not a request to start a workflow/);
 });
 
@@ -31,36 +32,55 @@ test("skill catalog metadata preserves aliases, fallback availability and loader
   assert.deepEqual(skills, before);
 });
 
-test("description budget never removes a skill or changes how it is loaded", () => {
-  const skills: SessionSkill[] = [
-    { id: "long", name: "long-alias", description: "Long instructions. ".repeat(10), loader: "skill_tool" },
-    { name: "short", description: "研究😀", loader: "skill_tool" },
-    { id: "fallback", name: "fallback", description: "Use for data tables.", loader: "read_skill" },
-  ];
-  const before = structuredClone(skills);
-  const entries = skillCatalogEntries(skills, 3);
-  assert.equal(entries.length, skills.length);
-  assert.equal(entries[0]?.description, undefined);
-  assert.equal(entries[1]?.description, "研究😀");
-  assert.equal(entries[2]?.description, undefined);
-  assert.deepEqual(entries, [
-    { id: "long", name: "long-alias" }, { name: "short", description: "研究😀" }, { id: "fallback", loader: "read_skill" },
-  ]);
-  assert.deepEqual(skills, before);
-  assert.deepEqual(skillCatalogEntries(skills, 0), entries.map(({ description: _description, ...entry }) => entry));
-});
-
-test("large catalogs bound descriptions while keeping all available names", () => {
-  const skills: SessionSkill[] = Array.from({ length: 40 }, (_, i) => ({
-    name: `skill-${i}`, description: "研究".repeat(500), loader: "skill_tool",
+test("large catalogs retain complete routing information without budget truncation", () => {
+  const skills: SessionSkill[] = Array.from({ length: 200 }, (_, i) => ({
+    id: "idea-tree-team", name: `skill-${i}`, description: "Unused long background. ".repeat(100), loader: "skill_tool",
   }));
   const entries = skillCatalogEntries(skills);
   assert.deepEqual(entries.map(entry => entry.name), skills.map(skill => skill.name));
-  assert.equal(entries.reduce((sum, entry) => sum + Array.from(entry.description ?? "").length, 0), 12_000);
-  assert.ok(entries.filter(entry => entry.description === undefined).length > 0);
+  assert.ok(entries.every(entry => entry.description?.endsWith("or explicit requests.")));
+  assert.ok(entries.every(entry => !entry.description?.includes("…")));
   assert.deepEqual(skillCatalogEntries(skills), entries);
 });
 
 test("empty skill catalogs add no prompt section", () => {
   assert.equal(sessionSkillSection([]), "");
+});
+
+test("short descriptions normalize whitespace and empty descriptions stay absent", () => {
+  const skills: SessionSkill[] = [
+    { name: "short", description: "  Analyze\n data.  ", loader: "skill_tool" },
+    { name: "empty", description: " \n ", loader: "skill_tool" },
+  ];
+  assert.deepEqual(skillCatalogEntries(skills), [
+    { name: "short", description: "Analyze data." }, { name: "empty" },
+  ]);
+});
+
+test("common research skills retain full purpose descriptions without modifying their source", () => {
+  const description = "Research scientific questions. " + "Use for cited scientific reports. ".repeat(5);
+  const skills: SessionSkill[] = [
+    { id: "life-science-evidence-brief", name: "sdk-alias", description, loader: "skill_tool" },
+    { name: "custom", description, loader: "skill_tool" },
+  ];
+  const before = structuredClone(skills);
+  assert.ok(skillCatalogEntries(skills).every(entry => entry.description === description.trim()));
+  assert.deepEqual(skills, before);
+});
+
+test("workflow summaries keep explicit triggers even for short packages and SDK aliases", () => {
+  const skills: SessionSkill[] = [
+    { id: "idea-tree-team", name: "sciencediscovery-idea-tree-team", description: "Long background. ".repeat(100), loader: "skill_tool" },
+    { id: "skill-creator", name: "sciencediscovery-skill-creator", description: "Create things. ".repeat(100), loader: "skill_tool" },
+    { id: "evidence-extractor", name: "evidence-extractor", description: "Background. ".repeat(100), loader: "skill_tool" },
+  ];
+  const entries = skillCatalogEntries(skills);
+  assert.match(entries[0]?.description ?? "", /Use only for \/idea-tree, \/idea-tree-team or explicit requests/);
+  assert.match(entries[1]?.description ?? "", /only when the user explicitly requests/);
+  assert.match(entries[2]?.description ?? "", /not search, deduplication, report writing, synthesis or coordination/);
+  assert.ok(entries.every(entry => !entry.description?.includes("…")));
+  assert.equal(entries[0]?.name, "sciencediscovery-idea-tree-team");
+  // Native SDK skills with a matching name do not inherit a product workflow policy.
+  const native = skillCatalogEntries([{ name: "idea-tree-team", description: "Native purpose", loader: "skill_tool" }]);
+  assert.equal(native[0]?.description, "Native purpose");
 });

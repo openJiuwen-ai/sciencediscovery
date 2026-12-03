@@ -2807,7 +2807,7 @@ test("Desktop global inheritance includes enabled SDK-only skills without overri
   } finally { await adapter.close(); }
 });
 
-test("skill catalogs disclose complete descriptions and load fallback instructions without a discovery tool", async () => {
+test("unclassified skill catalogs preserve complete descriptions and load fallback instructions", async () => {
   const description = "Analyze scientific observations " + "with carefully scoped reusable methods ".repeat(20) + " FULL_DESCRIPTION_END";
   let indexed = "", loaded: any, excluded: any;
   const adapter = await fakeAdapter(async ({ body, method, url }, response) => {
@@ -2835,10 +2835,11 @@ test("skill catalogs disclose complete descriptions and load fallback instructio
     response.end(line({ done: { finalText: "ok" } }));
   });
   try {
-    await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url })(skillOptions({ skills: [skill("chosen", description), skill("off")] })).execute("use chosen");
+    await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url })(skillOptions({ skills: [{ ...skill("chosen", description), content: skill("chosen", description).content + "\n" + "Detailed instructions. ".repeat(300) }, skill("off")] })).execute("use chosen");
     assert.doesNotMatch(indexed, /discover_skills|Follow the steps\./);
     const normalizedDescription = description.replace(/\s+/gu, " ").trim();
     assert.ok(indexed.includes(normalizedDescription));
+    assert.match(indexed, /FULL_DESCRIPTION_END/);
     const catalogText = /<session_sdk_skills>\n(.*?)\n<\/session_sdk_skills>/s.exec(indexed)?.[1];
     assert.ok(catalogText);
     const catalog = JSON.parse(catalogText);
