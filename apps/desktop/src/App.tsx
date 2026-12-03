@@ -2176,6 +2176,7 @@ export function App({ initialToken }: Props) {
           onClose={closeSettings}
           onGroupChange={(next) => {
             if (next === "skills") skillsVisited.current = true;
+            if (next === "specialists") specialistsVisited.current = true;
             setSettingsGroup(next);
           }}
           // 设置 is where a user looks when the interface is what they cannot
