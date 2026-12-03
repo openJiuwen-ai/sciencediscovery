@@ -824,7 +824,7 @@ async function ensureBackend(
     Object.assign(process.env, inplaceEnv);
     const extraEnv: NodeJS.ProcessEnv = {
       ...(dataDir ? { SCIENCE_DISCOVERY_DATA_DIR: dataDir } : {}),
-      ...stackEnvForPorts(ports),
+      ...stackEnvForPorts(ports, process.env.SCIENCE_AGENT_RUNNER_HOST),
       ...loopbackGuard,
       ...(proxyEnv ?? {}),
       ...inplaceEnv,
@@ -1166,7 +1166,7 @@ async function startWizardBackend(dataDir: string, proxyEnv: NodeJS.ProcessEnv |
     Object.assign(process.env, inplaceEnv);
     const extraEnv: NodeJS.ProcessEnv = {
       SCIENCE_DISCOVERY_DATA_DIR: dataDir,
-      ...stackEnvForPorts(ports),
+      ...stackEnvForPorts(ports, process.env.SCIENCE_AGENT_RUNNER_HOST),
       ...loopbackGuard,
       ...(proxyEnv ?? {}),
       ...inplaceEnv,
