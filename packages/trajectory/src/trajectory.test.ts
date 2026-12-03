@@ -360,6 +360,35 @@ for (const child of [false, true]) test(`legacy parallel ${child ? "child" : "ma
   } finally { refs.close(); await rm(directory, { recursive: true, force: true }); }
 });
 
+test("an auto-approved sandbox network grant stays in the trajectory index and export", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "trajectory-auto-network-"));
+  try {
+    const event = {
+      agentId: "main",
+      authorizationId: "authorization-1",
+      executionId: "request-1",
+      hosts: ["pubmed.ncbi.nlm.nih.gov:443"],
+      purpose: "Retrieve requested PubMed records",
+      runId: "request-1",
+      runnerId: "local",
+      scope: "execution",
+      source: "always_allow",
+      type: "permission.auto_authorized",
+    };
+    const view = await openSessionTrajectory(directory, { sessionId: "s", agents: [{ id: "main:s", label: "Main" }], events: [
+      { id: "auto", agentId: "main:s", createdAt: "2026-11-29T10:00:00Z", runId: "request-1", event },
+    ] }, new AbortController().signal);
+    const entry = view.index.entries.find((candidate) => candidate.eventType === "permission.auto_authorized");
+    assert.ok(entry, "the grant is a first-class trajectory entry");
+    assert.match(JSON.stringify((await view.detail(entry.id))!.value), /pubmed\.ncbi\.nlm\.nih\.gov:443/);
+    const lines: unknown[] = [];
+    for await (const line of view.exportRecords()) lines.push(JSON.parse(line));
+    const serialized = JSON.stringify(lines);
+    assert.match(serialized, /permission\.auto_authorized/);
+    assert.match(serialized, /pubmed\.ncbi\.nlm\.nih\.gov:443/);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
 test("MCP audit detail resolves owned payloads and redacts credentials", async () => {
   const directory = await mkdtemp(join(tmpdir(), "trajectory-mcp-"));
   try {

@@ -26,14 +26,21 @@
  * the artifact itself in `ArtifactDialog` (see `App.tsx`'s `openReference`), so
  * the card has no properties page for something the reader can simply read.
  *
- * Reads only. The dialog never writes to the graph.
+ * Reads are read-only; deleting one Evidence record is the dialog's only
+ * write, and it goes through the control plane's authenticated route.
  */
 
 import { useEffect, useState, type ReactElement } from "react";
 import { createPortal } from "react-dom";
 
-import type { ApiClient } from "../api/client.js";
-import { graphTemporarilyUnavailable, listMemoryNodes, memoryChain } from "../api/memory.js";
+import { ApiRequestError, type ApiClient } from "../api/client.js";
+import {
+  deleteMemoryNode,
+  graphCredentialsRejected,
+  graphTemporarilyUnavailable,
+  listMemoryNodes,
+  memoryChain,
+} from "../api/memory.js";
 import {
   listArtifacts,
   listArtifactVersions,
@@ -48,14 +55,15 @@ import type {
 } from "../api/types.js";
 import {
   evidenceSources,
-  matchReferenceHit,
   memoryNodeDetail,
   memoryNodeLink,
   memoryNodeTitle,
+  resolveCitation,
 } from "../app/memory.js";
 import { referenceNodeLabel } from "../app/memory-chips.js";
 import { paperAbstractParagraphs, paperPlainText } from "../app/paper-abstract.js";
 import { TEXT } from "../text.js";
+import { ConfirmDialog } from "./ConfirmDialog.js";
 import { useTopmostEscape } from "./use-dialog-escape.js";
 
 interface Props {
@@ -75,7 +83,7 @@ type DetailTab = "preview" | "provenance";
 /** What an error state can offer. A transient failure is answered by re-reading
  *  the citation in place; only memory being switched off is answered by the
  *  switch, because a settings page cannot bring a restarting sidecar back. */
-type ErrorRecovery = "retry" | "settings";
+export type ErrorRecovery = "retry" | "settings";
 
 type LoadState =
   | { status: "loading" }
@@ -85,6 +93,9 @@ type LoadState =
    *  action that state gets, so the copy and the button cannot disagree. */
   | { message: string; recovery: ErrorRecovery; status: "error"; title: string }
   | { status: "missing" }
+  /** The reads answered, but not the question: a page cut short, or a citation
+   *  of a shared id that names no Session. Neither proves the node absent. */
+  | { status: "unlocated" }
   | { hit: MemoryGraphHit; status: "ready" };
 
 /** The old web UI's classification of an Evidence node's `extra`: content
@@ -145,7 +156,37 @@ function fileNameOf(node: MemoryGraphNode): string {
   return node.id.includes(":") ? node.id.slice(node.id.lastIndexOf(":") + 1) : node.id;
 }
 
-export function MemoryCardDialog({
+/** The card's reading of the `reason` a 200 memory read carries.
+ *
+ *  Every non-answer is classified in one place so the list and the provenance
+ *  chain cannot disagree, and so the reason→copy mapping can be asserted
+ *  without rendering. `undefined` means the read answered (the empty body may
+ *  still mean "nothing recorded"). An auth rejection is separate from a
+ *  transport failure on purpose: it is the one case where retrying cannot
+ *  help and where telling the reader the service is down is false. */
+export function memoryCardFailure(reason: string | undefined): {
+  message: string;
+  recovery: ErrorRecovery;
+  title: string;
+} | undefined {
+  if (graphCredentialsRejected(reason)) {
+    return { message: TEXT.memory.authBody, recovery: "settings", title: TEXT.memory.authTitle };
+  }
+  if (graphTemporarilyUnavailable(reason)) {
+    return { message: TEXT.memory.unreachableBody, recovery: "retry", title: TEXT.memory.unreachableTitle };
+  }
+  if (reason === "memory_graph_disabled") {
+    return { message: TEXT.memory.disabledBody, recovery: "settings", title: TEXT.memory.disabledTitle };
+  }
+  return undefined;
+}
+
+/**
+ * The card itself: header, tabs and body. Kept apart from the portal so it can
+ * be rendered — and therefore tested — without a DOM; the dialog below adds
+ * only the portal and the Escape registration that need one.
+ */
+export function MemoryCardContent({
   client,
   onClose,
   onOpenSettings,
@@ -155,14 +196,10 @@ export function MemoryCardDialog({
   const [state, setState] = useState<LoadState>({ status: "loading" });
   const [attempt, setAttempt] = useState(0);
   const [tab, setTab] = useState<DetailTab>("preview");
+  const [deleteConfirming, setDeleteConfirming] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | undefined>(undefined);
   const nodeLabel = referenceNodeLabel(reference.kind);
-  const targetSession = reference.sessionId ?? sessionId;
-
-  // Escape closes the card, but only when nothing above it has claimed the
-  // key first (a nested confirmation, for instance) — and, in the other
-  // direction, the dialog the card was opened in stays open, because the card
-  // is the one that was opened last.
-  useTopmostEscape(onClose);
 
   useEffect(() => {
     let alive = true;
@@ -171,35 +208,30 @@ export function MemoryCardDialog({
       return;
     }
     setState({ status: "loading" });
-    listMemoryNodes(client, [nodeLabel], targetSession).then(
-      (result) => {
+    setDeleteError(undefined);
+    resolveCitation(reference, sessionId, (label, scope) => listMemoryNodes(client, [label], scope)).then(
+      (answer) => {
         if (!alive) return;
-        if (result.reason === "memory_graph_disabled") {
-          setState({
-            message: TEXT.memory.disabledBody,
-            recovery: "settings",
-            status: "error",
-            title: TEXT.memory.disabledTitle,
-          });
-          return;
-        }
-        // A budget refusal (HTTP 503 memory_graph_query_limit) is a temporary
-        // failure to answer, not proof that the reference has no node. Report
-        // it like an unreachable service instead of falling through to
-        // ``missing``, which would tell the reader the reference does not exist.
-        // The same goes for the action: both are worth another read, and the
-        // card's own sentence already asks the reader to try again.
-        if (graphTemporarilyUnavailable(result.reason)) {
-          setState({
+        if (answer.status === "unanswered") {
+          // A reason is the service saying it could not answer this read — only
+          // the copy can tell the reader which kind of non-answer it was. A
+          // credentials rejection must not read as a timeout, and a budget
+          // refusal (HTTP 503 memory_graph_query_limit) must not read as "this
+          // reference does not exist". An unclassified reason is still a
+          // non-answer, so it gets the retry copy rather than ``missing``.
+          const failure = memoryCardFailure(answer.reason) ?? {
             message: TEXT.memory.unreachableBody,
-            recovery: "retry",
-            status: "error",
+            recovery: "retry" as const,
             title: TEXT.memory.unreachableTitle,
-          });
+          };
+          setState({ ...failure, status: "error" });
           return;
         }
-        const hit = matchReferenceHit(result.hits ?? [], reference);
-        setState(hit === undefined ? { status: "missing" } : { hit, status: "ready" });
+        if (answer.status === "ready") {
+          setState({ hit: answer.hit, status: "ready" });
+          return;
+        }
+        setState(answer.status === "unlocated" ? { status: "unlocated" } : { status: "missing" });
       },
       (failure: unknown) => {
         if (!alive) return;
@@ -214,12 +246,42 @@ export function MemoryCardDialog({
     return () => {
       alive = false;
     };
-  }, [attempt, client, nodeLabel, reference, targetSession]);
+  }, [attempt, client, nodeLabel, reference, sessionId]);
 
   const kind = reference.kind;
   const provenanceReady = state.status === "ready" && state.hit.label === "Evidence";
   const currentTab = provenanceReady ? tab : "preview";
   const title = state.status === "ready" ? hitTitle(state.hit) : TEXT.memory.title;
+  // Only a successfully resolved Evidence record is deletable. Artifact
+  // citations open ArtifactDialog instead, and SourceFile/DbRecord are inputs
+  // the graph does not own.
+  const canDelete = state.status === "ready" && state.hit.label === "Evidence";
+  const deleteName = title.length > 140 ? `${title.slice(0, 137)}…` : title;
+
+  const acceptDelete = async (): Promise<void> => {
+    if (state.status !== "ready") return;
+    setDeleting(true);
+    setDeleteError(undefined);
+    try {
+      await deleteMemoryNode(client, state.hit.id, state.hit.sessionId ?? sessionId);
+      onClose();
+    } catch (failure) {
+      // A failed delete is not a missing record: the card stays on the real
+      // error. A refused internal token is the one case where the reader can
+      // act, so it gets the card's own credential copy instead of a message
+      // that reads like a timeout.
+      const code = failure instanceof ApiRequestError ? failure.code : undefined;
+      setDeleteError(
+        graphCredentialsRejected(code)
+          ? TEXT.memory.authBody
+          : failure instanceof Error && failure.message !== ""
+            ? failure.message
+            : TEXT.memory.deleteFailed,
+      );
+    } finally {
+      setDeleting(false);
+    }
+  };
 
   const dialog = (
     <div className="modal-backdrop memory-backdrop" onPointerDown={onClose}>
@@ -281,13 +343,16 @@ export function MemoryCardDialog({
                 : onOpenSettings}
               title={state.title}
             />
+          ) : state.status === "unlocated" ? (
+            <MemoryState body={TEXT.memory.unlocatedBody} title={TEXT.memory.unlocatedTitle} />
           ) : state.status === "missing" ? (
             <MemoryState body={TEXT.memory.notFoundBody} title={TEXT.memory.notFoundTitle} />
           ) : state.hit.label === "Evidence" && currentTab === "provenance" ? (
             <MemoryProvenance
               client={client}
               hit={state.hit}
-              sessionId={targetSession}
+              onOpenSettings={onOpenSettings}
+              sessionId={sessionId}
             />
           ) : state.hit.label === "Evidence" ? (
             <EvidencePreview hit={state.hit} />
@@ -295,11 +360,64 @@ export function MemoryCardDialog({
             <MemoryFacts hit={state.hit} />
           )}
         </div>
+
+        {canDelete ? (
+          <footer className="memory-dialog-footer">
+            {deleteError === undefined ? null : (
+              <p className="memory-delete-error" role="alert">
+                {TEXT.memory.deleteFailed} {deleteError}
+              </p>
+            )}
+            <button
+              aria-label={TEXT.memory.deleteAction}
+              className="danger-button memory-delete-button"
+              disabled={deleting}
+              onClick={() => setDeleteConfirming(true)}
+              type="button"
+            >
+              {deleting ? TEXT.memory.deleting : TEXT.memory.deleteAction}
+            </button>
+          </footer>
+        ) : null}
       </section>
     </div>
   );
 
-  return typeof document === "undefined" ? dialog : createPortal(dialog, document.body);
+  const confirmation = deleteConfirming && canDelete ? (
+    <ConfirmDialog
+      onDismiss={() => setDeleteConfirming(false)}
+      request={{
+        accept: TEXT.memory.deleteConfirmAccept,
+        body: TEXT.memory.deleteConfirmBody(deleteName),
+        eyebrow: TEXT.memory.deleteAction,
+        onAccept: acceptDelete,
+        title: TEXT.memory.deleteConfirmTitle,
+      }}
+    />
+  ) : null;
+
+  return (
+    <>
+      {dialog}
+      {confirmation}
+    </>
+  );
+}
+
+/** The card behind a report's citation chip, as a portal over the current
+ *  dialog. Escape closes this card first when it is the one opened last (a
+ *  nested confirmation, for instance, claims the key before it). */
+export function MemoryCardDialog(props: Props) {
+  // Escape closes the card, but only when nothing above it has claimed the
+  // key first — and, in the other direction, the dialog the card was opened in
+  // stays open, because the card is the one that was opened last.
+  useTopmostEscape(props.onClose);
+  const content = <MemoryCardContent {...props} />;
+  // Portals need a real body. The card's unit tests mount without a DOM, so a
+  // missing `document.body` falls back to inline markup instead of throwing.
+  return typeof document === "undefined" || document.body === undefined
+    ? content
+    : createPortal(content, document.body);
 }
 
 function MemoryState({ action, body, onAction, title }: {
@@ -403,26 +521,16 @@ function MemoryFacts({ hit }: { hit: MemoryGraphHit }) {
 
 type ProvenanceState =
   | { status: "loading" }
-  | { message: string; status: "error" }
+  | { message: string; recovery: ErrorRecovery; status: "error"; title: string }
   /** Evidence follows the old web UI's 溯源 tab: what the evidence was
    *  extracted from, and nothing else. The claims that cite it belong to the
    *  report, not to the evidence. */
   | { sources: MemoryGraphNode[]; status: "ready" };
 
-/** A chain answers 200 with a reason when the graph is off or gone. Treating
- *  that as "nothing recorded" would print a trace full of empty steps for a
- *  service that never answered. */
-function chainProblem(reason: string | undefined): string | undefined {
-  // A budget refusal means the graph could not answer, not that nothing was
-  // recorded; ``undefined`` here would render a "ready" trace with no sources.
-  if (graphTemporarilyUnavailable(reason)) return TEXT.memory.unreachableBody;
-  if (reason === "memory_graph_disabled") return TEXT.memory.disabledBody;
-  return undefined;
-}
-
-function MemoryProvenance({ client, hit, sessionId }: {
+function MemoryProvenance({ client, hit, onOpenSettings, sessionId }: {
   client: ApiClient;
   hit: MemoryGraphHit;
+  onOpenSettings: () => void;
   sessionId?: string;
 }) {
   const [state, setState] = useState<ProvenanceState>({ status: "loading" });
@@ -435,9 +543,13 @@ function MemoryProvenance({ client, hit, sessionId }: {
     const read = async (): Promise<void> => {
       const sources = await memoryChain(client, hit.id, readSession, "viewSourcePaper");
       if (!alive) return;
-      const problem = chainProblem(sources.reason);
-      if (problem !== undefined) {
-        setState({ message: problem, status: "error" });
+      // A chain answers 200 with a reason when the graph is off, gone, or
+      // refusing this installation. The same classification as the list step
+      // keeps the two tabs from disagreeing: in particular an auth rejection
+      // must offer the settings route, not a Retry that resends the same token.
+      const failure = memoryCardFailure(sources.reason);
+      if (failure) {
+        setState({ ...failure, status: "error" });
         return;
       }
       setState({
@@ -449,7 +561,9 @@ function MemoryProvenance({ client, hit, sessionId }: {
       if (alive) {
         setState({
           message: failure instanceof Error ? failure.message : TEXT.memory.provenance.error,
+          recovery: "retry",
           status: "error",
+          title: TEXT.memory.provenance.error,
         });
       }
     });
@@ -469,10 +583,12 @@ function MemoryProvenance({ client, hit, sessionId }: {
   if (state.status === "error") {
     return (
       <MemoryState
-        action={TEXT.memory.provenance.retry}
+        action={state.recovery === "retry" ? TEXT.memory.provenance.retry : TEXT.memory.openSettings}
         body={state.message}
-        onAction={() => setAttempt((value) => value + 1)}
-        title={TEXT.memory.provenance.error}
+        onAction={state.recovery === "retry"
+          ? () => setAttempt((value) => value + 1)
+          : onOpenSettings}
+        title={state.title}
       />
     );
   }

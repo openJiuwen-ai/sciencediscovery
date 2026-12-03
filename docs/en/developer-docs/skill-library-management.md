@@ -127,6 +127,8 @@ A proposal requires rationale and sourceRefs and stores a dry-run commit result 
 
 Pending proposals may be rejected, published individually, or batch-published when they belong to the same library.
 
+Publication is idempotent. Every still-pending proposal in the batch is merged into one new version; an already-published proposal is satisfied and reports its stored `publishedVersionId` without moving the head, and a batch of only published proposals creates no version. Rejected or unknown proposal ids remain errors that name the id and status.
+
 Publication rebuilds the commit against the **current head**, so conflicts are rechecked if head changed after proposal creation.
 
 The built-in library rejects self-evolution proposals.
@@ -139,6 +141,8 @@ POST      /api/skill-libraries/search
 GET       /api/skill-libraries/:id
 GET/POST  /api/skill-libraries/:id/versions
 GET       /api/skill-libraries/:id/versions/:version
+GET       /api/skill-libraries/:id/versions/:version/skills/:skillId
+GET       /api/skill-libraries/:id/versions/:version/skills/:skillId/files/:path
 GET       /api/skill-libraries/:id/versions/:from/diff/:to
 POST      /api/skill-libraries/:id/rollback
 POST      /api/skill-libraries/:id/proposals
@@ -148,6 +152,8 @@ POST      /api/skill-library-proposals/:id/publish
 POST      /api/skill-library-proposals/:id/reject
 POST      /api/skill-library-proposals/publish
 ```
+
+The version-package routes are read-only: the package is resolved from the hash recorded in that immutable version, never from caller input. Traversal paths are rejected, a single served file is capped at `SKILL_LIMITS.runtimeTextBytes`, and a version stays readable after a later version removes the skill. Publication answers `201` when it created a version and `200` when every requested proposal was already published.
 
 Use schema and route handlers as the exact request/response authority.
 

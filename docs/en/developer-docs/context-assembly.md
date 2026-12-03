@@ -235,11 +235,16 @@ SCIENCE_AGENT_CONTEXT_TRACE_DIR=/secure/local/context-traces
 ```
 
 One private JSON file is written per model turn. A forced recovery is written
-beside the original attempt rather than overwriting it:
+beside the original attempt rather than overwriting it. Output-limit recovery
+uses `-recovery-<n>` and an automatic preamble continuation uses
+`-preamble-<n>`; both share one monotone attempt counter within the turn, so a
+turn may hold `-recovery-1`, `-preamble-2` and `-recovery-3` as distinct files:
 
 ```text
 <trace-dir>/<context-id>/turn-0001.json
 <trace-dir>/<context-id>/turn-0001-recovery-1.json
+<trace-dir>/<context-id>/turn-0001-preamble-2.json
+<trace-dir>/<context-id>/turn-0001-recovery-3.json
 ```
 
 Trace schema v5 contains:

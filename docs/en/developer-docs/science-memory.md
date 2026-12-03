@@ -180,6 +180,7 @@ ScienceMemory adds three kinds of HTTP interfaces: **sidecar native routes** (Py
 | `POST /persist/evidence` | CREATE Evidence + extracts→Paper (Paper missing → 422 `source_paper_not_found`) |
 | `POST /persist/claim` | CREATE Claim + supports (Evidence/Artifact→Claim) + optional produces + optional stated_in; returns `chip_map`. No supporting target → 422 `no_cites_target` (triggered before the degrade branch, reported even if the graph is down) |
 | `POST /persist/stated_in` | MERGE stated_in (Claim→report Artifact); the Artifact may not be mirrored yet, polls and waits up to 10×0.3s |
+| `POST /delete/node` | Physically delete one whitelisted node (currently `Evidence`) and all its edges; optional `session_id` scopes the match. Unknown node → HTTP 404 `node_not_found`; a type outside the whitelist → HTTP 400 `node_type_not_deletable`; unreachable graph → HTTP 200 `{status:"degraded",reason:"memory_graph_unreachable"}`. Other nodes/edges in the Session/project are untouched |
 | `POST /internal/backend` | Selects the storage backend (`local` or `neo4j`) |
 | `POST /internal/neo4j-password` | Pushes the Neo4j password + ensure_schema |
 
@@ -187,7 +188,8 @@ ScienceMemory adds three kinds of HTTP interfaces: **sidecar native routes** (Py
 
 | Method + path | Purpose |
 |-------------|------|
-| `GET /health` | State: `needs-password`/`degraded`/`healthy` (no auth). The `disabled` state is an API-side concept (the toggle is off), not a sidecar status — the sidecar always runs and reports graph reachability only |
+| `GET /health` | State: `needs-password`/`degraded`/`healthy` (no auth). `disabled` and `unauthorized` are API-side concepts: the toggle is off, or the authenticated `GET /internal/ping` probe was refused (HTTP 401/403) — the sidecar itself reports graph reachability only |
+| `GET /internal/ping` | Bearer. `{status:"ok"}` from an O(1) route that touches no graph data; the API's status line uses it to test the internal token without making the answer depend on graph size or the query work budget. An older sidecar without this route (404/405) falls back to the authenticated by-node-type read, whose budget refusal keeps the `/health` reading |
 | `GET /subgraph?session_id=` | All nodes + all "meaningful" edges (whitelist: produces/next/extracts/supports/stated_in/supersedes/input/contains; the frontend filters out `supersedes` when drawing, version lineage not in the chain view) |
 | `POST /query/match` | Cross-session substring search (ranked by hit count + field priority); `mode=all_terms` term-AND (frontend search box — typing a paper's full title returns just that paper), `mode=any_term` OR (default, the agent `query_graph` tool — loose recall to avoid zero results); `session_id=null` crosses sessions |
 | `POST /query/by-node-type` | Filter nodes by label |
@@ -208,7 +210,7 @@ ScienceMemory adds three kinds of HTTP interfaces: **sidecar native routes** (Py
 
 ### 3.2 Node API reverse-proxy routes (`services/api/src/http/`, browser entry)
 
-Browser is read-only, all reverse-proxied to the sidecar; feature off (client=null) returns an empty result + `reason:"memory_graph_disabled"`, sidecar unreachable returns `reason:"memory_graph_unreachable"`:
+Browser is read-only, all reverse-proxied to the sidecar; feature off (client=null) returns an empty result + `reason:"memory_graph_disabled"`; a transport failure returns `reason:"memory_graph_unreachable"`; a refused internal token returns `reason:"memory_graph_unauthorized"`. The desktop memory card adds one write — deleting a single Evidence record — through an authenticated route with explicit refusals rather than an empty-payload degradation:
 
 | Method + path | Client method (`apps/web/src/api/`) |
 |-------------|--------------------------------------|
@@ -222,9 +224,12 @@ Browser is read-only, all reverse-proxied to the sidecar; feature off (client=nu
 | `POST /api/memory/query/group-expansion` | `getGroupExpansion` |
 | `POST /api/memory/trace/provenance` | `traceProvenance` (reviewer provenance; returns `broken`/`truncated`/`reason`) |
 | `GET /api/memory/query/artifact-provenance` | `getMemoryArtifactProvenance` |
+| `POST /api/memory/delete/node` | `deleteMemoryNode` (desktop card; Evidence only — 404 unknown node, 400 refused type, 409 memory off, 502 sidecar unreachable) |
 | `GET /health` (includes `memoryGraph` field) | `getMemoryHealth` |
 
 > declare/persist classes are **not on the browser client**: `declareEvidence`/`declareClaim`/`linkClaimsToReport` are Node-internal LLM tool callbacks (see 3.3), calling the sidecar `/persist/*` directly via `MemoryGraphClient`.
+>
+> `cleanup/session` and `cleanup/project` keep their bulk semantics and are not used by the card. The single-record route only detaches the named node; a report that cites it still opens, and its chip falls back to the existing `missing` card state.
 
 ### 3.3 LLM tools (`packages/workspace/src/workspace.ts`, registered when the feature is on)
 

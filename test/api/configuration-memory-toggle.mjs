@@ -18,6 +18,11 @@ import { createServer } from "node:http";
 import { mkdir, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { createRequire } from "node:module";
+// These browser assertions drive the web UI. The API's default static
+// directory is now apps/desktop/dist, so point this owned stack at the web
+// build; remove this together with apps/web and these journeys.
+process.env.SCIENCE_AGENT_WEB_DIR ??= "apps/web/dist";
+
 const directory = resolve(".tmp", `memory-toggle-stack-${randomUUID()}`); await mkdir(directory, { recursive: true });
 const token = `owned-api-${randomUUID()}`, graphToken = `owned-graph-${randomUUID()}`;
 const steps = [], requests = []; let outcome = "BLOCKED", sha, origin, product, stub, project, session, baseline, graphQueries = 0, graphDeletes = 0, featureGraphQueries, featureGraphDeletes, logs = "";

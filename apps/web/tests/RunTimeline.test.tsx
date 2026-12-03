@@ -233,7 +233,7 @@ test("keeps an autonomous Idea Tree research card in the conversation timeline",
   assert.deepEqual(entries.map(entry => entry.type), ["idea-research", "assistant"]);
   const timeline = createElement(RunTimeline, { entries, isRunning: false, onToggle: () => undefined });
   assert.match(renderToStaticMarkup(createElement(LocaleProvider, { initialLocale: "en" as const }, timeline)), /Idea Tree research started/);
-  assert.match(renderToStaticMarkup(createElement(LocaleProvider, { initialLocale: "zh-CN" as const }, timeline)), /Idea Tree 研究已启动/);
+  assert.match(renderToStaticMarkup(createElement(LocaleProvider, { initialLocale: "zh-CN" as const }, timeline)), /研究思路树已启动/);
 });
 
 test("renders completed activity as collapsible disclosures", () => {
@@ -903,6 +903,39 @@ test("replaying the same approval switch does not stack duplicate timeline recor
 
   assert.deepEqual(entries.map((entry) => entry.type), ["approval-mode"]);
   assert.equal(entries[0]?.type === "approval-mode" && entries[0].approvalMode, "ask_for_dangerous");
+});
+
+test("an auto-approved sandbox network grant is one replayed record that names its hosts", () => {
+  const event: RunStreamEvent = {
+    agentId: "main",
+    authorizationId: "authorization-1",
+    executionId: "run-1",
+    hosts: ["pubmed.ncbi.nlm.nih.gov:443", "eutils.ncbi.nlm.nih.gov:443"],
+    purpose: "Retrieve requested PubMed records",
+    runId: "run-1",
+    runnerId: "local",
+    scope: "execution",
+    source: "always_allow",
+    type: "permission.auto_authorized",
+  };
+  // A live event and its replay are the same authorization, not two grants.
+  const entries = apply([event, event]);
+  assert.deepEqual(entries.map((entry) => entry.type), ["network-authorization"]);
+  assert.equal(entries[0]?.type === "network-authorization" && entries[0].hosts.length, 2);
+
+  const html = renderToStaticMarkup(createElement(RunTimeline, {
+    entries,
+    isRunning: false,
+    onToggle: () => undefined,
+  }));
+  assert.match(html, /Full access auto-approved sandbox network access/);
+  assert.match(html, /pubmed\.ncbi\.nlm\.nih\.gov:443/);
+  assert.match(html, /eutils\.ncbi\.nlm\.nih\.gov:443/);
+  assert.match(html, /this execution only/);
+  // The wrap lives in the stylesheet, so the markup is what has to carry its
+  // class: without it the generic single-line boundary note ellipsises the
+  // hosts and the scope away, and every other assertion here still passes.
+  assert.match(html, /class="boundary-note process-notice network-authorization"/);
 });
 
 test("an approval switch between deltas of one response keeps a single markdown container", () => {

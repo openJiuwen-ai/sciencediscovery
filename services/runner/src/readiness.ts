@@ -3,12 +3,34 @@
 // you may not use this file except in compliance with the License.
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { constants, access } from "node:fs/promises";
 import { promisify } from "node:util";
 import { detectSandboxCapability, detectSeatbeltCapability, sandboxUnusableMessage, procFallbackMessage, disableUsernsOmittedMessage, missingSandboxExecutableMessage } from "@sciencediscovery/sandbox-capability";
 import type { RunnerExecutionCapability, SandboxKind } from "@sciencediscovery/schema";
 
 const execute = promisify(execFile);
 const requiredOptions = ["--cap-drop", "--die-with-parent", "--new-session", "--seccomp", "--unshare-all", "--unshare-user"];
+
+/** The Shell the none-provider routes launch on POSIX/darwin: the host's own. */
+export const HOST_SHELL_PATH = "/bin/bash";
+
+/**
+ * Probe the Shell a none-provider POSIX/darwin Runner will actually launch.
+ * Only the executable is checked; a launch that still fails fails closed at the
+ * execution. Windows keeps its managed m2-bash contract instead. The path is a
+ * parameter so the negative verdict is testable without removing /bin/bash.
+ */
+export async function hostShellCapability(
+  executable = HOST_SHELL_PATH,
+): Promise<NonNullable<RunnerExecutionCapability["shell"]>> {
+  try {
+    await access(executable, constants.X_OK);
+  } catch {
+    return { available: false, name: "bash", utilities: [],
+      unavailableReason: `The host Shell ${executable} is unavailable or not executable; Shell execution is refused` };
+  }
+  return { available: true, name: "bash", utilities: [] };
+}
 
 /** One bounded, single-flight probe in the actual execution process. */
 export class RunnerReadiness {

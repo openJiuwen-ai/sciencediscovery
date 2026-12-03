@@ -91,6 +91,25 @@ test("every evolve class in the markup still has a rule in the stylesheet", () =
   );
 });
 
+test("an auto-approved network notice wraps instead of clipping the grant it records", () => {
+  const timeline = readFileSync(join(src, "styles/timeline.css"), "utf-8");
+  const workspace = readFileSync(join(src, "styles/workspace.css"), "utf-8");
+  // The notice is one more audit row in the timeline, so it keeps the same
+  // configured width instead of a width of its own.
+  assert.match(timeline, /\.run-timeline > \.timeline-permission,\s*\.run-timeline > \.boundary-note\s*\{[^}]*width:\s*calc\(100% - var\(--timeline-gutter\)\);/);
+  // A runner, two hosts and a purpose do not fit one line, and the generic
+  // boundary note ellipsises exactly the part that says what was granted.
+  assert.match(workspace, /\.boundary-note\.network-authorization p\s*\{[^}]*overflow-wrap:\s*anywhere;[^}]*white-space:\s*pre-wrap;/);
+  // Every block with this selector, not just the first: a later duplicate
+  // that reintroduced the single-line rule would win the cascade while the
+  // assertion above still matched the rule it replaced.
+  const wrapping = [...workspace.matchAll(/\.boundary-note\.network-authorization p\s*\{([^}]*)\}/g)];
+  assert.notEqual(wrapping.length, 0, "the notice has no rule of its own");
+  for (const [, declarations] of wrapping) {
+    assert.doesNotMatch(declarations, /white-space:\s*nowrap|text-overflow:\s*ellipsis/);
+  }
+});
+
 test("model wizard copy can shrink beside actions and reset its basis in the narrow column", () => {
   const settings = readFileSync(join(src, "styles/settings.css"), "utf-8");
   const responsive = readFileSync(join(src, "styles/responsive.css"), "utf-8");

@@ -151,6 +151,22 @@ function lastWriteCall(mock: Mock, method: string, path: string | RegExp) {
   return call?.body === undefined ? undefined : JSON.parse(call.body) as Record<string, unknown>;
 }
 
+/** The writes that would leave a provider or a model behind.
+ *
+ *  The draft probe and the model listing are POSTs under `/api/providers` that
+ *  save nothing, so they are not writes here: what a closed dialog must not
+ *  leave is a provider record, a provider update or a profile. Asserting on
+ *  the recorded calls — rather than only on the visible rows — is what catches
+ *  a write that the catalog refresh happens to hide. */
+function providerOrModelWrites(mock: Mock) {
+  return mock.calls.filter((call) => {
+    if (call.method === "GET") return false;
+    if (call.path === "/api/providers") return true;
+    if (call.path === "/api/providers/preview-models" || call.path === "/api/providers/test-connection") return false;
+    return /^\/api\/providers\/[^/]+(\/models)?$/u.test(call.path);
+  });
+}
+
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(
     ([key, value]) => localStorage.setItem(key, value),
@@ -159,250 +175,347 @@ test.beforeEach(async ({ page }) => {
 });
 
 test.describe("专家", () => {
-  const page = (over: JsonRecord = {}) => ({
-    connectors: [{ displayName: "PubMed", id: "connector-1" }],
-    skills: [skill()],
-    specialists: [specialist(over)],
-  });
+  const data = (over: JsonRecord = {}) => ({ connectors: [{ displayName: "PubMed", id: "connector-1", trustLevel: "bundled" }], skills: [skill()], specialists: [specialist(over)] });
+  const editor = (page: Page, name = "编辑专家") => page.getByRole("region", { name, exact: true });
+  const detail = (page: Page) => page.getByRole("region", { name: "专家详情", exact: true });
+  const openDetail = async (page: Page, name = "晶体专家") => {
+    await page.getByRole("button", { name: `查看专家「${name}」`, exact: true }).click();
+    await expect(detail(page)).toBeVisible();
+  };
 
-  test("create the first specialist, discard a draft and save with defaults", async ({ page: browser }) => {
-    await browser.addInitScript((key) => localStorage.setItem(key, "en"), LOCALE_STORAGE_KEY);
-    const mock = await installMockApi(browser);
-    const form = browser.getByRole("dialog", { name: "Add specialist" });
-    await test.step("1. Open Add specialist from an empty catalog and discard a draft", async () => {
-      const dialog = await openSettings(browser, "Specialists", "Settings");
-      const add = dialog.getByRole("button", { name: "Add specialist" });
-      // The built-in Review expert is always listed; the empty catalogue has
-      // no "No specialists yet." line any more.
-      await expect(dialog.getByTestId("built-in-reviewer")).toContainText("Review");
-      await add.click();
-      await form.getByRole("textbox", { name: "Name" }).fill("Discard this draft");
-      await form.getByRole("combobox", { name: "Runtime" }).selectOption("codex");
-      await form.getByRole("button", { name: "Cancel" }).click();
-      await expect(form).toBeHidden();
+  test("create a specialist on a full page, discard a draft, then persist examples", async ({ page, journey }) => {
+    const mock = await installMockApi(page);
+    const settings = await openSettings(page, "专家");
+    const form = editor(page, "新增专家");
+    await journey.step("1. Discard a new full-page draft", "Cancel returns to the catalog without creating a record.", async () => {
+      await settings.getByRole("button", { name: "新增专家", exact: true }).click();
+      await form.getByLabel("专家名称", { exact: true }).fill("discard");
+      await form.getByRole("button", { name: "取消", exact: true }).click();
       expect(writeCall(mock, "POST", "/api/specialists")).toBeUndefined();
-      await add.click();
     });
-
-    await test.step("2. Enter the required fields and save a Native specialist", async () => {
-      const name = form.getByRole("textbox", { name: "Name" });
-      const description = form.getByRole("textbox", { name: "Description" });
-      const instructions = form.getByRole("textbox", { name: "Instructions" });
-      const save = form.getByRole("button", { name: "Save", exact: true });
-      await expect(name).toBeFocused();
-      await expect(name).toHaveValue("");
-      await expect(description).toHaveValue("");
-      await expect(instructions).toHaveValue("");
-      await expect(description).toHaveAttribute("maxlength", "500");
-      await expect(instructions).toHaveAttribute("maxlength", "20000");
-      await expect(form.getByRole("combobox", { name: "Runtime" })).toHaveValue("native");
-      await expect(form.getByRole("radio", { name: /Full access/u })).toBeChecked();
-      await expect(save).toBeDisabled();
-      await name.fill("  Data quality reviewer  ");
-      await description.fill("Checks missing values");
-      await instructions.fill("   ");
-      await expect(save).toBeDisabled();
-      await instructions.fill("  Report anomalies with evidence.  ");
-      await save.click();
-      await expect(form).toBeHidden();
-      await expect(browser.locator(".settings-card").filter({ hasText: "Data quality reviewer" })).toBeVisible();
-      expect(mock.calls.filter((call) => call.method === "POST" && call.path === "/api/specialists")).toHaveLength(1);
-      expect(writeCall(mock, "POST", "/api/specialists")).toEqual({
-        connectorIds: [],
-        description: "Checks missing values",
-        enabledSkillIds: [],
-        instructions: "Report anomalies with evidence.",
-        name: "Data quality reviewer",
-        runtime: { kind: "native" },
-      });
+    await journey.step("2. Create with a prompt example", "The saved detail has the example and the catalog shows its new card.", async () => {
+      await settings.getByRole("button", { name: "新增专家", exact: true }).click();
+      await expect(form.getByRole("button", { name: "保存", exact: true })).toBeDisabled();
+      await form.getByLabel("专家名称", { exact: true }).fill("新建测试专家");
+      await form.getByLabel("描述", { exact: true }).fill("检查数据");
+      await form.getByLabel("指令", { exact: true }).fill("报告异常及证据。");
+      await expect(form.getByRole("radio", { name: /使用全部能力/u })).toBeChecked();
+      await form.getByRole("button", { name: /配置提问示例/u }).click();
+      await form.getByLabel("提问示例 1", { exact: true }).fill("检查这个数据集");
+      await form.getByRole("button", { name: "保存", exact: true }).click();
+      await expect(detail(page)).toContainText("检查这个数据集");
+      // The mode is written explicitly, and an untouched runtime is omitted so
+      // the stored object keeps it.
+      const created = writeCall(mock, "POST", "/api/specialists");
+      expect(created).toMatchObject({ capabilityAccess: "all", name: "新建测试专家", promptExamples: ["检查这个数据集"], instructions: "报告异常及证据。", enabledSkillIds: [], connectorIds: [] });
+      expect(created && "runtime" in created).toBe(false);
+      await detail(page).getByRole("button", { name: "返回", exact: true }).click();
+      await expect(settings.locator(".specialist-card")).toHaveCount(1);
     });
   });
 
-  test("retry a refused specialist creation and find the new expert in the session picker", async ({ page: browser }) => {
-    const options = {
-      ...page(),
-      fail: { message: "Specialist name already exists", method: "POST", path: "/api/specialists", status: 400 },
-      hold: { method: "POST", path: "/api/specialists" },
-    };
-    const mock = await installMockApi(browser, options);
-    const dialog = await openSettings(browser, "专家");
-    const form = browser.getByRole("dialog", { name: "新增专家" });
-    const save = form.getByRole("button", { name: "保存", exact: true });
-    const name = form.getByRole("textbox", { name: "名称" });
-
-    await test.step("1. Set up a new expert with an external runtime and specific capabilities", async () => {
-      await dialog.getByRole("button", { name: "新增专家" }).click();
-      await name.fill("晶体专家");
-      await form.getByRole("textbox", { name: "描述" }).fill("复核文献引用");
-      await form.getByRole("textbox", { name: "指令" }).fill("对照原文核对引用。");
-      await form.getByRole("combobox", { name: "运行时" }).selectOption("codex");
-      await form.locator(".settings-row", { hasText: "模型" }).locator("input").fill("gpt-5");
-      await form.getByRole("button", { name: "添加技能" }).click();
-      const picker = browser.getByRole("dialog", { name: "添加技能和连接器" });
-      await picker.getByRole("checkbox", { name: /文献检索/u }).check();
-      await picker.getByRole("tab", { name: /连接器/u }).click();
-      await picker.getByRole("checkbox", { name: /PubMed/u }).check();
-      await picker.getByRole("button", { name: "添加", exact: true }).click();
-      await expect(picker).toBeHidden();
+  test("drawer cancellation preserves the draft and confirmation configures separate skills and MCP", async ({ page, journey }) => {
+    const mock = await installMockApi(page, data());
+    await openSettings(page, "专家"); await openDetail(page);
+    await detail(page).getByRole("button", { name: "编辑", exact: true }).click();
+    const form = editor(page);
+    await journey.step("1. Cancel a capability selection", "Unconfirmed checkboxes do not change the editor.", async () => {
+      await form.getByRole("radio", { name: /指定可用能力/u }).click();
+      await form.getByRole("button", { name: /配置技能/u }).click();
+      const drawer = page.getByRole("dialog", { name: "配置技能", exact: true });
+      await expect(drawer.getByRole("tab")).toHaveText(["全部技能", "我的技能", "官方技能"]);
+      await drawer.getByRole("checkbox", { name: /文献检索/u }).check();
+      await drawer.getByRole("button", { name: "取消", exact: true }).click();
+      // Nothing was confirmed, so the editor still lists no skill. A specific
+      // selection with nothing listed stays saveable and is written as specific,
+      // so the empty state is explained instead of blocking 保存.
+      await expect(form.getByText(/未选择任何技能或 MCP 服务/u)).toBeVisible();
+      await form.getByRole("button", { name: /配置技能/u }).click();
+      await expect(drawer.getByRole("checkbox", { name: /文献检索/u })).not.toBeChecked();
+      await drawer.getByRole("checkbox", { name: /文献检索/u }).check();
+      await drawer.getByRole("button", { name: "确定", exact: true }).click();
     });
+    await journey.step("2. Apply MCP and an external runtime", "Saved capabilities and runtime match the explicit draft.", async () => {
+      await form.getByRole("button", { name: /配置 MCP 服务/u }).click();
+      const drawer = page.getByRole("dialog", { name: "配置 MCP 服务", exact: true });
+      await expect(drawer.getByRole("tab")).toHaveText(["全部 MCP", "我的 MCP", "官方 MCP"]);
+      await drawer.getByRole("checkbox", { name: "PubMed", exact: true }).check();
+      await drawer.getByRole("button", { name: "确定", exact: true }).click();
+      await form.getByLabel("运行配置", { exact: true }).selectOption("codex");
+      await form.getByLabel("模型", { exact: true }).fill("test-model");
+      await form.getByRole("button", { name: "保存", exact: true }).click();
+      const saved = writeCall(mock, "PUT", "/api/specialists/specialist-1");
+      expect(saved).toMatchObject({ capabilityAccess: "specific", enabledSkillIds: ["skill-1"], connectorIds: ["connector-1"], runtime: { kind: "codex", model: "test-model" } });
+      await expect(detail(page)).toContainText("PubMed");
+    });
+  });
 
-    await test.step("2. Keep the draft on a duplicate name error and save with a different name", async () => {
-      await save.click();
-      await expect(save).toBeDisabled();
-      await expect(form.getByRole("button", { name: "取消" })).toBeDisabled();
-      await browser.keyboard.press("Escape");
-      await expect(form).toBeVisible();
-      mock.release();
-      await expect(form.getByRole("alert")).toHaveText("Specialist name already exists");
-      await expect(name).toHaveValue("晶体专家");
-      await expect(form.getByRole("textbox", { name: "指令" })).toHaveValue("对照原文核对引用。");
-      await expect(form.getByRole("combobox", { name: "运行时" })).toHaveValue("codex");
+  test("keeps an explicit specific selection with nothing listed", async ({ page, journey }) => {
+    const mock = await installMockApi(page, data({ capabilityAccess: "specific" }));
+    await openSettings(page, "专家"); await openDetail(page);
+    await journey.step("1. Reopen a specific role that lists nothing", "The stored mode survives instead of collapsing to full access.", async () => {
+      await detail(page).getByRole("button", { name: "编辑", exact: true }).click();
+      const form = editor(page);
+      await expect(form.getByRole("radio", { name: /指定可用能力/u })).toBeChecked();
+      await expect(form.getByRole("radio", { name: /使用全部能力/u })).not.toBeChecked();
+      await form.getByLabel("描述", { exact: true }).fill("只使用自己的来源");
+      await form.getByRole("button", { name: "保存", exact: true }).click();
+      const saved = writeCall(mock, "PUT", "/api/specialists/specialist-1");
+      expect(saved).toMatchObject({ capabilityAccess: "specific", connectorIds: [], enabledSkillIds: [] });
+      expect(saved && "runtime" in saved).toBe(false);
+      await expect(detail(page)).toContainText("只使用自己的来源");
+      // The page the user lands on must read the saved mode too: the list and
+      // the detail used to infer "all capabilities" from the empty lists.
+      await expect(detail(page).getByText("不使用能力", { exact: true })).toBeVisible();
+      await expect(detail(page)).toContainText("未选择任何技能或 MCP 服务：该专家将不使用这些能力。");
+      await expect(detail(page)).not.toContainText("使用主智能体的全部技能和连接器");
+    });
+  });
+
+  test("a refused save retains all fields and retry succeeds", async ({ page, journey }) => {
+    const options = { ...data(), fail: { message: "name already exists", method: "PUT", path: "/api/specialists/specialist-1", status: 400 } };
+    await installMockApi(page, options); await openSettings(page, "专家"); await openDetail(page);
+    await detail(page).getByRole("button", { name: "编辑", exact: true }).click();
+    const form = editor(page);
+    await journey.step("1. Observe a refused save", "The error stays beside an intact editable draft.", async () => {
+      await form.getByLabel("专家名称", { exact: true }).fill("重复的专家");
+      await form.getByRole("button", { name: "保存", exact: true }).click();
+      await expect(form.getByRole("alert")).toContainText("name already exists");
+      await expect(form.getByLabel("专家名称", { exact: true })).toHaveValue("重复的专家");
+    });
+    await journey.step("2. Retry the same draft", "A successful retry opens the saved detail.", async () => {
       options.fail.path = "/not-this-request";
-      await name.fill("文献核查专家");
-      await save.click();
-      await expect(form).toBeHidden();
-      await expect(dialog.locator(".settings-card").filter({ hasText: "文献核查专家" })).toBeVisible();
-      expect(mock.calls.filter((call) => call.method === "POST" && call.path === "/api/specialists")).toHaveLength(2);
-      expect(lastWriteCall(mock, "POST", "/api/specialists")).toMatchObject({
-        connectorIds: ["connector-1"],
-        description: "复核文献引用",
-        enabledSkillIds: ["skill-1"],
-        name: "文献核查专家",
-        runtime: { kind: "codex", model: "gpt-5" },
-      });
-    });
-
-    await test.step("3. Find the new expert without changing the current selection", async () => {
-      await browser.keyboard.press("Escape");
-      await expect(dialog).toBeHidden();
-      await browser.getByRole("button", { name: "会话设置" }).click();
-      await browser.getByRole("button", { name: /^专家/u }).click();
-      await expect(browser.getByRole("button", { name: /文献核查专家/u })).toBeVisible();
-      await expect(browser.getByRole("button", { name: "无", exact: true })).toHaveAttribute("aria-current", "true");
+      await form.getByRole("button", { name: "点击重试", exact: true }).click();
+      await expect(detail(page)).toContainText("重复的专家");
     });
   });
 
-  test("a specialist's form writes its runtime and the capabilities picked in it", async ({ page: browser }) => {
-    const mock = await installMockApi(browser, page());
-    const dialog = await openSettings(browser, "专家");
-
-    const card = dialog.locator(".settings-card").filter({ hasText: "晶体专家" });
-    await card.getByRole("button", { name: "「晶体专家」的操作" }).click();
-    await card.getByRole("menuitem", { name: "编辑" }).click();
-    const form = browser.getByRole("dialog", { name: "编辑专家" });
-    await expect(form).toBeVisible();
-    // A specialist with no explicit lists has been inheriting everything, which
-    // the form shows as 完全访问 rather than as two empty lists.
-    await expect(form.getByRole("radio", { name: /完全访问/u })).toBeChecked();
-
-    await form.getByLabel("描述").fill("看分子结构");
-    await form.getByLabel("运行时").selectOption("codex");
-    await form.locator(".settings-row", { hasText: "模型" }).locator("input").fill("gpt-5");
-
-    // The first capability picked is what turns 完全访问 into an explicit pair
-    // of lists; until then the record carries nothing.
-    await form.getByRole("button", { name: "添加技能" }).click();
-    const picker = browser.getByRole("dialog", { name: "添加技能和连接器" });
-    await picker.getByRole("checkbox", { name: /文献检索/u }).check();
-    await picker.getByRole("tab", { name: /连接器/u }).click();
-    await picker.getByRole("checkbox", { name: /PubMed/u }).check();
-    await picker.getByRole("button", { name: "添加", exact: true }).click();
-    await expect(picker).toBeHidden();
-    await expect(form.locator(".settings-ability-list")).toContainText("文献检索");
-
-    await form.getByRole("button", { name: "保存", exact: true }).click();
-
-    await expect(form).toBeHidden();
-    expect(writeCall(mock, "PUT", "/api/specialists/specialist-1")).toMatchObject({
-      connectorIds: ["connector-1"],
-      description: "看分子结构",
-      enabledSkillIds: ["skill-1"],
-      instructions: "先读结构，再回答。",
-      name: "晶体专家",
-      runtime: { kind: "codex", model: "gpt-5" },
+  test("custom cards use Try and Delete while editing is in details", async ({ page, journey }) => {
+    const mock = await installMockApi(page, data()); const settings = await openSettings(page, "专家");
+    await journey.step("1. Edit from details", "Custom edits are available in the detail header.", async () => {
+      await openDetail(page); await detail(page).getByRole("button", { name: "编辑", exact: true }).click();
+      const form = editor(page); await form.getByLabel("专家名称", { exact: true }).fill("晶体专家改");
+      await form.getByRole("button", { name: "保存", exact: true }).click();
+      // A legacy record stores no mode: the form writes the one it resolved,
+      // and a name-only edit does not rewrite the untouched runtime.
+      const renamed = writeCall(mock, "PUT", "/api/specialists/specialist-1");
+      expect(renamed).toMatchObject({ capabilityAccess: "all", name: "晶体专家改" });
+      expect(renamed && "runtime" in renamed).toBe(false);
+      await detail(page).getByRole("button", { name: "「晶体专家改」的操作", exact: true }).click();
+      await detail(page).getByRole("menuitem", { name: "删除", exact: true }).click();
+      const confirm = page.getByRole("dialog", { name: "删除专家「晶体专家改」？", exact: true });
+      await expect(confirm).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(confirm).toBeHidden();
+      await expect(detail(page)).toBeVisible();
+      await detail(page).getByRole("button", { name: "返回", exact: true }).click();
+    });
+    await journey.step("2. Cancel then confirm pointer deletion", "Cancel preserves the card; confirmed deletion removes it.", async () => {
+      const card = settings.locator(".specialist-card").filter({ hasText: "晶体专家改" });
+      const menu = card.getByRole("button", { name: "「晶体专家改」的操作", exact: true });
+      await menu.click(); await expect(card.getByRole("menuitem")).toHaveText(["去试试", "删除"]);
+      await card.getByRole("menuitem", { name: "删除", exact: true }).click();
+      let confirm = page.getByRole("dialog", { name: "删除专家「晶体专家改」？", exact: true });
+      await confirm.getByRole("button", { name: "取消", exact: true }).last().click();
+      await expect(card).toBeVisible(); await menu.click(); await card.getByRole("menuitem", { name: "删除", exact: true }).click();
+      confirm = page.getByRole("dialog", { name: "删除专家「晶体专家改」？", exact: true });
+      await confirm.getByRole("button", { name: "删除", exact: true }).click();
+      await expect(card).toHaveCount(0);
+      expect(mock.calls.some(c => c.method === "DELETE" && c.path === "/api/specialists/specialist-1")).toBe(true);
     });
   });
 
-  test("editing and deleting a specialist use the card's own actions", async ({ page: browser }) => {
-    const mock = await installMockApi(browser, page());
-    const dialog = await openSettings(browser, "专家");
-
-    const card = dialog.locator(".settings-card").filter({ hasText: "晶体专家" });
-    await card.getByRole("button", { name: "「晶体专家」的操作" }).click();
-    await expect(card.getByRole("menuitem")).toHaveText(["编辑", "删除"]);
-    await card.getByRole("menuitem", { name: "编辑" }).click();
-    const form = browser.getByRole("dialog", { name: "编辑专家" });
-    await form.getByLabel("名称").fill("晶体专家（改）");
-    await form.getByRole("button", { name: "保存", exact: true }).click();
-
-    await expect(dialog.locator(".settings-card").filter({ hasText: "晶体专家（改）" })).toBeVisible();
-    expect(writeCall(mock, "PUT", "/api/specialists/specialist-1")).toMatchObject({
-      name: "晶体专家（改）",
+  test("built-in details are read-only and disabling prevents Try", async ({ page, journey }) => {
+    const mock = await installMockApi(page, data({ builtIn: true, name: "内置专家" }));
+    const settings = await openSettings(page, "专家");
+    await journey.step("1. Inspect a read-only built-in", "No edit or delete is offered.", async () => {
+      await openDetail(page, "内置专家");
+      await expect(detail(page).getByRole("button", { name: "编辑", exact: true })).toHaveCount(0);
+      await detail(page).getByRole("button", { name: "「内置专家」的操作", exact: true }).click();
+      await expect(detail(page).getByRole("menuitem")).toHaveText(["去试试"]);
+      await page.keyboard.press("Escape");
+      await expect(detail(page)).toBeVisible();
+      await expect(detail(page).getByRole("menu")).toHaveCount(0);
+      await detail(page).getByRole("button", { name: "返回", exact: true }).click();
     });
-
-    const renamed = dialog.locator(".settings-card").filter({ hasText: "晶体专家（改）" });
-    await renamed.getByRole("button", { name: "「晶体专家（改）」的操作" }).click();
-    await renamed.getByRole("menuitem", { name: "删除" }).click();
-    const confirm = browser.getByRole("dialog", { name: "删除专家「晶体专家（改）」？" });
-    await expect(confirm).toBeVisible();
-    await confirm.getByRole("button", { name: "删除" }).click();
-
-    await expect(dialog.locator(".settings-card").filter({ hasText: "晶体专家（改）" })).toHaveCount(0);
-    expect(mock.calls.some((call) => call.method === "DELETE" && call.path === "/api/specialists/specialist-1")).toBe(
-      true,
-    );
+    await journey.step("2. Disable and inspect actions", "The saved switch is off, Try is disabled, Delete is absent.", async () => {
+      const card = settings.locator(".specialist-card").filter({ hasText: "内置专家" });
+      await card.getByRole("switch").click(); await expect(card.getByRole("switch")).toHaveAttribute("aria-checked", "false");
+      await card.getByRole("button", { name: "「内置专家」的操作", exact: true }).click();
+      await expect(card.getByRole("menuitem", { name: "去试试", exact: true })).toBeDisabled();
+      await expect(card.getByRole("menuitem", { name: "删除", exact: true })).toHaveCount(0);
+      expect(writeCall(mock, "PUT", "/api/specialists/specialist-1")).toEqual({ enabled: false });
+    });
   });
 
-  test("a built-in specialist can only be switched off", async ({ page: browser }) => {
-    const mock = await installMockApi(browser, page({ builtIn: true, name: "内置专家" }));
-    const dialog = await openSettings(browser, "专家");
-
-    const card = dialog.locator(".settings-card").filter({ hasText: "内置专家" });
-    await expect(card.getByRole("button", { name: "删除" })).toHaveCount(0);
-    await expect(card.getByRole("button", { name: "编辑" })).toHaveCount(0);
-
-    await card.getByRole("switch", { name: "内置专家 · 已启用" }).click();
-    await expect(card.getByRole("switch", { name: "内置专家 · 已启用" })).toHaveAttribute(
-      "aria-checked",
-      "false",
-    );
-    await expect(card).toContainText("已停用");
-    expect(writeCall(mock, "PUT", "/api/specialists/specialist-1")).toEqual({ enabled: false });
+  test("a partial bulk failure reloads the rows already saved", async ({ page, journey }) => {
+    await installMockApi(page, { ...data(), specialists: [specialist({ id: "custom-a", name: "先保存的专家" }), specialist({ id: "custom-b", name: "失败的专家" })], fail: { message: "Bulk save refused", method: "PUT", path: "/api/specialists/custom-b", status: 500 } });
+    const settings = await openSettings(page, "专家");
+    await journey.step("1. Bulk disable with a partial failure", "Saved cards refresh even though the later write failed.", async () => {
+      await settings.getByRole("button", { name: "一键关闭", exact: true }).click();
+      await expect(settings.getByRole("alert")).toContainText("Bulk save refused");
+      await expect(settings.locator(".specialist-card").filter({ hasText: "先保存的专家" }).getByRole("switch")).toHaveAttribute("aria-checked", "false");
+      await expect(settings.locator(".specialist-card").filter({ hasText: "失败的专家" }).getByRole("switch")).toHaveAttribute("aria-checked", "true");
+    });
   });
 
-  test("a partial bulk failure reloads the rows already saved", async ({ page: browser }) => {
-    await installMockApi(browser, {
-      ...page(),
-      specialists: [specialist({ id: "custom-a", name: "先保存的专家" }), specialist({ id: "custom-b", name: "保存失败的专家" })],
-      fail: { message: "Bulk save refused", method: "PUT", path: "/api/specialists/custom-b", status: 500 },
+  test("catalog source tabs and search filter the cards", async ({ page, journey }) => {
+    await installMockApi(page, { ...data(), specialists: [specialist(), specialist({ id: "builtin", name: "内置图表专家", builtIn: true })] });
+    const settings = await openSettings(page, "专家");
+    await journey.step("1. Filter by source and text", "Counts describe the catalog and matching cards remain reachable.", async () => {
+      await expect(settings.locator(".specialist-card")).toHaveCount(2);
+      await settings.getByRole("tab", { name: /我的专家/u }).click(); await expect(settings.locator(".specialist-card")).toHaveCount(1);
+      await settings.getByRole("tab", { name: /官方专家/u }).click(); await expect(settings.locator(".specialist-card")).toContainText("内置图表专家");
+      await settings.getByRole("tab", { name: /全部专家/u }).click();
+      await settings.getByRole("searchbox", { name: "搜索", exact: true }).fill("图表"); await expect(settings.locator(".specialist-card")).toHaveCount(1);
+      await settings.getByRole("searchbox", { name: "搜索", exact: true }).fill("missing-no-match"); await expect(settings.locator(".specialist-card")).toHaveCount(0);
     });
-    const dialog = await openSettings(browser, "专家");
-    await dialog.getByRole("button", { name: "一键关闭", exact: true }).click();
-    await expect(dialog.locator(".row-note.is-error")).toHaveText("Bulk save refused");
-    await expect(dialog.locator(".settings-card").filter({ hasText: "先保存的专家" }).getByRole("switch")).toHaveAttribute("aria-checked", "false");
-    await expect(dialog.locator(".settings-card").filter({ hasText: "保存失败的专家" }).getByRole("switch")).toHaveAttribute("aria-checked", "true");
   });
 
-  test("a rejected save keeps the form and names the reason", async ({ page: browser }) => {
-    await installMockApi(browser, {
-      ...page(),
-      fail: { message: "name already exists", method: "PUT", path: "/api/specialists/specialist-1" },
+  test("a prompt example opens a new bound session without submitting a Run", async ({ page, journey }) => {
+    const mock = await installMockApi(page, data({ promptExamples: ["复核这个数据集"] }));
+    await openSettings(page, "专家"); await openDetail(page);
+    await journey.step("1. Try a prompt example", "The composer is prefilled in a new session with the actual binding and no Run.", async () => {
+      await detail(page).getByRole("button", { name: /复核这个数据集/u }).click();
+      await expect(page.getByRole("dialog", { name: "设置", exact: true })).toBeHidden();
+      await expect(page.locator("#composer-textarea")).toHaveValue("复核这个数据集");
+      expect(mock.state.sessions.some(s => (s as JsonRecord).specialistId === "specialist-1")).toBe(true);
+      expect(mock.calls.some(c => c.method === "POST" && /\/runs$/u.test(c.path))).toBe(false);
     });
-    const dialog = await openSettings(browser, "专家");
+  });
 
-    const card = dialog.locator(".settings-card").filter({ hasText: "晶体专家" });
-    await card.getByRole("button", { name: "「晶体专家」的操作" }).click();
-    await card.getByRole("menuitem", { name: "编辑" }).click();
-    const form = browser.getByRole("dialog", { name: "编辑专家" });
-    await form.getByLabel("名称").fill("重复的专家");
-    await form.getByRole("button", { name: "保存", exact: true }).click();
-
-    // The reason belongs to the form that was refused, and the form stays open
-    // with the name still in it rather than sending the reader back to the list.
-    await expect(form.locator(".row-note.is-error")).toHaveText("name already exists");
-    await expect(form.getByLabel("名称")).toHaveValue("重复的专家");
+  test("Try reports a concurrent disable rejected by the API", async ({ page, journey }) => {
+    const mock = await installMockApi(page, data());
+    let attempted = false;
+    await page.route("**/api/projects/*/sessions", async route => {
+      if (route.request().method() !== "POST") return route.fallback();
+      attempted = true;
+      await route.fulfill({ status: 409, json: { error: "Specialist is disabled", code: "SPECIALIST_DISABLED" } });
+    });
+    const settings = await openSettings(page, "专家"); await openDetail(page);
+    await journey.step("1. Refuse a trial for a disabled Specialist", "The server rejects creation and settings show a localized error.", async () => {
+      await detail(page).getByRole("button", { name: "去试试", exact: true }).click();
+      await expect(settings.getByRole("alert")).toHaveText(/请先启用该专家/u);
+      expect(attempted).toBe(true);
+      expect(mock.state.sessions.some(s => (s as JsonRecord).specialistId === "specialist-1")).toBe(false);
+      await expect(settings).toBeVisible();
+      expect(mock.calls.some(c => c.method === "POST" && /\/runs$/u.test(c.path))).toBe(false);
+    });
   });
 });
+
+
+test("Skills toolbar stays right-aligned before load and after a load error", async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await installMockApi(page, { skills: [skill()] });
+  let respond!: () => void;
+  const pending = new Promise<void>(resolve => { respond = resolve; });
+  let failCatalog = true;
+  await page.route("**/api/skills", async route => {
+    if (!failCatalog) return route.fallback();
+    await pending;
+    await route.fulfill({ status: 500, json: { error: "Skills catalog could not load" } });
+  });
+  const dialog = await openSettings(page, "技能");
+  const toolbar = dialog.locator(".settings-catalog-toolbar");
+  const tabs = toolbar.getByRole("tablist");
+  const addInset = () => toolbar.evaluate(element =>
+    element.getBoundingClientRect().right
+    - element.querySelector(".pill-button")!.getBoundingClientRect().right);
+
+  try {
+    await expect(tabs).toHaveCount(0);
+    expect(Math.abs(await addInset()), "loading").toBeLessThanOrEqual(1);
+  } finally {
+    respond();
+  }
+
+  await expect(dialog.getByText("Skills catalog could not load", { exact: true })).toBeVisible();
+  await expect(tabs).toHaveCount(0);
+  expect(Math.abs(await addInset()), "load error").toBeLessThanOrEqual(1);
+  failCatalog = false;
+  await dialog.getByRole("button", { name: "重试", exact: true }).click();
+  await expect(tabs).toBeVisible();
+  expect(Math.abs(await addInset()), "after retry").toBeLessThanOrEqual(1);
+});
+
+for (const locale of [
+  { id: "zh-CN", settings: "设置", skills: "技能", specialists: "专家", mcp: "MCP 服务器", bulkScope: "批量操作仅影响当前显示的自定义服务", clear: "清空搜索" },
+  { id: "en", settings: "Settings", skills: "Skills", specialists: "Specialists", mcp: "MCP servers", bulkScope: "Bulk actions affect only the custom servers shown", clear: "Clear search" },
+] as const) {
+  test(`catalog toolbars keep search and add together at narrow widths (${locale.id})`, async ({ page }) => {
+    await page.addInitScript(([key, value]) => localStorage.setItem(key, value), [LOCALE_STORAGE_KEY, locale.id]);
+    await installMockApi(page, {
+      specialists: [specialist()],
+      skills: [skill()],
+      mcpSources: [{ manifest: { id: "built-in-search", displayName: "Built-in search", description: "Search", tools: {} }, status: { status: "ready" } }],
+    });
+
+    await page.setViewportSize({ width: 1600, height: 900 });
+    const dialog = await openSettings(page, locale.skills, locale.settings);
+    for (const group of [locale.skills, locale.specialists, locale.mcp]) {
+      await dialog.getByRole("button", { name: group, exact: true }).click();
+      const toolbar = dialog.locator(".settings-catalog-toolbar");
+      await expect(toolbar).toBeVisible();
+
+      for (const width of [1600, 1100, 960, 650, 520]) {
+        await page.setViewportSize({ width, height: 900 });
+        const layout = await toolbar.evaluate(element => {
+          const tabs = element.querySelector("[role=tablist]")!.getBoundingClientRect();
+          const actions = element.querySelector(".settings-catalog-actions")!;
+          const bulk = actions.querySelector(".settings-bulk")!.getBoundingClientRect();
+          const search = actions.querySelector(".settings-catalog-search")!.getBoundingClientRect();
+          const add = actions.querySelector(".pill-button")!.getBoundingClientRect();
+          const bounds = element.getBoundingClientRect();
+          const container = element.closest<HTMLElement>(".settings-group-detail.is-skill-list, .specialist-page, .mcp-settings")!;
+          const containerStyle = getComputedStyle(container);
+          const containerWidth = container.clientWidth - parseFloat(containerStyle.paddingLeft) - parseFloat(containerStyle.paddingRight);
+          const centerY = (rect: DOMRect) => rect.y + rect.height / 2;
+          return {
+            containerWidth,
+            tabsToActions: actions.getBoundingClientRect().top - tabs.bottom,
+            tabsCenter: centerY(tabs),
+            bulkCenter: centerY(bulk),
+            bulkBottom: bulk.bottom,
+            searchTop: search.top,
+            searchCenter: centerY(search),
+            addCenter: centerY(add),
+            addInset: bounds.right - add.right,
+            overflow: element.scrollWidth - element.clientWidth,
+          };
+        });
+        const at = `${locale.id} / ${group} / ${width}`;
+        expect(Math.abs(layout.searchCenter - layout.addCenter), at).toBeLessThanOrEqual(1);
+        expect(Math.abs(layout.addInset), at).toBeLessThanOrEqual(1);
+        expect(layout.overflow, at).toBeLessThanOrEqual(1);
+        if (width === 1600) expect(Math.abs(layout.tabsCenter - layout.searchCenter), at).toBeLessThanOrEqual(1);
+        if (layout.containerWidth <= 900) expect(layout.tabsToActions, at).toBeGreaterThanOrEqual(0);
+        if (width === 520) expect(layout.containerWidth, at).toBeLessThanOrEqual(520);
+        if (layout.containerWidth <= 520) {
+          expect(layout.bulkBottom, at).toBeLessThanOrEqual(layout.searchTop);
+        } else {
+          expect(Math.abs(layout.bulkCenter - layout.searchCenter), at).toBeLessThanOrEqual(1);
+        }
+      }
+
+      const search = toolbar.getByRole("searchbox");
+      await search.fill("no matching entries");
+      await toolbar.getByRole("button", { name: locale.clear, exact: true }).click();
+      await expect(search).toHaveValue("");
+      await expect(search).toBeFocused();
+
+      const bulk = toolbar.locator(".settings-bulk");
+      await expect(bulk).toBeVisible();
+      if (group === locale.mcp) {
+        const buttons = bulk.getByRole("button");
+        await expect(buttons).toHaveCount(2);
+        await expect(buttons.nth(0)).toBeDisabled();
+        await expect(buttons.nth(1)).toBeDisabled();
+        await expect(dialog.getByText(locale.bulkScope, { exact: false })).toBeVisible();
+      }
+    }
+  });
+}
 
 test.describe("MCP 服务器", () => {
   const sources: JsonRecord[] = [
@@ -732,6 +845,41 @@ test.describe("超时", () => {
       .toMatchObject({ gatewayIdleTimeoutMs: 90_000, gatewayTurnTimeoutMs: 90_000 });
     await expect(turn).not.toHaveAttribute("aria-invalid", "true");
     await expect(dialog.locator(".row-note.is-error")).toHaveCount(0);
+  });
+
+  test("a sub-second timeout can be typed through its leading zero", async ({ page }) => {
+    const mock = await installMockApi(page, { models: MODELS });
+    const dialog = await openSettings(page, "超时");
+    const idle = dialog.getByRole("spinbutton", { name: "网关空闲超时" });
+
+    // "0" is the first key of "0.5". Turned into a draft it means 不限, which
+    // disabled the field and swallowed the rest of the number.
+    await idle.click();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.type("0");
+    await expect(idle).toBeEnabled();
+    await expect(idle).toHaveValue("0");
+    expect(writeCall(mock, "PUT", "/api/timeout-settings")).toBeUndefined();
+
+    await page.keyboard.type(".5");
+    await expect(idle).toHaveValue("0.5");
+    await idle.blur();
+    await expect
+      .poll(() => lastWriteCall(mock, "PUT", "/api/timeout-settings"))
+      .toMatchObject({ gatewayIdleTimeoutMs: 500 });
+    await expect(idle).toHaveValue("0.5");
+
+    // A zero typed on its own is refused: 不限 belongs to the switch, so the
+    // field keeps what was typed and the saved value does not change.
+    await idle.click();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.type("0");
+    await idle.blur();
+    await expect(idle).toBeEnabled();
+    await expect(dialog.locator(".row-note.is-error")).toHaveText("请输入有效的数值。");
+    await expect
+      .poll(() => lastWriteCall(mock, "PUT", "/api/timeout-settings"))
+      .toMatchObject({ gatewayIdleTimeoutMs: 500 });
   });
 
   test("refuses a turn limit below the idle limit at the field, without a write", async ({ page }) => {
@@ -1207,7 +1355,7 @@ test.describe("技能", () => {
 });
 
 test.describe("模型", () => {
-  test("a failed probe prints the endpoint's own reason", async ({ page }) => {
+  test("a failed probe says what to fix and keeps the endpoint's own reason", async ({ page }) => {
     await installMockApi(page, {
       modelTest: { category: "authorization", message: "invalid api key", ok: false },
       models: MODELS,
@@ -1215,7 +1363,53 @@ test.describe("模型", () => {
     const dialog = await openSettings(page, "模型");
 
     await dialog.getByRole("button", { name: "测试连接" }).click();
-    await expect(dialog.locator(".model-row-probe")).toContainText("✕ invalid api key");
+    // The category decides the sentence — a zh-CN reader gets the action, not
+    // the API's English diagnosis — and the diagnosis follows it, still visible.
+    await expect(dialog.locator(".model-row-probe")).toContainText("✕ 密钥被拒绝，请确认这串 Key 与所选服务商匹配。");
+    await expect(dialog.locator(".model-row-probe")).toContainText("· invalid api key");
+  });
+
+  test("an unreachable address is explained in Chinese with the API's sentence under it", async ({ page }) => {
+    await installMockApi(page, {
+      modelTest: {
+        category: "network",
+        message: "Could not connect to model provider; support is unknown",
+        ok: false,
+      },
+      models: MODELS,
+    });
+    const dialog = await openSettings(page, "模型");
+    await dialog.getByRole("button", { name: "添加模型" }).click();
+    const modal = page.getByRole("dialog", { name: "添加模型" });
+    await modal.getByLabel("基础URL").fill("http://127.0.0.1:9/v1");
+    await modal.getByLabel("API key").fill("sk-anything");
+    await modal.getByPlaceholder("例如 deepseek-chat").fill("probe-model");
+    await modal.getByRole("button", { name: "测试连接" }).click();
+
+    // The sentence the reader acts on names the field and the action; the API's
+    // diagnosis stays visible underneath for anyone reading it with support.
+    await expect(modal.locator(".test-result")).toContainText("连不上这个地址，请检查网络或自定义地址是否可达。");
+    await expect(modal.locator(".test-result-detail")).toHaveText(
+      "Could not connect to model provider; support is unknown",
+    );
+  });
+
+  test("a category this client does not know keeps the API's own sentence", async ({ page }) => {
+    await installMockApi(page, {
+      modelTest: { category: "some_new_category", message: "The gateway answered in an unknown dialect", ok: false },
+      models: MODELS,
+    });
+    const dialog = await openSettings(page, "模型");
+    await dialog.getByRole("button", { name: "添加模型" }).click();
+    const modal = page.getByRole("dialog", { name: "添加模型" });
+    await modal.getByLabel("基础URL").fill("https://gateway.example/v1");
+    await modal.getByLabel("API key").fill("sk-anything");
+    await modal.getByPlaceholder("例如 deepseek-chat").fill("probe-model");
+    await modal.getByRole("button", { name: "测试连接" }).click();
+
+    await expect(modal.locator(".test-result")).toContainText("The gateway answered in an unknown dialect");
+    // Nothing to add under it when the API sentence is the only one there is.
+    await expect(modal.locator(".test-result-detail")).toHaveCount(0);
   });
 
   test("the add form creates the provider, its model and the default in one chain", async ({ page }) => {
@@ -1230,16 +1424,165 @@ test.describe("模型", () => {
     await modal.getByRole("button", { name: "测试连接" }).click();
     await expect(modal.locator(".test-result")).toContainText("✓ 基础检查通过（12 ms）");
 
+    // The passing probe tested the draft, not a saved profile: it wrote
+    // nothing, and it carried the values typed into the form.
+    expect(providerOrModelWrites(mock)).toEqual([]);
+    expect(writeCall(mock, "POST", "/api/providers/test-connection")).toMatchObject({
+      baseUrl: "https://gateway.example/v1",
+      model: "deepseek-chat",
+    });
+
     await modal.getByRole("button", { name: "保存", exact: true }).click();
     await expect(modal).toBeHidden();
     await expect(dialog.locator(".model-row").filter({ hasText: "deepseek-chat" })).toBeVisible();
     await expect(dialog.locator(".model-row").filter({ hasText: "deepseek-chat" })).toContainText("主模型");
 
-    expect(mock.calls.some((call) => call.method === "POST" && call.path === "/api/providers")).toBe(true);
+    // 保存 still writes the profile the draft probe did not, and the probe is
+    // not repeated: the shortcut trusts the draft answer rather than
+    // `verified.profile.id`, which no longer exists.
+    expect(mock.calls.filter((call) => call.method === "POST" && /^\/api\/models\/[^/]+\/test$/u.test(call.path))).toEqual([]);
+    expect(
+      mock.calls.some((call) => call.method === "POST" && call.path === "/api/providers"),
+    ).toBe(true);
     expect(
       mock.calls.some((call) => call.method === "POST" && /^\/api\/providers\/[^/]+\/models$/u.test(call.path)),
     ).toBe(true);
     expect(writeCall(mock, "PUT", "/api/settings")).toMatchObject({ modelId: "model-2" });
+  });
+
+  test("a reused provider keeps its proxy policy in the draft probe and the save", async ({ page }) => {
+    const mock = await installMockApi(page, {
+      models: MODELS,
+      providers: [{
+        baseUrl: "https://gateway.example/v1",
+        hasApiToken: true,
+        id: "provider-proxy",
+        name: "Existing gateway",
+        proxyPolicy: "none",
+        tokenOptional: false,
+      }],
+    });
+    const dialog = await openSettings(page, "模型");
+
+    await dialog.getByRole("button", { name: "添加模型" }).click();
+    const modal = page.getByRole("dialog", { name: "添加模型" });
+    await modal.getByLabel("基础URL").fill("https://gateway.example/v1");
+    await modal.getByLabel("API key").fill("sk-test");
+    await modal.getByPlaceholder("例如 deepseek-chat").fill("proxy-model");
+    await modal.getByRole("button", { name: "测试连接" }).click();
+    await expect(modal.locator(".test-result")).toContainText("✓ 基础检查通过");
+
+    // The probe must resolve the route the reused provider already saves. The
+    // form's body used to omit proxyPolicy, so the probe resolved "inherit"
+    // while the save kept the provider's "none".
+    expect(writeCall(mock, "POST", "/api/providers/test-connection")).toMatchObject({
+      proxyPolicy: "none",
+    });
+
+    await modal.getByRole("button", { name: "保存", exact: true }).click();
+    await expect(modal).toBeHidden();
+
+    // 保存 reuses that provider with the same policy, and the passing draft
+    // means the shortcut sends no saved-profile test.
+    expect(writeCall(mock, "PUT", "/api/providers/provider-proxy")).toMatchObject({
+      proxyPolicy: "none",
+    });
+    expect(mock.calls.some((call) => call.method === "POST" && /^\/api\/models\/[^/]+\/test$/u.test(call.path))).toBe(false);
+    expect(mock.state.providers[0]).toMatchObject({ id: "provider-proxy", proxyPolicy: "none" });
+  });
+
+  test("测试连接 probes the draft, so 取消 leaves no provider or model behind", async ({ page }) => {
+    const mock = await installMockApi(page, {
+      modelTest: { category: "network", message: "Could not connect to model provider", ok: false },
+      models: MODELS,
+    });
+    const dialog = await openSettings(page, "模型");
+    const modelsBefore = mock.state.models.map((entry) => entry.id);
+
+    await dialog.getByRole("button", { name: "添加模型" }).click();
+    const modal = page.getByRole("dialog", { name: "添加模型" });
+    await modal.getByLabel("基础URL").fill("http://127.0.0.1:9/v1");
+    await modal.getByLabel("API key").fill("sk-ghost");
+    await modal.getByPlaceholder("例如 deepseek-chat").fill("probe-cancel");
+    await modal.getByRole("button", { name: "测试连接" }).click();
+    await expect(modal.locator(".test-result")).toContainText("Could not connect to model provider");
+
+    // The failed probe still carried the typed values, which is the only
+    // reason this journey proves anything: a button that did nothing would
+    // also produce no write.
+    await modal.getByRole("button", { name: "取消", exact: true }).click();
+    await expect(modal).toBeHidden();
+    expect(providerOrModelWrites(mock)).toEqual([]);
+    expect(writeCall(mock, "POST", "/api/providers/test-connection")).toMatchObject({
+      baseUrl: "http://127.0.0.1:9/v1",
+      model: "probe-cancel",
+    });
+    expect(mock.state.models.map((entry) => entry.id)).toEqual(modelsBefore);
+    expect(mock.state.providers).toEqual([]);
+    await expect(dialog.locator(".model-row").filter({ hasText: "probe-cancel" })).toHaveCount(0);
+  });
+
+  test("测试连接 then X or Escape leaves no provider or model behind", async ({ page }) => {
+    const mock = await installMockApi(page, { models: MODELS });
+    const dialog = await openSettings(page, "模型");
+
+    const openAndProbe = async (model: string) => {
+      await dialog.getByRole("button", { name: "添加模型" }).click();
+      const modal = page.getByRole("dialog", { name: "添加模型" });
+      await modal.getByLabel("基础URL").fill("https://probe.example/v1");
+      await modal.getByLabel("API key").fill("sk-ghost");
+      await modal.getByPlaceholder("例如 deepseek-chat").fill(model);
+      await modal.getByRole("button", { name: "测试连接" }).click();
+      await expect(modal.locator(".test-result")).toContainText("✓ 基础检查通过");
+      return modal;
+    };
+
+    const withX = await openAndProbe("probe-x");
+    await withX.getByRole("button", { name: "关闭设置", exact: true }).click();
+    await expect(withX).toBeHidden();
+    expect(providerOrModelWrites(mock)).toEqual([]);
+
+    const withEscape = await openAndProbe("probe-escape");
+    await page.keyboard.press("Escape");
+    await expect(withEscape).toBeHidden();
+    expect(providerOrModelWrites(mock)).toEqual([]);
+
+    // Both probes went to the draft route, and the catalog still has the one
+    // model it started with.
+    expect(mock.calls.filter((call) => call.path === "/api/providers/test-connection")).toHaveLength(2);
+    expect(mock.state.models).toHaveLength(1);
+    expect(mock.state.providers).toEqual([]);
+  });
+
+  test("a save that fails after a passing probe keeps the form open with the reason", async ({ page }) => {
+    const mock = await installMockApi(page, {
+      fail: { method: "POST", message: "provider store is unavailable", path: "/api/providers", status: 503 },
+      models: MODELS,
+    });
+    const dialog = await openSettings(page, "模型");
+
+    await dialog.getByRole("button", { name: "添加模型" }).click();
+    const modal = page.getByRole("dialog", { name: "添加模型" });
+    await modal.getByLabel("基础URL").fill("https://gateway.example/v1");
+    await modal.getByLabel("API key").fill("sk-test");
+    await modal.getByPlaceholder("例如 deepseek-chat").fill("deepseek-chat");
+    await modal.getByRole("button", { name: "测试连接" }).click();
+    await expect(modal.locator(".test-result")).toContainText("✓ 基础检查通过");
+
+    await modal.getByRole("button", { name: "保存", exact: true }).click();
+
+    // The reader sees why the save did not land, the form stays open so the
+    // values are not lost, and no default was written for a profile that does
+    // not exist. The primary line is the localized 保存失败 sentence; the
+    // server's English sentence is the smaller detail underneath it.
+    await expect(modal).toBeVisible();
+    const failure = modal.locator(".test-result");
+    await expect(failure).toContainText("保存失败");
+    await expect(failure).toContainText("provider store is unavailable");
+    const lines = (await failure.innerText()).trim().split(/\n+/u);
+    expect(lines[0]).toBe("保存失败，请重试。");
+    expect(lines.slice(1).join(" ")).toContain("provider store is unavailable");
+    expect(mock.calls.some((call) => call.method === "PUT" && call.path === "/api/settings")).toBe(false);
   });
 
   test("a fetched model list opens over the dialog and scrolls to every entry", async ({ page }) => {
@@ -1379,9 +1722,23 @@ test.describe("模型", () => {
     await modal.getByRole("button", { name: "保存", exact: true }).click();
 
     await expect(modal).toBeVisible();
-    // The form prints the provider's message as it came; it only adds the
-    // category fallback when the message is empty.
-    await expect(modal.locator(".test-result")).toHaveText("key rejected");
+    // The form states the category in the reader's language first and keeps the
+    // provider's own sentence under it: the category alone would lose which of
+    // the several causes behind `authorization` this was.
+    await expect(modal.locator(".test-result")).toContainText("密钥被拒绝，请确认这串 Key 与所选服务商匹配。");
+    await expect(modal.locator(".test-result-detail")).toHaveText("key rejected");
+    // The marker is scoped to this surface: the first-run wizard draws its own
+    // `✗`, and a shared rule would print both there. It is drawn on the message
+    // line, so the `✕` and the sentence share a line.
+    expect(
+      await modal
+        .locator(".test-result.is-fail > div")
+        .evaluate((node) => getComputedStyle(node, "::before").content),
+    ).toBe('"✕ "');
+    // An explicit 保存 of a failing configuration keeps the record it wrote:
+    // correcting the form updates that profile instead of starting over.
+    expect(mock.state.providers).toHaveLength(1);
+    expect(mock.state.models.map((entry) => entry.model)).toEqual(["qwen-max", "bad-model"]);
     expect(mock.calls.some((call) => call.method === "PUT" && call.path === "/api/settings")).toBe(false);
   });
 

@@ -73,3 +73,81 @@ test("a length rejection is client input only when it is the whole message", () 
   // Mentioning a length alone is not a validation shape either.
   assert.equal(isKnownClientInputError(new Error("Chunk length 16384 exceeds the internal buffer budget")), false);
 });
+
+test("a runtime fault is never client input, whatever its message says", () => {
+  // #1533: these are the interpreter reporting a defect in this server, not the
+  // caller's bytes. Before this gate the first one matched /cannot/ and the
+  // client received `400` with that JavaScript text as the error body.
+  for (const fault of [
+    new TypeError("Cannot read properties of undefined (reading 'match')"),
+    new TypeError("Cannot convert undefined or null to object"),
+    new TypeError("Invalid value used as weak map key"),
+    new RangeError("Invalid array length"),
+    new ReferenceError("params is not defined"),
+    new EvalError("invalid eval"),
+  ]) {
+    assert.equal(isKnownClientInputError(fault), false, `${fault.constructor.name}: ${fault.message}`);
+  }
+
+  // The same vocabulary on a plain Error is still the legacy validators' shape,
+  // which is the whole reason the wording list is kept.
+  assert.equal(isKnownClientInputError(new Error("A model in use cannot be deleted")), true);
+  // A body that does not parse is the caller's own bytes.
+  assert.equal(isKnownClientInputError(new SyntaxError("Unexpected token in JSON")), true);
+});
+
+test("a plain Error quoting the engine's own sentence is not client input either", () => {
+  // A handler that re-wraps `cause.message` in a plain Error keeps the engine's
+  // wording but loses the class, so the wording itself has to be recognised:
+  // #1533 asks that this text never comes back as a 400 body.
+  for (const message of [
+    "Cannot read properties of undefined (reading 'match')",
+    // A handler that prefixes its own sentence keeps the engine's wording.
+    "Research package import failed: Cannot read properties of undefined (reading 'match')",
+    "Cannot read property 'match' of undefined",
+    "Cannot read properties of null (reading 'length')",
+    "Cannot set properties of undefined (setting 'enabled')",
+    "Cannot set property 'enabled' of undefined",
+    "Cannot convert undefined or null to object",
+    "Cannot create property 'id' on string 'abc'",
+    "Cannot destructure property 'settings' of 'undefined' as it is undefined.",
+    "state.specialists.map is not a function",
+    "undefined is not iterable",
+    "params is not defined",
+    "Invalid array length",
+    "Maximum call stack size exceeded",
+    "Cannot use 'in' operator to search for 'id' in undefined",
+    "Assignment to constant variable.",
+  ]) {
+    assert.equal(isKnownClientInputError(new Error(message)), false, message);
+  }
+
+  // The legacy validators keep their 400: these describe the caller's field,
+  // and the words "must" / "cannot" are why the wording list still exists.
+  for (const message of [
+    "after_ms must be a positive integer",
+    "SCIENCE_AGENT_MAX_PARALLEL_TOOL_CALLS must be a positive integer",
+    "Model is referenced by runtime settings and cannot be deleted",
+    "Session deletion confirmation does not match the target",
+    "Unsafe skill package path: ../escape.txt",
+  ]) {
+    assert.equal(isKnownClientInputError(new Error(message)), true, message);
+  }
+});
+
+test("an error that carries an explicit code is not read from its prose", () => {
+  // #1533 names an explicit code as a legitimate source of a 400 beside
+  // `ApiStatusError`. The catch-all reads the codes it knows (`CONFLICT`,
+  // `INVALID_UPLOAD_PATH`, ...) before this list, so a coded error that still
+  // arrives here is a system fault whatever its sentence says.
+  for (const fault of [
+    Object.assign(new Error("cannot start a transaction within a transaction"), { code: "ERR_SQLITE_ERROR" }),
+    Object.assign(new Error("must not lose the audit row"), { code: "ENOTDIR" }),
+    Object.assign(new Error("Invalid array length"), { code: "ERR_OUT_OF_RANGE" }),
+  ]) {
+    assert.equal(isKnownClientInputError(fault), false, `${(fault as { code: string }).code}: ${fault.message}`);
+  }
+
+  // An empty code is not a label, so the validator's sentence still decides.
+  assert.equal(isKnownClientInputError(Object.assign(new Error("Project name is required"), { code: "" })), true);
+});

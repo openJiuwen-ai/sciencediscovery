@@ -74,6 +74,14 @@ export interface ResearchSnapshot {
   storagePath?: string;
   snapshotChecksum?: string;
   continuationAvailable?: boolean;
+  /**
+   * The package declared an immutable payload it did not carry (a version or CAS
+   * object). The copy stays continuable, but it is not whole: results produced on
+   * it are not reproducible (#1532).
+   */
+  continuationDowngraded?: boolean;
+  /** The declared omissions that make the copy degraded, verbatim. */
+  missingImmutableEvidence?: string[];
   /** Original package scope; copying does not recover omitted history. */
   exportLevel?: "necessary" | "complete";
   historyLimited?: boolean;
@@ -173,6 +181,10 @@ export interface ComposerReference {
   origin?: ArtifactOrigin;
   path?: string;
   projectId?: string;
+  /** For evidence/sourcefile/dbrecord memory chips, the Session that owns the
+   *  cited node. A report may cite a node created in another Session of the
+   *  same project; the citation card reads it from this Session instead of the
+   *  report's. Absent on chip references persisted before it was recorded. */
   sessionId?: string;
   /** For artifact chips, pins the exact version cited by the claim. */
   version?: number;
@@ -385,8 +397,18 @@ export interface WorkbenchSearchResult {
   projectName?: string;
   /** For an artifact: the title of the Session that created it, absent when that Session was deleted. */
   sessionTitle?: string;
+  /** For a Session matched by its message text: the newest matching line, clipped
+   *  around the needle and including ellipses when it was cut. The scan and its
+   *  per-Session caps run from the newest turn backwards, so this is the line a
+   *  reader is most likely to remember writing. Both clients render it under the
+   *  label; `detail` alone is their Project line. */
+  snippet?: string;
   archived?: boolean;
   origin?: ArtifactOrigin;
+  /** When this row last changed, so a client can order a group newest first:
+   *  a Session's own stamp, an artifact's, or — for a Project — the stamp of
+   *  the newest Session inside it. The route promises no order of its own. */
+  updatedAt?: string;
 }
 
 export interface WorkbenchSearchResponse {
@@ -432,6 +454,12 @@ export type SessionRunStatus =
   | "cancelled"
   | "interrupted";
 
+/** Why a run is parked in `blocked`, and which pending request resolves it.
+ *  Older records predate the field and omit it. */
+export type SessionRunBlockedReason =
+  | { kind: "permission"; requestId: string }
+  | { kind: "configuration"; requestId: string };
+
 export interface SessionRun {
   /** Trusted notification context, never accepted from SendMessageRequest. */
   notificationDelivery?: {
@@ -458,6 +486,9 @@ export interface SessionRun {
   configurationWait?: boolean;
   configurationResume?: { requestId: string; decision: "apply" | "dismiss"; connectorName: string };
   configurationNoticeMessageId?: string;
+  /** Set at each transition into `blocked`, cleared when the run resumes or
+   *  reaches a terminal status. Absent on records written before it existed. */
+  blockedReason?: SessionRunBlockedReason;
   annotationIds: string[];
   assistantMessageId?: string;
   createdAt: string;
@@ -497,8 +528,14 @@ export interface AgentEventEvidence {
 export type RunStreamEvent = { evidence?: AgentEventEvidence } & (
   | { type: "mcp.readiness"; summary: string; agentId?: string }
   /** Evidence with no chat equivalent. Bodies remain in immutable CAS objects. */
-  | { type: "agent.record"; name: "context.captured" | "state.committed" | "model.completed" | "context_recovery";
+  | { type: "agent.record"; name: "context.captured" | "state.committed" | "model.completed" | "context_recovery" | "preamble_continuation";
       payloadRef?: { pool: "agent-state"; digest: `sha256:${string}`; size: number; mediaType: string } }
+  /**
+   * A tool-using turn stopped on a preamble and was continued once (#1583).
+   * The transcript draws one line for it; `stalled` means the continuation also
+   * stopped on a preamble and no further invocation followed.
+   */
+  | { type: "turn.continued"; stalled?: boolean }
   /**
    * One model turn's provider-reported usage, persisted as it arrives.
    *
@@ -531,7 +568,12 @@ export type RunStreamEvent = { evidence?: AgentEventEvidence } & (
     }
   | { run: SessionRun; type: "run.queued" }
   | { reason?: string; run: SessionRun; status: SessionRunStatus; type: "run.status" }
-  | { reason?: string; runId: string; type: "run.cancelled" }
+  /** The workspace listing at the moment of cancellation, in the same shape
+   *  `run.completed` carries. A run stopped before the model's `declare_artifact`
+   *  call leaves its files in the workspace with no artifact version, so the
+   *  reader needs the list to decide what to publish. Absent on records written
+   *  before the field existed, and when the listing itself could not be read. */
+  | { files?: WorkspaceFile[]; reason?: string; runId: string; type: "run.cancelled" }
   | { droppedEvents: number; type: "run.history.truncated" }
   | { phase: "thinking"; turn: number; type: "agent.phase" }
   | { delta: string; responseId?: string; turn: number; type: "assistant.thinking.delta" }
@@ -569,6 +611,27 @@ export type RunStreamEvent = { evidence?: AgentEventEvidence } & (
   | { researchId: string; type: "idea_research.created" }
   | { request: PermissionRequest; type: "permission.required" }
   | { request: PermissionRequest; type: "permission.resolved" }
+  /**
+   * Full-access (Always Allow) approval mode auto-approved sandbox egress for
+   * one execution without showing a card. Publishing the authorization itself
+   * keeps those grants readable in the transcript and the trajectory after a
+   * reload; it never changes the approval policy and carries no credentials.
+   */
+  | {
+      /** The Agent that asked: "main" or "subagent:<id>". */
+      agentId: string;
+      authorizationId: string;
+      executionId: string;
+      hosts: string[];
+      purpose: string;
+      /** The owning run, repeated here so the record is self-describing. */
+      runId: string;
+      runnerId: string;
+      /** The grant only widens the one execution that consumes it. */
+      scope: "execution";
+      source: "always_allow";
+      type: "permission.auto_authorized";
+    }
   | { review: ArtifactReviewRun; type: "artifact_review.completed" }
   /**
    * A persisted Reviewer Specialist card changed while a main-agent tool call
@@ -577,8 +640,8 @@ export type RunStreamEvent = { evidence?: AgentEventEvidence } & (
    */
   | { message: ChatMessage; type: "reviewer_checkpoint.updated" }
   | { files: WorkspaceFile[]; message: ChatMessage; type: "run.completed" }
-  | { reason: string; type: "run.cancelled" }
-  | { error: string; errorCode: RunFailureCode; type: "run.failed" });
+  | { files?: WorkspaceFile[]; reason: string; type: "run.cancelled" }
+  | { error: string; errorCode: RunFailureCode; files?: WorkspaceFile[]; type: "run.failed" });
 
 /**
  * Stable failure classes for a run. The classification accompanies the original
@@ -588,6 +651,7 @@ export type RunStreamEvent = { evidence?: AgentEventEvidence } & (
 export type RunFailureCode =
   | "SESSION_MODEL_UNAVAILABLE"
   | "invalid-tool-call"
+  | "model-credential-missing"
   | "rate-limited"
   | "semantic-error"
   | "server-error"

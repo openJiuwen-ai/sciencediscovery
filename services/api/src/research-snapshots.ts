@@ -22,10 +22,10 @@ import { setImmediate } from "node:timers/promises";
 import { RefStore, VersionStore, withWorkspaceMutation, type ObjectRef } from "@sciencediscovery/cas";
 import { researchPackagePlugin } from "@sciencediscovery/research-package/plugin";
 import { exportEvolveRuns, restoreEvolveRuns, MAX_RUNS } from "./evolution/package.js";
-import { RESEARCH_PACKAGE_MAX_BYTES, RESEARCH_PACKAGE_MAX_MAX_BYTES, estimateResearchPackageBytes, jsonBytes, jsonByteLength, jsonDigest, researchPackageArchiveBytes, sha256, writeResearchPackage, type ExportInput, type ImportedResearchPackage, type ResearchPackageCounts, type ResearchPackageExportProfile } from "@sciencediscovery/research-package";
+import { RESEARCH_PACKAGE_MAX_BYTES, RESEARCH_PACKAGE_MAX_MAX_BYTES, appendJsonTextSample, estimateResearchPackageBytes, estimateResearchPackageDownloadBytes, jsonBytes, jsonByteLength, jsonDigest, researchPackageArchiveBytes, researchPackageArchiveParts, sha256, writeResearchPackage, type ExportInput, type ImportedResearchPackage, type ResearchPackageCounts, type ResearchPackageExportProfile, type ResearchPackagePayloadBytes } from "@sciencediscovery/research-package";
 import { contextBlocks, type TrajectoryDetail, type TrajectoryEntry } from "@sciencediscovery/trajectory";
 import type { MemoryGraphSnapshot } from "@sciencediscovery/memory";
-import type { ArtifactAnnotation, ArtifactOriginMeta, ArtifactReviewRun, ChatMessage, EnvironmentRevision, ResearchSnapshot, ReviewRun, ReviewerAuditTask, ReviewFeedback, ScientificArtifact, ScientificArtifactVersion, ScientificMemorySummary, Session, SessionRun, SessionRunEvent, WorkspaceFileProvenance } from "@sciencediscovery/schema";
+import type { ArtifactAnnotation, ArtifactOriginMeta, ArtifactReviewRun, ChatMessage, EnvironmentRevision, IdeaResearchView, ResearchSnapshot, ReviewRun, ReviewerAuditTask, ReviewFeedback, ScientificArtifact, ScientificArtifactVersion, ScientificMemorySummary, Session, SessionRun, SessionRunEvent, WorkspaceFileProvenance } from "@sciencediscovery/schema";
 import { createLocalSessionTitle } from "@sciencediscovery/schema";
 import { resolveWorkspaceFile } from "@sciencediscovery/workspace";
 import { listWorkspaceFiles } from "./artifacts/index.js";
@@ -38,20 +38,34 @@ type WorkspaceListing = Awaited<ReturnType<typeof listWorkspaceFiles>>;
 function isExecutionLedgerPath(path: string): boolean {
   return /[\\/]execution-runs[\\/][^\\/]+\.json$/u.test(path);
 }
-import { SessionStoreHttpError } from "./store.js";
+import { SessionStoreHttpError, artifactNameKey } from "./store.js";
 import { apiLog } from "./logging.js";
 import type { createPlatformServices } from "./bootstrap/platform.js";
 import { createContinuationOperations } from "./research-continuations.js";
 import { buildConversationBranch } from "./conversation-branches.js";
 import { verifyResearchCopy } from "./research-snapshot-integrity.js";
 import { filterTrajectoryIndex, readTrajectoryDetail } from "./research-trajectory-detail.js";
-import { PREVIEW_EVIDENCE_MUTATED, ResearchExportPreviews } from "./research-export-previews.js";
+import { PREVIEW_EVIDENCE_MUTATED, PREVIEW_RESEARCH_UNREADABLE, ResearchExportPreviews } from "./research-export-previews.js";
 import { ResearchPackageExports, type ResearchPackageExportOptions } from "./research-package-exports.js";
 import { sessionTrajectory } from "./trajectory.js";
 import { emptyPackageTrajectory, importedTrajectoryAccess, remapPackageTrajectory, validatePackageTrajectory, writePackageTrajectory, type PackageTrajectory } from "./research-package-trajectory.js";
 import { casHashes, versionRefs, remapRunEvent, remapRunStreamId, remapReferences, remapMessages, exportHistory, ResearchPackageIds, restoreHistory, restoreEvidenceItems, remapMemorySnapshot, remapWorkspaceProvenance, type PackageHistory } from "./research-package-history.js";
 
-type Ports = Pick<ReturnType<typeof createPlatformServices>, "store" | "memoryGraphClient" | "memoryGraphEnabled" | "provenanceRecorder" | "evolutionStore" | "evolveCandidates">;
+type ResearchEngine = ReturnType<typeof createPlatformServices>["ideaResearch"];
+type Ports = Pick<ReturnType<typeof createPlatformServices>, "store" | "memoryGraphClient" | "memoryGraphEnabled" | "provenanceRecorder" | "evolutionStore" | "evolveCandidates"> & {
+  /**
+   * The engine owns research. Production always supplies it; a caller that omits
+   * it is a test double that does not exercise research, and every research
+   * operation then fails closed into an omission instead of pretending the
+   * engine answered with no research.
+   */
+  ideaResearch?: ResearchEngine;
+};
+const unavailableIdeaResearch = {
+  command: async (): Promise<never> => { throw new Error("Idea Tree research engine is not available"); },
+  restore: async (): Promise<never> => { throw new Error("Idea Tree research engine is not available"); },
+  cleanup: async (): Promise<void> => undefined,
+} as unknown as ResearchEngine;
 type PreviewSizing = {
   objectSizes: Map<string, number>; additionalRecordBytes: number;
   /**
@@ -74,6 +88,27 @@ type PreviewSizing = {
    */
   trajectorySizing?: Map<string, TrajectorySizingEntry[]>;
   /**
+   * Bounded JSON text sampled from the record bytes counted only in
+   * `additionalRecordBytes` — the trajectory details the preview measures but
+   * deliberately does not keep. The download estimate compresses it to learn how well
+   * the largest part of a trajectory export shrinks (#1347). It holds strings, never
+   * the details themselves, is shared by the profiles of one revision, and never
+   * exceeds `RECORD_SAMPLE_BYTES`.
+   */
+  recordSamples: RecordSample;
+  /**
+   * The name or media type seen for each object address. Classification happens once
+   * the selection is final: counting while the walk runs also counted objects a custom
+   * selection later dropped (and counted the same content twice), which made the
+   * displayed download larger than the archive itself (#1347 review).
+   */
+  payloadHints: Map<string, string>;
+  /**
+   * Object payload bytes split by how gzip treats them, filled from the objects the
+   * package really carries once the selection is final.
+   */
+  payloadBytes: ResearchPackagePayloadBytes;
+  /**
    * The complete workspace listing of each session, shared by the profiles of one
    * dialog request for as long as it is young (#1140 §7.8).
    *
@@ -87,6 +122,8 @@ type PreviewSizing = {
   workspaceListings?: PreviewWorkspaceListings;
   /** Set when this preview's workspace reconcile actually wrote provenance. */
   workspaceMutated?: boolean;
+  /** Set when an Idea Tree research read failed, so the preview is partial. */
+  researchUnreadable?: boolean;
 };
 
 /**
@@ -116,9 +153,31 @@ function previewWorkspaceListing(
   return listing;
 }
 
+type RecordSample = { revision: string; bytes: number; text: string[] };
+/** Upper bound on the record JSON the download estimate may compress. */
+const RECORD_SAMPLE_BYTES = 256 * 1024;
+
 type TrajectorySizingEntry =
   | { unreadable: string }
   | { bytes: number; hashes: string[]; id: string; refs: Array<[string, ObjectRef]> };
+
+/** Extensions whose bytes gzip compresses like text. */
+const TEXT_PAYLOAD_PATH = /\.(?:md|markdown|txt|text|csv|tsv|json|jsonl|ndjson|ipynb|py|pyi|ts|tsx|js|jsx|mjs|cjs|html?|css|scss|sass|less|xml|ya?ml|toml|ini|cfg|conf|log|diff|patch|tex|bib|r|jl|m|mm|sh|bash|zsh|sql|svg)$/i;
+
+/**
+ * Whether a payload is expected to gzip well.
+ *
+ * The hint is a workspace path or an artifact media type. An empty hint counts as
+ * text: objects referenced from the JSON records are evidence such as code, stdout or
+ * a prompt far more often than an already-compressed blob, and treating them as opaque
+ * would inflate every such export.
+ */
+function payloadCompressesAsText(hint: string): boolean {
+  if (!hint) return true;
+  if (/^text\//i.test(hint)) return true;
+  if (/(?:json|xml|csv|tsv|yaml|yml|javascript|ecmascript|markdown)/i.test(hint)) return true;
+  return TEXT_PAYLOAD_PATH.test(hint);
+}
 
 export type ExportSessionRecord = PackageHistory & {
   session: Omit<Session, "settingsOverrides"> & { settingsOverrides?: undefined };
@@ -135,6 +194,26 @@ export type ExportSessionRecord = PackageHistory & {
 };
 
 export type ExportArtifact = ScientificArtifact & { currentVersion: number; versions: Array<ScientificArtifactVersion & { objectPath?: string }> };
+
+/**
+ * A Session's Idea Tree research as a complete package carries it.
+ *
+ * Each item is the research engine's `get` answer: the research's own state and
+ * the whole tree (nodes with stages/insights, candidates, scores), plus the
+ * supplied `materials` the ordinary view hides. The engine's store stays the
+ * owner of the records; the package is a copy, and the import writes it back
+ * through the engine's import operation. An entry with no items is a positive
+ * statement that the exporter read the engine and this Session has no research,
+ * which the import needs to keep apart from a pre-fix package that never had a
+ * section at all.
+ */
+export type PackageIdeaResearchItem = {
+  research: IdeaResearchView["research"] & { materials?: string };
+  graph: IdeaResearchView["graph"];
+};
+export type PackageIdeaResearch = {
+  sessions: Array<{ sessionId: string; items: PackageIdeaResearchItem[] }>;
+};
 
 /**
  * Per-phase export timing. A regression in the export path used to be visible
@@ -366,6 +445,51 @@ export function packageRanEvolve(artifacts: Array<{ name?: unknown }> | undefine
     typeof artifact.name === "string" && artifact.name.startsWith("evolve/"));
 }
 
+/** The Idea Tree research a package carries for one source Session. */
+export function packagedIdeaResearchFor(payload: unknown, sourceSessionId: string | undefined): unknown[] {
+  const container = typeof payload === "object" && payload !== null ? payload as { sessions?: unknown } : {};
+  const sessions = Array.isArray(container.sessions) ? container.sessions : [];
+  const entry = sessions.find((item) => {
+    const session = typeof item === "object" && item !== null ? (item as { sessionId?: unknown }).sessionId : undefined;
+    return session === sourceSessionId;
+  });
+  const items = typeof entry === "object" && entry !== null ? (entry as { items?: unknown }).items : undefined;
+  return Array.isArray(items) ? items : [];
+}
+
+/**
+ * Whether the package itself says its exporter read the engine for this Session.
+ *
+ * A current package writes an entry even when the Session has no research, so an
+ * empty entry and an absent one mean different things. Only the absent case can
+ * be a pre-fix package or an unreadable engine, where a frozen `ideaTreeEnabled`
+ * run is the only remaining evidence that research may have been lost.
+ */
+export function packageReadIdeaResearchFor(payload: unknown, sourceSessionId: string | undefined): boolean {
+  const container = typeof payload === "object" && payload !== null ? payload as { sessions?: unknown } : {};
+  const sessions = Array.isArray(container.sessions) ? container.sessions : [];
+  return sessions.some((item) => typeof item === "object" && item !== null
+    && (item as { sessionId?: unknown }).sessionId === sourceSessionId);
+}
+
+/**
+ * Whether the package's own run records prove the source Session ran Idea Tree.
+ *
+ * A pre-fix package carries no research section at all. `ideaTreeEnabled` is the
+ * marker a Run freezes when the agent launched the tree; a research created
+ * directly through the API has no such marker, so its loss stays undetectable
+ * and is not invented. The marker is used only to decide whether the import
+ * receipt should declare the absence.
+ */
+export function packageRanIdeaResearch(runs: Array<{ settingsSnapshot?: { ideaTreeEnabled?: unknown } }> | undefined): boolean {
+  return (runs ?? []).some((run) => run?.settingsSnapshot?.ideaTreeEnabled === true);
+}
+
+/** Stable wording so both the export preview and the import receipt agree. */
+export const IDEA_RESEARCH_EXPORT_OMISSION = "Idea Tree research could not be read while exporting; the package does not carry it. If this Session has research, it remains at the source.";
+export const IDEA_RESEARCH_ACTIVE_OMISSION = "Idea Tree research is still running or pausing; pause it and export again to include its tree. The source Session still has the research.";
+export const IDEA_RESEARCH_IMPORT_OMISSION = "This package does not carry Idea Tree research: its tree nodes, candidates, assessments and scores are not restored. Re-run the research at the source, or export again from a version that includes it.";
+
 /**
  * What a restore receives: a parsed package, the file it arrived as, or its bytes.
  *
@@ -374,7 +498,8 @@ export function packageRanEvolve(artifacts: Array<{ name?: unknown }> | undefine
  */
 export type ImportedPackageSource = { imported?: ImportedResearchPackage; packageFile?: string; bytes?: Buffer };
 
-export function createResearchSnapshots({ store, evolutionStore, evolveCandidates, memoryGraphClient, memoryGraphEnabled, provenanceRecorder }: Ports, sessionHasResearchHistory: (sessionId: string) => Promise<boolean>) {
+export function createResearchSnapshots({ store, evolutionStore, evolveCandidates, memoryGraphClient, memoryGraphEnabled, provenanceRecorder, ideaResearch }: Ports, sessionHasResearchHistory: (sessionId: string) => Promise<boolean>) {
+  const engine = ideaResearch ?? unavailableIdeaResearch;
   const researchPackageProvider = researchPackagePlugin.create().contribution.provider;
   const previewDependencies = new Map<string, Set<string>>();
   const previewRevision = async (projectId: string, sessionId?: string): Promise<string> => {
@@ -415,11 +540,42 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
     try { heads = sessions.flatMap((session) => [`main:${session.id}`, ...store.listSubagents(session.id).map((child) => `subagent:${child.id}`)])
       .flatMap((agent) => refs.list(`agents/${encodeURIComponent(agent)}/`)); }
     finally { refs.close(); }
+    // Research is package content, so it has to move the revision the preview
+    // cache, both export preflight size gates and the export task's stale-revision
+    // guard key on. The engine's stat-only `revisions` answer avoids building any
+    // tree here. Reachability is part of the digest: an unreachable engine and a
+    // readable engine with no research must not collapse to the same marker, or
+    // recovery under an unchanged Session would keep serving an unreadable-engine
+    // preview (and its false omission). The preview itself never throws for it.
+    const research = await Promise.all(sessions.map(async (session) => {
+      try {
+        const result = await engine.command(session.id, "revisions");
+        const items = (Array.isArray(result?.items) ? result.items : []).flatMap((item: {
+          active?: unknown; ctimeNs?: unknown; id?: unknown; mtimeNs?: unknown; size?: unknown;
+        }) => {
+          if (typeof item?.id !== "string" || !item.id) return [];
+          // A running research saves its checkpoint every stage. Its stats must
+          // not move the revision (that would fail every export started while it
+          // runs), but id+active does move when the run settles.
+          if (item.active === true) return [{ id: item.id, active: true as const }];
+          return [{
+            id: item.id, active: false as const,
+            size: typeof item.size === "number" && Number.isSafeInteger(item.size) ? item.size : 0,
+            mtimeNs: typeof item.mtimeNs === "string" ? item.mtimeNs : String(item.mtimeNs ?? ""),
+            ctimeNs: typeof item.ctimeNs === "string" ? item.ctimeNs : String(item.ctimeNs ?? ""),
+          }];
+        }).sort((left: { id: string }, right: { id: string }) => left.id.localeCompare(right.id));
+        return [session.id, { reachable: true as const, items }] as const;
+      } catch {
+        return [session.id, { reachable: false as const }] as const;
+      }
+    }));
     return jsonDigest({ project: store.getProject(projectId), sessions, files, heads,
       artifacts: store.listProjectArtifacts(projectId), revisions: sessions.map((session) => [...store.snapshotWorkspaceFileRevisions(session.id)]),
       subagents: sessions.map((session) => store.listSubagents(session.id)),
       shells: sessions.map((session) => store.shellExecutions.revisionSnapshot(session.id)), environments: store.listEnvironmentRevisions(),
-      memory: [memoryGraphEnabled(), memoryGraphClient.snapshotRevision(sessions.map((session) => session.id))] });
+      memory: [memoryGraphEnabled(), memoryGraphClient.snapshotRevision(sessions.map((session) => session.id))],
+      research });
   };
   // A corrupt copy is not a missing one. The export reports absent objects as
   // omissions so a package is still produced, but an object that is present and does
@@ -478,11 +634,85 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
       if (!objects.has(path)) objects.set(path, { path, open: () => createReadStream(absolutePath) as AsyncIterable<Uint8Array>, kind });
       return path;
     };
-    const addPreviewObject = (path: string, size: number, kind: "artifact" | "evidence" | "log") => {
+    const addPreviewObject = (path: string, size: number, kind: "artifact" | "evidence" | "log", hint = "") => {
       previewObjectSizes!.set(path, size);
       objects.set(path, { path, bytes: new Uint8Array(), kind });
+      // Keep the most telling name/media type seen for this address; the selection is
+      // not final yet, so the classification itself waits for the retained set.
+      if (hint) {
+        const previous = preview!.payloadHints.get(path);
+        if (!previous || (!payloadCompressesAsText(hint) && payloadCompressesAsText(previous))) preview!.payloadHints.set(path, hint);
+      }
       return path;
     };
+    // Only the complete profile carries Idea Tree research. The engine owns the
+    // records: the stat-only `revisions` answer names each research and says
+    // whether a run is still driving it, and only settled research costs a `get`
+    // for its tree. `list` is deliberately not used here — it builds and
+    // serialises every tree, which would duplicate the whole export payload for
+    // research that is skipped anyway. A service that cannot be read costs the
+    // research, not the export — and says so, unlike the silent loss #1542
+    // reported. A Session with no research adds no line.
+    const packagedIdeaResearch: PackageIdeaResearch["sessions"] = [];
+    if (level === "complete") {
+      for (const session of sessions) {
+        signal.throwIfAborted();
+        try {
+          const revisions = await engine.command(session.id, "revisions");
+          const seen = new Set<string>();
+          const identifiers = (Array.isArray(revisions?.items) ? revisions.items : [])
+            .flatMap((item: { active?: unknown; id?: unknown }) => typeof item?.id === "string" && item.id
+              ? [{ id: item.id, active: item.active === true }] : [])
+            .filter((item: { id: string }) => {
+              if (seen.has(item.id)) return false;
+              seen.add(item.id);
+              return true;
+            });
+          const items: PackageIdeaResearchItem[] = [];
+          for (const { id: researchId, active } of identifiers) {
+            // An active research is still writing. The preview revision below
+            // fingerprints it by id+active only, so its saves do not move the
+            // revision; the export must exclude the changing tree for the same
+            // reason, and declare it instead of shipping a half-written snapshot.
+            if (active) {
+              if (!omissions.includes(IDEA_RESEARCH_ACTIVE_OMISSION)) omissions.push(IDEA_RESEARCH_ACTIVE_OMISSION);
+              continue;
+            }
+            // `includeMaterials` is the only opt-in: the package needs the supplied
+            // source text, while list/frames/live clients keep the small answer.
+            const view = await engine.command(session.id, "get", { researchId, includeMaterials: true }) as PackageIdeaResearchItem;
+            if (!view?.research || !Array.isArray(view.graph?.nodes)) {
+              throw new Error(`research ${researchId} returned no tree`);
+            }
+            // A persisted `running`/`pausing` record that is no longer in the
+            // live registry (an orphan before reconciliation) is not shipped
+            // either; the active marker is the primary, this is the guard.
+            if (view.research.status === "running" || view.research.status === "pausing") {
+              if (!omissions.includes(IDEA_RESEARCH_ACTIVE_OMISSION)) omissions.push(IDEA_RESEARCH_ACTIVE_OMISSION);
+              continue;
+            }
+            items.push(view);
+          }
+          // Present even when empty: the import must be able to tell "this
+          // exporter read the engine and found nothing" from a pre-fix package
+          // that has no section at all (the false-positive omission the tester
+          // found on an `ideaTreeEnabled` run with no research).
+          packagedIdeaResearch.push({ sessionId: session.id, items });
+        } catch {
+          if (!omissions.includes(IDEA_RESEARCH_EXPORT_OMISSION)) omissions.push(IDEA_RESEARCH_EXPORT_OMISSION);
+          // The revision read is the reachability probe: when it succeeded but
+          // revisions/get failed, the revision is stable and unchanged, so
+          // caching this partial read would keep the false omission after a
+          // transient recovers. When the engine itself is unreadable, the
+          // revision already carries the empty marker (recovery moves it), so
+          // the omission is safe to cache and repeated polls do not re-export.
+          if (preview) {
+            try { await engine.command(session.id, "revisions"); preview.researchUnreadable = true; }
+            catch { /* an unavailable engine is already represented by the revision marker */ }
+          }
+        }
+      }
+    }
     const scopedSessionIds = new Set(sessions.map((session) => session.id));
     const availableArtifacts = store.listProjectArtifacts(projectId).map((artifact) => ({ ...artifact, versions: store.listProjectArtifactVersions(projectId, artifact.id) }));
     const scopedArtifacts = availableArtifacts.flatMap((artifact) => {
@@ -594,6 +824,11 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
             preview.additionalRecordBytes += bytes + (counted++ ? 1 : 0);
             for (const hash of hashes) preview.hashes.add(hash);
             for (const [key, ref] of refs) preview.refs.set(key, ref);
+            // Bounded JSON text of what these bytes look like, so the download estimate
+            // can measure their gzip ratio instead of assuming it (#1347). Only the
+            // text is kept — never the detail object — so the sample cannot retain a
+            // trajectory in memory and cannot grow past the budget.
+            appendJsonTextSample(preview.recordSamples, kept, RECORD_SAMPLE_BYTES);
             measured.push({ bytes, hashes, id: entry.id, refs });
             if (counted % 32 === 0) await setImmediate();
           } else details.push(detail);
@@ -633,7 +868,7 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
         let objectPath = "";
         if (previewObjectSizes) {
           if (known) {
-            addPreviewObject(known, file.size, "evidence");
+            addPreviewObject(known, file.size, "evidence", file.path);
             objectPath = known;
           } else preview!.unpinnedObjectBytes.push(file.size);
         }
@@ -680,7 +915,7 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
       for (const version of artifact.versions) {
         try {
           const artifactPath = previewObjectSizes
-            ? addPreviewObject(version.content.hash, version.content.size, "artifact")
+            ? addPreviewObject(version.content.hash, version.content.size, "artifact", version.mediaType)
             : streamObjects ? await addObjectSource(version.content.hash, "artifact")
               : await addObject(await provenanceRecorder.cas.read(version.content.hash), "artifact");
           // A missing lazy source already recorded its omission; the version then keeps
@@ -729,7 +964,7 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
         for (const candidate of listed) {
           const bytes = Buffer.from(candidate.source, "utf8");
           const objectPath = previewObjectSizes
-            ? addPreviewObject(sha256(bytes), bytes.byteLength, "log")
+            ? addPreviewObject(sha256(bytes), bytes.byteLength, "log", "text/plain")
             : await addObject(bytes, "log");
           evolveCandidateSources.push({ hash: candidate.hash, objectPath, runId: run.id });
         }
@@ -850,7 +1085,18 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
     const environmentRevisions = store.listEnvironmentRevisions().filter((revision) => usedEnvironments.has(revision.id));
     stage("summarize", summarizeStarted, { includedEvents: included.runEvents, omittedEvents: omitted.runEvents, environmentRevisions: environmentRevisions.length });
     const sizingStarted = performance.now();
-    const needed = new Set([...selectedSessionRecords.flatMap((record) => record.workspace.map((file) => file.objectPath)), ...selectedArtifacts.flatMap((artifact) => artifact.versions.flatMap((version) => version.objectPath ? [version.objectPath] : [])), ...evolveCandidateSources.map((source) => source.objectPath), ...casHashes({ sessionRecords: selectedSessionRecords, environmentRevisions, memoryGraph: packageMemoryGraph }), ...(preview?.hashes ?? [])]);
+    // A workspace file whose current revision has no `contentHash` has no address in a
+    // preview: its bytes are already booked in `unpinnedObjectBytes`, and the export
+    // hashes it while it copies, so the package does carry it. An empty address must
+    // never reach the CAS work set — looking `""` up throws and would report
+    // `cas::unavailable source object`, a loss the package does not have (#1543).
+    const needed = new Set([
+      ...selectedSessionRecords.flatMap((record) => record.workspace.flatMap((file) => file.objectPath ? [file.objectPath] : [])),
+      ...selectedArtifacts.flatMap((artifact) => artifact.versions.flatMap((version) => version.objectPath ? [version.objectPath] : [])),
+      ...evolveCandidateSources.flatMap((source) => source.objectPath ? [source.objectPath] : []),
+      ...casHashes({ sessionRecords: selectedSessionRecords, environmentRevisions, memoryGraph: packageMemoryGraph }),
+      ...(preview?.hashes ?? []),
+    ]);
     for (const hash of objects.keys()) if (!needed.has(hash)) objects.delete(hash);
     for (const hash of needed) {
       signal.throwIfAborted();
@@ -890,14 +1136,14 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
         if (previewObjectSizes && !ref.mediaType.includes("json")) {
           const size = await versions.storedSize(ref);
           if (size === undefined) throw new Error("version object is not stored");
-          addPreviewObject(ref.digest.slice(7), size, "log");
+          addPreviewObject(ref.digest.slice(7), size, "log", ref.mediaType);
           continue;
         }
         // Version objects are still read whole here: making them lazy changes which
         // objects a package carries, and the preview/actual parity case rejects the
         // naive version (#1216 F2, tracked separately).
         const bytes = await versions.read(ref);
-        if (previewObjectSizes) addPreviewObject(ref.digest.slice(7), bytes.byteLength, "log");
+        if (previewObjectSizes) addPreviewObject(ref.digest.slice(7), bytes.byteLength, "log", ref.mediaType);
         else await addObject(bytes, "log");
         if (ref.mediaType.includes("json")) {
           try { pending.push(...versionRefs(JSON.parse(bytes.toString("utf8")))); } catch { /* Opaque evidence remains byte-exact. */ }
@@ -910,6 +1156,31 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
     }
     stage("cas-sizing", sizingStarted, { objects: objects.size,
       ...(previewObjectSizes ? { bytes: [...previewObjectSizes.values()].reduce((total, size) => total + size, 0) } : {}) });
+    // Classify object payload only now that the selection is final: `objects` holds the
+    // addresses the package really carries (a custom selection dropped the rest, and
+    // duplicate addresses collapse to one entry), and the retained workspace entries
+    // hold the files that had no address yet. Counting while the walk ran described
+    // payload the tar did not contain and turned the displayed download larger than the
+    // archive itself (#1347 review). This runs after main's new `cas-sizing` stage so
+    // that stage keeps measuring the object walk alone.
+    if (preview) {
+      const payload: ResearchPackagePayloadBytes = { text: 0, opaque: 0 };
+      const classify = (size: number, hint: string) => {
+        if (payloadCompressesAsText(hint)) payload.text += size;
+        else payload.opaque += size;
+      };
+      for (const [path, size] of preview.objectSizes) {
+        if (!objects.has(path)) continue;
+        classify(size, preview.payloadHints.get(path) ?? "");
+      }
+      for (const record of selectedSessionRecords) for (const file of record.workspace) {
+        // An address-less workspace file is a payload entry of its own; the addressed
+        // ones were counted above from `objects`.
+        if (file.objectPath) continue;
+        classify(file.size ?? 0, file.path);
+      }
+      preview.payloadBytes = payload;
+    }
     return {
       source: { projectId, title: project.name, sessionIds: sessions.map((item) => item.id) },
       packageKind: "evidence",
@@ -918,6 +1189,7 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
         exportLevel: level, exportProfile,
         project: { ...project, settingsOverrides: undefined }, sessions: selectedSessionRecords, artifacts: selectedArtifacts,
         environmentRevisions, versionObjects: [...versionObjects.values()],
+        ...(packagedIdeaResearch.length ? { ideaResearch: { sessions: packagedIdeaResearch } } : {}),
         ...(evolveRuns.runs.length ? { evolve: { runs: evolveRuns.runs, candidates: evolveCandidateSources } } : {}),
         ...(packageMemoryGraph ? { memoryGraph: packageMemoryGraph } : {}),
         ...(memoryGraphSummary ? { memoryGraphSummary } : {}),
@@ -944,6 +1216,17 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
     trajectorySizing.set("current", { revision, bySession });
     return bySession;
   };
+  // One bounded sample of the record bytes no profile keeps, shared per revision (see
+  // `RecordSample`). Replacing it drops the previous revision's sample.
+  const recordSample = new Map<string, RecordSample>();
+  const recordSampleFor = (revision: string): RecordSample => {
+    const current = recordSample.get("current");
+    if (current && current.revision === revision) return current;
+    const next: RecordSample = { revision, bytes: 0, text: [] };
+    recordSample.clear();
+    recordSample.set("current", next);
+    return next;
+  };
   const exportPreviews = new ResearchExportPreviews(previewRevision, async ({ projectId, sessionId, level, selectedFiles, includeFullTrajectory, includeFullMemoryGraph }, revision, signal, scope) => {
       // `defaults()` owns this map for its five profiles (#1140 §7.8). Keying it on the
       // revision was wrong: the first profile's reconcile writes the very provenance
@@ -952,7 +1235,8 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
       // throwaway map, which is the same behaviour as before the sharing existed.
       const workspaceListings = (scope ?? new Map()) as PreviewWorkspaceListings;
       const preview: PreviewSizing = { objectSizes: new Map(), additionalRecordBytes: 0, unpinnedObjectBytes: [], hashes: new Set(), refs: new Map(),
-        jsonSizes: new WeakMap(), casVisited: new WeakSet(), refsVisited: new WeakSet(),
+        jsonSizes: new WeakMap(), casVisited: new WeakSet(), refsVisited: new WeakSet(), recordSamples: recordSampleFor(revision),
+        payloadHints: new Map(), payloadBytes: { text: 0, opaque: 0 },
         trajectorySizing: includeFullTrajectory ? trajectorySizingFor(revision) : undefined,
         workspaceListings };
       const input = await buildResearchPackageInput(projectId, sessionId, level, selectedFiles, undefined, preview, includeFullTrajectory, includeFullMemoryGraph, signal);
@@ -960,12 +1244,16 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
       // Without this the request would walk the tree again on every profile just
       // to discover its own reconcile write (#1365).
       if (preview.workspaceMutated) scope?.set(PREVIEW_EVIDENCE_MUTATED, true);
+      // A partial research read must not be published under a revision that the
+      // next request will reuse: the list may recover without any file changing.
+      if (preview.researchUnreadable) scope?.set(PREVIEW_RESEARCH_UNREADABLE, true);
       const records = input.records as { sessions?: Array<{ session: { id: string }; workspace?: Array<{ path: string }> }> };
       if (sessionId && level === "necessary" && !selectedFiles) {
         previewDependencies.set(sessionId, new Set(records.sessions?.map((record) => record.session.id)));
         if (previewDependencies.size > 192) previewDependencies.delete(previewDependencies.keys().next().value!);
       }
       const selectedPaths = new Set(records.sessions?.find((record) => record.session.id === sessionId)?.workspace?.map((file) => file.path));
+      const archive = researchPackageArchiveParts(input, preview.objectSizes, preview.additionalRecordBytes, preview.unpinnedObjectBytes);
       return {
         revision, estimatedBytes: estimateResearchPackageBytes(input, preview.objectSizes, preview.additionalRecordBytes, preview.unpinnedObjectBytes), estimateKind: "uncompressed" as const,
         // The cap and the exact tar size the export would be refused on. Both are
@@ -973,7 +1261,12 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
         // that uses them gates on the quantity the exporter itself checks rather than
         // on the approximation above (they differ by a few percent either way).
         maxBytes: RESEARCH_PACKAGE_MAX_BYTES,
-        archiveBytes: researchPackageArchiveBytes(input, preview.objectSizes, preview.additionalRecordBytes, preview.unpinnedObjectBytes),
+        archiveBytes: archive.archiveBytes,
+        // What the dialog presents as the download: the `.sdresearch` the user saves
+        // is this tar through gzip (#1347). It costs one bounded 256 KiB gzip of the
+        // records sample plus arithmetic, so previewing a multi-GB Session never builds
+        // or compresses its archive. `maxBytes` above keeps describing the tar.
+        downloadBytes: estimateResearchPackageDownloadBytes(archive, input.records, preview.recordSamples.text, preview.payloadBytes),
         files: sessionId ? (await (preview.workspaceListings
           ? previewWorkspaceListing(preview.workspaceListings, store, sessionId)
           : listWorkspaceFiles(store, sessionId, true))).map((file) => ({ ...file, selected: selectedPaths.has(file.path) })) : [],
@@ -1011,6 +1304,27 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
         }
         if (sessionId) store.assertSessionWritable(sessionId);
         const imported = pkg.imported ?? researchPackageProvider.importReadOnly(pkg.bytes ?? await readFile(pkg.packageFile!));
+        // A package from a case-insensitive source can legitimately carry two
+        // Artifacts whose names differ only by case. Restoring both would alias
+        // one physical workspace path, and discovering that in the middle of the
+        // artifact pass would leave a partial catalog. Refuse the package before
+        // any Session or Artifact is written.
+        const packageArtifacts = (imported.records as { artifacts?: Array<{ id?: string; name?: string; logicalName?: string }> }).artifacts ?? [];
+        const packageNames = new Map<string, { id?: string; name: string }>();
+        for (const artifact of packageArtifacts) {
+          const name = (artifact.logicalName || artifact.name || "").trim();
+          if (!name) continue;
+          const key = artifactNameKey(name);
+          const prior = packageNames.get(key);
+          if (prior && prior.name !== name) {
+            throw new SessionStoreHttpError(
+              `ARTIFACT_NAME_COLLISION: the package carries two Artifact names, ${JSON.stringify(prior.name)} (${prior.id ?? "unknown id"}) and ${JSON.stringify(name)} (${artifact.id ?? "unknown id"}), that differ only by case. They would resolve to one workspace path, so the package cannot be restored as-is.`,
+              409,
+              "ARTIFACT_NAME_COLLISION",
+            );
+          }
+          if (!prior) packageNames.set(key, { id: artifact.id, name });
+        }
         snapshot = { operationId, role, state: "importing", createdAt, sessionIds: restoredSessionIds,
           packageChecksum: imported.receipt.packageChecksum, sourceSnapshotSessionId: options.sourceSessionId,
           exportLevel: imported.manifest.exportProfile?.level,
@@ -1097,6 +1411,7 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
           artifacts?: PackageArtifact[];
           environmentRevisions?: EnvironmentRevision[];
           evolve?: unknown;
+          ideaResearch?: unknown;
           memoryGraph?: MemoryGraphSnapshot;
           memoryGraphSummary?: ScientificMemorySummary;
           versionObjects?: ReturnType<typeof versionRefs>;
@@ -1156,9 +1471,25 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
           if (object) await provenanceRecorder.cas.put(Buffer.isBuffer(object) ? object : Buffer.from(object));
         }
         const versions = new VersionStore(store.dataDir);
+        // `records.versionObjects` still names every version the session's records
+        // refer to, including the ones the exporter could not read: one real package
+        // carries 271 of those in `manifest.omissions` and the same 271 refs here, and
+        // none of their objects is in the archive (#1520). Skipping them is what the
+        // omission already promised; the line below is only for a package that is
+        // silent about a missing object, so the receipt never reports the same version
+        // twice.
+        const declaredOmissions = new Set(omissions);
         for (const ref of records.versionObjects ?? []) {
           const object = imported.objects.get(ref.digest.slice(7));
-          if (object) await versions.put(ref.pool, Buffer.isBuffer(object) ? object : Buffer.from(object), ref.mediaType);
+          if (!object) {
+            const key = `version:${ref.pool}:${ref.digest}`;
+            if (!declaredOmissions.has(`${key}:unavailable source object`)) {
+              omissions.push(`${key}:missing object`);
+              declaredOmissions.add(`${key}:missing object`);
+            }
+            continue;
+          }
+          await versions.put(ref.pool, Buffer.isBuffer(object) ? object : Buffer.from(object), ref.mediaType);
         }
         const environmentRevisions = (records.environmentRevisions ?? []).map((revision) => ({
           ...revision, id: ids.id(revision.id), environmentId: ids.id(revision.environmentId),
@@ -1198,7 +1529,7 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
                 ...remapRunEvent(run, ids),
                 references: remapReferences(run.references, ids, projectId) ?? [],
                 id: ids.id(run.id),
-                ...(terminalStatus === "cancelled" ? { error: run.error ?? "Run was not resumed when importing a research package.", finishedAt: run.finishedAt ?? new Date().toISOString() } : {}),
+                ...(terminalStatus === "cancelled" ? { blockedReason: undefined, error: run.error ?? "Run was not resumed when importing a research package.", finishedAt: run.finishedAt ?? new Date().toISOString() } : {}),
                 sessionId: target.id,
                 status: terminalStatus,
                 notificationDelivery: undefined,
@@ -1395,6 +1726,36 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
                 await store.restoreRunStream(targetId, runId, streamId, stream.events.map((event) => ({ ...event, event: remapRunEvent(event.event, ids) })));
               }
             }
+            // The engine owns research state; the import asks it to save the carried
+            // tree under the remapped project/Session/research ids. A research that
+            // cannot be restored costs that record, not the import: the receipt says
+            // so and the package stays usable. A pre-fix package has no research
+            // section at all, so only its own run marker can prove the loss.
+            const carriedResearch = packagedIdeaResearchFor(records.ideaResearch, sourceId);
+            for (const [researchIndex, item] of carriedResearch.entries()) {
+              try {
+                const view = item as Partial<PackageIdeaResearchItem>;
+                const researchId = view?.research?.id;
+                if (typeof researchId !== "string" || !researchId || !Array.isArray(view.graph?.nodes)) {
+                  throw new Error("invalid research record");
+                }
+                const restoredId = ids.id(researchId);
+                // `materials` travels inside `research` and the engine's import
+                // operation restores it, so a continued research keeps its source.
+                await engine.restore(targetId, {
+                  research: { ...view.research, id: restoredId, projectId, sessionId: targetId },
+                  graph: { ...view.graph, treeId: restoredId },
+                });
+              } catch (error) {
+                omissions.push(`Idea Tree research ${researchIndex + 1} of this Session: ${error instanceof Error ? error.message : "unreadable"}; it was not restored.`);
+              }
+            }
+            // Only a package with no section can be pre-fix or engine-unreadable.
+            // A present-but-empty entry means the exporter read the engine and
+            // found no research, so a frozen ideaTreeEnabled run alone must not
+            // invent a loss on import.
+            if (!carriedResearch.length && !packageReadIdeaResearchFor(records.ideaResearch, sourceId)
+              && packageRanIdeaResearch(source.runs)) omissions.push(IDEA_RESEARCH_IMPORT_OMISSION);
             const snapshots = [];
             for (const provenance of source.workspaceProvenance ?? []) {
               if (!source.workspace?.some((file) => file.path === provenance.file.path)) continue;
@@ -1450,6 +1811,22 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
           && !item.startsWith("This package contains no scientific memory snapshot")
           && isFatalRestoreOmission(item));
         if (options.sourceSessionId && restoreFailures.length) throw new Error(`研究记录复制未完整恢复：${restoreFailures.join("; ")}`);
+        // A loss the package itself declared is filtered out of `restoreFailures`
+        // above: it is not a failure of this import, so it must not block the copy.
+        // It does mean the copy is not whole, which is the one thing the filter
+        // used to lose — the receipt and the Session said "complete" instead (#1532).
+        // The copy stays continuable, and every consumer is told it is degraded.
+        // Which spellings count as lost immutable evidence here: the two the
+        // exporter writes (`cas:…:unavailable source object`,
+        // `version:…:unavailable source object`) and the one this importer writes
+        // when the package was silent about the object (`version:…:missing
+        // object`, pushed above). `isFatalRestoreOmission` stays deliberately
+        // narrower — a declared loss must not fail the copy — so this set does not
+        // reuse it, and both spellings are named the same way (#1532 review).
+        const isImmutableEvidenceLoss = (item: string) =>
+          /^(cas|version):.*:(unavailable source object|missing object)$/.test(item);
+        const missingImmutableEvidence = omissions.filter(isImmutableEvidenceLoss);
+        const continuationDowngraded = missingImmutableEvidence.length > 0;
         let frozenBytes: Uint8Array | undefined = pkg.bytes;
         let frozenFile: string | undefined = pkg.packageFile;
         let frozenChecksum = imported.receipt.packageChecksum;
@@ -1478,6 +1855,8 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
           ...imported.receipt,
           artifactCount: artifactIdMap.size,
           continuationAvailable,
+          continuationDowngraded,
+          missingImmutableEvidence,
           sessionMapping: Object.fromEntries(targetBySource),
           importedSessionIds: restoredSessionIds,
           omissions,
@@ -1494,12 +1873,20 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
           } } : {}), snapshot: { ...snapshot!,
           state: "ready", sessionIds: [...restoredSessionIds], storagePath: `${receipt.storagePath}/snapshot.sdresearch`,
           sourceSnapshotSessionId: options.sourceSessionId ? [...targetBySource].find(([, target]) => target === id)?.[0] : undefined,
-          snapshotChecksum: frozenChecksum, continuationAvailable, omissions } })));
+          snapshotChecksum: frozenChecksum, continuationAvailable, continuationDowngraded,
+          missingImmutableEvidence, omissions } })));
         return result;
       } catch (error) {
         const affected = store.researchOperationSessions(operationId);
         if (affected.length) await store.setResearchSnapshots(affected.map((session) => ({ sessionId: session.id,
           snapshot: { ...session.researchSnapshot!, state: "failed", continuationAvailable: false } })));
+        // A failed import or continuation copy must not leave a restored research
+        // behind: the Session is failed/not published, and an engine record nobody
+        // can reach would make the next import of the same package collide. The
+        // original failure is the one to report, so a cleanup failure is swallowed.
+        for (const affectedSessionId of new Set([...restoredSessionIds, ...affected.map((session) => session.id)])) {
+          try { await engine.cleanup(projectId, affectedSessionId); } catch { /* the engine may also be the failure */ }
+        }
         throw error;
       }
     });

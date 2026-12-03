@@ -29,10 +29,16 @@ prompts and does not expose an additional editor for them. Default scoring retai
 activity, stability, and sustainability dimensions, and Python calculates the weighted
 score.
 
-Pausing does not cancel a model request that has already been sent. The panel first
-shows **Pausing**, then **Paused** after the in-flight response finishes. The in-flight
-call can still incur usage, but it does not start the next stage. Resuming always
-requires an explicit user action. After a process restart, a research that was still
+Pause and End take effect while a model call is in flight. The engine re-checks the
+queued stop every 250 ms and abandons the response instead of waiting for it, so the
+research settles as **Paused** or **Ended** within about that bound, and the panel
+names the queued action, the bound and the round while it does. A request that was
+already sent cannot be recalled: it may still be billed, and its usage is reported as
+unknown rather than guessed. A response that arrives after the stop is dropped and is
+never written back over the settled research. Ending after pausing is not lost: the
+last queued stop wins, so an end queued behind a pause still settles **Ended** with
+`Ended by user`. Resuming always requires an explicit user action and takes effect
+immediately. After a process restart, a research that was still
 running is **Interrupted** and does not resume automatically; a stop the user requested
 before the restart is kept, so an ended research comes back **Ended** (continuing stays
 refused) and a paused one **Paused**. Stopping requires confirmation, retains existing
@@ -55,7 +61,12 @@ results, and cannot be reversed by resuming.
 The only persistent state is
 `$SCIENCE_AGENT_DATA_DIR/idea-research/<projectId>/<sessionId>/<researchId>.json` in
 the Python service, saved through atomic replacement. It includes materials, budget,
-nodes, stage results, and usage, but not model credentials. This path does not use
+nodes, stage results, and usage, but not model credentials. The research view also
+carries `pendingStop` (the queued `pause`/`end`) and `stopPollMs` (the bound it settles
+within), so clients can explain the wait instead of showing only **Pausing**. A companion projection in
+`<sessionId>/.summaries/<researchId>.json` keeps the list's card fields without nodes or
+materials, so the polled list never parses or rebuilds every tree; an explicit `get`
+still reads the full document and graph. This path does not use
 external revisions, leases, `childDigest`, SHA verification, or result handles. The old
 tree remains viewable through its existing read API. Its write operations return a
 read-only error and its prior execution state is not migrated automatically.
@@ -71,7 +82,7 @@ does not start Lead silently.
 Idea Tree currently uses the session's OpenAI-compatible model through the API's model
 proxy. When the API or model is unavailable, research is saved as interrupted and can
 resume only after those services are available again. Model output must be JSON, with at
-most one correction for each formatting error. A transient model rate limit (HTTP 429) is retried once with bounded backoff: the provider's Retry-After delay is honored when the proxy forwards it (capped at 60 seconds), otherwise a short fixed backoff is used. A 429 that reports exhausted quota is not retried, and repeated 429s interrupt the research with a clear reason. Pause or cancel interrupts a backoff wait. Network timeouts are not retried
+most one correction for each formatting error. A transient model rate limit (HTTP 429) is retried once with bounded backoff: the provider's Retry-After delay is honored when the proxy forwards it (capped at 60 seconds), otherwise a short fixed backoff is used. A 429 that reports exhausted quota is not retried, and repeated 429s interrupt the research with a clear reason. Pause or cancel interrupts a backoff wait. A stop also abandons an in-flight model call: its worker thread stays busy until that request ends or reaches the proxy ceiling, but it no longer blocks the status transition and its result is discarded. Network timeouts are not retried
 automatically. Model requests use the proxy's roughly 20-minute limit.
 
 An optional total-token budget relies on usage reported by the provider. Before a

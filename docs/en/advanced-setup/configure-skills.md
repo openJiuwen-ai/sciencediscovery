@@ -58,6 +58,14 @@ Edit your managed Skill in the manager and inspect saved versions and difference
 
 You can also explicitly ask: “Turn this CSV checking procedure into a reusable Skill.” The Agent produces a pending draft. Review its files in Skills and confirm before it is installed. Review later Git changes too; importing does not imply unattended automatic updates.
 
+## 5. Publish Skill Library proposals and find the result
+
+An Agent self-evolution proposal starts as `pending`. Publishing merges every still-pending proposal in the batch into one new immutable library version. Publishing is idempotent: a proposal that is already published is satisfied, the response names the version that already holds it, and a batch containing only published proposals succeeds without creating a version. A rejected or unknown proposal id is an error that names the id and its status.
+
+Publication does not enable the skill. Library-only skills are intentionally absent from the **Skills** catalog. To let a Session use them, open **Project settings** or **Session settings → Skill Libraries**, mount the library, and optionally pin a version. A run resolves `head` to a concrete version at start, so later publications do not change a running Session.
+
+To inspect what was published, open **System settings → Skills → Libraries**, select the library and a version, and read the skill ids and descriptions it contains. **View SKILL.md** shows the frozen source and **Download SKILL.md** exports it. A published proposal stays in the proposal list with its status and a link to the version that contains it. Library versions are immutable; rolling back publishes another version rather than editing history.
+
 - [Scientific MCP and Skills](../core/mcp-skills.md): capabilities included with the product.
 - [Create Specialists](configure-specialists.md): use methods in focused roles.
 - [Skill library design](../developer-docs/skill-library-management.md): validation, versions, and review.

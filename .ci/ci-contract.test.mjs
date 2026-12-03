@@ -442,7 +442,8 @@ test("Windows distribution gate builds the native Electron installer", async () 
   assert.match(job, /fetch-managed-micromamba\.mjs[\s\S]*--platform win32/);
   assert.match(job, /actions\/download-artifact@v4[\s\S]*pattern: windows-runner-sea-\*/);
   assert.match(job, /merge-multiple: true/);
-  assert.match(job, /pnpm --dir application dist/);
+  assert.match(job, /shell: bash\n\s+run: bash scripts\/package-sd-windows\.sh dist --force/,
+    "the Windows gate must use the local packaging entry point with prebuilt SEA assets");
   // A single pwsh block reports only the last command's exit code, so the
   // desktop suite must have its own step; otherwise a failing suite is recorded
   // as a green step (#1182 review F1, #1187 review F2). Pinned here so the
@@ -453,18 +454,29 @@ test("Windows distribution gate builds the native Electron installer", async () 
     "typecheck must be a separate step, not a second command in the test step");
   assert.doesNotMatch(job, /Test and typecheck the desktop shell/,
     "the combined step masked a failing suite and must not return");
-  // The other half of this gate: without the flag electron-builder attempts an
-  // implicit GitHub publish, which fails without a token (#1187). The plain
-  // `dist` regex above matches either form, so pin the flag itself.
-  assert.match(job, /pnpm --dir application dist --publish never/,
-    "the installer gate must build only; implicit publish fails without a token (#1187)");
+  const packagingScript = await readFile(join(defaultRepositoryRoot, "scripts", "package-sd-windows.sh"), "utf8");
+  // Without the flag, electron-builder may attempt an implicit GitHub publish.
+  assert.match(packagingScript, /pnpm -C "\$WIN_DESKTOP" dist --publish never/,
+    "the shared installer entry point must build only (#1187)");
   const installer = artifactUploads(job).find((upload) => upload.artifact.includes("windows-desktop-installer"));
   assert.ok(installer, "Windows installer artifact was not found");
-  assert.match(installer.paths[0], /'application\/release\/ScienceDiscovery-\*-win-x64-setup\.exe' \|\| 'application\/release'/);
+  assert.deepEqual(installer.paths, ["application/release/ScienceDiscovery-*-win-x64-setup.exe"]);
+  assert.equal(installer.condition, undefined, "upload must run only when all preceding steps succeed");
   assert.match(job, /Get-ChildItem -Path 'application\/release\/ScienceDiscovery-\*-win-x64-setup\.exe' -File/);
   assert.match(job, /if \(\$installers\.Count -ne 1\) \{\s+throw/);
   assert.match(job, /if \(\$installers\[0\]\.Length -le 0\) \{\s+throw/);
   assert.equal(installer.missing, "error");
+
+  const diagnostics = artifactUploads(job).find((upload) => upload.artifact.includes("windows-desktop-diagnostics-"));
+  assert.ok(diagnostics, "Windows packaging diagnostics artifact was not found");
+  assert.equal(diagnostics.condition, "failure() || cancelled()");
+  assert.equal(diagnostics.missing, "warn");
+  assert.deepEqual(diagnostics.paths, [
+    "${{ runner.temp }}/windows-package.log",
+    "application/release/builder-debug.yml",
+    "application/build/resources/version.json",
+    "application/build/resources/python/BUILD",
+  ]);
 });
 
 async function filesBelow(root, relative = "") {
@@ -521,6 +533,8 @@ test("the real E2E packaging fixture excludes diagnostics from scores without re
     ["real-team/e2e/.hidden-case/team-metrics.json", {...metadata, case: "TC-E2E-01", integration: "timed_out",
       budget_ms: 55 * 60_000, budget_exceeded: true, cancel_requested: true, cancel_http_status: 202, evaluation: {status: "completed", total_score: 92, gating: false}}],
     ["evolve/e2e/test-results/evolve-case/evolve-metrics.json", {...metadata, case: "PUCT-COMPRESS",
+      search_status: "succeeded", best_node_index: 0,
+      delivery: {skipped: true, reason: "seed_won"},
       evaluation: {status: "completed", score: 0.61, baseline_gate_score: 0.55, best_gate_score: 0.63},
       llm_evaluation: {status: "error", total_score: null, gating: false}}],
     // Shared counts of a real case without its own metrics: plan identity and numbers only.
@@ -541,6 +555,10 @@ test("the real E2E packaging fixture excludes diagnostics from scores without re
       Object.assign(raw, privateFields, {measurements: {generation_output_tokens: 70006, total_tokens: 90006, tool_calls: 3}});
     } else if (path.endsWith("metrics.json")) {
       Object.assign(raw, privateFields);
+      // The delivery outcome survives the projection; the identifiers and proof
+      // text beside it stay in the evidence bundle.
+      raw.delivery = {...publicData.delivery, ...privateFields.delivery, detail: "PRIVATE_FIXTURE delivery detail",
+        artifact_id: "PRIVATE_FIXTURE artifact id", versions: [{content: "PRIVATE_FIXTURE result"}]};
       raw.evaluation.reason = "PRIVATE_FIXTURE judge output";
       raw.evaluation.judge_calls = [{response: "PRIVATE_FIXTURE response"}];
       if (raw.evaluation.race) raw.evaluation.race.report = "PRIVATE_FIXTURE article";
@@ -576,6 +594,12 @@ test("the real E2E packaging fixture excludes diagnostics from scores without re
     assert.deepEqual(JSON.parse(text), projected.get(path));
     assert.doesNotMatch(text, /PRIVATE_FIXTURE/);
   }
+  // The delivery outcome is what makes a missing artifact diagnosable without
+  // the evidence bundle; the identifiers and proof text next to it are not.
+  const evolveScore = JSON.parse(await readFile(join(scoreDirectory, "evolve/e2e/test-results/evolve-case/evolve-metrics.json"), "utf8"));
+  assert.equal(evolveScore.search_status, "succeeded");
+  assert.equal(evolveScore.best_node_index, 0);
+  assert.deepEqual(evolveScore.delivery, {skipped: true, reason: "seed_won"});
   for (const [path, bytes] of contents) assert.deepEqual(await readFile(join(evidenceDirectory, path)), bytes);
 });
 
@@ -617,6 +641,9 @@ for (const [name, review, expected] of [
       request: { token: "PRIVATE_FIXTURE credential" }, response: "PRIVATE_FIXTURE model response" };
     const scorecard = review ? { ...privateFields, evaluator: "PRIVATE_FIXTURE evaluator", ...review } : undefined;
     const metrics = { case: "PUCT-COMPRESS", integration_status: "passed", ...privateFields,
+      // Malformed outcome fields cannot reach the score artifact either.
+      search_status: "PRIVATE_FIXTURE status", best_node_index: -1,
+      delivery: {skipped: "PRIVATE_FIXTURE flag", reason: "PRIVATE_FIXTURE reason"},
       ...(scorecard ? { llm_evaluation: scorecard } : {}) };
     await mkdir(dirname(source), { recursive: true });
     await writeFile(source, JSON.stringify(metrics));
@@ -636,6 +663,10 @@ for (const [name, review, expected] of [
     assert.ok(!summary.includes(root), "do not expose local evidence paths");
     const staged = JSON.parse(await readFile(join(root, scoreUploadPath, relative), "utf8"));
     assert.equal(staged.integration_status, "passed", "judge outcome does not change delivery outcome");
+    assert.equal(staged.search_status, undefined);
+    assert.equal(staged.best_node_index, undefined);
+    assert.equal(staged.delivery, undefined);
+    assert.doesNotMatch(JSON.stringify(staged), /PRIVATE_FIXTURE/);
     if (review && typeof review.total_score !== "string") {
       assert.equal(staged.llm_evaluation.total_score, review.total_score);
       assert.equal(staged.llm_evaluation.gating, false);

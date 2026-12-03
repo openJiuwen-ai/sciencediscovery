@@ -40,6 +40,8 @@ import type {
   SkillLibrarySearchResult,
   SkillLibraryUpdateProposal,
   SkillLibraryVersion,
+  SkillLibraryVersionSkillFileContent,
+  SkillLibraryVersionSkillPackage,
   SkillResourceContent,
   SkillReviewDraft,
   SkillReviewDraftSummary,
@@ -104,6 +106,32 @@ export class SkillsApiClient extends SettingsApiClient {
     return this.request(
       `/api/skill-libraries/${encodeURIComponent(libraryId)}/versions/${encodeURIComponent(versionId)}`,
     );
+  }
+
+  getSkillLibraryVersionSkill(
+    libraryId: string,
+    versionId: string,
+    skillId: string,
+  ): Promise<SkillLibraryVersionSkillPackage> {
+    return this.request([
+      `/api/skill-libraries/${encodeURIComponent(libraryId)}`,
+      `/versions/${encodeURIComponent(versionId)}`,
+      `/skills/${encodeURIComponent(skillId)}`,
+    ].join(""));
+  }
+
+  getSkillLibraryVersionSkillFile(
+    libraryId: string,
+    versionId: string,
+    skillId: string,
+    path: string,
+  ): Promise<SkillLibraryVersionSkillFileContent> {
+    return this.request([
+      `/api/skill-libraries/${encodeURIComponent(libraryId)}`,
+      `/versions/${encodeURIComponent(versionId)}`,
+      `/skills/${encodeURIComponent(skillId)}`,
+      `/files/${encodeURIComponent(path)}`,
+    ].join(""));
   }
 
   diffSkillLibraryVersions(libraryId: string, fromVersionId: string, toVersionId: string): Promise<SkillLibraryDiff> {

@@ -83,10 +83,9 @@ body.is-resizing {
   z-index: 3;
 }
 
-/* The application mark: its own dark tile and gradient monogram, so the rail
-   draws the artwork rather than a coloured box around a glyph. 128px is four
-   times the 32px it is shown at, which keeps the gradient smooth on a retina
-   screen. */
+/* The application mark: transparent artwork, so the rail draws the mark itself
+   rather than a tile around a glyph. 128px is four times the 32px it is shown
+   at, which keeps the gradient smooth on a retina screen. */
 .rail-logo {
   width: 32px;
   height: 32px;
@@ -227,6 +226,7 @@ body.is-resizing {
 
 .side-new,
 .side-row {
+  position: relative;
   width: 100%;
   min-height: 36px;
   display: flex;
@@ -256,11 +256,51 @@ body.is-resizing {
   color: #4d4d4d;
 }
 
+/* 项目 and 会话 head the rows they name, so they take those rows' 14px — but not
+   their weight. The heading is a quiet caption over the list, not a bolder copy
+   of it: the eye should land on the Project and Session names first, which is
+   also why the colour stays the muted grey. */
 .side-label {
   padding: 24px 12px 8px;
   color: #777;
-  font-size: 12px;
+  font-size: 14px;
+  font-weight: 400;
   line-height: 1;
+}
+
+/* The 新建项目 `+` is set at the label's own size and weight, so it reads as a
+   mark on the heading rather than as a louder control beside it; and it waits
+   out of the way until the heading is pointed at. `opacity` rather than
+   `display: none` keeps the row's height steady and keeps the button in the tab
+   order: a `display: none` control cannot be focused, so the keyboard would lose
+   it entirely. `:focus-within` is what keeps it reachable without a mouse —
+   tabbing onto the row reveals the button, exactly as the pointer does. */
+.side-label-row .side-mini-button.is-add {
+  font-size: 14px;
+  font-weight: 400;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
+
+/* 项目's 新建项目 `+` waits out of the way until the heading is pointed at, so
+   the label reads as a label and the control is not one more thing competing
+   with the Project names under it. */
+.side-label-row:hover .side-mini-button.is-add {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.side-label-row:focus-within .side-mini-button.is-add {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* The button itself, when it is the focused element: keyboard focus must show
+   it even if the row's own `:focus-within` is the only other path. */
+.side-label-row .side-mini-button.is-add:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
 }
 
 .side-label-spaced {
@@ -309,11 +349,6 @@ body.is-resizing {
   white-space: nowrap;
 }
 
-.side-project-toggle .chev {
-  color: #777;
-  transition: transform 0.15s ease;
-}
-
 /* A folded Project states its own rule — the newest six are shown — on a
    quiet line above the page, so the size of the cut is visible before the
    reader presses anything. It is a caption, not a row: it must not compete
@@ -323,10 +358,6 @@ body.is-resizing {
   color: #a6a6a6;
   font-size: 12px;
   line-height: 1.4;
-}
-
-.side-row.side-project.is-open .chev {
-  transform: rotate(180deg);
 }
 
 /* A Project row carries a `+` and a `⋯` beside its toggle. The toggle keeps
@@ -349,19 +380,58 @@ body.is-resizing {
   background: rgba(25, 25, 25, 0.05);
 }
 
-/* The `+` is a Project-level action, like the session row's `⋯`: present on
-   hover, on keyboard focus, or in the open Project, not competing with the
-   fold's own name. `:focus-within` is what keeps it reachable without a mouse:
-   focusing the fold reveals the button beside it. */
-.side-row.side-project .side-actions {
-  display: none;
+/* A row's actions — a Project's 在项目中新建会话 `+` and `⋯`, a Session's `⋯` —
+   stand beside the name only while the row is under the pointer or holds
+   keyboard focus. They float over the row's right end rather than holding width
+   in it, so a long Project or Session name keeps its full width whether or not
+   the pointer is there, and the name no longer re-truncates as the pointer
+   enters.
+
+   Hidden with `opacity` and not with `display`/`visibility`: a button that is
+   not rendered cannot be reached with Tab, so hiding that way would leave the
+   keyboard no way to start a session inside a Project or open its menu.
+   `pointer-events: none` while invisible keeps an unseen button from catching a
+   click; it does not take the button out of the tab order. */
+.side-row.side-project .side-actions,
+.side-row.side-sub .side-actions {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  transform: translateY(-50%);
+  display: flex;
+  gap: 2px;
+  border-radius: 6px;
+  background: inherit;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
 }
 
 .side-row.side-project:hover .side-actions,
 .side-row.side-project:focus-within .side-actions,
-.side-row.side-project.is-active .side-actions {
-  display: flex;
+.side-row.side-sub:hover .side-actions,
+.side-row.side-sub:focus-within .side-actions {
+  opacity: 1;
+  pointer-events: auto;
 }
+
+/* The strip floats over the name's tail, so on the same reveal that band of the
+   name has to get out from under it: a Project's toggle ends 8px from the row's
+   right edge while the strip — two 26px buttons and a 2px gap, 4px in — starts
+   58px in, so the last 50px of the name lie beneath the `+` and `⋯`. Fading
+   those 50px (with a 10px lead-in) keeps the glyphs from reading through two
+   transparent buttons.
+
+   A mask and not a `padding-right`: masking paints no differently laid out
+   text, so the ellipsis the name was already showing does not jump as the
+   pointer arrives. `-webkit-mask-image` is the same declaration for the
+   WebViews this desktop build still ships in. */
+.side-row.side-project:hover .side-project-toggle .label,
+.side-row.side-project:focus-within .side-project-toggle .label {
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 60px), transparent calc(100% - 50px));
+  mask-image: linear-gradient(to right, #000 calc(100% - 60px), transparent calc(100% - 50px));
+}
+
 
 .side-mini-button.is-add {
   font-size: 17px;
@@ -420,14 +490,9 @@ body.is-resizing {
   color: #191919;
 }
 
-.side-row.side-sub .side-actions {
-  display: none;
-}
-
-.side-row.side-sub:hover .side-actions,
-.side-row.side-sub.is-active .side-actions {
-  display: flex;
-}
+/* The session row's own `⋯` is revealed by the shared rule above, on hover or
+   keyboard focus, for the active Session as much as any other: being active
+   says which conversation the column is on, not that its menu stays out. */
 
 .side-mini-button {
   width: 26px;
@@ -447,6 +512,48 @@ body.is-resizing {
   color: #808080;
   font-size: 12px;
   white-space: nowrap;
+  transition: opacity 0.12s ease;
+}
+
+/* The `⋯` takes the time's place while the row is pointed at, rather than
+   sitting on top of it: the row has one line, and the control is what the
+   pointer came for. */
+.side-row.side-sub:hover .side-session-time,
+.side-row.side-sub:focus-within .side-session-time {
+  opacity: 0;
+}
+
+/* A device without a hover capability has no pointer to wait for, so the
+   controls it could never summon are simply shown: the first tap then lands on
+   the control the reader can see, instead of only opening the row under it.
+   Showing them is only half of it. The room that keeps them off the text is
+   made in the `:hover`/`:focus-within` rules above, which a device without a
+   pointer never reaches, so the same room has to be made here once: otherwise
+   the name's tail is painted under the `+`/`⋯`, and a Session's clock under its
+   `⋯`, on exactly the devices that cannot move them out of the way. Here there
+   is no transition to keep steady, so the room is held rather than animated. */
+@media (hover: none) {
+  .side-label-row .side-mini-button.is-add,
+  .side-row.side-project .side-actions,
+  .side-row.side-sub .side-actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  /* The Project strip floats over the name's tail here too, so that band of the
+     name fades the way it does under a pointer. */
+  .side-row.side-project .side-project-toggle .label {
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 60px), transparent calc(100% - 50px));
+    mask-image: linear-gradient(to right, #000 calc(100% - 60px), transparent calc(100% - 50px));
+  }
+
+  /* A Session row gives back the width the `⋯` sits on: the row's own 12px plus
+     34px, so the clock ends before the strip starts instead of running under
+     it. Measured on both an active row (the strip paints its own background)
+     and a quiet one (the ellipsis paints over the digits). */
+  .side-row.side-sub {
+    padding-right: 46px;
+  }
 }
 
 .side-spinner {
@@ -1448,6 +1555,91 @@ body.is-resizing {
   background: #ededed;
 }
 
+/* The files a stopped run left behind. The names are the evidence — the reader
+ * has to recognise one before publishing it — so they wrap instead of
+ * truncating, the size is tabular, and the list is bounded rather than letting
+ * a 500-file workspace push the rest of the transcript away. */
+.stopped-files {
+  margin: 10px 0 0;
+}
+
+/* The heading is read, not skimmed: the quiet #8c8c8c of a status strip is a
+ * 3.4:1 grey at this size, so this block uses the hint tone that clears AA. */
+.stopped-files .status-strip {
+  color: var(--text-hint);
+}
+
+.stopped-file-list {
+  display: grid;
+  gap: 2px;
+  margin: 2px 0 0;
+  padding: 0;
+  list-style: none;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.stopped-file {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-height: 24px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.stopped-file-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.stopped-file-size {
+  flex: none;
+  color: var(--text-hint);
+  font-variant-numeric: tabular-nums;
+}
+
+.stopped-file-publish {
+  flex: none;
+  margin-left: auto;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text-strong);
+  font-size: 12px;
+  line-height: 20px;
+}
+
+.stopped-file-publish:hover:not(:disabled) {
+  background: var(--surface-soft);
+}
+
+.stopped-file-publish:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+
+.stopped-file-publish:disabled {
+  color: var(--muted-light);
+  cursor: default;
+}
+
+.stopped-file-published {
+  flex: none;
+  margin-left: auto;
+  color: var(--text-hint);
+  font-size: 12px;
+}
+
+.stopped-file-error {
+  margin-top: 4px;
+  color: var(--danger);
+  font-size: 12px;
+}
+
 /* Feedback under an answer: icon-only, like the handoff's row. */
 .answer-tools {
   display: flex;
@@ -2207,10 +2399,23 @@ body.is-resizing {
 }
 
 .session-flyout-desc {
-  color: #8c8c8c;
+  color: var(--text-hint);
   font-size: 12px;
   line-height: 1.45;
 }
+
+/* Why the mode can be changed while a turn is running (#1330). The two rows
+   above already say what each mode allows; this says when the choice lands. */
+.session-flyout-note {
+  margin: 8px 10px 2px;
+  padding-top: 8px;
+  border-top: 1px solid #ececec;
+  color: var(--text-hint);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.session-flyout-note:empty { display: none; }
 
 /* Read by assistive technology, drawn for nobody: the row's explanation is in
    a tooltip the eye sees and the name must not swallow. */
@@ -2270,6 +2475,21 @@ body.is-resizing {
   bottom: 0;
   width: 380px;
   padding: 8px;
+}
+
+/* Below this width the session menu itself reaches past the rail, and a
+   flyout anchored to its right edge would lose its rows and its binding hint.
+   The catalog becomes a viewport sheet instead. */
+@media (max-width: 760px) {
+  .session-menu-flyout.is-experts {
+    position: fixed;
+    top: auto;
+    right: 12px;
+    bottom: 12px;
+    left: 12px;
+    width: auto;
+    max-height: min(78vh, 560px);
+  }
 }
 
 .expert-search {
@@ -2430,9 +2650,18 @@ body.is-resizing {
 .expert-note {
   margin: 0;
   padding: 10px 8px;
-  color: #8c8c8c;
+  color: var(--text-hint);
   font-size: 12px;
   text-align: center;
+}
+
+/* Binding applies the role's instructions; the external runtime only starts
+   for an explicit delegation. One quiet line under the catalog says so. */
+.expert-binding-hint {
+  flex: 0 0 auto;
+  border-top: 1px solid #ededed;
+  text-align: left;
+  line-height: 17px;
 }
 
 .expert-row .session-flyout-check {
@@ -2987,7 +3216,7 @@ body.is-resizing {
   min-width: 0;
   max-width: 50%;
   overflow: hidden;
-  color: #a6a6a6;
+  color: var(--text-hint);
   font-size: 11px;
   text-overflow: ellipsis;
 }
@@ -3071,7 +3300,8 @@ body.is-resizing {
   top: calc(100% + 6px);
   right: 0;
   z-index: 40;
-  min-width: 92px;
+  min-width: 200px;
+  max-width: 320px;
   padding: 4px;
   border: 1px solid #ececec;
   border-radius: 10px;
@@ -3108,6 +3338,20 @@ body.is-resizing {
 .doc-version-option svg {
   color: #191919;
   flex: 0 0 12px;
+}
+
+/* The producing Session and the time, so v4 is attributable at a glance: a
+   version number alone cannot say whether it is this conversation's work. */
+.doc-version-meta {
+  flex: 1;
+  min-width: 0;
+  margin-left: auto;
+  overflow: hidden;
+  color: #8c8c8c;
+  font-size: 11px;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .doc-body {
@@ -4000,6 +4244,27 @@ body.is-resizing {
   color: var(--danger);
 }
 
+/* A failed connection has to be distinguishable at a glance from a pass, and
+   this surface draws no marker of its own. It is prefixed on the message itself
+   rather than on the banner, so the `✕` and the sentence share a line. Scoped to
+   the settings modal: the same .test-result is drawn by the first-run wizard,
+   which already prefixes `✗` (wizard.css) — a shared rule would print both. */
+.settings-modal .model-form .test-result.is-fail > div::before {
+  content: "✕ ";
+}
+
+/* The API's own sentence, under the category line it belongs to: readable, but
+   quieter than the line the reader acts on. Not scoped to the settings modal:
+   the same .test-result is drawn by the first-run wizard and the login model
+   step, which have no .settings-modal ancestor, and there the detail would
+   otherwise run on into the category sentence as one block of text. */
+.test-result .test-result-detail {
+  display: block;
+  margin-top: 2px;
+  color: var(--text-hint);
+  font-size: 11px;
+}
+
 .settings-modal .model-form .form-actions {
   align-items: center;
   margin-top: 18px;
@@ -4206,13 +4471,13 @@ body.is-resizing {
 }
 
 .settings-field-count {
-  color: #a6a6a6;
+  color: var(--text-hint);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
 .settings-field-hint {
-  color: #808080;
+  color: var(--text-hint);
   font-size: 12.5px;
   font-weight: 400;
   line-height: 1.5;
@@ -4251,7 +4516,7 @@ body.is-resizing {
   position: absolute;
   right: 18px;
   bottom: 8px;
-  color: #a6a6a6;
+  color: var(--text-hint);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   pointer-events: none;
@@ -4323,7 +4588,7 @@ body.is-resizing {
 }
 
 .settings-ability-option-hint {
-  color: #808080;
+  color: var(--text-hint);
   font-size: 12px;
   line-height: 1.55;
 }
@@ -4332,7 +4597,7 @@ body.is-resizing {
   display: flex;
   align-items: center;
   gap: 12px;
-  color: #a6a6a6;
+  color: var(--text-hint);
   font-size: 12px;
 }
 
@@ -5352,7 +5617,76 @@ body.is-resizing {
 .subagent-tool-output .subagent-pre {
   margin: 8px 0 0;
   padding: 0;
+  /* The box itself is the boundary; a border per section would draw the label
+     groups as separate cards and hide the reading order. */
+  border: 0;
+  border-radius: 0;
   background: transparent;
+}
+
+/* A result is read in parts — its status line, the fields a reader can act on,
+ *  then the command's own labelled streams — so each part keeps its own
+ *  heading instead of running into the one above it (#1431). */
+.subagent-output-summary {
+  color: #6b6b6b;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.subagent-output-label {
+  margin: 8px 0 2px;
+  color: #9a9a9a;
+  font-size: 11.5px;
+  line-height: 16px;
+}
+
+.subagent-tool-output > :first-child,
+.subagent-tool-output > :first-child > .subagent-output-label {
+  margin-top: 0;
+}
+
+.subagent-output-section .subagent-pre {
+  margin-top: 0;
+}
+
+/* The complete result record, folded away from the output a reader came for:
+ *  execution and runner identifiers, timestamps and `[omitted]` placeholders
+ *  are diagnostics, not command output. */
+.subagent-step-audit {
+  margin-top: 10px;
+}
+
+.subagent-step-audit > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  list-style: none;
+  color: #9a9a9a;
+  font-size: 12px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.subagent-step-audit > summary::-webkit-details-marker {
+  display: none;
+}
+
+.subagent-step-audit > summary:hover {
+  color: #6b6b6b;
+}
+
+.subagent-step-audit > summary .collapse-chev {
+  color: #b3b3b3;
+  font-size: 14px;
+  transition: transform 0.15s ease;
+}
+
+.subagent-step-audit[open] > summary .collapse-chev {
+  transform: rotate(90deg);
+}
+
+.subagent-step-audit .subagent-pre {
+  max-height: 240px;
 }
 
 /* The panel is read in three parts — what was asked, what was done, what came
@@ -5484,3 +5818,129 @@ body.is-resizing {
 /* An archived Session says so where the reader is about to type, not only on the
    会话管理 page they may have left. */
 .session-archived-banner { margin:0; padding:8px 16px; border-top:1px solid var(--border); background:rgba(127,127,127,0.08); color:var(--muted); font-size:12px; line-height:18px; }
+
+/* The title row: 科研会话, then the two controls that belong to the column — the
+   搜索 magnifier and the collapse toggle. Eight pixels keeps them a pair rather
+   than scattering them across the row. */
+.side-head { align-items: center; display: flex; gap: 8px; }
+.side-head .side-title { flex: 1 1 auto; min-width: 0; }
+.side-head-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+.side-head-button:hover { background: var(--hover, #eceff3); color: var(--ink, #1f2328); }
+
+/* 搜索 as a dialog: a centred panel over the page. The panel owns the field, the
+   hits and the kinds; the column behind it does not change. */
+.search-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgba(15, 23, 42, 0.28);
+}
+.search-panel {
+  display: flex;
+  flex-direction: column;
+  width: min(640px, 100%);
+  max-height: 70vh;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--card, #fff);
+  box-shadow: 0 18px 48px rgba(15, 23, 42, 0.22);
+  overflow: hidden;
+}
+.search-panel-head { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--border); }
+.search-panel-glyph { flex: 0 0 auto; color: var(--muted); }
+.search-panel-input { flex: 1 1 auto; min-width: 0; border: 0; background: none; color: var(--text); font: inherit; font-size: 14px; }
+/* The dialog is already the focus: a ring around the field would draw a second one. */
+.search-panel-input:focus, .search-panel-input:focus-visible { outline: none; box-shadow: none; }
+.search-panel-close {
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--muted);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+.search-panel-close:hover { background: var(--hover, #eceff3); color: var(--ink, #1f2328); }
+.search-panel-body { flex: 1 1 auto; overflow-y: auto; padding: 8px 6px; }
+.search-panel-group + .search-panel-group { margin-top: 6px; }
+/* One size for the dialog's text: a kind's heading is set apart by its colour,
+   not by being smaller than the rows under it. */
+.search-panel-heading {
+  display: block;
+  padding: 6px 8px 2px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 18px;
+}
+.search-panel-note { margin: 8px; color: var(--muted); font-size: 12px; line-height: 18px; }
+.search-panel-note.is-error { color: var(--danger, #d4380d); }
+.search-panel-retry {
+  margin-left: 6px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--primary);
+  font: inherit;
+  cursor: pointer;
+}
+.search-panel-retry:hover { text-decoration: underline; }
+.search-hit {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.search-hit:hover, .search-hit.is-active { background: rgba(127, 127, 127, 0.14); }
+.search-hit-label { display: block; font-size: 13px; line-height: 18px; }
+.search-hit-detail { display: block; color: var(--muted); font-size: 11px; line-height: 16px; }
+/* Why a Session is in the list, on its own row: a long Project name above it
+   must not be able to hide the matching line. */
+.search-hit-snippet { display: block; color: var(--text); font-size: 11px; line-height: 16px; }
+/* The footer is the dialog's only filter: 全部 groups the hits, a kind shows
+   only itself. */
+.search-panel-foot { display: flex; gap: 4px; padding: 8px 10px; border-top: 1px solid var(--border); }
+.search-kind {
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  line-height: 16px;
+  cursor: pointer;
+}
+.search-kind:hover { background: rgba(127, 127, 127, 0.10); }
+.search-kind.is-on { background: rgba(127, 127, 127, 0.16); color: var(--text-strong); font-weight: 600; }
+
+/* A hit's mark: the row reads as a folder, a bubble or the file it is, so a
+   column of results can be told apart before any of them is read. */
+.search-hit-icon { flex: none; color: var(--muted); }
+.search-hit-text { min-width: 0; }
+.search-hit-label, .search-hit-detail, .search-hit-snippet { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

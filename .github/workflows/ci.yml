@@ -68,7 +68,7 @@ on:
         type: string
         default: pr
       package-platform:
-        description: "Package targets: linux-windows, macos or all"
+        description: "Package targets: linux-windows, macos, macos-signed (Developer ID sign + notarize, needs repo secrets) or all"
         type: string
         default: linux-windows
       backend:
@@ -98,7 +98,7 @@ jobs:
   # Routing must survive a failing L1 check so L4/L5 can still collect real evidence.
   policy:
     name: Select CI policy
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(github.event_name == 'merge_group' && vars.CI_SELF_HOSTED_MERGE_QUEUE == 'true' && '["self-hosted","Linux","X64","sciencediscovery-light"]' || '"ubuntu-latest"') }}
     timeout-minutes: 5
     outputs:
       profile: ${{ steps.policy.outputs.profile }}
@@ -113,7 +113,10 @@ jobs:
       windows_desktop: ${{ steps.policy.outputs.windows_desktop }}
       macos_desktop: ${{ steps.policy.outputs.macos_desktop }}
       package_platform: ${{ steps.policy.outputs.package_platform }}
+      macos_signed: ${{ steps.policy.outputs.macos_signed }}
       docs_only: ${{ steps.policy.outputs.docs_only }}
+      self_hosted_merge_queue: ${{ steps.policy.outputs.self_hosted_merge_queue }}
+      ut_runner: ${{ steps.policy.outputs.ut_runner }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -126,6 +129,7 @@ jobs:
           CI_REQUESTED_PROFILE: ${{ inputs.profile || 'pr' }}
           CI_REQUESTED_PACKAGE_PLATFORM: ${{ inputs['package-platform'] }}
           CI_REQUESTED_BACKEND: ${{ inputs.backend || vars.CI_E2E_BACKEND || 'jiuwenswarm' }}
+          CI_SELF_HOSTED_MERGE_QUEUE: ${{ vars.CI_SELF_HOSTED_MERGE_QUEUE }}
           # Dispatch/call always have a profile input, even if explicitly empty.
           # A called workflow retains its caller's event_name (for example push).
           CI_DIFF_ENABLED: ${{ !contains(toJSON(inputs), '"profile"') }}
@@ -134,7 +138,7 @@ jobs:
   l1:
     name: L1 (static checks)
     needs: policy
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(needs.policy.outputs.self_hosted_merge_queue == 'true' && '["self-hosted","Linux","X64","sciencediscovery-light"]' || '"ubuntu-latest"') }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -144,7 +148,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22.19.0
-          cache: pnpm
+          cache: ${{ needs.policy.outputs.self_hosted_merge_queue != 'true' && 'pnpm' || '' }}
       - name: Run the frozen L1 slice
         if: ${{ needs.policy.outputs.docs_only != 'true' }}
         env:
@@ -156,6 +160,10 @@ jobs:
           CI_ENFORCE_SOURCE_MAP: "1"
           CI_BASE_SHA: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha || (github.event_name == 'push' && github.ref_type == 'branch' && github.event.before) || '' }}
           CI_HEAD_SHA: ${{ github.event.merge_group.head_sha || github.sha }}
+          # A pull_request run checks out the merge commit, so the pull request
+          # head is needed to validate that topology and to diff against the
+          # merge commit's first parent instead of the recorded base (#1343).
+          CI_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           CI_FETCH_PUSH_BASE: ${{ github.event_name == 'push' && github.ref_type == 'branch' && github.event.forced && '1' || '0' }}
           # On fork force pushes, use the same upstream comparison as a PR.
           CI_FORK_UPSTREAM: ${{ github.event_name == 'push' && github.ref_type == 'branch' && github.event.forced && github.event.repository.fork && format('{0}/openJiuwen-ai/sciencediscovery.git', github.server_url) || '' }}
@@ -178,7 +186,7 @@ jobs:
     name: Freeze mocked E2E matrix
     needs: [policy, l1]
     if: ${{ success() && needs.policy.outputs.docs_only != 'true' && needs.policy.outputs.mocked == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(needs.policy.outputs.self_hosted_merge_queue == 'true' && '["self-hosted","Linux","X64","sciencediscovery-light"]' || '"ubuntu-latest"') }}
     timeout-minutes: 10
     outputs:
       matrix: ${{ steps.matrix.outputs.matrix }}
@@ -186,13 +194,14 @@ jobs:
       CI_WEB_UI_ST_SPECS: ${{ needs.policy.outputs.web_ui_st_specs }}
       CI_PROFILE: ${{ needs.policy.outputs.profile }}
       CI_E2E_BACKEND: ${{ needs.policy.outputs.backend }}
+      CI_SELF_HOSTED_MERGE_QUEUE: ${{ needs.policy.outputs.self_hosted_merge_queue }}
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22.19.0
-          cache: pnpm
+          cache: ${{ needs.policy.outputs.self_hosted_merge_queue != 'true' && 'pnpm' || '' }}
       - run: pnpm install --frozen-lockfile
       - run: node test/sync-e2e.mjs --write
       - run: npm ci --prefix .e2e
@@ -213,15 +222,18 @@ jobs:
 
   # A fixed needs graph cannot be made profile-dependent with an if expression.
   # Keep the entry points separate and the actual real suite in one workflow.
+  # L3 starts once L1 passes and runs alongside UT/ST/L2 rather than after them:
+  # waiting for the slowest mocked shard put the real suite on the queue's
+  # critical path. merge-gate still requires every one of those jobs, and it
+  # reconciles the mocked artifacts itself, so a candidate cannot merge without
+  # them. A candidate whose L2 fails therefore still spends its L3 model calls.
   real-merge:
     name: L3 real E2E
-    needs: [policy, l1, ut, st, e2e-plan, e2e, desktop-mocked]
+    needs: [policy, l1]
     if: >-
       ${{ !cancelled() && needs.policy.outputs.docs_only != 'true' && github.event_name != 'pull_request' &&
           needs.policy.outputs.profile == 'merge' && needs.policy.result == 'success' &&
-          needs.l1.result == 'success' && needs.ut.result == 'success' && needs.st.result == 'success' &&
-          needs.e2e-plan.result == 'success' && needs.e2e.result == 'success' &&
-          needs.desktop-mocked.result == 'success' }}
+          needs.l1.result == 'success' }}
     uses: ./.github/workflows/real-e2e.yml
     secrets: inherit
     with:
@@ -246,7 +258,7 @@ jobs:
     needs: [policy, l1]
     name: UT
     if: ${{ success() && needs.policy.outputs.test_layers == 'true' && needs.policy.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(needs.policy.outputs.ut_runner) }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -256,21 +268,24 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22.19.0
-          cache: pnpm
+          cache: ${{ needs.policy.outputs.self_hosted_merge_queue != 'true' && 'pnpm' || '' }}
 
       - uses: astral-sh/setup-uv@v6
         with:
-          enable-cache: true
+          enable-cache: ${{ needs.policy.outputs.self_hosted_merge_queue != 'true' }}
 
       # ut-runner executes real bubblewrap. Ubuntu 24.04 runners ship an
       # AppArmor policy that denies unprivileged user namespaces, which the
       # sandbox needs; without this the Runner tests fail on the host policy
-      # rather than on product behaviour.
+      # rather than on product behaviour. Pre-provisioned containers pass the
+      # probe directly without requiring sudo.
       - name: Provision the bubblewrap sandbox
         run: |
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends bubblewrap
-          sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0 || true
+          if ! bwrap --unshare-user --ro-bind / / --dev /dev true 2>/dev/null; then
+            sudo apt-get update
+            sudo apt-get install --yes --no-install-recommends bubblewrap
+            sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0 || true
+          fi
           bwrap --ro-bind / / --dev /dev true
           bwrap --version
 
@@ -280,12 +295,19 @@ jobs:
       # missing (about 1.5 GB with its virtualenv), starts one instance and one
       # adapter for those tests, and stops them afterwards.
       - name: Cache the JiuwenSwarm install
+        if: ${{ needs.policy.outputs.self_hosted_merge_queue != 'true' }}
         uses: actions/cache@v4
         with:
           path: |
             .sciencediscovery-data/jiuwenswarm/src
             ~/.local/share/uv/python
           key: jiuwenswarm-${{ runner.os }}-${{ hashFiles('scripts/jiuwenswarm.sh', 'scripts/swarm-patches.py', 'jiuwen_swarm/patches/**') }}
+
+      - name: Use local JiuwenSwarm cache
+        if: ${{ needs.policy.outputs.self_hosted_merge_queue == 'true' }}
+        env:
+          CI_SWARM_CACHE_KEY: ${{ hashFiles('scripts/jiuwenswarm.sh', 'scripts/swarm-patches.py', 'jiuwen_swarm/patches/**') }}
+        run: bash .ci/use-local-swarm-cache.sh
 
       # The `category:ut` slice, including the tests that drive the real
       # bubblewrap sandbox provisioned above. `--coverage` records coverage in
@@ -379,7 +401,7 @@ jobs:
     # nothing to report. Version tag pushes opt out of coverage.
     needs: [policy, ut, st]
     if: ${{ !cancelled() && needs.policy.outputs.test_layers == 'true' && needs.policy.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && !inputs['skip-coverage'] }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(needs.policy.outputs.self_hosted_merge_queue == 'true' && '["self-hosted","Linux","X64","sciencediscovery-light"]' || '"ubuntu-latest"') }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -456,7 +478,8 @@ jobs:
     needs: [policy, l1]
     name: ST
     if: ${{ success() && needs.policy.outputs.test_layers == 'true' && needs.policy.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
-    runs-on: ubuntu-latest
+    # Same pool as UT: self-hosted only for opted-in merge_group runs.
+    runs-on: ${{ fromJSON(needs.policy.outputs.ut_runner) }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -466,17 +489,19 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22.19.0
-          cache: pnpm
+          cache: ${{ needs.policy.outputs.self_hosted_merge_queue != 'true' && 'pnpm' || '' }}
 
       - uses: astral-sh/setup-uv@v6
         with:
-          enable-cache: true
+          enable-cache: ${{ needs.policy.outputs.self_hosted_merge_queue != 'true' }}
 
       - name: Provision sandbox for the installed Evolve task journey
         run: |
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends bubblewrap
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          if ! bwrap --unshare-user --ro-bind / / --dev /dev true 2>/dev/null; then
+            sudo apt-get update
+            sudo apt-get install --yes --no-install-recommends bubblewrap
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          fi
           bwrap --ro-bind / / --dev /dev true
 
       # `fetch-runtime.mjs` downloads the pinned CPython archive for the
@@ -494,7 +519,10 @@ jobs:
           version=$(node -p "require('./scripts/binary-release/runtimes.json').python.version")
           echo "pin=cpython-${version}-${release}" >> "$GITHUB_OUTPUT"
 
+      # Self-hosted runners keep the verified archive in their persistent local
+      # cache instead (BINARY_CACHE_DIR below), so no cross-region transfer.
       - name: Cache the pinned CPython archive
+        if: ${{ needs.policy.outputs.self_hosted_merge_queue != 'true' }}
         uses: actions/cache@v4
         with:
           # Same path as BINARY_CACHE_DIR on Run ST.
@@ -513,8 +541,9 @@ jobs:
           CI_RESULTS_DIR: ${{ github.workspace }}/.ci-results
           CI_RUNTIME_DIR: ${{ runner.temp }}/ci-runtime
           # Where the cache step above restores the verified archive, and where
-          # fetch-runtime.mjs looks for it before touching the network.
-          BINARY_CACHE_DIR: ${{ runner.temp }}/binary-cache
+          # fetch-runtime.mjs looks for it before touching the network. Self-hosted
+          # runners use their persistent /ci-cache volume instead.
+          BINARY_CACHE_DIR: ${{ needs.policy.outputs.self_hosted_merge_queue == 'true' && '/ci-cache/binary-cache' || format('{0}/binary-cache', runner.temp) }}
           # A cache miss must not sit on a trickle: 128 KB/s is the floor at
           # which the pinned 34 MB archive finishes inside this job's budget,
           # and a slower read now fails in seconds with one readable line
@@ -562,12 +591,13 @@ jobs:
     if: ${{ success() && needs.policy.outputs.docs_only != 'true' && needs.policy.outputs.mocked == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     strategy:
       fail-fast: false
-      max-parallel: 4
+      max-parallel: 5
       matrix: ${{ fromJSON(needs.e2e-plan.outputs.matrix) }}
     env:
       CI_WEB_UI_ST_SPECS: ${{ needs.policy.outputs.web_ui_st_specs }}
       CI_E2E_BACKEND: ${{ needs.policy.outputs.backend }}
-    runs-on: ubuntu-latest
+      CI_E2E_LOCAL_CONCURRENCY: ${{ matrix.local_concurrency }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
@@ -577,25 +607,29 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22.19.0
-          cache: pnpm
+          cache: ${{ !matrix.self_hosted && 'pnpm' || '' }}
 
       - uses: astral-sh/setup-uv@v6
         with:
-          enable-cache: true
+          enable-cache: ${{ !matrix.self_hosted }}
 
       # Mocked journeys start the product stack, whose Runner executes
       # bubblewrap, and Chromium's own sandbox needs the same capability.
+      # Pre-provisioned containers pass the probe directly without requiring sudo.
       - name: Provision the bubblewrap sandbox
         run: |
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends bubblewrap
-          sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0 || true
+          if ! bwrap --unshare-user --ro-bind / / --dev /dev true 2>/dev/null; then
+            sudo apt-get update
+            sudo apt-get install --yes --no-install-recommends bubblewrap
+            sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0 || true
+          fi
           bwrap --ro-bind / / --dev /dev true
           bwrap --version
 
       # Keyed on the committed E2E lockfile, which pins the only Playwright
       # version .ci/run-e2e.sh is allowed to install.
       - name: Cache the pinned Chromium
+        if: ${{ !matrix.self_hosted }}
         uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
@@ -607,12 +641,19 @@ jobs:
       # and compatibility patches, so a new pin or patch set installs afresh; uv's managed
       # Python is kept too, since the virtualenv points into it.
       - name: Cache the JiuwenSwarm install
+        if: ${{ !matrix.self_hosted }}
         uses: actions/cache@v4
         with:
           path: |
             .sciencediscovery-data/jiuwenswarm/src
             ~/.local/share/uv/python
           key: jiuwenswarm-${{ runner.os }}-${{ hashFiles('scripts/jiuwenswarm.sh', 'scripts/swarm-patches.py', 'jiuwen_swarm/patches/**') }}
+
+      - name: Use local JiuwenSwarm cache
+        if: ${{ matrix.self_hosted }}
+        env:
+          CI_SWARM_CACHE_KEY: ${{ hashFiles('scripts/jiuwenswarm.sh', 'scripts/swarm-patches.py', 'jiuwen_swarm/patches/**') }}
+        run: bash .ci/use-local-swarm-cache.sh
 
       # The `category:e2e` slice. The layer still drives run-e2e.sh, which owns
       # the whole lifecycle: it generates an ephemeral token, starts and stops
@@ -674,7 +715,8 @@ jobs:
     name: Desktop UI-ST and mocked E2E
     needs: [policy, l1]
     if: ${{ success() && needs.policy.outputs.docs_only != 'true' && needs.policy.outputs.desktop_specs != 'none' }}
-    runs-on: ubuntu-latest
+    # Same pool as UT: self-hosted only for opted-in merge_group runs.
+    runs-on: ${{ fromJSON(needs.policy.outputs.ut_runner) }}
     timeout-minutes: 60
     env:
       CI_RESULTS_DIR: ${{ github.workspace }}/.ci-results
@@ -684,7 +726,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22.19.0
-          cache: pnpm
+          cache: ${{ needs.policy.outputs.self_hosted_merge_queue != 'true' && 'pnpm' || '' }}
       - run: pnpm install --frozen-lockfile
       - run: node test/sync-e2e.mjs --write
       - run: npm ci --prefix .e2e
@@ -692,7 +734,17 @@ jobs:
       - name: Build Desktop workspace dependencies
         run: pnpm --filter "@sciencediscovery/desktop^..." build
       - name: Install Chromium
-        run: .e2e/node_modules/.bin/playwright install --with-deps chromium
+        env:
+          SELF_HOSTED: ${{ needs.policy.outputs.self_hosted_merge_queue }}
+        run: |
+          # Self-hosted runner images already carry Chromium's system libraries
+          # and grant no sudo; they only need the pinned browser, which their
+          # persistent PLAYWRIGHT_BROWSERS_PATH usually has already.
+          if [ "$SELF_HOSTED" = "true" ]; then
+            .e2e/node_modules/.bin/playwright install chromium
+          else
+            .e2e/node_modules/.bin/playwright install --with-deps chromium
+          fi
       - name: Run deterministic UI-ST
         if: ${{ needs.policy.outputs.profile != 'pr' }}
         env:
@@ -1017,6 +1069,10 @@ jobs:
         shell: pwsh
     env:
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      # The packager copies the base interpreter behind the shared venv.
+      # Use the same uv-managed Windows distribution as the local installer.
+      UV_MANAGED_PYTHON: "1"
+      UV_PYTHON_DOWNLOADS_JSON_URL: ${{ github.workspace }}/.ci/windows-packaging-python.json
       # JiuwenSwarm initialization reports its selected language in Chinese.
       # Windows runners default Python's stdio to cp1252, which crashes before
       # the Electron build unless Python is explicitly put in UTF-8 mode.
@@ -1046,14 +1102,22 @@ jobs:
           node-version: 22.19.0
           cache: pnpm
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
       - uses: astral-sh/setup-uv@v6
         with:
           version: "0.13.7"
           enable-cache: true
+
+      - name: Install the pinned Windows Python distribution
+        run: |
+          # Isolate this job from Python installations already on the runner.
+          $env:UV_PYTHON_INSTALL_DIR = Join-Path $env:RUNNER_TEMP 'sd-package-python'
+          uv python install cpython@3.12 --no-bin --no-registry
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $python = uv python find --no-project cpython@3.12
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "UV_PYTHON_INSTALL_DIR=$env:UV_PYTHON_INSTALL_DIR" >> $env:GITHUB_ENV
+          "SCIENCE_AGENT_PYTHON_PATH=$python" >> $env:GITHUB_ENV
+          Split-Path -Parent $python | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
       - name: Cache Windows packaging inputs
         uses: actions/cache@v4
@@ -1061,7 +1125,7 @@ jobs:
           path: |
             .sciencediscovery-data
             ~\AppData\Local\electron-builder\Cache
-          key: windows-desktop-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'uv.lock', 'scripts/jiuwenswarm.mjs', 'scripts/swarm-patches.py', 'jiuwen_swarm/patches/**', 'services/runner/src/micromamba-releases.json', 'application/pnpm-lock.yaml') }}
+          key: windows-desktop-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'uv.lock', '.ci/windows-packaging-python.json', 'scripts/jiuwenswarm.mjs', 'scripts/swarm-patches.py', 'jiuwen_swarm/patches/**', 'services/runner/src/micromamba-releases.json', 'application/pnpm-lock.yaml') }}
 
       - name: Install the backend workspace
         run: pnpm install --frozen-lockfile
@@ -1074,6 +1138,17 @@ jobs:
         env:
           UV_PROJECT_ENVIRONMENT: ${{ github.workspace }}\.sciencediscovery-data\envs\sd-services
         run: uv sync --locked --extra candidates
+
+      # The custom-script per-call deadline is a Windows-shaped defect: no
+      # SIGALRM, `direct` execution, and a daemon thread whose wait timeout is
+      # not a stop (#1437). No PR gate runs Python on Windows, so the focused
+      # regression runs here — the only job that provisions the shared Python
+      # environment on a Windows runner. `--no-sync` reuses the environment the
+      # step above built; the file is platform-neutral and needs no bubblewrap.
+      - name: Test the custom-script per-call facility
+        env:
+          UV_PROJECT_ENVIRONMENT: ${{ github.workspace }}\.sciencediscovery-data\envs\sd-services
+        run: uv run --frozen --no-sync pytest services/evolve/tests/test_evaluator_support.py -q
 
       - name: Install the pinned JiuwenSwarm runtime
         run: node scripts/jiuwenswarm.mjs setup
@@ -1098,13 +1173,14 @@ jobs:
         run: pnpm --dir application typecheck
 
       - name: Build the Windows installer
-        # Build-only gate: electron-builder treats CI detection plus the
-        # configured github publish provider as "upload now", and this job has
-        # no token (#1187 review F1). Publishing stays manual.
-        run: pnpm --dir application dist --publish never
+        # The dist stage consumes the inputs prepared above, including the
+        # Linux-built SEA assets, and uses the same entry point as local builds.
+        env:
+          SD_LOG: ${{ runner.temp }}/windows-package.log
+        shell: bash
+        run: bash scripts/package-sd-windows.sh dist --force
 
       - name: Verify the Windows installer
-        if: ${{ success() && needs.policy.outputs.profile == 'package' }}
         run: |
           # electron-builder may use a literal artifact version that differs from package.json.
           $installers = @(Get-ChildItem -Path 'application/release/ScienceDiscovery-*-win-x64-setup.exe' -File -ErrorAction Stop)
@@ -1114,14 +1190,34 @@ jobs:
           if ($installers[0].Length -le 0) {
             throw "Installer is empty: $($installers[0].FullName)"
           }
+          $pythonPin = Get-Content -Raw -LiteralPath '.ci/windows-packaging-python.json' | ConvertFrom-Json -AsHashtable
+          $expectedBuild = ($pythonPin.Values | Select-Object -First 1).build
+          $bundledBuild = Get-Content -Raw -LiteralPath 'application/build/resources/python/BUILD'
+          if ($bundledBuild.Trim() -ne $expectedBuild) {
+            throw "Expected bundled Python build $expectedBuild, found $($bundledBuild.Trim())"
+          }
+          Write-Host "Bundled Python build: $expectedBuild"
+          Write-Host "Installer: $($installers[0].Name) ($($installers[0].Length) bytes)"
 
       - name: Upload the Windows installer
-        if: ${{ always() && (needs.policy.outputs.profile != 'package' || success()) }}
         uses: actions/upload-artifact@v4
         with:
           name: ${{ needs.policy.outputs.profile == 'package' && format('package-windows-x64-{0}', github.sha) || 'windows-desktop-installer' }}
-          path: ${{ needs.policy.outputs.profile == 'package' && 'application/release/ScienceDiscovery-*-win-x64-setup.exe' || 'application/release' }}
+          path: application/release/ScienceDiscovery-*-win-x64-setup.exe
           if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload Windows packaging diagnostics
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-desktop-diagnostics-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/windows-package.log
+            application/release/builder-debug.yml
+            application/build/resources/version.json
+            application/build/resources/python/BUILD
+          if-no-files-found: warn
           retention-days: 7
 
   macos-desktop:
@@ -1133,7 +1229,22 @@ jobs:
     env:
       UV_MANAGED_PYTHON: "1"
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
-      SD_MAC_SIGN: "0"
+      SD_MAC_SIGN: ${{ needs.policy.outputs.macos_signed == 'true' && '1' || '0' }}
+      # Signed + notarized mode (package profile, package-platform:
+      # macos-signed). Credentials are repo secrets — a fork PR cannot
+      # read them, and CSC_IDENTITY_AUTO_DISCOVERY=false keeps the job
+      # from ever picking up a stray runner identity: SD_MAC_SIGN=1
+      # dies loudly on a missing SD_MAC_IDENTITY instead of silently
+      # signing as someone else. The p12 and p8 travel base64-encoded and
+      # are materialized to runner temp files below (job-level env cannot
+      # reference the runner context, so their paths are exported via
+      # GITHUB_ENV there); build-mac.sh imports the p12 into a temporary
+      # keychain (trap-EXIT deleted, never persisted) and notarizes via
+      # the p8 API key.
+      SD_MAC_IDENTITY: ${{ needs.policy.outputs.macos_signed == 'true' && secrets.SD_MAC_IDENTITY || '' }}
+      SD_MAC_P12_PASS: ${{ needs.policy.outputs.macos_signed == 'true' && secrets.SD_MAC_P12_PASS || '' }}
+      SD_MAC_KEY_ID: ${{ needs.policy.outputs.macos_signed == 'true' && secrets.SD_MAC_KEY_ID || '' }}
+      SD_MAC_ISSUER_ID: ${{ needs.policy.outputs.macos_signed == 'true' && secrets.SD_MAC_ISSUER_ID || '' }}
       # Compiled into apps/web and apps/desktop by the root `pnpm build`.
       VITE_ACCOUNTS_API: https://sciencediscovery.openjiuwen.com/accounts
       # Perf timing gate (P3-1): launch the packed .app after packaging and
@@ -1165,39 +1276,63 @@ jobs:
           version: "0.13.7"
           enable-cache: true
 
-      - name: Install the backend workspace
-        run: pnpm install --frozen-lockfile
-
-      - name: Build the backend workspace
-        run: pnpm build
-
-      - name: Provision the shared Python environment
+      - name: Materialize the signing secrets (signed mode only)
+        # p12: base64 secret -> runner temp file. p8: written via heredoc so
+        # the API key never appears in a command line or the action log
+        # (bash 3.2-safe: printf with a quoted heredoc, no mapfile).
+        if: ${{ needs.policy.outputs.macos_signed == 'true' }}
         env:
-          UV_PROJECT_ENVIRONMENT: ${{ github.workspace }}/.sciencediscovery-data/envs/sd-services
-        run: uv sync --locked --extra candidates --python 3.12
+          SD_MAC_P12_B64: ${{ secrets.SD_MAC_P12 }}
+          SD_MAC_P8_B64: ${{ secrets.SD_MAC_P8 }}
+        run: |
+          base64 --decode <<<"$SD_MAC_P12_B64" > "$RUNNER_TEMP/sd-developer-id.p12"
+          printf '%s' "$SD_MAC_P8_B64" | base64 --decode > "$RUNNER_TEMP/sd-notary.p8"
+          test -s "$RUNNER_TEMP/sd-developer-id.p12" || { echo "SD_MAC_P12 secret is empty or not base64"; exit 1; }
+          test -s "$RUNNER_TEMP/sd-notary.p8" || { echo "SD_MAC_P8 secret is empty or not base64"; exit 1; }
+          # The temporary keychain lives in the build step (build-mac.sh owns
+          # create/import/partition/delete via trap EXIT); pass the material.
+          echo "SD_MAC_P12=$RUNNER_TEMP/sd-developer-id.p12" >> "$GITHUB_ENV"
+          echo "SD_MAC_P8=$RUNNER_TEMP/sd-notary.p8" >> "$GITHUB_ENV"
+          # String secrets: blank when unset (the wrapper preflights these
+          # too, but dying HERE names the secret before the 30-90 min
+          # provisioning — F2's cheap-path guarantee).
+          [ -n "${SD_MAC_IDENTITY:-}" ]  || { echo "SD_MAC_IDENTITY secret is not configured"; exit 1; }
+          [ -n "${SD_MAC_KEY_ID:-}" ]    || { echo "SD_MAC_KEY_ID secret is not configured"; exit 1; }
+          [ -n "${SD_MAC_ISSUER_ID:-}" ] || { echo "SD_MAC_ISSUER_ID secret is not configured"; exit 1; }
 
-      - name: Install the pinned JiuwenSwarm runtime
-        run: node scripts/jiuwenswarm.mjs setup
+      - name: Prepare inputs, build and verify the macOS installer
+        # Same entry point as local builds. Provision + packaging in one
+        # script for the ad-hoc smoke mode. The signed mode uses the
+        # signed-from-scratch wrapper — same provisioning (FROM_SCRATCH_SKIP_BUILD)
+        # + build-mac.sh's SD_MAC_SIGN=1 gate (Developer ID sign + notarize +
+        # staple + spctl on DMG and .app), plus its step-0 material preflight,
+        # so a blank identity/notary secret dies in the first minute, not
+        # after the provisioning spend (F2).
+        run: |
+          if [ "${SD_MAC_SIGN:-0}" = "1" ]; then
+            bash application/scripts/build-mac-signed-from-scratch.sh
+          else
+            bash application/scripts/build-mac-from-scratch.sh
+          fi
 
-      - name: Fetch the pinned macOS micromamba
-        run: >-
-          node scripts/fetch-managed-micromamba.mjs
-          --arch arm64 --platform darwin
-          --output .sciencediscovery-data/scientific-envs/bin/micromamba
-
-      - name: Install the Electron workspace
-        run: pnpm --dir application install --frozen-lockfile
-
-      - name: Build and verify the macOS installer
-        run: bash application/scripts/build-mac.sh
-
-      - name: Upload the macOS installer and archive
+      - name: Upload the macOS installer
         uses: actions/upload-artifact@v4
         with:
           name: package-macos-arm64-${{ github.sha }}
           path: |
             application/release/ScienceDiscovery-*-mac-arm64.dmg
             application/release/ScienceDiscovery-*-mac-arm64.zip
+            application/release/latest-mac.yml
+            application/release/ScienceDiscovery-*-mac-arm64.zip.blockmap
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload the macOS uninstaller (signed mode evidence, F4)
+        if: ${{ needs.policy.outputs.macos_signed == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: package-macos-uninstaller-${{ github.sha }}
+          path: application/scripts/uninstall-mac.command
           if-no-files-found: error
           retention-days: 7
 
@@ -1220,7 +1355,7 @@ jobs:
     name: ${{ inputs.profile == 'package' && github.event_name != 'pull_request' && github.event_name != 'merge_group' && 'package-gate' || 'merge-gate' }}
     needs: [policy, l1, ut, st, e2e-plan, e2e, desktop-mocked, real-merge, real-scheduled, binary, docker, windows-desktop, macos-desktop]
     if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(needs.policy.outputs.self_hosted_merge_queue == 'true' && '["self-hosted","Linux","X64","sciencediscovery-light"]' || '"ubuntu-latest"') }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4

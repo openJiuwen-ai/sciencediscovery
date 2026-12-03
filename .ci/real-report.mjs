@@ -9,6 +9,30 @@ import { isProviderFaultProblem, PROVIDER_FAULT } from '../test/support/tagged/p
 import { retryReportMissing } from '../test/support/tagged/retry.mjs';
 import { collectSuite, renderSuite } from './biomni-gate.mjs';
 
+/**
+ * The real suite's own product problems invalidate the Biomni certification.
+ *
+ * They are not the Biomni gate's accounting, though: the gate keeps the status
+ * its own evidence produced. Overwriting it printed a complete `45/45` table as
+ * `failed` beside `BIOMNI_EXECUTION_ACCOUNTING_FAILED` when the case that
+ * failed belonged to another suite (#1695).
+ */
+export function applyRealSuiteInvalidation(biomni, problems) {
+  const realProblems = problems.filter(problem => !isProviderFaultProblem(problem));
+  // One line per suite, never one per problem: the problems themselves are
+  // already in the verdict, and repeating them here published every one twice
+  // under a second prefix — 45 missing workers became 90 lines carrying
+  // SHARD_EVIDENCE_MISSING, which is what the accounting test counts. A single
+  // problem is named (it is the case that failed, which is the whole point of
+  // the line); a longer list is counted, so no code is repeated here.
+  if (realProblems.length) {
+    const named = realProblems.length === 1 ? realProblems[0] : `${realProblems.length} real-suite problems`;
+    biomni.problems.push(`BIOMNI_NON_REGRESSION_NOT_CERTIFIED: ${named}`);
+    biomni.non_regression_certified = false;
+  }
+  return biomni;
+}
+
 export function reconcile(plan, root) {
   validatePlan(plan);
   const results = [], errors = [];
@@ -52,14 +76,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     const policy = JSON.parse(readFileSync(policyPath ?? new URL('./biomni-gate.json', import.meta.url)));
     const baseline = policy.mode === 'compare' ? JSON.parse(readFileSync(policy.baseline)) : undefined;
-    const biomni = collectSuite(plan, root, policy, baseline);
+    const biomni = collectSuite(plan, root, policy, baseline, verdict.results);
     if (biomni) {
       // A provider fault is not a product regression: it does not invalidate
-      // the biomni accounting, while a real failure does.
-      if (verdict.problems.some(problem => !isProviderFaultProblem(problem))) {
-        biomni.problems.push('BIOMNI_EXECUTION_ACCOUNTING_FAILED');
-        biomni.status = 'failed'; biomni.non_regression_certified = false;
-      }
+      // the biomni accounting, while a real failure does — through the
+      // certification, not through the gate's own status.
+      applyRealSuiteInvalidation(biomni, verdict.problems);
       writeFileSync(join(root, 'biomni-gate.json'), JSON.stringify(biomni, null, 2) + '\n');
       biomniReport = renderSuite(biomni);
       writeFileSync(join(root, 'biomni-gate.md'), biomniReport);

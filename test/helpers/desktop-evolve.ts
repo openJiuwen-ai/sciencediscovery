@@ -16,9 +16,9 @@
  * The desktop (new UI) entry inside the shared real E2E catalog.
  *
  * `apps/desktop` is a second front end over the same control API and the same
- * token key, but it is not what the stack serves at `/`: the API's static
- * directory is still `apps/web/dist`. So a shared spec that wants to drive the
- * desktop has to bring its own entry — the Vite dev server, with `/api` and
+ * token key. It is the API's default static directory (`apps/desktop/dist`),
+ * but a spec that runs the stack from a checkout where that build is stale or
+ * absent still brings its own entry — the Vite dev server, with `/api` and
  * `/health` proxied to the stack under test. That is what this module starts.
  *
  * The harness owns every record it creates. A Project, its Session and the
@@ -42,8 +42,12 @@ export const TOKEN_STORAGE_KEY = "sciencediscovery-token";
 export const GUIDE_STORAGE_KEY = "sciencediscovery-desktop:guide";
 
 /** A port of its own: 4174 is `vite preview`, 4175 the mocked suite, 4176 the
- *  desktop real suite. Two entries can then be running on one workstation. */
-export const DESKTOP_PORT = 4178;
+ *  desktop real suite. Two entries can then be running on one workstation.
+ *  `E2E_DESKTOP_PORT` lets concurrent local E2E lanes bind disjoint ports. */
+const configuredDesktopPort = Number(process.env.E2E_DESKTOP_PORT);
+export const DESKTOP_PORT = Number.isInteger(configuredDesktopPort) && configuredDesktopPort > 0
+  ? configuredDesktopPort
+  : 4178;
 export const DESKTOP_ORIGIN = `http://127.0.0.1:${DESKTOP_PORT}`;
 
 /** The stack under test, defaulted the way the rest of the shared suite does. */

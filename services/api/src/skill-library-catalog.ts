@@ -35,13 +35,17 @@ import type {
   SkillLibraryUpdateProposal,
   SkillLibraryVersion,
   SkillLibraryVersionSkill,
+  SkillLibraryVersionSkillFileContent,
+  SkillLibraryVersionSkillPackage,
   SkillValidationDiagnostic,
   RollbackSkillLibraryVersionRequest,
 } from "@sciencediscovery/schema";
 import { BUILT_IN_SKILL_LIBRARY_ID } from "@sciencediscovery/schema";
 
-import { BUNDLED_SKILL_IDS, validateSkillPackage } from "@sciencediscovery/specialist";
+import { BUNDLED_SKILL_IDS, SKILL_LIMITS, validateSkillPackage } from "@sciencediscovery/specialist";
 import type { RuntimeSkillSnapshot } from "@sciencediscovery/specialist";
+
+import { apiLog } from "./logging.js";
 
 const LIBRARY_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const DEFAULT_LIBRARY_RECALL_LIMIT = 12;
@@ -61,8 +65,51 @@ export class SkillLibraryCatalogError extends Error {
   }
 }
 
+/** A bundled package skipped while seeding the built-in library, kept so
+ *  startup can report the broken file instead of it vanishing. */
+export interface BuiltInSkillSeedFailure {
+  code: string;
+  id: string;
+  message: string;
+}
+
 function validationError(message: string): SkillLibraryCatalogError {
   return new SkillLibraryCatalogError("SKILL_LIBRARY_VALIDATION", message);
+}
+
+/** A readable file over the response cap is a stored-size limit, not bad input. */
+export class SkillLibraryFileTooLargeError extends Error {
+  readonly code = "PAYLOAD_TOO_LARGE";
+
+  constructor(message: string) {
+    super(message);
+    this.name = "SkillLibraryFileTooLargeError";
+  }
+}
+
+/** A version id is one filename segment inside the library; never a path. */
+function assertSafeVersionId(versionId: string): void {
+  if (!versionId
+    || versionId.includes("/")
+    || versionId.includes("\\")
+    || versionId.includes("\0")
+    || versionId === "."
+    || versionId === ".."
+    || /^[A-Za-z]:/.test(versionId)) {
+    throw new SkillLibraryCatalogError("SKILL_LIBRARY_NOT_FOUND", `Skill library version not found: ${versionId}`);
+  }
+}
+
+/** A package path as it may appear in a stored version: relative, no escapes. */
+function assertSafePackagePath(path: string): string {
+  if (!path || path.includes("\\") || path.includes("\0") || path.startsWith("/") || /^[A-Za-z]:/.test(path)) {
+    throw validationError(`Unsafe skill package path: ${path || "(empty)"}`);
+  }
+  const segments = path.split("/");
+  if (segments.some((segment) => !segment || segment === "." || segment === "..")) {
+    throw validationError(`Unsafe skill package path: ${path}`);
+  }
+  return path;
 }
 
 function decodePackage(input: SkillLibraryPackageInput): Map<string, Buffer> {
@@ -178,6 +225,7 @@ function diffCount(diff: SkillLibraryDiff): number {
 }
 
 export class SkillLibraryCatalog {
+  private seedFailuresBySkillId = new Map<string, BuiltInSkillSeedFailure>();
   private index: CatalogIndex = { libraries: {}, schemaVersion: 1 };
   private loaded = false;
   private mutationQueue: Promise<void> = Promise.resolve();
@@ -196,6 +244,9 @@ export class SkillLibraryCatalog {
   }
 
   private packageRoot(hash: string): string {
+    // A package is addressed only by the sha256 recorded for it. A version file
+    // that carries anything else must not turn into a filesystem path.
+    if (!/^[0-9a-f]{64}$/.test(hash)) throw validationError("Invalid recorded skill package hash");
     return resolve(this.root, "packages", "sha256", hash.slice(0, 2), hash, "package");
   }
 
@@ -299,19 +350,49 @@ export class SkillLibraryCatalog {
 
   async seedBuiltInSkillLibrary(repositoryRoot: string): Promise<SkillLibrary> {
     this.assertLoaded();
+    this.seedFailuresBySkillId.clear();
     const library = this.get(BUILT_IN_SKILL_LIBRARY_ID)
       ?? await this.create({ id: BUILT_IN_SKILL_LIBRARY_ID, name: "Built-in Skills" });
     const current = library.headVersionId ? await this.getVersion(library.id, library.headVersionId) : undefined;
     const bundledIds = new Set<string>(BUNDLED_SKILL_IDS);
     const operations: CommitSkillLibraryVersionRequest["operations"] = [];
     for (const id of BUNDLED_SKILL_IDS) {
-      operations.push({
-        package: packageInputFromFiles(await readPackageDirectory(resolve(repositoryRoot, "skills", id))),
-        type: "upsert",
-      });
+      try {
+        const files = await readPackageDirectory(resolve(repositoryRoot, "skills", id));
+        // Validate here, one package at a time: `commitVersion` refuses its
+        // whole batch on one bad package because a caller's package is caller
+        // input, but a bundled file on disk is not. Skipping the broken one
+        // leaves the other built-ins seeded and keeps startup alive. The
+        // directory name is part of the check, exactly as the catalog checks a
+        // bundled package: a frontmatter name that disagrees with `skills/<id>`
+        // must fail both surfaces rather than seed a library skill under a
+        // name the catalog reports as broken.
+        validateSkillPackage(files, { directoryName: id });
+        operations.push({ package: packageInputFromFiles(files), type: "upsert" });
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        this.seedFailuresBySkillId.set(id, {
+          code: error instanceof SkillLibraryCatalogError ? error.code : typeof code === "string" ? code : "SKILL_LOAD_FAILED",
+          id,
+          message: error instanceof Error ? error.message : String(error),
+        });
+        apiLog.warn("built_in_skill_library_package_skipped", {
+          errorMessage: error instanceof Error ? error.message : String(error),
+          skillId: id,
+        });
+      }
     }
+    // Keep the built-in library describing the packages this load could
+    // actually install. A bundled id that was seeded from an earlier, good
+    // package and now fails validation is dropped from the head too: leaving
+    // it would let library recall resolve a package the catalog reports as
+    // broken, and would make the same skill behave differently on a machine
+    // that upgraded from one that installed it fresh.
+    const failedIds = new Set(this.seedFailuresBySkillId.keys());
     for (const skill of current?.skills ?? []) {
-      if (!bundledIds.has(skill.id)) operations.push({ skillId: skill.id, type: "delete" });
+      if (!bundledIds.has(skill.id) || failedIds.has(skill.id)) {
+        operations.push({ skillId: skill.id, type: "delete" });
+      }
     }
     const preview = await this.commitVersion(library.id, {
       author: { kind: "system", name: "Built-in skill catalog" },
@@ -331,11 +412,19 @@ export class SkillLibraryCatalog {
     return this.get(library.id)!;
   }
 
+  /** Built-in packages skipped during the last seed, for startup reporting. */
+  builtInSeedFailures(): BuiltInSkillSeedFailure[] {
+    return [...this.seedFailuresBySkillId.values()]
+      .map((failure) => ({ ...failure }))
+      .toSorted((left, right) => left.id.localeCompare(right.id));
+  }
+
   async getVersion(libraryId: string, versionId: string): Promise<SkillLibraryVersion> {
     this.assertLoaded();
     if (!this.index.libraries[libraryId]) {
       throw new SkillLibraryCatalogError("SKILL_LIBRARY_NOT_FOUND", `Skill library not found: ${libraryId}`);
     }
+    assertSafeVersionId(versionId);
     try {
       return JSON.parse(await readFile(this.versionPath(libraryId, versionId), "utf8")) as SkillLibraryVersion;
     } catch (error) {
@@ -357,6 +446,91 @@ export class SkillLibraryCatalog {
       if (entry.endsWith(".json")) versions.push(JSON.parse(await readFile(resolve(versionsRoot, entry), "utf8")) as SkillLibraryVersion);
     }
     return versions.toSorted((left, right) => left.createdAt.localeCompare(right.createdAt));
+  }
+
+  /** Resolve one published skill package strictly from the hash its version recorded. */
+  private async readVersionSkill(
+    libraryId: string,
+    versionId: string,
+    skillId: string,
+  ): Promise<{ files: Map<string, Buffer>; skill: SkillLibraryVersionSkill; version: SkillLibraryVersion }> {
+    const version = await this.getVersion(libraryId, versionId);
+    const skill = version.skills.find((candidate) => candidate.id === skillId);
+    if (!skill) {
+      throw new SkillLibraryCatalogError(
+        "SKILL_LIBRARY_NOT_FOUND",
+        `Skill ${skillId} is not present in library version ${versionId}`,
+      );
+    }
+    try {
+      return { files: await this.readStoredPackage(skill.hash), skill, version };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        throw new SkillLibraryCatalogError(
+          "SKILL_LIBRARY_NOT_FOUND",
+          `Skill package is not stored for ${skillId} in library version ${versionId}`,
+        );
+      }
+      throw error;
+    }
+  }
+
+  /** The immutable file list of one skill in one published library version. */
+  async versionSkillPackage(libraryId: string, versionId: string, skillId: string): Promise<SkillLibraryVersionSkillPackage> {
+    this.assertLoaded();
+    const { files, skill, version } = await this.readVersionSkill(libraryId, versionId, skillId);
+    return {
+      files: [...files]
+        .map(([path, bytes]) => ({
+          hash: createHash("sha256").update(bytes).digest("hex"),
+          path,
+          size: bytes.length,
+        }))
+        .toSorted((left, right) => left.path.localeCompare(right.path)),
+      libraryId,
+      skill: structuredClone(skill),
+      versionContentHash: version.contentHash,
+      versionId: version.id,
+    };
+  }
+
+  /** One readable file of a published library version's skill package. */
+  async versionSkillFile(
+    libraryId: string,
+    versionId: string,
+    skillId: string,
+    rawPath: string,
+  ): Promise<SkillLibraryVersionSkillFileContent> {
+    this.assertLoaded();
+    const path = assertSafePackagePath(rawPath);
+    const { files } = await this.readVersionSkill(libraryId, versionId, skillId);
+    const bytes = files.get(path);
+    if (!bytes) {
+      throw new SkillLibraryCatalogError(
+        "SKILL_LIBRARY_NOT_FOUND",
+        `Skill package file not found: ${path}`,
+      );
+    }
+    if (bytes.length > SKILL_LIMITS.runtimeTextBytes) {
+      throw new SkillLibraryFileTooLargeError(
+        `Skill package file exceeds ${SKILL_LIMITS.runtimeTextBytes} readable bytes: ${path}`,
+      );
+    }
+    let content: string;
+    let encoding: SkillLibraryVersionSkillFileContent["encoding"] = "utf8";
+    try {
+      content = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    } catch {
+      content = bytes.toString("base64");
+      encoding = "base64";
+    }
+    return {
+      content,
+      encoding,
+      hash: createHash("sha256").update(bytes).digest("hex"),
+      path,
+      size: bytes.length,
+    };
   }
 
   private async persistPackage(hash: string, files: ReadonlyMap<string, Buffer>): Promise<void> {
@@ -557,9 +731,13 @@ export class SkillLibraryCatalog {
       const proposals = uniqueProposalIds.map((proposalId) => {
         const proposal = this.index.proposals?.[proposalId];
         if (!proposal) throw new SkillLibraryCatalogError("SKILL_LIBRARY_NOT_FOUND", `Skill library update proposal not found: ${proposalId}`);
-        if (proposal.status !== "pending") throw validationError(`Skill library update proposal ${proposalId} is ${proposal.status}`);
+        // Publishing is idempotent: a proposal that already reached a version
+        // is satisfied and reports that version. Only `rejected` is a caller
+        // mistake, and it names the id and the status it actually has.
+        if (proposal.status === "rejected") throw validationError(`Skill library update proposal ${proposalId} is ${proposal.status}`);
         return proposal;
       });
+      const pending = proposals.filter((proposal) => proposal.status === "pending");
       const [first] = proposals;
       const libraryId = first!.libraryId;
       if (libraryId === BUILT_IN_SKILL_LIBRARY_ID) {
@@ -570,12 +748,25 @@ export class SkillLibraryCatalog {
       }
       const library = this.index.libraries[libraryId];
       if (!library) throw new SkillLibraryCatalogError("SKILL_LIBRARY_NOT_FOUND", `Skill library not found: ${libraryId}`);
+      if (!pending.length) {
+        // Nothing to publish: answer with the versions that already hold these
+        // proposals and create no version. A lost response can be retried.
+        return {
+          proposals: structuredClone(proposals),
+          result: {
+            conflicts: [],
+            diagnostics: [],
+            diff: { added: [], deleted: [], modified: [] },
+            dryRun: false,
+          },
+        };
+      }
       const request: CommitSkillLibraryVersionRequest = {
-        author: { kind: "self-evolution", name: uniqueProposalIds.length === 1 ? "Agent self-evolution proposal" : "Merged agent self-evolution proposals" },
+        author: { kind: "self-evolution", name: pending.length === 1 ? "Agent self-evolution proposal" : "Merged agent self-evolution proposals" },
         baseVersionId: library.headVersionId,
         dryRun: false,
-        evaluation: { proposalIds: uniqueProposalIds },
-        operations: proposals.flatMap((proposal) => structuredClone(proposal.request.operations)),
+        evaluation: { proposalIds: pending.map((proposal) => proposal.id) },
+        operations: pending.flatMap((proposal) => structuredClone(proposal.request.operations)),
       };
       const built = await this.buildCommit(libraryId, request);
       if (built.conflicts.length) {
@@ -591,7 +782,7 @@ export class SkillLibraryCatalog {
       }
       await this.publishVersion(libraryId, built.version, built.packages);
       const now = new Date().toISOString();
-      for (const proposal of proposals) {
+      for (const proposal of pending) {
         proposal.status = "published";
         proposal.publishedVersionId = built.version.id;
         proposal.updatedAt = now;

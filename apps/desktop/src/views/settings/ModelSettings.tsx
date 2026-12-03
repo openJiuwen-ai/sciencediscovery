@@ -27,6 +27,7 @@ import { useLoaded } from "../../app/use-loaded.js";
 import type { WorkspaceActions, WorkspaceState } from "../../app/use-workspace.js";
 import { formatStamp, TEXT } from "../../text.js";
 import { ModelForm } from "../ModelForm.js";
+import { modelTestFailure, modelTestFailureLine } from "../model-test-failure.js";
 import { providerName } from "../provider-name.js";
 import { ListSelect, type ListChoice } from "./ListSelect.js";
 import { Tag } from "./rows.js";
@@ -137,15 +138,20 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
         ...current,
         [profile.id]: result.ok
           ? { ok: true, text: TEXT.settings.model.testOk(result.latencyMs) }
-          : { ok: false, text: TEXT.settings.model.testFailed(result.message || TEXT.errors.generic) },
+          : { ok: false, text: TEXT.settings.model.testFailed(modelTestFailureLine(modelTestFailure(result))) },
       }));
     } catch (reason) {
+      // The probe threw instead of answering, so no category came back: the line
+      // stays the generic one and the thrown sentence follows it as the detail.
+      const detail = reason instanceof Error ? reason.message.trim() : "";
       setProbe((current) => ({
         ...current,
         [profile.id]: {
           ok: false,
           text: TEXT.settings.model.testFailed(
-            reason instanceof Error ? reason.message : TEXT.errors.generic,
+            detail === ""
+              ? TEXT.errors.generic
+              : modelTestFailureLine({ detail, message: TEXT.errors.generic }),
           ),
         },
       }));
@@ -199,10 +205,14 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
                   </span>
                   <small>
                     {profile.model}
+                    {/* The row is one line with an ellipsis, so a failure's tail —
+                      * the API's own diagnosis — is cut before it can be read. The
+                      * title carries the whole line the row cannot show; a passing
+                      * probe already spells its notice out inside the row. */}
                     {probeResult ? (
                       <span
                         className="model-row-probe"
-                        title={probeResult.ok ? TEXT.settings.model.testOkNotice : undefined}
+                        title={probeResult.ok ? TEXT.settings.model.testOkNotice : probeResult.text}
                       >
                         {" · "}{probeResult.text}
                         {/* Visible, not tooltip-only: a reader who never hovers

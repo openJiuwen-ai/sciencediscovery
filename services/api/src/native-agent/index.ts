@@ -67,6 +67,7 @@ import {
   DEFAULT_MAX_PARALLEL_TOOL_CALLS,
   ExternalWaitController,
   effectiveModelTurns,
+  isPreambleWithoutAnswer,
   resolveMaxParallelToolCalls,
   type RunEvent,
 } from "@sciencediscovery/runtime-core";
@@ -378,6 +379,8 @@ class NativeAgent implements NativeAgentHandle {
   private executed = false;
   private readonly contextId: string;
   private requestText: string | undefined;
+  /** Set by the run-scoped declareArtifact wrapper below. */
+  private artifactProducedThisRun = false;
   private versionRecorder?: AgentVersionRecorder<WireMessage, ModelInput<WireMessage>, ModelUsage>;
   private inputState?: StateView;
   private inputStateTurn?: number;
@@ -399,7 +402,20 @@ class NativeAgent implements NativeAgentHandle {
       this.versionRecorder?.childCompleted(`subagent:${result.id}`);
       return result;
     } : undefined);
-    this.toolRegistry = createToolRegistry(options, this.plugins, this.durableContext, {
+    // Artifact production is the one domain fact the preamble continuation must
+    // know and the loop cannot: track it here, for this run only, on the same
+    // callback every tool (including automatic NPU publications) goes through.
+    const toolOptions = options.declareArtifact
+      ? {
+        ...options,
+        declareArtifact: async (input: Parameters<NonNullable<NativeAgentOptions["declareArtifact"]>>[0]) => {
+          const result = await options.declareArtifact!(input);
+          this.artifactProducedThisRun = true;
+          return result;
+        },
+      }
+      : options;
+    this.toolRegistry = createToolRegistry(toolOptions, this.plugins, this.durableContext, {
       onProgress: (call, chunk) => this.emit({ type: "tool_execution_progress", toolCallId: call.id, toolName: call.name, chunk }),
       recordResult: options.versioning ? async (input) => { await this.versionRecorder?.recordObservation(input); } : undefined,
     });
@@ -721,6 +737,16 @@ class NativeAgent implements NativeAgentHandle {
           eligible: (turn) => turn.truncated === true && turn.toolCalls.length === 0,
           feedback: (turn, attempt) => outputLimitFeedback(turn, attempt),
         },
+        // #1583: a tool-using turn that stops on "Let me inspect it…" is not a
+        // completed answer. Continue it once, inside the same turn, and let the
+        // transcript say so. A turn that wrote an artifact already delivered
+        // something and is left alone.
+        preambleRecovery: {
+          maxRecoveries: 1,
+          eligible: ({ turn }) => !this.artifactProducedThisRun
+            && isPreambleWithoutAnswer(messageText(turn.assistantMessage.content)),
+          feedback: () => preambleFeedback(),
+        },
         suspendAfterTurn: this.options.suspendAfterTurn,
         waitController: this.waitController,
       });
@@ -874,8 +900,13 @@ class NativeAgent implements NativeAgentHandle {
         break;
       case "completed":
         if (event.truncated) emit({ type: "turn_truncated" });
+        // The one extra invocation also ended on a preamble. Recorded as the
+        // same continuation outcome, but the transcript draws only one line.
+        if (event.preamblePersisted) emit({ type: "turn_continued", stalled: true });
         break;
       case "context_recovery":
+        if (event.reason === "preamble") emit({ type: "turn_continued" });
+        break;
       case "state_changed":
         break;
     }
@@ -909,6 +940,19 @@ function outputLimitFeedback(turn: { assistantMessage: WireMessage }, attempt: n
     + "handoff with artifact references.";
   if (excerpt) content += `\n\nPrevious unfinished text excerpt (not a completed result):\n${excerpt}`;
   return { role: "user", content };
+}
+
+/** The user message that asks a turn which stopped on a preamble for the result.
+ *
+ * Deliberately not another plan: the model already said what it was about to
+ * do. Reusing the output-limit shape keeps one bounded continuation, not a loop.
+ */
+function preambleFeedback(): WireMessage {
+  return { role: "user", content:
+    "[Automatic continuation 1/1] Your last message only announced the next step and then stopped, so the request is still unfinished. "
+    + "Do not restate the plan. Continue now with the actual work: call the tools you need and then return "
+    + "the result the user asked for. If the task is already complete, state the outcome and the files it "
+    + "produced instead of promising a later step." };
 }
 
 /** Build the same workspace tools as before, so handlers + governance are unchanged.

@@ -29,7 +29,11 @@ Evolve/IdeaTree 保留内部非流式 Chat 接口；流式请求会明确报出�
 
 API 调用 `POST /api/models/:id/test` 需认证及 JSON 请求体
 `{"consent":true,"compatibility":true}`；省略 compatibility 只检查已选协议的基础能力。
-未同意时返回 400，不联系供应商。完整费用、限制、代理前缀和排错说明见
+未同意时返回 400，不联系供应商。`POST /api/providers/test-connection` 对尚未保存的配置
+做同一基础检查：请求体带保存时会发送的提供方字段加 `model`，同样必须显式同意；它只在
+内存中合成候选 profile，返回同样的结果结构，不写也不缓存 provider 或 profile，因此测试后
+关闭添加模型表单或首次运行向导不会改变模型目录。
+完整费用、限制、代理前缀和排错说明见
 [英文说明](../en/model-api-compatibility.md)。
 
 普通 Agent/Swarm 的 `requestTimeoutMs` 仍仅限制响应头等待时间；持续输出的流不会因此

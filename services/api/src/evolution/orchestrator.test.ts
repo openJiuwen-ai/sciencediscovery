@@ -39,8 +39,10 @@ import { resolve } from "node:path";
 import type { EvolveEvent, EvolveEventRecord, EvolveGoal, EvolveRun } from "@sciencediscovery/schema";
 
 import { EvolveUnavailableError } from "./availability.js";
+import { configureApiLogging } from "../logging.js";
 import { RunTokenRegistry } from "./llm-proxy.js";
 import { EvolveOrchestrator } from "./orchestrator.js";
+import type { EvolveSandboxCapability } from "./sandbox.js";
 import { EvolveSidecarClient } from "./sidecar.js";
 import { EvolutionStore } from "./store.js";
 
@@ -111,6 +113,12 @@ interface FakeSidecar {
   /** Stop requests as they arrived, including the cause that tells the sidecar
    *  whether a budget stop may still finalize. */
   stops: () => Array<Record<string, unknown>>;
+  /** The run and stop calls in the order they arrived: a retry has to stop the
+   *  search it replaces before it starts the next one. */
+  calls: () => string[];
+  /** The search id each stop was addressed to, so a case can assert that the
+   *  orphan was stopped and not some other run. */
+  stopIds: () => string[];
   stopped: () => boolean;
   url: string;
 }
@@ -122,13 +130,18 @@ async function startFakeSidecar(options: {
   holdUntilStop?: boolean;
   raw?: string[];
   status?: number;
+  /** A stop the sidecar refuses; the orchestrator has to record the outcome. */
+  stopStatus?: number;
 }): Promise<FakeSidecar> {
   let stopped = false;
   let dropped = false;
   const requests: Array<Record<string, unknown>> = [];
   const stops: Array<Record<string, unknown>> = [];
+  const stopIds: string[] = [];
+  const calls: string[] = [];
   const server: Server = createServer(async (request, response) => {
     if (request.method === "POST" && request.url === "/runs") {
+      calls.push("run");
       const chunks: Buffer[] = [];
       for await (const chunk of request) chunks.push(chunk as Buffer);
       try {
@@ -136,6 +149,8 @@ async function startFakeSidecar(options: {
       } catch { /* the malformed-body tests do not send one */ }
     }
     if (request.url?.endsWith("/stop")) {
+      calls.push("stop");
+      stopIds.push(decodeURIComponent(request.url.match(/\/runs\/([^/]+)\/stop$/u)?.[1] ?? ""));
       const chunks: Buffer[] = [];
       for await (const chunk of request) chunks.push(chunk as Buffer);
       const body = Buffer.concat(chunks).toString("utf-8");
@@ -145,6 +160,11 @@ async function startFakeSidecar(options: {
         } catch { /* a body-less POST is a user stop */ }
       } else {
         stops.push({});
+      }
+      if (options.stopStatus && options.stopStatus >= 400) {
+        response.writeHead(options.stopStatus, { "content-type": "application/json" });
+        response.end(JSON.stringify({ detail: { code: "stop_refused" } }));
+        return;
       }
       stopped = true;
       response.writeHead(200, { "content-type": "application/json" });
@@ -199,7 +219,9 @@ async function startFakeSidecar(options: {
       server.closeAllConnections();
       server.close(() => closed());
     }),
+    calls: () => calls,
     disconnected: () => dropped,
+    stopIds: () => stopIds,
     requests: () => requests,
     stops: () => stops,
     stopped: () => stopped,
@@ -212,6 +234,9 @@ async function harness(sidecarUrl: string, name: string, options: {
   cas?: { read: (hash: string) => Promise<Buffer> };
   publishResult?: (input: { run: EvolveRun; winnerCodeHash: string }) => Promise<void>;
   runTokens?: RunTokenRegistry;
+  /** A fixed capability keeps the retry's isolation check independent of
+   *  whether this host has bubblewrap. */
+  sandbox?: () => Promise<EvolveSandboxCapability>;
   workspacePath?: (sessionId: string) => string;
   workspaceVersions?: VersionStore;
 } = {}) {
@@ -222,7 +247,7 @@ async function harness(sidecarUrl: string, name: string, options: {
     store,
     new EvolveSidecarClient({ internalToken: "test", url: sidecarUrl }),
     null,
-    undefined,
+    options.sandbox,
     options.runTokens ?? null,
     { ...options },
   );
@@ -512,6 +537,89 @@ test("runs left running by a previous process are settled at boot", async () => 
   assert.match(settled?.error ?? "", /control plane restarted/);
   assert.equal(settled?.failure?.code, "service_restart");
   assert.equal(await orchestrator.adoptOrphanedRuns(), 0, "already-terminal runs are left alone");
+});
+
+test("adoption tells the sidecar to stop the search it left running", async () => {
+  // #1616: the record was settled at boot while the search itself kept going in
+  // its own process — it went on spending, and the retry that followed started a
+  // second search beside it.
+  const sidecar = await startFakeSidecar({ events: [] });
+  cleanup(() => sidecar.close());
+  const { orchestrator, store } = await harness(sidecar.url, "evolve-orphan-stop");
+  const run = await store.createRun({ goal: goal(), sessionId: "s1" });
+  await store.patchRun(run.id, { status: "running" });
+
+  assert.equal(await orchestrator.adoptOrphanedRuns(), 1);
+  const stops = sidecar.stops();
+  assert.equal(stops.length, 1, "the surviving search was never told to stop");
+  assert.equal(stops[0]?.cause, "disconnect", "a restart is not a user stop");
+  assert.deepEqual(sidecar.stopIds(), [run.id], "the stop went to a run that is not the orphan");
+  assert.equal((await store.readRun(run.id))?.failure?.code, "service_restart");
+});
+
+test("a retry stops the search it replaces before starting the next one", async () => {
+  const sidecar = await startFakeSidecar({ events: [] });
+  cleanup(() => sidecar.close());
+  const { orchestrator, store } = await harness(sidecar.url, "evolve-retry-stop", {
+    sandbox: async () => ({ backend: "bwrap", bwrapPath: "bwrap", disableUserns: false, procMode: "proc" }),
+  });
+  const original = await store.createRun({ goal: goal(), sessionId: "s1" });
+  await store.patchRun(original.id, { status: "failed" });
+
+  const result = await orchestrator.retry({ id: original.id, sessionId: "s1" });
+  assert.ok("run" in result && result.run, "the retry did not start a search");
+  // `start` kicks `drive` off a promise, so the new search reaches the sidecar a
+  // tick later; waiting for that call is what makes the order an assertion.
+  await waitFor(() => sidecar.calls().includes("run"), "the new search to reach the sidecar");
+  assert.deepEqual(sidecar.calls(), ["stop", "run"], "the replaced search was not stopped before the new one began");
+  assert.equal(sidecar.stops()[0]?.cause, "disconnect", "a replaced search is not a user stop");
+  assert.deepEqual(sidecar.stopIds(), [original.id], "the stop went to a run the retry does not replace");
+  await waitFor(async () => {
+    const settled = await store.readRun(result.run.id);
+    return settled !== undefined && !["queued", "running", "stopping"].includes(settled.status);
+  }, "the new run to settle");
+});
+
+test("an adopted run whose stop the sidecar refuses is settled and says so", async () => {
+  // `stop` answers false for a refused stop too, so the record settles either
+  // way; what must not happen is a retry later starting beside a search nobody
+  // stopped, silently (#1678 review F1).
+  const logDir = temporaryDataDir("evolve-orphan-stop-refused");
+  cleanup(() => rm(logDir, { force: true, recursive: true }));
+  configureApiLogging(logDir);
+  const sidecar = await startFakeSidecar({ events: [], stopStatus: 500 });
+  cleanup(() => sidecar.close());
+  const { orchestrator, store } = await harness(sidecar.url, "evolve-orphan-stop-refused");
+  const run = await store.createRun({ goal: goal(), sessionId: "s1" });
+  await store.patchRun(run.id, { status: "running" });
+
+  assert.equal(await orchestrator.adoptOrphanedRuns(), 1);
+  assert.equal((await store.readRun(run.id))?.failure?.code, "service_restart");
+  const log = await readFile(resolve(logDir, "logs", "api.log"), "utf8");
+  assert.match(log, new RegExp(`event=evolve_stop_not_accepted phase=adopt runId=${run.id}`));
+});
+
+test("a retry whose stop the sidecar refuses still starts, and records the risk", async () => {
+  const logDir = temporaryDataDir("evolve-retry-stop-refused");
+  cleanup(() => rm(logDir, { force: true, recursive: true }));
+  configureApiLogging(logDir);
+  const sidecar = await startFakeSidecar({ events: [], stopStatus: 500 });
+  cleanup(() => sidecar.close());
+  const { orchestrator, store } = await harness(sidecar.url, "evolve-retry-stop-refused", {
+    sandbox: async () => ({ backend: "bwrap", bwrapPath: "bwrap", disableUserns: false, procMode: "proc" }),
+  });
+  const original = await store.createRun({ goal: goal(), sessionId: "s1" });
+  await store.patchRun(original.id, { status: "failed" });
+
+  const result = await orchestrator.retry({ id: original.id, sessionId: "s1" });
+  assert.ok("run" in result && result.run, "a refused stop blocked the retry the user asked for");
+  const log = await readFile(resolve(logDir, "logs", "api.log"), "utf8");
+  assert.match(log, new RegExp(`event=evolve_stop_not_accepted phase=retry runId=${original.id}`));
+  await waitFor(() => sidecar.calls().includes("run"), "the new search to reach the sidecar");
+  await waitFor(async () => {
+    const settled = await store.readRun(result.run.id);
+    return settled !== undefined && !["queued", "running", "stopping"].includes(settled.status);
+  }, "the new run to settle");
 });
 
 test("a token gate trips the run and says which budget ran out", async () => {
@@ -994,4 +1102,56 @@ test("an interrupted PUCT run is not told it can resume", async () => {
   assert.equal(adopted?.failure?.code, "service_restart");
   assert.match(adopted!.error!, /PUCT cannot be resumed/);
   assert.doesNotMatch(adopted!.error!, /it can be resumed/);
+});
+
+// Publication skips used to be silent: a search that finished with nothing to
+// deliver looked exactly like a delivery bug, and the only symptom was a test
+// predicate timing out. Each skip now names its reason in the operational log.
+test("a finished search that publishes nothing names its reason in the log", async () => {
+  const logDir = temporaryDataDir("publish-seed-won-log");
+  cleanup(() => rm(logDir, { force: true, recursive: true }));
+  configureApiLogging(logDir);
+  const sidecar = await startFakeSidecar({
+    events: [
+      { algorithm: "puct", scorecardHash: "sha256:card", type: "search_started" },
+      { baselineScore: 0.5, codeHash: "sha256:seed", nodeIndex: 0, type: "seeded" },
+      { codeHash: "sha256:worse", depth: 1, nodeIndex: 1, parentIndex: 0, score: 0.2, type: "expanded", valid: true },
+      FINISHED("succeeded", 0),
+    ],
+  });
+  cleanup(() => sidecar.close());
+  const published: string[] = [];
+  const { orchestrator, store } = await harness(sidecar.url, "publish-seed-won-log", {
+    publishResult: async ({ winnerCodeHash }) => { published.push(winnerCodeHash); },
+  });
+
+  const run = await orchestrator.start({ goal: goal(), sessionId: "s1" });
+  await waitFor(async () => (await store.readRun(run.id))?.status === "succeeded", "the run to finish");
+
+  assert.deepEqual(published, []);
+  const log = await readFile(resolve(logDir, "logs", "api.log"), "utf8");
+  assert.match(log, new RegExp(`event=evolve_publish_skipped bestNodeIndex=0 reason=seed_won runId=${run.id}`));
+});
+
+test("a budget stop logs that nothing was published", async () => {
+  const logDir = temporaryDataDir("publish-budget-log");
+  cleanup(() => rm(logDir, { force: true, recursive: true }));
+  configureApiLogging(logDir);
+  const sidecar = await startFakeSidecar({
+    events: [
+      { algorithm: "puct", scorecardHash: "sha256:card", type: "search_started" },
+      { cents: 1, tokens: 5_000, type: "cost" },
+    ],
+    holdUntilStop: true,
+  });
+  cleanup(() => sidecar.close());
+  const { orchestrator, store } = await harness(sidecar.url, "publish-budget-log", {
+    publishResult: async () => { throw new Error("a budget stop must not publish"); },
+  });
+
+  const run = await orchestrator.start({ goal: goal(6, { maxTokens: 4_000 }), sessionId: "s1" });
+  await waitFor(async () => (await store.readRun(run.id))?.status === "budget_exhausted", "the token gate");
+
+  const log = await readFile(resolve(logDir, "logs", "api.log"), "utf8");
+  assert.match(log, new RegExp(`event=evolve_publish_skipped bestNodeIndex=1 reason=budget_exhausted runId=${run.id}`));
 });

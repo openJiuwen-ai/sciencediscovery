@@ -139,8 +139,10 @@ and exactly-once supplemental checks. Missing, duplicated, skipped or failed
 results fail the gate. It produces combined `e2e-results`, preserving worker
 HTML/image links; no separate mocked accounting job is added.
 
-L3 real work waits for UT, ST and all mocked workers; its `real-plan`
-reconciles mocked results before freezing the real matrix. L4/L5 start after
+L3 real work starts once `policy` and L1 pass and runs beside UT, ST, the
+mocked workers and Desktop; `real-plan` freezes the real matrix without reading
+mocked results, and `merge-gate` alone reconciles them. A candidate whose
+UT/ST/L2 fails therefore still spends its L3 model calls. L4/L5 start after
 policy selection independently of L1/L2. The real matrix has one serialized
 basic worker and one worker per research case, with at most two concurrent
 workers by default. Both manual **CI** and **Release** dispatch accept
@@ -230,4 +232,4 @@ acting.
 | API test expects `runner_exec`, gets `undefined` | An execution never ran; check sandbox availability first. |
 | `BLOCKED: isolated E2E stack did not become healthy` | The Runner refused to serve; inspect the sandbox probe before application logs. |
 | `ERR_PNPM_OUTDATED_LOCKFILE` | `pnpm-lock.yaml` is behind a `package.json`; regenerate it with `pnpm install --lockfile-only`. |
-| The E2E job spends its first minute downloading conda packages | Expected. `E2E_SCIENTIFIC_ENVS=1` provisions the managed Python base so the environment journey runs instead of reporting a skip; it is about 330 MB on a runner with no cache. |
+| The E2E job spends its first minute downloading conda packages | Expected for the J3-bearing mocked lane. That lane runs with `E2E_SCIENTIFIC_ENVS=1`, so the environment journey runs instead of reporting a skip; it is about 330 MB on a runner with no cache. Other mocked lanes use `E2E_SCIENTIFIC_ENVS=0`. |

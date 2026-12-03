@@ -32,6 +32,7 @@ import type {
 import type { WorkspaceActions, WorkspaceState } from "../src/app/use-workspace.js";
 import { getLanguage, setLanguage, TEXT } from "../src/text.js";
 import { writeSettingsCache } from "../src/app/settings-cache.js";
+import type { ReactTestRenderer } from "./support/dom-renderer.js";
 import { StubClient } from "./api-stub.js";
 import { GeneralSettings } from "../src/views/settings/GeneralSettings.js";
 import { SandboxDirectSettings } from "../src/views/settings/SandboxDirectSettings.js";
@@ -47,7 +48,7 @@ import { RuntimeSettings } from "../src/views/settings/RuntimeSettings.js";
 import { SkillForm } from "../src/views/settings/SkillForm.js";
 import { SkillsSettings } from "../src/views/settings/SkillsSettings.js";
 import { skillMeta } from "../src/views/settings/skill-meta.js";
-import { AbilityPicker } from "../src/views/settings/system/AbilityPicker.js";
+import { AbilityPicker, selectableSkills } from "../src/views/settings/system/AbilityPicker.js";
 import { McpServers } from "../src/views/settings/system/McpServers.js";
 import { MemorySettings } from "../src/views/settings/system/MemorySettings.js";
 import { SpecialistForm } from "../src/views/settings/system/SpecialistForm.js";
@@ -86,7 +87,7 @@ describe("the settings tree", () => {
     assert.deepEqual(Object.values(TEXT.settings.system.categories), ["系统", "智能", "连接", "工作区"]);
     assert.deepEqual(
       Object.values(TEXT.settings.system.groups).map((group) => group.label),
-      ["通用", "科学记忆", "模型", "模型用量", "技能", "MCP 服务器", "专家", "沙箱网络", "运行环境", "运行配额", "联网搜索", "网络代理", "超时", "会话管理", "导出记录", "Idea Tree"],
+      ["通用", "科学记忆", "模型", "模型用量", "技能", "MCP 服务器", "专家", "沙箱网络", "运行环境", "运行配额", "联网搜索", "网络代理", "超时", "会话管理", "导出记录", "研究思路树"],
     );
   });
 });
@@ -692,7 +693,7 @@ describe("the specialist form", () => {
   it("fills the form from the specialist it edits", () => {
     const markup = form(existing);
     assert.ok(markup.includes(`value="${existing.name}"`), "the name is not filled in");
-    assert.ok(markup.includes(`value="${existing.description}"`), "the description is not filled in");
+    assert.ok(markup.includes(existing.description), "the description is not filled in");
     assert.ok(markup.includes(existing.instructions), "the instructions are not filled in");
     assert.doesNotMatch(markup, /disabled=""[^>]*>保存<\/button>/, "保存 is disabled for a complete specialist");
   });
@@ -701,15 +702,37 @@ describe("the specialist form", () => {
     const markup = form({ ...existing, enabledSkillIds: ["removed-skill"] });
     assert.ok(markup.includes(TEXT.settings.system.specialists.unavailableSkill("removed-skill")));
     assert.ok(markup.includes(`${TEXT.settings.system.specialists.remove} removed-skill`));
-    assert.ok(markup.includes(TEXT.settings.system.specialists.unavailableSkillsHint));
+    assert.ok(markup.includes(TEXT.settings.system.specialists.unavailableCapabilitiesHint));
     assert.match(markup, /disabled=""[^>]*>保存<\/button>/);
+  });
+
+  it("keeps a repair control for a stale skill in full access", () => {
+    const markup = form({ ...existing, capabilityAccess: "all", enabledSkillIds: ["removed-skill"] });
+    assert.ok(markup.includes(TEXT.settings.system.specialists.unavailableSkill("removed-skill")));
+    assert.ok(markup.includes(`${TEXT.settings.system.specialists.remove} removed-skill`));
+    assert.ok(markup.includes(TEXT.settings.system.specialists.unavailableCapabilitiesHint));
+    assert.match(markup, /disabled=""[^>]*>保存<\/button>/);
+  });
+
+  it("keeps an explicit specific selection with nothing listed specific", () => {
+    const markup = form({ ...existing, capabilityAccess: "specific" });
+    const copy = TEXT.settings.system.specialists;
+    const radioFor = (label: string) => markup.match(
+      new RegExp(`<button[^>]*role="radio"[^>]*>(?:(?!</button>)[\\s\\S])*?${label}`, "u"),
+    )?.[0] ?? "";
+    assert.match(radioFor(copy.orSpecific), /aria-checked="true"/, "specific is not selected for an explicitly specific record");
+    assert.match(radioFor(copy.fullAccess), /aria-checked="false"/, "full access is still selected for a specific record");
+    assert.ok(markup.includes(copy.emptySpecific), "the empty specific selection is not explained");
+    assert.ok(markup.includes(copy.configureSkills), "specific must keep its configuration entry");
+    assert.doesNotMatch(markup, /disabled=""[^>]*>保存<\/button>/, "保存 rejected a specific role with nothing listed");
   });
 
   it("shows the counters and placeholders the design asks for", () => {
     const markup = form().replaceAll("<!-- -->", "");
-    assert.ok(markup.includes("0 / 80"), "the name counter is missing");
-    assert.ok(markup.includes("0 / 500"), "the description counter is missing");
-    assert.ok(markup.includes("0 / 20,000"), "the instructions counter is missing");
+    assert.ok(markup.includes("0/500"), "the description counter is missing");
+    assert.ok(markup.includes("0/20,000"), "the instructions counter is missing");
+    assert.ok(markup.includes('class="specialist-editor-footer"'), "the subpage has no sticky actions");
+    assert.ok(markup.includes('role="region"'), "the editor is not an independent subpage");
     assert.ok(markup.includes(TEXT.settings.system.specialists.namePlaceholder), "the name placeholder is missing");
     assert.ok(
       markup.includes(TEXT.settings.system.specialists.descriptionPlaceholder),
@@ -724,7 +747,7 @@ describe("the specialist form", () => {
       "the instructions hint is missing",
     );
     assert.ok(
-      markup.includes(TEXT.settings.system.specialists.instructionsPlaceholder),
+      markup.includes(TEXT.settings.system.specialists.instructionsHint),
       "the instructions placeholder is missing",
     );
     assert.match(markup, /maxlength="80"/iu);
@@ -749,7 +772,7 @@ describe("the specialist form", () => {
     assert.ok(cancel >= 0 && save >= 0 && cancel < save, "the buttons are out of order");
   });
 
-  it("starts a new specialist on 完全访问 with an empty 技能 list", () => {
+  it("starts with all capabilities and keeps specific configuration out of the inherited mode", () => {
     const markup = form();
     const copy = TEXT.settings.system.specialists;
     assert.ok(markup.includes(copy.capabilities), "the 能力 title is missing");
@@ -758,10 +781,9 @@ describe("the specialist form", () => {
     assert.ok(markup.includes(copy.defaultTag), "the 默认 tag is missing");
     assert.ok(markup.includes(copy.fullAccessHint), "完全访问's hint is missing");
     assert.ok(markup.includes(copy.orSpecific), "the divider is missing");
-    assert.ok(markup.includes(copy.addSkill), "添加技能 is missing");
-    assert.ok(markup.includes(copy.noSkills), "the empty 技能 list is missing");
-    assert.ok(markup.includes(copy.skillsNote), "the empty-list warning is missing");
-    assert.match(markup, /type="radio"[^>]*checked=""/, "完全访问 is not selected by default");
+    assert.ok(markup.includes(copy.promptExamples), "prompt examples are missing");
+    assert.ok(!markup.includes(copy.configureSkills), "inherited mode must not imply an explicit selection");
+    assert.match(markup, /role="radio"[^>]*aria-checked="true"/, "all capabilities is not selected by default");
   });
 
   it("shows the specific skills a specialist already has", () => {
@@ -770,9 +792,9 @@ describe("the specialist form", () => {
       { skills: [skill("draft-review", "初稿审阅")] },
     );
     assert.ok(markup.includes("初稿审阅"), "the chosen skill is not listed");
-    assert.ok(markup.includes(`${TEXT.settings.system.specialists.remove} 初稿审阅`), "the skill has no remove control");
+    assert.ok(markup.includes(`${TEXT.settings.system.specialists.remove} draft-review`), "the skill has no remove control");
     assert.ok(!markup.includes(TEXT.settings.system.specialists.noSkills), "the empty state is still shown");
-    assert.doesNotMatch(markup, /type="radio"[^>]*checked=""/, "完全访问 is still selected for a specific list");
+    assert.match(markup, /role="radio"[^>]*aria-checked="false"/, "all capabilities is still selected for a specific list");
   });
 
   it("lists every capability in the picker", () => {
@@ -792,10 +814,48 @@ describe("the specialist form", () => {
     const skills = pick("skills");
     assert.ok(skills.includes("初稿审阅"), "the picker does not list the skill");
     assert.ok(skills.includes("初稿审阅 的说明"), "the picker does not describe the skill");
-    assert.ok(skills.includes(TEXT.settings.system.specialists.addSelected), "the picker has no 添加");
+    assert.ok(skills.includes(TEXT.settings.system.specialists.confirm), "the drawer has no Confirm");
+    assert.ok(skills.includes("specialist-drawer"), "capabilities must open in a side drawer");
 
     const connectors = pick("connectors");
     assert.ok(connectors.includes("arXiv"), "the picker does not list the connector");
+  });
+
+  it("offers no bundled package that failed to load in the specialist picker", () => {
+    const valid = skill("draft-review", "初稿审阅");
+    const failed = {
+      description: "Failed to load: SKILL.md frontmatter is invalid YAML",
+      hash: "",
+      id: "idea-tree-team",
+      loadFailure: { code: "SKILL_VALIDATION", message: "SKILL.md frontmatter is invalid YAML" },
+      name: "idea-tree-team",
+      readOnly: true,
+      source: "built-in",
+    } as unknown as SkillDescriptor;
+
+    assert.deepEqual(
+      selectableSkills([failed, valid]).map((entry) => entry.id),
+      ["draft-review"],
+      "the picker's input still offers a package the catalog reports as failed",
+    );
+
+    const markup = renderToStaticMarkup(
+      <AbilityPicker
+        connectors={[]}
+        initialTab="skills"
+        onApply={noConfirm}
+        onClose={noConfirm}
+        selectedConnectorIds={[]}
+        // A saved specialist may already name the now-broken package; it must
+        // not stay selected through the picker either.
+        selectedSkillIds={["idea-tree-team", "draft-review"]}
+        skills={[failed, valid]}
+      />,
+    );
+    assert.ok(markup.includes("初稿审阅"), "the valid skill is missing from the picker");
+    assert.ok(!markup.includes("idea-tree-team"), "the failed package is still listed in the picker");
+    assert.ok(!markup.includes("Failed to load"), "the server's English failure text reached the picker");
+    assert.equal(markup.match(/checked=""/gu)?.length, 1, "the failed package is still selected");
   });
 });
 
@@ -898,6 +958,29 @@ describe("the skill card", () => {
         assert.ok(markup.includes(TEXT.settings.skills.cardTag.external));
       }
     } finally { setLanguage(previous); }
+  });
+
+  it("shows a bundled package that failed to load without any switch, detail or row action", () => {
+    const failedClient = new StubClient().asClient();
+    writeSettingsCache(failedClient, "skills:jiuwenswarm", {
+      enabled: ["idea-tree-team"], native: false, switchesAvailable: true, jiuwenSwarmSkills: [],
+      skills: [skill({
+        description: "Failed to load: SKILL.md frontmatter is invalid YAML",
+        hash: "",
+        id: "idea-tree-team",
+        loadFailure: { code: "SKILL_VALIDATION", message: "SKILL.md frontmatter is invalid YAML" },
+        name: "idea-tree-team",
+        source: "built-in",
+      })],
+    });
+    const markup = renderToStaticMarkup(<SkillsSettings client={failedClient} />);
+    assert.ok(markup.includes(TEXT.settings.skills.loadFailure), "the failed row has no localized reason");
+    assert.ok(markup.includes("SKILL.md frontmatter is invalid YAML"), "the validator message is missing");
+    assert.ok(!markup.includes('role="switch"'), "a failed package still has a switch");
+    assert.ok(!markup.includes('<button class="settings-card-main"'), "a failed package still opens a detail view");
+    assert.ok(markup.includes("settings-card-main is-failed"), "the failed row is not marked as a failure");
+    assert.ok(!markup.includes(TEXT.settings.skills.rowMenu.actions("idea-tree-team")), "a failed package still has row actions");
+    assert.ok(!markup.includes(TEXT.settings.skills.toggle("idea-tree-team")), "a failed package still has a toggle");
   });
 
   it("names the revision a skill was installed at instead of the server's label", () => {
@@ -1104,5 +1187,230 @@ describe("each settings page", () => {
     assert.ok(sandbox.directExecution.heading && sandbox.directExecution.heading !== sandbox.heading,
       "the opt-in heading must be its own, not the page-level 沙箱网络 heading");
     assert.equal(sandbox.directExecution.heading, "沙箱");
+  });
+});
+
+/**
+ * #1383: 沙箱网络 is the starting policy for each execution, not a boundary.
+ * The page has to say that an approval widens one execution, that a denial and
+ * 完全访问 change nothing here, that host execution ignores the policy, and
+ * that 无网络 is not absolute either. Asserted on the rendered page, because a
+ * sentence that exists only in the dictionary is not on screen.
+ */
+describe("the sandbox network disclosure", () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+  async function paint(): Promise<string> {
+    const page = new StubClient().reply({
+      allowPrivateNetwork: false,
+      allowedDomains: ["api.example.org"],
+      egressProxyPolicy: "inherit",
+      mode: "domain-allowlist",
+    });
+    let renderer!: ReactTestRenderer;
+    try {
+      await act(async () => {
+        renderer = create(
+          <NetworkSettings client={page.asClient()} onConfirm={noConfirm} toast={() => undefined} />,
+        );
+      });
+      return JSON.stringify(renderer.toJSON());
+    } finally {
+      if (renderer) await act(async () => renderer.unmount());
+    }
+  }
+
+  it("states the starting policy, the per-execution widening and what a denial does", async () => {
+    const previous = getLanguage();
+    try {
+      setLanguage("zh-CN");
+      const chinese = await paint();
+      assert.ok(chinese.includes("起始策略"), `the starting-policy wording is missing: ${chinese.slice(0, 400)}`);
+      assert.ok(chinese.includes("临时加入使用该授权的那一次执行的允许域名"), "the per-execution widening is not stated");
+      assert.ok(chinese.includes("拒绝不会改动这里的设置"), "a denial still reads as editing the setting");
+      assert.ok(chinese.includes("主机直执行不受沙箱网络策略约束"), "host execution is not scoped out of the policy");
+      assert.ok(chinese.includes("「完全访问」批准方式下，这类请求不会弹卡片"), "完全访问 auto-approval is not disclosed");
+      assert.ok(chinese.includes("仅含这些主机的允许域名"), "无网络 is still described as absolute");
+      assert.ok(!chinese.includes("只放行列出的域名"), "the old absolute-boundary sentence survived");
+
+      setLanguage("en");
+      const english = await paint();
+      assert.ok(english.includes("starting policy for each execution"), "the starting-policy wording is missing in English");
+      assert.ok(english.includes("adds those exact hosts to the single execution that uses that authorization"));
+      assert.ok(english.includes("Denying leaves this setting unchanged"));
+      assert.ok(english.includes("host execution is not subject to the sandbox network policy"));
+      assert.ok(english.includes("Under Full access approval mode these requests are approved without a card"));
+      assert.ok(english.includes("temporary allowlist of exactly those hosts"));
+    } finally { setLanguage(previous); }
+  });
+});
+
+/**
+ * The stored mode decides what the run uses, so it has to decide the badge and
+ * the capabilities section too. Reading the lists' lengths instead showed a
+ * role saved as specific-with-nothing as all-capabilities (the opposite of its
+ * run) and a role saved as all-with-ids as if it listed only those ids.
+ */
+describe("the specialists page reads the stored capability mode", () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+  const role = (patch: Partial<Specialist>): Specialist => ({
+    capabilityAccess: "specific",
+    connectorIds: [],
+    createdAt: "2026-01-01T00:00:00.000Z",
+    description: "只读自己的来源",
+    enabledSkillIds: [],
+    id: "specialist-1",
+    instructions: "先读再答。",
+    name: "来源审查员",
+    runtime: { kind: "native" },
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    ...patch,
+  });
+
+  async function paint(
+    listed: Specialist,
+    options: { connectors?: ConnectorManifest[]; skills?: SkillDescriptor[] } = {},
+  ): Promise<{ renderer: ReactTestRenderer; restore: () => void }> {
+    // The detail page registers an Escape listener, which this harness has to
+    // stand in for; the stub is restored once the renderer is unmounted.
+    const previous = (globalThis as { document?: unknown }).document;
+    (globalThis as { document?: unknown }).document = { addEventListener() {}, removeEventListener() {} };
+    const stub = new StubClient().reply([listed]).reply(options.connectors ?? []).reply(options.skills ?? []);
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<SpecialistsSettings client={stub.asClient()} onConfirm={noConfirm} />);
+    });
+    return { renderer, restore: () => { (globalThis as { document?: unknown }).document = previous; } };
+  }
+
+  async function openDetail(renderer: ReactTestRenderer, name: string): Promise<void> {
+    await act(async () => {
+      const open = renderer.root.findAllByType("button").find(
+        node => node.props["aria-label"] === TEXT.settings.system.specialists.view(name),
+      );
+      assert.ok(open, "the card has no open control");
+      open.props.onClick();
+    });
+  }
+
+  it("shows a specific role with nothing listed as using none", async () => {
+    const { renderer, restore } = await paint(role({ capabilityAccess: "specific" }));
+    try {
+      const copy = TEXT.settings.system.specialists;
+      const list = JSON.stringify(renderer.toJSON());
+      assert.ok(list.includes(copy.noCapabilities), "an empty specific role is not marked as using none");
+      assert.ok(!list.includes(copy.allCapabilities), "an empty specific role still claims all capabilities");
+      await openDetail(renderer, "来源审查员");
+      const detail = JSON.stringify(renderer.toJSON());
+      assert.ok(detail.includes(copy.emptySpecific), "the detail does not say the role uses none");
+      assert.ok(!detail.includes(copy.fullAccessHint), "the detail still claims the session's full capabilities");
+    } finally {
+      await act(async () => renderer.unmount());
+      restore();
+    }
+  });
+
+  it("shows an all role with its own list as inheriting them and adding these", async () => {
+    const { renderer, restore } = await paint(
+      role({ capabilityAccess: "all", connectorIds: ["mcp-a"], enabledSkillIds: ["skill-a"] }),
+      {
+        connectors: [{ displayName: "检索 MCP", id: "mcp-a" } as ConnectorManifest],
+        skills: [{ description: "检索文献", id: "skill-a", name: "文献检索" } as SkillDescriptor],
+      },
+    );
+    try {
+      const copy = TEXT.settings.system.specialists;
+      const list = JSON.stringify(renderer.toJSON());
+      assert.ok(list.includes(copy.allCapabilities), "an all role is not marked as using all capabilities");
+      await openDetail(renderer, "来源审查员");
+      const detail = JSON.stringify(renderer.toJSON());
+      assert.ok(detail.includes(copy.fullAccessHint), "the detail drops the inherited capability statement");
+      assert.ok(detail.includes(copy.allAddsOwn), "the detail does not say its lists are additions");
+      assert.ok(detail.includes("文献检索"), "the detail does not render the role's own skills");
+      assert.ok(detail.includes("检索 MCP"), "the detail does not render the role's own connectors");
+    } finally {
+      await act(async () => renderer.unmount());
+      restore();
+    }
+  });
+});
+
+/**
+ * #1299 F3: the settings list row is one line with an ellipsis, so a failed
+ * probe's line is cut before its tail — the API's own diagnosis — can be read.
+ * The row cannot grow, so the whole line has to stay reachable another way.
+ */
+describe("the model row's failed probe", () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+  const profile = {
+    baseUrl: "http://127.0.0.1:9/v1",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    id: "model-1",
+    model: "deepseek-chat",
+    name: "自定义网关 · DeepSeek",
+    proxyPolicy: "direct",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    vision: false,
+  } as unknown as ModelProfile;
+  const actions = {
+    refreshCatalog: async () => {},
+    setDefaultModel: async () => {},
+  } as unknown as WorkspaceActions;
+  const state = {
+    defaultModelId: "model-1",
+    models: [profile],
+    presets: [],
+    providers: [],
+  } as unknown as WorkspaceState;
+
+  async function pressedTest(): Promise<ReactTestRenderer> {
+    const client = new StubClient().reply({
+      category: "network",
+      latencyMs: 0,
+      message: "Could not connect to model provider; support is unknown",
+      ok: false,
+    });
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(
+        <ModelSettings
+          actions={actions}
+          adding={false}
+          client={client.asClient()}
+          onAddingChange={() => {}}
+          signedIn
+          state={state}
+        />,
+      );
+    });
+    const control = renderer.root.findAll(
+      (node) => (node.props as { "aria-label"?: string })?.["aria-label"] === TEXT.settings.model.test,
+    );
+    assert.equal(control.length, 1, "the row carries no 测试连接 control");
+    await act(async () => {
+      (control[0]!.props as { onClick: () => void }).onClick();
+    });
+    return renderer;
+  }
+
+  it("[F3] keeps the line the row cuts off reachable through its title", async () => {
+    const renderer = await pressedTest();
+    try {
+      const found = renderer.root.findAll(
+        (node) => (node.props as { className?: string })?.className === "model-row-probe",
+      );
+      assert.equal(found.length, 1, "the row printed no probe line");
+      const props = found[0]!.props as { title?: string };
+      assert.equal(typeof props.title, "string",
+        "a failed probe carries no title, so the ellipsized row has no way to read its tail");
+      assert.ok(props.title!.includes(TEXT.wizard.testCategories.network!),
+        `the title dropped the category sentence: ${props.title}`);
+      assert.ok(props.title!.includes("Could not connect to model provider"),
+        `the title dropped the API sentence the row cuts off: ${props.title}`);
+    } finally {
+      await act(async () => renderer.unmount());
+    }
   });
 });

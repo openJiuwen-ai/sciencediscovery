@@ -15,12 +15,14 @@
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import fs, { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import type { TestContext } from "node:test";
 
+import { loadServerConfig, repositoryRoot } from "../bootstrap/config.js";
 import { serveStatic } from "./static.js";
 
 type PathMode = "native" | "win32";
@@ -114,6 +116,18 @@ for (const mode of ["native", "win32"] as const) {
     assert.equal(readCalls.mock.callCount(), 0);
   });
 
+  test(`${mode}: a malformed escape is the caller's mistake, not a URIError`, async (context) => {
+    const { staticDir, statCalls, readCalls } = await staticFixture(context, mode);
+    // The whole pathname is decoded here, so `%` used to throw `URIError` and
+    // answer 500; it is now a typed client error the request handler maps to 400.
+    await assert.rejects(
+      requestStatic(staticDir, "/%"),
+      (error: unknown) => (error as { code?: string }).code === "MALFORMED_PATH_PARAM",
+    );
+    assert.equal(statCalls.mock.callCount(), 0);
+    assert.equal(readCalls.mock.callCount(), 0);
+  });
+
   test(`${mode}: keeps SPA route and directory fallback behavior`, async (context) => {
     const { staticDir } = await staticFixture(context, mode);
     for (const pathname of ["/projects/example", "/missing.js", "/assets/"]) {
@@ -133,3 +147,24 @@ for (const mode of ["native", "win32"] as const) {
     assert.match(result.body, /ScienceDiscovery API is running/);
   });
 }
+
+test("an unset SCIENCE_AGENT_WEB_DIR serves the built desktop workbench at /", async (context) => {
+  // The API's default is the desktop bundle now. The alternative is not a 404:
+  // a missing index answers 200 with the placeholder page, so compare bytes to
+  // the built file rather than trusting the status.
+  const index = path.resolve(repositoryRoot, "apps/desktop/dist/index.html");
+  if (!existsSync(index)) {
+    context.skip("apps/desktop/dist is not built");
+    return;
+  }
+  await mkdir(".tmp", { recursive: true });
+  const dataDir = await mkdtemp(path.resolve(".tmp/default-static-"));
+  context.after(() => rm(dataDir, { recursive: true, force: true }));
+  const config = loadServerConfig({ SCIENCE_AGENT_DATA_DIR: dataDir });
+  assert.equal(config.staticDir, path.resolve(repositoryRoot, "apps/desktop/dist"));
+  assert.deepEqual(await requestStatic(config.staticDir, "/"), {
+    status: 200,
+    contentType: "text/html; charset=utf-8",
+    body: await readFile(index, "utf8"),
+  });
+});

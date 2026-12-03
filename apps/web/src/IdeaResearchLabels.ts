@@ -11,6 +11,7 @@ type Translate = (key: MessageKey, variables?: Record<string, string | number>) 
  *  assessor and carries its own label, which is why the lookup falls through. */
 const ROLE_KEYS: Record<string, MessageKey> = {
   ideate: "ideaResearch.role.ideate",
+  select_directions: "ideaResearch.role.select_directions",
   design: "ideaResearch.role.design",
   aggregate: "ideaResearch.role.aggregate",
   propagate: "ideaResearch.role.propagate",
@@ -25,6 +26,21 @@ const STATUS_KEYS: Record<string, MessageKey> = {
   completed: "ideaResearch.status.completed",
   ended: "ideaResearch.status.ended",
   budget_exhausted: "ideaResearch.status.budget_exhausted",
+};
+
+/** The engine reports these reasons verbatim in English. The catalogue names
+ *  each one so a translated reader sees their own language; the desktop text
+ *  dictionary carries the same table. */
+const REASON_KEYS: Record<string, MessageKey> = {
+  "Remaining token budget cannot fund the next stage": "ideaResearch.reason.budget",
+  "Candidate or node limit reached": "ideaResearch.reason.candidateLimit",
+  "No active expandable direction remains": "ideaResearch.reason.noExpandableDirection",
+  "No new legal candidate fits the remaining tree limits": "ideaResearch.reason.noLegalCandidate",
+  "Exploration round limit reached": "ideaResearch.reason.roundLimit",
+  "Paused by user": "ideaResearch.reason.pausedByUser",
+  "Ended by user": "ideaResearch.reason.endedByUser",
+  "Stopped by user": "ideaResearch.reason.stoppedByUser",
+  "Service restarted; continue manually": "ideaResearch.reason.serviceRestarted",
 };
 
 const ACTIVITY_STATUS_KEYS: Record<string, MessageKey> = {
@@ -52,6 +68,13 @@ const IDEA_TREE_SEARCH_STATUS_KEYS: Record<string, MessageKey> = {
 export function ideaResearchStatusLabel(t: Translate, status: string): string {
   const key = STATUS_KEYS[status];
   return key ? t(key) : status;
+}
+
+/** A reason this build does not know renders as the engine wrote it, which is
+ *  also what the English catalogue resolves every known reason to. */
+export function ideaResearchReasonLabel(t: Translate, reason: string): string {
+  const key = REASON_KEYS[reason];
+  return key ? t(key) : reason;
 }
 
 export function ideaResearchActivityStatusLabel(t: Translate, status: string): string {

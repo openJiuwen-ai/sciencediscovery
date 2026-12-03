@@ -26,11 +26,13 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { IdeaResearchView, IdeaTreeNode } from "@sciencediscovery/schema";
+import { IDEA_RESEARCH_STOP_POLL_MS } from "@sciencediscovery/schema";
 import type { ApiClient } from "../../api/client.js";
 import { ApiRequestError } from "../../api/client.js";
 import { controlIdeaResearch, getIdeaResearch, subscribeIdeaResearchEvents } from "../../api/idea-tree.js";
 import { TEXT } from "../../text.js";
 import { IdeaNodeDetail, IdeaTreeView } from "./IdeaTree.js";
+import { ideaResearchPhaseLabel } from "./IdeaResearchLabels.js";
 
 const t = TEXT.ideaTree;
 
@@ -208,12 +210,17 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
         {onClose ? <button className="icon-button" aria-label={TEXT.settings.close} onClick={onClose} type="button">×</button> : null}
       </header>
       <div className="idea-panel-progress">
-        <span>{t.status[research.status] ?? research.status}</span>
-        <span>{(t.phase as Record<string, string | undefined>)[research.phase] ?? research.phase}</span>
+        <span>{research.pendingStop === "end" ? t.ending : (t.status[research.status] ?? research.status)}</span>
+        <span>{ideaResearchPhaseLabel(research, research.phase)}</span>
         <span>{t.round(research.round)}</span>
         {research.batch.length ? <span>{t.batch(research.batchCompleted, research.batch.length)}</span> : null}
         <span>{research.usageKnown ? t.tokens(research.tokens) : t.tokensUnknown}</span>
       </div>
+      {research.pendingStop ? (
+        <p className="idea-panel-pending" role="status">
+          {t.pending[research.pendingStop](research.stopPollMs ?? IDEA_RESEARCH_STOP_POLL_MS, research.round, research.settings.maxRounds)}
+        </p>
+      ) : null}
       {budgetExhausted
         ? <p className="idea-panel-reason">{t.budgetExhausted(research.usageKnown ? research.tokens : null, research.settings.maxTokens ?? null)}</p>
         : research.reason ? <p className="idea-panel-reason">{t.reason(research.reason)}</p> : null}

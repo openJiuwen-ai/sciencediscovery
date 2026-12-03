@@ -1,7 +1,7 @@
 // Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
 // Licensed under the Apache License, Version 2.0 (the "License");
 import { expect, test } from "@playwright/test";
-import { CREATED_AT, TOKEN, TOKEN_STORAGE_KEY, installMockApi, makeSession } from "./fixtures.js";
+import { CREATED_AT, TOKEN, TOKEN_STORAGE_KEY, installMockApi, makeSession, revealAndClick } from "./fixtures.js";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { createJourneyReporter } from "../../../test/helpers/journey-report.ts";
@@ -88,13 +88,54 @@ for (const snapshot of [
   });
 }
 
+test("a read-only copy that declared many lost versions keeps the strip bounded and Continue in view", async ({ page }, info) => {
+  // 271 declared version objects is the package shape #1532 was reported for: the
+  // list of what is missing must scroll on its own instead of growing the strip
+  // until the conversation collapses and the Continue button leaves the window.
+  const declared = Array.from({ length: 271 }, (_, index) =>
+    `version:agent-state:sha256:${String(index).padStart(64, "0")}:unavailable source object`);
+  await installMockApi(page, { sessions: [Object.assign(makeSession({ messages }), { researchSnapshot: {
+    role: "imported_snapshot", state: "ready", continuationAvailable: true,
+    continuationDowngraded: true, missingImmutableEvidence: declared } })] });
+  await page.goto("/");
+  const strip = page.locator(".research-package-resume");
+  const list = page.locator(".research-package-degraded-list");
+  await expect(list).toBeVisible();
+  await expect(list.getByRole("listitem")).toHaveCount(271);
+  const stripBox = await strip.boundingBox();
+  expect(stripBox).not.toBeNull();
+  expect(stripBox!.height).toBeLessThanOrEqual(420);
+  const metrics = await list.evaluate(node => ({ clientHeight: node.clientHeight, scrollHeight: node.scrollHeight }));
+  expect(metrics.clientHeight).toBeLessThanOrEqual(330);
+  expect(metrics.scrollHeight).toBeGreaterThan(metrics.clientHeight);
+  const button = page.getByRole("button", { name: "继续聊天", exact: true });
+  const buttonBox = await button.boundingBox();
+  const viewport = page.viewportSize();
+  expect(buttonBox).not.toBeNull();
+  expect(viewport).not.toBeNull();
+  expect(buttonBox!.y).toBeGreaterThanOrEqual(0);
+  expect(buttonBox!.y + buttonBox!.height).toBeLessThanOrEqual(viewport!.height);
+  // The horizontal axis: the Electron window's own minimum width. A digest is one
+  // 83-character word, and without a break it pushes Continue outside the window
+  // (the review's F1). The list must scroll, and the button must stay inside.
+  await page.setViewportSize({ width: 960, height: 800 });
+  const narrowViewport = page.viewportSize()!;
+  const narrowStrip = await strip.evaluate((node) => ({ scrollWidth: node.scrollWidth, clientWidth: node.clientWidth }));
+  expect(narrowStrip.scrollWidth).toBeLessThanOrEqual(narrowStrip.clientWidth);
+  const narrowButton = await button.boundingBox();
+  expect(narrowButton).not.toBeNull();
+  expect(narrowButton!.x + narrowButton!.width).toBeLessThanOrEqual(narrowViewport.width);
+  expect(narrowButton!.y + narrowButton!.height).toBeLessThanOrEqual(narrowViewport.height);
+  await info.attach("journey-report", { body: "A 271-item degraded list scrolls inside the strip; Continue stays inside the viewport.", contentType: "text/plain" });
+});
+
 test("a missing project reports a recoverable export error and stacked Escape only closes the top dialog", async ({ page }, info) => {
   await installMockApi(page, { sessions: [makeSession({ messages })] });
   await page.route("**/research-package/preview?*", route => route.fulfill({ status: 404, json: { error: "Project not found" } }));
   await test.step("1. Export after the project disappeared", async () => {
     await page.goto("/");
     await expect(page.locator(".task-head-title")).toHaveText("晶体结构分析");
-    await page.getByRole("button", { name: "会话菜单", exact: true }).click();
+    await revealAndClick(page, page.getByRole("button", { name: "会话菜单", exact: true }));
     await page.getByRole("menuitem", { name: "导出会话" }).click();
     await expect(page.getByRole("dialog").getByRole("alert")).toContainText("会话或所属项目已不存在");
     await expect(page.getByRole("button", { name: "开始导出" })).toBeDisabled();
@@ -136,7 +177,7 @@ for (const locale of ["zh-CN", "en"]) {
       await capture("10-imported-read-only");
     });
     await test.step("2. Inspect export preparation and failure without losing the conversation", async () => {
-      await page.getByRole("button", { name: en ? "Session menu" : "会话菜单", exact: true }).click();
+      await revealAndClick(page, page.getByRole("button", { name: en ? "Session menu" : "会话菜单", exact: true }));
       await page.getByRole("menuitem", { name: en ? "Export conversation" : "导出会话" }).click();
       await page.getByRole("button", { name: en ? "Start export" : "开始导出" }).click();
       await expect(page.locator(".research-export-progress")).toContainText(en ? "export in progress" : "个导出进行中");
@@ -189,7 +230,7 @@ for (const { locale, phase, expected } of [
       await journey.step("1. Start exporting a conversation", "The export dialog opens and the export starts.", async () => {
         await page.goto("/");
         await expect(page.locator(".conversation")).toContainText("下文结论");
-        await page.getByRole("button", { name: en ? "Session menu" : "会话菜单", exact: true }).click();
+        await revealAndClick(page, page.getByRole("button", { name: en ? "Session menu" : "会话菜单", exact: true }));
         await page.getByRole("menuitem", { name: en ? "Export conversation" : "导出会话" }).click();
         await page.getByRole("button", { name: en ? "Start export" : "开始导出" }).click();
       });
@@ -227,7 +268,7 @@ test("session menu exports research with two scope cards", async ({ page }, info
     await page.goto("/");
     await expect(page.locator(".task-head-title")).toHaveText("晶体结构分析");
     await expect(page.locator(".research-package-bar")).toHaveCount(0);
-    await page.getByRole("button", { name: "会话菜单", exact: true }).click();
+    await revealAndClick(page, page.getByRole("button", { name: "会话菜单", exact: true }));
     // 归档 sits between 重命名 and 导出会话: it is a Session action like the other
     // three, so it belongs on this menu rather than in a toolbar of its own.
     await expect(page.getByRole("menuitem")).toHaveText(["✎重命名", "归档", "导出会话", "🗑删除"]);

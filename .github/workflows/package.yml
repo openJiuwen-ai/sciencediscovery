@@ -20,7 +20,7 @@ on:
       package-platform:
         description: Package targets
         type: choice
-        options: [linux-windows, macos, all]
+        options: [linux-windows, macos, macos-signed, all]
         default: linux-windows
 
 permissions:
@@ -30,6 +30,13 @@ jobs:
   gate:
     name: Gate
     uses: ./.github/workflows/ci.yml
+    # Same contract as release.yml/nightly.yml: ci.yml reads the signing
+    # secrets (SD_MAC_IDENTITY/P12/P12_PASS/P8/KEY_ID/ISSUER_ID) for the
+    # macos-signed profile, and a reusable workflow only sees the secrets
+    # its caller passes. Package dispatches from arbitrary branches hand
+    # the run the repo secrets — the exposure the release path already
+    # accepts, so the signed profile follows the same rule.
+    secrets: inherit
     with:
       profile: package
       package-platform: ${{ inputs['package-platform'] }}

@@ -25,7 +25,7 @@
  */
 
 import type { EvolveCandidateView } from "../../evolve/model.js";
-import { formatScore } from "../../evolve/model.js";
+import { formatScore, verdictOf } from "../../evolve/model.js";
 import { TEXT } from "../../text.js";
 import { CrownGlyph } from "./glyphs.js";
 
@@ -46,11 +46,17 @@ export function EvolveNodeList({ bestIndex, candidates, onSelect, selectedIndex 
         {rows.map((candidate, at) => {
           const best = candidate.nodeIndex === bestIndex && candidate.valid;
           const score = candidate.gateScore ?? candidate.score;
-          const tone = !candidate.valid
-            ? "failed"
-            : best
-              ? "best"
-              : candidate.gateScore === undefined ? "quiet" : "significant";
+          // Same distinction as the tree: 未评估 is not 失败. The row keeps the
+          // failure tone for a program that ran and failed, and uses a neutral
+          // one plus the localized status for a candidate nobody measured.
+          const cancelled = verdictOf(candidate) === "cancelled";
+          const tone = cancelled
+            ? "cancelled"
+            : !candidate.valid
+              ? "failed"
+              : best
+                ? "best"
+                : candidate.gateScore === undefined ? "quiet" : "significant";
           return <li key={candidate.nodeIndex}>
             <button
               aria-pressed={candidate.nodeIndex === selectedIndex}
@@ -71,7 +77,9 @@ export function EvolveNodeList({ bestIndex, candidates, onSelect, selectedIndex 
                 <span className="evolve-node-gen">{TEXT.evolve.detail.generation(candidate.depth)}</span>
               </span>
               <span className="evolve-node-score">
-                {candidate.valid ? formatScore(score) : "-"}
+                {cancelled
+                  ? TEXT.evolve.inspector.notEvaluatedShort
+                  : candidate.valid ? formatScore(score) : "-"}
               </span>
             </button>
           </li>;

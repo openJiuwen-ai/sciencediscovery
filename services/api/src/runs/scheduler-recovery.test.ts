@@ -117,6 +117,29 @@ test("a rejected run event is contained, broadcast without storage, and persiste
   assert.ok((await store.listSessionRunEvents(session.id, run.id)).some(({ event }) => event.type === "run.status" && event.status === "interrupted"));
 });
 
+test("recovery interruption of a blocked run drops its blocked reason", async (context) => {
+  const { store, session, run, start } = await fixture(context);
+  const append = store.appendSessionRunEvent.bind(store);
+  let first = true;
+  context.mock.method(store, "appendSessionRunEvent", async (...args: Parameters<typeof append>) => {
+    if (first) {
+      first = false;
+      // A blocked run whose status write lost an event: recovery reads the
+      // persisted `blocked` status and has to terminate it without leaving the
+      // old wait name on a record that is no longer waiting.
+      await store.updateSessionRunStatus(session.id, run.id, "blocked", {
+        blockedReason: { kind: "permission", requestId: "permission-recovery" },
+      });
+      throw refusal();
+    }
+    return append(...args);
+  });
+  await start();
+  const persisted = await store.getSessionRun(session.id, run.id);
+  assert.equal(persisted?.status, "interrupted");
+  assert.equal(persisted?.blockedReason, undefined);
+});
+
 test("persistent transition and recovery failures back off, retain ownership, and recover after a long outage", async (context) => {
   const { store, session, run, start, enableTimers } = await fixture(context);
   const timers = enableTimers();

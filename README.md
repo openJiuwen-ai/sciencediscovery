@@ -1,21 +1,22 @@
 <div align="center">
 
-<img src="docs/images/logo.png" width="120" alt="ScienceDiscovery app icon">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/logo-horizontal-dark.png">
+  <img src="docs/images/readme/logo-horizontal-light.png" width="420" alt="ScienceDiscovery">
+</picture>
 
-# ScienceDiscovery
-
-**The all-in-one AI research workspace built for science.** · [Visit the official website →](https://sciencediscovery.github.io/index.html)
+**The all-in-one AI research workspace built for science.** · [Visit the official website →](https://sciencediscovery-ai.com/) · [ScienceDiscovery Hub →](https://agentichub.sciencediscovery-ai.com/)
 
 Read the literature, form hypotheses, write and run code, conduct experiments, and tune parameters — all in one place. Every step leaves a record, and every result is traceable.
 
 [![Release](https://img.shields.io/github/v/release/openJiuwen-ai/sciencediscovery?label=Release&style=flat-square)](https://github.com/openJiuwen-ai/sciencediscovery/releases)
 [![License](https://img.shields.io/badge/License-Apache%202.0-1f6feb?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux-6e7781?style=flat-square)](#requirements)
-[![Docs](https://img.shields.io/badge/Docs-EN%20%7C%20ZH-6e7781?style=flat-square)](https://sciencediscovery.github.io/docs/)
+[![Docs](https://img.shields.io/badge/Docs-EN%20%7C%20ZH-6e7781?style=flat-square)](https://sciencediscovery-ai.com/docs/)
 
 English · [简体中文](README_zh.md)
 
-[Download](#quick-start) · [Product tour](#product-tour) · [Documentation](https://sciencediscovery.github.io/docs/) · [Contributing](CONTRIBUTING.md) · [Get slides](https://github.com/ScienceDiscovery/sciencediscovery.github.io/blob/main/site/src/media/ScienceDiscovery-Slides.pdf)
+[Download](#quick-start) · [Product tour](#product-tour) · [Documentation](https://sciencediscovery-ai.com/docs/) · [Contributing](CONTRIBUTING.md) · [Get slides](https://github.com/ScienceDiscovery/sciencediscovery.github.io/blob/main/site/src/media/ScienceDiscovery-Slides.pdf)
 
 <a href="https://github.com/ScienceDiscovery/sciencediscovery.github.io/blob/main/site/src/media/demo.gif"><img src="https://raw.githubusercontent.com/ScienceDiscovery/sciencediscovery.github.io/main/site/src/media/demo.gif" width="720" alt="ScienceDiscovery product demo: scientific MCP, protein 3D viewer, artifact evolution and provenance"></a>
 
@@ -73,11 +74,11 @@ The chart and scores come from the [published report](https://mp.weixin.qq.com/s
 
 ## Quick Start
 
-ScienceDiscovery is available for Windows and Linux. Download the Windows installer `ScienceDiscovery-<version>-win-x64-setup.exe`, or the Linux executable `ScienceDiscovery-<version>-linux-x86_64` (x86_64) / `ScienceDiscovery-<version>-linux-aarch64` (arm64), from the [Releases page](https://github.com/openJiuwen-ai/sciencediscovery/releases). See the [official installation guide](https://sciencediscovery.github.io/docs/getting-started/deployment.html) for detailed installation and startup steps.
+ScienceDiscovery is available for Windows and Linux. Download the Windows installer `ScienceDiscovery-<version>-win-x64-setup.exe`, or the Linux executable `ScienceDiscovery-<version>-linux-x86_64` (x86_64) / `ScienceDiscovery-<version>-linux-aarch64` (arm64), from the [Releases page](https://github.com/openJiuwen-ai/sciencediscovery/releases). See the [official installation guide](https://sciencediscovery-ai.com/docs/getting-started/deployment.html) for detailed installation and startup steps.
 
 ### Connect a model
 
-ScienceDiscovery does not bundle a model; you connect your own model API. On Linux, open **System configuration** at the bottom of the left sidebar, choose **Model registry**, select a preset provider or add one manually, enter its details and API key, then choose **Save & connect**. The first model also becomes the default task model; change it later under **Global default task model**. Protocol support and connection-check costs are documented in [Model API compatibility](docs/en/model-api-compatibility.md).
+ScienceDiscovery does not bundle a model; you connect your own model API. On Linux, open **System settings → Model registry**, select a preset provider or add one manually, and enter its details and API key. Wait for the model listing, then tick the models to register — or type an exact model ID when the listing does not include it — and click **Add provider**. The first registered model also becomes the default task model; change it later under **Global defaults → Task model**. Protocol support and connection-check costs are documented in [Model API compatibility](docs/en/model-api-compatibility.md).
 
 ### Run your first task
 

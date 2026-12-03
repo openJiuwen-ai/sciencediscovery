@@ -5,7 +5,7 @@ import type { MemoryGraphSnapshot } from "@sciencediscovery/memory";
 import type { EnvironmentRevision, WorkspaceFileProvenance } from "@sciencediscovery/schema";
 import type { TrajectoryEntry } from "@sciencediscovery/trajectory";
 import { casHashes, versionRefs } from "./research-package-history.js";
-import type { ExportArtifact, ExportSessionRecord } from "./research-snapshots.js";
+import { IDEA_RESEARCH_ACTIVE_OMISSION, type ExportArtifact, type ExportSessionRecord } from "./research-snapshots.js";
 import { SessionStoreHttpError } from "./store.js";
 
 /** Select evidence by recorded ownership AND time. Current bytes are never an old revision. */
@@ -239,6 +239,28 @@ export async function buildConversationBranch(
       return typeof objectPath === "string" && objectPath ? [objectPath] : [];
     });
     records.evolve = { ...evolve, candidates, runs: keptRuns };
+  }
+  // Idea Tree research is a whole-Session record, not a per-message one, and the
+  // export that fed this branch carries the research as it exists now — including
+  // nodes created after the selected reply. A branch must not leak later research,
+  // and filtering a tree by time would invent a partial tree, so drop the items
+  // and say so. Keep the source Session's present-but-empty entry: it is the
+  // exporter's statement that it read the engine, which stops an Idea Tree run
+  // marker from becoming a false import omission on a branch with no research.
+  if (records.ideaResearch !== undefined) {
+    const section = records.ideaResearch as { sessions?: unknown };
+    const entries = Array.isArray(section.sessions) ? section.sessions : [];
+    const sourceEntry = entries.find((item) => typeof item === "object" && item !== null
+      && (item as { sessionId?: unknown }).sessionId === sourceId) as { items?: unknown } | undefined;
+    // An active research is exported as a present-but-empty entry plus the
+    // "pause it and export again" omission. The branch must still say that it
+    // does not copy research: the empty entry only proves the exporter read the
+    // engine, not that the source had none.
+    const hadResearch = (Array.isArray(sourceEntry?.items) && sourceEntry.items.length > 0)
+      || (input.omissions ?? []).includes(IDEA_RESEARCH_ACTIVE_OMISSION);
+    if (sourceEntry) records.ideaResearch = { ...section, sessions: [{ sessionId: sourceId, items: [] }] };
+    else delete records.ideaResearch;
+    if (hadResearch) omit("会话分支不复制 Idea Tree research（树节点、候选方案、独立评估与分数）；请在原会话查看。");
   }
   source.session.updatedAt = new Date(cutoff).toISOString();
   source.session.conversationBranch = undefined;

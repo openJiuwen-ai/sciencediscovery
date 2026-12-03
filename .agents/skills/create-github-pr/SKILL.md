@@ -58,6 +58,10 @@ assign you.
    publish a release.
 7. **The title and the body are English.** See [github](../github/SKILL.md).
    Write Chinese only when the person who asked explicitly wants Chinese.
+8. **A user-visible change carries before/after screenshots in the body, in
+   both locales.** A diff cannot show a label, a layout or a colour, so the
+   frames are the evidence: same view, same viewport, hosted outside the
+   repository at a URL that does not change, redacted before they are published.
 
 ## Run the layers first
 
@@ -168,6 +172,14 @@ original meaning of its title — never flatten it to `Sync from GitCode`.
 scenario → expected outcome → actual outcome; commands; passed / failed /
 blocked / skipped counts and failure attribution.>
 
+## UI screenshots
+<Required when the change is visible to a user. Before and after frames of the
+same view, in zh-CN and en, hosted outside the repository and embedded here from
+a URL that does not change — a commit SHA when it comes from a git branch — each
+with a caption naming the surface, the viewport and device scale, the harness,
+what is mocked, and which copy on screen comes from this diff and not from a
+fixture. Do not commit the images.>
+
 ## Release
 Release category: <one release:* label>
 User impact: <what a user notices; or the internal scope if none>
@@ -177,6 +189,21 @@ Compatibility and migration: <none; or the incompatibility and the steps>
 The body's `Release category:` is this project's own convention for carrying
 the intent — it is not a GitHub instruction and it does not label anything. The
 label on the pull request is what the release note reads.
+
+For a user-visible change the `UI screenshots` section is not decorative: a
+renamed string, a moved control or a new empty state is invisible in the diff,
+and one locale can carry a rename the other one missed. Capture before and after
+from the same viewport and the same crop so the change is the only difference,
+host them outside the repository — a branch in your own fork is the usual place
+— and embed them from a URL that does not change: when that URL is a branch, pin
+it to a commit SHA, because a branch moves and the body silently starts showing
+something else, and a frame committed to the repository stays in its history
+after the pull request is reverted. Redact keys, tokens and absolute paths
+before publishing.
+[CONTRIBUTING.md](../../../CONTRIBUTING.md#ui-changes-need-screenshots) states
+the same rule for people who do not work through this skill, and is the wording
+of record: this copy exists because an agent reads this file and not the guide,
+so a change to one is a change to both.
 
 Only a change with no user-observable product path (a comment, a pure doc edit)
 may write **not applicable** in the E2E section, with a concrete reason.

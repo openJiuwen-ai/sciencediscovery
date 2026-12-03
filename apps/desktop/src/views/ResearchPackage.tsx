@@ -11,11 +11,19 @@ import { ExportHistoryList } from "./ExportHistoryList.js";
 import { getSession } from "../api/sessions.js";
 import { formatBytes } from "../app/format-bytes.js";
 import { TEXT } from "../text.js";
+import { untitled } from "../app/session-order.js";
 import { claimsEscape } from "./dialog-escape.js";
 import { copyPollStep } from "./research-package-copy-poll.js";
 import { exportPollStep } from "./research-package-poll.js";
 import { omissionRows } from "./research-package-omissions.js";
 import "../styles/research-package.css";
+
+/**
+ * The size the user actually downloads: a `.sdresearch` is the gzip-compressed
+ * archive, so 预计大小 follows `downloadBytes`. The uncompressed numbers stay
+ * next to it, and the cap keeps measuring them (#1347).
+ */
+const downloadBytesOf = (value?: PackagePreview) => value?.downloadBytes ?? value?.estimatedBytes;
 
 export interface PackageRequest {
   kind: "export" | "import" | "branch"; projectId?: string; sessionId?: string; messageId?: string;
@@ -24,11 +32,17 @@ export interface PackageRequest {
 /** Default "save as" name — the session title plus a local timestamp — so the
  *  native dialog opens with a sensible, editable filename. */
 export function suggestedExportName(detail: SessionDetail): string {
-  const title = (detail.title ?? "").trim().replace(/[\\/:*?"<>|]/g, "_").replace(/\s+/g, " ").slice(0, 120) || "科研会话";
+  const scrub = (value: string) => value.trim().replace(/[\\/:*?"<>|]/g, "_").replace(/\s+/g, " ").slice(0, 120);
+  const title = scrub(detail.title ?? "");
+  // An unused session carries the sentinel "Untitled session" (#1398 review F2),
+  // so the fallback has to cover it as well as a blank title. The label goes
+  // through the same scrub as a real title: a translation with a colon or a
+  // slash must not compose a filename the save dialog rejects.
+  const name = untitled(title) ? scrub(TEXT.researchPackage.untitledSession) : title;
   const d = new Date();
   const pad = (n: number) => String(n).padStart(2, "0");
   const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}`;
-  return `${title}_${stamp}.sdresearch`;
+  return `${name}_${stamp}.sdresearch`;
 }
 
 interface ExportRecord {
@@ -47,7 +61,8 @@ interface ExportRecord {
   savedToken?: string;
   /** What the dialog shows: localized when the sentence is one the client knows. */
   error?: string;
-  /** The server's own wording, shown only inside a details block (#1024). */
+  /** The failure's own wording — the server's, the transport's, or a rejected
+   *  value — shown only inside a details block (#1024, #1398). */
   rawError?: string;
   /** The package profile and session title travel with the write, so the shell
    *  can record a row that says which search the package belongs to. */
@@ -61,13 +76,30 @@ interface ExportRecord {
 
 const EXPORT_STATUS_REQUEST_TIMEOUT_MS = 15_000;
 const EXPORT_DOWNLOAD_RETRY_DELAYS_MS = [500, 1_500] as const;
+/** How many `EXPORT_PREVIEW_PENDING` answers one preview waits through before it
+ *  stops retrying. The selection's own preview and each profile card keep their
+ *  own budget, so a permanently pending server cannot keep the dialog requesting
+ *  forever (#1440 F2). */
+const PREVIEW_PENDING_LIMIT = 6;
+const PREVIEW_PENDING_RETRY_MS = 1_500;
+
+/** Identity of an export selection. A successful preview authorizes an export
+ *  only for the exact selection it was computed for (#1440 F1), and an over-cap
+ *  acknowledgment belongs to that selection too (#1440 F4). `undefined` is the
+ *  default selection (whatever the preview marks selected) and `[]` is Select
+ *  all switched off: they are different selections, so the default gets its own
+ *  sentinel instead of sharing the empty suffix with the empty file list. Array
+ *  paths are JSON-encoded so a path containing "," cannot collide either. */
+function previewSelectionKey(sessionId: string, level: string, graph: boolean, files?: string[]): string {
+  return `${sessionId}|${level}|${graph}|${files === undefined ? "default" : JSON.stringify(files)}`;
+}
 
 function isRetryableExportReadError(reason: unknown): boolean {
   if (reason instanceof ApiRequestError) return reason.status === 502 || reason.status === 503 || reason.status === 504;
   return reason instanceof TypeError && !isAbortError(reason);
 }
 
-async function openExportStreamWithRetry(client: ApiClient, project: string, task: ExportOperation): Promise<Response> {
+export async function openExportStreamWithRetry(client: ApiClient, project: string, task: ExportOperation): Promise<Response> {
   let lastError: unknown;
   for (let attempt = 0; attempt <= EXPORT_DOWNLOAD_RETRY_DELAYS_MS.length; attempt += 1) {
     try {
@@ -78,7 +110,40 @@ async function openExportStreamWithRetry(client: ApiClient, project: string, tas
       await new Promise<void>(resolve => setTimeout(resolve, EXPORT_DOWNLOAD_RETRY_DELAYS_MS[attempt]!));
     }
   }
-  throw lastError instanceof Error ? lastError : new Error("证据包下载失败，请重试。");
+  // Defensive only: the loop rethrows on its last attempt, so nothing reaches
+  // this line today, and the caller rethrows on the final attempt as well.
+  // Should that ever change, the failure must still be a localized sentence
+  // rather than a bare non-Error value.
+  throw new Error(TEXT.researchPackage.downloadFailed, { cause: lastError });
+}
+
+/**
+ * What a failed download tells the user (#1398 reviews F1/F4).
+ *
+ * `persistArchive` uses this only while the failure still belongs to the
+ * download, i.e. before the archive starts going to its destination; a save
+ * that fails afterwards is the shell's failure and gets the generic save
+ * sentence instead. The visible sentence comes from the text table — a
+ * transport failure's own wording, such as Chromium's "Failed to fetch", is
+ * English in a Chinese dialog — so that wording is demoted to `rawError`, which
+ * only the technical-details block shows. A timeout the client phrased itself,
+ * or a server error the client knows, keeps its more specific localized
+ * sentence. A rejection that carries no readable text contributes no
+ * `rawError` rather than "undefined" or "[object Object]".
+ */
+export function saveFailureDetail(reason: unknown, timeoutDetail?: string): { error: string; rawError?: string } {
+  const raw = reason instanceof Error ? reason.message : typeof reason === "string" ? reason : "";
+  // A refusal the stream itself can name keeps its advice above the fold: the
+  // export task is gone (404) or the archive expired (410), which the generic
+  // download sentence would bury in the details block (#1398 review).
+  const status = reason instanceof ApiRequestError ? reason.status : undefined;
+  const statusDetail = status === 404
+    ? TEXT.researchPackage.taskMissing
+    : status === 410
+      ? TEXT.researchPackage.taskExpired
+      : undefined;
+  const error = timeoutDetail ?? statusDetail ?? taskErrorMessage(raw) ?? TEXT.researchPackage.downloadFailed;
+  return { error, rawError: raw && raw !== error ? raw : undefined };
 }
 interface ExportFlash { id: number; tone: "success" | "error" | "neutral"; message: string; savedToken?: string; }
 
@@ -107,6 +172,11 @@ export function taskErrorMessage(error?: string): string | undefined {
   if (/^(Export task not found|Completed export not found)$/i.test(trimmed)) return t.taskMissing;
   if (/导出文件已过期|export (file )?(has )?expired/i.test(error)) return t.taskExpired;
   if (/服务重启时导出尚未完成/i.test(error)) return t.taskRestarted;
+  // The export task fails with one of these when the session moved on after the
+  // preview or while the archive was being written. Both mean "recalculate and
+  // export again", so they share one localized sentence instead of collapsing
+  // into 操作失败 with the server's wording behind 技术细节 (#1440 F3).
+  if (/会话内容已更新|导出期间会话内容发生变化/.test(error)) return t.taskRevisionChanged;
   // The poll settles its own terminal answers with sentences from these same
   // dictionaries (a deleted task, the retry limit). Those are already the copy
   // the user must read, so they pass through instead of collapsing into 操作失败
@@ -133,7 +203,12 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
   // The export dialog offers both optional payloads the API understands. The
   const [graph, setGraph] = useState(false);
   const [preview, setPreview] = useState<PackagePreview>();
-  // Keyed by revision + size: a new selection has to be confirmed again.
+  /** The selection the visible preview was successfully computed for. The
+   *  estimate may stay on screen while a new one is calculated (#1057), but
+   *  only a preview whose selection still matches may authorize the export. */
+  const [previewSelection, setPreviewSelection] = useState<string>();
+  // Keyed by revision + size + selection: a new selection has to be confirmed
+  // again, even when the reported size happens to be unchanged.
   const [acknowledgedLimitKey, setAcknowledgedLimitKey] = useState<string>();
   const [profiles, setProfiles] = useState<Record<string, PackagePreview>>({});
   const [files, setFiles] = useState<string[]>();
@@ -155,6 +230,19 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
   const [file, setFile] = useState<File>(), [inspection, setInspection] = useState<PackageInspection>();
   const [inspectedProject, setInspectedProject] = useState<string>();
   const [error, setError] = useState(""), [busy, setBusy] = useState(false);
+  /** Whether a dialog is on screen, for a callback that settles after it left. */
+  const dialogRef = useRef(dialog);
+  dialogRef.current = dialog;
+  /**
+   * Closing is the user abandoning what the dialog was doing. Whatever it was
+   * still holding — an inspection that failed, a preview that never came back —
+   * belongs to that dialog: left in `error`, it is drawn on the page once the
+   * dialog is gone, which reads as the cancel itself having failed.
+   */
+  function close() { setError(""); setDialog(undefined); }
+  // The preview service's own sentence: shown under 技术细节/Technical details, never as
+  // the visible lead, which stays localized (#1347 review).
+  const [estimateError, setEstimateError] = useState("");
   const [copy, setCopy] = useState<CopyOperation>();
   const [exports, setExports] = useState<ExportRecord[]>([]);
   const [progressExpanded, setProgressExpanded] = useState(false);
@@ -228,11 +316,17 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
   // choice). Used for both auto-save and retry.
   const persistArchive = useCallback(async (record: ExportRecord) => {
     patchExport(record.id, { phase: "saving" });
+    /** True once the archive starts going to its destination. Before that a
+     *  failure is a download failure; after it, it is a save failure, and the
+     *  shell's own wording can name the destination path the renderer must not
+     *  show (#1398 review F4). */
+    let writing = false;
     try {
       const response = await openExportStreamWithRetry(client, record.project, record.task);
       const bridge = exportShellBridge();
       let savedToken: string | undefined;
       if (bridge && record.destinationToken && canStreamExport(bridge) && response.body) {
+        writing = true;
         await writeExportStream(bridge, record.destinationToken, response.body, {
           level: record.level,
           projectId: record.project,
@@ -244,8 +338,12 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
         await refreshHistory();
       } else if (bridge && record.destinationToken) {
         // An older shell without the streaming channels; the archive arrives as
-        // one buffer, which is what this shell can accept.
-        await bridge.write(record.destinationToken, await (await readResearchPackageBlob(response)).arrayBuffer(), {
+        // one buffer, which is what this shell can accept. The buffer is read
+        // before the write starts, so a failed read still counts as a download
+        // failure.
+        const archive = await (await readResearchPackageBlob(response)).arrayBuffer();
+        writing = true;
+        await bridge.write(record.destinationToken, archive, {
           level: record.level,
           projectId: record.project,
           recordId: record.id,
@@ -269,9 +367,17 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
       } else if (reason instanceof ResearchPackageDownloadStartTimeoutError) {
         timeoutDetail = TEXT.researchPackage.exportDownloadStartTimeout;
       }
-      const error = timeoutDetail ?? (reason instanceof Error ? reason.message : String(reason));
-      patchExport(record.id, { phase: "save-failed", error });
-      pushFlash("error", timeoutDetail ?? TEXT.researchPackage.exportSaveFailed);
+      // A download failure gets the localized download sentence with the raw
+      // wording kept for the details block. Once the write has begun, the shell
+      // said what happened and may have named a path: only the generic save
+      // sentence is shown, and no raw wording is recorded (#1398 review F4).
+      // The row and the toast beside it read the same sentence, so one failure
+      // never gets two explanations (#1398 review, HongyeZhou).
+      const detail = writing
+        ? { error: timeoutDetail ?? TEXT.researchPackage.exportSaveFailed, rawError: undefined }
+        : saveFailureDetail(reason, timeoutDetail);
+      patchExport(record.id, { phase: "save-failed", ...detail });
+      pushFlash("error", detail.error);
     }
   }, [client, detail?.id, patchExport, pushFlash, refreshHistory, request?.sessionId]);
   // The polling tick keeps one timer and must not restart when a save
@@ -321,7 +427,7 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
     if (!request) return;
     let active = true;
     setImportProjectId(""); setInspectedProject(undefined);
-    setDialog(request.kind); setDetail(undefined); setPreview(undefined); setEstimating(false); previewScope.current = ""; setProfiles({}); setError(""); setFiles(undefined); setFile(undefined); setInspection(undefined); setLevel("necessary"); setGraph(false); setAcknowledgedLimitKey(undefined); setMessageId(request.messageId ?? "");
+    setDialog(request.kind); setDetail(undefined); setPreview(undefined); setPreviewSelection(undefined); setEstimating(false); previewScope.current = ""; setProfiles({}); setError(""); setFiles(undefined); setFile(undefined); setInspection(undefined); setLevel("necessary"); setGraph(false); setAcknowledgedLimitKey(undefined); setMessageId(request.messageId ?? "");
     // Every open starts a fresh bounded wait: a stalled preview from the previous
     // open must not greet the user as already exhausted (#1235 review 2, F11).
     pendingTries.current = 0; pendingScope.current = ""; setPreviewStalled(false);
@@ -336,7 +442,7 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
     panel?.querySelector<HTMLElement>("button:not(:disabled), input:not(:disabled), select")?.focus();
     const onKey = (event: KeyboardEvent) => {
       if ([...document.querySelectorAll('[role="dialog"]')].at(-1) !== panel) return;
-      if (claimsEscape(event)) { event.preventDefault(); if (!busyRef.current) setDialog(undefined); }
+      if (claimsEscape(event)) { event.preventDefault(); if (!busyRef.current) close(); }
       if (event.key !== "Tab" || !panel) return;
       const items = [...panel.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled), select:not(:disabled), summary")];
       const first = items[0], last = items.at(-1);
@@ -355,12 +461,26 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
   useEffect(() => {
     if (dialog !== "export" || !detail || !projectId) return;
     let active = true;
-    const timers: ReturnType<typeof setTimeout>[] = [];
-    for (const value of ["necessary", "complete"]) {
-      const load = () => { void packagePreview(client, projectId, detail.id, value, false, false).then(result => { if (active) setProfiles(current => ({ ...current, [value]: result })); }).catch(reason => { if (active && reason?.code === "EXPORT_PREVIEW_PENDING") timers.push(setTimeout(load, 1500)); }); }; load();
-    }
-    return () => { active = false; timers.forEach(clearTimeout); };
-  }, [client, dialog, detail?.id, projectId]);
+    // Each card waits through its own bounded number of pending answers and
+    // keeps exactly one timer, so a permanently pending preview stops asking
+    // instead of outliving the selected preview's budget (#1440 F2). The manual
+    // retry bumps previewNonce, which restarts both cards with a fresh budget.
+    const timers = new Map<string, ReturnType<typeof setTimeout>>();
+    const tries = new Map<string, number>([["necessary", 0], ["complete", 0]]);
+    const load = (value: string) => {
+      void packagePreview(client, projectId, detail.id, value, false, false).then(result => {
+        if (active) setProfiles(current => ({ ...current, [value]: result }));
+      }).catch(reason => {
+        if (!active || reason?.code !== "EXPORT_PREVIEW_PENDING") return;
+        const tried = (tries.get(value) ?? 0) + 1;
+        tries.set(value, tried);
+        if (tried >= PREVIEW_PENDING_LIMIT) return;
+        timers.set(value, setTimeout(() => load(value), PREVIEW_PENDING_RETRY_MS));
+      });
+    };
+    for (const value of ["necessary", "complete"]) load(value);
+    return () => { active = false; for (const timer of timers.values()) clearTimeout(timer); };
+  }, [client, dialog, detail?.id, projectId, previewNonce]);
   useEffect(() => {
     if (dialog !== "export" || !detail || !projectId) return;
     let active = true; let timer: ReturnType<typeof setTimeout>;
@@ -372,18 +492,21 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
     if (previewScope.current !== scope) {
       previewScope.current = scope;
       setPreview(undefined);
+      setPreviewSelection(undefined);
     }
-    const selection = `${detail.id}|${scope}|${files?.join(",") ?? ""}`;
+    const selection = previewSelectionKey(detail.id, level, graph, files);
     if (pendingScope.current !== selection) {
       pendingScope.current = selection;
       pendingTries.current = 0;
       setPreviewStalled(false);
     }
-    setEstimating(true); setError("");
+    setEstimating(true); setError(""); setEstimateError("");
     const load = () => { void packagePreview(client, projectId, detail.id, level, false, graph && level === "complete", files).then(value => {
       if (!active) return;
       pendingTries.current = 0; setPreviewStalled(false);
-      setPreview(value); setEstimating(false);
+      // Record what this successful answer describes. A later failure keeps the
+      // estimate on screen, but the stale selection no longer authorizes export.
+      setPreview(value); setPreviewSelection(selection); setEstimating(false); setEstimateError("");
     }).catch(reason => {
       if (!active) return;
       if (reason?.code === "EXPORT_PREVIEW_PENDING") {
@@ -391,9 +514,15 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
         // bounded wait, then stop and say so: a permanently disabled button with no
         // status line is what #1024 reports.
         pendingTries.current += 1;
-        if (pendingTries.current >= 6) { setPreviewStalled(true); setEstimating(false); }
-        else { setEstimating(true); timer = setTimeout(load, 1500); }
-      } else { setEstimating(false); setError(reason?.status === 404 ? t.sourceUnavailable : String(reason.message ?? reason)); }
+        if (pendingTries.current >= PREVIEW_PENDING_LIMIT) { setPreviewStalled(true); setEstimating(false); }
+        else { setEstimating(true); timer = setTimeout(load, PREVIEW_PENDING_RETRY_MS); }
+      } else if (reason?.status === 404) {
+        setEstimating(false); setError(t.sourceUnavailable);
+      } else {
+        // A failed estimate is not a raw service sentence on screen: the lead is
+        // localized and the service's own text moves under the technical details.
+        setEstimating(false); setError(t.estimateFailed); setEstimateError(String(reason?.message ?? reason));
+      }
     }); }; load();
     return () => { active = false; clearTimeout(timer); };
   }, [client, dialog, detail?.id, projectId, level, graph, files, previewNonce]);
@@ -416,10 +545,13 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
     }); };
     timer = setTimeout(poll, 1000); return () => { active = false; clearTimeout(timer); };
   }, [client, copy?.id, copy?.state]);
-  async function perform(action: () => Promise<void>) {
+  async function perform(action: () => Promise<void>, quietAfterClose = false) {
     busyRef.current = true; setBusy(true); setError("");
     try { await action(); }
     catch (reason) {
+      // A failure that lands after the dialog closed is one the user abandoned
+      // with the dialog; it has no place on the page.
+      if (quietAfterClose && !dialogRef.current) return;
       // Both refusals carry a code; their server sentences are English and must not
       // reach a localized dialog. This is the one path every refused action passes.
       const code = (reason as { code?: string } | undefined)?.code;
@@ -512,7 +644,12 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
   const limitBytes = preview?.maxBytes;
   const archiveBytes = preview?.archiveBytes ?? preview?.estimatedBytes;
   const overLimit = limitBytes !== undefined && archiveBytes !== undefined && archiveBytes > limitBytes;
-  const limitKey = overLimit ? `${preview?.revision ?? ""}:${archiveBytes}` : undefined;
+  const selectionKey = previewSelectionKey(detail?.id ?? "", level, graph, files);
+  const previewMatchesSelection = preview !== undefined && previewSelection === selectionKey;
+  // The acknowledgment belongs to the selection as well as to the size: an
+  // over-cap confirmation for one file set must not authorize a different one
+  // the user has never seen warned about (#1440 F4).
+  const limitKey = overLimit ? `${preview?.revision ?? ""}:${archiveBytes}:${selectionKey}` : undefined;
   const overLimitAcknowledged = limitKey !== undefined && acknowledgedLimitKey === limitKey;
   const blockedByLimit = overLimit && !overLimitAcknowledged;
   const formatLimit = (bytes: number) => formatBytes(bytes);
@@ -521,8 +658,14 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
   const importOmissions = inspection
     ? omissionRows(inspection.manifest.omissions, t.omissionText)
     : [];
+  // A copy whose package declared an immutable payload it did not carry may still
+  // be continued, so `canContinue` stays true — but the panel must not read as a
+  // clean import: it names what is missing instead (#1532).
+  const missingEvidence = activeDetail?.researchSnapshot?.continuationDowngraded === true
+    ? omissionRows(activeDetail.researchSnapshot.missingImmutableEvidence ?? [], t.omissionText)
+    : [];
   return <>
-    {readOnly ? <div className="research-package-resume"><div><strong>{t.readOnlyTitle}</strong><p className="research-package-notice">{canContinue ? t.readOnly : t.continueUnavailable}</p></div><button className="primary-button" disabled={!canContinue || busy || copy?.state === "copying"} onClick={() => void copyResearch()} type="button">{t.continue}</button></div> : null}
+    {readOnly ? <div className="research-package-resume"><div><strong>{t.readOnlyTitle}</strong><p className="research-package-notice">{canContinue ? t.readOnly : t.continueUnavailable}</p>{missingEvidence.length ? <div className="research-package-degraded" role="status"><p className="research-package-notice">{t.continuationDowngraded(missingEvidence.length)}</p><ul aria-label={t.continuationDowngraded(missingEvidence.length)} className="research-package-degraded-list" tabIndex={0}>{missingEvidence.map((row) => <li key={row.key} title={row.hint}>{row.label}</li>)}</ul></div> : null}</div><button className="primary-button" disabled={!canContinue || busy || copy?.state === "copying"} onClick={() => void copyResearch()} type="button">{t.continue}</button></div> : null}
     {branch ? <div className="research-package-source">{t.contextFrom} <button aria-label={t.source} onClick={() => onOpen(branch.sourceSessionId)} type="button">{sourceTitle ?? t.source}</button></div> : null}
     {copyStatusLine(copy, t) !== undefined ? <div className="research-package-status" role="status">{copyStatusLine(copy, t)}</div> : null}
     {activeExports.length > 0 || flashQueue.length ? <div className="research-toast-stack">
@@ -534,8 +677,8 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
       <button aria-label={t.close} className="research-toast-close" onClick={() => dismissFlash(flash.id)} type="button">×</button>
     </div>)}</div> : null}
     {!dialog && (error || exportNotice) ? <p role="alert" className="research-package-error">{error || exportNotice}</p> : null}
-    {dialog ? <div className="modal-backdrop" onClick={() => !busy && setDialog(undefined)}><section className={`modal-panel research-package-dialog${dialog === "import" ? " is-import" : ""}`} role="dialog" aria-modal="true" aria-labelledby="research-package-title" onClick={event => event.stopPropagation()}>
-      <header className="modal-header"><h2 id="research-package-title">{dialog === "export" ? t.export : dialog === "import" ? t.import : t.branch}</h2><div className="research-dialog-tools"><button className="modal-close" aria-label={t.close} disabled={busy} onClick={() => setDialog(undefined)} type="button">×</button></div></header>
+    {dialog ? <div className="modal-backdrop" onClick={() => !busy && close()}><section className={`modal-panel research-package-dialog${dialog === "import" ? " is-import" : ""}`} role="dialog" aria-modal="true" aria-labelledby="research-package-title" onClick={event => event.stopPropagation()}>
+      <header className="modal-header"><h2 id="research-package-title">{dialog === "export" ? t.export : dialog === "import" ? t.import : t.branch}</h2><div className="research-dialog-tools"><button className="modal-close" aria-label={t.close} disabled={busy} onClick={() => close()} type="button">×</button></div></header>
       <div className="modal-body">
         {dialog === "export" ? <>
           <p className="research-dialog-lede">{t.evidenceOnly}</p>
@@ -546,7 +689,7 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
               ? [t.badgeConversation, t.badgeCurrentFiles, t.badgeDependencies]
               : [t.badgeConversation, t.badgeFileVersions, t.badgeHistory]).map(badge => <span className="research-badge" key={badge}>{badge}</span>)}</span>
             <span className="research-profile-description">{value === "necessary" ? t.necessaryHint : t.completeHint}</span>
-            <span className="research-package-size"><span>{t.estimate}</span><b>{profiles[value] ? formatBytes(profiles[value]!.estimatedBytes) : "—"}</b></span>
+            <span className="research-package-size"><span>{t.estimate}</span><b>{profiles[value] ? formatBytes(downloadBytesOf(profiles[value])!) : "—"}</b></span>
           </button>)}</div>
           {level === "complete" ? <>
             <p className="research-field-label">{t.otherContent}</p>
@@ -557,7 +700,8 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
           {estimating ? <p className="research-package-notice">{t.recalculating}</p> : null}
           {estimating && !preview ? <p className="research-package-status" role="status"><span aria-hidden="true" className="spinner" />{t.previewRetrying}</p> : null}
           {previewStalled ? <div className="research-package-pending" role="status"><p>{t.pendingLong}</p><button className="secondary-button" onClick={() => { pendingTries.current = 0; setPreviewStalled(false); setEstimating(true); setPreviewNonce(value => value + 1); }} type="button">{t.retryPreview}</button></div> : null}
-          <p className="research-package-selected-size">{preview ? <>{t.estimateUncompressed} <b>{formatBytes(preview.estimatedBytes)}</b>{estimating ? ` · ${t.recalculating}` : null}</> : t.calculating}</p>
+          <p className="research-package-selected-size">{preview ? <>{t.estimateDownload} <b>{formatBytes(downloadBytesOf(preview)!)}</b> · {t.estimateUncompressed} <b>{formatBytes(preview.estimatedBytes)}</b>{estimating ? ` · ${t.recalculating}` : null}</> : t.calculating}</p>
+          {preview?.downloadBytes !== undefined ? <p className="research-package-notice">{t.downloadNote}</p> : null}
           {limitBytes !== undefined ? <p className="research-package-notice">{t.sizeLimit(formatLimit(limitBytes))}</p> : null}
           {blockedByLimit ? <div role="alert" className="research-package-limit">
             <p>{t.overLimit(formatLimit(archiveBytes ?? 0), formatLimit(limitBytes ?? 0))}</p>
@@ -574,7 +718,7 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
           {excludedWorkspaceFiles > 0 ? <p className="research-package-notice">{t.omissionsSummary(excludedWorkspaceFiles)}</p> : null}
           {sessionHistory.length > 0 || finishedExports.some(record => record.phase !== "saved") ? <div className="research-package-saved"><h3>{t.savedExports}</h3>
             {historyBridge ? <ExportHistoryList locale={TEXT.languageTag} onForget={record => void forgetHistory(record)} onReveal={record => void revealHistory(record)} rows={sessionHistory} /> : null}
-            {finishedExports.filter(record => record.phase !== "saved").map(record => <div className="research-package-saved-row" key={record.id}><span>{record.filename}</span>{record.phase === "save-failed" ? <><span className="is-error">{record.error ?? t.exportSaveFailed}</span><button onClick={() => retrySave(record)} type="button">{t.retrySave}</button></> : null}{record.phase === "pack-failed" ? <><span className="is-error">{record.error ?? t.failed}</span>{record.rawError && record.rawError !== record.error ? <details className="research-package-raw"><summary>{t.detailsRaw}</summary><code>{record.rawError}</code></details> : null}</> : null}</div>)}
+            {finishedExports.filter(record => record.phase !== "saved").map(record => <div className="research-package-saved-row" key={record.id}><span>{record.filename}</span>{record.phase === "save-failed" ? <><span className="is-error">{record.error ?? t.exportSaveFailed}</span>{record.rawError ? <details className="research-package-raw"><summary>{t.detailsRaw}</summary><code>{record.rawError}</code></details> : null}<button onClick={() => retrySave(record)} type="button">{t.retrySave}</button></> : null}{record.phase === "pack-failed" ? <><span className="is-error">{record.error ?? t.failed}</span>{record.rawError && record.rawError !== record.error ? <details className="research-package-raw"><summary>{t.detailsRaw}</summary><code>{record.rawError}</code></details> : null}</> : null}</div>)}
             {historyBridge ? null : finishedExports.filter(record => record.phase === "saved" && record.savedToken).map(record => <div className="research-package-saved-row" key={record.id}><span>{record.filename}</span><button onClick={() => void openLocation(record.savedToken!)} type="button">{t.openLocation}</button></div>)}
           </div> : null}
         </> : dialog === "import" ? <>
@@ -588,7 +732,7 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
               <div className="research-file-card-header">
                 <span aria-hidden="true" className="research-file-card-icon"><svg fill="none" height="20" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6" viewBox="0 0 24 24" width="20"><path d="M7 3h7l4 4v14H7z" /><path d="M14 3v5h4" /></svg></span>
                 <span className="research-file-card-body"><b>{file.name}</b><span>{formatBytes(file.size)}</span></span>
-                <label className="research-file-card-reselect">{t.reselect}<input className="research-package-upload-input" type="file" accept=".sdresearch" disabled={busy} onChange={event => { const selected = event.target.files?.[0]; setFile(selected); setInspection(undefined); setInspectedProject(undefined); if (selected && projectId) void perform(async () => { setInspection(await inspectPackage(client, projectId, selected)); setInspectedProject(projectId); }); }} /></label>
+                <label className="research-file-card-reselect">{t.reselect}<input className="research-package-upload-input" type="file" accept=".sdresearch" disabled={busy} onChange={event => { const selected = event.target.files?.[0]; setFile(selected); setInspection(undefined); setInspectedProject(undefined); if (selected && projectId) void perform(async () => { setInspection(await inspectPackage(client, projectId, selected)); setInspectedProject(projectId); }, true); }} /></label>
               </div>
               {inspection ? <>
                 <p className="research-import-meta">{inspection.manifest.source.title ? <><b>{inspection.manifest.source.title}</b> · </> : null}{inspection.objectCount} {t.objects} · {t.recordsBytes} {formatBytes(inspection.recordsBytes)}</p>
@@ -607,12 +751,15 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
 
             </div>
           ) : (
-            <label className={`research-package-upload${dragging ? " is-dragging" : ""}`} onDragOver={event => { event.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={event => { event.preventDefault(); setDragging(false); const selected = event.dataTransfer.files[0]; if (!selected || busy) return; setFile(selected); setInspection(undefined); setInspectedProject(undefined); if (projectId) void perform(async () => { setInspection(await inspectPackage(client, projectId, selected)); setInspectedProject(projectId); }); }}><svg aria-hidden="true" className="research-upload-icon" width="40" height="40" viewBox="0 0 40 40" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M5 11a3 3 0 0 1 3-3h8l4 4h12a3 3 0 0 1 3 3v16a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3z"/><circle cx="31" cy="13" r="7" fill="white"/><path d="M31 9v8m-4-4h8"/></svg><strong>{t.choose}</strong><span>{t.dropHint}</span><input className="research-package-upload-input" type="file" accept=".sdresearch" disabled={busy} onChange={event => { const selected = event.target.files?.[0]; setFile(selected); setInspection(undefined); setInspectedProject(undefined); if (selected && projectId) void perform(async () => { setInspection(await inspectPackage(client, projectId, selected)); setInspectedProject(projectId); }); }} /></label>
+            <label className={`research-package-upload${dragging ? " is-dragging" : ""}`} onDragOver={event => { event.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={event => { event.preventDefault(); setDragging(false); const selected = event.dataTransfer.files[0]; if (!selected || busy) return; setFile(selected); setInspection(undefined); setInspectedProject(undefined); if (projectId) void perform(async () => { setInspection(await inspectPackage(client, projectId, selected)); setInspectedProject(projectId); }, true); }}><svg aria-hidden="true" className="research-upload-icon" width="40" height="40" viewBox="0 0 40 40" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M5 11a3 3 0 0 1 3-3h8l4 4h12a3 3 0 0 1 3 3v16a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3z"/><circle cx="31" cy="13" r="7" fill="white"/><path d="M31 9v8m-4-4h8"/></svg><strong>{t.choose}</strong><span>{t.dropHint}</span><input className="research-package-upload-input" type="file" accept=".sdresearch" disabled={busy} onChange={event => { const selected = event.target.files?.[0]; setFile(selected); setInspection(undefined); setInspectedProject(undefined); if (selected && projectId) void perform(async () => { setInspection(await inspectPackage(client, projectId, selected)); setInspectedProject(projectId); }, true); }} /></label>
           )}
         </> : <p>{t.branchHint}</p>}
-        {error ? <p role="alert" className="research-package-error">{error}</p> : null}
+        {error ? <div role="alert" className="research-package-error">
+          <p>{error}</p>
+          {estimateError && error === t.estimateFailed ? <details className="research-package-raw"><summary>{t.detailsRaw}</summary><code>{estimateError}</code></details> : null}
+        </div> : null}
       </div>
-      <footer className="modal-footer"><button className="secondary-button" disabled={busy} onClick={() => setDialog(undefined)} type="button">{dialog === "branch" ? t.close : t.cancelAction}</button><button className="primary-button" disabled={busy || (dialog === "export" ? !preview?.revision || estimating || blockedByLimit : dialog === "import" ? !inspection : !messageId || !detail || isEvidenceSessionReadOnly(detail) || copy?.state === "copying")} type="button" onClick={() => {
+      <footer className="modal-footer"><button className="secondary-button" disabled={busy} onClick={() => close()} type="button">{dialog === "branch" ? t.close : t.cancelAction}</button><button className="primary-button" disabled={busy || (dialog === "export" ? !preview?.revision || estimating || blockedByLimit || !previewMatchesSelection : dialog === "import" ? !inspection : !messageId || !detail || isEvidenceSessionReadOnly(detail) || copy?.state === "copying")} type="button" onClick={() => {
         if (dialog === "branch") void copyResearch(messageId);
         else if (dialog === "export" && detail && projectId && preview?.revision) void perform(async () => {
           // Choose the destination first; cancelling the dialog aborts the

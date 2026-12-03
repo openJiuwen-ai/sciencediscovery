@@ -104,6 +104,32 @@ test('budget exhaustion is ended, explains the used/limit tokens, and offers no 
   }
 });
 
+test("the research card header follows the reader's language", async () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "window");
+  Object.defineProperty(globalThis, "window", { configurable: true, value: new EventTarget() });
+  const research = { id: "r", status: "completed", objective: "synthetic", phase: "completed", round: 1, settings: { maxRounds: 1 }, batch: [], batchCompleted: 0, usageKnown: false, tokens: 0 };
+  const client = { listIdeaResearch: async () => ({ items: [{ research, graph: { treeId: "r", nodes: [], edges: [] } }] }) };
+  const render = async (locale: "en" | "zh-CN") => {
+    let renderer: ReactTestRenderer | undefined;
+    await act(async () => {
+      renderer = create(createElement(LocaleProvider, { initialLocale: locale },
+        createElement(IdeaResearchCard, { client: client as unknown as ApiClient, sessionId: "s", onError: () => undefined })));
+    });
+    const json = JSON.stringify(renderer!.toJSON());
+    await act(async () => { renderer!.unmount(); });
+    return json;
+  };
+  try {
+    assert.match(await render("en"), /Idea Tree/);
+    const chinese = await render("zh-CN");
+    assert.match(chinese, /研究思路树/);
+    assert.ok(!chinese.includes("Idea Tree"), "the zh card does not fall back to the English name");
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "window", previous);
+    else Reflect.deleteProperty(globalThis, "window");
+  }
+});
+
 test("a delayed research list cannot replace a newer paused stream update", async () => {
   const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
   Object.defineProperty(globalThis, "window", { configurable: true, value: new EventTarget() });
@@ -146,6 +172,128 @@ test("a delayed research list cannot replace a newer paused stream update", asyn
   } finally {
     if (renderer) await act(async () => renderer?.unmount());
     if (previousWindow) Object.defineProperty(globalThis, "window", previousWindow);
+    else Reflect.deleteProperty(globalThis, "window");
+  }
+});
+
+test("a summary list fetches the displayed tree instead of treating it as empty", async () => {
+  // #1470: the polled list is a summary now. The card still renders the tree and
+  // candidate counts, so it must read that one research with `get`; an empty
+  // placeholder graph would silently show zero candidates.
+  const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+  Object.defineProperty(globalThis, "window", { configurable: true, value: new EventTarget() });
+  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  let renderer: ReactTestRenderer | undefined;
+  const research = {
+    id: "r", status: "completed", objective: "Summary objective", phase: "completed", round: 1,
+    settings: { maxRounds: 1 }, batch: [], batchCompleted: 0, tokens: 0, usageKnown: true,
+  };
+  const full = {
+    research,
+    graph: { treeId: "r", updatedAt: "2026-11-26T00:00:00Z", edges: [],
+      nodes: [{ id: "ROOT", kind: "direction" }, { id: "candidate-1", kind: "candidate", status: "done" }] },
+  };
+  const calls: Array<{ operation: string; researchId: string }> = [];
+  const client = {
+    listIdeaResearch: async () => ({ items: [{ research }] }),
+    ideaResearchCommand: async (_session: string, body: { operation: string; researchId: string }) => {
+      calls.push(body);
+      return full;
+    },
+  };
+  try {
+    await act(async () => {
+      renderer = create(createElement(IdeaResearchCard, { client: client as any, sessionId: "s", onError: () => undefined }));
+    });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    assert.deepEqual(calls, [{ operation: "get", researchId: "r" }]);
+    const rendered = JSON.stringify(renderer!.toJSON());
+    assert.match(rendered, /Summary objective/);
+    assert.match(rendered, /1 candidates completed/);
+  } finally {
+    if (renderer) await act(async () => renderer?.unmount());
+    if (previousWindow) Object.defineProperty(globalThis, "window", previousWindow);
+    else Reflect.deleteProperty(globalThis, "window");
+  }
+});
+
+test("a queued stop names the action, its settle bound and the round instead of only 'Pausing'", async () => {
+  // #1625: while a model call is in flight the panel used to say only "Pausing",
+  // with no hint that an `end` was queued behind it. Both intents must be
+  // distinguishable and carry the bound and the round.
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "window");
+  Object.defineProperty(globalThis, "window", { configurable: true, value: new EventTarget() });
+  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  let renderer: ReactTestRenderer | undefined;
+  const render = async (pendingStop: "pause" | "end") => {
+    const research = {
+      id: "r", status: "pausing", pendingStop, stopPollMs: 250, objective: "synthetic", phase: "ideate",
+      round: 2, settings: { maxRounds: 3 }, batch: [], batchCompleted: 0, tokens: 0, usageKnown: true,
+    };
+    const client = {
+      listIdeaResearch: async () => ({ items: [{ research }] }),
+      ideaResearchCommand: async () => ({ research, graph: { treeId: "r", updatedAt: "2026-11-30T00:00:00Z", nodes: [], edges: [] } }),
+      subscribeIdeaResearch: async () => undefined,
+    };
+    await act(async () => {
+      renderer = create(createElement(LocaleProvider, { initialLocale: "zh-CN" },
+        createElement(IdeaResearchCard, { client: client as any, sessionId: "s", onError: () => undefined })));
+    });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    await act(async () => { renderer!.root.findByProps({ className: "idea-tree-view" }).props.onClick(); });
+    const rendered = JSON.stringify(renderer!.toJSON());
+    await act(async () => { renderer!.unmount(); });
+    renderer = undefined;
+    return rendered;
+  };
+  try {
+    const pausing = await render("pause");
+    assert.match(pausing, /正在暂停：在途模型调用将在 250 毫秒内被放弃/);
+    assert.match(pausing, /第 2\/3 轮/);
+    assert.equal(pausing.includes("正在结束："), false);
+    const ending = await render("end");
+    assert.match(ending, /正在结束：在途模型调用将在 250 毫秒内被放弃/);
+    assert.match(ending, /第 2\/3 轮/);
+    assert.equal(ending.includes("正在暂停：在途模型调用"), false, "a queued end is not reported as a pause");
+  } finally {
+    if (renderer) await act(async () => renderer?.unmount());
+    if (previous) Object.defineProperty(globalThis, "window", previous);
+    else Reflect.deleteProperty(globalThis, "window");
+  }
+});
+
+test("the research reason is named in the reader's language, and an unknown one stays verbatim", async () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "window");
+  Object.defineProperty(globalThis, "window", { configurable: true, value: new EventTarget() });
+  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  let renderer: ReactTestRenderer | undefined;
+  const render = async (locale: "en" | "zh-CN", reason: string) => {
+    const research = {
+      id: "r", status: "paused", reason, objective: "synthetic", phase: "design",
+      round: 1, settings: { maxRounds: 3 }, batch: [], batchCompleted: 0, tokens: 150, usageKnown: false,
+    };
+    const client = { listIdeaResearch: async () => ({ items: [{ research, graph: { treeId: "r", nodes: [], edges: [] } }] }) };
+    await act(async () => {
+      renderer = create(createElement(LocaleProvider, { initialLocale: locale },
+        createElement(IdeaResearchCard, { client: client as unknown as ApiClient, sessionId: "s", onError: () => undefined })));
+    });
+    await act(async () => { renderer!.root.findByProps({ className: "idea-tree-view" }).props.onClick(); });
+    const rendered = JSON.stringify(renderer!.toJSON());
+    await act(async () => { renderer!.unmount(); });
+    renderer = undefined;
+    return rendered;
+  };
+  try {
+    const chinese = await render("zh-CN", "Paused by user");
+    assert.match(chinese, /用户已暂停/, "a zh reader sees the engine's pause reason in Chinese");
+    assert.equal(chinese.includes("Paused by user"), false, "the raw English engine string does not leak into the zh panel");
+    const english = await render("en", "Paused by user");
+    assert.match(english, /Paused by user/, "the en catalogue keeps the engine's own wording");
+    const unknown = await render("zh-CN", "A reason this build does not know");
+    assert.match(unknown, /A reason this build does not know/, "an unknown reason renders as the engine wrote it");
+  } finally {
+    if (renderer) await act(async () => renderer?.unmount());
+    if (previous) Object.defineProperty(globalThis, "window", previous);
     else Reflect.deleteProperty(globalThis, "window");
   }
 });

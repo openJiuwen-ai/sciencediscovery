@@ -308,6 +308,17 @@ export interface IdeaResearchState {
   activities?: IdeaResearchActivity[];
   id: string;
   status: "running" | "pausing" | "paused" | "interrupted" | "completed" | "ended" | "budget_exhausted";
+  /**
+   * The stop the user queued whose settle the engine is still completing.
+   *
+   * A click does not wait for the in-flight model call to return: the engine
+   * abandons that response and settles within `stopPollMs`. The field lets a
+   * renderer say which action is pending (pause or end) while that happens.
+   */
+  pendingStop?: "pause" | "end" | null;
+  /** How often the engine re-checks a queued stop, in milliseconds; the bound a
+   *  client can state for the wait. Omitted by servers older than this field. */
+  stopPollMs?: number;
   objective: string;
   phase: string;
   round: number;
@@ -324,6 +335,12 @@ export interface IdeaResearchState {
   /** Frozen template metadata for rendering the assessment stages of this research. */
   template?: IdeaResearchTemplate;
 }
+/** The poll interval an engine that predates `stopPollMs` is assumed to use;
+ *  mirrors `IdeaTreeEngine.STOP_POLL_SECONDS` in the evolve service, which is
+ *  the source of truth — change both numbers together. */
+export const IDEA_RESEARCH_STOP_POLL_MS = 250;
+/** The polled list projection: the same card fields, without the full graph. */
+export interface IdeaResearchSummary { research: IdeaResearchState }
 export interface IdeaResearchView { research: IdeaResearchState; graph: IdeaTreeGraph }
 
 /**

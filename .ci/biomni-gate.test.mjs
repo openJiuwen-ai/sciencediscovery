@@ -9,8 +9,10 @@ import { fileURLToPath } from 'node:url';
 import { createTest } from '../test/support/tagged/compat.mjs';
 import { createPlan, subplan, verifyResults } from '../test/support/tagged/plan.mjs';
 import { prepareRealE2EResults } from './prepare-real-e2e-results.mjs';
+import { caseExecutionSummary } from './case-execution.mjs';
 import { profiles } from '../test/support/tagged/profiles.mjs';
 import { biomniCase, realShards } from '../test/support/tagged/execution.mjs';
+import { PROVIDER_FAULT } from '../test/support/tagged/provider-fault.mjs';
 import { dataset, l5Tasks, manifestHash, evaluateSuite, projectMetrics, validateMetrics, renderSuite } from './biomni-gate.mjs';
 import { generationTokens, judgeTokens, toolMetrics, settled, selectedProcesses, MEASUREMENT_VERSION } from '../test/benchmarks/biomnibench-da/metrics.mjs';
 const { test } = createTest(import.meta.url, { tags: ['category:ut', 'os:linux', 'arch:amd64', 'arch:arm64'] });
@@ -182,6 +184,13 @@ test('suite reports all missing workers even when no artifact directory exists',
   assert.equal(verdict.planned, 45);
   assert.equal(verdict.executed, 0);
   assert.equal(verdict.problems.filter(p => p.includes('SHARD_EVIDENCE_MISSING')).length, 45);
+  // #1695: the reconciliation publishes one certification line for the suite.
+  // Echoing every problem under it doubled each one, so the count above read 90.
+  const certification = verdict.problems.filter(p => p.startsWith('BIOMNI_NON_REGRESSION_NOT_CERTIFIED:'));
+  assert.equal(certification.length, 1);
+  assert.match(certification[0], /^BIOMNI_NON_REGRESSION_NOT_CERTIFIED: \d+ real-suite problems$/);
+  assert.equal(new Set(verdict.problems).size, verdict.problems.length);
+  assert.equal(verdict.biomni.non_regression_certified, false);
   assert.equal(verdict.biomni.measured, 0);
   assert.ok(existsSync(join(resultRoot, 'biomni-gate.md')));
 });
@@ -214,10 +223,114 @@ test('matrix, score packaging and suite accounting preserve all metrics and reje
   await prepareRealE2EResults(root);
   const projected=JSON.parse(readFileSync(join(root,'.tmp/real-e2e-results/research-1/e2e-real/benchmark-metrics.json')));
   assert.deepEqual(projected.measurements,docs[0].measurements);
-  rmSync(join(root,'real-e2e-results-research-1/e2e-real/benchmark-metrics.json'));
-  assert.equal(run().status,1);
-  assert.equal(existsSync(candidate),false);
-  assert.match(JSON.parse(readFileSync(join(root,'verdict.json'))).problems.join(),/MISSING_OR_DUPLICATE/);
+
+  const shardRoot = join(root, 'real-e2e-results-research-1');
+  const tagged = join(shardRoot, 'e2e-real/tagged');
+  const worker = JSON.parse(readFileSync(join(tagged, 'plan.json')));
+  const original = docs.find(d => d.key === worker.entries[0].key);
+  const firstPath = join(shardRoot, 'real-standard/e2e-real/test-results/case/benchmark-metrics.json');
+  const retryPath = join(shardRoot, 'real-standard-retry/e2e-real/test-results/case/benchmark-metrics.json');
+  const extraRetryPath = join(shardRoot, 'real-standard-retry/e2e-real/test-results/duplicate/benchmark-metrics.json');
+  const retryMetrics = { ...original, evaluation: { ...original.evaluation, score: 93 },
+    measurements: { ...original.measurements, score: 93, generation_tokens: 140, generation_input_tokens: 120, total_tokens: 160 } };
+  function saveMetrics(path, metrics) {
+    mkdirSync(join(path, '..'), { recursive: true });
+    writeFileSync(path, JSON.stringify(projectMetrics(metrics)));
+  }
+  const verdict = () => JSON.parse(readFileSync(join(root, 'verdict.json')));
+  const assertMissingOrDuplicate = () => {
+    assert.equal(run().status, 1);
+    assert.equal(existsSync(candidate), false);
+    assert.ok(verdict().problems.includes(`${original.case_id}: MISSING_OR_DUPLICATE_METRICS`));
+  };
+  rmSync(join(shardRoot, 'e2e-real/benchmark-metrics.json'));
+  saveMetrics(firstPath, { ...original, integration_status: 'failed' });
+  saveMetrics(retryPath, retryMetrics);
+  assertMissingOrDuplicate(); // Two documents without a successful retry record are ambiguous.
+
+  const [entry] = worker.entries;
+  const recovered = { key: entry.key, outcome: 'PASS', actualTarget: entry.target, actualBackend: entry.backend,
+    retriedAfterRetry: true, passed_after_retry: true, firstAttempt: { outcome: 'FAIL' } };
+  writeFileSync(join(tagged, 'summary.json'), JSON.stringify(verifyResults(worker, [recovered])));
+  const retry = run();
+  assert.equal(retry.status, 0, retry.stdout + retry.stderr);
+  assert.equal(verdict().biomni.measured, 45);
+  assert.equal(verdict().biomni.summary.total_tokens, 44 * 120 + 160);
+  const reportCases = JSON.parse(readFileSync(candidate)).cases;
+  assert.equal(reportCases.find(doc => doc.case_id === original.case_id).measurements.score, 93);
+  const row = caseExecutionSummary(parent, root, verdict()).table.rows.find(row => row.case === original.case_id);
+  assert.equal(row.score, '93');
+  assert.equal(row.total_tokens, '160');
+
+  saveMetrics(extraRetryPath, retryMetrics);
+  assertMissingOrDuplicate();
+  rmSync(extraRetryPath);
+  rmSync(retryPath);
+  assertMissingOrDuplicate(); // Do not fall back to the failed first attempt.
+});
+
+// #1695: the contract belongs to the CLI, not to the helper, so this drives
+// `.ci/real-report.mjs` on a plan whose 45 Biomni cases all pass while one
+// ordinary L3 case fails — the situation that was reported as a `failed` gate.
+test('a failing non-Biomni case withdraws the certification without rewriting the gate status', t => {
+  const root = mkdtempSync(join(tmpdir(), 'biomni-gate-product-failure-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const basic = { id: 'playwright:test/journey-basic-real-api.spec.ts::Journey%20basic',
+    source: 'test/journey-basic-real-api.spec.ts', sourceHash: 'b'.repeat(64), runner: 'playwright',
+    tags: ['category:e2e','tier:l3','os:linux','arch:amd64','fixture:standard','isolation:fresh'] };
+  // The release selector is L5-only, so this plan names no selector: it carries
+  // the 45 Biomni cases plus one ordinary L3 case, which is the whole point.
+  const mixed = { ...createPlan([...catalog, basic], { revision: 'candidate', profile: 'release',
+    selector: '', targets: [{ os: 'linux', arch: 'amd64' }],
+    execution: { backend: 'jiuwenswarm', model: 'generator', judge: 'judge' } }), evaluatorRevision: 'evaluator' };
+  const parent = subplan(mixed, mixed.entries);
+  const parentPath = join(root, 'plan.json');
+  writeFileSync(parentPath, JSON.stringify(parent));
+  const docs = documents(), workers = new Map();
+  for (const shard of realShards(parent)) {
+    const worker = subplan(parent, parent.entries.filter(entry => shard.keys.includes(entry.key)));
+    const directory = join(root, `real-e2e-results-${shard.name}`, 'e2e-real');
+    mkdirSync(join(directory, 'tagged'), { recursive: true });
+    writeFileSync(join(directory, 'tagged/plan.json'), JSON.stringify(worker));
+    workers.set(shard.name, worker);
+    const failing = shard.name === 'basic';
+    const results = worker.entries.map(entry => ({ key: entry.key, outcome: failing ? 'FAIL' : 'PASS',
+      actualTarget: entry.target, actualBackend: entry.backend }));
+    writeFileSync(join(directory, 'tagged/summary.json'), JSON.stringify(verifyResults(worker, results)));
+    if (!failing) writeFileSync(join(directory, 'benchmark-metrics.json'),
+      JSON.stringify(projectMetrics(docs.find(doc => doc.key === worker.entries[0].key))));
+  }
+  const report = fileURLToPath(new URL('./real-report.mjs', import.meta.url));
+  const policyPath = join(root, 'candidate-policy.json');
+  writeFileSync(policyPath, JSON.stringify(policy));
+  const run = () => spawnSync(process.execPath, [report, parentPath, root, policyPath], { cwd: root, encoding: 'utf8' });
+  const verdict = () => JSON.parse(readFileSync(join(root, 'verdict.json'), 'utf8'));
+  const certification = gate => gate.problems.filter(problem => problem.startsWith('BIOMNI_NON_REGRESSION_NOT_CERTIFIED: '));
+
+  const failedRun = run();
+  assert.equal(failedRun.status, 1, failedRun.stdout + failedRun.stderr);
+  const productFailure = verdict();
+  const failedEntry = workers.get('basic').entries[0];
+  assert.equal(productFailure.status, 'FAIL');
+  assert.equal(productFailure.biomni.status, 'baseline_candidate', 'another suite rewrote the Biomni gate status');
+  assert.equal(productFailure.biomni.measured, 45);
+  assert.equal(productFailure.biomni.non_regression_certified, false);
+  assert.deepEqual(certification(productFailure), [`BIOMNI_NON_REGRESSION_NOT_CERTIFIED: FAIL: ${failedEntry.key}`]);
+  assert.equal(new Set(productFailure.problems).size, productFailure.problems.length);
+
+  // The same plan with a gateway fault instead: only the certification line goes.
+  const basicWorker = workers.get('basic');
+  writeFileSync(join(root, 'real-e2e-results-basic', 'e2e-real', 'tagged', 'summary.json'), JSON.stringify(verifyResults(
+    basicWorker, basicWorker.entries.map(entry => ({ key: entry.key, outcome: PROVIDER_FAULT,
+      actualTarget: entry.target, actualBackend: entry.backend })))));
+  const faultRun = run();
+  assert.equal(faultRun.status, 1, faultRun.stdout + faultRun.stderr);
+  const fault = verdict();
+  assert.equal(fault.status, 'PROVIDER_FAULT');
+  assert.deepEqual(certification(fault), []);
+  // The Biomni block in the verdict is exactly the gate's own report, so a fault
+  // must leave it byte-identical: only the suite's product failure moves it.
+  assert.deepEqual(fault.biomni, productFailure.biomni);
 });
 
 // The frozen execution target must agree with the measured host architecture.

@@ -70,6 +70,44 @@ function expectStableGeometry(before: Awaited<ReturnType<typeof captureFormGeome
   expect(Math.abs(after.scrollHeight - before.scrollHeight)).toBeLessThan(1);
 }
 
+/**
+ * The editor's disclosure sections are `<details>` elements, so a locator for
+ * one of them is the element whose summary carries the title. The inner
+ * locator must stay page-rooted: filter({ has }) matches it relative to the
+ * whole document, so rooting it at the dialog finds nothing.
+ */
+function sectionDetails(page: Page, configuration: Locator, summary: string): Locator {
+  return configuration.locator("details").filter({ has: page.locator("summary", { hasText: summary }) });
+}
+
+/**
+ * Hold the settings PUT so the footer's saving state is always observable. A
+ * save on a fast machine can otherwise finish before the first assertion poll;
+ * the delay only widens the window, it changes no behaviour.
+ */
+async function holdProxySave(page: Page): Promise<void> {
+  await page.route("**/api/proxy/settings", async (route) => {
+    if (route.request().method() === "PUT") await new Promise((resolve) => setTimeout(resolve, 300));
+    await route.continue();
+  });
+}
+
+/**
+ * Click the footer Save and wait until the save is fully applied.
+ *
+ * `saveSystemSettings` renders `Saving…` on the footer while it persists the
+ * drafts and only clears `systemSettingsSaving` after
+ * `clearSystemSettingsDrafts()` has remounted the editor, so the enabled
+ * `Save` label is a signal emitted after that remount. Waiting on the mid-save
+ * `GET /api/proxy/settings` instead would resolve while the old editor is
+ * still mounted, which is exactly the race this is meant to remove.
+ */
+async function saveProxySettingsAndWait(configuration: Locator): Promise<void> {
+  await configuration.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(configuration.getByRole("button", { name: "Saving…", exact: true }).first()).toBeVisible();
+  await expect(configuration.getByRole("button", { name: "Save", exact: true })).toBeEnabled();
+}
+
 async function expectOverlayWithinDialogAndViewport(page: Page, dialog: Locator, overlay: Locator) {
   const overlayBox = await overlay.boundingBox();
   const dialogBox = await dialog.boundingBox();
@@ -176,9 +214,7 @@ test("proxy settings put defaults and registry first and expose one WebSearch po
 
   // Module policies fold behind their own <details> (see the editor's advanced
   // and module sections); the select inside is hidden until it is expanded.
-  // The inner locator must stay page-rooted: filter({ has }) matches it
-  // relative to the whole document, so rooting it at the dialog finds nothing.
-  const moduleDetails = configuration.locator("details").filter({ has: page.locator("summary", { hasText: "Module proxy policies" }) });
+  const moduleDetails = sectionDetails(page, configuration, "Module proxy policies");
   if (!(await moduleDetails.evaluate(element => (element as HTMLDetailsElement).open))) await moduleDetails.locator("summary").click();
   await expect(configuration.getByLabel("WebSearch proxy")).toBeVisible();
   await configuration.getByRole("heading", { name: "Network and proxy" }).scrollIntoViewIfNeeded();
@@ -273,8 +309,18 @@ test("custom URL remains complete after refresh and is prefilled for editing", {
   const normalizedUrl = `${url}/`;
   // The staged entry shows a redacted URL until Save persists it.
   const displayedUrl = "http://***:***@proxy.example.test:8080/";
-  await configuration.getByRole("button", { name: "Save", exact: true }).click();
-  await expect(configuration.getByText(displayedUrl, { exact: true })).toBeVisible();
+  await holdProxySave(page);
+  await saveProxySettingsAndWait(configuration);
+  // Issue #1576: the save remounts the editor to close its local form state,
+  // so the section the user opened has to survive that remount and show the
+  // entry that was just persisted. Asserting the staged URL before the save
+  // finishes is what made this journey depend on timing.
+  const savedSection = sectionDetails(page, configuration, "Advanced: saved proxies");
+  await expect(savedSection).toHaveJSProperty("open", true);
+  // Scope to this run's entry: the stack may keep servers created by an
+  // earlier attempt, so the section can hold more than one card.
+  const savedCard = savedSection.locator(".proxy-server-card").filter({ hasText: name });
+  await expect(savedCard.locator(".proxy-server-url")).toHaveText(displayedUrl);
 
   await page.reload();
   configuration = await openProxySettings(page);
@@ -290,7 +336,60 @@ test("custom URL remains complete after refresh and is prefilled for editing", {
   await configuration.locator("#proxy-global-default").selectOption("proxy:environment");
   await card.getByRole("button", { name: "Delete" }).click();
   await expect(card).toBeHidden();
-  await configuration.getByRole("button", { name: "Save", exact: true }).click();
+  await saveProxySettingsAndWait(configuration);
+});
+
+/**
+ * E2E-META
+ * Purpose: 在 add 表单里填好条目后直接点 footer Save，保存完成后已展开的 “Advanced: saved proxies” 与 “Module proxy policies” 仍保持展开，并显示刚保存条目的脱敏 URL。
+ * Steps:
+ *   1. 在系统设置中打开 Network and proxy，展开 Advanced 与 Module proxy policies。
+ *   2. 打开 Add proxy server 表单，填写唯一名称与自定义 URL（不点表单自身的 Add）。
+ *   3. 点击 footer Save，等待 Saving… 结束（即 clearSystemSettingsDrafts() 之后）。
+ *   4. 断言表单已关闭、两个 section 仍展开、列表卡片显示脱敏 URL。
+ *   5. 删除该条目并用 footer Save 持久化，恢复栈数据。
+ * Environment: 隔离本地栈；浏览器 egress 仅限 127.0.0.1。
+ * Type: mocked
+ * LLM: none
+ * WebSearch: none
+ * PaperSources: none
+ * MCP: none
+ * OtherExternal: none — 只读写本地设置页。
+ * Credentials: 隔离实例的 E2E_API_TOKEN；代理 URL 中的凭据是合成值。
+ * CostSideEffects: none — 测试创建的代理条目在末尾删除。
+ */
+test("footer Save keeps the opened sections expanded for a filled-in form", { tag: "@mocked" }, async ({ page }) => {
+  const name = `Footer save E2E proxy ${randomUUID()}`;
+  const url = "http://e2e%40user:e2e%3Apass@proxy-footer.example.test:8080";
+  const displayedUrl = "http://***:***@proxy-footer.example.test:8080/";
+  const configuration = await openProxySettings(page);
+  const advanced = sectionDetails(page, configuration, "Advanced: saved proxies");
+  const modules = sectionDetails(page, configuration, "Module proxy policies");
+  await expect(advanced).toHaveJSProperty("open", true);
+  await modules.locator("summary").click();
+  await expect(modules).toHaveJSProperty("open", true);
+
+  await configuration.getByRole("button", { name: "Add proxy server" }).click();
+  const addForm = configuration.getByRole("form", { name: "Add proxy server" });
+  await addForm.getByLabel("Name").fill(name);
+  await addForm.getByRole("textbox", { name: "Proxy URL", exact: true }).fill(url);
+
+  // The footer Save stages the open form draft and bumps proxyEditorRevision
+  // inside saveProxyDraft — the second remount path of issue #1576.
+  await holdProxySave(page);
+  await saveProxySettingsAndWait(configuration);
+
+  await expect(addForm).toBeHidden();
+  await expect(advanced).toHaveJSProperty("open", true);
+  await expect(modules).toHaveJSProperty("open", true);
+  const card = configuration.locator(".proxy-server-card").filter({ hasText: name });
+  await expect(card.locator(".proxy-server-url")).toHaveText(displayedUrl);
+
+  // Leave the isolated stack without the entry this journey created.
+  page.once("dialog", (dialog) => void dialog.accept());
+  await card.getByRole("button", { name: "Delete" }).click();
+  await expect(card).toBeHidden();
+  await saveProxySettingsAndWait(configuration);
 });
 
 });

@@ -104,6 +104,8 @@
 .memory-status.is-healthy .memory-status-dot { background: var(--success-bright); }
 .memory-status.is-degraded { color: var(--warning); }
 .memory-status.is-degraded .memory-status-dot { background: var(--insight); }
+.memory-status.is-unauthorized { color: var(--danger); }
+.memory-status.is-unauthorized .memory-status-dot { background: var(--danger-bright); }
 .memory-status.is-checking .memory-status-dot {
   background: var(--primary);
   animation: memory-pulse 1.4s ease-in-out infinite;
@@ -225,6 +227,22 @@
 .memory-dialog-body {
   padding: 16px 24px 32px;
   overflow-y: auto;
+}
+
+.memory-dialog-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  padding: 12px 24px;
+  border-top: 1px solid var(--border-soft);
+}
+.memory-dialog-footer .memory-delete-error {
+  margin-right: auto;
+  color: var(--danger);
+  font-size: 12.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 
 /* ── states ─────────────────────────────────────────────────────────────── */
@@ -714,6 +732,7 @@ button.memory-dependency:hover {
   }
   .memory-dialog-head,
   .memory-dialog-body,
+  .memory-dialog-footer,
   .memory-dialog-tabs { padding-left: 18px; padding-right: 18px; }
   .memory-dialog-head h2 { font-size: 16px; }
   .artifact-dialog,

@@ -16,9 +16,10 @@ import { useEffect, useState } from "react";
 
 import type { ApiClient } from "../api/client.js";
 import { readToolOutput } from "../api/stream.js";
-import type { ToolTrace } from "../api/types.js";
+import type { SessionRunBlockedReason, ToolTrace } from "../api/types.js";
 import { formatToolInput, parseToolResultSections, type ToolDetail } from "../app/tool-io.js";
 import { TEXT } from "../text.js";
+import { localizeToolDiagnostics } from "../tool-diagnostics.js";
 import { collapseHint } from "./collapse-hint.js";
 import { ToolIoBlock } from "./ToolIoBlock.js";
 
@@ -45,6 +46,7 @@ function statusLabel(trace: ToolTrace): string {
  */
 export function ToolCard({
   authorized,
+  blockedReason,
   client,
   onOpenTool,
   runId,
@@ -54,6 +56,9 @@ export function ToolCard({
   /** An `allow` decision covered this call, which is worth saying: it is the
    *  difference between "the tool ran" and "the tool ran because you said so". */
   authorized: boolean;
+  /** Why the run this card belongs to is parked, when the server persisted it.
+   *  A running tool in a blocked run is waiting on the user, not on compute. */
+  blockedReason?: SessionRunBlockedReason;
   client: ApiClient;
   /** Hand one input or result block to the right panel. Absent where there is
    *  no panel — the block then shows its clipped text and is not a door. */
@@ -92,10 +97,21 @@ export function ToolCard({
   }, [client, loaded, open, runId, sessionId, streamId, trace.output, trace.status]);
 
   const inputText = formatToolInput(trace);
+  // Only a call that is still running is the thing the run is parked on; a
+  // finished call keeps its own result wording.
+  const blockedNote = trace.status !== "running" || blockedReason === undefined
+    ? undefined
+    : blockedReason.kind === "permission"
+      ? TEXT.conversation.blockedPermission
+      : TEXT.conversation.blockedConfiguration;
   const outputText = trace.output ?? fetched ?? trace.summary;
+  // Section markers are wire format, so strip them first: an egress reason that
+  // happens to be the first `stderr:` line is then a line of its own for the
+  // line-anchored diagnostic matcher.
   const sections = outputText === undefined || outputText === ""
     ? []
-    : parseToolResultSections(outputText, trace.status);
+    : parseToolResultSections(outputText, trace.status)
+      .map((section) => ({ ...section, content: localizeToolDiagnostics(section.content) }));
 
   const renderBlock = (id: string, label: string, content: string) => (
     <ToolIoBlock
@@ -128,7 +144,7 @@ export function ToolCard({
           ? sections.map((section) => renderBlock(section.id, section.label, section.content))
           : (
             <p className="tool-io-note">{trace.status === "running"
-              ? TEXT.conversation.toolRunning
+              ? blockedNote ?? TEXT.conversation.toolRunning
               : unreadable
                 ? TEXT.conversation.resultUnavailable
                 : streamId !== undefined
