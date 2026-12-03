@@ -252,6 +252,39 @@ describe("saving the trajectory", () => {
     assert.equal(downloads, 0);
   });
 
+  it("forwards the caller's abort signal on both save paths", async () => {
+    const controller = new AbortController();
+    const shellSeen: (AbortSignal | undefined)[] = [];
+    const { bridge } = fakeBridge();
+    await saveTrajectoryExport({
+      bridge,
+      sessionTitle: "晶体结构分析",
+      signal: controller.signal,
+      fetchExport: async (signal) => {
+        shellSeen.push(signal);
+        return response(NDJSON);
+      },
+    });
+    assert.equal(shellSeen[0], controller.signal);
+
+    const browserSeen: (AbortSignal | undefined)[] = [];
+    await saveTrajectoryExport({
+      bridge: null,
+      sessionTitle: "晶体结构分析",
+      signal: controller.signal,
+      browserTarget: async () => ({
+        abort: async () => undefined,
+        close: async () => undefined,
+        write: async () => undefined,
+      }),
+      fetchExport: async (signal) => {
+        browserSeen.push(signal);
+        return response(NDJSON);
+      },
+    });
+    assert.equal(browserSeen[0], controller.signal);
+  });
+
   it("aborts the browser destination when the export request fails", async () => {
     const events: string[] = [];
     let downloads = 0;

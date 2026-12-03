@@ -22,6 +22,6 @@ import type { ApiClient } from "./client.js";
  * body rather than expecting JSON. Reading it is authorized exactly like the
  * rest of `/api/*`: the client adds the bearer token.
  */
-export function openTrajectoryExport(client: ApiClient, sessionId: string, signal: AbortSignal): Promise<Response> {
+export function openTrajectoryExport(client: ApiClient, sessionId: string, signal?: AbortSignal): Promise<Response> {
   return client.fetchStream(`/api/sessions/${encodeURIComponent(sessionId)}/trajectory/export`, { signal });
 }
