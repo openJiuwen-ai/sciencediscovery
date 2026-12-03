@@ -444,13 +444,39 @@ export function Conversation({
   const scroller = useRef<HTMLElement>(null);
   /** The transcript itself, watched for growth after the pin. */
   const content = useRef<HTMLDivElement>(null);
+  /** The Session the transcript is drawn for, as the reads below see it. */
+  const sessionId = detail?.id;
+  /** Whether the reader is at the bottom, for the Session in `shown`. */
   const stick = useRef(true);
   /** How tall the transcript was at the last pin. Growth after it is the
    *  transcript getting longer, not the reader leaving the bottom — the scroll
    *  event an appended answer fires would otherwise read as a scroll-away and
    *  stop the transcript following the run, leaving the run's own line under
-   *  the composer, out of sight. */
+   *  the composer, out of sight. It belongs to one Session's transcript: a
+   *  switch re-baselines it rather than measuring the next one against a
+   *  transcript that is no longer there. */
   const pinned = useRef({ height: 0 });
+  /** Where each Session's transcript was left: the offset the reader put it at
+   *  and whether they were following the bottom. The desktop draws one
+   *  <Conversation> for every Session, without a key (`App.tsx`), so the refs
+   *  around this one are shared — and A's offset and follow flag would follow
+   *  the reader into B. It is written as the reader scrolls and at every pin
+   *  rather than read off the node on the way out of a Session: `openSession`
+   *  clears the detail before it sets the next one, and by then the emptied
+   *  transcript has clamped the node's scrollTop to 0. */
+  const memory = useRef(new Map<string, { offset: number; stick: boolean }>());
+  /** The Session `stick` and `pinned` describe. It is written by the switch
+   *  effect below and never during render, so a scroll event can tell a restore
+   *  that has not happened yet from a position the reader chose. A report that
+   *  arrives in that window carries the outgoing transcript's clamped offset,
+   *  written under the Session that is about to be restored: taking it would
+   *  erase the record the restore is about to read. Once this names the Session,
+   *  the restore — if that Session had one — has already run. */
+  const shown = useRef<string | undefined>(undefined);
+  /** The one pin effect that belongs to a switch, not to new content: the
+   *  switch effect has already put the transcript back where the reader left
+   *  it, and pinning would drag that Session to the bottom instead. */
+  const restoring = useRef(false);
 
   const messages = detail?.messages ?? [];
   const failures = coalesceTimeoutNotices(messages, replays, run);
@@ -536,15 +562,45 @@ export function Conversation({
    *  card is drawn as stored rather than guessed at. */
   const liveSince = liveRun ? visibleRun.startedAt : undefined;
 
+  // A switch replaces the transcript under this same <Conversation>. Put it
+  // back where the reader left that Session — or, for a Session opened for the
+  // first time in this process, let the pin below land it at the bottom — and
+  // forget the previous Session's pinned height. Declared before the pin so a
+  // switch and the pin it suppresses happen in the same commit.
+  useEffect(() => {
+    if (sessionId === shown.current) return;
+    shown.current = sessionId;
+    pinned.current = { height: 0 };
+    restoring.current = false;
+    const record = sessionId === undefined ? undefined : memory.current.get(sessionId);
+    stick.current = record?.stick ?? true;
+    const node = scroller.current;
+    if (record === undefined || node === null) return;
+    node.scrollTop = record.offset;
+    // Re-baselined on this transcript, so the scroll event the restore itself
+    // fires is measured against the position it restored, not against the
+    // height of the Session the reader just came from.
+    pinned.current = { height: node.scrollHeight };
+    restoring.current = true;
+  }, [sessionId]);
+
   // `liveRun` pins too: the run line is drawn a beat after the press, and a
   // pin that skipped it would leave the one line saying the run exists below
   // the composer for as long as the model takes to say anything.
   useEffect(() => {
     const node = scroller.current;
-    if (!node || !stick.current) return;
+    if (!node) return;
+    if (restoring.current) {
+      // The switch effect already positioned this Session; pinning here would
+      // undo that.
+      restoring.current = false;
+      return;
+    }
+    if (!stick.current) return;
     node.scrollTop = node.scrollHeight;
     pinned.current = { height: node.scrollHeight };
-  }, [liveRun, messages, pending, replays, run]);
+    if (sessionId !== undefined) memory.current.set(sessionId, { offset: node.scrollTop, stick: true });
+  }, [liveRun, messages, pending, replays, run, sessionId]);
 
   // Content that arrives after the pin makes the transcript taller below the
   // reader instead of moving it, and nothing above re-pins for it: the search
@@ -561,6 +617,8 @@ export function Conversation({
       if (!stick.current) return;
       node.scrollTop = node.scrollHeight;
       pinned.current = { height: node.scrollHeight };
+      const id = shown.current;
+      if (id !== undefined) memory.current.set(id, { offset: node.scrollTop, stick: true });
     });
     observer.observe(inner);
     return () => observer.disconnect();
@@ -569,12 +627,19 @@ export function Conversation({
   const onScroll = () => {
     const node = scroller.current;
     if (!node) return;
+    // A Session whose switch effect has not run yet has no position of its own
+    // in the node: what is still being reported there is the outgoing
+    // transcript being clamped to 0. Writing that down for the new Session
+    // would lose the record its restore is about to read, and reading it as a
+    // scroll-away would stop the transcript following from where it lands.
+    if (sessionId === undefined || sessionId !== shown.current) return;
     // Follow only while the user is already at the bottom: pulling someone
     // back down while they read an earlier turn is worse than not following.
     // What counts is the distance the reader put there themselves, so the
     // text appended since the last pin is discounted.
     const grown = Math.max(0, node.scrollHeight - pinned.current.height);
     stick.current = node.scrollHeight - node.scrollTop - node.clientHeight <= 80 + grown;
+    memory.current.set(sessionId, { offset: node.scrollTop, stick: stick.current });
   };
 
   return (
