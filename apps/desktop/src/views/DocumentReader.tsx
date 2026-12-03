@@ -28,6 +28,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 
 import {
   READER_FONT_SIZES,
+  blocksReaderEntry,
   enterReaderSurface,
   isReaderShortcut,
   leaveReaderSurface,
@@ -37,7 +38,8 @@ import {
   type ReaderFont,
 } from "../app/document-reader.js";
 import { TEXT } from "../text.js";
-import { claimsEscape, enterDialog, isTopDialog, leaveDialog, topDialog } from "./dialog-escape.js";
+import { claimsEscape, enterDialog, isTopDialog, leaveDialog, topDialog, topDialogRoot } from "./dialog-escape.js";
+import { useTopDialogToken } from "./use-dialog-escape.js";
 
 export interface DocumentReader {
   /** The exit button in the bar: focus lands there when the mode opens. */
@@ -47,6 +49,9 @@ export interface DocumentReader {
   /** The inline style that hands `font` to the stylesheet. */
   fontStyle: CSSProperties;
   open: boolean;
+  /** Whether something over this surface would make a new layer invisible: the
+   *  entry control is not rendered and `enter` refuses while it is true. */
+  blocked: boolean;
   /** Enters the mode, remembering the control that asked for it so leaving can
    *  hand the focus back to it. */
   enter: (trigger?: HTMLElement | null) => void;
@@ -81,6 +86,9 @@ export function useDocumentReader({ enabled, host, returnFocus, surface }: Docum
   const trigger = useRef<HTMLElement | null>(null);
   const exitButtonRef = useRef<HTMLButtonElement | null>(null);
   const toolbarRef = useRef<HTMLDivElement | null>(null);
+  // The layer's own place in the dialog stack while it is open: the keyboard
+  // scope ranks against it, and it is not "above" the surface it fills.
+  const readerToken = useRef<symbol | null>(null);
   // Read from the listeners, which are registered once rather than on every
   // open: re-registering them would also move this surface's place in the
   // shortcut stack.
@@ -88,13 +96,20 @@ export function useDocumentReader({ enabled, host, returnFocus, surface }: Docum
   openRef.current = open;
   const enabledRef = useRef(enabled);
   enabledRef.current = enabled;
+  // Re-read on every change of the stack: a card opened over the surface has
+  // to take the entry control away while it is up, not only at mount (review
+  // round 5).
+  const blocked = blocksReaderEntry(useTopDialogToken(), host?.current ?? null, readerToken.current);
+  const blockedRef = useRef(blocked);
+  blockedRef.current = blocked;
 
   const enter = useCallback((element?: HTMLElement | null) => {
     // The controls are not rendered while the surface stands back, but the
     // call is guarded too: an entry that arrived after the structure view took
-    // the window would add a layer nobody can see, and its Escape token would
-    // then be above the structure's (review 6164699354).
-    if (!enabledRef.current) return;
+    // the window, or after a dialog opened over it, would add a layer nobody
+    // can see — and its Escape token would then sit above that dialog's
+    // (review 6164699354, round 5).
+    if (!enabledRef.current || blockedRef.current) return;
     trigger.current = element ?? null;
     setOpen(true);
   }, []);
@@ -113,8 +128,8 @@ export function useDocumentReader({ enabled, host, returnFocus, surface }: Docum
       // adds, and the layer's Escape token would then sit on top of it: the
       // next Escape would close something nobody can see. The surface's own
       // host dialog is not "above" it — everything below 1300 belongs to the
-      // layer (review round 4).
-      if (topDialog() !== (host?.current ?? null)) return;
+      // layer (review rounds 4/5).
+      if (blocksReaderEntry(topDialog(), host?.current ?? null, readerToken.current)) return;
       // A surface the window is not drawing — the panel folded away, a dialog
       // still loading — has no boxes, and filling it would open an overlay
       // over nothing.
@@ -137,11 +152,24 @@ export function useDocumentReader({ enabled, host, returnFocus, surface }: Docum
   // where the reader cannot see it — Enter there downloads the file or
   // switches the tab under the document (review round 4). `inert` keeps those
   // controls out of the accessibility tree too; this keeps the keyboard in.
+  //
+  // A dialog opened over the layer owns the keyboard instead: the scope stands
+  // back from the reader and keeps Tab inside that dialog's own box, so a
+  // citation card opened from the document is reachable and Tab cannot jump
+  // to the covered bar behind it (review round 5).
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Tab") return;
-      const stops = focusStops(toolbarRef.current, surface.current);
+      const current = readerToken.current;
+      const front = current !== null && isTopDialog(current);
+      const dialog = front ? null : topDialogRoot();
+      // Nothing identifiable is in front: leave the browser's own order alone
+      // rather than pulling focus back into a layer nobody can see.
+      if (!front && dialog === null) return;
+      const stops = front
+        ? focusStops([toolbarRef.current, surface.current])
+        : focusStops([dialog]);
       const first = stops[0];
       const last = stops.at(-1);
       if (first === undefined || last === undefined) return;
@@ -169,6 +197,7 @@ export function useDocumentReader({ enabled, host, returnFocus, surface }: Docum
   useEffect(() => {
     if (!open) return;
     const token = enterDialog();
+    readerToken.current = token;
     const onKeyDown = (event: KeyboardEvent) => {
       if (!isTopDialog(token) || !claimsEscape(event)) return;
       event.preventDefault();
@@ -177,6 +206,7 @@ export function useDocumentReader({ enabled, host, returnFocus, surface }: Docum
     document.addEventListener("keydown", onKeyDown);
     return () => {
       document.removeEventListener("keydown", onKeyDown);
+      if (readerToken.current === token) readerToken.current = null;
       leaveDialog(token);
     };
   }, [open]);
@@ -194,6 +224,7 @@ export function useDocumentReader({ enabled, host, returnFocus, surface }: Docum
   }, [open, returnFocus]);
 
   return {
+    blocked,
     enter,
     exit,
     exitButtonRef,
@@ -216,9 +247,9 @@ const FOCUS_STOPS = "a[href], button, iframe, input, select, textarea, [tabindex
  * inside an `inert` region is left out, because the browser would not stop on
  * it either.
  */
-function focusStops(bar: HTMLElement | null, body: HTMLElement | null): HTMLElement[] {
+function focusStops(roots: (HTMLElement | null)[]): HTMLElement[] {
   const stops: HTMLElement[] = [];
-  for (const root of [bar, body]) {
+  for (const root of roots) {
     if (root === null) continue;
     for (const element of root.querySelectorAll<HTMLElement>(FOCUS_STOPS)) {
       if (element.tabIndex < 0) continue;

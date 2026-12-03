@@ -45,24 +45,43 @@ export function claimsEscape(event: { defaultPrevented: boolean; key: string }):
  * the last one before acting on Escape. Closing order decides, not mount
  * order. `useTopmostEscape` is the React wrapper every dialog uses.
  */
-const openDialogs: symbol[] = [];
+interface OpenDialog {
+  /** The box the dialog draws in, when it registered one: a surface whose own
+   *  keyboard scope has to stand back needs to know which box is in front. */
+  root?: () => HTMLElement | null;
+  token: symbol;
+}
 
-/** Registers a freshly opened dialog and returns the token it is known by. */
-export function enterDialog(): symbol {
+const openDialogs: OpenDialog[] = [];
+
+/** Called whenever a dialog opens or closes, so a surface can re-read the
+ *  stack instead of keeping a copy of it (review round 5). */
+const listeners = new Set<() => void>();
+
+function notify(): void {
+  for (const listener of [...listeners]) listener();
+}
+
+/** Registers a freshly opened dialog and returns the token it is known by.
+ *  `root` is where the dialog draws, for a scope that needs the box itself. */
+export function enterDialog(root?: () => HTMLElement | null): symbol {
   const token = Symbol("dialog");
-  openDialogs.push(token);
+  openDialogs.push({ root, token });
+  notify();
   return token;
 }
 
 /** Forgets a dialog that has closed. Safe to call for a token already gone. */
 export function leaveDialog(token: symbol): void {
-  const index = openDialogs.lastIndexOf(token);
-  if (index >= 0) openDialogs.splice(index, 1);
+  const index = openDialogs.findIndex((entry) => entry.token === token);
+  if (index < 0) return;
+  openDialogs.splice(index, 1);
+  notify();
 }
 
 /** Whether this dialog is the one a key press is meant for. */
 export function isTopDialog(token: symbol): boolean {
-  return openDialogs.at(-1) === token;
+  return openDialogs.at(-1)?.token === token;
 }
 
 /**
@@ -75,5 +94,27 @@ export function isTopDialog(token: symbol): boolean {
  * dialog itself": passing its own token proves nothing is above it.
  */
 export function topDialog(): symbol | null {
-  return openDialogs.at(-1) ?? null;
+  return openDialogs.at(-1)?.token ?? null;
+}
+
+/**
+ * The box of the dialog in front, when it registered one.
+ *
+ * The reading layer covers the window, so its Tab scope is the only thing
+ * holding the keyboard inside it. A dialog opened over that layer owns the
+ * keyboard instead, and this is the box whose controls Tab must stay in while
+ * it is up (review round 5). A dialog that registered no box — a settings
+ * page, a prompt — leaves the browser's own order alone rather than handing
+ * Tab back to a layer nobody can see.
+ */
+export function topDialogRoot(): HTMLElement | null {
+  return openDialogs.at(-1)?.root?.() ?? null;
+}
+
+/** Subscribes to the stack changing. Returns the way to stop listening. */
+export function subscribeDialogs(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
 }

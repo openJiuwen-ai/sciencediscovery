@@ -30,7 +30,7 @@
  * write, and it goes through the control plane's authenticated route.
  */
 
-import { useEffect, useState, type ReactElement } from "react";
+import { useEffect, useRef, useState, type ReactElement, type RefObject } from "react";
 import { createPortal } from "react-dom";
 
 import { ApiRequestError, type ApiClient } from "../api/client.js";
@@ -68,6 +68,9 @@ import { useTopmostEscape } from "./use-dialog-escape.js";
 
 interface Props {
   client: ApiClient;
+  /** Set by the portal wrapper: the card's box, which a surface covered by the
+   *  window-filling reading layer uses to keep Tab inside this card. */
+  rootRef?: RefObject<HTMLElement | null>;
   onClose: () => void;
   /** The way out when memory is switched off: the switch is in 设置. A
    *  transient failure is answered in place, by re-reading the citation. */
@@ -191,6 +194,7 @@ export function MemoryCardContent({
   onClose,
   onOpenSettings,
   reference,
+  rootRef,
   sessionId,
 }: Props) {
   const [state, setState] = useState<LoadState>({ status: "loading" });
@@ -290,6 +294,7 @@ export function MemoryCardContent({
         aria-modal="true"
         className={`memory-dialog is-${kind}`}
         onPointerDown={(event) => event.stopPropagation()}
+        ref={rootRef}
         role="dialog"
       >
         <header className="memory-dialog-head">
@@ -411,8 +416,9 @@ export function MemoryCardDialog(props: Props) {
   // Escape closes the card, but only when nothing above it has claimed the
   // key first — and, in the other direction, the dialog the card was opened in
   // stays open, because the card is the one that was opened last.
-  useTopmostEscape(props.onClose);
-  const content = <MemoryCardContent {...props} />;
+  const rootRef = useRef<HTMLElement | null>(null);
+  useTopmostEscape(props.onClose, true, rootRef);
+  const content = <MemoryCardContent {...props} rootRef={rootRef} />;
   // Portals need a real body. The card's unit tests mount without a DOM, so a
   // missing `document.body` falls back to inline markup instead of throwing.
   return typeof document === "undefined" || document.body === undefined

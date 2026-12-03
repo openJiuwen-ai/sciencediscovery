@@ -183,7 +183,8 @@ export function ArtifactDialog({
   // the reader goes back one surface at a time. The token is also how the
   // reading mode proves nothing was opened over this dialog before it fills
   // the window.
-  const escapeToken = useTopmostEscape(onClose, !expanded);
+  const sectionRef = useRef<HTMLElement | null>(null);
+  const escapeToken = useTopmostEscape(onClose, !expanded, sectionRef);
   // The preview's own full-screen mode, beside the structure viewer's
   // `expanded`: that one is a 3D canvas over the dialog, this one is the
   // document's scroll container taking the window instead. While the structure
@@ -470,6 +471,7 @@ export function ArtifactDialog({
         aria-modal="true"
         className={`artifact-dialog${split ? " is-split" : ""}${bodyLoading ? " is-loading" : ""}`}
         onPointerDown={(event) => event.stopPropagation()}
+        ref={sectionRef}
         role="dialog"
       >
         {/* The chrome under the reading overlay is inert while it is open: it
@@ -505,7 +507,10 @@ export function ArtifactDialog({
                 </select>
               </label>
             )}
-            {mode === "preview" && !expanded ? (
+            {/* Not rendered while the structure view owns the window, or while
+                a card stands over the dialog: either would take a layer nobody
+                can see (review round 5). */}
+            {mode === "preview" && !expanded && !reader.blocked ? (
               <button
                 aria-label={TEXT.workspace.readerEnter}
                 aria-pressed={reader.open}

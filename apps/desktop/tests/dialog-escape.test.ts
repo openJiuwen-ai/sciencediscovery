@@ -15,7 +15,15 @@
 import assert from "node:assert/strict";
 
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-import { claimsEscape, enterDialog, isTopDialog, leaveDialog, topDialog } from "../src/views/dialog-escape.js";
+import {
+  claimsEscape,
+  enterDialog,
+  isTopDialog,
+  leaveDialog,
+  subscribeDialogs,
+  topDialog,
+  topDialogRoot,
+} from "../src/views/dialog-escape.js";
 
 const { describe, it } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 
@@ -99,5 +107,35 @@ describe("which dialog owns the key", () => {
     assert.equal(topDialog(), report);
     leaveDialog(report);
     assert.equal(topDialog(), null);
+  });
+
+  it("hands out the box of the dialog in front, and says when it opened or closed", () => {
+    // A window-filling surface that has to stand back needs the dialog's own
+    // box to keep Tab inside it, and a host that hides a control while a
+    // dialog is up needs to be told when the stack changes (review round 5).
+    const box = { id: "card" } as unknown as HTMLElement;
+    let changes = 0;
+    const unsubscribe = subscribeDialogs(() => {
+      changes += 1;
+    });
+    assert.equal(topDialogRoot(), null);
+
+    const plain = enterDialog();
+    assert.equal(topDialogRoot(), null);
+    const card = enterDialog(() => box);
+    assert.equal(topDialogRoot(), box);
+    assert.equal(changes, 2);
+
+    leaveDialog(card);
+    assert.equal(topDialogRoot(), null);
+    assert.equal(changes, 3);
+    leaveDialog(plain);
+    assert.equal(changes, 4);
+
+    unsubscribe();
+    const gone = enterDialog();
+    assert.equal(changes, 4);
+    leaveDialog(gone);
+    assert.equal(changes, 4);
   });
 });

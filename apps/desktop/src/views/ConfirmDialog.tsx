@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import type { ConfirmRequest } from "../app/use-workspace.js";
 import { TEXT } from "../text.js";
@@ -36,7 +36,8 @@ export function ConfirmDialog({
   // The confirmation is the topmost dialog whenever it is up: it is the one
   // the reader opened last, and the surface behind it — settings on `window`,
   // a card on `document` — stays open until the question is answered.
-  useTopmostEscape(onDismiss);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  useTopmostEscape(onDismiss, true, rootRef);
 
   // A confirmation that names its own context wears an eyebrow chip; one that
   // passes "" is a plain decision and shows no chip at all.
@@ -48,6 +49,7 @@ export function ConfirmDialog({
         aria-labelledby="confirm-title"
         className="modal-panel modal-panel-narrow confirm-dialog"
         onPointerDown={(event) => event.stopPropagation()}
+        ref={rootRef}
         role="dialog"
       >
         <header className="modal-header">

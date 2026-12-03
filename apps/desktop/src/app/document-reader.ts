@@ -164,6 +164,23 @@ export function isReaderShortcut(event: {
 }
 
 /**
+ * Whether something other than this surface's own layers is in front.
+ *
+ * The reading layer paints at 380 and dialogs at 1300, so a layer opened while
+ * a dialog stands over the surface is invisible while its Escape token sits on
+ * top of that dialog: the next Escape would close something nobody saw. The
+ * surface therefore refuses both the key and the visible control while this is
+ * true (review round 4/5). `host` is the surface's own dialog when it lives in
+ * one, and `reader` is the layer already open on this surface — neither is
+ * "above" it, and both have to be asked about because the stack changes while
+ * the surface is mounted.
+ */
+export function blocksReaderEntry(top: symbol | null, host: symbol | null, reader: symbol | null): boolean {
+  if (top === null) return false;
+  return top !== host && top !== reader;
+}
+
+/**
  * Which mounted surface answers the shortcut.
  *
  * The right panel and the artifact dialog can both be open, and the dialog is

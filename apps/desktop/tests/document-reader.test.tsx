@@ -20,6 +20,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import {
   DEFAULT_READER_FONT,
   READER_FONT_SIZES,
+  blocksReaderEntry,
   createReaderFontStore,
   enterReaderSurface,
   isReaderFont,
@@ -123,6 +124,24 @@ describe("the size every surface reads", () => {
     const memory = createReaderFontStore(undefined);
     memory.set(20);
     assert.equal(memory.get(), 20);
+  });
+});
+
+describe("when a reading layer would be invisible", () => {
+  it("refuses the entry only for something above the surface's own layers", () => {
+    const host = Symbol("host-dialog");
+    const card = Symbol("card");
+    const reader = Symbol("reader");
+    // Nothing is open, or the surface's own dialog is in front: the layer goes
+    // on top of it and the Escape order is what it should be.
+    assert.equal(blocksReaderEntry(null, null, null), false);
+    assert.equal(blocksReaderEntry(host, host, null), false);
+    // A dialog opened over the surface paints at 1300, so a new 380 layer would
+    // be invisible while its Escape token sat above the dialog's.
+    assert.equal(blocksReaderEntry(card, host, null), true);
+    assert.equal(blocksReaderEntry(card, null, null), true);
+    // The surface's own layer is not "above" the surface it fills.
+    assert.equal(blocksReaderEntry(reader, null, reader), false);
   });
 });
 
