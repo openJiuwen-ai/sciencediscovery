@@ -94,6 +94,8 @@ export interface TrajectoryInputRequest {
   turn?: number;
   missing?: true;
   first?: true;
+  /** A recorded predecessor exists, but its input could not be read; the card was not compared. */
+  unknownPrevious?: true;
   retry?: true;
   systemPrompt?: string;
   toolCount?: number;
