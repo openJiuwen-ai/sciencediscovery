@@ -14,6 +14,7 @@
 
 import { useState } from "react";
 import { isEvidenceSessionReadOnly } from "@sciencediscovery/schema";
+import { sessionReadOnly } from "../app/session-read-only.js";
 
 import type { WorkspaceActions } from "../app/use-workspace.js";
 import type { SessionDetail } from "../api/types.js";
@@ -93,7 +94,16 @@ export function SessionBar({
       >
         {title}
       </span>
-      {detail && isEvidenceSessionReadOnly(detail) ? <span className="research-readonly-badge">🔒 {TEXT.researchPackage.readOnlyBadge}</span> : null}
+      {detail && (isEvidenceSessionReadOnly(detail) || sessionReadOnly(detail) === "archived") ? (
+        <span
+          className="research-readonly-badge"
+          title={sessionReadOnly(detail) === "archived"
+            ? TEXT.researchPackage.readOnlyArchived
+            : TEXT.researchPackage.readOnlyTitle}
+        >
+          🔒 {TEXT.researchPackage.readOnlyBadge}
+        </span>
+      ) : null}
       <div className="task-head-meta">
         {projectName ? (
           <>

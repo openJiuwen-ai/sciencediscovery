@@ -477,7 +477,7 @@ try {
       root().findAllByProps({ className: "session-management-button" }).length > 0,
       "设置 did not open on the 会话管理 list",
     );
-    const close = root().findAllByProps({ className: "modal-close" })[0];
+    const close = root().findAllByProps({ className: "settings-modal-close" })[0];
     if (close) await click(close);
 
     // 恢复 is one request, and the row goes because the reply leaves the archive.
@@ -489,10 +489,14 @@ try {
     );
     if (scenario === "archived-session") {
       assert.equal(bannerOf().length, 0, "the row outlived the restore");
+      // The banner copy is two characters now (只读 / Read-only), so a
+      // page-wide substring search would match unrelated text — it is scoped to
+      // the status lines the row announces.
       assert.equal(
-        JSON.stringify(renderer?.toJSON()).includes(TEXT.errors.archivedBanner),
-        false,
-        "the archived sentence is still on the page after the restore",
+        root().findAllByProps({ role: "status" })
+          .filter(node => text(node).includes(TEXT.errors.archivedBanner)).length,
+        0,
+        "the archived sentence is still announced after the restore",
       );
     } else {
       assert.equal(bannerOf().length, 1, "a refused restore dropped the row");
