@@ -69,6 +69,9 @@ for (const runtimeKind of ["relative", "absolute"]) {
       await mkdir(join(root, directory), { recursive: true });
     }
     await writeFile(join(root, ".ci/run-e2e.sh"), await readFile(join(defaultRepositoryRoot, ".ci/run-e2e.sh")));
+    for (const name of ["e2e.package.json", "e2e.package-lock.json", "playwright.config.ts"]) {
+      await writeFile(join(root, "test", name), await readFile(join(defaultRepositoryRoot, "test", name)));
+    }
     await writeFile(join(root, ".e2e/package.json"), "{}");
     await writeFile(join(root, "test/check-e2e-meta.mjs"), "// No browser or metadata collection in this fixture.\n");
     const executable = (file, body) => writeFile(join(root, file), `#!/usr/bin/env bash\nset -eu\n${body}\n`, { mode: 0o755 });

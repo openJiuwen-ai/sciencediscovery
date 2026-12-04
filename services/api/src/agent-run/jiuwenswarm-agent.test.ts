@@ -2330,7 +2330,7 @@ test("an approval question names run_shell's stable resource, so a standing gran
     assert.equal(asked.resource, "workspace-code");
     assert.equal(asked.summary, "run_shell: rm -rf out");
     // The approved resource says nothing about the command, so the description carries it.
-    assert.deepEqual(asked.description, { detail: "rm -rf out", kind: "tool-call", toolName: "run_shell" });
+    assert.deepEqual(asked.description, { command: "rm -rf out", kind: "shell" });
   } finally {
     await adapter.close();
   }
