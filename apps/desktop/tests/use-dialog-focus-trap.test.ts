@@ -91,16 +91,15 @@ const documentStub = {
  * change the environment the sources imported after this one are collected in.
  */
 function installStubs(): () => void {
-  const before = {
-    document: Object.getOwnPropertyDescriptor(globalThis, "document"),
-    HTMLElement: Object.getOwnPropertyDescriptor(globalThis, "HTMLElement"),
-    act: Object.getOwnPropertyDescriptor(globalThis, "IS_REACT_ACT_ENVIRONMENT"),
-  };
+  // The key is recorded as written: storing it under `act` defined or deleted a
+  // different global and left the flag behind (#1746 review, F3).
+  const keys = ["document", "HTMLElement", "IS_REACT_ACT_ENVIRONMENT"] as const;
+  const before = keys.map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
   Object.defineProperty(globalThis, "document", { configurable: true, value: documentStub });
   Object.defineProperty(globalThis, "HTMLElement", { configurable: true, value: FakeNode });
   Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, writable: true, value: true });
   return () => {
-    for (const [key, descriptor] of Object.entries(before)) {
+    for (const [key, descriptor] of before) {
       if (descriptor === undefined) delete (globalThis as Record<string, unknown>)[key];
       else Object.defineProperty(globalThis, key, descriptor);
     }
@@ -183,9 +182,9 @@ test("the trap focuses in on open, wraps both ways, and gives the focus back on 
     assert.equal(claimed.preventDefaultCalls, 0, "the hook did not claim the key a second time");
   } finally {
     await act(async () => stage.view.unmount());
+    restore();
   }
   assert.equal(activeElement, stage.opener, "closing hands the focus back to the opener");
-  restore();
 });
 
 test("a panel that wants the keyboard itself takes the focus, not its first control", async () => {
