@@ -155,7 +155,7 @@ _DEBUG_FULL = os.environ.get("SCIENCE_AGENT_ADAPTER_DEBUG") == "2"
 _TRACE_TOOLS = os.environ.get("SCIENCE_AGENT_TRACE_TOOLS") == "1"
 
 
-def _search_result_text(content: Any) -> str:
+def _native_result_text(content: Any) -> str:
     if isinstance(content, list):
         content = "\n".join(item.get("text", "") for item in content if isinstance(item, dict) and isinstance(item.get("text"), str))
     if not isinstance(content, str):
@@ -186,12 +186,53 @@ def _blocked_search_results(messages: list[dict[str, Any]], route: LlmRoute) -> 
         call_id = message.get("tool_call_id")
         if message.get("role") != "tool" or not isinstance(call_id, str) or call_id not in calls:
             continue
-        text = _search_result_text(message.get("content"))
+        text = _native_result_text(message.get("content"))
         if (text.startswith("[ERROR]") and "all web search engines failed" in text.lower()
                 and re.search(r"bad IP reputation|AuthenticationRequiredError|HTTP 401\b", text, re.I)):
             route.blocked_native_tools.add("free_search")
             failed_ids.add(call_id)
     return failed_ids
+
+
+def _native_result_feedback(messages: list[dict[str, Any]], route: LlmRoute,
+                            visible_tools: set[str]) -> dict[str, str]:
+    """Normalize paired native results only; never rewrite source records or execute alternatives."""
+    calls: dict[str, str] = {}
+    feedback: dict[str, str] = {}
+    alternatives = {
+        "write_file": ("write_file", "run_shell"), "edit_file": ("edit_file", "run_shell"),
+        "bash": ("run_shell",), "read_file": ("read_file",), "list_files": ("list_files",),
+        "glob": ("list_files",), "grep": ("run_shell",), "read_pdf": ("read_file",),
+    }
+    for message in messages:
+        if message.get("role") == "assistant":
+            for call in message.get("tool_calls") or []:
+                function = call.get("function") or {}
+                if isinstance(call.get("id"), str) and isinstance(function.get("name"), str):
+                    calls[call["id"]] = function["name"]
+        call_id = message.get("tool_call_id")
+        if message.get("role") != "tool" or not isinstance(call_id, str):
+            continue
+        name = calls.get(call_id, "")
+        text = _native_result_text(message.get("content"))
+        if name == "fetch_webpage" and text:
+            # The model gateway shares the graph's content-quality classifier. Decode
+            # SDK Python/JSON wrappers here so it can inspect the actual page text.
+            feedback[call_id] = text
+        hidden = name.removeprefix(UNAVAILABLE_PREFIX)
+        if (not name.startswith(UNAVAILABLE_PREFIX) or hidden not in route.hidden_native_tools
+                or text != f"Ability not found in resource_mgr: {name}"):
+            continue
+        available = [tool for tool in alternatives.get(hidden, ())
+                     if tool in route.tool_names and tool in visible_tools]
+        guidance = (f"Use {', '.join(available)} with its current schema for permitted work; normal approval still applies."
+                    if available else "Choose a currently available tool, or report the capability gap.")
+        feedback[call_id] = json.dumps({"ok": False, "error": {
+            "code": "TOOL_UNAVAILABLE", "tool": hidden, "retryable": False,
+            "message": "This SDK tool is hidden for this run and was not executed. Do not retry it or its unavailable__ name.",
+            "availableAlternatives": available, "guidance": guidance,
+        }})
+    return feedback
 
 
 def rewrite_request(body: dict[str, Any], route: LlmRoute) -> dict[str, Any]:
@@ -234,10 +275,15 @@ def rewrite_request(body: dict[str, Any], route: LlmRoute) -> dict[str, Any]:
                 text = message.get("content") if isinstance(message.get("content"), str) else json.dumps(message.get("content"), ensure_ascii=False)
                 print(f"[llm-proxy:jw-system] {len(text)} chars: {text!r}", file=sys.stderr, flush=True)
         print(f"[llm-proxy:jw-tools] {[t['function']['name'] for t in body.get('tools') or []]}", file=sys.stderr, flush=True)
+    feedback = _native_result_feedback(body.get("messages") or [], route,
+        {tool["function"]["name"] for tool in out.get("tools") or []})
     messages = []
     replaced = False
     for message in body.get("messages", []):
         message = dict(message)
+        if (message.get("role") == "tool" and isinstance(message.get("tool_call_id"), str)
+                and message["tool_call_id"] in feedback):
+            message["content"] = feedback[message["tool_call_id"]]
         if (message.get("role") == "tool" and isinstance(message.get("tool_call_id"), str)
                 and message["tool_call_id"] in failed_searches):
             message["content"] = json.dumps({"ok": False, "error": {
@@ -257,9 +303,11 @@ def rewrite_request(body: dict[str, Any], route: LlmRoute) -> dict[str, Any]:
             else:
                 message["content"] = "\n\n".join(p for p in (route.system_prompt, route.system_prompt_tail) if p)
             replaced = True
-        for call in message.get("tool_calls") or []:
-            call["function"] = {**call["function"], "name": _unprefixed(call["function"]["name"], route),
-                                "arguments": _with_run_tag(call["function"].get("arguments"), None)}
+        if message.get("tool_calls"):
+            message["tool_calls"] = [{**call, "function": {**call["function"],
+                "name": _unprefixed(call["function"]["name"], route),
+                "arguments": _with_run_tag(call["function"].get("arguments"), None)}}
+                for call in message["tool_calls"]]
         if isinstance(message.get("name"), str):
             message["name"] = _unprefixed(message["name"], route)
         messages.append(message)
