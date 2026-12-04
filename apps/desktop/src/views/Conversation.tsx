@@ -24,6 +24,7 @@ import { LegacyConnectorConfigurationCard } from "./LegacyConnectorConfiguration
 import { cancelRun } from "../api/sessions.js";
 import { ApiRequestError } from "../api/client.js";
 
+import { evolveCommandDisplayText } from "../evolve/command.js";
 import type { PendingMessage } from "../app/use-workspace.js";
 import type { ToolDetail } from "../app/tool-io.js";
 import type { ApiClient } from "../api/client.js";
@@ -194,15 +195,20 @@ function InterruptionNotice({ notice, runId }: { notice: RuntimeNotice; runId: s
  * it carries files, so the bare prompt is wrapped too.
  */
 export function UserRow({ content, files }: { content: string; files?: readonly UploadedFile[] }) {
+  // A `/evolve-design` message carries the flags the setup dialog collected.
+  // They are the agent's input, not the reader's words: the row prints the
+  // command with the flags that describe the design, minus the acceptance
+  // switch; the message itself is untouched.
+  const shown = evolveCommandDisplayText(content);
   return (
     <div className="message user">
       <div className="user-turn">
         {files === undefined || files.length === 0 ? null : <UploadCards files={files} />}
         <div className="body">
-          <div className="text">{content}</div>
+          <div className="text">{shown}</div>
         </div>
         <div className="answer-tools user-answer-tools">
-          <CopyButton content={content} label={TEXT.conversation.copyPrompt} />
+          <CopyButton content={shown} label={TEXT.conversation.copyPrompt} />
         </div>
       </div>
     </div>

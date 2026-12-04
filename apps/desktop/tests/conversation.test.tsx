@@ -22,10 +22,11 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import type { ApiClient } from "../src/api/client.js";
 import type { ChatMessage, SessionDetail, WorkspaceFile } from "../src/api/types.js";
-import type { IdeaResearchView } from "@sciencediscovery/schema";
+import { appendEvolveDirection, type IdeaResearchView } from "@sciencediscovery/schema";
 import { IdeaResearchCards } from "../src/views/idea/IdeaResearchCard.js";
 import { emptyRunStream, type RunStreamState } from "../src/run-stream/model.js";
 import type { RunReplay } from "../src/run-stream/replay.js";
+import { evolveCommand } from "../src/evolve/command.js";
 import { Conversation } from "../src/views/Conversation.js";
 
 const client = new Proxy({} as ApiClient, {
@@ -904,4 +905,43 @@ test("the queued turn's own persisted row still hides its leading row", () => {
     run: queuedAdopted,
   });
   assert.equal(markup.match(/NEW-SENTENCE/gu)?.length, 1, "the persisted question drew exactly once");
+});
+
+test("an evolve command's row keeps the design flags and drops only --allow-direct", () => {
+  const sent = evolveCommand("puct", "提升薄膜通量并保持选择性", "auto", true);
+  const markup = render({ detail: detail([message("question-a", "user", sent)]) });
+  assert.doesNotMatch(markup, /--allow-direct/u, "the acceptance switch is not repeated to the reader");
+  assert.match(markup, /--algorithm puct/u, "the search the person chose still reads");
+  assert.match(markup, /--no-confirm/u, "and so does the checkpoint choice");
+  assert.ok(
+    markup.includes("/evolve-design --algorithm puct --no-confirm 提升薄膜通量并保持选择性"),
+    "the command and the goal are drawn verbatim, in the order they were sent",
+  );
+  // The message is untouched: what a client sends, and what the API stored, is
+  // still the full command. Only the row's rendering changed.
+  assert.equal(
+    sent,
+    "/evolve-design --algorithm puct --no-confirm --allow-direct 提升薄膜通量并保持选择性",
+    "the sent text keeps every flag",
+  );
+});
+
+test("a custom-scope evolve row draws the flags and goal, not the direction payload", () => {
+  // #1704: the dialog appends `evolve-input` when 自定义演进参数 is on. The row is
+  // where the reader meets their own turn, so the block must not be printed —
+  // and the raw content must stay what the back end reads.
+  const direction = { baseline: JSON.stringify({ window: 8, capacity: 32 }), editable: ["window"] };
+  const sent = appendEvolveDirection(
+    "/evolve-design --algorithm openevolve --no-confirm --allow-direct 让压缩比更高，且完全无损",
+    direction,
+  );
+  const markup = render({ detail: detail([message("m1", "user", sent)]) });
+  assert.ok(
+    markup.includes("/evolve-design --algorithm openevolve --no-confirm 让压缩比更高，且完全无损"),
+    "the command with its design flags and the goal is drawn",
+  );
+  assert.ok(!markup.includes("--allow-direct"), "the acceptance switch is dropped");
+  assert.ok(!markup.includes("evolve-input"), "the fence is not drawn");
+  assert.ok(!markup.includes("baseline"), "nor the field names");
+  assert.match(sent, /```evolve-input/u, "while the message keeps its payload");
 });
