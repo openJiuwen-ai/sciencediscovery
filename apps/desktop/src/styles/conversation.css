@@ -485,6 +485,15 @@
   font-family: var(--font-mono);
   font-size: 11px;
 }
+/* The gateway's account of the failure, in the reader's language. The raw text
+   below it is the record; this line is what a reader who cannot read that record
+   needs in order to understand what happened. */
+.run-failure-stream-cause {
+  margin: 0 0 8px;
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.6;
+}
 .run-failure-diagnostics pre {
   max-height: 260px;
   margin: 0;

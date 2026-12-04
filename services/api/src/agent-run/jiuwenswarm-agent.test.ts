@@ -593,6 +593,64 @@ test("a failed run throws the provider's text so the run can classify it", async
   }
 });
 
+test("a fixed failure string is supplemented with the class the gateway recorded", async () => {
+  // JiuwenSwarm catches the transport exception and reports one fixed string, so
+  // the text alone cannot be classified. The gateway served that request and knows
+  // what failed: the run appends its class and the request id, which is also what
+  // the reader needs to report the failure.
+  const adapter = await fakeAdapter(async ({ body }, response) => {
+    response.writeHead(200);
+    // Fail the model request the run makes, then report the fixed string.
+    await fetch(`${body.model.baseUrl}/chat/completions`, {
+      method: "POST", headers: { authorization: `Bearer ${body.model.apiKey}` }, body: JSON.stringify({ messages: [] }),
+    }).then(r => r.text()).catch(() => undefined);
+    response.end(line({ event: { type: "run.failed", error: "interaction round execution failed" } })
+      + line({ done: { finalText: "" } }));
+  });
+  try {
+    const agent = createJiuwenSwarmAgentFactory({
+      adapterUrl: adapter.url,
+      modelStreamer: async () => { throw new Error("terminated"); },
+    })(options());
+    const error = await agent.execute("go").then(() => undefined, (failure: Error) => failure);
+    assert.ok(error, "the run must still fail");
+    assert.match(error.message, /interaction round execution failed/, "the reported text is kept verbatim");
+    assert.match(error.message, /model stream network/, "the recorded class names what failed");
+    assert.match(error.message, /gateway request chatcmpl-/, "the failing request is named so it can be reported");
+    // The text the reader sees still classifies as the interrupted stream, not the catch-all.
+    const { classifyRunFailure } = await import("../run-failure.js");
+    assert.equal(classifyRunFailure(error), "stream-interrupted");
+  } finally {
+    await adapter.close();
+  }
+});
+
+test("a reported failure that names its own cause keeps it, even with gateway evidence", async () => {
+  // A run can fail after a model request that the gateway classified, for a reason
+  // that has nothing to do with that request. Overwriting a stated cause would send
+  // the reader after the wrong thing, so the evidence is only a fallback.
+  const adapter = await fakeAdapter(async ({ body }, response) => {
+    response.writeHead(200);
+    await fetch(`${body.model.baseUrl}/chat/completions`, {
+      method: "POST", headers: { authorization: `Bearer ${body.model.apiKey}` }, body: JSON.stringify({ messages: [] }),
+    }).then(r => r.text()).catch(() => undefined);
+    response.end(line({ event: { type: "run.failed", error: "Model request failed with status 403: forbidden" } })
+      + line({ done: { finalText: "" } }));
+  });
+  try {
+    const agent = createJiuwenSwarmAgentFactory({
+      adapterUrl: adapter.url,
+      modelStreamer: async () => { throw new Error("terminated"); },
+    })(options());
+    const error = await agent.execute("go").then(() => undefined, (failure: Error) => failure);
+    assert.ok(error);
+    assert.match(error.message, /status 403/, "the stated cause survives");
+    assert.doesNotMatch(error.message, /model stream/, "a stated cause is not supplemented");
+  } finally {
+    await adapter.close();
+  }
+});
+
 test("an adapter that refuses the run is reported with its status", async () => {
   const adapter = await fakeAdapter((_request, response) => {
     response.writeHead(401);

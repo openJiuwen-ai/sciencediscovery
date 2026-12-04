@@ -62,6 +62,16 @@ export interface ModelGateway {
   lastTurn(): { text: string; toolCalls: number; truncated: boolean; recoveryAttempts?: number } | undefined;
   /** The last task turn whose tool calls were withheld because their arguments could not be used. */
   lastFailure(): { requestId: string; tools: string[]; recoveryAttempts?: number } | undefined;
+  /**
+   * The classification of the last task request whose model stream failed, with
+   * the request id that failed. JiuwenSwarm replaces the exception it caught with
+   * a fixed string, so this is the only evidence left of what actually broke: the
+   * run's end can name the class instead of reporting an unattributed failure.
+   *
+   * Counts and classifications only — never prompts, answers, headers or
+   * credentials — so it is safe to surface in the run's terminal error.
+   */
+  lastStreamFailure(): { requestId: string; classification: ModelWireErrorClass; httpStatus?: number } | undefined;
   /** Payload-free metadata for active requests; never includes prompts or arguments. */
   diagnostics(): Array<{ id: string; purpose: "task" | "auxiliary"; phase: string; elapsedMs: number;
     upstreamChunks: number; downstreamChunks: number; upstreamIdleMs: number; downstreamIdleMs: number }>;
@@ -292,6 +302,7 @@ export async function startModelGateway(
   const produced = new Map<string, Record<string, unknown>>();
   let last: ReturnType<ModelGateway["lastTurn"]>;
   let lastFailure: ReturnType<ModelGateway["lastFailure"]>;
+  let lastStreamFailure: ReturnType<ModelGateway["lastStreamFailure"]>;
   const active = new Map<string, () => ReturnType<ModelGateway["diagnostics"]>[number]>();
   const remember = (turn: ModelTurn, body: ChatRequest) => {
     produced.set(turnKey(turn.assistantMessage), turn.assistantMessage);
@@ -388,7 +399,7 @@ export async function startModelGateway(
     // something to show. A tool-only call reaches its record first, which is how #1133 lost 54 of
     // 303 ids. Housekeeping is not recorded, so it gets no identity.
     const call: ModelCallIdentity | undefined = auxiliary ? undefined : { responseId: randomUUID() };
-    if (!auxiliary) lastFailure = undefined;
+    if (!auxiliary) { lastFailure = undefined; lastStreamFailure = undefined; }
     // One line per model request into the API log (and so the real-E2E
     // stack.log evidence). It is counts, timings and classifications only:
     // never prompts, answers, tool arguments, headers or credentials.
@@ -651,7 +662,17 @@ export async function startModelGateway(
       // classification stays whatever the original diagnostics recorded.
       const failure = error instanceof EmptyModelTurnError && !(error instanceof EmptyTurnRecoveryExhaustedError)
         ? new EmptyTurnRecoveryExhaustedError(error, 0) : error;
-      reportWire(classifyModelWireError(failure));
+      const classification = classifyModelWireError(failure);
+      reportWire(classification);
+      // Keep the class for the run's end: JiuwenSwarm replaces this exception with
+      // a fixed string, so without this the terminal error would carry no evidence
+      // of what failed. Task requests only — a housekeeping failure is not the
+      // reason this run stopped. A classified HTTP status travels with the class so
+      // the reader can tell a rejected credential from an unavailable provider.
+      if (!auxiliary) {
+        lastStreamFailure = { requestId: id, classification,
+          ...(failure instanceof ModelRequestError ? { httpStatus: failure.statusCode } : {}) };
+      }
       trace(controller.signal.aborted ? "cancelled" : "error", true);
       const status = failure instanceof ModelRequestError && failure.statusCode >= 400 && failure.statusCode < 600 ? failure.statusCode : 502;
       const original = failure instanceof Error ? failure.message : String(failure);
@@ -676,6 +697,7 @@ export async function startModelGateway(
     restore,
     lastTurn: () => last,
     lastFailure: () => lastFailure,
+    lastStreamFailure: () => lastStreamFailure,
     diagnostics: () => [...active.values()].map(snapshot => snapshot()),
     close: () => new Promise<void>((resolve) => { server.close(() => resolve()); server.closeAllConnections(); }),
   };

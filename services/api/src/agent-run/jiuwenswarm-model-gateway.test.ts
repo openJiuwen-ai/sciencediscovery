@@ -1438,6 +1438,84 @@ test("a run's own thinking mode wins over the Swarm reasoning_split flag", async
   }
 });
 
+test("a task request that fails records the class it failed with, for the run's terminal error", async () => {
+  // JiuwenSwarm catches the transport exception and reports a fixed string, so the
+  // class is the only evidence left of what failed. It must be kept, with the id of
+  // the request that carried it, and replaced only by a later failure.
+  const { streamer } = fakeStreamer(new Error("terminated"));
+  const g = await gateway(streamer);
+  try {
+    assert.equal(g.lastStreamFailure(), undefined, "nothing has failed yet");
+    assert.equal((await post(g, { messages: [], stream: false })).status, 502);
+    const first = g.lastStreamFailure();
+    assert.equal(first?.classification, "network", "the transport's break class travels with the failure");
+    assert.match(first?.requestId ?? "", /^chatcmpl-/);
+    assert.equal(first?.httpStatus, undefined, "a stream break carries no HTTP status");
+    assert.equal((await post(g, { messages: [], stream: false })).status, 502);
+    const second = g.lastStreamFailure();
+    assert.equal(second?.classification, "network");
+    assert.notEqual(second?.requestId, first?.requestId, "the record names the request that failed last");
+  } finally { await g.close(); }
+});
+
+test("a classified HTTP failure keeps the provider's status alongside its class", async () => {
+  // The class says the provider answered; the status says how. Together they let the
+  // run tell a rejected credential from a rate limit without reading prose.
+  for (const status of [401, 429, 503] as const) {
+    const { streamer } = fakeStreamer(new ModelRequestError(`Model request failed with status ${status}`, status));
+    const g = await gateway(streamer);
+    try {
+      assert.equal((await post(g, { messages: [], stream: false })).status, status);
+      assert.equal(g.lastStreamFailure()?.classification, "provider_http");
+      assert.equal(g.lastStreamFailure()?.httpStatus, status);
+    } finally { await g.close(); }
+  }
+});
+
+test("an empty terminal turn records the empty shape it ended on, not a network break", async () => {
+  const emptyTurn = answer({ assistantMessage: { role: "assistant", content: "" }, toolCalls: [], completionObserved: true,
+    wireDiagnostics: EMPTY_WIRE });
+  const { streamer } = fakeStreamer(emptyTurn, [], EMPTY_WIRE);
+  const g = await gateway(streamer);
+  try {
+    assert.equal((await post(g, { messages: [], stream: false })).status, 502);
+    assert.equal(g.lastStreamFailure()?.classification, "empty_completion",
+      "the record separates a turn that arrived empty from a stream that never finished");
+  } finally { await g.close(); }
+});
+
+test("auxiliary and serving traffic neither record a failure nor clear the run's own", async () => {
+  // A housekeeping failure is not why the run stopped, and an auxiliary call must not
+  // stand in for the run's last real failure either. Only a task request owns this
+  // record, in both directions: cleared when a task call starts, written when it fails.
+  let fail = false;
+  const streamer = (async (_endpoint, _systemPrompt, _history, _tools, _policy, _signal, callbacks) => {
+    callbacks?.onWireDiagnostics?.(EMPTY_WIRE);
+    if (fail) throw new Error("terminated");
+    return answer();
+  }) as typeof streamModelTurn;
+  const g = await gateway(streamer);
+  try {
+    fail = true;
+    assert.equal((await post(g, { messages: [], stream: false })).status, 502);
+    const recorded = g.lastStreamFailure();
+    assert.equal(recorded?.classification, "network");
+
+    // A housekeeping failure leaves the task record alone.
+    const auxiliary = await fetch(`${g.url}/chat/completions`, { method: "POST", headers: {
+      authorization: `Bearer ${g.token}`, "content-type": "application/json", "x-sciencediscovery-model-purpose": "housekeeping",
+    }, body: JSON.stringify({ messages: [] }) });
+    assert.equal(auxiliary.status, 502, "housekeeping still fails on its own");
+    assert.equal(g.lastStreamFailure()?.requestId, recorded?.requestId,
+      "a housekeeping failure must not become the reason the run stopped");
+
+    // A task call that succeeds clears it, so a stale class cannot explain a later stop.
+    fail = false;
+    assert.equal((await post(g, { messages: [], stream: false })).status, 200);
+    assert.equal(g.lastStreamFailure(), undefined, "a served turn leaves no failure behind");
+  } finally { await g.close(); }
+});
+
 test("an auto thinking mode lets the Swarm reasoning_split flag decide", async () => {
   // `auto` means the user did not choose (auto resolves to "send no thinking
   // field, provider default"); only that open mode is decided by the transport
