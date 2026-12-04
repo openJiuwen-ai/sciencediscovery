@@ -45,13 +45,24 @@ function compileQueryRegex(pattern: string): RegExp {
   }
 }
 
-function countMatches(pattern: string, haystack: string): number {
-  try {
-    return [...haystack.matchAll(new RegExp(pattern, "gi"))].length;
-  } catch {
-    const literal = pattern.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    return [...haystack.matchAll(new RegExp(literal, "gi"))].length;
+function queryScore(query: string, tool: ToolSpec): number {
+  // Keep existing regex queries, including malformed-pattern literal fallback.
+  // Plain multiword queries are keywords, not a contiguous regular expression.
+  if (/[.*+?^${}()|[\]\\]/u.test(query)) {
+    const regex = compileQueryRegex(query);
+    return regex.test(tool.name) ? 2 : regex.test(`${tool.name} ${tool.description}`) ? 1 : 0;
   }
+  const terms = [...new Set(query.toLowerCase().split(/\s+/u).filter(Boolean))];
+  const name = tool.name.toLowerCase();
+  const description = tool.description.toLowerCase();
+  let matched = 0;
+  let nameMatches = 0;
+  for (const term of terms) {
+    if (name.includes(term)) { matched++; nameMatches++; }
+    else if (description.includes(term)) matched++;
+  }
+  // Coverage outranks a single name hit; name hits break coverage ties.
+  return matched * (terms.length + 1) + nameMatches;
 }
 
 function openAiFunctionSchema(tool: ToolSpec): Record<string, unknown> {
@@ -91,18 +102,15 @@ export class DeferredToolCatalog {
       const rest = parts.slice(1).join(" ");
       const candidates = this.tools.filter((tool) => tool.name.toLowerCase().includes(required));
       if (rest) {
-        candidates.sort((a, b) =>
-          countMatches(rest, `${b.name} ${b.description}`) - countMatches(rest, `${a.name} ${a.description}`));
+        candidates.sort((a, b) => queryScore(rest, b) - queryScore(rest, a));
       }
       return candidates.slice(0, MAX_RESULTS);
     }
 
-    const regex = compileQueryRegex(query);
     const scored: Array<{ score: number; tool: ToolSpec }> = [];
     for (const tool of this.tools) {
-      if (regex.test(`${tool.name} ${tool.description}`)) {
-        scored.push({ score: regex.test(tool.name) ? 2 : 1, tool });
-      }
+      const score = queryScore(query, tool);
+      if (score > 0) scored.push({ score, tool });
     }
     scored.sort((a, b) => b.score - a.score);
     return scored.slice(0, MAX_RESULTS).map((entry) => entry.tool);
@@ -133,6 +141,7 @@ export interface ToolSearchRunResult {
     ok: true;
     promotedToolNames: string[];
     query: string;
+    recovery?: { code: "NO_DEFERRED_TOOL_MATCH"; guidance: string };
   };
 }
 
@@ -141,16 +150,25 @@ export function runToolSearchDetailed(state: DeferredToolState, query: string): 
   const matched = state.catalog.search(query);
   const promotedToolNames = matched.map((tool) => tool.name);
   for (const tool of matched) state.promoted.add(tool.name);
+  const recovery = matched.length ? undefined : {
+    code: "NO_DEFERRED_TOOL_MATCH" as const,
+    guidance: "This searches only the current run's allowed deferred tools; already visible tools do not need discovery. "
+      + "Check <available-deferred-tools> and use select:<exact listed name> if a relevant tool exists. "
+      + "If none is listed, do not keep broadening or rephrasing searches for the same missing integration. "
+      + "Use an already visible, permitted alternative when it satisfies the task's source requirements; otherwise explain the capability gap. "
+      + "Tool discovery cannot repair provider authentication, rate limits or network failures, and never authorizes changing configuration or bypassing permissions.",
+  };
   return {
     content: matched.length
       ? JSON.stringify(matched.map(openAiFunctionSchema), null, 2)
-      : `No tools found matching: ${query}`,
+      : `No tools found matching: ${query}\n${recovery?.guidance}`,
     details: {
       catalogHash: state.catalog.hash,
       matchedToolNames: promotedToolNames,
       ok: true,
       promotedToolNames,
       query,
+      ...(recovery ? { recovery } : {}),
     },
   };
 }
@@ -189,10 +207,16 @@ export const TOOL_SEARCH_SPEC = {
     "Until fetched, only the name is known. This tool matches a query against the",
     "deferred tools and returns the matched tools complete schemas; once returned,",
     "a tool becomes callable.",
+    "Use exact names from <available-deferred-tools> when known. Tools already visible do not need discovery.",
     "Query forms:",
     '  - "select:Read,Edit" -- fetch these exact tools by name',
-    '  - "notebook jupyter" -- keyword search, up to max_results best matches',
+    '  - "notebook jupyter" -- match either keyword in names/descriptions; rank by keyword coverage, return up to 5 tools',
     '  - "+slack send" -- require "slack" in the name, rank by remaining terms',
+    'Regex patterns such as "paper.*search" remain supported; ordinary words are literal keywords.',
+    "Matches are lexical candidates, not proof of capability. Inspect descriptions; do not start a research workflow or repair configuration merely because it matched generic search words.",
+    "After no match, inspect the listed names and select a relevant exact name rather than repeatedly guessing integration names.",
+    "A schema search cannot fix an execution failure: inspect its cause. For authentication, rate-limit or network errors, use the tool's recovery guidance; do not repeat unchanged failures or search for unlisted replacement integrations.",
+    "Use permitted alternatives only when they meet the task's requirements; otherwise report the blocker. Discovery never grants permission.",
   ].join("\n"),
   name: TOOL_SEARCH_NAME,
   parameters: {
@@ -205,8 +229,9 @@ export const TOOL_SEARCH_SPEC = {
 } as const;
 
 export function deferredToolsPromptSection(state: DeferredToolState | undefined): string {
-  if (!state || !state.catalog.names.size) return "";
-  const names = [...state.catalog.names].sort().map((name) => escapeHtml(name)).join("\n");
+  const hidden = hiddenDeferredNames(state);
+  if (!hidden.size) return "";
+  const names = [...hidden].sort().map((name) => escapeHtml(name)).join("\n");
   return `<available-deferred-tools>\n${names}\n</available-deferred-tools>`;
 }
 

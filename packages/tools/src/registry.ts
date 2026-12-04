@@ -403,7 +403,7 @@ export class ToolRegistry<TMessage extends RuntimeMessage> implements ToolDispat
     const deferredState = this.availableDeferredState();
     return [
       deferredToolsPromptSection(deferredState),
-      routingHintsPromptSection(tools, deferredState?.catalog.names ?? new Set()),
+      routingHintsPromptSection(tools, hiddenDeferredNames(deferredState)),
     ].filter(Boolean);
   }
 

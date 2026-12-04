@@ -2846,7 +2846,10 @@ test("core tools are visible immediately, unknown SDK tools require discovery, a
         seen.push(tools.map(tool => tool.name));
         assert.equal(prompt.includes("<subagent_system>"), tools.some(tool => tool.name === "task"),
           "delegation procedures must follow task schema visibility");
-        for (const name of [...deferred, ...nativeDeferred]) assert.ok(prompt.includes(name), name);
+        const pendingTools = /<available-deferred-tools>\n(.*?)\n<\/available-deferred-tools>/s.exec(prompt)?.[1] ?? "";
+        for (const name of [...deferred, ...nativeDeferred]) {
+          assert.equal(pendingTools.split("\n").includes(name), !tools.some(tool => tool.name === name), name);
+        }
         assert.match(prompt, /Before calling a tool listed/);
         const future = tools.find(tool => tool.name === "future_sdk_tool");
         if (future) assert.deepEqual(future, { name: "future_sdk_tool", description: fixture.description, parameters: fixture.parameters });
@@ -3114,8 +3117,12 @@ for (const stream of [false, true]) for (const scenario of ["exact", "descriptio
       assert.ok(tools.some(tool => tool.name === "tool_search"));
       assert.ok(!tools.some(tool => tool.name === analyze.name));
       assert.ok(!tools.some(tool => tool.name === verify.name));
-      if (scenario === "recovery") assert.match(resultText(history, "miss"), /No tools found/);
-      return call("find-analysis", "tool_search", { query: scenario === "description" ? "arithmetic mean" : `select:${analyze.name}` });
+      if (scenario === "recovery") {
+        assert.match(resultText(history, "miss"), /No tools found/);
+        assert.match(resultText(history, "miss"), /already visible tools do not need discovery/);
+        assert.match(resultText(history, "miss"), /do not keep broadening or rephrasing/);
+      }
+      return call("find-analysis", "tool_search", { query: scenario === "description" ? "numeric mean observations" : `select:${analyze.name}` });
     });
     steps.push((history, tools) => {
       const schema = tools.find(tool => tool.name === analyze.name);
@@ -3202,7 +3209,9 @@ for (const stream of [false, true]) for (const scenario of ["exact", "descriptio
     });
     try {
       const agent = createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url, modelStreamer: async (_endpoint, prompt, history, tools, _policy, _signal, callbacks) => {
-        assert.match(prompt, /mcp__fixture__analyze/);
+        const pendingTools = /<available-deferred-tools>\n(.*?)\n<\/available-deferred-tools>/s.exec(prompt)?.[1] ?? "";
+        assert.equal(pendingTools.split("\n").includes(analyze.name), !tools.some(tool => tool.name === analyze.name));
+        assert.match(tools.find(tool => tool.name === "tool_search")?.description ?? "", /authentication, rate-limit or network errors/);
         assert.ok(!tools.some(tool => tool.name === unrelated.name), "Discovery must not expose unrelated schemas");
         const step = steps[turn++];
         assert.ok(step, "Unexpected extra model request");

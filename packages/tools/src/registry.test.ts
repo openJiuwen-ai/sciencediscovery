@@ -758,3 +758,47 @@ test("executor-owned discovery is isolated per registry and never grants a local
   assert.ok(!b.visibleSpecs().some(t => t.name === "cron"));
   assert.equal((await a.execute({ id: "call", name: "cron", args: {} }, signal)).isError, true);
 });
+
+test("failed discovery gives bounded recovery guidance without exposing unavailable tools", async () => {
+  const make = (name: string, description: string) => ({ name, description, label: name, deferred: true,
+    parameters: Type.Object({ query: Type.String() }),
+    async execute() { return { content: [{ type: "text" as const, text: "found paper" }] }; },
+  });
+  const registry = new ToolRegistry([
+    make("mcp__pubmed__search", "Search biomedical literature."),
+    make("mcp__private__search", "Search confidential literature."),
+  ], { createResultMessage: resultMessage, isAvailable: tool => tool.name !== "mcp__private__search" });
+  const signal = new AbortController().signal;
+  const miss = await registry.execute({ id: "miss", name: "tool_search", args: { query: "select:missing_connector" } }, signal);
+  assert.equal(miss.isError, false, "An empty catalog result is not an execution failure");
+  assert.match(miss.content, /do not keep broadening or rephrasing/);
+  assert.match(miss.content, /already visible tools do not need discovery/);
+  assert.doesNotMatch(miss.content, /mcp__private__search/);
+  assert.equal(registry.visibleSpecs().some(tool => tool.name === "mcp__pubmed__search"), false);
+  const hidden = await registry.execute({ id: "private", name: "tool_search", args: { query: "select:mcp__private__search" } }, signal);
+  assert.match(hidden.content, /No tools found/);
+  assert.equal(registry.visibleSpecs().some(tool => tool.name === "mcp__private__search"), false);
+  const found = await registry.execute({ id: "find", name: "tool_search", args: { query: "literature PubMed search" } }, signal);
+  const schemas: Array<{ name: string }> = JSON.parse(found.content);
+  assert.deepEqual(schemas.map(tool => tool.name), ["mcp__pubmed__search"]);
+  const called = await registry.execute({ id: "call", name: "mcp__pubmed__search", args: { query: "protein" } }, signal);
+  assert.equal(called.isError, false);
+  assert.equal(called.content, "found paper");
+});
+
+test("promoted tools leave the pending catalog and routing no longer requests rediscovery", async () => {
+  const registry = new ToolRegistry([{
+    name: "mcp__pubmed__search", label: "PubMed", description: "Search biomedical literature", deferred: true,
+    parameters: Type.Object({}), routing: { mode: "prefer", keywords: ["PubMed"], priority: 1 },
+    async execute() { return { content: [] }; },
+  }], { createResultMessage: resultMessage });
+  const before = registry.promptSections().join("\n");
+  assert.match(before, /<available-deferred-tools>/);
+  assert.match(before, /tool_search/);
+  await registry.execute({ id: "find", name: "tool_search", args: { query: "select:mcp__pubmed__search" } }, new AbortController().signal);
+  const after = registry.promptSections().join("\n");
+  assert.doesNotMatch(after, /<available-deferred-tools>|tool_search/);
+  assert.match(after, /prefer the `mcp__pubmed__search` tool/);
+  assert.ok(registry.visibleSpecs().some(tool => tool.name === "mcp__pubmed__search"));
+  assert.ok(registry.deferredNames().has("mcp__pubmed__search"), "Classification is retained for executor schema filtering");
+});
