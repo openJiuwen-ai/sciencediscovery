@@ -18,7 +18,7 @@ on:
   workflow_dispatch:
     inputs:
       package-platform:
-        description: Package targets
+        description: Package targets (all includes signed and notarized macOS)
         type: choice
         options: [linux-windows, macos, macos-signed, all]
         default: linux-windows
