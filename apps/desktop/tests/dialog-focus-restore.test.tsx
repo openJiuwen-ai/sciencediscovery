@@ -161,3 +161,40 @@ test("the two portalled dialogs ask the hook for the focus back", () => {
     assert.match(source, /restoreFocus\?: \(\) => HTMLElement \| null \| undefined/u, `${path} can name a fallback`);
   }
 });
+
+test("the confirmation announces itself as a modal dialog named by its title", async () => {
+  // #1863: the other fourteen dialogs carry aria-modal; these two only had
+  // role="dialog", so assistive technology had no reason to treat the page
+  // behind as inert while they were open.
+  const restore = installDocument();
+  activeElement = new FakeNode("opener");
+  let view: ReactTestRenderer | undefined;
+  try {
+    await act(async () => {
+      view = create(
+        React.createElement(ConfirmDialog, {
+          onDismiss: noop,
+          request: { accept: "删除", body: "正文", eyebrow: "", onAccept: noop, title: "确定吗？" },
+        }),
+      );
+    });
+    const panel = view!.root.find((node) => String(node.props["className"] ?? "").includes("confirm-dialog"));
+    assert.equal(panel.props["role"], "dialog", "the panel is a dialog");
+    assert.equal(panel.props["aria-modal"], "true", "and says it is modal");
+    assert.equal(panel.props["aria-labelledby"], "confirm-title", "named by its own title");
+    assert.equal(view!.root.find((node) => node.props["id"] === "confirm-title").children.join(""), "确定吗？");
+  } finally {
+    if (view) await act(async () => view!.unmount());
+    restore();
+  }
+});
+
+test("the one-field dialog carries the same semantics", () => {
+  // It renders through `createPortal` into `document.body`, which the unit layer
+  // has no DOM for (the file's other cases say so), so the markup contract is
+  // read from the source; the confirmation above pins the behaviour.
+  const source = readFileSync(new URL("../src/views/PromptDialog.tsx", import.meta.url), "utf8");
+  assert.match(source, /aria-modal="true"/u, "the field dialog says it is modal");
+  assert.match(source, /aria-labelledby="prompt-title"/u, "and is named by its title");
+  assert.match(source, /<h2 id="prompt-title">/u, "the title it points at exists");
+});
