@@ -22,6 +22,8 @@ import assert from "node:assert/strict";
 import React from "react";
 
 import { setLanguage, TEXT } from "../src/text.js";
+import { appendEvolveDirection } from "@sciencediscovery/schema";
+import { evolveCommand } from "../src/evolve/command.js";
 import { UserRow } from "../src/views/Conversation.js";
 import type { UploadedFile } from "../src/views/uploads.js";
 import { act, create, type ReactTestRenderer } from "./support/dom-renderer.js";
@@ -120,6 +122,30 @@ test("an attachment-bearing prompt copies only its text", async () => {
       await Promise.resolve();
     });
     assert.deepEqual(copies, [prompt], "attachments are separate objects and never enter the clipboard payload");
+  } finally {
+    await act(async () => view.unmount());
+  }
+});
+
+test("an evolve turn copies what the row shows, not the flags it hid", async () => {
+  copies.length = 0;
+  setLanguage("zh-CN");
+  const direction = { baseline: JSON.stringify({ window: 8, capacity: 32 }), editable: ["window"] };
+  const sent = appendEvolveDirection(evolveCommand("puct", "提升薄膜通量并保持选择性", "auto", true), direction);
+  // The stored message is untouched: every flag and the direction block stay in it.
+  assert.match(sent, /--allow-direct/u);
+  assert.match(sent, /evolve-input/u);
+  const view = await mount(sent);
+  try {
+    await act(async () => {
+      buttonOf(view).props.onClick();
+      await Promise.resolve();
+    });
+    assert.deepEqual(
+      copies,
+      ["/evolve-design --algorithm puct --no-confirm 提升薄膜通量并保持选择性"],
+      "the clipboard gets the displayed command: no --allow-direct and no direction block",
+    );
   } finally {
     await act(async () => view.unmount());
   }
