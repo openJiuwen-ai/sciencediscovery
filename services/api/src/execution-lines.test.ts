@@ -156,4 +156,54 @@ describe("line counts of one execution's files", () => {
     });
     assert.equal((listed as { id?: string }).id, (execution as { id: string }).id);
   });
+
+  it("does not keep an unconfirmed execution's empty answer", async () => {
+    // The row first observed as `unconfirmed` has no file list yet. Its empty
+    // answer must not stick to the settled row that follows with the same id.
+    const unconfirmed = run({ id: "reconciled-lines", status: "unconfirmed" });
+    assert.equal(await executionLineChanges(storeOf({}), recorderOf({}), unconfirmed), undefined);
+    const settled = run({ createdFiles: ["report.md"], id: "reconciled-lines" });
+    const store = storeOf({
+      "report.md": [revision({ contentHash: "h1", executionRunId: "reconciled-lines", size: 3 })],
+    });
+    assert.deepEqual(await executionLineChanges(store, recorderOf({ h1: "a\nb" }), settled), {
+      "report.md": { added: 2, deleted: 0 },
+    });
+  });
+
+  it("recomputes an answer that covered only some of the run's paths", async () => {
+    const execution = run({ createdFiles: ["a.md", "b.md"], id: "partial-lines" });
+    // The first read lands before b.md's revision is written: a.md counts and
+    // b.md does not, so the answer is incomplete and must not be kept.
+    const partial = storeOf({
+      "a.md": [revision({ contentHash: "h1", executionRunId: "partial-lines", size: 3 })],
+      "b.md": [revision({ contentHash: undefined, executionRunId: "partial-lines", size: 3 })],
+    });
+    assert.deepEqual(await executionLineChanges(partial, recorderOf({ h1: "a" }), execution), {
+      "a.md": { added: 1, deleted: 0 },
+    });
+    const complete = storeOf({
+      "a.md": [revision({ contentHash: "h1", executionRunId: "partial-lines", size: 3 })],
+      "b.md": [revision({ contentHash: "h2", executionRunId: "partial-lines", size: 3 })],
+    });
+    assert.deepEqual(await executionLineChanges(complete, recorderOf({ h1: "a", h2: "b\nc" }), execution), {
+      "a.md": { added: 1, deleted: 0 },
+      "b.md": { added: 2, deleted: 0 },
+    });
+  });
+
+  it("leaves a path out when an earlier revision exists but cannot be read", async () => {
+    // A previous revision with no content, or one too large to read, is not an
+    // empty file: the path is omitted rather than counted as all additions.
+    const execution = run({ modifiedFiles: ["big.md"], id: "unreadable-previous" });
+    for (const previous of [
+      revision({ contentHash: undefined, executionRunId: "earlier", size: 3 }),
+      revision({ contentHash: "h0", executionRunId: "earlier", size: MAX_COUNTED_BYTES + 1 }),
+    ]) {
+      const store = storeOf({
+        "big.md": [previous, revision({ contentHash: "h1", executionRunId: "unreadable-previous", size: 3 })],
+      });
+      assert.equal(await executionLineChanges(store, recorderOf({ h1: "a" }), execution), undefined);
+    }
+  });
 });

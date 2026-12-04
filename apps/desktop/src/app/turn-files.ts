@@ -124,6 +124,21 @@ function settledExecutions(executions: readonly SessionExecutionRun[]): SessionE
   return [...latest.values()];
 }
 
+/** The line fields one execution reported for a file, if it reported any. */
+function lineFields(line: ExecutionFileLines | undefined): Pick<TurnFile, "added" | "deleted" | "binary"> {
+  if (line === undefined) return {};
+  if (line.binary === true) return { binary: true };
+  return { added: line.added, deleted: line.deleted };
+}
+
+/** A file this run wrote in one execution and edited in another keeps the
+ *  "created" change, and the edits add to its counts. */
+function withLines(file: TurnFile, line: ExecutionFileLines | undefined): TurnFile {
+  if (line === undefined) return file;
+  if (line.binary === true || file.binary === true) return { ...file, binary: true, added: undefined, deleted: undefined };
+  return { ...file, added: (file.added ?? 0) + line.added, deleted: (file.deleted ?? 0) + line.deleted };
+}
+
 /**
  * The files each run wrote, ready for the transcript.
  *
@@ -146,21 +161,6 @@ function settledExecutions(executions: readonly SessionExecutionRun[]): SessionE
  * `workspace` is the session's file listing. It only supplies each file's
  * current size; a file the listing does not carry is still listed, without one.
  */
-/** The line fields one execution reported for a file, if it reported any. */
-function lineFields(line: ExecutionFileLines | undefined): Pick<TurnFile, "added" | "deleted" | "binary"> {
-  if (line === undefined) return {};
-  if (line.binary === true) return { binary: true };
-  return { added: line.added, deleted: line.deleted };
-}
-
-/** A file this run wrote in one execution and edited in another keeps the
- *  "created" change, and the edits add to its counts. */
-function withLines(file: TurnFile, line: ExecutionFileLines | undefined): TurnFile {
-  if (line === undefined) return file;
-  if (line.binary === true || file.binary === true) return { ...file, binary: true, added: undefined, deleted: undefined };
-  return { ...file, added: (file.added ?? 0) + line.added, deleted: (file.deleted ?? 0) + line.deleted };
-}
-
 export function turnFilesByRun(
   executions: readonly SessionExecutionRun[],
   outputs: readonly SessionArtifactOutput[],
