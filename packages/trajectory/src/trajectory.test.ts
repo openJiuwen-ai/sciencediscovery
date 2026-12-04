@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { appendFile, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CasStore, RefStore, VersionStore } from "@sciencediscovery/cas";
+import { CasStore, RefStore, VersionStore, type AgentStateRef } from "@sciencediscovery/cas";
 import { contextBlocks, eventKind, redact } from "./index.js";
 import { openSessionTrajectory, orderEvents, type RecordedEvent } from "./server.js";
 import { readAgentJournal, type JournalEvent } from "./journal.js";
@@ -402,5 +402,58 @@ test("MCP audit detail resolves owned payloads and redacts credentials", async (
     assert.match(JSON.stringify(detail), /observed result/);
     assert.match(JSON.stringify(detail), /protein/);
     assert.doesNotMatch(JSON.stringify(detail), /private-token/);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+test("requests keep trajectory, turn and attempt order and expose their recorded input", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "trajectory-requests-"));
+  const store = new VersionStore(directory), agentId = "main:s";
+  try {
+    const modelInput = (turn: number, attempt: number) => ({
+      systemPrompt: "rules",
+      history: [{ role: "user", content: `q-${turn}-${attempt}` }],
+      tools: [{ name: "search" }],
+    });
+    const recordRequest = async (trajectoryId: string, turn: number, attempt: number) => {
+      const state = await store.putRecord("AgentStateSnapshot", { agentId, trajectoryId, turn, phase: "before" });
+      const modelContext = await store.putRecord("ModelContextSnapshot", {
+        boundary: "ProviderModelClient.invoke", input: modelInput(turn, attempt),
+      });
+      return store.putRecord("ContextAssemblyRecord", {
+        turn, state, modelContext,
+        trace: { rendered: { compaction: { summarizedMessages: turn === 1 ? 2 : 0, prunedToolResults: 0, reason: "none" } } },
+      });
+    };
+    const refs = await RefStore.open(store);
+    const trajectoryName = (trajectoryId: string) =>
+      `agents/${encodeURIComponent(agentId)}/trajectories/${encodeURIComponent(trajectoryId)}`;
+    const attemptName = (trajectoryId: string, turn: number) =>
+      `attempts/${encodeURIComponent(trajectoryId)}/${turn}`;
+    const first = await recordRequest("run-one", 0, 0);
+    const second = await recordRequest("run-one", 1, 0);
+    const retry = await recordRequest("run-one", 1, 1);
+    const later = await recordRequest("run-two", 0, 0);
+    // Trajectory publication order is the commit order, not the random id order.
+    await refs.commit(store, trajectoryName("run-one"), null, first);
+    await refs.commit(store, attemptName("run-one", 0), null, first);
+    await refs.commit(store, attemptName("run-one", 1), null, second);
+    await refs.commit(store, attemptName("run-one", 1), second as AgentStateRef, retry);
+    await refs.commit(store, trajectoryName("run-two"), null, later);
+    await refs.commit(store, attemptName("run-two", 0), null, later);
+    refs.close();
+
+    const view = await openSessionTrajectory(directory, { sessionId: "s", agents: [{ id: agentId, label: "Main" }], events: [] },
+      new AbortController().signal);
+    assert.deepEqual(view.requests.map((request) => [request.runId, request.turn]), [
+      ["run-one", 0], ["run-one", 1], ["run-one", 1], ["run-two", 0],
+    ]);
+    const recorded = await view.modelInput(view.requests[1]!.id);
+    assert.deepEqual(recorded?.input, modelInput(1, 0));
+    assert.deepEqual(recorded?.compaction, { summarizedMessages: 2, prunedToolResults: 0, reason: "none" });
+    assert.deepEqual(await view.modelInput(view.requests[2]!.id), {
+      input: modelInput(1, 1),
+      compaction: { summarizedMessages: 2, prunedToolResults: 0, reason: "none" },
+    });
+    assert.equal(await view.modelInput("context:sha256:absent"), undefined);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
