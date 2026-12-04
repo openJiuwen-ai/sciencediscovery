@@ -36,6 +36,7 @@ import type {
 } from "../api/types.js";
 import { subagentTask } from "../run-stream/subagent.js";
 import { TEXT } from "../text.js";
+import { tabsProps } from "./use-tabs.js";
 import { DocumentPreview } from "./DocumentPreview.js";
 import { SubagentDetail } from "./SubagentDetail.js";
 import { ToolDetail } from "./ToolDetail.js";
@@ -754,7 +755,17 @@ export function WorkspacePanel({
               same element, or the tablist inherits the 46px height rule as a
               width and clips every tab but the first. */}
           <div className="doc-tabbar">
-            <div className="doc-tabs" role="tablist">
+            <div
+              {...tabsProps({
+                idBase: "doc",
+                onChange: actions.selectPanelTab,
+                sharedPanelId: "doc-body-panel",
+                value: tabs.activeTabId,
+                values: docs.map((slot) => slot.id),
+              }).tabListProps}
+              className="doc-tabs"
+              role="tablist"
+            >
               {docs.map((slot) => {
                 const isActive = slot.id === tabs.activeTabId;
                 const hint = tabHint(slot);
@@ -766,10 +777,15 @@ export function WorkspacePanel({
                     role="presentation"
                   >
                     <button
-                      aria-selected={isActive}
+                      {...tabsProps({
+                        idBase: "doc",
+                        onChange: actions.selectPanelTab,
+                        sharedPanelId: "doc-body-panel",
+                        value: tabs.activeTabId,
+                        values: docs.map((entry) => entry.id),
+                      }).tabProps(slot.id)}
                       className="doc-tab-label"
                       onClick={() => actions.selectPanelTab(slot.id)}
-                      role="tab"
                       title={tabTitle(slot)}
                       type="button"
                     >
@@ -840,7 +856,17 @@ export function WorkspacePanel({
               ) : null}
             </div>
           </div>
-          <div className="doc-body" ref={body}>
+          <div
+            {...tabsProps({
+              idBase: "doc",
+              onChange: actions.selectPanelTab,
+              sharedPanelId: "doc-body-panel",
+              value: tabs.activeTabId,
+              values: docs.map((slot) => slot.id),
+            }).panelProps(tabs.activeTabId)}
+            className="doc-body"
+            ref={body}
+          >
             {active === undefined ? (
               <div className="doc-placeholder">{TEXT.workspace.open}</div>
             ) : structure ? (
@@ -910,14 +936,29 @@ export function WorkspacePanel({
             <span className="panel-subagent-text">{tool.name}</span>
           </div>
         ) : subagent === undefined ? (
-          <div className="panel-group-tabs" role="tablist">
+          <div
+            {...tabsProps({
+              idBase: "panel-group",
+              onChange: onSelectGroup,
+              sharedPanelId: "panel-group-body",
+              value: activeGroup,
+              values: groups.map((group) => group.id),
+            }).tabListProps}
+            className="panel-group-tabs"
+            role="tablist"
+          >
             {groups.map((group) => (
               <button
-                aria-selected={activeGroup === group.id}
+                {...tabsProps({
+                  idBase: "panel-group",
+                  onChange: onSelectGroup,
+                  sharedPanelId: "panel-group-body",
+                  value: activeGroup,
+                  values: groups.map((entry) => entry.id),
+                }).tabProps(group.id)}
                 className={`panel-group-tab${activeGroup === group.id ? " is-active" : ""}`}
                 key={group.id}
                 onClick={() => onSelectGroup(group.id)}
-                role="tab"
                 type="button"
               >
                 <GroupIcon group={group.id} />
@@ -955,6 +996,13 @@ export function WorkspacePanel({
         <div className="panel-body is-task">{task}</div>
       ) : subagent === undefined ? (
         <div
+          {...tabsProps({
+            idBase: "panel-group",
+            onChange: onSelectGroup,
+            sharedPanelId: "panel-group-body",
+            value: activeGroup,
+            values: groups.map((group) => group.id),
+          }).panelProps(activeGroup)}
           className={`panel-body${panel.split.docClosed ? " is-doc-closed" : ""}${listClosed ? " is-list-closed" : ""}`}
           ref={splitBody}
           style={{ "--panel-list-width": `${listPx}px` } as CSSProperties}

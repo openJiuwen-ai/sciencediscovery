@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useEffect, useRef, useState } from "react";
 import { TEXT } from "../../../text.js";
+import { useTabs } from "../../use-tabs.js";
 
 export type SpecialistSource = "all" | "mine" | "official";
 
@@ -25,8 +26,15 @@ export function SpecialistSourceTabs({ value, onChange, counts, labels = TEXT.se
   value: SpecialistSource; onChange: (value: SpecialistSource) => void; counts?: Record<SpecialistSource, number>;
   labels?: Record<SpecialistSource, string> & { sourceFilter: string };
 }) {
-  return <div className="specialist-source-tabs" role="tablist" aria-label={labels.sourceFilter}>
-    {(["all", "mine", "official"] as const).map(source => <button type="button" role="tab" aria-selected={value === source} key={source} onClick={() => onChange(source)}>
+  const tabs = useTabs({
+    idBase: "specialist-source",
+    onChange,
+    panel: "none",
+    value,
+    values: ["all", "mine", "official"] as const,
+  });
+  return <div {...tabs.tabListProps} className="specialist-source-tabs" role="tablist" aria-label={labels.sourceFilter}>
+    {(["all", "mine", "official"] as const).map(source => <button {...tabs.tabProps(source)} type="button" key={source} onClick={() => onChange(source)}>
       {labels[source]}{counts ? `（${counts[source]}）` : ""}
     </button>)}
   </div>;

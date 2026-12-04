@@ -3927,6 +3927,18 @@
       ]
     },
     {
+      "owner": "desktop",
+      "risk": "P1",
+      "source": "apps/desktop/src/views/use-tabs.ts",
+      "tests": [
+        {
+          "complexity": "C2",
+          "layer": "ut",
+          "source": "apps/desktop/tests/tabs-keyboard.test.tsx"
+        }
+      ]
+    },
+    {
       "source": "apps/desktop/src/views/use-dialog-escape.ts",
       "risk": "P1",
       "owner": "desktop",
