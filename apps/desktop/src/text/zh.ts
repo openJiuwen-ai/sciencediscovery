@@ -2702,10 +2702,10 @@ export const ZH = {
   },
 
   ideaTree: {
-    /** Zoom readout and the two ways back to a known scale (#1688). */
-    zoomPercent: (percent: number) => `${percent}%`, zoomFit: "适应", zoomActual: "100%",
-    /** Shown instead of a canvas when the research has no node yet (#1688). */
-    emptyTree: "还没有节点——研究开始后会出现第一个方向。",
+    /** Zoom readout and the way back to 100% (#1688). The canvas reuses
+     *  `detail.zoom.fit` for the fit control and `detail.empty` for the sentence
+     *  shown before the first node, so neither is given a second wording here. */
+    zoomPercent: (percent: number) => `${percent}%`, zoomActual: "100%",
     heading: "研究思路树",
     empty: "这个会话还没有研究思路树。",
     unavailable: "研究思路树服务尚未就绪：请先启动 Evolve 服务，再回来查看。",
