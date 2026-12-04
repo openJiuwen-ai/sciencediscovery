@@ -13,7 +13,7 @@
 // limitations under the License.
 
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-const { describe, it } = createTest(import.meta.url, {
+const { after, before, describe, it } = createTest(import.meta.url, {
   tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"],
 });
 import assert from "node:assert/strict";
@@ -270,6 +270,21 @@ describe("the server-backed settings panes", () => {
 });
 
 describe("the directory's search box", () => {
+  // `SystemSettingsDialog` binds Escape and `/` on `window`; the unit layer has
+  // no DOM, so the surface gets a stub for as long as these cases are mounted
+  // (#1814). The two earlier suites render statically, which never runs an
+  // effect, so they never needed it.
+  const previousWindow = (globalThis as { window?: unknown }).window;
+  before(() => {
+    (globalThis as { window?: unknown }).window = {
+      addEventListener() {},
+      removeEventListener() {},
+    };
+  });
+  after(() => {
+    (globalThis as { window?: unknown }).window = previousWindow;
+  });
+
   const mountDialog = async (onGroupChange: (group: string) => void = noop) => {
     let view!: ReactTestRenderer;
     await act(async () => {
