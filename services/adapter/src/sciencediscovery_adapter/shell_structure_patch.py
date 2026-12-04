@@ -75,7 +75,11 @@ def _only_ordinary_structure(flags: Any) -> bool:
     operators = tuple(getattr(flags, "operators", ()) or ())
     if any(operator in _EXTRA_COMPOUND_OPERATORS for operator in operators):
         return False
-    if bool(getattr(flags, "has_pipeline", False)) or bool(getattr(flags, "has_parameter_expansion", False)):
+    # Only the two flags that can actually produce ``too_complex`` qualify: a
+    # pipeline on its own is already ``simple`` in the engine, so relaxing it
+    # would only under-report structure and log a downgrade that never happened
+    # (#1692 review F10).
+    if bool(getattr(flags, "has_parameter_expansion", False)):
         return True
     compound = bool(getattr(flags, "has_compound_operators", False))
     return compound and bool(operators) and all(operator in _ORDINARY_OPERATORS for operator in operators)

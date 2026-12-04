@@ -157,6 +157,13 @@ def test_only_a_semicolon_may_carry_a_downgrade(patch_module):
     )
 
 
+def test_a_pipeline_alone_is_not_relaxed(patch_module):
+    # The engine is already simple for a bare pipeline, so relaxing it would
+    # only hide its structure and log a downgrade that did not happen.
+    assert not patch_module._only_ordinary_structure(Flags(has_pipeline=True, operators=("|",)))
+    assert patch_module._only_ordinary_structure(Flags(has_pipeline=True, has_parameter_expansion=True, operators=("|",)))
+
+
 def test_a_shape_change_leaves_the_verdict_alone(patch_module):
     class Plain:
         has_pipeline = True

@@ -52,8 +52,8 @@ CASES_COMPLEX = [
 # Redirection alone does not make the engine ask, and the patch does not touch
 # it; next to an expansion it keeps the command complex because the patch's own
 # keep-complex set includes it.
-CASES_SIMPLE.append("cat /tmp/a > /tmp/out")
-CASES_COMPLEX.append("cat ${HOME} > /tmp/out")
+CASES_SIMPLE.extend(["cat /tmp/a > /tmp/out", "echo hi > /tmp/out", "cat < /tmp/in"])
+CASES_COMPLEX.extend(["cat ${HOME} > /tmp/out", "cat ${HOME} | grep x > /tmp/out"])
 
 def kind(command):
     return sa.parse_shell_for_permission(command).kind

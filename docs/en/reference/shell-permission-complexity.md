@@ -7,7 +7,7 @@ The permission engine parses a shell command with tree-sitter and answers `too_c
 ## Rule (agreed 2026-12-01; widened 2026-12-04)
 
 - **Ordinary structure**: pipes, `;`-separated statements, variable expansion — keep the existing tier, do not ask;
-- **Genuinely complex**: input/output redirection, command substitution `$(…)`, process substitution `<(…)`, heredocs, subshells `(…)`, command groups `{ …; }`, and any command the parser cannot read — still `ask`;
+- **Genuinely complex**: command substitution `$(…)`, process substitution `<(…)`, heredocs, subshells `(…)`, command groups `{ …; }`, and any command the parser cannot read — still `ask`; redirection on its own is already `simple`, but a command that would otherwise be relaxed stays `too_complex` when it also redirects (`cat ${HOME} > /tmp/out`);
 - a command that also carries `&&`, `||`, `&` or `|&` is not relaxed, even when its only other structure is a pipe or an expansion;
 - "ask but do not interrupt" is explicitly not the route.
 
