@@ -506,11 +506,13 @@ export function Conversation({
     const content = retryAnchorContent(replay, messages);
     if (content !== undefined) promptByRunId.set(replay.runId, content);
   }
-  const lastUserPrompt = [...messages].reverse().find((message) => message.role === "user")?.content;
   const retryFor = (runId: string | undefined, fallback?: string): (() => void) | undefined => {
     if (onRetryMessage === undefined || runId === undefined) return undefined;
     const content = promptByRunId.get(runId) ?? fallback;
-    if (content === undefined) return undefined;
+    // A blank prompt is a wake or a configuration notice, not a message the
+    // reader wrote. `send` would drop it at the empty guard, so the control
+    // must not be drawn rather than look pressable and do nothing (#1847/F12).
+    if (content === undefined || content.trim() === "") return undefined;
     return () => onRetryMessage(content);
   };
   /** The transcript in the order it is drawn: checkpoints at their turn's end,
@@ -813,7 +815,7 @@ export function Conversation({
             onOpenTool={onOpenTool}
             onReferenceClick={referenceClick}
             run={visibleRun}
-            onRetry={retryFor(visibleRun.runId, pending?.content ?? lastUserPrompt)}
+            onRetry={retryFor(visibleRun.runId, pending?.content)}
             retryBlockedReason={retryBlockedReason}
             sessionId={detail?.id}
           />
