@@ -84,6 +84,39 @@ GATE="$SHELL_ROOT/scripts/perf-gate.mjs"
 step() { printf '\n\033[1;36m[perf-smoke] %s\033[0m\n' "$*"; }
 die()  { printf '\033[1;31m[perf-smoke] FAIL: %s\033[0m\n' "$*" >&2; exit "$2"; }
 
+# settle_warmup: wait for the `[warmup] first-chat ... -> 200` line that
+# completes the warmup-done pair, bounded by the SAME budget the gate judges
+# by (sessions.*.warm['warmup-done'].hangMs), with a floor so a broken budget
+# file never shortens the wait.
+#
+# Why this must run in BOTH rounds: warmup is fire-and-forget, kicked off in
+# the very branch that emits AGENT-READY (application/src/main.ts). Killing
+# the app the instant AGENT-READY appears therefore chops the pair off and the
+# gate reports it missing — for the warm round that meant a guaranteed HANG on
+# warmup-done, because round 2 had no settle window at all (round 1 did, F14).
+# A fast machine sometimes wins the race (measured 614-863ms warmup-done in
+# real runs); a cold catalog (~48s per first-chat-warmup.ts) never does, so the
+# bug looked like "warmup never fires" instead of "the harness cuts it short".
+#
+# $1 = round label (for the step line)
+# Returns 0 when the pair completed, 1 when the window elapsed or the app died.
+settle_warmup() {
+  local label="$1"
+  local budget_ms cycles
+  budget_ms="$(node -p "require('$SCRIPT_DIR/../scripts/perf-budget.json').sessions.warm['warmup-done'].hangMs" 2>/dev/null || printf 0)"
+  case "$budget_ms" in (*[!0-9]*|"") budget_ms=0;; esac
+  [ "$budget_ms" -ge 20000 ] || budget_ms=20000
+  cycles=$(( budget_ms / 1000 ))
+  step "$label: settling (warmup window ${budget_ms}ms, from perf-budget.json)"
+  local i
+  for i in $(seq 1 "$cycles"); do
+    tail -c +"$((LOG_OFFSET + 1))" "$LOG_PATH" 2>/dev/null | grep -q '\[warmup\] first-chat .*-> 200' && return 0
+    kill -0 "$APP_PID" 2>/dev/null || return 1
+    sleep 1
+  done
+  return 1
+}
+
 # Electron's app.name — and therefore BOTH ~/Library/{Logs,Application
 # Support}/<name> — comes from package.json inside the asar. Observed live
 # (2026-11-25 real-machine run): the packaged app writes
@@ -595,19 +628,10 @@ case "$STATE" in
     # F14: the settle window must COVER the warmup the gate is about to
     # judge — a literal 20s truncates a healthy 20-60s warmup (cold catalog
     # ~48s per first-chat-warmup.ts) and the gate reads the missing pair
-    # as a HANG. Derive the window from the SAME budget the gate judges
-    # by (warmup-done hangMs), with a floor so a broken budget file never
-    # shortens the wait.
-    WARMUP_BUDGET_MS="$(node -p "require('$SCRIPT_DIR/../scripts/perf-budget.json').sessions.warm['warmup-done'].hangMs" 2>/dev/null || printf 0)"
-    case "$WARMUP_BUDGET_MS" in (*[!0-9]*|"") WARMUP_BUDGET_MS=0;; esac
-    [ "$WARMUP_BUDGET_MS" -ge 20000 ] || WARMUP_BUDGET_MS=20000
-    SETTLE_ROUNDS=$(( WARMUP_BUDGET_MS / 1000 ))
-    step "AGENT-READY seen — settling (warmup window ${WARMUP_BUDGET_MS}ms, from perf-budget.json)"
-    for _ in $(seq 1 "$SETTLE_ROUNDS"); do
-      tail -c +"$((LOG_OFFSET + 1))" "$LOG_PATH" 2>/dev/null | grep -q '\[warmup\] first-chat .*-> 200' && break
-      kill -0 "$APP_PID" 2>/dev/null || break
-      sleep 1
-    done
+    # as a HANG. settle_warmup derives the window from the SAME budget the
+    # gate judges by (warmup-done hangMs), with a floor so a broken budget
+    # file never shortens the wait.
+    settle_warmup "round 1" || true
     # --- send a real first chat (the ⑤ metric's own measurement) ---------------
     # A launch-only smoke leaves the api-domain 8 segments skipped (the
     # no-chat exemption) — every local run and every scheduled smoke then
@@ -726,6 +750,13 @@ if [ "$ROUNDS" -ge 2 ] && [ "$STATE" = "ready" ]; then
   done
   case "$R2_STATE" in
     ready)
+      # The same settle as round 1 (see settle_warmup). Round 2 relaunches the
+      # same .app on the same dataDir, so the warm session ALSO emits
+      # AGENT-READY and then starts its own fire-and-forget warmup; killing on
+      # the first AGENT-READY truncated that pair, and the gate judged the warm
+      # round's warmup-done as missing -> HANG. EOF on the delta means the
+      # warmup line already landed, so a completed pair returns immediately.
+      settle_warmup "round 2" || true
       step "round 2: AGENT-READY seen — terminating"
       ;;
     exited)
