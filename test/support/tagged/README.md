@@ -86,7 +86,7 @@ evaluated. Thus a test supporting Linux and macOS can match `not os:linux` on
 its macOS instance, and a test runs once per OS/architecture in the target
 matrix — a repeated target does not produce a second instance.
 
-Backend is deliberately not a tag. `--backend jiuwenswarm|legacy` or
+`--backend jiuwenswarm|legacy|hyperbot` or
 `CI_E2E_BACKEND` selects execution without changing the cases. `legacy` is the
 native loop. A missing backend capability is a preflight failure, never a
 selection filter or implicit fallback. `swarm:required` is not a backend choice

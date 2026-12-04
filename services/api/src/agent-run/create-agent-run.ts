@@ -24,6 +24,7 @@ import type { WorkspaceAgentOptions } from "@sciencediscovery/workspace";
 import type { PlanStore } from "@sciencediscovery/plan";
 
 import { createJiuwenSwarmAgentFactory, jiuwenSwarmConfigFromEnv } from "./jiuwenswarm-agent.js";
+import { createHyperbotAgentFactory, hyperbotConfigFromEnv } from "./hyperbot-agent.js";
 import {
   createNativeAgent,
   type NativeAgentHandle,
@@ -55,10 +56,17 @@ export interface AgentRunHandle {
   readonly enforcedMaxModelTurns?: number;
 }
 
-/** The native loop, unless the deployment selected the JiuwenSwarm executor. */
-function defaultAgentFactory(): (options: NativeAgentOptions) => NativeAgentHandle {
-  const jiuwenswarm = jiuwenSwarmConfigFromEnv();
-  return jiuwenswarm ? createJiuwenSwarmAgentFactory(jiuwenswarm) : createNativeAgent;
+export function configuredAgentExecutor(env: NodeJS.ProcessEnv = process.env) {
+  const selected = env.SCIENCE_AGENT_EXECUTOR?.trim();
+  if (selected && !["native", "jiuwenswarm", "hyperbot"].includes(selected)) {
+    throw new Error("SCIENCE_AGENT_EXECUTOR must be native, jiuwenswarm, or hyperbot");
+  }
+  const hyperbot = hyperbotConfigFromEnv(env);
+  if (hyperbot) return { name: "hyperbot" as const, factory: createHyperbotAgentFactory(hyperbot) };
+  const jiuwenswarm = jiuwenSwarmConfigFromEnv(env);
+  return jiuwenswarm
+    ? { name: "jiuwenswarm" as const, factory: createJiuwenSwarmAgentFactory(jiuwenswarm) }
+    : { name: "native" as const, factory: createNativeAgent };
 }
 
 export function createAgentRun(
@@ -67,7 +75,7 @@ export function createAgentRun(
   input: AgentRunInput,
 ): AgentRunHandle {
   const gatewayHistory = structuredClone(input.history);
-  const agent = (bindings.createAgent ?? defaultAgentFactory())({
+  const agent = (bindings.createAgent ?? configuredAgentExecutor().factory)({
     ...bindings.workspace,
     ...(bindings.pluginSettings ? { pluginSettings: structuredClone(bindings.pluginSettings) } : {}),
     ...(bindings.disabledPlugins ? { disabledPlugins: bindings.disabledPlugins } : {}),

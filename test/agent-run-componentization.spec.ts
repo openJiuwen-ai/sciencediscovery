@@ -330,8 +330,9 @@ test.describe("AgentRun/RequestExecution 组件化用户场景 E2E", () => {
       const permissionCard = timeline.locator(".timeline-permission.pending").first();
       await expect(permissionCard).toBeVisible({ timeout: 30000 });
       await expect(permissionCard).toContainText("Permission required");
-      // The gate names the tool and the exact command the user is approving.
-      await expect(permissionCard).toContainText("run_shell");
+      // The ScienceDiscovery approval uses its localized product label and
+      // shows the exact command that the user is authorizing.
+      await expect(permissionCard).toContainText("Run a shell script");
       await expect(permissionCard).toContainText("printf 'hello from sandbox'");
       // 运行仍在等待用户决策
       await expect(page.getByRole("button", { name: "Stop the current run" })).toBeVisible();
@@ -428,7 +429,7 @@ test.describe("AgentRun/RequestExecution 组件化用户场景 E2E", () => {
       const timeline = page.getByRole("region", { name: "Agent activity" });
       const permissionCard = timeline.locator(".timeline-permission.pending").first();
       await expect(permissionCard).toBeVisible({ timeout: 30000 });
-      await expect(permissionCard).toContainText("run_shell");
+      await expect(permissionCard).toContainText("Run a shell script");
       await expect(permissionCard).toContainText("printf 'subagent sandbox'");
       await expect(page.locator(".subagent-card .permission-card")).toHaveCount(0);
       await permissionCard.scrollIntoViewIfNeeded();
@@ -506,7 +507,11 @@ test.describe("AgentRun/RequestExecution 组件化用户场景 E2E", () => {
       const timeline = page.getByRole("region", { name: "Agent activity" });
       // Both sibling calls in the assistant message reach their gate and wait.
       const pendingCards = timeline.locator(".timeline-permission.pending");
-      await expect(pendingCards).toHaveCount(2, { timeout: 30000 });
+      // Hyperbot's persistent Worker pauses at the first user gate and exposes
+      // the sibling after that call resolves; JiuwenSwarm publishes both waits
+      // together. In either case Once must leave the other call unapproved.
+      const simultaneousWaits = process.env.CI_E2E_BACKEND === "hyperbot" ? 1 : 2;
+      await expect(pendingCards).toHaveCount(simultaneousWaits, { timeout: 30000 });
       await pendingCards.first().scrollIntoViewIfNeeded();
       await screenshot(page, "s3-01-concurrent-pending-cards");
 

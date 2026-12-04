@@ -21,7 +21,7 @@ async function fixture(context: { after(fn: () => Promise<void>): void }) {
   await store.replaceSessionSettings(session.id, { enabledConnectorIds: [] });
   const run = await store.createSessionRun({ sessionId: session.id, prompt: "Original research", settingsSnapshot: store.resolveRuntimeSettings(session.id).effective });
   await store.updateSessionRun(session.id, run.id, { status: "running" });
-  const framework = configurationFramework(store, { nativeExecutor: false, jiuwenLiveWait: true,
+  const framework = configurationFramework(store, { nativeExecutor: false, liveToolWait: true,
     connector: () => ({ name: "PubMed", ready: true }),
     resume: async () => { throw new Error("Must never enqueue Native or another task"); } });
   return { store, session, run, framework };

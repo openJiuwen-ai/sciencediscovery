@@ -49,7 +49,7 @@ export async function prepareNativeConnectorActivation(input: { store: SessionSt
   const connectorId = String(record.input.connectorId);
   if (record.view.choiceReceipt?.kind === "run_overlay") {
     const overlay = nativeRunOverlay(store, record.view.sessionId, run.id, record.view.id);
-    if (!overlay || overlay.revision !== record.view.revision || overlay.previewDigest !== record.approvedDigest
+    if (!overlay?.checkpoint || overlay.revision !== record.view.revision || overlay.previewDigest !== record.approvedDigest
       || overlay.optionId !== record.view.selectedOptionId || overlay.connectorId !== connectorId
       || overlay.checkpoint.requestId !== run.configurationCheckpoint.requestId
       || overlay.checkpoint.committedAt !== run.configurationCheckpoint.committedAt
@@ -119,7 +119,7 @@ export function verifyNativeConfigurationToolAssembly(input: { store: SessionSto
     || nativeToolFingerprint(input.tools) !== witness.evidence.toolCatalogFingerprint) throw new Error("The resumed Native tool assembly does not match the approved activation witness");
   if (record.view.choiceReceipt?.kind === "run_overlay") {
     const overlay = nativeRunOverlay(input.store, input.sessionId, input.runId, input.requestId);
-    if (!overlay || overlay.revision !== record.view.revision || overlay.previewDigest !== record.approvedDigest)
+    if (!overlay?.checkpoint || overlay.revision !== record.view.revision || overlay.previewDigest !== record.approvedDigest)
       throw new Error("The resumed Native overlay no longer matches its approval");
   }
   db.prepare("UPDATE configuration_native_activation_v2 SET verified_at=? WHERE request_id=? AND revision=?")

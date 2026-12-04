@@ -41,7 +41,7 @@ function permissionWhere(remoteHostAlias: string | undefined, subagentId: string
  * created in. The canonical English sentence stays on the request itself.
  */
 const PERMISSION_DESCRIPTIONS: PermissionDescriptionRenderers = {
-  shell: ({ remoteHostAlias, subagentId }) => `${permissionWhere(remoteHostAlias, subagentId)}运行 Shell 脚本`,
+  shell: ({ command, remoteHostAlias, subagentId }) => `${permissionWhere(remoteHostAlias, subagentId)}运行 Shell 脚本${command ? `\n命令：\n${command}` : ""}`,
   python: ({ remoteHostAlias, subagentId }) => `${permissionWhere(remoteHostAlias, subagentId)}运行 Python 代码`,
   language: ({ language, remoteHostAlias, subagentId }) => `${permissionWhere(remoteHostAlias, subagentId)}运行 ${language} 代码`,
   "file-copy": ({ fileCount }) => `在已授权的工作区之间复制 ${fileCount} 个选中的文件`,

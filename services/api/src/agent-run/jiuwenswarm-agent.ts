@@ -24,7 +24,7 @@ import { DurableContextStore } from "@sciencediscovery/context";
 import { startModelGateway, withoutWithheldNotice, type ModelGateway } from "./jiuwenswarm-model-gateway.js";
 import { importSkillsToJiuwenSwarm, listJiuwenSwarmSkills, skillLoadedBy } from "./jiuwenswarm-skills.js";
 import { seedHistoryText } from "./history-seed.js";
-import { JiuwenSwarmTrajectory, stateProvider } from "./jiuwenswarm-trajectory.js";
+import { ExternalAgentTrajectory, stateProvider } from "./external-agent-trajectory.js";
 import { waitForRecording } from "./recording-wait.js";
 import { RunDeadlines } from "./run-deadlines.js";
 import { jiuwenSwarmWebResult } from "./jiuwenswarm-web-settings.js";
@@ -263,7 +263,7 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
   /** Loads a skill the ScienceDiscovery way, so that what depends on a loaded skill (create_skill) sees it. */
   private loadSkill?: (id: string) => void;
   /** The run's trajectory (model inputs, answers, tool observations), recorded as the built-in loop records it. */
-  private trajectory?: JiuwenSwarmTrajectory;
+  private trajectory?: ExternalAgentTrajectory;
   /** The run's turn and idle deadlines, as the built-in loop keeps them. */
   private deadlines?: RunDeadlines;
   private lastProgressAt = Date.now();
@@ -326,7 +326,7 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
     });
     const runtimeOptions = await this.skillRuntimeOptions();
     const plugins = await startPluginScope(runtimeOptions, durable, this.controller.signal);
-    const trajectory = new JiuwenSwarmTrajectory(this.options);
+    const trajectory = new ExternalAgentTrajectory(this.options);
     this.trajectory = trajectory;
     // The same registry the native loop dispatches through: output guard, detail sanitisation,
     // neutralised untrusted content, loop protection, the standard error shape.
@@ -570,12 +570,12 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
     const detail = approvalCallDetail(question);
     // A human can take arbitrarily long to answer; that wait must not itself look "stalled".
     const release = this.beginExternalWait();
+    const description = question.toolName === "run_shell" && detail
+      ? { kind: "shell" as const, command: detail }
+      : { ...(detail ? { detail } : {}), kind: "tool-call" as const,
+          ...(question.toolName ? { toolName: question.toolName } : {}) };
     const decided = (ask
-      ? ask({ description: {
-          ...(detail ? { detail } : {}),
-          kind: "tool-call",
-          ...(question.toolName ? { toolName: question.toolName } : {}),
-        },
+      ? ask({ description,
         resource, summary: question.summary ?? question.resource ?? "tool call",
         ...(question.toolCallId ? { toolCallId: question.toolCallId } : {}) }, this.controller.signal)
       : Promise.resolve("deny" as const));

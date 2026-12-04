@@ -44,6 +44,11 @@ export async function preflight(plan, {
     for (const capability of entry.requirements ?? []) {
       if (capability !== 'swarm-task' || entry.backend !== 'jiuwenswarm') problems.push({ key:entry.key,code:'UNSUPPORTED_BACKEND_CAPABILITY',requirement:capability,backend:entry.backend });
     }
+    if (entry.backend === 'hyperbot') {
+      needEnv(entry, ['SCIENCE_E2E_HYPERBOT_HOME']);
+      const fixture = entry.tags.find(tag => tag === 'fixture:research' || tag === 'fixture:literature');
+      if (fixture) problems.push({ key:entry.key,code:'UNSUPPORTED_BACKEND_FIXTURE',requirement:fixture,backend:entry.backend });
+    }
     if (entry.target.os !== actualHost.os || entry.target.arch !== actualHost.arch) {
       problems.push({ key: entry.key, code: 'HOST_MISMATCH', required: entry.target, actual: actualHost });
     }

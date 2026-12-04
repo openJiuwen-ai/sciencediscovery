@@ -1,0 +1,5 @@
+{
+  "base": "minimal",
+  "extensions": ["./extension.mjs"],
+  "disableFeatures": ["bot-handoff", "run-steering"]
+}

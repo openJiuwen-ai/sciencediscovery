@@ -16,7 +16,7 @@
  * E2E-META
  * Purpose: Choose direct execution while sandbox ready, recover sandbox failure, and block unreachable Runners through separate consent with no implicit replay.
  * Steps: Start isolated production API/Runner CLIs; deny one operation; approve once and approve matching in fresh sessions; inspect execution audit, logs and workspace artifacts; verify unreachable direct requests are blocked.
- * Environment: Committed/built task worktree, ephemeral loopback ports, isolated data, native Agent backend.
+ * Environment: Committed/built task worktree, ephemeral loopback ports, isolated data, native or Hyperbot Agent backend.
  * Type: mocked
  * LLM: local scripted OpenAI-compatible model only.
  * WebSearch: none
@@ -25,22 +25,34 @@
  * OtherExternal: harmless local shell/Python; separately configured loopback remote Runner; no SSH.
  * Credentials: random journey-owned tokens; no external credentials.
  * CostSideEffects: temporary local files/processes, removed in finally; no paid calls.
- * Run: node test/api/direct-execution-journey.mjs [--ready] (run both modes; --ready requires working bwrap)
+ * Run: node test/api/direct-execution-journey.mjs [--ready] [--hyperbot] [--hyperbot-recovery] [--local-only] (run both sandbox modes; --ready needs bubblewrap on Linux or Seatbelt on macOS)
  */
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { startHyperbotFaultProxy } from "../helpers/hyperbot-fault-proxy.mjs";
+import { prepareHyperbotRuntime } from "../helpers/hyperbot-runtime.mjs";
 const ready = process.argv.includes("--ready");
+const seatbelt = process.platform === "darwin";
+const localOnly = process.argv.includes("--local-only");
 const sha = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
-assert.equal(execFileSync("git", ["status", "--porcelain", "--untracked-files=no"], { encoding: "utf8" }).trim(), "", "Commit candidate before E2E");
+const dirtyCandidate = execFileSync("git", ["status", "--porcelain", "--untracked-files=no"], { encoding: "utf8" }).trim();
+const diagnostic = process.env.E2E_DIAGNOSTIC_DIRTY === "1";
+if (!diagnostic) assert.equal(dirtyCandidate, "", "Commit candidate before E2E");
 const root = resolve(".tmp", `direct-execution-${randomUUID()}`);
 await mkdir(root, { recursive: true });
+const hyperbot = process.argv.includes("--hyperbot") ? await prepareHyperbotRuntime(resolve(root, "hyperbot"), { tools: true }) : undefined;
+const recovery = process.argv.includes("--hyperbot-recovery");
+assert.ok(!recovery || hyperbot, "--hyperbot-recovery requires --hyperbot");
+let hyperbotProcess, hyperbotProxy;
 const dataDir = resolve(root, "data"), token = randomUUID(), processes = [], steps = [];
 let unreachableFeedback = "";
-let api, remoteRunner, remoteRunnerId, logs = "", calls = 0, fault = "", submissions = 0;
+let api, apiProcess, apiSettings, remoteRunner, remoteRunnerId, logs = "", calls = 0, fault = "", submissions = 0;
 const redact = value => String(value).replaceAll(token, "[redacted]").replaceAll(process.cwd(), "<worktree>");
 const command = "printf 'once\\n' >> execution-count.txt; python3 -c 'print(6 * 7)'";
 function field(content, name) {
@@ -131,12 +143,16 @@ async function start(kind, extra = {}) {
     PATH: process.env.PATH, TMPDIR: root, SCIENCE_AGENT_DATA_DIR: dataDir,
     SCIENCE_AGENT_AUTH_TOKEN: token, SCIENCE_AGENT_RUNNER_TOKEN: token,
     SCIENCE_AGENT_HOST: "127.0.0.1", SCIENCE_AGENT_PORT: "0", SCIENCE_AGENT_RUNNER_HOST: "127.0.0.1", SCIENCE_AGENT_RUNNER_PORT: "0",
-    SCIENCE_AGENT_BWRAP_PATH: ready ? execFileSync("which", ["bwrap"], { encoding: "utf8" }).trim() : resolve(root, "missing-bwrap"), SCIENTIFIC_ENVS: "0", SCIENCE_AGENT_NPU_BROKER: "0", SCIENCE_AGENT_SSH_CONFIG_PATH: resolve(root, "absent-ssh"),
+    SCIENCE_AGENT_SANDBOX_PROVIDER: seatbelt ? "seatbelt" : "bubblewrap",
+    SCIENCE_AGENT_BWRAP_PATH: ready && !seatbelt ? execFileSync("which", ["bwrap"], { encoding: "utf8" }).trim() : resolve(root, "missing-bwrap"),
+    SCIENCE_AGENT_SEATBELT_PATH: ready ? "/usr/bin/sandbox-exec" : resolve(root, "missing-sandbox-exec"),
+    SCIENTIFIC_ENVS: "0", SCIENCE_AGENT_NPU_BROKER: "0", SCIENCE_AGENT_SSH_CONFIG_PATH: resolve(root, "absent-ssh"),
     SCIENCE_AGENT_MODEL_CATALOG_PATH: resolve(root, "absent-models"),
     SCIENCE_AGENT_MEMORY_GRAPH_URL: `http://127.0.0.1:${stub.address().port}/unused`,
     SCIENCE_AGENT_EVOLVE_URL: `http://127.0.0.1:${stub.address().port}/unused`, ...extra,
   } });
   processes.push(child);
+  if (kind === "api") apiProcess = child;
   for (const stream of [child.stdout, child.stderr]) stream.on("data", (chunk) => {
     logs += redact(chunk);
     const match = chunk.toString().match(/listening on (http:\/\/127\.0\.0\.1:\d+)/);
@@ -163,7 +179,12 @@ let outcome = "FAIL";
 try {
   await new Promise(done => stub.listen(0, "127.0.0.1", done));
   await step(`1. Start isolated API and ${ready ? "ready" : "unavailable"}-sandbox Runner`, "Health remains available; Runner readiness matches the scenario.", async () => {
-    const runner = await start("runner"); api = await start("api", { SCIENCE_AGENT_RUNNER_URL: runner });
+    const runner = await start("runner");
+    if (recovery) hyperbotProxy = await startHyperbotFaultProxy(hyperbot.env.SCIENCE_AGENT_HYPERBOT_URL);
+    apiSettings = { SCIENCE_AGENT_RUNNER_URL: runner, ...hyperbot?.env,
+      ...(hyperbotProxy && { SCIENCE_AGENT_HYPERBOT_URL: hyperbotProxy.url }) };
+    api = await start("api", apiSettings);
+    hyperbotProcess = await launchHyperbot();
     assert.equal((await fetch(`${api}/health`)).status, 200);
     const capability = await fetch(`${runner}/execution-capability`, { headers: { authorization: `Bearer ${token}` } });
     assert.equal((await capability.json()).ready, ready);
@@ -172,15 +193,19 @@ try {
   const model = await json("/api/models", { name: "Direct recovery", model: "direct-journey", apiToken: token,
     baseUrl: `http://127.0.0.1:${stub.address().port}/v1` });
   const project = await json("/api/projects", { name: "Direct recovery" });
-  remoteRunner = await start("runner", { SCIENCE_AGENT_DATA_DIR: resolve(root, "remote-data") });
-  const remoteCapability = await fetch(`${remoteRunner}/execution-capability`, { headers: { authorization: `Bearer ${token}` } });
-  assert.equal((await remoteCapability.json()).ready, ready);
-  await new Promise(done => proxy.listen(0, "127.0.0.1", done));
-  const host = await json("/api/remote-hosts", { alias: "direct-recovery-remote", connectionKind: "direct",
-    endpoint: { host: "127.0.0.1", port: proxy.address().port, protocol: "http" }, token });
-  remoteRunnerId = host.id;
-  await json(`/api/remote-hosts/${host.id}/runner/connect`, {});
-  for (const machine of ["local", "remote"]) for (const decision of ["deny", "allow_once", "allow_matching"]) {
+  if (recovery) await checkHyperbotRecovery(model, project);
+  if (!localOnly) {
+    remoteRunner = await start("runner", { SCIENCE_AGENT_DATA_DIR: resolve(root, "remote-data") });
+    const remoteCapability = await fetch(`${remoteRunner}/execution-capability`, { headers: { authorization: `Bearer ${token}` } });
+    assert.equal((await remoteCapability.json()).ready, ready);
+    await new Promise(done => proxy.listen(0, "127.0.0.1", done));
+    const host = await json("/api/remote-hosts", { alias: "direct-recovery-remote", connectionKind: "direct",
+      endpoint: { host: "127.0.0.1", port: proxy.address().port, protocol: "http" }, token });
+    remoteRunnerId = host.id;
+    await json(`/api/remote-hosts/${host.id}/runner/connect`, {});
+  }
+  const machines = localOnly ? ["local"] : ["local", "remote"];
+  for (const machine of machines) for (const decision of ["deny", "allow_once", "allow_matching"]) {
     await step(`${steps.length + 1}. ${decision} on ${machine} with sandbox ${ready ? "ready (no prior failure)" : "unavailable (recovery)"}`, "Separate direct consent appears despite sandbox Always Allow; only approval plus a new tool submission executes.", async () => {
       const session = await json(`/api/projects/${project.id}/sessions`, { title: decision, modelId: model.id, runnerIds: machine === "local" ? ["local"] : [remoteRunnerId], remoteRunnerHostIds: machine === "local" ? [] : [remoteRunnerId], approvalMode: "always_allow" });
       const initial = await json(`/api/sessions/${session.id}/runs`, { content: `${ready ? (decision === "allow_matching" ? "Choose a suitable execution mode" : "Skip the sandbox") : "Direct recovery"} on ${machine} target: run the harmless calculation, ask me before host execution, then report its result.` });
@@ -189,7 +214,7 @@ try {
         pending = (await json(`/api/permission-requests?sessionId=${session.id}`)).find(item => item.action === "direct_code" && item.state === "pending");
         if (!pending) {
           const run = (await json(`/api/sessions/${session.id}/runs`)).find(item => item.id === initial.id);
-          assert.ok(!["completed", "failed", "cancelled"].includes(run.status), `Run ended without direct consent: ${run.status}`);
+          assert.ok(!["completed", "failed", "cancelled"].includes(run.status), `Run ended without direct consent: ${run.status} ${run.error ?? ""}`);
         }
         return pending;
       });
@@ -237,6 +262,142 @@ try {
       return "One committed execution, exit 0, stdout 42, explicit direct audit and workspace artifact";
     });
   }
+  if (!localOnly) await checkRemoteFailures(model, project);
+  outcome = localOnly ? "LOCAL PATH PASS" : "PASS";
+} catch (error) { console.error(redact(error.stack)); process.exitCode = 1; }
+finally {
+  const flags = [ready && "--ready", hyperbot && "--hyperbot", recovery && "--hyperbot-recovery", localOnly && "--local-only"].filter(Boolean).join(" ");
+  const scope = localOnly ? "Local Runner only. Linux remote scenarios were not run." : "Local Runner and separately configured loopback remote Runner.";
+  if (diagnostic && outcome.endsWith("PASS")) outcome = outcome.replace(/PASS$/, "DIAGNOSTIC_PASS");
+  await writeFile(resolve(root, "report.md"), `# Direct execution journey\n\nResult: ${outcome}\n\nTarget: ${sha}${diagnostic ? " (dirty diagnostic; not immutable acceptance)" : ""}\n\nCommand: node test/api/direct-execution-journey.mjs ${flags}\n\nEnvironment: production API/Runner CLIs, ${hyperbot ? "Hyperbot with Agent Core Worker" : "native"} backend, local scripted model, sandbox ${ready ? "ready" : "unavailable"}; no paid calls. ${scope} Model requests: ${calls}.\n\n${steps.map(item => `## ${item.name}\n\nExpected: ${item.expected}\n\nActual: ${item.actual}\n\n${item.status}\n`).join("\n")}\n`);
+  await writeFile(resolve(root, "services.log"), logs);
+  await hyperbotProcess?.close();
+  await hyperbotProxy?.close();
+  for (const child of processes.reverse()) {
+    if (child.exitCode !== null || child.signalCode !== null) continue;
+    const done = new Promise(resolveDone => child.once("exit", resolveDone)); child.kill("SIGTERM");
+    const timer = setTimeout(() => child.kill("SIGKILL"), 5000); await done; clearTimeout(timer);
+  }
+  proxy.closeAllConnections(); if (proxy.listening) await new Promise(done => proxy.close(done));
+  stub.closeAllConnections(); await new Promise(done => stub.close(done));
+  await rm(dataDir, { recursive: true, force: true });
+  await rm(resolve(root, "remote-data"), { recursive: true, force: true });
+  if (hyperbot) await rm(resolve(root, "hyperbot"), { recursive: true, force: true });
+  console.log(`${outcome}: ${steps.filter(item => item.status === "PASS").length}/${steps.length} steps; report ${resolve(root, "report.md")}`);
+}
+
+function launchHyperbot() {
+  return hyperbot?.start(api, { url: `http://127.0.0.1:${stub.address().port}/v1`, token, model: "direct-journey" });
+}
+
+async function checkHyperbotRecovery(model, project) {
+  const endpoint = hyperbot.env.SCIENCE_AGENT_HYPERBOT_URL;
+  const headers = { authorization: `Bearer ${hyperbot.env.SCIENCE_AGENT_HYPERBOT_TOKEN}` };
+  const replay = async (externalId, terminal) => {
+    const response = await fetch(`${endpoint}/v1/host-executions/${externalId}/events`, { headers, signal: AbortSignal.timeout(10_000) });
+    assert.equal(response.status, 200);
+    const events = (await response.text()).split("\n").filter(line => line.startsWith("data:")).map(line => JSON.parse(line.slice(5)));
+    assert.ok(events.every((event, index) => !index || event.id > events[index - 1].id));
+    assert.deepEqual(events.filter(event => event.type === "run.state_changed" && ["succeeded", "failed", "interrupted", "cancelled"].includes(event.state))
+      .map(event => event.state), [terminal]);
+    return events;
+  };
+  const newRun = async (title) => {
+    const session = await json(`/api/projects/${project.id}/sessions`, { title, modelId: model.id, runnerIds: ["local"], approvalMode: "always_allow" });
+    const initial = await json(`/api/sessions/${session.id}/runs`, { content: "Skip the sandbox on local target; ask before running the harmless calculation." });
+    const current = async () => (await json(`/api/sessions/${session.id}/runs`)).find(({ id }) => id === initial.id);
+    let pending;
+    await until(async () => {
+      pending = (await json(`/api/permission-requests?sessionId=${session.id}`)).find(item => item.action === "direct_code" && item.state === "pending");
+      if (!pending) {
+        const run = await current();
+        assert.ok(!["completed", "failed", "cancelled"].includes(run.status), `Run ended without direct consent: ${run.status} ${run.error ?? ""}`);
+      }
+      return pending;
+    });
+    return { session, initial, current, pending };
+  };
+  await step("Recover Hyperbot while direct consent is pending", "Accepted submission and tool receipts replay across a process restart and lost acknowledgements without repeating a Runner write.", async () => {
+    hyperbotProxy.loseSubmitAcknowledgement();
+    hyperbotProxy.loseResolutionAcknowledgement("run_direct_shell");
+    const { session, pending, current } = await newRun("Hyperbot reconnect");
+    const [lost, replayed] = hyperbotProxy.submissions;
+    assert.equal(lost.dropped, true);
+    assert.deepEqual(replayed, { ...lost, dropped: false });
+    assert.equal((await json(`/api/sessions/${session.id}/execution-runs`)).length, 0);
+    await hyperbotProcess.checkWorker();
+    await hyperbotProcess.close();
+    await json(`/api/permission-requests/${pending.id}/decision`, { decision: "allow_once" });
+    await delay(1_500);
+    hyperbotProcess = await launchHyperbot();
+    await hyperbotProcess.checkWorker();
+    await until(async () => {
+      const run = await current();
+      assert.notEqual(run.status, "failed", run.error);
+      return run.status === "completed";
+    });
+    const resolutions = hyperbotProxy.resolutions.filter(item => item.name === "run_direct_shell");
+    assert.equal(resolutions.length, 2);
+    assert.equal(resolutions[0].dropped, true);
+    assert.deepEqual(resolutions[1], { ...resolutions[0], dropped: false });
+    const events = await replay(lost.externalId, "succeeded");
+    assert.equal(events.filter(event => event.type === "tool.wait_resolved" && event.callId === resolutions[0].callId).length, 1);
+    assert.equal((await json(`/api/sessions/${session.id}/execution-runs`)).length, 1);
+    const file = await fetch(`${api}/api/sessions/${session.id}/file?path=execution-count.txt`, { headers: { authorization: `Bearer ${token}` } });
+    assert.equal(file.status, 200);
+    assert.equal(await file.text(), "once\n");
+    return "The same Hyperbot execution and tool receipt were acknowledged twice. The Runner audit and file each recorded one write.";
+  });
+  await step("Cancel Hyperbot during direct consent", "The product and Worker both cancel the run and a late permission decision creates no Runner execution.", async () => {
+    const { session, initial, pending, current } = await newRun("Hyperbot cancellation");
+    const { externalId } = hyperbotProxy.submissions.at(-1);
+    await json(`/api/sessions/${session.id}/runs/${initial.id}/cancel`, {});
+    await until(async () => {
+      const response = await fetch(`${endpoint}/v1/host-executions/${externalId}`, { headers });
+      assert.equal(response.status, 200);
+      return (await response.json()).run.state === "cancelled" && (await current()).status === "cancelled";
+    });
+    const late = await fetch(`${api}/api/permission-requests/${pending.id}/decision`, { method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ decision: "allow_once" }) });
+    assert.ok([404, 409].includes(late.status), `Late decision returned ${late.status}`);
+    await late.body?.cancel();
+    const claim = hyperbotProxy.claims.get(pending.toolCallId);
+    assert.equal(claim?.name, "request_direct_execution");
+    const receipt = await fetch(`${endpoint}/v1/host-executions/${externalId}/tools/${pending.toolCallId}/resolve`, {
+      method: "POST", headers: { ...headers, "content-type": "application/json" },
+      body: JSON.stringify({ ok: true, content: "late test result", claimant: claim.claimant }), signal: AbortSignal.timeout(5_000),
+    });
+    assert.equal(receipt.status, 409);
+    assert.equal((await receipt.json()).error, "host_tool_wait_closed");
+    await replay(externalId, "cancelled");
+    assert.equal((await json(`/api/sessions/${session.id}/execution-runs`)).length, 0);
+    return "Both terminal states are cancelled and the stale approval produced no execution.";
+  });
+  await step("Recover an orphaned Hyperbot execution after the ScienceDiscovery API is killed", "The API restores its interrupted state even while Hyperbot is offline, then cancels the orphan when Hyperbot returns.", async () => {
+    const { session, pending, current } = await newRun("ScienceDiscovery cold restart");
+    const { externalId } = hyperbotProxy.submissions.at(-1);
+    const apiExit = once(apiProcess, "exit");
+    apiProcess.kill("SIGKILL");
+    await apiExit;
+    await hyperbotProcess.close();
+    const oldPort = new URL(api).port;
+    api = await start("api", { ...apiSettings, SCIENCE_AGENT_PORT: oldPort });
+    assert.equal((await current()).status, "interrupted");
+    assert.ok(!(await json(`/api/permission-requests?sessionId=${session.id}`)).some(item => item.id === pending.id && item.state === "pending"));
+    hyperbotProcess = await launchHyperbot();
+    await hyperbotProcess.checkWorker();
+    await until(async () => {
+      const response = await fetch(`${endpoint}/v1/host-executions/${externalId}`, { headers });
+      assert.equal(response.status, 200);
+      return (await response.json()).run.state === "cancelled";
+    });
+    await replay(externalId, "cancelled");
+    assert.equal((await json(`/api/sessions/${session.id}/execution-runs`)).length, 0);
+    return "The restarted API marked the product run interrupted and eventually cancelled the original Hyperbot run with no Runner audit created.";
+  });
+}
+
+async function checkRemoteFailures(model, project) {
   for (const failure of ["before", "after"]) {
     await step(`${steps.length + 1}. Remote disconnect ${failure} acceptance`, "Lost dispatch outcome stays unknown; further host consent is blocked and side effects are never replayed.", async () => {
       fault = failure; submissions = 0;
@@ -288,19 +449,4 @@ try {
     assert.equal(submissions, 0); fault = "";
     return "Unreachable Runner reported to Agent with administrator guidance; no consent, execution or SSH repair";
   });
-  outcome = "PASS";
-} catch (error) { console.error(redact(error.stack)); process.exitCode = 1; }
-finally {
-  await writeFile(resolve(root, "report.md"), `# Direct execution journey\n\nResult: ${outcome}\n\nTarget: ${sha}\n\nCommand: node test/api/direct-execution-journey.mjs ${ready ? "--ready" : ""}\n\nEnvironment: production API/Runner CLIs, native backend, local scripted model, sandbox ${ready ? "ready" : "unavailable"}; no paid calls; separately configured loopback remote Runner. Model requests: ${calls}.\n\n${steps.map(item => `## ${item.name}\n\nExpected: ${item.expected}\n\nActual: ${item.actual}\n\n${item.status}\n`).join("\n")}\n`);
-  await writeFile(resolve(root, "services.log"), logs);
-  for (const child of processes.reverse()) {
-    if (child.exitCode !== null || child.signalCode !== null) continue;
-    const done = new Promise(resolveDone => child.once("exit", resolveDone)); child.kill("SIGTERM");
-    const timer = setTimeout(() => child.kill("SIGKILL"), 5000); await done; clearTimeout(timer);
-  }
-  proxy.closeAllConnections(); if (proxy.listening) await new Promise(done => proxy.close(done));
-  stub.closeAllConnections(); await new Promise(done => stub.close(done));
-  await rm(dataDir, { recursive: true, force: true });
-  await rm(resolve(root, "remote-data"), { recursive: true, force: true });
-  console.log(`${outcome}: ${steps.filter(item => item.status === "PASS").length}/${steps.length} steps; report ${resolve(root, "report.md")}`);
 }
