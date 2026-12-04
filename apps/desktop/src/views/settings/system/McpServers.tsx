@@ -40,6 +40,7 @@ import { canOpenExternalInShell, delegateExternalToShell } from "../../../app/sh
 import { useLoaded } from "../../../app/use-loaded.js";
 import { writeSettingsCache } from "../../../app/settings-cache.js";
 import { TEXT } from "../../../text.js";
+import { useTabs } from "../../use-tabs.js";
 import { McpModal } from "../McpModal.js";
 import { McpAddMenu } from "../McpAddMenu.js";
 import { draftOf, emptyDraft, inputOf, parseMcpDrafts, draftProblem, secretProblem, type Draft, type SecretRow } from "../mcp-config.js";
@@ -145,6 +146,13 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
   const servers = discovery?.base === loaded.value ? discovery?.servers : loaded.value?.custom;
 
   const [category, setCategory] = useState<"all" | "mine" | "official">("all");
+  const categoryTabs = useTabs({
+    idBase: "mcp-source",
+    onChange: setCategory,
+    sharedPanelId: "mcp-server-list",
+    value: category,
+    values: ["all", "mine", "official"] as const,
+  });
   const [query, setQuery] = useState("");
   const matches = (name: string, description: string) => `${name} ${description}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase());
   const visibleServers = (servers ?? []).filter((server) => category !== "official" && matches(server.name, server.description));
@@ -470,9 +478,9 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
         {(page) => (
           <Group>
             <div className="settings-catalog-toolbar mcp-page-toolbar">
-              <div role="tablist" aria-label="MCP">
-                {(["all", "mine", "official"] as const).map((value) => <button key={value} role="tab" type="button"
-                  aria-selected={category === value} onClick={() => setCategory(value)}>
+              <div {...categoryTabs.tabListProps} role="tablist" aria-label="MCP">
+                {(["all", "mine", "official"] as const).map((value) => <button {...categoryTabs.tabProps(value)} key={value} type="button"
+                  onClick={() => setCategory(value)}>
                   {value === "all" ? TEXT.settings.system.mcp.allMcp : value === "mine" ? TEXT.settings.system.mcp.myMcp : TEXT.settings.system.mcp.officialMcp}
                   {" "}({value === "all" ? (servers ?? page.custom).length + page.builtins.length : value === "mine" ? (servers ?? page.custom).length : page.builtins.length})
                 </button>)}
@@ -493,7 +501,7 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
             {page.custom.length === 0 && page.builtins.length === 0 ? (
               <p className="settings-empty">{TEXT.settings.system.mcp.empty}</p>
             ) : (
-              <div className="mcp-servers-grid">
+              <div {...categoryTabs.panelProps(category)} className="mcp-servers-grid">
                 {!visibleServers.length && !visibleBuiltins.length ? <p className="settings-empty">{TEXT.settings.system.mcp.noMatches}</p> : null}
                 {visibleServers.map((server) => <McpServerCard key={server.id}
                   name={server.name} description={server.description} builtin={false}
