@@ -23,6 +23,7 @@ import { createNativeAgent } from "../native-agent/index.js";
 import { mainRuntimeConfigTool } from "../specialist-runtime/main-config.js";
 import { codexAgentFactory } from "../specialist-runtime/agent.js";
 import { createSessionTitleTool } from "./session-title-tool.js";
+import { reportCitationOmissionInstruction } from "./report-citations.js";
 import { materializeArtifact } from "../artifacts/materialize.js";
 import { CONFIGURATION_PENDING_STATES, configurationDecisionReady, getConfigurationInteraction, listConfigurationInteractions } from "../configuration/interaction-wait.js";
 import { persistNativeConfigurationWait } from "../configuration/runtime-bridge.js";
@@ -1405,6 +1406,7 @@ async function executeAgentRun(
     turnId: string,
     sourcePathPrefix?: string,
     parentSubagentId?: string,
+    citationChainEnabled = memoryGraphSink.enabled,
   ): Pick<WorkspaceAgentOptions, "declareArtifact" | "getFileProvenance" | "listArtifacts" | "readArtifact" | "materializeArtifact"> => ({
     materializeArtifact: (input, signal) => materializeArtifact(store, { ...input, signal, sessionId, workspaceRoot, sourcePathPrefix, subagentId: parentSubagentId }),
     declareArtifact: async (input) => {
@@ -1451,6 +1453,9 @@ async function executeAgentRun(
         try {
           const bodyPath = join(workspaceRoot, input.path);
           const body = await readFile(bodyPath, "utf8");
+          const omissionInstruction = reportCitationOmissionInstruction(kind, body, refLabels.size,
+            citationChainEnabled && memoryGraphSink.enabled && Boolean(memoryGraphClient));
+          if (omissionInstruction) result.instruction = omissionInstruction;
           bodyLabels = new Set(Array.from(body.matchAll(/\[(evidence|artifact|sourcefile|dbrecord)\d+\]/g)).map((match) => match[0].slice(1, -1)));
         } catch {
           // Body unreadable (path moved/deleted/non-text) — skip reconciliation;
@@ -2086,7 +2091,8 @@ async function executeAgentRun(
             enabledConnectorIds: subagentConnectorIds,
             ...(approvalsByJiuwenSwarm ? { requestApproval } : {}),
             ...(scientificEnvironments ? { environments: scientificEnvironments } : {}),
-            ...createArtifactBindings(subagentWorkspaceRoot, childExecution.identity.executionId, handoff.privateWorkspacePath, subagent.id),
+            ...createArtifactBindings(subagentWorkspaceRoot, childExecution.identity.executionId, handoff.privateWorkspacePath, subagent.id,
+              memoryGraphSink.enabled && specialist?.enabledSkillIds?.includes("report-writer") === true),
             ...createWorkspaceExecutionBindings({
               rootRunId: runId,
               beginExternalWait: () => {

@@ -288,6 +288,8 @@ test("memory graph prompt is absent when the feature is disabled", () => {
   const prompt = buildWorkspaceSystemPrompt([], false, { memoryGraphEnabled: false });
   assert.doesNotMatch(prompt, /Citation chain/i);
   assert.doesNotMatch(prompt, /declare_claim|declare_evidence/i);
+  const scoped = buildWorkspaceSystemPrompt([], false, { memoryGraphEnabled: false, visibleToolNames: new Set(["tool_search"]) });
+  assert.doesNotMatch(scoped, /declare_claim|declare_evidence/i);
 });
 
 test("system prompt preserves MCP importance and separate direct execution consent", () => {
@@ -315,11 +317,14 @@ test("capability rules follow visible tools while identity, scope and workflow r
   const before = buildWorkspaceSystemPrompt([], true, governance);
   assert.match(before, /State what you actually ran/);
   assert.match(before, /Tool discovery never grants permission/);
+  assert.match(before, /Ordinary Markdown links do not replace platform citation references/);
+  assert.match(before, /If no supported graph source is available, report the limitation without inventing evidence/);
   assert.match(before, /Retain the user's workflow/);
   assert.doesNotMatch(before, /Citation chain —|SUBAGENT MODE ACTIVE|Managed scientific environments|Before required sandbox HTTP access/);
   const after = buildWorkspaceSystemPrompt([], true, { ...governance,
     visibleToolNames: new Set(["run_shell", "request_sandbox_network", "declare_claim", "task", "environment_list"]) });
   assert.match(after, /Citation chain —/);
+  assert.match(after, /verify the WebPage and its content in the graph/);
   assert.match(after, /SUBAGENT MODE ACTIVE/);
   assert.match(after, /Managed scientific environments/);
   assert.match(after, /Before required sandbox HTTP access/);
