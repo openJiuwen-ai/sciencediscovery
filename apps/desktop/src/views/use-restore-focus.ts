@@ -33,9 +33,17 @@ export function useRestoreFocus(fallback?: () => HTMLElement | null | undefined)
   const fallbackOf = useRef(fallback);
   fallbackOf.current = fallback;
 
-  useEffect(() => {
+  // Captured while rendering, not in an effect: a dialog with `autoFocus` moves
+  // the focus during commit, and a child's effects run before its parent's — so
+  // by the time an effect here runs, `document.activeElement` is already the
+  // dialog's own field and the "opener" it remembered is the thing that is
+  // about to unmount (#1854, F1).
+  if (opener.current === null && typeof document !== "undefined" && typeof HTMLElement !== "undefined") {
     const active = document.activeElement;
-    opener.current = typeof HTMLElement !== "undefined" && active instanceof HTMLElement ? active : null;
+    opener.current = active instanceof HTMLElement ? active : null;
+  }
+
+  useEffect(() => {
     return () => {
       const target = opener.current;
       if (target !== null && target.isConnected) {
