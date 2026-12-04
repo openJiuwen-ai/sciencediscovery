@@ -2227,6 +2227,40 @@
           "source": "apps/desktop/tests/trajectory-export.test.ts",
           "layer": "ut",
           "complexity": "C1"
+        },
+        {
+          "source": "apps/desktop/tests/api-trajectory.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/app/trajectory-ledger.ts",
+      "risk": "P2",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/trajectory-ledger.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/views/Trajectory.tsx",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/trajectory-view.test.tsx",
+          "layer": "ut",
+          "complexity": "C3"
+        },
+        {
+          "source": "apps/desktop/e2e/trajectory.spec.ts",
+          "layer": "ui-st",
+          "complexity": "C3"
         }
       ]
     },

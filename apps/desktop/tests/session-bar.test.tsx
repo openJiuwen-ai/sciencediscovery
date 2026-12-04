@@ -130,3 +130,24 @@ test("the bar carries no session export control: the session menu owns that acti
   // The panel toggle is the bar's only action now.
   assert.equal((markup.match(/<button/gu) ?? []).length, 1);
 });
+
+test("a loaded session offers 对话 and 轨迹, and a draft offers neither", () => {
+  const marked = renderToStaticMarkup(
+    <SessionBar
+      actions={actions}
+      detail={detail()}
+      onToggleWorkspace={() => {}}
+      onViewChange={() => {}}
+      view="trajectory"
+      workspaceOpen={false}
+    />,
+  );
+  assert.match(marked, /class="view-toggle"/);
+  assert.match(marked, /aria-pressed="true"[^>]*>轨迹</);
+  assert.match(marked, /aria-pressed="false"[^>]*>对话</);
+
+  const draft = renderToStaticMarkup(
+    <SessionBar actions={actions} onToggleWorkspace={() => {}} onViewChange={() => {}} workspaceOpen={false} />,
+  );
+  assert.equal(draft.includes("view-toggle"), false, "a draft has nothing to inspect");
+});
