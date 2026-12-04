@@ -114,12 +114,12 @@ test("a source may widen one tool's deadline without widening the rest", () => {
   const sources = createBuiltinMcpSourceRegistry();
   const chembl = sources.get("chembl").manifest.tools;
   // The molecule search is the measured-slow one: name lookup, then full text.
-  assert.equal(chembl.search_molecules.timeoutMs, 60_000);
+  assert.equal(chembl.search_molecules!.timeoutMs, 60_000);
   // Its siblings stay on the 30 s search budget.
-  assert.equal(chembl.search_targets.timeoutMs, 30_000);
-  assert.equal(chembl.similarity_search.timeoutMs, 30_000);
+  assert.equal(chembl.search_targets!.timeoutMs, 30_000);
+  assert.equal(chembl.similarity_search!.timeoutMs, 30_000);
   // A provider that never asked for more keeps the default.
-  assert.equal(sources.get("arxiv").manifest.tools.search.timeoutMs, 30_000);
+  assert.equal(sources.get("arxiv")!.manifest.tools.search!.timeoutMs, 30_000);
 });
 
 test("the preprint DOI prefix list matches the shared external URL configuration", async () => {
