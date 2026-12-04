@@ -401,9 +401,10 @@ for (const cached of [false, true]) test(`custom records and typed errors reach 
     assert.equal(response.result.records[0]!.title, "Promotion Effect of Water Layer");
     // Persisted ledger and normalized CAS blob agree with the live path.
     const [recorded] = await f.store.listMcpInvocations(session.id);
-    assert.equal(recorded!.resultCount, 2);
-    assert.ok(recorded!.normalizedResult);
-    const normalized = JSON.parse((await broker.cas.read(recorded!.normalizedResult!.hash)).toString("utf8")) as { records: unknown[] };
+    assert.ok(recorded);
+    assert.equal(recorded.resultCount, 2);
+    assert.ok(recorded.normalizedResult);
+    const normalized = JSON.parse((await broker.cas.read(recorded.normalizedResult.hash)).toString("utf8")) as { records: unknown[] };
     assert.equal(normalized.records.length, 2);
     const repeated = await broker.invoke({
       input: {}, projectId: project.id, sessionId: session.id, sourceId: saved.sourceId,
