@@ -55,7 +55,13 @@ const creditsSignedInScenario = scenario === "credits-refresh-send"
   || scenario === "credits-session-switch-typed-same-tick"
   || scenario === "credits-run-unauthorized"
   || scenario === "credits-run-denied";
-if (creditsSignedInScenario) {
+// A signed-in account with a custom (non-credits) model selected. A 401 on
+// that run must stay the custom provider's own problem.
+const customRunScenario = scenario === "custom-run-unauthorized";
+const runFailureScenario = scenario === "credits-run-unauthorized"
+  || scenario === "credits-run-denied"
+  || customRunScenario;
+if (creditsSignedInScenario || customRunScenario) {
   // A signed-in build gets its account-service base from Vite; the harness
   // supplies the same value through the loader's test-only global instead.
   Object.assign(globalThis, { __SCIENCEDISCOVERY_TEST_ENV__: { VITE_ACCOUNTS_API: ACCOUNT_GATEWAY } });
@@ -68,7 +74,7 @@ if (creditsSignedInScenario) {
     // The two run-failure scenarios stay inside the local validity window: the
     // gateway rejects the token even though the clock still calls it valid,
     // which is the defect the forced refresh exists for.
-    accessToken: scenario.startsWith("credits-run-") ? "stale-token" : "expired-token",
+    accessToken: runFailureScenario ? "stale-token" : "expired-token",
     refreshToken: "old-refresh-token",
     accessExpiresAt: new Date(clock + 15 * 60_000).toISOString(),
     balanceCredits: 100, createdAt: now, isNewUser: false,
@@ -85,6 +91,14 @@ const creditsProvider: ModelProvider = {
   tokenOptional: false, createdAt: now, updatedAt: now,
 };
 const creditsModel: ModelProfile = { ...model(CREDITS_MODEL_ID, "Credits model"), providerId: CREDITS_PROVIDER_ID };
+const CUSTOM_PROVIDER_ID = "custom-provider";
+const customProvider: ModelProvider = {
+  id: CUSTOM_PROVIDER_ID, name: "自定义网关", baseUrl: "https://custom.example.test/v1",
+  apiProtocol: "openai-chat-completions", apiVariant: "openai",
+  modelDiscovery: "openai-models", proxyPolicy: "inherit", hasApiToken: true,
+  tokenOptional: false, createdAt: now, updatedAt: now,
+};
+const customModel: ModelProfile = { ...model("custom-model", "Custom model"), providerId: CUSTOM_PROVIDER_ID };
 const first = model("alpha", "Alpha model");
 const data: { models: ModelProfile[]; projects: Project[]; sessions: Session[]; providers: ModelProvider[] } = {
   models: scenario === "last-model" ? [first] : [first, model("beta", "Beta model")],
@@ -102,7 +116,7 @@ let releaseSettle: (() => void) | undefined;
 let messagePosted = false;
 const unexpected: string[] = [];
 let globalModel: string | undefined;
-if (scenario === "credits-run-unauthorized" || scenario === "credits-run-denied") {
+if (runFailureScenario) {
   // The settle that follows a failed run resets the live run state after two
   // reads. Hold the session read so the failure stays on screen long enough
   // for the App's recovery effect to run, as it does between the real reads.
@@ -139,6 +153,13 @@ if (creditsSignedInScenario) {
   data.models = [creditsModel];
   data.providers = [creditsProvider];
   globalModel = creditsModel.id;
+}
+if (customRunScenario) {
+  // The selected model is the custom one; the signed-in account still has its
+  // credits provider so a missing guard would visibly rotate it.
+  data.models = [customModel, creditsModel];
+  data.providers = [customProvider, creditsProvider];
+  globalModel = customModel.id;
 }
 
 globalThis.fetch = async (input, init = {}) => {
@@ -233,10 +254,10 @@ globalThis.fetch = async (input, init = {}) => {
   else if (method === "POST" && /^\/api\/sessions\/[^/]+\/messages$/u.test(path)) {
     // A run's message post opens an event stream. This scenario only asserts
     // that the post happened after the token refresh, not what the run said.
-    if (scenario === "credits-run-unauthorized" || scenario === "credits-run-denied") {
-      // The account gateway rejected the credits token while the stored
-      // session still looked valid. The desktop's recovery effect is what has
-      // to rotate it and tell the reader to send again.
+    if (runFailureScenario) {
+      // The account gateway rejected the token while the stored session still
+      // looked valid. Only a credits-model run may rotate it; a custom
+      // provider's key failure must stay that provider's own error.
       messagePosted = true;
       return new Response(
         'data: {"type":"run.failed","error":"The model service returned 401 invalid_token","errorCode":"unauthorized"}\n\n',
@@ -462,7 +483,7 @@ try {
     } else {
       assert.equal(composerText(), "written for the draft", "the dropped draft is restored to the composer drawn now");
     }
-  } else if (scenario === "credits-run-unauthorized" || scenario === "credits-run-denied") {
+  } else if (runFailureScenario) {
     await act(async () => {
       await waitFor(() => calls.some(call => call.startsWith("PUT /api/providers/")), "the startup provider sync");
     });
@@ -476,19 +497,37 @@ try {
       onSend("hello after a wake");
       await waitFor(() => calls.some(call => call.endsWith("/messages")), "the message post");
     });
-    await act(async () => {
-      await waitFor(() => calls.includes("POST /v1/auth/refresh"), "the forced refresh after the 401");
-    });
-    // Let the settle finish now that the recovery has started; the effect
-    // itself no longer depends on the live run state.
+    if (customRunScenario) {
+      // No recovery may start for a custom provider. Give one a chance to
+      // appear before asserting its absence.
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 100)); });
+    } else {
+      await act(async () => {
+        await waitFor(() => calls.includes("POST /v1/auth/refresh"), "the forced refresh after the 401");
+      });
+    }
+    // Let the settle finish now that the recovery has (or must not have)
+    // started; the effect itself no longer depends on the live run state.
     releaseSettle?.();
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 100)); });
 
-    assert.equal(calls.filter(call => call === "POST /v1/auth/refresh").length, 1,
-      "the rejected token must be refreshed exactly once");
+    assert.equal(calls.filter(call => call === "POST /v1/auth/refresh").length, customRunScenario ? 0 : 1,
+      customRunScenario
+        ? "a custom provider's rejected key must not refresh the account session"
+        : "the rejected token must be refreshed exactly once");
     assert.equal(calls.filter(call => call.endsWith("/messages")).length, 1,
       "a recovered run must not be replayed automatically");
-    if (scenario === "credits-run-unauthorized") {
+    if (customRunScenario) {
+      assert.ok(!calls.includes("POST /v1/auth/refresh"),
+        "a custom provider's rejected key must not rotate the account session");
+      assert.equal(providerTokens.filter(token => token === "renewed-token").length, 0,
+        "a custom provider's rejected key must not rewrite the credits provider");
+      assert.ok(!text(root()).includes(TEXT.account.sessionRefreshed),
+        "a custom provider's rejected key must not claim the sign-in was refreshed");
+      assert.ok(!text(root()).includes(TEXT.account.sessionExpired),
+        "a custom provider's rejected key must not claim the sign-in expired");
+      assert.ok(storage.get(SESSION_STORAGE_KEY), "the account session must stay signed in");
+    } else if (scenario === "credits-run-unauthorized") {
       assert.equal(renewedToken, "renewed-token");
       assert.equal(providerTokens.filter(token => token === "renewed-token").length, 1,
         "the provider must be rewritten with the renewed token");
