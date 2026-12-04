@@ -830,6 +830,12 @@ export const ZH = {
      *  to the generic `blocked` word above. */
     blockedPermission: "等待权限确认：请在下方授权卡中允许或拒绝",
     blockedConfiguration: "等待配置确认：请在下方配置卡中应用或放弃",
+    /** A finished run that stopped on an unanswered authorization (#1765).
+     *  The failure sentence names the timeout; this names the question. */
+    endedOnExpired: (action: string, resource: string) =>
+      `本轮因授权等待超时结束，未执行：${action} · ${resource}`,
+    endedOnCancelled: (action: string, resource: string) =>
+      `本轮在等待授权时被中止，未执行：${action} · ${resource}`,
     completed: "已完成",
     failed: "运行失败",
     cancelled: "已取消",
@@ -1190,6 +1196,16 @@ export const ZH = {
     decided: "决定时间",
     execution: "执行",
     toolCall: "工具调用",
+    /** Shown instead of `required` once the wait has run out (#1765). The
+     *  question is no longer answerable, so the eyebrow must not keep claiming
+     *  that a decision is awaited. */
+    expiredEyebrow: "授权已超时",
+    /** Why the card is still here and why its buttons do nothing. The run that
+     *  asked has ended; the card is the record that the question was asked. */
+    expiredNote: "等待超时，本次授权已失效，运行未执行该操作。这张卡片只作记录，按钮不再可用。",
+    /** The wait is unbounded — nothing will time this request out. */
+    waitUnlimited: "本次运行的授权等待不限时，直到你做出选择。",
+    waitLimited: (seconds: number) => `本次运行最多等待 ${seconds} 秒，超时后该操作不会执行。`,
     /** The action as a noun phrase, for a request whose producer sent no
      *  structured description (a request recorded before #1305, or one from a
      *  client that supplies only `summary`). */
@@ -2449,7 +2465,7 @@ export const ZH = {
         kernelIdle: "内核空闲超时",
         kernelIdleHint: "持久内核闲置多久后回收。",
         permissionWait: "授权等待超时",
-        permissionWaitHint: "等待用户批准的最长时间。",
+        permissionWaitHint: "等待用户批准的最长时间。超时后这次操作不会执行，授权卡片保留并标记为已超时。设为不限则一直等待，直到用户做出选择。",
         runnerExec: "执行超时",
         runnerExecHint: "沙箱里一次代码执行的最长时间。",
         seconds: "秒",

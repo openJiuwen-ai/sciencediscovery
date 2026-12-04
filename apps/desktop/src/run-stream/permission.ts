@@ -94,6 +94,18 @@ export function pendingPermissions(entries: PermissionEntry[]): PermissionReques
 }
 
 /**
+ * The requests whose card outlives the run: still pending (nothing has happened
+ * yet, so the buttons stay live) and expired (nobody answered in time, so the
+ * card stays as the record of the question but its buttons are dead). A decided
+ * or cancelled request is history and keeps no card.
+ */
+export function visiblePermissions(entries: PermissionEntry[]): PermissionRequest[] {
+  return entries
+    .map((entry) => entry.request)
+    .filter((request) => request.state === "pending" || request.state === "expired");
+}
+
+/**
  * A key that groups the requests one "allow same type" answer would cover.
  *
  * Answering a request with `allow_matching` decides every *other* pending
