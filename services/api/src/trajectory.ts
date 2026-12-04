@@ -88,12 +88,15 @@ function packageInputRequests(archived: PackageTrajectory | undefined): RequestE
     seen.add(entry.contextId);
     const assembly = object(context.assembly);
     const turn = typeof assembly.turn === "number" ? assembly.turn : entry.turn;
+    // Producers record the rendered context as `renderedContext`; older
+    // records used `rendered`.
+    const rendered = object(object(assembly.trace).renderedContext ?? object(assembly.trace).rendered);
     requests.push({
       id: entry.contextId, agentId: entry.agentId,
       ...(typeof turn === "number" ? { turn } : {}),
       ...(typeof entry.runId === "string" ? { runId: entry.runId } : {}),
       input: redact(context.input),
-      compaction: object(object(object(assembly.trace).rendered).compaction),
+      compaction: object(rendered.compaction),
     });
   }
   return requests;
@@ -123,6 +126,7 @@ async function trajectoryInputRows(input: {
   live: { requests: readonly TrajectoryRequestRef[]; modelInput(id: string): Promise<TrajectoryModelInput | undefined> };
   archived?: PackageTrajectory;
   ids: readonly string[];
+  signal: AbortSignal;
 }): Promise<TrajectoryInputRows> {
   const archived = packageInputRequests(input.archived);
   const byId = new Map<string, RequestEntry>();
@@ -145,10 +149,19 @@ async function trajectoryInputRows(input: {
     }
     return order;
   };
-  const read = async (request: RequestEntry): Promise<{ input: unknown; compaction?: unknown } | undefined> =>
-    request.input !== undefined
-      ? { input: request.input, ...(request.compaction === undefined ? {} : { compaction: request.compaction }) }
-      : await input.live.modelInput(request.id);
+  const read = async (request: RequestEntry): Promise<{ input: unknown; compaction?: unknown } | undefined> => {
+    if (request.input !== undefined) {
+      return { input: request.input, ...(request.compaction === undefined ? {} : { compaction: request.compaction }) };
+    }
+    try {
+      return await input.live.modelInput(request.id);
+    } catch {
+      // One missing or invalid snapshot is a `missing` card for that request,
+      // not a failed batch; cancellation still propagates.
+      input.signal.throwIfAborted();
+      return undefined;
+    }
+  };
   const requests: TrajectoryInputRequest[] = [];
   for (const id of input.ids) {
     const request = byId.get(id);
@@ -286,7 +299,7 @@ export async function sessionTrajectory(
     live.index.warnings.push(`Only the newest ${maxEvents.toLocaleString("en-US")} recorded Run events are shown; ${omittedEvents.toLocaleString("en-US")} older events were left out to keep this view within its budget. Raise ${TRAJECTORY_MAX_EVENTS_ENV} to include more.`);
   }
   const inputRows = (ids: readonly string[]): Promise<TrajectoryInputRows> =>
-    trajectoryInputRows({ sessionId, live, archived, ids });
+    trajectoryInputRows({ sessionId, live, archived, ids, signal });
   if (!archived) return { ...live, eventCounts, archivedRunIds, visitedStreams, inputRows };
   const untimed = [...(archived.index.untimedEntries ?? archived.index.historicalEntries ?? []), ...(live.index.untimedEntries ?? [])];
   const index = { ...live.index, agents: [...new Map([...archived.index.agents, ...live.index.agents].map((agent) => [agent.id, agent])).values()],

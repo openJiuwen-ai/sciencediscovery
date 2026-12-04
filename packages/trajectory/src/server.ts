@@ -383,7 +383,10 @@ export async function openSessionTrajectory(dataDir: string, source: SessionTraj
       signal.throwIfAborted();
       const snapshot = object(await record(context.assembly.modelContext, "ModelContextSnapshot"));
       const trace = object(context.assembly.trace);
-      const compaction = object(object(trace.rendered).compaction);
+      // Producers record the rendered context as `renderedContext`; older
+      // records used `rendered`. Accept both, as the system-prompt reader does.
+      const rendered = object(trace.renderedContext ?? trace.rendered);
+      const compaction = object(rendered.compaction);
       return { input: redact(snapshot.input), ...(Object.keys(compaction).length === 0 ? {} : { compaction }) };
     })();
     inputs.set(id, pending);

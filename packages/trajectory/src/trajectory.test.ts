@@ -419,10 +419,11 @@ test("requests keep trajectory, turn and attempt order and expose their recorded
       const modelContext = await store.putRecord("ModelContextSnapshot", {
         boundary: "ProviderModelClient.invoke", input: modelInput(turn, attempt),
       });
-      return store.putRecord("ContextAssemblyRecord", {
-        turn, state, modelContext,
-        trace: { rendered: { compaction: { summarizedMessages: turn === 1 ? 2 : 0, prunedToolResults: 0, reason: "none" } } },
-      });
+      // Producers write `renderedContext`; an old record keeps `rendered`.
+      const trace = trajectoryId === "run-two"
+        ? { rendered: { compaction: { summarizedMessages: 3, prunedToolResults: 1, reason: "message-count" } } }
+        : { renderedContext: { compaction: { summarizedMessages: turn === 1 ? 2 : 0, prunedToolResults: 0, reason: "none" } } };
+      return store.putRecord("ContextAssemblyRecord", { turn, state, modelContext, trace });
     };
     const refs = await RefStore.open(store);
     const trajectoryName = (trajectoryId: string) =>
@@ -454,6 +455,9 @@ test("requests keep trajectory, turn and attempt order and expose their recorded
       input: modelInput(1, 1),
       compaction: { summarizedMessages: 2, prunedToolResults: 0, reason: "none" },
     });
+    assert.deepEqual((await view.modelInput(view.requests[3]!.id))?.compaction, {
+      summarizedMessages: 3, prunedToolResults: 1, reason: "message-count",
+    }, "the legacy rendered key is still read");
     assert.equal(await view.modelInput("context:sha256:absent"), undefined);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });

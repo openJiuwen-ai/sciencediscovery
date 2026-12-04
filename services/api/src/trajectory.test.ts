@@ -114,15 +114,16 @@ test("input rows align each request against the previous one of its Agent", asyn
   const agentId = `main:${session.id}`;
   const version = new VersionStore(store.dataDir);
   const refs = await RefStore.open(version);
-  const request = async (trajectoryId: string, turn: number, attempt: number, history: unknown[]) => {
+  const request = async (trajectoryId: string, turn: number, attempt: number, history: unknown[], legacyTrace = false) => {
     const state = await version.putRecord("AgentStateSnapshot", { agentId, trajectoryId, turn, phase: "before" });
     const modelContext = await version.putRecord("ModelContextSnapshot", {
       boundary: "ProviderModelClient.invoke", input: { systemPrompt: "rules", history, tools: [] },
     });
-    return version.putRecord("ContextAssemblyRecord", {
-      turn, state, modelContext,
-      trace: { rendered: { compaction: { summarizedMessages: 0, prunedToolResults: 0, reason: "none" } } },
-    });
+    const compaction = legacyTrace
+      ? { summarizedMessages: 3, prunedToolResults: 1, reason: "message-count" }
+      : { summarizedMessages: 0, prunedToolResults: 0, reason: "none" };
+    const trace = legacyTrace ? { rendered: { compaction } } : { renderedContext: { compaction } };
+    return version.putRecord("ContextAssemblyRecord", { turn, state, modelContext, trace });
   };
   const user = (content: string) => ({ role: "user", content });
   const assistant = (content: string) => ({ role: "assistant", content });
@@ -130,15 +131,19 @@ test("input rows align each request against the previous one of its Agent", asyn
   const second = await request("run-1", 1, 1, [user("q1"), assistant("a1"), user("q2")]);
   // Input-overflow recovery assembles again inside the same turn.
   const recovery = await request("run-1", 1, 2, [user("q1"), user("q2")]);
+  // An older record keeps the legacy `rendered` key; both spellings must read.
+  const legacy = await request("run-2", 0, 1, [user("q1"), user("q3")], true);
   await refs.commit(version, `agents/${encodeURIComponent(agentId)}/trajectories/${encodeURIComponent("run-1")}`, null, first);
   await refs.commit(version, `attempts/${encodeURIComponent("run-1")}/0`, null, first);
   await refs.commit(version, `attempts/${encodeURIComponent("run-1")}/1`, null, second);
   await refs.commit(version, `attempts/${encodeURIComponent("run-1")}/1`, second, recovery);
+  await refs.commit(version, `agents/${encodeURIComponent(agentId)}/trajectories/${encodeURIComponent("run-2")}`, null, legacy);
+  await refs.commit(version, `attempts/${encodeURIComponent("run-2")}/0`, null, legacy);
   refs.close();
 
   const view = await sessionTrajectory(store, session.id, signal());
   const ids = view.requests.map((entry) => entry.id);
-  assert.equal(ids.length, 3);
+  assert.equal(ids.length, 4);
   const initial = await view.inputRows([ids[0]!]);
   assert.equal(initial.requests[0]!.first, true);
   assert.equal(initial.requests[0]!.systemPrompt, "rules");
@@ -152,8 +157,49 @@ test("input rows align each request against the previous one of its Agent", asyn
   const retried = await view.inputRows([ids[2]!]);
   assert.equal(retried.requests[0]!.retry, true);
   assert.equal(retried.requests[0]!.rows?.[0]?.kind, "trimmed");
+  assert.deepEqual((await view.modelInput(ids[1]!))?.compaction, {
+    summarizedMessages: 0, prunedToolResults: 0, reason: "none",
+  });
+  assert.deepEqual((await view.modelInput(ids[3]!))?.compaction, {
+    summarizedMessages: 3, prunedToolResults: 1, reason: "message-count",
+  }, "the legacy rendered key still yields the statistics");
   const missing = await view.inputRows(["context:sha256:absent"]);
   assert.deepEqual(missing.requests, [{ id: "context:sha256:absent", missing: true }]);
+});
+
+test("an unreadable snapshot answers missing without failing the batch", async (context) => {
+  const { store, session } = await sessionWithRuns(context, 0, 0);
+  const agentId = `main:${session.id}`;
+  const version = new VersionStore(store.dataDir);
+  const refs = await RefStore.open(version);
+  const record = async (turn: number, content: string) => {
+    const state = await version.putRecord("AgentStateSnapshot", { agentId, trajectoryId: "run-1", turn, phase: "before" });
+    const modelContext = await version.putRecord("ModelContextSnapshot", {
+      boundary: "ProviderModelClient.invoke",
+      input: { systemPrompt: "rules", history: [{ role: "user", content }], tools: [] },
+    });
+    const context = await version.putRecord("ContextAssemblyRecord", {
+      turn, state, modelContext, trace: { renderedContext: { compaction: { summarizedMessages: 0, prunedToolResults: 0, reason: "none" } } },
+    });
+    return { context, modelContext };
+  };
+  const first = await record(0, "q1");
+  const second = await record(1, "q2");
+  await refs.commit(version, `agents/${encodeURIComponent(agentId)}/trajectories/${encodeURIComponent("run-1")}`, null, first.context);
+  await refs.commit(version, `attempts/${encodeURIComponent("run-1")}/0`, null, first.context);
+  await refs.commit(version, `attempts/${encodeURIComponent("run-1")}/1`, null, second.context);
+  refs.close();
+
+  const view = await sessionTrajectory(store, session.id, signal());
+  const ids = view.requests.map((entry) => entry.id);
+  // The view was built before the blob went away; the batch must survive it
+  // the way the index already tolerates a missing record.
+  await rm(resolve(store.dataDir, "versioning", "agent-state", "blobs", "sha256", second.modelContext.digest.slice(7)));
+  const rows = await view.inputRows([ids[1]!, ids[0]!]);
+  assert.equal(rows.requests[0]!.id, ids[1]);
+  assert.equal(rows.requests[0]!.missing, true);
+  assert.equal(rows.requests[0]!.agentId, agentId);
+  assert.deepEqual(rows.requests[1]!.rows, [{ kind: "user", text: "q1", position: 0 }]);
 });
 
 test("imported requests expose their recorded input and align in package order", async (context) => {
@@ -166,7 +212,7 @@ test("imported requests expose their recorded input and align in package order",
     entry: row, value: {},
     context: {
       input: { systemPrompt: "imported rules", history, tools: [] }, blocks: [],
-      assembly: { turn, trace: { rendered: { compaction: { summarizedMessages: 0, prunedToolResults: 0, reason: "none" } } } },
+      assembly: { turn, trace: { renderedContext: { compaction: { summarizedMessages: 0, prunedToolResults: 0, reason: "none" } } } },
       state: {},
     },
   });
