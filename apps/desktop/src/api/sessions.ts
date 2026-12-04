@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import type { ApiClient } from "./client.js";
+import { ApiRequestError, type ApiClient } from "./client.js";
 import type {
   ArtifactVersionProvenance,
   CreateSessionRequest,
@@ -291,16 +291,28 @@ export async function readArtifactVersion(
   return { bytes: new Uint8Array(await response.arrayBuffer()), mediaType: response.headers.get("content-type") ?? "" };
 }
 
-/** One workspace file's bytes, addressed by its workspace-relative path. The
- *  server resolves the path inside the session workspace and refuses escapes. */
+/**
+ * One workspace file's bytes, addressed by its workspace-relative path. The
+ * server resolves the path inside the session workspace and refuses escapes.
+ *
+ * `maxBytes` is checked against the declared length before the body is read, so
+ * a caller that only needs an image preview cannot be made to hold a very large
+ * file in memory. A caller that omits it reads whatever the server sends.
+ */
 export async function readWorkspaceFile(
   client: ApiClient,
   sessionId: string,
   path: string,
+  maxBytes?: number,
 ): Promise<DocumentBytes> {
   const response = await client.fetchStream(
     `/api/sessions/${encodeURIComponent(sessionId)}/file?path=${encodeURIComponent(path)}`,
   );
+  const declared = Number(response.headers.get("content-length"));
+  if (maxBytes !== undefined && Number.isFinite(declared) && declared > maxBytes) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new ApiRequestError(`File exceeds ${maxBytes} bytes`, 413, "FILE_TOO_LARGE");
+  }
   return { bytes: new Uint8Array(await response.arrayBuffer()), mediaType: response.headers.get("content-type") ?? "" };
 }
 

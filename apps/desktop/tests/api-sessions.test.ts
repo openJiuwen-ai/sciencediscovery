@@ -18,6 +18,7 @@ const { describe, it } = createTest(import.meta.url, {
 });
 import assert from "node:assert/strict";
 
+import { ApiRequestError } from "../src/api/client.js";
 import * as sessions from "../src/api/sessions.js";
 import { StubClient, json, split } from "./api-stub.js";
 
@@ -153,6 +154,28 @@ describe("workspace files and artifacts", () => {
     assert.equal(new TextDecoder().decode(artifact.bytes), "artifact body");
     assert.equal(file.mediaType, "text/plain;charset=UTF-8");
     assert.equal(artifact.mediaType, "text/plain;charset=UTF-8");
+  });
+
+  it("refuses a workspace file whose declared size is over the caller's bound", async () => {
+    const oversized = {
+      fetchStream: async () => new Response("12345", {
+        headers: { "content-length": "5", "content-type": "image/png" },
+      }),
+    } as never;
+    await assert.rejects(
+      sessions.readWorkspaceFile(oversized, "s1", "big.png", 4),
+      (reason: unknown) => reason instanceof ApiRequestError && reason.code === "FILE_TOO_LARGE",
+    );
+  });
+
+  it("reads a file whose declared size is within the bound", async () => {
+    const within = {
+      fetchStream: async () => new Response("12345", {
+        headers: { "content-length": "5", "content-type": "image/png" },
+      }),
+    } as never;
+    const file = await sessions.readWorkspaceFile(within, "s1", "small.png", 5);
+    assert.equal(new TextDecoder().decode(file.bytes), "12345");
   });
 });
 

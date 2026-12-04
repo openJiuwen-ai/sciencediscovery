@@ -14,6 +14,7 @@
 
 import { useEffect, useState } from "react";
 
+import { ApiRequestError } from "../api/client.js";
 import { documentPayload } from "../app/document-payload.js";
 import type { WorkspaceMedia } from "../app/workspace-media.js";
 import { TEXT } from "../text.js";
@@ -49,8 +50,12 @@ export function WorkspaceImage({ alt, media, path }: {
         const payload = documentPayload(document.bytes, path, document.mediaType);
         setState(payload.dataUrl === undefined ? { kind: "failed" } : { kind: "loaded", src: payload.dataUrl });
       },
-      () => {
-        if (active) setState({ kind: "missing" });
+      (reason) => {
+        if (!active) return;
+        // A file that exists but is too large to hold is not a missing one.
+        setState({
+          kind: reason instanceof ApiRequestError && reason.code === "FILE_TOO_LARGE" ? "failed" : "missing",
+        });
       },
     );
     return () => {
