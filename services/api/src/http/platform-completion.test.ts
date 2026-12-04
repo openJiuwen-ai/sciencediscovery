@@ -51,7 +51,7 @@ test("background completions resolve the current default and credentials without
     await store.replaceGlobalSettings({ modelId: first.id });
     const json = await invoke();
     assert.equal(json.status, 200);
-    assert.equal((await json.json()).choices[0].message.content, "Scheduled work completed.");
+    assert.equal(((await json.json()) as { choices: Array<{ message: { content: string } }> }).choices[0]!.message.content, "Scheduled work completed.");
     await store.replaceGlobalSettings({ modelId: second.id });
     const sse = await invoke(true);
     assert.equal(sse.status, 200);
