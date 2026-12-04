@@ -25,6 +25,7 @@ import { codexAgentFactory } from "../specialist-runtime/agent.js";
 import { createSessionTitleTool } from "./session-title-tool.js";
 import { assertReportCitationContract } from "./report-citations.js";
 import { ReportReferenceBuffer } from "./report-references.js";
+import { WebPageEvidenceGate } from "./webpage-evidence.js";
 import { materializeArtifact } from "../artifacts/materialize.js";
 import { CONFIGURATION_PENDING_STATES, configurationDecisionReady, getConfigurationInteraction, listConfigurationInteractions } from "../configuration/interaction-wait.js";
 import { persistNativeConfigurationWait } from "../configuration/runtime-bridge.js";
@@ -1204,6 +1205,7 @@ async function executeAgentRun(
   // are not absorbed by a report the leader declares (and vice versa). Deduped
   // by (id, version, label) so a claim cited N times does not push N copies.
   const reportReferences = new ReportReferenceBuffer();
+  const webpageEvidence = new WebPageEvidenceGate(store.dataDir);
   /** A chip_map entry as the report version stores it. The owning Session
    *  travels with it so the citation card reads a node created in another
    *  Session where it actually lives. */
@@ -1565,7 +1567,7 @@ async function executeAgentRun(
       // aren't in the graph, and OR keeps the loose recall — term-AND would
       // zero out results on the first absent word. Explicit pass makes the
       // intent visible; behavior is unchanged from the default.
-      return memoryGraphClient.queryMatch(query, sessionId, "any_term");
+      return webpageEvidence.annotate(await memoryGraphClient.queryMatch(query, sessionId, "any_term"));
     },
     declareEvidence: async (input) => {
       if (!memoryGraphClient || !memoryGraphSink.enabled) {
@@ -1575,7 +1577,7 @@ async function executeAgentRun(
       // declare_claim cites it via an alias (the claim's chip_map carries the
       // alias → evidence_id mapping); declare_evidence itself has no alias to
       // register, so it does not push to reportReferences here.
-      return memoryGraphClient.declareEvidence(input, sessionId);
+      return webpageEvidence.declare(input, sessionId, memoryGraphClient);
     },
     declareClaim: async (input) => {
       if (!memoryGraphClient || !memoryGraphSink.enabled) {
@@ -2115,13 +2117,13 @@ async function executeAgentRun(
                   // entities that aren't in the graph, and OR keeps the loose
                   // recall — term-AND would zero out results on the first
                   // absent word.
-                  return memoryGraphClient.queryMatch(query, sessionId, "any_term");
+                  return webpageEvidence.annotate(await memoryGraphClient.queryMatch(query, sessionId, "any_term"));
                 },
                 declareEvidence: async (input) => {
                   if (!memoryGraphClient || !memoryGraphSink.enabled) {
                     return { status: "error", code: "memory_graph_disabled", message: "memory graph not available" };
                   }
-                  return memoryGraphClient.declareEvidence(input, sessionId);
+                  return webpageEvidence.declare(input, sessionId, memoryGraphClient);
                 },
                 declareClaim: async (input) => {
                   if (!memoryGraphClient || !memoryGraphSink.enabled) {
