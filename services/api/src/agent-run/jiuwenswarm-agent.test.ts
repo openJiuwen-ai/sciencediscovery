@@ -19,7 +19,7 @@ import type { AddressInfo } from "node:net";
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import { setTimeout as delay } from "node:timers/promises";
-import type { ModelUsage, streamModelTurn } from "@sciencediscovery/model";
+import type { ModelTurn, ModelUsage, streamModelTurn } from "@sciencediscovery/model";
 
 import type { AgentEvent } from "@sciencediscovery/orchestration";
 import { Type } from "typebox";
@@ -1351,8 +1351,9 @@ test("default delegation uses platform task and hides the Swarm-native lifecycle
   try {
     await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url })(withRunSubagent()).execute("go");
     assert.ok(sent.tools.some((tool: { name: string }) => tool.name === "task"));
-    assert.match(sent.tools.find((tool: { name: string }) => tool.name === "task")?.description ?? "",
-      /Do not also request the complete report or source package/);
+    const taskDescription = sent.tools.find((tool: { name: string }) => tool.name === "task")?.description ?? "";
+    assert.match(taskDescription, /declare_artifact plus a concise handoff with artifact ID\/version/);
+    assert.match(taskDescription, /Request full inline output only when the user needs it/);
     assert.equal(sent.toolTimeoutSeconds, subagentCapableParentRunTimeoutMs() / 1000);
     assert.equal("nativeTools" in sent, false);
     assert.equal(sent.jiuwenSwarmTools, "all");
@@ -3063,3 +3064,161 @@ test("backend ownership docs match SDK host interception and Web replacements", 
     assert.match(source, /skill\.fallback/);
   }
 });
+
+
+// These scripted-model cases exercise the complete model/gateway/bridge loop.
+// They protect transport and execution contracts, not real-model tool selection.
+for (const stream of [false, true]) for (const scenario of ["exact", "description", "recovery"] as const) {
+  test(`discovery capability loop completes a two-tool analysis (${scenario}, stream=${stream})`, {
+    tags: ["model:mock"], timeout: 10_000,
+  }, async () => {
+    const executed: string[] = [];
+    const analyze = {
+      name: "mcp__fixture__analyze", label: "Analyze", deferred: true,
+      description: "Calculate the arithmetic mean of numeric observations.",
+      parameters: Type.Object({ values: Type.Array(Type.Number(), { minItems: 1 }) }),
+      execute: async (_id: string, args: { values: number[] }) => {
+        if (!Array.isArray(args.values)) return { isError: true, content: [{ type: "text" as const, text: "Invalid values: expected an array" }] };
+        executed.push("analyze");
+        return { content: [{ type: "text" as const, text: JSON.stringify({ mean: args.values.reduce((a, b) => a + b, 0) / args.values.length }) }] };
+      },
+    };
+    const verify = {
+      name: "mcp__fixture__verify", label: "Verify", deferred: true,
+      description: "Verify an analysis result against an independently supplied reference.",
+      parameters: Type.Object({ actual: Type.Number(), expected: Type.Number() }),
+      execute: async (_id: string, args: { actual: number; expected: number }) => {
+        executed.push("verify");
+        return { content: [{ type: "text" as const, text: JSON.stringify({ verified: args.actual === args.expected, mean: args.actual }) }] };
+      },
+    };
+    const unrelated = { ...verify, name: "mcp__fixture__unrelated", description: "Unrelated capability", execute: async () => { throw new Error("Unrelated tool executed"); } };
+    type Step = (history: Parameters<typeof streamModelTurn>[2], tools: Parameters<typeof streamModelTurn>[3]) => ModelTurn;
+    const call = (id: string, name: string, args: Record<string, unknown>): ModelTurn => ({
+      assistantMessage: { role: "assistant", content: "" }, toolCalls: [{ id, name, args }],
+    });
+    const resultText = (history: Parameters<typeof streamModelTurn>[2], id: string) => {
+      const result = history.find(message => message.role === "tool" && message.tool_call_id === id);
+      assert.ok(result, `Missing tool result for ${id}`);
+      assert.equal(typeof result.content, "string");
+      return String(result.content);
+    };
+    const steps: Step[] = [];
+    if (scenario === "recovery") {
+      steps.push((_history, tools) => {
+        assert.ok(!tools.some(tool => tool.name === analyze.name));
+        return call("miss", "tool_search", { query: "select:nonexistent_fixture_tool" });
+      });
+    }
+    steps.push((history, tools) => {
+      assert.ok(tools.some(tool => tool.name === "tool_search"));
+      assert.ok(!tools.some(tool => tool.name === analyze.name));
+      assert.ok(!tools.some(tool => tool.name === verify.name));
+      if (scenario === "recovery") assert.match(resultText(history, "miss"), /No tools found/);
+      return call("find-analysis", "tool_search", { query: scenario === "description" ? "arithmetic mean" : `select:${analyze.name}` });
+    });
+    steps.push((history, tools) => {
+      const schema = tools.find(tool => tool.name === analyze.name);
+      assert.ok(schema, "Discovery must bind the schema on the next model request");
+      assert.deepEqual(schema.parameters, analyze.parameters);
+      assert.deepEqual(JSON.parse(resultText(history, "find-analysis")), [{ name: analyze.name, description: analyze.description, parameters: analyze.parameters }]);
+      assert.ok(!tools.some(tool => tool.name === verify.name));
+      return call(scenario === "recovery" ? "bad-analysis" : "analysis", analyze.name,
+        { values: scenario === "recovery" ? "invalid" : [2, 4, 6] });
+    });
+    if (scenario === "recovery") {
+      steps.push((history) => {
+        assert.match(resultText(history, "bad-analysis"), /invalid|array|validation/i);
+        assert.deepEqual(executed, [], "Rejected arguments must not produce a computed result");
+        return call("analysis", analyze.name, { values: [2, 4, 6] });
+      });
+    }
+    steps.push((history) => {
+      assert.deepEqual(JSON.parse(resultText(history, "analysis")), { mean: 4 });
+      return call("find-verifier", "tool_search", { query: `select:${verify.name}` });
+    });
+    steps.push((history, tools) => {
+      assert.ok(tools.some(tool => tool.name === analyze.name), "Earlier discoveries must survive later searches");
+      assert.deepEqual(tools.find(tool => tool.name === verify.name)?.parameters, verify.parameters);
+      assert.deepEqual(JSON.parse(resultText(history, "find-verifier")), [{ name: verify.name, description: verify.description, parameters: verify.parameters }]);
+      const analysis = JSON.parse(resultText(history, "analysis"));
+      return call("verification", verify.name, { actual: analysis.mean, expected: 4 });
+    });
+    steps.push((history) => {
+      const verified = JSON.parse(resultText(history, "verification"));
+      assert.deepEqual(verified, { verified: true, mean: 4 });
+      return { assistantMessage: { role: "assistant", content: `Verified mean: ${verified.mean}` }, toolCalls: [] };
+    });
+    let turn = 0;
+    // The adapter only transports model-generated calls. It does not choose
+    // tools or insert prearranged bridge calls between model requests.
+    const adapter = await fakeAdapter(async ({ body }, response) => {
+      response.writeHead(200);
+      try {
+        const messages: unknown[] = [{ role: "system", content: body.systemPrompt }, { role: "user", content: body.prompt }];
+        const tools = body.tools.map((tool: { name: string; description: string; inputSchema: unknown }) => ({
+          type: "function", function: { name: tool.name, description: tool.description, parameters: tool.inputSchema },
+        }));
+        for (let round = 0; round <= steps.length; round++) {
+          const reply = await fetch(`${body.model.baseUrl}/chat/completions`, { method: "POST",
+            headers: { authorization: `Bearer ${body.model.apiKey}` }, body: JSON.stringify({ stream, messages, tools }) });
+          assert.equal(reply.status, 200, reply.status === 200 ? "" : await reply.text());
+          let content = "";
+          const calls: Array<{ id: string; type: string; function: { name: string; arguments: string } }> = [];
+          if (stream) {
+            const frames = (await reply.text()).split("\n\n").filter(frame => frame.startsWith("data: ") && !frame.includes("[DONE]"));
+            for (const frame of frames) {
+              const delta = JSON.parse(frame.slice(6)).choices?.[0]?.delta;
+              content += delta?.content ?? "";
+              for (const tool of delta?.tool_calls ?? []) {
+                const previous = calls[tool.index] ??= { id: "", type: "function", function: { name: "", arguments: "" } };
+                previous.id += tool.id ?? "";
+                previous.function.name += tool.function?.name ?? "";
+                previous.function.arguments += tool.function?.arguments ?? "";
+              }
+            }
+          } else {
+            const message = JSON.parse(await reply.text()).choices[0].message;
+            content = message.content;
+            calls.push(...(message.tool_calls ?? []));
+          }
+          messages.push({ role: "assistant", content, ...(calls.length ? { tool_calls: calls } : {}) });
+          if (!calls.length) { response.end(line({ done: { finalText: content } })); return; }
+          for (const tool of calls) {
+            const args: unknown = JSON.parse(tool.function.arguments);
+            response.write(line({ event: { type: "tool.started", trace: { id: tool.id, name: tool.function.name, args, status: "running" } } }));
+            const bridge = await fetch(body.bridge.url, { method: "POST", headers: { authorization: `Bearer ${body.bridge.token}` },
+              body: JSON.stringify({ name: tool.function.name, arguments: args }) });
+            assert.equal(bridge.status, 200);
+            const result = await readBridgeReply(bridge);
+            assert.equal(result.isError, tool.id === "bad-analysis", result.text);
+            messages.push({ role: "tool", tool_call_id: tool.id, content: result.text });
+          }
+        }
+        throw new Error("Discovery loop exceeded its turn budget");
+      } catch (error) {
+        response.end(line({ event: { type: "run.failed", error: String(error) } }) + line({ done: { status: "failed" } }));
+      }
+    });
+    try {
+      const agent = createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url, modelStreamer: async (_endpoint, prompt, history, tools, _policy, _signal, callbacks) => {
+        assert.match(prompt, /mcp__fixture__analyze/);
+        assert.ok(!tools.some(tool => tool.name === unrelated.name), "Discovery must not expose unrelated schemas");
+        const step = steps[turn++];
+        assert.ok(step, "Unexpected extra model request");
+        const result = step(history, tools);
+        if (typeof result.assistantMessage.content === "string" && result.assistantMessage.content) callbacks?.onTextDelta?.(result.assistantMessage.content);
+        return result;
+      } })(options({ extraTools: [analyze, verify, unrelated] }));
+      const events = collect(agent);
+      const result = await agent.execute("Calculate and independently verify the mean of 2, 4, 6.");
+      assert.equal(result.finalMessages.at(-1)?.content, "Verified mean: 4");
+      assert.equal(turn, steps.length);
+      assert.deepEqual(executed, ["analyze", "verify"]);
+      const inputs = events.filter(event => event.type === "model_input");
+      assert.equal(inputs.length, steps.length);
+      const completions = events.filter(event => event.type === "tool_execution_end");
+      assert.equal(completions.length, steps.length - 1, "Every model tool call must produce exactly one completion");
+    } finally { await adapter.close(); }
+  });
+}
