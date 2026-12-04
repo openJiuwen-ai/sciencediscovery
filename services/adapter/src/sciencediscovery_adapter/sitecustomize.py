@@ -55,7 +55,16 @@ class _PatchAfterImportLoader(importlib.abc.Loader):
         # Pipes, `;` and here-strings are ordinary shell structure, but the
         # permission engine calls them `too_complex` and interrupts the tool
         # (#1692). Install the narrowing hook before the first tool call.
-        from sciencediscovery_adapter.shell_structure_patch import apply_shell_structure_patch
+        # This directory - not its parent - is what the spawn paths put on
+        # PYTHONPATH, so the package name does not resolve here. Import the
+        # top-level module that actually is on the path, and keep the package
+        # form as a fallback for a checkout that puts the parent on it.
+        try:
+            from sciencediscovery_adapter.shell_structure_patch import (
+                apply_shell_structure_patch,
+            )
+        except ImportError:
+            from shell_structure_patch import apply_shell_structure_patch
 
         apply_shell_structure_patch()
 

@@ -17,15 +17,22 @@
 The permission engine parses a shell command with tree-sitter and answers
 ``too_complex`` for anything it does not trust, which the policy layer turns into
 ``ASK`` and a tool call that is interrupted before it produces output. Pipes,
-``;``-separated statements and here-strings are ordinary structure: they do not
-change which program runs.
+``;``-separated statements and variable expansions are ordinary structure: they do
+not change which program runs.
 
-This module narrows ``too_complex`` to the structures that do: redirection,
-command substitution, process substitution, subshells and command groups. A
-command whose only "complexity" is a pipe, a ``;`` or a here-string is reported
-as ``simple`` again, so the policy layer keeps its normal tier instead of asking.
-A command the parser merely failed to read (no structural flags at all) stays
-``too_complex`` - this never guesses.
+This module narrows that verdict at the seam the engine resolves *at call time*:
+``_collect_tree_sitter_flags``, which ``_parse_with_tree_sitter`` looks up on the
+module for every command. Clearing the ordinary flags there lets the engine's own
+success path run, so the result carries the stage list the policy layer needs.
+Rebinding ``parse_shell_for_permission`` instead would be invisible to
+``tool_policy``, which binds that function when it is imported (#1692 review F2);
+fabricating a ``simple`` verdict would carry no subcommands and still ask
+(#1692 review F3).
+
+Variable expansion is treated as ordinary here by the owner's decision of
+2026-12-04: the reported PowerShell pipelines read ``$_``, and a bash grammar
+cannot tell that apart from a program chosen by a variable. The wider allowance
+is recorded in the reference pages and in ``jiuwen_swarm/README.md``.
 
 Applied once at interpreter start from ``sitecustomize`` (the same hook that
 installs the MCP call-timeout patch), before any tool call can run.
@@ -34,36 +41,58 @@ from __future__ import annotations
 
 import dataclasses
 import logging
-from typing import Any, Callable
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
 _PATCHED = False
 
 #: Structures that still deserve ``too_complex``: they can change which program
-#: runs or where its output goes.
+#: runs or where its output goes. Real heredocs are here too: a PowerShell
+#: here-string is already ``simple`` on the pinned engine, so nothing needs to be
+#: relaxed for it.
 _KEEP_COMPLEX = (
     "has_input_redirection",
     "has_output_redirection",
     "has_command_substitution",
     "has_process_substitution",
+    "has_heredoc",
     "has_subshell",
     "has_command_group",
 )
 
-#: Ordinary structures that may still trip the guard; at least one must be
-#: present before a downgrade is considered.
-_ORDINARY_MARKERS = ("has_pipeline", "has_heredoc", "has_compound_operators")
+#: Operators that may still carry a downgrade: ``;`` joins statements without
+#: changing what runs. ``&&``, ``||``, ``&`` and ``|&`` short-circuit, run in the
+#: background or merge stderr, so a command that also has a pipe or an expansion
+#: keeps ``too_complex`` (#1692 review F5).
+_ORDINARY_OPERATORS = frozenset({";"})
+_EXTRA_COMPOUND_OPERATORS = frozenset({"&&", "||", "&", "|&"})
 
 
 def _only_ordinary_structure(flags: Any) -> bool:
     if any(bool(getattr(flags, name, False)) for name in _KEEP_COMPLEX):
         return False
-    return any(bool(getattr(flags, name, False)) for name in _ORDINARY_MARKERS)
+    operators = tuple(getattr(flags, "operators", ()) or ())
+    if any(operator in _EXTRA_COMPOUND_OPERATORS for operator in operators):
+        return False
+    if bool(getattr(flags, "has_pipeline", False)) or bool(getattr(flags, "has_parameter_expansion", False)):
+        return True
+    compound = bool(getattr(flags, "has_compound_operators", False))
+    return compound and bool(operators) and all(operator in _ORDINARY_OPERATORS for operator in operators)
+
+
+def _relaxed(flags: Any) -> Any:
+    """Clear the ordinary flags so the parse takes its normal success path."""
+    return dataclasses.replace(
+        flags,
+        has_pipeline=False,
+        has_parameter_expansion=False,
+        has_compound_operators=False,
+    )
 
 
 def apply_shell_structure_patch() -> None:
-    """Downgrade ``too_complex`` for pipes, ``;`` and here-strings. Idempotent."""
+    """Downgrade ``too_complex`` for ordinary structure. Idempotent."""
     global _PATCHED
     if _PATCHED:
         return
@@ -72,20 +101,23 @@ def apply_shell_structure_patch() -> None:
     except ImportError:  # a runtime without the permission engine
         return
 
-    original: Callable[[str], Any] = shell_ast.parse_shell_for_permission
+    original = getattr(shell_ast, "_collect_tree_sitter_flags", None)
+    if original is None:
+        # The engine changed shape. Never guess: leave its verdicts alone and
+        # say so, so the missing narrowing is visible in the log.
+        logger.warning("[PermissionEngine] permission.shell_ast.patch_seam_missing")
+        _PATCHED = True
+        return
 
-    def parse_shell_for_permission(command: str) -> Any:
-        result = original(command)
-        if getattr(result, "kind", "") != "too_complex":
-            return result
-        if not _only_ordinary_structure(result.flags):
-            return result
+    def _collect_tree_sitter_flags(root: Any) -> Any:
+        flags = original(root)
+        if not _only_ordinary_structure(flags):
+            return flags
         logger.info(
-            "[PermissionEngine] permission.shell_ast.downgraded reason=%s operators=%s",
-            getattr(result, "reason", None),
-            getattr(result.flags, "operators", ()),
+            "[PermissionEngine] permission.shell_ast.downgraded operators=%s",
+            getattr(flags, "operators", ()),
         )
-        return dataclasses.replace(result, kind="simple", reason=None)
+        return _relaxed(flags)
 
-    shell_ast.parse_shell_for_permission = parse_shell_for_permission
+    shell_ast._collect_tree_sitter_flags = _collect_tree_sitter_flags
     _PATCHED = True
