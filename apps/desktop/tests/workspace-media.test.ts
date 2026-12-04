@@ -9,12 +9,18 @@ import {
 
 const { describe, it } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 
-const has = (path: string): boolean => path === "gen_pillars.py" || path === "figures/pillars.svg";
+const has = (path: string): boolean =>
+  path === "gen_pillars.py" || path === "figures/pillars.svg" || path === "plot one.png";
 
 describe("an image destination in an answer (#1797)", () => {
   it("reads a relative image path as a workspace image", () => {
     assert.deepEqual(resolveWorkspaceImageSource("figures/pillars.svg"), { kind: "workspace", path: "figures/pillars.svg" });
-    assert.deepEqual(resolveWorkspaceImageSource("./figures/plot%20one.png"), { kind: "workspace", path: "figures/plot%20one.png" });
+    assert.deepEqual(resolveWorkspaceImageSource("./figures/plot%20one.png"), { kind: "workspace", path: "figures/plot one.png" });
+    // react-markdown percent-encodes a non-ASCII name before the renderer sees it.
+    assert.deepEqual(resolveWorkspaceImageSource("figures/%E6%9E%B6%E6%9E%84%E5%9B%BE.svg"), {
+      kind: "workspace",
+      path: "figures/架构图.svg",
+    });
     assert.deepEqual(resolveWorkspaceImageSource("plot.png?v=2#top"), { kind: "workspace", path: "plot.png" });
   });
 
@@ -27,6 +33,8 @@ describe("an image destination in an answer (#1797)", () => {
 
   it("refuses a path that climbs out, a root path, another scheme and a non-image name", () => {
     assert.equal(resolveWorkspaceImageSource("../outside.png").kind, "unsupported");
+    // Decoding happens before the climb check, so an encoded `..` is refused too.
+    assert.equal(resolveWorkspaceImageSource("figures/%2e%2e/outside.png").kind, "unsupported");
     assert.equal(resolveWorkspaceImageSource("/etc/passwd.png").kind, "unsupported");
     assert.equal(resolveWorkspaceImageSource("javascript:alert(1)").kind, "unsupported");
     assert.equal(resolveWorkspaceImageSource("gen_pillars.py").kind, "unsupported");
@@ -38,6 +46,8 @@ describe("a link destination in an answer (#1797)", () => {
   it("resolves a relative path to a file the workspace holds", () => {
     assert.equal(resolveWorkspaceFileLink("gen_pillars.py", has), "gen_pillars.py");
     assert.equal(resolveWorkspaceFileLink("./gen_pillars.py", has), "gen_pillars.py");
+    // The encoded destination resolves against the listing's real name.
+    assert.equal(resolveWorkspaceFileLink("plot%20one.png", has), "plot one.png");
   });
 
   it("leaves a path the workspace does not hold, a page, an anchor and a scheme alone", () => {
