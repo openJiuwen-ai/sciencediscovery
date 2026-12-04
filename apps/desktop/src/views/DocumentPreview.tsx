@@ -165,7 +165,7 @@ function WorkbookView({ dataUrl, name }: { dataUrl: string; name: string }) {
       {sheets.length > 1 ? (
         <div
           {...tabsProps({
-            idBase: `${name}-sheet`,
+            idBase: `sheet-${name.replace(/[^A-Za-z0-9_-]+/gu, "-")}`,
             onChange: (value: string) => setActive(Number(value)),
             value: String(shown),
             values: sheets.map((_, index) => String(index)),
@@ -177,7 +177,7 @@ function WorkbookView({ dataUrl, name }: { dataUrl: string; name: string }) {
           {sheets.map((item, index) => (
             <button
               {...tabsProps({
-                idBase: `${name}-sheet`,
+                idBase: `sheet-${name.replace(/[^A-Za-z0-9_-]+/gu, "-")}`,
                 onChange: (value: string) => setActive(Number(value)),
                 value: String(shown),
                 values: sheets.map((_, i) => String(i)),
@@ -193,12 +193,16 @@ function WorkbookView({ dataUrl, name }: { dataUrl: string; name: string }) {
         </div>
       ) : null}
       <div
-        {...tabsProps({
-          idBase: `${name}-sheet`,
-          onChange: (value: string) => setActive(Number(value)),
-          value: String(shown),
-          values: sheets.map((_, index) => String(index)),
-        }).panelProps(String(shown))}
+        {...(sheets.length > 1
+          ? tabsProps({
+            idBase: `sheet-${name.replace(/[^A-Za-z0-9_-]+/gu, "-")}`,
+            onChange: (value: string) => setActive(Number(value)),
+            value: String(shown),
+            values: sheets.map((_, index) => String(index)),
+          }).panelProps(String(shown))
+          // One sheet draws no tablist, so it must not draw a tabpanel either:
+          // there would be no tab to label it.
+          : {})}
       >
         <DataTable table={sheet.table} />
       </div>

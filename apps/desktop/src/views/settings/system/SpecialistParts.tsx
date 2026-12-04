@@ -22,14 +22,18 @@ export function SpecialistMark({ name, small = false }: { name: string; small?: 
   return <span aria-hidden="true" className={`specialist-mark is-${colours[code % colours.length]}${small ? " is-small" : ""}`}>{Array.from(name.trim())[0]?.toUpperCase() ?? "S"}</span>;
 }
 
-export function SpecialistSourceTabs({ value, onChange, counts, labels = TEXT.settings.system.specialists }: {
+export function SpecialistSourceTabs({ value, onChange, counts, labels = TEXT.settings.system.specialists, panelId }: {
   value: SpecialistSource; onChange: (value: SpecialistSource) => void; counts?: Record<SpecialistSource, number>;
   labels?: Record<SpecialistSource, string> & { sourceFilter: string };
+  /** The list this row filters. Without it the row names no panel, which is
+   *  only right when the list lives somewhere this component cannot see. */
+  panelId?: string;
 }) {
   const tabs = useTabs({
     idBase: "specialist-source",
     onChange,
-    panel: "none",
+    panel: panelId === undefined ? "none" : "own",
+    sharedPanelId: panelId,
     value,
     values: ["all", "mine", "official"] as const,
   });
