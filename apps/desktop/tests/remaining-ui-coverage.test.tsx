@@ -8,7 +8,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 import type { ApiClient } from "../src/api/client.js";
 import type { ComposerReference } from "../src/api/types.js";
-import { setLanguage, TEXT } from "../src/text.js";
+import { getLanguage, setLanguage, TEXT } from "../src/text.js";
 import { ArtifactDialog } from "../src/views/ArtifactDialog.js";
 import { FileBadge } from "../src/views/FileBadge.js";
 import { Rail } from "../src/views/Rail.js";
@@ -36,6 +36,24 @@ function markup(element: React.ReactElement): string {
   return renderToStaticMarkup(element);
 }
 
+/**
+ * Runs `body` with `locale` active and always puts the language back.
+ *
+ * The language is module state shared by the whole file, so a test that ends in
+ * another locale decides what the next test sees. Restoring the entry value
+ * rather than assuming a default keeps these cases independent of file order and
+ * of each other.
+ */
+function inLanguage(locale: "zh-CN" | "en", body: () => void): void {
+  const before = getLanguage();
+  setLanguage(locale);
+  try {
+    body();
+  } finally {
+    setLanguage(before);
+  }
+}
+
 describe("desktop component coverage for failure and attachment surfaces", () => {
   it("renders a run failure with user guidance and expandable diagnostics", () => {
     const html = markup(<RunFailureCard code="timeout" message="gateway stalled" />);
@@ -54,40 +72,45 @@ describe("desktop component coverage for failure and attachment surfaces", () =>
       ["zh-CN", "网关记录到最近一次模型流中断。", /model stream network/],
       ["en", "The gateway recorded the most recent model stream interruption.", /model stream network/],
     ] as const) {
-      setLanguage(locale);
-      const html = markup(<RunFailureCard code="stream-interrupted" message={message} />);
-      assert.match(html, /class="run-failure-stream-cause"/, locale);
-      assert.ok(html.includes(cause), `${locale} must render its own sentence`);
-      assert.match(html, raw, `${locale} must keep the evidence verbatim`);
-      // The token itself never appears as prose: it is only inside the raw <pre>.
-      assert.ok(!html.includes(`<p class="run-failure-stream-cause">${cause}model stream`), locale);
+      inLanguage(locale, () => {
+        const html = markup(<RunFailureCard code="stream-interrupted" message={message} />);
+        assert.match(html, /class="run-failure-stream-cause"/, locale);
+        assert.ok(html.includes(cause), `${locale} must render its own sentence`);
+        assert.match(html, raw, `${locale} must keep the evidence verbatim`);
+        // The token itself never appears as prose: it is only inside the raw <pre>.
+        assert.ok(!html.includes(`<p class="run-failure-stream-cause">${cause}model stream`), locale);
+      });
     }
-    setLanguage("en");
   });
 
   it("draws no cause line when the reported text carries no readable class", () => {
     // A future class, or a message with no appended token, must leave the card as
     // it was rather than inventing a cause this build cannot name.
-    setLanguage("en");
-    for (const message of ["interaction round execution failed",
-      "interaction round execution failed: model stream quantum_flux; gateway request chatcmpl-1"]) {
-      const html = markup(<RunFailureCard code="semantic-error" message={message} />);
-      assert.doesNotMatch(html, /run-failure-stream-cause/, message);
-      assert.ok(html.includes("interaction round execution failed"), "the raw text is still shown");
-    }
+    inLanguage("en", () => {
+      for (const message of ["interaction round execution failed",
+        "interaction round execution failed: model stream quantum_flux; gateway request chatcmpl-1"]) {
+        const html = markup(<RunFailureCard code="semantic-error" message={message} />);
+        assert.doesNotMatch(html, /run-failure-stream-cause/, message);
+        assert.ok(html.includes("interaction round execution failed"), "the raw text is still shown");
+      }
+    });
   });
 
   it("keeps upload cards compact while exposing the remaining files", () => {
-    const html = markup(<UploadCards files={[
-      { kind: "pdf", name: "paper.pdf", path: "paper.pdf" },
-      { kind: "sheet", name: "table.csv", path: "table.csv" },
-      { kind: "code", name: "analysis.py", path: "analysis.py" },
-    ]} />);
-    assert.ok(html.includes('class="upload-cards is-two has-more"'));
-    assert.ok(html.includes("paper"));
-    assert.ok(html.includes("csv"));
-    assert.ok(html.includes(TEXT.conversation.uploads.more(1)));
-    assert.ok(html.includes('aria-label="另外 1 个文件"'));
+    // The expected label is the Chinese one, so this case states the locale it
+    // needs instead of relying on whatever the previous test left behind.
+    inLanguage("zh-CN", () => {
+      const html = markup(<UploadCards files={[
+        { kind: "pdf", name: "paper.pdf", path: "paper.pdf" },
+        { kind: "sheet", name: "table.csv", path: "table.csv" },
+        { kind: "code", name: "analysis.py", path: "analysis.py" },
+      ]} />);
+      assert.ok(html.includes('class="upload-cards is-two has-more"'));
+      assert.ok(html.includes("paper"));
+      assert.ok(html.includes("csv"));
+      assert.ok(html.includes(TEXT.conversation.uploads.more(1)));
+      assert.ok(html.includes('aria-label="另外 1 个文件"'));
+    });
   });
 
   it("renders tool IO as a keyboard reachable panel link when a handler exists", () => {

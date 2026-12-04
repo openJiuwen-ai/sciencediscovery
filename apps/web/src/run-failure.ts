@@ -54,17 +54,17 @@ const STREAM_CAUSE_BY_CLASS: Readonly<Record<string, MessageKey>> = {
 };
 
 /**
- * The gateway's own account of the model stream that ended the run, in the active
- * language, when the backend appended its classification to a fixed upstream string.
+ * The message key that explains the model stream the gateway recorded, when the
+ * backend appended its classification to a fixed upstream string.
  *
  * The backend writes a stable token (`model stream <class>; gateway request <id>`)
- * because it cannot know the interface language. Reading it back here keeps the
- * technical details readable in both locales; the raw text stays available beside
- * this sentence for the record and for CI comparisons.
+ * because it cannot know the interface language. Returning the key rather than the
+ * sentence lets a React caller translate through its own locale context: the module
+ * level `translateActive` is only updated from an effect, so a component that read
+ * it during render would keep the previous language for one paint after a switch.
  */
-export function streamCauseFromDiagnostic(message: string): string | undefined {
+export function streamCauseKeyFromDiagnostic(message: string): MessageKey | undefined {
   const appended = /\bmodel stream ([a-z_]+);/u.exec(message);
   if (!appended) return undefined;
-  const key = STREAM_CAUSE_BY_CLASS[appended[1] ?? ""];
-  return key === undefined ? undefined : translateActive(key);
+  return STREAM_CAUSE_BY_CLASS[appended[1] ?? ""];
 }
