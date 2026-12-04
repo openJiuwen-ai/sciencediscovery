@@ -65,6 +65,11 @@ function toolCountOf(input: unknown): number {
   return Array.isArray(tools) ? tools.length : 0;
 }
 
+function messageCountOf(input: unknown): number {
+  const history = object(input).history;
+  return Array.isArray(history) ? history.length : 0;
+}
+
 /**
  * Requests recorded inside an imported package, in index order.
  *
@@ -162,7 +167,9 @@ async function trajectoryInputRows(input: {
       ...(request.turn === undefined ? {} : { turn: request.turn }),
       ...(first ? { first: true } : {}),
       ...(retry ? { retry: true } : {}),
-      ...(first ? { systemPrompt: systemPromptOf(current.input), toolCount: toolCountOf(current.input) } : {}),
+      ...(first ? { systemPrompt: systemPromptOf(current.input) } : {}),
+      toolCount: toolCountOf(current.input),
+      messageCount: messageCountOf(current.input),
       ...(first ? {} : { systemChanged: aligned.systemChanged === true, toolsChanged: aligned.toolsChanged === true }),
       rows: aligned.rows, total: aligned.total, truncated: aligned.truncated,
     });
