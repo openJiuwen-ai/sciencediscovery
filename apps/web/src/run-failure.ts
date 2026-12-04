@@ -25,6 +25,8 @@ const FAILURE_MESSAGE_KEYS: Record<RunFailureCode, MessageKey> = {
   "rate-limited": "runFailure.rate-limited",
   "semantic-error": "runFailure.semantic-error",
   "server-error": "runFailure.server-error",
+  "stream-interrupted": "runFailure.stream-interrupted",
+  "stream-invalid": "runFailure.stream-invalid",
   timeout: "runFailure.timeout",
   "transport-error": "runFailure.transport-error",
   unauthorized: "runFailure.unauthorized",
@@ -37,4 +39,32 @@ export function formatRunFailure(code: RunFailureCode | undefined): string {
     ? FAILURE_MESSAGE_KEYS[code]
     : "runFailure.unknown";
   return translateActive(key);
+}
+
+/** The classes the gateway reports as one of the two stream failure codes. Kept in
+ *  step with `codeForStreamFailure` in `services/api/src/run-failure.ts`. */
+const STREAM_CAUSE_BY_CLASS: Readonly<Record<string, MessageKey>> = {
+  network: "runFailure.streamCause.stream-interrupted",
+  timeout: "runFailure.streamCause.stream-interrupted",
+  aborted: "runFailure.streamCause.stream-interrupted",
+  parse: "runFailure.streamCause.stream-invalid",
+  invalid_response: "runFailure.streamCause.stream-invalid",
+  empty_completion: "runFailure.streamCause.stream-invalid",
+  reasoning_only: "runFailure.streamCause.stream-invalid",
+};
+
+/**
+ * The gateway's own account of the model stream that ended the run, in the active
+ * language, when the backend appended its classification to a fixed upstream string.
+ *
+ * The backend writes a stable token (`model stream <class>; gateway request <id>`)
+ * because it cannot know the interface language. Reading it back here keeps the
+ * technical details readable in both locales; the raw text stays available beside
+ * this sentence for the record and for CI comparisons.
+ */
+export function streamCauseFromDiagnostic(message: string): string | undefined {
+  const appended = /\bmodel stream ([a-z_]+);/u.exec(message);
+  if (!appended) return undefined;
+  const key = STREAM_CAUSE_BY_CLASS[appended[1] ?? ""];
+  return key === undefined ? undefined : translateActive(key);
 }

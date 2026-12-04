@@ -24,6 +24,47 @@
 
 import type { RunFailureCode } from "@sciencediscovery/schema";
 
+/** The gateway's own classification of a failed model stream, as it appears in a
+ *  terminal error the run appended it to. Keep in step with
+ *  `ModelWireErrorClass` in `@sciencediscovery/model`. */
+const STREAM_CLASSES = [
+  "aborted", "empty_completion", "invalid_response", "network", "parse", "provider_http", "reasoning_only", "timeout", "unknown",
+] as const;
+
+type StreamClass = (typeof STREAM_CLASSES)[number];
+
+/**
+ * What the gateway's class says about a run that ended on a fixed string.
+ *
+ * `network`, `timeout` and `aborted` all mean the stream stopped before it could
+ * produce a turn, so they map to one code that says exactly that and no more: the
+ * gateway's `network` test also matches the word "connection" anywhere in an
+ * unrelated error, so claiming the model service could not be reached would send
+ * the reader to check a network that may be fine. `parse`, `invalid_response`,
+ * `empty_completion` and `reasoning_only` mean a turn arrived that could not be
+ * used. `provider_http` carries a status, which is a fact rather than an
+ * inference, so it keeps the specific class the status names.
+ */
+function codeForStreamFailure(classification: StreamClass, httpStatus?: number): RunFailureCode {
+  switch (classification) {
+    case "network":
+    case "timeout":
+    case "aborted":
+      return "stream-interrupted";
+    case "parse":
+    case "invalid_response":
+    case "empty_completion":
+    case "reasoning_only":
+      return "stream-invalid";
+    case "provider_http":
+      if (httpStatus === 401 || httpStatus === 403) return "unauthorized";
+      if (httpStatus === 429) return "rate-limited";
+      return "server-error";
+    case "unknown":
+      return "semantic-error";
+  }
+}
+
 /** Classify a run error into a stable code. The message is never consumed. */
 export function classifyRunFailure(error: unknown): RunFailureCode {
   if (error instanceof Error && "code" in error && error.code === "SESSION_MODEL_UNAVAILABLE") {
@@ -43,6 +84,11 @@ export function classifyRunFailure(error: unknown): RunFailureCode {
   // means those retries were exhausted, so it is a model-service failure rather than the generic
   // semantic-error catch-all.
   if (message.includes("empty terminal turn")) return "server-error";
+  // A fixed upstream string the run appended the gateway's classification to. Read before the
+  // prose markers below: the appended class is a fact about the request that failed, while the
+  // markers would read the surrounding sentence and land on the catch-all.
+  const stream = streamFailureOf(message);
+  if (stream) return codeForStreamFailure(stream.classification, stream.httpStatus);
   if (error instanceof Error && error.name === "TimeoutError") return "timeout";
   // The idle-stall wording ("Agent run stalled: no ... progress for N ms")
   // carries no "timeout" substring, so match the stall phrasing explicitly.
@@ -63,6 +109,24 @@ export function classifyRunFailure(error: unknown): RunFailureCode {
     return "transport-error";
   }
   return "semantic-error";
+}
+
+/**
+ * The gateway's classification, when the run appended it to a fixed upstream string.
+ *
+ * The shape is a stable token sequence rather than a sentence: `model stream <class>`
+ * followed by `gateway request <id>` and, for a classified HTTP failure, `http status
+ * <n>`. Only the listed classes are recognised, so a future class this build does not
+ * know degrades to the catch-all instead of being read as something it is not.
+ */
+function streamFailureOf(message: string): { classification: StreamClass; httpStatus?: number } | undefined {
+  const appended = /\bmodel stream ([a-z_]+); gateway request [\w-]+(?:; http status (\d{3}))?/u.exec(message);
+  if (!appended) return undefined;
+  const classification = (STREAM_CLASSES as readonly string[]).includes(appended[1] ?? "")
+    ? appended[1] as StreamClass : undefined;
+  if (classification === undefined) return undefined;
+  const status = appended[2] === undefined ? undefined : Number(appended[2]);
+  return { classification, ...(status === undefined || !Number.isFinite(status) ? {} : { httpStatus: status }) };
 }
 
 /** The original failure text, preserved verbatim for the user and the record. */
