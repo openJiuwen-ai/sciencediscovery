@@ -1541,6 +1541,18 @@
       ]
     },
     {
+      "source": "services/api/src/http/platform-completion.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/http/platform-completion.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "services/api/src/http/bootstrap-tokens.ts",
       "risk": "P1",
       "owner": "api",
