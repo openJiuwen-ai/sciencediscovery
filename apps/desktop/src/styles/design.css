@@ -1862,6 +1862,44 @@ body.is-resizing {
   display: none;
 }
 
+/* How long this question is waited for, stated under the resource. It takes a
+   full row of the wrapping body so it never sits beside the eyebrow. */
+.permission-wait {
+  flex: 1 0 100%;
+  margin: 6px 0 0;
+  color: #8c8c8c;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+/* A question nobody answered in time (#1765). The card stays — dropping it
+   would leave the transcript silent about a decision that was asked for — but
+   it stops looking like something to act on: the amber that means "waiting on
+   you" becomes a neutral grey, because nothing is waiting any more. */
+.permission-card-expired {
+  background: #fafafa;
+  border-color: #ececec;
+  box-shadow: none;
+}
+
+.permission-card-expired .permission-eyebrow {
+  color: #8c8c8c;
+}
+
+.permission-card-expired h4 {
+  color: #6b6b6b;
+}
+
+.permission-actions button:disabled {
+  border-color: #ececec;
+  color: #b3b3b3;
+  cursor: default;
+}
+
+.permission-actions button:disabled:hover {
+  background: #fff;
+}
+
 /* ── composer ───────────────────────────────────────────────────────────── */
 
 .composer {
