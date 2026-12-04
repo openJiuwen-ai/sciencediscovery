@@ -756,3 +756,47 @@ test("every budget component exists in the parser's pair table", () => {
     }
   }
 });
+
+test("the budget header separates measured baselines from design placeholders", () => {
+  // The header used to say every baseline was measured on the 2026-11-24 log.
+  // Eight of the eighteen first-session components did not exist on that log:
+  // the api-domain instrumentation was added by this work, after it. A budget
+  // file that misstates its own provenance is worse than an uncalibrated one —
+  // a reader (or a reviewer) has no way to tell which numbers to trust, and
+  // #1770 finding 2 (real hardware measures agent-build 3x the design value)
+  // looks like a regression report instead of an expected placeholder.
+  const budget = JSON.parse(readFileSync(join(here, "..", "scripts", "perf-budget.json"), "utf8"));
+  const source: string = budget.source;
+
+  // it must name both provenances...
+  assert.match(source, /SHELL-domain/i, "the header names the measured shell-domain baselines");
+  assert.match(source, /API-domain/i, "the header names the api-domain baselines separately");
+  assert.match(source, /DESIGN budget values/i, "the api-domain values are declared as design values");
+  assert.match(source, /NOT measurements/i, "and explicitly not measurements from that log");
+  // ...and explain WHY they cannot be measurements (the instrumentation
+  // postdates the log). Without the reason the claim is unfalsifiable.
+  assert.match(source, /postdates/i, "the header gives the reason the api domain has no measured values");
+
+  // the split is not cosmetic: prove the api-domain components really are a
+  // distinct set, so a future edit that drops the caveat while leaving eight
+  // unmeasured baselines in place fails here.
+  const apiDomain = [
+    "run-enqueue", "run-schedule", "agent-build", "skills-list",
+    "skills-import", "model-dispatch", "first-byte", "recording-done",
+  ];
+  const first = budget.sessions.first;
+  for (const component of apiDomain) {
+    assert.ok(first[component], `${component}: api-domain baseline must stay in the first table`);
+  }
+  assert.equal(apiDomain.length, 8, "the api domain is eight components — the number the header refers to");
+  // the shell domain is the rest; together they cover the table exactly, so
+  // neither list can drift out of sync with the file without this failing.
+  const all = Object.keys(first);
+  assert.equal(all.length, 18, "18 first-session components: 10 measured + 8 design");
+  for (const component of all) {
+    assert.ok(
+      apiDomain.includes(component) || /^(shell-boot|unpack|runner-ready|memory-graph-ready|evolve-ready|api-ready|jw-ready|agent-ready|shell-ui|warmup-done)$/.test(component),
+      `${component}: not in either declared provenance group — the header's split no longer covers the table`,
+    );
+  }
+});
