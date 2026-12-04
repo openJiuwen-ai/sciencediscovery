@@ -254,6 +254,28 @@ const isHash = (value: string) => /^[a-f0-9]{64}$/.test(value);
 /** A trajectory member is addressed by its own checksum, like an object. */
 const TRAJECTORY_PREFIX = "trajectory/";
 const trajectoryPath = (checksum: string) => `${TRAJECTORY_PREFIX}${checksum}.json`;
+
+/**
+ * A member is a metadata entry to the importer: everything outside `objects/` is
+ * read whole under `MAX_METADATA_BYTES`. A writer that accepted a bigger member
+ * would produce a package this build refuses on import — the very disagreement
+ * #1539 is about, moved from `records.json` to a member.
+ */
+function assertTrajectoryMemberFits(bytes: Uint8Array): void {
+  if (bytes.byteLength > MAX_METADATA_BYTES) {
+    throw new Error(`Package trajectory member is ${bytes.byteLength} bytes, over the importer's ${MAX_METADATA_BYTES}-byte metadata bound; split the trajectory into smaller members`);
+  }
+}
+
+/** The members a writer actually emits: equal payloads share one entry by checksum. */
+function uniqueTrajectoryMembers(members: readonly Uint8Array[] | undefined): Array<{ checksum: string; bytes: Uint8Array }> {
+  const unique = new Map<string, { checksum: string; bytes: Uint8Array }>();
+  for (const bytes of members ?? []) {
+    const checksum = sha256(bytes);
+    if (!unique.has(checksum)) unique.set(checksum, { checksum, bytes });
+  }
+  return [...unique.values()];
+}
 /** The member layout is what makes a package schema 2; without members the bytes are
 /** exactly the older layout, and saying so keeps old readers able to take them. */
 const trajectorySchemaVersion = (members: readonly Uint8Array[] | undefined) =>
@@ -399,7 +421,7 @@ function validateFiles(files: Map<string, Uint8Array>, manifest: PackageManifest
   }
 }
 
-type PreparedResearchPackage = { entries: TarEntry[]; packageKind: ResearchPackageKind; totalBytes: number; omissions: string[]; createdAt: string; exportProfile?: ResearchPackageExportProfile };
+type PreparedResearchPackage = { entries: TarEntry[]; packageKind: ResearchPackageKind; objectCount: number; totalBytes: number; omissions: string[]; createdAt: string; exportProfile?: ResearchPackageExportProfile };
 
 function prepareResearchPackage(input: ExportInput, maxBytes: number = RESEARCH_PACKAGE_MAX_BYTES,
   options: ResearchPackageExportOptions = {}): PreparedResearchPackage {
@@ -426,7 +448,7 @@ function prepareResearchPackage(input: ExportInput, maxBytes: number = RESEARCH_
   for (const member of input.trajectoryMembers ?? []) {
     const checksum = sha256(member); const path = trajectoryPath(checksum);
     if (trajectorySeen.has(checksum)) continue;
-    if (member.byteLength > MAX_FILE_BYTES) throw new Error("Package trajectory member exceeds the size limit");
+    assertTrajectoryMemberFits(member);
     trajectorySeen.add(checksum);
     totalBytes += member.byteLength;
     inventory.push({ path, sizeBytes: member.byteLength, checksum, kind: "trajectory" });
@@ -451,7 +473,7 @@ function prepareResearchPackage(input: ExportInput, maxBytes: number = RESEARCH_
   if (entries.length > RESEARCH_PACKAGE_MAX_ENTRIES) throw new Error("Research package exceeds the entry limit");
   const archiveBytes = archiveTotalBytes(entries.map((entry) => entry.bytes.byteLength));
   if (archiveBytes > maxBytes) throw researchPackageTooLargeError();
-  return { entries, packageKind, totalBytes, omissions: [...manifest.omissions], createdAt,
+  return { entries, packageKind, objectCount: objectEntries.length, totalBytes, omissions: [...manifest.omissions], createdAt,
     ...(manifest.exportProfile ? { exportProfile: manifest.exportProfile } : {}) };
 }
 
@@ -495,9 +517,9 @@ export function researchPackageArchiveParts(input: ExportInput, objectSizes?: Re
   const sizes: number[] = [recordsBytes, readmeBytes];
   // A member's address is its checksum, so its path has a fixed width and the
   // placeholder inventory entry is exactly as long as the real one.
-  for (const member of input.trajectoryMembers ?? []) {
-    inventory.push({ path: `trajectory/${HASH_PLACEHOLDER}.json`, sizeBytes: member.byteLength, checksum: HASH_PLACEHOLDER, kind: "trajectory" });
-    sizes.push(member.byteLength);
+  for (const { bytes } of uniqueTrajectoryMembers(input.trajectoryMembers)) {
+    inventory.push({ path: `trajectory/${HASH_PLACEHOLDER}.json`, sizeBytes: bytes.byteLength, checksum: HASH_PLACEHOLDER, kind: "trajectory" });
+    sizes.push(bytes.byteLength);
   }
   for (const object of objects) {
     const size = objectSizes?.get(object.path) ?? objectSize(object);
@@ -623,7 +645,7 @@ export async function writeResearchPackage(
   for (const member of input.trajectoryMembers ?? []) {
     const checksum = sha256(member); const path = trajectoryPath(checksum);
     if (trajectorySeen.has(checksum)) continue;
-    if (member.byteLength > MAX_FILE_BYTES) throw new Error("Package trajectory member exceeds the size limit");
+    assertTrajectoryMemberFits(member);
     trajectorySeen.add(checksum);
     totalBytes += member.byteLength;
     inventory.push({ path, sizeBytes: member.byteLength, checksum, kind: "trajectory" });
@@ -682,7 +704,7 @@ export { createReadStream, open };
 
 function packageReceipt(bytes: Uint8Array, prepared: PreparedResearchPackage): ExportReceipt {
   return { packageChecksum: sha256(bytes), packageKind: prepared.packageKind,
-    objectCount: prepared.entries.length - 3, totalBytes: prepared.totalBytes,
+    objectCount: prepared.objectCount, totalBytes: prepared.totalBytes,
     omissions: [...prepared.omissions], createdAt: prepared.createdAt,
     ...(prepared.exportProfile ? { exportProfile: prepared.exportProfile } : {}) };
 }
@@ -996,12 +1018,13 @@ export function estimateResearchPackageBytes(input: ExportInput, objectSizes?: R
   const padded = (size: number) => TAR_BLOCK + Math.ceil(size / TAR_BLOCK) * TAR_BLOCK;
   const recordBytes = jsonByteLength(input.records) + additionalRecordBytes;
   const readmeBytes = Buffer.byteLength(input.readme ?? "# ScienceDiscovery Research Package\n\nThis package contains immutable research evidence. Package bytes are not executed during import.\n");
+  const members = uniqueTrajectoryMembers(input.trajectoryMembers);
   const objectCount = (input.objects?.length ?? 0) + unpinnedObjectBytes.length;
   // Inventory and manifest metadata are small compared with evidence payloads.
   const manifestEstimate = jsonByteLength({ source: input.source, omissions: input.omissions, exportProfile: input.exportProfile })
-    + 1024 + objectCount * 256;
+    + 1024 + (objectCount + members.length) * 256;
   return padded(recordBytes) + padded(readmeBytes) + padded(manifestEstimate)
-    + (input.trajectoryMembers ?? []).reduce((sum, member) => sum + padded(member.byteLength), 0)
+    + members.reduce((sum, member) => sum + padded(member.bytes.byteLength), 0)
     + (input.objects ?? []).reduce((sum, object) => sum + padded(objectSizes?.get(object.path) ?? objectSize(object)), 0)
     + unpinnedObjectBytes.reduce((sum, size) => sum + padded(size), 0) + TAR_BLOCK * 2;
 }
