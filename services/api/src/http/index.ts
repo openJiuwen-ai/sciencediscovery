@@ -36,7 +36,7 @@ import { mkdir, mkdtemp, open, readFile, rm, stat, writeFile } from "node:fs/pro
 import { tmpdir } from "node:os";
 import { CasStore, VersionStore, withWorkspaceMutation } from "@sciencediscovery/cas";
 import { sessionTrajectory, trajectoryMaxEvents } from "../trajectory.js";
-import { jiuwenSwarmConfigFromEnv, type JiuwenSwarmAgentConfig } from "../agent-run/jiuwenswarm-agent.js";
+import { jiuwenSwarmConfigFromEnv, jiuwenSwarmWebBackend, webSettingsBackends, type JiuwenSwarmAgentConfig } from "../agent-run/jiuwenswarm-agent.js";
 import { importSkillsToJiuwenSwarm, listJiuwenSwarmSkills, setJiuwenSwarmLanguage, setJiuwenSwarmSkillEnabled, setJiuwenSwarmSkillsEnabled } from "../agent-run/jiuwenswarm-skills.js";
 import { syncWebSettingsToJiuwenSwarm } from "../agent-run/jiuwenswarm-web-settings.js";
 import { dirname, join, resolve } from "node:path";
@@ -761,8 +761,11 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         tools: server.tools.filter(tool => selectedTools.get(server.id)?.has(tool.name)).sort((a, b) => a.name.localeCompare(b.name)) })).sort((a, b) => a.id.localeCompare(b.id)) ?? [],
     });
     });
+    const swarmConfig = jiuwenSwarmConfigFromEnv();
     return configurationFramework(store, {
-    nativeExecutor: !jiuwenSwarmConfigFromEnv(),
+    nativeExecutor: !swarmConfig,
+    // The product's Web tools answer search and fetch whenever ScienceDiscovery runs them, including under JiuwenSwarm.
+    webBackend: jiuwenSwarmWebBackend(swarmConfig),
     mcpMetadata: platform.customMcpServers,
     mcpTimeout: platform.customMcpServers,
     mcpHeaderRemoval: platform.customMcpServers,
@@ -770,7 +773,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
     mcpHeaderCredential: platform.customMcpServers,
     mcpAvailability: platform.customMcpServers,
     mcpDeletion: platform.customMcpServers,
-    jiuwenLiveWait: Boolean(jiuwenSwarmConfigFromEnv()),
+    jiuwenLiveWait: Boolean(swarmConfig),
     connectors: () => mcpRegistry.listManifests().map(manifest => {
       const status = mcpCatalog.getStatus(manifest.id);
       return { id: manifest.id, name: mcpConnectorManifest(manifest).displayName ?? manifest.id,
@@ -1194,7 +1197,9 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
   // loaded (a few tries, the adapter may still be starting) and again on every change.
   const jiuwenSwarm = jiuwenSwarmConfigFromEnv();
   store.setSkillSelectionAvailable(!jiuwenSwarm || jiuwenSwarm.skillSelection === "desktop");
-  const webBackend = jiuwenSwarm ? "jiuwenswarm" as const : "native" as const;
+  // The Web implementation can be the product's own even when JiuwenSwarm runs the loop. The Web pages read
+  // `webBackend`; `backend` stays the executor signal that skills, specialists and the UI language follow.
+  const webBackends = webSettingsBackends(jiuwenSwarm);
   // The UI's language as JiuwenSwarm's; remembered so that each page load does not rewrite JiuwenSwarm's config.
   let jiuwenSwarmLanguage: "en" | "zh" | undefined;
   const syncJiuwenSwarmWeb = async () => jiuwenSwarm
@@ -2193,13 +2198,13 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         return;
       }
       if (url.pathname === "/api/web/settings" && request.method === "GET") {
-        sendJson(response, 200, { ...store.getWebSettings(), backend: webBackend });
+        sendJson(response, 200, { ...store.getWebSettings(), ...webBackends });
         return;
       }
       if (url.pathname === "/api/web/settings" && request.method === "PUT") {
         const updated = await store.updateWebSettings(await readJson<UpdateWebSettingsRequest>(request));
         await syncJiuwenSwarmWeb();
-        sendJson(response, 200, { ...updated, backend: webBackend });
+        sendJson(response, 200, { ...updated, ...webBackends });
         return;
       }
       if (url.pathname === "/api/jiuwenswarm/language" && request.method === "PUT") {

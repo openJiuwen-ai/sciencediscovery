@@ -97,6 +97,9 @@ export async function discoverConfiguration(store: SessionStore, sessionId: stri
   const framework = configurationFramework(store);
   const settings = store.getSessionSettings(sessionId);
   const native = framework.options.nativeExecutor;
+  // Web settings take effect according to the implementation that answers Web search and fetch, which can be the
+  // product's own even when JiuwenSwarm runs the agent loop.
+  const webBackend = framework.options.webBackend ?? (native ? "native" : "jiuwenswarm");
   const query = normalizedQuery(input.query, action === "search" && !input.diagnosticCode);
   const diagnosis = input.diagnosticCode ? configurationDiagnostic(string(input.diagnosticCode, "diagnosticCode", 100)) : undefined;
   const capabilities = framework.service.registry.describe();
@@ -123,8 +126,8 @@ export async function discoverConfiguration(store: SessionStore, sessionId: stri
     if (id === "mcp.header_credential") return store.configurationMcpHeaderCredential("").items.map(item => ({ id: item.id, name: text(item.name), transport: item.transport, headerNames: item.headers.slice(0, 5).map(header => text(header.name)), moreHeaders: Math.max(0, item.headers.length - 5) }));
     if (id === "mcp.delete") return store.configurationMcpDeletion("").items.map(item => ({ id: item.id, name: text(item.name), transport: item.transport, enabled: item.enabled }));
     if (id === "mcp.metadata") return store.configurationMcpMetadata("").items.map(item => ({ id: item.id, name: text(item.name), transport: item.transport, enabled: item.enabled }));
-    if (id === "web.credential") return store.getWebSettings().providers.filter(item => webCredentialProviders(Boolean(native)).includes(item.provider)).map(item => ({ id: item.provider, name: item.provider, credential: item.hasApiKey ? "provided" : "missing", authenticationVerified: false }));
-    if (id === "web.configure" && native) return store.configurationWebProxyPolicies().map(id => ({ id, kind: "proxy_policy", name: id }));
+    if (id === "web.credential") return store.getWebSettings().providers.filter(item => webCredentialProviders(webBackend === "native").includes(item.provider)).map(item => ({ id: item.provider, name: item.provider, credential: item.hasApiKey ? "provided" : "missing", authenticationVerified: false }));
+    if (id === "web.configure" && webBackend === "native") return store.configurationWebProxyPolicies().map(id => ({ id, kind: "proxy_policy", name: id }));
     if (id === "connector.enable") return (await connectors()).map(row => ({ ...row, name: text(row.name) }));
     if (["model.select", "model.repair_credential", "model.api_identity", "review.configure"].includes(id)) return models();
     if (id === "proxy.resources") return store.configurationProxyResources().map(({ id, name, kind, hasUrl }) => ({ id, name: text(name), kind, hasUrl }));
@@ -152,7 +155,7 @@ export async function discoverConfiguration(store: SessionStore, sessionId: stri
   };
   const brief = async (id: ConfigurationCapabilityId): Promise<Row> => {
     const item = capabilities.find(item => item.id === id)!;
-    return { capabilityId: id, label: text(item.label), activation: (id === "web.credential" || id === "web.configure") && !native ? "requires_restart" : item.activation, ...await availability(id) };
+    return { capabilityId: id, label: text(item.label), activation: (id === "web.credential" || id === "web.configure") && webBackend !== "native" ? "requires_restart" : item.activation, ...await availability(id) };
   };
   if (action === "search") {
     const rows: Row[] = [];
@@ -197,7 +200,7 @@ export async function discoverConfiguration(store: SessionStore, sessionId: stri
   else if (id === "proxy.resources") current = { supportedOperation: "rename", connectionVerified: false };
   else if (id === "proxy.provider") current = { defaultPolicy: store.configurationProviderProxySettings().defaultPolicy, providerCount: store.listProviders().length };
   else if (id === "proxy.mcp") current = { defaultPolicy: store.configurationMcpProxySettings().defaultPolicy, serverCount: store.configurationMcpProxySettings().services.length };
-  else if (id === "web.credential") current = { backend: native ? "native" : "jiuwenswarm", authenticationVerified: false };
+  else if (id === "web.credential") current = { backend: webBackend, authenticationVerified: false };
 
   else if (id === "settings.inherit") current = { sessionExplicitFields: INHERITABLE_CONFIGURATION_FIELDS.filter(field => Object.hasOwn(settings.overrides, field)), projectExplicitFields: INHERITABLE_CONFIGURATION_FIELDS.filter(field => Object.hasOwn(store.getProjectSettings(store.getSession(sessionId)!.projectId).overrides, field)), skillSelectionAvailable: skills().selectionAvailable };
   else if (id === "reviewer.enable") current = { ...store.getReviewerSpecialistSettings() };
@@ -209,7 +212,7 @@ export async function discoverConfiguration(store: SessionStore, sessionId: stri
     const selected = store.configurationRunnerSelection(sessionId);
     current = { selectionMode: selected.selectionMode, runnerIds: preview(selected.runnerIds), effectiveRunnerIds: preview(selected.effectiveRunnerIds), projectRunnerIds: preview(selected.projectRunnerIds), catalogIsLiveConnectivityCheck: false };
   }
-  else if (id === "web.configure") current = { backend: native ? "native" : "jiuwenswarm", ...webConfigurationCurrent(store.getWebSettings(), native ? "native" : "jiuwenswarm"), providers: store.getWebSettings().providers.map(({ provider, hasApiKey }) => ({ provider, hasApiKey })) };
+  else if (id === "web.configure") current = { backend: webBackend, ...webConfigurationCurrent(store.getWebSettings(), webBackend), providers: store.getWebSettings().providers.map(({ provider, hasApiKey }) => ({ provider, hasApiKey })) };
   else if (id === "idea_tree.configure") {
     const idea = store.getIdeaTreeSettings();
     current = { templateId: idea.templateId, explorationIntensity: idea.explorationIntensity, scoreDirection: idea.scoreDirection,
@@ -220,8 +223,8 @@ export async function discoverConfiguration(store: SessionStore, sessionId: stri
   const sourceFields = Object.keys(descriptor.fields).filter(field => !["name", "baseUrl", "model", "apiProtocol", "apiVariant", "tokenOptional"].includes(field));
   const sources = Object.fromEntries(sourceFields.filter(field => field in settings.sources).map(field => [field, settings.sources[field as keyof typeof settings.sources]]));
   const registered = framework.service.registry.fields(id);
-  const fields = id === "web.configure" ? webConfigurationFields(native ? "native" : "jiuwenswarm")
-    : id === "web.credential" ? { ...registered, webProvider: { ...registered.webProvider, choices: webCredentialProviders(Boolean(native)) } }
+  const fields = id === "web.configure" ? webConfigurationFields(webBackend)
+    : id === "web.credential" ? { ...registered, webProvider: { ...registered.webProvider, choices: webCredentialProviders(webBackend === "native") } }
     : registered;
   return configurationPage({ action, ...await brief(id), ...(query ? { query } : {}), ...(input.targetId ? { targetId: input.targetId } : {}), whenNeeded: descriptor.whenNeeded, fields,
     scopes: descriptor.scopes.filter(scope => ["proxy.mcp", "proxy.provider", "proxy.resources", "mcp.metadata", "mcp.timeout", "mcp.remove_header", "mcp.remove_env", "mcp.header_credential", "mcp.availability", "mcp.delete", "plugin.json_viewer", "provider.connection", "provider.credential", "provider.remove_credential", "model.api_identity"].includes(id) || (DEPLOYMENT_CONFIGURATION_CAPABILITIES as readonly string[]).includes(id) || scope !== "global"), current, sources,
