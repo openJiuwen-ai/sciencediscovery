@@ -115,6 +115,18 @@
       ]
     },
     {
+      "source": "services/api/src/execution-lines.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/execution-lines.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "services/api/src/http/index.ts",
       "risk": "P0",
       "owner": "api",

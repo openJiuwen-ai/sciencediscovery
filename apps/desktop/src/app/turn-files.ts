@@ -12,7 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import type { ExecutionRun, SessionArtifactOutput, WorkspaceFile } from "../api/types.js";
+import type {
+  ExecutionFileLines,
+  SessionArtifactOutput,
+  SessionExecutionRun,
+  WorkspaceFile,
+} from "../api/types.js";
 import { ownerRunId, type TurnLineage } from "./turn-artifacts.js";
 import { documentKind } from "./preview-kind.js";
 
@@ -30,6 +35,13 @@ export interface TurnFile {
   path: string;
   /** How many bytes the file holds now; absent when the listing does not carry it. */
   size?: number;
+  /** Lines the run's executions added and removed, summed over them. Absent
+   *  when the server could not count them (`binary`), or did not report counts
+   *  for this execution. */
+  added?: number;
+  deleted?: number;
+  /** One side is not text; the counts would not mean anything. */
+  binary?: true;
 }
 
 /** The rows a turn lists before the rest wait behind its expander. */
@@ -101,8 +113,8 @@ export function fileKind(path: string): FileKind {
  * (`settledExecutionRuns` in `packages/provenance`), and an execution that
  * never settled says nothing about what it wrote.
  */
-function settledExecutions(executions: readonly ExecutionRun[]): ExecutionRun[] {
-  const latest = new Map<string, ExecutionRun>();
+function settledExecutions(executions: readonly SessionExecutionRun[]): SessionExecutionRun[] {
+  const latest = new Map<string, SessionExecutionRun>();
   for (const execution of executions) {
     if (execution.status === "unconfirmed") continue;
     const seen = latest.get(execution.id);
@@ -134,8 +146,23 @@ function settledExecutions(executions: readonly ExecutionRun[]): ExecutionRun[] 
  * `workspace` is the session's file listing. It only supplies each file's
  * current size; a file the listing does not carry is still listed, without one.
  */
+/** The line fields one execution reported for a file, if it reported any. */
+function lineFields(line: ExecutionFileLines | undefined): Pick<TurnFile, "added" | "deleted" | "binary"> {
+  if (line === undefined) return {};
+  if (line.binary === true) return { binary: true };
+  return { added: line.added, deleted: line.deleted };
+}
+
+/** A file this run wrote in one execution and edited in another keeps the
+ *  "created" change, and the edits add to its counts. */
+function withLines(file: TurnFile, line: ExecutionFileLines | undefined): TurnFile {
+  if (line === undefined) return file;
+  if (line.binary === true || file.binary === true) return { ...file, binary: true, added: undefined, deleted: undefined };
+  return { ...file, added: (file.added ?? 0) + line.added, deleted: (file.deleted ?? 0) + line.deleted };
+}
+
 export function turnFilesByRun(
-  executions: readonly ExecutionRun[],
+  executions: readonly SessionExecutionRun[],
   outputs: readonly SessionArtifactOutput[],
   lineage: TurnLineage,
   workspace: readonly WorkspaceFile[] = [],
@@ -171,9 +198,17 @@ export function turnFilesByRun(
     const record = (value: string, change: TurnFileChange): void => {
       const path = normalizeWorkspacePath(value);
       if (path === undefined || isToolingPath(path) || taken?.has(path) === true) return;
-      if (files.get(path)?.change === "created") return;
+      // The counts travel under the path the execution reported, which is the
+      // same spelling as its change list; the normalised spelling is a fallback
+      // for a leading `./`.
+      const line = execution.lineChanges?.[value] ?? execution.lineChanges?.[path];
+      const existing = files.get(path);
+      if (existing?.change === "created") {
+        files.set(path, withLines(existing, line));
+        return;
+      }
       const size = sizeOf.get(path);
-      files.set(path, { change, path, ...(size === undefined ? {} : { size }) });
+      files.set(path, { change, path, ...(size === undefined ? {} : { size }), ...lineFields(line) });
     };
     for (const path of execution.createdFiles) record(path, "created");
     for (const path of execution.modifiedFiles) record(path, "modified");
