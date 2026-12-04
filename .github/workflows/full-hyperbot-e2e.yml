@@ -54,7 +54,7 @@ jobs:
       - name: Set up pnpm
         uses: pnpm/action-setup@v4
         with:
-          version: 11.25.0
+          version: 11.1.2
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -81,8 +81,8 @@ jobs:
       - name: Build Hyperbot Worker and server
         working-directory: hyperbot
         run: |
-          pnpm install --frozen-lockfile
-          pnpm build
+          npx --yes pnpm@11.25.0 install --frozen-lockfile
+          npx --yes pnpm@11.25.0 run build
           mkdir -p "$SCIENCE_E2E_HYPERBOT_HOME"
           ln -s "$GITHUB_WORKSPACE/hyperbot/apps/server" "$SCIENCE_E2E_HYPERBOT_HOME/server"
           ln -s "$GITHUB_WORKSPACE/hyperbot/packages" "$SCIENCE_E2E_HYPERBOT_HOME/packages"
@@ -120,7 +120,7 @@ jobs:
       - name: Set up pnpm
         uses: pnpm/action-setup@v4
         with:
-          version: 11.25.0
+          version: 11.1.2
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
@@ -209,7 +209,7 @@ jobs:
       - name: Set up pnpm
         uses: pnpm/action-setup@v4
         with:
-          version: 11.25.0
+          version: 11.1.2
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
@@ -244,8 +244,8 @@ jobs:
       - name: Build Hyperbot Worker and server
         working-directory: hyperbot
         run: |
-          pnpm install --frozen-lockfile
-          pnpm build
+          npx --yes pnpm@11.25.0 install --frozen-lockfile
+          npx --yes pnpm@11.25.0 run build
           mkdir -p "$SCIENCE_E2E_HYPERBOT_HOME"
           ln -s "$GITHUB_WORKSPACE/hyperbot/apps/server" "$SCIENCE_E2E_HYPERBOT_HOME/server"
           ln -s "$GITHUB_WORKSPACE/hyperbot/packages" "$SCIENCE_E2E_HYPERBOT_HOME/packages"
