@@ -112,11 +112,27 @@ jobs:
       CI_E2E_BACKEND: hyperbot
       E2E_LLM_MODEL: ${{ vars.E2E_LLM_MODEL }}
       E2E_JUDGE_MODEL: ${{ vars.E2E_JUDGE_MODEL }}
+      E2E_LLM_BASE_URL: ${{ vars.E2E_LLM_BASE_URL }}
+      E2E_LLM_TOKEN: ${{ secrets.E2E_LLM_TOKEN }}
+      E2E_JUDGE_BASE_URL: ${{ vars.E2E_JUDGE_BASE_URL }}
+      E2E_JUDGE_TOKEN: ${{ secrets.E2E_JUDGE_TOKEN }}
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      JINA_API_KEY: ${{ secrets.JINA_API_KEY }}
     outputs:
       matrix: ${{ steps.matrix.outputs.matrix }}
     steps:
       - name: Check out ScienceDiscovery
         uses: actions/checkout@v4
+      - name: Verify real-model credentials
+        run: |
+          missing=()
+          for name in E2E_LLM_BASE_URL E2E_LLM_MODEL E2E_LLM_TOKEN E2E_JUDGE_BASE_URL E2E_JUDGE_MODEL E2E_JUDGE_TOKEN HF_TOKEN JINA_API_KEY; do
+            [[ -n "${!name:-}" ]] || missing+=("$name")
+          done
+          if ((${#missing[@]})); then
+            printf 'Missing required fork Actions variables/secrets: %s\n' "${missing[*]}" >&2
+            exit 2
+          fi
       - name: Set up pnpm
         uses: pnpm/action-setup@v4
         with:
@@ -220,16 +236,6 @@ jobs:
         with:
           enable-cache: true
           python-version: "3.12"
-      - name: Verify model credentials
-        run: |
-          missing=()
-          for name in E2E_LLM_BASE_URL E2E_LLM_MODEL E2E_LLM_TOKEN E2E_JUDGE_BASE_URL E2E_JUDGE_MODEL E2E_JUDGE_TOKEN HF_TOKEN JINA_API_KEY; do
-            [[ -n "${!name:-}" ]] || missing+=("$name")
-          done
-          if ((${#missing[@]})); then
-            printf 'Missing required fork Actions variables/secrets: %s\n' "${missing[*]}" >&2
-            exit 2
-          fi
       - name: Prepare real research dependencies
         if: matrix.shard != 'basic'
         run: bash .ci/prepare-real-research.sh
