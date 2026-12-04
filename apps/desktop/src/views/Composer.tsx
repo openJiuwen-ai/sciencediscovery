@@ -1669,7 +1669,7 @@ export function Composer({
           className={running ? "send-button-icon is-queue" : "send-button-icon"}
           disabled={!canSend}
           onClick={submit}
-          title={running ? TEXT.composer.queue : (sendBlockedReason ?? TEXT.composer.send)}
+          title={running ? (sending ? TEXT.composer.sendBusy : TEXT.composer.queue) : (sendBlockedReason ?? TEXT.composer.send)}
           type="button"
         >
           {running ? <span className="send-queue-label">{TEXT.composer.queue}</span> : <span aria-hidden="true" className="send-glyph" />}
