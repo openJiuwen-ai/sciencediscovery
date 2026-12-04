@@ -60,6 +60,7 @@ import {
   getSession,
   getWorkspaceUploadLimit,
   listArtifactOutputs,
+  listExecutionRuns,
   listProjects,
   listRuns,
   listSessions,
@@ -89,6 +90,7 @@ import type {
   ApprovalMode,
   ArtifactReviewRun,
   ChatMessage,
+  ExecutionRun,
   ModelProfile,
   ModelProvider,
   ModelProviderPreset,
@@ -191,6 +193,10 @@ export interface WorkspaceState {
   loadingSession: boolean;
   models: ModelProfile[];
   outputs: SessionArtifactOutput[];
+  /** The open session's recorded executions. Each one says which workspace
+   *  files it created or modified, which is how a turn lists what it wrote
+   *  when the model declared no artifact for it. */
+  executionRuns: ExecutionRun[];
   panelFiles: WorkspaceFile[];
   pendingMessage?: PendingMessage;
   /** What the model form needs to build a provider: the server's presets
@@ -284,7 +290,9 @@ export interface WorkspaceActions {
    *  is created by the first message, as it would be from an untouched draft. */
   selectProject: (projectId?: string) => void;
   openArtifact: (output: SessionArtifactOutput) => Promise<void>;
-  openFile: (file: WorkspaceFile) => Promise<void>;
+  /** Open a workspace file by path. The listing's other fields are not needed:
+   *  a turn's file list names a path and nothing else. */
+  openFile: (file: Pick<WorkspaceFile, "path">) => Promise<void>;
   /** Put another version of the artifact an open tab is showing on screen. The
    *  tab itself stays where it is — see `selectArtifactVersion`. */
   selectArtifactVersion: (tabId: string, output: SessionArtifactOutput) => Promise<void>;
@@ -499,6 +507,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   const [replays, setReplays] = useState<RunReplay[]>([]);
   const [outputs, setOutputs] = useState<SessionArtifactOutput[]>([]);
   const [panelFiles, setPanelFiles] = useState<WorkspaceFile[]>([]);
+  const [executionRuns, setExecutionRuns] = useState<ExecutionRun[]>([]);
   const [reviews, setReviews] = useState<ArtifactReviewRun[]>([]);
   const [reviewerTasks, setReviewerTasks] = useState<ReviewerAuditTask[]>([]);
   const [reviewerSettings, setReviewerSettings] = useState<SessionReviewerSpecialistSettings>();
@@ -921,6 +930,23 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     [client, publishArtifacts],
   );
 
+  /** The open session's executions, read when the session opens and again by
+   *  `refreshPanel` once a run has ended. Only the open session is read: the
+   *  transcript shows that one, and a failed read leaves its turns without a
+   *  file list until the next one. */
+  const readExecutionRuns = useCallback(
+    (target: string) => {
+      void listExecutionRuns(client, target)
+        .then((list) => {
+          if (sessionRef.current === target) setExecutionRuns(list);
+        })
+        .catch(() => {
+          // Nothing here reports it; the next listing tries again.
+        });
+    },
+    [client],
+  );
+
   /** Forget what a Session that is gone had listed. An artifact another Session
    *  also wrote survives under the Session that made it — only the deleted
    *  Session's versions leave. */
@@ -1147,11 +1173,13 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
 
   const refreshPanel = useCallback(
     async (target: string) => {
-      // The two halves are independent: an artifact listing that fails must not
-      // leave the workspace tree on the files it had before the run.
-      const [listed, files] = await Promise.allSettled([
+      // The three reads are independent: an artifact listing that fails must not
+      // leave the workspace tree on the files it had before the run, and a
+      // listing that failed does not hold back what the turns wrote.
+      const [listed, files, executions] = await Promise.allSettled([
         listArtifactOutputs(client, target),
         listWorkspaceFiles(client, target),
+        listExecutionRuns(client, target),
       ]);
       // The panel belongs to the Session it was read for; a read that lands
       // after the user has left it must not fill another Session's panel.
@@ -1160,6 +1188,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         artifactsBySession.current[target] = listed.value;
         publishArtifacts();
       }
+      if (executions.status === "fulfilled") setExecutionRuns(executions.value);
       if (files.status === "rejected") return;
       const previous = panelListing.current?.sessionId === target ? panelListing.current.files : [];
       panelListing.current = { files: files.value, sessionId: target };
@@ -2066,6 +2095,8 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     // that Session's group — the others keep their rows without a re-read.
     publishArtifacts();
     setPanelFiles([]);
+    // The executions belong to the session being left as well.
+    setExecutionRuns([]);
     // Reviews and the queue belong to the Session being left; its checkpoints
     // are in its own transcript, so nothing here can be drawn for the next one.
     setReviews([]);
@@ -2152,6 +2183,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       clearSession();
       setSessionId(id);
       sessionRef.current = id;
+      readExecutionRuns(id);
       // A Session this window has already shown paints at once; the read below
       // replaces it as soon as the server answers. The cached copy is only a
       // head start, never the last word — `settle` writes back a coarse one.
@@ -2739,7 +2771,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   );
 
   const openFile = useCallback(
-    (file: WorkspaceFile) =>
+    (file: Pick<WorkspaceFile, "path">) =>
       openPreview(
         { label: fileName(file.path), path: file.path, source: "file" },
         (target) => readWorkspaceFile(client, target, file.path),
@@ -3247,6 +3279,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     loadingSession,
     models,
     outputs,
+    executionRuns,
     panelFiles,
     pendingMessage,
     presets,

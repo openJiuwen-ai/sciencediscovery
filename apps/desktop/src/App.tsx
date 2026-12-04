@@ -206,6 +206,8 @@ export function App({ initialToken }: Props) {
    *  `previewTurnArtifact`. Assigned during render, the way `use-workspace`
    *  keeps its own `tabsRef`. */
   const openArtifactInPanelRef = useRef<(output: SessionArtifactOutput) => void>(() => {});
+  /** The same for a turn's file list — see `openWorkspaceFile`. */
+  const openWorkspaceFileRef = useRef<(path: string) => void>(() => {});
   const outputsRef = useRef<readonly SessionArtifactOutput[]>([]);
   /** The subagent whose execution the panel is showing, if any. It is a
    *  mode of the panel rather than a fourth tab: the transcript's line opens
@@ -851,6 +853,16 @@ export function App({ initialToken }: Props) {
     const output = outputsRef.current.find((candidate) =>
       candidate.artifact.id === row.artifact.id && candidate.version.id === row.version.id);
     if (output !== undefined) openArtifactInPanelRef.current(output);
+  }, []);
+
+  /**
+   * A row of a turn's file list (#1797): read the file in the panel, where files
+   * are read. It is the workspace's file as it is now and not one fixed version
+   * — only a declared artifact has one of those — so there is nothing to match
+   * on but its path. Stable for the same reason as `previewTurnArtifact`.
+   */
+  const openWorkspaceFile = useCallback((path: string) => {
+    openWorkspaceFileRef.current(path);
   }, []);
 
   /** Back from a child's record or a tool's text to the panel's own groups. */
@@ -1735,6 +1747,17 @@ export function App({ initialToken }: Props) {
   // a card asks for.
   openArtifactInPanelRef.current = openDependencyInPanel;
 
+  // A turn's file row opens the workspace file itself: the panel shows the
+  // files group, where a document opened from the workspace belongs, and the
+  // subagent or tool detail steps aside for it as it does for a dependency.
+  openWorkspaceFileRef.current = (path) => {
+    setPanelGroup("files");
+    setWorkspaceOpen(true);
+    setOpenSubagentId(undefined);
+    setOpenTool(undefined);
+    void actions.openFile({ path });
+  };
+
   // The dialog only keeps its offset while the panel is still showing the
   // dependency: pointing the panel at another document or another group ends
   // the gesture, and the dialog goes back to the middle of the window.
@@ -2046,12 +2069,14 @@ export function App({ initialToken }: Props) {
                   onDecidePermission={decidePermission}
                   onOpenArtifactPanel={openArtifactPanel}
                   onOpenSubagent={openSubagentDetails}
+                  onOpenWorkspaceFile={openWorkspaceFile}
                   onPreviewArtifact={previewTurnArtifact}
                   onPublishArtifact={writableAction(state.detail, actions.publishWorkspaceArtifact)}
                   onOpenTool={openToolDetails}
                   onBranch={isEvidenceSessionReadOnly(state.detail) || state.running ? undefined : messageId => setPackageRequest({ kind: "branch", sessionId: state.detail?.id, projectId: state.detail?.projectId, messageId })}
                   onReferenceClick={openReference}
                   outputs={state.outputs}
+                  executionRuns={state.executionRuns}
                   pending={state.pendingMessage}
                   reviews={state.reviews}
                   reviewerActive={reviewerActive}

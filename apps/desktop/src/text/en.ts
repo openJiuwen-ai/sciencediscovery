@@ -814,6 +814,24 @@ export const EN: Text = {
       markdown: "Document", notebook: "Notebook", other: "File", report: "Report", structure: "Structure",
     },
   },
+  /** The files a turn wrote that its artifact cards do not show, listed under
+   *  the answer once the run has ended (#1797). */
+  turnFiles: {
+    label: "Files written this turn",
+    editedName: (name: string) => `Edited ${name}`,
+    editedCount: (count: number) => `Edited ${count} files`,
+    created: "Created",
+    modified: "Modified",
+    summary: (created: number, modified: number) =>
+      [created > 0 ? `${created} created` : "", modified > 0 ? `${modified} modified` : ""].filter(Boolean).join(" · "),
+    kinds: {
+      dataset: "Data", figure: "Image", html: "Page", json: "JSON",
+      markdown: "Document", other: "File", script: "Script",
+    },
+    expand: (count: number) => `Show ${count} more`,
+    collapse: "Show less",
+    open: "Open in the panel",
+  },
   subagent: {
     lineLabel: "Subagent",
     status: {

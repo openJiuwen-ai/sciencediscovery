@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import type { PermissionAction, PermissionDescriptionRenderers } from "@sciencediscovery/schema";
+import type { FileKind } from "../app/turn-files.js";
 
 const RUNNER_EXEC_TIMEOUT_TITLE = "工具执行超时";
 
@@ -821,6 +822,25 @@ export const ZH = {
       dataset: "数据集", figure: "图表", html: "网页", json: "JSON", latex: "LaTeX",
       markdown: "文档", notebook: "笔记本", other: "文件", report: "报告", structure: "结构",
     },
+  },
+  /** The files a turn wrote that its artifact cards do not show, listed under
+   *  the answer once the run has ended (#1797). */
+  turnFiles: {
+    label: "本轮写入的文件",
+    editedName: (name: string) => `已编辑 ${name}`,
+    editedCount: (count: number) => `已编辑 ${count} 个文件`,
+    created: "新增",
+    modified: "修改",
+    /** 新增 2 · 修改 1, naming only the kinds the turn has. */
+    summary: (created: number, modified: number) =>
+      [created > 0 ? `新增 ${created}` : "", modified > 0 ? `修改 ${modified}` : ""].filter(Boolean).join(" · "),
+    kinds: {
+      dataset: "数据", figure: "图片", html: "网页", json: "JSON",
+      markdown: "文档", other: "文件", script: "脚本",
+    } satisfies Record<FileKind, string>,
+    expand: (count: number) => `展开其余 ${count} 个`,
+    collapse: "收起",
+    open: "在右侧面板打开",
   },
   /** One delegated subagent. It is named by what it was asked to do, never by a
    *  role or a persona: the transcript shows a line, and the right panel shows

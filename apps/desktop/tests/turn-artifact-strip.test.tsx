@@ -104,7 +104,8 @@ describe("the strip under a turn (#1252)", () => {
     const live = turns({ terminal: false, status: "running" }, files);
     assert.equal(live.includes("report.md"), false, "a streaming run has no strip yet");
     const done = turns({ terminal: true, status: "completed" }, files);
-    assert.ok(done.includes(TEXT.turnArtifacts.title));
+    // The strip carries no heading; its section is named for the cards instead.
+    assert.ok(done.includes("turn-artifacts"), "a finished run has its strip");
     assert.ok(done.includes("report.md"));
   });
 

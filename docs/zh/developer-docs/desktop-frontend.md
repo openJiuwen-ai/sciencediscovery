@@ -31,6 +31,7 @@
 | `src/app/resource-format.ts` | 把机器汇报的资源做成条与数字（磁盘、内存、负载、运行时长、NPU 卡），纯函数 |
 | `src/molecular.ts` | 判断一个产物是不是分子／晶体结构、是哪一种格式，纯函数、不引入 Mol* |
 | `src/app/tool-io.ts` | 把工具的入参与结果拆成可展示的分节：每个值一节，按值的形状而不是它被起的名字来分；纯函数 |
+| `src/app/turn-files.ts` | 一次已结束的 run 写入、又没有登记为产物的文件：从执行记录里读出，并按 run 分组；纯函数 |
 | `src/run-stream/` | `model.ts`（状态形状、文本合并）、`reducer.ts`（事件折叠）、`permission.ts`（哪些请求还没答复、一条授权会覆盖哪些请求）与 `replay.ts`（用事件重建一次已结束的 run，以及它在 transcript 里的落点） |
 | `src/views/` | 一个界面一个文件：`Sidebar`、`SessionBar`、`Conversation`、`AssistantTurn`、`Composer`、`WorkspacePanel`、`StructureViewer`、`SettingsDialog`、`SetupWizard`、`ModelForm`，以及若干对话框 |
 | `src/views/settings/` | 设置弹窗的五个页面，一页一文件，另有 `rows.tsx` 提供共用的行、开关与加载态，`RemoteHosts.tsx` 提供机器列表与项目可用机器名单，`RunnerResources.tsx` 提供资源、NPU、`ssh_config` 与私钥浏览面板 |
