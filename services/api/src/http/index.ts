@@ -1796,6 +1796,15 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           }
           const input = await buildResearchPackageInput(projectId, sessionId, level, selectedFiles, undefined, undefined,
             includeFullTrajectory, includeFullMemoryGraph, undefined, { streamObjects: true });
+          // The members only exist once the records are split, and one detail that cannot
+          // be split can make a member the importer refuses. Nothing is committed yet, so
+          // answer 413 here instead of writing a 200 and then truncating the body (#1539).
+          const oversizedMember = (input.trajectoryMembers ?? []).find((member) => member.byteLength > RESEARCH_PACKAGE_MAX_METADATA_BYTES);
+          if (oversizedMember) {
+            return sendError(response, 413,
+              `The full trajectory has one detail of ${Math.ceil(oversizedMember.byteLength / (1024 * 1024))} MiB, larger than the ${Math.ceil(RESEARCH_PACKAGE_MAX_METADATA_BYTES / (1024 * 1024))} MiB a package member may hold, so this export cannot complete. Export again with the full trajectory turned off, or choose the necessary export level.`,
+              RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE);
+          }
           const packageFileName = ((sessionId ? store.getSession(sessionId)?.title : undefined) || input.source.title || projectId).trim().replace(/[\\/:*?"<>|]/g, "_").replace(/\s+/g, " ").slice(0, 120) || "科研会话";
           response.writeHead(200, {
             "cache-control": "no-store",

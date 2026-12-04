@@ -82,10 +82,11 @@ test("a restore is charged only the copies it still has to write", () => {
   assert.equal(need.memoryBytes, 700 * MIB + 256 * MIB, "one object at a time, plus headroom");
 });
 
-test("a restore is charged the trajectory members it writes back into records.json", () => {
+test("a restore is charged the trajectory members it writes back twice", () => {
   // #1539 review 2: a schema-2 package keeps the trajectory in members, but the
-  // restore writes records.json from the joined records, so the member bytes come
-  // back as record bytes — one copy on disk and the largest thing held in memory.
+  // restore moves the payload back into JSON in two places — the local copy's joined
+  // records and each restored Session's trajectory file — and holds the member
+  // buffers and the parsed join at the same time.
   const memberBytes = 700 * MIB;
   const recordsBytes = 2 * MIB;
   const size = restoreSizeOf([
@@ -93,17 +94,17 @@ test("a restore is charged the trajectory members it writes back into records.js
     { kind: "trajectory", sizeBytes: memberBytes },
     { kind: "object", sizeBytes: 10 * MIB },
   ], recordsBytes);
-  assert.equal(size.recordsBytes, memberBytes + recordsBytes, "the members are record bytes once joined");
+  assert.equal(size.recordsBytes, 2 * memberBytes + recordsBytes, "joined records plus the per-session trajectory write");
   const need = researchPackageRestoreRequirement(size);
-  assert.equal(need.diskBytes, 30 * MIB + memberBytes + recordsBytes);
-  assert.equal(need.memoryBytes, memberBytes + recordsBytes + 256 * MIB,
-    "the joined records, not the 10 MiB object, are the peak");
+  assert.equal(need.diskBytes, 30 * MIB + 2 * memberBytes + recordsBytes);
+  assert.equal(need.memoryBytes, 2 * memberBytes + recordsBytes + 256 * MIB,
+    "the members and the joined copy, not the 10 MiB object, are the peak");
   // A capacity sized for the small records alone must now refuse: before this the
   // check passed with 300 MiB of memory and a 700 MiB joined record.
   assert.throws(() => assertResearchPackageRestoreCapacity(CAPACITY(4 * 1024 * MIB, 300 * MIB), size),
     (error: NodeJS.ErrnoException) => error.code === RESEARCH_PACKAGE_MEMORY_CODE);
-  // And one sized for the joined record still passes.
-  assert.doesNotThrow(() => assertResearchPackageRestoreCapacity(CAPACITY(4 * 1024 * MIB, memberBytes + 512 * MIB), size));
+  // And one sized for both copies still passes.
+  assert.doesNotThrow(() => assertResearchPackageRestoreCapacity(CAPACITY(4 * 1024 * MIB, 2 * memberBytes + 512 * MIB), size));
 });
 
 test("the unpack budget and the post-parse check agree on the same free disk", () => {  const free = 16 * 1024 * MIB;

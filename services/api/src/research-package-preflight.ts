@@ -159,11 +159,14 @@ export function restoreSizeOf(inventory: ReadonlyArray<{ kind: string; sizeBytes
       unpackedBytes += entry.sizeBytes;
       largestObjectBytes = Math.max(largestObjectBytes, entry.sizeBytes);
     } else if (entry.kind === "trajectory") {
-      // A schema-2 package keeps the trajectory in members, but the restore writes
-      // `records.json` from the joined records — the payload lands back inside the
-      // record. Charging only `records.json` would check a 2 MiB file against a
-      // restore that then holds and writes 700 MiB (#1539 review 2).
-      trajectoryBytes += entry.sizeBytes;
+      // A schema-2 package keeps the trajectory in members, but the restore moves the
+      // payload back into JSON twice: the local copy's joined `records.json`
+      // (recordsBytes + members) and each restored Session's trajectory file
+      // (`writePackageTrajectory`, members again). The member buffers and the parsed
+      // join are also resident together. Charging one copy would check a 2 MiB
+      // `records.json` against a restore that writes and holds about two members'
+      // worth of bytes (#1539 review 2).
+      trajectoryBytes += entry.sizeBytes * 2;
     } else if (entry.kind === "records") continue;
   }
   return { unpackedBytes, largestObjectBytes, recordsBytes: recordsBytes + trajectoryBytes };

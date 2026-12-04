@@ -1382,13 +1382,17 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
         await mkdir(resolve(root, "objects"), { recursive: true });
         // This directory holds the joined inline copy, not the package as shipped: its
         // records carry the details and no pointers. Its manifest says schema 1 and lists
-        // no members, so the two files agree with each other and with validateFiles.
+        // no members, so the two files agree with each other and with validateFiles —
+        // which also means the `records.json` entry has to be recomputed over the bytes
+        // written here, not the shipped entry measured over the split pointers (#1539 F3).
+        const copyRecords = jsonBytes(inlineTrajectoryRecords(importedRecords));
         const copyManifest = { ...imported.manifest, schemaVersion: 1 as const,
-          inventory: imported.manifest.inventory.filter((entry) => entry.kind !== "trajectory") };
+          inventory: [...imported.manifest.inventory.filter((entry) => entry.kind !== "trajectory" && entry.kind !== "records"),
+            { path: "records.json", sizeBytes: copyRecords.byteLength, checksum: sha256(copyRecords), kind: "records" as const }] };
         await writeFile(resolve(root, "manifest.json"), `${JSON.stringify(copyManifest, null, 2)}\n`, { flag: "wx" }).catch((error: NodeJS.ErrnoException) => {
           if (error.code !== "EEXIST") throw error;
         });
-        await writeFile(resolve(root, "records.json"), jsonBytes(inlineTrajectoryRecords(importedRecords)), { flag: "wx" }).catch((error: NodeJS.ErrnoException) => {
+        await writeFile(resolve(root, "records.json"), copyRecords, { flag: "wx" }).catch((error: NodeJS.ErrnoException) => {
           if (error.code !== "EEXIST") throw error;
         });
         await writeFile(resolve(root, "README.md"), imported.readme, { flag: "wx" }).catch((error: NodeJS.ErrnoException) => {
