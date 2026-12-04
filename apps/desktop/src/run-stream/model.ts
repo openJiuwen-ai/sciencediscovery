@@ -17,6 +17,7 @@ import type {
   ComposerReference,
   PermissionRequest,
   SessionRunBlockedReason,
+  SessionRunEndedOn,
   SessionRunStatus,
   Subagent,
   ToolTrace,
@@ -118,6 +119,13 @@ export interface RunStreamState {
    *  plus the request that resolves it. Absent when the run is not blocked and
    *  on records written before the server persisted the reason. */
   blockedReason?: SessionRunBlockedReason;
+  /** The authorization wait that ended this run, when one did (#1765).
+   *
+   * The counterpart to `blockedReason`: that one is live and disappears with
+   * the wait, this one is kept afterwards so a turn that failed because nobody
+   * answered can still say which question it was. Absent when the run ended for
+   * any other reason, and on records written before the field existed. */
+  endedOn?: SessionRunEndedOn;
   /** The automatic preamble continuation also stopped on a preamble. Recorded
    *  so a reader can tell the one continuation did not finish the task. */
   continuationStalled?: boolean;
