@@ -19,7 +19,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { AlertCircleIcon, CheckIcon, CloseIcon, InfoIcon } from "./icons.js";
 import { useLocale } from "./i18n/index.js";
-import { streamCauseFromDiagnostic } from "./run-failure.js";
+import { streamCauseKeyFromDiagnostic } from "./run-failure.js";
 
 export type ToastTone = "error" | "info" | "success";
 
@@ -122,10 +122,13 @@ export function ToastViewport({
   return (
     <div aria-live="polite" className="toast-viewport" role="status">
       {toasts.map((toast) => {
-        // The producer writes a stable English token; this sentence is generated from
-        // the active locale, so a Chinese interface never shows the raw token instead
-        // of an explanation. The original text stays below it for the record.
-        const streamCause = toast.technicalDetail ? streamCauseFromDiagnostic(toast.technicalDetail) : undefined;
+        // The producer writes a stable English token; this sentence is translated
+        // through the viewport's own locale context, so a Chinese interface never
+        // shows the raw token instead of an explanation, and a language switch
+        // repaints it immediately rather than one render late. The original text
+        // stays below it for the record.
+        const streamCauseKey = toast.technicalDetail ? streamCauseKeyFromDiagnostic(toast.technicalDetail) : undefined;
+        const streamCause = streamCauseKey === undefined ? undefined : t(streamCauseKey);
         return (
         <div className={`toast ${toast.tone}`} key={toast.id}>
           <span className="toast-icon"><ToastToneIcon tone={toast.tone} /></span>
