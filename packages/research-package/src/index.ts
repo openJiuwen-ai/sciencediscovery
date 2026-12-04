@@ -271,6 +271,10 @@ function assertTrajectoryMemberFits(bytes: Uint8Array): void {
 function uniqueTrajectoryMembers(members: readonly Uint8Array[] | undefined): Array<{ checksum: string; bytes: Uint8Array }> {
   const unique = new Map<string, { checksum: string; bytes: Uint8Array }>();
   for (const bytes of members ?? []) {
+    // The predictors answer before a response header is written, so they refuse a
+    // member the importer would reject here rather than letting the writer throw
+    // mid-stream and hand the client a truncated body.
+    assertTrajectoryMemberFits(bytes);
     const checksum = sha256(bytes);
     if (!unique.has(checksum)) unique.set(checksum, { checksum, bytes });
   }
@@ -418,6 +422,20 @@ function validateFiles(files: Map<string, Uint8Array>, manifest: PackageManifest
   for (const entry of manifest.inventory) {
     const bytes = files.get(entry.path); if (!bytes) throw new Error(`Package inventory entry is missing: ${entry.path}`);
     if (bytes.byteLength !== entry.sizeBytes || sha256(bytes) !== entry.checksum) throw new Error(`Package checksum mismatch: ${entry.path}`);
+  }
+  validateTrajectorySchema(manifest);
+}
+
+/**
+ * Schema 2 exists only to carry the trajectory outside `records.json`, and the
+ * writer stamps 2 only when it writes members. A schema-2 package with none has
+ * either lost its members or been relabelled, and reading it would restore a
+ * session whose records point at nothing (#1539 C-c).
+ */
+function validateTrajectorySchema(manifest: PackageManifest): void {
+  if (manifest.schemaVersion === RESEARCH_PACKAGE_SCHEMA_VERSION
+    && !manifest.inventory.some((entry) => entry.kind === "trajectory")) {
+    throw new Error("Research package schema 2 must carry its trajectory members");
   }
 }
 
@@ -967,6 +985,7 @@ export async function importResearchPackageStreamed(
     const manifestBytes = files.get("manifest.json"), recordsBytes = files.get("records.json"), readme = files.get("README.md");
     if (!manifestBytes || !recordsBytes || !readme) throw new Error("Research package is missing its manifest or records");
     const manifest = parseManifest(manifestBytes);
+    validateTrajectorySchema(manifest);
     for (const entry of manifest.inventory) {
       if (entry.kind === "object") {
         const digest = entry.path.slice("objects/".length);
@@ -975,7 +994,8 @@ export async function importResearchPackageStreamed(
         continue;
       }
       const bytes = files.get(entry.path);
-      if (!bytes || bytes.byteLength !== entry.sizeBytes || sha256(bytes) !== entry.checksum) throw new Error(`Package checksum mismatch: ${entry.path}`);
+      if (!bytes) throw new Error(`Package inventory entry is missing: ${entry.path}`);
+      if (bytes.byteLength !== entry.sizeBytes || sha256(bytes) !== entry.checksum) throw new Error(`Package checksum mismatch: ${entry.path}`);
     }
     // Reject in both directions, like the in-memory import: an object or a metadata file
     // the manifest does not list is a package the two paths would otherwise disagree on.
