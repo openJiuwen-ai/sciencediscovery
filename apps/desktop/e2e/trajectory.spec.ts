@@ -60,18 +60,34 @@ test("the trajectory board opens from the header, reads a request and returns to
   await expect(board).toContainText("请求 1");
   await expect(board).toContainText("读取结构文件");
   await expect(board).toContainText("run_shell");
-  await expect(board.locator(".trajectory-row[data-kind='tool-result']")).toHaveAttribute("data-indent", "true");
+  await expect(board.locator(".trajectory-row[data-kind='tool-result']").first()).toHaveAttribute("data-indent", "true");
   // Indented under the call it belongs to, not just marked.
-  const call = await board.locator(".trajectory-row[data-kind='tool'] .trajectory-kind").boundingBox();
-  const result = await board.locator(".trajectory-row[data-kind='tool-result'] .trajectory-kind").boundingBox();
+  const call = await board.locator(".trajectory-row[data-kind='tool'] .trajectory-kind").first().boundingBox();
+  const result = await board.locator(".trajectory-row[data-kind='tool-result'] .trajectory-kind").first().boundingBox();
   if (call === null || result === null) throw new Error("the tool rows have no box to measure");
   expect(result.x).toBeGreaterThan(call.x + 10);
+
+  // The task tool row expands the sub-agent's own ledger; the tool result row
+  // keeps the summary the task returned.
+  const taskRow = board.locator(".trajectory-row").filter({ has: page.locator(".trajectory-expand") });
+  await expect(taskRow.locator(".trajectory-expand")).toContainText("2 条");
+  await taskRow.locator(".trajectory-expand").click();
+  await expect(board.locator(".trajectory-subagent-title")).toContainText("核查结构");
+  await expect(board).toContainText("检查结构");
+  await taskRow.locator(".trajectory-expand").click();
+  await expect(board.locator(".trajectory-subagent-title")).toHaveCount(0);
 
   await board.locator(".trajectory-row[data-kind='request']").click();
   const inspector = board.locator(".trajectory-inspector");
   await expect(inspector).toBeVisible();
   await inspector.getByRole("tab", { name: "原始 JSON" }).click();
   await expect(inspector).toContainText("你是科研助手。");
+
+  // The delegation row's inspector presents the sub-agent summary.
+  await board.locator(".trajectory-row").filter({ has: page.locator(".trajectory-expand") }).click();
+  await expect(inspector).toContainText("核查结构");
+  await expect(inspector).toContainText("completed");
+  await expect(inspector).toContainText("核对完成");
 
   // The first Esc closes the inspector; the second returns to the chat.
   await page.keyboard.press("Escape");

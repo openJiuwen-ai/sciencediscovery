@@ -44,9 +44,13 @@ type DetailTab = "overview" | "raw";
 
 interface FlatItem {
   key: string;
-  type: "header" | "turn" | "row";
+  type: "header" | "turn" | "row" | "subagent-title" | "sub-row" | "sub-state";
   row?: LedgerRow;
   turn?: LedgerTurn;
+  subagentId?: string;
+  requestNumber?: number;
+  loading?: boolean;
+  error?: string;
 }
 
 const ROW_HEIGHT = 30;
@@ -71,6 +75,7 @@ function kindLabel(row: LedgerRow, requestNumber: number | undefined): string {
     case "compacted": return labels.compacted;
     case "trimmed": return labels.trimmed;
     case "uncompared": return labels.uncompared;
+    case "subagent-group": return TEXT.trajectoryView.inspector.subagent;
     default: return row.kind;
   }
 }
@@ -79,6 +84,7 @@ function rowText(row: LedgerRow): string {
   if (row.kind === "compacted") return TEXT.trajectoryView.compactedRow(row.messages, row.pruned);
   if (row.kind === "trimmed") return TEXT.trajectoryView.trimmedRow(row.messages, row.pruned);
   if (row.kind === "uncompared") return TEXT.trajectoryView.uncomparedRow;
+if (row.kind === "subagent-group") return TEXT.trajectoryView.subagentTitle(row.text);
   if (row.kind === "context" && row.source === undefined && row.toolCount !== undefined) return TEXT.trajectoryView.toolsRow(row.toolCount);
   if (row.kind === "context" && row.source !== undefined) return sourceLabel(row.source);
   if (row.kind === "assistant" && (row.text === "model.completed" || row.text === "Model result")) return "";
@@ -106,6 +112,20 @@ function span(row: LedgerRow): string | null {
   if (!Number.isFinite(start) || !Number.isFinite(end)) return null;
   const milliseconds = Math.max(0, end - start);
   return milliseconds >= 1000 ? `${(milliseconds / 1000).toFixed(1)} s` : `${Math.round(milliseconds)} ms`;
+}
+
+function recordOf(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+
+/** The task call's recorded arguments, from the tool result's trace. */
+function taskArgs(detail: TrajectoryDetail | undefined): Record<string, unknown> {
+  return recordOf(recordOf(recordOf(detail?.value).trace).args);
+}
+
+/** The sub-agent summary the task tool returned. */
+function taskSummary(detail: TrajectoryDetail | undefined): Record<string, unknown> {
+  return recordOf(recordOf(recordOf(recordOf(detail?.value).trace).details).summary);
 }
 
 function snapshotOf(detail: TrajectoryDetail | undefined): unknown {
@@ -151,6 +171,9 @@ export function Trajectory({ client, sessionId, title, onClose }: Props) {
   const [showAllRaw, setShowAllRaw] = useState(false);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewport, setViewport] = useState(600);
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
+  const [subLedgers, setSubLedgers] = useState<ReadonlyMap<string, { ledger?: Ledger; loading?: boolean; error?: string }>>(new Map());
+  const [taskDetail, setTaskDetail] = useState<TrajectoryDetail>();
   const scroller = useRef<HTMLDivElement>(null);
 
   const reload = useCallback(async (signal: AbortSignal) => {
@@ -220,22 +243,58 @@ export function Trajectory({ client, sessionId, title, onClose }: Props) {
     }
   }, [client, earlier, ledger, loadingEarlier, sessionId]);
 
-  useEffect(() => {
-    if (selected === undefined || selected.entryId === undefined) {
-      setDetail(undefined);
-      setDetailError(undefined);
-      setShowAllRaw(false);
-      setTab("overview");
-      return;
+  const loadSubagent = useCallback(async (id: string) => {
+    if (index === undefined) return;
+    if (subLedgers.get(id)?.ledger !== undefined || subLedgers.get(id)?.loading === true) return;
+    setSubLedgers((current) => new Map(current).set(id, { loading: true }));
+    try {
+      const empty = buildLedger(index, undefined, { agentId: id, includeHeader: false });
+      const window = initialRequestWindow(empty.requestIds);
+      const rows = window.length === 0
+        ? { schemaVersion: 1 as const, sessionId, requests: [] }
+        : await fetchTrajectoryInputRows(client, sessionId, window);
+      const loaded = buildLedger(index, rows, { agentId: id, includeHeader: false });
+      setSubLedgers((current) => new Map(current).set(id, { ledger: loaded }));
+    } catch (reason) {
+      setSubLedgers((current) => new Map(current).set(id, { error: messageOf(reason) }));
     }
-    const controller = new AbortController();
+  }, [client, index, sessionId, subLedgers]);
+
+  const toggleSubagent = (id: string): void => {
+    const open = !expanded.has(id);
+    setExpanded((current) => {
+      const next = new Set(current);
+      if (open) next.add(id); else next.delete(id);
+      return next;
+    });
+    if (open) void loadSubagent(id);
+  };
+
+  const subagentIds = useMemo(() => (ledger?.subagents ?? []).map((subagent) => subagent.id), [ledger]);
+  const expandAllSubagents = (): void => {
+    setExpanded(new Set(subagentIds));
+    subagentIds.forEach((id) => { void loadSubagent(id); });
+  };
+  const collapseAllSubagents = (): void => { setExpanded(new Set()); };
+
+  useEffect(() => {
     setDetail(undefined);
     setDetailError(undefined);
+    setTaskDetail(undefined);
     setShowAllRaw(false);
     setTab("overview");
-    void fetchTrajectoryDetail(client, sessionId, selected.entryId, controller.signal)
-      .then((value) => { if (!controller.signal.aborted) setDetail(value); })
-      .catch((reason) => { if (!controller.signal.aborted) setDetailError(messageOf(reason)); });
+    if (selected === undefined) return;
+    const controller = new AbortController();
+    if (selected.entryId !== undefined) {
+      void fetchTrajectoryDetail(client, sessionId, selected.entryId, controller.signal)
+        .then((value) => { if (!controller.signal.aborted) setDetail(value); })
+        .catch((reason) => { if (!controller.signal.aborted) setDetailError(messageOf(reason)); });
+    }
+    if (selected.taskResultEntryId !== undefined) {
+      void fetchTrajectoryDetail(client, sessionId, selected.taskResultEntryId, controller.signal)
+        .then((value) => { if (!controller.signal.aborted) setTaskDetail(value); })
+        .catch(() => undefined);
+    }
     return () => controller.abort();
   }, [client, selected, sessionId]);
 
@@ -273,14 +332,36 @@ export function Trajectory({ client, sessionId, title, onClose }: Props) {
     for (const turn of ledger.turns) {
       flat.push({ key: `turn:${turn.turn ?? "none"}`, type: "turn", turn });
       if (collapsed.has(turn.turn)) continue;
-      for (const row of turn.rows) flat.push({ key: row.key, type: "row", row });
+      for (const row of turn.rows) {
+        flat.push({ key: row.key, type: "row", row });
+        const subagentId = row.subagentId;
+        if (subagentId === undefined || !expanded.has(subagentId)) continue;
+        flat.push({ key: `sub-title:${row.key}`, type: "subagent-title", row, subagentId });
+        const state = subLedgers.get(subagentId);
+        if (state?.ledger === undefined) {
+          flat.push({ key: `sub-state:${row.key}`, type: "sub-state", subagentId, loading: state?.loading === true, error: state?.error });
+          continue;
+        }
+        const numbers = new Map<string, number>();
+        state.ledger.requestIds.forEach((id, position) => numbers.set(id, position + 1));
+        for (const subTurn of state.ledger.turns) {
+          for (const subRow of subTurn.rows) {
+            flat.push({
+              key: `sub:${subRow.key}`, type: "sub-row", row: subRow, subagentId,
+              requestNumber: numbers.get(subRow.requestId ?? ""),
+            });
+          }
+        }
+      }
     }
     return flat;
-  }, [collapsed, ledger]);
+  }, [collapsed, expanded, ledger, subLedgers]);
 
   const start = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN);
   const end = Math.min(items.length, Math.ceil((scrollTop + viewport) / ROW_HEIGHT) + OVERSCAN);
-  const raw = selected === undefined ? undefined : rawValue(selected, detail);
+  const raw = selected === undefined ? undefined
+    : selected.subagentId !== undefined && taskDetail !== undefined ? taskDetail.value
+      : rawValue(selected, detail);
   const rawText = raw === undefined ? "" : JSON.stringify(raw, null, 2) ?? String(raw);
   const rawShown = showAllRaw || rawText.length <= RAW_PREVIEW_CHARACTERS
     ? rawText : `${rawText.slice(0, RAW_PREVIEW_CHARACTERS)}\n…`;
@@ -303,6 +384,15 @@ export function Trajectory({ client, sessionId, title, onClose }: Props) {
           </span>
         ) : null}
         <div className="trajectory-actions">
+          {subagentIds.length > 0 ? (
+            <button
+              className="trajectory-button"
+              onClick={expanded.size > 0 ? collapseAllSubagents : expandAllSubagents}
+              type="button"
+            >
+              {TEXT.trajectoryView.subCalls}
+            </button>
+          ) : null}
           {earlier !== undefined ? (
             <button className="trajectory-button" disabled={loadingEarlier} onClick={() => void loadEarlier()} type="button">
               {loadingEarlier ? TEXT.trajectoryView.loadingEarlier : TEXT.trajectoryView.loadEarlier}
@@ -355,56 +445,108 @@ export function Trajectory({ client, sessionId, title, onClose }: Props) {
           ) : (
             <div className="trajectory-inner">
               <div style={{ height: start * ROW_HEIGHT }} aria-hidden="true" />
-              {items.slice(start, end).map((item) => item.type === "turn"
-                ? (
+              {items.slice(start, end).map((item) => {
+                if (item.type === "turn") {
+                  return (
+                    <div
+                      className="trajectory-turn"
+                      data-turn={item.turn?.turn ?? "none"}
+                      key={item.key}
+                      onClick={() => toggleTurn(item.turn?.turn ?? null)}
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); toggleTurn(item.turn?.turn ?? null); } }}
+                    >
+                      <span className="trajectory-turn-label">
+                        {item.turn?.turn === null ? TEXT.trajectoryView.noTimeGroup : TEXT.trajectoryView.turn(item.turn!.turn)}
+                      </span>
+                      <span className="trajectory-turn-count">{item.turn?.rows.length ?? 0}</span>
+                      <span className="trajectory-turn-caret" aria-hidden="true">{collapsed.has(item.turn?.turn ?? null) ? "▸" : "▾"}</span>
+                    </div>
+                  );
+                }
+                if (item.type === "subagent-title") {
+                  return (
+                    <div
+                      className="trajectory-subagent-title"
+                      data-subagent={item.subagentId}
+                      key={item.key}
+                      onClick={() => toggleSubagent(item.subagentId ?? "")}
+                      onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); toggleSubagent(item.subagentId ?? ""); } }}
+                      role="button"
+                      tabIndex={0}
+                    >
+                      <span className="trajectory-kind" data-kind="context">{TEXT.trajectoryView.inspector.subagent}</span>
+                      <span className="trajectory-text">{TEXT.trajectoryView.subagentTitle(item.row?.subagentLabel ?? "")}</span>
+                      <span className="trajectory-turn-count">{TEXT.trajectoryView.subagentRecords(item.row?.subagentCount ?? 0)}</span>
+                      <span className="trajectory-turn-caret" aria-hidden="true">▾</span>
+                    </div>
+                  );
+                }
+                if (item.type === "sub-state") {
+                  return (
+                    <div className="trajectory-row trajectory-sub-row" data-subagent={item.subagentId} key={item.key}>
+                      <span className="trajectory-event">
+                        <span className="trajectory-kind" data-kind="context">{TEXT.trajectoryView.inspector.subagent}</span>
+                        <span className="trajectory-text">
+                          {item.loading === true ? TEXT.trajectoryView.subagentLoading
+                            : `${TEXT.trajectoryView.subagentError}：${item.error ?? ""}`}
+                        </span>
+                      </span>
+                      <span className="trajectory-time" />
+                    </div>
+                  );
+                }
+                const row = item.row!;
+                const sub = item.type === "sub-row";
+                return (
                   <div
-                    className="trajectory-turn"
-                    data-turn={item.turn?.turn ?? "none"}
-                    key={item.key}
-                    onClick={() => toggleTurn(item.turn?.turn ?? null)}
-                    role="button"
-                    tabIndex={0}
-                    onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); toggleTurn(item.turn?.turn ?? null); } }}
-                  >
-                    <span className="trajectory-turn-label">
-                      {item.turn?.turn === null ? TEXT.trajectoryView.noTimeGroup : TEXT.trajectoryView.turn(item.turn!.turn)}
-                    </span>
-                    <span className="trajectory-turn-count">{item.turn?.rows.length ?? 0}</span>
-                    <span className="trajectory-turn-caret" aria-hidden="true">{collapsed.has(item.turn?.turn ?? null) ? "▸" : "▾"}</span>
-                  </div>
-                )
-                : (
-                  <div
-                    className="trajectory-row"
-                    data-indent={item.row!.indent === true || undefined}
-                    data-kind={item.row!.kind}
+                    className={sub ? "trajectory-row trajectory-sub-row" : "trajectory-row"}
+                    data-indent={row.indent === true || undefined}
+                    data-kind={row.kind}
                     data-row-key={item.key}
                     data-selected={selected?.key === item.key || undefined}
+                    data-subagent={item.subagentId}
                     key={item.key}
-                    onClick={() => setSelected(item.row)}
+                    onClick={() => setSelected(row)}
                     role="button"
                     tabIndex={0}
-                    onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); setSelected(item.row); } }}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" || event.key === " ") { event.preventDefault(); setSelected(row); return; }
+                      if (row.subagentId === undefined) return;
+                      if (event.key === "ArrowRight" && !expanded.has(row.subagentId)) { event.preventDefault(); toggleSubagent(row.subagentId); }
+                      if (event.key === "ArrowLeft" && expanded.has(row.subagentId)) { event.preventDefault(); toggleSubagent(row.subagentId); }
+                    }}
                   >
                     <span className="trajectory-event">
-                      <span className="trajectory-kind" data-kind={item.row!.kind}>
-                        {kindLabel(item.row!, requestNumbers.get(item.row!.requestId ?? ""))}
+                      <span className="trajectory-kind" data-kind={row.kind}>
+                        {kindLabel(row, sub ? item.requestNumber : requestNumbers.get(row.requestId ?? ""))}
                       </span>
-                      {item.row!.kind === "request" ? (
+                      {row.kind === "request" ? (
                         <span className="trajectory-meta">
-                          {TEXT.trajectoryView.requestMeta(item.row!.messageCount ?? 0, item.row!.toolCount ?? 0)}
-                          {item.row!.first === true ? <span className="trajectory-badge">{TEXT.trajectoryView.firstBadge}</span> : null}
-                          {item.row!.retry === true ? <span className="trajectory-badge trajectory-badge-retry">{TEXT.trajectoryView.retryBadge}</span> : null}
+                          {TEXT.trajectoryView.requestMeta(row.messageCount ?? 0, row.toolCount ?? 0)}
+                          {row.first === true ? <span className="trajectory-badge">{TEXT.trajectoryView.firstBadge}</span> : null}
+                          {row.retry === true ? <span className="trajectory-badge trajectory-badge-retry">{TEXT.trajectoryView.retryBadge}</span> : null}
                         </span>
-                      ) : rowText(item.row!) !== "" ? (
-                        <span className="trajectory-text">{rowText(item.row!)}</span>
+                      ) : rowText(row) !== "" ? (
+                        <span className="trajectory-text">{rowText(row)}</span>
+                      ) : null}
+                      {!sub && row.subagentId !== undefined ? (
+                        <button
+                          className="trajectory-expand"
+                          onClick={(event) => { event.stopPropagation(); toggleSubagent(row.subagentId ?? ""); }}
+                          type="button"
+                        >
+                          {expanded.has(row.subagentId)
+                            ? TEXT.trajectoryView.collapseSubagent
+                            : TEXT.trajectoryView.expandSubagent(row.subagentCount ?? 0)}
+                        </button>
                       ) : null}
                     </span>
-                    <span className="trajectory-time" title={item.row!.time ?? undefined}>
-                      {span(item.row!) ?? clock(item.row!.time)}
-                    </span>
+                    <span className="trajectory-time" title={row.time ?? undefined}>{span(row) ?? clock(row.time)}</span>
                   </div>
-                ))}
+                );
+              })}
               <div style={{ height: Math.max(0, items.length - end) * ROW_HEIGHT }} aria-hidden="true" />
             </div>
           )}
@@ -444,6 +586,20 @@ export function Trajectory({ client, sessionId, title, onClose }: Props) {
                   {selected.time !== null ? <div><dt>{TEXT.trajectoryView.inspector.started}</dt><dd>{clock(selected.time)}</dd></div> : null}
                   {selected.endTime !== undefined ? <div><dt>{TEXT.trajectoryView.inspector.ended}</dt><dd>{clock(selected.endTime)}</dd></div> : null}
                   {span(selected) !== null ? <div><dt>{TEXT.trajectoryView.inspector.duration}</dt><dd>{span(selected)}</dd></div> : null}
+                  {selected.subagentId !== undefined ? (
+                    <>
+                      <div><dt>{TEXT.trajectoryView.inspector.subagent}</dt><dd>{selected.subagentLabel ?? selected.subagentId}</dd></div>
+                      <div><dt>{TEXT.trajectoryView.inspector.records}</dt><dd>{selected.subagentCount ?? 0}</dd></div>
+                      {taskDetail !== undefined ? (
+                        <>
+                          <div><dt>{TEXT.trajectoryView.inspector.task}</dt><dd>{String(taskArgs(taskDetail).description ?? "—")}</dd></div>
+                          <div><dt>{TEXT.trajectoryView.inspector.subagentType}</dt><dd>{String(taskArgs(taskDetail).subagent_type ?? taskArgs(taskDetail).specialistId ?? "—")}</dd></div>
+                          <div><dt>{TEXT.trajectoryView.inspector.status}</dt><dd>{String(taskSummary(taskDetail).status ?? taskSummary(taskDetail).subagent_status ?? "—")}</dd></div>
+                          <div><dt>{TEXT.trajectoryView.inspector.result}</dt><dd>{String(taskSummary(taskDetail).finalText ?? taskSummary(taskDetail).error ?? taskSummary(taskDetail).subagent_error ?? "—")}</dd></div>
+                        </>
+                      ) : null}
+                    </>
+                  ) : null}
                 </dl>
               ) : (
                 <>

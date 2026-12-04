@@ -390,6 +390,51 @@
   font-size: 12px;
 }
 
+.trajectory-expand {
+  flex: 0 0 auto;
+  margin-left: auto;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0 6px;
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 10px;
+  line-height: 16px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.trajectory-expand:hover {
+  background: var(--surface-hover);
+}
+
+.trajectory-row[data-subagent] .trajectory-event {
+  padding-left: 22px;
+}
+
+.trajectory-row.trajectory-sub-row {
+  background: var(--surface-subtle);
+}
+
+.trajectory-subagent-title {
+  height: 30px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 16px 0 38px;
+  border-bottom: 1px solid var(--border-soft);
+  background: var(--surface-soft);
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.trajectory-kind[data-kind="subagent-group"] {
+  background: var(--discovery-soft);
+  color: var(--discovery-strong);
+}
+
 /* The 对话 / 轨迹 switch in the session header. */
 .view-toggle {
   display: inline-flex;
