@@ -49,6 +49,8 @@ export interface ArtifactContentPort {
 }
 
 export interface RegisterWorkspaceArtifactInput {
+  /** Validate the immutable candidate before any catalog version is created. */
+  beforeCreateVersion?: (candidate: Readonly<ArtifactVersionInput>) => void | Promise<void>;
   artifactId?: string;
   baseVersionId?: string;
   publicationId?: string;
@@ -107,7 +109,7 @@ export class ArtifactManager {
     version: ScientificArtifactVersion;
   }> {
     const content = await this.content.putWorkspaceFile(input.workspaceRoot, input.path);
-    return await this.catalog.createVersion({
+    const candidate: ArtifactVersionInput = {
       content,
       artifactId: input.artifactId, baseVersionId: input.baseVersionId, publicationId: input.publicationId,
       ...(input.forceNewVersion ? { forceNewVersion: true } : {}),
@@ -125,6 +127,8 @@ export class ArtifactManager {
       sourcePath: input.sourcePath ?? input.path,
       ...(input.title ? { title: input.title } : {}),
       turnId: input.turnId,
-    });
+    };
+    await input.beforeCreateVersion?.(candidate);
+    return await this.catalog.createVersion(candidate);
   }
 }

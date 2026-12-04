@@ -14,6 +14,7 @@
 
 import { mkdir, readdir, realpath, stat } from "node:fs/promises";
 import { createHash } from "node:crypto";
+import { ArtifactPublicationError, type ArtifactPublicationFailure } from "./publication-error.js";
 import { RunnerUnavailableError, runnerBlockedModelText } from "./runner-readiness.js";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 
@@ -1166,7 +1167,7 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
       })),
     });
     const declareArtifact: AgentTool<typeof parameters> = {
-      description: "Publish files produced in this writable workspace as Project artifacts; never redeclare uploads or other agents' input artifacts. For edits use artifact_id + base_version_id + path; stale bases return ARTIFACT_VERSION_CONFLICT without altering the file. A path-only cross-session name collision returns ARTIFACT_SESSION_CONFLICT: deliberately continue using the returned IDs or set new_artifact=true. ARTIFACT_NAME_COLLISION rejects names differing only by letter case or Unicode spelling, including with new_artifact=true; use the returned existing spelling or continue with artifact_id + base_version_id. Report continuedFrom provenance. Unchanged bytes reuse the latest version unless force_new_version=true for an intentional annotation-only republish. path publishes one file; paths publishes 1-50 and takes priority. Default names preserve workspace-relative directories; batch items ignore top-level name/description. Batch errors are per item; successful declarations persist. Publish every useful output. For citation-bearing text, call declare_claim first and declare_artifact(output) LAST so aliases attach to that version.",
+      description: "Publish files produced in this writable workspace as Project artifacts; never redeclare uploads or other agents' input artifacts. For edits use artifact_id + base_version_id + path; stale bases return ARTIFACT_VERSION_CONFLICT without altering the file. A path-only cross-session name collision returns ARTIFACT_SESSION_CONFLICT: deliberately continue using the returned IDs or set new_artifact=true. ARTIFACT_NAME_COLLISION rejects names differing only by letter case or Unicode spelling, including with new_artifact=true; use the returned existing spelling or continue with artifact_id + base_version_id. Report continuedFrom provenance. Unchanged bytes reuse the latest version unless force_new_version=true for an intentional annotation-only republish. path publishes one file; paths publishes 1-50 and takes priority. Default names preserve workspace-relative directories; batch items ignore top-level name/description. Batch errors are per item; successful declarations persist. Publish every useful output. For citation-bearing text, call declare_claim first and declare_artifact(output) LAST so aliases attach to that version. When platform citations are enabled, missing or unresolved aliases return ARTIFACT_CITATION_REQUIRED or ARTIFACT_CITATION_UNRESOLVED before publication; fix the citation chain and retry. A failed publication preserves the file and pending references.",
       execute: async (_toolCallId, params) => {
         const pathGuidance = 'Use path for one file, paths for an array of file paths, or artifacts: [{path: "relative/file"}] with a nonempty artifacts[].path.';
         let paths = params.paths;
@@ -1192,7 +1193,7 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
               artifact_id: string; continuedFrom?: { sessionId: string; sessionTitle: string; version: number };
               name: string; ok: true; origin: ScientificArtifact["origin"]; path: string; version: number; version_id: string;
             }
-            | { error: string; ok: false; path: string }
+            | { error: string; errorDetails?: ArtifactPublicationFailure; ok: false; path: string }
           > = [];
           for (const path of paths) {
             try {
@@ -1213,33 +1214,41 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
             } catch (error) {
               artifacts.push({
                 error: error instanceof Error && error.message ? error.message : "Artifact declaration failed",
+                ...(error instanceof ArtifactPublicationError ? { errorDetails: error.failure } : {}),
                 ok: false,
                 path,
               });
             }
           }
           const details = { artifacts };
-          return { content: [{ type: "text", text: JSON.stringify(details) }], details };
+          return { content: [{ type: "text", text: JSON.stringify(details) }], details,
+            ...(artifacts.every(item => !item.ok) ? { isError: true } : {}) };
         }
         if (!params.path?.trim()) throw new Error(`path or paths is required. ${pathGuidance}`);
-        const result = await options.declareArtifact!({
-          ...(params.artifact_id ? { artifactId: params.artifact_id, baseVersionId: params.base_version_id, toolCallId: _toolCallId } : {}),
-          ...(params.description ? { description: params.description } : {}),
-          ...(params.new_artifact ? { forceNewArtifact: true } : {}),
-          ...(params.force_new_version ? { forceNewVersion: true } : {}),
-          ...(params.name ? { name: params.name } : {}),
-          path: params.path,
-        });
-        return { content: [{ type: "text", text: JSON.stringify({
-          artifact_id: result.artifact.id,
-          content: result.version.content,
-          ...(result.continuedFrom ? { continuedFrom: result.continuedFrom } : {}),
-          name: result.artifact.name,
-          origin: result.artifact.origin,
-          version: result.version.version,
-          version_id: result.version.id,
-          ...(result.instruction ? { instruction: result.instruction } : {}),
-        }) }], details: result };
+        try {
+          const result = await options.declareArtifact!({
+            ...(params.artifact_id ? { artifactId: params.artifact_id, baseVersionId: params.base_version_id, toolCallId: _toolCallId } : {}),
+            ...(params.description ? { description: params.description } : {}),
+            ...(params.new_artifact ? { forceNewArtifact: true } : {}),
+            ...(params.force_new_version ? { forceNewVersion: true } : {}),
+            ...(params.name ? { name: params.name } : {}),
+            path: params.path,
+          });
+          return { content: [{ type: "text", text: JSON.stringify({
+            artifact_id: result.artifact.id,
+            content: result.version.content,
+            ...(result.continuedFrom ? { continuedFrom: result.continuedFrom } : {}),
+            name: result.artifact.name,
+            origin: result.artifact.origin,
+            version: result.version.version,
+            version_id: result.version.id,
+            ...(result.instruction ? { instruction: result.instruction } : {}),
+          }) }], details: result };
+        } catch (error) {
+          if (!(error instanceof ArtifactPublicationError)) throw error;
+          const details = { ok: false, error: error.failure };
+          return { content: [{ type: "text", text: JSON.stringify(details) }], details, isError: true };
+        }
       },
       label: "Declare artifact",
       name: "declare_artifact",
