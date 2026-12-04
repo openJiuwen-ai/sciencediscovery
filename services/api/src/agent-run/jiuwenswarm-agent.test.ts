@@ -2825,6 +2825,16 @@ test("core tools are visible immediately, unknown SDK tools require discovery, a
       assert.equal(result.status, 200); await result.text();
     };
     await ask();
+    response.write(line({ event: { type: "tool.started", trace: { id: "visible-query", name: "tool_search",
+      args: { query: "select:free_search,fetch_webpage" }, status: "running" } } }));
+    const visibleReply = await fetch(body.bridge.url, { method: "POST", headers: { authorization: `Bearer ${body.bridge.token}` },
+      body: JSON.stringify({ name: "tool_search", arguments: { query: "select:free_search,fetch_webpage" } }) });
+    const visibleResult = await readBridgeReply(visibleReply);
+    assert.equal(visibleResult.isError, false);
+    const visibleFeedback = JSON.parse(visibleResult.text);
+    assert.deepEqual(visibleFeedback.alreadyVisibleToolNames, ["free_search", "fetch_webpage"]);
+    assert.deepEqual(visibleFeedback.tools, []);
+    assert.match(visibleFeedback.guidance, /called directly/);
     for (const name of workspaceCore) {
       const args = { value: "core capability" };
       response.write(line({ event: { type: "tool.started", trace: { id: `core-${name}`, name, args, status: "running" } } }));
@@ -2851,6 +2861,7 @@ test("core tools are visible immediately, unknown SDK tools require discovery, a
           assert.equal(pendingTools.split("\n").includes(name), !tools.some(tool => tool.name === name), name);
         }
         assert.match(prompt, /Before calling a tool listed/);
+        assert.match(prompt, /full schemas are already visible can be called directly/);
         const future = tools.find(tool => tool.name === "future_sdk_tool");
         if (future) assert.deepEqual(future, { name: "future_sdk_tool", description: fixture.description, parameters: fixture.parameters });
         return { assistantMessage: { role: "assistant", content: "hello" }, toolCalls: [] };

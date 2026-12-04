@@ -372,6 +372,12 @@ export class ToolRegistry<TMessage extends RuntimeMessage> implements ToolDispat
   }
 
   private readonly externalDiscovery = new Map<string, ToolSpec>();
+  private executorVisibleNames: ReadonlySet<string> = new Set();
+
+  /** Trusted gateway snapshot of executor-owned tools actually exposed this turn. No handlers or permissions are added. */
+  setExecutorVisibleToolNames(names: ReadonlySet<string>): void {
+    this.executorVisibleNames = new Set([...names].filter(name => !this.tools.has(name)));
+  }
 
   /** Discover executor-owned tools without registering handlers or granting execution permission. */
   discoverExternalTools(specs: readonly ToolSpec[]): void {
@@ -491,7 +497,8 @@ export class ToolRegistry<TMessage extends RuntimeMessage> implements ToolDispat
       content = JSON.stringify(details);
       isError = true;
     } else if (call.name === TOOL_SEARCH_NAME && availableDeferred) {
-      const result = runToolSearchDetailed(availableDeferred, typeof call.args.query === "string" ? call.args.query : "");
+      const visibleNames = new Set([...this.visibleSpecs().map(tool => tool.name), ...this.executorVisibleNames]);
+      const result = runToolSearchDetailed(availableDeferred, typeof call.args.query === "string" ? call.args.query : "", visibleNames);
       content = result.content;
       details = result.details;
       isError = false;

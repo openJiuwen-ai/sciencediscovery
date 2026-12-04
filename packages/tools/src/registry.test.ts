@@ -834,3 +834,25 @@ test("repeated search feedback survives executor catalog refresh without grantin
   const first = await fresh.execute({ id: "fresh", name: "tool_search", args: { query: "search" } }, signal);
   assert.equal(JSON.parse(first.content).length, 2, "One run's discovery state must not suppress another run's schemas");
 });
+
+test("visible-name feedback uses the current executor snapshot and preserves local capability policy", async () => {
+  const hidden = { name: "private_search", label: "Private", description: "Private records", deferred: true,
+    parameters: Type.Object({}), async execute() { throw new Error("must not run"); } };
+  const local = { ...hidden, name: "local_visible", deferred: false };
+  const registry = new ToolRegistry([hidden, local], { createResultMessage: resultMessage, isAvailable: tool => tool.name !== hidden.name });
+  registry.discoverExternalTools([{ name: "sdk_deferred", description: "Deferred SDK tool", parameters: {} }]);
+  registry.setExecutorVisibleToolNames(new Set(["free_search", "fetch_webpage", hidden.name]));
+  const signal = new AbortController().signal;
+  const search = (query: string) => registry.execute({ id: randomUUID(), name: "tool_search", args: { query } }, signal);
+  const found = await search("select:free_search,fetch_webpage,local_visible,private_search,sdk_deferred");
+  const payload = JSON.parse(found.content);
+  assert.deepEqual(payload.tools.map((tool: { name: string }) => tool.name), ["sdk_deferred"]);
+  assert.deepEqual(new Set(payload.alreadyVisibleToolNames), new Set(["free_search", "fetch_webpage", "local_visible"]));
+  assert.deepEqual(payload.unmatchedToolNames, ["private_search"]);
+  assert.equal((await registry.execute({ id: "native", name: "free_search", args: {} }, signal)).isError, true,
+    "Feedback cannot grant a local execution handler");
+  assert.equal((await registry.execute({ id: "blocked", name: hidden.name, args: {} }, signal)).isError, true);
+  registry.setExecutorVisibleToolNames(new Set());
+  assert.equal(JSON.parse((await search("select:free_search,sdk_deferred")).content).alreadyVisibleToolNames.includes("free_search"), false,
+    "A previous turn's executor visibility cannot leak into the current snapshot");
+});

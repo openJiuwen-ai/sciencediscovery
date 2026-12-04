@@ -448,6 +448,7 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
             return !managed || visible.has(tool.name) || tool.name === TOOL_SEARCH_NAME;
           });
           const exposedNames = new Set(exposed.map((tool) => tool.name));
+          registry.setExecutorVisibleToolNames(exposedNames);
           const scopedPrompt = systemPrompt.replace(this.workspacePrompt(tools), () => this.workspacePrompt(tools, exposedNames));
           return {
             deferredToolNames: incoming.filter(tool => registry.deferredNames().has(tool.name)).map(tool => tool.name),
@@ -703,7 +704,7 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
       ? Object.entries(JIUWENSWARM_WEB_TOOLS).reduce((text, [mine, theirs]) => text.replaceAll(mine, theirs),
         composed.replace("Use only the registered workspace tools. ", "")) : composed;
     return [prompt,
-      "Before calling a tool listed in <available-deferred-tools>, fetch its schema with tool_search(query=\"select:<exact tool name>\"). This also applies to tools named in skill instructions, fallback guidance and error messages. Discovery never grants permission.",
+      "Tools whose full schemas are already visible can be called directly; do not search for them again. Before calling a tool listed in <available-deferred-tools>, fetch its schema with tool_search(query=\"select:<exact tool name>\"). This requirement applies to tools named in skill instructions, fallback guidance and error messages only when their schemas are not already visible. Discovery never grants permission.",
       omittedMcpPrompt(this.options.mcpReadiness?.summary),
     ].filter(Boolean).join("\n\n");
   }

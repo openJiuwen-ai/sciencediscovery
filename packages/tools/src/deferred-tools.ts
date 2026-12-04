@@ -53,6 +53,17 @@ function keywordTerms(query: string): string[] {
   return [...new Set(query.toLowerCase().split(/\s+/u).filter(Boolean))];
 }
 
+// These words describe lookup, rather than the integration being requested.
+const GENERIC_LOOKUP_TERMS = new Set(["search", "find", "lookup", "literature", "research", "tool", "tools", "mcp", "connector", "connectors", "for", "and", "or", "the", "a", "an", "with", "by", "in", "on", "to", "of"]);
+
+function keywordMatches(term: string, text: string): boolean {
+  // Split English identifiers as well as prose; search must not match research.
+  // Preserve substring matching for languages without whitespace word boundaries.
+  if (!/^[a-z0-9]+$/u.test(term)) return text.toLowerCase().includes(term);
+  return text.toLowerCase().split(/[^a-z0-9]+/u).includes(term)
+    || text.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/u).includes(term);
+}
+
 function queryScore(query: string, tool: ToolSpec): number {
   // Keep existing regex queries, including malformed-pattern literal fallback.
   // Plain multiword queries are keywords, not a contiguous regular expression.
@@ -61,15 +72,16 @@ function queryScore(query: string, tool: ToolSpec): number {
     return regex.test(tool.name) ? 2 : regex.test(`${tool.name} ${tool.description}`) ? 1 : 0;
   }
   const terms = keywordTerms(query);
-  const name = tool.name.toLowerCase();
-  const description = tool.description.toLowerCase();
+  const specific = terms.filter(term => !GENERIC_LOOKUP_TERMS.has(term));
+  if (specific.length && !specific.some(term => keywordMatches(term, tool.name) || keywordMatches(term, tool.description))) return 0;
   let matched = 0;
   let nameMatches = 0;
   for (const term of terms) {
-    if (name.includes(term)) { matched++; nameMatches++; }
-    else if (description.includes(term)) matched++;
+    const weight = GENERIC_LOOKUP_TERMS.has(term) ? 1 : terms.length + 1;
+    if (keywordMatches(term, tool.name)) { matched += weight; nameMatches++; }
+    else if (keywordMatches(term, tool.description)) matched += weight;
   }
-  // Coverage outranks a single name hit; name hits break coverage ties.
+  // Specific-term coverage outranks generic lookup words; name hits break ties.
   return matched * (terms.length + 1) + nameMatches;
 }
 
@@ -151,21 +163,26 @@ export interface ToolSearchRunResult {
     promotedToolNames: string[];
     query: string;
     alreadyVisibleToolNames?: string[];
+    unmatchedToolNames?: string[];
     unmatchedQueryTerms?: string[];
     recovery?: { code: "NO_DEFERRED_TOOL_MATCH" | "NO_NEW_DEFERRED_TOOLS"; guidance: string };
   };
 }
 
 /** Discover new schemas; explicit selection can also reload already visible ones. */
-export function runToolSearchDetailed(state: DeferredToolState, query: string): ToolSearchRunResult {
+export function runToolSearchDetailed(state: DeferredToolState, query: string, visibleNames: ReadonlySet<string> = new Set()): ToolSearchRunResult {
   const matched = state.catalog.search(query);
   const alreadyVisibleToolNames = matched.filter(tool => state.promoted.has(tool.name)).map(tool => tool.name);
   const discovered = matched.filter(tool => !state.promoted.has(tool.name));
   const promotedToolNames = discovered.map(tool => tool.name);
   const explicit = query.trim().startsWith("select:");
+  const requestedNames = explicit ? [...new Set(query.trim().slice(7).split(",").map(name => name.trim()).filter(Boolean))] : [];
+  const visibleOnly = requestedNames.filter(name => visibleNames.has(name) && !state.catalog.names.has(name));
+  const unmatchedToolNames = requestedNames.filter(name => !matched.some(tool => tool.name === name) && !visibleOnly.includes(name));
+  alreadyVisibleToolNames.push(...visibleOnly);
   const returned = explicit ? matched : discovered;
   const unmatchedQueryTerms = explicit || query.trim().startsWith("+") || isRegexQuery(query) ? []
-    : keywordTerms(query).filter(term => !matched.some(tool => `${tool.name} ${tool.description}`.toLowerCase().includes(term)));
+    : keywordTerms(query).filter(term => !matched.some(tool => keywordMatches(term, tool.name) || keywordMatches(term, tool.description)));
   for (const tool of matched) state.promoted.add(tool.name);
   const guidance =
     "This searches only the current run's allowed deferred tools; already visible tools do not need discovery. "
@@ -174,8 +191,8 @@ export function runToolSearchDetailed(state: DeferredToolState, query: string): 
     + "Use an already visible, permitted alternative when it satisfies the task's source requirements; otherwise explain the capability gap. "
     + "Tool discovery cannot repair provider authentication, rate limits or network failures, and never authorizes changing configuration or bypassing permissions.";
   let recovery: ToolSearchRunResult["details"]["recovery"];
-  if (!matched.length) recovery = { code: "NO_DEFERRED_TOOL_MATCH", guidance };
-  else if (!returned.length) recovery = {
+  if (!matched.length && !visibleOnly.length) recovery = { code: "NO_DEFERRED_TOOL_MATCH", guidance };
+  else if (matched.length && !returned.length) recovery = {
     code: "NO_NEW_DEFERRED_TOOLS",
     guidance: "All lexical matches are already visible; no new tool was discovered. "
       + (unmatchedQueryTerms.length ? `Terms absent from the matched names/descriptions: ${unmatchedQueryTerms.join(", ")}. ` : "")
@@ -183,12 +200,26 @@ export function runToolSearchDetailed(state: DeferredToolState, query: string): 
       + "Do not repeat broad searches that only return these tools. Use select:<exact tool name> if you need to reload a known schema. "
       + guidance,
   };
+  let content: string;
+  if (returned.length && !unmatchedQueryTerms.length && !visibleOnly.length && !unmatchedToolNames.length) {
+    content = JSON.stringify(returned.map(openAiFunctionSchema), null, 2);
+  } else if (returned.length || visibleOnly.length) {
+    content = JSON.stringify({
+      alreadyVisibleToolNames, unmatchedQueryTerms, unmatchedToolNames,
+      guidance: "Already visible tools can be called directly; do not discover them again. "
+        + "Unmatched tool names are not in the current allowed catalog or visible schemas. "
+        + "Unmatched terms are absent from these candidates, not proof that every alternative source is unavailable. "
+        + "Inspect descriptions; do not treat a partial match as the requested integration.",
+      tools: returned.map(openAiFunctionSchema),
+    }, null, 2);
+  } else {
+    content = `${matched.length ? "No new deferred tools found" : "No tools found"} matching: ${query}\n`
+      + (alreadyVisibleToolNames.length ? `Already visible matches: ${alreadyVisibleToolNames.join(", ")}.\n` : "")
+      + (unmatchedQueryTerms.length ? `Terms absent from the matched names/descriptions: ${unmatchedQueryTerms.join(", ")}.\n` : "")
+      + recovery?.guidance;
+  }
   return {
-    content: returned.length
-      ? JSON.stringify(returned.map(openAiFunctionSchema), null, 2)
-      : `${matched.length ? "No new deferred tools found" : "No tools found"} matching: ${query}\n`
-        + (alreadyVisibleToolNames.length ? `Already visible matches: ${alreadyVisibleToolNames.join(", ")}.\n` : "")
-        + recovery?.guidance,
+    content,
     details: {
       catalogHash: state.catalog.hash,
       matchedToolNames: matched.map(tool => tool.name),
@@ -196,6 +227,7 @@ export function runToolSearchDetailed(state: DeferredToolState, query: string): 
       promotedToolNames,
       query,
       ...(alreadyVisibleToolNames.length ? { alreadyVisibleToolNames } : {}),
+      ...(unmatchedToolNames.length ? { unmatchedToolNames } : {}),
       ...(unmatchedQueryTerms.length ? { unmatchedQueryTerms } : {}),
       ...(recovery ? { recovery } : {}),
     },
@@ -243,6 +275,7 @@ export const TOOL_SEARCH_SPEC = {
     '  - "+slack send" -- require "slack" in the name, rank by remaining terms',
     'Regex patterns such as "paper.*search" remain supported; ordinary words are literal keywords.',
     "Keyword, prefix and regex searches return newly discovered schemas only; if all matches are already visible, the result reports no new capability. Use select:<exact tool name> to reload known schemas.",
+    "Partial matches include schemas under tools plus unmatchedQueryTerms or unmatchedToolNames; inspect this feedback before calling a candidate.",
     "Matches are lexical candidates, not proof of capability. Inspect descriptions; do not start a research workflow or repair configuration merely because it matched generic search words.",
     "After no match, inspect the listed names and select a relevant exact name rather than repeatedly guessing integration names.",
     "A schema search cannot fix an execution failure: inspect its cause. For authentication, rate-limit or network errors, use the tool's recovery guidance; do not repeat unchanged failures or search for unlisted replacement integrations.",
