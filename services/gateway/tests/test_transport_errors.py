@@ -153,17 +153,25 @@ class DescribeTransportFailureTests(unittest.TestCase):
 
 
     def test_exception_text_with_a_url_is_reduced_to_its_origin(self) -> None:
-        error = httpx.ConnectError(
-            "failed connecting to https://user:pw@api.example.org:8443/x?token=secret#frag"
+        for detail in (
+            "https://user:pw@api.example.org:8443/x?token=secret#frag",
+            "HTTPS://user:pw@api.example.org:8443/x?token=secret#frag",
+        ):
+            error = httpx.ConnectError(f"failed connecting to {detail}")
+            described = describe_transport_failure(error, method="GET", url="https://api.example.org/x?token=secret")
+            text = str(described)
+            self.assertIn("https://api.example.org:8443", text)
+            self.assertNotIn("/x", text)
+            self.assertNotIn("token=secret", text)
+            self.assertNotIn("pw@", text)
+            self.assertNotIn("#frag", text)
+            self.assertNotIn("token=secret", described.envelope["message"])
+
+        malformed = describe_transport_failure(
+            httpx.ConnectError("failed connecting to https://proxy:abc/"),
+            method="GET", url="https://api.example.org/x",
         )
-        described = describe_transport_failure(error, method="GET", url="https://api.example.org/x?token=secret")
-        text = str(described)
-        self.assertIn("https://api.example.org:8443", text)
-        self.assertNotIn("/x", text)
-        self.assertNotIn("token=secret", text)
-        self.assertNotIn("pw@", text)
-        self.assertNotIn("#frag", text)
-        self.assertNotIn("token=secret", described.envelope["message"])
+        self.assertIn("failed connecting to <invalid-url>", str(malformed))
 
 
 class BundledServerDiagnosticTests(unittest.IsolatedAsyncioTestCase):

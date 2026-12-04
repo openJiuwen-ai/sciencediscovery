@@ -27,18 +27,21 @@ import httpx
 TRANSPORT_FAILURE_MARKER = "SOURCE_TRANSPORT_ERROR:"
 HTTP_FAILURE_MARKER = "SOURCE_HTTP_ERROR:"
 
-_URL_PATTERN = re.compile(r"https?://\S+")
+_URL_PATTERN = re.compile(r"https?://\S+", re.IGNORECASE)
 
 
 def _origin_for_url(value: str) -> str:
     """Return scheme://host[:non-default-port] for a URL found in prose."""
-    target = httpx.URL(value)
-    host = target.host or "<unknown host>"
-    if ":" in host and not host.startswith("["):
-        host = f"[{host}]"
-    default_port = {"http": 80, "https": 443}.get((target.scheme or "").lower())
-    authority = host if target.port is None or target.port == default_port else f"{host}:{target.port}"
-    return f"{target.scheme or 'https'}://{authority}"
+    try:
+        target = httpx.URL(value)
+        host = target.host or "<unknown host>"
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        default_port = {"http": 80, "https": 443}.get((target.scheme or "").lower())
+        authority = host if target.port is None or target.port == default_port else f"{host}:{target.port}"
+        return f"{target.scheme or 'https'}://{authority}"
+    except (httpx.InvalidURL, ValueError):
+        return "<invalid-url>"
 
 
 def _origin_only_text(value: str) -> str:

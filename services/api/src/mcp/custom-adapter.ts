@@ -43,6 +43,8 @@ function absoluteHttpUrl(value: unknown): string | undefined {
 function recordUrl(entry: Record<string, unknown>, identifierKey: (typeof RECORD_IDENTIFIER_KEYS)[number], identifier: string): string {
   const stated = absoluteHttpUrl(entry.url);
   if (stated) return stated;
+  const identifierUrl = absoluteHttpUrl(identifier);
+  if (identifierUrl) return identifierUrl;
   if (identifierKey === "doi") return `https://doi.org/${identifier}`;
   if (identifierKey === "pmid") return `https://pubmed.ncbi.nlm.nih.gov/${identifier}/`;
   if (identifierKey === "pmcid") return `https://www.ncbi.nlm.nih.gov/pmc/articles/${identifier}/`;
