@@ -195,4 +195,86 @@ describe("trajectory board", () => {
       host.restore();
     }
   });
+
+  it("a delegation row expands the sub-agent's own ledger and shows its summary", async () => {
+  const call = {
+    id: "task-call", agentId: "main:s", kind: "tool", eventType: "tool.started", label: "task",
+    timestamp: "2026-12-04T10:00:01.000Z", turn: 1, contextId: "context:one", runId: "run-1",
+  };
+  const result = {
+    id: "task-result", agentId: "main:s", kind: "tool", eventType: "tool.completed", label: "task",
+    timestamp: "2026-12-04T10:00:06.000Z", turn: 1, contextId: "context:one", runId: "run-1",
+  };
+  const subAgent = { id: "subagent:child", label: "核查结构", parentId: "main:s", parentRunId: "run-1" };
+  const childOut = {
+    id: "child-out", agentId: "subagent:child", kind: "output", eventType: "model.completed",
+    label: "model.completed", timestamp: "2026-12-04T10:00:03.000Z", turn: 1, contextId: "context:sub", runId: "run-1",
+  };
+  const childTool = {
+    id: "child-tool", agentId: "subagent:child", kind: "tool", eventType: "tool.started",
+    label: "read_file", timestamp: "2026-12-04T10:00:03.000Z", turn: 1, contextId: "context:sub", runId: "run-1",
+  };
+  const subIndex = {
+    schemaVersion: 1, sessionId: "s", capturedAt: "2026-12-04T10:05:00.000Z",
+    agents: [{ id: "main:s", label: "Main" }, subAgent],
+    entries: [
+      { ...call },
+      { id: "main-out", agentId: "main:s", kind: "output", eventType: "model.completed", label: "model.completed", timestamp: "2026-12-04T10:00:07.000Z", turn: 1, contextId: "context:one", runId: "run-1" },
+      { ...result },
+      childOut, childTool,
+    ],
+    warnings: [],
+  };
+  const subInputs = {
+    schemaVersion: 2, sessionId: "s",
+    requests: [
+      { id: "context:one", agentId: "main:s", turn: 1, first: true, systemPrompt: "rules", toolCount: 1, messageCount: 2, rows: [] },
+    ],
+  };
+  const childInputs = {
+    schemaVersion: 1, sessionId: "s",
+    requests: [{
+      id: "context:sub", agentId: "subagent:child", turn: 1, first: true, systemPrompt: "child rules", toolCount: 1, messageCount: 2,
+      rows: [{ kind: "user", text: "核查这个结构", position: 0 }],
+    }],
+  };
+  const callDetail = { entry: call, value: { trace: { args: { description: "核查结构", subagent_type: "general" } } }, context: { input: {}, blocks: [], assembly: {}, state: {} } };
+  const resultDetail = {
+    entry: result,
+    value: { trace: { details: { summary: { id: "subagent:child", status: "completed", finalText: "核对完成" } } } },
+    context: { input: {}, blocks: [], assembly: {}, state: {} },
+  };
+  const stub = new StubClient().reply(subIndex).reply(subInputs).reply(childInputs).reply(callDetail).reply(resultDetail);
+  const host = keyboardHost();
+  let view!: ReactTestRenderer;
+  await act(async () => {
+    view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" title="Demo" />);
+  });
+  try {
+    await settle();
+    const expand = view.root.findAll((node) => node.props?.className === "trajectory-expand");
+    assert.equal(expand.length, 1);
+    assert.match(JSON.stringify(expand[0]!.children), new RegExp(TEXT.trajectoryView.expandSubagent(2)));
+
+    await act(async () => { expand[0]!.props.onClick({ stopPropagation: () => undefined }); });
+    await settle();
+    assert.match(markup(view), /核查这个结构/);
+    assert.match(markup(view), new RegExp(TEXT.trajectoryView.subagentTitle("核查结构")));
+
+    const collapse = view.root.findAll((node) => node.props?.className === "trajectory-expand");
+    await act(async () => { collapse[0]!.props.onClick({ stopPropagation: () => undefined }); });
+    assert.equal(markup(view).includes("核查这个结构"), false);
+
+    const taskRow = rows(view, "tool")[0]!;
+    await act(async () => { taskRow.props.onClick(); });
+    await settle();
+    const painted = markup(view);
+    assert.match(painted, /核查结构/);
+    assert.match(painted, /completed/);
+    assert.match(painted, /核对完成/);
+  } finally {
+    await act(async () => { view.unmount(); });
+    host.restore();
+  }
+});
 });

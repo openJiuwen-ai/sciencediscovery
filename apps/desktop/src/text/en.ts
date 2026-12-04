@@ -440,6 +440,13 @@ export const EN: Text = {
     trimmedRow: (messages: number | undefined, pruned: number | undefined) =>
       ["Older history changed", messages === undefined ? "" : `${messages} messages dropped`, pruned === undefined ? "" : `${pruned} tool results pruned`].filter(Boolean).join(" · "),
     uncomparedRow: "The previous request's input could not be read, so this request was not compared.",
+    subCalls: "Subcalls",
+    expandSubagent: (count: number) => `▸ ${count} records`,
+    collapseSubagent: "▾ Collapse",
+    subagentTitle: (label: string) => `Sub-agent · ${label}`,
+    subagentRecords: (count: number) => `${count} records`,
+    subagentLoading: "Reading the sub-agent's trajectory…",
+    subagentError: "Could not read the sub-agent's trajectory",
     timeUnknown: "—",
     inspector: {
       overview: "Overview",
@@ -461,6 +468,11 @@ export const EN: Text = {
       snapshot: "This request's complete snapshot",
       unavailable: "Nothing raw is available.",
       requestRows: (count: number) => `${count} new rows`,
+      subagent: "Sub-agent",
+      subagentType: "Sub-agent type",
+      task: "Task",
+      result: "Result",
+      records: "Records",
     },
     contextSource: {
       durable: (channel: string) => `Durable state · ${channel}`,
