@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 import { ResearchPackageIds, remapRunEvent } from "./research-package-history.js";
+import { remapPackageTrajectory, type PackageTrajectory } from "./research-package-trajectory.js";
 import { verifyResearchCopy } from "./research-snapshot-integrity.js";
 import { portableShellResult } from "./research-shell-result.js";
 import type { ShellExecutionResult } from "@sciencediscovery/schema";
@@ -161,6 +162,79 @@ test("duplicate execution observations still reject a missing settled observatio
   const target = { sessions: [{ session: { id: targetId }, executionRuns: [restore(unconfirmed)] }] };
   const sessions = new Map([["source", targetId]]);
   assert.throws(() => verifyResearchCopy(source, target, ids, sessions, "project"), /executionRuns count/);
+});
+
+// A trajectory's `warnings` are prose a view rebuild produces on the machine that
+// reads it (missing CAS records, local event counts, reworded sentences), not a
+// record identity. They must not decide whether a read-only snapshot can become a
+// writable copy, while every identity member keeps its exact comparison (#1870).
+function trajectoryFixture(sourceWarnings: string[], copyWarnings: string[] = sourceWarnings) {
+  const ids = new ResearchPackageIds();
+  const targetSession = ids.id("source");
+  const agent = { id: "main:source", label: "Main" };
+  const entry = { id: "entry", agentId: "main:source", kind: "state" as const, label: "capture", timestamp: null };
+  const untimed = { id: "untimed", agentId: "main:source", kind: "state" as const, label: "untimed", timestamp: null };
+  const trajectory: PackageTrajectory = {
+    index: { schemaVersion: 1, sessionId: "source", capturedAt: "2026-12-04T00:00:00.000Z", agents: [agent],
+      entries: [entry], untimedEntries: [untimed], historicalEntries: [untimed], warnings: sourceWarnings },
+    details: [{ entry, value: { text: "observed" } }],
+    runIds: ["run"],
+  };
+  const restored = remapPackageTrajectory(trajectory, targetSession, ids);
+  const copy: PackageTrajectory = { ...restored, index: { ...restored.index, warnings: copyWarnings } };
+  return {
+    ids, sessions: new Map([["source", targetSession]]), copy,
+    source: { sessions: [{ session: { id: "source" }, trajectory }] },
+    target: { sessions: [{ session: { id: targetSession }, trajectory: copy }] },
+  };
+}
+
+for (const [summary, sourceWarnings, copyWarnings] of [
+  ["an added readability warning", [], ["Some committed records for Main are missing or invalid; this view is incomplete."]],
+  ["an added model-context warning", [], ["No recorded model contexts are available for this Session."]],
+  ["different warning text", ["Some event segments for Main cannot be read."], ["Some model attempts for Main cannot be read."]],
+  ["different warning order", ["first", "second"], ["second", "first"]],
+  ["a duplicate folded by the copy's Set", ["必要导出仅包含最近模型输入。", "必要导出仅包含最近模型输入。"], ["必要导出仅包含最近模型输入。"]],
+  ["locally recomputed event-budget counts",
+    ["Only the newest 120,000 recorded Run events are shown; 14 older events were left out to keep this view within its budget."],
+    ["Only the newest 120,000 recorded Run events are shown; 9 older events were left out to keep this view within its budget."]],
+] as const) test(`research copy accepts ${summary} in trajectory warnings`, () => {
+  const fixture = trajectoryFixture([...sourceWarnings], [...copyWarnings]);
+  assert.doesNotThrow(() => verifyResearchCopy(fixture.source, fixture.target, fixture.ids, fixture.sessions, "project"),
+    "diagnostic prose must not fail a copy whose records match");
+});
+
+test("trajectory identity fields still fail the copy when the copy changes them", () => {
+  const fixture = () => trajectoryFixture(["shared warning"]);
+  const verify = (value: ReturnType<typeof fixture>) => verifyResearchCopy(value.source, value.target, value.ids, value.sessions, "project");
+  let current = fixture();
+  current.copy.index.entries[0]!.label = "changed";
+  assert.throws(() => verify(current), /trajectory\.entries/);
+  current = fixture();
+  current.copy.details[0]!.value = { text: "changed" };
+  assert.throws(() => verify(current), /trajectory details/);
+  current = fixture();
+  current.copy.index.agents[0]!.label = "changed";
+  assert.throws(() => verify(current), /trajectory\.agents/);
+  current = fixture();
+  current.copy.index.untimedEntries![0]!.label = "changed";
+  assert.throws(() => verify(current), /trajectory\.untimedEntries/);
+  current = fixture();
+  current.copy.runIds = ["other-run"];
+  assert.throws(() => verify(current), /trajectory runs/);
+});
+
+test("an array mismatch names the difference count and one example record", () => {
+  const fixture = trajectoryFixture(["shared warning"]);
+  const expectedEntryId = fixture.copy.index.entries[0]!.id;
+  fixture.copy.index.entries[0] = { ...fixture.copy.index.entries[0]!, id: fixture.ids.id("intruder") };
+  assert.throws(() => verifyResearchCopy(fixture.source, fixture.target, fixture.ids, fixture.sessions, "project"),
+    (error: Error) => error.message.startsWith("Research copy integrity mismatch: trajectory.entries")
+      && error.message.includes(`1 missing, 1 unexpected; e.g. id "${expectedEntryId}"`));
+  const extra = trajectoryFixture(["shared warning"]);
+  extra.copy.index.entries.push({ ...extra.copy.index.entries[0]!, id: extra.ids.id("extra-entry") });
+  assert.throws(() => verifyResearchCopy(extra.source, extra.target, extra.ids, extra.sessions, "project"),
+    (error: Error) => error.message.includes("1 unexpected; e.g. id \"") && !error.message.includes("missing"));
 });
 
 test("a wake link is remapped while an evolve run's own resume link keeps its identity", () => {
