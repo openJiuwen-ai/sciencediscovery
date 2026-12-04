@@ -8675,6 +8675,15 @@ test("provider REST discovers models, reports upstream failure, and keeps manual
   assert.equal(rateLimitedRefresh.response.status, 502);
   assert.match(rateLimitedRefresh.body.error, /429.*rate limited/);
   assert.equal(rateLimitedRefresh.body.code, undefined);
+
+  discoveryFailure = { body: { error: { message: "upstream exploded" } }, status: 500 };
+  const failedUpstreamRefresh = await jsonRequest<{ code?: string; error: string }>(
+    `${origin}/api/providers/${provider.body.id}/models?refresh=1`,
+    { headers: authorization },
+  );
+  assert.equal(failedUpstreamRefresh.response.status, 502);
+  assert.match(failedUpstreamRefresh.body.error, /500.*upstream exploded/);
+  assert.equal(failedUpstreamRefresh.body.code, undefined);
   discoveryFailure = undefined;
 
   const fallback = await jsonRequest<ModelProfile>(`${origin}/api/providers/${provider.body.id}/models`, {
