@@ -44,7 +44,7 @@ from .cancellation import (
     stop_allows_finalization,
     stop_reason_of,
 )
-from .completion import CompletionUnavailable, CompletionUsage, completion_for
+from .completion import CompletionUnavailable, CompletionUsage, completion_for, dispatched
 from .engine import RunSpec
 from .measurement import Dataset, missing_candidate_runtime
 from .events import Emit, finite
@@ -77,6 +77,7 @@ class _Usage:
 
         self.totals = Usage()
         self._per_expansion: Dict[int, CompletionUsage] = {}
+        self._unknown = False
         self._lock = threading.Lock()
 
     def add(self, iteration: int, usage: CompletionUsage) -> None:
@@ -86,6 +87,21 @@ class _Usage:
         )
         with self._lock:
             self._per_expansion[iteration] = usage
+
+    def mark_unknown(self) -> None:
+        """A call may have been paid for without reporting what it cost.
+
+        Never cleared: a later successful call cannot recover an earlier
+        call's usage, so clearing it would turn a lower bound back into a
+        claim of an exact total.
+        """
+        with self._lock:
+            self._unknown = True
+
+    @property
+    def unknown(self) -> bool:
+        with self._lock:
+            return self._unknown
 
     def read(self) -> int:
         return self.totals.total_tokens
@@ -377,9 +393,23 @@ class OpenEvolveEngine:
 
             # HTTP retry policy is shared with PUCT in completion_for. A valid
             # empty/capped reply must not be paid for again unchanged here.
-            reply = complete(prompt, lambda spent: reporter.note_usage(iteration, spent),
+            reported = False
+
+            def note(spent: CompletionUsage) -> None:
+                nonlocal reported
+                reported = True
+                reporter.note_usage(iteration, spent)
+
+            reply = complete(prompt, note,
                              lambda reason: reporter.note_failure(iteration, reason),
                              lambda reason: reporter.note_cancelled(iteration, reason))
+            if not reported and dispatched(reply):
+                # The call failed, was abandoned mid-flight, or came back
+                # without a `usage` object. The reported total is a lower
+                # bound from here on, not an exact zero. A pre-flight stop
+                # (`dispatched` false) never sent a request and keeps the
+                # total known.
+                usage.mark_unknown()
             code, summary = extract_program_reply(reply)
             if not code.strip():
                 spent = usage.of(iteration)
@@ -453,7 +483,8 @@ class _Reporter:
         # reported completion so the control plane can enforce the total cap.
         with self._lock:
             self.usage.add(iteration, spent)
-            self.emit(events.cost(self.usage.read(), 0))
+            self.emit(events.cost(self.usage.read(), 0,
+                                  usage_unknown=self.usage.unknown))
 
     def note_failure(self, iteration: int, reason: str) -> None:
         """The call itself did not come back. Emit once; skip if already emitted."""
@@ -650,7 +681,8 @@ class _Reporter:
             program.iteration, True, "became the current best",
         ))
         with self._lock:
-            self.emit(events.cost(self.usage.read(), 0))
+            self.emit(events.cost(self.usage.read(), 0,
+                                  usage_unknown=self.usage.unknown))
 
     def note_outcome(self, outcome: Any, planned: int) -> None:
         if outcome is None:
@@ -728,6 +760,11 @@ class _Reporter:
         if self.archive is not None and self.archive.best_id is not None:
             best_index = self.archive.best().iteration
         attempts, generated, evaluated, nodes = self._counts()
+        # The terminal total: a failed call can land after the last `best`, and
+        # without this event the last `usageUnknown` never reaches run.json.
+        with self._lock:
+            self.emit(events.cost(self.usage.read(), 0,
+                                  usage_unknown=self.usage.unknown))
         self.emit(events.search_finished(
             status, best_index, nodes, best_test_score=best_test_score,
             stop_reason=self._stop_reason,
