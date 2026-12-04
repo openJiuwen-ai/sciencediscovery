@@ -1,6 +1,6 @@
 # Web Search 与 Web Fetch
 
-本文描述**产品自有**的 `web_search` 和 `web_fetch` 工具。native executor 默认显示它们；默认 JiuwenSwarm 后端则使用自己的 `free_search`/`paid_search` 和 `fetch_webpage`。若要让 JiuwenSwarm 使用产品工具，可设置 `SCIENCE_AGENT_JIUWENSWARM_TOOLS=ours`。以下权限、供应商、缓存、审计与斜杠命令细节针对产品 Web 调用，不能直接套用到 Swarm 自有工具。见 [Agent 后端](agent-backends.md)。
+本文描述**产品自有**的 `web_search` 和 `web_fetch` 工具。native executor 默认显示它们；默认 JiuwenSwarm 后端则使用自己的 `free_search`/`paid_search` 和 `fetch_webpage`。若要让 JiuwenSwarm 使用产品工具，可设置 `SCIENCE_AGENT_JIUWENSWARM_TOOLS=ours`；若只想保留产品网页工具、其余 Swarm 工具照常使用，设置 `SCIENCE_AGENT_JIUWENSWARM_WEB_TOOLS=ours`。以下权限、供应商、缓存、审计与斜杠命令细节针对产品 Web 调用，不能直接套用到 Swarm 自有工具。见 [Agent 后端](agent-backends.md)。
 
 ## 边界
 

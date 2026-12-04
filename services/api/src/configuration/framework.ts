@@ -1,7 +1,7 @@
 // Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
 // Licensed under the Apache License, Version 2.0 (the "License");
 import type { ConfigurationSettingsConfirmationInput, ConfigurationCredentialInput, ConfigurationDecisionInput, ConfigurationPreviewInput,
-  ConfigurationRequestView, SessionRun } from "@sciencediscovery/schema";
+  ConfigurationRequestView, SessionRun, WebBackend } from "@sciencediscovery/schema";
 import type { ConfigurationWaitOwner } from "@sciencediscovery/governance";
 import type { SessionStore } from "../store.js";
 import { isAutoApplicableConnector } from "../store.js";
@@ -58,6 +58,12 @@ export interface ConfigurationFrameworkOptions {
   connectors?(sessionId: string): readonly ConfigurationConnectorRegistration[];
   connector(sessionId: string, connectorId: string): { name: string; ready: boolean } | undefined;
   nativeExecutor: boolean;
+  /**
+   * Which implementation answers Web search and fetch. Unset follows the executor: `native` when ScienceDiscovery
+   * runs the agent loop, `jiuwenswarm` otherwise. A JiuwenSwarm run whose Web tools are ScienceDiscovery's own
+   * reports `native`, because the Web settings then take effect exactly as they do for the native executor.
+   */
+  webBackend?: WebBackend;
   /** App-owned, live tool wait; not a durable core interrupt capability. */
   jiuwenLiveWait?: boolean;
   activate?(record: ConfigurationRecord, receipt: ConfigurationApplyReceipt): Promise<ConfigurationActivationEvidence>;
@@ -135,6 +141,10 @@ export class ConversationalConfigurationFramework {
   private readonly phaseQueues = new Map<string, Promise<unknown>>();
   private readonly decisionQueues = new Map<string, Promise<unknown>>();
   private readonly proposalQueues = new Map<string, Promise<unknown>>();
+  /** Which implementation answers Web search and fetch; see {@link ConfigurationFrameworkOptions.webBackend}. */
+  private get webBackend(): WebBackend {
+    return this.options.webBackend ?? (this.options.nativeExecutor ? "native" : "jiuwenswarm");
+  }
   constructor(readonly store: SessionStore, public options: ConfigurationFrameworkOptions) {
     const database = store.getConfigurationDatabase();
     this.repository = new ConfigurationRepository(database);
@@ -142,7 +152,7 @@ export class ConversationalConfigurationFramework {
     this.destinations = new ModelDestinationAuthorizer(database);
     const registry = new ConfigurationRegistry();
     for (const adapter of [...createConfigurationDomainAdapters({ store, credentials: this.credentials, destinations: this.destinations,
-      connector: (sessionId, id) => this.options.connector(sessionId, id) }), ...createSystemConfigurationAdapters(store), createRunnerConfigurationAdapter(store), createInheritanceAdapter(store), createReviewerEnableAdapter(store), createJsonViewerAdapter(store), createProxyResourceAdapter(store), createProviderProxyAdapter(store), createMcpProxyAdapter(store), createMemoryEnableAdapter(store), createProviderConnectionAdapter(store, this.destinations), createProviderCredentialAdapter(store, this.credentials, this.destinations), createProviderKeyRemovalAdapter(store), createModelApiIdentityAdapter(store, this.destinations), createWebCredentialAdapter(store, this.credentials, () => this.options.nativeExecutor), createWebConfigurationAdapter(store, () => this.options.nativeExecutor ? "native" : "jiuwenswarm"), ...createP1ConfigurationAdapters(store, () => this.options.nativeExecutor || this.options.jiuwenLiveWait === true)]) {
+      connector: (sessionId, id) => this.options.connector(sessionId, id) }), ...createSystemConfigurationAdapters(store), createRunnerConfigurationAdapter(store), createInheritanceAdapter(store), createReviewerEnableAdapter(store), createJsonViewerAdapter(store), createProxyResourceAdapter(store), createProviderProxyAdapter(store), createMcpProxyAdapter(store), createMemoryEnableAdapter(store), createProviderConnectionAdapter(store, this.destinations), createProviderCredentialAdapter(store, this.credentials, this.destinations), createProviderKeyRemovalAdapter(store), createModelApiIdentityAdapter(store, this.destinations), createWebCredentialAdapter(store, this.credentials, () => this.webBackend === "native"), createWebConfigurationAdapter(store, () => this.webBackend), ...createP1ConfigurationAdapters(store, () => this.options.nativeExecutor || this.options.jiuwenLiveWait === true)]) {
       if (adapter.id === "connector.enable") {
         const apply = adapter.apply;
         if (!apply) throw new Error("Connector configuration adapters require a synchronous domain apply");
@@ -268,7 +278,7 @@ export class ConversationalConfigurationFramework {
 
   private snapshot(sessionId: string, capabilityId: import("@sciencediscovery/schema").ConfigurationCapabilityId, target: string) {
     const snapshot = this.store.configurationSnapshot(sessionId, capabilityId, target);
-    if (capabilityId === "web.configure") snapshot.resourceVersions.webBackend = this.options.nativeExecutor ? "native" : "jiuwenswarm";
+    if (capabilityId === "web.configure") snapshot.resourceVersions.webBackend = this.webBackend;
     return snapshot;
   }
 
