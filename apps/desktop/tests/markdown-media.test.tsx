@@ -1,0 +1,112 @@
+// The test runner compiles JSX with the classic runtime, so React has to be in
+// scope even though the app itself uses the automatic one.
+import React from "react";
+import assert from "node:assert/strict";
+import { renderToStaticMarkup } from "react-dom/server";
+
+import { createTest } from "../../../test/support/tagged/compat.mjs";
+import type { WorkspaceMedia } from "../src/app/workspace-media.js";
+import { codeLines, MarkdownProse } from "../src/MarkdownProse.js";
+import { TEXT } from "../src/text.js";
+import { act, create, type ReactTestRenderer } from "./support/dom-renderer.js";
+
+const { describe, it } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
+
+const SVG = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>');
+
+function media(over: Partial<WorkspaceMedia> = {}): WorkspaceMedia {
+  return {
+    has: () => true,
+    open: () => undefined,
+    read: () => Promise.resolve({ bytes: SVG, mediaType: "image/svg+xml" }),
+    ...over,
+  };
+}
+
+async function mount(content: string, over: Partial<WorkspaceMedia> = {}): Promise<ReactTestRenderer> {
+  let renderer!: ReactTestRenderer;
+  await act(async () => {
+    renderer = create(<MarkdownProse workspaceMedia={media(over)}>{content}</MarkdownProse>);
+  });
+  return renderer;
+}
+
+const images = (tree: ReactTestRenderer) =>
+  tree.root.findAll((node) => node.type === "img" && node.props.className === "md-image");
+
+describe("a workspace image in an answer (#1797)", () => {
+  it("draws the file's bytes, read through the caller's authenticated media", async () => {
+    const tree = await mount("![架构图](figures/pillars.svg)");
+    const [image] = images(tree);
+    assert.ok(image, "an image element is drawn");
+    assert.match(String(image.props.src), /^data:image\/svg\+xml;base64,/u);
+    assert.equal(image.props.alt, "架构图");
+    tree.unmount();
+  });
+
+  it("says a path the workspace does not hold was not found", () => {
+    const html = renderToStaticMarkup(
+      <MarkdownProse workspaceMedia={media({ has: () => false })}>{"![架构图](figures/pillars.svg)"}</MarkdownProse>,
+    );
+    assert.ok(html.includes(TEXT.markdown.imageMissing("figures/pillars.svg")));
+    assert.equal(html.includes("<img"), false);
+  });
+
+  it("says a read that failed was not found, instead of leaving a broken image", async () => {
+    const tree = await mount("![架构图](figures/pillars.svg)", {
+      read: () => Promise.reject(new Error("not found")),
+    });
+    assert.equal(images(tree).length, 0);
+    assert.ok(JSON.stringify(tree.toJSON()).includes(TEXT.markdown.imageMissing("架构图")));
+    tree.unmount();
+  });
+
+  it("keeps an external image a plain image", () => {
+    const html = renderToStaticMarkup(
+      <MarkdownProse workspaceMedia={media()}>{"![remote](https://example.com/a.png)"}</MarkdownProse>,
+    );
+    assert.ok(html.includes('src="https://example.com/a.png"'));
+  });
+});
+
+describe("a file link in an answer (#1797)", () => {
+  it("opens a link to a workspace file in the panel", async () => {
+    const opened: string[] = [];
+    const tree = await mount("[脚本](gen_pillars.py)", { open: (path) => opened.push(path) });
+    const [button] = tree.root.findAll((node) =>
+      node.type === "button" && node.props.className === "md-file-link");
+    assert.ok(button, "the link is drawn as a file link");
+    await act(async () => { button.props.onClick(); });
+    assert.deepEqual(opened, ["gen_pillars.py"]);
+    tree.unmount();
+  });
+
+  it("leaves a link that is not a workspace file an ordinary link", () => {
+    const html = renderToStaticMarkup(
+      <MarkdownProse workspaceMedia={media()}>{"[论文](https://example.com/paper)"}</MarkdownProse>,
+    );
+    assert.ok(html.includes('href="https://example.com/paper"'));
+    assert.equal(html.includes("md-file-link"), false);
+  });
+});
+
+describe("a long fenced block in an answer (#1797)", () => {
+  const block = (lines: number) => `\`\`\`python\n${Array.from({ length: lines }, (_, index) => `value_${index} = ${index}`).join("\n")}\n\`\`\``;
+
+  it("folds a block at thirty lines and says how many it holds", () => {
+    const html = renderToStaticMarkup(<MarkdownProse>{block(30)}</MarkdownProse>);
+    assert.ok(html.includes('class="md-code-fold"'));
+    assert.ok(html.includes(TEXT.markdown.codeFold(30)));
+  });
+
+  it("leaves a shorter block open", () => {
+    const html = renderToStaticMarkup(<MarkdownProse>{block(29)}</MarkdownProse>);
+    assert.equal(html.includes("md-code-fold"), false);
+    assert.ok(html.includes("<pre>"));
+  });
+
+  it("counts a fence without its trailing newline", () => {
+    assert.equal(codeLines("a\nb\nc\n"), 3);
+    assert.equal(codeLines(""), 0);
+  });
+});
