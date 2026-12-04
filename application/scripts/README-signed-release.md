@@ -50,8 +50,9 @@ curl -X POST -H "Authorization: Bearer $TOKEN" \
 盯到 `conclusion: success`（约 70–80 分钟，macos-15 runner）后，从
 run 页 Artifacts 取产物：
 
-- `package-macos-arm64-<sha>`：DMG + zip + `latest-mac.yml` +
-  `zip.blockmap`（electron-updater 四件套，直接分发 / 挂更新源）
+- `package-macos-arm64-<sha>`：DMG（安装包，直接分发）
+- `package-macos-updater-<sha>`：zip + `latest-mac.yml` + `zip.blockmap`
+  （electron-updater 三件套，挂更新源）
 - `package-macos-uninstaller-<sha>`：`uninstall-mac.command`（F4）
 
 **注意**：六个 secret 只有主仓可读，fork 上 dispatch 永远拿不到材料

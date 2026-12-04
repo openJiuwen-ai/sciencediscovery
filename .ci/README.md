@@ -266,6 +266,13 @@ in their names and are retained for seven days. The macOS files are for build
 verification and use ad-hoc signing without notarization. This profile is also
 available to `workflow_call` with `profile: package` and the same platform input.
 
+The macOS DMG is uploaded as `package-macos-arm64-<sha>`. The updater files
+(`*.zip`, `latest-mac.yml`, `*.zip.blockmap`) are uploaded separately as
+`package-macos-updater-<sha>`, so downloading the DMG for verification no longer
+pulls the updater files. Publishing a release still needs all of them:
+`build-mac.sh` step 5f passes the DMG, the ZIP, `latest-mac.yml`, the ZIP
+blockmap and `uninstall-mac.command` to `gh release create`.
+
 ```bash
 gh workflow run package.yml --ref <branch> -f package-platform=all
 ```

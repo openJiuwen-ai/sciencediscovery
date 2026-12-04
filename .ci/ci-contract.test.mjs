@@ -479,6 +479,36 @@ test("Windows distribution gate builds the native Electron installer", async () 
   ]);
 });
 
+/**
+ * The DMG and the electron-updater files share one build, but not one artifact:
+ * downloading the DMG for verification must not drag the ZIP, latest-mac.yml
+ * and blockmap along, while publishing a release still needs all of them.
+ * Pinned here so a later edit cannot fold the updater files back in unnoticed.
+ */
+test("macOS packaging uploads the DMG and the updater files separately", async () => {
+  const ci = await readFile(join(defaultRepositoryRoot, ".github", "workflows", "ci.yml"), "utf8");
+  const job = workflowJobs(ci)["macos-desktop"];
+  assert.ok(job, "macos-desktop job was not found");
+  const uploads = artifactUploads(job);
+
+  const installer = uploads.find((upload) => upload.artifact.includes("package-macos-arm64-"));
+  assert.ok(installer, "the macOS DMG artifact was not found");
+  assert.deepEqual(installer.paths, ["application/release/ScienceDiscovery-*-mac-arm64.dmg"],
+    "the arm64 artifact must carry the DMG only");
+  assert.equal(installer.missing, "error");
+  assert.equal(installer.retention, 7);
+
+  const updater = uploads.find((upload) => upload.artifact.includes("package-macos-updater-"));
+  assert.ok(updater, "the macOS updater artifact was not found");
+  assert.deepEqual(updater.paths, [
+    "application/release/ScienceDiscovery-*-mac-arm64.zip",
+    "application/release/latest-mac.yml",
+    "application/release/ScienceDiscovery-*-mac-arm64.zip.blockmap",
+  ], "electron-updater consumes the ZIP, latest-mac.yml and the ZIP blockmap together");
+  assert.equal(updater.missing, "error");
+  assert.equal(updater.retention, 7);
+});
+
 async function filesBelow(root, relative = "") {
   const files = [];
   for (const entry of await readdir(join(root, relative), { withFileTypes: true })) {
