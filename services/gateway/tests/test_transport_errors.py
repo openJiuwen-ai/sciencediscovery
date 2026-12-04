@@ -152,6 +152,20 @@ class DescribeTransportFailureTests(unittest.TestCase):
         self.assertEqual(marker_of(str(described))["endpoint"], "https://api.example.org")
 
 
+    def test_exception_text_with_a_url_is_reduced_to_its_origin(self) -> None:
+        error = httpx.ConnectError(
+            "failed connecting to https://user:pw@api.example.org:8443/x?token=secret#frag"
+        )
+        described = describe_transport_failure(error, method="GET", url="https://api.example.org/x?token=secret")
+        text = str(described)
+        self.assertIn("https://api.example.org:8443", text)
+        self.assertNotIn("/x", text)
+        self.assertNotIn("token=secret", text)
+        self.assertNotIn("pw@", text)
+        self.assertNotIn("#frag", text)
+        self.assertNotIn("token=secret", described.envelope["message"])
+
+
 class BundledServerDiagnosticTests(unittest.IsolatedAsyncioTestCase):
     async def test_biomed_get_json_names_the_failure(self) -> None:
         async with httpx.AsyncClient(transport=httpx.MockTransport(blackhole)) as client:
@@ -270,6 +284,7 @@ class BoundaryEnvelopeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Error executing tool search:", text)
         self.assertIn("ConnectTimeout", text)
         self.assertNotIn("token=secret", text)
+        self.assertNotIn("token=secret", result.structuredContent["message"])
 
     async def test_bundled_output_schemas_accept_failure_envelopes(self) -> None:
         # The TypeScript SDK validates structuredContent even on isError=true.

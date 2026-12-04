@@ -31,6 +31,24 @@ function textAt(entry: Record<string, unknown>, keys: readonly string[]): string
   return undefined;
 }
 
+function absoluteHttpUrl(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return /^https?:\/\//i.test(trimmed) ? trimmed : undefined;
+}
+
+/** Only absolute HTTP(S) URLs are safe to hand to the model and UI as links.
+ * A DOI, PMID or PMCID is resolved through its canonical provider URL; any
+ * other identifier keeps an empty URL and a plain-text citation label. */
+function recordUrl(entry: Record<string, unknown>, identifierKey: (typeof RECORD_IDENTIFIER_KEYS)[number], identifier: string): string {
+  const stated = absoluteHttpUrl(entry.url);
+  if (stated) return stated;
+  if (identifierKey === "doi") return `https://doi.org/${identifier}`;
+  if (identifierKey === "pmid") return `https://pubmed.ncbi.nlm.nih.gov/${identifier}/`;
+  if (identifierKey === "pmcid") return `https://www.ncbi.nlm.nih.gov/pmc/articles/${identifier}/`;
+  return "";
+}
+
 function customRecords(id: string, structured: unknown): McpRecord[] {
   const list = structured !== null && typeof structured === "object" && !Array.isArray(structured)
     ? (structured as Record<string, unknown>).records
@@ -40,19 +58,27 @@ function customRecords(id: string, structured: unknown): McpRecord[] {
   for (const item of list) {
     if (item === null || typeof item !== "object" || Array.isArray(item)) continue;
     const entry = item as Record<string, unknown>;
-    const identifier = textAt(entry, RECORD_IDENTIFIER_KEYS);
-    if (!identifier) continue;
-    const url = typeof entry.url === "string" && entry.url.trim() ? entry.url.trim() : undefined;
+    let identifier: string | undefined;
+    let identifierKey: (typeof RECORD_IDENTIFIER_KEYS)[number] | undefined;
+    for (const key of RECORD_IDENTIFIER_KEYS) {
+      if (typeof entry[key] === "string" && entry[key].trim()) {
+        identifier = entry[key].trim();
+        identifierKey = key;
+        break;
+      }
+    }
+    if (!identifier || !identifierKey) continue;
+    const url = recordUrl(entry, identifierKey, identifier);
     const title = textAt(entry, RECORD_TITLE_KEYS) ?? identifier;
     const year = entry.year !== undefined ? String(entry.year) : undefined;
     const citation = {
       identifier,
       identifierType: "custom-record",
       label: `${title} (${identifier})`,
-      markdown: `[${title}](${url ?? identifier})`,
+      markdown: url ? `[${title}](${url})` : `${title} (${identifier})`,
       role: "database-record" as const,
       source: id,
-      url: url ?? identifier,
+      url,
     };
     records.push({
       citations: [citation],
@@ -65,7 +91,7 @@ function customRecords(id: string, structured: unknown): McpRecord[] {
       source: id,
       structuredData: entry as JsonValue,
       title,
-      url: url ?? identifier,
+      url,
       warnings: [],
       ...(typeof entry.abstract === "string" ? { abstract: entry.abstract } : {}),
       ...(Array.isArray(entry.authors) && entry.authors.every((author) => typeof author === "string")

@@ -367,6 +367,10 @@ export function statusForEnvelope(failure: McpFailureEnvelope): McpAttemptStatus
   const statusCode = failure.statusCode;
   if (statusCode === 429) return "rate-limited";
   if (statusCode !== undefined && statusCode >= 500) return "server-error";
+  // An endpoint-scoped HTTP 4xx is a provider answer, not a transport fault:
+  // closing the shared stdio session or applying a transport retry policy to
+  // a 404/406 would turn a semantic refusal into an outage (#1846 review F1).
+  if (failure.kind === "http" && statusCode !== undefined && statusCode >= 400) return "semantic-error";
   const kind = (failure.failureKind ?? failure.kind).toLowerCase();
   if (kind.includes("timeout") || kind.includes("timed-out")) return "timeout";
   if (kind.includes("rate") || kind.includes("429")) return "rate-limited";

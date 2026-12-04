@@ -69,16 +69,18 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
   }) }] };
   if (text === "explode") return { content: [{ type: "text", text: "synthetic failure" }], isError: true };
   if (text === "large-error") return { content: [{ type: "text", text: "x".repeat(5_000) }], isError: true };
-  if (text === "typed-precedence" || text === "typed-http-code") return {
+  if (text === "typed-precedence" || text === "typed-http-code" || text === "typed-http-404") return {
     isError: true,
     content: [{ type: "text", text: "RESPONSE_TOO_LARGE: not found after timeout; legacy SOURCE_HTTP_ERROR:" + JSON.stringify({
       statusCode: 429, endpoint: "https://legacy.example.org", failureScope: "endpoint", retryAfterMs: 7000,
     }) }],
     structuredContent: {
-      ok: false, version: 1, kind: text === "typed-http-code" ? "http" : "transport",
+      ok: false, version: 1, kind: text === "typed-http-code" || text === "typed-http-404" ? "http" : "transport",
       failureKind: text === "typed-http-code" ? "semantic-error" : "unreachable",
-      ...(text === "typed-http-code" ? { statusCode: 401 } : {}),
-      endpoint: "https://api.example.org", failureScope: "unknown", records: [], untrusted: true,
+      ...(text === "typed-http-code" ? { statusCode: 401, failureScope: "unknown" } : {}),
+      ...(text === "typed-http-404" ? { statusCode: 404, failureScope: "endpoint" } : {}),
+      ...(text === "typed-precedence" ? { failureScope: "unknown" } : {}),
+      endpoint: "https://api.example.org", records: [], untrusted: true,
     },
   };
   if (text === "structured-error") return {
@@ -432,6 +434,11 @@ test("typed failures control classification, retries and attribution before conf
     assert.equal(http.attempts[0]?.status, "semantic-error");
     assert.equal(http.attempts[0]?.errorCode, "UNAUTHORIZED");
     assert.deepEqual(http.attempts[0]?.upstream, { statusCode: 401, endpoint: "https://api.example.org", failureScope: "unknown" });
+    const http404 = await client.invoke(invokeRequest({ text: "typed-http-404" }));
+    assert.equal(http404.attempts.length, 1, "an endpoint-scoped HTTP 4xx must not follow the transport retry policy");
+    assert.equal(http404.attempts[0]?.status, "semantic-error");
+    assert.equal(http404.attempts[0]?.failure?.failureKind, "unreachable");
+    assert.deepEqual(http404.attempts[0]?.upstream, { statusCode: 404, endpoint: "https://api.example.org", failureScope: "endpoint" });
   } finally { await client.close(); }
 });
 

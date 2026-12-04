@@ -399,6 +399,12 @@ for (const cached of [false, true]) test(`custom records and typed errors reach 
     assert.equal(response.result.records.length, 2);
     assert.equal(response.result.records[0]!.identifier, "10.1021/acs.jpclett.3c00738.s001");
     assert.equal(response.result.records[0]!.title, "Promotion Effect of Water Layer");
+    assert.equal(response.result.records[0]!.url, "https://doi.org/10.1021/acs.jpclett.3c00738.s001");
+    assert.equal(response.result.records[0]!.primaryCitation.url, "https://doi.org/10.1021/acs.jpclett.3c00738.s001");
+    assert.match(response.result.records[0]!.primaryCitation.markdown, /\]\(https:\/\/doi\.org\/10\.1021/);
+    assert.equal(response.result.records[1]!.url, "");
+    assert.equal(response.result.records[1]!.primaryCitation.url, "");
+    assert.equal(response.result.records[1]!.primaryCitation.markdown, "Second work (10.1021/second)");
     // Persisted ledger and normalized CAS blob agree with the live path.
     const [recorded] = await f.store.listMcpInvocations(session.id);
     assert.ok(recorded);

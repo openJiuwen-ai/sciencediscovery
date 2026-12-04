@@ -27,6 +27,29 @@ import httpx
 TRANSPORT_FAILURE_MARKER = "SOURCE_TRANSPORT_ERROR:"
 HTTP_FAILURE_MARKER = "SOURCE_HTTP_ERROR:"
 
+_URL_PATTERN = re.compile(r"https?://\S+")
+
+
+def _origin_for_url(value: str) -> str:
+    """Return scheme://host[:non-default-port] for a URL found in prose."""
+    target = httpx.URL(value)
+    host = target.host or "<unknown host>"
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    default_port = {"http": 80, "https": 443}.get((target.scheme or "").lower())
+    authority = host if target.port is None or target.port == default_port else f"{host}:{target.port}"
+    return f"{target.scheme or 'https'}://{authority}"
+
+
+def _origin_only_text(value: str) -> str:
+    """Strip every URL in exception prose down to its origin.
+
+    Diagnostics still get the provider name when an exception carries one, but
+    credentials, paths, queries and fragments never reach the sentence or the
+    failure `message` that is copied onto the wire.
+    """
+    return _URL_PATTERN.sub(lambda match: _origin_for_url(match.group(0)), value)
+
 # The contract every consumer reads: `kind` is the typed discriminator, the
 # rest are the facts `node-client.ts` used to re-parse out of the sentence.
 # `records`/`untrusted` exist so a failure keeps the shape of a result without
@@ -168,7 +191,7 @@ def describe_transport_failure(
     port = target.port
     authority = host if port is None or port == default_port else f"{host}:{port}"
     exception = type(error).__name__
-    detail = str(error).strip()
+    detail = _origin_only_text(str(error).strip())
     timed_out = isinstance(error, (TimeoutError, httpx.TimeoutException))
     if timed_out:
         budget = "unset" if timeout is None else f"{timeout:g}s"
