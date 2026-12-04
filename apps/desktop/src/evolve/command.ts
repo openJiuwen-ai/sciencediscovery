@@ -47,9 +47,10 @@ export function isEvolveSkill(skill: { id: string }): boolean {
  *  — not the dash — is what ends the flags. A goal that merely mentions a
  *  flag keeps its own text.
  *
- *  `--allow-direct` may carry its boolean as `=true` or as the next token; both
- *  belong to the flag rather than to the goal. */
-const LEADING_FLAGS = /^[ \t]*(?:--(?:algorithm[ \t]+(?:puct|openevolve)|no-confirm)\b[ \t]*|--allow-direct\b(?:[ \t]*=[ \t]*(?:true|false))?(?:[ \t]+(?:true|false)\b)?[ \t]*)+/;
+ *  `--allow-direct` is written without a value; a bare `true`/`false` after it is
+ *  the goal's first word (`false positives must stay low`), not the flag's value.
+ *  Only an explicit `=true` / `=false` belongs to the flag. */
+const LEADING_FLAGS = /^[ \t]*(?:--(?:algorithm[ \t]+(?:puct|openevolve)|no-confirm)\b[ \t]*|--allow-direct\b(?:[ \t]*=[ \t]*(?:true|false))?[ \t]*)+/;
 
 export function isEvolveCommand(text: string): boolean {
   return new RegExp(`^${EVOLVE_COMMAND}(?:\\s|$)`).test(text.trim());
@@ -87,9 +88,10 @@ export function evolveCommandDisplayText(text: string): string {
 }
 
 /** The one flag the row drops: the person's acceptance of unconfined
- *  candidates is a switch, not a description of the design. It is matched with
- *  either spelling of its boolean (`=true`, or `true` as the next token). */
-const DISPLAY_ALLOW_DIRECT = /--allow-direct\b(?:[ \t]*=[ \t]*(?:true|false))?(?:[ \t]+(?:true|false)\b)?/gu;
+ *  candidates is a switch, not a description of the design. Only an explicit
+ *  `=true` / `=false` is the flag's value — a bare `true`/`false` after it is the
+ *  goal's first word. */
+const DISPLAY_ALLOW_DIRECT = /--allow-direct\b(?:[ \t]*=[ \t]*(?:true|false))?/gu;
 
 function displayFlags(flags: string): string {
   return flags
