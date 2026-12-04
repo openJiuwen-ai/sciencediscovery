@@ -22,7 +22,7 @@ import { configurationRequestActions, decideLegacyConnectorConfiguration, type D
 import { legacyConfigurationPresentation } from "../app/legacy-configuration.js";
 import type { WorkspaceMedia } from "../app/workspace-media.js";
 import { LegacyConnectorConfigurationCard } from "./LegacyConnectorConfigurationCard.js";
-import { cancelRun, readWorkspaceFile } from "../api/sessions.js";
+import { cancelRun, readWorkspaceFile, type DocumentBytes } from "../api/sessions.js";
 import { ApiRequestError } from "../api/client.js";
 
 import { evolveCommandDisplayText } from "../evolve/command.js";
@@ -551,20 +551,44 @@ export function Conversation({
     () => turnFilesByRun(executionRuns ?? NO_EXECUTIONS, outputs ?? NO_OUTPUTS, lineage, workspaceFiles),
     [executionRuns, lineage, outputs, workspaceFiles],
   );
+  /** A signature of the listing's paths, not of its contents: a settle refresh
+   *  re-parses the listing, so every size and timestamp changes, while the
+   *  prose only needs to know which paths exist. Tying the reader's identity to
+   *  this signature is what stops every image in the transcript from being read
+   *  again after each run. */
+  const workspacePathKey = useMemo(
+    () => workspaceFiles.map((file) => file.path).sort().join("\n"),
+    [workspaceFiles],
+  );
+  /** Reads already made in this Session, so a remount or a panel refresh does
+   *  not fetch the same bytes twice; cleared when the Session changes. */
+  const workspaceReads = useRef<{ sessionId?: string; reads: Map<string, Promise<DocumentBytes>> }>({ reads: new Map() });
   /** What an answer's prose can read and open: the Session's workspace files,
-   *  read with its authenticated client and opened in the panel. The path set
-   *  is what tells a link to a file from a link to a page, and the object keeps
-   *  its identity so Markdown bodies are not re-rendered on every keystroke. */
+   *  read with its authenticated client and opened in the panel. The object
+   *  keeps its identity until the set of paths changes, so Markdown bodies are
+   *  not re-rendered on every keystroke or settle. */
   const workspaceMedia = useMemo<WorkspaceMedia | undefined>(() => {
     const sessionId = detail?.id;
     if (sessionId === undefined || onOpenWorkspaceFile === undefined) return undefined;
-    const paths = new Set(workspaceFiles.map((file) => file.path));
+    const paths = new Set(workspacePathKey === "" ? [] : workspacePathKey.split("\n"));
+    const cache = workspaceReads.current;
+    if (cache.sessionId !== sessionId) {
+      cache.sessionId = sessionId;
+      cache.reads.clear();
+    }
     return {
       has: (path) => paths.has(path),
       open: (path) => onOpenWorkspaceFile(path),
-      read: (path) => readWorkspaceFile(client, sessionId, path),
+      read: (path) => {
+        const hit = cache.reads.get(path);
+        if (hit !== undefined) return hit;
+        const read = readWorkspaceFile(client, sessionId, path);
+        cache.reads.set(path, read);
+        void read.catch(() => cache.reads.delete(path));
+        return read;
+      },
     };
-  }, [client, detail?.id, onOpenWorkspaceFile, workspaceFiles]);
+  }, [client, detail?.id, onOpenWorkspaceFile, workspacePathKey]);
   const referenceClick = useMemo(
     () => onReferenceClick === undefined
       ? undefined

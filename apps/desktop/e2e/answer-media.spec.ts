@@ -43,7 +43,7 @@ const CODE = Array.from({ length: 40 }, (_, index) => `value_${index} = ${index}
 const ANSWER = [
   "架构图如下：",
   "",
-  "![五大架构竞争力支柱](figures/pillars.svg)",
+  "![五大架构竞争力支柱](figures/架构图.svg)",
   "",
   "脚本见 [gen_pillars.py](gen_pillars.py)。",
   "",
@@ -55,7 +55,7 @@ const ANSWER = [
 ].join("\n");
 
 const FILES = [
-  { modifiedAt: CREATED_AT, path: "figures/pillars.svg", size: SVG.length },
+  { modifiedAt: CREATED_AT, path: "figures/架构图.svg", size: SVG.length },
   { modifiedAt: CREATED_AT, path: "gen_pillars.py", size: 2_048 },
 ];
 

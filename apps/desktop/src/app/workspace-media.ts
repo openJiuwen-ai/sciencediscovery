@@ -46,9 +46,9 @@ export function resolveWorkspaceImageSource(source: string): WorkspaceImageSourc
   const value = source.trim();
   if (/^https?:\/\//i.test(value)) return { kind: "direct", src: value };
   if (/^[a-z][a-z\d+.-]*:/i.test(value)) return { kind: "unsupported" };
-  const candidate = value.split(/[?#]/, 1)[0] ?? "";
-  if (candidate.startsWith("/") || candidate.startsWith("~")) return { kind: "unsupported" };
-  const path = normalizeWorkspacePath(candidate);
+  const raw = value.split(/[?#]/, 1)[0]?.trim() ?? "";
+  if (raw.startsWith("/") || raw.startsWith("~")) return { kind: "unsupported" };
+  const path = workspacePathOf(raw);
   if (path === undefined) return { kind: "unsupported" };
   return documentKind(path) === "image" ? { kind: "workspace", path } : { kind: "unsupported" };
 }
@@ -68,11 +68,31 @@ export function resolveWorkspaceFileLink(
   const value = href.trim();
   if (value === "" || value.startsWith("#")) return undefined;
   if (/^[a-z][a-z\d+.-]*:/i.test(value)) return undefined;
-  const candidate = value.split(/[?#]/, 1)[0] ?? "";
-  if (candidate.startsWith("/")) return undefined;
-  const path = normalizeWorkspacePath(candidate);
+  const raw = value.split(/[?#]/, 1)[0]?.trim() ?? "";
+  if (raw.startsWith("/")) return undefined;
+  const path = workspacePathOf(raw);
   if (path === undefined || !exists(path)) return undefined;
   return path;
+}
+
+/**
+ * The workspace path a destination names, decoded once.
+ *
+ * react-markdown normalizes a destination before a custom renderer sees it, so
+ * a name with a space or a non-ASCII character arrives percent-encoded
+ * (`figures/plot%20one.png`). The listing holds the real name, so the
+ * encoding is undone here; a stray `%` that is not an escape stays part of the
+ * name. The `..` rejection happens after decoding, so `%2e%2e` cannot climb
+ * out either.
+ */
+function workspacePathOf(value: string): string | undefined {
+  let decoded = value;
+  try {
+    decoded = decodeURIComponent(value);
+  } catch {
+    // A stray `%` is part of the name, not an encoding.
+  }
+  return normalizeWorkspacePath(decoded);
 }
 
 /** How many lines a fenced block needs before it starts folded. */
