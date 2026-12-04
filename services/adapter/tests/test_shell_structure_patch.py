@@ -145,16 +145,18 @@ def test_every_genuinely_complex_structure_is_left_alone(patch_module):
         assert shell_ast.parse_shell_for_permission("cmd").kind == "too_complex", label
 
 
-def test_only_a_semicolon_may_carry_a_downgrade(patch_module):
-    assert patch_module._only_ordinary_structure(Flags(has_compound_operators=True, operators=(";",)))
-    # `;` and `|` are both ordinary; the four below are not.
+def test_only_an_expansion_can_carry_a_downgrade(patch_module):
+    assert patch_module._only_ordinary_structure(
+        Flags(has_pipeline=True, has_parameter_expansion=True, operators=("|",))
+    )
+    # A bare pipe and a `;`-only compound are already `simple` in the engine, so
+    # neither qualifies — relaxing them would log a downgrade that never happened.
+    assert not patch_module._only_ordinary_structure(Flags(has_pipeline=True, operators=("|",)))
+    assert not patch_module._only_ordinary_structure(Flags(has_compound_operators=True, operators=(";",)))
     for operators in (("&&",), ("||",), ("&",), ("|&",)):
         assert not patch_module._only_ordinary_structure(
-            Flags(has_pipeline=True, has_compound_operators=True, operators=operators)
+            Flags(has_parameter_expansion=True, operators=("|",) + operators)
         ), operators
-    assert not patch_module._only_ordinary_structure(
-        Flags(has_pipeline=True, has_parameter_expansion=True, operators=("|", "&&"))
-    )
 
 
 def test_a_pipeline_alone_is_not_relaxed(patch_module):
