@@ -72,7 +72,7 @@ on:
         type: string
         default: linux-windows
       backend:
-        description: "Independent E2E backend; legacy selects the native loop"
+        description: "E2E backend: jiuwenswarm, legacy (native), or hyperbot (requires prepared deployment)"
         type: string
         default: ""
       max-parallel:

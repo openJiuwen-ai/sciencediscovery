@@ -330,6 +330,7 @@ export function createWorkspaceExecutionBindings(
           ...(toolCallId ? { toolCallId } : {}),
           summary: `Run a shell script ${target.remoteHostAlias ? `on ${target.remoteHostAlias} ` : ""}${options.permissionScopeLabel}`,
           description: {
+            command: code,
             kind: "shell",
             ...(target.remoteHostAlias ? { remoteHostAlias: target.remoteHostAlias } : {}),
             ...permissionScope(),

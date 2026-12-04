@@ -27,7 +27,7 @@ import { persistNativeConfigurationWait } from "../configuration/runtime-bridge.
 import { nativeToolFingerprint, verifyNativeConfigurationToolAssembly } from "../configuration/native-activation.js";
 import { nativeApprovedRunConnectorIds, nativeConfigurationChoiceRecord, nativeRunOverlay, recordNativeChoiceCheckpoint, recordNativeRunChoiceContext } from "../configuration/native-choices.js";
 import { configurationFramework } from "../configuration/framework.js";
-import { activateJiuwenConnector } from "../configuration/jiuwen-activation.js";
+import { activateLiveConnector } from "../configuration/live-connector-activation.js";
 import { CONFIGURATION_CONNECTOR_DISCOVERY_INSTRUCTIONS } from "../configuration/connector-directory.js";
 import { randomUUID } from "node:crypto";
 import { Type } from "typebox";
@@ -203,6 +203,7 @@ import { RemoteComputeClient } from "@sciencediscovery/executor";
 import { effectiveModelTurns } from "@sciencediscovery/runtime-core";
 import { classifySubagentFailure } from "@sciencediscovery/specialist";
 import { jiuwenSwarmConfigFromEnv } from "../agent-run/jiuwenswarm-agent.js";
+import { hyperbotConfigFromEnv, hyperbotWebSearchAvailable } from "../agent-run/hyperbot-agent.js";
 import { createConfigurationAgentTools } from "../configuration/agent-tools.js";
 import { runMainRequestExecution, runSubagentTask } from "../agent-run/orchestrators.js";
 import { createAgentPermissionRuntime } from "@sciencediscovery/governance";
@@ -1532,7 +1533,7 @@ async function executeAgentRun(
     : undefined;
   const activatedConfigurationTools = new Map<string, Parameters<typeof nativeToolFingerprint>[0][number]>();
   const mainMcpTools = createMcpWorkspaceTools({
-      configurationActivation: approvalsByJiuwenSwarm && pluginEnabled(settingsSnapshot.plugins, "mcp"),
+      configurationActivation: configurationFramework(store).options.liveToolWait === true && pluginEnabled(settingsSnapshot.plugins, "mcp"),
       artifactManager,
       broker: mcpBroker,
       catalog: mcpCatalog,
@@ -2619,7 +2620,7 @@ async function executeAgentRun(
         if (current && ["running", "blocked"].includes(current.status))
           await emit({ type: "run.status", status: current.status, run: current, reason: "Waiting for configuration decision" });
       },
-      activateConnector: async (record, receipt) => activateJiuwenConnector({ store, sessionId, runId, record, receipt,
+      activateConnector: async (record, receipt) => activateLiveConnector({ store, sessionId, runId, record, receipt,
         plugins: settingsSnapshot.plugins, initialTools: agentOptions.mcpTools ?? [], activatedTools: activatedConfigurationTools,
         activateSource: connectorId => mainMcpTools.activateConfigurationSource(connectorId) }),
     }),
@@ -2631,14 +2632,19 @@ async function executeAgentRun(
   if (configurationResume) verifyNativeConfigurationToolAssembly({ store, sessionId, runId,
     requestId: configurationResume.requestId, enabledConnectorIds: settingsSnapshot.enabledConnectorIds,
     tools: agentOptions.mcpTools ?? [], webSearchAvailable: typeof agentOptions.webSearch === "function" });
-  const choiceWebSettings = store.getWebSettings();
-  const choiceWebReady = Object.values(choiceWebSettings.freeSearchEngines).some(Boolean)
-    || choiceWebSettings.paidSearchProviders.some(provider => choiceWebSettings.providers.some(item => item.provider === provider && item.hasApiKey));
+  const hyperbotConfig = hyperbotConfigFromEnv();
+  const choiceWebReady = hyperbotConfig
+    ? await hyperbotWebSearchAvailable(hyperbotConfig)
+    : typeof agentOptions.webSearch === "function" && (() => {
+      const settings = store.getWebSettings();
+      return Object.values(settings.freeSearchEngines).some(Boolean)
+        || settings.paidSearchProviders.some(provider => settings.providers.some(item => item.provider === provider && item.hasApiKey));
+    })();
   recordNativeRunChoiceContext({ store, sessionId, runId, enabledConnectorIds: [...new Set([
     ...(agentOptions.mcpTools ?? []).map(tool => tool.sourceId).filter((id): id is string => typeof id === "string"),
-    ...(typeof agentOptions.webSearch === "function" && choiceWebReady ? ["web"] : []),
+    ...(choiceWebReady ? ["web"] : []),
   ])],
-    webSearchAvailable: typeof agentOptions.webSearch === "function" && choiceWebReady,
+    webSearchAvailable: choiceWebReady,
     toolCatalogFingerprint: nativeToolFingerprint(agentOptions.mcpTools ?? []), plugins: settingsSnapshot.plugins });
   const mainProfile = createMainAgentProfile({
     connectorIds: settingsSnapshot.enabledConnectorIds,

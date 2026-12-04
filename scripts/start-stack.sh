@@ -24,7 +24,7 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: ./scripts/start-stack.sh --mode local [--no-jiuwenswarm] [--no-build] [--no-node-build]
+Usage: ./scripts/start-stack.sh --mode local [--jiuwenswarm | --no-jiuwenswarm | --hyperbot] [--no-build] [--no-node-build]
        ./scripts/start-stack.sh --mode docker [--no-jiuwenswarm] [--no-build]
 
   --mode local    read .env, optionally install/build, and use data/envs
@@ -48,6 +48,7 @@ Usage: ./scripts/start-stack.sh --mode local [--no-jiuwenswarm] [--no-build] [--
   --no-jiuwenswarm
                   run agent turns on the native loop instead in either mode.
                   Also settable as SCIENCE_AGENT_EXECUTOR=native.
+  --hyperbot      run agent turns on an external Hyperbot headless service in local mode.
 
 Environment:
   SCIENCE_DISCOVERY_HEALTH_TIMEOUT_SECONDS
@@ -104,6 +105,10 @@ while [[ "$#" -gt 0 ]]; do
       backend_option=native
       shift
       ;;
+    --hyperbot)
+      backend_option=hyperbot
+      shift
+      ;;
     -h|--help)
       usage
       exit 0
@@ -119,6 +124,10 @@ done
 if [[ "$mode" != "local" && "$mode" != "docker" ]]; then
   echo "--mode must be local or docker." >&2
   usage >&2
+  exit 2
+fi
+if [[ "$mode" == "docker" && "$backend_option" == "hyperbot" ]]; then
+  echo "--hyperbot requires --mode local." >&2
   exit 2
 fi
 
@@ -139,7 +148,12 @@ configure_backend() {
       use_jiuwenswarm=0
       unset SCIENCE_AGENT_ADAPTER SCIENCE_AGENT_EXECUTOR
       ;;
-    *) echo "SCIENCE_AGENT_EXECUTOR must be jiuwenswarm or native, got $selected." >&2; exit 2 ;;
+    hyperbot)
+      use_jiuwenswarm=0
+      unset SCIENCE_AGENT_ADAPTER
+      export SCIENCE_AGENT_EXECUTOR=hyperbot
+      ;;
+    *) echo "SCIENCE_AGENT_EXECUTOR must be jiuwenswarm, native, or hyperbot, got $selected." >&2; exit 2 ;;
   esac
 }
 
@@ -357,7 +371,7 @@ uv_sync_project() { # <project-dir> <env-dir> <locked: 0|1>
 }
 
 prepare_local() {
-  if [[ -f .env ]]; then
+  if [[ -f .env && "${SCIENCE_DISCOVERY_IGNORE_DOTENV:-}" != 1 ]]; then
     set -a
     # shellcheck disable=SC1091
     source .env

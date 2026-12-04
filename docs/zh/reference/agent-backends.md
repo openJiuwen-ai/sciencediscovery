@@ -10,6 +10,32 @@ ScienceDiscovery 的本地源码、Docker 和发行包启动器**默认使用 Ji
 
 adapter 把运行请求转给 JiuwenSwarm，其余 HTTP 路由代理到 API。Project、Session、权限、工作区工具、Runner 执行、Artifact、溯源和运行事件仍由 API 管理。JiuwenSwarm 保存自己的模型对话与上下文；在 API 可见历史里编辑或回退消息，不会重写它的对话。模型调用经 adapter 和 API 模型网关转发。JiuwenSwarm 模式下可用带访问令牌的 `GET /agent/info` 检查对外入口。
 
+## Hyperbot 文本试点
+
+源码栈可用 `./scripts/start-stack.sh --mode local --hyperbot` 连接单独运行的 Hyperbot headless 服务。直接启动 API 时设置 `SCIENCE_AGENT_EXECUTOR=hyperbot`。该模式由 ScienceDiscovery API 直接提供公开入口。用带访问令牌的 `GET /api/health` 可检查选定的 `agentExecutor`。API 提交文本、运行指令和模型调用预算，并将模型用量和最终回复映射到现有运行事件。事件流轮换或断开后从最后的游标继续读取。固定模型路由可随执行提交最近八轮文本历史。
+
+使用包含 Hyperbot PR #78 的发行包。为 ScienceDiscovery 单独创建应用、服务主体和 Bot，给应用令牌开放 `bots` 权限。Hyperbot 自带的 trusted-host 示例可用于创建这些对象。使用同一份 Hyperbot 数据库启动下面的专用 profile。
+
+1. 在 Hyperbot 服务环境设置 `HYPERBOT_HOME` 为发行包路径，`HYPERBOT_PROFILE` 为本仓库 `config/hyperbot/profile.json` 的绝对路径。将包含 `appId`、`userId` 和 `botId` 的绑定文件设为 `SCIENCE_HYPERBOT_BINDING_FILE`。按 Hyperbot 安装指南设置 API 令牌和 Worker 模型。
+2. 在 Hyperbot 服务环境设置 `SCIENCE_HYPERBOT_MODEL_URL` 和 `SCIENCE_HYPERBOT_MODEL_KEY`，使用 OpenAI Chat Completions 端点。设置 `SCIENCE_HYPERBOT_MODEL_ROUTE_VERSION=1`。两边都设置 `SCIENCE_AGENT_HYPERBOT_MODEL_ROUTE=science-text` 和相同的 `SCIENCE_AGENT_HYPERBOT_MODEL`。
+3. 启动 Hyperbot 的 `headless serve`。在 ScienceDiscovery 服务环境设置 `SCIENCE_AGENT_HYPERBOT_URL` 和 `SCIENCE_AGENT_HYPERBOT_TOKEN`，后者使用应用令牌。设定 `SCIENCE_AGENT_EXECUTOR=hyperbot` 后启动源码栈，并在 ScienceDiscovery 选中该模型。
+
+Hyperbot 模式下，ScienceDiscovery 仍是 Session、分支、消息历史、审批、Runner、科研工作流和产物的权威所有者；adapter 将某个产品 run、上下文 revision 与授权历史映射为 Hyperbot execution。Hyperbot 保存执行 run 和上下文快照，不接管产品会话。adapter 不再静默截成最近八轮；host execution 接受最多 256 轮、单请求最多 2 MiB，超过边界会明确拒绝。
+
+使用支持执行级模型路由的 Hyperbot 构建时，可将 Hyperbot 的 `SCIENCE_HYPERBOT_MODEL_GATEWAY_URL` 设为 ScienceDiscovery API 的 `/internal/hyperbot-model` 地址，并在两个服务设置相同的独立 `SCIENCE_AGENT_HYPERBOT_GATEWAY_TOKEN`。主模型请求、Agent Core 上下文压缩及记忆提取都必须经过该 run 的 ScienceDiscovery 模型网关，从而使用当次选择的模型和凭据。文本支持 OpenAI Chat Completions、OpenAI Responses 和 Anthropic Messages。主子任务的模型输入、输出与用量写入会话轨迹。
+
+当前 headless profile 开启 Hyperbot 的 `local-tools`、Bot Memory 和 context history，仅关闭 `bot-handoff`、`run-steering`（它们的交接及控制语义尚未映射为 ScienceDiscovery 产品能力）。Hyperbot 原生 Bot Memory 提供偏好召回/保存；ScienceMemory Graph 继续由 ScienceDiscovery 保存科研实体、证据和出处，两者用途不同。这个部署按一个 ScienceDiscovery 身份绑定专用 Hyperbot Bot 运行，不支持多个产品用户共用该 Bot。
+
+正式 profile 加载 Hyperbot `@hyperbot/web-search` 插件。按实际使用的 provider 配置 `HYPERBOT_WEB_SEARCH_API_KEY`（或 `DEEPSEEK_API_KEY`）和可选的 `HYPERBOT_WEB_SEARCH_URL`，并给 Bot 启用 `web_search`。工具调用由 Hyperbot 原生插件/provider 执行；ScienceDiscovery 的工具目录仍按 run 经现有工具注册表执行，产品审批和权限不变。发行部署必须把 `@hyperbot/web-search` 包包含在 Hyperbot server 部署中。
+
+使用支持 host 提交工具目录的 Hyperbot 构建时，在两个服务设置相同的 `SCIENCE_AGENT_HYPERBOT_TOOL_CATALOG=science-tools` 和 `SCIENCE_AGENT_HYPERBOT_TOOL_CATALOG_VERSION=1`。ScienceDiscovery 按 run 提交工具目录，并通过现有工具注册表执行调用和处理产品审批。图像输入仍待接入。JiuwenSwarm 继续作为默认后端；此处记录的是已实现的试点能力，不代表 18 项全量迁移验收完成。
+
+Hyperbot 连接在工具审批期间中断时，ScienceDiscovery 可重连并补送已产生的结果。如果 ScienceDiscovery API 进程退出，重启后的恢复流程将该产品运行标为中断，并在 Hyperbot 恢复连接后取消遗留的执行。可以基于产品保存的上下文发起后续运行。
+
+启用工具目录时，会话可在任务中通过配置卡请求启用已安装的 MCP 连接器。原任务等待用户决定。批准配置后，调用连接器仍需通过独立的执行权限检查。关闭配置卡后，原任务使用已有连接器继续。停止任务会取消待处理的决定。构建 API 后，运行 `node test/api/jiuwen-configuration-on-demand.mjs --isolated-hyperbot` 可在本地通过 Agent Core Worker 验证这些路径。
+
+将 `SCIENCE_E2E_HYPERBOT_HOME` 指向解包目录。使用已有 Worker 环境时，设置 `SCIENCE_E2E_HYPERBOT_PYTHON`。用 `node --import tsx test/api/model-protocol-journey.mjs --hyperbot` 运行模型协议 journey。构建 API 和 Runner 后，用 `node test/api/direct-execution-journey.mjs --hyperbot` 运行工具回调和 Runner 审批 journey，追加 `--hyperbot-recovery` 覆盖断线、取消和两侧进程重启。远程 Runner 场景需要 Linux。在 macOS 上可用 `--local-only` 验证本地路径。追加 `--ready` 验证沙箱就绪的场景，Linux 使用 bubblewrap，macOS 使用 Seatbelt。
+
 ## JiuwenSwarm 行为与开关
 
 以下设置只在 `SCIENCE_AGENT_EXECUTOR=jiuwenswarm` 时生效，修改后需重启。

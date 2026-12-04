@@ -12,12 +12,13 @@ interface NativeRunContext {
   plugins?: RuntimeSettingsOverrides["plugins"];
   executionDependencies?: Record<string, string>;
 }
-export interface NativeRunOverlay {
+export type RunOverlayBinding = "checkpoint" | "live_tool_wait";
+export type NativeRunOverlay = {
   sessionId: string; runId: string; requestId: string; revision: number; optionId: string;
   previewDigest: string; stopGeneration: number; connectorId: string;
-  checkpoint: NonNullable<NativeRunContext["checkpoint"]>;
   resourceVersions: Record<string, string>; createdAt: string;
-}
+} & ({ checkpoint: NonNullable<NativeRunContext["checkpoint"]>; liveWait?: never }
+  | { checkpoint?: never; liveWait: true });
 function ensureTables(store: SessionStore): void {
   store.getConfigurationDatabase().exec(`CREATE TABLE IF NOT EXISTS configuration_native_runs_v3 (
     run_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, record_json TEXT NOT NULL
@@ -46,7 +47,8 @@ export function recordNativeRunChoiceContext(input: { store: SessionStore; sessi
   const previous = context(input.store, input.sessionId, input.runId);
   const record: NativeRunContext = { sessionId: input.sessionId, runId: input.runId,
     stopGeneration: input.store.notifications.generation(input.sessionId), enabledConnectorIds: [...input.enabledConnectorIds],
-    webSearchAvailable: input.webSearchAvailable, ...(input.webSearchAvailable ? { webSettingsRevision: digest(input.store.getWebSettings()) } : {}),
+    webSearchAvailable: input.webSearchAvailable,
+    ...(input.webSearchAvailable ? { webSettingsRevision: previous?.webSettingsRevision ?? digest(input.store.getWebSettings()) } : {}),
     toolCatalogFingerprint: input.toolCatalogFingerprint,
     plugins: structuredClone(input.plugins),
     ...(input.store.configurationRuntimeVersions ? { executionDependencies: input.store.configurationRuntimeVersions(input.enabledConnectorIds, input.plugins, input.sessionId) } : {}),
@@ -102,12 +104,12 @@ export function validateNativeChoice(store: SessionStore, record: ConfigurationR
   if (!record.view.runId || !option || !["run_overlay", "alternative"].includes(option.kind)) return;
   const saved = context(store, record.view.sessionId, record.view.runId);
   if (!saved || saved.stopGeneration !== record.stopGeneration || saved.stopGeneration !== store.notifications.generation(record.view.sessionId)
-    || !store.notifications.canWake(record.view.sessionId)) throw new ConfigurationError("CONFIGURATION_CHOICE_UNAVAILABLE", "The original Native task is no longer available for this choice", 409);
+    || !store.notifications.canWake(record.view.sessionId)) throw new ConfigurationError("CONFIGURATION_CHOICE_UNAVAILABLE", "The original task is no longer available for this choice", 409);
   if (option.kind === "alternative" && (option.alternativeId !== "web-search" || !saved.webSearchAvailable || !saved.enabledConnectorIds.includes("web")
     || saved.webSettingsRevision !== digest(store.getWebSettings())))
     throw new ConfigurationError("CONFIGURATION_ALTERNATIVE_UNAVAILABLE", "This task has no verified existing Web search tool", 409);
   if (option.kind === "run_overlay" && (record.view.capabilityId !== "connector.enable" || record.target === "web"))
-    throw new ConfigurationError("CONFIGURATION_OVERLAY_UNAVAILABLE", "Task-only use is only supported for ready Native MCP connectors", 409);
+    throw new ConfigurationError("CONFIGURATION_OVERLAY_UNAVAILABLE", "Task-only use requires a ready MCP connector", 409);
 }
 
 /** Read-only recovery validates the persisted decision; it never authorizes another apply. */
@@ -116,7 +118,8 @@ export function validatePersistedNativeChoice(store: SessionStore, record: Confi
 }
 
 /** Runs inside the same transaction as the decision receipt. No formal configuration setter is called. */
-export function applyNativeRunOverlay(store: SessionStore, record: ConfigurationRecord, adapterContext: ConfigurationAdapterContext): ConfigurationApplyResult {
+export function applyNativeRunOverlay(store: SessionStore, record: ConfigurationRecord, adapterContext: ConfigurationAdapterContext,
+  binding: RunOverlayBinding = "checkpoint"): ConfigurationApplyResult {
   const db = store.getConfigurationDatabase();
   if (!db.isTransaction) throw new Error("Native overlay writes require the shared configuration transaction");
   const selectedOption = adapterContext.selectedOption;
@@ -124,12 +127,24 @@ export function applyNativeRunOverlay(store: SessionStore, record: Configuration
   if (!selectedOption || selectedOption.kind !== "run_overlay" || !selectedOption.available || !previewDigest)
     throw new ConfigurationError("CONFIGURATION_CHOICE_APPROVAL_REQUIRED", "The Native overlay requires an explicitly approved task-only option and preview", 409);
   validateNativeChoice(store, record, selectedOption);
-  const saved = context(store, record.view.sessionId, record.view.runId!);
-  if (!saved?.checkpoint || saved.checkpoint.requestId !== record.view.id) throw new ConfigurationError("CONFIGURATION_WAIT_NOT_READY", "The original task has not committed this configuration checkpoint", 409);
-  const overlay: NativeRunOverlay = { sessionId: record.view.sessionId, runId: record.view.runId!, requestId: record.view.id,
+  const { sessionId, runId, id: requestId } = record.view;
+  if (!runId) throw new ConfigurationError("CONFIGURATION_WAIT_NOT_READY", "No original task is bound to this choice", 409);
+  const owner = { sessionId, runId, requestId, stopGeneration: record.stopGeneration };
+  const approval = { ...owner,
     revision: record.view.revision, optionId: selectedOption.id, previewDigest,
-    stopGeneration: record.stopGeneration, connectorId: String(record.input.connectorId), checkpoint: saved.checkpoint,
+    connectorId: String(record.input.connectorId),
     resourceVersions: adapterContext.snapshot.resourceVersions, createdAt: new Date().toISOString() };
+  let overlay: NativeRunOverlay;
+  if (binding === "live_tool_wait") {
+    if (!store.executionBlocks.configurationWait(owner))
+      throw new ConfigurationError("CONFIGURATION_WAIT_NOT_READY", "The original tool is no longer waiting", 409);
+    overlay = { ...approval, liveWait: true };
+  } else {
+    const checkpoint = context(store, sessionId, runId)?.checkpoint;
+    if (checkpoint?.requestId !== requestId)
+      throw new ConfigurationError("CONFIGURATION_WAIT_NOT_READY", "The original task has not committed this configuration checkpoint", 409);
+    overlay = { ...approval, checkpoint };
+  }
   const existing = db.prepare("SELECT record_json FROM configuration_native_overlays_v3 WHERE request_id=? AND revision=?")
     .get(overlay.requestId, overlay.revision) as { record_json: string } | undefined;
   let resourceRevision = digest(overlay);

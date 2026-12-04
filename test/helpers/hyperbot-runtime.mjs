@@ -1,0 +1,138 @@
+// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+// Licensed under the Apache License, Version 2.0 (the "License");
+
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { mkdir, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { createServer } from "node:net";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+
+export async function prepareHyperbotRuntime(root, { tools = false, webSearch = false } = {}) {
+  const installed = process.env.SCIENCE_E2E_HYPERBOT_HOME?.trim();
+  if (!installed) throw new Error("Set SCIENCE_E2E_HYPERBOT_HOME to the unpacked Hyperbot deployment");
+  const home = resolve(installed);
+  const anchor = createRequire(resolve(home, "server/package.json"));
+  const { Store } = await import(pathToFileURL(anchor.resolve("@hyperbot/persistence")).href);
+  await mkdir(root, { recursive: true });
+  const database = resolve(root, "hyperbot.sqlite");
+  const bindingFile = resolve(root, "binding.json");
+  const profilePath = resolve(root, "profile.json");
+  if (webSearch) {
+    await writeFile(profilePath, JSON.stringify({ base: "minimal", extensions: [resolve("config/hyperbot/extension.mjs")],
+      disableFeatures: ["bot-handoff", "run-steering"] }));
+  }
+  const store = new Store(database);
+  let token, botId;
+  try {
+    const app = store.access.createApplication("ScienceDiscovery journey", ["bots", "host-executions"]);
+    const user = store.access.createServicePrincipal("ScienceDiscovery journey", store.access.admin().userId);
+    const bot = store.createBot("ScienceDiscovery executor", "Answer using the supplied conversation and request.", user.id,
+      null, process.env.SCIENCE_E2E_HYPERBOT_WEB_SEARCH === "1" ? ["web_search"] : []);
+    botId = bot.id;
+    if (webSearch) store.addMemory(bot.id,
+      "For an owned research result, follow the saved Hyperbot native memory preference OWNED_HYPERBOT_MEMORY.");
+    token = store.access.issueCredential(app.id, user.id).token;
+    await writeFile(bindingFile, JSON.stringify({ appId: app.id, userId: user.id, botId: bot.id }), { mode: 0o600 });
+  } finally {
+    store.close();
+  }
+  const probe = createServer().listen(0, "127.0.0.1");
+  await once(probe, "listening");
+  const { port } = probe.address();
+  await new Promise((done, reject) => probe.close((error) => error ? reject(error) : done()));
+  const bridgeToken = randomUUID();
+  const modelRoute = "sciencediscovery-gateway";
+  const toolCatalog = tools ? { SCIENCE_AGENT_HYPERBOT_TOOL_CATALOG: "science-tools", SCIENCE_AGENT_HYPERBOT_TOOL_CATALOG_VERSION: "1" } : {};
+  const url = `http://127.0.0.1:${port}`;
+  return {
+    env: {
+      SCIENCE_AGENT_EXECUTOR: "hyperbot",
+      SCIENCE_AGENT_HYPERBOT_URL: url,
+      SCIENCE_AGENT_HYPERBOT_TOKEN: token,
+      SCIENCE_AGENT_HYPERBOT_GATEWAY_TOKEN: bridgeToken,
+      SCIENCE_AGENT_HYPERBOT_MODEL_ROUTE: modelRoute,
+      SCIENCE_AGENT_HYPERBOT_BOT_ID: botId,
+      ...toolCatalog,
+    },
+    async start(scienceUrl, fixture) {
+      const ownerToken = randomUUID();
+      const child = spawn(process.execPath, [resolve(home, "server/dist/headless.js"), "serve"], {
+        cwd: root,
+        env: {
+          PATH: process.env.PATH,
+          HYPERBOT_API_TOKEN: ownerToken,
+          HYPERBOT_DB: database,
+          HYPERBOT_HOME: home,
+          ...(webSearch && { HYPERBOT_PROFILE: profilePath, HYPERBOT_WEB_SEARCH_API_KEY: fixture.token,
+            HYPERBOT_WEB_SEARCH_URL: fixture.webSearchUrl }),
+          HYPERBOT_PORT: String(port),
+          HYPERBOT_WORKER_PORT: "0",
+          ...(!webSearch && { HYPERBOT_PROFILE: resolve("config/hyperbot/profile.json") }),
+          HYPERBOT_MODEL: fixture.model,
+          HYPERBOT_MODEL_URL: fixture.url,
+          HYPERBOT_MODEL_KEY: fixture.token,
+          HYPERBOT_PYTHON: process.env.SCIENCE_E2E_HYPERBOT_PYTHON ?? process.env.HYPERBOT_PYTHON,
+          SCIENCE_HYPERBOT_BINDING_FILE: bindingFile,
+          SCIENCE_HYPERBOT_MODEL_GATEWAY_URL: `${scienceUrl}/internal/hyperbot-model`,
+          SCIENCE_HYPERBOT_MODEL_ROUTE_VERSION: "1",
+          SCIENCE_AGENT_HYPERBOT_GATEWAY_TOKEN: bridgeToken,
+          SCIENCE_AGENT_HYPERBOT_MODEL_ROUTE: modelRoute,
+          ...toolCatalog,
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let output = "";
+      child.stderr.on("data", (chunk) => { output = (output + chunk).slice(-6000); });
+      const exited = once(child, "exit");
+      const close = async () => {
+        if (child.exitCode !== null || child.signalCode !== null) return;
+        child.kill("SIGTERM");
+        const timer = setTimeout(() => child.kill("SIGKILL"), 32_000);
+        try { await exited; } finally { clearTimeout(timer); }
+      };
+      try {
+        await new Promise((done, reject) => {
+          const timeout = setTimeout(() => reject(new Error("Hyperbot did not start")), 20_000);
+          child.on("error", reject);
+          void exited.then(() => reject(new Error("Hyperbot exited during startup")), reject);
+          child.stdout.on("data", (chunk) => {
+            output = (output + chunk).slice(-6000);
+            if (output.includes(`Hyperbot API listening at ${url}`)) {
+              clearTimeout(timeout);
+              done();
+            }
+          });
+          child.once("close", () => clearTimeout(timeout));
+        });
+        return {
+          close,
+          exited,
+          async checkWorker() {
+            const response = await fetch(`${url}/v1/diagnostics`, {
+              headers: { authorization: `Bearer ${ownerToken}` }, signal: AbortSignal.timeout(8_000), redirect: "error",
+            });
+            if (!response.ok || (await response.json()).worker?.ready !== true) {
+              throw new Error("Hyperbot Agent Core Worker did not report readiness");
+            }
+          },
+          async checkWebSearch() {
+            const response = await fetch(`${url}/v1/bots/${encodeURIComponent(botId)}/tools`, {
+              headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(8_000), redirect: "error",
+            });
+            const tools = response.ok ? await response.json() : undefined;
+            const diagnostics = await fetch(`${url}/v1/diagnostics`, {
+              headers: { authorization: `Bearer ${ownerToken}` }, signal: AbortSignal.timeout(8_000), redirect: "error",
+            }).then(result => result.json());
+            return { status: response.status, tools, plugins: diagnostics.plugins };
+          },
+        };
+      } catch (error) {
+        await close().catch(() => undefined);
+        throw new Error("Could not start the Hyperbot journey runtime", { cause: error });
+      }
+    },
+  };
+}

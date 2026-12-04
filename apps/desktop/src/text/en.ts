@@ -40,7 +40,7 @@ function permissionWhere(remoteHostAlias: string | undefined, subagentId: string
  * locale, so the client is the only place that knows the reader's language.
  */
 const PERMISSION_DESCRIPTIONS: PermissionDescriptionRenderers = {
-  shell: ({ remoteHostAlias, subagentId }) => `Run a shell script ${permissionWhere(remoteHostAlias, subagentId)}`,
+  shell: ({ command, remoteHostAlias, subagentId }) => `Run a shell script ${permissionWhere(remoteHostAlias, subagentId)}${command ? `\nCommand:\n${command}` : ""}`,
   python: ({ remoteHostAlias, subagentId }) => `Run Python code ${permissionWhere(remoteHostAlias, subagentId)}`,
   language: ({ language, remoteHostAlias, subagentId }) => `Run ${language} code ${permissionWhere(remoteHostAlias, subagentId)}`,
   "file-copy": ({ fileCount }) => `Copy ${fileCount} selected files between authorized Workspaces`,

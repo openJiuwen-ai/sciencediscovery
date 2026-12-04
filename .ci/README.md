@@ -78,8 +78,8 @@ configuration uses one worker and zero retries. Real runs require
 `E2E_LLM_TOKEN` credentials, and every repetition incurs model usage.
 Omitting `CI_E2E_REPEAT_EACH` leaves normal gate execution unchanged.
 
-Use `--backend jiuwenswarm|legacy`, `CI_E2E_BACKEND`, or the workflow's `backend`
-input. `legacy` means the native loop; JiuwenSwarm is the default. The backend
+Use `--backend jiuwenswarm|legacy|hyperbot`, `CI_E2E_BACKEND`, or the workflow's `backend`
+input. `legacy` selects the native loop. JiuwenSwarm is the default. The backend
 changes execution identity, not selection. Run each backend explicitly if both
 must gate; one backend's pass never certifies another. An explicit CLI backend
 wins over the environment. No automatic second backend or fallback is added.
@@ -90,6 +90,19 @@ Capabilities such as `swarm-task` are execution requirements, not selector tags.
 An unsupported required capability fails preflight without dropping the case.
 Mock fixtures (`standard`, `research`, `literature`) still own separate stacks;
 no fake research fixture is injected into real tests.
+
+For Hyperbot, set `SCIENCE_E2E_HYPERBOT_HOME` to an unpacked, compatible
+deployment on the test host. Set `SCIENCE_E2E_HYPERBOT_PYTHON` when using a
+separate Worker environment. The E2E launcher checks the Worker, model-route,
+catalog and claim contracts and uses an isolated Hyperbot database for each
+batch. Playwright checks the authenticated API's configured executor before
+reporting Hyperbot results. Plans retain cases that require the Swarm-specific
+research and literature fixtures, and preflight reports those requirements.
+
+```bash
+pnpm test:list --profile pr --slice e2e --backend hyperbot
+pnpm ci:e2e -- --backend hyperbot --shard standard-journeys
+```
 
 The real matrix is generated from the frozen catalog: one serialized worker holds
 all L3 cases; each research case gets a separate job, with at most two workers
