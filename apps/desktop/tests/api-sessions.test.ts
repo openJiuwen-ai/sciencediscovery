@@ -25,6 +25,13 @@ import { StubClient, json, split } from "./api-stub.js";
 type CreateSessionBody = Parameters<typeof sessions.createSession>[2];
 type UpdateSessionBody = Parameters<typeof sessions.updateSession>[2];
 
+/** A client whose one streamed file declares `body`'s length as its size. */
+function oneFile(body: string, headers: Record<string, string>): Parameters<typeof sessions.readWorkspaceFile>[0] {
+  return {
+    fetchStream: async () => new Response(body, { headers }),
+  } as never;
+}
+
 describe("project and session reads", () => {
   it("lists projects and creates one with the name in the body", async () => {
     const stub = new StubClient().reply([]).reply({ firstSession: {}, project: {} });
@@ -157,11 +164,7 @@ describe("workspace files and artifacts", () => {
   });
 
   it("refuses a workspace file whose declared size is over the caller's bound", async () => {
-    const oversized = {
-      fetchStream: async () => new Response("12345", {
-        headers: { "content-length": "5", "content-type": "image/png" },
-      }),
-    } as never;
+    const oversized = oneFile("12345", { "content-length": "5", "content-type": "image/png" });
     await assert.rejects(
       sessions.readWorkspaceFile(oversized, "s1", "big.png", 4),
       (reason: unknown) => reason instanceof ApiRequestError && reason.code === "FILE_TOO_LARGE",
@@ -169,11 +172,7 @@ describe("workspace files and artifacts", () => {
   });
 
   it("reads a file whose declared size is within the bound", async () => {
-    const within = {
-      fetchStream: async () => new Response("12345", {
-        headers: { "content-length": "5", "content-type": "image/png" },
-      }),
-    } as never;
+    const within = oneFile("12345", { "content-length": "5", "content-type": "image/png" });
     const file = await sessions.readWorkspaceFile(within, "s1", "small.png", 5);
     assert.equal(new TextDecoder().decode(file.bytes), "12345");
   });
