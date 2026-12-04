@@ -48,8 +48,9 @@ narrows the permission engine's `too_complex` verdict for ordinary shell
 structure — pipes, `;`-separated statements and variable expansion — at the
 `_collect_tree_sitter_flags` seam the engine resolves at call time. It edits no
 wheel file and replaces no dependency; the engine still decides, and what it
-still considers complex (command substitution, process substitution, heredocs,
-subshells, command groups, `&&`/`&`/`|&` combinations) keeps asking. The rule and
+still considers complex (input/output redirection, command substitution, process
+substitution, heredocs, subshells, command groups, `&&`/`&`/`|&` combinations)
+keeps asking. The rule and
 its measurements are in `docs/en/reference/shell-permission-complexity.md` and
 `docs/zh/reference/shell-permission-complexity.md`.
 Ready MCP connectors can become available in the same task through
