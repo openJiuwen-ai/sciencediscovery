@@ -291,6 +291,28 @@ async def test_the_default_route_serves_the_platform_default_with_no_run():
     assert seen["body"]["model"] == "platform-model", "the real model id, not the alias"
 
 
+async def test_the_platform_default_refreshes_an_empty_key_from_the_stored_token(tmp_path, monkeypatch):
+    (tmp_path / "secrets").mkdir()
+    (tmp_path / "secrets" / "auth-token").write_text("stored-key\n", encoding="utf-8")
+    monkeypatch.setenv("SCIENCE_AGENT_DATA_DIR", str(tmp_path))
+    routes = LlmRoutes()
+    routes.set_platform_default(base_url="http://llm.test/v1", api_key="", model="platform-model")
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["auth"] = request.headers.get("authorization")
+        return httpx.Response(200, json={"choices": []})
+
+    async with _client(routes, handler) as client:
+        response = await client.post(
+            "/llm/default/v1/chat/completions",
+            json={"messages": []},
+            headers={"authorization": f"Bearer {routes.default_key}"},
+        )
+    assert response.status_code == 200
+    assert seen["auth"] == "Bearer stored-key"
+
+
 async def test_an_unrelated_live_run_cannot_replace_the_platform_default():
     routes = LlmRoutes()
     token = routes.add(replace(ROUTE, model="run-model"))
