@@ -262,8 +262,6 @@ export const MODEL_RESPONSE_ID_HEADER = "x-sciencediscovery-response-id";
 
 /** Run control is independent of optional, best-effort trajectory logging. */
 export interface ModelGatewayLifecycle {
-  /** Mandatory admission before complete SDK-native tool calls leave the gateway. */
-  beforeToolCalls?(calls: ModelTurn["toolCalls"], signal: AbortSignal): Promise<void>;
   progress(): void;
   /** Applied before recording and dispatch; executor registration remains unchanged. */
   exposeTools?(tools: WireToolSpec[], systemPrompt: string): { tools: WireToolSpec[]; systemPrompt: string; deferredToolNames?: readonly string[] };
@@ -622,7 +620,6 @@ export async function startModelGateway(
         controller.signal.throwIfAborted();
         await recordInvalidArguments(turn, id);
         const invalid = invalidCalls(turn);
-        if (!auxiliary && !turn.truncated && !invalid.length) { await lifecycle?.beforeToolCalls?.(turn.toolCalls, controller.signal); controller.signal.throwIfAborted(); }
         start();
         if (!auxiliary) remember(turn, body);
         if (turn.truncated) {
@@ -654,7 +651,6 @@ export async function startModelGateway(
       controller.signal.throwIfAborted();
       await recordInvalidArguments(turn, id);
       const invalid = invalidCalls(turn);
-      if (!auxiliary && !turn.truncated && !invalid.length) { await lifecycle?.beforeToolCalls?.(turn.toolCalls, controller.signal); controller.signal.throwIfAborted(); }
       if (!auxiliary) remember(turn, body);
       await record(turn);
       const content = typeof turn.assistantMessage.content === "string" ? turn.assistantMessage.content : textOf(turn.assistantMessage.content);

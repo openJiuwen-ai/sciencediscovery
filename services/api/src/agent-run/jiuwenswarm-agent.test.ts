@@ -3258,22 +3258,3 @@ for (const stream of [false, true]) for (const scenario of ["exact", "descriptio
     } finally { await adapter.close(); }
   });
 }
-
-test("a governed SDK run keeps platform web, delegation and plan tools and hides bypasses", async () => {
-  const { RunConstraintPolicy } = await import("./constraint-policy.js");
-  const policy = new RunConstraintPolicy({});
-  let sent: { tools: Array<{ name: string }>; hiddenJiuwenSwarmTools: string[]; nativeTools?: string[] } | undefined;
-  const adapter = await fakeAdapter(async ({ body }, response) => { sent = body; response.writeHead(200); response.end(line({ done: { finalText: "ok" } })); });
-  try {
-    await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url, subagents: "jiuwenswarm", planning: "todo" })(options({
-      constraintPolicy: policy, extraTools: policy.tools,
-      webSearch: async () => ({}), webFetch: async () => ({}),
-      runSubagent: async () => { throw new Error("unused"); },
-      planStore: { latest: async () => undefined, update: async (input, id) => ({ agentId: "main", items: input.plan, toolCallId: id, turn: 0, updatedAt: new Date().toISOString() }) },
-    })).execute("hello");
-    assert.ok(sent);
-    for (const name of ["web_search", "web_fetch", "task", "update_plan", "register_task_requirements"]) assert.ok(sent.tools.some(tool => tool.name === name), name);
-    for (const name of ["free_search", "paid_search", "fetch_webpage", "subagent_spawn", "todo_create"]) assert.ok(sent.hiddenJiuwenSwarmTools.includes(name), name);
-    assert.equal(sent.nativeTools?.includes("subagent_spawn"), undefined);
-  } finally { await adapter.close(); }
-});

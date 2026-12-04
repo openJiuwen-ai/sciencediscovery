@@ -21,7 +21,7 @@ import {
   ArtifactManager as ArtifactRegistry,
   type ArtifactVersionInput,
 } from "@sciencediscovery/artifact-manager";
-import { normalizeWorkspaceRelativePath, resolveWorkspaceFile, resolveWorkspaceReadFile } from "@sciencediscovery/workspace";
+import { normalizeWorkspaceRelativePath, resolveWorkspaceFile } from "@sciencediscovery/workspace";
 import { canonicalize, CasStore, VersionStore, workspaceSnapshotManifest, type AgentStateRef } from "@sciencediscovery/cas";
 import type {
   ArtifactDerivation,
@@ -276,7 +276,7 @@ export class ProvenanceRecorder {
     this.artifactRegistry = new ArtifactRegistry(
       {
         putWorkspaceFile: async (workspaceRoot, path) =>
-          await this.dataCas.putFile(await resolveWorkspaceReadFile(workspaceRoot, path)),
+          await this.dataCas.putFile(resolveWorkspaceFile(workspaceRoot, path)),
       },
       { createVersion: async (input) => await this.store.createArtifactVersion(input) },
     );
@@ -371,7 +371,7 @@ export class ProvenanceRecorder {
       turnId: options.turnId,
       workspaceRoot: options.workspaceRoot,
     });
-    const fileStat = await stat(await resolveWorkspaceReadFile(options.workspaceRoot, options.path));
+    const fileStat = await stat(resolveWorkspaceFile(options.workspaceRoot, options.path));
     const origin = options.origin ?? "user_upload";
     const remoteJobId = typeof options.originMeta?.remoteJobId === "string"
       ? options.originMeta.remoteJobId
@@ -412,8 +412,6 @@ export class ProvenanceRecorder {
       references: ComposerReference[]; claimIds: string[]; commit(): void;
     };
     /** Validate fixed CAS bytes and the exact references about to be persisted. */
-    /** Small structured evaluator outputs are validated by the application before publication. */
-    validateStructuredResult?: (body: string) => void;
     validateReport?: (report: { kind: ScientificArtifactKind; body: string; references: readonly ComposerReference[] }) => void | Promise<void>;
     artifactId?: string;
     baseVersionId?: string;
@@ -500,7 +498,7 @@ export class ProvenanceRecorder {
           ? versions.find((version) => version.id === options.baseVersionId)
           : versions.filter((version) => version.sessionId === options.sessionId).at(-1);
         if (previous?.references?.length) {
-          const source = await readFile(await resolveWorkspaceReadFile(options.workspaceRoot, options.path), "utf8");
+          const source = await readFile(resolveWorkspaceFile(options.workspaceRoot, options.path), "utf8");
           const aliases = new Set([...source.matchAll(/\[([a-z]+\d+)\]/gi)].map((match) => match[1]!.toLowerCase()));
           inheritedReferences = previous.references.filter((reference) => aliases.has(reference.label.toLowerCase()));
         }
@@ -522,12 +520,9 @@ export class ProvenanceRecorder {
       ? [...new Map([...(inheritedReferences ?? []), ...snapshot.references].map(ref => [ref.label, ref])).values()]
       : inheritedReferences;
     const { artifact, version } = await this.registerWorkspaceArtifact({
-      ...((isReportKind && options.validateReport) || (kind === "json" && options.validateStructuredResult) ? { beforeCreateVersion: async (candidate: Readonly<ArtifactVersionInput>) => {
-        // Evaluation records are bounded tool outputs, not arbitrary large data exports.
-        if (kind === "json" && candidate.content.size > 1_000_000) return;
+      ...(isReportKind && options.validateReport ? { beforeCreateVersion: async (candidate: Readonly<ArtifactVersionInput>) => {
         const body = (await this.dataCas.read(candidate.content.hash)).toString("utf8");
-        if (kind === "json") options.validateStructuredResult?.(body);
-        else await options.validateReport?.({ kind, body, references: candidate.references ?? [] });
+        await options.validateReport?.({ kind, body, references: candidate.references ?? [] });
       } } : {}),
       artifactId: options.artifactId, baseVersionId: options.baseVersionId, publicationId: options.publicationId,
       ...(options.forceNewVersion ? { forceNewVersion: true } : {}),

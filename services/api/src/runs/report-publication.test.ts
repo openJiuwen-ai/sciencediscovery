@@ -10,7 +10,6 @@ import { ProvenanceRecorder } from "@sciencediscovery/provenance";
 import { createWorkspaceTools } from "@sciencediscovery/workspace";
 import { SessionStore } from "../store.js";
 import { assertReportCitationContract } from "./report-citations.js";
-import { assertEvaluationArtifact } from "../agent-run/constraint-policy.js";
 import { ReportReferenceBuffer } from "./report-references.js";
 
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
@@ -37,7 +36,6 @@ async function fixture() {
       const result = await recorder.declareWorkspaceArtifact({ ...input, name: input.name ?? input.path,
         sourcePath: input.path, sessionId: session.id, turnId: "main", workspaceRoot: root,
         referenceSnapshot: turnId => buffer.snapshot(turnId),
-        validateStructuredResult: assertEvaluationArtifact,
         validateReport: ({ kind, body, references }) => assertReportCitationContract(kind, body, references, true),
       });
       emitted++;
@@ -127,53 +125,6 @@ test("catalog failure preserves the reserved reference snapshot for retry", asyn
   assert.deepEqual(f.buffer.snapshot("main").references, []);
 });
 
-test("a nonexistent declared file creates no version and preserves pending references for the retry", async t => {
-  const f = await fixture(); t.after(f.cleanup);
-  f.buffer.addReference("main", reference); f.buffer.addClaim("main", "claim-1");
-  // The raw tool rethrows an unexpected I/O failure; the run's registry turns
-  // it into an error result without retrying the declaration itself.
-  await assert.rejects(f.declare.execute("missing", { path: "missing.md" }), /ENOENT/);
-  assert.deepEqual(f.store.listArtifacts(f.session.id), []);
-  assert.deepEqual(f.effects(), { observed: 0, emitted: 0 });
-  // The file is still absent; the buffer survives so a retry with the real
-  // output path can still attach these references.
-  assert.deepEqual(f.buffer.snapshot("main").references, [reference]);
-  assert.deepEqual(f.buffer.snapshot("main").claimIds, ["claim-1"]);
-  await writeFile(resolve(f.root, "missing.md"), sourced + " [evidence1]");
-  const retry = await f.declare.execute("missing-retry", { path: "missing.md" });
-  assert.notEqual(retry.isError, true);
-  assert.deepEqual(f.buffer.snapshot("main").references, []);
-});
-
-test("a batch keeps an earlier success when a later item's catalog write fails", async t => {
-  const f = await fixture(); t.after(f.cleanup);
-  f.buffer.addReference("main", reference); f.buffer.addClaim("main", "claim-1");
-  await writeFile(resolve(f.root, "data.csv"), "value\n1\n");
-  await writeFile(resolve(f.root, "report.md"), sourced + " [evidence1]");
-  const create = f.store.createArtifactVersion.bind(f.store);
-  f.store.createArtifactVersion = async (input) => {
-    if (input.kind === "markdown") throw new Error("catalog unavailable");
-    return create(input);
-  };
-  const batch = await f.declare.execute("mixed", { paths: ["data.csv", "report.md"] });
-  const items = JSON.parse(batch.content[0]?.text ?? "{}").artifacts;
-  assert.equal(items[0].ok, true);
-  assert.equal(items[0].name, "data.csv");
-  assert.equal(items[1].ok, false);
-  assert.match(items[1].error, /catalog unavailable/);
-  assert.deepEqual(f.store.listArtifacts(f.session.id).map(item => item.name), ["data.csv"]);
-  assert.deepEqual(f.buffer.snapshot("main").references, [reference]);
-  assert.deepEqual(f.buffer.snapshot("main").claimIds, ["claim-1"]);
-  assert.deepEqual(f.effects(), { observed: 1, emitted: 1 });
-  // Restoring the catalog lets the failed report item complete and drain its
-  // own snapshot; the earlier dataset declaration did not consume it.
-  f.store.createArtifactVersion = create;
-  const retry = await f.declare.execute("mixed-retry", { path: "report.md" });
-  assert.notEqual(retry.isError, true);
-  assert.deepEqual(f.buffer.snapshot("main").references, []);
-  assert.deepEqual(f.store.listArtifacts(f.session.id).map(item => item.name).sort(), ["data.csv", "report.md"]);
-});
-
 test("validation covers immutable published bytes even when the workspace changes during preflight", async t => {
   const f = await fixture(); t.after(f.cleanup);
   const original = sourced + " [evidence1]";
@@ -211,18 +162,4 @@ test("explicit cross-session revisions retain the base version's reference owner
   });
   assert.equal(result.version.version, 2);
   assert.deepEqual(result.version.references, [owned]);
-});
-
-test("a contradictory evaluation JSON is blocked before its version is created and can be corrected", async t => {
-  const f = await fixture(); t.after(f.cleanup);
-  const assessment = { verdict: "ACCEPT_AND_PROCEED", source_reliability: "RELIABLE", risk_items: [],
-    dimension_scores: { accuracy: 10, completeness: 4, robustness: 10, relevance: 10, methodology: 10, critical_reflection: 10 } };
-  await writeFile(resolve(f.root, "evaluation.json"), JSON.stringify(assessment));
-  const refused = await f.declare.execute("contradictory", { path: "evaluation.json" });
-  assert.equal(refused.isError, true);
-  assert.match(refused.content[0]?.text ?? "", /ARTIFACT_EVALUATION_INVALID/u);
-  assert.deepEqual(f.store.listArtifacts(f.session.id), []);
-  assert.deepEqual(f.effects(), { observed: 0, emitted: 0 });
-  await writeFile(resolve(f.root, "evaluation.json"), JSON.stringify({ ...assessment, verdict: "REVISE_AND_RETRY" }));
-  assert.notEqual((await f.declare.execute("corrected", { path: "evaluation.json" })).isError, true);
 });

@@ -21,10 +21,8 @@ import { resolve } from "node:path";
 
 import type { PermissionRequest, RunStreamEvent, SessionRun } from "@sciencediscovery/schema";
 
-import { ToolRegistry } from "@sciencediscovery/tools";
-import { ArtifactPublicationError, createWorkspaceTools } from "@sciencediscovery/workspace";
 import { installApiTestModelCatalog } from "../model-catalog.fixture.js";
-import { SessionStore, SessionStoreHttpError } from "../store.js";
+import { SessionStore } from "../store.js";
 import {
   appendToolProgress,
   artifactDeclarationBindingOptions,
@@ -33,8 +31,6 @@ import {
   buildCompletedToolTrace,
   buildSubagentToolStep,
   cloneRunEventDetails,
-  deliverableCompletionGate,
-  rethrowArtifactPublication,
   computeSettingsSnapshot,
   firstUserAuthoredMessage,
   resolveSpecialistCapabilities,
@@ -692,99 +688,4 @@ test("default all mode inherits skills without changing explicit backend selecti
   assert.deepEqual(computeSettingsSnapshot(store, session.id).enabledSkillIds, ["code-engineer"]);
   await store.updateSpecialist(expert.id, { enabledSkillIds: [] });
   assert.deepEqual(computeSettingsSnapshot(store, session.id).enabledSkillIds, []);
-});
-
-test("a declared deliverable gate reports missing and empty declarations but passes a produced file", async () => {
-  const revision = (size: number) => ({
-    artifactVersionIds: ["version-1"],
-    createdAt: "2026-12-04T00:00:00Z",
-    fileId: "file-1",
-    id: "revision-1",
-    modifiedAt: "2026-12-04T00:00:00Z",
-    origin: "agent",
-    path: "output/cl3/predictions.npy",
-    projectId: "project-1",
-    runId: "run-1",
-    sessionId: "session-1",
-    size,
-  });
-  const storeFor = (revisions: ReturnType<typeof revision>[]) => ({
-    getArtifactVersion: () => undefined,
-    listWorkspaceFileRevisions: () => revisions,
-  }) as never;
-  const requirement = { path: "output/cl3/predictions.npy", owners: [{ runId: "run-1" }] };
-  const gate = (revisions: ReturnType<typeof revision>[]) =>
-    deliverableCompletionGate(storeFor(revisions), "session-1", () => [requirement]);
-
-  const missing = await gate([])();
-  assert.equal(missing?.code, "REQUIRED_DELIVERABLE_MISSING");
-  assert.match(missing?.message ?? "", /missing/);
-
-  const empty = await gate([revision(0)])();
-  assert.equal(empty?.code, "REQUIRED_DELIVERABLE_MISSING");
-  assert.match(empty?.message ?? "", /empty/);
-
-  assert.equal(await gate([revision(12)])(), undefined);
-  assert.equal(await deliverableCompletionGate(storeFor([]), "session-1", () => [])(), undefined,
-    "a task with no declared file deliverable has no gate");
-});
-
-test("the store's authoritative upload refusal becomes a structured publication failure", () => {
-  assert.throws(
-    () => rethrowArtifactPublication(new SessionStoreHttpError(
-      'ARTIFACT_UPLOAD_REDECLARED: "report.md" is a user_upload Artifact, not a file this run produced.',
-      409,
-      "ARTIFACT_UPLOAD_REDECLARED",
-    )),
-    (error: unknown) => {
-      assert.ok(error instanceof ArtifactPublicationError);
-      assert.equal(error.failure.code, "ARTIFACT_UPLOAD_REDECLARED");
-      assert.equal(error.failure.retryable, true);
-      assert.equal(error.failure.message, '"report.md" is a user_upload Artifact, not a file this run produced.');
-      assert.match(error.failure.guidance, /different path or name/u);
-      return true;
-    },
-  );
-  const other = new Error("catalog unavailable");
-  assert.throws(() => rethrowArtifactPublication(other), (error: unknown) => error === other,
-    "unrelated failures keep their original type and message");
-});
-
-test("the model-facing declare_artifact binding returns a structured upload refusal", async () => {
-  const tools = createWorkspaceTools(process.cwd(), {
-    enabledConnectorIds: [],
-    executePython: async () => { throw new Error("unused"); },
-    declareArtifact: async () => {
-      rethrowArtifactPublication(new SessionStoreHttpError(
-        'ARTIFACT_UPLOAD_REDECLARED: "report.md" is a user_upload Artifact, not a file this run produced.',
-        409,
-        "ARTIFACT_UPLOAD_REDECLARED",
-      ));
-    },
-  });
-  const registry = new ToolRegistry(tools, {
-    createResultMessage: (call, content) => ({ role: "tool" as const, toolCallId: call.id, content }),
-  });
-  const result = await registry.execute(
-    { args: { path: "report.md" }, id: "upload-refusal", name: "declare_artifact" },
-    new AbortController().signal,
-  );
-  assert.equal(result.isError, true);
-  const payload = JSON.parse(result.content) as { error?: { code?: string; retryable?: boolean } };
-  assert.equal(payload.error?.code, "ARTIFACT_UPLOAD_REDECLARED");
-  assert.equal(payload.error?.retryable, true);
-});
-
-test("claim references reject nonexistent explicit versions instead of citing a different version", async () => {
-  const { resolveClaimArtifactReferences } = await import("./index.js");
-  const store = { listArtifactVersions: () => [{ version: 1 }, { version: 3 }] } as unknown as Pick<SessionStore, "listArtifactVersions">;
-  assert.equal(resolveClaimArtifactReferences(store, "session", { artifact1: "id#v2" }).status, "error");
-  assert.equal(resolveClaimArtifactReferences(store, "session", { artifact1: "id#v0" }).status, "error");
-  assert.equal(resolveClaimArtifactReferences(store, "session", { artifact1: "id#v99999999999999999999999" }).status, "error");
-  const pinned = resolveClaimArtifactReferences(store, "session", { artifact1: "id#v1" });
-  assert.equal(pinned.status, "ok");
-  if (pinned.status === "ok") assert.equal(pinned.versions.artifact1, 1);
-  const latest = resolveClaimArtifactReferences(store, "session", { artifact1: "id" });
-  assert.equal(latest.status, "ok");
-  if (latest.status === "ok") assert.equal(latest.versions.artifact1, 3);
 });

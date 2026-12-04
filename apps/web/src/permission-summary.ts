@@ -36,8 +36,6 @@ export const ACTION_LABELS: Record<PermissionRequest["action"], MessageKey> = {
   directory: "permissions.directory",
   host: "permissions.host",
   remote_job: "permissions.remoteJob",
-  web_disclosure: "permissions.webDisclosure",
-  workflow_start: "permissions.workflowStart",
 };
 
 /** The localized action name for a request whose action this build knows. */

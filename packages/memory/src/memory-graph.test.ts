@@ -1334,30 +1334,3 @@ test("MemoryGraphSink.observeToolCall forwards parentSubagentId and skips when d
     await close(server);
   }
 });
-
-test("publication citation checks are scoped, version-pinned and chunked without mutating references", async () => {
-  const bodies: Array<{ references: Array<{ id: string; version?: number; session_id: string }>; allowed_session_ids: string[] }> = [];
-  const server = await startFakeMemoryGraph((path, body) => {
-    assert.equal(path, "/query/validate-citations");
-    bodies.push(body as typeof bodies[number]);
-    return { status: 200, json: { valid: true, missing_aliases: [] } };
-  });
-  try {
-    const client = new MemoryGraphClient({ url: `http://127.0.0.1:${portOf(server)}` });
-    const references = Array.from({ length: 201 }, (_, index) => ({ id: `id-${index}`, kind: "artifact" as const, label: `artifact${index + 1}`, version: 2, sessionId: "source-session" }));
-    const snapshot = structuredClone(references);
-    assert.deepEqual(await client.validateCitations(references, "report-session", ["report-session", "source-session", "unrelated-session"]), []);
-    assert.deepEqual(bodies.map(body => body.references.length), [200, 1]);
-    assert.ok(bodies.every(body => body.references.every(reference => reference.version === 2 && reference.session_id === "source-session")));
-    assert.ok(bodies.every(body => !body.allowed_session_ids.includes("unrelated-session")));
-    assert.deepEqual(references, snapshot);
-  } finally { await close(server); }
-});
-
-test("malformed citation preflight responses cannot authorize publication", async () => {
-  const server = await startFakeMemoryGraph(() => ({ status: 200, json: { valid: true, missing_aliases: ["evidence1"] } }));
-  try {
-    const client = new MemoryGraphClient({ url: `http://127.0.0.1:${portOf(server)}` });
-    await assert.rejects(client.validateCitations([{ id: "id", kind: "evidence", label: "evidence1" }], "session", ["session"]), /Invalid citation validation response/u);
-  } finally { await close(server); }
-});

@@ -158,8 +158,6 @@ Output evaluation results per the Output Schema below.
 
 ## Output Schema
 
-When the platform exposes `evaluate_result`, submit `source_reliability`, all six `dimension_scores`, and `risk_items` to that tool before the final answer. Report its computed verdict. The platform enforces numeric hard gates; it does not certify the truth of the underlying judgments.
-
 Every evaluation must produce the following structure:
 
 ```json

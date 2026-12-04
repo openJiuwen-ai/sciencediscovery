@@ -1059,8 +1059,6 @@ export const ZH = {
       host: "连接主机",
       remote_job: "运行远程任务",
       sandbox_network: "沙箱网络访问",
-      web_disclosure: "向 Web 披露敏感内容",
-      workflow_start: "启动专项工作流",
     } satisfies Record<PermissionAction, string>,
     description: PERMISSION_DESCRIPTIONS,
   },

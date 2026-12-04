@@ -28,7 +28,6 @@ import { Buffer } from "node:buffer";
 
 import type {
   ComposerReferenceKind,
-  ComposerReference,
   DeclareChipEntry,
   DeclareClaimInput,
   DeclareClaimResult,
@@ -1205,27 +1204,6 @@ export class MemoryGraphClient {
   // decide what to do — the sidecar's 422 body carries {code, message}, and a
   // network failure becomes code:"internal_error" / "memory_graph_disabled".
 
-  /** Read-only publication check. Unavailable or malformed responses fail closed. */
-  async validateCitations(references: readonly ComposerReference[], sessionId: string, allowedSessionIds: string[]): Promise<string[]> {
-    const missing: string[] = [];
-    const allowed = new Set(allowedSessionIds);
-    for (let offset = 0; offset < references.length; offset += 200) {
-      const batch = references.slice(offset, offset + 200);
-      const scopes = [...new Set([sessionId, ...batch.map(reference => reference.sessionId ?? sessionId)])].filter(id => allowed.has(id));
-      const response = await this.postJsonWithBody("/query/validate-citations", {
-        allowed_session_ids: scopes,
-        references: batch.map(reference => ({ kind: reference.kind, id: reference.id, label: reference.label,
-          session_id: reference.sessionId ?? sessionId, ...(reference.version ? { version: reference.version } : {}) })),
-      }, AbortSignal.timeout(15_000));
-      if (!response || typeof response !== "object" || !("valid" in response) || !("missing_aliases" in response)
-        || typeof response.valid !== "boolean" || !Array.isArray(response.missing_aliases)
-        || response.missing_aliases.some(alias => typeof alias !== "string")
-        || response.valid !== (response.missing_aliases.length === 0)) throw new Error("Invalid citation validation response");
-      missing.push(...response.missing_aliases);
-    }
-    return missing;
-  }
-
   async declareEvidence(input: DeclareEvidenceInput, sessionId: string): Promise<DeclareResult> {
     try {
       const body = await this.postJsonWithBody("/persist/evidence", {
@@ -1311,14 +1289,13 @@ export class MemoryGraphClient {
    * The read path's `postJson` swallows non-2xx into a degraded-empty result;
    * declare tools need the business code, so this throws a `DeclareError`
    * shaped object the caller turns into its return value. */
-  private async postJsonWithBody(path: string, body: unknown, signal?: AbortSignal): Promise<unknown> {
+  private async postJsonWithBody(path: string, body: unknown): Promise<unknown> {
     let response: Response;
     try {
       response = await fetch(`${this.baseUrl}${path}`, {
         method: "POST",
         headers: this.initHeaders(true),
         body: JSON.stringify(body),
-        ...(signal ? { signal } : {}),
       });
     } catch (error) {
       mgLog.warn("postJsonWithBody %s error: cannot reach memory-graph service: %s",

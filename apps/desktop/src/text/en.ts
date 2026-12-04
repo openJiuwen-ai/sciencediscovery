@@ -1027,8 +1027,6 @@ export const EN: Text = {
       host: "Connect to a host",
       remote_job: "Run a remote job",
       sandbox_network: "Sandbox network access",
-      web_disclosure: "Disclose sensitive data in a web request",
-      workflow_start: "Start a specialized workflow",
     },
     description: PERMISSION_DESCRIPTIONS,
   },

@@ -394,22 +394,21 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
     });
     // With JiuwenSwarm's own todo tools the model does not also get ours. Only in place of ours: a run whose Plan
     // plugin is switched off has no update_plan, and then no planning tool of either kind.
-    const governed = Boolean(this.options.constraintPolicy);
-    const jiuwenSwarmPlans = !governed && (this.config.planning ?? "todo") === "todo" && Boolean(this.options.planStore) && tools.has("update_plan");
+    const jiuwenSwarmPlans = (this.config.planning ?? "todo") === "todo" && Boolean(this.options.planStore) && tools.has("update_plan");
     if (jiuwenSwarmPlans) tools.delete("update_plan");
     // Web search and page fetching are JiuwenSwarm's own when its tools are in use, but only in place of ours: a run
     // without web_search or web_fetch (Web access unchecked for the Session) must not get JiuwenSwarm's either.
     const allJiuwenSwarmTools = (this.config.tools ?? "jiuwenswarm") === "jiuwenswarm";
-    const hiddenWebTools = governed ? Object.values(JIUWENSWARM_NATIVE_WEB_TOOLS).flat() : allJiuwenSwarmTools
+    const hiddenWebTools = allJiuwenSwarmTools
       ? Object.entries(JIUWENSWARM_NATIVE_WEB_TOOLS).flatMap(([ours, theirs]) => tools.has(ours) ? [] : theirs) : [];
-    if (allJiuwenSwarmTools && !governed) for (const name of Object.keys(JIUWENSWARM_WEB_TOOLS)) tools.delete(name);
+    if (allJiuwenSwarmTools) for (const name of Object.keys(JIUWENSWARM_WEB_TOOLS)) tools.delete(name);
     // With JiuwenSwarm's own sub-agent tools the model does not also get ours: those sub-agents run inside
     // JiuwenSwarm, with none of ScienceDiscovery's tools, sandbox, handoff or provenance.
     // [windows-desktop] F6 (gap 1a, 0.B0 审查#5): on an unsandboxed provider those
     // native sub-agent tools are withheld entirely — a JiuwenSwarm-internal agent
     // would bypass ScienceDiscovery's approvals and audit. ScienceDiscovery's own
     // `task` bridge stays available.
-    const jiuwenSwarmSubagents = !governed && allJiuwenSwarmTools && this.options.unsandboxedExecution !== true
+    const jiuwenSwarmSubagents = allJiuwenSwarmTools && this.options.unsandboxedExecution !== true
       && (this.config.subagents ?? "task") === "jiuwenswarm" && tools.has("task");
     if (jiuwenSwarmSubagents) tools.delete("task");
     await this.installSkills(tools, allJiuwenSwarmTools);
@@ -439,16 +438,7 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
         // call's record carries its own id even when another call is in flight (#1133).
         completed: (turn, history, call) => trajectory.modelCompleted(turn, history, call),
       } : undefined,
-      { beforeToolCalls: async (calls, signal) => {
-          for (const call of calls) {
-            if (tools.has(call.name)) continue;
-            if (governed && [...hiddenWebTools, ...JIUWENSWARM_TODO_TOOLS, ...JIUWENSWARM_SUBAGENT_LIFECYCLE_TOOLS, ...JIUWENSWARM_HOST_TOOLS].includes(call.name)) {
-              throw new Error("GOVERNED_TOOL_REQUIRED: use the platform capability so authorization, provenance and task completion are checked");
-            }
-            await this.options.constraintPolicy?.before(call, signal);
-          }
-        },
-        exposeTools: (incoming, systemPrompt) => {
+      { exposeTools: (incoming, systemPrompt) => {
           // Swarm-native subagents and housekeeping do not have our discovery bridge.
           if (!incoming.some((tool) => tool.name === TOOL_SEARCH_NAME)) return { tools: incoming, systemPrompt };
           registry.discoverExternalTools(incoming.filter((tool) => !tools.has(tool.name) && !ALWAYS_VISIBLE_NATIVE_TOOLS.has(tool.name)));
@@ -490,7 +480,6 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
     progressTimer?.unref();
     try {
       const finalText = await this.stream(text, tools, bridge.url, bridgeToken, announcements, transcript, modelGateway, jiuwenSwarmPlans, jiuwenSwarmSubagents, hiddenWebTools);
-      await Promise.all(this.policyObservations);
       this.controller.signal.throwIfAborted();
       // An unrecovered partial answer must never be reported as completed.
       if (modelGateway.lastTurn()?.truncated) {
@@ -602,11 +591,7 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
   }
 
   /** A JiuwenSwarm call that loaded one of the run's skills counts as loading it here. */
-  private readonly policyObservations: Promise<void>[] = [];
-
   private recordSkillLoad(call: { args: unknown; name: string; failed: boolean }): void {
-    const observation = this.options.constraintPolicy?.observe({ id: "sdk-skill", name: call.name, args: typeof call.args === "object" && call.args !== null && !Array.isArray(call.args) ? call.args as Record<string, unknown> : {} }, { isError: call.failed, content: "" });
-    if (observation) { this.policyObservations.push(observation); void observation.catch(() => this.controller?.abort()); }
     if (call.failed || !this.loadSkill) return;
     const id = skillLoadedBy(call, this.skillIds);
     if (id) this.loadSkill(id);

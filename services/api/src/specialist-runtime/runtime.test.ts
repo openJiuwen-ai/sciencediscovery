@@ -11,11 +11,11 @@ import { Codex, type ThreadEvent } from "@openai/codex-sdk";
 import { Type } from "typebox";
 import { specialistConfigHash, ideaTreeFingerprint } from "@sciencediscovery/idea-tree";
 import { createSubagentProfile, type AgentEvent } from "@sciencediscovery/orchestration";
-import type { PermissionRequest, Specialist } from "@sciencediscovery/schema";
+import type { Specialist } from "@sciencediscovery/schema";
 import type { AgentTool } from "@sciencediscovery/tools";
 import { CasStore } from "@sciencediscovery/cas";
 import { createAgentPermissionRuntime } from "@sciencediscovery/governance";
-import { routeSpecialistPermissions, usesJiuwenSwarmPermission } from "./permissions.js";
+import { routeSpecialistPermissions } from "./permissions.js";
 import { normalizeSpecialistRuntime } from "./config.js";
 import { CodexSpecialistAdapter, type CodexFactory } from "./codex.js";
 import type { SpecialistRuntimeEvent, SpecialistRuntimeRequest } from "./adapter.js";
@@ -278,63 +278,6 @@ test("Codex child uses platform approval while the Swarm lead retains native dec
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-
-test("web disclosure bypasses the JiuwenSwarm bridge while ordinary connector permissions still use it", async () => {
-  const root = await mkdtemp(join(tmpdir(), "sd-runtime-disclosure-"));
-  try {
-    const store = new SessionStore(root); await store.load();
-    const project = await store.createProject("Disclosure routing");
-    const session = await store.createSession(project.id, "Routing", {}, {}, { allowUnconfiguredModel: true });
-    const required: PermissionRequest[] = [];
-    let decisions = 0;
-    const runtime = createAgentPermissionRuntime(store.getSessionPermissionEpoch(session.id)!, {
-      emitRequired: request => { required.push(request); },
-      readAuthorization: id => store.getPermissionAuthorization(id),
-      readEpoch: () => store.getSessionPermissionEpoch(session.id),
-      requestPermission: routeSpecialistPermissions(
-        (action, resource, summary, context) => usesJiuwenSwarmPermission(action, true)
-          ? store.authorizeByJiuwenSwarm(session.id, action, resource, context)
-          : store.requestPermission(session.id, action, resource, summary, context),
-        (action, resource, summary, context) => store.requestPermission(session.id, action, resource, summary, context),
-        new Set(),
-      ),
-      waitForDecision: async (request) => {
-        decisions += 1;
-        await store.decidePermissionRequest(request.id, "deny");
-        return store.getPermissionRequest(request.id)!;
-      },
-    });
-
-    assert.equal(usesJiuwenSwarmPermission("connector", true), true);
-    assert.equal(usesJiuwenSwarmPermission("web_disclosure", true), false);
-    assert.equal(usesJiuwenSwarmPermission("direct_code", true), false);
-    assert.equal(usesJiuwenSwarmPermission("sandbox_network", true), false);
-    assert.equal(usesJiuwenSwarmPermission("connector", false), false);
-
-    const connector = await runtime.requirePrivilege({
-      action: "connector", executionId: "run", resource: "web:search", summary: "Search",
-    });
-    assert.equal(connector.source, "jiuwenswarm");
-    assert.equal(required.length, 0, "a bridge-approved connector call does not open a ScienceDiscovery card");
-
-    await assert.rejects(
-      runtime.requirePrivilege({
-        action: "web_disclosure", executionId: "run", resource: "web-disclosure:search:digest", summary: "Disclose",
-      }),
-      /Permission denied/u,
-    );
-    assert.equal(required.length, 1);
-    assert.equal(required[0]?.action, "web_disclosure");
-    assert.equal(decisions, 1);
-    assert.equal(store.listPermissionAuthorizations(session.id)
-      .some((entry) => entry.action === "web_disclosure" && entry.outcome === "allowed"), false,
-    "the bridge did not mint an allowed disclosure authorization");
-    assert.equal(store.listPermissionAuthorizations(session.id)
-      .some((entry) => entry.action === "web_disclosure" && entry.source === "jiuwenswarm"), false);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
 
 test("undeclared new and modified files never emit automatic file-change events", async () => {
   for (const changed of [false, true]) {

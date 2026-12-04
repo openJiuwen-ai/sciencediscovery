@@ -50,8 +50,6 @@ export interface ToolRegistryOptions<TMessage extends RuntimeMessage> {
   /** Optional run-scoped capability policy supplied by the application composition. */
   isAvailable?(tool: AgentTool): boolean;
   loopGuard?: ToolLoopGuard;
-  /** Mandatory application policy, checked before the registered tool runs. */
-  beforeExecute?(call: RuntimeToolCall, signal: AbortSignal): Promise<void>;
   /** Run-scoped observation hook. It cannot alter the result returned to Runtime Core. */
   onProgress?(call: RuntimeToolCall, chunk: string): void;
   onResult?(input: {
@@ -491,7 +489,6 @@ export class ToolRegistry<TMessage extends RuntimeMessage> implements ToolDispat
     let isError: boolean;
     let selfBounded = false;
     let retainedContent: string | undefined;
-    let warning: { content: string; details: unknown } | undefined;
     let outputRecord: ToolOutputRecord | undefined;
     const availableDeferred = this.availableDeferredState();
     if (call.argsParseError) {
@@ -524,18 +521,7 @@ export class ToolRegistry<TMessage extends RuntimeMessage> implements ToolDispat
       details = { ok: false, error: { code: "DEFERRED_TOOL_NOT_PROMOTED", message: content, retryable: true } };
       isError = true;
     } else {
-      ({ content, details, isError, selfBounded, retainedContent, warning } = await this.executeRegistered(call, signal));
-    }
-    if (warning) {
-      // The warning must not replace the real attempt's outcome: prepend it to
-      // the model-facing content and expose it beside the tool's details.
-      content = `${warning.content}\n\n${content}`;
-      const payload = warning.details && typeof warning.details === "object" && "warning" in warning.details
-        ? (warning.details as { warning?: unknown }).warning
-        : warning.details;
-      details = details !== undefined && typeof details === "object" && !Array.isArray(details)
-        ? { ...(details as Record<string, unknown>), warning: payload }
-        : { warning: payload, ...(details !== undefined ? { result: details } : {}) };
+      ({ content, details, isError, selfBounded, retainedContent } = await this.executeRegistered(call, signal));
     }
     if (this.options.errorGuidance && !this.errorGuidanceShown && !signal.aborted
       && call.name !== "configuration" && this.tools.has(call.name)) {
@@ -610,49 +596,32 @@ export class ToolRegistry<TMessage extends RuntimeMessage> implements ToolDispat
   private async executeRegistered(
     call: RuntimeToolCall,
     signal: AbortSignal,
-  ): Promise<{
-    content: string;
-    details?: unknown;
-    isError: boolean;
-    selfBounded: boolean;
-    retainedContent?: string;
-    warning?: { content: string; details: unknown };
-  }> {
+  ): Promise<{ content: string; details?: unknown; isError: boolean; selfBounded: boolean; retainedContent?: string }> {
     const decision = this.loopGuard.inspect(call.name, call.args);
-    if (decision.action === "stop") {
+    if (decision.action !== "allow") {
       return {
         content: decision.content,
         details: decision.details,
-        isError: true,
+        isError: decision.action === "stop",
         selfBounded: false,
       };
     }
-    // A warning is advisory: the real attempt still runs and its outcome can
-    // reset the failure streak. Only a stop suppresses the invocation.
-    const warning = decision.action === "warn"
-      ? { content: decision.content, details: decision.details }
-      : undefined;
     const tool = this.tools.get(call.name)!;
     let active = true;
     try {
-      await this.options.beforeExecute?.(call, signal);
-      signal.throwIfAborted();
       const result = await tool.execute(call.id || randomUUID(), call.args as never, signal, (chunk) => {
         if (!active || signal.aborted || !chunk) return;
         try { this.options.onProgress?.(call, isRemoteContentTool(call.name) ? neutralizeUntrustedTags(chunk) : chunk); } catch { /* Observers cannot fail tools. */ }
       });
       const text = result.content.map((item) => item.text).join("\n");
-      this.loopGuard.observeResult(call.name, result.isError === true);
       return {
         content: (tool.mcp || isRemoteContentTool(call.name)) ? neutralizeUntrustedTags(text) : text,
         ...(result.details !== undefined ? { details: result.details } : {}),
         isError: result.isError === true,
         selfBounded: result.bounded === true,
         ...(result.retainedContent !== undefined ? { retainedContent: neutralizeUntrustedTags(result.retainedContent) } : {}),
-        ...(warning ? { warning } : {}),
       };
     } catch (error) {
-      this.loopGuard.observeResult(call.name, true);
       const message = error instanceof Error ? error.message : String(error);
       // The model gets only the bounded sentence below; whoever debugs the turn
       // gets the name and the stack here. Without this line an unexpected
@@ -675,8 +644,7 @@ export class ToolRegistry<TMessage extends RuntimeMessage> implements ToolDispat
         ...(invocation?.error?.guidance ? { guidance: invocation.error.guidance } : {}),
         retryable: invocation?.error?.retryable ?? false,
       } };
-      return { content: JSON.stringify(details), details, isError: true, selfBounded: true,
-        ...(warning ? { warning } : {}) };
+      return { content: JSON.stringify(details), details, isError: true, selfBounded: true };
     } finally {
       active = false;
     }

@@ -699,14 +699,6 @@ function assertWorkspacePath(workspaceRoot: string, path: string): string {
   return candidate;
 }
 
-/** Resolve a readable file inside the authorized root, including symlink targets. */
-export async function resolveWorkspaceReadFile(workspaceRoot: string, path: string): Promise<string> {
-  const candidate = assertWorkspacePath(workspaceRoot, path);
-  const [root, target] = await Promise.all([realpath(workspaceRoot), realpath(candidate)]);
-  if (target !== root && !target.startsWith(`${root}${sep}`)) throw new Error("Readable path escapes the authorized workspace");
-  return target;
-}
-
 /**
  * A Shell cwd as the Runner takes it: relative to the workspace. An absolute path that names the
  * workspace itself (its host path, or the sandbox's `/workspace`) is made relative; the JiuwenSwarm
@@ -1017,7 +1009,7 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
       let lastError: unknown;
       for (const root of roots) {
         try {
-          path = await resolveWorkspaceReadFile(root, requested.path);
+          path = assertWorkspacePath(root, requested.path);
           metadata = await stat(path);
           break;
         } catch (error) {
@@ -1029,9 +1021,6 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
         throw new Error(`The mounted ${requested.root} directory is unavailable`);
       }
       if (!metadata.isFile()) throw new Error(`Not a readable file: ${requested.path}`);
-      if (requested.root === "skills" && /\.(?:py|r|sh|js|ts|mjs|cjs)$/iu.test(requested.path) && metadata.size > 40_000) {
-        throw new Error("Skill script is too large to load into context; read its SKILL.md and execute the existing script through run_shell instead");
-      }
 
       if (await detectBinaryFile(path)) {
         const details = {
@@ -1568,7 +1557,7 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
           confidence: params.confidence,
           strength: params.strength,
         });
-        return { content: [{ type: "text", text: JSON.stringify(result) }], details: result, ...(result.status === "error" ? { isError: true } : {}) };
+        return { content: [{ type: "text", text: JSON.stringify(result) }], details: result };
       },
       label: "Declare evidence",
       name: "declare_evidence",
@@ -1621,7 +1610,7 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
           ? `Write these alias tokens inline in the output body now, where each claim is asserted: ${Object.keys(result.chipMap).map((alias) => `[${alias}]`).join(", ")}. Aliases must be evidence+number for evidence (e.g. [evidence1]) or artifact+number for artifacts (e.g. [artifact1]) or sourcefile+number for uploaded data files (e.g. [sourcefile1]) or dbrecord+number for database records (e.g. [dbrecord1]) — no other format. For database records, the value must be "<source>:<identifier>" (e.g. "uniprot:P38398").`
           : result.status === "error" ? result.instruction : undefined;
         const text = JSON.stringify(instruction ? { ...result, instruction } : result);
-        return { content: [{ type: "text", text }], details: result, ...(result.status === "error" ? { isError: true } : {}) };
+        return { content: [{ type: "text", text }], details: result };
       },
       label: "Declare claim",
       name: "declare_claim",
@@ -2506,8 +2495,7 @@ export function createSubagentTools(options: Pick<WorkspaceToolOptions, "runSuba
           .map((artifact) => ({ artifact_id: artifact.id, name: artifact.name, version: artifact.currentVersion }));
         const summary = { ...await summarizeSubagentResult(subagent, options.saveSubagentResult), artifacts,
           artifact_read_hint: "Use read_artifact with artifact_id and version. Child workspace paths are not parent-local paths." };
-        return { content: [{ type: "text", text: JSON.stringify(summary) }], details: { subagent, summary },
-          ...(["failed", "cancelled", "timed_out"].includes(subagent.status) ? { isError: true } : {}) };
+        return { content: [{ type: "text", text: JSON.stringify(summary) }], details: { subagent, summary } };
       },
       isConcurrencySafe: () => true,
       label: "Run subagent",
