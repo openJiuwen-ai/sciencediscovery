@@ -993,7 +993,16 @@ export function WorkspacePanel({
           <ToolDetail detail={tool} />
         </div>
       ) : subagent === undefined && activeGroup === "task" ? (
-        <div className="panel-body is-task">{task}</div>
+        <div
+          {...tabsProps({
+            idBase: "panel-group",
+            onChange: onSelectGroup,
+            sharedPanelId: "panel-group-body",
+            value: activeGroup,
+            values: groups.map((group) => group.id),
+          }).panelProps(activeGroup)}
+          className="panel-body is-task"
+        >{task}</div>
       ) : subagent === undefined ? (
         <div
           {...tabsProps({

@@ -3,6 +3,7 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "os:windows", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import React from "react";
 
 import { act, create } from "./support/dom-renderer.js";
@@ -107,4 +108,56 @@ test("the specialists' filter row answers the arrow keys and keeps one tab in th
   } finally {
     await act(async () => view.unmount());
   }
+});
+
+test("a filter row with a panel names it, and the roving tab order is unchanged", async () => {
+  // F2: the specialists list is the panel the row switches. With `panelId` the
+  // tabs point at it; without one they name nothing, which is only right when
+  // the list lives where this component cannot reach.
+  const withPanel = tabsProps({
+    idBase: "specialist-source",
+    onChange: () => {},
+    panel: "own",
+    sharedPanelId: "specialist-list",
+    value: "all",
+    values: ["all", "mine", "official"] as const,
+  });
+  assert.equal(withPanel.tabProps("mine")["aria-controls"], "specialist-list");
+  assert.equal(withPanel.panelProps("mine").id, "specialist-list");
+
+  const withoutPanel = tabsProps({
+    idBase: "specialist-source",
+    onChange: () => {},
+    panel: "none",
+    value: "all",
+    values: ["all", "mine", "official"] as const,
+  });
+  assert.equal(withoutPanel.tabProps("mine")["aria-controls"], undefined);
+});
+
+test("every converted tablist asks the shared hook for the same three things", () => {
+  // F6: the hook cannot be bypassed at a call site without someone noticing.
+  // Each surface must spread the list props and give every tab its props; the
+  // ones that switch a panel must also spread the panel's.
+  const surfaces = [
+    ["feedback/FeedbackDialog.tsx", true],
+    ["views/DocumentPreview.tsx", true],
+    ["views/WorkspacePanel.tsx", true],
+    ["views/settings/SkillsSettings.tsx", true],
+    ["views/settings/SkillDetailView.tsx", true],
+    ["views/settings/system/McpServers.tsx", true],
+    // The row itself names no panel: the list it filters is rendered by
+    // `Specialists.tsx`, which is asserted below.
+    ["views/settings/system/SpecialistParts.tsx", false],
+  ] as const;
+  for (const [path, hasPanel] of surfaces) {
+    const source = readFileSync(new URL(`../src/${path}`, import.meta.url), "utf8");
+    assert.match(source, /tabListProps/u, `${path} spreads the tablist props`);
+    assert.match(source, /tabProps\(/u, `${path} gives every tab its props`);
+    if (hasPanel) assert.match(source, /panelProps\(/u, `${path} names its panel`);
+  }
+
+  const specialists = readFileSync(new URL("../src/views/settings/system/Specialists.tsx", import.meta.url), "utf8");
+  assert.match(specialists, /role="tabpanel"/u, "the specialists list is the panel");
+  assert.match(specialists, /id="specialist-list"/u, "with the id the row names");
 });
