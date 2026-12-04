@@ -313,6 +313,10 @@ export const ZH = {
     signOutTitle: "确认退出华为账号",
     signOutBody: "退出后，华为账号积分模型将不可用",
     loadFailed: "账号信息加载失败，请稍后重试。",
+    /** The account gateway refused the credits token; one forced refresh fixed it. */
+    sessionRefreshed: "已刷新登录，请重试",
+    /** The refresh was refused too, so only signing in again can recover. */
+    sessionExpired: "登录已过期，请重新登录",
   },
 
   /** The narrow icon rail down the left edge. */
