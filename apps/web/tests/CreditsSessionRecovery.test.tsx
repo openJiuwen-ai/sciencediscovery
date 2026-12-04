@@ -22,6 +22,7 @@ import { act, create, type ReactTestRenderer } from "react-test-renderer";
 
 import { App } from "../src/App.js";
 import { CREDITS_PROVIDER_NAME } from "../src/auth/credits-model.js";
+import { SESSION_EXPIRED_NOTICE_KEY } from "../src/LoginPage.js";
 import { SESSION_STORAGE_KEY, saveSession, type UserSession } from "../src/auth/session.js";
 import { LocaleProvider } from "../src/i18n/index.js";
 
@@ -121,13 +122,29 @@ function creditsModel() {
 
 function installBrowser(session: UserSession) {
   const store = new Map<string, string>();
+  const notices = new Map<string, string>();
   const assigned: string[] = [];
+  const location = {
+    pathname: "/projects/project-1/sessions/session-1",
+    search: "",
+    hash: "",
+    origin: "http://localhost",
+    assign: (url: string) => { assigned.push(url); },
+  };
   Object.assign(globalThis, {
     localStorage: {
       getItem: (key: string) => store.get(key) ?? null,
       removeItem: (key: string) => void store.delete(key),
       setItem: (key: string, value: string) => void store.set(key, value),
       clear: () => store.clear(),
+      key: () => null,
+      length: 0,
+    },
+    sessionStorage: {
+      getItem: (key: string) => notices.get(key) ?? null,
+      removeItem: (key: string) => void notices.delete(key),
+      setItem: (key: string, value: string) => void notices.set(key, value),
+      clear: () => notices.clear(),
       key: () => null,
       length: 0,
     },
@@ -139,13 +156,7 @@ function installBrowser(session: UserSession) {
       visibilityState: "visible",
     },
     window: {
-      location: {
-        pathname: "/projects/project-1/sessions/session-1",
-        search: "",
-        hash: "",
-        origin: "http://localhost",
-        assign: (url: string) => { assigned.push(url); },
-      },
+      location,
       history: {
         replaceState: () => undefined,
         pushState: () => undefined,
@@ -160,7 +171,7 @@ function installBrowser(session: UserSession) {
     },
   });
   saveSession(session);
-  return { assigned, store };
+  return { assigned, location, notices, store };
 }
 
 const session = {
@@ -258,6 +269,56 @@ test("a gateway 401 during credits sync forces one refresh, rewrites the provide
   }
 });
 
+test("a gateway that keeps rejecting rotated tokens stops after one recovery chain", async () => {
+  installBrowser(storedSession());
+  const previousFetch = globalThis.fetch;
+  const providerTokens: string[] = [];
+  let gatewayCalls = 0;
+  let refreshes = 0;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input).split("?")[0] ?? "";
+    if (path === "/v1/models") {
+      gatewayCalls += 1;
+      // Every token the account service hands out is rejected too.
+      return jsonResponse({ error: { code: "invalid_token", message: "access token is not valid" } }, 401);
+    }
+    if (path === "/v1/auth/refresh") {
+      refreshes += 1;
+      // The cap only bounds the pre-fix loop so this test fails on its counts
+      // instead of hanging the suite; the fixed code never reaches it.
+      if (refreshes > 4) {
+        return jsonResponse({ error: { code: "invalid_token", message: "refresh token is not valid" } }, 401);
+      }
+      return jsonResponse(refreshedAccount(`renewed-${refreshes}`));
+    }
+    if (path === `/api/providers/${CREDITS_PROVIDER_ID}` && init?.method === "PUT") {
+      providerTokens.push(String((JSON.parse(String(init.body)) as { apiToken?: string }).apiToken));
+      return jsonResponse(creditsProvider());
+    }
+    return jsonResponse(startupBody(path));
+  }) as typeof fetch;
+
+  let view: ReactTestRenderer | undefined;
+  try {
+    view = renderApp();
+    await settle(30);
+
+    assert.equal(refreshes, 1, "a persistently rejecting gateway must not start a second refresh chain");
+    assert.deepEqual(providerTokens, ["stale-token", "renewed-1"],
+      "the initial write and the single recovery retry are the whole budget");
+    assert.equal(gatewayCalls, 2, "the failed listing is not retried again for the renewed token");
+
+    // Nothing further may be scheduled once the one retry failed.
+    await settle(15);
+    assert.equal(refreshes, 1);
+    assert.equal(gatewayCalls, 2);
+    assert.deepEqual(providerTokens, ["stale-token", "renewed-1"]);
+  } finally {
+    await act(async () => { view?.unmount(); });
+    globalThis.fetch = previousFetch;
+  }
+});
+
 test("a credits run rejected as unauthorized recovers once and is not replayed", async () => {
   installBrowser(storedSession());
   const previousFetch = globalThis.fetch;
@@ -343,7 +404,20 @@ test("a denied refresh during a credits run clears the session and offers sign-i
     assert.equal(refreshes, 1, "the denied refresh is attempted once");
     assert.equal(browser.store.get(SESSION_STORAGE_KEY), undefined, "the dead session is cleared");
     assert.ok(browser.assigned.includes("/login"), "the sign-in page is offered");
-    assert.match(treeText(view!.toJSON()), /Your sign-in has expired/, "the reader is told why, not left with an empty cause");
+    assert.equal(browser.notices.get(SESSION_EXPIRED_NOTICE_KEY), "1",
+      "the reason is carried to the full-page sign-in surface");
+
+    // The real /login navigation is a new document: remount at that route and
+    // assert the reason the reloaded page actually renders, not an in-memory
+    // toast that the old document discards.
+    await act(async () => { view?.unmount(); });
+    browser.location.pathname = "/login";
+    browser.location.search = "";
+    view = renderApp();
+    await settle(8);
+    assert.match(treeText(view.toJSON()), /Your sign-in has expired\. Sign in again to continue\./,
+      "the sign-in page explains why the user is there");
+    assert.equal(browser.notices.size, 0, "the notice is consumed after the login page reads it");
   } finally {
     await act(async () => { view?.unmount(); });
     globalThis.fetch = previousFetch;

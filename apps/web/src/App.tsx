@@ -227,7 +227,7 @@ import {
 import { ProjectRemoteSettings, RemoteHostManager, RemoteJobsPanel, SessionRemoteSettings } from "./RemoteCompute.js";
 import { AgentActivityPanel, type ActivityFocus } from "./AgentActivityPanel.js";
 import { RunUsageInline, UsagePage, type UsageAnalyticsUiFilters } from "./UsagePage.js";
-import { LoginPage } from "./LoginPage.js";
+import { LoginPage, markSessionExpiredForLogin } from "./LoginPage.js";
 import { AccountApiError, fetchAccountMe, revokeAccountSession } from "./auth/account.js";
 import { clearSession, readSession, saveSession, sessionRefreshDelayMs, type UserSession } from "./auth/session.js";
 import { ensureFreshAccountSession } from "./auth/session-refresh.js";
@@ -2227,9 +2227,20 @@ export function App({ initialToken }: { initialToken?: string } = {}) {
     });
     if (result.outcome === "denied") {
       clearSession();
+      // The sign-in page is a full document load, so carry the reason there
+      // instead of relying on an in-memory toast the reload would discard.
+      markSessionExpiredForLogin();
       setAccountSession(undefined);
       window.location.assign("/login");
     } else if (result.session && accountSessionRef.current?.refreshToken === before) {
+      if (result.outcome === "unavailable") {
+        // The recovery already spent its one retry on this renewed token: the
+        // provider write and gateway listing inside `syncProvider` failed. Mark
+        // it as attempted before storing the session, otherwise the sync effect
+        // re-runs on the new token and starts another forced refresh forever.
+        recoveredCreditsTokens.current = new Set([...recoveredCreditsTokens.current, result.session.accessToken]);
+        creditsModelToken.current = result.session.accessToken;
+      }
       // A refresh that outlived a sign-out must not sign the user back in.
       setAccountSession(result.session);
     }
