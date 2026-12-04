@@ -7,7 +7,7 @@ The permission engine parses a shell command with tree-sitter and answers `too_c
 ## Rule (agreed 2026-12-01; widened 2026-12-04)
 
 - **Ordinary structure**: pipes, `;`-separated statements, variable expansion — keep the existing tier, do not ask;
-- **Genuinely complex**: command substitution `$(…)`, process substitution `<(…)`, heredocs, subshells `(…)`, command groups `{ …; }`, and any command the parser cannot read — still `ask`;
+- **Genuinely complex**: input/output redirection, command substitution `$(…)`, process substitution `<(…)`, heredocs, subshells `(…)`, command groups `{ …; }`, and any command the parser cannot read — still `ask`;
 - a command that also carries `&&`, `||`, `&` or `|&` is not relaxed, even when its only other structure is a pipe or an expansion;
 - "ask but do not interrupt" is explicitly not the route.
 
@@ -31,6 +31,8 @@ The 2026-12-04 widening (variable expansion) is an owner decision: the reported 
 | `Get-ChildItem; Get-Date` | — | `simple` | `simple` |
 | `@'…'@ \| Out-String` (here-string) | — | `simple` | `simple` |
 | `cat ${HOME} \| wc -l` | `has_parameter_expansion` | `too_complex` | `simple` |
+| `cat /tmp/a > /tmp/out` | — (redirection alone does not trigger it) | `simple` | `simple` |
+| `cat ${HOME} > /tmp/out` | `has_parameter_expansion`; redirection blocks the relaxation | `too_complex` | `too_complex` |
 | `cat $(ls) \| wc -l` | `has_command_substitution` | `too_complex` | `too_complex` |
 | `diff <(ls a) <(ls b)` | `has_process_substitution` | `too_complex` | `too_complex` |
 | `(cd /tmp && ls) \| wc -l` | `has_subshell` | `too_complex` | `too_complex` |

@@ -10,7 +10,7 @@
 ## 口径（2026-12-01 定；2026-12-04 放宽）
 
 - **普通结构**：管道、`;` 多语句、变量展开 → 按原 tier 放行，不升 ask；
-- **真正复杂**：命令替换 `$(…)`、进程替换 `<(…)`、heredoc、子壳 `(…)`、命令组 `{ …; }`、解析器读不出的命令 → 仍升 `ask`；
+- **真正复杂**：输入/输出重定向、命令替换 `$(…)`、进程替换 `<(…)`、heredoc、子壳 `(…)`、命令组 `{ …; }`、解析器读不出的命令 → 仍升 `ask`；
 - 命令里若还带 `&&`、`||`、`&`、`|&`，即使其余结构只是管道或变量展开，也不放宽；
 - 不采用「ask 但不中断」的路线。
 
@@ -34,6 +34,8 @@
 | `Get-ChildItem; Get-Date` | — | `simple` | `simple` |
 | `@'…'@ \| Out-String`（here-string） | — | `simple` | `simple` |
 | `cat ${HOME} \| wc -l` | `has_parameter_expansion` | `too_complex` | `simple` |
+| `cat /tmp/a > /tmp/out` | —（仅重定向不触发） | `simple` | `simple` |
+| `cat ${HOME} > /tmp/out` | `has_parameter_expansion`；重定向阻止放宽 | `too_complex` | `too_complex` |
 | `cat $(ls) \| wc -l` | `has_command_substitution` | `too_complex` | `too_complex` |
 | `diff <(ls a) <(ls b)` | `has_process_substitution` | `too_complex` | `too_complex` |
 | `(cd /tmp && ls) \| wc -l` | `has_subshell` | `too_complex` | `too_complex` |

@@ -49,6 +49,11 @@ CASES_COMPLEX = [
     "{ ls; } | wc -l",            # command group
     "echo `",                      # parse errors
 ]
+# Redirection alone does not make the engine ask, and the patch does not touch
+# it; next to an expansion it keeps the command complex because the patch's own
+# keep-complex set includes it.
+CASES_SIMPLE.append("cat /tmp/a > /tmp/out")
+CASES_COMPLEX.append("cat ${HOME} > /tmp/out")
 
 def kind(command):
     return sa.parse_shell_for_permission(command).kind

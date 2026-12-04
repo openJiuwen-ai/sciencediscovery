@@ -157,6 +157,17 @@ def test_only_a_semicolon_may_carry_a_downgrade(patch_module):
     )
 
 
+def test_a_shape_change_leaves_the_verdict_alone(patch_module):
+    class Plain:
+        has_pipeline = True
+        has_parameter_expansion = False
+        has_compound_operators = False
+        operators = ("|",)
+
+    plain = Plain()
+    assert patch_module._relaxed(plain) is plain
+
+
 def test_the_patch_is_idempotent_and_a_missing_engine_is_a_no_op(patch_module, monkeypatch):
     shell_ast = _build_engine(Flags(has_pipeline=True, operators=("|",)))
     patch_module.apply_shell_structure_patch()
