@@ -497,7 +497,11 @@
  * tree still gets a usable band and #1643's panel scroll is unaffected. */
 .idea-panel.is-fullscreen .idea-tree-shell {
   flex: 1 1 auto;
-  min-height: 0;
+  /* The floor sits on the wrapper, not on zero: the drawing is 120px tall and
+   * the wrapper clips nothing, so a wrapper allowed to shrink past that would
+   * let the drawing paint over a tall node detail (review F6). The body already
+   * scrolls when the detail needs more than what is left. */
+  min-height: 120px;
 }
 
 .idea-panel.is-fullscreen .idea-tree {

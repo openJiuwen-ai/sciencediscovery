@@ -580,7 +580,7 @@ test("the full-screen sheet lets the drawing take the height the column gained",
   // drawing kept `.idea-tree`'s inline cap, so the lower half stayed empty.
   const shell = ruleBody(".idea-panel.is-fullscreen .idea-tree-shell");
   assert.match(shell, /flex:\s*1\s+1\s+auto/u, "the drawing's row takes the leftover height");
-  assert.match(shell, /min-height:\s*0/u, "and is allowed to shrink to fit it");
+  assert.match(shell, /min-height:\s*120px/u, "and it keeps the drawing's floor instead of shrinking to nothing");
 
   const tree = ruleBody(".idea-panel.is-fullscreen .idea-tree");
   assert.match(tree, /max-height:\s*none/u, "the inline cap is gone in full screen");
