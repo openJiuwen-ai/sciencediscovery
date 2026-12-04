@@ -418,7 +418,7 @@
   margin-top: 6px;
   padding: 2px 7px;
   border: 1px solid var(--border);
-  border-radius: var(--radius-xs);
+  border-radius: 12px;
   background: var(--surface-subtle);
   color: var(--text-secondary);
   font-size: 11px;

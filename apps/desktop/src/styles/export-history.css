@@ -91,7 +91,7 @@
   align-items: center;
   background: transparent;
   border: 0;
-  border-radius: 7px;
+  border-radius: 8px;
   color: var(--ink-2, #6b7280);
   cursor: pointer;
   display: inline-flex;
