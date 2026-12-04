@@ -1317,6 +1317,12 @@ export function App({ initialToken }: Props) {
     sessionId: state.sessionId,
   });
 
+  // Whether the panel is stretched over the conversation column. The column is
+  // covered while it is, so it takes no keyboard focus of its own: the focus
+  // would land on a control the reader cannot see. It sits above the boot
+  // screens' early returns like the hooks around it.
+  const [panelFullscreen, setPanelFullscreen] = useState(false);
+
   // Returning from HUAWEI ID takes priority over every other gate: the ticket
   // has to be exchanged even when the machine already has its local token (and
   // therefore a perfectly usable, signed-out workspace). A sign-in that came
@@ -1987,7 +1993,7 @@ export function App({ initialToken }: Props) {
           />
         ) : null}
 
-        <main className="main-area">
+        <main className="main-area" inert={panelFullscreen}>
           <SessionBar
             actions={actions}
             detail={state.detail}
@@ -2121,8 +2127,10 @@ export function App({ initialToken }: Props) {
           files={state.panelFiles}
           onCloseDetail={closePanelDetail}
           onCollapse={collapsePanel}
+          onFullscreenChange={setPanelFullscreen}
           onReferenceClick={openReference}
           onSelectGroup={setPanelGroup}
+          open={panelOpen}
           outputs={state.outputs}
           resize={resize}
           sessionId={state.sessionId}

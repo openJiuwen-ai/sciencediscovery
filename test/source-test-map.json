@@ -454,6 +454,11 @@
           "source": "apps/desktop/e2e/panel-interactions.spec.ts",
           "layer": "e2e",
           "complexity": "C4"
+        },
+        {
+          "source": "apps/desktop/e2e/panel-fullscreen.spec.ts",
+          "layer": "e2e",
+          "complexity": "C4"
         }
       ]
     },
@@ -2234,6 +2239,23 @@
           "source": "apps/desktop/tests/trajectory-export.test.ts",
           "layer": "ut",
           "complexity": "C1"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/app/reading-anchor.ts",
+      "risk": "P2",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/reading-anchor.test.ts",
+          "layer": "ut",
+          "complexity": "C1"
+        },
+        {
+          "source": "apps/desktop/e2e/panel-fullscreen.spec.ts",
+          "layer": "e2e",
+          "complexity": "C3"
         }
       ]
     },

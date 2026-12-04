@@ -2897,6 +2897,96 @@ body.is-resizing {
   display: none;
 }
 
+/* ── full-screen panel ──────────────────────────────────────────────────── */
+
+/* Where the conversation column starts, measured from the window's left
+   edge: the rail, its gutter, and the task column while it stands beside the
+   conversation. The 6px is `.main-area`'s own left margin, PANEL_SHELL_GUTTER
+   in `app/panel-width.ts`. */
+.app-shell {
+  --panel-fullscreen-inset: calc(var(--d-rail, 64px) + 6px);
+}
+
+.app-shell:not(.sidebar-hidden) {
+  --panel-fullscreen-inset: calc(var(--d-rail, 64px) + 6px + var(--d-sidebar, 296px));
+}
+
+/* Full screen is the same panel, stretched from the conversation column's left
+   edge to the window's right edge, which is where the panel already ends. Its
+   place in the shell's row is unchanged: the negative margin gives back
+   exactly what the width took, so the conversation column keeps its width
+   under the panel and is not laid out again when the panel returns. Nothing
+   in the panel is mounted again, so the document keeps its scroll offset. */
+.workspace-panel.is-fullscreen {
+  width: calc(100vw - var(--panel-fullscreen-inset));
+  flex-basis: auto;
+  margin-left: calc(var(--panel-width, 720px) + 6px - 100vw + var(--panel-fullscreen-inset));
+  /* Above the conversation column, below every dialog: one opened from the
+     document still paints over the panel. */
+  z-index: 380;
+}
+
+/* Neither edge separates two columns any more, so neither handle has a width
+   to change. */
+.workspace-panel.is-fullscreen > .workspace-splitter,
+.workspace-panel.is-fullscreen .panel-splitter {
+  display: none;
+}
+
+/* Full screen is for the document: the list gives it the column. The split
+   itself is kept, and the list is back where it was when the panel returns. */
+.workspace-panel.is-fullscreen .panel-list {
+  display: none;
+}
+
+/* A line of prose keeps a reading measure in the wider panel, the same 70ch
+   the plain-text page reads at (`.tab-content-source.is-prose`), centred in
+   the document. Tables and code keep the whole width. The measure is
+   resolved once, at the body text's size, and inherited as a length: each
+   block would otherwise resolve `ch` against its own font, and a heading set
+   larger would start to the left of the paragraphs. */
+@property --doc-measure {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
+}
+
+.workspace-panel.is-fullscreen .doc-body .text {
+  --doc-measure: 70ch;
+}
+
+.workspace-panel.is-fullscreen .doc-body .text :is(h1, h2, h3, h4, h5, h6, p, ul, ol, blockquote) {
+  max-width: var(--doc-measure);
+  margin-right: auto;
+  margin-left: auto;
+}
+
+.workspace-panel.is-fullscreen .tab-content-source.is-prose {
+  margin-right: auto;
+  margin-left: auto;
+}
+
+/* A PDF, a table or a workbook fills the height as well as the width. Each
+   one scrolls inside a box bounded by the document area, which is also what
+   keeps a table's header in view while its rows scroll. */
+.workspace-panel.is-fullscreen .doc-body:has(.pdf-view, .data-view) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.workspace-panel.is-fullscreen .doc-body:has(.pdf-view, .data-view) > .artifact-canvas,
+.workspace-panel.is-fullscreen :is(.pdf-view, .data-view) {
+  flex: 1;
+  min-height: 0;
+}
+
+.workspace-panel.is-fullscreen :is(.pdf-view iframe, .data-scroll) {
+  flex: 1;
+  height: auto;
+  min-height: 0;
+}
+
 .workspace-splitter {
   position: absolute;
   top: 0;

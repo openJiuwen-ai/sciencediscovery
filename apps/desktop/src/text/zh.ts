@@ -2445,6 +2445,10 @@ export const ZH = {
     backToGroups: "返回产物和文件",
     allArtifacts: "所有产物",
     download: "下载",
+    /** The document tab bar's control that stretches the panel over the
+     *  conversation column, and the same control once it has. */
+    fullscreen: "全屏阅读",
+    exitFullscreen: "退出全屏",
     /** The picker beside an open document that chooses which version of the
      *  artifact it shows. */
     version: "版本",

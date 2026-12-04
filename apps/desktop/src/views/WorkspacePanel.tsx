@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 
 import type { PanelResize } from "../app/use-panel-width.js";
 import type { PreviewSlot, TabState, WorkspaceActions } from "../app/use-workspace.js";
@@ -23,6 +23,7 @@ import { DOC_MIN_WIDTH, LIST_MIN_WIDTH, LIST_NUDGE_STEP, isListClosed, listWidth
 import { usePanelSplit } from "../app/use-panel-split.js";
 import { fileFolder, fileName } from "../app/paths.js";
 import { PANEL_MAX_WIDTH, PANEL_MIN_WIDTH, PANEL_NUDGE_STEP, PANEL_NUDGE_STRIDE } from "../app/panel-width.js";
+import { captureReadingAnchor, restoreReadingAnchor, type ReadingAnchor } from "../app/reading-anchor.js";
 import { sizeInUnit } from "../app/size-units.js";
 import type { ToolDetail as ToolDetailData } from "../app/tool-io.js";
 import { detectStructureFormat } from "../molecular.js";
@@ -38,6 +39,7 @@ import { TEXT } from "../text.js";
 import { DocumentPreview } from "./DocumentPreview.js";
 import { SubagentDetail } from "./SubagentDetail.js";
 import { ToolDetail } from "./ToolDetail.js";
+import { useTopmostEscape } from "./use-dialog-escape.js";
 
 export type PanelGroup = "artifacts" | "files" | "task";
 
@@ -49,9 +51,15 @@ interface Props {
    *  way out of the mode `subagent` and `tool` open. */
   onCloseDetail: () => void;
   onCollapse: () => void;
+  /** Reports that the panel's full screen started or ended. The shell uses it
+   *  to keep the keyboard out of the conversation column the panel covers. */
+  onFullscreenChange?: (fullscreen: boolean) => void;
   /** Opens the memory card behind a citation chip in a report. */
   onReferenceClick?: (reference: ComposerReference, sessionId?: string) => void;
   onSelectGroup: (group: PanelGroup) => void;
+  /** Whether the shell shows the panel. A hidden panel is never full screen,
+   *  so reopening it returns to its column. */
+  open?: boolean;
   outputs: SessionArtifactOutput[];
   resize: PanelResize;
   /** The Session whose artifacts head the list, and which a row with no Session
@@ -98,6 +106,22 @@ function GroupIcon({ group }: { group: PanelGroup }) {
   return (
     <svg aria-hidden="true" fill="none" height="16" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6" viewBox="0 0 24 24" width="16">
       <path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" />
+    </svg>
+  );
+}
+
+/** The full-screen control's two drawings: the panel stretching to the window's
+ *  edges, and coming back to its column. */
+function FullscreenIcon({ fullscreen }: { fullscreen: boolean }) {
+  return (
+    <svg aria-hidden="true" fill="none" height="15" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.7" viewBox="0 0 24 24" width="15">
+      {fullscreen ? (
+        <>
+          <path d="M4 9h3.5A1.5 1.5 0 0 0 9 7.5V4M20 9h-3.5A1.5 1.5 0 0 1 15 7.5V4M4 15h3.5A1.5 1.5 0 0 1 9 16.5V20M20 15h-3.5a1.5 1.5 0 0 0-1.5 1.5V20" />
+        </>
+      ) : (
+        <path d="M9 4H5.5A1.5 1.5 0 0 0 4 5.5V9M15 4h3.5A1.5 1.5 0 0 1 20 5.5V9M9 20H5.5A1.5 1.5 0 0 1 4 18.5V15M15 20h3.5a1.5 1.5 0 0 0 1.5-1.5V15" />
+      )}
     </svg>
   );
 }
@@ -530,8 +554,10 @@ export function WorkspacePanel({
   files,
   onCloseDetail,
   onCollapse,
+  onFullscreenChange,
   onReferenceClick,
   onSelectGroup,
+  open = true,
   outputs,
   resize,
   sessionId,
@@ -544,10 +570,24 @@ export function WorkspacePanel({
   tabs,
 }: Props) {
   const [expanded, setExpanded] = useState(false);
+  /** Whether the panel is stretched over the conversation column. The panel
+   *  keeps its place in the shell's row, so the column keeps its width under
+   *  it and nothing in the document is mounted again. */
+  const [fullscreen, setFullscreen] = useState(false);
   const [artifactQuery, setArtifactQuery] = useState("");
   const [fileQuery, setFileQuery] = useState("");
   const body = useRef<HTMLDivElement>(null);
   const activeTab = useRef<HTMLDivElement>(null);
+  /** The reader's place in the document when full screen starts or ends, put
+   *  back once the panel has its other width. */
+  const anchor = useRef<ReadingAnchor<Element> | undefined>(undefined);
+  /** Enter or leave full screen. The place is recorded first because the
+   *  document is wrapped again at the other width, and the same scroll offset
+   *  would then name another place — or none, past the new end. */
+  const toggleFullscreen = () => {
+    anchor.current = body.current === null ? undefined : captureReadingAnchor(body.current);
+    setFullscreen((value) => !value);
+  };
 
   const docs = tabs.tabs.filter((slot) => !slot.home && slot.source === (activeGroup === "files" ? "file" : "artifact"));
   const active = tabs.tabs.find((slot) => slot.id === tabs.activeTabId && docs.includes(slot));
@@ -630,6 +670,29 @@ export function WorkspacePanel({
   useEffect(() => {
     setExpanded(false);
   }, [tabs.activeTabId]);
+
+  // Full screen belongs to the document view, which holds its control. It ends
+  // with the view: when the shell hides the panel, and when the panel shows a
+  // page without a document tab bar — a record, a tool's text, the 任务 page or
+  // an empty group — since none of them has the button that leaves it.
+  const documentsShown = tool === undefined && subagent === undefined && activeGroup !== "task" && docs.length > 0;
+  useEffect(() => {
+    if (fullscreen && (!open || !documentsShown)) setFullscreen(false);
+  }, [fullscreen, open, documentsShown]);
+
+  // Leaving full screen by Escape leaves it the way the button does.
+  useTopmostEscape(toggleFullscreen, fullscreen && !expanded);
+
+  // The document has its new width by now, so the reader's place can be put
+  // back before anything is painted.
+  useLayoutEffect(() => {
+    if (body.current !== null) restoreReadingAnchor(body.current, anchor.current);
+    anchor.current = undefined;
+  }, [fullscreen]);
+
+  useEffect(() => {
+    if (onFullscreenChange !== undefined) onFullscreenChange(fullscreen);
+  }, [fullscreen, onFullscreenChange]);
 
   // Opening a document has to show the tab it landed in. In a narrow panel the
   // strip scrolls, and a new tab past the right edge would otherwise look like
@@ -755,6 +818,20 @@ export function WorkspacePanel({
                   </svg>
                 </button>
               ) : null}
+              {/* The panel's own control, where it stays in both states: the
+                  tab bar is part of what full screen stretches. */}
+              {active !== undefined ? (
+                <button
+                  aria-label={fullscreen ? TEXT.workspace.exitFullscreen : TEXT.workspace.fullscreen}
+                  aria-pressed={fullscreen}
+                  className="panel-icon-button"
+                  onClick={toggleFullscreen}
+                  title={fullscreen ? TEXT.workspace.exitFullscreen : TEXT.workspace.fullscreen}
+                  type="button"
+                >
+                  <FullscreenIcon fullscreen={fullscreen} />
+                </button>
+              ) : null}
             </div>
           </div>
           <div className="doc-body" ref={body}>
@@ -784,7 +861,7 @@ export function WorkspacePanel({
   );
 
   return (
-    <aside className="workspace-panel" data-guide="panel">
+    <aside className={`workspace-panel${fullscreen ? " is-fullscreen" : ""}`} data-guide="panel">
       <div
         aria-label={TEXT.workspace.resize}
         aria-orientation="vertical"

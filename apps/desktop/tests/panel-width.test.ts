@@ -337,6 +337,54 @@ test("the reserve mirrors the live rail and the margins in the stylesheets", () 
   assert.equal(PANEL_SHELL_RESERVE, PANEL_RAIL_WIDTH + gutters);
 });
 
+test("full screen reaches from the conversation column's edge and keeps the panel's place in the row", () => {
+  // In full screen the panel is as wide as the conversation column and its own
+  // column together: from where the conversation column starts to the window's
+  // right edge, which is where the panel already ends. The inset is the rail,
+  // its gutter and, while the three columns stand together, the task column.
+  // It is the reserve's numbers written once more, so they are read back the
+  // same way: a change to any of them fails here instead of on screen.
+  const design = stylesheet("design.css");
+  const rail = `var(--d-rail, ${PANEL_RAIL_WIDTH}px)`;
+  const gutter = `${PANEL_SHELL_GUTTER}px`;
+  assert.equal(
+    declaration(declarations(design, ".app-shell"), "--panel-fullscreen-inset"),
+    `calc(${rail} + ${gutter})`,
+  );
+  assert.equal(
+    declaration(declarations(design, ".app-shell:not(.sidebar-hidden)"), "--panel-fullscreen-inset"),
+    `calc(${rail} + ${gutter} + var(--d-sidebar, ${PANEL_SIDEBAR_WIDTH}px))`,
+  );
+
+  const fullscreen = declarations(design, ".workspace-panel.is-fullscreen");
+  assert.equal(declaration(fullscreen, "width"), "calc(100vw - var(--panel-fullscreen-inset))");
+  // The margin gives back exactly what the width took, so the panel takes the
+  // same room from the shell's row as it does in its column: the conversation
+  // keeps its width under the panel and is not laid out again when it returns.
+  assert.equal(
+    declaration(fullscreen, "margin-left"),
+    `calc(var(--panel-width, ${PANEL_DEFAULT_WIDTH}px) + ${gutter} - 100vw + var(--panel-fullscreen-inset))`,
+  );
+  for (const viewport of [1200, 1440, 1920]) {
+    for (const sidebar of [false, true]) {
+      for (const panel of [PANEL_MIN_WIDTH, 720, PANEL_MAX_WIDTH]) {
+        const inset = PANEL_RAIL_WIDTH + PANEL_SHELL_GUTTER + (sidebar ? PANEL_SIDEBAR_WIDTH : 0);
+        const width = viewport - inset;
+        const margin = panel + PANEL_SHELL_GUTTER - viewport + inset;
+        assert.equal(width + margin, panel + PANEL_SHELL_GUTTER, `${viewport}px window, panel ${panel}px`);
+        assert.equal(viewport - width, inset, "the panel's left edge is the conversation column's");
+      }
+    }
+  }
+
+  // Above the rail and the conversation column, below every dialog: one opened
+  // from the document — a cited artifact, a memory card — still paints over it.
+  const layer = Number(declaration(fullscreen, "z-index"));
+  assert.ok(layer > Number(declaration(declarations(design, ".rail"), "z-index")));
+  const dialogs = Number(declaration(declarations(stylesheet("overlays.css"), ".modal-backdrop"), "z-index"));
+  assert.ok(layer < dialogs);
+});
+
 test("a stored width is only trusted as far as its type", () => {
   assert.equal(storedPanelWidth(480), 480);
   // A value from an older shape, or one that never parsed, is the same as no
