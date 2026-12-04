@@ -78,6 +78,7 @@ export function ConfirmDialog({
     <div className="modal-backdrop" onPointerDown={onDismiss}>
       <div
         aria-labelledby="confirm-title"
+        aria-modal="true"
         className="modal-panel modal-panel-narrow confirm-dialog"
         onPointerDown={(event) => event.stopPropagation()}
         role="dialog"
