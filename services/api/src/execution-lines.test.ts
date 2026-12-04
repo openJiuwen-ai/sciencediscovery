@@ -2,6 +2,8 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 import assert from "node:assert/strict";
 
+import type { ExecutionRun } from "@sciencediscovery/schema";
+
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 
 import { countLineChanges, executionLineChanges, MAX_COUNTED_BYTES, sessionExecutionRuns } from "./execution-lines.js";
@@ -10,17 +12,34 @@ const { describe, it } = createTest(import.meta.url, { tags: ["category:ut", "os
 
 const ref = { hash: "a".repeat(64), size: 1 };
 
-function run(over: Partial<Record<string, unknown>> = {}) {
+function run(over: Partial<ExecutionRun> = {}): ExecutionRun {
   return {
+    cgroupMode: "none",
+    code: ref,
     createdFiles: [],
+    environmentRevisionId: "env-1",
+    exitCode: 0,
     finishedAt: "2026-12-04T10:00:00.000Z",
     id: `exec-${Math.random().toString(36).slice(2)}`,
+    kernelId: "kernel-1",
+    kernelMode: null,
+    language: null,
     modifiedFiles: [],
+    networkPolicy: "none",
+    permissionEpochId: "epoch-1",
+    runnerVersion: "1.0.0",
+    sandbox: "none",
     sessionId: "s1",
     startedAt: "2026-12-04T09:59:00.000Z",
     status: "succeeded",
+    stderr: ref,
+    stdout: ref,
+    tool: "run_shell",
+    toolVersion: "1.1.0",
+    turnId: "run-1",
+    workingDirectory: "workspace",
     ...over,
-  } as never;
+  };
 }
 
 function revision(over: Record<string, unknown>) {
