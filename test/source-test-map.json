@@ -4865,7 +4865,7 @@
     {
       "source": "packages/account-session/src/index.ts",
       "risk": "P1",
-      "owner": "desktop",
+      "owner": "account-session",
       "tests": [
         {
           "source": "packages/account-session/src/index.test.ts",
