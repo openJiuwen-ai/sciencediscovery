@@ -61,43 +61,40 @@ _KEEP_COMPLEX = (
     "has_command_group",
 )
 
-#: Operators that may still carry a downgrade: ``;`` joins statements without
-#: changing what runs. ``&&``, ``||``, ``&`` and ``|&`` short-circuit, run in the
-#: background or merge stderr, so a command that also has a pipe or an expansion
-#: keeps ``too_complex`` (#1692 review F5).
-_ORDINARY_OPERATORS = frozenset({";"})
+#: Operators that keep a command complex even next to an expansion: ``&&``,
+#: ``||``, ``&`` and ``|&`` short-circuit, run in the background or merge stderr,
+#: so they block the relaxation (#1692 review F5). ``;`` is not special and
+#: never produces ``too_complex`` on its own.
 _EXTRA_COMPOUND_OPERATORS = frozenset({"&&", "||", "&", "|&"})
 
 
 def _only_ordinary_structure(flags: Any) -> bool:
+    """Whether this command's only complexity is the one flag a downgrade clears.
+
+    The engine's ``too_complex`` set is command substitution, process
+    substitution, parameter expansion, heredoc, subshell and command group; of
+    those this module keeps all but the expansion, and the compound operators
+    above block it. Pipes and ``;`` never reach that verdict, so qualifying on
+    them would only under-report structure and log a downgrade that never
+    happened (#1692 reviews F10, F12).
+    """
     if any(bool(getattr(flags, name, False)) for name in _KEEP_COMPLEX):
         return False
     operators = tuple(getattr(flags, "operators", ()) or ())
     if any(operator in _EXTRA_COMPOUND_OPERATORS for operator in operators):
         return False
-    # Only the two flags that can actually produce ``too_complex`` qualify: a
-    # pipeline on its own is already ``simple`` in the engine, so relaxing it
-    # would only under-report structure and log a downgrade that never happened
-    # (#1692 review F10).
-    if bool(getattr(flags, "has_parameter_expansion", False)):
-        return True
-    compound = bool(getattr(flags, "has_compound_operators", False))
-    return compound and bool(operators) and all(operator in _ORDINARY_OPERATORS for operator in operators)
+    return bool(getattr(flags, "has_parameter_expansion", False))
 
 
 def _relaxed(flags: Any) -> Any:
-    """Clear the ordinary flags so the parse takes its normal success path.
+    """Clear the one flag that made the command complex, and nothing else.
 
-    A shape change (a plain object instead of the engine's dataclass) leaves the
-    verdict alone rather than raising out of the parse.
+    The other flags describe the command and are left as the engine reported
+    them; a shape change (a plain object instead of the engine's dataclass)
+    leaves the verdict alone rather than raising out of the parse.
     """
     try:
-        return dataclasses.replace(
-            flags,
-            has_pipeline=False,
-            has_parameter_expansion=False,
-            has_compound_operators=False,
-        )
+        return dataclasses.replace(flags, has_parameter_expansion=False)
     except TypeError:
         logger.warning("[PermissionEngine] permission.shell_ast.patch_shape_changed")
         return flags

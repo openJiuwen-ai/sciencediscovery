@@ -17,7 +17,7 @@ The 2026-12-04 widening (variable expansion) is an owner decision: the reported 
 
 `shell_structure_patch` narrows the engine at `_collect_tree_sitter_flags` — the seam `_parse_with_tree_sitter` resolves on every call, so an already-imported `tool_policy.parse_shell_for_permission` sees it:
 
-- when the collected flags contain none of the "genuinely complex" markers and at least one ordinary one, the ordinary flags are cleared; the engine's normal success path then returns `simple` with its full stage list;
+- when the only thing that made the command `too_complex` is a parameter expansion, that one flag is cleared; the engine's normal success path then returns `simple` with its full stage list. Pipes and `;` never reach that verdict, so they neither qualify a downgrade nor get cleared;
 - no verdict is fabricated: the patch never builds a `simple` result itself, so a command whose stages cannot be extracted still takes the engine's own `too_complex` path;
 - a command with no structural flags at all is untouched, so unreadable input (backtick continuation, parse errors) stays `too_complex`;
 - each downgrade logs `permission.shell_ast.downgraded` with the operators it saw.
