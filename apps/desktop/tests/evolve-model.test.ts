@@ -452,14 +452,28 @@ test("the transcript form keeps the design flags and drops only --allow-direct",
   assert.equal(evolveCommandDisplayText("/evolve-design 提升通量"), "/evolve-design 提升通量");
   assert.equal(evolveCommandDisplayText("/evolve-design"), "/evolve-design");
 
-  // Both spellings of the switch's value belong to the flag, not to the goal.
+  // Only the explicit `=true` spelling is the flag's value; the flag itself is
+  // written without one, so a bare `true`/`false` after it is the goal's first
+  // word (F4 on #1704: `false positives …` lost its first word).
   assert.equal(
     evolveCommandDisplayText("/evolve-design --algorithm puct --allow-direct=true 目标"),
     "/evolve-design --algorithm puct 目标",
   );
+  const falsePositives = "/evolve-design --algorithm puct --no-confirm --allow-direct false positives must stay low";
   assert.equal(
-    evolveCommandDisplayText("/evolve-design --allow-direct true --algorithm puct 目标"),
-    "/evolve-design --algorithm puct 目标",
+    evolveCommandDisplayText(falsePositives),
+    "/evolve-design --algorithm puct --no-confirm false positives must stay low",
+    "a goal that starts with false keeps its first word",
+  );
+  assert.equal(
+    evolveCommandGoal(falsePositives),
+    "false positives must stay low",
+    "and the setup detour seeds the sentence the person wrote",
+  );
+  assert.equal(
+    evolveCommandDisplayText("/evolve-design --allow-direct true negatives matter"),
+    "/evolve-design true negatives matter",
+    "a goal that starts with true keeps its first word too",
   );
 
   // A goal that itself begins with a flag is introduced by a line break, and the
@@ -499,4 +513,19 @@ test("a custom-scope send shows its flags and goal, not the direction block the 
 test("a block the schema cannot parse is left alone rather than dropped", () => {
   const broken = "/evolve-design 保持选择性\n\n```evolve-input\n{not json}\n```";
   assert.match(evolveCommandDisplayText(broken), /evolve-input/u);
+});
+
+test("a goal that begins with true or false survives the switch the dialog writes", () => {
+  // The Windows dialog writes `--allow-direct` with no value, then the goal on
+  // the same line; `false positives` is an ordinary research goal.
+  const sent = evolveCommand("puct", "false positives must stay low", "auto", true);
+  assert.equal(
+    sent,
+    "/evolve-design --algorithm puct --no-confirm --allow-direct false positives must stay low",
+  );
+  assert.equal(
+    evolveCommandDisplayText(sent),
+    "/evolve-design --algorithm puct --no-confirm false positives must stay low",
+  );
+  assert.equal(evolveCommandGoal(sent), "false positives must stay low");
 });
