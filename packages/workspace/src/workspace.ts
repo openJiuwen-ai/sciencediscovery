@@ -1149,11 +1149,11 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
   }
   if (options.declareArtifact) {
     const parameters = Type.Object({
-      artifact_id: Type.Optional(Type.String({ minLength: 1 })),
+      artifact_id: Type.Optional(Type.String({ minLength: 1, description: "Existing Artifact ID returned by list_artifacts or declare_artifact, never a filename. Omit for a new output; revisions also require its actual base_version_id." })),
       // Validate this compatibility input here so malformed aliases get retry guidance,
       // rather than being rejected by the gateway before execute runs.
       artifacts: Type.Optional(Type.Unknown({ description: 'Compatibility alias for paths: [{path, name?, description?}]. Only each path is used; prefer path or paths.' })),
-      base_version_id: Type.Optional(Type.String({ minLength: 1 })),
+      base_version_id: Type.Optional(Type.String({ minLength: 1, description: "Actual version_id of the existing Artifact being revised, obtained with artifact_id from list_artifacts. Never invent a version such as 0. Omit both IDs for a new output." })),
       description: Type.Optional(Type.String({ maxLength: 2_000 })),
       force_new_version: Type.Optional(Type.Boolean({ description: "Set true only to force a new version number when the file bytes are unchanged, for example an annotation-only republish. A normal republish of identical bytes returns the existing newest version." })),
       name: Type.Optional(Type.String({ maxLength: 2_000, minLength: 1 })),
@@ -1180,9 +1180,10 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
             return item.path;
           });
         }
-        if (!!params.artifact_id !== !!params.base_version_id) throw new Error("artifact_id and base_version_id are required together");
+        const revisionGuidance = "For a new output, omit artifact_id and base_version_id and use path (optionally name/description). For a revision, obtain the actual Artifact ID and version_id from list_artifacts; do not use filenames or invented versions such as 0.";
+        if (!!params.artifact_id !== !!params.base_version_id) throw new Error(`artifact_id and base_version_id are required together. ${revisionGuidance}`);
         if (params.new_artifact && params.artifact_id) throw new Error("new_artifact cannot be combined with artifact_id/base_version_id");
-        if (params.artifact_id && (paths !== undefined || params.name !== undefined)) throw new Error("Artifact revision requires one path and cannot rename or batch");
+        if (params.artifact_id && (paths !== undefined || params.name !== undefined)) throw new Error(`Artifact revision requires one path and cannot rename or batch. ${revisionGuidance} When revising, omit name, paths and artifacts; pass only path and the existing IDs.`);
         if (paths !== undefined) {
           if (paths.length === 0 || paths.some((path) => typeof path !== "string" || !path.trim())) throw new Error(`paths must contain at least one path and no empty paths. ${pathGuidance}`);
           if (paths.length > MAX_DECLARE_ARTIFACT_PATHS) {
@@ -1547,6 +1548,12 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
     const declareEvidence: AgentTool<typeof declareEvidenceParameters> = {
       description: "Record Evidence from exactly one existing graph source: source_paper_link (Paper), source_file_id (uploaded PDF), or source_webpage_link (WebPage with full text). Non-PDF uploads must be cited directly through declare_claim.cites_source_file_aliases. Search snippets alone are insufficient for WebPage evidence (source_webpage_no_content). Returns evidence_id or a structured source-validation error. Use the evidence_id in declare_claim.cites_evidence_aliases.",
       execute: async (_toolCallId, params) => {
+        if (typeof params.locator !== "string" || !params.locator.trim()) {
+          const details = { status: "error", code: "invalid_tool_arguments",
+            message: "declare_evidence requires a nonempty locator identifying where the evidence was read.",
+            instruction: "Supply locator using the actual section, page or paragraph you inspected (for example Abstract). Keep the source and evidence content; do not invent a location or repeat the unchanged call." };
+          return { content: [{ type: "text" as const, text: JSON.stringify(details) }], details, isError: true };
+        }
         const result = await options.declareEvidence!({
           content: params.content,
           ...(params.source_paper_link ? { sourcePaperLink: params.source_paper_link } : {}),
@@ -1557,7 +1564,8 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
           confidence: params.confidence,
           strength: params.strength,
         });
-        return { content: [{ type: "text", text: JSON.stringify(result) }], details: result };
+        return { content: [{ type: "text", text: JSON.stringify(result) }], details: result,
+          ...(result.status === "error" ? { isError: true } : {}) };
       },
       label: "Declare evidence",
       name: "declare_evidence",

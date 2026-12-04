@@ -9,6 +9,7 @@ for (const content of [
   "URL: https://www.pnas.org/doi/example\nStatus: 200\nContent:\nTitle: Just a moment...\nWarning: This page maybe requiring CAPTCHA, please make sure you are authorized to access this page.",
   "URL: https://pmc.example/article\nStatus: 200\nTitle: Checking your browser - reCAPTCHA\nContent:\nChecking your browser before accessing pmc.example ...",
   "<html><title>Just a moment...</title><p>Enable JavaScript and cookies to continue</p></html>",
+  "URL: https://nph.onlinelibrary.wiley.com/doi/example\nStatus: 200\nContent:\nTitle: Just a moment...\nWarning: Target URL returned error 403: Forbidden\nWarning: This page maybe not yet fully loaded, consider explicitly specify a timeout.\nMarkdown Content:\n## Performing security verification\nThis page is displayed while the website verifies you are not a bot.",
   "URL: https://example.org\nStatus: 403\nContent:\nAccess denied",
 ]) test(`access/error interstitial is not source content: ${content.slice(0, 65)}`, () => {
   assert.ok(blockedWebContentReason(content));
@@ -18,5 +19,6 @@ test("short abstracts and articles discussing CAPTCHA are still usable", () => {
   for (const content of ["Abstract: Light drives photosynthesis.",
     "URL: https://example.org\nStatus: 200\nTitle: Evaluating CAPTCHA systems\nContent:\nWe studied pages saying verify you are human.",
     "<title>A CAPTCHA survey</title>Our dataset included the phrase Checking your browser before accessing.",
+    "Title: Studying bot detection\nWe studied pages displaying Performing security verification while the website verifies you are not a bot.",
     "An article mentions HTTP 401 and CAPTCHA as examples."]) assert.equal(blockedWebContentReason(content), undefined);
 });

@@ -1121,6 +1121,8 @@ test("project artifact tools declare, list, and read catalog entries", async () 
     /at most 50 paths/,
   );
   await assert.rejects(declare.execute("revision", { artifact_id: "artifact-1", path: "edit.dat" }), /required together/);
+  await assert.rejects(declare.execute("new-report", { artifact_id: "nightly-report", path: "report.md" }),
+    /For a new output, omit artifact_id and base_version_id.*actual Artifact ID.*do not use filenames or invented versions/su);
   await assert.rejects(declare.execute("revision", { artifact_id: "artifact-1", base_version_id: "version-1", paths: ["edit.dat"] }), /cannot rename or batch/);
   await assert.rejects(declare.execute("revision", { artifact_id: "artifact-1", base_version_id: "version-1", ...alias }), /cannot rename or batch/);
   await declare.execute("revision", { artifact_id: "artifact-1", base_version_id: "version-1", path: "edit.dat" });
@@ -1150,6 +1152,38 @@ test("project artifact tools declare, list, and read catalog entries", async () 
   const readResult = await read.execute("read", { name: "result" });
   assert.match(readResult.content[0]?.type === "text" ? readResult.content[0].text : "", /"content":"ok"/);
   await assert.rejects(read.execute("read", {}), /artifact_id or name is required/);
+});
+
+test("declare_evidence rejects missing locators before dispatch and marks source failures as errors", async () => {
+  const calls: unknown[] = [];
+  const tools = createWorkspaceTools(process.cwd(), {
+    enabledConnectorIds: [],
+    executePython: async () => { throw new Error("not used"); },
+    declareEvidence: async input => {
+      calls.push(input);
+      return input.locator === "missing source" ? { status: "error", code: "source_webpage_content_unavailable", message: "No source text" }
+        : { status: "ok", evidenceId: "registered-evidence" };
+    },
+  });
+  const evidence = tools.find(tool => tool.name === "declare_evidence");
+  assert.ok(evidence);
+  const args = { content: "Observed result", source_webpage_link: "https://example.test/article", evidence_type: "article", confidence: "high", strength: "strong" };
+  for (const locator of [undefined, null, 12, "", "  "]) {
+    // The SDK may relax the schema; runtime admission must still reject the call.
+    const result = await evidence.execute("missing-locator", { ...args, locator });
+    assert.equal(result.isError, true);
+    const error = JSON.parse(result.content[0]?.text ?? "{}");
+    assert.equal(error.code, "invalid_tool_arguments");
+    assert.match(error.instruction, /actual section, page or paragraph/);
+  }
+  assert.equal(calls.length, 0);
+  const ok = await evidence.execute("valid", { ...args, locator: "Abstract" });
+  assert.equal(ok.isError, undefined);
+  assert.match(ok.content[0]?.text ?? "", /registered-evidence/);
+  const missing = await evidence.execute("no-source", { ...args, locator: "missing source" });
+  assert.equal(missing.isError, true);
+  assert.match(missing.content[0]?.text ?? "", /source_webpage_content_unavailable/);
+  assert.equal(calls.length, 2);
 });
 
 test("declare_claim surfaces an instruction reminder to write alias tokens inline", async () => {
