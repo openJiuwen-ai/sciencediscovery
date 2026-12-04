@@ -60,8 +60,10 @@ export interface TrajectoryInputRequest {
   retry?: true;
   /** First request only: the recorded system prompt, redacted. */
   systemPrompt?: string;
-  /** First request only: the recorded tool-definition count. */
+  /** Tool definitions the request carried. */
   toolCount?: number;
+  /** Messages the model input carried, including invocation-local context. */
+  messageCount?: number;
   systemChanged?: boolean;
   toolsChanged?: boolean;
   rows?: TrajectoryInputRow[];

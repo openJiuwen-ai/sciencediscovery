@@ -143,6 +143,7 @@ test("input rows align each request against the previous one of its Agent", asyn
   assert.equal(initial.requests[0]!.first, true);
   assert.equal(initial.requests[0]!.systemPrompt, "rules");
   assert.equal(initial.requests[0]!.toolCount, 0);
+  assert.equal(initial.requests[0]!.messageCount, 1);
   assert.deepEqual(initial.requests[0]!.rows, [{ kind: "user", text: "q1", position: 0 }]);
   const next = await view.inputRows([ids[1]!]);
   assert.equal(next.requests[0]!.first, undefined);
