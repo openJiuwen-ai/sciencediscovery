@@ -152,6 +152,14 @@ test("closing an edited form asks first, and 继续编辑 keeps every field", as
       .join(" ");
     assert.ok(!said.includes("sk-live-123"), "the key is not echoed");
 
+    // The visible way out has to say 继续编辑 too: `dismiss` used to reach only
+    // the × aria-label, so the footer still read 取消 while the copy promised
+    // "keep editing".
+    const keepLabel = dialog.findAllByType("button")
+      .find((node) => node.props["className"] === "secondary-button");
+    assert.equal(String(keepLabel?.children.join("")), TEXT.settings.model.discardKeep, "the button itself says 继续编辑");
+    assert.notEqual(String(keepLabel?.children.join("")), TEXT.menu.cancel, "and not the generic 取消");
+
     const keep = view.root.findAllByType("button").find((node) => node.props["aria-label"] === TEXT.settings.model.discardKeep);
     assert.ok(keep, "the question offers 继续编辑");
     await act(async () => keep!.props.onClick());
