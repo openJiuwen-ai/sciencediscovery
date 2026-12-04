@@ -1,3 +1,17 @@
+// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
 // The test runner compiles JSX with the classic runtime, so React has to be in
 // scope even though the app itself uses the automatic one.
 import React from "react";
@@ -10,6 +24,9 @@ import type { WorkspaceMedia } from "../src/app/workspace-media.js";
 import { codeLines, MarkdownProse } from "../src/MarkdownProse.js";
 import { TEXT } from "../src/text.js";
 import { act, create, type ReactTestRenderer } from "./support/dom-renderer.js";
+
+// React 19 only suppresses the act warning when the environment says it is a test.
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const { describe, it } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 
@@ -58,7 +75,7 @@ describe("a workspace image in an answer (#1797)", () => {
       read: () => Promise.reject(new Error("not found")),
     });
     assert.equal(images(tree).length, 0);
-    assert.ok(JSON.stringify(tree.toJSON()).includes(TEXT.markdown.imageMissing("架构图")));
+    assert.ok(JSON.stringify(tree.toJSON()).includes(TEXT.markdown.imageMissing("figures/pillars.svg")));
     tree.unmount();
   });
 
@@ -66,8 +83,16 @@ describe("a workspace image in an answer (#1797)", () => {
     const tree = await mount("![大图](figures/huge.png)", {
       read: () => Promise.reject(new ApiRequestError("too large", 413, "FILE_TOO_LARGE")),
     });
-    assert.ok(JSON.stringify(tree.toJSON()).includes(TEXT.markdown.imageFailed("大图")));
+    assert.ok(JSON.stringify(tree.toJSON()).includes(TEXT.markdown.imageFailed("figures/huge.png")));
     tree.unmount();
+  });
+
+  it("keeps a relative image's alt text where there is no workspace", () => {
+    const html = renderToStaticMarkup(
+      <MarkdownProse>{"![架构图](figures/pillars.svg)"}</MarkdownProse>,
+    );
+    assert.ok(html.includes("架构图"));
+    assert.equal(html.includes(TEXT.markdown.imageMissing("figures/pillars.svg")), false);
   });
 
   it("keeps an external image a plain image", () => {
