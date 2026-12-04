@@ -240,6 +240,7 @@ function MessageRow({
   onBranch,
   onReferenceClick,
   uploads,
+  workspaceMedia,
 }: {
   usage?: ReactNode;
   answered?: boolean;
@@ -247,6 +248,8 @@ function MessageRow({
   onBranch?: () => void;
   onReferenceClick?: (reference: ComposerReference) => void;
   uploads?: readonly UploadedFile[];
+  /** The Session workspace a stored answer's images and file links read. */
+  workspaceMedia?: WorkspaceMedia;
 }) {
   // An automatic wake carries no user-authored body — the schema keeps the
   // model-facing prompt out of `content` precisely so a wake is never shown as
@@ -292,6 +295,7 @@ function MessageRow({
           onBranch={onBranch}
           onReferenceClick={onReferenceClick}
           references={message.references}
+          workspaceMedia={workspaceMedia}
         />
       </div>
     </div>
@@ -748,6 +752,7 @@ export function Conversation({
                   onBranch={onBranch && message.role === "assistant" ? () => onBranch(message.id) : undefined}
                   onReferenceClick={referenceClick}
                   uploads={uploads.byMessage.get(message.id)}
+                  workspaceMedia={workspaceMedia}
                 />
               ) : (
                 <AssistantTurns

@@ -62,9 +62,9 @@ export function WorkspaceImage({ alt, media, path }: {
       active = false;
     };
   }, [media, path]);
-  if (state.kind === "loading") return <span className="md-image-state">{TEXT.markdown.imageLoading(alt ?? path)}</span>;
-  if (state.kind === "missing") return <span className="md-image-state is-error">{TEXT.markdown.imageMissing(alt ?? path)}</span>;
-  if (state.kind === "failed") return <span className="md-image-state is-error">{TEXT.markdown.imageFailed(alt ?? path)}</span>;
+  if (state.kind === "loading") return <span className="md-image-state">{TEXT.markdown.imageLoading(path)}</span>;
+  if (state.kind === "missing") return <span className="md-image-state is-error">{TEXT.markdown.imageMissing(path)}</span>;
+  if (state.kind === "failed") return <span className="md-image-state is-error">{TEXT.markdown.imageFailed(path)}</span>;
   return (
     <button
       className="md-image-button"

@@ -188,7 +188,14 @@ export const MarkdownProse = memo(function MarkdownProse({ children, onFileLink,
         img: ({ alt, src }) => {
           const resolved = resolveWorkspaceImageSource(src ?? "");
           if (resolved.kind === "workspace") {
-            return workspaceMedia !== undefined && workspaceMedia.has(resolved.path)
+            // A surface with no workspace (a Skill's instructions, a tool
+            // result) cannot read the path, but it is not a missing image: the
+            // alt text stands in, as it does for any destination this renderer
+            // cannot draw.
+            if (workspaceMedia === undefined) {
+              return alt === undefined || alt === "" ? null : <span className="md-image-state">{alt}</span>;
+            }
+            return workspaceMedia.has(resolved.path)
               ? <WorkspaceImage alt={alt} media={workspaceMedia} path={resolved.path} />
               : <span className="md-image-state is-error">{TEXT.markdown.imageMissing(resolved.path)}</span>;
           }
