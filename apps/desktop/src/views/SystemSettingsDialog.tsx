@@ -24,6 +24,7 @@ import { useDialogFocusTrap } from "./use-dialog-focus-trap.js";
 import { SidebarToggle } from "./SidebarToggle.js";
 import { AboutSettings } from "./settings/AboutSettings.js";
 import { GeneralSettings } from "./settings/GeneralSettings.js";
+import { filterSettingsGroups, filteredSettingsGroups } from "./settings/nav-filter.js";
 import { ModelSettings } from "./settings/ModelSettings.js";
 import { ModelUsageSettings } from "./settings/ModelUsageSettings.js";
 import { NetworkSettings } from "./settings/NetworkSettings.js";
@@ -123,6 +124,12 @@ export function SystemSettingsDialog({
    *  pane keeps the width rather than reflowing around a zero column. */
   const [navOpen, setNavOpen] = useState(true);
   const [addingModel, setAddingModel] = useState(false);
+  /** The query in the directory's own search box (#1814). The tree is 16 pages
+   *  deep; a reader who knows the page's name should not have to walk it. */
+  const [navQuery, setNavQuery] = useState("");
+  /** The page the arrow keys are on while the query is being typed. */
+  const [navActive, setNavActive] = useState(-1);
+  const navSearch = useRef<HTMLInputElement>(null);
   const [specialistSubpage, setSpecialistSubpage] = useState(false);
   /** The panel the keyboard is kept inside; see the effect below. */
   const panel = useRef<HTMLElement>(null);
@@ -155,6 +162,22 @@ export function SystemSettingsDialog({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [onClose]);
 
+  // `/` is the shortcut the search boxes of every editor share. It focuses the
+  // directory's box, and only when the reader is not already typing somewhere:
+  // a slash inside a text field belongs to the text.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "/" || event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target?.isContentEditable === true) return;
+      event.preventDefault();
+      navSearch.current?.focus();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
   // The backdrop makes this surface modal for the pointer; until #1485 it was
   // modal for the pointer only. The focus stayed on the rail's 设置, #1485
   // measured 23 Tabs through the page the scrim was hiding and the 47th to
@@ -167,6 +190,9 @@ export function SystemSettingsDialog({
   // drawer that traps first can call preventDefault and this one stands down.
   useDialogFocusTrap(panel, { initial: "panel" });
 
+  const navCategories = filterSettingsGroups(navQuery, TEXT.settings.system.groups, CATEGORIES);
+  const navMatches = filteredSettingsGroups(navQuery, TEXT.settings.system.groups, CATEGORIES);
+  const filtering = navQuery.trim() !== "";
   const meta = TEXT.settings.system.groups[group];
 
   const pane = (() => {
@@ -279,9 +305,68 @@ export function SystemSettingsDialog({
             <h2>{TEXT.settings.system.title}</h2>
             <SidebarToggle onClick={() => setNavOpen(false)} open />
           </div>
+          <div className="settings-nav-search">
+            <input
+              aria-label={TEXT.settings.system.navSearch}
+              onChange={(event) => {
+                setNavQuery(event.target.value);
+                setNavActive(-1);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") {
+                  // Escape empties the box before it closes the surface: the
+                  // dialog's own Escape listener is on `window`, so the key has
+                  // to stop here when there is a query to clear.
+                  if (navQuery !== "") {
+                    event.stopPropagation();
+                    setNavQuery("");
+                    setNavActive(-1);
+                  }
+                  return;
+                }
+                if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                  if (navMatches.length === 0) return;
+                  event.preventDefault();
+                  const delta = event.key === "ArrowDown" ? 1 : -1;
+                  setNavActive((current) => (current + delta + navMatches.length) % navMatches.length);
+                  return;
+                }
+                if (event.key === "Enter") {
+                  const target = navMatches[navActive];
+                  if (target !== undefined) {
+                    event.preventDefault();
+                    onGroupChange(target);
+                  }
+                }
+              }}
+              placeholder={TEXT.settings.system.navSearchPlaceholder}
+              ref={navSearch}
+              type="search"
+              value={navQuery}
+            />
+            {filtering ? (
+              <button
+                aria-label={TEXT.settings.system.navSearchClear}
+                className="settings-nav-search-clear"
+                onClick={() => {
+                  setNavQuery("");
+                  setNavActive(-1);
+                }}
+                title={TEXT.settings.system.navSearchClear}
+                type="button"
+              >
+                ×
+              </button>
+            ) : null}
+          </div>
           <div className="settings-nav-scroll">
-            {CATEGORIES.map((entry) => {
-              const open = collapsed[entry.id] !== true;
+            {filtering && navMatches.length === 0 ? (
+              <p className="settings-nav-empty" role="status">{TEXT.settings.system.navSearchEmpty(navQuery.trim())}</p>
+            ) : null}
+            {navCategories.map((entry) => {
+              // A hit opens its own category: a collapsed one would hide the
+              // page the query just found.
+              const open = filtering ? true : collapsed[entry.id] !== true;
               return (
                 <section className="settings-tree-category" key={entry.id}>
                   <div className="settings-tree-heading">
@@ -300,7 +385,7 @@ export function SystemSettingsDialog({
                       <li key={item}>
                         <button
                           aria-current={group === item ? "page" : undefined}
-                          className={group === item ? "active" : ""}
+                          className={[group === item ? "active" : "", navMatches[navActive] === item ? "is-nav-active" : ""].filter(Boolean).join(" ") || undefined}
                           onClick={() => onGroupChange(item)}
                           title={TEXT.settings.system.groups[item].description}
                           type="button"
