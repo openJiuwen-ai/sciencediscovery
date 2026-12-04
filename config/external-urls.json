@@ -109,6 +109,8 @@
     "brave_html_endpoint": "https://search.brave.com/search",
     "brave_search_endpoint": "https://api.search.brave.com/res/v1/web/search",
     "duckduckgo_html_endpoint": "https://html.duckduckgo.com/html/",
+    "duckduckgo_jina_search_template": "https://r.jinaai.cn/http://duckduckgo.com/html/?q={query}",
+    "keenable_search_endpoint": "https://api.keenable.ai/v1/search/public",
     "exa_contents_endpoint": "https://api.exa.ai/contents",
     "exa_search_endpoint": "https://api.exa.ai/search",
     "jina_endpoints": [
