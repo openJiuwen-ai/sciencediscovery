@@ -131,7 +131,7 @@ export function ConfirmDialog({
         </div>
         <footer className="modal-footer confirm-footer">
           <button className="secondary-button" onClick={onDismiss} type="button">
-            {TEXT.menu.cancel}
+            {request.dismiss ?? TEXT.menu.cancel}
           </button>
           <button
             className="primary-button"
