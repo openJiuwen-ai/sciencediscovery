@@ -268,7 +268,6 @@ export function buildLedger(index: LedgerIndex, inputs: LedgerInputs | undefined
   })) {
     const rows: LedgerRow[] = [];
     for (const request of value.requests) {
-      const number = requestNumber.get(request.id) ?? 0;
       const time = requestTime.get(request.id) ?? null;
       const turnOfRequest = request.turn ?? requestTurn.get(request.id) ?? null;
       for (const [index, row] of (request.rows ?? []).entries()) {
