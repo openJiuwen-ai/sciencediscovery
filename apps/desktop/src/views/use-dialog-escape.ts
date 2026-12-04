@@ -17,6 +17,30 @@ import { useEffect, useRef, type RefObject } from "react";
 import { claimsEscape, enterDialog, isTopDialog, leaveDialog } from "./dialog-escape.js";
 
 /**
+ * Holds this dialog's place in the stack while `active`.
+ *
+ * Both hooks below need the same bookkeeping; it is kept here so taking and
+ * giving back the token is written once. A hook that is always a dialog passes
+ * `true`, and the constant dependency makes the effect run once, as a mount
+ * effect would.
+ */
+function useDialogToken(active: boolean): RefObject<symbol | null> {
+  const token = useRef<symbol | null>(null);
+
+  useEffect(() => {
+    if (!active) return;
+    const entered = enterDialog();
+    token.current = entered;
+    return () => {
+      leaveDialog(entered);
+      if (token.current === entered) token.current = null;
+    };
+  }, [active]);
+
+  return token;
+}
+
+/**
  * Answers Escape while this dialog holds the top token.
  *
  * Both hooks below need the same listener; it is kept here so the ranking rule
@@ -47,17 +71,7 @@ function useEscapeHandler(token: RefObject<symbol | null>, enabled: boolean, onE
  * full-screen viewer is above it leaves the key to the viewer.
  */
 export function useTopmostEscape(onEscape: () => void, enabled = true): void {
-  const token = useRef<symbol | null>(null);
-
-  useEffect(() => {
-    const entered = enterDialog();
-    token.current = entered;
-    return () => {
-      leaveDialog(entered);
-      if (token.current === entered) token.current = null;
-    };
-  }, []);
-
+  const token = useDialogToken(true);
   useEscapeHandler(token, enabled, onEscape);
 }
 
@@ -71,17 +85,6 @@ export function useTopmostEscape(onEscape: () => void, enabled = true): void {
  * panel does — one key closes one layer — and stops answering once it closes.
  */
 export function useTopmostEscapeWhileOpen(onEscape: () => void, open: boolean): void {
-  const token = useRef<symbol | null>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const entered = enterDialog();
-    token.current = entered;
-    return () => {
-      leaveDialog(entered);
-      if (token.current === entered) token.current = null;
-    };
-  }, [open]);
-
+  const token = useDialogToken(open);
   useEscapeHandler(token, open, onEscape);
 }
