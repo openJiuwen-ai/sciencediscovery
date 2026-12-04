@@ -4575,6 +4575,23 @@
           "complexity": "C1"
         }
       ]
+    },
+    {
+      "source": "apps/web/src/auth/rejected-credential.ts",
+      "risk": "P1",
+      "owner": "web",
+      "tests": [
+        {
+          "source": "apps/web/tests/CreditsCredentialRecovery.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "apps/web/tests/CreditsSessionRecovery.test.tsx",
+          "layer": "ut",
+          "complexity": "C3"
+        }
+      ]
     }
   ]
 }
