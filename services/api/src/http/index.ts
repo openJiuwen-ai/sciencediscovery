@@ -4374,7 +4374,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         return;
       }
 
-      const trajectoryMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/trajectory(?:\/(detail|export))?$/);
+      const trajectoryMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/trajectory(?:\/(detail|export|input-rows))?$/);
       if (trajectoryMatch && request.method === "GET") {
         const sessionId = decodePathParam(trajectoryMatch[1]!, "sessionId");
         if (!store.getSession(sessionId)) return sendError(response, 404, "Session not found");
@@ -4385,6 +4385,17 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         if (trajectoryMatch[2] === "detail") {
           const detail = await view.detail(url.searchParams.get("id") ?? "");
           return detail ? sendJson(response, 200, detail) : sendError(response, 404, "Trajectory entry not found");
+        }
+        if (trajectoryMatch[2] === "input-rows") {
+          // A batch of requests, deduplicated in request order. The cap keeps
+          // one read bounded; the client asks for its visible window only.
+          const ids = [...new Set(url.searchParams.getAll("ids")
+            .flatMap((value) => value.split(","))
+            .map((value) => value.trim())
+            .filter((value) => value.length > 0))];
+          if (ids.length === 0) return sendError(response, 400, "ids is required");
+          if (ids.length > 40) return sendError(response, 400, "at most 40 ids per request");
+          return sendJson(response, 200, await view.inputRows(ids));
         }
         if (trajectoryMatch[2] === "export") {
           response.writeHead(200, { "Content-Type": "application/x-ndjson", "Content-Disposition": "attachment; filename=trajectory.ndjson" });

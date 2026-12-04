@@ -7,7 +7,9 @@ import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { resolve } from "node:path";
 
+import { RefStore, VersionStore } from "@sciencediscovery/cas";
 import { SessionStore } from "./store.js";
+import { writePackageTrajectory } from "./research-package-trajectory.js";
 import {
   DEFAULT_TRAJECTORY_MAX_EVENTS,
   MAX_TRAJECTORY_MAX_EVENTS,
@@ -105,4 +107,90 @@ test("a session inside its budget is unchanged, and carries no warning", async (
     [...bounded.index.entries].map((entry) => entry.id),
     [...unbounded.index.entries].map((entry) => entry.id),
   );
+});
+
+test("input rows align each request against the previous one of its Agent", async (context) => {
+  const { store, session } = await sessionWithRuns(context, 0, 0);
+  const agentId = `main:${session.id}`;
+  const version = new VersionStore(store.dataDir);
+  const refs = await RefStore.open(version);
+  const request = async (trajectoryId: string, turn: number, attempt: number, history: unknown[]) => {
+    const state = await version.putRecord("AgentStateSnapshot", { agentId, trajectoryId, turn, phase: "before" });
+    const modelContext = await version.putRecord("ModelContextSnapshot", {
+      boundary: "ProviderModelClient.invoke", input: { systemPrompt: "rules", history, tools: [] },
+    });
+    return version.putRecord("ContextAssemblyRecord", {
+      turn, state, modelContext,
+      trace: { rendered: { compaction: { summarizedMessages: 0, prunedToolResults: 0, reason: "none" } } },
+    });
+  };
+  const user = (content: string) => ({ role: "user", content });
+  const assistant = (content: string) => ({ role: "assistant", content });
+  const first = await request("run-1", 0, 1, [user("q1")]);
+  const second = await request("run-1", 1, 1, [user("q1"), assistant("a1"), user("q2")]);
+  // Input-overflow recovery assembles again inside the same turn.
+  const recovery = await request("run-1", 1, 2, [user("q1"), user("q2")]);
+  await refs.commit(version, `agents/${encodeURIComponent(agentId)}/trajectories/${encodeURIComponent("run-1")}`, null, first);
+  await refs.commit(version, `attempts/${encodeURIComponent("run-1")}/0`, null, first);
+  await refs.commit(version, `attempts/${encodeURIComponent("run-1")}/1`, null, second);
+  await refs.commit(version, `attempts/${encodeURIComponent("run-1")}/1`, second, recovery);
+  refs.close();
+
+  const view = await sessionTrajectory(store, session.id, signal());
+  const ids = view.requests.map((entry) => entry.id);
+  assert.equal(ids.length, 3);
+  const initial = await view.inputRows([ids[0]!]);
+  assert.equal(initial.requests[0]!.first, true);
+  assert.equal(initial.requests[0]!.systemPrompt, "rules");
+  assert.equal(initial.requests[0]!.toolCount, 0);
+  assert.deepEqual(initial.requests[0]!.rows, [{ kind: "user", text: "q1", position: 0 }]);
+  const next = await view.inputRows([ids[1]!]);
+  assert.equal(next.requests[0]!.first, undefined);
+  assert.equal(next.requests[0]!.systemChanged, false);
+  assert.deepEqual(next.requests[0]!.rows, [{ kind: "user", text: "q2", position: 2 }]);
+  const retried = await view.inputRows([ids[2]!]);
+  assert.equal(retried.requests[0]!.retry, true);
+  assert.equal(retried.requests[0]!.rows?.[0]?.kind, "trimmed");
+  const missing = await view.inputRows(["context:sha256:absent"]);
+  assert.deepEqual(missing.requests, [{ id: "context:sha256:absent", missing: true }]);
+});
+
+test("imported requests expose their recorded input and align in package order", async (context) => {
+  const { store, session } = await sessionWithRuns(context, 0, 0);
+  const agentId = `main:${session.id}`;
+  const entry = (id: string, contextId: string) => ({
+    id, agentId, kind: "output" as const, label: "Model response", timestamp: null, contextId,
+  });
+  const detail = (row: ReturnType<typeof entry>, turn: number, history: unknown[]) => ({
+    entry: row, value: {},
+    context: {
+      input: { systemPrompt: "imported rules", history, tools: [] }, blocks: [],
+      assembly: { turn, trace: { rendered: { compaction: { summarizedMessages: 0, prunedToolResults: 0, reason: "none" } } } },
+      state: {},
+    },
+  });
+  const firstEntry = entry("entry-1", "context:one");
+  const secondEntry = entry("entry-2", "context:two");
+  await writePackageTrajectory(store.dataDir, session.id, {
+    index: {
+      schemaVersion: 1, sessionId: session.id, capturedAt: new Date().toISOString(),
+      agents: [{ id: agentId, label: "Main Agent" }], entries: [firstEntry, secondEntry], warnings: [],
+    },
+    details: [
+      detail(firstEntry, 0, [{ role: "user", content: "imported q1" }]),
+      detail(secondEntry, 1, [
+        { role: "user", content: "imported q1" },
+        { role: "assistant", content: "a1" },
+        { role: "user", content: "imported q2" },
+      ]),
+    ],
+    runIds: [],
+  });
+
+  const view = await sessionTrajectory(store, session.id, signal());
+  const rows = await view.inputRows(["context:two", "context:one"]);
+  assert.deepEqual(rows.requests[0]!.rows, [{ kind: "user", text: "imported q2", position: 2 }]);
+  assert.equal(rows.requests[1]!.first, true);
+  assert.equal(rows.requests[1]!.systemPrompt, "imported rules");
+  assert.deepEqual(rows.requests[1]!.rows, [{ kind: "user", text: "imported q1", position: 0 }]);
 });
