@@ -241,3 +241,42 @@ test("imported requests expose their recorded input and align in package order",
   assert.equal(rows.requests[1]!.systemPrompt, "imported rules");
   assert.deepEqual(rows.requests[1]!.rows, [{ kind: "user", text: "imported q1", position: 0 }]);
 });
+
+test("an unreadable predecessor is not reported as a first request", async (context) => {
+  const { store, session } = await sessionWithRuns(context, 0, 0);
+  const agentId = `main:${session.id}`;
+  const version = new VersionStore(store.dataDir);
+  const refs = await RefStore.open(version);
+  const record = async (turn: number, history: unknown[]) => {
+    const state = await version.putRecord("AgentStateSnapshot", { agentId, trajectoryId: "run-1", turn, phase: "before" });
+    const modelContext = await version.putRecord("ModelContextSnapshot", {
+      boundary: "ProviderModelClient.invoke", input: { systemPrompt: "rules", history, tools: [] },
+    });
+    const assembly = await version.putRecord("ContextAssemblyRecord", {
+      turn, state, modelContext, trace: { renderedContext: { compaction: { summarizedMessages: 0, prunedToolResults: 0, reason: "none" } } },
+    });
+    return { context: assembly, modelContext };
+  };
+  const first = await record(0, [{ role: "user", content: "q1" }]);
+  const second = await record(1, [
+    { role: "user", content: "q1" },
+    { role: "assistant", content: "a1" },
+    { role: "user", content: "q2" },
+  ]);
+  await refs.commit(version, `agents/${encodeURIComponent(agentId)}/trajectories/${encodeURIComponent("run-1")}`, null, first.context);
+  await refs.commit(version, `attempts/${encodeURIComponent("run-1")}/0`, null, first.context);
+  await refs.commit(version, `attempts/${encodeURIComponent("run-1")}/1`, null, second.context);
+  refs.close();
+
+  const view = await sessionTrajectory(store, session.id, signal());
+  const ids = view.requests.map((entry) => entry.id);
+  await rm(resolve(store.dataDir, "versioning", "agent-state", "blobs", "sha256", first.modelContext.digest.slice(7)));
+  const card = (await view.inputRows([ids[1]!])).requests[0]!;
+  assert.equal(card.first, undefined, "a recorded predecessor means this is not the first request");
+  assert.equal(card.systemPrompt, undefined, "the first-only prompt is not attached");
+  assert.equal(card.unknownPrevious, true);
+  assert.deepEqual(card.rows, [], "nothing is re-listed as new");
+  assert.equal(card.total, 0);
+  assert.equal(card.messageCount, 3);
+  assert.equal(card.toolCount, 0);
+});
