@@ -23,7 +23,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import type { WorkspaceActions } from "../src/app/use-workspace.js";
 import { EN } from "../src/text/en.js";
-import { Sidebar } from "../src/views/Sidebar.js";
+import { TEXT } from "../src/text.js";
+import { searchShortcutLabel, Sidebar } from "../src/views/Sidebar.js";
 
 import { act, create } from "./support/dom-renderer.js";
 import type { ReactTestRenderer } from "./support/dom-renderer.js";
@@ -86,6 +87,10 @@ test("the title row carries the 搜索 magnifier, and the column spends no row o
   const button = markup.indexOf('class="side-head-button"');
   assert.ok(button >= 0, "the magnifier is missing from the title row");
   assert.match(markup.slice(Math.max(0, button - 240), button + 240), /aria-label="搜索"/u, "it is named for a screen reader");
+  // #1864: the only global shortcut used to be invisible — no label said it
+  // existed, so only people who read the source could find it.
+  assert.match(markup.slice(Math.max(0, button - 240), button + 300), /aria-keyshortcuts="Control\+K Meta\+K"/u, "the key is announced to assistive tech");
+  assert.ok(markup.includes(`title="${TEXT.sidebar.searchLabelWithShortcut("Ctrl+K")}"`), "and the tooltip names it");
   assert.doesNotMatch(markup, /side-search-entry/, "the old 搜索 row is gone");
   assert.doesNotMatch(markup, /type="search"/, "and no field is drawn in the column at all");
   assert.doesNotMatch(markup, /search-panel/, "the dialog is not part of the resting markup");
@@ -379,4 +384,17 @@ test("the project row's add control is the same 16px glyph as 新建会话", () 
   const design = readFileSync(new URL("../src/styles/design.css", import.meta.url), "utf8");
   assert.doesNotMatch(shell, /\.side-mini-button\.is-add\s*\{\s*font-size/u, "shell.css no longer sizes a glyph");
   assert.doesNotMatch(design, /\.side-mini-button\.is-add\s*\{\s*font-size:\s*17px/u, "design.css no longer sizes a glyph");
+});
+
+test("the advertised shortcut follows the platform, and both keys really open the search", () => {
+  // The label is the only place the shortcut is written down, so the platform it
+  // names has to be the platform the reader is on.
+  assert.equal(searchShortcutLabel("MacIntel"), "⌘K");
+  assert.equal(searchShortcutLabel("Win32"), "Ctrl+K");
+  assert.equal(searchShortcutLabel("Linux x86_64"), "Ctrl+K");
+  assert.equal(searchShortcutLabel(undefined), "Ctrl+K");
+  // The listener is unchanged: either modifier opens the dialog, which is why
+  // naming only one of them is not a lie.
+  const source = readFileSync(new URL("../src/views/Sidebar.tsx", import.meta.url), "utf8");
+  assert.match(source, /event\.metaKey \|\| event\.ctrlKey/u, "Meta+K still works next to Ctrl+K");
 });
