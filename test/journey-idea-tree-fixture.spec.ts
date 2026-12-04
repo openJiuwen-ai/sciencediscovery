@@ -78,13 +78,8 @@ test("Idea Tree autonomous research can pause, resume and iterate", { tag: "@moc
       // water-treatment template, and `apply_intensity` derives the round
       // budget from the intensity, so `标准` is what makes this a three-round
       // run. Neither can be set as a number any more.
-      // Both fields are `ListSelect` buttons now, not `<select>`: the trigger opens
-      // a listbox portalled to `document.body`, so the option is picked from the
-      // page rather than from the settings pane (#1651 review).
-      await settings.getByLabel("科研模板").click();
-      await page.getByRole("option", { name: "水处理材料", exact: true }).click();
-      await settings.getByLabel("探索强度").click();
-      await page.getByRole("option", { name: "标准", exact: true }).click();
+      await settings.getByLabel("科研模板").selectOption("water-treatment-materials/v1");
+      await settings.getByLabel("探索强度").selectOption("standard");
       await settings.getByRole("button", {name: /Save|保存/}).click();
       await expect.poll(async () => (await (await page.request.get(`${apiBaseUrl()}/api/settings/idea-tree`, {headers: authorizationHeader()})).json()))
         .toMatchObject({explorationIntensity: "standard", maxDepth: 4, templateId: "water-treatment-materials/v1"});
