@@ -23,6 +23,7 @@ import { spawn } from "node:child_process";
 import { createMcpSourceRegistry } from "@sciencediscovery/mcp-sources";
 import { McpSourceCatalog, McpGovernanceBroker } from "@sciencediscovery/data-source";
 import { CustomMcpServers, normalizeCustomMcpConfig } from "./custom-servers.js";
+import { customMcpAdapter } from "./custom-adapter.js";
 import { McpNodeClient } from "./node-client.js";
 import { SessionStore } from "../store.js";
 import { inspectMcpTool } from "./inspector.js";
@@ -36,6 +37,32 @@ function deferred() {
   const promise = new Promise<void>((done) => { resolve = done; });
   return { promise, resolve };
 }
+
+test("custom records keep URL-valued identifiers and DOI URLs as links", async () => {
+  const adapter = customMcpAdapter(
+    "url-records",
+    normalizeCustomMcpConfig({ name: "URL records", command: process.execPath, enabled: true }),
+    [],
+  );
+  const context = {
+    retrievedAt: "now",
+    source: { governance: { license: "provided" } },
+    tool: { id: "tool" },
+  } as never;
+  const raw = {
+    content: [],
+    structuredContent: { records: [
+      { identifier: "https://example.org/record/1", title: "URL identifier" },
+      { doi: "https://doi.org/10.1000/xyz", title: "DOI URL" },
+    ] },
+  } as never;
+  const result = await adapter.normalizeResult(context, raw);
+  assert.equal(result.records.length, 2);
+  assert.equal(result.records[0]!.url, "https://example.org/record/1");
+  assert.equal(result.records[0]!.primaryCitation.markdown, "[URL identifier](https://example.org/record/1)");
+  assert.equal(result.records[1]!.url, "https://doi.org/10.1000/xyz");
+  assert.equal(result.records[1]!.primaryCitation.markdown, "[DOI URL](https://doi.org/10.1000/xyz)");
+});
 
 test("custom MCP mutations do not wait for the full catalog refresh", async () => {
   const dir = await mkdtemp(join(tmpdir(), "custom-mcp-background-"));
