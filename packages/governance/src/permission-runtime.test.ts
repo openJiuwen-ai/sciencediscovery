@@ -178,3 +178,30 @@ test("manual permission decisions resume only their own action", async () => {
   waiters.get(denied.id)!(denied);
   await assert.rejects(connectorRun, /Permission denied: Search arXiv/);
 });
+
+/** A privilege whose wait ended without an answer must not be reported as a
+ *  refusal (#1765). "Denied" says the user read the question and said no;
+ *  saying that about a question nobody answered is a false record and sends the
+ *  reader looking for a decision they never made. Each unanswered state keeps
+ *  its own wording, and a real refusal keeps the old one. */
+test("an unanswered authorization is not reported as a refusal", async () => {
+  const outcomes = [
+    { expected: /Permission wait timed out unanswered.*not executed.*: Run code/, state: "expired" as const },
+    { expected: /Permission request was cancelled.*not executed.*: Run code/, state: "cancelled" as const },
+    { expected: /Permission denied: Run code/, state: "denied" as const },
+  ];
+  for (const outcome of outcomes) {
+    const runtime = createAgentPermissionRuntime(epoch("epoch-1"), {
+      emitRequired: () => {},
+      readAuthorization: () => undefined,
+      readEpoch: () => epoch("epoch-1"),
+      requestPermission: async () => ({ allowed: false, request: request(`request-${outcome.state}`) }),
+      waitForDecision: async (pending) => ({ ...pending, state: outcome.state }),
+    });
+    await assert.rejects(
+      runtime.requirePrivilege({ action: "code", resource: "workspace-code", summary: "Run code" }),
+      outcome.expected,
+      `state ${outcome.state} must produce its own wording`,
+    );
+  }
+});
