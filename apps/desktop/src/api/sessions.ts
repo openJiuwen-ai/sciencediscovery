@@ -165,6 +165,21 @@ export function cancelRun(client: ApiClient, sessionId: string, runId: string): 
   );
 }
 
+/** The queue card's drag-to-reorder: send the complete ordering of the
+ *  still-queued runs and the server rewrites their `queueOrder` under the
+ *  same barrier that assigns it on insert. Returns the queued runs in their
+ *  new order, which is what the card re-renders from. */
+export function reorderSessionRunQueue(
+  client: ApiClient,
+  sessionId: string,
+  orderedRunIds: string[],
+): Promise<SessionRun[]> {
+  return client.request<SessionRun[]>(
+    `/api/sessions/${encodeURIComponent(sessionId)}/queue-order`,
+    { method: "PUT", body: JSON.stringify({ orderedRunIds }) },
+  );
+}
+
 /**
  * Stop whichever run is active. Cancelling is not optional UI: a browser that
  * disconnects does not cancel its run, so closing the tab or reloading leaves

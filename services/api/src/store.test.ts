@@ -6380,3 +6380,100 @@ test("an assistant message does not name an untitled Session", async (context) =
   await store.appendMessage(session.id, "assistant", "Still mine");
   assert.equal(store.getSession(session.id)?.title, "My own name");
 });
+
+test("reorderSessionRunQueue rewrites the queue's order and refuses lists that lie about it (F20)", async (context) => {
+  // The queue card's drag writes one contract: the list must name every
+  // queued run and only queued runs, the rewrite is visible to the next
+  // list read, runs outside the queue keep their place, and a concurrent
+  // enqueue is not lost. These are the branches the desktop's fake client
+  // could never prove — it answers the PUT itself.
+  const root = resolve(process.cwd(), ".tmp", `queue-reorder-${randomUUID()}`);
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const store = new SessionStore(root);
+  await store.load();
+  const project = await store.createProject("Reorder proof");
+  const session = await store.createSession(project.id, "Reorder", {}, {}, { allowUnconfiguredModel: true });
+  const settingsSnapshot = store.resolveRuntimeSettings(session.id).effective;
+
+  const one = await store.createSessionRun({ prompt: "one", sessionId: session.id, settingsSnapshot });
+  const two = await store.createSessionRun({ prompt: "two", sessionId: session.id, settingsSnapshot });
+  const three = await store.createSessionRun({ prompt: "three", sessionId: session.id, settingsSnapshot });
+  // The first run is taken by the scheduler: the queue is the other two.
+  await store.updateSessionRunStatus(session.id, one.id, "running", { startedAt: new Date().toISOString() });
+
+  // The drag's answer: the two queued rows in the reader's order.
+  const answered = await store.reorderSessionRunQueue(session.id, [three.id, two.id]);
+  assert.deepEqual(
+    answered.map((run) => [run.id as string, run.queueOrder as number]),
+    [[three.id, 2], [two.id, 3]],
+    "the answer is the queue in the dragged order",
+  );
+  // The rewrite is what the next list read sees. The running run keeps its
+  // own queueOrder (1), and the queue's rows take the order values the
+  // queue itself held — redistributed to match the drag — because
+  // queueOrder is global: renumbering from 1 would collide with the run
+  // the scheduler already took, and uniqueness is what the list read and
+  // the scheduler's "first queued" both lean on.
+  const listed = await store.listSessionRuns(session.id);
+  assert.deepEqual(
+    listed.map((run) => [run.id as string, run.queueOrder as number]),
+    [[one.id, 1], [three.id, 2], [two.id, 3]],
+    "the persisted order is the dragged one; the running run kept its place",
+  );
+  assert.equal(
+    new Set(listed.map((run) => run.queueOrder)).size,
+    listed.length,
+    "queueOrder stays globally unique across the reorder",
+  );
+
+  // A list that misses a queued run — the drag raced the scheduler — is
+  // refused as a typed conflict, not a bare error the route has to guess at.
+  await assert.rejects(
+    store.reorderSessionRunQueue(session.id, [two.id]),
+    (reason: unknown) => reason instanceof SessionStoreHttpError && reason.statusCode === 409,
+    "a partial list is a typed 409",
+  );
+  // A list naming a run the queue does not hold — foreign or taken — is the
+  // same refusal.
+  await assert.rejects(
+    store.reorderSessionRunQueue(session.id, [two.id, three.id, one.id]),
+    (reason: unknown) => reason instanceof SessionStoreHttpError && reason.statusCode === 409,
+    "a list naming the running run is a typed 409",
+  );
+  await assert.rejects(
+    store.reorderSessionRunQueue(session.id, [two.id, "not-a-run"]),
+    (reason: unknown) => reason instanceof SessionStoreHttpError && reason.statusCode === 409,
+    "a list naming a foreign id is a typed 409",
+  );
+  // The session itself must exist.
+  await assert.rejects(
+    store.reorderSessionRunQueue("no-such-session", [two.id]),
+    (reason: unknown) => reason instanceof SessionStoreHttpError && reason.statusCode === 404,
+    "an unknown session is a typed 404",
+  );
+
+  // A concurrent enqueue survives: the barrier assigns the new row the next
+  // queueOrder beyond the reordered ones, and nothing is lost.
+  const late = await store.createSessionRun({ prompt: "late", sessionId: session.id, settingsSnapshot });
+  const afterEnqueue = await store.listSessionRuns(session.id);
+  const queuedOrders = afterEnqueue.filter((run) => run.status === "queued").map((run) => run.queueOrder as number);
+  assert.deepEqual(queuedOrders.toSorted((left, right) => left - right), [2, 3, 4], "the late enqueue took the next slot");
+  void late;
+
+  // And the reorder after that enqueue still writes only the queue it was
+  // handed — the queued rows, their own values redistributed to the dragged
+  // order, with the running run untouched.
+  const reorderedAgain = await store.reorderSessionRunQueue(session.id, [two.id, three.id, late.id]);
+  assert.deepEqual(
+    reorderedAgain.map((run) => [run.id as string, run.queueOrder as number]),
+    [[two.id, 2], [three.id, 3], [late.id, 4]],
+    "the reorder after the enqueue wrote the full queue",
+  );
+  const finalList = await store.listSessionRuns(session.id);
+  assert.equal(finalList.find((run) => run.id === one.id)?.queueOrder, 1, "the running run's order survived every rewrite");
+  assert.equal(
+    new Set(finalList.map((run) => run.queueOrder)).size,
+    finalList.length,
+    "queueOrder stayed unique through every rewrite",
+  );
+});

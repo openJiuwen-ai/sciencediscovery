@@ -405,6 +405,10 @@ export const EN: Text = {
     ideaTreePlaceholder: "Describe the question to research and how to judge it",
     send: "Send",
     stop: "Stop",
+    /** The send key while a run is active: the message joins the queue behind
+     *  it instead of waiting for the turn to end. The stop button stays beside
+     *  it, so cancelling and queueing are both one click. */
+    queue: "Add to queue",
     /** The ✕ on the design command token; the dialog only suggested it. */
     clearCommand: "Remove command",
     modelSelect: "Choose a model",
@@ -731,6 +735,31 @@ export const EN: Text = {
     failed: "Failed",
     cancelled: "Cancelled",
     interrupted: "Interrupted",
+    /** The gray seat's aria label (queued rows + the composer in one card):
+     *  the list of runs waiting behind the live one. */
+    queuedPanelTitle: "Queued",
+    /** The grip's hover hint: dragging the row reorders the queue. */
+    queuedReorderHint: "Drag to reorder",
+    /** The pencil key: bring the queued prompt back to the composer. */
+    queuedEdit: "Back to the composer",
+    queuedCancel: "Remove from queue",
+    /** The queued run left the queue before it started. */
+    queuedCancelToastCancelled: "Removed from the queue.",
+    /** The scheduler took the run before the click landed; stopping the active
+     *  run is the only cancel left. */
+    queuedCancelToastStarted: "The queued run has already started. Use Stop to cancel it.",
+    /** The run reached a terminal state on its own before the click. */
+    queuedCancelToastFinished: "The queued run already finished.",
+    /** The pencil's recall was refused: the composer holds a sentence the
+     *  reader wrote, and a recall must not replace it. */
+    queuedEditDraftKept: "The composer already holds your text, so the row stayed; send or clear the field to recall it.",
+    /** The recall's cancel was already in flight when the reader typed: the
+     *  sentence went back to the end of the queue, and the field was kept. */
+    queuedEditLostToDraft: "You typed while the recall was in flight: the message went back to the end of the queue (the order may shift), and your text was kept.",
+    /** The live run ended inside the recall's window: there is nothing to
+     *  queue behind, so the sentence is appended to the draft and waits for
+     *  the reader to send it (F36). */
+    queuedEditNoLiveRun: "The turn has ended: the recalled message was appended to the composer, ready for you to send.",
     truncatedThinking: "This reasoning is long; only part of it is shown.",
     truncatedBody: "This content is long; only part of it is shown.",
     /** #1583: a tool-using turn stopped on a promise and was continued once. */

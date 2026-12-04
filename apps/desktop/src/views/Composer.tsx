@@ -84,6 +84,19 @@ export interface SeededCommand {
    *  the field where the seed lands makes the guard atomic. Deliberate seeds
    *  (a starter prompt, a design command) keep replacing, as they always have. */
   onlyIfEmpty?: boolean;
+  /** Join the sentence to whatever the field already holds, instead of
+   *  replacing it. The queue's restore takes this road when no live run is
+   *  left to re-enter (F36): the sentence may not be sent — a send with no
+   *  live run is an execution the reader never asked for — so it is appended
+   *  to the draft, and nothing runs until the reader presses send. */
+  appendToDraft?: boolean;
+  /** Where the seed came from. `"queue-recall"` is the pencil's own recall
+   *  path: its refusal is the one the shell restores through the queue (F36),
+   *  because the sentence came from there and the row is already gone. Every
+   *  other refused seed keeps its pre-queue behavior (F41): the send it was
+   *  back-filling already decided where the sentence belongs, and the new
+   *  session's composer is not it. */
+  origin?: "queue-recall";
 }
 
 interface Props {
@@ -169,6 +182,13 @@ interface Props {
   /** Reports whether the input holds text, so a draft restored from another
    *  surface never replaces what the reader typed here. */
   onDraftChange?: (hasText: boolean) => void;
+  /** A seed the composer refused (an `onlyIfEmpty` seed that found the field
+   *  holding text) never landed — the shell that sent it owns the sentence it
+   *  carried, so it is told, and the restore path (not a silent drop) is the
+   *  shell's to run (F35). The seed travels whole — `origin` included — so
+   *  the shell can tell a queue recall from a skipped send's back-fill and
+   *  restore only the ones that are its to restore (F41). */
+  onSeedRefused?: (seed: { command?: string; origin?: "queue-recall"; text: string }) => void;
   onStop: () => void;
   onUpload: (files: File[]) => void;
   /** Shown in the landing strip, beside the folder. Absent when the next
@@ -1016,6 +1036,7 @@ export function Composer({
   onSelectSpecialist,
   onSend,
   onDraftChange,
+  onSeedRefused,
   onStop,
   onUpload,
   projectName,
@@ -1140,7 +1161,13 @@ export function Composer({
   /** The stored name is the server's; the pill shows it in the interface's
    *  language. */
   const selectedName = selected ? providerName(selected.name) : undefined;
-  const canSend = text.trim() !== "" && !running && !sending && jwBlocked === undefined
+  // A run in flight does not block sending: the message joins the queue
+  // behind it (the server owns the ordering), so the composer stays usable
+  // and the key just changes its meaning — see the button row below. The
+  // account-session refresh is a different wait: nothing was handed to the
+  // server yet, so the same draft keeps its turn and a second press must
+  // not start a second send.
+  const canSend = text.trim() !== "" && !sending && jwBlocked === undefined
     && readOnlyReason === undefined && selected !== undefined;
 
   // Grow with the content up to the CSS max-height, then scroll. Done by hand
@@ -1221,10 +1248,30 @@ export function Composer({
       return;
     }
     const node = area.current;
+    // A seed that joins rather than replaces (F36): the sentence came back
+    // with no live run left to re-enter, so sending it would be an
+    // execution the reader never asked for. It is appended to whatever the
+    // field holds — the reader's own words first, the sentence after — and
+    // nothing runs until the reader presses send. A token is not taken
+    // away: the seed concerns only the sentence.
+    if (ownSeed.appendToDraft === true) {
+      setText(latestText.current === "" ? ownSeed.text : `${latestText.current}\n${ownSeed.text}`);
+      if (!node) return;
+      return focusAtEnd(node);
+    }
     // A seed that may only fill an empty field is dropped rather than
     // replacing text already typed: the shell decided this from a report that
     // a same-tick keystroke can outrun, so the field as drawn now decides.
-    if (ownSeed.onlyIfEmpty === true && latestText.current !== "") return;
+    // The refusal is not silent (F35): the seed's sentence exists nowhere
+    // else once dropped — the shell is told and owns the restore. The whole
+    // seed travels (F41): `origin` is how the shell tells the pencil's
+    // recall, whose sentence the queue is still holding a place for, from a
+    // skipped send's back-fill, whose sentence belongs to the surface it
+    // was written for and must not re-enter anywhere else.
+    if (ownSeed.onlyIfEmpty === true && latestText.current !== "") {
+      onSeedRefused?.({ command: ownSeed.command, origin: ownSeed.origin, text: ownSeed.text });
+      return;
+    }
     setCommand(ownSeed.command);
     setText(ownSeed.text);
     if (!node) return;
@@ -1351,7 +1398,7 @@ export function Composer({
           </button>
         </span>}
         <textarea
-          disabled={running || sending || jwBlocked !== undefined || readOnlyReason !== undefined}
+          disabled={sending || jwBlocked !== undefined || readOnlyReason !== undefined}
           id="composer-textarea"
           onChange={(event) => setText(event.target.value)}
           onKeyDown={(event) => {
@@ -1561,6 +1608,11 @@ export function Composer({
           ) : null}
         </span>
 
+        {/* Both keys stay reachable while a run is going: the message the
+            user is typing does not have to wait for the turn to end — it can
+            join the queue behind the run — and stopping that run remains one
+            click. Hiding either behind the other would hide a decision, not
+            make one. */}
         {running ? (
           <button
             aria-label={TEXT.composer.stop}
@@ -1573,18 +1625,17 @@ export function Composer({
               <rect fill="currentColor" height="10" rx="2" width="10" x="7" y="7" />
             </svg>
           </button>
-        ) : (
-          <button
-            aria-label={TEXT.composer.send}
-            className="send-button-icon"
-            disabled={!canSend}
-            onClick={submit}
-            title={TEXT.composer.send}
-            type="button"
-          >
-            <span aria-hidden="true" className="send-glyph" />
-          </button>
-        )}
+        ) : null}
+        <button
+          aria-label={running ? TEXT.composer.queue : TEXT.composer.send}
+          className={running ? "send-button-icon is-queue" : "send-button-icon"}
+          disabled={!canSend}
+          onClick={submit}
+          title={running ? TEXT.composer.queue : TEXT.composer.send}
+          type="button"
+        >
+          {running ? <span className="send-queue-label">{TEXT.composer.queue}</span> : <span aria-hidden="true" className="send-glyph" />}
+        </button>
       </div>
 
       {landing ? (

@@ -530,7 +530,39 @@ export function Conversation({
    *  has said anything. So the placeholder is drawn a beat late, and anything
    *  the stream has actually produced is drawn at once. */
   const placeholder = useAfter(pending !== undefined, RUN_LINE_DELAY_MS);
-  const liveRun = (reconstructed || placeholder) && !replays.some(replay => replay.runId === visibleRun.runId);
+  // A turn the queue handed over may have produced nothing yet — the run was
+  // just adopted, its first frame only named it — but it already has the
+  // reader's question to lead with, and the transcript that does not draw it
+  // answers a question nobody can see (W4). `pending`'s own delay is not
+  // this case's: the hand-off arrives on the wire, not from the press, and
+  // waiting would only hold the question back from a turn already going.
+  const adopted = visibleRun.prompt !== undefined && !visibleRun.terminal
+    && (visibleRun.status === "running" || visibleRun.status === "blocked" || visibleRun.status === "queued");
+  const liveRun = (reconstructed || placeholder || adopted) && !replays.some(replay => replay.runId === visibleRun.runId);
+  /** The sentence a queued run begins its turn with, before the server has
+   *  persisted it (W4). Only a live run whose question has no row of its own
+   *  has one: `pending` is the ordinary send's own leading row, and
+   *  `userMessageId` names the persisted message, so between them every
+   *  question the reader can see being answered is already on the wall — the
+   *  one place this row is needed is the queued turn the hand-off adopts,
+   *  whose press left the transcript long ago. A run that never carried a
+   *  snapshot (a record from before the queue, or a wake) has no sentence to
+   *  lead with, and its turn starts with whatever the run itself draws.
+   *  The last comparison is the belt to the snapshot's braces: the server
+   *  names the message the moment it persists it, but the frame that carries
+   *  the name can still trail the re-read that lands the message — without
+   *  it the two draws side by side (the same question twice) for the gap.
+   *  The belt matches the message, not the text: content repeats (a re-sent
+   *  "继续", an earlier turn with the same sentence), and a same-text row
+   *  from a turn this run never wrote is not this run's own record. Only a
+   *  user row at least as new as the run's own start can be the persisted
+   *  question this row would duplicate. */
+  const leadingQuestion = liveRun && pending === undefined && visibleRun.prompt !== undefined
+    && (visibleRun.userMessageId === undefined || !messages.some(message => message.id === visibleRun.userMessageId))
+    && !messages.some(message => message.role === "user" && message.content === visibleRun.prompt
+      && visibleRun.startedAt !== undefined && Date.parse(message.createdAt) >= visibleRun.startedAt)
+    ? visibleRun.prompt
+    : undefined;
   /** When the turn now streaming began. A review card stamped after it belongs
    *  to that unfinished turn and waits for its answer; without a start time the
    *  card is drawn as stored rather than guessed at. */
@@ -690,6 +722,16 @@ export function Conversation({
           />
         ))}
         {pending ? <UserRow content={pending.content} files={uploads.trailing} /> : null}
+        {/* A queued turn begins before its question is a message: the hand-off
+            replays the run's own `run.queued` snapshot, which carries the
+            sentence as it was sent, and the answer that follows starts
+            streaming under a transcript that does not show it (W4). The row
+            drawn here is that sentence — the reader's own words, up before the
+            agent has said anything. The server's persisted row takes over the
+            moment it exists (`userMessageId` names it): the leading row is
+            dropped rather than doubled, and a run whose message was already
+            written never draws one at all. */}
+        {liveRun && leadingQuestion !== undefined ? <UserRow content={leadingQuestion} /> : null}
         {/* No persisted answer to stand in for yet — the run is still going,
             or the session was created by sending into it. A replayed run is
             never here: it is in `replays`, anchored to its own answer. */}
