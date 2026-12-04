@@ -257,13 +257,13 @@ const trajectoryPath = (checksum: string) => `${TRAJECTORY_PREFIX}${checksum}.js
 
 /**
  * A member is a metadata entry to the importer: everything outside `objects/` is
- * read whole under `MAX_METADATA_BYTES`. A writer that accepted a bigger member
+ * read whole under `RESEARCH_PACKAGE_MAX_METADATA_BYTES`. A writer that accepted a bigger member
  * would produce a package this build refuses on import — the very disagreement
  * #1539 is about, moved from `records.json` to a member.
  */
 function assertTrajectoryMemberFits(bytes: Uint8Array): void {
-  if (bytes.byteLength > MAX_METADATA_BYTES) {
-    throw new Error(`Package trajectory member is ${bytes.byteLength} bytes, over the importer's ${MAX_METADATA_BYTES}-byte metadata bound; split the trajectory into smaller members`);
+  if (bytes.byteLength > RESEARCH_PACKAGE_MAX_METADATA_BYTES) {
+    throw new Error(`Package trajectory member is ${bytes.byteLength} bytes, over the importer's ${RESEARCH_PACKAGE_MAX_METADATA_BYTES}-byte metadata bound; split the trajectory into smaller members`);
   }
 }
 
