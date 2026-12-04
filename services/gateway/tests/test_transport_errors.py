@@ -283,9 +283,13 @@ class BoundaryEnvelopeTests(unittest.IsolatedAsyncioTestCase):
         for server in (llm_wiki_mcp.SERVER, public_biomed_mcp.SERVER, uniprot_mcp.SERVER):
             for tool in await server.list_tools():
                 if tool.outputSchema is not None:
-                    with self.subTest(server=server.name, tool=tool.name):
-                        Draft202012Validator(tool.outputSchema).validate(envelope)
-                        checked += 1
+                    message = f"{server.name}:{tool.name} outputSchema must accept the failure envelope"
+                    self.assertEqual(
+                        list(Draft202012Validator(tool.outputSchema).iter_errors(envelope)),
+                        [],
+                        message,
+                    )
+                    checked += 1
         self.assertGreater(checked, 0, "the success output schemas must stay published")
 
     async def test_the_http_status_envelope_is_typed(self) -> None:
