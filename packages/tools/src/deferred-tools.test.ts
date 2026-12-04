@@ -90,3 +90,69 @@ test("discovery guidance distinguishes schema lookup from provider failure recov
   assert.match(TOOL_SEARCH_SPEC.description, /do not repeat unchanged failures/);
   assert.match(TOOL_SEARCH_SPEC.description, /requirements; otherwise report the blocker/);
 });
+
+test("rephrased searches returning the same tools report no new capability and unmatched terms", () => {
+  const tools = [
+    spec("create_idea_research", "Create a literature research workflow with search."),
+    spec("get_idea_research", "Inspect a research workflow search."),
+    spec("query_graph", "Search previously recorded evidence."),
+    spec("declare_evidence", "Declare evidence from search results."),
+    spec("request_sandbox_network", "Authorize network access for a search."),
+  ];
+  const state = { catalog: new DeferredToolCatalog(tools), promoted: new Set<string>() };
+  const first = runToolSearchDetailed(state, "search");
+  assert.equal(JSON.parse(first.content).length, 5);
+  const second = runToolSearchDetailed(state, "Europe PMC PubMed literature search");
+  assert.equal(second.details.recovery?.code, "NO_NEW_DEFERRED_TOOLS");
+  assert.deepEqual(new Set(second.details.matchedToolNames), new Set(tools.map(tool => tool.name)));
+  assert.deepEqual(second.details.promotedToolNames, []);
+  assert.equal(second.details.alreadyVisibleToolNames?.length, 5);
+  assert.deepEqual(second.details.unmatchedQueryTerms, ["europe", "pmc", "pubmed"]);
+  assert.match(second.content, /All lexical matches are already visible/);
+  assert.match(second.content, /Terms absent from the matched names\/descriptions: europe, pmc, pubmed/);
+  assert.match(second.content, /does not establish the requested source or integration is available/);
+  assert.doesNotMatch(second.content, /"parameters"/);
+  assert.match(second.content, /Use select:<exact tool name>/);
+});
+
+test("mixed discovery returns new schemas without replaying already visible ones", () => {
+  const state = { catalog: new DeferredToolCatalog([papers, europe]), promoted: new Set([papers.name]) };
+  const found = runToolSearchDetailed(state, "search");
+  assert.deepEqual(JSON.parse(found.content), [europe]);
+  assert.deepEqual(found.details.matchedToolNames, [papers.name, europe.name]);
+  assert.deepEqual(found.details.promotedToolNames, [europe.name]);
+  assert.deepEqual(found.details.alreadyVisibleToolNames, [papers.name]);
+  assert.equal(found.details.recovery, undefined);
+  assert.equal(state.promoted.size, 2);
+});
+
+test("explicit selection reloads full schemas without claiming a new promotion", () => {
+  const state = { catalog: new DeferredToolCatalog([papers, europe]), promoted: new Set([papers.name]) };
+  const reloaded = runToolSearchDetailed(state, `select:${papers.name},${europe.name}`);
+  assert.deepEqual(JSON.parse(reloaded.content), [papers, europe]);
+  assert.deepEqual(reloaded.details.promotedToolNames, [europe.name]);
+  assert.deepEqual(reloaded.details.alreadyVisibleToolNames, [papers.name]);
+  const again = runToolSearchDetailed(state, `select:${papers.name},${europe.name}`);
+  assert.deepEqual(JSON.parse(again.content), [papers, europe]);
+  assert.deepEqual(again.details.promotedToolNames, []);
+  assert.equal(again.details.recovery, undefined);
+});
+
+for (const query of ["+mcp search", "pubmed|europepmc"]) {
+  test(`nonproductive ${query} discovery reports no new tools while exact loading stays available`, () => {
+    const state = { catalog: new DeferredToolCatalog([papers, europe]), promoted: new Set([papers.name, europe.name]) };
+    const result = runToolSearchDetailed(state, query);
+    assert.equal(result.details.recovery?.code, "NO_NEW_DEFERRED_TOOLS");
+    assert.equal(result.details.unmatchedQueryTerms, undefined, "Regex syntax and prefix controls must not be reported as unmatched keywords");
+    assert.doesNotMatch(result.content, /"parameters"/);
+    assert.deepEqual(JSON.parse(runToolSearchDetailed(state, `select:${papers.name}`).content), [papers]);
+  });
+}
+
+test("repeated discovery does not block finding a different capability or leak between runs", () => {
+  const state = { catalog: new DeferredToolCatalog([papers, readiness]), promoted: new Set([papers.name]) };
+  assert.equal(runToolSearchDetailed(state, "pubmed").details.recovery?.code, "NO_NEW_DEFERRED_TOOLS");
+  assert.deepEqual(JSON.parse(runToolSearchDetailed(state, "configured sources").content), [readiness]);
+  const fresh = { catalog: state.catalog, promoted: new Set<string>() };
+  assert.deepEqual(JSON.parse(runToolSearchDetailed(fresh, "pubmed").content), [papers]);
+});

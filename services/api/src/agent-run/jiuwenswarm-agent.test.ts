@@ -3071,7 +3071,7 @@ test("backend ownership docs match SDK host interception and Web replacements", 
 
 // These scripted-model cases exercise the complete model/gateway/bridge loop.
 // They protect transport and execution contracts, not real-model tool selection.
-for (const stream of [false, true]) for (const scenario of ["exact", "description", "recovery"] as const) {
+for (const stream of [false, true]) for (const scenario of ["exact", "description", "recovery", "rediscovery"] as const) {
   test(`discovery capability loop completes a two-tool analysis (${scenario}, stream=${stream})`, {
     tags: ["model:mock"], timeout: 10_000,
   }, async () => {
@@ -3140,8 +3140,24 @@ for (const stream of [false, true]) for (const scenario of ["exact", "descriptio
         return call("analysis", analyze.name, { values: [2, 4, 6] });
       });
     }
+    if (scenario === "rediscovery") {
+      steps.push((history) => {
+        assert.deepEqual(JSON.parse(resultText(history, "analysis")), { mean: 4 });
+        return call("find-existing", "tool_search", { query: "numeric mean" });
+      });
+      steps.push((history) => {
+        const feedback = resultText(history, "find-existing");
+        assert.match(feedback, /No new deferred tools/);
+        assert.match(feedback, /All lexical matches are already visible/);
+        assert.doesNotMatch(feedback, /"parameters"/);
+        return call("reload-existing", "tool_search", { query: `select:${analyze.name}` });
+      });
+    }
     steps.push((history) => {
       assert.deepEqual(JSON.parse(resultText(history, "analysis")), { mean: 4 });
+      if (scenario === "rediscovery") {
+        assert.deepEqual(JSON.parse(resultText(history, "reload-existing")), [{ name: analyze.name, description: analyze.description, parameters: analyze.parameters }]);
+      }
       return call("find-verifier", "tool_search", { query: `select:${verify.name}` });
     });
     steps.push((history, tools) => {

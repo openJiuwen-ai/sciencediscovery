@@ -802,3 +802,35 @@ test("promoted tools leave the pending catalog and routing no longer requests re
   assert.ok(registry.visibleSpecs().some(tool => tool.name === "mcp__pubmed__search"));
   assert.ok(registry.deferredNames().has("mcp__pubmed__search"), "Classification is retained for executor schema filtering");
 });
+
+test("repeated search feedback survives executor catalog refresh without granting permissions", async () => {
+  let executions = 0;
+  const local = { name: "mcp__pubmed__search", label: "Search", description: "Search literature", deferred: true,
+    parameters: Type.Object({}), async execute() { executions++; return { content: [{ type: "text" as const, text: "paper" }] }; } };
+  const hidden = { ...local, name: "private_search", description: "Private literature search" };
+  const sdk = { name: "sdk_search", description: "Search scheduled jobs", parameters: { type: "object" } };
+  const make = () => new ToolRegistry([local, hidden], { createResultMessage: resultMessage, isAvailable: tool => tool.name !== hidden.name });
+  const registry = make();
+  registry.discoverExternalTools([sdk]);
+  const signal = new AbortController().signal;
+  const search = (query: string) => registry.execute({ id: randomUUID(), name: "tool_search", args: { query } }, signal);
+  await search("search");
+  const before = registry.snapshot().promoted;
+  registry.discoverExternalTools([sdk]);
+  const again = await search("PubMed literature search");
+  assert.equal(again.isError, false);
+  assert.match(again.content, /No new deferred tools/);
+  assert.doesNotMatch(again.content, /private_search|Private literature|"parameters"/);
+  assert.deepEqual(registry.snapshot().promoted, before);
+  assert.equal(executions, 0);
+  const reloaded = await search("select:mcp__pubmed__search,sdk_search");
+  assert.deepEqual(JSON.parse(reloaded.content).map((spec: { name: string }) => spec.name), [local.name, sdk.name]);
+  assert.equal((await registry.execute({ id: "sdk", name: sdk.name, args: {} }, signal)).isError, true, "Discovery cannot create an SDK tool handler");
+  assert.equal((await registry.execute({ id: "private", name: hidden.name, args: {} }, signal)).isError, true);
+  assert.equal((await registry.execute({ id: "allowed", name: local.name, args: {} }, signal)).isError, false);
+  assert.equal(executions, 1);
+  const fresh = make();
+  fresh.discoverExternalTools([sdk]);
+  const first = await fresh.execute({ id: "fresh", name: "tool_search", args: { query: "search" } }, signal);
+  assert.equal(JSON.parse(first.content).length, 2, "One run's discovery state must not suppress another run's schemas");
+});

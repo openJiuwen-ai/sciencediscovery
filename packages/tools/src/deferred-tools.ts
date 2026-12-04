@@ -45,14 +45,22 @@ function compileQueryRegex(pattern: string): RegExp {
   }
 }
 
+function isRegexQuery(query: string): boolean {
+  return /[.*+?^${}()|[\]\\]/u.test(query);
+}
+
+function keywordTerms(query: string): string[] {
+  return [...new Set(query.toLowerCase().split(/\s+/u).filter(Boolean))];
+}
+
 function queryScore(query: string, tool: ToolSpec): number {
   // Keep existing regex queries, including malformed-pattern literal fallback.
   // Plain multiword queries are keywords, not a contiguous regular expression.
-  if (/[.*+?^${}()|[\]\\]/u.test(query)) {
+  if (isRegexQuery(query)) {
     const regex = compileQueryRegex(query);
     return regex.test(tool.name) ? 2 : regex.test(`${tool.name} ${tool.description}`) ? 1 : 0;
   }
-  const terms = [...new Set(query.toLowerCase().split(/\s+/u).filter(Boolean))];
+  const terms = keywordTerms(query);
   const name = tool.name.toLowerCase();
   const description = tool.description.toLowerCase();
   let matched = 0;
@@ -139,35 +147,56 @@ export interface ToolSearchRunResult {
     catalogHash: string;
     matchedToolNames: string[];
     ok: true;
+    /** Names newly exposed by this call, excluding schema reloads. */
     promotedToolNames: string[];
     query: string;
-    recovery?: { code: "NO_DEFERRED_TOOL_MATCH"; guidance: string };
+    alreadyVisibleToolNames?: string[];
+    unmatchedQueryTerms?: string[];
+    recovery?: { code: "NO_DEFERRED_TOOL_MATCH" | "NO_NEW_DEFERRED_TOOLS"; guidance: string };
   };
 }
 
-/** Run tool_search: promote matches and return the model-facing result text. */
+/** Discover new schemas; explicit selection can also reload already visible ones. */
 export function runToolSearchDetailed(state: DeferredToolState, query: string): ToolSearchRunResult {
   const matched = state.catalog.search(query);
-  const promotedToolNames = matched.map((tool) => tool.name);
+  const alreadyVisibleToolNames = matched.filter(tool => state.promoted.has(tool.name)).map(tool => tool.name);
+  const discovered = matched.filter(tool => !state.promoted.has(tool.name));
+  const promotedToolNames = discovered.map(tool => tool.name);
+  const explicit = query.trim().startsWith("select:");
+  const returned = explicit ? matched : discovered;
+  const unmatchedQueryTerms = explicit || query.trim().startsWith("+") || isRegexQuery(query) ? []
+    : keywordTerms(query).filter(term => !matched.some(tool => `${tool.name} ${tool.description}`.toLowerCase().includes(term)));
   for (const tool of matched) state.promoted.add(tool.name);
-  const recovery = matched.length ? undefined : {
-    code: "NO_DEFERRED_TOOL_MATCH" as const,
-    guidance: "This searches only the current run's allowed deferred tools; already visible tools do not need discovery. "
-      + "Check <available-deferred-tools> and use select:<exact listed name> if a relevant tool exists. "
-      + "If none is listed, do not keep broadening or rephrasing searches for the same missing integration. "
-      + "Use an already visible, permitted alternative when it satisfies the task's source requirements; otherwise explain the capability gap. "
-      + "Tool discovery cannot repair provider authentication, rate limits or network failures, and never authorizes changing configuration or bypassing permissions.",
+  const guidance =
+    "This searches only the current run's allowed deferred tools; already visible tools do not need discovery. "
+    + "Check <available-deferred-tools> and use select:<exact listed name> if a relevant tool exists. "
+    + "If none is listed, do not keep broadening or rephrasing searches for the same missing integration. "
+    + "Use an already visible, permitted alternative when it satisfies the task's source requirements; otherwise explain the capability gap. "
+    + "Tool discovery cannot repair provider authentication, rate limits or network failures, and never authorizes changing configuration or bypassing permissions.";
+  let recovery: ToolSearchRunResult["details"]["recovery"];
+  if (!matched.length) recovery = { code: "NO_DEFERRED_TOOL_MATCH", guidance };
+  else if (!returned.length) recovery = {
+    code: "NO_NEW_DEFERRED_TOOLS",
+    guidance: "All lexical matches are already visible; no new tool was discovered. "
+      + (unmatchedQueryTerms.length ? `Terms absent from the matched names/descriptions: ${unmatchedQueryTerms.join(", ")}. ` : "")
+      + "A generic keyword match does not establish the requested source or integration is available. "
+      + "Do not repeat broad searches that only return these tools. Use select:<exact tool name> if you need to reload a known schema. "
+      + guidance,
   };
   return {
-    content: matched.length
-      ? JSON.stringify(matched.map(openAiFunctionSchema), null, 2)
-      : `No tools found matching: ${query}\n${recovery?.guidance}`,
+    content: returned.length
+      ? JSON.stringify(returned.map(openAiFunctionSchema), null, 2)
+      : `${matched.length ? "No new deferred tools found" : "No tools found"} matching: ${query}\n`
+        + (alreadyVisibleToolNames.length ? `Already visible matches: ${alreadyVisibleToolNames.join(", ")}.\n` : "")
+        + recovery?.guidance,
     details: {
       catalogHash: state.catalog.hash,
-      matchedToolNames: promotedToolNames,
+      matchedToolNames: matched.map(tool => tool.name),
       ok: true,
       promotedToolNames,
       query,
+      ...(alreadyVisibleToolNames.length ? { alreadyVisibleToolNames } : {}),
+      ...(unmatchedQueryTerms.length ? { unmatchedQueryTerms } : {}),
       ...(recovery ? { recovery } : {}),
     },
   };
@@ -213,6 +242,7 @@ export const TOOL_SEARCH_SPEC = {
     '  - "notebook jupyter" -- match either keyword in names/descriptions; rank by keyword coverage, return up to 5 tools',
     '  - "+slack send" -- require "slack" in the name, rank by remaining terms',
     'Regex patterns such as "paper.*search" remain supported; ordinary words are literal keywords.',
+    "Keyword, prefix and regex searches return newly discovered schemas only; if all matches are already visible, the result reports no new capability. Use select:<exact tool name> to reload known schemas.",
     "Matches are lexical candidates, not proof of capability. Inspect descriptions; do not start a research workflow or repair configuration merely because it matched generic search words.",
     "After no match, inspect the listed names and select a relevant exact name rather than repeatedly guessing integration names.",
     "A schema search cannot fix an execution failure: inspect its cause. For authentication, rate-limit or network errors, use the tool's recovery guidance; do not repeat unchanged failures or search for unlisted replacement integrations.",
