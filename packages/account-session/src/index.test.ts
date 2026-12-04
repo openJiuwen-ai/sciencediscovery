@@ -49,6 +49,16 @@ function session(overrides: Partial<UserSession> = {}): UserSession {
   };
 }
 
+/** A session the local clock still considers valid right now. The suite runs
+ *  long after NOW, so the absolute fixture above would already be expired and
+ *  a forced-refresh test could pass without bypassing the clock at all. */
+function futureSession(overrides: Partial<UserSession> = {}): UserSession {
+  return session({
+    accessExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    ...overrides,
+  });
+}
+
 function accountSession(overrides: Partial<AccountSession> = {}): AccountSession {
   return {
     accessToken: "access-2",
@@ -165,16 +175,26 @@ function accountFetch(
 
 test("a rejected access token is refreshed even while the local clock still calls it valid", async () => {
   memoryStorage();
-  const rejected = session({ accessToken: "rejected-access", refreshToken: "refresh-1" });
+  const rejected = futureSession({ accessToken: "rejected-access", refreshToken: "refresh-1" });
+  assert.equal(sessionNeedsRefresh(rejected), false, "the fixture must still look valid to the clock");
   saveSession(rejected);
   let refreshes = 0;
+  const fetchImpl = accountFetch((refreshToken) => {
+    refreshes += 1;
+    assert.equal(refreshToken, "refresh-1");
+  });
+
+  // Control: the same valid clock with no rejection refreshes nothing.
+  const unforced = await ensureFreshAccountSession(rejected, {
+    baseUrl: "https://accounts.example.test",
+    fetchImpl,
+  });
+  assert.equal(refreshes, 0, "a valid local clock must not refresh on its own");
+  assert.equal(unforced?.accessToken, "rejected-access");
 
   const forced = await ensureFreshAccountSession(rejected, {
     baseUrl: "https://accounts.example.test",
-    fetchImpl: accountFetch((refreshToken) => {
-      refreshes += 1;
-      assert.equal(refreshToken, "refresh-1");
-    }),
+    fetchImpl,
     force: { rejectedAccessToken: "rejected-access" },
   });
 
@@ -186,7 +206,7 @@ test("a rejected access token is refreshed even while the local clock still call
 
 test("concurrent forced refreshes spend the refresh token once", async () => {
   memoryStorage();
-  const rejected = session({ accessToken: "rejected-access", refreshToken: "refresh-1" });
+  const rejected = futureSession({ accessToken: "rejected-access", refreshToken: "refresh-1" });
   saveSession(rejected);
   let refreshes = 0;
   const fetchImpl = accountFetch(() => {
@@ -213,9 +233,9 @@ test("concurrent forced refreshes spend the refresh token once", async () => {
 
 test("a forced refresh whose token was already rotated adopts the newer session instead of replaying", async () => {
   memoryStorage();
-  const rotated = session({ accessToken: "fresh-access", refreshToken: "refresh-2" });
+  const rotated = futureSession({ accessToken: "fresh-access", refreshToken: "refresh-2" });
   saveSession(rotated);
-  const rejected = session({ accessToken: "rejected-access", refreshToken: "refresh-1" });
+  const rejected = futureSession({ accessToken: "rejected-access", refreshToken: "refresh-1" });
   let refreshes = 0;
 
   const next = await ensureFreshAccountSession(rejected, {
