@@ -412,32 +412,47 @@ try {
     return $true
   }
 
+  # Settle-Warmup: wait for the `[warmup] first-chat ... -> 200` line that
+  # completes the warmup-done pair, bounded by the SAME budget the gate judges
+  # by (sessions.*.warm["warmup-done"].hangMs), with a 20s floor.
+  #
+  # Both rounds need it: warmup is fire-and-forget, started in the very branch
+  # that emits AGENT-READY, so killing on the first AGENT-READY chops the pair
+  # off and the gate reads it missing. Round 1 had this (F14); round 2 did not,
+  # which made the warm round's warmup-done a guaranteed HANG. A fast machine
+  # sometimes wins the race (real warm runs measured 614-863ms); a cold catalog
+  # (~48s) never does — the bug therefore looked like "warmup never fires".
+  #
+  # F55: the path rides argv (an embedded path loses to PowerShell's
+  # two-character "\\" literal); a read that fails or yields nothing readable
+  # falls to the floor LOUDLY (the floor exists for a broken number, not for a
+  # broken read — the mac twin fails the run when the budget file is missing).
+  function Settle-Warmup {
+    param([Parameter(Mandatory=$true)][string]$Label)
+    $budgetPath = Join-Path $ScriptDir "perf-budget.json"
+    $warmupRaw = & node -e ('const b=require(process.argv[1]).sessions.warm; console.log((b && b["warmup-done"] && b["warmup-done"].hangMs) || 0)') $budgetPath
+    $warmupBudget = -1
+    $null = [int]::TryParse([string]$warmupRaw, [ref]$warmupBudget)
+    if ($warmupBudget -lt 0) {
+      Write-Host "[perf-smoke-win] WARN: cannot read the warmup budget ($budgetPath) — settling by the 20s floor"
+      $warmupBudget = 20000
+    }
+    if ($warmupBudget -lt 20000) { $warmupBudget = 20000 }
+    Step "$Label`: settling (warmup window ${warmupBudget}ms)"
+    $settleRounds = [int]($warmupBudget / 1000)
+    for ($i = 0; $i -lt $settleRounds; $i++) {
+      $delta = Get-LogDelta $LogPath $LogOffset
+      if ($delta -match "\[warmup\] first-chat .*-> 200") { return $true }
+      if ($script:AppProc.HasExited) { return $false }
+      Start-Sleep -Seconds 1
+    }
+    return $false
+  }
+
   switch ($state) {
     "ready" {
-      # F14: settle while the warmup the gate judges is still in flight —
-      # window from the same budget (warmup-done hangMs), floor 20s.
-      # F55: the path rides argv (an embedded path loses to PowerShell's
-      # two-character "\\" literal); a read that fails or yields nothing
-      # readable falls to the floor LOUDLY (the floor exists for a broken
-      # number, not for a broken read — the mac twin fails the run when
-      # the budget file is missing).
-      $budgetPath = Join-Path $ScriptDir "perf-budget.json"
-      $warmupRaw = & node -e ('const b=require(process.argv[1]).sessions.warm; console.log((b && b["warmup-done"] && b["warmup-done"].hangMs) || 0)') $budgetPath
-      $warmupBudget = -1
-      $null = [int]::TryParse([string]$warmupRaw, [ref]$warmupBudget)
-      if ($warmupBudget -lt 0) {
-        Write-Host "[perf-smoke-win] WARN: cannot read the warmup budget ($budgetPath) — settling by the 20s floor"
-        $warmupBudget = 20000
-      }
-      if ($warmupBudget -lt 20000) { $warmupBudget = 20000 }
-      Step "AGENT-READY seen — settling (warmup window ${warmupBudget}ms)"
-      $settleRounds = [int]($warmupBudget / 1000)
-      for ($i = 0; $i -lt $settleRounds; $i++) {
-        $delta = Get-LogDelta $LogPath $LogOffset
-        if ($delta -match "\[warmup\] first-chat .*-> 200") { break }
-        if ($script:AppProc.HasExited) { break }
-        Start-Sleep -Seconds 1
-      }
+      # F14: settle while the warmup the gate judges is still in flight.
+      $null = Settle-Warmup "AGENT-READY seen"
       # --- send the real first chat (F33: mandatory unless NO_CHAT) ------
       $noChat = $env:SD_SMOKE_NO_CHAT -eq "1"
       if (-not $noChat) {
@@ -494,7 +509,14 @@ try {
       Start-Sleep -Seconds 2
     }
     switch ($r2State) {
-      "ready" { Step "round 2: AGENT-READY seen — terminating" }
+      "ready" {
+        # The same settle as round 1 (see Settle-Warmup): the warm session
+        # emits AGENT-READY and starts its own fire-and-forget warmup, so
+        # killing here truncated the pair and made the warm round's
+        # warmup-done a guaranteed HANG.
+        $null = Settle-Warmup "round 2: AGENT-READY seen"
+        Step "round 2: AGENT-READY seen — terminating"
+      }
       "exited" { Step "round 2: app exited early — the delta still reaches the gate" }
       default { Step "round 2: no AGENT-READY within ${timeoutMs}ms — judging the log" }
     }
