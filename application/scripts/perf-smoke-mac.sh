@@ -360,7 +360,19 @@ BIN="$APP_DIR/$(basename "$APP")/Contents/MacOS/$EXE_NAME"
 # app's resourcesPath and the seeded dataDir share one prefix (see the
 # DATA_DIR realpath note above — the venv symlink hop depends on it).
 APP_SRC="$(/usr/bin/python3 -c 'import os,sys; sys.stdout.write(os.path.realpath(sys.argv[1]))' "$APP")"
-cp -R "$APP_SRC" "$APP_DIR/" || die "failed to copy .app into $APP_DIR" 2
+# ditto --noqtn, NOT cp -R (F58). A .app copied out of a quarantined DMG
+# inherits com.apple.quarantine, and on macOS 26/27 a quarantined bundle
+# launched from anywhere but /Applications stalls in dyld's first-launch
+# policy check: the process sits in _dyld_start at ~32KB RSS producing
+# ZERO stdout and ZERO log delta until the smoke's full AGENT-READY budget
+# burns out, then exits 6 ("no log delta") — a harness artifact that reads
+# exactly like a product hang. Measured on this box: same bundle, same
+# env -i, /Applications = AGENT-READY in 2.3s; copied with cp -R to /tmp,
+# ~/Desktop or an /Applications subdir = stalled; copied with --noqtn to
+# /tmp = AGENT-READY in 5.7s. --noqtn strips the mark at copy time, which
+# is what the throwaway copy means (it is our bytes, not a download), so
+# the smoke measures the app instead of the quarantine gate.
+ditto --noqtn "$APP_SRC" "$APP_DIR/$(basename "$APP")" || die "failed to copy .app into $APP_DIR" 2
 [ -x "$BIN" ] || die "copied .app lost its executable at $BIN" 2
 
 # --- launch + wait for AGENT-READY ------------------------------------------------

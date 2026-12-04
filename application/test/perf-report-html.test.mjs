@@ -1322,6 +1322,30 @@ test("smoke rounds: both rounds settle for the warmup pair before killing the ap
   }
 });
 
+// --- F58: the throwaway .app copy must NOT inherit com.apple.quarantine.
+// A quarantined bundle launched outside /Applications stalls inside dyld's
+// first-launch policy check: _dyld_start, ~32KB RSS, zero stdout, zero log
+// delta until the AGENT-READY budget burns out -> exit 6, which reads
+// exactly like a product hang. The copy is our own bytes, never a download,
+// so ditto --noqtn is the honest transfer. Static pin: `cp -R` cannot strip
+// the mark, so its return would silently re-open the stall.
+test("smoke copy: the throwaway .app is de-quarantined at copy time (F58)", () => {
+  const mac = readFileSync(join(here, "scripts", "perf-smoke-mac.sh"), "utf8");
+
+  assert.ok(/ditto\s+--noqtn\s+"\$APP_SRC"/.test(mac),
+    "mac: the .app copy goes through ditto --noqtn (cp -R inherits the quarantine bit)");
+  // the regression this pins: cp -R must not come back as the transfer
+  assert.ok(!/^\s*cp\s+-R\s+"\$APP_SRC"/m.test(mac),
+    "mac: cp -R must not copy the .app (it carries com.apple.quarantine into the throwaway)");
+  // ditto's destination semantics differ from cp -R's: ditto copies INTO an
+  // existing dir, so the target must name the bundle or the copy lands flat
+  // and BIN loses its executable — the -x check right after is the tripwire.
+  assert.ok(/ditto\s+--noqtn\s+"\$APP_SRC"\s+"\$APP_DIR\/\$\(basename\s+"\$APP"\)"/.test(mac),
+    "mac: ditto's target names the bundle itself (not the containing dir)");
+  assert.ok(/\[ -x "\$BIN" \] \|\| die "copied \.app lost its executable/.test(mac),
+    "mac: the executable check still guards the copy");
+});
+
 // --- the Windows uninstall checker grew the mac checker's -PathsFrom flow
 // (the chain now sweeps the SMOKE's throwaway paths by reference, not the
 // install gate's tree): {appCopy, dataDir} from smoke-paths.json, the
