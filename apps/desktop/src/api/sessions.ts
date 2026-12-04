@@ -16,7 +16,6 @@ import type { ApiClient } from "./client.js";
 import type {
   ArtifactVersionProvenance,
   CreateSessionRequest,
-  ExecutionRun,
   Project,
   RuntimeSettingsDetails,
   ScientificArtifact,
@@ -24,6 +23,7 @@ import type {
   Session,
   SessionArtifactOutput,
   SessionDetail,
+  SessionExecutionRun,
   SessionListState,
   SessionRun,
   Subagent,
@@ -218,8 +218,8 @@ export function listArtifactOutputs(
  * `declare_artifact` still leaves this record, which is what lets the transcript
  * say what a turn wrote without asking the model to.
  */
-export function listExecutionRuns(client: ApiClient, sessionId: string): Promise<ExecutionRun[]> {
-  return client.request<ExecutionRun[]>(
+export function listExecutionRuns(client: ApiClient, sessionId: string): Promise<SessionExecutionRun[]> {
+  return client.request<SessionExecutionRun[]>(
     `/api/sessions/${encodeURIComponent(sessionId)}/execution-runs`,
   );
 }

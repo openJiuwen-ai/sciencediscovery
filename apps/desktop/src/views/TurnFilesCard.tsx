@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { memo, useState } from "react";
+import { memo, useState, type ReactNode } from "react";
 
 import { formatBytes } from "../app/format-bytes.js";
 import { fileKind, TURN_FILE_LIMIT, type TurnFile } from "../app/turn-files.js";
@@ -44,6 +44,36 @@ function describe(file: TurnFile): string {
 function summary(files: readonly TurnFile[]): string {
   const created = files.filter((file) => file.change === "created").length;
   return TEXT.turnFiles.summary(created, files.length - created);
+}
+
+/** The lines a file gained and lost, in the colours a diff uses. A binary side
+ *  has no count to show; its kind and size already say what it is. */
+function lineCounts(added: number, deleted: number): ReactNode {
+  return (
+    <>
+      {" · "}
+      <span className="turn-file-added">{`+${added}`}</span>
+      {" "}
+      <span className="turn-file-deleted">{`−${deleted}`}</span>
+    </>
+  );
+}
+
+function counts(file: TurnFile): ReactNode {
+  if (file.binary === true || file.added === undefined || file.deleted === undefined) return null;
+  return lineCounts(file.added, file.deleted);
+}
+
+/** The turn's whole edit, for the heading of a list with several files: the
+ *  counts the server could produce, summed. Files it could not count are left
+ *  out rather than summed as zero. */
+function totals(files: readonly TurnFile[]): ReactNode {
+  const counted = files.filter((file) =>
+    file.binary !== true && file.added !== undefined && file.deleted !== undefined);
+  if (counted.length === 0) return null;
+  const added = counted.reduce((sum, file) => sum + (file.added ?? 0), 0);
+  const deleted = counted.reduce((sum, file) => sum + (file.deleted ?? 0), 0);
+  return lineCounts(added, deleted);
 }
 
 /**
@@ -81,7 +111,7 @@ export const TurnFilesCard = memo(function TurnFilesCard({ files, onOpenFile }: 
           </span>
           <span className="turn-file-text">
             <span className="turn-file-name">{t.editedCount(files.length)}</span>
-            <span className="turn-file-meta">{summary(files)}</span>
+            <span className="turn-file-meta">{summary(files)}{totals(files)}</span>
           </span>
         </p>
       ) : (
@@ -98,7 +128,7 @@ export const TurnFilesCard = memo(function TurnFilesCard({ files, onOpenFile }: 
           </span>
           <span className="turn-file-text">
             <span className="turn-file-name">{t.editedName(single.path)}</span>
-            <span className="turn-file-meta">{describe(single)}</span>
+            <span className="turn-file-meta">{describe(single)}{counts(single)}</span>
           </span>
         </button>
       )}
@@ -115,7 +145,7 @@ export const TurnFilesCard = memo(function TurnFilesCard({ files, onOpenFile }: 
                 type="button"
               >
                 <span className="turn-file-path">{file.path}</span>
-                <span className="turn-file-meta">{describe(file)}</span>
+                <span className="turn-file-meta">{describe(file)}{counts(file)}</span>
               </button>
             </li>
           ))}
