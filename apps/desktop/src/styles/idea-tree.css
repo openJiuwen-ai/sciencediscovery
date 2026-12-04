@@ -564,7 +564,7 @@
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--surface);
-  color: var(--ink-2);
+  color: var(--text-secondary);
   font-size: 12px;
 }
 

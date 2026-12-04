@@ -775,4 +775,11 @@ test("the full-screen sheet lets the drawing take the height the column gained",
 
   // F3: the toggle keeps Evolve's pressed look instead of a bare icon.
   assert.match(ruleBody('.idea-task-fullscreen[aria-pressed="true"]'), /border-color:\s*#1968f0/u);
+
+  // F8: the unpressed label names a token the app actually defines. `--ink-2`
+  // is written elsewhere only with a fallback and is declared nowhere, so the
+  // colour silently became the panel's body ink instead of Evolve's #4d4d4d.
+  assert.match(ruleBody(".idea-task-fullscreen"), /color:\s*var\(--text-secondary\)/u, "the label takes the muted token");
+  const tokens = readFileSync(new URL("../src/styles/tokens.css", import.meta.url), "utf8");
+  assert.match(tokens, /--text-secondary:\s*#4d4d4d/u, "which is the same colour Evolve's button uses");
 });
