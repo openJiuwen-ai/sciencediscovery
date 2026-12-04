@@ -61,6 +61,10 @@ test("the trajectory board opens from the header, reads a request and returns to
   await expect(board).toContainText("读取结构文件");
   await expect(board).toContainText("run_shell");
   await expect(board.locator(".trajectory-row[data-kind='tool-result']")).toHaveAttribute("data-indent", "true");
+  // Indented under the call it belongs to, not just marked.
+  const call = await board.locator(".trajectory-row[data-kind='tool'] .trajectory-kind").boundingBox();
+  const result = await board.locator(".trajectory-row[data-kind='tool-result'] .trajectory-kind").boundingBox();
+  expect(result!.x).toBeGreaterThan(call!.x + 10);
 
   await board.locator(".trajectory-row[data-kind='request']").click();
   const inspector = board.locator(".trajectory-inspector");
