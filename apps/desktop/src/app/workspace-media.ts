@@ -98,6 +98,14 @@ function workspacePathOf(value: string): string | undefined {
 /** How many lines a fenced block needs before it starts folded. */
 export const CODE_FOLD_LINES = 30;
 
+/**
+ * The largest workspace image the prose will read. A data URL carries a third
+ * more than its bytes and lives in the transcript's state, and the panel's
+ * inline document cap is the same figure; an answer naming a larger file says
+ * it cannot be shown instead of pulling the file into memory.
+ */
+export const MAX_WORKSPACE_IMAGE_BYTES = 24 * 1024 * 1024;
+
 /** One workspace file's bytes, read with the caller's authenticated client. */
 export interface WorkspaceMedia {
   /** Whether the workspace holding these files has this path right now. */

@@ -20,7 +20,7 @@ import type { useConfigurationRequests } from "../app/use-configuration-requests
 import { useLanguage } from "../app/use-language.js";
 import { configurationRequestActions, decideLegacyConnectorConfiguration, type DesktopConfigurationRequest } from "../api/configuration.js";
 import { legacyConfigurationPresentation } from "../app/legacy-configuration.js";
-import type { WorkspaceMedia } from "../app/workspace-media.js";
+import { MAX_WORKSPACE_IMAGE_BYTES, type WorkspaceMedia } from "../app/workspace-media.js";
 import { LegacyConnectorConfigurationCard } from "./LegacyConnectorConfigurationCard.js";
 import { cancelRun, readWorkspaceFile, type DocumentBytes } from "../api/sessions.js";
 import { ApiRequestError } from "../api/client.js";
@@ -582,7 +582,7 @@ export function Conversation({
       read: (path) => {
         const hit = cache.reads.get(path);
         if (hit !== undefined) return hit;
-        const read = readWorkspaceFile(client, sessionId, path);
+        const read = readWorkspaceFile(client, sessionId, path, MAX_WORKSPACE_IMAGE_BYTES);
         cache.reads.set(path, read);
         void read.catch(() => cache.reads.delete(path));
         return read;

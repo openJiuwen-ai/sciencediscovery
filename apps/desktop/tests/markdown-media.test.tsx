@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import { createTest } from "../../../test/support/tagged/compat.mjs";
+import { ApiRequestError } from "../src/api/client.js";
 import type { WorkspaceMedia } from "../src/app/workspace-media.js";
 import { codeLines, MarkdownProse } from "../src/MarkdownProse.js";
 import { TEXT } from "../src/text.js";
@@ -58,6 +59,14 @@ describe("a workspace image in an answer (#1797)", () => {
     });
     assert.equal(images(tree).length, 0);
     assert.ok(JSON.stringify(tree.toJSON()).includes(TEXT.markdown.imageMissing("架构图")));
+    tree.unmount();
+  });
+
+  it("says a file too large to hold cannot be shown", async () => {
+    const tree = await mount("![大图](figures/huge.png)", {
+      read: () => Promise.reject(new ApiRequestError("too large", 413, "FILE_TOO_LARGE")),
+    });
+    assert.ok(JSON.stringify(tree.toJSON()).includes(TEXT.markdown.imageFailed("大图")));
     tree.unmount();
   });
 
