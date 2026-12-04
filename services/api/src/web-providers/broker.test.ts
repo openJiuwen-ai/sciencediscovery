@@ -15,6 +15,7 @@
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
 import { resolve } from "node:path";
 
@@ -24,7 +25,9 @@ import type { FreeSearchEngine, PaidSearchProvider } from "@sciencediscovery/sch
 import type { AgentPermissionRuntime } from "@sciencediscovery/governance";
 import type { SessionStore } from "../store.js";
 import {
+  inspectWebEgress,
   WebBroker,
+  WebEgressBlockedError,
   WebInvocationError,
   WebProviderError,
   type NativeWebProviderClient,
@@ -39,12 +42,22 @@ const context = {
   turnId: "turn-1",
 };
 
-function permission(resources: string[]): AgentPermissionRuntime {
+function permission(
+  resources: string[],
+  requests: Array<{ description?: unknown; summary: string }> = [],
+): AgentPermissionRuntime {
   return {
     getEpoch: () => ({ id: "epoch-1" }) as never,
     requirePrivilege: async (request) => {
       resources.push(`${request.action}:${request.resource}`);
-      return { id: "authorization-1" } as never;
+      requests.push({ summary: request.summary, description: request.description });
+      return {
+        action: request.action,
+        id: "authorization-1",
+        outcome: "allowed",
+        resource: request.resource,
+        source: "user_once",
+      } as never;
     },
   };
 }
@@ -102,6 +115,162 @@ function gateway(
     },
   } as unknown as NativeWebProviderClient;
 }
+
+function denyingPermission(resources: string[], summaries: string[], descriptions: unknown[] = []): AgentPermissionRuntime {
+  return {
+    getEpoch: () => ({ id: "epoch-1" }) as never,
+    requirePrivilege: async (request) => {
+      resources.push(`${request.action}:${request.resource}`);
+      summaries.push(request.summary);
+      descriptions.push(request.description);
+      throw new Error(`Permission denied: ${request.summary}`);
+    },
+  };
+}
+
+test("credential shapes are detected in raw, percent-encoded and ordinary scientific values", () => {
+  const hex = randomUUID().replaceAll("-", "");
+  const blocked = [
+    `-----BEGIN RSA PRIVATE KEY-----\n${hex}\n-----END RSA PRIVATE KEY-----`,
+    `api_key=${hex}`,
+    `api_key%3D${hex}`,
+    `Authorization: Bearer ${hex}${hex}`,
+    `AKIA${hex.slice(0, 16).toUpperCase()}`,
+    `ghp_${hex}${hex.slice(0, 4)}`,
+    `eyJ${hex.slice(0, 12)}.${hex.slice(0, 12)}.${hex.slice(0, 12)}`,
+    `https://user:${hex}@example.org/private`,
+  ];
+  for (const value of blocked) assert.ok(inspectWebEgress(value), value);
+  for (const value of ["TP53 NSCLC prognosis meta-analysis", "https://doi.org/10.1038/s41586-020-2649-2",
+    "Find papers about password hashing security", "https://example.org/path?query=selectivity"]) {
+    assert.equal(inspectWebEgress(value), undefined, value);
+  }
+});
+
+test("a denied disclosure consent contacts no provider, opens no normal web card and echoes no secret", async (contextTest) => {
+  const root = resolve(process.cwd(), ".tmp", `web-broker-egress-${Date.now()}-${process.pid}`);
+  await mkdir(root, { recursive: true });
+  contextTest.after(() => rm(root, { force: true, recursive: true }));
+  const calls: string[] = [];
+  const resources: string[] = [];
+  const summaries: string[] = [];
+  const descriptions: unknown[] = [];
+  const secret = randomUUID().replaceAll("-", "");
+  const broker = new WebBroker(root, singleEngine(), gateway(calls, {}));
+  let error: unknown;
+  try {
+    await broker.search(`api_key%3D${secret}`, context, denyingPermission(resources, summaries, descriptions));
+  } catch (caught) {
+    error = caught;
+  }
+  assert.ok(error instanceof WebEgressBlockedError);
+  assert.match(error.message, /did not authorize/u);
+  assert.equal(error.message.includes(secret), false, "the error does not echo the value");
+  assert.equal(summaries.join("\n").includes(secret), false, "the consent card does not echo the value");
+  assert.equal(JSON.stringify(descriptions).includes(secret), false, "the consent description is redacted");
+  assert.deepEqual(calls, [], "no provider was contacted");
+  assert.equal(resources.length, 1, "only the disclosure consent was requested");
+  assert.match(resources[0] ?? "", /^web_disclosure:web-disclosure:search:/u);
+  assert.equal(broker.usage().searches, 0, "no invocation was created");
+});
+
+test("an unrelated or implicit authorization cannot satisfy disclosure consent", async (contextTest) => {
+  const root = resolve(process.cwd(), ".tmp", `web-broker-egress-authz-${Date.now()}-${process.pid}`);
+  await mkdir(root, { recursive: true });
+  contextTest.after(() => rm(root, { force: true, recursive: true }));
+  const calls: string[] = [];
+  const secret = `api_key=${randomUUID().replaceAll("-", "")}`;
+  const exact = `web-disclosure:search:${inspectWebEgress(secret)!.digest}`;
+  const broker = new WebBroker(root, singleEngine(), gateway(calls, {}));
+  const stub = (authorization: Record<string, unknown>): AgentPermissionRuntime => ({
+    getEpoch: () => ({ id: "epoch-1" }) as never,
+    requirePrivilege: async () => authorization as never,
+  });
+  for (const authorization of [
+    { action: "connector", id: "a", outcome: "allowed", resource: "web:search", source: "always_allow" },
+    { action: "web_disclosure", id: "b", outcome: "allowed", resource: "web-disclosure:search:wrong", source: "user_once" },
+    { action: "web_disclosure", id: "c", outcome: "allowed", resource: exact, source: "always_allow" },
+    { action: "web_disclosure", id: "d", outcome: "allowed", resource: exact, source: "jiuwenswarm" },
+  ]) {
+    await assert.rejects(broker.search(secret, context, stub(authorization)), WebEgressBlockedError, JSON.stringify(authorization));
+  }
+  assert.deepEqual(calls, [], "no rejected stub reached a provider");
+});
+
+test("a private-key disclosure preview redacts the whole block body", async (contextTest) => {
+  const root = resolve(process.cwd(), ".tmp", `web-broker-egress-pem-${Date.now()}-${process.pid}`);
+  await mkdir(root, { recursive: true });
+  contextTest.after(() => rm(root, { force: true, recursive: true }));
+  const body = randomUUID().replaceAll("-", "");
+  const pem = `-----BEGIN RSA PRIVATE KEY-----\n${body}\n-----END RSA PRIVATE KEY-----`;
+  const resources: string[] = [];
+  const summaries: string[] = [];
+  const descriptions: unknown[] = [];
+  const broker = new WebBroker(root, singleEngine(), gateway([], {}));
+  await assert.rejects(
+    broker.search(pem, context, denyingPermission(resources, summaries, descriptions)),
+    WebEgressBlockedError,
+  );
+  const rendered = JSON.stringify(descriptions);
+  assert.equal(rendered.includes(body), false, "the private-key body is not shown to the user");
+  assert.match(rendered, /redacted private key/u);
+});
+
+test("an authorized disclosure proceeds through the normal search and fetch permission paths", async (contextTest) => {
+  const root = resolve(process.cwd(), ".tmp", `web-broker-egress-authorized-${Date.now()}-${process.pid}`);
+  await mkdir(root, { recursive: true });
+  contextTest.after(() => rm(root, { force: true, recursive: true }));
+  const calls: string[] = [];
+  const resources: string[] = [];
+  const requests: Array<{ description?: unknown; summary: string }> = [];
+  const secret = randomUUID().replaceAll("-", "");
+  const searchBroker = new WebBroker(root, singleEngine(), gateway(calls, {
+    duckduckgo: { content: '{"results":[]}', durationMs: 1, isError: false },
+  }));
+  await searchBroker.search(`api_key=${secret}`, context, permission(resources, requests));
+  assert.deepEqual(calls, ["duckduckgo"]);
+  assert.equal(resources.length, 2);
+  assert.match(resources[0] ?? "", /^web_disclosure:web-disclosure:search:/u);
+  assert.equal(resources[1], "connector:web:search");
+  assert.equal(requests.length, 2);
+  assert.equal(JSON.stringify(requests).includes(secret), false, "neither consent nor the normal search card echoes the value");
+  assert.match(requests[0]?.summary ?? "", /sensitive value/u);
+  assert.match(JSON.stringify(requests[0]?.description), /\[redacted\]/u);
+  assert.match(requests[1]?.summary ?? "", /\[redacted\]/u);
+  assert.match(JSON.stringify(requests[1]?.description), /\[redacted\]/u);
+
+  const fetchCalls: string[] = [];
+  const fetchResources: string[] = [];
+  const fetchBroker = new WebBroker(root, store({ fetchProvider: "jina" }), gateway(fetchCalls, {
+    jina: { content: "page", durationMs: 1, isError: false },
+  }));
+  await fetchBroker.fetch(`https://example.org/page?api_key=${secret}`, context, permission(fetchResources));
+  assert.deepEqual(fetchCalls, ["jina"]);
+  assert.deepEqual(fetchResources, [
+    `web_disclosure:web-disclosure:fetch:${inspectWebEgress(`https://example.org/page?api_key=${secret}`)!.digest}`,
+    "host:example.org",
+  ]);
+});
+
+test("a denied fetch disclosure never calls the fetch provider", async (contextTest) => {
+  const root = resolve(process.cwd(), ".tmp", `web-broker-egress-fetch-${Date.now()}-${process.pid}`);
+  await mkdir(root, { recursive: true });
+  contextTest.after(() => rm(root, { force: true, recursive: true }));
+  const calls: string[] = [];
+  const resources: string[] = [];
+  const secret = randomUUID().replaceAll("-", "");
+  const broker = new WebBroker(root, store({ fetchProvider: "jina" }), gateway(calls, {
+    jina: { content: "unused", durationMs: 1, isError: false },
+  }));
+  await assert.rejects(
+    broker.fetch(`https://example.org/page?api_key=${secret}`, context, denyingPermission(resources, [])),
+    WebEgressBlockedError,
+  );
+  assert.deepEqual(calls, []);
+  assert.equal(resources.length, 1);
+  assert.match(resources[0] ?? "", /^web_disclosure:web-disclosure:fetch:/u);
+  assert.equal(broker.usage().fetches, 0, "no fetch invocation or cache entry was created");
+});
 
 test("search tries paid engines first, then free ones, and caches under the engine that answered", async (contextTest) => {
   const root = resolve(process.cwd(), ".tmp", `web-broker-${Date.now()}-${process.pid}`);
@@ -485,4 +654,24 @@ test("without a memory graph nothing is recorded and nothing fails", async (cont
   contextTest.after(() => rm(root, { force: true, recursive: true }));
   const broker = new WebBroker(root, singleEngine(), gateway([], {}));
   await broker.recordExternalResult({ kind: "search", toolName: "free_search", rows: [{ url: "https://a.example" }] }, context);
+});
+
+test("personal identifiers and marked confidential requests require disclosure consent", () => {
+  const localPart = randomUUID().replaceAll("-", "");
+  for (const value of [`contact ${localPart}@example.org`, `passport=${localPart.slice(0, 12)}`, `[CONFIDENTIAL] unpublished sequence ${localPart}`]) {
+    assert.ok(inspectWebEgress(value), "recognized sensitive input must not silently leave through web tools");
+  }
+});
+
+test("a frozen private-task policy requires consent even for unmarked content", async contextTest => {
+  const root = resolve(process.cwd(), ".tmp/r", `private-web-${randomUUID()}`);
+  await mkdir(root, { recursive: true }); contextTest.after(() => rm(root, { recursive: true, force: true }));
+  const calls: string[] = []; const resources: string[] = []; const summaries: string[] = []; const descriptions: unknown[] = [];
+  const query = `Unpublished experimental observation ${randomUUID()}`;
+  assert.equal(inspectWebEgress(query), undefined, "the test deliberately avoids recognized patterns");
+  const broker = new WebBroker(root, singleEngine(), gateway(calls, {}));
+  await assert.rejects(broker.search(query, { ...context, requireDisclosure: true }, denyingPermission(resources, summaries, descriptions)), WebEgressBlockedError);
+  assert.deepEqual(calls, []);
+  assert.equal(JSON.stringify(descriptions).includes(query), false);
+  assert.equal(broker.usage().searches, 0);
 });

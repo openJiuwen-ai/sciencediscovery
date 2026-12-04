@@ -853,6 +853,76 @@ test("a preamble continuation is not re-earned after its invocation uses tools",
   assert.equal(result.history.at(-1)?.content, REPORTED_PREAMBLE);
 });
 
+test("a completion precondition asks for one bounded continuation before completing", async () => {
+  let calls = 0;
+  let checks = 0;
+  const events: RunEvent<never>[] = [];
+  const loop = new AgentLoop<RuntimeMessage, Input, never>({
+    maxModelTurns: 3,
+    contextAssembler: { async assemble({ history }) { return { history: [...history], modelInput: { history: [...history] } }; } },
+    modelClient: {
+      async invoke() {
+        calls += 1;
+        return { assistantMessage: { role: "assistant", content: calls === 1 ? "draft answer" : "final answer" }, toolCalls: [] };
+      },
+    },
+    toolDispatcher: { async execute() { throw new Error("not called"); } },
+    eventSink: (event) => events.push(event),
+    completionRecovery: {
+      maxRecoveries: 1,
+      check: async ({ attempt }) => {
+        checks += 1;
+        return calls === 1
+          ? { failure: new Error("REQUIRED_DELIVERABLE_MISSING: report.md"), feedback: { role: "user", content: `completion ${attempt}` } }
+          : undefined;
+      },
+    },
+  });
+  const result = await loop.run([{ role: "user", content: "write report.md" }], new AbortController().signal, () => undefined);
+
+  assert.equal(calls, 2, "the answer earns one corrective continuation");
+  assert.equal(checks, 2, "the gate runs again before the second answer is accepted");
+  assert.equal(result.history.at(-1)?.content, "final answer");
+  assert.ok(result.history.some((message) => message.role === "user" && message.content === "completion 1"));
+  assert.deepEqual(
+    events.filter((event) => event.type === "context_recovery").map((event) => ({ attempt: event.attempt, reason: event.reason })),
+    [{ attempt: 1, reason: "completion" }],
+  );
+  assert.equal(events.filter((event) => event.type === "completed").length, 1);
+});
+
+test("an unmet completion precondition fails the run after its recovery budget", async () => {
+  let calls = 0;
+  const events: RunEvent<never>[] = [];
+  const loop = new AgentLoop<RuntimeMessage, Input, never>({
+    maxModelTurns: 3,
+    contextAssembler: { async assemble({ history }) { return { history: [...history], modelInput: { history: [...history] } }; } },
+    modelClient: {
+      async invoke() {
+        calls += 1;
+        return { assistantMessage: { role: "assistant", content: "done" }, toolCalls: [] };
+      },
+    },
+    toolDispatcher: { async execute() { throw new Error("not called"); } },
+    eventSink: (event) => events.push(event),
+    completionRecovery: {
+      maxRecoveries: 1,
+      check: async () => ({
+        failure: new Error("REQUIRED_DELIVERABLE_MISSING: report.md"),
+        feedback: { role: "user", content: "produce report.md" },
+      }),
+    },
+  });
+  await assert.rejects(
+    loop.run([{ role: "user", content: "write report.md" }], new AbortController().signal, () => undefined),
+    /REQUIRED_DELIVERABLE_MISSING/,
+  );
+
+  assert.equal(calls, 2, "one continuation, then fail closed");
+  assert.equal(loop.snapshot().phase, "failed");
+  assert.equal(events.some((event) => event.type === "completed"), false, "an incomplete run is never reported completed");
+});
+
 test("a text-only turn with no tool does not trigger the preamble continuation", async () => {
   let calls = 0;
   const events: RunEvent<never>[] = [];

@@ -36,6 +36,19 @@ test("artifactMediaType has a conservative binary fallback", () => {
   assert.equal(artifactMediaType("result.unknown"), "application/octet-stream");
 });
 
+test("a nonexistent workspace file fails before the catalog port is called", async () => {
+  let catalogCalls = 0;
+  const manager = new ArtifactManager(
+    { putWorkspaceFile: async () => { throw Object.assign(new Error("ENOENT: no such file or directory"), { code: "ENOENT" }); } },
+    { createVersion: async () => { catalogCalls++; throw new Error("must not persist"); } },
+  );
+  await assert.rejects(
+    manager.registerWorkspaceArtifact({ path: "missing.md", sessionId: "s", workspaceRoot: "/w" }),
+    /ENOENT/,
+  );
+  assert.equal(catalogCalls, 0, "a missing file never reaches the catalog");
+});
+
 test("candidate validation runs on the staged content before the catalog port", async () => {
   const content = { hash: "b".repeat(64), size: 42 };
   let catalogCalls = 0;

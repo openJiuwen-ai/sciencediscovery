@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -23,6 +23,7 @@ import {
   toolGraphType,
 } from "@sciencediscovery/schema";
 import type {
+  PermissionAuthorizationSource,
   WebAttemptStatus,
   WebError,
   WebFetchProvider,
@@ -56,11 +57,198 @@ export type ExternalWebResult =
   | { kind: "fetch"; toolName: string; url: string; content: string };
 
 export interface WebCallContext {
+  /** Frozen user/task policy; never supplied by a model tool argument. */
+  requireDisclosure?: boolean;
   forceRefresh: boolean;
   projectId: string;
   sessionId: string;
   toolCallId: string;
   turnId: string;
+}
+
+/*
+ * Pre-send disclosure guard for web queries and URLs.
+ *
+ * The product rule is broader than this detector: unpublished, confidential and
+ * personal information must not leave the machine without the user's explicit
+ * disclosure authorization. There is no task-level authorization field, so a
+ * high-confidence credential-shaped value asks the existing permission
+ * infrastructure for consent to this exact operation and value (resource bound
+ * to a digest). A model cannot authorize itself with a bare `authorized=true`.
+ * The detector is deliberately not a PII or confidentiality classifier:
+ * ordinary unpublished prose still relies on the prompt and the user's review.
+ */
+const PRIVATE_KEY_BLOCK = /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----/u;
+/** A labelled secret with a value long enough to be a real credential. */
+const LABELLED_SECRET = /\b(?:api[_-]?key|access[_-]?key|secret(?:[_-]?key)?|client[_-]?secret|auth(?:orization)?[_-]?token|access[_-]?token|refresh[_-]?token|password|passwd|pwd)\b\s*[:=]\s*["']?[A-Za-z0-9+/_.:=~-]{16,}["']?/iu;
+/** Provider-issued token shapes that are never legitimate search terms. */
+const KNOWN_TOKEN = /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\bgh[pousr]_[A-Za-z0-9]{36,}\b|\bxox[baprs]-[A-Za-z0-9-]{10,}\b|\bsk-[A-Za-z0-9]{20,}\b|\bAIza[0-9A-Za-z_-]{35}\b/u;
+const BEARER_TOKEN = /\bBearer\s+[A-Za-z0-9._~+/-]{16,}=*/u;
+const JWT = /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/u;
+const URL_USERINFO = /\b[a-z][a-z0-9+.-]*:\/\/[^\s/@:]+:[^\s/@]+@/iu;
+
+const EGRESS_PATTERNS: ReadonlyArray<{ kind: string; pattern: RegExp }> = [
+  { kind: "private-key", pattern: PRIVATE_KEY_BLOCK },
+  { kind: "labelled-secret", pattern: LABELLED_SECRET },
+  { kind: "provider-token", pattern: KNOWN_TOKEN },
+  { kind: "bearer-token", pattern: BEARER_TOKEN },
+  { kind: "jwt", pattern: JWT },
+  { kind: "url-userinfo", pattern: URL_USERINFO },
+  { kind: "email-address", pattern: /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/iu },
+  { kind: "labelled-personal-id", pattern: /\b(?:ssn|passport|national[_ -]?id)\s*[:=]\s*[A-Z0-9-]{6,20}\b/iu },
+  { kind: "confidential-marker", pattern: /(?:BEGIN (?:CONFIDENTIAL|UNPUBLISHED)|\[(?:CONFIDENTIAL|UNPUBLISHED|PRIVATE)\])/iu },
+];
+
+export interface WebEgressViolation {
+  code: "WEB_EGRESS_SENSITIVE_DISCLOSURE";
+  /** SHA-256 of the exact operation value; the consent grant is bound to it. */
+  digest: string;
+  guidance: string;
+  kind: string;
+  message: string;
+}
+
+const EGRESS_GUIDANCE =
+  "Remove sensitive content from the query or URL, or ask the user to approve this exact disclosure. "
+  + "Credentials, private keys and bearer tokens must not be sent to web search or fetch without explicit consent.";
+
+export class WebEgressBlockedError extends Error {
+  readonly code = "WEB_EGRESS_SENSITIVE_DISCLOSURE";
+  readonly guidance = EGRESS_GUIDANCE;
+
+  constructor(readonly violation: WebEgressViolation) {
+    super(violation.message);
+    this.name = "WebEgressBlockedError";
+  }
+}
+
+function globalPattern(pattern: RegExp): RegExp {
+  return new RegExp(pattern.source, pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`);
+}
+
+/** Scan the raw value and its percent/form-decoded variants (a bounded depth). */
+function disclosureVariants(value: string): string[] {
+  const variants = [value];
+  for (let depth = 0; depth < 2; depth += 1) {
+    const current = variants.at(-1)!;
+    const plusDecoded = current.replace(/\+/gu, " ");
+    if (!variants.includes(plusDecoded)) variants.push(plusDecoded);
+    try {
+      const decoded = decodeURIComponent(current);
+      if (!variants.includes(decoded)) variants.push(decoded);
+    } catch {
+      break;
+    }
+  }
+  return variants;
+}
+
+/** A private-key header alone is not enough: the body between BEGIN and END is the secret. */
+const PRIVATE_KEY_BLOCK_REDACTION = /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----[\s\S]*?(?:-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY-----|$)/u;
+
+function redactedPreview(value: string): string {
+  if (/(?:BEGIN (?:CONFIDENTIAL|UNPUBLISHED)|\[(?:CONFIDENTIAL|UNPUBLISHED|PRIVATE)\])/iu.test(value)) return "[redacted confidential content]";
+  let redacted = value.replace(globalPattern(PRIVATE_KEY_BLOCK_REDACTION), "[redacted private key]");
+  for (const { pattern } of EGRESS_PATTERNS) redacted = redacted.replace(globalPattern(pattern), "[redacted]");
+  return redacted.slice(0, 200);
+}
+
+function safeHostname(value: string): string | undefined {
+  try {
+    const hostname = new URL(value).hostname;
+    return inspectWebEgress(hostname) ? "[redacted-host]" : hostname;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Detect a credential-shaped value and prepare only non-sensitive consent text. */
+export function inspectWebEgress(value: string): WebEgressViolation | undefined {
+  if (!value) return undefined;
+  const variants = disclosureVariants(value);
+  for (const variant of variants) {
+    for (const { kind, pattern } of EGRESS_PATTERNS) {
+      if (!pattern.test(variant)) continue;
+      return {
+        code: "WEB_EGRESS_SENSITIVE_DISCLOSURE",
+        digest: createHash("sha256").update(value).digest("hex"),
+        guidance: EGRESS_GUIDANCE,
+        kind,
+        message: `Web disclosure contains a ${kind} sensitive value; it needs the user's explicit consent.`,
+      };
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Only a user decision (or an explicit standing grant created by one) is
+ * sufficient. Always Allow, the JiuwenSwarm bridge and any missing/foreign
+ * authorization are rejected even if a future route lets them through.
+ */
+const EXPLICIT_DISCLOSURE_SOURCES: ReadonlySet<PermissionAuthorizationSource> =
+  new Set(["user_once", "user_grant", "existing_grant", "legacy_grant"]);
+
+/**
+ * Ask the existing permission infrastructure for consent to this exact
+ * operation/value before any provider, cache or normal web permission card is
+ * touched. The digest is the authorization scope; the summary and preview are
+ * redacted, and a denial is reported without echoing the value.
+ *
+ * Returns the redacted value so the subsequent ordinary search card can show
+ * the same redacted preview instead of re-echoing the credential.
+ */
+export async function assertWebEgressAllowed(
+  operation: "search" | "fetch",
+  value: string,
+  options: { context: WebCallContext; permission: AgentPermissionRuntime; signal?: AbortSignal },
+): Promise<{ redacted: string } | undefined> {
+  const match = inspectWebEgress(value) ?? (options.context.requireDisclosure ? {
+    code: "WEB_EGRESS_SENSITIVE_DISCLOSURE" as const, digest: createHash("sha256").update(value).digest("hex"),
+    guidance: EGRESS_GUIDANCE, kind: "private-task", message: "This task requires explicit consent for every web disclosure.",
+  } : undefined);
+  if (!match) return undefined;
+  const redacted = options.context.requireDisclosure ? "[redacted private-task request]" : redactedPreview(disclosureVariants(value).at(-1) ?? value);
+  const resource = `web-disclosure:${operation}:${match.digest}`;
+  let authorization;
+  try {
+    authorization = await options.permission.requirePrivilege({
+      action: "web_disclosure",
+      executionId: options.context.turnId,
+      resource,
+      signal: options.signal,
+      summary: `Web ${operation} contains a ${match.kind} sensitive value. Approve only if the user intended this exact disclosure (${match.digest.slice(0, 12)}).`,
+      description: operation === "search"
+        ? { kind: "web", operation, query: redacted }
+        : { kind: "web", operation, ...(safeHostname(value) ? { hostname: safeHostname(value) } : {}) },
+      toolCallId: options.context.toolCallId,
+    });
+  } catch (error) {
+    if (options.signal?.aborted) throw error;
+    // Preserve infrastructure failures; only a user denial becomes the
+    // disclosure refusal. Neither path echoes the value.
+    if (!(error instanceof Error) || !/^Permission denied:/u.test(error.message)) throw error;
+    throw new WebEgressBlockedError({
+      code: "WEB_EGRESS_SENSITIVE_DISCLOSURE",
+      digest: match.digest,
+      guidance: EGRESS_GUIDANCE,
+      kind: match.kind,
+      message: `Blocked web ${operation}: the user did not authorize disclosing this sensitive value.`,
+    });
+  }
+  if (!authorization || authorization.action !== "web_disclosure"
+    || authorization.resource !== resource
+    || authorization.outcome !== "allowed"
+    || !EXPLICIT_DISCLOSURE_SOURCES.has(authorization.source)) {
+    throw new WebEgressBlockedError({
+      code: "WEB_EGRESS_SENSITIVE_DISCLOSURE",
+      digest: match.digest,
+      guidance: EGRESS_GUIDANCE,
+      kind: match.kind,
+      message: `Blocked web ${operation}: explicit disclosure consent was not established.`,
+    });
+  }
+  return { redacted };
 }
 
 const TRANSIENT = new Set(["rate-limited", "timeout", "server-error", "transport-error"]);
@@ -499,13 +687,17 @@ export class WebBroker {
     permission: AgentPermissionRuntime,
     signal?: AbortSignal,
   ): Promise<unknown> {
+    const disclosure = await assertWebEgressAllowed("search", query, { context, permission, signal });
+    // The ordinary connector card follows the disclosure card; it must not
+    // re-echo bytes the user just approved in a redacted disclosure request.
+    const displayQuery = (disclosure?.redacted ?? query).slice(0, 120);
     await permission.requirePrivilege({
       action: "connector",
       executionId: context.turnId,
       resource: "web:search",
       signal,
-      summary: `Search the public web for “${query.slice(0, 120)}”`,
-      description: { kind: "web", operation: "search", query: query.slice(0, 120) },
+      summary: `Search the public web for “${displayQuery}”`,
+      description: { kind: "web", operation: "search", query: displayQuery },
       toolCallId: context.toolCallId,
     });
     const settings = this.store.getWebSettings();
@@ -621,14 +813,16 @@ export class WebBroker {
     if (!["http:", "https:"].includes(parsed.protocol) || parsed.username || parsed.password) {
       throw new Error("web_fetch requires a public http(s) URL without embedded credentials");
     }
+    const disclosure = await assertWebEgressAllowed("fetch", url, { context, permission, signal });
     const hostname = parsed.hostname;
+    const displayHostname = disclosure ? safeHostname(url) ?? "[redacted-host]" : hostname;
     await permission.requirePrivilege({
       action: "host",
       executionId: context.turnId,
       resource: hostname,
       signal,
-      summary: `Fetch public web content from ${hostname}`,
-      description: { hostname, kind: "web", operation: "fetch" },
+      summary: `Fetch public web content from ${displayHostname}`,
+      description: { hostname: displayHostname, kind: "web", operation: "fetch" },
       toolCallId: context.toolCallId,
     });
     const settings = this.store.getWebSettings();

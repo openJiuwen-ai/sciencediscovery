@@ -22,12 +22,15 @@ import { join } from "node:path";
 
 import type { ContextContributorFactory } from "@sciencediscovery/context";
 import type { AgentEvent, AgentHistoryMessage } from "@sciencediscovery/orchestration";
+import type { PlanStore } from "@sciencediscovery/plan";
+import type { PlanSnapshot } from "@sciencediscovery/schema";
 import type { AgentTool } from "@sciencediscovery/tools";
 import { Type } from "typebox";
 
 import {
   configuredMaxParallelToolCalls,
   createNativeAgent,
+  planFinalUpdateFailure,
   setModelTurnStreamerForTest,
   type ModelTurnStreamer,
   type NativeAgentOptions,
@@ -77,6 +80,114 @@ for (const shouldWait of [false, true]) {
     } finally { restore(); }
   });
 }
+
+test("a completion gate asks for one corrective turn, then fails closed if it stays unmet", async () => {
+  let checks = 0;
+  const scripts = [() => textTurn("draft answer"), () => textTurn("final answer")];
+  const first = scriptStreamer(scripts);
+  const restoreFirst = setModelTurnStreamerForTest(first.streamer);
+  try {
+    const result = await createNativeAgent({
+      ...workspace(),
+      completionGate: async () => {
+        checks += 1;
+        return checks === 1
+          ? { code: "REQUIRED_DELIVERABLE_MISSING", message: "report.md missing", feedback: "produce report.md and declare it" }
+          : undefined;
+      },
+    } as NativeAgentOptions).execute("write report.md");
+    assert.equal(checks, 2);
+    assert.ok(result.finalMessages.some((message) => typeof message.content === "string"
+      && message.content.includes("Completion check")), "the model received the corrective message");
+  } finally {
+    restoreFirst();
+  }
+
+  let failedChecks = 0;
+  const second = scriptStreamer([() => textTurn("done"), () => textTurn("done again")]);
+  const restoreSecond = setModelTurnStreamerForTest(second.streamer);
+  try {
+    await assert.rejects(
+      createNativeAgent({
+        ...workspace(),
+        completionGate: async () => {
+          failedChecks += 1;
+          return { code: "REQUIRED_DELIVERABLE_MISSING", message: "report.md missing", feedback: "produce report.md" };
+        },
+      } as NativeAgentOptions).execute("write report.md"),
+      /REQUIRED_DELIVERABLE_MISSING/,
+    );
+    assert.equal(failedChecks, 2, "one continuation, then the run fails instead of completing");
+  } finally {
+    restoreSecond();
+  }
+});
+
+test("the plan final-update check is bounded and observes only the last tool boundary", () => {
+  const snapshot = (toolCallId: string, items: Array<{ status: "pending" | "in_progress" | "completed"; step: string }>) => ({
+    agentId: "main", items, toolCallId, turn: 0, updatedAt: "2026-12-04T00:00:00.000Z",
+  });
+  const update = (id: string) => ({
+    role: "assistant",
+    tool_calls: [{ function: { arguments: "{}", name: "update_plan" }, id, type: "function" }],
+  });
+  const tool = (name: string) => ({ content: "ok", name, role: "tool" });
+  const laterToolTurn = { role: "assistant", tool_calls: [{ function: { arguments: "{}", name: "run_shell" }, id: "later", type: "function" }] };
+  const answer = { content: "done", role: "assistant" };
+
+  assert.equal(planFinalUpdateFailure(undefined, [answer]), undefined, "no plan means no requirement");
+  assert.equal(planFinalUpdateFailure(snapshot("plan-1", []), [update("plan-1"), answer]), undefined,
+    "an explicitly cleared plan is valid");
+  assert.equal(planFinalUpdateFailure(snapshot("plan-1", [{ status: "in_progress", step: "write" }]),
+    [update("plan-1"), tool("update_plan"), answer]), undefined,
+    "the plan update is the last tool operation");
+  assert.equal(planFinalUpdateFailure(snapshot("plan-1", [{ status: "in_progress", step: "write" }]),
+    [update("plan-1"), tool("read_skill"), tool("update_plan"), answer]), undefined,
+    "a tool batch in the same model turn as the plan update does not make it stale");
+  const failure = planFinalUpdateFailure(snapshot("plan-1", [{ status: "in_progress", step: "write" }]),
+    [update("plan-1"), tool("run_shell"), laterToolTurn, answer]);
+  assert.equal(failure?.code, "PLAN_FINAL_UPDATE_REQUIRED");
+  assert.match(failure?.feedback ?? "", /call update_plan once/u);
+  assert.equal(planFinalUpdateFailure(snapshot("plan-2", [{ status: "in_progress", step: "blocked" }]),
+    [update("plan-1"), tool("run_shell"), update("plan-2"), tool("update_plan"), answer]), undefined,
+    "a final update after the last tool is valid even with a blocked step");
+  assert.equal(planFinalUpdateFailure(snapshot("missing", [{ status: "pending", step: "write" }]),
+    [tool("run_shell"), answer]), undefined,
+    "an anchor lost to compaction cannot prove a violation");
+});
+
+test("the native loop asks for the missing final plan update and then completes", async () => {
+  let latest: PlanSnapshot | undefined;
+  const planStore: PlanStore = {
+    latest: async () => latest,
+    async update(input: { plan: Array<{ status: "pending" | "in_progress" | "completed"; step: string }> }, toolCallId: string) {
+      latest = {
+        agentId: "main",
+        items: input.plan,
+        toolCallId,
+        turn: 0,
+        updatedAt: "2026-12-04T00:00:00.000Z",
+      };
+      return latest;
+    },
+  };
+  const { calls, streamer } = scriptStreamer([
+    () => toolTurn("update_plan", { plan: [{ status: "in_progress", step: "write report" }] }, "plan-1"),
+    () => toolTurn("run_shell", { command: "echo hi" }, "shell-1"),
+    () => textTurn("done"),
+    () => toolTurn("update_plan", { plan: [{ status: "completed", step: "write report" }] }, "plan-2"),
+    () => textTurn("done"),
+  ]);
+  const restore = setModelTurnStreamerForTest(streamer);
+  try {
+    const result = await createNativeAgent({ ...workspace(), planStore } as NativeAgentOptions).execute("write the report");
+    assert.equal(calls.length, 5, "one corrective turn was inserted before the final answer");
+    assert.match(JSON.stringify(calls[3]?.history), /Completion check 1\/1/u);
+    assert.ok(result.finalMessages.some((message) => message.role === "assistant" && message.content === "done"));
+  } finally {
+    restore();
+  }
+});
 
 function workspace(): Pick<NativeAgentOptions, "config" | "enabledConnectorIds" | "executePython" | "executeShell" | "sessionId" | "workspaceRoot"> {
   const root = mkdtempSync(join(tmpdir(), "native-agent-"));

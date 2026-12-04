@@ -1464,3 +1464,23 @@ test("an auto thinking mode lets the Swarm reasoning_split flag decide", async (
     } finally { await g.close(); }
   }
 });
+
+for (const stream of [false, true]) {
+  test(`native SDK tool admission occurs before arguments leave the gateway (stream=${stream})`, async () => {
+    const calls = [{ id: "native-1", name: "skill_tool", args: { skill_name: "team-orchestration" } }];
+    const turn: ModelTurn = { assistantMessage: { role: "assistant", content: "" }, toolCalls: calls };
+    let admissions = 0;
+    const { streamer } = fakeStreamer(turn, []);
+    const gateway = await startModelGateway(ENDPOINT, POLICY, new AbortController().signal, streamer, undefined, {
+      progress() {},
+      async beforeToolCalls(received) { admissions++; assert.equal(received[0]?.name, "skill_tool"); throw new Error("WORKFLOW_CONSENT_REQUIRED"); },
+    });
+    try {
+      const response = await post(gateway, { stream, messages: [{ role: "user", content: "start workflow" }] });
+      const body = await response.text();
+      assert.equal(admissions, 1);
+      assert.equal(body.includes('"tool_calls"'), false, "SDK never receives executable tool arguments after rejection");
+      assert.equal(body.includes("team-orchestration"), false);
+    } finally { await gateway.close(); }
+  });
+}

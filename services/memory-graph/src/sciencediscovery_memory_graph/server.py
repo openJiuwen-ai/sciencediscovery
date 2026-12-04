@@ -1804,3 +1804,54 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+
+class CitationReference(BaseModel):
+    kind: Literal["evidence", "artifact", "sourcefile", "dbrecord"]
+    id: str = Field(min_length=1, max_length=2000)
+    label: str = Field(min_length=1, max_length=100)
+    session_id: str = Field(min_length=1, max_length=200)
+    version: int | None = Field(default=None, ge=1)
+
+
+class ValidateCitationsRequest(BaseModel):
+    references: list[CitationReference] = Field(max_length=200)
+    allowed_session_ids: list[str] = Field(min_length=1, max_length=10000)
+
+
+@app.post("/query/validate-citations", dependencies=[Depends(require_internal_token)])
+def validate_citations(req: ValidateCitationsRequest) -> dict[str, Any]:
+    """Read-only publication preflight; never manufacture Claims or source nodes.
+
+    Existence plus an actual supports edge proves registered provenance, not
+    whether a source semantically entails a sentence. Session scope is supplied
+    by the trusted Node caller from the report's Project, never by the model.
+    """
+    driver = handle()
+    if not driver.is_reachable():
+        _error("citation_validation_unavailable", 503, "Citation validation is unavailable")
+    identifiers = {
+        "evidence": ("Evidence", "evidence_id"),
+        "artifact": ("Artifact", "artifact_id"),
+        "sourcefile": ("SourceFile", "file_id"),
+        "dbrecord": ("DbRecord", "identifier"),
+    }
+    missing: list[str] = []
+    scopes = set(req.allowed_session_ids)
+    with driver.session() as session:
+        for ref in req.references:
+            if ref.session_id not in scopes or (ref.kind == "artifact" and ref.version is None):
+                missing.append(ref.label)
+                continue
+            label, identifier = identifiers[ref.kind]
+            version_predicate = " AND n.version = $version" if ref.kind == "artifact" else ""
+            result = session.run(
+                f"MATCH (n:{label})-[:supports]->(c:Claim) "
+                f"WHERE n.{identifier} = $id AND n.session_id = $sid "
+                "AND c.session_id IN $scopes"
+                + version_predicate + " RETURN count(n) AS c",
+                id=ref.id, sid=ref.session_id, scopes=req.allowed_session_ids, version=ref.version,
+            ).single()
+            if not result or not result["c"]:
+                missing.append(ref.label)
+    return {"valid": not missing, "missing_aliases": missing}

@@ -13,18 +13,25 @@ import { settingsConfirmationInstruction } from "../configuration/settings-confi
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import { assertEvaluationArtifact, operationIdentity } from "../agent-run/constraint-policy.js";
 import { capabilityObservationEvent } from "../agent-run/capability-observations.js";
 
 import { setTimeout as runtimeDelay } from "node:timers/promises";
 import { ApiStatusError } from "../http/api-status-error.js";
 export { ApiStatusError };
-import { routeSpecialistPermissions } from "../specialist-runtime/permissions.js";
+import { routeSpecialistPermissions, usesJiuwenSwarmPermission } from "../specialist-runtime/permissions.js";
 import { createNativeAgent } from "../native-agent/index.js";
 import { mainRuntimeConfigTool } from "../specialist-runtime/main-config.js";
 import { codexAgentFactory } from "../specialist-runtime/agent.js";
 import { createSessionTitleTool } from "./session-title-tool.js";
 import { assertReportCitationContract } from "./report-citations.js";
 import { ReportReferenceBuffer } from "./report-references.js";
+import {
+  childDeliverableRequirements,
+  evaluateDeliverableCompletion,
+  runDeliverableRequirements,
+  type DeliverableRequirement,
+} from "./deliverable-completion.js";
 import { materializeArtifact } from "../artifacts/materialize.js";
 import { CONFIGURATION_PENDING_STATES, configurationDecisionReady, getConfigurationInteraction, listConfigurationInteractions } from "../configuration/interaction-wait.js";
 import { persistNativeConfigurationWait } from "../configuration/runtime-bridge.js";
@@ -65,7 +72,7 @@ import {
   SubagentPool,
   type AgentHistoryMessage,
 } from "@sciencediscovery/orchestration";
-import { normalizeWorkspaceRelativePath, projectArtifactContent, resolveWorkspaceFile } from "@sciencediscovery/workspace";
+import { ArtifactPublicationError, normalizeWorkspaceRelativePath, projectArtifactContent, resolveWorkspaceFile } from "@sciencediscovery/workspace";
 import { resolveProxyForUrl } from "@sciencediscovery/data-source";
 import type {
   ArtifactCandidate,
@@ -629,6 +636,32 @@ export function splitArtifactVersionSuffix(raw: string): { id: string; version: 
   return { id: raw, version: undefined };
 }
 
+/** Pin citations to actual Project versions; an invalid explicit pin never becomes latest. */
+export function resolveClaimArtifactReferences(
+  store: Pick<SessionStore, "listArtifactVersions">,
+  sessionId: string,
+  aliases: Readonly<Record<string, string>>,
+): { status: "ok"; aliases: Record<string, string>; versions: Record<string, number> }
+  | { status: "error"; code: string; message: string; instruction: string } {
+  const resolvedAliases: Record<string, string> = {};
+  const versions: Record<string, number> = {};
+  for (const [alias, rawId] of Object.entries(aliases)) {
+    const { id, version } = splitArtifactVersionSuffix(rawId);
+    let candidates: ReturnType<SessionStore["listArtifactVersions"]>;
+    try { candidates = store.listArtifactVersions(sessionId, id); }
+    catch { candidates = []; }
+    const selected = version === undefined ? candidates.at(-1) : candidates.find(candidate => candidate.version === version);
+    if (!selected || (version !== undefined && (!Number.isSafeInteger(version) || version < 1))) return {
+      status: "error", code: "artifact_version_not_found", message: `The artifact version referenced by ${alias} does not exist in this Project.`,
+      instruction: "Use list_artifacts to obtain an actual artifact_id and version; do not substitute another version for an explicit citation pin.",
+    };
+    resolvedAliases[alias] = id;
+    versions[alias] = selected.version;
+  }
+  return { status: "ok", aliases: resolvedAliases, versions };
+}
+
+
 /**
  * Map a `declare_artifact` tool call onto the recorder options that decide
  * identity, publication idempotency and the version opt-outs.
@@ -781,6 +814,61 @@ export function nativeConfigurationDecisionPrompt(store: SessionStore, sessionId
   return `${result} Any earlier tool result saying it is awaiting confirmation describes the past and is no longer current. Resume the original task from its committed checkpoint. Do not ask for this configuration need again (needKey=${record?.view.needKey ?? resume.requestId}) or repeat completed actions. If an external outcome is uncertain, ask the user. This is not a new user request.`;
 }
 
+/**
+ * Completion gate for file deliverables a task declared explicitly.
+ *
+ * Requirements come only from active subagent Briefs; prose requirements are
+ * ignored by `declaredDeliverablePaths`, and a Session with no such Brief has no
+ * gate. Matching uses the recorded declaration owner and exact path, so an old
+ * run, a sibling child, or an old upload cannot satisfy it. Presence and
+ * non-empty bytes are deterministic; content or scientific correctness are not
+ * claimed here.
+ */
+export function deliverableCompletionGate(
+  store: Pick<SessionStore, "getArtifactVersion" | "listWorkspaceFileRevisions">,
+  sessionId: string,
+  readRequirements: () => DeliverableRequirement[],
+): () => Promise<{ code: string; feedback: string; message: string } | undefined> {
+  return async () => {
+    const requirements = readRequirements();
+    if (!requirements.length) return undefined;
+    const completion = evaluateDeliverableCompletion(store, sessionId, requirements);
+    const missing = completion.required.filter((entry) => entry.state !== "present");
+    if (!missing.length) return undefined;
+    const describe = missing.map((entry) => `${entry.path} (${entry.state})`).join(", ");
+    return {
+      code: "REQUIRED_DELIVERABLE_MISSING",
+      message: `Run cannot complete: required deliverable${missing.length === 1 ? " is" : "s are"} missing or empty: ${describe}.`,
+      feedback: `The task declared these required deliverables, but this run has not declared them as non-empty Project artifacts: ${describe}. `
+        + "A report or summary is not complete delivery while they are absent. Write each file at its exact declared path "
+        + "(or have the owning subagent do so) and call declare_artifact on it, then give the final answer. "
+        + "If a deliverable genuinely cannot be produced, state the blocker and leave the work visibly incomplete instead of claiming completion.",
+    };
+  };
+}
+
+/**
+ * Translate the store's authoritative source-ownership refusal into the
+ * structured, retryable publication failure the workspace tool renders.
+ *
+ * The binding must not re-resolve the candidate itself: the store owns
+ * same-session preference and research-scope filtering, and a second resolver
+ * can disagree with the write it is only supposed to describe.
+ */
+export function rethrowArtifactPublication(error: unknown): never {
+  if (error instanceof SessionStoreHttpError && error.code === "ARTIFACT_UPLOAD_REDECLARED") {
+    throw new ArtifactPublicationError({
+      code: "ARTIFACT_UPLOAD_REDECLARED",
+      message: error.message.replace(/^ARTIFACT_UPLOAD_REDECLARED:\s*/u, ""),
+      guidance: "declare_artifact must publish produced files, not re-declare an upload or another source record. "
+        + "Publish the produced file under a different path or name. To revise this Artifact deliberately, pass its "
+        + "artifact_id and current base_version_id from list_artifacts.",
+      retryable: true,
+    });
+  }
+  throw error;
+}
+
 async function executeAgentRun(
   store: SessionStore,
   runnerClient: RunnerClient,
@@ -829,6 +917,10 @@ async function executeAgentRun(
     : visibleContent;
   if (!modelContent) {
     throw new ApiStatusError(400, "Message content is required");
+  }
+  if (body.requiredArtifacts !== undefined && (!Array.isArray(body.requiredArtifacts) || body.requiredArtifacts.length > 50
+    || body.requiredArtifacts.some(path => typeof path !== "string" || !path.trim() || path.length > 2000))) {
+    throw new ApiStatusError(400, "requiredArtifacts must contain at most 50 non-empty relative file paths");
   }
   const session = store.getSession(sessionId);
   if (!session) {
@@ -1324,7 +1416,7 @@ async function executeAgentRun(
     readAuthorization: (authorizationId) => store.getPermissionAuthorization(authorizationId),
     // With the JiuwenSwarm backend its permission engine decides before a tool runs; ScienceDiscovery records that.
     requestPermission: routeSpecialistPermissions(
-      (action, resource, summary, context) => approvalsByJiuwenSwarm && action !== "direct_code" && action !== "sandbox_network"
+      (action, resource, summary, context) => usesJiuwenSwarmPermission(action, approvalsByJiuwenSwarm)
         ? store.authorizeByJiuwenSwarm(sessionId, action, resource, context)
         : store.requestPermission(sessionId, action, resource, summary, context),
       (action, resource, summary, context) => store.requestPermission(sessionId, action, resource, summary, context),
@@ -1395,13 +1487,23 @@ async function executeAgentRun(
         path: input.path,
         parentSubagentId,
         referenceSnapshot: turnId => reportReferences.snapshot(turnId),
-        validateReport: ({ kind, body, references }) => assertReportCitationContract(kind, body, references,
-          citationChainEnabled && memoryGraphSink.enabled && Boolean(memoryGraphClient)),
+        validateStructuredResult: assertEvaluationArtifact,
+        validateReport: async ({ kind, body, references }) => {
+          const enabled = citationChainEnabled && memoryGraphSink.enabled && Boolean(memoryGraphClient);
+          assertReportCitationContract(kind, body, references, enabled);
+          if (enabled && memoryGraphClient && references.length) {
+            const used = references.filter(reference => body.includes(`[${reference.label}]`));
+            const missing = await memoryGraphClient.validateCitations(used, sessionId, store.listSessions(session.projectId, "all").map(session => session.id));
+            if (missing.length) throw new ArtifactPublicationError({ code: "ARTIFACT_CITATION_UNRESOLVED", retryable: true,
+              message: "Report references no longer resolve to registered source/Claim relationships in this Project.",
+              missingAliases: missing, guidance: "Re-register the source evidence and claims, update the report aliases, then retry publication." });
+          }
+        },
         sessionId,
         sourcePath,
         turnId,
         workspaceRoot,
-      });
+      }).catch(rethrowArtifactPublication);
       await emit({ artifact: result.artifact, type: "artifact.upserted", version: result.version });
       return result;
     },
@@ -1464,6 +1566,22 @@ async function executeAgentRun(
       store,
       turnId: runId,
     });
+  const authorizeWorkflow = async (workflow: string, callId: string, signal?: AbortSignal): Promise<void> => {
+    const resource = `workflow:${workflow}`;
+    const prior = store.listPermissionAuthorizations(sessionId).find(authorization => authorization.action === "workflow_start"
+      && authorization.resource === resource && authorization.executionId === runId && authorization.outcome === "allowed"
+      && ["user_once", "user_grant", "existing_grant"].includes(authorization.source)
+      && (!authorization.permissionGrantId || store.getPermissionGrant(authorization.permissionGrantId)?.state === "active"));
+    if (prior) return;
+    const authorization = await requestExecution.permission.requirePrivilege({
+      action: "workflow_start", resource, executionId: runId, toolCallId: callId, signal,
+      summary: `Start the ${workflow} workflow for this task`,
+    });
+    if (authorization.action !== "workflow_start" || authorization.resource !== resource || authorization.outcome !== "allowed"
+      || !["user_once", "user_grant", "existing_grant", "legacy_grant"].includes(authorization.source)) {
+      throw new Error("WORKFLOW_CONSENT_REQUIRED: an explicit workflow authorization is required");
+    }
+  };
   const agentOptions: WorkspaceAgentOptions = {
     workflowInstructions,
     pluginSettings: settingsSnapshot.plugins,
@@ -1509,6 +1627,7 @@ async function executeAgentRun(
     ...(settingsSnapshot.enabledConnectorIds.includes("web") ? createWebWorkspaceTools({
       broker: webBroker,
       context: {
+        requireDisclosure: body.webDisclosure === "confirm_all",
         forceRefresh: body.webForceRefresh === true,
         projectId: session.projectId,
         sessionId,
@@ -1581,41 +1700,10 @@ async function executeAgentRun(
       if (!memoryGraphClient || !memoryGraphSink.enabled) {
         return { status: "error", code: "memory_graph_disabled", message: "memory graph not available" };
       }
-      const citesArtifactVersions: Record<string, number> = {};
-      const citesArtifactAliases: Record<string, string> = {};
-      for (const [alias, rawArtifactId] of Object.entries(input.citesArtifactAliases)) {
-        // Some models collapse the artifact_id and version into one string
-        // ("uuid#v1"). Split the suffix so the bare id is used to look up the
-        // version and reaches the sidecar's composite-key MATCH (which keys
-        // on a bare artifact_id), and so the version the LLM intended is
-        // honored instead of silently falling back to latest.
-        const { id: artifactId, version: suffixVersion } = splitArtifactVersionSuffix(rawArtifactId);
-        citesArtifactAliases[alias] = artifactId;
-        try {
-          const latest = store.listArtifactVersions(sessionId, artifactId).at(-1);
-          if (latest) {
-            // Prefer the explicit version the model encoded; fall back to the
-            // store's latest when the model passed a bare id or an out-of-range
-            // version, so the cite still pins a real version node.
-            const resolved = suffixVersion != null && suffixVersion >= 1 && suffixVersion <= latest.version
-              ? suffixVersion
-              : latest.version;
-            citesArtifactVersions[alias] = resolved;
-          } else if (suffixVersion != null) {
-            citesArtifactVersions[alias] = suffixVersion;
-          }
-        } catch (error) {
-          console.debug(
-            "declareClaim: could not resolve version for alias=%s artifact=%s: %s",
-            alias,
-            artifactId,
-            error instanceof Error ? error.message : String(error),
-          );
-          if (suffixVersion != null) citesArtifactVersions[alias] = suffixVersion;
-        }
-      }
+      const resolution = resolveClaimArtifactReferences(store, sessionId, input.citesArtifactAliases);
+      if (resolution.status === "error") return resolution;
       const result = await memoryGraphClient.declareClaim(
-        { ...input, citesArtifactAliases, citesArtifactVersions },
+        { ...input, citesArtifactAliases: resolution.aliases, citesArtifactVersions: resolution.versions },
         sessionId,
       );
       if (result.status === "ok") {
@@ -2026,7 +2114,7 @@ async function executeAgentRun(
             ...(approvalsByJiuwenSwarm ? { requestApproval } : {}),
             ...(scientificEnvironments ? { environments: scientificEnvironments } : {}),
             ...createArtifactBindings(subagentWorkspaceRoot, childExecution.identity.executionId, handoff.privateWorkspacePath, subagent.id,
-              memoryGraphSink.enabled && specialist?.enabledSkillIds?.includes("report-writer") === true),
+              memoryGraphSink.enabled),
             ...createWorkspaceExecutionBindings({
               rootRunId: runId,
               beginExternalWait: () => {
@@ -2084,6 +2172,7 @@ async function executeAgentRun(
             ...(settingsSnapshot.enabledConnectorIds.includes("web") ? createWebWorkspaceTools({
               broker: webBroker,
               context: {
+                requireDisclosure: body.webDisclosure === "confirm_all",
                 forceRefresh: body.webForceRefresh === true,
                 projectId: session.projectId,
                 sessionId,
@@ -2091,20 +2180,10 @@ async function executeAgentRun(
               },
               permission: childExecution.permission,
             }) : {}),
-            // report-writer citation chain (topology B): when a specialist
-            // declares the report-writer role skill, inject the same four
-            // graph callbacks + memoryGraphEnabled the leader gets above,
-            // so the report-writer subagent can build Evidence/Claim nodes,
-            // emit [alias] chips, and have them drained onto the report
-            // Artifact version it writes. declare_claim pushes into the
-            // shared run-scoped reportReferences (same closure as the
-            // leader's declareClaim), which provenanceRecorder drains when
-            // declare_artifact writes a markdown/latex/report version.
-            // trace_provenance/review_checkpoint are reviewer-specialist tools
-            // and are intentionally NOT injected here.
-            // Gate on enabledSkillIds because the current specialist contract
-            // has no capabilities field; upgrade once that field is available.
-            ...((memoryGraphSink.enabled && specialist?.enabledSkillIds?.includes("report-writer"))
+            // Every child with graph access receives the same citation flow;
+            // publishing a sourced report must not depend on a role-skill label.
+            // Reviewer-only trace/checkpoint tools remain separately scoped.
+            ...((memoryGraphSink.enabled)
               ? {
                 memoryGraphEnabled: true,
                 queryGraph: async (query: string) => {
@@ -2127,27 +2206,10 @@ async function executeAgentRun(
                   if (!memoryGraphClient || !memoryGraphSink.enabled) {
                     return { status: "error", code: "memory_graph_disabled", message: "memory graph not available" };
                   }
-                  const citesArtifactVersions: Record<string, number> = {};
-                  const citesArtifactAliases: Record<string, string> = {};
-                  for (const [alias, rawArtifactId] of Object.entries(input.citesArtifactAliases)) {
-                    const { id: artifactId, version: suffixVersion } = splitArtifactVersionSuffix(rawArtifactId);
-                    citesArtifactAliases[alias] = artifactId;
-                    try {
-                      const latest = store.listArtifactVersions(sessionId, artifactId).at(-1);
-                      if (latest) {
-                        const resolved = suffixVersion != null && suffixVersion >= 1 && suffixVersion <= latest.version
-                          ? suffixVersion
-                          : latest.version;
-                        citesArtifactVersions[alias] = resolved;
-                      } else if (suffixVersion != null) {
-                        citesArtifactVersions[alias] = suffixVersion;
-                      }
-                    } catch {
-                      if (suffixVersion != null) citesArtifactVersions[alias] = suffixVersion;
-                    }
-                  }
+                  const resolution = resolveClaimArtifactReferences(store, sessionId, input.citesArtifactAliases);
+                  if (resolution.status === "error") return resolution;
                   const result = await memoryGraphClient.declareClaim(
-                    { ...input, citesArtifactAliases, citesArtifactVersions },
+                    { ...input, citesArtifactAliases: resolution.aliases, citesArtifactVersions: resolution.versions },
                     sessionId,
                   );
                   if (result.status === "ok") {
@@ -2363,6 +2425,13 @@ async function executeAgentRun(
             observer: observeSubagentEvent,
             recordEvent: async (event) => { finalizeMessageStep(); activeMessageStep = undefined; await emit(event); },
             planStore: createRunPlanStore(`subagent:${subagent.id}`, () => subagent.turnCount),
+            constraintStateRoot: resolve(store.dataDir, "projects", session.projectId, "sessions", sessionId, "run-constraints"),
+            authorizeWorkflow,
+            checkRequiredArtifacts: paths => deliverableCompletionGate(store, sessionId, () => paths.map(path => ({ path, owners: [{ runId: subagent.id, subagentId: subagent.id }] })))(),
+            completionGate: deliverableCompletionGate(store, sessionId, () => {
+              const current = store.listSubagents(sessionId).find((child) => child.id === subagent.id);
+              return current ? childDeliverableRequirements(current, runId, false) : [];
+            }),
             readVersioningAuthorities: versioningAuthorities(store, {
               sessionId, executionId: childExecution.identity.executionId, subagentId: subagent.id,
             }),
@@ -2660,6 +2729,13 @@ async function executeAgentRun(
       observer: observeMainEvent,
       recordEvent: async (event) => { await emit(event); },
       planStore: createRunPlanStore("main"),
+      constraintStateRoot: resolve(store.dataDir, "projects", session.projectId, "sessions", sessionId, "run-constraints"),
+      requiredArtifacts: body.requiredArtifacts,
+      requiredOperations: persistedRun?.operationRequirements,
+      authorizeWorkflow,
+      checkRequiredArtifacts: paths => deliverableCompletionGate(store, sessionId, () => paths.map(path => ({ path, owners: [{ runId }] })))(),
+      completionGate: deliverableCompletionGate(store, sessionId, () =>
+        runDeliverableRequirements(store.listSubagents(sessionId), runId)),
       readVersioningAuthorities: versioningAuthorities(store, {
         sessionId, executionId: requestExecution.identity.executionId,
       }),
@@ -2741,6 +2817,13 @@ async function executeAgentRun(
       });
       return "blocked";
     }
+    // Runtime-agnostic last line: the native loop already offered one
+    // corrective continuation, while an external executor has no equivalent
+    // seam. Either way, an explicitly declared deliverable that is still
+    // missing (or empty) must not be reported as completed.
+    const deliverableFailure = await deliverableCompletionGate(store, sessionId, () =>
+      runDeliverableRequirements(store.listSubagents(sessionId), runId))();
+    if (deliverableFailure) throw new Error(`${deliverableFailure.code}: ${deliverableFailure.message}`);
     // Retain ready feedback across a failed run so the next user request can
     // retry delivery. Once the lead Agent has completed a turn with it in
     // context, mark the record consumed to prevent unrelated future turns
@@ -3573,6 +3656,22 @@ export async function createQueuedRun(
   const slashRefresh = submittedPrompt?.startsWith("/web-refresh ");
   const prompt = slashRefresh ? submittedPrompt!.slice("/web-refresh ".length).trim() : submittedPrompt;
   if (!prompt) throw new ApiStatusError(400, "Message content is required");
+  if (body.requiredArtifacts !== undefined && (!Array.isArray(body.requiredArtifacts) || body.requiredArtifacts.length > 50
+    || body.requiredArtifacts.some(path => typeof path !== "string" || !path.trim() || path.length > 2000))) {
+    throw new ApiStatusError(400, "requiredArtifacts must contain at most 50 non-empty relative paths");
+  }
+  if (body.webDisclosure !== undefined && !["sensitive_only", "confirm_all"].includes(body.webDisclosure)) throw new ApiStatusError(400, "Invalid web disclosure policy");
+  let requiredArtifacts: string[] | undefined;
+  try { requiredArtifacts = body.requiredArtifacts?.map(path => normalizeWorkspaceRelativePath(store.workspacePath(sessionId), path)); }
+  catch { throw new ApiStatusError(400, "Required artifacts must stay inside the workspace"); }
+  if (body.requiredOperations !== undefined && (!Array.isArray(body.requiredOperations) || body.requiredOperations.length > 50
+    || body.requiredOperations.some(operation => !operation || typeof operation.tool !== "string" || !operation.tool.trim()
+      || operation.tool.length > 200 || !operation.arguments || typeof operation.arguments !== "object" || Array.isArray(operation.arguments)))) {
+    throw new ApiStatusError(400, "requiredOperations must contain at most 50 exact tool calls");
+  }
+  let operationRequirements: SessionRun["operationRequirements"];
+  try { operationRequirements = body.requiredOperations?.map(operation => ({ tool: operation.tool, fingerprint: operationIdentity(operation.tool, operation.arguments) })); }
+  catch { throw new ApiStatusError(400, "Required operation arguments must be bounded JSON values"); }
   let references: ComposerReference[];
   try {
     references = await resolveComposerReferences(body.references, sessionId, store, skillCatalog);
@@ -3614,6 +3713,9 @@ export async function createQueuedRun(
     settingsSnapshot.enabledSkillIds = [...new Set([...settingsSnapshot.enabledSkillIds, "skill-creator"])];
   }
   let run = await store.createSessionRun({
+    webDisclosure: body.webDisclosure,
+    requiredArtifacts,
+    operationRequirements,
     annotationIds: body.annotationIds,
     prompt,
     references,
@@ -3938,6 +4040,8 @@ export function scheduleSessionRuns(
             sessionId,
             next.id,
             {
+              webDisclosure: next.webDisclosure,
+              requiredArtifacts: next.requiredArtifacts,
               annotationIds: next.annotationIds,
               // An automatic wake contributes no user-authored text; a delivery
               // riding along with a real request must not be glued onto it.
