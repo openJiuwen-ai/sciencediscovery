@@ -1365,6 +1365,9 @@ async function executeAgentRun(
     // With the run as its execution: an approval given before the run (a preflight) must not answer this question.
     const check = await store.requestPermission(sessionId, "code", resource, summary, {
       ...(description ? { description } : {}), executionId: runId, ...(toolCallId ? { toolCallId } : {}),
+      // The limit this run waits under, so the card can state it rather than
+      // leaving the wait unexplained (#1765).
+      waitTimeoutMs: timeoutSettings.permissionWaitTimeoutMs,
     });
     if (check.allowed) return "allow_once";
     responseSink.emit({ request: check.request, type: "permission.required" });
@@ -1374,6 +1377,13 @@ async function executeAgentRun(
     return grant && grant.scope !== "once" ? "allow_matching" : "allow_once";
   };
   const externalSpecialistExecutions = new Set<string>();
+  /** Tags a permission request with the wait limit this run read at its start.
+   *  Settings activate on the next run, so the card has to state the limit the
+   *  run actually ran under, not whatever the settings hold when it renders.
+   *  The caller may omit the context entirely; the limit still applies, since
+   *  the wait is a property of the run and not of what the request described. */
+  const withWaitLimit = <T extends object>(context: T | undefined): T & { waitTimeoutMs: number } =>
+    ({ ...context, waitTimeoutMs: timeoutSettings.permissionWaitTimeoutMs }) as T & { waitTimeoutMs: number };
   const permissionRuntime = createAgentPermissionRuntime(initialPermissionEpoch, {
     beginExternalWait: (executionId) => {
       const begin = executionId ? externalWaitByExecution.get(executionId) : undefined;
@@ -1387,11 +1397,12 @@ async function executeAgentRun(
     readEpoch: () => store.getSessionPermissionEpoch(sessionId),
     readAuthorization: (authorizationId) => store.getPermissionAuthorization(authorizationId),
     // With the JiuwenSwarm backend its permission engine decides before a tool runs; ScienceDiscovery records that.
+    // That path authorizes outright and never waits, so it carries no wait limit.
     requestPermission: routeSpecialistPermissions(
       (action, resource, summary, context) => approvalsByJiuwenSwarm && action !== "direct_code" && action !== "sandbox_network"
         ? store.authorizeByJiuwenSwarm(sessionId, action, resource, context)
-        : store.requestPermission(sessionId, action, resource, summary, context),
-      (action, resource, summary, context) => store.requestPermission(sessionId, action, resource, summary, context),
+        : store.requestPermission(sessionId, action, resource, summary, withWaitLimit(context)),
+      (action, resource, summary, context) => store.requestPermission(sessionId, action, resource, summary, withWaitLimit(context)),
       externalSpecialistExecutions,
     ),
     waitForDecision: (permissionRequest, signal) =>

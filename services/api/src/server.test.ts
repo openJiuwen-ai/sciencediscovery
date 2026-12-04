@@ -2923,7 +2923,7 @@ test("aggregateToolText preserves every textual tool-result block", () => {
   }), "first diagnostic\nPython execution timed out after 25 ms");
 });
 
-test("permission wait timeout and abort cancel only the abandoned request and emit its terminal state", async (context) => {
+test("permission wait timeout expires only the abandoned request, aborts cancel their own, and both emit one terminal state", async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `permission-timeout-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });
   context.after(() => removeTestRoot(tempRoot));
@@ -2953,18 +2953,30 @@ test("permission wait timeout and abort cancel only the abandoned request and em
     runId: run.id,
     sessionId: session.id,
   };
+  // The timeout has to name the request, not only the duration: this string is
+  // what reaches the person who comes back to a failed turn, and "timed out"
+  // without "which question" is what made the turn read as a generic error
+  // (#1765, acceptance 3). Asserted part by part so a partial message fails.
   await assert.rejects(
     waitForPermissionDecision(store, pending.request, 10, undefined, runWait),
-    /Permission wait timed out after 10 ms: Query PubMed/,
+    (error: unknown) =>
+      error instanceof Error
+      && error.message.includes("Permission wait timed out after 10 ms")
+      && error.message.includes("connector pubmed")
+      && error.message.includes(pending.request.id)
+      && error.message.includes("Query PubMed"),
   );
+  // A wait that ran out is `expired`, not `cancelled`: nobody said no, so the
+  // record must not read as a refusal (#1765). The card keeps this state and
+  // the server refuses a decision made after it.
   const timedOut = store.getPermissionRequest(pending.request.id);
-  assert.equal(timedOut?.state, "cancelled");
+  assert.equal(timedOut?.state, "expired");
   assert.ok(timedOut?.decidedAt);
   assert.equal(events.filter((event) => event.type === "permission.resolved").length, 1);
   assert.equal((await store.getSessionRun(session.id, run.id))?.status, "running");
   await assert.rejects(
     store.decidePermissionRequest(pending.request.id, "allow_once"),
-    /Permission request was already decided/,
+    /expired/,
   );
 
   const aborted = await store.requestPermission(session.id, "connector", "arxiv", "Query arXiv");
@@ -2975,6 +2987,8 @@ test("permission wait timeout and abort cancel only the abandoned request and em
     waitForPermissionDecision(store, aborted.request, 0, controller.signal, runWait),
     (error: unknown) => error instanceof Error && error.name === "AbortError",
   );
+  // An aborted wait is a genuine cancellation — the run ended underneath the
+  // question — so it keeps that state rather than borrowing the timeout's.
   const abortedRequest = store.getPermissionRequest(aborted.request.id);
   assert.equal(abortedRequest?.state, "cancelled");
   assert.ok(abortedRequest?.decidedAt);

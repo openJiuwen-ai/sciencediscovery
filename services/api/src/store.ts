@@ -647,6 +647,19 @@ export class SessionEvidenceLockedError extends SessionStoreHttpError {
 }
 
 /**
+ * A decision arrived for a permission request whose wait already ran out
+ * (#1765). Answered with 409 rather than silently ignored: the retained card
+ * makes such a click reachable, so the refusal has to be a stated fact, not a
+ * no-op the client would retry.
+ */
+export class PermissionRequestExpiredError extends SessionStoreHttpError {
+  readonly code = "PERMISSION_REQUEST_EXPIRED";
+  constructor(requestId: string) {
+    super(`Permission request ${requestId} expired before it was answered; the run it belonged to has ended.`, 409);
+  }
+}
+
+/**
  * Identity of an Artifact's logical workspace path on the desktop targets.
  *
  * Windows and macOS compare workspace paths case-insensitively, and macOS also
@@ -7164,7 +7177,7 @@ export class SessionStore {
     action: PermissionAction,
     resourceValue: string,
     summaryValue: string,
-    context: { description?: PermissionDescription; executionId?: string; toolCallId?: string } = {},
+    context: { description?: PermissionDescription; executionId?: string; toolCallId?: string; waitTimeoutMs?: number } = {},
   ): Promise<
     { allowed: true; authorization: PermissionAuthorization }
     | { allowed: false; request: PermissionRequest }
@@ -7253,6 +7266,10 @@ export class SessionStore {
       state: "pending",
       summary,
       ...(context.toolCallId ? { toolCallId: context.toolCallId } : {}),
+      // The limit this run waits under, so the card can state it. Only a
+      // caller that knows the run's snapshot supplies it; an absent value
+      // means "not recorded", not "unlimited".
+      ...(context.waitTimeoutMs === undefined ? {} : { waitTimeoutMs: context.waitTimeoutMs }),
     };
     this.catalog.permissionRequests.push(request);
     await this.saveCatalog();
@@ -7273,6 +7290,12 @@ export class SessionStore {
   }> {
     const request = this.catalog.permissionRequests.find((candidate) => candidate.id === requestId);
     if (!request) throw new Error("Permission request not found");
+    // An expired question stays on screen as evidence, so a decision can still
+    // arrive for it — from a stale window, a retried click, or a client that
+    // rendered before the wait ran out. It must not grant anything: the run it
+    // belonged to is gone, and `allow_matching` would write a session-wide
+    // grant from a card the user only thought they were answering (#1765).
+    if (request.state === "expired") throw new PermissionRequestExpiredError(requestId);
     if (request.state !== "pending") throw new Error("Permission request was already decided");
     if (!new Set<PermissionDecision>(["allow_once", "allow_matching", "deny"]).has(decision)) {
       throw new Error("Invalid permission decision");
@@ -7374,6 +7397,27 @@ export class SessionStore {
     }
     await this.saveCatalog();
     return structuredClone(cancelled);
+  }
+
+  /**
+   * Retire one question nobody answered before its wait ran out (#1765).
+   *
+   * Deliberately not `cancelPendingPermissionRequest`: that state says the run
+   * ended underneath the request, and it is what a user's own stop produces.
+   * An expired request must stay distinguishable from both a refusal and a
+   * cancellation, because the card survives the run and the transcript is the
+   * only record that the question was ever asked.
+   *
+   * The request is not answerable afterwards; `decidePermissionRequest`
+   * refuses it, so the retained card is evidence, never a live button.
+   */
+  async expirePendingPermissionRequest(requestId: string): Promise<PermissionRequest | undefined> {
+    const request = this.catalog.permissionRequests.find((candidate) => candidate.id === requestId);
+    if (!request || request.state !== "pending") return undefined;
+    request.state = "expired";
+    request.decidedAt = new Date().toISOString();
+    await this.saveCatalog();
+    return structuredClone(request);
   }
 
   async setApprovalMode(
@@ -7666,7 +7710,7 @@ export class SessionStore {
     sessionId: string,
     runId: string,
     status: SessionRunStatus,
-    details: Partial<Pick<SessionRun, "assistantMessageId" | "blockedReason" | "error" | "finishedAt" | "startedAt" | "userMessageId">> = {},
+    details: Partial<Pick<SessionRun, "assistantMessageId" | "blockedReason" | "endedOn" | "error" | "finishedAt" | "startedAt" | "userMessageId">> = {},
   ): Promise<SessionRun> {
     return await this.updateSessionRun(sessionId, runId, { ...details, status });
   }
@@ -7676,7 +7720,7 @@ export class SessionStore {
     runId: string,
     expectedStatus: SessionRunStatus,
     status: SessionRunStatus,
-    details: Partial<Pick<SessionRun, "assistantMessageId" | "blockedReason" | "error" | "finishedAt" | "startedAt" | "userMessageId">> = {},
+    details: Partial<Pick<SessionRun, "assistantMessageId" | "blockedReason" | "endedOn" | "error" | "finishedAt" | "startedAt" | "userMessageId">> = {},
   ): Promise<SessionRun | undefined> {
     if (!this.getSession(sessionId)) throw new Error("Session not found");
     return await this.mutateArray<SessionRun, SessionRun | undefined>(this.sessionRunsPath(sessionId), (runs) => {

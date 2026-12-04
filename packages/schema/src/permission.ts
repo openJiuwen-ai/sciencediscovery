@@ -86,9 +86,22 @@ export interface PermissionRequest {
   projectId?: string;
   resource: string;
   sessionId?: string;
-  state: "allowed" | "cancelled" | "denied" | "pending";
+  /**
+   * `expired` is a question nobody answered in time (#1765). It is not `denied`:
+   * the user never said no, and recording it as a refusal would make a missed
+   * card read as a decision. `cancelled` keeps its own meaning — the run ended
+   * underneath the request — so the two no longer share one state.
+   */
+  state: "allowed" | "cancelled" | "denied" | "expired" | "pending";
   summary: string;
   toolCallId?: string;
+  /**
+   * The permission-wait limit this request was created under, in ms; 0 means the
+   * wait was unbounded. Taken from the run's own settings snapshot, not read
+   * back from the current settings: settings activate on the next run, so a
+   * card rendered from today's value would state a limit this run never had.
+   */
+  waitTimeoutMs?: number;
 }
 
 export interface PermissionGrant {

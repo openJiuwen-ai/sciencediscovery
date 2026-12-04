@@ -24,7 +24,7 @@ import type { EvolveRun } from "./evolution.js";
 import type { ManagedExecution } from "./execution.js";
 import type { ModelRunInfo, ModelThinkingEffort, ModelThinkingMode } from "./model-usage.js";
 import type { IdeaTreePhase, IdeaTreeRunSettingsSnapshot } from "./idea-tree.js";
-import type { PermissionRequest } from "./permission.js";
+import type { PermissionAction, PermissionRequest } from "./permission.js";
 import type { ApprovalMode, PlanSnapshot } from "./plan.js";
 import type { ArtifactReviewRun, PromptSkillLibraryRef, ReviewerSkipReason } from "./provenance.js";
 import type { RemoteJob } from "./remote-job.js";
@@ -455,10 +455,38 @@ export type SessionRunStatus =
   | "interrupted";
 
 /** Why a run is parked in `blocked`, and which pending request resolves it.
- *  Older records predate the field and omit it. */
+ *  Older records predate the field and omit it. Cleared on every terminal
+ *  status: a finished run must not claim to still be waiting. */
 export type SessionRunBlockedReason =
   | { kind: "permission"; requestId: string }
   | { kind: "configuration"; requestId: string };
+
+/**
+ * What a run was last waiting on when it ended (#1765).
+ *
+ * `blockedReason` cannot answer this: it is cleared the moment the run stops
+ * being parked, so a turn that ended *because* an authorization went unanswered
+ * left no trace of which question it was. This field is the terminal record of
+ * that wait, separate from the live `blocked` state so the two never disagree
+ * about whether the run is still waiting.
+ *
+ * Only written when a wait is what ended the run. Absent everywhere else, and
+ * absent on records written before it existed.
+ */
+export interface SessionRunEndedOn {
+  kind: "permission";
+  /** The request the run was waiting on. */
+  requestId: string;
+  action: PermissionAction;
+  resource: string;
+  /** How the wait ended. `expired` is a question nobody answered; `cancelled`
+   *  is a wait the run's own teardown cut short. A run only records this for
+   *  waits that were not answered — an answered wait lets the run continue. */
+  outcome: "cancelled" | "expired";
+  /** The wait limit in force, in ms; 0 was unbounded. Absent when the request
+   *  predates the field. */
+  waitTimeoutMs?: number;
+}
 
 export interface SessionRun {
   /** Trusted notification context, never accepted from SendMessageRequest. */
@@ -489,6 +517,10 @@ export interface SessionRun {
   /** Set at each transition into `blocked`, cleared when the run resumes or
    *  reaches a terminal status. Absent on records written before it existed. */
   blockedReason?: SessionRunBlockedReason;
+  /** The authorization wait that ended this run, when one did (#1765). Set at
+   *  the same moment `blockedReason` is cleared: the run has stopped waiting,
+   *  but what it was waiting on is still the reason it ended. */
+  endedOn?: SessionRunEndedOn;
   annotationIds: string[];
   assistantMessageId?: string;
   createdAt: string;
