@@ -228,6 +228,7 @@ export interface AdapterSettings {
   legacyPort: number;
   host: string;
   endpoints: JiuwenSwarmEndpoints;
+  dataDir: string;
 }
 
 /** `ServiceDefinition` for the Supervisor: health-gated on the adapter's own `/agent/info`. */
@@ -247,6 +248,7 @@ export function adapterServiceDefinition(
       SCIENCE_AGENT_HOST: settings.host,
       SCIENCE_AGENT_PORT: String(settings.publicPort),
       SCIENCE_AGENT_LEGACY_PORT: String(settings.legacyPort),
+      SCIENCE_AGENT_DATA_DIR: settings.dataDir,
       SCIENCE_AGENT_JIUWENSWARM_OVERRIDES: "1",
       JIUWENSWARM_GATEWAY_URL: `ws://127.0.0.1:${settings.endpoints.gatewayPort}/tui`,
       JIUWENSWARM_MGMT_URL: `ws://127.0.0.1:${settings.endpoints.webPort}/ws`,
