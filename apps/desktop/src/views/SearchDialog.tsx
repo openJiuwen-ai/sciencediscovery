@@ -18,35 +18,13 @@ import type { WorkbenchSearchResponse, WorkbenchSearchResult } from "../api/type
 import { groupsFor, searchDetail, searchSnippet } from "../app/session-search.js";
 import { TEXT } from "../text.js";
 import { SearchHitIcon } from "./search-hit-icons.js";
-import { hasOpenDialog } from "./dialog-escape.js";
+import { MODAL_LAYER_SELECTOR } from "./dialog-escape.js";
 import { useTopmostEscape } from "./use-dialog-escape.js";
 
 /** 全部 groups every hit by kind; a kind shows only that kind. */
 export type SearchKindFilter = "all" | "project" | "session" | "artifact";
 
 const KINDS: readonly SearchKindFilter[] = ["all", "project", "session", "artifact"];
-
-/**
- * The overlays this app draws a dialog on: the shared `.modal-backdrop` and the
- * settings page's `.config-backdrop`. A layer carrying one of them is a dialog,
- * not "the page behind" — it owns the keyboard while it is open, so neither the
- * inert pass nor the shortcut may treat it as background (#1732 review).
- */
-export const MODAL_LAYER_SELECTOR = ".modal-backdrop, .config-backdrop";
-
-/**
- * Whether a dialog layer is open anywhere in the window.
- *
- * `hasOpenDialog()` only knows the dialogs that register in the shared Escape
- * stack; the settings page, the settings drawer, the MCP modal, the research
- * package, the Idea Tree override and the evolve dialogs keep their own escape
- * handling and never register. Asking the document as well covers them, so the
- * shortcut cannot open a search behind a surface the reader is looking at.
- */
-export function hasOpenSurface(): boolean {
-  if (hasOpenDialog()) return true;
-  return typeof document !== "undefined" && document.querySelector(MODAL_LAYER_SELECTOR) !== null;
-}
 
 interface Props {
   /** The query the results belong to; the dialog is controlled by the workspace. */
@@ -127,7 +105,10 @@ export function SearchDialog({
       // One owner of the focus return: this effect captured the opener, and it
       // is the only place that gives the focus back (the sidebar used to do it
       // again, which pulled the focus back even when a hit had been picked).
-      if (!moving.current) opener?.focus();
+      // The opener may have been unmounted while the dialog was open (a session
+      // switch or a list refresh); focusing a detached node is a no-op that
+      // drops the focus on `body`, so it is checked first.
+      if (!moving.current && opener?.isConnected) opener.focus();
     };
   }, []);
 
