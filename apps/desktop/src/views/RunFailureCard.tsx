@@ -17,7 +17,19 @@ import { formatRunFailure, formatRunFailureTitle } from "../run-failure.js";
 import { TEXT } from "../text.js";
 
 /** One failure, with recovery guidance first and the complete evidence on demand. */
-export function RunFailureCard({ code, message, timeout, scope = "run" }: { code?: string; message: string; timeout?: ChatMessage["timeout"]; scope?: "run" | "notice" }) {
+export function RunFailureCard({ code, message, timeout, scope = "run", onRetry, retryBlockedReason }: {
+  code?: string;
+  message: string;
+  timeout?: ChatMessage["timeout"];
+  scope?: "run" | "notice";
+  /** Re-send the message this run started from. Absent when this surface has no
+   *  message to re-send (a persisted timeout notice) or the failure is one a
+   *  retry cannot clear. */
+  onRetry?: () => void;
+  /** Why the control cannot be used right now — a run in flight, a read-only
+   *  transcript, no model. Shown as the button's own explanation. */
+  retryBlockedReason?: string;
+}) {
   return (
     <div className="message assistant run-failure-row">
       <section className="run-failure" role="status">
@@ -36,6 +48,21 @@ export function RunFailureCard({ code, message, timeout, scope = "run" }: { code
             <pre>{message}</pre>
           </div>
         </details>
+        {onRetry === undefined ? null : (
+          <div className="run-failure-actions">
+            {/* Secondary on purpose: the reader should take in the reason
+                before reaching for the same button again. */}
+            <button
+              className="run-failure-retry"
+              disabled={retryBlockedReason !== undefined}
+              onClick={onRetry}
+              title={retryBlockedReason}
+              type="button"
+            >
+              {TEXT.runFailure.retry}
+            </button>
+          </div>
+        )}
       </section>
     </div>
   );

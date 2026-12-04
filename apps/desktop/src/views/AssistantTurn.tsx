@@ -18,6 +18,7 @@ import { Markdown } from "../Markdown.js";
 import { formatBytes } from "../app/format-bytes.js";
 import type { ApiClient } from "../api/client.js";
 import type { ToolDetail } from "../app/tool-io.js";
+import { isRetryableRunFailure } from "../run-failure.js";
 import { RunFailureCard } from "./RunFailureCard.js";
 import { TEXT } from "../text.js";
 import type { AssistantTurn as Turn, PermissionEntry, RunStreamState } from "../run-stream/model.js";
@@ -329,12 +330,35 @@ const GENERIC_CANCEL_REASONS = new Set(["Run cancelled", "Run cancelled before e
 /** How a stopped run ends its turn: a hairline across the column with the word
  *  in the middle. Nothing failed, so the line carries no mark and no box — a
  *  run the reader stopped themselves is not an event to be flagged. */
-function StopDivider({ reason, word }: { reason?: string; word: string }) {
+function StopDivider({ reason, word, onRetry, retryBlockedReason }: {
+  reason?: string;
+  word: string;
+  /** Re-send the message this run started from. Offered for an interruption,
+   *  which is a run the reader can pick up again; not for a cancellation they
+   *  asked for. */
+  onRetry?: () => void;
+  retryBlockedReason?: string;
+}) {
   return (
     <div className="message assistant is-divider">
       <div className="status-divider" title={reason}>
         <span>{word}</span>
       </div>
+      {/* Below the line, not in it: the divider's whole shape is two hairlines
+          meeting the word at the centre (#1844). */}
+      {onRetry === undefined ? null : (
+        <div className="status-divider-actions">
+          <button
+            className="status-divider-retry"
+            disabled={retryBlockedReason !== undefined}
+            onClick={onRetry}
+            title={retryBlockedReason}
+            type="button"
+          >
+            {TEXT.runFailure.retry}
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -465,10 +489,16 @@ function StoppedRunFiles({
 function RunStatusLine({
   aboveFiles,
   onPublishArtifact,
+  onRetry,
+  retryBlockedReason,
   run,
 }: {
   aboveFiles?: ReactNode;
   onPublishArtifact?: (path: string, runId: string) => Promise<unknown>;
+  /** Re-send the message this run started from, when the failure is one a
+   *  second send can clear (#1844). */
+  onRetry?: () => void;
+  retryBlockedReason?: string;
   run: RunStreamState;
 }) {
   const lines: ReactNode[] = [];
@@ -487,8 +517,23 @@ function RunStatusLine({
   }
   return (
     <>
-      {run.error && run.error.code !== "SESSION_MODEL_UNAVAILABLE" && <RunFailureCard code={run.error.code} message={run.error.message} timeout={run.error.timeout} />}
-      {stop === undefined ? null : <StopDivider reason={stop.reason} word={stop.word} />}
+      {run.error && run.error.code !== "SESSION_MODEL_UNAVAILABLE" && (
+        <RunFailureCard
+          code={run.error.code}
+          message={run.error.message}
+          onRetry={isRetryableRunFailure(run.error.code) ? onRetry : undefined}
+          retryBlockedReason={retryBlockedReason}
+          timeout={run.error.timeout}
+        />
+      )}
+      {stop === undefined ? null : (
+        <StopDivider
+          onRetry={run.status === "interrupted" ? onRetry : undefined}
+          reason={stop.reason}
+          retryBlockedReason={retryBlockedReason}
+          word={stop.word}
+        />
+      )}
       {aboveFiles}
       <StoppedRunFiles
         failed={run.error !== undefined || run.status === "failed"}
@@ -750,6 +795,8 @@ export const AssistantTurns = memo(function AssistantTurns({
   usage,
   artifacts,
   onBranch,
+  onRetry,
+  retryBlockedReason,
   answered,
   client,
   onDecide,
@@ -800,6 +847,11 @@ export const AssistantTurns = memo(function AssistantTurns({
   onPublishArtifact?: (path: string, runId: string) => Promise<unknown>;
   /** Open the right panel's artifact group — the strip's route to the rest. */
   onOpenArtifactPanel?: () => void;
+  /** Re-send the message this run started from. Absent where the transcript
+   *  has no message to re-send or the run cannot be retried (#1844). */
+  onRetry?: () => void;
+  /** Why retrying is not possible right now; the control carries it. */
+  retryBlockedReason?: string;
   run: RunStreamState;
   sessionId?: string;
 }) {
@@ -883,7 +935,7 @@ export const AssistantTurns = memo(function AssistantTurns({
       <>
         {continued}
         {stalled}
-        <RunStatusLine aboveFiles={written} onPublishArtifact={onPublishArtifact} run={run} />
+        <RunStatusLine aboveFiles={written} onPublishArtifact={onPublishArtifact} onRetry={onRetry} retryBlockedReason={retryBlockedReason} run={run} />
         <RunDuration run={run} />
         {!live && usage ? <div className="answer-tools">{usage}</div> : null}
         {run.terminal ? (
@@ -973,7 +1025,7 @@ export const AssistantTurns = memo(function AssistantTurns({
           ))}
         </div>
       </div>
-      <RunStatusLine aboveFiles={written} onPublishArtifact={onPublishArtifact} run={run} />
+      <RunStatusLine aboveFiles={written} onPublishArtifact={onPublishArtifact} onRetry={onRetry} retryBlockedReason={retryBlockedReason} run={run} />
       {fold ? null : <RunDuration run={run} />}
       {!live && shown === undefined && !showFinal && usage ? <div className="answer-tools">{usage}</div> : null}
       {run.terminal ? (
