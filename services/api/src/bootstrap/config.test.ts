@@ -36,3 +36,34 @@ test("the API serves the desktop front end unless SCIENCE_AGENT_WEB_DIR says oth
     resolve(repositoryRoot, "apps/web/dist"),
   );
 });
+
+test("the runner URL follows SCIENCE_AGENT_RUNNER_URL, tolerates trailing slashes and falls back to the default", async context => {
+  const dataDir = await mkdtemp(resolve(tmpdir(), "api-runner-url-"));
+  context.after(() => rm(dataDir, { recursive: true, force: true }));
+  const base = { SCIENCE_AGENT_DATA_DIR: dataDir };
+
+  // PR #1816's consumer half: the shell passes the epoch-shifted runner URL
+  // through this env var. Without the trim + fallback contract the API keeps
+  // pointing at the epoch-0 default (:4311) after a port shift and every
+  // runner call reports RUNNER_UNAVAILABLE while the runner is healthy.
+  assert.equal(
+    loadServerConfig({ ...base, SCIENCE_AGENT_RUNNER_URL: "http://127.0.0.1:4312" }).runnerUrl,
+    "http://127.0.0.1:4312",
+  );
+  assert.equal(
+    loadServerConfig({ ...base, SCIENCE_AGENT_RUNNER_URL: "http://192.168.1.10:4321/" }).runnerUrl,
+    "http://192.168.1.10:4321",
+  );
+  assert.equal(
+    loadServerConfig({ ...base, SCIENCE_AGENT_RUNNER_URL: "  http://0.0.0.0:4315  " }).runnerUrl,
+    "http://0.0.0.0:4315",
+  );
+  assert.equal(
+    loadServerConfig({ ...base, SCIENCE_AGENT_RUNNER_URL: "" }).runnerUrl,
+    "http://127.0.0.1:4311",
+  );
+  assert.equal(
+    loadServerConfig(base).runnerUrl,
+    "http://127.0.0.1:4311",
+  );
+});

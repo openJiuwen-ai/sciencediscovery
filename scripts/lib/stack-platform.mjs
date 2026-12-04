@@ -148,20 +148,35 @@ export function portOccupant(port) {
   try {
     const netstat = spawnSync("netstat", ["-ano", "-p", "tcp"], { encoding: "utf8", windowsHide: true, timeout: 10_000 });
     if (netstat.status !== 0 || !netstat.stdout) return null;
-    // TCP    127.0.0.1:17674    0.0.0.0:0    LISTENING    12345
-    const line = netstat.stdout.split(/\r?\n/).find(l => {
-      const cols = l.trim().split(/\s+/);
-      return cols[0] === "TCP" && cols[3] === "LISTENING" && cols[1]?.endsWith(`:${port}`);
-    });
-    const pid = line?.trim().split(/\s+/).pop();
-    if (!pid || !/^\d+$/.test(pid) || Number(pid) === 0) return null;
+    const pid = listeningPidFromNetstat(netstat.stdout, port);
+    if (pid === null) return null;
     const tasklist = spawnSync("tasklist", ["/FI", `PID eq ${pid}`, "/FO", "CSV", "/NH"], { encoding: "utf8", windowsHide: true, timeout: 10_000 });
-    const out = (tasklist.status === 0 ? tasklist.stdout : "") ?? "";
-    const name = out.startsWith("INFO:") ? "" : (out.split(",")[0] ?? "").replace(/"/g, "").trim();
-    return name ? `${name} (PID ${pid})` : `PID ${pid}`;
+    return occupantFromTasklist(tasklist.status === 0 ? (tasklist.stdout ?? "") : "", pid);
   } catch {
     return null;
   }
+}
+
+/** Extract the PID owning a LISTENING row for `port` from netstat -ano output.
+ *  Pure string parsing so the Windows-only shape stays testable on any host
+ *  (a format drift here silently degrades the conflict message to "another
+ *  process"). */
+export function listeningPidFromNetstat(netstatOutput, port) {
+  // TCP    127.0.0.1:17674    0.0.0.0:0    LISTENING    12345
+  const line = String(netstatOutput).split(/\r?\n/).find(l => {
+    const cols = l.trim().split(/\s+/);
+    return cols[0] === "TCP" && cols[3] === "LISTENING" && cols[1]?.endsWith(`:${port}`);
+  });
+  const pid = line?.trim().split(/\s+/).pop();
+  if (!pid || !/^\d+$/.test(pid) || Number(pid) === 0) return null;
+  return pid;
+}
+
+/** Turn tasklist CSV output (or its absence) into the occupant label. Pure. */
+export function occupantFromTasklist(tasklistOutput, pid) {
+  const out = String(tasklistOutput ?? "");
+  const name = out.startsWith("INFO:") ? "" : (out.split(",")[0] ?? "").replace(/"/g, "").trim();
+  return name ? `${name} (PID ${pid})` : `PID ${pid}`;
 }
 
 /** Poll a health endpoint (replaces curl in the bash script). */
