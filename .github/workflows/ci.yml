@@ -68,7 +68,7 @@ on:
         type: string
         default: pr
       package-platform:
-        description: "Package targets: linux-windows, macos, macos-signed (Developer ID sign + notarize, needs repo secrets) or all"
+        description: "Package targets: linux-windows, macos, macos-signed (Developer ID sign + notarize, needs repo secrets) or all (includes macos-signed)"
         type: string
         default: linux-windows
       backend:
@@ -1231,7 +1231,7 @@ jobs:
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
       SD_MAC_SIGN: ${{ needs.policy.outputs.macos_signed == 'true' && '1' || '0' }}
       # Signed + notarized mode (package profile, package-platform:
-      # macos-signed). Credentials are repo secrets — a fork PR cannot
+      # macos-signed or all). Credentials are repo secrets — a fork PR cannot
       # read them, and CSC_IDENTITY_AUTO_DISCOVERY=false keeps the job
       # from ever picking up a stray runner identity: SD_MAC_SIGN=1
       # dies loudly on a missing SD_MAC_IDENTITY instead of silently
