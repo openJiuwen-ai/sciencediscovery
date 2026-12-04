@@ -13,15 +13,22 @@
 // limitations under the License.
 
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { resolve } from "node:path";
+import { Readable } from "node:stream";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 import { gzipSync, gunzipSync } from "node:zlib";
+import { createHash } from "node:crypto";
 
 import {
   RESEARCH_PACKAGE_SCHEMA_UNSUPPORTED_CODE,
   createResearchPackage,
   importResearchPackage,
+  importResearchPackageStreamed,
   inspectResearchPackage,
   jsonBytes,
+  researchPackageArchiveBytes,
 } from "./index.js";
 
 const { describe, it } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"] });
@@ -121,6 +128,67 @@ describe("a trajectory is a member of its own", () => {
     });
   });
 
+  it("refuses to write a member the importer would refuse", () => {
+    // Everything outside `objects/` is read whole under 64 MiB, so a member over
+    // that bound would make an exported package one this same build cannot import.
+    const oversized = new Uint8Array(64 * 1024 * 1024 + 1);
+    assert.throws(() => packageWith([oversized]), /over the importer's 67108864-byte metadata bound/u);
+  });
+
+  it("counts a member once when the same payload is passed twice", () => {
+    const twice = member({ sessionId: "session-1", details: [{ id: "a" }] });
+    const one = researchPackageArchiveBytes({ source: { projectId: "project-1", title: "Project", sessionIds: ["session-1"] },
+      packageKind: "evidence", records: records(["session-1"]), trajectoryMembers: [twice], producerVersion: "test" });
+    const two = researchPackageArchiveBytes({ source: { projectId: "project-1", title: "Project", sessionIds: ["session-1"] },
+      packageKind: "evidence", records: records(["session-1"]), trajectoryMembers: [twice, twice], producerVersion: "test" });
+    assert.equal(two, one, "the predictor counts the single entry the writer emits");
+    const written = createResearchPackage({ source: { projectId: "project-1", title: "Project", sessionIds: ["session-1"] },
+      packageKind: "evidence", records: records(["session-1"]), trajectoryMembers: [twice, twice], producerVersion: "test" });
+    assert.equal(written.receipt.objectCount, 0, "members are not objects in the receipt");
+    assert.equal(inspectResearchPackage(written.bytes).files.filter((entry) => entry.kind === "trajectory").length, 1);
+  });
+
+  it("reports the object count of the entries it wrote", () => {
+    const written = createResearchPackage({
+      source: { projectId: "project-1", title: "Project", sessionIds: ["session-1"] },
+      packageKind: "evidence", records: records(["session-1"]), trajectoryMembers: [member({ sessionId: "session-1", details: [{ id: "one" }] })],
+      objects: [{ path: sha256Text("object payload"), bytes: Buffer.from("object payload") }], producerVersion: "test",
+    });
+    assert.equal(written.receipt.objectCount, 1, "one object and one member is one object");
+    assert.equal(inspectResearchPackage(written.bytes).objectCount, 1);
+  });
+
+  it("round-trips through the streamed importer, the path the API uses", async () => {
+    const bytes = packageWith([member({ sessionId: "session-1", details: [{ id: "one" }] }), member({ sessionId: "session-1", details: [{ id: "two" }] })]);
+    const directory = await mkdtemp(resolve(tmpdir(), "trajectory-members-"));
+    try {
+      const imported = await importResearchPackageStreamed(Readable.from([Buffer.from(bytes)]), { objectDirectory: directory });
+      assert.equal(imported.manifest.schemaVersion, 2);
+      assert.equal(imported.trajectoryMembers.size, 2);
+      const payloads = [...imported.trajectoryMembers.values()].map((value) => Buffer.from(value).toString("utf8")).sort();
+      assert.deepEqual(payloads, [Buffer.from(member({ sessionId: "session-1", details: [{ id: "one" }] })).toString("utf8"), Buffer.from(member({ sessionId: "session-1", details: [{ id: "two" }] })).toString("utf8")].sort());
+    } finally { await rm(directory, { recursive: true, force: true }).catch(() => undefined); }
+  });
+
+  it("refuses a newer schema and a corrupted member on the streamed path too", async () => {
+    const open = async (bytes: Uint8Array) => {
+      const directory = await mkdtemp(resolve(tmpdir(), "trajectory-members-"));
+      return { directory, run: () => importResearchPackageStreamed(Readable.from([Buffer.from(bytes)]), { objectDirectory: directory }) };
+    };
+    const blocked = await open(withSchemaVersion(packageWith([member({ sessionId: "session-1", details: [{ id: "one" }] })]), 3));
+    try {
+      await assert.rejects(blocked.run(), /Unsupported research package schema version: 3/u);
+    } finally { await rm(blocked.directory, { recursive: true, force: true }).catch(() => undefined); }
+    const payload = member({ sessionId: "session-1", details: [{ id: "one" }] });
+    const raw = Buffer.from(gunzipSync(packageWith([payload])));
+    const index = raw.indexOf(Buffer.from(payload));
+    raw[index + payload.length - 3] ^= 0x01;
+    const corrupted = await open(gzipSync(raw, { level: 6 }));
+    try {
+      await assert.rejects(corrupted.run(), /Package checksum mismatch: trajectory\//u);
+    } finally { await rm(corrupted.directory, { recursive: true, force: true }).catch(() => undefined); }
+  });
+
   it("catches a member that does not match its inventory checksum", () => {
     const payload = member({ sessionId: "session-1", details: [{ id: "a" }] });
     const bytes = packageWith([payload]);
@@ -134,3 +202,8 @@ describe("a trajectory is a member of its own", () => {
     assert.throws(() => importResearchPackage(corrupted), /Package checksum mismatch: trajectory\//u);
   });
 });
+
+/** The address of an object payload, for the receipt case. */
+function sha256Text(value: string): string {
+  return createHash("sha256").update(value).digest("hex");
+}

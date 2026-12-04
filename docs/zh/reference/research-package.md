@@ -4,14 +4,15 @@ ScienceDiscovery 使用 `.sdresearch` 作为科研证据包的文件后缀。证
 
 ## 首版格式
 
-首版格式标识为 `sciencediscovery-research-package`，schema version 为 `1`，默认 `packageKind` 为 `evidence`。归档采用 tar+gzip，包含：
+首版格式标识为 `sciencediscovery-research-package`。当前 schema version 为 `2`：从 schema 2 起，会话轨迹明细不再写入 `records.json`，而是按 SHA-256 内容寻址写入 `trajectory/<sha256>.json` 成员，`records.json` 只保留索引与指向成员的指针（`detailsPaths`）。没有任何轨迹成员时，导出仍写出 schema version `1`，与旧包完全一致。默认 `packageKind` 为 `evidence`。归档采用 tar+gzip，包含：
 
 - `manifest.json`：格式版本、来源项目/会话、生产者版本、包类型、文件清单和遗漏说明；
 - `records.json`：结构化科研记录，例如主张、证据引用和运行元数据；
 - `README.md`：面向人的包说明；
 - `objects/<sha256>`：按 SHA-256 内容寻址的证据对象、日志或产物。
+- `trajectory/<sha256>.json`：会话轨迹明细成员（schema 2 起；相同内容只出现一次，单个成员不超过导入端 64 MiB 元数据上限）；
 
-导出时会为每个记录和对象写入大小与 SHA-256 校验值。导入和 inspect 会先校验归档路径、文件类型、重复项、大小限制、清单完整性和所有校验值，再解析记录。导入接口返回只读结果；它不会运行对象、脚本、命令或包内的任何代码。
+导出时会为每个记录和对象写入大小与 SHA-256 校验值。导入和 inspect 会先校验归档路径、文件类型、重复项、大小限制、清单完整性和所有校验值，再解析记录。导入接口返回只读结果；它不会运行对象、脚本、命令或包内的任何代码。schema version 为 `1` 的旧包仍可正常导入；比当前实现更新的 schema 会被整包拒绝，并以 `RESEARCH_PACKAGE_SCHEMA_UNSUPPORTED` 说明原因。
 
 Web 可从每个会话的“更多会话操作 → 导出”进入会话导出或证据包导出。会话导出支持 Markdown 和浏览器打印为 PDF，并可选择整段对话或指定 Prompt 及其后续回复。证据包支持“必要导出”和“完整导出”，也可以选择包含的工作区文件。
 
@@ -92,4 +93,5 @@ projects/<projectId>/research-packages/<packageChecksum>/<operationId>/
   snapshot.sdresearch
 ```
 
+该目录是导入后的本地副本：轨迹已并回 `records.json`（内联布局），因此其中的 `manifest.json` 以 schema version `1` 描述这份副本，与实际文件一致；原始的 `<packageChecksum>.sdresearch` 保持导入时的字节不变。
 旧版本包若没有工作区当前文件、科学记忆或历史执行记录，系统无法从哈希或元数据重建这些内容，会在 receipt 中保留相应遗漏说明；需要使用更新后的版本从原始项目重新导出。包中的工作区修订目前保存完整修订元数据及当前文件字节；旧修订字节与独立 Notebook 执行历史尚未持久化，因此不承诺恢复它们。运行中的任务导入后会标记为已取消，不会自动重跑；跨环境获得相同结论还需要兼容的软件、数据、模型、硬件与随机性设置。
