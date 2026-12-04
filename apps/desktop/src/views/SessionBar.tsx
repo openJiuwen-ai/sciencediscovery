@@ -36,6 +36,10 @@ interface Props {
    *  panel's own minimum the control is not offered, rather than opening a
    *  state nothing renders (#1634 F7). */
   workspaceToggleAvailable?: boolean;
+  /** Which view fills the session area. The switch is offered only for a
+   *  loaded Session; without one there is nothing to inspect. */
+  view?: "conversation" | "trajectory";
+  onViewChange?: (view: "conversation" | "trajectory") => void;
 }
 
 function stamp(detail: SessionDetail): string {
@@ -66,6 +70,8 @@ export function SessionBar({
   sidebarCollapsed,
   workspaceOpen,
   workspaceToggleAvailable = true,
+  view = "conversation",
+  onViewChange,
 }: Props) {
   const [renaming, setRenaming] = useState(false);
   // A Session that has been started but not read back yet has no detail; it
@@ -105,6 +111,24 @@ export function SessionBar({
         ) : null}
       </div>
       <div className="task-head-actions">
+        {detail && onViewChange ? (
+          <div className="view-toggle" role="group" aria-label={TEXT.trajectoryView.title}>
+            <button
+              aria-pressed={view === "conversation"}
+              onClick={() => onViewChange("conversation")}
+              type="button"
+            >
+              {TEXT.trajectoryView.viewConversation}
+            </button>
+            <button
+              aria-pressed={view === "trajectory"}
+              onClick={() => onViewChange("trajectory")}
+              type="button"
+            >
+              {TEXT.trajectoryView.viewTrajectory}
+            </button>
+          </div>
+        ) : null}
         {/* Only the closed state has this button: once the panel is open, its
             own header carries the collapse control, and a second one here
             would be the same action drawn twice. */}

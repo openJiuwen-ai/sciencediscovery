@@ -117,6 +117,7 @@ import { MemoryCardDialog } from "./views/MemoryCardDialog.js";
 import { OfflineScreen } from "./views/OfflineScreen.js";
 import { Rail } from "./views/Rail.js";
 import { SessionBar } from "./views/SessionBar.js";
+import { Trajectory } from "./views/Trajectory.js";
 import { IdeaResearchCards } from "./views/idea/IdeaResearchCard.js";
 import { IdeaResearchPanel } from "./views/idea/IdeaResearchPanel.js";
 import { LegacyIdeaCard, LegacyIdeaTreePanel, useLegacyIdeaTree } from "./views/idea/LegacyIdeaTree.js";
@@ -214,6 +215,9 @@ export function App({ initialToken }: Props) {
    *  mode of the panel rather than a fourth tab: the transcript's line opens
    *  it, and the panel's own back arrow closes it. */
   const [openSubagentId, setOpenSubagentId] = useState<string | undefined>();
+  /** Which view fills the session area. The trajectory board reads the
+   *  Session it was opened for, so switching Sessions returns to the chat. */
+  const [sessionView, setSessionView] = useState<"conversation" | "trajectory">("conversation");
   /** One input or result block of a tool call, shown in the panel. Like the
    *  subagent, it is a mode of the panel rather than a tab, and the two are
    *  mutually exclusive: one panel can only show one record. */
@@ -251,6 +255,9 @@ export function App({ initialToken }: Props) {
   // a mutable header through every call site.
   const client = useMemo(() => new ApiClient(token, onAuthRejected), [onAuthRejected, token]);
   const { actions, boot, state } = useWorkspace(client, onAuthRejected);
+  useEffect(() => {
+    setSessionView("conversation");
+  }, [state.sessionId]);
   // A Git Skill import keeps running in the API across a reload, but switching
   // its new packages on is the client's work. Pick the job back up once the
   // backend has answered, before the reader opens 设置 again; an extra request
@@ -2011,8 +2018,17 @@ export function App({ initialToken }: Props) {
             sidebarCollapsed={showExpand}
             workspaceOpen={panelOpen}
             workspaceToggleAvailable={panelCanShow(resize.viewport)}
+            view={sessionView}
+            onViewChange={state.sessionId ? setSessionView : undefined}
           />
-          {landing ? (
+          {sessionView === "trajectory" && state.sessionId !== undefined ? (
+            <Trajectory
+              client={client}
+              onClose={() => setSessionView("conversation")}
+              sessionId={state.sessionId}
+              title={state.detail ? sessionTitle(state.detail.title) : undefined}
+            />
+          ) : landing ? (
             /* The page's category and its open topic row belong to one
                session; the key is what ends them when the session does. */
             <Landing
