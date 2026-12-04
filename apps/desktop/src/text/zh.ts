@@ -2979,6 +2979,8 @@ export const ZH = {
   },
 
   ideaTree: {
+    fullscreen: "全屏",
+    exitFullscreen: "退出全屏",
     heading: "研究思路树",
     empty: "这个会话还没有研究思路树。",
     unavailable: "研究思路树服务尚未就绪：请先启动 Evolve 服务，再回来查看。",
