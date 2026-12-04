@@ -518,9 +518,29 @@ test("the objective reads as body text and keeps the lines its author wrote", as
 });
 
 /** `react-test-renderer` has no layout, so the paragraph is given the two
- *  numbers a browser would report. The component reads exactly those. */
-function withBox(scrollHeight: number, clientHeight: number) {
-  return { createNodeMock: (element: { type?: unknown }) => (element.type === "p" ? { clientHeight, scrollHeight } : null) };
+ *  numbers a browser would report. It also gets the one method the component
+ *  calls on a host node, so the collapse hand-off can be asserted instead of
+ *  throwing on a layout-only stand-in (#1657 review, F7). */
+function withBox(
+  scrollHeight: number,
+  clientHeight: number,
+  expanded: { scrollHeight: number; clientHeight: number } = { scrollHeight: clientHeight, clientHeight },
+) {
+  const focused: string[] = [];
+  return {
+    focused,
+    createNodeMock: (element: { type?: unknown; props?: Record<string, unknown> }) => {
+      if (element.type === "p") {
+        // Expanded, the block scrolls inside its ceiling; by default a text that
+        // fits there, which is the case where collapsing removes the control.
+        const open = String(element.props?.["className"] ?? "").split(" ").includes("is-expanded");
+        const box = open ? expanded : { scrollHeight, clientHeight };
+        return { ...box, focus: () => focused.push("paragraph") };
+      }
+      if (element.type === "button") return { focus: () => focused.push("button") };
+      return null;
+    },
+  };
 }
 
 async function mountPanel(objective: string, box: { createNodeMock: (element: { type?: unknown }) => unknown }) {
@@ -545,18 +565,25 @@ test("a clamped objective gets the control, and it shows the rest", async () => 
   // "longer than 280 characters" would have caught this one, yet at the default
   // panel width it wraps past the six-line clamp.
   const objective = Array.from({ length: 4 }, () => "评估不同预处理工艺对膜通量衰减的影响并给出参数组合与运行条件，同时说明取舍理由").join("\n");
-  const panel = await mountPanel(objective, withBox(300, 143));
+  const box = withBox(300, 143);
+  const panel = await mountPanel(objective, box);
 
   const toggle = toggleOf(panel)!;
   assert.ok(toggle, "clipped text gets a way to the rest");
   assert.equal(toggle.props["aria-expanded"], false, "it starts clamped");
+  assert.equal(objectiveParagraphs(panel)[0]!.props["tabIndex"], -1, "the collapsed text is not a tab stop");
   await act(async () => { toggle.props.onClick(); });
   const toggled = toggleOf(panel)!;
   assert.equal(toggled.props["aria-expanded"], true, "the control opens the full text");
   assert.equal(String(objectiveParagraphs(panel)[0]!.props.children), objective, "the full text is always in the document");
+  assert.equal(objectiveParagraphs(panel)[0]!.props["tabIndex"], 0, "expanded, the block's own scroller is reachable by Tab");
 
   await act(async () => { toggled.props.onClick(); });
-  assert.equal(toggleOf(panel)!.props["aria-expanded"], false, "and closes it again");
+  const collapsed = toggleOf(panel)!;
+  assert.ok(collapsed, "the control stays mounted: collapsing no longer flashes it out and back");
+  assert.equal(collapsed.props["aria-expanded"], false, "and closes it again");
+  assert.equal(objectiveParagraphs(panel)[0]!.props["tabIndex"], -1, "collapsed, the block is not a tab stop");
+  assert.deepEqual(box.focused, ["button"], "collapsing keeps the keyboard on the control it was pressed from");
   panel.unmount();
 });
 

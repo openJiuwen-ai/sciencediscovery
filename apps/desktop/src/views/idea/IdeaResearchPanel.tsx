@@ -105,7 +105,14 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
   useLayoutEffect(() => {
     const node = objectiveRef.current;
     if (!node) return undefined;
-    const measure = () => setObjectiveClipped(node.scrollHeight - node.clientHeight > 1);
+    const measure = () => {
+      // Expanded, this paragraph is the scroller rather than the clamped box, so
+      // measuring it would report "nothing is hidden" and unmount the control the
+      // reader is about to press again. The collapsed measurement is kept until
+      // the text is clamped again (#1657 review, F3).
+      if (objectiveExpanded) return;
+      setObjectiveClipped(node.scrollHeight - node.clientHeight > 1);
+    };
     measure();
     if (typeof ResizeObserver === "undefined") return undefined;
     const observer = new ResizeObserver(measure);
@@ -113,12 +120,16 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
     return () => observer.disconnect();
   }, [view, objectiveExpanded]);
 
-  /** Collapsing is allowed to take the control away — the text fits again — but
-   *  not to strand the keyboard, so it moves to the paragraph. */
+  /** Collapsing must not strand the keyboard. The control stays mounted while the
+   *  clamp hides text, so the focus normally stays on it; the paragraph is the
+   *  fallback if a render ever removes the control the click came from. */
   useLayoutEffect(() => {
     if (!keepKeyboard.current) return;
     keepKeyboard.current = false;
-    (objectiveToggle.current ?? objectiveRef.current)?.focus();
+    const target = objectiveToggle.current ?? objectiveRef.current;
+    // Both are host nodes in the renderer, but `?.` is not a guard: a node-like
+    // stand-in without `focus` would throw here instead of moving on.
+    if (target !== null && typeof target.focus === "function") target.focus();
   }, [objectiveClipped, objectiveExpanded]);
 
   /** A read or a control can answer after the panel is gone — the reader closed
@@ -247,7 +258,10 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
           <p
             className={objectiveExpanded ? "idea-panel-objective is-expanded" : "idea-panel-objective"}
             ref={objectiveRef}
-            tabIndex={-1}
+            // Expanded, the block is its own scroll container, so it has to be
+            // reachable from the keyboard or the text past the ceiling can only
+            // be read with a pointer.
+            tabIndex={objectiveExpanded ? 0 : -1}
           >
             {research.objective}
           </p>
