@@ -162,13 +162,36 @@ export function SystemSettingsDialog({
   // `/` is the shortcut the search boxes of every editor share. It focuses the
   // directory's box, and only when the reader is not already typing somewhere:
   // a slash inside a text field belongs to the text.
+  /** Set when `/` opened a folded directory: the box does not exist until the
+   *  nav renders, so the focus has to wait for that commit. */
+  const focusAfterOpen = useRef(false);
+  useEffect(() => {
+    if (!navOpen || !focusAfterOpen.current) return;
+    focusAfterOpen.current = false;
+    navSearch.current?.focus();
+  }, [navOpen]);
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "/" || event.metaKey || event.ctrlKey || event.altKey) return;
+      // A handler that already took the key owns it (#1814 review F3).
+      if (event.defaultPrevented) return;
       const target = event.target as HTMLElement | null;
       const tag = target?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target?.isContentEditable === true) return;
+      // A surface stacked over this one owns its keys; pulling the focus into
+      // the directory behind a dialog would take the reader out of the modal
+      // they are in.
+      const owner = target?.closest?.('[role="dialog"]') ?? null;
+      if (owner !== null && owner !== panel.current) return;
       event.preventDefault();
+      if (!navOpen) {
+        // Folded, the box is display:none and focus() would do nothing: open
+        // the directory first and focus once it is on screen.
+        focusAfterOpen.current = true;
+        setNavOpen(true);
+        return;
+      }
       navSearch.current?.focus();
     };
     window.addEventListener("keydown", onKeyDown);
@@ -332,7 +355,12 @@ export function SystemSettingsDialog({
           </div>
           <div className="settings-nav-search">
             <input
+              aria-activedescendant={navMatches[navActive] === undefined ? undefined : `settings-nav-option-${navMatches[navActive]}`}
+              aria-autocomplete="list"
+              aria-controls="settings-nav-results"
+              aria-expanded={filtering && navMatches.length > 0}
               aria-label={TEXT.settings.system.navSearch}
+              role="combobox"
               onChange={(event) => {
                 setNavQuery(event.target.value);
                 setNavActive(-1);
@@ -353,7 +381,14 @@ export function SystemSettingsDialog({
                   if (navMatches.length === 0) return;
                   event.preventDefault();
                   const delta = event.key === "ArrowDown" ? 1 : -1;
-                  setNavActive((current) => (current + delta + navMatches.length) % navMatches.length);
+                  // Starting at -1, `(current + delta + len) % len` lands on
+                  // len-2 for ArrowUp: the reverse walk has to begin at the
+                  // last match, not one short of it (#1814 review F2).
+                  setNavActive((current) =>
+                    current < 0
+                      ? (delta > 0 ? 0 : navMatches.length - 1)
+                      : (current + delta + navMatches.length) % navMatches.length,
+                  );
                   return;
                 }
                 if (event.key === "Enter") {
@@ -384,7 +419,10 @@ export function SystemSettingsDialog({
               </button>
             ) : null}
           </div>
-          <div className="settings-nav-scroll">
+          <div className="settings-nav-scroll" id="settings-nav-results" role="listbox" aria-label={TEXT.settings.system.navSearch}>
+            {filtering && navMatches.length > 0 ? (
+              <p className="sr-only" role="status">{TEXT.settings.system.navSearchCount(navMatches.length)}</p>
+            ) : null}
             {filtering && navMatches.length === 0 ? (
               <p className="settings-nav-empty" role="status">{TEXT.settings.system.navSearchEmpty(navQuery.trim())}</p>
             ) : null}
@@ -398,7 +436,13 @@ export function SystemSettingsDialog({
                     <button
                       aria-controls={`settings-category-${entry.id}`}
                       aria-expanded={open}
-                      onClick={() => setCollapsed((current) => ({ ...current, [entry.id]: open }))}
+                      onClick={() => {
+                        // While filtering, `open` is forced true for the
+                        // category's matches: writing it back would fold a
+                        // category the reader never saw unfold (#1814 review F1).
+                        if (filtering) return;
+                        setCollapsed((current) => ({ ...current, [entry.id]: open }));
+                      }}
                       type="button"
                     >
                       <span aria-hidden="true">{open ? "▾" : "▸"}</span>
@@ -410,8 +454,11 @@ export function SystemSettingsDialog({
                       <li key={item}>
                         <button
                           aria-current={group === item ? "page" : undefined}
+                          aria-selected={filtering ? navMatches[navActive] === item : undefined}
                           className={[group === item ? "active" : "", navMatches[navActive] === item ? "is-nav-active" : ""].filter(Boolean).join(" ") || undefined}
+                          id={`settings-nav-option-${item}`}
                           onClick={() => onGroupChange(item)}
+                          role={filtering ? "option" : undefined}
                           title={TEXT.settings.system.groups[item].description}
                           type="button"
                         >

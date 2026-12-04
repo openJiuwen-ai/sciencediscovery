@@ -1878,6 +1878,8 @@ export const ZH = {
       navSearchPlaceholder: "搜索设置页（按 / 聚焦）",
       navSearchClear: "清空搜索",
       navSearchEmpty: (query: string) => `没有匹配「${query}」的设置页`,
+      navSearchCount: (count: number) => `匹配到 ${count} 个设置页`,
+
       save: "保存",
       saving: "保存中…",
       categories: {
