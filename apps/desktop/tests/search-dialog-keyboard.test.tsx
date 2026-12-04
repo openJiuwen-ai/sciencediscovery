@@ -31,6 +31,9 @@ class FakeNode {
    *  a list refresh can take it out, which the dialog checks before focusing. */
   isConnected = true;
   parentElement: FakeNode | null = null;
+  /** `aria-modal="true"`, as a surface that declares itself modal but draws on
+   *  no backdrop class (the evolve candidate inspector) reports. */
+  ariaModal = "";
   readonly name: string;
   readonly className: string;
 
@@ -39,10 +42,13 @@ class FakeNode {
     this.className = className;
   }
 
-  /** `.a, .b` against this node's own class list, as the browser would. */
+  /** `.a, .b` and `[aria-modal="true"]` against this node, as the browser would. */
   matches(selector: string): boolean {
-    const classes = this.className.split(/\s+/u).filter(Boolean).map((cls) => `.${cls}`);
-    return selector.split(",").map((part) => part.trim()).some((part) => classes.includes(part));
+    return selector.split(",").map((part) => part.trim()).some((part) => {
+      if (part === '[aria-modal="true"]') return this.ariaModal === "true";
+      const classes = this.className.split(/\s+/u).filter(Boolean).map((cls) => `.${cls}`);
+      return classes.includes(part);
+    });
   }
 
   append(child: FakeNode): FakeNode {
@@ -347,6 +353,28 @@ test("Cmd/Ctrl+K does not open the search over a dialog that is already open", a
       const blockedBySurface = await press();
       assert.equal(overlay(), 0, "no search behind the settings page");
       assert.equal(blockedBySurface.defaultPrevented, false, "the key stays with it");
+    } finally {
+      openSurface = null;
+      if (view !== undefined) {
+        const open = view;
+        view = undefined;
+        await act(async () => open.unmount());
+      }
+    }
+
+    // A surface that only declares itself modal: the evolve candidate inspector
+    // portals `.evolve-source-backdrop` with `aria-modal="true"` and neither
+    // backdrop class, which the narrower list used to miss (#1732 review, F7).
+    openSurface = new FakeNode("inspector");
+    openSurface.ariaModal = "true";
+    try {
+      assert.equal(hasOpenSurface(), true, "an aria-modal surface is seen");
+      await act(async () => {
+        view = create(sidebar());
+      });
+      const blockedByModalLayer = await press();
+      assert.equal(overlay(), 0, "no search behind the inspector");
+      assert.equal(blockedByModalLayer.defaultPrevented, false, "the key stays with it");
     } finally {
       openSurface = null;
       if (view !== undefined) {
