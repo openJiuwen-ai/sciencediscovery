@@ -159,16 +159,19 @@ test("Seatbelt cd shim forwards the dash operand without rewriting it", async ()
   await mkdir(join(root, "sub"));
   // `cd -` is a genuine single-operand form the shim must forward as-is:
   // builtin cd resolves OLDPWD itself (a rewrite here would break history
-  // navigation). Redirect the directory echo `cd -` prints on stdout so
-  // only the mapped pwd line is asserted. There is deliberately no
-  // two-argument case: bash's cd takes one operand and rejects a second
-  // with "too many arguments" (bash 5) — silently ignoring it is a bash
-  // 3.2 quirk, not a contract.
+  // navigation). The previous directory deliberately differs from the
+  // workspace root — with OLDPWD == root a shim that rewrote `-` to the
+  // root would still print /workspace and the case could not tell
+  // forwarding from rewriting (F2). `cd -`'s directory echo on stdout is
+  // redirected away so only the mapped pwd line is asserted. There is
+  // deliberately no two-argument case: bash's cd takes one operand and
+  // rejects a second with "too many arguments" (bash 5) — silently
+  // ignoring it is a bash 3.2 quirk, not a contract.
   const script = `${seatbeltPwdShim(root)}`
-    + `cd /workspace/sub && cd - >/dev/null && pwd`;
+    + `cd /workspace/sub && cd /workspace && cd - >/dev/null && pwd`;
   const result = spawnSync("/bin/bash", ["--noprofile", "--norc", "-c", script], { cwd: root, encoding: "utf8" });
   assert.equal(result.status, 0);
-  assert.equal(result.stdout, "/workspace\n");
+  assert.equal(result.stdout, "/workspace/sub\n");
 });
 
 test("Seatbelt pwd shim stays quiet outside the workspace root", async () => {
