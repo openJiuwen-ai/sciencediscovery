@@ -363,6 +363,7 @@ export async function serve(context: ServeContext, log: (message: string) => voi
         host: settings.host,
         endpoints,
         dataDir: settings.dataDir,
+        authToken: credentials.authToken.token,
       })]);
     }
 
