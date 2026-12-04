@@ -14,7 +14,7 @@ import { getSession } from "../api/sessions.js";
 import { formatBytes } from "../app/format-bytes.js";
 import { TEXT } from "../text.js";
 import { untitled } from "../app/session-order.js";
-import { claimsEscape } from "./dialog-escape.js";
+import { useTopmostEscapeWhileOpen } from "./use-dialog-escape.js";
 import { copyPollStep } from "./research-package-copy-poll.js";
 import { exportPollStep } from "./research-package-poll.js";
 import { omissionRows } from "./research-package-omissions.js";
@@ -287,6 +287,16 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
   const requestId = useRef(crypto.randomUUID());
   const copying = useRef(false);
   const busyRef = useRef(false);
+  // Escape belongs to the dialog stack while this dialog is open: the surface
+  // it is opened over — the panel's full screen — stands back, and the key
+  // closes this dialog only.
+  useTopmostEscapeWhileOpen(() => {
+    // A dialog appended after this one in the document — one that has not
+    // joined the stack yet — still owns the key.
+    const panel = document.querySelector<HTMLElement>(".research-package-dialog");
+    if ([...document.querySelectorAll('[role="dialog"]')].at(-1) !== panel) return;
+    if (!busyRef.current) close();
+  }, dialog !== undefined);
   const exportsRef = useRef<ExportRecord[]>([]);
   const flashTimers = useRef(new Map<number, ReturnType<typeof setTimeout>>());
   const flashSeq = useRef(0);
@@ -462,7 +472,6 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
     panel?.querySelector<HTMLElement>("button:not(:disabled), input:not(:disabled), select")?.focus();
     const onKey = (event: KeyboardEvent) => {
       if ([...document.querySelectorAll('[role="dialog"]')].at(-1) !== panel) return;
-      if (claimsEscape(event)) { event.preventDefault(); if (!busyRef.current) close(); }
       if (event.key !== "Tab" || !panel) return;
       const items = [...panel.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled), select:not(:disabled), summary")];
       const first = items[0], last = items.at(-1);

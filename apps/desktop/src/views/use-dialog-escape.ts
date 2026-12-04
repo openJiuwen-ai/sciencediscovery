@@ -38,7 +38,7 @@ export function useTopmostEscape(onEscape: () => void, enabled = true): void {
   }, []);
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled || typeof document === "undefined") return;
     const onKeyDown = (event: KeyboardEvent) => {
       const current = token.current;
       if (current === null || !isTopDialog(current) || !claimsEscape(event)) return;
@@ -48,4 +48,39 @@ export function useTopmostEscape(onEscape: () => void, enabled = true): void {
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [enabled, onEscape]);
+}
+
+/**
+ * Escape for a surface that is mounted always and open only sometimes.
+ *
+ * `useTopmostEscape` takes its token at mount, which ranks an always-mounted
+ * consumer by when it was rendered rather than by what is open. This one takes
+ * the token when `open` turns true and gives it back when it turns false, so a
+ * menu opened over the workspace panel's full screen answers Escape before the
+ * panel does — one key closes one layer — and stops answering once it closes.
+ */
+export function useTopmostEscapeWhileOpen(onEscape: () => void, open: boolean): void {
+  const token = useRef<symbol | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const entered = enterDialog();
+    token.current = entered;
+    return () => {
+      leaveDialog(entered);
+      if (token.current === entered) token.current = null;
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (!open || typeof document === "undefined") return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      const current = token.current;
+      if (current === null || !isTopDialog(current) || !claimsEscape(event)) return;
+      event.preventDefault();
+      onEscape();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [open, onEscape]);
 }
