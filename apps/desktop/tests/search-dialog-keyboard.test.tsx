@@ -11,8 +11,7 @@ import type { WorkbenchSearchResponse, WorkbenchSearchResult } from "../src/api/
 import type { WorkspaceActions } from "../src/app/use-workspace.js";
 import { SearchDialog } from "../src/views/SearchDialog.js";
 import { Sidebar } from "../src/views/Sidebar.js";
-import { enterDialog, hasOpenDialog, leaveDialog } from "../src/views/dialog-escape.js";
-import { hasOpenSurface } from "../src/views/SearchDialog.js";
+import { enterDialog, hasOpenDialog, hasOpenSurface, leaveDialog } from "../src/views/dialog-escape.js";
 
 /**
  * `apps/desktop` has no DOM (tests/TEST-PLAN.md), so the browser objects these
@@ -28,6 +27,9 @@ class FakeNode {
   controls: FakeNode[] = [];
   focusCount = 0;
   inert = false;
+  /** A node still in the document, as an opener is while the dialog is open;
+   *  a list refresh can take it out, which the dialog checks before focusing. */
+  isConnected = true;
   parentElement: FakeNode | null = null;
   readonly name: string;
   readonly className: string;
@@ -256,6 +258,21 @@ test("closing gives the focus back to the magnifier that opened it, and undoes t
   assert.equal(activeElement, stage.opener, "the focus returns to whatever opened the search");
   assert.equal(stage.siblingA.inert, false, "the page behind is reachable again");
   assert.equal(stage.siblingB.inert, false);
+});
+
+test("an opener that left the document while the search was open is not focused", async () => {
+  // A session switch or a list refresh can remove the magnifier (or a row's
+  // `⋯` button) while the dialog is up. Focusing a detached node is a no-op
+  // that drops the focus on `body`, so the dialog asks first.
+  const stage = await mount();
+  try {
+    stage.opener.isConnected = false;
+    stage.opener.focusCount = 0;
+  } finally {
+    await act(async () => stage.view.unmount());
+  }
+  assert.equal(stage.opener.focusCount, 0, "a detached opener is not focused");
+  assert.equal(stage.siblingA.inert, false, "the page is still handed back");
 });
 
 test("picking a hit leaves the focus where the reader is going, not back on the opener", async () => {
