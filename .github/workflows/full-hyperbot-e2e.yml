@@ -1,0 +1,104 @@
+name: Full Hyperbot E2E
+
+on:
+  push:
+    branches: [codex/hyperbot-adapter]
+    paths:
+      - .github/workflows/full-hyperbot-e2e.yml
+      - .ci/**
+      - apps/**
+      - config/**
+      - packages/**
+      - services/**
+      - test/**
+      - scripts/**
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+      - package.json
+      - package-lock.json
+      - test/e2e.package-lock.json
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    name: ${{ matrix.os }} full mocked journeys
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    env:
+      CI_RESULTS_DIR: ${{ github.workspace }}/.ci-results-full-e2e
+      CI_RUNTIME_DIR: ${{ runner.temp }}/ci-full-e2e
+      CI_E2E_BACKEND: hyperbot
+      CI_E2E_GREP_INVERT: ${{ matrix.os == 'macos-latest' && '@os:linux' || '' }}
+      E2E_COMMIT_SHA: ${{ github.sha }}
+      SCIENCE_E2E_HYPERBOT_HOME: ${{ runner.temp }}/hyperbot-home
+      SCIENCE_E2E_HYPERBOT_PYTHON: ${{ runner.temp }}/hyperbot-home/.venv/bin/python
+
+    steps:
+      - name: Check out ScienceDiscovery
+        uses: actions/checkout@v4
+
+      - name: Check out merged Hyperbot backend
+        uses: actions/checkout@v4
+        with:
+          repository: Birfy/hyperbot
+          ref: a83d50ac9520f631097a3ee0c3b1c0687ba57393
+          path: hyperbot
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.25.0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+          cache: pnpm
+
+      - name: Set up uv and Python
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: Provision Linux sandbox
+        if: runner.os == 'Linux'
+        run: |
+          if ! bwrap --unshare-user --ro-bind / / --dev /dev true 2>/dev/null; then
+            sudo apt-get update
+            sudo apt-get install --yes --no-install-recommends bubblewrap
+            sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0 || true
+          fi
+          bwrap --ro-bind / / --dev /dev true
+
+      - name: Build Hyperbot Worker and server
+        working-directory: hyperbot
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+          mkdir -p "$RUNNER_TEMP/hyperbot-home"
+          ln -s "$GITHUB_WORKSPACE/hyperbot/apps/server" "$RUNNER_TEMP/hyperbot-home/server"
+          ln -s "$GITHUB_WORKSPACE/hyperbot/packages" "$RUNNER_TEMP/hyperbot-home/packages"
+          uv venv --python 3.12 "$RUNNER_TEMP/hyperbot-home/.venv"
+          uv pip install --python "$RUNNER_TEMP/hyperbot-home/.venv/bin/python" \
+            -r packages/agent-core/worker/requirements.txt
+
+      - name: Run every mocked Playwright journey on this platform
+        run: bash .ci/run-e2e.sh mocked
+
+      - name: Upload full E2E evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: full-hyperbot-e2e-${{ matrix.os }}
+          path: .ci-results-full-e2e
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 14
