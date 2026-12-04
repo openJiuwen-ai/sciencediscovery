@@ -23,6 +23,7 @@ import { TOOL_SEARCH_NAME, TOOL_SEARCH_SPEC, requiredArgumentsOf, type AgentTool
 import { DurableContextStore } from "@sciencediscovery/context";
 
 import { startModelGateway, withoutWithheldNotice, type ModelGateway } from "./jiuwenswarm-model-gateway.js";
+import { classifyRunFailure } from "../run-failure.js";
 import { importSkillsToJiuwenSwarm, listJiuwenSwarmSkills, skillLoadedBy } from "./jiuwenswarm-skills.js";
 import { seedHistoryText } from "./history-seed.js";
 import { JiuwenSwarmTrajectory, stateProvider } from "./jiuwenswarm-trajectory.js";
@@ -214,6 +215,19 @@ function approvalCallDetail(question: ApprovalQuestion): string | undefined {
   if (!toolName || !summary?.startsWith(`${toolName}:`)) return undefined;
   const detail = summary.slice(toolName.length + 1).trim();
   return detail || undefined;
+}
+
+/**
+ * Whether the reported failure already names a cause of its own.
+ *
+ * JiuwenSwarm replaces the exception it caught with one of a few fixed strings, and
+ * those strings are the ones the classifier cannot place. Anything the classifier
+ * *can* place — a timeout, a rejected credential, a rate limit — came from a path
+ * that already knows what happened, so the gateway's weaker inference must not
+ * overwrite it.
+ */
+function namesOwnCause(failure: string): boolean {
+  return classifyRunFailure(new Error(failure)) !== "semantic-error";
 }
 
 /** JiuwenSwarm's own todo tools, left visible to the model unless planning is `update_plan`. */
@@ -680,7 +694,7 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
 
   private async stream(
     text: string, tools: Map<string, AgentTool>, bridgeUrl: string, bridgeToken: string,
-    announcements: ToolAnnouncements, transcript: Transcript, modelGateway: { token: string; url: string },
+    announcements: ToolAnnouncements, transcript: Transcript, modelGateway: Pick<ModelGateway, "token" | "url" | "lastStreamFailure">,
     jiuwenSwarmPlans = false, jiuwenSwarmSubagents = false, hiddenWebTools: readonly string[] = [],
   ): Promise<string> {
     const { config: model } = this.options;
@@ -809,7 +823,20 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
           failure ??= "Swarm adapter returned an invalid terminal status";
         }
       }
-      else if (line.event.type === "run.failed") failure = String(line.event.error);
+      else if (line.event.type === "run.failed") {
+        failure = String(line.event.error);
+        // JiuwenSwarm catches the model exception and reports a fixed string, so the
+        // text alone says nothing about the cause. The gateway served that request and
+        // classified it: append the class and its request id, but only when the
+        // reported text carries no cause of its own — an error that already names a
+        // timeout or a credential must not be overwritten by a weaker inference.
+        const stream = modelGateway.lastStreamFailure();
+        if (stream && !namesOwnCause(failure)) {
+          const hint = `model stream ${stream.classification}; gateway request ${stream.requestId}` +
+            (stream.httpStatus === undefined ? "" : `; http status ${stream.httpStatus}`);
+          failure = `${failure}: ${hint}`;
+        }
+      }
       else translator.handle(line.event);
     }
     if (failure !== undefined) throw new Error(failure);
