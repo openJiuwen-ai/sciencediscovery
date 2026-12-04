@@ -30,7 +30,7 @@ index f32c833..40c5d5c 100644
                  out = dict(payload)
                  out["model_name"] = canonical
 diff --git a/jiuwenswarm/agents/harness/common/tools/cron/cron_tools.py b/jiuwenswarm/agents/harness/common/tools/cron/cron_tools.py
-index aea10f2..2eadcbe 100644
+index aea10f2..079a435 100644
 --- a/jiuwenswarm/agents/harness/common/tools/cron/cron_tools.py
 +++ b/jiuwenswarm/agents/harness/common/tools/cron/cron_tools.py
 @@ -15,6 +15,7 @@ from jiuwenswarm.gateway.cron.cron_expr import normalize_cron_expr
@@ -41,7 +41,7 @@ index aea10f2..2eadcbe 100644
      CronJob,
      CronTargetChannel,
      cron_job_modes_for_tools,
-@@ -519,7 +520,18 @@ class CronTools:
+@@ -519,7 +520,22 @@ class CronTools:
                  normalized["model_name"] = inherited_model
          model_name_raw = normalized.get("model_name")
          if model_name_raw is not None and str(model_name_raw).strip():
@@ -49,30 +49,40 @@ index aea10f2..2eadcbe 100644
 +            try:
 +                model_kw["model_name"] = validate_cron_model(model_name_raw)
 +            except ValueError:
-+                # A ScienceDiscovery run-private model name is not in the global
-+                # catalog by design. Keep the job with the platform alias instead
-+                # of refusing to create it.
-+                model_kw["model_name"] = PLATFORM_DEFAULT_ALIAS
-+                logger.info(
-+                    "[CronTools] model %r is run-private; storing %s",
-+                    model_name_raw,
-+                    PLATFORM_DEFAULT_ALIAS,
-+                )
++                inherited = str(self._route().model_name or "").strip()
++                if inherited and str(model_name_raw).strip() == inherited:
++                    # A ScienceDiscovery run-private model name is not in the
++                    # global catalog by design. Keep the job with the platform
++                    # alias instead of refusing to create it.
++                    model_kw["model_name"] = PLATFORM_DEFAULT_ALIAS
++                    logger.info(
++                        "[CronTools] model %r is run-private; storing %s",
++                        model_name_raw,
++                        PLATFORM_DEFAULT_ALIAS,
++                    )
++                else:
++                    raise
          # project_dir -> project_id follows the same rules as the gateway controller.
          # 用 key presence 区分「未传」和「显式空串」：显式传 "" 归默认项目，
          # 未传时从 route 上下文取 project_dir（设计文档 §5.1）。
-@@ -602,7 +614,10 @@ class CronTools:
+@@ -602,7 +618,15 @@ class CronTools:
          if "mode" in normalized_patch:
              normalized_patch["mode"] = normalize_cron_job_mode(normalized_patch.get("mode"))
          if "model_name" in normalized_patch:
 -            normalized_patch["model_name"] = validate_cron_model(normalized_patch.get("model_name"))
++            model_name_raw = normalized_patch.get("model_name")
 +            try:
-+                normalized_patch["model_name"] = validate_cron_model(normalized_patch.get("model_name"))
++                normalized_patch["model_name"] = validate_cron_model(model_name_raw)
 +            except ValueError:
-+                normalized_patch["model_name"] = PLATFORM_DEFAULT_ALIAS
- 
++                inherited = str(self._route().model_name or "").strip()
++                if inherited and str(model_name_raw).strip() == inherited:
++                    normalized_patch["model_name"] = PLATFORM_DEFAULT_ALIAS
++                else:
++                    raise
+
          # work_mode / project_id / project_dir 重解析(共享 helper):
          # 与 CronController.update_job 共用同一 ``resolve_cron_job_patch``,
+
 diff --git a/jiuwenswarm/gateway/cron/models.py b/jiuwenswarm/gateway/cron/models.py
 index 43a5587..ec678e5 100644
 --- a/jiuwenswarm/gateway/cron/models.py
