@@ -31,6 +31,7 @@ import type { ApiClient } from "../../api/client.js";
 import { ApiRequestError } from "../../api/client.js";
 import { controlIdeaResearch, getIdeaResearch, subscribeIdeaResearchEvents } from "../../api/idea-tree.js";
 import { TEXT } from "../../text.js";
+import { claimsEscape, enterDialog, isTopDialog, leaveDialog } from "../dialog-escape.js";
 import { IdeaNodeDetail, IdeaTreeView } from "./IdeaTree.js";
 import { ideaResearchPhaseLabel } from "./IdeaResearchLabels.js";
 
@@ -76,6 +77,33 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
    *  carries, so holding the old object would show a node that no longer matches the
    *  tree. */
   const [selectedId, setSelectedId] = useState<string>();
+  /** Full screen is a mode of this column, not a second view: the panel stays
+   *  mounted, so the tree, the selected node and the scroll position are the
+   *  ones the reader left when they step back out (#1645). */
+  const [fullscreen, setFullscreen] = useState(false);
+  /** The unavailable branch draws no header, and therefore no way out of the
+   *  mode: clearing it here keeps what is rendered and what is state in step, so
+   *  a recovering sidecar cannot drop the reader back into full screen unasked
+   *  (#1645 F4). */
+  useEffect(() => {
+    if (unavailable) setFullscreen(false);
+  }, [unavailable]);
+  useEffect(() => {
+    // react-test-renderer renders without a document; the mode itself is
+    // covered there, the key binding is not.
+    if (!fullscreen || typeof document === "undefined") return undefined;
+    const token = enterDialog();
+    const onKey = (event: KeyboardEvent) => {
+      if (!isTopDialog(token) || !claimsEscape(event)) return;
+      event.preventDefault();
+      setFullscreen(false);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      leaveDialog(token);
+    };
+  }, [fullscreen]);
   const live = useRef<AbortController | undefined>(undefined);
   /** Held in a ref so reporting a view cannot change the identity of the reads
    *  and effects below: a caller that passes an inline lambda must not make the
@@ -201,13 +229,23 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
   // replaced by a Chinese note that names the used and limit token counts.
   const budgetExhausted = research.status === "budget_exhausted";
   return (
-    <section className="idea-panel" aria-label={t.heading}>
+    <section className={fullscreen ? "idea-panel is-fullscreen" : "idea-panel"} aria-label={t.heading}>
       <header className="idea-panel-header">
         <div>
           <span className="eyebrow">{t.heading}</span>
           <h2>{research.objective}</h2>
         </div>
-        {onClose ? <button className="icon-button" aria-label={TEXT.settings.close} onClick={onClose} type="button">×</button> : null}
+        <div className="idea-panel-head-actions">
+          <button
+            aria-label={fullscreen ? t.exitFullscreen : t.fullscreen}
+            aria-pressed={fullscreen}
+            className="idea-task-fullscreen"
+            onClick={() => setFullscreen((current) => !current)}
+            title={fullscreen ? t.exitFullscreen : t.fullscreen}
+            type="button"
+          >{fullscreen ? t.exitFullscreen : t.fullscreen}</button>
+          {onClose ? <button className="icon-button" aria-label={TEXT.settings.close} onClick={onClose} type="button">×</button> : null}
+        </div>
       </header>
       <div className="idea-panel-progress">
         <span>{research.pendingStop === "end" ? t.ending : (t.status[research.status] ?? research.status)}</span>
