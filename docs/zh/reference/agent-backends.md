@@ -42,6 +42,12 @@ adapter 把运行请求转给 JiuwenSwarm，其余 HTTP 路由代理到 API。Pr
 
 保留 SDK `progressive_tool_enabled: false`：当前由产品网关维护唯一的发现／提升状态，SDK 注册表保留固定的执行目录。`scripts/jiuwenswarm.sh` 在 setup/start 时有意重写此值，手改实例配置不会持久生效。这是集成选择，不能解释为 SDK 缺少渐进发现能力。代价是 SDK 到产品网关的请求仍包含完整的已绑定 schema；网关到模型的输入才按需筛选。未来启用 SDK 开关前，需要统一搜索映射、来源集合和提升状态，并验证权限／审计链，不能同时独立开启两套机制。
 
+## 技能目录与描述
+
+技能按三层披露：首轮目录提供名称和描述，选中后通过已有加载器读取完整 `SKILL.md`，引用资源按需读取，不额外引入技能搜索工具。ScienceDiscovery 和用户技能直接使用源 `description`，仅归一化空白；内置技能在自己的 `SKILL.md` 中维护简洁且包含用途、触发条件和关键限制的描述，不另存产品摘要表。修改源描述即可更新目录，无须同步另一份文本。目录不按字符数截断描述，也不因体积丢弃条目。
+
+部分 SDK 内置技能保留人工审核摘要，因为它们的源描述不由产品控制。摘要表位于 `services/api/src/agent-run/jiuwenswarm-skill-catalog.ts` 的 `SDK_BUILTIN_SUMMARIES`；只有来源为 SDK 内置、没有 ScienceDiscovery id 且完整描述归一化后的 SHA-256 与审核值一致时才使用摘要。描述变化即回退到当前完整描述，同名导入或自定义技能不套用 SDK 摘要；没有适用摘要的新技能也保留完整描述。SDK 升级后重新审核时须同步更新指纹和摘要。
+
 ## Skill 校验与回退记录
 
 保留 Specialist 与 Skill 两种载体：前者承载调度、连接器和运行配置，后者承载方法及资源。`enabledSkillIds` 是对技能目录的引用，运行时由该目录解析冻结版本，不另存一份专家专属技能正文。`pnpm skills:check` 校验全部内置目录和专家映射，并通过 `docs:check` 接入 L1；它直接读取源码和资源，不要求先构建 workspace 包。

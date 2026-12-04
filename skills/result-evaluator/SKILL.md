@@ -1,6 +1,6 @@
 ---
 name: result-evaluator
-description: Evaluate analysis results for quality and reliability. Scores Accuracy, Completeness, Robustness, and Relevance (0-10), checks source reliability and methodology, audits statistical rigor, and decides ACCEPT_AND_PROCEED or REVISE_AND_RETRY. NOT for performing analysis or modifying results.
+description: Audit supplied analysis results, source reliability and statistical methods; score quality and recommend accept or revise. Use for result evaluation, not performing analysis or modifying results.
 ---
 
 # Result Evaluator Skill

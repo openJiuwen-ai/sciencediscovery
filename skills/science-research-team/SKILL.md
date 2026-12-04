@@ -1,6 +1,6 @@
 ---
 name: science-research-team
-description: Coordinate a verified research workflow with specialist retrieval, evidence extraction, analysis and evaluation, then report synthesis. Use only when the user explicitly requests a research team, systematic research workflow, or iterative analysis with independent evaluation. Not for ordinary scientific Q&A, a literature scan, an evidence brief, a single analysis, or report formatting.
+description: Coordinate retrieval, evidence, analysis, independent evaluation and reporting. Use only for explicitly requested research teams, systematic research workflows or iterative analysis with independent evaluation; not Q&A, literature scans, evidence briefs, single analyses or report formatting.
 ---
 
 # Science Research Team Skill

@@ -5,7 +5,7 @@ import { createTest } from "../../../../test/support/tagged/compat.mjs";
 import { sessionSkillSection, skillCatalogEntries, type SessionSkill } from "./jiuwenswarm-skill-catalog.js";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 
-test("unclassified skills retain late triggers and restrictions until a semantic summary exists", () => {
+test("unreviewed skills retain late triggers and restrictions", () => {
   const description = "Analyze scientific data. " + "Workflow background. ".repeat(20) + "Use only for explicitly requested sequence analysis.";
   const skill: SessionSkill = { name: "research", description, loader: "skill_tool" };
   assert.equal(skillCatalogEntries([skill])[0]?.description, description);
@@ -34,11 +34,11 @@ test("skill catalog metadata preserves aliases, fallback availability and loader
 
 test("large catalogs retain complete routing information without budget truncation", () => {
   const skills: SessionSkill[] = Array.from({ length: 200 }, (_, i) => ({
-    id: "idea-tree-team", name: `skill-${i}`, description: "Unused long background. ".repeat(100), loader: "skill_tool",
+    id: "idea-tree-team", name: `skill-${i}`, description: "Long background. ".repeat(100) + "Use only for explicit requests.", loader: "skill_tool",
   }));
   const entries = skillCatalogEntries(skills);
   assert.deepEqual(entries.map(entry => entry.name), skills.map(skill => skill.name));
-  assert.ok(entries.every(entry => entry.description?.endsWith("or explicit requests.")));
+  assert.deepEqual(entries.map(entry => entry.description), skills.map(skill => skill.description));
   assert.ok(entries.every(entry => !entry.description?.includes("…")));
   assert.deepEqual(skillCatalogEntries(skills), entries);
 });
@@ -68,19 +68,21 @@ test("common research skills retain full purpose descriptions without modifying 
   assert.deepEqual(skills, before);
 });
 
-test("workflow summaries keep explicit triggers even for short packages and SDK aliases", () => {
+test("product skills use updated source descriptions regardless of known ids and SDK aliases", () => {
   const skills: SessionSkill[] = [
-    { id: "idea-tree-team", name: "sciencediscovery-idea-tree-team", description: "Long background. ".repeat(100), loader: "skill_tool" },
-    { id: "skill-creator", name: "sciencediscovery-skill-creator", description: "Create things. ".repeat(100), loader: "skill_tool" },
-    { id: "evidence-extractor", name: "evidence-extractor", description: "Background. ".repeat(100), loader: "skill_tool" },
+    { id: "idea-tree-team", name: "sciencediscovery-idea-tree-team", description: "Prepare Idea Tree research only on explicit request.", loader: "skill_tool", source: "sciencediscovery" },
+    { id: "skill-creator", name: "sciencediscovery-skill-creator", description: "Draft skills only when requested.", loader: "skill_tool", source: "sciencediscovery" },
+    { id: "evidence-extractor", name: "evidence-extractor", description: "Extract evidence from supplied sources; never search.", loader: "read_skill", source: "sciencediscovery" },
   ];
+  const before = structuredClone(skills);
   const entries = skillCatalogEntries(skills);
-  assert.match(entries[0]?.description ?? "", /Use only for \/idea-tree, \/idea-tree-team or explicit requests/);
-  assert.match(entries[1]?.description ?? "", /only when the user explicitly requests/);
-  assert.match(entries[2]?.description ?? "", /not search, deduplication, report writing, synthesis or coordination/);
-  assert.ok(entries.every(entry => !entry.description?.includes("…")));
+  assert.deepEqual(entries.map(entry => entry.description), skills.map(skill => skill.description));
   assert.equal(entries[0]?.name, "sciencediscovery-idea-tree-team");
-  // Native SDK skills with a matching name do not inherit a product workflow policy.
+  const updated = skills.map(skill => ({ ...skill, description: `${skill.description} New restriction after editing.` }));
+  assert.deepEqual(skillCatalogEntries(updated).map(entry => entry.description), updated.map(skill => skill.description));
+  assert.ok(sessionSkillSection(updated).includes("New restriction after editing."));
+  assert.deepEqual(skills, before);
+  // SDK-native skills with a matching product name keep their own descriptions too.
   const native = skillCatalogEntries([{ name: "idea-tree-team", description: "Native purpose", loader: "skill_tool" }]);
   assert.equal(native[0]?.description, "Native purpose");
 });
@@ -98,6 +100,7 @@ test("reviewed SDK builtin summaries replace full descriptions only for an exact
     // A compact original that already carries its triggers and boundaries stays intact.
     { name: "delayed-restart-app", description: DELAYED_RESTART_DESCRIPTION, loader: "skill_tool", source: "builtin" },
     { name: "project-maintainer", description: "Custom unrelated helper. ".repeat(40), loader: "skill_tool", source: "local" },
+    { id: "doc-update", name: "doc-update", description: DOC_UPDATE_DESCRIPTION, loader: "skill_tool", source: "sciencediscovery" },
   ];
   const before = structuredClone(skills);
   const entries = skillCatalogEntries(skills);
@@ -106,6 +109,7 @@ test("reviewed SDK builtin summaries replace full descriptions only for an exact
   assert.equal(entries[2]?.description, DELAYED_RESTART_DESCRIPTION);
   // A custom package reusing a builtin name keeps its own description.
   assert.equal(entries[3]?.description, "Custom unrelated helper. ".repeat(40).trim());
+  assert.equal(entries[4]?.description, DOC_UPDATE_DESCRIPTION);
   assert.ok(entries.every(entry => !("source" in entry)));
   assert.deepEqual(skills, before);
 });
