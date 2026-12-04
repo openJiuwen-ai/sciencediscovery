@@ -13,7 +13,15 @@ export { jsonBytes, jsonByteLength, jsonDigest, parseJsonBytes } from "./json.js
 
 export const RESEARCH_PACKAGE_FORMAT = "sciencediscovery-research-package" as const;
 export const RESEARCH_PACKAGE_EXTENSION = ".sdresearch" as const;
-export const RESEARCH_PACKAGE_SCHEMA_VERSION = 1 as const;
+/** Packages this build writes. 2 moves a Session's trajectory details out of
+ *  `records.json` into their own members, so the metadata entry stops growing with
+ *  the history it describes (issue #1539). */
+export const RESEARCH_PACKAGE_SCHEMA_VERSION = 2 as const;
+/** The older layout the reader still accepts: trajectory details inline.
+ *  Already-written packages keep importing; only the writer moved on. */
+export const RESEARCH_PACKAGE_LEGACY_SCHEMA_VERSION = 1 as const;
+/** Stable code: a package from a newer build is refused whole, never half-read. */
+export const RESEARCH_PACKAGE_SCHEMA_UNSUPPORTED_CODE = "RESEARCH_PACKAGE_SCHEMA_UNSUPPORTED";
 /**
  * Keep the entry guard high enough for long-running research histories. The
  * archive byte ceiling remains the primary package bound, while this separate
@@ -157,7 +165,10 @@ function objectSize(object: PackageObject | PackageObjectStream): number {
 }
 export interface PackageSource { projectId: string; sessionIds?: readonly string[]; title: string; }
 export interface PackageInventoryEntry {
-  path: string; sizeBytes: number; checksum: string; kind: "manifest" | "records" | "object" | "readme";
+  path: string; sizeBytes: number; checksum: string;
+  /** `trajectory` is an older package's details moved out of `records.json`:
+   *  addressed by its own checksum under `trajectory/`, listed here like an object. */
+  kind: "manifest" | "records" | "object" | "readme" | "trajectory";
 }
 export interface ResearchPackageCounts {
   sessions: number; messages: number; artifacts: number; artifactVersions: number; workspaceFiles: number;
@@ -171,7 +182,7 @@ export interface ResearchPackageExportProfile {
   capabilities: { historicalVersions: boolean; fullTrajectory: boolean; fullExecutionHistory: boolean; fullMemoryGraph: boolean; continuation: boolean };
 }
 export interface PackageManifest {
-  format: typeof RESEARCH_PACKAGE_FORMAT; schemaVersion: 1; packageKind: ResearchPackageKind;
+  format: typeof RESEARCH_PACKAGE_FORMAT; schemaVersion: 1 | 2; packageKind: ResearchPackageKind;
   createdAt: string; producer: { product: "ScienceDiscovery"; version: string; plugin: string; pluginVersion: string };
   source: PackageSource; inventory: PackageInventoryEntry[]; omissions: string[];
   exportProfile?: ResearchPackageExportProfile;
@@ -179,6 +190,10 @@ export interface PackageManifest {
 export interface ExportInput {
   packageKind?: ResearchPackageKind; producerVersion?: string; source: PackageSource;
   records: unknown; objects?: readonly (PackageObject | PackageObjectStream)[]; omissions?: readonly string[]; readme?: string;
+  /** Trajectory payloads that are members of their own instead of part of
+   *  `records.json`. Each is written as `trajectory/<sha256>.json`, so a package
+   *  cannot carry two different payloads under one address. */
+  trajectoryMembers?: readonly Uint8Array[];
   createdAt?: string;
   exportProfile?: ResearchPackageExportProfile;
 }
@@ -194,6 +209,10 @@ export interface ImportReceipt {
 }
 export interface ImportedResearchPackage {
   manifest: PackageManifest; records: unknown; objects: ReadonlyMap<string, Uint8Array>;
+  /** Trajectory members by their package path (`trajectory/<sha256>.json`). A
+   *  package written with schema 2 keeps the details here; the caller rejoins them
+   *  with the session records it just read. */
+  trajectoryMembers: ReadonlyMap<string, Uint8Array>;
   readme: Uint8Array;
   receipt: ImportReceipt;
 }
@@ -232,6 +251,15 @@ const HASH_PLACEHOLDER = "0".repeat(64);
 const json = jsonBytes;
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const isHash = (value: string) => /^[a-f0-9]{64}$/.test(value);
+/** A trajectory member is addressed by its own checksum, like an object. */
+const TRAJECTORY_PREFIX = "trajectory/";
+const trajectoryPath = (checksum: string) => `${TRAJECTORY_PREFIX}${checksum}.json`;
+/** The member layout is what makes a package schema 2; without members the bytes are
+/** exactly the older layout, and saying so keeps old readers able to take them. */
+const trajectorySchemaVersion = (members: readonly Uint8Array[] | undefined) =>
+  (members?.length ?? 0) > 0 ? RESEARCH_PACKAGE_SCHEMA_VERSION : RESEARCH_PACKAGE_LEGACY_SCHEMA_VERSION;
+const trajectoryDigest = (path: string) => path.startsWith(TRAJECTORY_PREFIX) && path.endsWith(".json")
+  ? path.slice(TRAJECTORY_PREFIX.length, -".json".length) : undefined;
 
 function canonical(value: unknown): string {
   if (value === null || typeof value !== "object") return JSON.stringify(value);
@@ -327,18 +355,26 @@ function parseManifest(bytes: Uint8Array): PackageManifest {
   try { value = JSON.parse(new TextDecoder().decode(bytes)); } catch { throw new Error("Invalid research package manifest JSON"); }
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid research package manifest");
   const manifest = value as Partial<PackageManifest>;
-  if (manifest.format !== RESEARCH_PACKAGE_FORMAT || manifest.schemaVersion !== 1 || !manifest.source || !manifest.producer || !Array.isArray(manifest.inventory) || !Array.isArray(manifest.omissions)) throw new Error("Unsupported research package manifest");
+  if (manifest.format !== RESEARCH_PACKAGE_FORMAT || !manifest.source || !manifest.producer || !Array.isArray(manifest.inventory) || !Array.isArray(manifest.omissions)) throw new Error("Unsupported research package manifest");
+  // A package a newer build wrote is refused whole and by version: reading it as
+  // schema 1 would leave the trajectory members unread without saying so.
+  if (manifest.schemaVersion !== RESEARCH_PACKAGE_LEGACY_SCHEMA_VERSION && manifest.schemaVersion !== RESEARCH_PACKAGE_SCHEMA_VERSION) {
+    const error = new Error(`Unsupported research package schema version: ${String(manifest.schemaVersion)}`) as Error & { code?: string };
+    error.code = RESEARCH_PACKAGE_SCHEMA_UNSUPPORTED_CODE;
+    throw error;
+  }
   if (typeof manifest.createdAt !== "string" || !manifest.source || typeof manifest.source.projectId !== "string" || typeof manifest.source.title !== "string") throw new Error("Invalid research package source");
   if (manifest.producer.product !== "ScienceDiscovery" || typeof manifest.producer.version !== "string" || typeof manifest.producer.plugin !== "string" || typeof manifest.producer.pluginVersion !== "string") throw new Error("Invalid research package producer");
   if (!["evidence", "verified-reproduction", "combined"].includes(manifest.packageKind ?? "")) throw new Error("Invalid research package kind");
   if (manifest.exportProfile !== undefined) validateExportProfile(manifest.exportProfile);
   const inventoryPaths = new Set<string>();
   for (const entry of manifest.inventory) {
-    if (!entry || typeof entry.path !== "string" || entry.path === "manifest.json" || entry.path.startsWith("/") || entry.path.split("/").includes("..") || inventoryPaths.has(entry.path) || !isHash(entry.checksum) || !Number.isSafeInteger(entry.sizeBytes) || entry.sizeBytes < 0 || !["records", "object", "readme"].includes(entry.kind)) throw new Error("Invalid research package inventory entry");
+    if (!entry || typeof entry.path !== "string" || entry.path === "manifest.json" || entry.path.startsWith("/") || entry.path.split("/").includes("..") || inventoryPaths.has(entry.path) || !isHash(entry.checksum) || !Number.isSafeInteger(entry.sizeBytes) || entry.sizeBytes < 0 || !["records", "object", "readme", "trajectory"].includes(entry.kind)) throw new Error("Invalid research package inventory entry");
     inventoryPaths.add(entry.path);
     if (entry.kind === "records" && entry.path !== "records.json") throw new Error("Invalid research package records entry");
     if (entry.kind === "readme" && entry.path !== "README.md") throw new Error("Invalid research package README entry");
     if (entry.kind === "object" && (!entry.path.startsWith("objects/") || !isHash(entry.path.slice("objects/".length)) || entry.path.slice("objects/".length) !== entry.checksum)) throw new Error("Invalid research package object entry");
+    if (entry.kind === "trajectory" && (manifest.schemaVersion !== RESEARCH_PACKAGE_SCHEMA_VERSION || trajectoryDigest(entry.path) !== entry.checksum)) throw new Error("Invalid research package trajectory entry");
   }
   if (!manifest.inventory.some((entry) => entry.path === "records.json" && entry.kind === "records") || !manifest.inventory.some((entry) => entry.path === "README.md" && entry.kind === "readme")) throw new Error("Research package inventory is incomplete");
   return manifest as PackageManifest;
@@ -384,6 +420,18 @@ function prepareResearchPackage(input: ExportInput, maxBytes: number = RESEARCH_
     totalBytes += object.bytes.byteLength; objectEntries.push({ path, bytes: object.bytes });
     inventory.push({ path, sizeBytes: object.bytes.byteLength, checksum, kind: "object" });
   }
+  // Trajectory members come first in the inventory: they are the payload that used
+  // to sit inside `records.json`, and keeping them out of it is the whole point.
+  const trajectoryEntries: TarEntry[] = []; const trajectorySeen = new Set<string>();
+  for (const member of input.trajectoryMembers ?? []) {
+    const checksum = sha256(member); const path = trajectoryPath(checksum);
+    if (trajectorySeen.has(checksum)) continue;
+    if (member.byteLength > MAX_FILE_BYTES) throw new Error("Package trajectory member exceeds the size limit");
+    trajectorySeen.add(checksum);
+    totalBytes += member.byteLength;
+    inventory.push({ path, sizeBytes: member.byteLength, checksum, kind: "trajectory" });
+    trajectoryEntries.push({ path, bytes: member });
+  }
   const records = json(input.records);
   // Bound before anything is written: an entry over this is refused by the streamed
   // importer, so writing it would hand back a package this build cannot reopen. The
@@ -394,12 +442,12 @@ function prepareResearchPackage(input: ExportInput, maxBytes: number = RESEARCH_
   const recordsChecksum = sha256(records);
   inventory.unshift({ path: "records.json", sizeBytes: records.byteLength, checksum: recordsChecksum, kind: "records" }); totalBytes += records.byteLength;
   const packageKind = input.packageKind ?? "evidence"; const createdAt = input.createdAt ?? new Date().toISOString();
-  const manifest: PackageManifest = { format: RESEARCH_PACKAGE_FORMAT, schemaVersion: 1, packageKind, createdAt,
+  const manifest: PackageManifest = { format: RESEARCH_PACKAGE_FORMAT, schemaVersion: trajectorySchemaVersion(input.trajectoryMembers), packageKind, createdAt,
     producer: { product: "ScienceDiscovery", version: input.producerVersion ?? "unknown", plugin: "research-package", pluginVersion: "0.1.0" },
     source: structuredClone(input.source), inventory, omissions: [...(input.omissions ?? [])], ...(input.exportProfile ? { exportProfile: structuredClone(input.exportProfile) } : {}) };
   const readme = text(input.readme ?? DEFAULT_README);
   manifest.inventory.push({ path: "README.md", sizeBytes: readme.byteLength, checksum: sha256(readme), kind: "readme" });
-  const entries: TarEntry[] = [{ path: "manifest.json", bytes: json(manifest) }, { path: "records.json", bytes: records }, { path: "README.md", bytes: readme }, ...objectEntries];
+  const entries: TarEntry[] = [{ path: "manifest.json", bytes: json(manifest) }, { path: "records.json", bytes: records }, { path: "README.md", bytes: readme }, ...trajectoryEntries, ...objectEntries];
   if (entries.length > RESEARCH_PACKAGE_MAX_ENTRIES) throw new Error("Research package exceeds the entry limit");
   const archiveBytes = archiveTotalBytes(entries.map((entry) => entry.bytes.byteLength));
   if (archiveBytes > maxBytes) throw researchPackageTooLargeError();
@@ -445,6 +493,12 @@ export function researchPackageArchiveParts(input: ExportInput, objectSizes?: Re
   const readmeBytes = Buffer.byteLength(input.readme ?? DEFAULT_README);
   const inventory: PackageInventoryEntry[] = [{ path: "records.json", sizeBytes: recordsBytes, checksum: HASH_PLACEHOLDER, kind: "records" }];
   const sizes: number[] = [recordsBytes, readmeBytes];
+  // A member's address is its checksum, so its path has a fixed width and the
+  // placeholder inventory entry is exactly as long as the real one.
+  for (const member of input.trajectoryMembers ?? []) {
+    inventory.push({ path: `trajectory/${HASH_PLACEHOLDER}.json`, sizeBytes: member.byteLength, checksum: HASH_PLACEHOLDER, kind: "trajectory" });
+    sizes.push(member.byteLength);
+  }
   for (const object of objects) {
     const size = objectSizes?.get(object.path) ?? objectSize(object);
     inventory.push({ path: `objects/${HASH_PLACEHOLDER}`, sizeBytes: size, checksum: HASH_PLACEHOLDER, kind: "object" });
@@ -565,6 +619,16 @@ export async function writeResearchPackage(
     objectEntries.push({ path, size, open });
   }
 
+  const trajectoryEntries: StreamEntry[] = []; const trajectorySeen = new Set<string>();
+  for (const member of input.trajectoryMembers ?? []) {
+    const checksum = sha256(member); const path = trajectoryPath(checksum);
+    if (trajectorySeen.has(checksum)) continue;
+    if (member.byteLength > MAX_FILE_BYTES) throw new Error("Package trajectory member exceeds the size limit");
+    trajectorySeen.add(checksum);
+    totalBytes += member.byteLength;
+    inventory.push({ path, sizeBytes: member.byteLength, checksum, kind: "trajectory" });
+    trajectoryEntries.push({ path, size: member.byteLength, open: async function* () { yield member; } });
+  }
   const records = json(input.records);
   // Same bound as the buffered writer and the streamed importer (#1539).
   if (records.byteLength > RESEARCH_PACKAGE_MAX_METADATA_BYTES) throw researchPackageMetadataTooLargeError(records.byteLength);
@@ -573,7 +637,7 @@ export async function writeResearchPackage(
   totalBytes += records.byteLength;
   const packageKind = input.packageKind ?? "evidence";
   const createdAt = input.createdAt ?? new Date().toISOString();
-  const manifest: PackageManifest = { format: RESEARCH_PACKAGE_FORMAT, schemaVersion: 1, packageKind, createdAt,
+  const manifest: PackageManifest = { format: RESEARCH_PACKAGE_FORMAT, schemaVersion: trajectorySchemaVersion(input.trajectoryMembers), packageKind, createdAt,
     producer: { product: "ScienceDiscovery", version: input.producerVersion ?? "unknown", plugin: "research-package", pluginVersion: "0.1.0" },
     source: structuredClone(input.source), inventory, omissions: [...(input.omissions ?? [])],
     ...(input.exportProfile ? { exportProfile: structuredClone(input.exportProfile) } : {}) };
@@ -585,6 +649,7 @@ export async function writeResearchPackage(
     { path: "manifest.json", size: manifestBytes.byteLength, open: async function* () { yield manifestBytes; } },
     { path: "records.json", size: records.byteLength, open: async function* () { yield records; } },
     { path: "README.md", size: readme.byteLength, open: async function* () { yield readme; } },
+    ...trajectoryEntries,
     ...objectEntries,
   ];
   if (entries.length > RESEARCH_PACKAGE_MAX_ENTRIES) throw new Error("Research package exceeds the entry limit");
@@ -647,7 +712,8 @@ export function importResearchPackage(bytes: Uint8Array): ImportedResearchPackag
   const files = readArchive(bytes); const manifest = parseManifest(files.get("manifest.json")!); validateFiles(files, manifest);
   let records: unknown; try { records = parseJsonBytes(files.get("records.json")!); } catch { throw new Error("Invalid research package records JSON"); }
   const objects = new Map<string, Uint8Array>(); for (const entry of manifest.inventory.filter((item) => item.kind === "object")) objects.set(entry.path.slice("objects/".length), files.get(entry.path)!);
-  const packageChecksum = sha256(bytes); return { manifest, records, objects, readme: files.get("README.md")!, receipt: { packageChecksum, sourcePackageChecksum: packageChecksum,
+  const trajectoryMembers = new Map<string, Uint8Array>(); for (const entry of manifest.inventory.filter((item) => item.kind === "trajectory")) trajectoryMembers.set(entry.path, files.get(entry.path)!);
+  const packageChecksum = sha256(bytes); return { manifest, records, objects, trajectoryMembers, readme: files.get("README.md")!, receipt: { packageChecksum, sourcePackageChecksum: packageChecksum,
     importedObjectCount: objects.size, importedRecordBytes: files.get("records.json")!.byteLength, omissions: [...manifest.omissions], createdAt: new Date().toISOString(), ...(manifest.exportProfile ? { exportProfile: manifest.exportProfile } : {}) } };
 }
 
@@ -664,6 +730,7 @@ export interface PackageObjectDirectory extends ReadonlyMap<string, Uint8Array> 
 export interface StreamedImportedPackage {
   manifest: PackageManifest; records: unknown; readme: Uint8Array;
   objects: PackageObjectDirectory; receipt: ImportReceipt;
+  trajectoryMembers: ReadonlyMap<string, Uint8Array>;
 }
 
 /** Buffered chunks with the reads a tar parser needs, including a streaming copy. */
@@ -899,7 +966,9 @@ export async function importResearchPackageStreamed(
     }
     let records: unknown; try { records = parseJsonBytes(recordsBytes); } catch { throw new Error("Invalid research package records JSON"); }
     const packageChecksum = compressed.digest("hex");
-    return { manifest, records, readme, objects: new DirectoryObjects(options.objectDirectory, objectPaths),
+    const trajectoryMembers = new Map<string, Uint8Array>();
+    for (const entry of manifest.inventory.filter((item) => item.kind === "trajectory")) trajectoryMembers.set(entry.path, files.get(entry.path)!);
+    return { manifest, records, readme, objects: new DirectoryObjects(options.objectDirectory, objectPaths), trajectoryMembers,
       receipt: { packageChecksum, sourcePackageChecksum: packageChecksum, importedObjectCount: objectPaths.length,
         importedRecordBytes: recordsBytes.byteLength, omissions: [...manifest.omissions],
         createdAt: new Date().toISOString(), ...(manifest.exportProfile ? { exportProfile: manifest.exportProfile } : {}) } };
@@ -932,6 +1001,7 @@ export function estimateResearchPackageBytes(input: ExportInput, objectSizes?: R
   const manifestEstimate = jsonByteLength({ source: input.source, omissions: input.omissions, exportProfile: input.exportProfile })
     + 1024 + objectCount * 256;
   return padded(recordBytes) + padded(readmeBytes) + padded(manifestEstimate)
+    + (input.trajectoryMembers ?? []).reduce((sum, member) => sum + padded(member.byteLength), 0)
     + (input.objects ?? []).reduce((sum, object) => sum + padded(objectSizes?.get(object.path) ?? objectSize(object)), 0)
     + unpinnedObjectBytes.reduce((sum, size) => sum + padded(size), 0) + TAR_BLOCK * 2;
 }
