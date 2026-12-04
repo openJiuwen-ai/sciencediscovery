@@ -1724,7 +1724,7 @@ test("SessionStore persists global web settings while keeping provider keys writ
   await store.load();
   const defaults = store.getWebSettings();
   assert.deepEqual(defaults.paidSearchProviders, ["tavily", "exa", "brave", "deepseek"]);
-  assert.deepEqual(defaults.freeSearchEngines, { bing: true, "brave-html": true, duckduckgo: true });
+  assert.deepEqual(defaults.freeSearchEngines, { bing: true, "brave-html": true, duckduckgo: true, keenable: true });
   assert.equal(defaults.fetchProvider, "jina");
   assert.equal(defaults.proxyPolicy, "inherit");
 
@@ -1736,7 +1736,7 @@ test("SessionStore persists global web settings while keeping provider keys writ
   const updated = await store.updateWebSettings({
     fetchProvider: "exa",
     providerApiKeys: { exa: "exa-secret", jina: "jina-secret" },
-    freeSearchEngines: { bing: false, "brave-html": true, duckduckgo: true },
+    freeSearchEngines: { bing: false, "brave-html": true, duckduckgo: true, keenable: false },
     paidSearchProviders: ["exa"],
     proxyPolicy: `proxy:${proxy.id}`,
   });

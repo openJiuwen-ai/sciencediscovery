@@ -23,7 +23,7 @@ import { jiuwenSwarmWebConfig, syncWebSettingsToJiuwenSwarm } from "./jiuwenswar
 const keys = { bocha: "bocha-key", jina: "jina-key" } as Record<string, string>;
 
 test("the web settings become JiuwenSwarm's free engines and paid-search keys, and nothing else", () => {
-  const settings = { ...DEFAULT_WEB_SETTINGS, freeSearchEngines: { duckduckgo: true, bing: false, "brave-html": true } };
+  const settings = { ...DEFAULT_WEB_SETTINGS, freeSearchEngines: { duckduckgo: true, bing: false, "brave-html": true, keenable: false } };
   assert.deepEqual(jiuwenSwarmWebConfig(settings, (provider) => keys[provider]), {
     free_search_ddg_enabled: "true",
     free_search_bing_enabled: "false",
