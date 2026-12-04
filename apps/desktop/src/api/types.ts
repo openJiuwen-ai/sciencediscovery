@@ -77,6 +77,7 @@ export type {
   EvidenceAssessment,
   EvidenceLevel,
   EvidenceLocator,
+  ExecutionRun,
   FreeSearchEngine,
   GitSkillImportCandidate,
   GitSkillImportJob,

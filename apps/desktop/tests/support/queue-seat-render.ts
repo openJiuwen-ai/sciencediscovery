@@ -95,7 +95,7 @@ globalThis.fetch = async (input: RequestInfo | URL, init: RequestInit = {}) => {
   else if (path === "/api/projects") result = [inbox];
   else if (/^\/api\/projects\/[^/]+\/settings$/u.test(path)) result = settings;
   else if (/^\/api\/projects\/[^/]+\/sessions$/u.test(path) && method === "GET") result = [session];
-  else if (/^\/api\/sessions\/[^/]+\/(artifact-outputs|files|runs)$/u.test(path)) {
+  else if (/^\/api\/sessions\/[^/]+\/(artifact-outputs|execution-runs|files|runs)$/u.test(path)) {
     result = path.endsWith("/runs") ? queued : [];
   } else if (method === "GET" && /^\/api\/sessions\/[^/]+\/idea-tree\/research$/u.test(path)) result = { items: [] };
   else if (method === "GET" && /^\/api\/sessions\/[^/]+\/idea-tree\/graph$/u.test(path)) result = { graph: null, hasIdeaTreeRun: false, treeIds: [] };

@@ -1901,6 +1901,35 @@
       ]
     },
     {
+      "source": "apps/desktop/src/app/turn-files.ts",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/turn-files.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/views/TurnFilesCard.tsx",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/turn-files-card.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "apps/desktop/e2e/turn-files.spec.ts",
+          "layer": "ui-st",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "apps/desktop/src/views/AttachmentTray.tsx",
       "risk": "P1",
       "owner": "desktop",

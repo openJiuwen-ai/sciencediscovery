@@ -31,6 +31,7 @@ import type {
   ArtifactReviewRun,
   ChatMessage,
   ComposerReference,
+  ExecutionRun,
   PermissionDecision,
   PermissionRequest,
   RuntimeNotice,
@@ -51,6 +52,7 @@ import { useTurnUsage } from "../app/use-turn-usage.js";
 import { TurnUsage } from "./TurnUsage.js";
 import { placeUploads, type UploadedFile } from "./uploads.js";
 import { turnArtifactsByRun, turnLineage, type TurnArtifact } from "../app/turn-artifacts.js";
+import { turnFilesByRun } from "../app/turn-files.js";
 import { ReviewCard } from "./reviewer/ReviewCard.js";
 
 import { desktopConfigurationPresentation } from "../app/configuration-presentation.js";
@@ -85,6 +87,12 @@ interface Props {
   /** Every artifact version this Session holds; each turn's strip is selected
    *  from it by run id (#1252). The right panel reads the same list. */
   outputs?: readonly SessionArtifactOutput[];
+  /** The open session's recorded executions. Each turn's file list — the files
+   *  it wrote that no declared artifact stands for — is selected from them by
+   *  run id (#1797). */
+  executionRuns?: readonly ExecutionRun[];
+  /** Open a workspace file in the right panel, from a turn's file list. */
+  onOpenWorkspaceFile?: (path: string) => void;
   /** Opens the memory card behind a `[alias]` chip in an answer. The report
    *  preview and the conversation point at the same card. */
   onReferenceClick?: (reference: ComposerReference, sessionId?: string) => void;
@@ -118,6 +126,7 @@ interface Props {
 }
 
 const NO_OUTPUTS: readonly SessionArtifactOutput[] = [];
+const NO_EXECUTIONS: readonly ExecutionRun[] = [];
 
 const EMPTY_CONFIGURATION: ReturnType<typeof useConfigurationRequests> = {
   requests: [], legacyRequests: [], loading: false, error: false,
@@ -367,6 +376,8 @@ export function Conversation({
   onPublishArtifact,
   onReferenceClick,
   outputs,
+  executionRuns,
+  onOpenWorkspaceFile,
   pending,
   reviews = [],
   reviewerActive,
@@ -495,6 +506,12 @@ export function Conversation({
   const artifactsByRun = useMemo(
     () => turnArtifactsByRun(outputs ?? NO_OUTPUTS, lineage),
     [lineage, outputs],
+  );
+  /** The same selection for the files each run wrote, made once for the same
+   *  reason: every turn's list comes out of one walk of the session's records. */
+  const filesByRun = useMemo(
+    () => turnFilesByRun(executionRuns ?? NO_EXECUTIONS, outputs ?? NO_OUTPUTS, lineage, workspaceFiles),
+    [executionRuns, lineage, outputs, workspaceFiles],
   );
   const referenceClick = useMemo(
     () => onReferenceClick === undefined
@@ -661,9 +678,11 @@ export function Conversation({
                   usage={usageFor(replacement.runId)}
                   answered={answeredAfter[index]}
                   artifacts={artifactsByRun.get(replacement.runId ?? "")}
+                  files={filesByRun.get(replacement.runId ?? "")}
                   client={client}
                   onDecide={onDecidePermission}
                   onOpenArtifactPanel={onOpenArtifactPanel}
+                  onOpenWorkspaceFile={onOpenWorkspaceFile}
                   onPreviewArtifact={onPreviewArtifact}
                   onPublishArtifact={onPublishArtifact}
                   onOpenSubagent={onOpenSubagent}
@@ -686,10 +705,12 @@ export function Conversation({
                   usage={usageFor(replay.runId)}
                   answered={answeredAfter[index]}
                   artifacts={artifactsByRun.get(replay.runId)}
+                  files={filesByRun.get(replay.runId)}
                   client={client}
                   key={replay.runId}
                   onDecide={onDecidePermission}
                   onOpenArtifactPanel={onOpenArtifactPanel}
+                  onOpenWorkspaceFile={onOpenWorkspaceFile}
                   onPreviewArtifact={onPreviewArtifact}
                   onPublishArtifact={onPublishArtifact}
                   onOpenSubagent={onOpenSubagent}
@@ -707,10 +728,12 @@ export function Conversation({
             usage={usageFor(replay.runId)}
             answered={pending !== undefined}
             artifacts={artifactsByRun.get(replay.runId)}
+            files={filesByRun.get(replay.runId)}
             client={client}
             key={replay.runId}
             onDecide={onDecidePermission}
             onOpenArtifactPanel={onOpenArtifactPanel}
+            onOpenWorkspaceFile={onOpenWorkspaceFile}
             onPreviewArtifact={onPreviewArtifact}
             onPublishArtifact={onPublishArtifact}
             onOpenSubagent={onOpenSubagent}
@@ -738,9 +761,11 @@ export function Conversation({
           <AssistantTurns
             usage={usageFor(visibleRun.runId)}
             artifacts={artifactsByRun.get(visibleRun.runId ?? "")}
+            files={filesByRun.get(visibleRun.runId ?? "")}
             client={client}
             onDecide={onDecidePermission}
             onOpenArtifactPanel={onOpenArtifactPanel}
+            onOpenWorkspaceFile={onOpenWorkspaceFile}
             onPreviewArtifact={onPreviewArtifact}
             onPublishArtifact={onPublishArtifact}
             onOpenSubagent={onOpenSubagent}

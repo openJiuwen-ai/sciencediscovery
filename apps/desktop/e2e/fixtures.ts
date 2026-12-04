@@ -123,6 +123,10 @@ export interface MockOptions {
   /** One Session's outputs, for the cases where the panel has to draw more
    *  than one group. Takes precedence over `artifacts` for that Session. */
   artifactsBySession?: Record<string, unknown[]>;
+  /** The recorded executions behind `GET .../execution-runs`, keyed by Session
+   *  id. They say which files each execution wrote, which is what a turn's file
+   *  list is read from; a Session with no entry ran nothing. */
+  executionRunsBySession?: Record<string, unknown[]>;
   /** The bytes behind `GET .../artifact-versions/:id/content`, keyed by version
    *  id. A version with no entry reads as empty. */
   artifactContents?: Record<string, string>;
@@ -1126,6 +1130,11 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
         // Sessions' groups has to say which output belongs to which.
         const perSession = options.artifactsBySession?.[outputs[1]!];
         return json(route, 200, perSession ?? state.artifacts);
+      }
+
+      const executions = /^\/api\/sessions\/([^/]+)\/execution-runs$/.exec(path);
+      if (executions && method === "GET") {
+        return json(route, 200, options.executionRunsBySession?.[executions[1]!] ?? []);
       }
 
       if (path === "/api/memory/settings" && method === "GET") {

@@ -39,7 +39,9 @@ import { collapseHint } from "./collapse-hint.js";
 import { PermissionCard } from "./PermissionCard.js";
 import { ThinkingBlock } from "./ThinkingBlock.js";
 import { TurnArtifactStrip } from "./TurnArtifactStrip.js";
+import { TurnFilesCard } from "./TurnFilesCard.js";
 import type { TurnArtifact, TurnArtifacts } from "../app/turn-artifacts.js";
+import type { TurnFile } from "../app/turn-files.js";
 import { ToolCard } from "./ToolCard.js";
 import { RowMenu, type MenuState } from "./RowMenu.js";
 
@@ -455,11 +457,17 @@ function StoppedRunFiles({
  *  Two shapes live here, because two different things are being said: a run
  *  that stopped without failing gets the divider (cancelled, interrupted), and
  *  anything that went wrong or is worth investigating — an error, dropped
- *  events, a stream that ended without saying — keeps the marked notice row. */
+ *  events, a stream that ended without saying — keeps the marked notice row.
+ *
+ *  `aboveFiles` is drawn between that word and the stopped run's workspace
+ *  listing: the files the run wrote are named first, and the whole workspace —
+ *  the fallback for a write no record attributes — follows. */
 function RunStatusLine({
+  aboveFiles,
   onPublishArtifact,
   run,
 }: {
+  aboveFiles?: ReactNode;
   onPublishArtifact?: (path: string, runId: string) => Promise<unknown>;
   run: RunStreamState;
 }) {
@@ -481,6 +489,7 @@ function RunStatusLine({
     <>
       {run.error && run.error.code !== "SESSION_MODEL_UNAVAILABLE" && <RunFailureCard code={run.error.code} message={run.error.message} timeout={run.error.timeout} />}
       {stop === undefined ? null : <StopDivider reason={stop.reason} word={stop.word} />}
+      {aboveFiles}
       <StoppedRunFiles
         failed={run.error !== undefined || run.status === "failed"}
         files={run.terminalFiles ?? []}
@@ -747,12 +756,14 @@ export const AssistantTurns = memo(function AssistantTurns({
   onOpenArtifactPanel,
   onOpenSubagent,
   onOpenTool,
+  onOpenWorkspaceFile,
   onPreviewArtifact,
   onPublishArtifact,
   onReferenceClick,
   references,
   run,
   sessionId,
+  files,
 }: {
   usage?: ReactNode;
   onBranch?: () => void;
@@ -775,6 +786,13 @@ export const AssistantTurns = memo(function AssistantTurns({
   /** The artifacts this turn wrote, already selected per run (#1252). The
    *  strip is only drawn once the run is terminal. */
   artifacts?: TurnArtifacts;
+  /** The files this turn wrote that its artifact cards do not show, already
+   *  selected per run (#1797). Like the strip, only listed once the run is
+   *  terminal. */
+  files?: readonly TurnFile[];
+  /** Open one of those files in the right panel, where the workspace's files
+   *  are read. Absent where the transcript is read-only. */
+  onOpenWorkspaceFile?: (path: string) => void;
   /** Show one artifact in the right panel, at the version its card names. */
   onPreviewArtifact?: (row: TurnArtifact) => void;
   /** Publish one file a stopped run left behind. Absent where the transcript is
@@ -796,6 +814,14 @@ export const AssistantTurns = memo(function AssistantTurns({
   // same answer, and where both survive, the streamed one is the longer.
   const showFinal = finalBody !== undefined && answer === undefined;
   const live = !run.terminal;
+  // The turn's files are listed once it has ended, the same moment as its
+  // artifact cards, and ahead of them: what the turn wrote comes before what it
+  // chose to hand over. It is passed to the status line because a stopped run
+  // names its files between the word that says it stopped and the listing of
+  // the whole workspace.
+  const written = run.terminal
+    ? <TurnFilesCard files={files} onOpenFile={onOpenWorkspaceFile} />
+    : undefined;
   // While the run is going, only the turn being written counts as its answer.
   // The model opens the next turn with its thinking, and the turn before it may
   // still be holding the sentence that introduced a tool call — printing that as
@@ -857,7 +883,7 @@ export const AssistantTurns = memo(function AssistantTurns({
       <>
         {continued}
         {stalled}
-        <RunStatusLine onPublishArtifact={onPublishArtifact} run={run} />
+        <RunStatusLine aboveFiles={written} onPublishArtifact={onPublishArtifact} run={run} />
         <RunDuration run={run} />
         {!live && usage ? <div className="answer-tools">{usage}</div> : null}
         {run.terminal ? (
@@ -947,7 +973,7 @@ export const AssistantTurns = memo(function AssistantTurns({
           ))}
         </div>
       </div>
-      <RunStatusLine onPublishArtifact={onPublishArtifact} run={run} />
+      <RunStatusLine aboveFiles={written} onPublishArtifact={onPublishArtifact} run={run} />
       {fold ? null : <RunDuration run={run} />}
       {!live && shown === undefined && !showFinal && usage ? <div className="answer-tools">{usage}</div> : null}
       {run.terminal ? (

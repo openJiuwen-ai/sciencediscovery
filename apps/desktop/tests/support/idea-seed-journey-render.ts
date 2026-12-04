@@ -112,7 +112,7 @@ globalThis.fetch = async (input, init = {}) => {
   } else if (/^\/api\/sessions\/[^/]+\/idea-tree\/research$/u.test(path)) result = { items: [] };
   else if (/^\/api\/sessions\/[^/]+\/idea-tree\/graph$/u.test(path)) result = { graph: null, hasIdeaTreeRun: false, treeIds: [] };
   else if (/^\/api\/sessions\/[^/]+\/(configuration-requests)$/u.test(path)) result = { items: [] };
-  else if (/^\/api\/sessions\/[^/]+\/(artifact-reviews|reviewer-audit-tasks|files|runs|artifact-outputs)$/u.test(path)) result = [];
+  else if (/^\/api\/sessions\/[^/]+\/(artifact-reviews|reviewer-audit-tasks|execution-runs|files|runs|artifact-outputs)$/u.test(path)) result = [];
   else if (/^\/api\/sessions\/[^/]+\/reviewer-specialist\/settings$/u.test(path)) {
     result = { automaticReviewEnabled: true, level: DEFAULT_REVIEWER_SPECIALIST_LEVEL };
   } else if (path === "/api/reviewer-specialist/settings") result = { enabled: true, feedbackPolicy: "auto" };
