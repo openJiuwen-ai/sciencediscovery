@@ -82,13 +82,21 @@ def _only_ordinary_structure(flags: Any) -> bool:
 
 
 def _relaxed(flags: Any) -> Any:
-    """Clear the ordinary flags so the parse takes its normal success path."""
-    return dataclasses.replace(
-        flags,
-        has_pipeline=False,
-        has_parameter_expansion=False,
-        has_compound_operators=False,
-    )
+    """Clear the ordinary flags so the parse takes its normal success path.
+
+    A shape change (a plain object instead of the engine's dataclass) leaves the
+    verdict alone rather than raising out of the parse.
+    """
+    try:
+        return dataclasses.replace(
+            flags,
+            has_pipeline=False,
+            has_parameter_expansion=False,
+            has_compound_operators=False,
+        )
+    except TypeError:
+        logger.warning("[PermissionEngine] permission.shell_ast.patch_shape_changed")
+        return flags
 
 
 def apply_shell_structure_patch() -> None:
