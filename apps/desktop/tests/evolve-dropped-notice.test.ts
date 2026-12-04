@@ -24,23 +24,28 @@ const t = TEXT.evolve;
 test("a run that lost expansions says how many, and why", () => {
   // #1669: the card used to show only 搜索或评估失败, or nothing at all when the
   // run succeeded on half its budget.
-  const notice = evolveDroppedNotice({ droppedExpansions: 4 });
+  const notice = evolveDroppedNotice({ droppedExpansions: 4, status: "succeeded" });
   assert.equal(notice, t.droppedExpansions(4));
   assert.ok(notice?.includes("4"));
   assert.ok(notice?.includes("422"), "the provider reason is named, not just a count");
 });
 
 test("one lost expansion reads as one, not as a count", () => {
-  assert.equal(evolveDroppedNotice({ droppedExpansions: 1 }), t.droppedExpansions(1));
+  assert.equal(evolveDroppedNotice({ droppedExpansions: 1, status: "succeeded" }), t.droppedExpansions(1));
 });
 
 test("a run that lost nothing gets no notice", () => {
-  assert.equal(evolveDroppedNotice({}), undefined);
-  assert.equal(evolveDroppedNotice({ droppedExpansions: 0 }), undefined);
+  assert.equal(evolveDroppedNotice({ status: "succeeded" }), undefined);
+  assert.equal(evolveDroppedNotice({ droppedExpansions: 0, status: "succeeded" }), undefined);
 });
 
-test("a run where every expansion was lost still gets the notice", () => {
-  // The failure reason and the count are two facts; the card shows both.
-  const notice = evolveDroppedNotice({ droppedExpansions: 8 });
+test("a run where every expansion was lost says why, and claims no score", () => {
+  // The failure reason and the count are two facts; the card shows both. A run
+  // that lost every attempt is `failed`, so the "fewer attempts" sentence,
+  // which promises a score, would name something that does not exist (#1669).
+  const notice = evolveDroppedNotice({ droppedExpansions: 8, status: "failed" });
+  assert.equal(notice, t.droppedExpansionsFailed(8));
   assert.ok(notice?.includes("8"));
+  assert.equal(notice?.includes("score"), false, "a failed run must not promise a score");
+  assert.notEqual(notice, t.droppedExpansions(8));
 });
