@@ -193,7 +193,8 @@ describe("a trajectory is a member of its own", () => {
     const payload = member({ sessionId: "session-1", details: [{ id: "one" }] });
     const raw = Buffer.from(gunzipSync(packageWith([payload])));
     const index = raw.indexOf(Buffer.from(payload));
-    raw[index + payload.length - 3] ^= 0x01;
+    const corruptAt = index + payload.length - 3;
+    raw[corruptAt] = (raw[corruptAt] ?? 0) ^ 0x01;
     const corrupted = await open(gzipSync(raw, { level: 6 }));
     try {
       await assert.rejects(corrupted.run(), /Package checksum mismatch: trajectory\//u);
@@ -207,7 +208,8 @@ describe("a trajectory is a member of its own", () => {
     const raw = Buffer.from(gunzipSync(bytes));
     const index = raw.indexOf(Buffer.from(payload));
     assert.ok(index > 0, "the member payload should be in the archive");
-    raw[index + payload.length - 3] ^= 0x01;
+    const corruptAt = index + payload.length - 3;
+    raw[corruptAt] = (raw[corruptAt] ?? 0) ^ 0x01;
     const corrupted = gzipSync(raw, { level: 6 });
 
     assert.throws(() => importResearchPackage(corrupted), /Package checksum mismatch: trajectory\//u);
