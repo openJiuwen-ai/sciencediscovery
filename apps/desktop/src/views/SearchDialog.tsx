@@ -18,7 +18,7 @@ import type { WorkbenchSearchResponse, WorkbenchSearchResult } from "../api/type
 import { groupsFor, searchDetail, searchSnippet } from "../app/session-search.js";
 import { TEXT } from "../text.js";
 import { SearchHitIcon } from "./search-hit-icons.js";
-import { MODAL_LAYER_SELECTOR } from "./dialog-escape.js";
+import { DIALOG_SURFACE } from "./dialog-escape.js";
 import { useTopmostEscape } from "./use-dialog-escape.js";
 
 /** 全部 groups every hit by kind; a kind shows only that kind. */
@@ -87,7 +87,7 @@ export function SearchDialog({
         // A layer that is itself a dialog is not background: inerting the
         // settings page because a search opened over it would leave the reader
         // with a surface they can see and cannot use.
-        if (sibling.matches(MODAL_LAYER_SELECTOR)) continue;
+        if (sibling.matches(DIALOG_SURFACE)) continue;
         sibling.setAttribute("inert", "");
         inerted.push(sibling);
       }

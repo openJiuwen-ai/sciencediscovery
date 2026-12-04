@@ -77,28 +77,32 @@ export function hasOpenDialog(): boolean {
 }
 
 /**
- * The layers this app draws a dialog on: the shared `.modal-backdrop` and the
- * settings page's `.config-backdrop`. A layer carrying one of them is a dialog,
- * not "the page behind" — it owns the keyboard while it is open.
+ * The layers this app draws a dialog on, as one shared rule.
  *
- * It lives beside the token stack rather than in a view component, so any
- * shortcut can ask whether a dialog is open without importing the dialog it
- * happens to be tested through (#1732 review, F6). The two classes are still a
- * list kept by hand: it is the app's backdrop convention, and a dialog that
- * draws on neither is not modal in the first place.
+ * `use-file-drop.ts` already declares it for "a drop belongs to this dialog":
+ * the shared `.modal-backdrop`, the settings page's `.config-backdrop`, and any
+ * element that declares itself modal (`[aria-modal="true"]` — the evolve
+ * candidate inspector portals one of those, and it carries neither class). A
+ * layer matching it is not "the page behind": it owns the keyboard while open.
+ *
+ * Reading the same rule here is the point — a second, narrower list is how the
+ * guard ended up blind to the inspector (#1732 review, F7).
  */
-export const MODAL_LAYER_SELECTOR = ".modal-backdrop, .config-backdrop";
+import { DIALOG_SURFACE } from "../app/use-file-drop.js";
+
+export { DIALOG_SURFACE };
 
 /**
  * Whether a dialog is open on screen: in the shared stack, or drawn as a layer.
  *
  * The stack only knows the dialogs that register with `useTopmostEscape`; the
  * settings page, the settings drawer, the MCP modal, the research package, the
- * Idea Tree override and the evolve dialogs keep their own escape handling and
- * never register. Asking the document as well covers them, so the shortcut
- * cannot open a search behind a surface the reader is looking at.
+ * Idea Tree override, the evolve dialogs and the candidate inspector keep their
+ * own escape handling and never register. Asking the document as well covers
+ * them, so the shortcut cannot open a search behind a surface the reader is
+ * looking at.
  */
 export function hasOpenSurface(): boolean {
   if (hasOpenDialog()) return true;
-  return typeof document !== "undefined" && document.querySelector(MODAL_LAYER_SELECTOR) !== null;
+  return typeof document !== "undefined" && document.querySelector(DIALOG_SURFACE) !== null;
 }
