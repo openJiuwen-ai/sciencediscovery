@@ -303,5 +303,8 @@ export async function sessionTrajectory(
     for (const entry of [...index.entries, ...untimed]) yield JSON.stringify({ type: "entry", ...await detail(entry.id) }) + "\n";
     yield JSON.stringify({ type: "complete", entries: index.entries.length + untimed.length, capturedAt: index.capturedAt }) + "\n";
   }
-  return { index, detail, exportRecords, eventCounts, archivedRunIds, visitedStreams, inputRows };
+  return {
+    index, detail, exportRecords, eventCounts, archivedRunIds, visitedStreams, inputRows,
+    requests: live.requests, modelInput: live.modelInput,
+  };
 }
