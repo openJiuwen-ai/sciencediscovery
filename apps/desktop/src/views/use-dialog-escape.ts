@@ -12,9 +12,30 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type RefObject } from "react";
 
 import { claimsEscape, enterDialog, isTopDialog, leaveDialog } from "./dialog-escape.js";
+
+/**
+ * Answers Escape while this dialog holds the top token.
+ *
+ * Both hooks below need the same listener; it is kept here so the ranking rule
+ * — the token decides, and the event is only claimed when this dialog is the
+ * one on top — is written once.
+ */
+function useEscapeHandler(token: RefObject<symbol | null>, enabled: boolean, onEscape: () => void): void {
+  useEffect(() => {
+    if (!enabled || typeof document === "undefined") return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      const current = token.current;
+      if (current === null || !isTopDialog(current) || !claimsEscape(event)) return;
+      event.preventDefault();
+      onEscape();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [enabled, onEscape, token]);
+}
 
 /**
  * Escape closes this dialog, if it is the topmost one.
@@ -37,17 +58,7 @@ export function useTopmostEscape(onEscape: () => void, enabled = true): void {
     };
   }, []);
 
-  useEffect(() => {
-    if (!enabled || typeof document === "undefined") return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      const current = token.current;
-      if (current === null || !isTopDialog(current) || !claimsEscape(event)) return;
-      event.preventDefault();
-      onEscape();
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [enabled, onEscape]);
+  useEscapeHandler(token, enabled, onEscape);
 }
 
 /**
@@ -72,15 +83,5 @@ export function useTopmostEscapeWhileOpen(onEscape: () => void, open: boolean): 
     };
   }, [open]);
 
-  useEffect(() => {
-    if (!open || typeof document === "undefined") return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      const current = token.current;
-      if (current === null || !isTopDialog(current) || !claimsEscape(event)) return;
-      event.preventDefault();
-      onEscape();
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [open, onEscape]);
+  useEscapeHandler(token, open, onEscape);
 }
