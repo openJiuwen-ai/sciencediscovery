@@ -275,17 +275,28 @@ describe("the directory's search box", () => {
   // (#1814). The two earlier suites render statically, which never runs an
   // effect, so they never needed it.
   const previousWindow = (globalThis as { window?: unknown }).window;
+  // The dialog binds Escape (and `/`) on `window`; recording the listeners lets
+  // a case model what the browser does with a key instead of only asserting
+  // that a handler asked for it (#1814 review F5).
+  const windowListeners = new Map<string, Set<(event: never) => void>>();
   before(() => {
     (globalThis as { window?: unknown }).window = {
-      addEventListener() {},
-      removeEventListener() {},
+      addEventListener(type: string, fn: (event: never) => void) {
+        const set = windowListeners.get(type) ?? new Set();
+        set.add(fn);
+        windowListeners.set(type, set);
+      },
+      removeEventListener(type: string, fn: (event: never) => void) {
+        windowListeners.get(type)?.delete(fn);
+      },
     };
   });
   after(() => {
+    windowListeners.clear();
     (globalThis as { window?: unknown }).window = previousWindow;
   });
 
-  const mountDialog = async (onGroupChange: (group: string) => void = noop) => {
+  const mountDialog = async (onGroupChange: (group: string) => void = noop, onClose: () => void = noop) => {
     let view!: ReactTestRenderer;
     await act(async () => {
       view = create(
@@ -293,7 +304,7 @@ describe("the directory's search box", () => {
           actions={actions}
           client={client}
           group="models"
-          onClose={noop}
+          onClose={onClose}
           onGroupChange={onGroupChange as never}
           onShowGuide={noop}
           signedIn
@@ -361,6 +372,79 @@ describe("the directory's search box", () => {
       await act(async () => box(view).props.onKeyDown({ key: "Enter", preventDefault() {} }));
       assert.equal(opened.length, 2);
       assert.notEqual(opened[0], opened[1], "the second press opens the next page");
+    } finally {
+      await act(async () => view.unmount());
+    }
+  });
+  it("starts the reverse walk at the last match, and announces the selection", async () => {
+    const view = await mountDialog();
+    try {
+      await type(view, "网络");
+      const optionIds = pageButtons(view).map((node) => String(node.props["id"]));
+      assert.ok(optionIds.length >= 2, "网络 matches more than one page");
+      const active = () => box(view).props["aria-activedescendant"];
+
+      assert.equal(box(view).props["role"], "combobox", "the box is announced as a combobox");
+      assert.equal(box(view).props["aria-controls"], "settings-nav-results");
+      assert.equal(box(view).props["aria-expanded"], true, "and says its list is open");
+      assert.equal(active(), undefined, "nothing is selected before the first key");
+
+      await act(async () => box(view).props.onKeyDown({ key: "ArrowUp", preventDefault() {} }));
+      assert.equal(active(), optionIds[optionIds.length - 1], "the first ArrowUp selects the last match");
+
+      await type(view, "");
+      await type(view, "网络");
+      assert.equal(active(), undefined, "clearing the box drops the selection");
+      await act(async () => box(view).props.onKeyDown({ key: "ArrowDown", preventDefault() {} }));
+      assert.equal(active(), optionIds[0], "the first ArrowDown selects the first match");
+
+      const announced = JSON.stringify(view.toJSON());
+      assert.ok(announced.includes(TEXT.settings.system.navSearchCount(optionIds.length)), "the match count is announced");
+    } finally {
+      await act(async () => view.unmount());
+    }
+  });
+
+  it("does not fold a category whose heading is clicked while a query is active", async () => {
+    const view = await mountDialog();
+    try {
+      await type(view, "网络");
+      const heading = view.root
+        .findAll((node) => node.type === "button" && String(node.props["aria-controls"] ?? "").startsWith("settings-category-"))[0]!;
+      const categoryId = String(heading.props["aria-controls"]).replace("settings-category-", "");
+      await act(async () => heading.props.onClick());
+      await type(view, "");
+      const list = view.root.findAll((node) => node.type === "ul" && node.props["id"] === `settings-category-${categoryId}`)[0]!;
+      assert.equal(list.props["hidden"], false, "the category is still expanded once the query is gone");
+    } finally {
+      await act(async () => view.unmount());
+    }
+  });
+
+  it("keeps Escape from the surface while there is a query, and lets it through when the box is empty", async () => {
+    let closes = 0;
+    const view = await mountDialog(noop, () => { closes += 1; });
+    try {
+      const listeners = [...(windowListeners.get("keydown") ?? [])];
+      // The surface binds Escape and the `/` shortcut on window; both are
+      // delivered, and only the first one acts on Escape.
+      assert.ok(listeners.length >= 1, "the surface binds its keys on window");
+
+      // The browser never delivers a key whose handler stopped it, so the model
+      // calls the window listeners only when nothing called stopPropagation.
+      const press = async (event: { key: string; defaultPrevented: boolean; stopPropagation: () => void; preventDefault: () => void }) => {
+        await act(async () => {
+          box(view).props.onKeyDown(event);
+          if (!(event as unknown as { stopped?: boolean }).stopped) for (const fn of listeners) fn(event as never);
+        });
+      };
+      await type(view, "网络");
+      await press({ key: "Escape", defaultPrevented: false, stopPropagation() { (this as unknown as { stopped?: boolean }).stopped = true; }, preventDefault() {} });
+      assert.equal(closes, 0, "the surface stays open while the box had something to clear");
+      assert.equal(box(view).props.value, "", "and the box is empty now");
+
+      await press({ key: "Escape", defaultPrevented: false, stopPropagation() {}, preventDefault() {} });
+      assert.equal(closes, 1, "with nothing to clear the surface closes");
     } finally {
       await act(async () => view.unmount());
     }
