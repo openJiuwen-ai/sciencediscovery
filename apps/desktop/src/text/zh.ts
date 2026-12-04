@@ -1874,6 +1874,10 @@ export const ZH = {
       title: "设置",
       eyebrow: "设置",
       navLabel: "设置目录",
+      navSearch: "搜索设置",
+      navSearchPlaceholder: "搜索设置页（按 / 聚焦）",
+      navSearchClear: "清空搜索",
+      navSearchEmpty: (query: string) => `没有匹配「${query}」的设置页`,
       save: "保存",
       saving: "保存中…",
       categories: {
