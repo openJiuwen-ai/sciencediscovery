@@ -36,6 +36,7 @@ import secrets
 import sys
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -415,6 +416,13 @@ async def _rewrite_stream(upstream: httpx.Response, route: LlmRoute) -> AsyncIte
 DEFAULT_ALIAS = "sciencediscovery-default"
 
 
+def _stored_api_token(data_dir: str) -> str:
+    try:
+        return (Path(data_dir) / "secrets" / "auth-token").read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
 def llm_router(routes: LlmRoutes, client_getter) -> APIRouter:
     router = APIRouter()
 
@@ -470,6 +478,9 @@ def llm_router(routes: LlmRoutes, client_getter) -> APIRouter:
         route = routes.default_route()
         if route is None:
             return JSONResponse({"error": {"message": "no run in progress: no model to use"}}, status_code=503)
+        api_key = route.api_key or _stored_api_token(os.environ.get("SCIENCE_AGENT_DATA_DIR", "").strip())
+        if api_key and api_key != route.api_key:
+            route = LlmRoute(**{**route.__dict__, "api_key": api_key})
         return await forward(route, {**await request.json(), "model": route.model}, restore_names=False)
 
     @router.post("/llm/{token}/v1/chat/completions")
