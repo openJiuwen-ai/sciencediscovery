@@ -530,6 +530,27 @@ test("a report's artifact chip opens the artifact itself, in a dialog over the r
   await expect(panel.locator(".doc-tab.is-active .doc-tab-name")).toHaveText("report.md");
   expect(mock.calls.filter((call) => call.path.startsWith("/api/memory/"))).toHaveLength(0);
 
+  // The dialog's preview has the reading mode too, and it is the same body:
+  // the element that holds the table takes the window, and one Escape gives
+  // the window back to the dialog instead of closing both.
+  const reading = dialog.locator(".doc-body");
+  await reading.evaluate((element) => {
+    element.dataset.readerProbe = "same-node";
+  });
+  const reader = dialog.getByRole("button", { name: "全屏阅读" });
+  await expect(reader).toBeEnabled();
+  await reader.click();
+  await expect(reading).toHaveClass(/is-reader/u);
+  await expect(reading).toHaveAttribute("data-reader-probe", "same-node");
+  await expect(dialog.getByRole("button", { name: "退出全屏" })).toBeFocused();
+  // This version is a table: its type is the table's own, so the reading bar
+  // does not offer a size it cannot apply.
+  await expect(dialog.getByRole("group", { name: "字号" })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(reading).not.toHaveClass(/is-reader/u);
+  await expect(dialog).toBeVisible();
+  await expect(reader).toBeFocused();
+
   // 溯源 is the version's own record, as the old UI showed it: the file it was
   // derived from, the code that wrote it, the execution log and its
   // environment. Nothing here is a graph read.
@@ -596,6 +617,251 @@ test("Escape closes the card opened over a report's dialog, not the dialog under
   await page.keyboard.press("Escape");
   await expect(page.locator(".artifact-dialog")).toHaveCount(0);
   await expect(panel.locator(".doc-tab.is-active .doc-tab-name")).toHaveText("summary.md");
+});
+
+/**
+ * E2E-META
+ * Purpose: Prove the reading shortcut does not fill the window under a card that is already open.
+ * Steps:
+ *   1. Open the panel report and press its evidence chip so a card sits over the document.
+ *   2. Press Ctrl+Shift+F and assert the document did not become a full-screen layer.
+ *   3. Press Escape once and assert it left the card, then press the shortcut again and assert it enters.
+ * Environment: Isolated Desktop Vite app with deterministic local API mocks.
+ * Type: mocked
+ * LLM: none; model behavior is deterministic fixture data.
+ * WebSearch: none
+ * PaperSources: none
+ * MCP: deterministic fixture responses only where the journey requires them.
+ * OtherExternal: none
+ * Credentials: none
+ * CostSideEffects: none
+ */
+test("the reading shortcut does not fill the window under an open card", async ({ page }) => {
+  await installMockApi(page, {
+    artifactContents: {
+      "input-version-1": "样品,强度\nA,12.5\n",
+      "version-1": REPORT_BODY,
+    },
+    artifactsBySession: { [SESSION]: [REPORT_OUTPUT, INPUT_OUTPUT] },
+    memory: MEMORY,
+    sessions: [makeSession()],
+  });
+  await page.goto("/");
+  const panel = await openReport(page);
+  await panel.locator(".graph-chip").filter({ hasText: "evidence1" }).click();
+  const card = page.locator(".memory-dialog");
+  await expect(card).toBeVisible();
+
+  // The card paints at 1300 over the reading layer's 380, so an overlay opened
+  // from here would be invisible while its Escape token sat on top of the
+  // card's — the next Escape would close a layer nobody saw.
+  await page.keyboard.press("Control+Shift+F");
+  await expect(panel.locator(".doc-body.is-reader")).toHaveCount(0);
+
+  // One Escape still undoes the press that opened the card.
+  await page.keyboard.press("Escape");
+  await expect(card).toHaveCount(0);
+  await expect(panel.locator(".doc-body.is-reader")).toHaveCount(0);
+
+  // With nothing above the document the key works: the gate refuses only a
+  // key pressed under a modal, not the keyboard path.
+  await page.keyboard.press("Control+Shift+F");
+  await expect(panel.locator(".doc-body")).toHaveClass(/is-reader/u);
+});
+
+/**
+ * E2E-META
+ * Purpose: Prove the reading size is one preference shared by the panel and the dialog.
+ * Steps:
+ *   1. Open summary.md in the panel, then open its citation so report.md is read in the artifact dialog.
+ *   2. Enter the dialog's reading mode, pick 20px, and leave both layers.
+ *   3. Assert the panel, already mounted before the choice, reads at 20px and marks 20px as its size.
+ * Environment: Isolated Desktop Vite app with deterministic local API mocks.
+ * Type: mocked
+ * LLM: none; model behavior is deterministic fixture data.
+ * WebSearch: none
+ * PaperSources: none
+ * MCP: deterministic fixture responses only where the journey requires them.
+ * OtherExternal: none
+ * Credentials: none
+ * CostSideEffects: none
+ */
+test("a size picked in the dialog's reader is the panel's size too", async ({ page }) => {
+  await installMockApi(page, {
+    artifactContents: {
+      "summary-version-1": "本轮结论汇总见 [artifact1]。\n",
+      "version-1": REPORT_BODY,
+    },
+    artifactVersions: { [`${SESSION}|artifact-report`]: [REPORT_OUTPUT.version] },
+    artifactsBySession: { [SESSION]: [SUMMARY_OUTPUT, REPORT_OUTPUT] },
+    memory: MEMORY,
+    sessions: [makeSession()],
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "工作区面板" }).click();
+  const panel = page.locator(".workspace-panel");
+  await panel.getByRole("tab", { name: "产物" }).click();
+  await panel.getByRole("button", { name: "summary.md" }).click();
+  const summary = panel.locator(".doc-body .text p").first();
+  await expect(summary).toHaveCSS("font-size", "15px");
+
+  // The choice is made in the dialog's reader ...
+  await panel.locator(".graph-chip").click();
+  const dialog = page.locator(".artifact-dialog");
+  await expect(dialog.locator("h2")).toHaveText("report.md");
+  await dialog.getByRole("button", { name: "全屏阅读" }).click();
+  await expect(dialog.locator(".doc-body")).toHaveClass(/is-reader/u);
+  await dialog.getByRole("button", { name: "字号 20 像素" }).click();
+  await expect(dialog.locator(".doc-body .text p").first()).toHaveCSS("font-size", "20px");
+  expect(await page.evaluate(() => localStorage.getItem("sciencediscovery-desktop:reader-font"))).toBe("20");
+
+  await page.keyboard.press("Escape");
+  await expect(dialog.locator(".doc-body")).not.toHaveClass(/is-reader/u);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+
+  // ... and the panel's reader, mounted for the whole session, shows it: one
+  // stored preference, not one per surface (review round 4).
+  await expect(summary).toHaveCSS("font-size", "20px");
+  await panel.getByRole("button", { name: "全屏阅读" }).click();
+  await expect(panel.getByRole("button", { name: "字号 20 像素" })).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("Escape");
+  await expect(summary).toHaveCSS("font-size", "20px");
+});
+
+/**
+ * E2E-META
+ * Purpose: Prove a card opened from the reading mode owns the keyboard until it closes.
+ * Steps:
+ *   1. Open the panel report in the reading mode and press a citation chip inside the document.
+ *   2. Focus the card's close control, press Tab repeatedly, and assert every stop is inside the card.
+ *   3. Press Escape and assert the card goes while the reading layer stays, then Escape again to leave it.
+ * Environment: Isolated Desktop Vite app with deterministic local API mocks.
+ * Type: mocked
+ * LLM: none; model behavior is deterministic fixture data.
+ * WebSearch: none
+ * PaperSources: none
+ * MCP: deterministic fixture responses only where the journey requires them.
+ * OtherExternal: none
+ * Credentials: none
+ * CostSideEffects: none
+ */
+test("a citation card opened from the reading mode keeps the keyboard until it closes", async ({ page }) => {
+  await installMockApi(page, {
+    artifactContents: {
+      "input-version-1": "样品,强度\nA,12.5\n",
+      "version-1": REPORT_BODY,
+    },
+    artifactsBySession: { [SESSION]: [REPORT_OUTPUT, INPUT_OUTPUT] },
+    memory: MEMORY,
+    sessions: [makeSession()],
+  });
+  await page.goto("/");
+  const panel = await openReport(page);
+  const body = panel.locator(".doc-body");
+  await panel.getByRole("button", { name: "全屏阅读" }).click();
+  await expect(body).toHaveClass(/is-reader/u);
+
+  // A citation inside the document opens its card over the 380 layer.
+  await body.locator(".graph-chip").filter({ hasText: "evidence1" }).click();
+  const card = page.locator(".memory-dialog");
+  await expect(card).toBeVisible();
+  const close = card.getByRole("button", { name: "关闭" });
+  await close.focus();
+  await expect(close).toBeFocused();
+
+  // The card is in front, so it owns Tab: the covered reading bar (字号 15/17/20,
+  // 退出全屏) must not take a stop, and the card's own controls come next.
+  const stops: string[] = [];
+  for (let press = 0; press < 4; press += 1) {
+    await page.keyboard.press("Tab");
+    stops.push(await page.evaluate(() => {
+      const active = document.activeElement as HTMLElement | null;
+      const inCard = active !== null && document.querySelector(".memory-dialog")?.contains(active) === true;
+      return `${inCard ? "card" : "outside"}:${active?.getAttribute("aria-label") ?? active?.textContent?.trim().slice(0, 24) ?? ""}`;
+    }));
+  }
+  expect(stops.every((stop) => stop.startsWith("card:"))).toBe(true);
+
+  // One Escape undoes the press that opened the card, the next leaves the
+  // document — the reading layer was under the card, not above it.
+  await page.keyboard.press("Escape");
+  await expect(card).toHaveCount(0);
+  await expect(body).toHaveClass(/is-reader/u);
+  await page.keyboard.press("Escape");
+  await expect(body).not.toHaveClass(/is-reader/u);
+});
+
+/**
+ * E2E-META
+ * Purpose: Prove the reading entry control is not offered while a card stands over the document.
+ * Steps:
+ *   1. Open the panel report and a citation card over it; assert the entry control is gone and no layer opened.
+ *   2. Close the card and assert the control is back and enters the mode.
+ *   3. Repeat in the artifact dialog: a card over the dialog hides the dialog's own entry control until it closes.
+ * Environment: Isolated Desktop Vite app with deterministic local API mocks.
+ * Type: mocked
+ * LLM: none; model behavior is deterministic fixture data.
+ * WebSearch: none
+ * PaperSources: none
+ * MCP: deterministic fixture responses only where the journey requires them.
+ * OtherExternal: none
+ * Credentials: none
+ * CostSideEffects: none
+ */
+test("the entry control stands back while a card is above the document", async ({ page }) => {
+  await installMockApi(page, {
+    artifactContents: {
+      "input-version-1": "样品,强度\nA,12.5\n",
+      "summary-version-1": "本轮结论汇总见 [artifact1]。\n",
+      "version-1": REPORT_BODY,
+    },
+    artifactVersions: { [`${SESSION}|artifact-report`]: [REPORT_OUTPUT.version] },
+    artifactsBySession: { [SESSION]: [SUMMARY_OUTPUT, REPORT_OUTPUT, INPUT_OUTPUT] },
+    memory: MEMORY,
+    sessions: [makeSession()],
+  });
+  await page.goto("/");
+  const panel = await openReport(page);
+  const body = panel.locator(".doc-body");
+  const entry = panel.getByRole("button", { name: "全屏阅读" });
+  await expect(entry).toBeVisible();
+
+  // The card paints at 1300, so a layer opened from here would be invisible
+  // while its Escape token sat above the card's.
+  await panel.locator(".graph-chip").filter({ hasText: "evidence1" }).click();
+  const card = page.locator(".memory-dialog");
+  await expect(card).toBeVisible();
+  await expect(entry).toHaveCount(0);
+  await expect(panel.locator(".doc-body.is-reader")).toHaveCount(0);
+
+  // With the card gone the control is offered again and works.
+  await page.keyboard.press("Escape");
+  await expect(card).toHaveCount(0);
+  await expect(entry).toBeVisible();
+  await entry.click();
+  await expect(body).toHaveClass(/is-reader/u);
+  await page.keyboard.press("Escape");
+  await expect(body).not.toHaveClass(/is-reader/u);
+
+  // The same rule inside the artifact dialog, whose own document can open a
+  // card over itself.
+  await panel.getByRole("button", { name: "summary.md" }).click();
+  await panel.locator(".graph-chip").click();
+  const dialog = page.locator(".artifact-dialog");
+  await expect(dialog.locator("h2")).toHaveText("report.md");
+  const dialogEntry = dialog.getByRole("button", { name: "全屏阅读" });
+  await expect(dialogEntry).toBeVisible();
+  await dialog.locator(".graph-chip").filter({ hasText: "evidence1" }).click();
+  await expect(card).toBeVisible();
+  await expect(dialogEntry).toHaveCount(0);
+  await expect(dialog.locator(".doc-body.is-reader")).toHaveCount(0);
+
+  await page.keyboard.press("Escape");
+  await expect(card).toHaveCount(0);
+  await expect(dialogEntry).toBeVisible();
+  await dialogEntry.click();
+  await expect(dialog.locator(".doc-body")).toHaveClass(/is-reader/u);
 });
 
 test("a chip press draws the dialog's frame before the version's bytes land", async ({ page }) => {
@@ -710,6 +976,25 @@ test("a 上游文件 link opens the dependency beside the dialog, not in place o
   const panelBox = (await panel.boundingBox())!;
   const dialogBox = (await dialog.boundingBox())!;
   expect(dialogBox.x + dialogBox.width).toBeLessThanOrEqual(panelBox.x + 1);
+
+  // Reading full screen is the whole window, not the dialog's share of it:
+  // the split scrim is the overlay's containing block, so the reading surface
+  // has to take the panel's edge back while it is open.
+  const viewport = page.viewportSize()!;
+  await dialog.getByRole("button", { name: "全屏阅读" }).click();
+  const reading = dialog.locator(".doc-body");
+  await expect(reading).toHaveClass(/is-reader/u);
+  const readingBox = (await reading.boundingBox())!;
+  expect(Math.round(readingBox.x)).toBe(0);
+  expect(Math.round(readingBox.width)).toBe(viewport.width);
+  const barBox = (await dialog.locator(".reader-toolbar").boundingBox())!;
+  expect(Math.round(barBox.x)).toBe(0);
+  expect(Math.round(barBox.width)).toBe(viewport.width);
+  // Leaving gives the split back, so the dialog stops at the panel again.
+  await page.keyboard.press("Escape");
+  await expect(reading).not.toHaveClass(/is-reader/u);
+  const restored = (await dialog.boundingBox())!;
+  expect(restored.x + restored.width).toBeLessThanOrEqual(panelBox.x + 1);
 
   // The version the link named is the one that was read, not the newest.
   expect(lastCall(mock, `/api/sessions/${SESSION}/artifact-versions/trend-version-1/content`)).toBeDefined();

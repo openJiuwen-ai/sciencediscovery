@@ -2378,6 +2378,10 @@ export const EN: Text = {
     tooLarge: "This file is too large to preview here. Download it to open it.",
     unrenderable: "This build has no preview for this file's format. Download it to open it.",
     sourceTruncated: "This file is long; only the beginning is shown.",
+    readerEnter: "Read full screen",
+    readerToolbar: "Reading toolbar",
+    readerFont: "Text size",
+    readerFontSize: (size: number) => `Text size ${size} pixels`,
   },
 
   molstar: {

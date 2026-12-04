@@ -69,6 +69,11 @@ export const APPROVAL_MODE_STORAGE_KEY = `${CURRENT_PREFIX}-desktop:approval-mod
  *  from it (#1205). Only an explicit pick writes it. */
 export const REMEMBERED_MODEL_STORAGE_KEY = `${CURRENT_PREFIX}-desktop:last-model`;
 
+/** How large the reader sets a document's body text, in CSS pixels. It applies
+ *  to the preview in its column as well as to the full-screen view: one
+ *  preference, and the same report is read in both places. */
+export const READER_FONT_STORAGE_KEY = `${CURRENT_PREFIX}-desktop:reader-font`;
+
 function safeRead(storage: ReadableStorage, key: string): string | null {
   try {
     return storage.getItem(key);

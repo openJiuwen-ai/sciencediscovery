@@ -625,6 +625,13 @@ button.memory-dependency:hover {
   width: min(960px, calc(100vw - var(--artifact-panel-offset, 0px) - 72px));
 }
 
+/* The reading mode is the window, not the dialog's share of it. A split
+   backdrop stops at the panel, and its `backdrop-filter` makes it the
+   containing block of the fixed reading surface, so the overlay and its bar
+   would stop at the panel edge. Give the whole window back while the overlay
+   is open (review 6164255610). */
+.artifact-backdrop:has(.doc-body.is-reader) { right: 0; }
+
 /* The two surfaces keep their own chrome: the split geometry is the only
    thing the link changes, so neither the dialog nor the panel draws a ring
    around itself when a dependency opens beside it. */
@@ -711,6 +718,10 @@ button.memory-dependency:hover {
 }
 .artifact-dialog-download:hover:not(:disabled) { background: var(--surface-soft); }
 .artifact-dialog-download:disabled { color: var(--muted-light); cursor: not-allowed; }
+/* The full-screen control is the download button's shape with an icon in it: a
+   square, so the two read as one row of controls. */
+.artifact-dialog-reader { min-width: 34px; padding: 0 8px; }
+.artifact-dialog-reader[aria-pressed="true"] { background: var(--primary-soft); color: var(--primary); }
 .artifact-dialog-tabs {
   flex: 0 0 auto;
   padding: 0 28px;

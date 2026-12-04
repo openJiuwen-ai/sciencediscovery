@@ -18,6 +18,7 @@ import type { PanelResize } from "../app/use-panel-width.js";
 import type { PreviewSlot, TabState, WorkspaceActions } from "../app/use-workspace.js";
 import { artifactGroups, type ArtifactGroup } from "../app/artifact-groups.js";
 import { artifactHints, artifactName, artifactPath, versionsOf } from "../app/artifact-labels.js";
+import { readerScalesText } from "../app/document-reader.js";
 import { buildFileTree, filterFileTree, type FileTreeNode } from "../app/file-tree.js";
 import { DOC_MIN_WIDTH, LIST_MIN_WIDTH, LIST_NUDGE_STEP, isListClosed, listWidth } from "../app/panel-split.js";
 import { usePanelSplit } from "../app/use-panel-split.js";
@@ -36,6 +37,7 @@ import type {
 import { subagentTask } from "../run-stream/subagent.js";
 import { TEXT } from "../text.js";
 import { DocumentPreview } from "./DocumentPreview.js";
+import { ReaderEnterIcon, ReaderToolbar, useDocumentReader } from "./DocumentReader.js";
 import { SubagentDetail } from "./SubagentDetail.js";
 import { ToolDetail } from "./ToolDetail.js";
 
@@ -551,6 +553,18 @@ export function WorkspacePanel({
 
   const docs = tabs.tabs.filter((slot) => !slot.home && slot.source === (activeGroup === "files" ? "file" : "artifact"));
   const active = tabs.tabs.find((slot) => slot.id === tabs.activeTabId && docs.includes(slot));
+  // The document's full-screen reading mode. It is not the structure's
+  // `expanded`: that one is a 3D canvas taking the window, this one is the
+  // document's own scroll container doing it (see `DocumentReader`). The
+  // structure's own full screen is above everything in this column, so the
+  // reader stands back while it is open — no bar over its header, and no new
+  // layer from the shortcut — and comes back when the structure closes.
+  const readerReturn = useRef<HTMLButtonElement>(null);
+  const reader = useDocumentReader({
+    enabled: active !== undefined && !expanded,
+    returnFocus: readerReturn,
+    surface: body,
+  });
   // The list shows every Session's artifacts, grouped by the Session that made
   // them, with the open Session's group first. The versions of the artifact on
   // screen are the picker's business, and it is the newest version that has a
@@ -602,6 +616,7 @@ export function WorkspacePanel({
       aria-valuemin={0}
       aria-valuenow={listClosed ? 0 : Math.min(listPx, listMax)}
       className="panel-splitter"
+      inert={reader.open}
       onKeyDown={(event) => {
         if (closed && (event.key === "Enter" || event.key === " ")) {
           event.preventDefault();
@@ -683,8 +698,11 @@ export function WorkspacePanel({
         <>
           {/* The strip and its actions share a row; the strips must not be the
               same element, or the tablist inherits the 46px height rule as a
-              width and clips every tab but the first. */}
-          <div className="doc-tabbar">
+              width and clips every tab but the first. Both are inert while the
+              reading overlay is open: the overlay paints over them, so a
+              control that kept the keyboard could download the file or switch
+              the tab under the document (review round 4). */}
+          <div className="doc-tabbar" inert={reader.open}>
             <div className="doc-tabs" role="tablist">
               {docs.map((slot) => {
                 const isActive = slot.id === tabs.activeTabId;
@@ -700,6 +718,7 @@ export function WorkspacePanel({
                       aria-selected={isActive}
                       className="doc-tab-label"
                       onClick={() => actions.selectPanelTab(slot.id)}
+                      ref={isActive ? readerReturn : undefined}
                       role="tab"
                       title={tabTitle(slot)}
                       type="button"
@@ -742,6 +761,22 @@ export function WorkspacePanel({
                   versions={activeVersions}
                 />
               ) : null}
+              {/* Not rendered while the structure view owns the window, or
+                  while a dialog stands over the column: a control behind a full
+                  screen is still in the tab order, and activating it would open
+                  a layer nobody can see (review 6164699354, round 5). */}
+              {active !== undefined && !expanded && !reader.blocked ? (
+                <button
+                  aria-label={TEXT.workspace.readerEnter}
+                  aria-pressed={reader.open}
+                  className="panel-icon-button"
+                  onClick={(event) => reader.enter(event.currentTarget)}
+                  title={TEXT.workspace.readerEnter}
+                  type="button"
+                >
+                  <ReaderEnterIcon />
+                </button>
+              ) : null}
               {active !== undefined ? (
                 <button
                   aria-label={TEXT.workspace.download}
@@ -757,7 +792,22 @@ export function WorkspacePanel({
               ) : null}
             </div>
           </div>
-          <div className="doc-body" ref={body}>
+          {reader.open && !expanded ? (
+            <ReaderToolbar
+              exitButtonRef={reader.exitButtonRef}
+              font={reader.font}
+              name={activeName}
+              onExit={reader.exit}
+              onFont={reader.setFont}
+              scales={active !== undefined && readerScalesText(active)}
+              toolbarRef={reader.toolbarRef}
+            />
+          ) : null}
+          <div
+            className={`doc-body${reader.open ? " is-reader" : ""}`}
+            ref={body}
+            style={reader.fontStyle}
+          >
             {active === undefined ? (
               <div className="doc-placeholder">{TEXT.workspace.open}</div>
             ) : structure ? (
@@ -792,6 +842,7 @@ export function WorkspacePanel({
         aria-valuemin={PANEL_MIN_WIDTH}
         aria-valuenow={resize.width}
         className="workspace-splitter"
+        inert={reader.open}
         onKeyDown={(event) => {
           const grow = event.key === "ArrowLeft";
           if (!grow && event.key !== "ArrowRight") return;
@@ -803,7 +854,7 @@ export function WorkspacePanel({
         role="separator"
         tabIndex={0}
       />
-      <header className={`panel-head${subagent === undefined && tool === undefined ? "" : " is-subagent"}`}>
+      <header className={`panel-head${subagent === undefined && tool === undefined ? "" : " is-subagent"}`} inert={reader.open}>
         {/* A child's record and a tool's text are modes of the panel, not tabs
             beside 产物 and 工作区, so the way back has to be drawn here. The
             line that opened it is in the transcript, which the reader is no
@@ -878,7 +929,7 @@ export function WorkspacePanel({
         >
           {activeGroup === "artifacts" ? (
             <>
-              <div className="panel-list">
+              <div className="panel-list" inert={reader.open}>
                 <div className="panel-list-title">{TEXT.workspace.allArtifacts}</div>
                 <PanelSearch
                   label={TEXT.workspace.searchArtifacts}
@@ -899,7 +950,7 @@ export function WorkspacePanel({
             </>
           ) : (
             <>
-              <div className="panel-list">
+              <div className="panel-list" inert={reader.open}>
                 <div className="panel-list-title">{TEXT.workspace.collapsible}</div>
                 <PanelSearch
                   label={TEXT.workspace.searchFiles}

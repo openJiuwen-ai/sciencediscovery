@@ -12,9 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useSyncExternalStore, type RefObject } from "react";
 
-import { claimsEscape, enterDialog, isTopDialog, leaveDialog } from "./dialog-escape.js";
+import {
+  claimsEscape,
+  enterDialog,
+  isTopDialog,
+  leaveDialog,
+  subscribeDialogs,
+  topDialog,
+} from "./dialog-escape.js";
 
 /**
  * Escape closes this dialog, if it is the topmost one.
@@ -24,12 +31,24 @@ import { claimsEscape, enterDialog, isTopDialog, leaveDialog } from "./dialog-es
  * one answers: a dialog opened over this one takes the key, and this one stays
  * open. `enabled` is for a dialog standing back on purpose — an artifact whose
  * full-screen viewer is above it leaves the key to the viewer.
+ *
+ * The token is returned so a surface inside the dialog can prove it is the one
+ * in front: the reading mode asks `topDialog` whether anything was opened over
+ * the dialog before it fills the window (review round 4).
+ *
+ * `root` is the box the dialog draws in. A surface whose keyboard scope covers
+ * the window uses it to stand back in favour of this dialog and keep Tab
+ * inside it instead (review round 5).
  */
-export function useTopmostEscape(onEscape: () => void, enabled = true): void {
+export function useTopmostEscape(
+  onEscape: () => void,
+  enabled = true,
+  root?: RefObject<HTMLElement | null>,
+): RefObject<symbol | null> {
   const token = useRef<symbol | null>(null);
 
   useEffect(() => {
-    const entered = enterDialog();
+    const entered = enterDialog(root === undefined ? undefined : () => root.current);
     token.current = entered;
     return () => {
       leaveDialog(entered);
@@ -48,4 +67,18 @@ export function useTopmostEscape(onEscape: () => void, enabled = true): void {
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [enabled, onEscape]);
+
+  return token;
+}
+
+/**
+ * The dialog in front, as a value a render can depend on.
+ *
+ * A surface that has to hide a control while a dialog stands over it cannot
+ * read the stack once at mount: the stack changes while it is open (review
+ * round 5). The snapshot is a token, so it only changes when the front
+ * changes.
+ */
+export function useTopDialogToken(): symbol | null {
+  return useSyncExternalStore(subscribeDialogs, topDialog, topDialog);
 }

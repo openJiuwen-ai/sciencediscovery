@@ -3374,37 +3374,174 @@ body.is-resizing {
   background: #dedede;
 }
 
+/* The body text is set at the reader's own size, and the same size applies to
+   the document in its column: the panel and the dialog draw one report, so a
+   size picked full screen is not a second, different page. 15px is the size
+   this page always used, so the default changes nothing. Headings scale with
+   it rather than being fixed steps that stop making sense at 20px. */
+/* The measure is one column for the whole document, resolved once in the body's
+   own type size. A block that scales its own font — h1 is twice the body —
+   would otherwise resolve 70ch against that larger size and start further
+   left, which is three left edges in one page rather than a reading measure
+   (review 6164376140). Registering the value as a length makes the computed
+   length the one every block inherits; tables and code never read it, so they
+   keep the document's full width. */
+@property --doc-measure {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
+}
+
 .doc-body .text {
-  font-size: 15px;
-  line-height: 26px;
+  --doc-measure: 70ch;
+  font-size: var(--doc-font-size, 15px);
+  line-height: 1.7;
 }
 
 .doc-body .text h1 {
   margin: 18px 0 16px;
-  font-size: 30px;
-  line-height: 40px;
+  font-size: calc(var(--doc-font-size, 15px) * 2);
+  line-height: 1.33;
   letter-spacing: -0.01em;
 }
 
 .doc-body .text h2 {
   margin: 26px 0 10px;
-  font-size: 20px;
-  line-height: 30px;
+  font-size: calc(var(--doc-font-size, 15px) * 4 / 3);
+  line-height: 1.5;
 }
 
 .doc-body .text h3 {
   margin: 20px 0 8px;
-  font-size: 16px;
+  font-size: calc(var(--doc-font-size, 15px) * 16 / 15);
 }
 
 .doc-body .text p,
 .doc-body .text li {
-  font-size: 15px;
-  line-height: 26px;
+  font-size: inherit;
+  line-height: inherit;
 }
 
 .doc-body .text table {
   font-size: 13px;
+}
+
+/* A line of prose is not a table: 70ch is the measure the plain-text page
+   already reads at (`.tab-content-source.is-prose`), and a paragraph set wider
+   than that is read by turning the head. Tables and code keep the document's
+   whole width — their columns and their lines are as wide as they are. */
+.doc-body .text :is(p, li, h1, h2, h3, h4, h5, h6, blockquote, ul, ol) {
+  max-width: var(--doc-measure);
+  margin-right: auto;
+  margin-left: auto;
+}
+
+/* ── full-screen reading ────────────────────────────────────────────────────
+   The document's own scroll container is the overlay. The element the reader
+   is already in takes the window, so nothing is re-mounted and the offset it
+   was read at is the offset it keeps: a wrapper around the content would take
+   it out of flow and let the browser clamp `scrollTop` to 0 (review F4).
+
+   The layering, so a later overlay does not have to guess: the structure
+   viewer's full screen (`.molstar-shell.is-fullscreen`) is a descendant of
+   this 380 layer and paints at 400 **inside it**; the bar below is its
+   sibling at 390 and would therefore cover it, which is why the bar is not
+   rendered while that view is expanded (see `DocumentReader`); the host panel
+   is at 379. Evolve's own full screen uses 390/389. */
+.doc-body.is-reader {
+  position: fixed;
+  inset: 0;
+  z-index: 380;
+  padding: 68px clamp(20px, 4vw, 64px) 64px;
+  background: var(--surface);
+}
+
+/* The panel is hidden below the shell's narrow-window breakpoint, and its host
+   would take the overlay with it. The mode is the sheet, not the column, so
+   lay the host over the window while it is open — including when the window
+   was narrowed after the mode was entered (review F2). */
+.workspace-panel:has(.doc-body.is-reader) {
+  display: flex !important;
+  position: fixed;
+  inset: 0;
+  z-index: 379;
+  flex: none;
+  width: auto;
+  margin: 0;
+}
+
+/* The bar above it, outside the scrolling body so it stays put while the
+   document moves under it. */
+.reader-toolbar {
+  position: fixed;
+  top: 0;
+  right: 0;
+  left: 0;
+  z-index: 390;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 52px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--border-soft);
+  background: var(--surface);
+}
+
+.reader-toolbar-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.reader-fonts {
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-s);
+}
+
+.reader-font {
+  width: 30px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-xs);
+  color: var(--text-secondary);
+  line-height: 1;
+}
+
+.reader-font:hover {
+  background: var(--surface-hover);
+}
+
+.reader-font.is-active {
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.reader-exit {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-s);
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.reader-exit:hover {
+  background: var(--surface-soft);
 }
 
 /* A generated page is sandboxed in a frame, so it scrolls inside the document
@@ -3444,13 +3581,23 @@ body.is-resizing {
   max-width: 70ch;
   max-height: none;
   overflow: visible;
+  /* A measured column is centred, not pinned to the column's left edge. The
+     parent is a flex column (`.artifact-canvas`), so a capped block would
+     otherwise stay at the cross-start with all the slack on the right
+     (review 6164699354). Markdown blocks get the same treatment from their
+     auto margins. */
+  margin-right: auto;
+  margin-left: auto;
   padding: 2px 0;
   border: 0;
   border-radius: 0;
   background: transparent;
   color: #333;
   font-family: var(--font-sans);
-  font-size: 14px;
+  /* Plain text is read in the reading face, so the reader's size applies to
+     it as it does to Markdown; before this it was fixed at 14px and the size
+     group changed nothing (review 6164255610). */
+  font-size: var(--doc-font-size, 15px);
   line-height: 1.9;
 }
 

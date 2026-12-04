@@ -938,11 +938,18 @@ button.tree-filecount:hover { color: var(--primary-strong); }
   tab-size: 4;
   white-space: pre;
 }
-.code-line { display: block; }
+/* The line numbers are a column of their own: one grid row per line, and the
+   gutter is a sticky cell, so a long line scrolls under the numbers instead of
+   taking them away with it. */
+.code-line {
+  display: grid;
+  grid-template-columns: 38px max-content;
+}
 .code-line-number {
-  display: inline-block;
-  width: 38px;
+  position: sticky;
+  left: 0;
   padding-right: 14px;
+  background: var(--surface);
   color: var(--muted-light);
   text-align: right;
   /* The gutter is a guide, not part of the file: copying a selection out of the
@@ -951,6 +958,7 @@ button.tree-filecount:hover { color: var(--primary-strong); }
 }
 .code-line-text { white-space: pre; }
 .code-line:hover { background: var(--surface-subtle); }
+.code-line:hover .code-line-number { background: var(--surface-subtle); }
 
 /* Python's own vocabulary. The colours are the panel's, not a theme's: a
    keyword and a definition have to be told apart at a glance in a 12px file. */
@@ -973,6 +981,13 @@ button.tree-filecount:hover { color: var(--primary-strong); }
   border: 1px solid var(--border-soft);
   border-radius: var(--radius-s);
   background: var(--surface);
+}
+/* Full-screen reading gives a table a bounded height. The header is already
+   sticky (`.data-table thead th`), but sticky is resolved against this box, and
+   without a height it never overflows — the page did, so the header left with
+   the rows (review F6). */
+.doc-body.is-reader .data-scroll {
+  max-height: calc(100vh - 240px);
 }
 .data-table {
   border-collapse: separate;
@@ -1067,6 +1082,12 @@ button.tree-filecount:hover { color: var(--primary-strong); }
   border: 1px solid var(--border-soft);
   border-radius: var(--radius-s);
   background: var(--surface);
+}
+/* In the whole-window mode the page is the window: the frame follows the
+   viewport instead of leaving the column's own chrome-worth of height empty. */
+.doc-body.is-reader .pdf-view iframe {
+  height: calc(100vh - 200px);
+  min-height: 320px;
 }
 
 .molstar-shell {
