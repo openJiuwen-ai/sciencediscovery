@@ -29,6 +29,7 @@ Only the OpenAI chat-completions protocol is handled.
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
@@ -82,6 +83,9 @@ class LlmRoute:
     # claimed by the event that announces that response. The gateway writes the id before the answer can
     # produce anything, so a call that only ends in a tool call is named as well (#1133).
     response_ids: list[str] = field(default_factory=list)
+    # Persistent provider rejections close only this run's native search route.
+    blocked_native_tools: set[str] = field(default_factory=set)
+    native_search_calls: set[str] = field(default_factory=set)
 
     def take_call(self, question: str) -> tuple[str, dict[str, Any]] | None:
         """The oldest call not yet asked about whose tool the question names (longest name first, so that
@@ -151,7 +155,47 @@ _DEBUG_FULL = os.environ.get("SCIENCE_AGENT_ADAPTER_DEBUG") == "2"
 _TRACE_TOOLS = os.environ.get("SCIENCE_AGENT_TRACE_TOOLS") == "1"
 
 
+def _search_result_text(content: Any) -> str:
+    if isinstance(content, list):
+        content = "\n".join(item.get("text", "") for item in content if isinstance(item, dict) and isinstance(item.get("text"), str))
+    if not isinstance(content, str):
+        return ""
+    text = content.strip()
+    # SDK native results can be wrapped in a Python dict representation.
+    # Only bounded literal data is decoded; no result text is executed.
+    if text.startswith("{") and len(text) <= 16_384:
+        for decode in (json.loads, ast.literal_eval):
+            try:
+                value = decode(text)
+                if isinstance(value, dict) and isinstance(value.get("result"), str):
+                    return value["result"].strip()
+            except (SyntaxError, ValueError, RecursionError, MemoryError):
+                pass
+    return text
+
+
+def _blocked_search_results(messages: list[dict[str, Any]], route: LlmRoute) -> set[str]:
+    calls: set[str] = set()
+    failed_ids: set[str] = set()
+    for message in messages:
+        if message.get("role") == "assistant":
+            for call in message.get("tool_calls") or []:
+                if ((call.get("function") or {}).get("name") == "free_search"
+                        and isinstance(call.get("id"), str) and call["id"] in route.native_search_calls):
+                    calls.add(call["id"])
+        call_id = message.get("tool_call_id")
+        if message.get("role") != "tool" or not isinstance(call_id, str) or call_id not in calls:
+            continue
+        text = _search_result_text(message.get("content"))
+        if (text.startswith("[ERROR]") and "all web search engines failed" in text.lower()
+                and re.search(r"bad IP reputation|AuthenticationRequiredError|HTTP 401\b", text, re.I)):
+            route.blocked_native_tools.add("free_search")
+            failed_ids.add(call_id)
+    return failed_ids
+
+
 def rewrite_request(body: dict[str, Any], route: LlmRoute) -> dict[str, Any]:
+    failed_searches = _blocked_search_results(body.get("messages") or [], route)
     out = dict(body)
     out["model"] = route.model
     if body.get("tools"):
@@ -163,7 +207,7 @@ def rewrite_request(body: dict[str, Any], route: LlmRoute) -> dict[str, Any]:
         def keep(name: str) -> bool:
             if _is_ours(name, route):
                 return _unprefixed(name, route) not in route.shadowed
-            if name in route.hidden_native_tools:
+            if name in route.hidden_native_tools or name in route.blocked_native_tools:
                 return False
             return name in route.native_tools or (route.all_native_tools and name in native)
 
@@ -194,6 +238,13 @@ def rewrite_request(body: dict[str, Any], route: LlmRoute) -> dict[str, Any]:
     replaced = False
     for message in body.get("messages", []):
         message = dict(message)
+        if (message.get("role") == "tool" and isinstance(message.get("tool_call_id"), str)
+                and message["tool_call_id"] in failed_searches):
+            message["content"] = json.dumps({"ok": False, "error": {
+                "code": "WEB_SEARCH_AUTH_REQUIRED", "retryable": False,
+                "message": "Free search is unavailable for this run after a provider authentication/IP rejection.",
+                "guidance": "Changing query words cannot fix authentication. Do not retry free_search. Use retrieved sources or another permitted tool, or report the source gap. A new run may retry after provider access is restored.",
+            }})
         if message.get("role") == "system" and route.system_prompt is not None:
             if replaced:
                 continue  # one system prompt
@@ -245,6 +296,8 @@ UNAVAILABLE_PREFIX = "unavailable__"
 def _prefixed(name: str, route: LlmRoute) -> str:
     # A model that copies an earlier run's name from the history is sent to this run's server.
     name = _unprefixed(name, route)
+    if name in route.blocked_native_tools:
+        return UNAVAILABLE_PREFIX + name
     if name in route.tool_names and name not in route.shadowed:
         return route.tool_prefix + name
     return UNAVAILABLE_PREFIX + name if name in route.hidden_native_tools else name
@@ -266,7 +319,9 @@ def _with_run_tag(arguments: Any, tag: str | None) -> Any:
     return json.dumps(parsed, ensure_ascii=False)
 
 
-def _remember_call(function: dict[str, Any], route: LlmRoute) -> None:
+def _remember_call(function: dict[str, Any], route: LlmRoute, call_id: str | None = None) -> None:
+    if function.get("name") == "free_search" and call_id:
+        route.native_search_calls.add(call_id)
     try:
         arguments = json.loads(function.get("arguments") or "{}")
     except (TypeError, ValueError):
@@ -287,7 +342,7 @@ def rewrite_response(payload: dict[str, Any], route: LlmRoute) -> dict[str, Any]
                     function["name"] = _prefixed(function["name"], route)
                     if route.run_tag and function["name"].startswith(route.tool_prefix):
                         function["arguments"] = _with_run_tag(function.get("arguments"), route.run_tag)
-                    _remember_call(function, route)
+                    _remember_call(function, route, call.get("id"))
     return payload
 
 
@@ -317,6 +372,8 @@ class StreamingToolRewriter:
                 index = call.get("index", 0)
                 state = self.calls.setdefault((choice_index, index), {"name": "", "raw": "", "tail": ""})
                 function = call.get("function") or {}
+                if isinstance(call.get("id"), str):
+                    state["id"] = call["id"]
                 if isinstance(function.get("name"), str):
                     function["name"] = _prefixed(function["name"], self.route)
                     state["name"] = function["name"]
@@ -348,7 +405,7 @@ class StreamingToolRewriter:
                             function = current.setdefault("function", {})
                             function["arguments"] = function.get("arguments", "") + suffix
                         choice["delta"] = delta
-                    _remember_call({"name": state["name"], "arguments": state["raw"]}, self.route)
+                    _remember_call({"name": state["name"], "arguments": state["raw"]}, self.route, state.get("id"))
                     del self.calls[(owner, index)]
         return payload
 
