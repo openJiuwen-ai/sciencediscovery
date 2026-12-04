@@ -1305,6 +1305,9 @@ export function App({ initialToken }: Props) {
   // would land on a control the reader cannot see. It sits above the boot
   // screens' early returns like the hooks around it.
   const [panelFullscreen, setPanelFullscreen] = useState(false);
+  // The search palette floats over the workspace below the panel's full-screen
+  // layer, so the reading mode stands down while it is open.
+  const [searchPaletteOpen, setSearchPaletteOpen] = useState(false);
 
   // Returning from HUAWEI ID takes priority over every other gate: the ticket
   // has to be exchanged even when the machine already has its local token (and
@@ -1862,6 +1865,7 @@ export function App({ initialToken }: Props) {
             searchResults={state.searchResults}
             onSearch={(query) => actions.search(query)}
             onSearchOpen={(result) => actions.openSearchResult(result)}
+            onSearchPanelChange={setSearchPaletteOpen}
             sessionsByProject={state.sessionsByProject}
           />
         ) : null}
@@ -1978,7 +1982,10 @@ export function App({ initialToken }: Props) {
           onFullscreenChange={setPanelFullscreen}
           onReferenceClick={openReference}
           onSelectGroup={setPanelGroup}
-          open={panelOpen}
+          // The account page and the search palette are drawn below the
+          // panel's full-screen layer, so the reading mode ends when either
+          // opens rather than leaving them hidden under the panel.
+          open={panelOpen && !accountOpen && !searchPaletteOpen}
           outputs={state.outputs}
           resize={resize}
           sessionId={state.sessionId}

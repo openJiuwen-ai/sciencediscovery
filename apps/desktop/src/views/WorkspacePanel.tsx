@@ -675,7 +675,9 @@ export function WorkspacePanel({
   // with the view: when the shell hides the panel, and when the panel shows a
   // page without a document tab bar — a record, a tool's text, the 任务 page or
   // an empty group — since none of them has the button that leaves it.
-  const documentsShown = tool === undefined && subagent === undefined && activeGroup !== "task" && docs.length > 0;
+  // The same fact the control is rendered on: full screen must not outlive the
+  // document whose tab bar holds the way out.
+  const documentsShown = tool === undefined && subagent === undefined && activeGroup !== "task" && active !== undefined;
   useEffect(() => {
     if (fullscreen && (!open || !documentsShown)) setFullscreen(false);
   }, [fullscreen, open, documentsShown]);
