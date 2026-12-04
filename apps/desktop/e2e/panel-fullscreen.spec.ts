@@ -473,10 +473,88 @@ test.describe("全屏阅读", () => {
       const close = dialog.getByRole("button", { name: "关闭" });
       await close.focus();
       expect(await page.evaluate(() => document.activeElement?.closest(".research-package-dialog") !== null)).toBe(true);
-      await close.click();
+      // One Escape closes the dialog only: the token stack ranks it above the
+      // reading mode, which is left on.
+      await page.keyboard.press("Escape");
       await expect(dialog).toHaveCount(0);
       await expect(panel).toHaveClass(/is-fullscreen/u);
       expect(await page.locator(".main-area").evaluate((node) => node.hasAttribute("inert"))).toBe(true);
+    });
+  });
+
+  test("zh: Escape closes the surface above the reader and leaves the reading mode on", { tag: "@mocked" }, async ({ page, journey }) => {
+    const versions = [1, 2, 3].map((version) => ({
+      artifact: {
+        createdAt: "2026-10-01T08:00:00.000Z",
+        createdInSessionId: "session-1",
+        createdInSessionTitle: "晶体结构分析",
+        id: "artifact-1",
+        kind: "document",
+        logicalName: "report.md",
+        name: "report.md",
+        origin: "run",
+        projectId: "project-1",
+        sessionId: "session-1",
+        title: "报告",
+        updatedAt: "2026-10-01T09:30:00.000Z",
+      },
+      version: {
+        artifactId: "artifact-1",
+        content: { hash: `sha256:v${version}` },
+        createdAt: "2026-10-01T09:30:00.000Z",
+        executionRunIds: [],
+        id: `artifact-1-v${version}`,
+        inputArtifactVersionIds: [],
+        mediaType: "text/markdown",
+        projectId: "project-1",
+        sessionId: "session-1",
+        sourcePath: "reports/report.md",
+        version,
+      },
+    }));
+    await installMockApi(page, {
+      artifactContents: { "artifact-1-v3": REPORT },
+      artifacts: versions,
+      sessions: [makeSession()],
+    });
+    await page.goto("/");
+    await page.getByRole("button", { name: WORDS.zh.panel }).click();
+    const panel = page.locator(".workspace-panel");
+    await panel.getByRole("tab", { name: "产物" }).click();
+    await panel.getByRole("button", { name: "报告" }).click();
+    await expect(panel.locator(".doc-body")).toContainText("第 1 节");
+    journey.scenario({
+      goal: "Use the surfaces above the reading mode one Escape at a time",
+      preconditions: ["An artifact report is open in the panel and full screen"],
+    });
+
+    await journey.step("全屏时按 Esc 关掉版本菜单", "只关版本菜单，阅读模式还在。", async () => {
+      await panel.getByRole("button", { name: WORDS.zh.open }).click();
+      await expect(panel).toHaveClass(/is-fullscreen/u);
+      await panel.getByRole("button", { name: "版本" }).click();
+      const menu = panel.getByRole("menu", { name: "版本" });
+      await expect(menu).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(menu).toHaveCount(0);
+      await expect(panel).toHaveClass(/is-fullscreen/u);
+    });
+
+    await journey.step("全屏时按 Esc 关掉会话行菜单", "只关行菜单，阅读模式还在。", async () => {
+      await revealAndClick(page, page.getByRole("button", { name: "会话菜单", exact: true }).first());
+      const menu = page.locator(".ctx-menu").first();
+      await expect(menu).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(menu).toHaveCount(0);
+      await expect(panel).toHaveClass(/is-fullscreen/u);
+    });
+
+    await journey.step("全屏时按 Esc 关掉设置", "设置关掉，阅读模式还在。", async () => {
+      await page.locator(".rail").getByRole("button", { name: "设置" }).click();
+      const settings = page.getByRole("dialog");
+      await expect(settings).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(settings).toHaveCount(0);
+      await expect(panel).toHaveClass(/is-fullscreen/u);
     });
   });
 });

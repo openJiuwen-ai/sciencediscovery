@@ -14,6 +14,7 @@
 
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { useTopmostEscapeWhileOpen } from "./use-dialog-escape.js";
 
 export interface MenuItem {
   /** A single glyph, or a small element where a glyph would be the wrong
@@ -142,6 +143,10 @@ export function RowMenu({ menu, onClose }: { menu?: MenuState; onClose: () => vo
   });
   /** Which entry's submenu is open, by position in `menu.items`. */
   const [submenu, setSubmenu] = useState<number | undefined>(undefined);
+  // The menu is mounted with its row, so its Escape token lives only while it
+  // is open: one key closes the menu and leaves the surface it was opened over
+  // — the workspace panel's full screen — as it was.
+  useTopmostEscapeWhileOpen(onClose, menu !== undefined);
   const [submenuPlace, setSubmenuPlace] = useState<SubmenuPlacement>({ leftward: false, shiftY: 0 });
   const submenuRef = useRef<HTMLDivElement>(null);
   /** The trigger rows, so a panel that closes can hand focus back to the row
@@ -180,21 +185,16 @@ export function RowMenu({ menu, onClose }: { menu?: MenuState; onClose: () => vo
     const dismiss = (event: Event) => {
       if (leavesMenu(event.target, ref.current, menu.anchor)) onClose();
     };
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
     // Capture phase: a pointerdown that also activates something underneath
     // would otherwise leave the menu open on top of the new screen. `leavesMenu`
     // is what keeps this from eating the menu's own items.
     document.addEventListener("pointerdown", dismiss, true);
-    document.addEventListener("keydown", onKey);
     // A resize reports the window as its target, which is not a Node — the one
     // case that closes without asking.
     window.addEventListener("resize", onClose);
     window.addEventListener("scroll", dismiss, true);
     return () => {
       document.removeEventListener("pointerdown", dismiss, true);
-      document.removeEventListener("keydown", onKey);
       window.removeEventListener("resize", onClose);
       window.removeEventListener("scroll", dismiss, true);
     };

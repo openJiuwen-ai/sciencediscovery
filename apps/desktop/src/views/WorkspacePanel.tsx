@@ -39,7 +39,7 @@ import { TEXT } from "../text.js";
 import { DocumentPreview } from "./DocumentPreview.js";
 import { SubagentDetail } from "./SubagentDetail.js";
 import { ToolDetail } from "./ToolDetail.js";
-import { useTopmostEscape } from "./use-dialog-escape.js";
+import { useTopmostEscape, useTopmostEscapeWhileOpen } from "./use-dialog-escape.js";
 
 export type PanelGroup = "artifacts" | "files" | "task";
 
@@ -51,6 +51,11 @@ interface Props {
    *  way out of the mode `subagent` and `tool` open. */
   onCloseDetail: () => void;
   onCollapse: () => void;
+  /** A surface above the panel that keeps its own Escape listener — the
+   *  settings page, whose forms do not take dialog tokens — sets this while it
+   *  is open, so the reading mode declines the key instead of closing behind
+   *  it. */
+  escapeStandDown?: boolean;
   /** Reports that the panel's full screen started or ended. The shell uses it
    *  to keep the keyboard out of the conversation column the panel covers. */
   onFullscreenChange?: (fullscreen: boolean) => void;
@@ -478,25 +483,22 @@ function VersionPicker({
   const trigger = useRef<HTMLButtonElement>(null);
   const shown = versions.find((output) => output.version.id === current) ?? versions[0];
 
+  // Escape closes the menu and hands focus back to the trigger, since the menu
+  // it was in is gone. The token exists only while the menu is open, so the
+  // reading mode behind it stands back for this key.
+  useTopmostEscapeWhileOpen(() => {
+    setOpen(false);
+    trigger.current?.focus();
+  }, open);
+
   useEffect(() => {
     if (!open) return;
-    // A click anywhere else closes the menu, the way the composer's own menus
-    // do. Escape closes it and hands focus back to the trigger, since the menu
-    // it was in is gone.
+    // A click anywhere else closes the menu, the way the composer's own menus do.
     const dismiss = (event: globalThis.PointerEvent) => {
       if (!root.current?.contains(event.target as Node)) setOpen(false);
     };
-    const key = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      setOpen(false);
-      trigger.current?.focus();
-    };
     document.addEventListener("pointerdown", dismiss);
-    document.addEventListener("keydown", key);
-    return () => {
-      document.removeEventListener("pointerdown", dismiss);
-      document.removeEventListener("keydown", key);
-    };
+    return () => document.removeEventListener("pointerdown", dismiss);
   }, [open]);
 
   return (
@@ -554,6 +556,7 @@ export function WorkspacePanel({
   files,
   onCloseDetail,
   onCollapse,
+  escapeStandDown = false,
   onFullscreenChange,
   onReferenceClick,
   onSelectGroup,
@@ -682,8 +685,9 @@ export function WorkspacePanel({
     if (fullscreen && (!open || !documentsShown)) setFullscreen(false);
   }, [fullscreen, open, documentsShown]);
 
-  // Leaving full screen by Escape leaves it the way the button does.
-  useTopmostEscape(toggleFullscreen, fullscreen && !expanded);
+  // Leaving full screen by Escape leaves it the way the button does, unless a
+  // surface above the panel — one that keeps its own listener — is open.
+  useTopmostEscape(toggleFullscreen, fullscreen && !expanded && !escapeStandDown);
 
   // The document has its new width by now, so the reader's place can be put
   // back before anything is painted.

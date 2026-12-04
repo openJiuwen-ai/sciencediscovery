@@ -32,7 +32,7 @@ import { errorIssueUrl } from "@sciencediscovery/operational-logging/diagnostics
 
 import { useLanguage } from "../app/use-language.js";
 import { TEXT } from "../text.js";
-import { claimsEscape } from "../views/dialog-escape.js";
+import { useTopmostEscapeWhileOpen } from "../views/use-dialog-escape.js";
 import { subscribeFeedbackOpen, type FeedbackSeed } from "./open.js";
 import { FEEDBACK_IMAGE_ACCEPT, prepareFeedbackImages, type ImagePrepareError } from "./feedback-images.js";
 import {
@@ -170,17 +170,12 @@ export function FeedbackDialog() {
     setHistory(loadFeedbackHistory(storage()));
   }), []);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (!claimsEscape(event)) return;
-      if (submittingRef.current) return;
-      event.preventDefault();
-      setOpen(false);
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [open]);
+  // The dialog is mounted with the app and open only sometimes, so it takes its
+  // Escape token while it is open: a surface behind it — the workspace panel's
+  // full screen — stands back instead of closing underneath this one.
+  useTopmostEscapeWhileOpen(() => {
+    if (!submittingRef.current) setOpen(false);
+  }, open);
 
   useEffect(() => {
     if (!open || submitState.state !== "idle") return;

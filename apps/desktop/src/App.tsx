@@ -2131,6 +2131,7 @@ export function App({ initialToken }: Props) {
           files={state.panelFiles}
           onCloseDetail={closePanelDetail}
           onCollapse={collapsePanel}
+          escapeStandDown={settingsOpen}
           onFullscreenChange={setPanelFullscreen}
           onReferenceClick={openReference}
           onSelectGroup={setPanelGroup}

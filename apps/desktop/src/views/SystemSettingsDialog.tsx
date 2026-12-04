@@ -140,7 +140,11 @@ export function SystemSettingsDialog({
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       // A modal form over this surface claims Escape first; the settings
-      // surface closes only when nothing above it wanted the key.
+      // surface closes only when nothing above it wanted the key. The window
+      // listener is kept rather than a dialog-stack token because the forms
+      // this surface opens (a model form, an MCP details drawer, a skill
+      // dialog) keep their own listeners and do not take tokens; the reading
+      // mode behind it stands back for this surface instead.
       if (!claimsEscape(event)) return;
       onClose();
     };
