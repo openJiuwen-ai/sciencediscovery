@@ -84,7 +84,7 @@
 .session-management-button {
   background: transparent;
   border: 1px solid var(--border, rgba(127, 127, 127, 0.28));
-  border-radius: var(--radius, 8px);
+  border-radius: 12px;
   color: inherit;
   cursor: pointer;
   font-size: 12px;
