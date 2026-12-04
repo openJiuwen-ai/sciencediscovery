@@ -1276,6 +1276,52 @@ test("win smoke: perf-smoke-win.ps1 keeps the mac smoke's rails and chat chain (
   assert.ok(mac.includes("warmup-done") && ps1.includes("warmup-done"), "parity: both settle by the warmup-done budget (F14)");
 });
 
+// --- round 2 settles too (F57). The warm session emits its own AGENT-READY
+// and kicks off the same fire-and-forget warmup, so a smoke that kills on the
+// first AGENT-READY of round 2 truncates the pair and the gate reads the warm
+// round's warmup-done as MISSING -> HANG (exit 1). Round 1 had the settle from
+// F14; round 2 was added later (D6) without it, so every run whose warmup took
+// longer than the 2s poll gap went red on the warm round. A fast machine wins
+// the race (real runs measured 614-863ms warmup-done), which is exactly why it
+// read as "warmup never fires" rather than "the harness cuts it short".
+//
+// The pins are call-site counts, not text matches: one shared settle helper
+// must be invoked from BOTH rounds. A future edit that drops either call, or
+// inlines a second copy that drifts from the budget-derived window, fails here.
+test("smoke rounds: both rounds settle for the warmup pair before killing the app (F57)", () => {
+  const mac = readFileSync(join(here, "scripts", "perf-smoke-mac.sh"), "utf8");
+  const ps1 = readFileSync(join(here, "scripts", "perf-smoke-win.ps1"), "utf8");
+
+  // mac: one helper, called once per round
+  assert.ok(/^settle_warmup\(\) \{/m.test(mac), "mac: settle_warmup is a single shared helper");
+  const macCalls = [...mac.matchAll(/^\s*settle_warmup\s+"([^"]+)"/gm)].map(m => m[1]);
+  assert.equal(macCalls.length, 2, `mac: settle_warmup runs in exactly two rounds (found: ${macCalls.join(", ")})`);
+  assert.ok(/round 1/.test(macCalls.join()), "mac: round 1 settles");
+  assert.ok(/round 2/.test(macCalls.join()), "mac: round 2 settles (the F57 fix)");
+
+  // win: same shape, same two rounds
+  assert.ok(/function Settle-Warmup/.test(ps1), "win: Settle-Warmup is a single shared helper");
+  const winCalls = [...ps1.matchAll(/Settle-Warmup\s+"([^"]+)"/g)].map(m => m[1]);
+  assert.equal(winCalls.length, 2, `win: Settle-Warmup runs in exactly two rounds (found: ${winCalls.join(", ")})`);
+  assert.ok(winCalls.some(c => /round 2/.test(c)), "win: round 2 settles (the F57 fix)");
+
+  // the window derives from the judged budget in both, not a literal
+  assert.ok(/sessions\.warm\['warmup-done'\]\.hangMs/.test(mac), "mac: the window is the budget's own warmup-done hangMs");
+  assert.ok(/sessions\.warm/.test(ps1) && /warmup-done/.test(ps1), "win: the window is the budget's own warmup-done hangMs");
+  // and the settle precedes the kill: waiting AFTER the kill would be pointless
+  for (const [name, src, callRe, killRe] of [
+    ["mac", mac, /settle_warmup\s+"round 2"/, /kill_app_tree\s+"\$APP_PID"/],
+    ["win", ps1, /Settle-Warmup\s+"round 2/, /Kill-AppTree\s+\$script:AppProc/],
+  ]) {
+    const callIdx = src.search(callRe);
+    // the first tree-kill that follows the round-2 settle call
+    const tail = src.slice(callIdx);
+    const killIdx = tail.search(killRe);
+    assert.ok(callIdx > 0 && killIdx > 0, `${name}: round-2 settle and the kill both exist`);
+    assert.ok(killIdx > 0 && callIdx + killIdx > callIdx, `${name}: the round-2 settle runs before the kill`);
+  }
+});
+
 // --- the Windows uninstall checker grew the mac checker's -PathsFrom flow
 // (the chain now sweeps the SMOKE's throwaway paths by reference, not the
 // install gate's tree): {appCopy, dataDir} from smoke-paths.json, the
