@@ -1,0 +1,49 @@
+SD-patch 0022: keep permission-rail build logs short.
+
+build_permission_rail logs its full tool-name list at INFO on every
+create_instance. With the real permission config the list holds ~233 names,
+and JiuwenSwarm's source-level redaction (install_source_record_masking ->
+_sanitize_log_text) runs several regexes over that multi-KB message, costing
+~330-400ms per new session (measured: `agent rails built` permission_rail
+376ms). Logging the counts at DEBUG instead drops permission_rail to ~44ms
+with no behaviour change; the detail is still available at debug level.
+
+--- a/jiuwenswarm/agents/harness/common/rails/interrupt/interrupt_helpers.py
++++ b/jiuwenswarm/agents/harness/common/rails/interrupt/interrupt_helpers.py
+@@ -136,14 +136,16 @@
+         return sorted(names)
+
+     tool_names = _collect_optional_tool_tags(permission_config)
+-    logger.info(
+-        "[InterruptHelpers] tools_config keys: %s, rail tool_names (with rules): %s",
+-        list((permission_config.get("tools") or {}).keys()),
+-        tool_names,
++    # Log counts, not the full name lists: the effective tool set can exceed 200
++    # names, and sanitizing such long messages costs ~400ms per create_instance.
++    logger.debug(
++        "[InterruptHelpers] tools_config keys: %d, rail tool_names (with rules): %d",
++        len(permission_config.get("tools") or {}),
++        len(tool_names),
+     )
+-    logger.info(
+-        "[InterruptHelpers] Building PermissionInterruptRail with tool_names=%s llm=%s model_name=%s",
+-        tool_names, llm is not None, model_name,
++    logger.debug(
++        "[InterruptHelpers] Building PermissionInterruptRail with tool_names=%d llm=%s model_name=%s",
++        len(tool_names), llm is not None, model_name,
+     )
+     try:
+         def _persist_allow_rule(permissions: dict[str, Any]) -> bool:
+@@ -404,9 +406,9 @@
+             model_name=model_name,
+             host=host,
+         )
+-        logger.info(
+-            "[InterruptHelpers] PermissionInterruptRail created successfully with tool_names=%s",
+-            tool_names
++        logger.debug(
++            "[InterruptHelpers] PermissionInterruptRail created successfully with tool_names=%d",
++            len(tool_names)
+         )
+     except Exception as exc:
+         logger.warning("[InterruptHelpers] PermissionInterruptRail create failed: %s", exc)
