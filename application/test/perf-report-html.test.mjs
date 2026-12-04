@@ -1416,3 +1416,86 @@ test("ps1 static guard: clean on the four win scripts, and fires on each hazard 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// --- R-C16: the install card's metric-curve branch dereferences c.rows[0].
+// HONEST SCOPE — read this before trusting the two tests below:
+//   On this head the deref is UNREACHABLE through the CLI. The card-level
+//   guard at :926 (`if (body.length === 0 && !chatExemptHtml) continue`)
+//   fires first: `body` is only ever pushed from `c.rows`, and the only
+//   non-row contributor (`chatExemptHtml`) is set for the ⑤ card alone, so
+//   an install card with zero rows always exits before the curve block.
+//   Measured: a two-sibling chain + `install.json {"rows": []}` writes
+//   report.html and exits 0 on the PRE-patch code.
+// So these tests do not reproduce a live crash; they pin the SECOND layer.
+// Remove both guards in the same edit and the fixture above throws
+// `TypeError: Cannot read properties of undefined (reading 'component')` —
+// verified. Two guards, one defect: the branch must stay safe on its own
+// terms, because the card guard is a rendering heuristic (it grows a
+// "nothing measured here" placeholder exactly like ⑤ has) and the moment
+// install grows one, the deref is live. The fixture therefore only has to
+// reach the branch with a zero-row card; the fix is what keeps it a gap.
+test("R-C16: an install card with zero rows is a gap — the report still renders", () => {
+  const { parent, dir } = trendFixture();
+  try {
+    // two measured siblings: the >= 2-run gate is what lets the branch run
+    for (const [stamp, ms] of [["20261201-110000", 50000], ["20261201-113000", 60000]]) {
+      mkdirSync(join(parent, stamp), { recursive: true });
+      writeFileSync(join(parent, stamp, "install.json"), JSON.stringify({
+        ...INSTALL_OK,
+        rows: [{ component: "install-dit", durationMs: ms, verdict: "ok", budget: 180000, sessionKind: "install" }],
+      }));
+    }
+    // current run: the install gate produced no rows at all
+    writeFileSync(join(dir, "install.json"), JSON.stringify({ ...INSTALL_OK, rows: [] }));
+    // …but ⑥ measured, so the run is a realistic --skip-smoke / size-only shape
+    writeFileSync(join(dir, "uninstall.json"), JSON.stringify({
+      machine: "ci-test", generatedAt: "t", kind: "uninstall", residueFiles: 0, residueMB: 0,
+      rows: [{ component: "uninstall-residue", durationMs: 0, verdict: "ok", budget: 1, sessionKind: "uninstall" }],
+      exitCode: 0,
+    }));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `R-C16: a zero-row install card must not crash the report\nstderr: ${res.stderr}`);
+    assert.ok(!/TypeError/.test(res.stderr), "no unguarded c.rows[0] dereference reached");
+    const html = readFileSync(join(dir, "report.html"), "utf8");
+    assert.ok(html.includes("历史趋势曲线"), "the trend section still renders for the measured siblings");
+    // the zero-row run is a GAP on the ② curve: the two measured siblings
+    // keep their points, nothing is invented for the run that measured none
+    const installCard = html.split(`<details class="card trend"`).find((s) => s.includes("② 安装时长"));
+    assert.ok(installCard, "the ② trend card renders");
+    assert.ok(!/install-dit[\s\S]{0,400}?NaN/.test(installCard), "a gap must never paint as NaN or a zero");
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+// R-C16, second half: the metric-curve label read c.rows[0].component too.
+// Pinned separately because the series guard and the label fallback are two
+// derefs in two places — fixing one leaves the other reachable (verified:
+// with the :926 card guard removed, the series guard alone stops the throw
+// but the label still interpolates `undefined`).
+test("R-C16: the install metric-curve label falls back when the card has no rows", () => {
+  const { parent, dir } = trendFixture();
+  try {
+    for (const [stamp, ms] of [["20261201-110000", 50000], ["20261201-113000", 60000]]) {
+      mkdirSync(join(parent, stamp), { recursive: true });
+      writeFileSync(join(parent, stamp, "install.json"), JSON.stringify({
+        ...INSTALL_OK,
+        rows: [{ component: "install-dit", durationMs: ms, verdict: "ok", budget: 180000, sessionKind: "install" }],
+      }));
+    }
+    writeFileSync(join(dir, "install.json"), JSON.stringify({ ...INSTALL_OK, rows: [] }));
+    writeFileSync(join(dir, "uninstall.json"), JSON.stringify({
+      machine: "ci-test", generatedAt: "t", kind: "uninstall", residueFiles: 0, residueMB: 0,
+      rows: [{ component: "uninstall-residue", durationMs: 0, verdict: "ok", budget: 1, sessionKind: "uninstall" }],
+      exitCode: 0,
+    }));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "report.html"), "utf8");
+    // the label must not read "undefined（总时长）" — that is what the
+    // unguarded template literal printed once the series guard let it through
+    assert.ok(!/undefined（总时长）/.test(html), "the label never interpolates an undefined component");
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});

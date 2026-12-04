@@ -935,6 +935,7 @@ function trendSectionHtml() {
       if (c.id === "size") return trendRowFor(historyRuns, "installer", "size");
       if (c.id === "install") {
         const r0 = c.rows[0];
+        if (r0 === undefined) return null; // a gap, not a zero (the file's own rule)
         return trendRowFor(historyRuns, r0.component, r0.sessionKind ?? "");
       }
       if (c.id === "session-first" || c.id === "session-warm") {
@@ -974,7 +975,7 @@ function trendSectionHtml() {
         const isSum = c.id.startsWith("session-") || c.id === "first-chat";
         const metricLabel = c.id === "size"
           ? "installer（包总大小）"
-          : c.id === "install" ? `${c.rows[0].component}（总时长）` : "组件时长合计";
+          : c.id === "install" ? `${c.rows[0]?.component ?? "install"}（总时长）` : "组件时长合计";
         const semHint = isSum
           ? "点 = 该 run 组件测量值求和（非墙钟）· 点色 = 当轮最差判定 · 虚线 = 预算合计"
           : "点 = 主组件行 · 点色 = 当次判定 · 虚线 = 预算 · 组件明细折叠在下方";
