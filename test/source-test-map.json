@@ -4756,6 +4756,35 @@
           "complexity": "C3"
         }
       ]
+    },
+    {
+      "source": "apps/web/src/Toasts.tsx",
+      "risk": "P1",
+      "owner": "web",
+      "tests": [
+        {
+          "source": "apps/web/tests/Toasts.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "apps/web/src/run-failure.ts",
+      "risk": "P1",
+      "owner": "web",
+      "tests": [
+        {
+          "source": "apps/web/tests/RunFailure.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "apps/web/tests/Toasts.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
     }
   ]
 }
