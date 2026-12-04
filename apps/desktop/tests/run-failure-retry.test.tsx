@@ -181,6 +181,52 @@ describe("retry on a failed run (#1844)", () => {
     assert.equal(retryBlockedReason({ ...base, models: [], selectedModelId: undefined }), TEXT.runFailure.retryBlockedNoModel);
   });
 
+  it("draws nothing on a live run this window did not send, and sends only its own pending", async () => {
+    const question: ChatMessage = { content: "把三次测量做成一张图", createdAt: "2026-01-01T00:00:00.000Z", id: "q1", role: "user" };
+    const wake: ChatMessage = { content: "", createdAt: "2026-01-01T00:02:00.000Z", id: "wake", kind: "wake_notice", role: "user" };
+    const failedRun = { ...emptyRunStream(), error: { code: "timeout", message: "gateway stalled" }, modelName: "m", runId: "r1", status: "failed" as const, terminal: true };
+    let sent: string[] = [];
+    const base = {
+      client,
+      detail: { id: "session-1", messages: [question, wake] } as unknown as SessionDetail,
+      loading: false,
+      onDecidePermission: () => Promise.resolve(),
+      onRetryMessage: (content: string) => { sent.push(content); },
+      replays: [],
+      run: failedRun,
+      workspaceFiles: [],
+    };
+
+    // No pending: the newest user row is a wake notice, not this run's message.
+    // The card may still be drawn for the failure, but the control must not be.
+    const withoutPending = renderToStaticMarkup(<Conversation {...base} />);
+    assert.match(withoutPending, /run-failure-row/u);
+    assert.doesNotMatch(withoutPending, /run-failure-retry/u);
+
+    // With pending, the live run's own text is what the control sends. The
+    // live branch arms a `window.setTimeout` beat; the renderer has no DOM, so
+    // give it the one method the beat needs and fire it immediately.
+    const savedWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      value: { setTimeout: (fn: () => void) => { fn(); return 0; }, clearTimeout: () => {} },
+    });
+    let renderer: ReactTestRenderer | undefined;
+    try {
+      await act(async () => {
+        renderer = create(<Conversation {...base} detail={{ id: "session-1", messages: [question] } as unknown as SessionDetail} pending={{ content: "把三次测量做成一张图" }} />);
+      });
+    } finally {
+      if (savedWindow) Object.defineProperty(globalThis, "window", savedWindow);
+      else Reflect.deleteProperty(globalThis, "window");
+    }
+    assert.ok(renderer !== undefined);
+    const control = renderer.root.findAll((node) => node.type === "button" && node.props.className === "run-failure-retry")[0];
+    assert.ok(control !== undefined, "no retry control on a live run with a pending message");
+    await act(async () => { control.props.onClick(); });
+    assert.deepEqual(sent, ["把三次测量做成一张图"]);
+  });
+
   it("wires the control to the failed run's own message, and withholds it otherwise", async () => {
     const question: ChatMessage = { content: "把三次测量做成一张图", createdAt: "2026-01-01T00:00:00.000Z", id: "q1", role: "user" };
     const wake: ChatMessage = { content: "", createdAt: "2026-01-01T00:02:00.000Z", id: "wake", kind: "wake_notice", role: "user" };
