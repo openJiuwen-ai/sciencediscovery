@@ -24,7 +24,8 @@
  */
 
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createWriteStream } from "node:fs";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 
@@ -145,7 +146,7 @@ test("a complete export writes the trajectory as a member and leaves a pointer i
     let carried = 0;
     for (const [index, member] of members.entries()) {
       assert.equal(paths[index], `trajectory/${sha256(member)}.json`, "each member is addressed by its own checksum");
-      carried += (JSON.parse(member.toString("utf8")) as unknown[]).length;
+      carried += (JSON.parse(Buffer.from(member).toString("utf8")) as unknown[]).length;
     }
     assert.equal(carried, entries.length, "the members carry the details, entry for entry");
     const payload = members.reduce((total, member) => total + member.byteLength, 0);
@@ -159,14 +160,14 @@ test("export, then import, restores the full trajectory of a schema-2 package", 
   try {
     const input = await f.snapshots.buildResearchPackageInput(f.project.id, f.session.id, "complete", undefined, undefined, undefined, true, false);
     const file = resolve(f.root, "members.sdresearch");
-    await writeResearchPackage(input, file);
+    await writeResearchPackage(input, createWriteStream(file));
     const imported = importResearchPackage(await readFile(file));
     assert.equal(imported.manifest.schemaVersion, 2);
     const records = imported.records as PackageRecords;
     assert.equal(records.sessions[0]!.trajectory.details.length, 0, "the imported records still carry the pointers, not the details");
     assert.equal(imported.trajectoryMembers.size, records.sessions[0]!.trajectory.detailsPaths!.length);
 
-    const receipt = await f.snapshots.persistImportedResearchPackage(f.project.id, undefined, imported);
+    const receipt = await f.snapshots.persistImportedResearchPackage(f.project.id, undefined, { imported });
     assert.equal(receipt.continuationAvailable, true, receipt.omissions.join("; "));
     const restored = await readPackageTrajectory(f.store.dataDir, receipt.importedSessionIds[0]!);
     const source = (input.records as PackageRecords).sessions[0]!.trajectory;
@@ -182,7 +183,7 @@ test("a package in the legacy layout still imports", async () => {
     const input = await f.snapshots.buildResearchPackageInput(f.project.id, f.session.id, "complete", undefined, undefined, undefined, true, false);
     const records = input.records as PackageRecords;
     const members = input.trajectoryMembers ?? [];
-    const inline = members.flatMap((member) => JSON.parse(member.toString("utf8")) as unknown[]);
+    const inline = members.flatMap((member) => JSON.parse(Buffer.from(member).toString("utf8")) as unknown[]);
     // Rebuild the old shape: details inline, no members. The writer then stamps
     // schema 1, exactly like a package produced by main before C-a.
     const legacy = {
@@ -194,12 +195,12 @@ test("a package in the legacy layout still imports", async () => {
     };
     assert.ok(jsonByteLength(legacy.records) > jsonByteLength(input.records), "the legacy layout is the bigger records.json");
     const file = resolve(f.root, "legacy.sdresearch");
-    await writeResearchPackage(legacy, file);
+    await writeResearchPackage(legacy, createWriteStream(file));
     const imported = importResearchPackage(await readFile(file));
     assert.equal(imported.manifest.schemaVersion, 1);
     assert.equal(imported.trajectoryMembers.size, 0);
 
-    const receipt = await f.snapshots.persistImportedResearchPackage(f.project.id, undefined, imported);
+    const receipt = await f.snapshots.persistImportedResearchPackage(f.project.id, undefined, { imported });
     const restored = await readPackageTrajectory(f.store.dataDir, receipt.importedSessionIds[0]!);
     assert.ok(restored && restored.details.length > 0, "a legacy package still restores its trajectory");
   } finally { await rm(f.root, { recursive: true, force: true }).catch(() => undefined); }
@@ -210,12 +211,39 @@ test("a record that points at a member the package does not carry is refused, no
   try {
     const input = await f.snapshots.buildResearchPackageInput(f.project.id, f.session.id, "complete", undefined, undefined, undefined, true, false);
     const file = resolve(f.root, "missing-member.sdresearch");
-    await writeResearchPackage(input, file);
+    await writeResearchPackage(input, createWriteStream(file));
     const imported = importResearchPackage(await readFile(file));
     const truncated: ImportedResearchPackage = { ...imported, trajectoryMembers: new Map() };
     await assert.rejects(
       () => f.snapshots.persistImportedResearchPackage(f.project.id, undefined, { imported: truncated }),
       (error: Error) => /Invalid research package trajectory/.test(error.message),
     );
+  } finally { await rm(f.root, { recursive: true, force: true }).catch(() => undefined); }
+});
+test("the local copy's manifest describes the records.json written next to it", async () => {
+  // #1539 F3: the copy is rewritten to the joined inline layout, so its manifest's
+  // records entry has to be measured over the bytes written here, not the shipped
+  // entry measured over the split pointers.
+  const f = await fixture();
+  try {
+    const input = await f.snapshots.buildResearchPackageInput(f.project.id, f.session.id, "complete", undefined, undefined, undefined, true, false);
+    const file = resolve(f.root, "copy.sdresearch");
+    await writeResearchPackage(input, createWriteStream(file));
+    const imported = importResearchPackage(await readFile(file));
+    const receipt = await f.snapshots.persistImportedResearchPackage(f.project.id, undefined, { imported }) as { storagePath: string };
+    const directory = resolve(f.store.dataDir, receipt.storagePath);
+    const manifest = JSON.parse(await readFile(resolve(directory, "manifest.json"), "utf8")) as {
+      schemaVersion: number; inventory: Array<{ kind: string; path: string; sizeBytes: number; checksum: string }>;
+    };
+    const records = await readFile(resolve(directory, "records.json"));
+    const entry = manifest.inventory.find((item) => item.kind === "records");
+    assert.ok(entry, "the copy still lists its records file");
+    assert.equal(manifest.schemaVersion, 1, "the copy is a schema-1 package");
+    assert.ok(!manifest.inventory.some((item) => item.kind === "trajectory"), "the joined copy lists no members");
+    assert.equal(entry.sizeBytes, records.byteLength, "the entry was measured over the bytes written");
+    assert.equal(entry.checksum, sha256(records));
+    const parsed = JSON.parse(records.toString("utf8")) as PackageRecords;
+    assert.ok(parsed.sessions[0]!.trajectory.details.length > 0, "the copy carries the joined details");
+    assert.equal(parsed.sessions[0]!.trajectory.detailsPaths, undefined, "the copy carries no pointers");
   } finally { await rm(f.root, { recursive: true, force: true }).catch(() => undefined); }
 });
