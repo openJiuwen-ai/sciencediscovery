@@ -2629,6 +2629,8 @@
       ]
     },
     {
+      "owner": "desktop",
+      "risk": "P1",
       "source": "apps/desktop/src/views/settings/nav-filter.ts",
       "tests": [
         {
