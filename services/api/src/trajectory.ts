@@ -169,12 +169,28 @@ async function trajectoryInputRows(input: {
     const order = orderFor(request.agentId), position = order.findIndex((entry) => entry.id === id);
     const previous = position > 0 ? order[position - 1] : undefined;
     const current = await read(request);
-    const prior = previous === undefined || position < 0 ? undefined : await read(previous);
     if (current === undefined) { requests.push({ id, agentId: request.agentId, missing: true }); continue; }
-    const aligned = alignModelInput(prior?.input, current.input, { compaction: current.compaction });
-    const first = prior === undefined;
+    // "First" is a fact about the recorded order, not about whether the
+    // predecessor's input happened to be readable.
+    const first = previous === undefined;
+    const prior = first ? undefined : await read(previous);
     const retry = !first && previous !== undefined && previous.runId !== undefined && previous.runId === request.runId
       && previous.turn !== undefined && previous.turn === request.turn;
+    if (!first && prior === undefined) {
+      // The predecessor is recorded but unreadable. Do not claim this is the
+      // first request and do not re-list its snapshot as new input.
+      requests.push({
+        id, agentId: request.agentId,
+        ...(request.turn === undefined ? {} : { turn: request.turn }),
+        ...(retry ? { retry: true } : {}),
+        unknownPrevious: true,
+        toolCount: toolCountOf(current.input),
+        messageCount: messageCountOf(current.input),
+        rows: [], total: 0, truncated: false,
+      });
+      continue;
+    }
+    const aligned = alignModelInput(prior?.input, current.input, { compaction: current.compaction });
     requests.push({
       id, agentId: request.agentId,
       ...(request.turn === undefined ? {} : { turn: request.turn }),

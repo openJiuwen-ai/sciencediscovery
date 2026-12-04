@@ -56,6 +56,8 @@ export interface TrajectoryInputRequest {
   missing?: true;
   /** No earlier request by this Agent: rows are the full initial content. */
   first?: true;
+  /** A recorded predecessor exists, but its input could not be read; this card was not compared. */
+  unknownPrevious?: true;
   /** The previous request belongs to the same turn and Run (input-overflow recovery). */
   retry?: true;
   /** First request only: the recorded system prompt, redacted. */
