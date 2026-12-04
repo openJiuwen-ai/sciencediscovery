@@ -118,3 +118,60 @@ test("Seatbelt cd shim stays injection-safe for hostile workspace roots", async 
   assert.equal(result.status, 0);
   assert.equal(result.stdout, "/workspace\n");
 });
+
+test("Seatbelt cd shim normalizes bare and doubled dot segments under the prefix", async () => {
+  const root = await canonicalPath(await mkdtemp(join(tmpdir(), "seatbelt-cd-dots-")));
+  await mkdir(join(root, "sub"));
+  // `.` and `//` segments are not handled in the incident's translation
+  // tests but the kernel resolves them: the shim's segment loop must treat
+  // them the same way — `cd /workspace/./sub` is `/workspace/sub`,
+  // `cd /workspace//sub` is `/workspace/sub`, and a trailing `/.` keeps the
+  // prefix root. A regression here degrades into a literal `/workspace/...`
+  // cd (the F6 shape) instead of the host path.
+  const script = `${seatbeltPwdShim(root)}`
+    + `cd /workspace/./sub && pwd; `
+    + `cd /workspace//sub && pwd; `
+    + `cd /workspace/. && pwd; `
+    + `cd /workspace/sub/. && pwd`;
+  const result = spawnSync("/bin/bash", ["--noprofile", "--norc", "-c", script], { cwd: root, encoding: "utf8" });
+  assert.equal(result.status, 0);
+  assert.equal(result.stdout, "/workspace/sub\n/workspace/sub\n/workspace\n/workspace/sub\n");
+});
+
+test("Seatbelt cd shim collapses a dot-dot pair back under the prefix", async () => {
+  const root = await canonicalPath(await mkdtemp(join(tmpdir(), "seatbelt-cd-dd-")));
+  await mkdir(join(root, "sub"));
+  // `a/..` cancels out below the root: the kernel lands on `/workspace`,
+  // and the shim's normalized output must land there too rather than
+  // escaping above the prefix (`__above` must stay 0 while both segments
+  // are inside the prefix).
+  const script = `${seatbeltPwdShim(root)}`
+    + `cd /workspace/sub/.. && pwd; `
+    + `cd /workspace/sub/../sub && pwd; `
+    + `cd /workspace/./.. && pwd`;
+  const result = spawnSync("/bin/bash", ["--noprofile", "--norc", "-c", script], { cwd: root, encoding: "utf8" });
+  assert.equal(result.status, 0);
+  assert.equal(result.stdout, "/workspace\n/workspace/sub\n/\n");
+});
+
+test("Seatbelt cd shim rewrites the first argument and passes the rest through", async () => {
+  const root = await canonicalPath(await mkdtemp(join(tmpdir(), "seatbelt-cd-args-")));
+  await mkdir(join(root, "sub"));
+  // `cd dir name` is the legacy two-argument form (bash still supports
+  // it): only the first argument names the directory. The shim must
+  // rewrite argument 0 and forward the rest untouched, or the form breaks.
+  const script = `${seatbeltPwdShim(root)}cd /workspace/sub subname && pwd`;
+  const result = spawnSync("/bin/bash", ["--noprofile", "--norc", "-c", script], { cwd: root, encoding: "utf8" });
+  assert.equal(result.status, 0);
+  assert.equal(result.stdout, "/workspace/sub\n");
+});
+
+test("Seatbelt pwd shim stays quiet outside the workspace root", async () => {
+  const root = await canonicalPath(await mkdtemp(join(tmpdir(), "seatbelt-pwd-out-")));
+  // The pwd half only maps paths that begin with the host root; anywhere
+  // else (like /tmp's parent /) must pass through unchanged so commands
+  // that inspect foreign paths are never lied to.
+  const script = `${seatbeltPwdShim(root)}cd / && pwd`;
+  const result = spawnSync("/bin/bash", ["--noprofile", "--norc", "-c", script], { cwd: root, encoding: "utf8" });
+  assert.equal(result.stdout, "/\n");
+});
