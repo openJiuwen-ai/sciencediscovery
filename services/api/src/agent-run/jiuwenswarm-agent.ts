@@ -86,10 +86,10 @@ export interface JiuwenSwarmAgentConfig {
    */
   tools?: "jiuwenswarm" | "ours";
   /**
-   * Whose Web tools the model gets, independent of `tools`. `jiuwenswarm` (default): JiuwenSwarm's
-   * `free_search`/`paid_search` and `fetch_webpage` stand in for ScienceDiscovery's `web_search`/`web_fetch`, which
-   * are withheld. `ours`: ScienceDiscovery's Web tools stay and JiuwenSwarm's are hidden. Choose `ours` when
-   * ScienceDiscovery owns the search engines, their settings and their cache.
+   * Whose Web tools the model gets, independent of `tools`. `ours` (default): ScienceDiscovery's
+   * `web_search`/`web_fetch` answer, with its engines, settings, cache and audit, and JiuwenSwarm's Web tools are
+   * hidden. `jiuwenswarm`: JiuwenSwarm's `free_search`/`paid_search` and `fetch_webpage` stand in for ours, which
+   * are withheld.
    */
   webTools?: "jiuwenswarm" | "ours";
   /**
@@ -274,7 +274,8 @@ export function jiuwenSwarmConfigFromEnv(env: NodeJS.ProcessEnv = process.env): 
     ...(env.SCIENCE_AGENT_JIUWENSWARM_PLANNING?.trim() === "update_plan" ? { planning: "update_plan" as const } : {}),
     ...(env.SCIENCE_AGENT_JIUWENSWARM_PROMPT?.trim() === "replace" ? { prompt: "replace" as const } : {}),
     ...(env.SCIENCE_AGENT_JIUWENSWARM_TOOLS?.trim() === "ours" ? { tools: "ours" as const } : {}),
-    ...(env.SCIENCE_AGENT_JIUWENSWARM_WEB_TOOLS?.trim() === "ours" ? { webTools: "ours" as const } : {}),
+    // The product Web tools answer by default; `jiuwenswarm` restores JiuwenSwarm's own Web tools.
+    ...(env.SCIENCE_AGENT_JIUWENSWARM_WEB_TOOLS?.trim() === "jiuwenswarm" ? {} : { webTools: "ours" as const }),
     ...(env.SCIENCE_AGENT_JIUWENSWARM_SKILLS?.trim() === "ours" ? { skills: "ours" as const } : {}),
     ...(env.SCIENCE_AGENT_SKILL_SELECTION?.trim() === "desktop" ? { skillSelection: "desktop" as const } : {}),
     subagents,
@@ -283,11 +284,11 @@ export function jiuwenSwarmConfigFromEnv(env: NodeJS.ProcessEnv = process.env): 
 
 /**
  * Which implementation answers Web search and fetch for a run, and therefore which Web settings take effect. The
- * product's own tools answer whenever the run's tool list is ScienceDiscovery's (`TOOLS=ours`) or its Web tools are
- * (`WEB_TOOLS=ours`); every JiuwenSwarm run without those keeps JiuwenSwarm's Web tools.
+ * product's own tools answer unless the run asks for JiuwenSwarm's (`WEB_TOOLS=jiuwenswarm`) and, for the rest of
+ * its tools, actually uses them (`TOOLS` is not `ours`).
  */
 export function jiuwenSwarmWebBackend(config: JiuwenSwarmAgentConfig | undefined): WebBackend {
-  return !config || config.tools === "ours" || config.webTools === "ours" ? "native" : "jiuwenswarm";
+  return !config || config.tools === "ours" || config.webTools !== "jiuwenswarm" ? "native" : "jiuwenswarm";
 }
 
 /**
