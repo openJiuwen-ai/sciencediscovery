@@ -790,7 +790,7 @@ test("the executor is chosen by SCIENCE_AGENT_EXECUTOR and needs the adapter URL
     jiuwenSwarmConfigFromEnv({
       SCIENCE_AGENT_EXECUTOR: "jiuwenswarm", SCIENCE_AGENT_ADAPTER_URL: "http://127.0.0.1:4310/", SCIENCE_AGENT_ADAPTER_TOKEN: "t",
     }),
-    { adapterUrl: "http://127.0.0.1:4310", adapterToken: "t", subagents: "task" },
+    { adapterUrl: "http://127.0.0.1:4310", adapterToken: "t", subagents: "task", webTools: "ours" },
   );
 });
 
@@ -1832,17 +1832,17 @@ test("JiuwenSwarm's own prompt is kept with ours before it by default, and repla
   }
 });
 
-test("the Web backend follows every tool list that runs the product Web tools", () => {
+test("the Web backend answers from the product tools unless the run opts into JiuwenSwarm's", () => {
   assert.equal(jiuwenSwarmWebBackend(undefined), "native", "no JiuwenSwarm runtime means the product tools answer");
-  assert.equal(jiuwenSwarmWebBackend({ adapterUrl: "http://a" }), "jiuwenswarm");
-  assert.equal(jiuwenSwarmWebBackend({ adapterUrl: "http://a", webTools: "ours" }), "native");
+  assert.equal(jiuwenSwarmWebBackend({ adapterUrl: "http://a" }), "native", "the product Web tools are the default");
+  assert.equal(jiuwenSwarmWebBackend({ adapterUrl: "http://a", webTools: "jiuwenswarm" }), "jiuwenswarm");
   assert.equal(jiuwenSwarmWebBackend({ adapterUrl: "http://a", tools: "ours" }), "native", "TOOLS=ours runs the product list too");
 });
 
 test("the Web settings response keeps the executor backend and reports the Web implementation separately", () => {
   assert.deepEqual(webSettingsBackends(undefined), { backend: "native", webBackend: "native" });
-  assert.deepEqual(webSettingsBackends({ adapterUrl: "http://a" }), { backend: "jiuwenswarm", webBackend: "jiuwenswarm" });
-  assert.deepEqual(webSettingsBackends({ adapterUrl: "http://a", webTools: "ours" }), { backend: "jiuwenswarm", webBackend: "native" });
+  assert.deepEqual(webSettingsBackends({ adapterUrl: "http://a" }), { backend: "jiuwenswarm", webBackend: "native" });
+  assert.deepEqual(webSettingsBackends({ adapterUrl: "http://a", webTools: "jiuwenswarm" }), { backend: "jiuwenswarm", webBackend: "jiuwenswarm" });
   assert.deepEqual(webSettingsBackends({ adapterUrl: "http://a", tools: "ours" }), { backend: "jiuwenswarm", webBackend: "native" });
 });
 
@@ -1913,12 +1913,12 @@ test("the run contract is sent apart, to go after JiuwenSwarm's prompt, and is n
   }
 });
 
-test("with JiuwenSwarm's tools, web search and fetching are JiuwenSwarm's, in the tools and in the prompt", async () => {
+test("with WEB_TOOLS=jiuwenswarm, web search and fetching are JiuwenSwarm's, in the tools and in the prompt", async () => {
   const sent: any[] = [];
   const adapter = await fakeAdapter(async ({ body }, response) => { sent.push(body); response.writeHead(200); response.end(line({ done: { finalText: "ok" } })); });
   const opts = () => options({ webSearch: (async () => []) as never, webFetch: (async () => ({})) as never });
   try {
-    await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url })(opts()).execute("a");
+    await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url, webTools: "jiuwenswarm" })(opts()).execute("a");
     await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url, tools: "ours" })(opts()).execute("b");
     const names = (body: any) => body.tools.map((tool: { name: string }) => tool.name);
     assert.equal(names(sent[0]).includes("web_search") || names(sent[0]).includes("web_fetch"), false);
@@ -1951,8 +1951,9 @@ test("SCIENCE_AGENT_JIUWENSWARM_WEB_TOOLS=ours keeps ScienceDiscovery's web tool
     assert.ok(["free_search", "paid_search", "fetch_webpage"].every((name) => sent[1].hiddenJiuwenSwarmTools.includes(name)));
     assert.equal(sent[1].systemPrompt.includes("## Web search and page reading"), false, "no Web tools, no Web instruction");
     const env = { SCIENCE_AGENT_EXECUTOR: "jiuwenswarm", SCIENCE_AGENT_ADAPTER_URL: "http://a" };
-    assert.equal(jiuwenSwarmConfigFromEnv(env)?.webTools, undefined);
-    assert.equal(jiuwenSwarmConfigFromEnv({ ...env, SCIENCE_AGENT_JIUWENSWARM_WEB_TOOLS: "ours" })?.webTools, "ours");
+    assert.equal(jiuwenSwarmConfigFromEnv(env)?.webTools, "ours", "the product Web tools are the default");
+    assert.equal(jiuwenSwarmConfigFromEnv({ ...env, SCIENCE_AGENT_JIUWENSWARM_WEB_TOOLS: "jiuwenswarm" })?.webTools, undefined,
+      "jiuwenswarm opts out of the product tools");
   } finally {
     await adapter.close();
   }
@@ -1964,7 +1965,7 @@ test("a Session with Web access unchecked gets neither ScienceDiscovery's nor Ji
   try {
     // Run assembly leaves webSearch/webFetch out when the Session's connectors do not include "web".
     await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url })(options()).execute("a");
-    await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url })(options({ webSearch: (async () => []) as never })).execute("b");
+    await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url, webTools: "jiuwenswarm" })(options({ webSearch: (async () => []) as never })).execute("b");
     const names = (body: any) => body.tools.map((tool: { name: string }) => tool.name);
     assert.equal(names(sent[0]).includes("web_search") || names(sent[0]).includes("web_fetch"), false);
     assert.equal(sent[0].jiuwenSwarmTools, "all");
