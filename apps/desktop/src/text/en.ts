@@ -2358,6 +2358,8 @@ export const EN: Text = {
     backToGroups: "Back to artifacts and files",
     allArtifacts: "All artifacts",
     download: "Download",
+    fullscreen: "Read full screen",
+    exitFullscreen: "Exit full screen",
     version: "Version",
     searchArtifacts: "Search artifacts",
     searchFiles: "Search files",
