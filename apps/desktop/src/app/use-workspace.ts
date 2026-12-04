@@ -50,6 +50,7 @@ import { ApiClient, isAbortError, isAuthFailure } from "../api/client.js";
 import { getHealth, getSettings, listModels, listProviders, setGlobalModel } from "../api/models.js";
 import {
   cancelCurrentRun,
+  cancelRun,
   createProject as createProjectRequest,
   createSession,
   deleteProject as deleteProjectRequest,
@@ -64,6 +65,7 @@ import {
   listSessions,
   listWorkspaceFiles,
   publishWorkspaceArtifact as publishWorkspaceArtifactRequest,
+  reorderSessionRunQueue,
   readArtifactVersion,
   readWorkspaceFile,
   restoreSession as restoreSessionRequest,
@@ -216,6 +218,11 @@ export interface WorkspaceState {
    *  `replays`, which is what puts each of them back in its own place. */
   run: RunStreamState;
   running: boolean;
+  /** The open session's queued runs, in `queueOrder`. A message sent while a
+   *  run is going is one of these: the server queues it rather than refusing,
+   *  and executes it when the active run ends. Terminal entries leave the list
+   *  — the run that took the queue slot is followed as the new active run. */
+  queuedRuns: SessionRun[];
   selectedModelId?: string;
   sessionId?: string;
   /** The query the search field holds, and what `GET /api/search` answered. */
@@ -323,6 +330,24 @@ export interface WorkspaceActions {
   stopReview: () => Promise<void>;
   selectModel: (modelId: string) => Promise<void>;
   send: (content: string) => Promise<void>;
+  /** Cancel one queued run of the open session. The server refuses it once
+   *  the run has started, so the answer's status decides the notice: a
+   *  cancelled queue slot is quiet, anything else tells the reader to use
+   *  停止 instead. */
+  /** The recall's own answer: `cancelled` is the only status that took the
+   *  run back (the pencil seeds the composer only then), `running`/`blocked`
+   *  or a terminal status means the scheduler won the race, and `undefined`
+   *  means the request never reached an answer. */
+  cancelQueuedRun: (runId: string, options?: { silent?: boolean }) => Promise<SessionRunStatus | undefined>;
+  /** Put a recalled queue sentence back through the send path — but only
+   *  while a live run still exists to queue behind. `false` means no live
+   *  run is left and nothing was sent; the caller keeps the sentence (F36). */
+  recallQueuedMessage: (content: string) => boolean;
+  /** Rewrite the queue order from the queue card's drag. The server refuses a
+   *  list that no longer matches the still-queued runs (the drag raced the
+   *  scheduler); on refusal the queue is re-read so the card snaps back to the
+   *  server's truth instead of keeping an order that was never written. */
+  reorderQueue: (orderedRunIds: string[]) => Promise<void>;
   /** Set how the open session handles approvals. The server accepts this on its
    *  own, so the composer's permission picker does not have to resend anything
    *  else about the session. */
@@ -530,6 +555,15 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   const catalogSeq = useRef(0);
   const modelSelectionQueue = useRef(Promise.resolve());
   const runningRef = useRef(false);
+  /** The open session's queued runs, in `queueOrder`. Written through one
+   *  funnel — several async paths arrive from outside a render — and cleared
+   *  with the rest of the per-session state when the view moves on. */
+  const [queuedRuns, setQueuedRuns] = useState<SessionRun[]>([]);
+  const queuedRunsRef = useRef<SessionRun[]>([]);
+  const commitQueuedRuns = useCallback((next: (current: SessionRun[]) => SessionRun[]) => {
+    queuedRunsRef.current = next(queuedRunsRef.current);
+    setQueuedRuns(queuedRunsRef.current);
+  }, []);
   /** Checkpoint messages this window drew for a manual review, until the
    *  coordinator's own copy of one has been read back. */
   const optimisticCheckpoints = useRef(new Set<string>());
@@ -585,6 +619,20 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
    *  and writing them last would put the older turn back on screen and replace
    *  the session's replay list with an older, shorter one. */
   const settleEpoch = useRef(0);
+  /** The newest `settle`, for the queue hand-off to re-enter. A settle is
+   *  declared with `useCallback` and cannot name itself, and the hand-off is
+   *  called one await later than the definition anyway — the latest ref is
+   *  what keeps the chain on the current settle even as the component
+   *  re-renders. */
+  const settleRef = useRef<((target: string, noHandoff?: boolean, settledRunId?: string, cardEpoch?: { stale: () => boolean }) => Promise<void>) | undefined>(undefined);
+  /** The wires queued submits left open. Each holds a `closeOnTerminal`
+   *  stream the server keeps until its run ends, and none of them owns the
+   *  live-run abort slot — so leaving the Session (or closing the window)
+   *  has to cut them here, or one SSE connection per queued message outlives
+   *  the view that opened it. The runs themselves are untouched: a queued
+   *  run survives a client disconnect, and cancellation is `cancelRun`'s to
+   *  call. */
+  const queueWiresRef = useRef(new Set<AbortController>());
 
   sessionRef.current = sessionId;
   projectRef.current = activeProjectId;
@@ -1321,9 +1369,39 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
    *  decoded can still arrive; they belong to a run that is no longer on
    *  screen and must not be folded into the one that is. */
   const applyEvent = useCallback(
-    (target: string): RunEventHandler =>
+    (target: string, queuedWire = false): RunEventHandler =>
       (event, sequence) => {
         if (sessionRef.current !== target) return;
+        // A queued run's snapshots travel on this stream as ordinary events,
+        // and folding one into the live run state would stamp its runId and
+        // "queued" status over the answer the reader is watching. The
+        // queue-branch wire says so up front (`queuedWire`): every run
+        // snapshot on it belongs to a run queued behind the live one. Any
+        // other wire only ever carries the run it follows — a send's own run
+        // from its first `run.queued` frame, or a followed run's own replay —
+        // so there its snapshots fold, and the guard below is only the
+        // defence against a snapshot of some third run arriving anyway.
+        if ((event?.type === "run.queued" || event?.type === "run.status") && event.run !== undefined) {
+          const incoming = event.run;
+          const followed = runRef.current.runId;
+          if (queuedWire || (followed !== undefined && incoming.id !== followed)) {
+            // Not the run this state follows. Terminal or running snapshots
+            // remove it from the queue (the scheduler took the slot, or it was
+            // cancelled); a queued snapshot puts it there.
+            commitQueuedRuns((current) => current.filter((entry) => entry.id !== incoming.id)
+              .concat(incoming.status === "queued" ? [incoming] : [])
+              .sort((left, right) => left.queueOrder - right.queueOrder));
+            return;
+          }
+        }
+        // The queue-branch wire stays open until its run reaches a terminal
+        // state — that is the server's contract for a queued submit — so the
+        // run's execution events arrive here too. Rendering belongs to the
+        // follow the settle hands the slot to: folding them here as well
+        // would write every delta twice over the same live state. This wire
+        // carries only the session-scoped notices (the rename below) and the
+        // queue signalling above.
+        if (queuedWire && event !== null && event.type !== "session.updated") return;
         updateRun((current) => reduceRunStream(current, event, sequence));
         // The first message names its Session, and the name is what puts the
         // row in the sidebar. The service publishes that rename on this stream,
@@ -1386,68 +1464,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
           void refreshReviewer(target);
         }
       },
-    [refreshReviewer, refreshSessionLists, updateRun],
-  );
-
-  /**
-   * Re-read everything a finished run could have changed: the persisted
-   * messages (including the server-generated title) and the run list — the
-   * only place an assistant message id can be found after the fact.
-   *
-   * The rebuilt batch and the transcript land in one commit, with the live run
-   * cleared alongside them: the run that just ended is in both, and splitting
-   * the three would print it twice or leave the answer blinking through its
-   * persisted form.
-   */
-  const settle = useCallback(
-    async (target: string) => {
-      const settleId = ++settleEpoch.current;
-      // Asked at each write rather than captured once: a newer settle may start
-      // while this one is still reading, and whether this one is still the last
-      // word has to be decided at the moment of writing.
-      const newest = () => settleEpoch.current === settleId;
-      const epoch = sendEpoch.current;
-      try {
-        const [fresh, runs] = await Promise.all([getSession(client, target), listRuns(client, target)]);
-        const batch = await buildReplays(target, runs);
-        // A settle started after this one has read — or is reading — the turn
-        // that came after this snapshot. Both the transcript and the rebuilt
-        // replay list belong to the older turn: landing them now would hide the
-        // newer message and answer, drop the newer run from the replay cache, and
-        // leave the design anchor counting against the previous design.
-        if (newest()) {
-          // `commitReplays` drops a batch read for a Session that is no longer
-          // open; the transcript and the live run need the same gate. The reads
-          // belong to the Session the run was in — the run keeps going on the
-          // server, and coming back resumes it — so writing here would put that
-          // Session over the one now on screen. The list below is shared and
-          // stays worth refreshing either way.
-          commitReplays(target, batch);
-          rememberBounded(detailsBySession.current, target, fresh);
-          if (sessionRef.current === target) {
-            setDetail(fresh);
-            setSelectedModelId(fresh.modelId);
-            // A send that started while these reads were in flight has already
-            // closed the finished run and opened its own; resetting here would
-            // erase the stream it is writing.
-            if (sendEpoch.current === epoch) resetRun();
-          }
-        }
-      } catch (reason) {
-        if (!isAuthFailure(reason) && sessionRef.current === target) report(reason);
-      }
-      // Only the pending message this settle was started for may be cleared.
-      // One sent since then is not in `fresh` — that read predates its
-      // persistence — so clearing it would drop a message the user can see is
-      // already on its way. A newer settle clears its own.
-      if (newest() && sessionRef.current === target && sendEpoch.current === epoch) setPendingMessage(undefined);
-      // The list and the panel are shared by every Session; a stale settle's
-      // refresh is still a refresh, so it stays unconditional. The Reviewer is
-      // read here too: a checkpoint is written by the run that just ended, and
-      // the queue it leaves behind is what tells the poll below to keep going.
-      await Promise.all([refreshSessionLists(), refreshPanel(target), refreshReviewer(target)]);
-    },
-    [buildReplays, client, commitReplays, refreshPanel, refreshReviewer, refreshSessionLists, report, resetRun],
+    [commitQueuedRuns, refreshReviewer, refreshSessionLists, updateRun],
   );
 
   /** Follow an already-existing run. `live` marks it as unfinished, which is
@@ -1456,6 +1473,12 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     async (target: string, runId: string, live: boolean, quiet = false) => {
       const controller = new AbortController();
       const view = viewEpoch.current;
+      // Whether the wire observed the run's terminal event. `settle` chains
+      // another queue drain only on a completed run — an interrupted wire
+      // leaves the queue for a later settle — and the flag survives the
+      // narrowing `outcome` goes through below, where the type checker cannot
+      // see the callback assigning "completed".
+      let sawTerminal = false;
       let outcome: "completed" | "interrupted" | "cancelled" | "denied" = "interrupted";
       abortRef.current = controller;
       if (live) {
@@ -1466,7 +1489,10 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         const receive = applyEvent(target);
         await subscribeRunEvents(client, target, runId, 0, (event, sequence) => {
           if (view !== viewEpoch.current || controller.signal.aborted) return;
-          if (event?.type === "run.status" && isTerminalRunStatus(event.status)) outcome = "completed";
+          if (event?.type === "run.status" && isTerminalRunStatus(event.status)) {
+            sawTerminal = true;
+            outcome = "completed";
+          }
           receive(event, sequence);
         }, controller.signal, {
           // One low-key notice for the whole stream, and only when something
@@ -1494,10 +1520,275 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
           updateRun(closeRunStream);
         }
       }
-      return controller.signal.aborted ? "cancelled" : outcome;
+      if (controller.signal.aborted) return "cancelled";
+      // A wire that ended with a terminal event — through the catch or the
+      // happy path alike — completed the run; the interruption outcomes are
+      // only for a wire that never saw one.
+      if (sawTerminal) return "completed";
+      return outcome;
     },
     [applyEvent, client, onAuthRejected, toast, updateRun],
   );
+  // Settle after the wire ends, for every kind of follow — a send's own run,
+  // the hand-off's adopted run, or one opened mid-run from the sidebar. The
+  // drain chain belongs here rather than in `settle`'s own hand-off: `follow`
+  // is the one thing all those paths share, and the send path below is the
+  // only one that already settles for itself.
+  const followAndSettle = useCallback(
+    async (target: string, runId: string, live: boolean, quiet = false, cardEpoch?: { stale: () => boolean }) => {
+      const view = viewEpoch.current;
+      const outcome = await follow(target, runId, live, quiet);
+      // Not this view's run any more — the stream was cut by `clearSession`
+      // and the Session it belonged to is not the one on screen. Settling it
+      // would paste the old Session's transcript over the new one's.
+      if (view !== viewEpoch.current || sessionRef.current !== target) return outcome;
+      // An auth failure has already sent the view to the sign-in page; a wire
+      // this view aborted (Stop, a leave) has no turn left to settle.
+      if (outcome === "denied" || outcome === "cancelled") return outcome;
+      // A configuration card's continuation is settled under that card's own
+      // epoch: a newer card — the receipt that replaced this one — has since
+      // rebuilt the view, and this settle's reads would paste the older turn's
+      // transcript over the new card's. The send and hand-off paths pass no
+      // epoch: their settles own the view outright.
+      if (cardEpoch !== undefined && cardEpoch.stale()) return outcome;
+      // A completed run settles the ordinary way — the settle's hand-off
+      // adopts the next queue entry, and its own `followAndSettle` repeats
+      // until the queue is empty. An interrupted wire settles once without
+      // the hand-off: its reads land whatever the run persisted and put the
+      // panel back in step, but no follow is opened for a stream this view
+      // has already lost — re-adopting through a failing wire is a loop, and
+      // the queue behind a lost wire is the re-open's to render.
+      //
+      // `runId` rides along as the settled run: the follow's own `finally`
+      // closes the live state before this runs, so `runRef` no longer names
+      // the run this settle is closing — and the hand-off below must not
+      // re-follow a run the server still lists as running because the list
+      // read races the run going terminal. The explicit id is the one thing
+      // that keeps the exclusion exact for every caller, not just the send.
+      await settleRef.current?.(target, outcome !== "completed", runId, cardEpoch);
+      return outcome;
+    },
+    [follow],
+  );
+
+  /** Bring the queue back in step after a queued submit, without touching the
+   *  transcript or the replays: those belong to the active run's own settle.
+   *  The queue-branch wire stays open until its run reaches a terminal state
+   *  (the server's contract for a queued submit), so this read is both the
+   *  first record of the queue slot and the honest one if the wire was cut
+   *  before the confirmation event arrived. */
+  const settleQueued = useCallback(
+    async (target: string) => {
+      try {
+        const runs = await listRuns(client, target);
+        if (sessionRef.current !== target) return;
+        commitQueuedRuns(() => runs.filter((run) => run.status === "queued"));
+      } catch (reason) {
+        if (!isAuthFailure(reason) && sessionRef.current === target) report(reason);
+      }
+    },
+    [client, commitQueuedRuns, report],
+  );
+
+  /** Take one queued run out of the queue. The server is the arbiter: it
+   *  refuses once the scheduler has taken the run, and the answer it returns
+   *  says which of the three endings happened — cancelled here, already
+   *  running (Stop is the way to cancel it now), or already finished. The
+   *  queue is reconciled from the returned snapshot either way, so the row
+   *  does not linger for a cancel the server never accepted. */
+  /** The answer tells the caller which way it went: `cancelled` is the only
+   *  status that took the run back. The pencil path seeds the composer only
+   *  then, so a refused recall leaves both the row and the reader's trust
+   *  intact instead of dropping the prompt into a send that would duplicate
+   *  a run the scheduler already started. */
+  const cancelQueuedRun = useCallback(
+    async (runId: string, options?: { silent?: boolean }): Promise<SessionRunStatus | undefined> => {
+      const target = sessionRef.current;
+      if (!target) return undefined;
+      const run = queuedRunsRef.current.find((entry) => entry.id === runId);
+      if (!run || run.status !== "queued") return undefined;
+      try {
+        const cancelled = await cancelRun(client, target, runId);
+        if (sessionRef.current !== target) return cancelled.status;
+        commitQueuedRuns((current) => current.filter((entry) => entry.id !== runId));
+        // The answer is the truth about why the run left the queue; the toast
+        // says it in one line instead of leaving the row to explain itself.
+        // `silent` is the edit path: the row's prompt is already back in the
+        // composer, so the row leaving the queue is not news — only a
+        // refusal (the scheduler already took the slot, or the run has
+        // finished) still needs a line, because sending the edit would queue
+        // the same question twice and the reader must hear why the recall
+        // did not take.
+        if (cancelled.status === "cancelled" && options?.silent !== true) {
+          toast(TEXT.conversation.queuedCancelToastCancelled, "info");
+        } else if (cancelled.status === "running" || cancelled.status === "blocked") {
+          toast(TEXT.conversation.queuedCancelToastStarted, "info");
+        } else if (isTerminalRunStatus(cancelled.status)) {
+          toast(TEXT.conversation.queuedCancelToastFinished, "info");
+        }
+        return cancelled.status;
+      } catch (reason) {
+        report(reason);
+        return undefined;
+      }
+    },
+    [client, commitQueuedRuns, report, toast],
+  );
+
+  /** The queue card's drag handoff: write the new order, take the server's
+   *  queued list back as the answer, and let a refusal put the rows back —
+   *  the drag raced the scheduler, and the queue list is the truth. */
+  const reorderQueue = useCallback(
+    async (orderedRunIds: string[]) => {
+      const target = sessionRef.current;
+      if (!target) return;
+      try {
+        const queued = await reorderSessionRunQueue(client, target, orderedRunIds);
+        if (sessionRef.current !== target) return;
+        commitQueuedRuns(() => queued.filter((run) => run.status === "queued"));
+      } catch (reason) {
+        report(reason);
+        // Snap the card back to the server's queue before the user drags on a
+        // list the scheduler already changed under them.
+        try {
+          const runs = await listRuns(client, target);
+          if (sessionRef.current === target) {
+            commitQueuedRuns(() => runs.filter((run) => run.status === "queued"));
+          }
+        } catch (refreshReason) {
+          report(refreshReason);
+        }
+      }
+    },
+    [client, commitQueuedRuns, report],
+  );
+
+  /**
+   * Re-read everything a finished run could have changed: the persisted
+   * messages (including the server-generated title) and the run list — the
+   * only place an assistant message id can be found after the fact.
+   *
+   * The rebuilt batch and the transcript land in one commit, with the live run
+   * cleared alongside them: the run that just ended is in both, and splitting
+   * the three would print it twice or leave the answer blinking through its
+   * persisted form.
+   */
+  const settle = useCallback(
+    async (target: string, noHandoff = false, settledRunId?: string, cardEpoch?: { stale: () => boolean }) => {
+      const settleId = ++settleEpoch.current;
+      // Asked at each write rather than captured once: a newer settle may start
+      // while this one is still reading, and whether this one is still the last
+      // word has to be decided at the moment of writing.
+      const newest = () => settleEpoch.current === settleId;
+      const epoch = sendEpoch.current;
+      // The view this settle belongs to. A user who leaves the Session and
+      // comes back to it re-opens the same id, so the session id alone cannot
+      // tell that view from the one the settle started in — the view epoch can.
+      const view = viewEpoch.current;
+      // The run this settle is closing — its id is what tells the hand-off
+      // below apart from a run that is merely waiting in the queue: the just-
+      // finished run may still be listed (the list read below races the run
+      // going terminal), and re-following it would reopen a finished turn.
+      // `settledRunId` names the run a `followAndSettle` wire closed — the
+      // follow's own `finally` has already cleared `runRef` by then, so the
+      // ref alone cannot exclude it; the send path's settle still reads the
+      // ref, which is exact for a run the view was watching when it ended.
+      const finishedRunId = settledRunId ?? runRef.current.runId;
+      let queuedNext: SessionRun | undefined;
+      try {
+        const [fresh, runs] = await Promise.all([getSession(client, target), listRuns(client, target)]);
+        const batch = await buildReplays(target, runs);
+        // A settle started after this one has read — or is reading — the turn
+        // that came after this snapshot. Both the transcript and the rebuilt
+        // replay list belong to the older turn: landing them now would hide the
+        // newer message and answer, drop the newer run from the replay cache, and
+        // leave the design anchor counting against the previous design. A
+        // configuration card's settle is also stale when a newer card has since
+        // replaced it: that card's own refresh is rebuilding the view, and this
+        // settle's writes would paste the older turn's transcript over it.
+        if (newest() && cardEpoch?.stale() !== true) {
+          // `commitReplays` drops a batch read for a Session that is no longer
+          // open; the transcript and the live run need the same gate. The reads
+          // belong to the Session the run was in — the run keeps going on the
+          // server, and coming back resumes it — so writing here would put that
+          // Session over the one now on screen. The list below is shared and
+          // stays worth refreshing either way.
+          commitReplays(target, batch);
+          rememberBounded(detailsBySession.current, target, fresh);
+          if (sessionRef.current === target) {
+            setDetail(fresh);
+            setSelectedModelId(fresh.modelId);
+            // A send that started while these reads were in flight has already
+            // closed the finished run and opened its own; resetting here would
+            // erase the stream it is writing.
+            if (sendEpoch.current === epoch) resetRun();
+            // The queue as the server has it. This is also where a queued run
+            // leaves the list: the turn that ended is the one that was holding
+            // it back, and the scheduler picks the next slot the moment this
+            // status lands.
+            commitQueuedRuns(() => runs.filter((run) => run.status === "queued"));
+          }
+        }
+        // The hand-off: with the active run terminal, the next queued run (by
+        // queueOrder, which is the order the scheduler drains in) is about to
+        // be started by the server. Following it here is what keeps the
+        // transcript streaming through the whole queue without a press — but
+        // only for the Session still on screen: another view's queue is not
+        // ours to follow. The candidate may already have left the "queued"
+        // status: the scheduler picks the slot the moment the active run's
+        // terminal event lands, which can be before this settle's list read —
+        // a running or blocked run is still the queue's turn and is followed
+        // the same way. Whether this settle is still the newest one — and
+        // whether a send has since taken the wire — is decided at the follow
+        // below, one read later, not captured here.
+        queuedNext = runs
+          .filter((run) => (run.status === "queued" || run.status === "running" || run.status === "blocked")
+            && run.id !== finishedRunId)
+          .sort((left, right) => left.queueOrder - right.queueOrder)
+          .at(0);
+      } catch (reason) {
+        if (!isAuthFailure(reason) && sessionRef.current === target) report(reason);
+      }
+      // Only the pending message this settle was started for may be cleared.
+      // One sent since then is not in `fresh` — that read predates its
+      // persistence — so clearing it would drop a message the user can see is
+      // already on its way. A newer settle clears its own.
+      if (newest() && sessionRef.current === target && sendEpoch.current === epoch) setPendingMessage(undefined);
+      // The list and the panel are shared by every Session; a stale settle's
+      // refresh is still a refresh, so it stays unconditional. The Reviewer is
+      // read here too: a checkpoint is written by the run that just ended, and
+      // the queue it leaves behind is what tells the poll below to keep going.
+      await Promise.all([refreshSessionLists(), refreshPanel(target), refreshReviewer(target)]);
+      // After the shared refreshes: the follow itself. `follow` re-reads the
+      // run from cursor 0, so the queued run's own `run.queued` and start
+      // events replay into the live state under the same run id — the reducer
+      // and the run-scoped gate above both recognise them as the run being
+      // followed — and the transcript picks the turn up where the queue put it.
+      // The gates are asked here, at the follow, rather than during the read
+      // above: a newer settle, a send that took the wire, or a view that moved
+      // on since the read are all better refused late than followed anyway.
+      // The view epoch covers the leave-and-return case the session id cannot:
+      // coming back to the same Session re-opens the same id under a new view,
+      // and this settle belongs to the one that ended, not the one on screen.
+      if (queuedNext !== undefined && !noHandoff && newest() && cardEpoch?.stale() !== true
+        && sessionRef.current === target && viewEpoch.current === view && !runningRef.current) {
+        // The queue entry leaves the list as this follow takes it: the run is
+        // no longer waiting behind another one, it is the one being watched.
+        commitQueuedRuns((current) => current.filter((entry) => entry.id !== queuedNext!.id));
+        // `followAndSettle` re-reads the run from cursor 0, so the queued
+        // run's own `run.queued` and start events replay into the live state
+        // under the same run id — the reducer and the run-scoped gate above
+        // both recognise them as the run being followed — and the transcript
+        // picks the turn up where the queue put it. When that run ends, the
+        // settle inside `followAndSettle` runs this same hand-off again: the
+        // queue drains run after run, one follow at a time, and an
+        // interrupted wire is re-adopted rather than followed twice.
+        await followAndSettle(target, queuedNext.id, true);
+      }
+    },
+    [buildReplays, client, commitQueuedRuns, commitReplays, followAndSettle, refreshPanel, refreshReviewer, refreshSessionLists, report, resetRun],
+  );
+  settleRef.current = settle;
 
   /** Saving a card does not send the prompt again. The server owns continuation;
    * this client only reads its run and follows it, once the previous wire ends. */
@@ -1535,10 +1826,17 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         setDetail(fresh);
         commitReplays(target, batch);
         resetRun();
-        const live = runs.filter(entry => isActiveRun(entry.status)).at(-1);
+        // A queued run is not followed here — it is not live yet, and the
+        // queue is what the composer draws for it until the scheduler takes it.
+        commitQueuedRuns(() => runs.filter((entry) => entry.status === "queued"));
+        const live = runs.filter(entry => entry.status === "running" || entry.status === "blocked").at(-1);
         if (live && !followedConfigurationRuns.current.has(live.id)) {
           followedConfigurationRuns.current.add(live.id);
-          void follow(target, live.id, true, retry).then(outcome => {
+          // `followAndSettle`: a run watched from a configuration card ends
+          // like any other — the settle after it lands the turn's transcript
+          // and hands the queue its next slot instead of leaving both to a
+          // card that may have long been dismissed.
+          void followAndSettle(target, live.id, true, retry, { stale: () => epoch !== configurationRefreshEpoch.current }).then(outcome => {
             if (target !== sessionRef.current || view !== viewEpoch.current || sent !== sendEpoch.current) return;
             // Deduplicate completed runs, not broken subscriptions. EOF without
             // a terminal event is also a disconnect, even if fetch succeeded.
@@ -1565,7 +1863,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         scheduleRetry();
       }
     })();
-  }, [buildReplays, client, commitReplays, follow, refreshModels, refreshPanel, refreshSessionLists, report, resetRun]);
+  }, [buildReplays, client, commitQueuedRuns, commitReplays, followAndSettle, refreshModels, refreshPanel, refreshSessionLists, report, resetRun]);
 
   useEffect(() => {
     const pending = pendingConfigurationRefresh.current;
@@ -1576,21 +1874,30 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   const send = useCallback(
     async (content: string) => {
       const text = content.trim();
-      if (text === "" || runningRef.current) return;
-      // Any settle still reading belongs to the turn before this message; it
-      // must not write its snapshot — or clear this pending message — over it.
-      sendEpoch.current += 1;
-      clearTimeout(configurationRetryTimer.current);
-      configurationRetryTimer.current = undefined;
-      pendingConfigurationRefresh.current = undefined;
-      configurationRefreshEpoch.current += 1;
-      // Shown from the press, before the Session exists: the composer clears
-      // its box on submit, and a message that disappears for the length of a
-      // create request reads as a press that was dropped.
-      setPendingMessage({ content: text });
+      if (text === "") return;
+      // A run in flight does not swallow this message: the server queues it
+      // behind the active run and executes it when the turn ends. The queue
+      // branch sends the same request but owns none of the live-run state —
+      // no pending echo (the question is not in the transcript until the
+      // queued run executes and the server persists it), no running flag, no
+      // stream abort ownership.
+      const queuedBehindActiveRun = runningRef.current;
+      if (!queuedBehindActiveRun) {
+        // Any settle still reading belongs to the turn before this message; it
+        // must not write its snapshot — or clear this pending message — over it.
+        sendEpoch.current += 1;
+        clearTimeout(configurationRetryTimer.current);
+        configurationRetryTimer.current = undefined;
+        pendingConfigurationRefresh.current = undefined;
+        configurationRefreshEpoch.current += 1;
+        // Shown from the press, before the Session exists: the composer clears
+        // its box on submit, and a message that disappears for the length of a
+        // create request reads as a press that was dropped.
+        setPendingMessage({ content: text });
+      }
       const session = await ensureSession();
       if (session === undefined) {
-        setPendingMessage(undefined);
+        if (!queuedBehindActiveRun) setPendingMessage(undefined);
         return;
       }
       // Creating the Session takes a request, and the view can move on while
@@ -1598,21 +1905,29 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       // sending it into a different one — or drawing its run there — would be
       // a write the user did not ask for.
       if (sessionRef.current !== session) {
-        setPendingMessage(undefined);
+        if (!queuedBehindActiveRun) setPendingMessage(undefined);
         return;
       }
-      resetRun();
-      // The tray was what this message carried. The files it managed to send
-      // are in the session's workspace now, and the card has done its job; a
-      // failed one stays, because the only way to put it right is to retry it
-      // and a card that vanished would take that away.
-      commitAttachments((current) => current.filter((item) => item.status !== "uploaded"));
-      runningRef.current = true;
-      setRunning(true);
+      if (!queuedBehindActiveRun) {
+        resetRun();
+        // The tray was what this message carried. The files it managed to send
+        // are in the session's workspace now, and the card has done its job; a
+        // failed one stays, because the only way to put it right is to retry it
+        // and a card that vanished would take that away.
+        commitAttachments((current) => current.filter((item) => item.status !== "uploaded"));
+        runningRef.current = true;
+        setRunning(true);
+      }
       const controller = new AbortController();
-      abortRef.current = controller;
+      if (!queuedBehindActiveRun) abortRef.current = controller;
+      // The queue-branch wire registers here so leaving the view can cut it:
+      // the server holds it open to the run's terminal state, and without an
+      // owner it would outlive the Session switch that forgot it. The run
+      // itself is not cancelled — the backend keeps queued work past a
+      // client disconnect — so this only reclaims the connection.
+      if (queuedBehindActiveRun) queueWiresRef.current.add(controller);
       try {
-        await streamMessage(client, session, { content: text }, applyEvent(session), controller.signal, {
+        await streamMessage(client, session, { content: text }, applyEvent(session, queuedBehindActiveRun), controller.signal, {
           // One low-key notice for the whole stream, and only when something
           // was actually missing: the run went on, so this is not an error.
           onSkippedFrames: (count) => toast(TEXT.conversation.malformedFrames(count), "info"),
@@ -1626,6 +1941,16 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         }
       } finally {
         if (abortRef.current === controller) abortRef.current = undefined;
+        if (queuedBehindActiveRun) {
+          queueWiresRef.current.delete(controller);
+          // The queued run is recorded now — either the `run.queued` snapshot
+          // arrived and `applyEvent` put it in the queue, or the request
+          // failed and `report` has said so. The server keeps a queued run
+          // that lost its wire, so a read of the run list is the honest way
+          // to bring the queue back in step either way.
+          if (sessionRef.current === session) await settleQueued(session);
+          return;
+        }
         // A send that was left mid-flight has already had its view cleared by
         // `clearSession`; settling it now would write the old Session's
         // transcript over the one the user has since opened.
@@ -1637,7 +1962,26 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         }
       }
     },
-    [applyEvent, client, commitAttachments, ensureSession, onAuthRejected, report, resetRun, settle, toast, updateRun],
+    [applyEvent, client, commitAttachments, ensureSession, onAuthRejected, report, resetRun, settle, settleQueued, toast, updateRun],
+  );
+
+  /** Put a recalled queue sentence back the way it came — behind the live
+   *  run. The answer and the send are decided in one synchronous read of the
+   *  same ref the send itself checks, so the window cannot close between
+   *  them (F36). `false` means no live run is left — the sentence may not be
+   *  sent then (a send with no live run is an execution the reader never
+   *  asked for), and the caller owns the sentence still. The send itself is
+   *  not awaited: its wire is held open by the server until the queued run
+   *  reaches a terminal state, so the answer it carries (where the sentence
+   *  went) is reported the moment the entry is taken, not when the wire
+   *  ends. */
+  const recallQueuedMessage = useCallback(
+    (content: string): boolean => {
+      if (!runningRef.current) return false;
+      void send(content);
+      return true;
+    },
+    [send],
   );
 
   /**
@@ -1690,6 +2034,13 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     configurationRefreshEpoch.current += 1;
     abortRef.current?.abort();
     abortRef.current = undefined;
+    // The queue-branch wires the Session being left holds: cutting them
+    // reclaims the connections (each is held to its run's terminal state by
+    // the server's contract) without touching the runs — a queued run
+    // survives a disconnect, and the re-open rebuilds the queue from the
+    // listing rather than the lost wire.
+    for (const controller of queueWiresRef.current) controller.abort();
+    queueWiresRef.current.clear();
     // The stream whose wire was just cut will not clear these itself — it
     // only writes while its own Session is still the open one — so leaving a
     // run stops the composer here, and the next Session starts from idle.
@@ -1718,6 +2069,11 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     setReviews([]);
     setReviewerTasks([]);
     setReviewerSettings(undefined);
+    // The queued-run list is per-session state too: leaving it behind would
+    // paint the next Session with runs it never held and point cancels at the
+    // wrong session. The same funnel as every other queue write, so the ref
+    // and the state cannot drift.
+    commitQueuedRuns(() => []);
     // Attachments belong to the Session that received them; the next one has
     // its own workspace, and a card for a file that is not in it would be a
     // receipt for something the user cannot find.
@@ -1732,7 +2088,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     panelRefresh.current?.cancel();
     panelRefreshTarget.current = undefined;
     resetRun();
-  }, [commitAttachments, publishArtifacts, resetRun]);
+  }, [commitAttachments, commitQueuedRuns, publishArtifacts, resetRun]);
 
   /** Clear the view back to an empty draft, writing nothing. Used by 新增会话
    *  before it creates, and by a deletion that removed the open Session (there
@@ -1841,14 +2197,22 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         // Replaying a run is the only way its thinking block comes back — the
         // persisted transcript has no thinking field at all — so every finished
         // run is rebuilt, and the one still going (if any) streams into `run`.
-        // Both start together: `follow` does not return until the run it is
+        // Both start together: the follow does not return until the run it is
         // watching ends, and awaiting it first would hold the whole transcript
         // back for as long as that run takes. A session may be left mid-run —
         // the run keeps going on the server, and coming back to it resumes the
         // follow below.
-        const live = runs.filter((entry) => isActiveRun(entry.status)).at(-1);
+        // A queued run is not that run: it has no events to follow, and
+        // treating its wait as a live turn would put the composer into 停止
+        // for a run that has not begun. The queue is drawn from the listing
+        // instead, and the run is followed when the active one ends and the
+        // scheduler takes the slot — the settle inside `followAndSettle` is
+        // what hands it the slot from a re-open, the same way a send's own
+        // settle does for the run it started.
+        commitQueuedRuns(() => runs.filter((entry) => entry.status === "queued"));
+        const live = runs.filter((entry) => entry.status === "running" || entry.status === "blocked").at(-1);
         const rebuilt = buildReplays(id, runs).then((batch) => commitReplays(id, batch));
-        if (live !== undefined) await follow(id, live.id, true);
+        if (live !== undefined) await followAndSettle(id, live.id, true);
         await rebuilt;
       } catch (reason) {
         // A failure for a Session the user has already left is not theirs to
@@ -1858,7 +2222,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         report(reason);
       }
     },
-    [buildReplays, clearSession, client, commitReplays, follow, refreshPanel, refreshReviewer, report],
+    [buildReplays, clearSession, client, commitQueuedRuns, commitReplays, followAndSettle, refreshPanel, refreshReviewer, report],
   );
 
   /**
@@ -2581,6 +2945,10 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       followedConfigurationRuns.current.clear();
       configurationRefreshEpoch.current += 1;
       abortRef.current?.abort();
+      // The queue-branch wires go with the window: the server would hold each
+      // one open until its run ended, long past the mount that opened it.
+      for (const controller of queueWiresRef.current) controller.abort();
+      queueWiresRef.current.clear();
     },
     [client],
   );
@@ -2668,6 +3036,9 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   const actions: WorkspaceActions = useMemo(
     () => ({
       clearAttachments,
+      cancelQueuedRun,
+      recallQueuedMessage,
+      reorderQueue,
       closeTab,
       confirmAction,
       search,
@@ -2815,6 +3186,9 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       uploadFiles,
     }),
     [
+      cancelQueuedRun,
+      recallQueuedMessage,
+      reorderQueue,
       clearAttachments,
       closeTab,
       confirmAction,
@@ -2876,6 +3250,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     presets,
     projects,
     providers,
+    queuedRuns,
     recent,
     replays,
     reviews,

@@ -4408,6 +4408,27 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         sendJson(response, 200, await store.listSessionRuns(sessionRunsMatch[1]!));
         return;
       }
+      // The queue card's drag-to-reorder endpoint: the body is the complete
+      // ordering of the still-queued runs, and the store rewrites queueOrder
+      // under the same barrier that assigns it on insert. Non-queued runs in
+      // the list, or a list that no longer matches the queue, are refused —
+      // the drag raced the scheduler, and the queue list is the truth.
+      const sessionRunsOrderMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/queue-order$/);
+      if (sessionRunsOrderMatch && request.method === "PUT") {
+        const sessionId = decodePathParam(sessionRunsOrderMatch[1]!, "sessionId");
+        store.assertSessionWritable(sessionId);
+        const body = await readJson<{ orderedRunIds?: unknown }>(request);
+        if (!Array.isArray(body.orderedRunIds) || body.orderedRunIds.some((id) => typeof id !== "string")) {
+          return sendError(response, 400, "Body must be { orderedRunIds: string[] }.");
+        }
+        // No local catch (F21): the store's queue-mismatch refusal is a typed
+        // `SessionStoreHttpError(409)` the outer handler answers, and every
+        // other failure — an ENOSPC on the runs file, a corrupt array read —
+        // reaches the outer classification it already gives the neighbouring
+        // runs routes, instead of being laundered into a 409 conflict.
+        sendJson(response, 200, await store.reorderSessionRunQueue(sessionId, body.orderedRunIds as string[]));
+        return;
+      }
       if (sessionRunsMatch && request.method === "POST") {
         const sessionId = sessionRunsMatch[1]!;
         if (!store.getSession(sessionId)) return sendError(response, 404, "Session not found");

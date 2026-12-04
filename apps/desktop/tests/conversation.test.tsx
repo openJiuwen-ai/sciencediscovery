@@ -806,3 +806,87 @@ test("a wake after an interrupted run says why the second run exists and keeps t
   // The model-facing prompt stays out of the transcript.
   assert.doesNotMatch(markup, /Execution notifications/);
 });
+
+test("a queued turn's leading row is not doubled beside the server's own record of it", () => {
+  // The queue hand-off draws the question as a leading row from the run's own
+  // `prompt` (W4). The server persists the message and names it on the run
+  // (`userMessageId`), but the frame that carries the name can trail the
+  // re-read that lands the message in the transcript — and for that gap the
+  // two rows drew side by side: the same question twice. The content check
+  // is the belt to the snapshot's braces: the run is already going and a
+  // user row at least as new as its start is this run's own persisted
+  // question, so the leading row stands down whatever the run's snapshot
+  // has managed to say.
+  const queuedAdopted: RunStreamState = {
+    ...emptyRunStream(),
+    prompt: "QUEUE-QUESTION",
+    runId: "run-queued",
+    startedAt: Date.parse("2026-02-01T00:00:00.000Z"),
+    status: "running",
+  };
+  const persisted = { ...message("persisted-question", "user", "QUEUE-QUESTION"), createdAt: "2026-02-01T00:00:01.000Z" };
+  const markup = render({
+    detail: detail([persisted]),
+    run: queuedAdopted,
+  });
+  // The server's own record is the only copy on the wall.
+  assert.equal(markup.match(/QUEUE-QUESTION/gu)?.length, 1, "the persisted question drew exactly once");
+});
+
+test("a queued turn whose message is not on the wall yet keeps its leading row", () => {
+  // The same hand-off before the server's record has landed: the leading row
+  // is the only place the question exists, and suppressing it would answer a
+  // question nobody can see.
+  const queuedAdopted: RunStreamState = {
+    ...emptyRunStream(),
+    prompt: "LATER-QUESTION",
+    runId: "run-queued",
+    status: "running",
+  };
+  const markup = render({
+    detail: detail([message("question-a", "user", "OTHER-QUESTION")]),
+    run: queuedAdopted,
+  });
+  assert.match(markup, /LATER-QUESTION/, "the leading row drew the queued question");
+});
+
+test("an earlier turn with the identical sentence does not hide a queued turn's leading row", () => {
+  // The belt matches the message, not the text: the same sentence sent in an
+  // earlier turn ("继续" re-sent, a repeated question) is that turn's record,
+  // not this run's own persisted question. Content alone suppressed the only
+  // row that would show the queued turn's question for the whole turn.
+  const queuedAdopted: RunStreamState = {
+    ...emptyRunStream(),
+    prompt: "SAME-SENTENCE",
+    runId: "run-queued",
+    startedAt: Date.parse("2026-02-01T00:00:00.000Z"),
+    status: "running",
+  };
+  const earlier = { ...message("earlier-question", "user", "SAME-SENTENCE"), createdAt: "2026-01-01T00:00:00.000Z" };
+  const markup = render({
+    detail: detail([earlier, message("earlier-answer", "assistant", "EARLIER-ANSWER")]),
+    run: queuedAdopted,
+  });
+  // The earlier turn's copy and the queued turn's leading row are both on the
+  // wall: they are two turns, not one row doubled.
+  assert.equal(markup.match(/SAME-SENTENCE/gu)?.length, 2, "the earlier row and the leading row both drew");
+});
+
+test("the queued turn's own persisted row still hides its leading row", () => {
+  // The belt's narrow case: the re-read landed this run's own record (its
+  // createdAt is at or after the run's start) before the snapshot named it.
+  // One question on the wall, exactly as before the queue change.
+  const queuedAdopted: RunStreamState = {
+    ...emptyRunStream(),
+    prompt: "NEW-SENTENCE",
+    runId: "run-queued",
+    startedAt: Date.parse("2026-02-01T00:00:00.000Z"),
+    status: "running",
+  };
+  const persisted = { ...message("persisted-question", "user", "NEW-SENTENCE"), createdAt: "2026-02-01T00:00:01.000Z" };
+  const markup = render({
+    detail: detail([persisted]),
+    run: queuedAdopted,
+  });
+  assert.equal(markup.match(/NEW-SENTENCE/gu)?.length, 1, "the persisted question drew exactly once");
+});

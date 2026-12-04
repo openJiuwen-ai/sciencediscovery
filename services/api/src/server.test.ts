@@ -3779,6 +3779,28 @@ test("running sessions accept queued runs and start them after the active run co
     "run.status",
     "run.started",
   ]);
+  // The post-persist snapshot frame rides after `run.started` and is the one
+  // event that names the persisted user message (`userMessageId`) — the
+  // desktop's leading row folds exactly on it, so the server side of the
+  // contract needs its own assertion here, not only the reducer's synthetic
+  // events. The frame exists only for runs the queue hand-off leads (the
+  // first run's wire, a fresh send, starts on `run.started` directly).
+  const secondEvents = (await listRunEvents(origin, session.body.id, second.body.id)).map((event) => event.event);
+  const startedAt = secondEvents.findIndex((event) => event.type === "run.started");
+  const namedFrames = secondEvents.filter(
+    (event): event is Extract<RunStreamEvent, { type: "run.status" }> => event.type === "run.status",
+  );
+  const namedFrame = namedFrames.find((event) => event.run?.userMessageId !== undefined);
+  assert.ok(startedAt >= 0, "the queued run started");
+  assert.ok(
+    namedFrame !== undefined && secondEvents.indexOf(namedFrame) > startedAt,
+    "the userMessageId snapshot frame is a run.status after run.started",
+  );
+  assert.equal(namedFrame?.status, "running");
+  const queuedMessage = (await jsonRequest<SessionDetail>(`${origin}/api/sessions/${session.body.id}`, { headers: authorization }))
+    .body.messages.find((message) => message.content === "Queue the second response.");
+  assert.ok(queuedMessage !== undefined, "the queued turn's question persisted");
+  assert.equal(namedFrame?.run?.userMessageId, queuedMessage.id, "the frame names the persisted question");
 });
 
 test("completed runs persist the assistant message identity used by hydrated timeline deduplication", { tags: ["swarm:required"] }, async (context) => {

@@ -238,6 +238,40 @@ test("run.queued is where the run id first appears, since the POST returns none"
   assert.equal(state.status, "queued");
 });
 
+test("a run's snapshots carry the question its turn leads with (W4)", () => {
+  // The queued submit's confirmation and the scheduler's takeover both carry
+  // the run's own snapshot, and either one — the hand-off replays them from
+  // cursor 0 — must be enough for the transcript to draw the reader's question
+  // before the agent has said a word. `prompt` is the sentence itself;
+  // `userMessageId` is what retires the leading row once the server has
+  // persisted the real one.
+  const queued = fold([
+    { run: { id: "run-9", prompt: "第二问", queueOrder: 2, status: "queued" },
+      type: "run.queued" } as RunStreamEvent,
+  ]);
+  assert.equal(queued.prompt, "第二问");
+  assert.equal(queued.userMessageId, undefined);
+
+  const taken = fold([
+    queued,
+    { run: { id: "run-9", prompt: "第二问", queueOrder: 2, status: "running" },
+      status: "running", type: "run.status" } as RunStreamEvent,
+  ]);
+  assert.equal(taken.prompt, "第二问", "the takeover kept the question");
+  assert.equal(taken.status, "running");
+
+  // The server persists the message only once the run is executing, so the
+  // snapshot that names it arrives later still — and must take over without
+  // disturbing the sentence the leading row is drawn from.
+  const persisted = fold([
+    taken,
+    { run: { id: "run-9", prompt: "第二问", queueOrder: 2, status: "running", userMessageId: "m-9" },
+      status: "running", type: "run.status" } as RunStreamEvent,
+  ]);
+  assert.equal(persisted.prompt, "第二问");
+  assert.equal(persisted.userMessageId, "m-9", "the persisted row's name landed");
+});
+
 test("only a terminal status marks the run terminal", () => {
   const running = fold([{ status: "running", type: "run.status" } as RunStreamEvent]);
   assert.equal(running.terminal, false);
@@ -336,6 +370,39 @@ test("a status event without its snapshot leaves the times alone", () => {
   assert.equal(state.startedAt, undefined);
   assert.equal(state.finishedAt, undefined);
   assert.equal(state.status, "running");
+});
+
+test("a queued run adopts its real start when the scheduler takes over", () => {
+  // The follow-up message pressed while a run was live is queued, and its
+  // first snapshot has no `startedAt` — the run has not started — so the
+  // span anchors on `createdAt`, the queue's own wait included. The
+  // scheduler's takeover snapshot then names when the model actually
+  // began, and the span must follow it: keeping the queue-time anchor
+  // reported the wait behind the previous turn as part of the turn's own
+  // work, and the folded line's 用时 counted from the press instead of
+  // from the start.
+  const state = fold([
+    { run: { createdAt: "2026-01-01T00:00:00.000Z", id: "run-q", status: "queued" }, type: "run.queued" } as RunStreamEvent,
+    {
+      run: { createdAt: "2026-01-01T00:00:00.000Z", id: "run-q", startedAt: "2026-01-01T00:02:00.000Z", status: "running" },
+      status: "running",
+      type: "run.status",
+    } as RunStreamEvent,
+    {
+      run: { createdAt: "2026-01-01T00:00:00.000Z", finishedAt: "2026-01-01T00:04:00.000Z", id: "run-q", startedAt: "2026-01-01T00:02:00.000Z", status: "completed" },
+      status: "completed",
+      type: "run.status",
+    } as RunStreamEvent,
+  ]);
+  assert.equal(state.startedAt, Date.parse("2026-01-01T00:02:00.000Z"),
+    "the takeover's real start beats the queue-time anchor");
+  assert.equal(state.finishedAt, Date.parse("2026-01-01T00:04:00.000Z"));
+  // Redelivery of the same start is stable, and the anchor never returns.
+  const again = fold(
+    [{ run: { createdAt: "2026-01-01T00:00:00.000Z", id: "run-q", startedAt: "2026-01-01T00:02:00.000Z", status: "running" }, status: "running", type: "run.status" } as RunStreamEvent],
+    state,
+  );
+  assert.equal(again.startedAt, Date.parse("2026-01-01T00:02:00.000Z"));
 });
 
 test("truncated history and unknown events are counted, not swallowed", () => {

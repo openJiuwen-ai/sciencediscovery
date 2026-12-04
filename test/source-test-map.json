@@ -1983,6 +1983,23 @@
       ]
     },
     {
+      "source": "apps/desktop/src/views/QueueCard.tsx",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/queue-card.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "apps/desktop/tests/workspace-queue.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "apps/desktop/src/views/DocumentPreview.tsx",
       "risk": "P1",
       "owner": "desktop",
@@ -3905,6 +3922,11 @@
           "identity": "apps/desktop/tests/workspace-settle-order.test.ts::a%20settle%20that%20lands%20after%20a%20newer%20one%20does%20not%20put%20its%20older%20transcript%20back",
           "layer": "ut",
           "complexity": "C2"
+        },
+        {
+          "source": "apps/desktop/tests/workspace-queue.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
         }
       ]
     },
@@ -4468,6 +4490,16 @@
           "source": "apps/desktop/tests/app-model-setup-render.test.ts",
           "layer": "ut",
           "complexity": "C3"
+        },
+        {
+          "source": "apps/desktop/tests/queue-pencil.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "apps/desktop/tests/queue-seat.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
         }
       ]
     }

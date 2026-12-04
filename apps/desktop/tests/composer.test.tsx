@@ -1212,3 +1212,45 @@ test("a clipboard carrying text and an image uploads the image and still inserts
     await act(async () => { view.unmount(); });
   }
 });
+
+// F35/F37: an `onlyIfEmpty` seed that finds the field already holding text is
+// refused — and the refusal is reported, never silent: the shell owns the
+// sentence the seed carried, and without the callback it would vanish with
+// the dropped seed. The callback carries the sentence so the shell can put
+// it back through its own restore path.
+test("an onlyIfEmpty seed refused by existing text reports the seed it dropped", async () => {
+  const refusals: { command?: string; origin?: "queue-recall"; text: string }[] = [];
+  const element = (seededCommand?: { nonce: number; onlyIfEmpty?: boolean; origin?: "queue-recall"; owner: string; text: string }) => composerElement({
+    onSeedRefused: (refused) => { refusals.push(refused); },
+    seededCommand,
+  });
+  let view;
+  await act(async () => { view = create(element()); });
+  try {
+    const area = view.root.findByProps({ id: "composer-textarea" });
+    // The reader's own words win the field first — the same-tick keystroke
+    // the shell's report cannot outrun.
+    await act(async () => {
+      await area.props.onChange({ target: { value: "读者正在写的句子" } });
+    });
+    assert.equal(area.props.value, "读者正在写的句子", "the reader's words are in the field");
+    // The seed arrives after the keystrokes, as the recall's window does.
+    await act(async () => {
+      view.update(element({ nonce: 1, onlyIfEmpty: true, origin: "queue-recall", owner: "s1", text: "取回的排队句子" }));
+    });
+    assert.equal(view.root.findByProps({ id: "composer-textarea" }).props.value, "读者正在写的句子",
+      "the refused seed did not replace the reader's words");
+    assert.deepEqual(refusals.map((entry) => entry.text), ["取回的排队句子"],
+      "the refusal carries the seed's sentence for the shell to restore (F37)");
+    assert.equal(refusals[0]!.command, undefined, "a sentence-only seed refuses without a token");
+    // The refusal travels whole (F41): `origin` is how the shell tells the
+    // queue's own recall — whose sentence it will restore — from a skipped
+    // send's back-fill, whose sentence belongs where it was written. A
+    // composer that drops the field loses the gate's input, and the recall's
+    // sentence is dropped a second time in the same tick.
+    assert.equal(refusals[0]!.origin, "queue-recall",
+      "the refusal carries the seed's origin for the shell's gate (F41)");
+  } finally {
+    await act(async () => { view.unmount(); });
+  }
+});

@@ -407,6 +407,9 @@ export const ZH = {
     ideaTreePlaceholder: "请描述要研究的问题和判断依据",
     send: "发送",
     stop: "停止",
+    /** 一轮回答进行中时的发送键：消息不等待本轮结束，而是排到它后面的队列里。
+     *  停止按钮仍在旁边，取消和排队都只需一次点击。 */
+    queue: "加入队列",
     /** 设计命令上的 ✕：对话框给的是建议，改主意的人要能把它去掉再说话。 */
     clearCommand: "移除指令",
     modelSelect: "选择模型",
@@ -748,6 +751,26 @@ export const ZH = {
     failed: "运行失败",
     cancelled: "已取消",
     interrupted: "已中断",
+    /** 灰卡（排队行+输入框共座）的 aria 标签：排队中的消息列表。 */
+    queuedPanelTitle: "排队中",
+    /** 拖拽柄的悬浮提示：拖动这一行可以调整执行顺序。 */
+    queuedReorderHint: "拖动调整执行顺序",
+    /** ✏ 按钮：把这条排队消息取回输入框改写。 */
+    queuedEdit: "取回输入框修改",
+    queuedCancel: "移出队列",
+    /** 排队的消息在开始前被移出了队列。 */
+    queuedCancelToastCancelled: "已移出队列。",
+    /** 点击时调度器已接手该消息；取消只能用停止按钮。 */
+    queuedCancelToastStarted: "该消息已开始回答，如需取消请点击“停止”。",
+    /** 点击前该 run 已自行走到终态。 */
+    queuedCancelToastFinished: "该消息已结束。",
+    /** ✏ 取回被拒：输入框里已有读者写的句子，取回不能覆盖它。 */
+    queuedEditDraftKept: "输入框中已有内容，已保留；如需取回该消息，请先发送或清空输入框。",
+    /** 取回的取消已在飞行中，读者又敲了字：句子送回队尾，不覆盖输入。 */
+    queuedEditLostToDraft: "取回时你正在输入：该消息已移回队列末尾（顺序可能变化），输入内容未改动。",
+    /** 取回回来时活跑恰好结束：没有可入队的对象，句子只附到草稿后，
+     *  等读者自己决定何时发送（F36）。 */
+    queuedEditNoLiveRun: "该轮已结束：取回的消息已附到输入框末尾，发送前请确认内容。",
     truncatedThinking: "思考过程较长，这里是其中一部分。",
     truncatedBody: "内容较长，这里是其中一部分。",
     /** #1583: a tool-using turn stopped on a promise and was continued once. */

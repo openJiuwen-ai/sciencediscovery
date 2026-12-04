@@ -102,6 +102,7 @@ import { CheckpointRefusedProvider, CheckpointReplyProvider, type CheckpointRepl
 import { Composer, type SeededCommand } from "./views/Composer.js";
 import { ConfirmDialog } from "./views/ConfirmDialog.js";
 import { Conversation } from "./views/Conversation.js";
+import { QueueCard } from "./views/QueueCard.js";
 import { draftEvolveDirection, retryEvolveRun } from "./api/evolve.js";
 import { EvolveCreateDialog } from "./views/evolve/EvolveCreateDialog.js";
 import { IdeaTreeOverrideDialog } from "./views/idea/IdeaTreeOverrideDialog.js";
@@ -1583,6 +1584,62 @@ export function App({ initialToken }: Props) {
     setSeededCommand({ command, nonce: Date.now(), owner: landingKey(state), text: task });
   };
 
+  /** Put a recalled sentence back when the reader's typing won the field
+   *  (F35): it goes through the queue the way it came — but only while a
+   *  live run is still there to queue behind (F36). Without one, a send is
+   *  an execution the reader never asked for, so the sentence joins the
+   *  draft instead, and the reader decides when (or whether) to send it. */
+  const restoreRecalledSentence = (text: string) => {
+    if (actions.recallQueuedMessage(text)) {
+      actions.toast(TEXT.conversation.queuedEditLostToDraft, "info");
+      return;
+    }
+    setSeededCommand({ nonce: Date.now(), owner: landingKey(state), appendToDraft: true, text });
+    actions.toast(TEXT.conversation.queuedEditNoLiveRun, "info");
+  };
+
+  /** The pencil on a queued row: the prompt comes back to the composer as a
+   *  draft to rewrite — the same channel `cancelIdeaSend` uses to hand a
+   *  sentence back, so no new surface is invented. The row leaves the queue
+   *  and the text comes back as one gesture (F16): sending the rewrite
+   *  cannot queue the question twice, because the row is already out. The
+   *  seed waits for the cancel's own answer (F22): a recall the scheduler
+   *  beat (the row started running, or finished) does not put the prompt in
+   *  the composer — a send from there would duplicate a run already going —
+   *  so the recall reports through its refusal line and the row stays the
+   *  truth on the wall. */
+  const editQueuedRun = async (runId: string) => {
+    const run = state.queuedRuns.find((entry) => entry.id === runId);
+    if (run === undefined) return;
+    // A recall never replaces a sentence the reader wrote (F31): the row
+    // stays and says why, so the recall cannot take the queue's row out and
+    // the draft's text away at the same time — there would be no copy of
+    // either left anywhere.
+    if (draftRef.current.owner === landingKey(state) && draftRef.current.hasText) {
+      actions.toast(TEXT.conversation.queuedEditDraftKept, "info");
+      return;
+    }
+    const outcome = await actions.cancelQueuedRun(runId, { silent: true });
+    if (outcome !== "cancelled") return;
+    // The cancel's round trip is a window the reader can type in (F33): the
+    // first check saw an empty field, this one sees the words typed since.
+    // The row is already gone, so the sentence is put back the way it came —
+    // through the queue while a live run still exists to queue behind, and
+    // into the draft when the window took the live run too (F35/F36): a
+    // notice is not a copy, so either way the sentence stays reachable.
+    if (draftRef.current.owner === landingKey(state) && draftRef.current.hasText) {
+      restoreRecalledSentence(run.prompt);
+      return;
+    }
+    // The same-tick backstop the send path already uses: the composer's own
+    // guard decides on the field as drawn, and a refusal there is not silent
+    // either — the seed's sentence goes back through the same restore path
+    // (`onSeedRefused` below), so nothing the reader wrote and nothing the
+    // recall carried is lost on any interleaving. `origin` names the path
+    // (F41): the refusal handler restores only the queue's own recalls.
+    setSeededCommand({ nonce: Date.now(), origin: "queue-recall", onlyIfEmpty: true, owner: landingKey(state), text: run.prompt });
+  };
+
   const seedIdeaTree = () => seedIdeaCommand(IDEA_TREE_TEAM_COMMAND, ideaTreeTask);
 
   /** A typed Idea Tree command was waiting for the card: turn it into the token
@@ -1744,6 +1801,22 @@ export function App({ initialToken }: Props) {
     onSelectSpecialist: (specialistId) => void actions.selectSpecialist(specialistId),
     onSend: sendMessage,
     onDraftChange: reportDraft,
+    // An `onlyIfEmpty` seed the composer refused never landed (F35): the
+    // keystroke outran the shell's report, and the sentence the seed carried
+    // would vanish with the drop. Only the queue's own recalls are restored
+    // (F41: `origin` is how the two paths are told apart) — the row is
+    // already out, so the queue is the one place the sentence can go back
+    // to. A skipped send's back-fill is not this callback's to restore: the
+    // send it was waiting for already decided where the sentence belongs
+    // (the surface it was written for), and re-entering it anywhere else —
+    // the queue of a session the reader has since opened, above all —
+    // would be a write nobody asked for. It keeps the behavior it had
+    // before this PR: the reader's words stay, and the shell's own report
+    // already told them the draft was not sent.
+    onSeedRefused: (seed) => {
+      if (seed.origin !== "queue-recall") return;
+      restoreRecalledSentence(seed.text);
+    },
     onStop: () => void actions.stop(),
     onUpload: (files) => void upload(files),
     // No name when the next conversation goes into no Project: the strip then
@@ -1956,7 +2029,27 @@ export function App({ initialToken }: Props) {
             <p className="session-archived-banner" role="status">{TEXT.errors.archivedBanner}</p>
           ) : null}
           {isEvidenceSessionReadOnly(state.detail) ? null : (
-            <Composer {...composerProps} key={landingKey(state)} />
+            /* The WorkBuddy seat (W3, F15): while anything is queued, the
+                composer moves inside one soft gray card that also lists the
+                queued rows above the input — the reader's press of the queue
+                key and the turns waiting for it share one frame, always in
+                reach. With nothing queued the card stays away and the composer
+                is exactly the box it always was. The wrapper is one element
+                either way (only its class and the card toggle), so the
+                composer beneath is never remounted and the draft it holds,
+                the caret and the palette survive the queue emptying or
+                filling mid-sentence. */
+            <div className={state.queuedRuns.length > 0 ? "queue-card-frame" : "composer-seat"}>
+              {state.queuedRuns.length > 0 ? (
+                <QueueCard
+                  onCancel={sessionReadOnly(state.detail) === undefined ? actions.cancelQueuedRun : undefined}
+                  onEdit={sessionReadOnly(state.detail) === undefined ? editQueuedRun : undefined}
+                  onReorder={sessionReadOnly(state.detail) === undefined ? actions.reorderQueue : undefined}
+                  queuedRuns={state.queuedRuns}
+                />
+              ) : null}
+              <Composer {...composerProps} key={landingKey(state)} />
+            </div>
           )}
             </>
           )}

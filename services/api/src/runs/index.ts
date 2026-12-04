@@ -1083,6 +1083,9 @@ async function executeAgentRun(
   );
   const skillLibraryRefs = body.skillLibraryRefs?.length ? structuredClone(body.skillLibraryRefs) : undefined;
   const runStartedAt = new Date().toISOString();
+  /** The `run.status` frame that carries the run's `userMessageId`, published
+   *  after `run.started` — see the block that fills it below. */
+  let userMessageFrame: { run: SessionRun; status: SessionRunStatus; type: "run.status" } | undefined;
   const assertRunActive = () => {
     if (cancelledRuns.has(runId) || requestAbortController.signal.aborted) {
       throw new Error("Agent run cancelled");
@@ -1099,7 +1102,29 @@ async function executeAgentRun(
       composerReferences, body.annotationIds, configurationContinuation ? "configuration_notice"
         : deliveredNotice && !visibleContent ? "wake_notice" : "message",
       undefined, deliveredNotice);
-  if (!configurationResume && persistedRun) await store.updateSessionRun(sessionId, runId, { userMessageId: userMessage.id });
+  if (!configurationResume && persistedRun) {
+    // The queue hand-off drew the question as a leading row from the run's
+    // own `prompt` (W4), and the desktop drops that row exactly when the
+    // run snapshot names the persisted message (`userMessageId`). The
+    // write is what creates that name, but no event carried it — the
+    // next snapshot on the wire only comes with the next status change —
+    // so a reader whose message list refreshes first (settle, re-read) saw
+    // the server's row and the leading row side by side: the same question
+    // twice. One `run.status` frame with the re-read snapshot closes the
+    // window the moment the name exists.
+    //
+    // The frame rides after `run.started` below, not before it: the
+    // queued-run handshake (`run.queued`, the scheduler's `run.status`,
+    // `run.started`) is pinned by the wire contract, and a status frame
+    // ahead of `run.started` would spend the third slot this contract
+    // names. After the start the ordering is free — `userMessageId` still
+    // reaches the client in the same turn, before any model output.
+    userMessageFrame = {
+      run: await store.updateSessionRun(sessionId, runId, { userMessageId: userMessage.id }),
+      status: "running",
+      type: "run.status",
+    };
+  }
   // Re-send the session's first user-authored message on every run. The goal
   // id is deterministic, so this also backfills sessions whose first turn
   // occurred while ScienceMemory was disabled, without duplicating goals.
@@ -1180,6 +1205,10 @@ async function executeAgentRun(
     settings: settingsSnapshot,
     type: "run.started",
   });
+  // The post-persist snapshot frame lands here, after the start: the run
+  // names its persisted question on the wire the moment the name exists,
+  // without spending the queued-run handshake's pinned third slot.
+  if (userMessageFrame !== undefined) await publishRunEvent(store, sessionId, runId, userMessageFrame);
   if (cancelledRuns.has(runId) || requestAbortController.signal.aborted) {
     await emit({
       files: await terminalWorkspaceFiles(store, sessionId),
