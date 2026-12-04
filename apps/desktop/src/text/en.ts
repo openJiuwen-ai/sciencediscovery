@@ -352,6 +352,10 @@ export const EN: Text = {
     searchRetry: "Retry",
     searchPlaceholder: "Search",
     searchLabel: "Search",
+    /** The search button's tooltip with the key it answers to. The aria
+     *  label stays the bare word: a screen reader is told the key through
+     *  `aria-keyshortcuts`, and hearing it twice reads as noise (#1864). */
+    searchLabelWithShortcut: (keys: string) => `Search (${keys})`,
     searchAll: "All",
     searchClose: "Close",
     searchKinds: "What to search",

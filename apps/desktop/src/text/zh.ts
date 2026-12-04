@@ -352,6 +352,9 @@ export const ZH = {
     searchRetry: "重试",
     searchPlaceholder: "搜索",
     searchLabel: "搜索",
+    /** 搜索按钮的悬停提示带上快捷键；读屏靠 `aria-keyshortcuts` 播报，
+     *  所以 aria-label 保持不带括号的原词，避免重复念一遍（#1864）。 */
+    searchLabelWithShortcut: (keys: string) => `搜索（${keys}）`,
     searchAll: "全部",
     searchClose: "关闭",
     searchKinds: "搜索范围",

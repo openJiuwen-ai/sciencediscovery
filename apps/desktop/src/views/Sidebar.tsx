@@ -164,6 +164,15 @@ function hiddenCount(sessions: readonly Session[], activeSessionId: string | und
  * Session, if any. 会话 takes its place, and the running Session keeps its
  * spinner on its own row instead of being listed twice.
  */
+/** The key the header advertises: ⌘K on a Mac, Ctrl+K elsewhere. Both open the
+ *  search — the listener accepts `metaKey` or `ctrlKey` — so this names the one
+ *  the platform's readers expect rather than narrowing what works (#1864). */
+export function searchShortcutLabel(
+  platform: string | undefined = typeof navigator === "undefined" ? "" : navigator.platform,
+): string {
+  return /mac/iu.test(platform ?? "") ? "⌘K" : "Ctrl+K";
+}
+
 export function Sidebar({
   actions,
   onExportSession,
@@ -419,11 +428,12 @@ export function Sidebar({
         <span className="side-title">{TEXT.sidebar.title}</span>
         {onSearch === undefined ? null : (
           <button
+            aria-keyshortcuts="Control+K Meta+K"
             aria-label={TEXT.sidebar.searchLabel}
             className="side-head-button"
             onClick={() => setSearchOpen(true)}
             ref={magnifier}
-            title={TEXT.sidebar.searchLabel}
+            title={TEXT.sidebar.searchLabelWithShortcut(searchShortcutLabel())}
             type="button"
           >
             <svg aria-hidden="true" fill="none" height="16" stroke="currentColor" strokeLinecap="round"
