@@ -731,3 +731,64 @@
 }
 .turn-file-toggle:hover { background: var(--surface-subtle); }
 .turn-file-toggle:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+
+/* The prose's own files (#1797): an image read from the workspace, a link that
+   opens a file in the panel, and a fenced block long enough to fold. The
+   picture is capped so a tall figure does not push the next answer off the
+   screen; the panel is where it is read at its own size. */
+.message .text .md-image-button {
+  display: block;
+  max-width: 100%;
+  margin: 10px 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: zoom-in;
+}
+.message .text .md-image {
+  display: block;
+  max-width: 100%;
+  max-height: 420px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+  background: var(--surface);
+  object-fit: contain;
+}
+.md-image-state {
+  display: inline-block;
+  padding: 2px 6px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-s);
+  color: var(--muted);
+  font-size: 12px;
+}
+.md-image-state.is-error {
+  border-color: var(--danger-border);
+  color: var(--danger);
+}
+.md-file-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 2px;
+  border: 0;
+  background: none;
+  color: var(--primary-strong);
+  font: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.md-file-link svg {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 auto;
+}
+.md-code-fold {
+  margin: 10px 0;
+}
+.md-code-fold > summary {
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 12px;
+}

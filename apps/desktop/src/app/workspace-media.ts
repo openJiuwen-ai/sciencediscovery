@@ -1,0 +1,89 @@
+// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+/**
+ * What an answer's images and links point at.
+ *
+ * A model writes `![架构图](figures/pillars.svg)` and `[脚本](gen_pillars.py)`;
+ * both name a file in the Session workspace, and neither can be handed to the
+ * browser as a URL: `/api/*` authenticates with a bearer header that an `<img>`
+ * request does not carry. The prose therefore reads the file itself first; this
+ * module only decides whether a destination is a workspace path, a plain
+ * external URL, or nothing the surface can use.
+ */
+import type { DocumentBytes } from "../api/sessions.js";
+import { documentKind } from "./preview-kind.js";
+import { normalizeWorkspacePath } from "./turn-files.js";
+
+/** Where one image destination points. */
+export type WorkspaceImageSource =
+  | { kind: "direct"; src: string }
+  | { kind: "workspace"; path: string }
+  | { kind: "unsupported" };
+
+/**
+ * Classify an image destination before anything is read.
+ *
+ * `http(s)` stays a direct image, as it is today. A relative path is a
+ * workspace image only when its name says so — the same image-extension set the
+ * panel draws — and a path that climbs out of the workspace, a root-relative
+ * path and any other scheme name nothing this surface can show. `data:` and
+ * `blob:` do not arrive here: react-markdown's URL transform has already
+ * emptied them.
+ */
+export function resolveWorkspaceImageSource(source: string): WorkspaceImageSource {
+  const value = source.trim();
+  if (/^https?:\/\//i.test(value)) return { kind: "direct", src: value };
+  if (/^[a-z][a-z\d+.-]*:/i.test(value)) return { kind: "unsupported" };
+  const candidate = value.split(/[?#]/, 1)[0] ?? "";
+  if (candidate.startsWith("/") || candidate.startsWith("~")) return { kind: "unsupported" };
+  const path = normalizeWorkspacePath(candidate);
+  if (path === undefined) return { kind: "unsupported" };
+  return documentKind(path) === "image" ? { kind: "workspace", path } : { kind: "unsupported" };
+}
+
+/**
+ * The workspace file a link names, when it names one.
+ *
+ * Only a relative destination that resolves inside the workspace and is in the
+ * listing right now counts; everything else keeps the ordinary link behaviour,
+ * because a link to a file that is not there would open an error, and a link
+ * that is not about a file at all (a page, an anchor) must stay a link.
+ */
+export function resolveWorkspaceFileLink(
+  href: string,
+  exists: (path: string) => boolean,
+): string | undefined {
+  const value = href.trim();
+  if (value === "" || value.startsWith("#")) return undefined;
+  if (/^[a-z][a-z\d+.-]*:/i.test(value)) return undefined;
+  const candidate = value.split(/[?#]/, 1)[0] ?? "";
+  if (candidate.startsWith("/")) return undefined;
+  const path = normalizeWorkspacePath(candidate);
+  if (path === undefined || !exists(path)) return undefined;
+  return path;
+}
+
+/** How many lines a fenced block needs before it starts folded. */
+export const CODE_FOLD_LINES = 30;
+
+/** One workspace file's bytes, read with the caller's authenticated client. */
+export interface WorkspaceMedia {
+  /** Whether the workspace holding these files has this path right now. */
+  has: (path: string) => boolean;
+  /** Open one in the right panel, where files are read. */
+  open: (path: string) => void;
+  /** Read one's bytes; the caller scopes the read to the Session. */
+  read: (path: string) => Promise<DocumentBytes>;
+}

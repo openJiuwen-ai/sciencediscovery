@@ -5,7 +5,7 @@
 ## 1. 技术栈与和 `apps/web` 的关系
 
 - React 19、Vite、`@vitejs/plugin-react`、原生 CSS；没有 router、状态库和 UI kit，约束与 `apps/web` 相同。
-- Markdown 只经由 `react-markdown` 与 `remark-gfm` 渲染。
+- Markdown 只经由 `react-markdown` 与 `remark-gfm` 渲染。工作区图片、文件链接和 30 行以上的代码块由自定义渲染器处理，没有引入额外插件。
 - 类型来自 `@sciencediscovery/schema`，由 `src/api/types.ts` 用 `import type` 再导出。这个再导出把 schema 的 barrel 挡在浏览器 bundle 之外；在那里加一个值导入会把整个 catalog 拉进 `dist`。
 - `apps/desktop` 不依赖任何 service，也不依赖其他 app。架构检查把 `apps/*` 视为 host，所以这个方向是允许的，而 package 永远不能反向依赖它。
 

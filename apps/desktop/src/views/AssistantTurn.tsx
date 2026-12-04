@@ -43,6 +43,7 @@ import { TurnArtifactStrip } from "./TurnArtifactStrip.js";
 import { TurnFilesCard } from "./TurnFilesCard.js";
 import type { TurnArtifact, TurnArtifacts } from "../app/turn-artifacts.js";
 import type { TurnFile } from "../app/turn-files.js";
+import type { WorkspaceMedia } from "../app/workspace-media.js";
 import { ToolCard } from "./ToolCard.js";
 import { RowMenu, type MenuState } from "./RowMenu.js";
 
@@ -92,6 +93,7 @@ export function AnswerBlock({
   references,
   truncated,
   usage,
+  workspaceMedia,
 }: {
   usage?: ReactNode;
   onBranch?: () => void;
@@ -108,11 +110,13 @@ export function AnswerBlock({
   /** The aliases this answer cites. Without them the tokens stay plain text. */
   references?: ComposerReference[];
   truncated?: boolean;
+  /** The Session workspace the answer's images and file links read. */
+  workspaceMedia?: WorkspaceMedia;
 }) {
   return (
     <div className="text">
       <CheckpointAnsweredProvider value={answered === true}>
-        <Markdown onReferenceClick={onReferenceClick} references={references}>{content}</Markdown>
+        <Markdown onReferenceClick={onReferenceClick} references={references} workspaceMedia={workspaceMedia}>{content}</Markdown>
       </CheckpointAnsweredProvider>
       {truncated ? (
         <div className="workspace-empty">{TEXT.conversation.truncatedBody}</div>
@@ -216,12 +220,14 @@ function isDelegationTool(name: string): boolean {
 function TurnBlock({
   detach,
   live,
+  media,
   tools,
   turn,
 }: {
   /** The index of the response rendered outside the fold, if this turn owns it. */
   detach?: number;
   live: boolean;
+  media?: WorkspaceMedia;
   tools: ToolContext;
   turn: Turn;
 }) {
@@ -239,7 +245,7 @@ function TurnBlock({
               the reader's click — so a checkpoint card here is answered by
               definition and draws folded from the start. */}
           <CheckpointAnsweredProvider value={true}>
-            <Markdown>{response.content}</Markdown>
+            <Markdown workspaceMedia={media}>{response.content}</Markdown>
           </CheckpointAnsweredProvider>
           {response.truncated ? (
             <div className="workspace-empty">{TEXT.conversation.truncatedBody}</div>
@@ -811,6 +817,7 @@ export const AssistantTurns = memo(function AssistantTurns({
   run,
   sessionId,
   files,
+  workspaceMedia,
 }: {
   usage?: ReactNode;
   onBranch?: () => void;
@@ -830,6 +837,9 @@ export const AssistantTurns = memo(function AssistantTurns({
    *  (from `run.completed`); this is the stored message's copy, which is what
    *  survives a record whose completion event was pruned. */
   references?: ComposerReference[];
+  /** The Session workspace the answers' images and file links read, and the
+   *  panel they open in. Absent in a transcript with no workspace. */
+  workspaceMedia?: WorkspaceMedia;
   /** The artifacts this turn wrote, already selected per run (#1252). The
    *  strip is only drawn once the run is terminal. */
   artifacts?: TurnArtifacts;
@@ -979,6 +989,7 @@ export const AssistantTurns = memo(function AssistantTurns({
                     detach={shown !== undefined && shown.turn === turn.turn ? shown.response : undefined}
                     key={turn.turn}
                     live={live}
+                    media={workspaceMedia}
                     tools={tools}
                     turn={turn}
                   />
@@ -999,6 +1010,7 @@ export const AssistantTurns = memo(function AssistantTurns({
               references={citations}
               truncated={shown.truncated}
               usage={usage}
+              workspaceMedia={workspaceMedia}
             />
           )}
           {showFinal ? (
@@ -1010,6 +1022,7 @@ export const AssistantTurns = memo(function AssistantTurns({
               onBranch={onBranch}
               onReferenceClick={onReferenceClick}
               references={citations}
+              workspaceMedia={workspaceMedia}
             />
           ) : null}
           {/* Full access approved these without a card, so this is the one

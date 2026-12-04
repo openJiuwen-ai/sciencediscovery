@@ -20,8 +20,9 @@ import type { useConfigurationRequests } from "../app/use-configuration-requests
 import { useLanguage } from "../app/use-language.js";
 import { configurationRequestActions, decideLegacyConnectorConfiguration, type DesktopConfigurationRequest } from "../api/configuration.js";
 import { legacyConfigurationPresentation } from "../app/legacy-configuration.js";
+import type { WorkspaceMedia } from "../app/workspace-media.js";
 import { LegacyConnectorConfigurationCard } from "./LegacyConnectorConfigurationCard.js";
-import { cancelRun } from "../api/sessions.js";
+import { cancelRun, readWorkspaceFile } from "../api/sessions.js";
 import { ApiRequestError } from "../api/client.js";
 
 import { evolveCommandDisplayText } from "../evolve/command.js";
@@ -550,6 +551,20 @@ export function Conversation({
     () => turnFilesByRun(executionRuns ?? NO_EXECUTIONS, outputs ?? NO_OUTPUTS, lineage, workspaceFiles),
     [executionRuns, lineage, outputs, workspaceFiles],
   );
+  /** What an answer's prose can read and open: the Session's workspace files,
+   *  read with its authenticated client and opened in the panel. The path set
+   *  is what tells a link to a file from a link to a page, and the object keeps
+   *  its identity so Markdown bodies are not re-rendered on every keystroke. */
+  const workspaceMedia = useMemo<WorkspaceMedia | undefined>(() => {
+    const sessionId = detail?.id;
+    if (sessionId === undefined || onOpenWorkspaceFile === undefined) return undefined;
+    const paths = new Set(workspaceFiles.map((file) => file.path));
+    return {
+      has: (path) => paths.has(path),
+      open: (path) => onOpenWorkspaceFile(path),
+      read: (path) => readWorkspaceFile(client, sessionId, path),
+    };
+  }, [client, detail?.id, onOpenWorkspaceFile, workspaceFiles]);
   const referenceClick = useMemo(
     () => onReferenceClick === undefined
       ? undefined
@@ -720,6 +735,7 @@ export function Conversation({
                   onDecide={onDecidePermission}
                   onOpenArtifactPanel={onOpenArtifactPanel}
                   onOpenWorkspaceFile={onOpenWorkspaceFile}
+                  workspaceMedia={workspaceMedia}
                   onPreviewArtifact={onPreviewArtifact}
                   onPublishArtifact={onPublishArtifact}
                   onOpenSubagent={onOpenSubagent}
@@ -750,6 +766,7 @@ export function Conversation({
                   onDecide={onDecidePermission}
                   onOpenArtifactPanel={onOpenArtifactPanel}
                   onOpenWorkspaceFile={onOpenWorkspaceFile}
+                  workspaceMedia={workspaceMedia}
                   onPreviewArtifact={onPreviewArtifact}
                   onPublishArtifact={onPublishArtifact}
                   onOpenSubagent={onOpenSubagent}
@@ -775,6 +792,7 @@ export function Conversation({
             onDecide={onDecidePermission}
             onOpenArtifactPanel={onOpenArtifactPanel}
             onOpenWorkspaceFile={onOpenWorkspaceFile}
+            workspaceMedia={workspaceMedia}
             onPreviewArtifact={onPreviewArtifact}
             onPublishArtifact={onPublishArtifact}
             onOpenSubagent={onOpenSubagent}
@@ -809,6 +827,7 @@ export function Conversation({
             onDecide={onDecidePermission}
             onOpenArtifactPanel={onOpenArtifactPanel}
             onOpenWorkspaceFile={onOpenWorkspaceFile}
+            workspaceMedia={workspaceMedia}
             onPreviewArtifact={onPreviewArtifact}
             onPublishArtifact={onPublishArtifact}
             onOpenSubagent={onOpenSubagent}
