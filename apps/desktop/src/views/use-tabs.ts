@@ -89,7 +89,8 @@ export interface Tabs {
     onKeyDown: (event: ReactKeyboardEvent<HTMLElement>) => void;
   };
   tabProps: (tabValue: string) => {
-    "aria-controls": string;
+    /** Absent for a filter row whose list lives elsewhere (`panel: "none"`). */
+    "aria-controls": string | undefined;
     "aria-selected": boolean;
     id: string;
     role: "tab";
