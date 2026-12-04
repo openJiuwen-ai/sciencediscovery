@@ -3,7 +3,7 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "os:windows", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
-import React from "react";
+import React, { useLayoutEffect } from "react";
 
 import { act, create } from "./support/dom-renderer.js";
 import type { ReactTestRenderer } from "./support/dom-renderer.js";
@@ -197,4 +197,36 @@ test("the one-field dialog carries the same semantics", () => {
   assert.match(source, /aria-modal="true"/u, "the field dialog says it is modal");
   assert.match(source, /aria-labelledby="prompt-title"/u, "and is named by its title");
   assert.match(source, /<h2 id="prompt-title">/u, "the title it points at exists");
+});
+
+test("a dialog that focuses its own field on mount still returns the focus to the opener", async () => {
+  // F1/F3: `autoFocus` moves the focus during commit, and a child's effects run
+  // before its parent's. Capturing in an effect would therefore remember the
+  // dialog's own field; the hook captures while rendering instead.
+  const restore = installDocument();
+  const opener = new FakeNode("rename-button");
+  const field = new FakeNode("dialog-field");
+  activeElement = opener;
+
+  function Field() {
+    useLayoutEffect(() => field.focus(), []);
+    return React.createElement("input", { className: "auto-focused" });
+  }
+  function Probe() {
+    useRestoreFocus();
+    return React.createElement("div", null, React.createElement(Field));
+  }
+
+  let view!: ReactTestRenderer;
+  await act(async () => {
+    view = create(React.createElement(Probe));
+  });
+  try {
+    assert.equal(activeElement, field, "the dialog took the focus for itself");
+  } finally {
+    await act(async () => view.unmount());
+    restore();
+  }
+  assert.equal(opener.focusCount, 1, "closing still puts it back on the opener");
+  assert.equal(field.focusCount, 1, "not on the field that was about to unmount");
 });
