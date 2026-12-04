@@ -316,6 +316,10 @@ export const EN: Text = {
     signOutTitle: "Confirm signing out of your HUAWEI account",
     signOutBody: "The HUAWEI credit model becomes unavailable after signing out.",
     loadFailed: "Could not load the account. Try again later.",
+    /** The account gateway refused the credits token; one forced refresh fixed it. */
+    sessionRefreshed: "Signed in again. Please retry.",
+    /** The refresh was refused too, so only signing in again can recover. */
+    sessionExpired: "Your sign-in has expired. Please sign in again.",
   },
 
   /** The narrow icon rail down the left edge. */

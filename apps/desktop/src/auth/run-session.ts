@@ -44,20 +44,31 @@ export async function prepareRunSession(
   }
 }
 
+/** Refreshes a session the server rejected. The rejected token decides
+ *  whether a refresh is still owed, so a local clock that says "valid" cannot
+ *  skip it. */
+export type RejectedSessionRefresh = (
+  current: UserSession,
+  options: { force: { rejectedAccessToken: string } },
+) => Promise<UserSession | undefined>;
+
 /**
  * The session to retry a denied account request with.
  *
  * A 401 from the account service usually means the short-lived access token
- * expired, not that the account was revoked. Refresh first; only a session
- * with a different token can retry the request, so a refresh that returns the
- * same token (or fails) leaves the caller to sign out.
+ * expired, not that the account was revoked. Refresh first, naming the token
+ * the service just refused: a suspended window can hold a token the local
+ * clock still considers valid, and the refresh timer alone would never renew
+ * it. Only a session with a different token can retry the request, so a
+ * refresh that returns the same token (or fails) leaves the caller to sign
+ * out.
  */
 export async function recoverDeniedSession(
   session: UserSession,
-  refresh: (current: UserSession) => Promise<UserSession | undefined>,
+  refresh: RejectedSessionRefresh,
 ): Promise<UserSession | undefined> {
   try {
-    const next = await refresh(session);
+    const next = await refresh(session, { force: { rejectedAccessToken: session.accessToken } });
     return next && next.accessToken !== session.accessToken ? next : undefined;
   } catch {
     return undefined;
