@@ -263,7 +263,11 @@ const trajectoryPath = (checksum: string) => `${TRAJECTORY_PREFIX}${checksum}.js
  */
 function assertTrajectoryMemberFits(bytes: Uint8Array): void {
   if (bytes.byteLength > RESEARCH_PACKAGE_MAX_METADATA_BYTES) {
-    throw new Error(`Package trajectory member is ${bytes.byteLength} bytes, over the importer's ${RESEARCH_PACKAGE_MAX_METADATA_BYTES}-byte metadata bound; split the trajectory into smaller members`);
+    // Classified like the records refusal so the API answers 413 with a code, not a 500:
+    // the remedy is a different selection, and the message is client input.
+    const error = new Error(`Package trajectory member is ${bytes.byteLength} bytes, over the importer's ${RESEARCH_PACKAGE_MAX_METADATA_BYTES}-byte metadata bound; split the trajectory into smaller members`) as Error & { code?: string };
+    error.code = RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE;
+    throw error;
   }
 }
 
