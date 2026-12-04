@@ -1196,6 +1196,17 @@ export function Composer({
   // not start a second send.
   const canSend = text.trim() !== "" && !sending && jwBlocked === undefined
     && readOnlyReason === undefined && selected !== undefined;
+  /** Why the send button cannot be pressed, in the order the reader can act on
+   *  it: a read-only session first, then a connection that is not ready, then a
+   *  model that has not been chosen, then a send already in flight. An empty
+   *  draft is not a problem to explain — the button simply says 发送. The reason
+   *  is a title only: nothing about `canSend` or what a press does changes
+   *  (#1840). While a run is going the same button queues instead, and its title
+   *  is the queue's own. */
+  const sendBlockedReason = readOnlyReason
+    ?? jwBlocked
+    ?? (selected === undefined ? TEXT.composer.sendNoModel : undefined)
+    ?? (sending ? TEXT.composer.sendBusy : undefined);
 
   // Grow with the content up to the CSS max-height, then scroll. Done by hand
   // because a textarea cannot size to its content.
@@ -1658,7 +1669,7 @@ export function Composer({
           className={running ? "send-button-icon is-queue" : "send-button-icon"}
           disabled={!canSend}
           onClick={submit}
-          title={running ? TEXT.composer.queue : TEXT.composer.send}
+          title={running ? TEXT.composer.queue : (sendBlockedReason ?? TEXT.composer.send)}
           type="button"
         >
           {running ? <span className="send-queue-label">{TEXT.composer.queue}</span> : <span aria-hidden="true" className="send-glyph" />}
