@@ -20,6 +20,28 @@ export interface ExportOperation {
 }
 const projectPath = (id: string) => `/api/projects/${encodeURIComponent(id)}/research-package`;
 const sessionPath = (id: string) => `/api/sessions/${encodeURIComponent(id)}`;
+/** The profile previews, measured together on one evidence revision. The two
+ *  cards and the default selection's size line all read this answer. */
+export interface PackagePreviewPair {
+  revision?: string;
+  necessary?: PackagePreview; complete?: PackagePreview;
+  completeWithTrajectory?: PackagePreview; completeWithMemoryGraph?: PackagePreview;
+  completeWithTrajectoryAndMemoryGraph?: PackagePreview;
+}
+export async function packagePreviewPair(client: ApiClient, project: string, session: string) {
+  // `defaults=1` is the dialog's one request: the server measures the five profiles
+  // on the same revision and orders their download estimates, so the two card sizes
+  // are comparable instead of two independent samples.
+  const result = await client.request<PackagePreviewPair | { state: "deleted" }>(`${projectPath(project)}/preview?sessionId=${encodeURIComponent(session)}&defaults=1`);
+  // A mounted panel polls this endpoint; the API ends a deleted scope as HTTP 200
+  // `{state:"deleted"}` rather than 404 (#1072). Without translating it here the
+  // dialog would store that object as its previews and stay on "calculating"
+  // forever with no way to retry (#1629 review 2). The web client throws the same
+  // stable code, so the renderer can report the gone scope like its getSession 404.
+  if (result && typeof result === "object" && "state" in result && result.state === "deleted")
+    throw new ApiRequestError("The conversation or its project no longer exists", 410, "EXPORT_PREVIEW_RESOURCE_DELETED");
+  return result as PackagePreviewPair;
+}
 export function packagePreview(client: ApiClient, project: string, session: string, level: string, trajectory: boolean, graph: boolean, files?: string[]) {
   const params = new URLSearchParams({ sessionId: session, level, includeFullTrajectory: trajectory ? "1" : "0", includeFullMemoryGraph: graph ? "1" : "0" });
   if (files) { params.set("customFiles", "1"); files.forEach(path => params.append("filePath", path)); }

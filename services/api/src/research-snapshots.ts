@@ -92,8 +92,13 @@ type PreviewSizing = {
    * `additionalRecordBytes` — the trajectory details the preview measures but
    * deliberately does not keep. The download estimate compresses it to learn how well
    * the largest part of a trajectory export shrinks (#1347). It holds strings, never
-   * the details themselves, is shared by the profiles of one revision, and never
-   * exceeds `RECORD_SAMPLE_BYTES`.
+   * the details themselves, and never exceeds `RECORD_SAMPLE_BYTES`.
+   *
+   * It belongs to one preview build and must not be shared between profiles or
+   * selections: a raw-trajectory profile appends highly compressible JSON, and a later
+   * custom selection reusing that sample applied a ~0.13 metadata ratio to a package
+   * whose real gzip ratio was ~0.18, reporting 1.8-2.1 KiB for a 4.9 KiB download
+   * (#1629). A fresh sample measures exactly the bytes the package will carry.
    */
   recordSamples: RecordSample;
   /**
@@ -153,13 +158,27 @@ function previewWorkspaceListing(
   return listing;
 }
 
-type RecordSample = { revision: string; bytes: number; text: string[] };
+type RecordSample = { bytes: number; text: string[] };
 /** Upper bound on the record JSON the download estimate may compress. */
 const RECORD_SAMPLE_BYTES = 256 * 1024;
 
+/** Add recorded sample chunks to a fresh sample under the same byte budget. */
+function appendSampleChunks(sample: RecordSample, chunks: readonly string[]): void {
+  for (const chunk of chunks) {
+    const size = Buffer.byteLength(chunk);
+    if (sample.bytes + size > RECORD_SAMPLE_BYTES) break;
+    sample.text.push(chunk);
+    sample.bytes += size;
+  }
+}
+
 type TrajectorySizingEntry =
   | { unreadable: string }
-  | { bytes: number; hashes: string[]; id: string; refs: Array<[string, ObjectRef]> };
+  | { bytes: number; hashes: string[]; id: string; refs: Array<[string, ObjectRef]>;
+      /** Bounded JSON text this entry contributed to the download ratio sample. A
+       *  replayed walk adds none of its own, so it must carry the sample too or the
+       *  second full-trajectory profile falls back to the pessimistic default ratio. */
+      sample?: string[] };
 
 /** Extensions whose bytes gzip compresses like text. */
 const TEXT_PAYLOAD_PATH = /\.(?:md|markdown|txt|text|csv|tsv|json|jsonl|ndjson|ipynb|py|pyi|ts|tsx|js|jsx|mjs|cjs|html?|css|scss|sass|less|xml|ya?ml|toml|ini|cfg|conf|log|diff|patch|tex|bib|r|jl|m|mm|sh|bash|zsh|sql|svg)$/i;
@@ -244,6 +263,16 @@ function latestArtifactClosure(artifacts: ExportArtifact[], roots = artifacts, a
   return keep;
 }
 
+/** Every timed and untimed entry an export walk must visit.
+ *
+ * `untimedEntries` is the current field and `historicalEntries` its deprecated
+ * alias; the importer and `filterTrajectoryIndex` accept either. Both profiles
+ * walk the same set, so an index that carries only the alias cannot silently make
+ * the complete package a subset of the necessary one (#1629 review F2). */
+export function exportedTrajectoryEntries(index: Pick<PackageTrajectory["index"], "entries" | "untimedEntries" | "historicalEntries">): TrajectoryEntry[] {
+  return [...index.entries, ...(index.untimedEntries ?? index.historicalEntries ?? [])];
+}
+
 function necessaryTrajectoryEntries(trajectory: Pick<PackageTrajectory, "index">, runs: Set<string>): TrajectoryEntry[] {
   const entries = [...trajectory.index.entries, ...(trajectory.index.untimedEntries ?? trajectory.index.historicalEntries ?? [])].filter((entry) => !entry.runId || runs.has(entry.runId));
   // Index order already represents recorded chronology; untimed entries keep their source order.
@@ -252,16 +281,30 @@ function necessaryTrajectoryEntries(trajectory: Pick<PackageTrajectory, "index">
   return entries.filter((entry) => entry === latestInput || entry === latestOutput || entry.kind === "tool" || entry.kind === "mcp");
 }
 
-function necessaryTrajectoryDetail(detail: TrajectoryDetail): TrajectoryDetail {
+/**
+ * The summarized shape of a trajectory detail when the package does not carry
+ * the raw record.
+ *
+ * Both profiles summarize, but they summarize different entry sets and say so:
+ * `necessary` keeps the latest evidence and names the complete export as the
+ * way to see more, while `complete` summarizes every entry and names its own
+ * full-trajectory switch. Sharing one note made a complete package read as if
+ * it were necessary (#1629).
+ */
+function summarizedTrajectoryDetail(detail: TrajectoryDetail, profile: "necessary" | "complete"): TrajectoryDetail {
   const entry = detail.entry;
   if (entry.kind === "input" && detail.context) {
     const input = detail.context.input;
-    return { entry, value: { exportSummary: true, summary: "必要导出：最近一次模型输入。" }, context: { input, blocks: contextBlocks(input, {}), assembly: {}, state: {} } };
+    return { entry, value: { exportSummary: true,
+      summary: profile === "necessary" ? "必要导出：最近一次模型输入。" : "完整导出：模型输入摘要。" },
+      context: { input, blocks: contextBlocks(input, {}), assembly: {}, state: {} } };
   }
   const serialized = typeof detail.value === "string" ? detail.value : JSON.stringify(detail.value, null, 2) ?? "";
   const limit = entry.kind === "output" ? serialized.length : 2000;
   return { entry, value: { exportSummary: true, summary: serialized.slice(0, limit), truncated: serialized.length > limit,
-    note: "必要导出轨迹摘要；完整事件、思考分片及工具原始输出请使用完整导出。" } };
+    note: profile === "necessary"
+      ? "必要导出轨迹摘要；完整事件、思考分片及工具原始输出请使用完整导出。"
+      : "完整导出轨迹摘要；完整事件、思考分片及工具原始输出请勾选“包含完整轨迹”。" } };
 }
 
 function trimTrajectory(trajectory: PackageTrajectory, runs: Set<string>): PackageTrajectory {
@@ -270,7 +313,7 @@ function trimTrajectory(trajectory: PackageTrajectory, runs: Set<string>): Packa
   const details = selected.flatMap<TrajectoryDetail>((entry) => {
     const detail = detailsById.get(entry.id);
     if (!detail) return [];
-    return [necessaryTrajectoryDetail(detail)];
+    return [summarizedTrajectoryDetail(detail, "necessary")];
   });
   const selectedIds = new Set(selected.map((entry) => entry.id));
   const untimed = (trajectory.index.untimedEntries ?? trajectory.index.historicalEntries ?? []).filter((entry) => selectedIds.has(entry.id));
@@ -327,31 +370,6 @@ function filterMemoryGraph(graph: MemoryGraphSnapshot | undefined, artifacts: Ex
   return { nodes: nodes.filter((node) => keep.has(node.id)), edges: graph.edges.filter((edge) => keep.has(edge.source) && keep.has(edge.target)) };
 }
 
-function summarizeScientificMemory(graph: MemoryGraphSnapshot | undefined): ScientificMemorySummary | undefined {
-  if (!graph) return undefined;
-  const nodeGroups = new Map<string, { count: number; examples: string[] }>();
-  for (const node of graph.nodes) {
-    const labels = node.labels.length ? node.labels : ["Unknown"];
-    const candidate = [node.properties.name, node.properties.title, node.properties.goal, node.properties.summary, node.properties.description]
-      .find((value): value is string => typeof value === "string" && Boolean(value.trim()));
-    for (const label of labels) {
-      const group = nodeGroups.get(label) ?? { count: 0, examples: [] };
-      group.count += 1;
-      if (candidate) {
-        const example = candidate.replace(/\s+/g, " ").trim().slice(0, 180);
-        if (example && !group.examples.includes(example) && group.examples.length < 3) group.examples.push(example);
-      }
-      nodeGroups.set(label, group);
-    }
-  }
-  const edgeGroups = new Map<string, number>();
-  for (const edge of graph.edges) edgeGroups.set(edge.type, (edgeGroups.get(edge.type) ?? 0) + 1);
-  return {
-    kind: "summary", nodeCount: graph.nodes.length, relationshipCount: graph.edges.length,
-    nodeTypes: [...nodeGroups].sort(([left], [right]) => left.localeCompare(right)).map(([label, group]) => ({ label, ...group })),
-    relationshipTypes: [...edgeGroups].sort(([left], [right]) => left.localeCompare(right)).map(([type, count]) => ({ type, count })),
-  };
-}
 
 /**
  * True when the package proves its source session ran an evolution search.
@@ -720,9 +738,11 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
       return versions.length ? [{ ...artifact, currentVersion: Math.max(...versions.map((version) => version.version)), versions }] : [];
     });
     let necessaryVersionIds = latestArtifactClosure(availableArtifacts, scopedArtifacts);
-    if (level === "necessary") {
+    {
       // A validation may cite an older artifact that is not declared as an input version.
       // Follow those evidence links as well, so retained conclusions never lose their sources.
+      // Both levels follow them: complete must carry every version the necessary closure
+      // reaches, or the two cards could be ordered the wrong way (#1629).
       const histories = new Map<string, Promise<PackageHistory>>();
       const reviews = new Map<string, ReturnType<typeof store.listArtifactReviews>>();
       const pending = [...necessaryVersionIds], visited = new Set<string>();
@@ -752,8 +772,16 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
         necessaryVersionIds = expanded;
       }
     }
-    const artifacts = level === "complete" ? scopedArtifacts : availableArtifacts.flatMap((artifact) => {
-      const versions = artifact.versions.filter((version) => necessaryVersionIds.has(version.id));
+    // A complete package carries every in-scope version, while necessary keeps only the
+    // traceable closure. The union matters when a dependent version lives in another
+    // session: the necessary export pulls that source session in, so a complete export
+    // that skipped the version could be smaller than necessary — which is the ordering
+    // the dialog's two cards promise (#1629).
+    const selectedVersionIds = level === "complete"
+      ? new Set([...scopedArtifacts.flatMap((artifact) => artifact.versions.map((version) => version.id)), ...necessaryVersionIds])
+      : necessaryVersionIds;
+    const artifacts = availableArtifacts.flatMap((artifact) => {
+      const versions = artifact.versions.filter((version) => selectedVersionIds.has(version.id));
       if (!versions.length) return [];
       for (const version of versions) {
         if (!sessions.some((session) => session.id === version.sessionId)) {
@@ -761,14 +789,14 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
           if (owner) sessions.push(owner);
           else omissions.push(`artifact:${version.id}:source session is unavailable`);
         }
-        for (const input of version.inputArtifactVersionIds) if (!necessaryVersionIds.has(input)) omissions.push(`artifact:${version.id}:input version ${input} is unavailable`);
+        for (const input of version.inputArtifactVersionIds) if (!selectedVersionIds.has(input)) omissions.push(`artifact:${version.id}:input version ${input} is unavailable`);
       }
       return [{ ...artifact, currentVersion: Math.max(...versions.map((version) => version.version)), versions }];
     });
     stage("enumerate", preflightStarted, { sessions: sessions.length, artifacts: artifacts.length });
     const sessionRecords: ExportSessionRecord[] = [];
     const trajectoryViews = new Map<string, Awaited<ReturnType<typeof sessionTrajectory>>>();
-    const hydrateTrajectory = async (record: ExportSessionRecord, entries: TrajectoryEntry[], summarize = false) => {
+    const hydrateTrajectory = async (record: ExportSessionRecord, entries: TrajectoryEntry[], summarize: false | "necessary" | "complete" = false) => {
       const view = trajectoryViews.get(record.session.id)!;
       const details: TrajectoryDetail[] = [];
       // The exported index and the details must stay 1:1: the importer rejects a
@@ -782,7 +810,7 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
       // one measure different byte counts, so replaying across them would
       // under-count `estimatedBytes`. Only the two `complete` full-trajectory
       // profiles share a key, which is exactly the pair this cache exists for.
-      const sizingKey = `${summarize ? "summary" : "full"}:${record.session.id}`;
+      const sizingKey = `${summarize === "complete" ? "complete-summary" : summarize ? "summary" : "full"}:${record.session.id}`;
       const replayed = preview ? preview.trajectorySizing?.get(sizingKey) : undefined;
       if (replayed) {
         // This revision's closure was already walked for another profile with the
@@ -795,6 +823,7 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
           preview.additionalRecordBytes += item.bytes + (counted++ ? 1 : 0);
           for (const hash of item.hashes) preview.hashes.add(hash);
           for (const [key, ref] of item.refs) preview.refs.set(key, ref);
+          if (item.sample) appendSampleChunks(preview.recordSamples, item.sample);
         }
       } else {
         const measured: TrajectorySizingEntry[] = [];
@@ -814,7 +843,7 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
           }
           retained.add(entry.id);
           if (preview) {
-            const kept = summarize ? necessaryTrajectoryDetail(detail) : detail;
+            const kept = summarize ? summarizedTrajectoryDetail(detail, summarize) : detail;
             // The records skeleton keeps []; add its elements and commas only.
             // Retain compact refs and weak size memo entries, never all details.
             const bytes = jsonByteLength(kept, preview.jsonSizes);
@@ -828,8 +857,10 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
             // can measure their gzip ratio instead of assuming it (#1347). Only the
             // text is kept — never the detail object — so the sample cannot retain a
             // trajectory in memory and cannot grow past the budget.
+            const sampleStart = preview.recordSamples.text.length;
             appendJsonTextSample(preview.recordSamples, kept, RECORD_SAMPLE_BYTES);
-            measured.push({ bytes, hashes, id: entry.id, refs });
+            const sample = preview.recordSamples.text.slice(sampleStart);
+            measured.push({ bytes, hashes, id: entry.id, refs, sample });
             if (counted % 32 === 0) await setImmediate();
           } else details.push(detail);
         }
@@ -983,9 +1014,16 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
     for (const record of sessionRecords) {
       const filterFiles = (paths: Set<string>) => ({ workspace: record.workspace.filter((file) => paths.has(file.path)), workspaceProvenance: record.workspaceProvenance.filter((file) => paths.has(file.file.path)) });
       if (level === "complete") {
-        const completeTrajectory = includeFullTrajectory
-          ? await hydrateTrajectory(record, [...record.trajectory.index.entries, ...(record.trajectory.index.untimedEntries ?? [])])
-          : { ...record.trajectory, index: { ...record.trajectory.index, entries: [], untimedEntries: [], historicalEntries: [] }, details: [], runIds: record.trajectory.runIds };
+        const allEntries = exportedTrajectoryEntries(record.trajectory.index);
+        // The complete default is a real superset of necessary: it summarizes every
+        // entry instead of emptying the index, so a package exported as complete from
+        // an imported necessary session still carries the evidence it was given
+        // (#1629). Only the full-trajectory switch adds the raw details and streams.
+        const hydrated = await hydrateTrajectory(record, allEntries, includeFullTrajectory ? false : "complete");
+        // The full switch keeps the raw records; the default summarized export writes
+        // one summary object per entry, the same bytes the preview measured.
+        const completeTrajectory = includeFullTrajectory ? hydrated
+          : { ...hydrated, details: hydrated.details.map((detail) => summarizedTrajectoryDetail(detail, "complete")) };
         selectedSessionRecords.push({ ...record, ...filterFiles(selectedFiles ?? new Set(record.workspace.map((file) => file.path))),
           trajectory: completeTrajectory });
         continue;
@@ -1031,7 +1069,7 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
       const history = necessaryHistory(record, turnIds, executionIds, reviewIds);
       const agentIds = new Set([`main:${record.session.id}`, ...(history.subagents ?? []).map((child) => `subagent:${child.id}`)]);
       const selectedEntries = necessaryTrajectoryEntries(record.trajectory, runIds).filter(entry => agentIds.has(entry.agentId));
-      const trajectory = trimTrajectory(await hydrateTrajectory(record, selectedEntries, true), runIds);
+      const trajectory = trimTrajectory(await hydrateTrajectory(record, selectedEntries, "necessary"), runIds);
       trajectory.index.agents = trajectory.index.agents.filter((agent) => agentIds.has(agent.id));
       trajectory.index.entries = trajectory.index.entries.filter((entry) => agentIds.has(entry.agentId));
       trajectory.index.untimedEntries = trajectory.index.untimedEntries?.filter((entry) => agentIds.has(entry.agentId));
@@ -1062,10 +1100,22 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
       }
     }
     const summarizeStarted = performance.now();
-    const filteredMemoryGraph = level === "complete" ? availableMemoryGraph : filterMemoryGraph(availableMemoryGraph, selectedArtifacts, new Set(selectedSessionRecords.flatMap((record) => (record.executionRuns ?? []).map((run) => run.id))));
-    const packageMemoryGraph = level === "complete" && !includeFullMemoryGraph ? undefined : filteredMemoryGraph;
-    const memoryGraphSummary = packageMemoryGraph ? undefined : summarizeScientificMemory(filteredMemoryGraph) ?? inheritedMemorySummary;
-    if (level === "complete" && !includeFullMemoryGraph && memoryGraphSummary) omissions.push("科学记忆以摘要形式保留；完整科学记忆节点和关系未包含在本包中。");
+    // The traceable graph is the default for both profiles: complete keeps the graph
+    // necessary carries and only the explicit full-memory switch replaces it with the
+    // raw snapshot (#1629). Filtering over the selected artifacts and executions means
+    // complete's graph is a superset of necessary's, never a pair of counts.
+    const graphExecutionIds = new Set(selectedSessionRecords.flatMap((record) => (record.executionRuns ?? []).map((run) => run.id)));
+    const filteredMemoryGraph = level === "complete" && includeFullMemoryGraph
+      ? availableMemoryGraph
+      : filterMemoryGraph(availableMemoryGraph, selectedArtifacts, graphExecutionIds);
+    const packageMemoryGraph = filteredMemoryGraph;
+    // Without any graph the inherited summary is still the only memory the source can
+    // describe; it is a fallback, not the default complete contents.
+    const memoryGraphSummary = packageMemoryGraph ? undefined : inheritedMemorySummary;
+    if (level === "complete" && !includeFullMemoryGraph) {
+      if (packageMemoryGraph) omissions.push("科学记忆保留可溯源节点与关系；未关联的历史节点和关系未包含在本包中。");
+      else if (memoryGraphSummary) omissions.push("科学记忆以摘要形式保留；完整科学记忆节点和关系未包含在本包中。");
+    }
     if (level === "complete" && includeFullMemoryGraph && !filteredMemoryGraph && inheritedMemorySummary) omissions.push("来源只有科学记忆摘要，无法从摘要恢复完整节点和关系。");
     const included = countExport(selectedSessionRecords, selectedArtifacts, packageMemoryGraph);
     const totalArtifacts = level === "complete" ? packagedArtifacts : scopedArtifacts;
@@ -1075,7 +1125,7 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
     const inheritedLimitations = sessions.some((session) => session.researchSnapshot?.exportLevel === "necessary" || session.researchSnapshot?.historyLimited);
     const fullHistory = level === "complete" && !inheritedLimitations;
     const exportProfile: ResearchPackageExportProfile = { level, included, omitted, capabilities: {
-      historicalVersions: fullHistory, fullTrajectory: fullHistory && includeFullTrajectory, fullExecutionHistory: fullHistory, fullMemoryGraph: fullHistory && Boolean(packageMemoryGraph), continuation: true,
+      historicalVersions: fullHistory, fullTrajectory: fullHistory && includeFullTrajectory, fullExecutionHistory: fullHistory, fullMemoryGraph: fullHistory && includeFullMemoryGraph && Boolean(packageMemoryGraph), continuation: true,
     } };
     const countLabels: Record<keyof ResearchPackageCounts, string> = { sessions: "会话", messages: "消息", artifacts: "产物", artifactVersions: "产物版本", workspaceFiles: "工作区文件", executionRuns: "执行记录", runs: "任务", runEvents: "原始运行事件", trajectoryEvents: "轨迹事件", fileRevisions: "文件修订", memoryNodes: "科学记忆节点", memoryEdges: "科学记忆关系" };
     for (const [kind, count] of Object.entries(omitted)) if (count) omissions.push(`导出范围省略${countLabels[kind as keyof ResearchPackageCounts]}：${count}。`);
@@ -1216,17 +1266,6 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
     trajectorySizing.set("current", { revision, bySession });
     return bySession;
   };
-  // One bounded sample of the record bytes no profile keeps, shared per revision (see
-  // `RecordSample`). Replacing it drops the previous revision's sample.
-  const recordSample = new Map<string, RecordSample>();
-  const recordSampleFor = (revision: string): RecordSample => {
-    const current = recordSample.get("current");
-    if (current && current.revision === revision) return current;
-    const next: RecordSample = { revision, bytes: 0, text: [] };
-    recordSample.clear();
-    recordSample.set("current", next);
-    return next;
-  };
   const exportPreviews = new ResearchExportPreviews(previewRevision, async ({ projectId, sessionId, level, selectedFiles, includeFullTrajectory, includeFullMemoryGraph }, revision, signal, scope) => {
       // `defaults()` owns this map for its five profiles (#1140 §7.8). Keying it on the
       // revision was wrong: the first profile's reconcile writes the very provenance
@@ -1235,7 +1274,7 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
       // throwaway map, which is the same behaviour as before the sharing existed.
       const workspaceListings = (scope ?? new Map()) as PreviewWorkspaceListings;
       const preview: PreviewSizing = { objectSizes: new Map(), additionalRecordBytes: 0, unpinnedObjectBytes: [], hashes: new Set(), refs: new Map(),
-        jsonSizes: new WeakMap(), casVisited: new WeakSet(), refsVisited: new WeakSet(), recordSamples: recordSampleFor(revision),
+        jsonSizes: new WeakMap(), casVisited: new WeakSet(), refsVisited: new WeakSet(), recordSamples: { bytes: 0, text: [] },
         payloadHints: new Map(), payloadBytes: { text: 0, opaque: 0 },
         trajectorySizing: includeFullTrajectory ? trajectorySizingFor(revision) : undefined,
         workspaceListings };

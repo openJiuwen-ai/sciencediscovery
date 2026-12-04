@@ -1,7 +1,7 @@
 // Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
 // Licensed under the Apache License, Version 2.0 (the "License");
 import { expect, test } from "@playwright/test";
-import { CREATED_AT, TOKEN, TOKEN_STORAGE_KEY, installMockApi, makeSession, revealAndClick } from "./fixtures.js";
+import { CREATED_AT, TOKEN, TOKEN_STORAGE_KEY, installMockApi, isPairedPreview, makeSession, previewPair, revealAndClick } from "./fixtures.js";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { createJourneyReporter } from "../../../test/helpers/journey-report.ts";
@@ -161,8 +161,11 @@ for (const locale of ["zh-CN", "en"]) {
     await installMockApi(page, { sessions: [Object.assign(makeSession({ messages }), { researchSnapshot: { role: "imported_snapshot", state: "ready", continuationAvailable: true } })] });
     let fail = false;
     await page.route("**/research-package/**", async route => {
-      const path = new URL(route.request().url()).pathname;
-      if (path.endsWith("/preview")) return route.fulfill({ json: { revision: "r", estimatedBytes: 2048, files: [], omissions: [] } });
+      const url = new URL(route.request().url());
+      if (url.pathname.endsWith("/preview")) {
+        const preview = { revision: "r", estimatedBytes: 2048, files: [], omissions: [] };
+        return route.fulfill({ json: isPairedPreview(url) ? previewPair(preview) : preview });
+      }
       await route.fulfill({ json: { id: "status-export", status: fail ? "failed" : "running", filename: "research.sdresearch", error: en ? "Export failed: storage unavailable (simulated failure)." : "导出失败：存储暂不可用（模拟失败）。" } });
     });
     const capture = async (name: string) => {
@@ -223,8 +226,11 @@ for (const { locale, phase, expected } of [
     await installMockApi(page, { sessions: [makeSession({ messages })] });
     await page.route("**/idea-tree/research", route => route.fulfill({ json: { items: [] } }));
     await page.route("**/research-package/**", async (route) => {
-      const path = new URL(route.request().url()).pathname;
-      if (path.endsWith("/preview")) return route.fulfill({ json: { revision: "r", estimatedBytes: 2048, files: [], omissions: [] } });
+      const url = new URL(route.request().url());
+      if (url.pathname.endsWith("/preview")) {
+        const preview = { revision: "r", estimatedBytes: 2048, files: [], omissions: [] };
+        return route.fulfill({ json: isPairedPreview(url) ? previewPair(preview) : preview });
+      }
       return route.fulfill({ json: { id: "stalled-export", status: "completed", filename: "research.sdresearch" } });
     });
     const journey = createJourneyReporter(page, info);
@@ -261,7 +267,13 @@ test("session menu exports research with two scope cards", async ({ page }, info
     const url = new URL(route.request().url());
     if (url.pathname.endsWith("/preview")) {
       expect(url.searchParams.get("sessionId")).toBe("session-1");
-      await route.fulfill({ json: { revision: "revision-1", estimatedBytes: url.searchParams.get("level") === "complete" ? 8192 : 2048, files: [{ path: "results.csv", size: 123, selected: true }], omissions: [] } });
+      const files = [{ path: "results.csv", size: 123, selected: true }];
+      const preview = { revision: "revision-1", estimatedBytes: 2048, files, omissions: [] };
+      const complete = { ...preview, estimatedBytes: 8192 };
+      await route.fulfill({ json: isPairedPreview(url)
+        ? { revision: "revision-1", necessary: preview, complete, completeWithTrajectory: complete,
+            completeWithMemoryGraph: complete, completeWithTrajectoryAndMemoryGraph: complete }
+        : url.searchParams.get("level") === "complete" ? complete : preview });
     } else if (url.pathname.endsWith("/exports")) {
       expect(route.request().postDataJSON()).toMatchObject({ sessionId: "session-1", level: "complete", revision: "revision-1" });
       await route.fulfill({ json: { id: "export-1", status: "completed", filename: "conversation.sdresearch" } });
