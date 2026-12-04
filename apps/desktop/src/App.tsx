@@ -878,7 +878,10 @@ export function App({ initialToken }: Props) {
       // A new document is a new reading: the panel link belonged to the one
       // before it.
       setLinkedArtifactId(undefined);
-      setArtifactReference({ reference, sessionId });
+      // The dialog resolves the id in the Session artifact directory, so an
+      // upload without a turn resolves too; keep the Session the reference
+      // names, falling back to the one on screen.
+      setArtifactReference({ reference, sessionId: reference.sessionId ?? sessionId });
       return;
     }
     setMemoryReference({ reference, sessionId });
