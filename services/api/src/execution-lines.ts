@@ -124,11 +124,16 @@ async function countsForPath(
   const current = provenance.revisions[at]!;
   const previous = at > 0 ? provenance.revisions[at - 1] : undefined;
   if (current.contentHash === undefined || current.size > MAX_COUNTED_BYTES) return undefined;
+  // An earlier revision that exists but cannot be read is not an empty file:
+  // leaving it out is the honest answer, while treating it as empty would
+  // report every line of the new content as added. Only a genuinely first
+  // revision — the file this execution created — counts as all additions.
+  if (previous !== undefined && (previous.contentHash === undefined || previous.size > MAX_COUNTED_BYTES)) {
+    return undefined;
+  }
   try {
     const after = await recorder.cas.read(current.contentHash);
-    const before = previous?.contentHash !== undefined && previous.size <= MAX_COUNTED_BYTES
-      ? await recorder.cas.read(previous.contentHash)
-      : undefined;
+    const before = previous === undefined ? undefined : await recorder.cas.read(previous.contentHash!);
     if (isBinary(after) || (before !== undefined && isBinary(before))) {
       return { added: 0, deleted: 0, binary: true };
     }
@@ -142,7 +147,14 @@ const cached = new Map<string, Promise<Record<string, ExecutionFileLines> | unde
 
 /**
  * The line counts of every file one execution wrote, keyed by its path, or
- * undefined when the execution has nothing to count. Cached per execution.
+ * undefined when the execution has nothing to count.
+ *
+ * Only a complete answer for a settled execution is kept. An execution first
+ * seen as `unconfirmed` has no file list yet, and a settled one is written
+ * before its workspace revisions are recorded, so an answer taken in either
+ * window says "nothing to count" about files that do have counts. Pinning such
+ * an answer would outlive the state it came from; it is recomputed instead,
+ * which is cheap for a run that really has nothing.
  */
 export function executionLineChanges(
   store: SessionStore,
@@ -153,19 +165,25 @@ export function executionLineChanges(
   const hit = cached.get(key);
   if (hit !== undefined) return hit;
   const paths = [...new Set([...run.createdFiles, ...run.modifiedFiles])];
+  if (paths.length === 0) return Promise.resolve(undefined);
   const compute = (async () => {
     const changes: Record<string, ExecutionFileLines> = {};
+    let complete = true;
     for (const path of paths) {
       const counts = await countsForPath(store, recorder, run, path);
-      if (counts !== undefined) changes[path] = counts;
+      if (counts === undefined) complete = false;
+      else changes[path] = counts;
     }
+    if (run.status === "unconfirmed" || !complete) cached.delete(key);
     return Object.keys(changes).length > 0 ? changes : undefined;
   })();
-  cached.set(key, compute);
-  void compute.catch(() => cached.delete(key));
-  if (cached.size > CACHE_LIMIT) {
-    const oldest = cached.keys().next();
-    if (!oldest.done) cached.delete(oldest.value);
+  if (run.status !== "unconfirmed") {
+    cached.set(key, compute);
+    void compute.catch(() => cached.delete(key));
+    if (cached.size > CACHE_LIMIT) {
+      const oldest = cached.keys().next();
+      if (!oldest.done) cached.delete(oldest.value);
+    }
   }
   return compute;
 }
