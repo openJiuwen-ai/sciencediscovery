@@ -383,6 +383,11 @@ test("full screen reaches from the conversation column's edge and keeps the pane
   assert.ok(layer > Number(declaration(declarations(design, ".rail"), "z-index")));
   const dialogs = Number(declaration(declarations(stylesheet("overlays.css"), ".modal-backdrop"), "z-index"));
   assert.ok(layer < dialogs);
+  // A menu opened from the session column floats over the panel, and still
+  // under the dialogs and the guide.
+  const menus = Number(declaration(declarations(stylesheet("shell.css"), ".ctx-menu"), "z-index"));
+  assert.ok(menus > layer);
+  assert.ok(menus < dialogs);
 });
 
 test("a stored width is only trusted as far as its type", () => {

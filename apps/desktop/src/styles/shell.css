@@ -435,9 +435,13 @@ body.is-resizing * {
 }
 
 /* ---- shared popup menu (project / session ⋯) ---- */
+/* Menus float over the surfaces they belong to: a row's menu is opened from
+   the session column, which stays visible while the workspace panel covers the
+   conversation, so it sits above that panel's full-screen layer (380) and
+   below the dialogs (1200 and up) and the first-run guide (400). */
 .ctx-menu {
   position: fixed;
-  z-index: 300;
+  z-index: 390;
   min-width: 168px;
   padding: 5px;
   border: 1px solid var(--border);

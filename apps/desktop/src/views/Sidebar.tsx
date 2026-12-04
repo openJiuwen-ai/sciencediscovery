@@ -45,6 +45,10 @@ interface Props {
   onSearch?: (query: string) => void;
   /** A result was chosen: a Session opens, a Project switches, an artifact opens. */
   onSearchOpen?: (result: WorkbenchSearchResult) => void;
+  /** Whether the palette is open. It floats over the workspace below the
+   *  panel's full-screen layer, so the shell stands that mode down while it
+   *  is up; the unmount report keeps a palette from outliving its column. */
+  onSearchPanelChange?: (open: boolean) => void;
   onExportSession?: (session: Session) => void;
   onExportTrajectory?: (session: Session) => void;
   onImportSession?: () => void;
@@ -176,6 +180,7 @@ export function Sidebar({
   searchResults,
   onSearch,
   onSearchOpen,
+  onSearchPanelChange,
   sessionsByProject,
 }: Props) {
   const [menu, setMenu] = useState<MenuState>();
@@ -193,6 +198,13 @@ export function Sidebar({
   /** Whether the dialog is open. The column spends no row on search any more:
    *  the magnifier in the title row opens it over the page. */
   const [searchOpen, setSearchOpen] = useState(false);
+
+  // The shell ends the panel's full screen while this palette is open: the
+  // palette is drawn below that layer and would otherwise sit under the panel.
+  useEffect(() => {
+    onSearchPanelChange?.(searchOpen);
+    return () => { onSearchPanelChange?.(false); };
+  }, [onSearchPanelChange, searchOpen]);
   /** 全部 groups every hit by kind; a kind shows only that kind. */
   const [searchKind, setSearchKind] = useState<SearchKindFilter>("all");
   /** The magnifier that opened the dialog, so closing it returns the focus. */

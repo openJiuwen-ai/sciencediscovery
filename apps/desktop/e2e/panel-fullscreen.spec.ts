@@ -7,6 +7,7 @@
  *   3. Leave full screen by collapsing the panel, and share the window with the structure viewer's own full screen.
  *   4. Read a table and a PDF in full screen.
  *   5. Find the control by its English names.
+ *   6. Open the account page, the search palette and the research package dialog from the session column while reading full screen.
  * Environment: Isolated Desktop Vite app with deterministic local API mocks.
  * Type: mocked
  * LLM: none; model behavior is deterministic fixture data.
@@ -50,6 +51,7 @@ import {
   TOKEN_STORAGE_KEY,
   installMockApi,
   makeSession,
+  revealAndClick,
   type FileContent,
   type MockOptions,
 } from "./fixtures.js";
@@ -210,7 +212,9 @@ test.describe("全屏阅读", () => {
       // The column is exactly where it was: covered, not resized.
       expect(after.conversation.left).toBeCloseTo(before.conversation.left, 1);
       expect(after.conversation.width).toBeCloseTo(before.conversation.width, 1);
-      expect(after.inert).toBe(true);
+      // The shell reports the mode through an effect, so the covered column
+      // becomes inert a commit after the class appears.
+      await expect.poll(async () => (await layout(page)).inert).toBe(true);
 
       // The document is the same element, at the same place in its content.
       await expect(page.locator('[data-fullscreen-probe="kept"]')).toHaveCount(1);
@@ -384,6 +388,95 @@ test.describe("全屏阅读", () => {
       await panel.getByRole("button", { name: WORDS.en.exit }).click();
       await expect(panel).not.toHaveClass(/is-fullscreen/u);
       await expect(panel.getByRole("button", { name: WORDS.en.open })).toBeFocused();
+    });
+  });
+
+  test("zh: a workspace surface opened from the rail stands the reading mode down", { tag: "@mocked" }, async ({ page, journey }) => {
+    const panel = await openFile(page, file("report.md", { body: REPORT, contentType: "text/markdown" }), "report.md");
+    journey.scenario({
+      goal: "Open the account page from the rail while a report is full screen",
+      preconditions: ["A report is open in the panel and full screen"],
+    });
+
+    await journey.step("全屏时点左侧的「用户」", "阅读模式退出，账户页整页显示在面板之上。", async () => {
+      await panel.getByRole("button", { name: WORDS.zh.open }).click();
+      await expect(panel).toHaveClass(/is-fullscreen/u);
+      // The rail's account entry, signed in or not: the mocked app has no
+      // account, so its name is the sign-in one.
+      await page.locator(".rail-foot").getByRole("button").click();
+      // The account page is drawn below the panel's layer; the reading mode
+      // gives way rather than leaving it hidden under the panel.
+      await expect(panel).not.toHaveClass(/is-fullscreen/u);
+      const account = page.locator(".account-page");
+      await expect(account).toBeVisible();
+      const onTop = await page.evaluate(() => {
+        const page_ = document.querySelector(".account-page");
+        if (page_ === null) return false;
+        const box = page_.getBoundingClientRect();
+        const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+        return hit !== null && page_.contains(hit);
+      });
+      expect(onTop).toBe(true);
+    });
+  });
+
+  test("zh: the search palette stands the reading mode down and opens over the workspace", { tag: "@mocked" }, async ({ page, journey }) => {
+    const panel = await openFile(page, file("report.md", { body: REPORT, contentType: "text/markdown" }), "report.md");
+    journey.scenario({
+      goal: "Search from the session column while a report is full screen",
+      preconditions: ["A report is open in the panel and full screen"],
+    });
+
+    await journey.step("全屏时按 Ctrl+K", "阅读模式退出，搜索面板出现在工作区之上并把焦点放在输入框。", async () => {
+      await panel.getByRole("button", { name: WORDS.zh.open }).click();
+      await expect(panel).toHaveClass(/is-fullscreen/u);
+      await page.keyboard.press("Control+KeyK");
+      await expect(panel).not.toHaveClass(/is-fullscreen/u);
+      const palette = page.locator(".search-panel");
+      await expect(palette).toBeVisible();
+      await expect(page.locator(".search-panel-input")).toBeFocused();
+      const onTop = await page.evaluate(() => {
+        const palette_ = document.querySelector(".search-panel");
+        if (palette_ === null) return false;
+        const box = palette_.getBoundingClientRect();
+        const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+        return hit !== null && palette_.contains(hit);
+      });
+      expect(onTop).toBe(true);
+      await page.keyboard.press("Escape");
+      await expect(palette).toHaveCount(0);
+      // A palette closing does not put the reading mode back: it was left.
+      await expect(panel).not.toHaveClass(/is-fullscreen/u);
+    });
+  });
+
+  test("zh: the research package dialog over a full-screen panel can be used", { tag: "@mocked" }, async ({ page, journey }) => {
+    const panel = await openFile(page, file("report.md", { body: REPORT, contentType: "text/markdown" }), "report.md");
+    journey.scenario({
+      goal: "Export the session from the session column while a report is full screen",
+      preconditions: ["A report is open in the panel and full screen"],
+    });
+
+    await journey.step("全屏时从左侧的会话菜单打开导出会话", "对话框显示在面板之上，按钮能获得焦点并关闭它，关掉之后被盖住的对话栏重新不响应键盘。", async () => {
+      await panel.getByRole("button", { name: WORDS.zh.open }).click();
+      await expect(panel).toHaveClass(/is-fullscreen/u);
+      // The session column's own row menu: the first one in the document, and
+      // not the conversation header's, which is covered and inert.
+      await revealAndClick(page, page.getByRole("button", { name: "会话菜单", exact: true }).first());
+      await page.getByRole("menuitem", { name: "导出", exact: true }).hover();
+      await page.getByRole("menuitem", { name: "导出会话" }).click();
+
+      const dialog = page.getByRole("dialog", { name: "导出会话" });
+      await expect(dialog).toBeVisible();
+      // The dialog lives on the body, so the covered column's `inert` does not
+      // reach it: focus can land inside it.
+      const close = dialog.getByRole("button", { name: "关闭" });
+      await close.focus();
+      expect(await page.evaluate(() => document.activeElement?.closest(".research-package-dialog") !== null)).toBe(true);
+      await close.click();
+      await expect(dialog).toHaveCount(0);
+      await expect(panel).toHaveClass(/is-fullscreen/u);
+      expect(await page.locator(".main-area").evaluate((node) => node.hasAttribute("inert"))).toBe(true);
     });
   });
 });
