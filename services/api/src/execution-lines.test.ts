@@ -1,0 +1,140 @@
+// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+// Licensed under the Apache License, Version 2.0 (the "License");
+import assert from "node:assert/strict";
+
+import { createTest } from "../../../test/support/tagged/compat.mjs";
+
+import { countLineChanges, executionLineChanges, MAX_COUNTED_BYTES, sessionExecutionRuns } from "./execution-lines.js";
+
+const { describe, it } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
+
+const ref = { hash: "a".repeat(64), size: 1 };
+
+function run(over: Partial<Record<string, unknown>> = {}) {
+  return {
+    createdFiles: [],
+    finishedAt: "2026-12-04T10:00:00.000Z",
+    id: `exec-${Math.random().toString(36).slice(2)}`,
+    modifiedFiles: [],
+    sessionId: "s1",
+    startedAt: "2026-12-04T09:59:00.000Z",
+    status: "succeeded",
+    ...over,
+  } as never;
+}
+
+function revision(over: Record<string, unknown>) {
+  return {
+    contentHash: "h0",
+    fileId: "f1",
+    id: `rev-${Math.random().toString(36).slice(2)}`,
+    path: "report.md",
+    projectId: "p1",
+    sessionId: "s1",
+    size: 10,
+    ...over,
+  };
+}
+
+function storeOf(revisionsByPath: Record<string, Record<string, unknown>[]>) {
+  return {
+    getWorkspaceFileProvenance: (_sessionId: string, path: string) => {
+      const revisions = revisionsByPath[path];
+      return revisions === undefined ? undefined : { revisions };
+    },
+  } as never;
+}
+
+function recorderOf(bytes: Record<string, string | Buffer>) {
+  return {
+    cas: {
+      read: async (hash: string) => {
+        const value = bytes[hash];
+        if (value === undefined) throw new Error(`missing ${hash}`);
+        return Buffer.isBuffer(value) ? value : Buffer.from(value);
+      },
+    },
+  } as never;
+}
+
+describe("line counts of one execution's files", () => {
+  it("counts what was inserted and removed, skipping the shared lines", () => {
+    assert.deepEqual(countLineChanges("a\nb\nc", "a\nb\nx\nc"), { added: 1, deleted: 0 });
+    assert.deepEqual(countLineChanges("a\nb\nc", "a\nc"), { added: 0, deleted: 1 });
+    assert.deepEqual(countLineChanges("a\nb", "a\nc"), { added: 1, deleted: 1 });
+    assert.deepEqual(countLineChanges("", "a\nb"), { added: 2, deleted: 0 });
+  });
+
+  it("reads Windows line endings as line breaks", () => {
+    assert.deepEqual(countLineChanges("a\r\nb", "a\r\nb\r\nc"), { added: 1, deleted: 0 });
+  });
+
+  it("counts every line as replaced when a side is too long to compare", () => {
+    const long = Array.from({ length: 3_001 }, (_, index) => `line ${index}`).join("\n");
+    assert.deepEqual(countLineChanges(long, `${long}\nlast`), { added: 3_002, deleted: 3_001 });
+  });
+
+  it("counts a created file as all additions", async () => {
+    const execution = run({ createdFiles: ["report.md"] });
+    const store = storeOf({
+      "report.md": [revision({ contentHash: "h1", executionRunId: execution.id, size: 3 })],
+    });
+    const recorder = recorderOf({ h1: "a\nb" });
+    assert.deepEqual(await executionLineChanges(store, recorder, execution), {
+      "report.md": { added: 2, deleted: 0 },
+    });
+  });
+
+  it("compares a modified file with the revision before it", async () => {
+    const execution = run({ modifiedFiles: ["report.md"] });
+    const store = storeOf({
+      "report.md": [
+        revision({ contentHash: "h0", executionRunId: "earlier", size: 3 }),
+        revision({ contentHash: "h1", executionRunId: execution.id, size: 3 }),
+      ],
+    });
+    const recorder = recorderOf({ h0: "a\nb\nc", h1: "a\nc\nd" });
+    assert.deepEqual(await executionLineChanges(store, recorder, execution), {
+      "report.md": { added: 1, deleted: 1 },
+    });
+  });
+
+  it("says a side is binary instead of counting it", async () => {
+    const execution = run({ createdFiles: ["figure.png"] });
+    const store = storeOf({
+      "figure.png": [revision({ contentHash: "h1", executionRunId: execution.id, size: 4 })],
+    });
+    const recorder = recorderOf({ h1: Buffer.from([0x89, 0x50, 0x00, 0x01]) });
+    assert.deepEqual(await executionLineChanges(store, recorder, execution), {
+      "figure.png": { added: 0, deleted: 0, binary: true },
+    });
+  });
+
+  it("leaves out a path with no revision, no content, or a side too large", async () => {
+    const execution = run({ createdFiles: ["a.md", "b.md", "c.md", "d.md"] });
+    const store = storeOf({
+      // No revision names this execution.
+      "a.md": [revision({ contentHash: "h0", executionRunId: "other", size: 3 })],
+      // The revision is here but its content is not.
+      "b.md": [revision({ contentHash: "gone", executionRunId: execution.id, size: 3 })],
+      // A side larger than the counting bound.
+      "c.md": [revision({ contentHash: "big", executionRunId: execution.id, size: MAX_COUNTED_BYTES + 1 })],
+      // No provenance at all.
+    });
+    const recorder = recorderOf({ gone: undefined as unknown as string });
+    assert.equal(await executionLineChanges(store, recorder, execution), undefined);
+  });
+
+  it("attaches the counts to the record it belongs to", async () => {
+    const execution = run({ createdFiles: ["report.md"] });
+    const store = storeOf({
+      "report.md": [revision({ contentHash: "h1", executionRunId: execution.id, size: 3 })],
+    });
+    const recorder = recorderOf({ h1: "a\nb" });
+    const [listed] = await sessionExecutionRuns(store, recorder, [execution]);
+    assert.deepEqual((listed as { lineChanges?: unknown }).lineChanges, {
+      "report.md": { added: 2, deleted: 0 },
+    });
+    assert.equal((listed as { id?: string }).id, (execution as { id: string }).id);
+  });
+});

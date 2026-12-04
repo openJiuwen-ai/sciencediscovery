@@ -341,6 +341,7 @@ import {
   toolSummary,
   workspaceFileProvenance,
 } from "../artifacts/index.js";
+import { sessionExecutionRuns } from "../execution-lines.js";
 import {
   advanceResolvedPermissionRequests,
   startApprovedRemoteJob,
@@ -5161,7 +5162,8 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       const executionRunsMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/execution-runs$/);
       if (executionRunsMatch && request.method === "GET") {
         if (!store.getSession(executionRunsMatch[1]!)) return sendError(response, 404, "Session not found");
-        sendJson(response, 200, await store.listExecutionRuns(executionRunsMatch[1]!));
+        const runs = await store.listExecutionRuns(executionRunsMatch[1]!);
+        sendJson(response, 200, await sessionExecutionRuns(store, provenanceRecorder, runs));
         return;
       }
 
