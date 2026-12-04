@@ -87,6 +87,7 @@ export function PromptDialog({
     <div className="modal-backdrop" onPointerDown={onCancel}>
       <div
         aria-labelledby="prompt-title"
+        aria-modal="true"
         className="modal-panel modal-panel-narrow"
         onPointerDown={(event) => event.stopPropagation()}
         role="dialog"
