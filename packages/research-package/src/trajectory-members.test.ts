@@ -24,6 +24,7 @@ import { createHash } from "node:crypto";
 import {
   RESEARCH_PACKAGE_SCHEMA_UNSUPPORTED_CODE,
   createResearchPackage,
+  estimateResearchPackageBytes,
   importResearchPackage,
   importResearchPackageStreamed,
   inspectResearchPackage,
@@ -133,6 +134,16 @@ describe("a trajectory is a member of its own", () => {
     // that bound would make an exported package one this same build cannot import.
     const oversized = new Uint8Array(64 * 1024 * 1024 + 1);
     assert.throws(() => packageWith([oversized]), /over the importer's 67108864-byte metadata bound/u);
+  });
+
+  it("refuses an over-bound member in the size predictors, before any header", () => {
+    // The preflight sizes the package before the API answers, so the refusal has to
+    // happen here too: otherwise the 200 headers go out and the writer throws later.
+    const oversized = new Uint8Array(64 * 1024 * 1024 + 1);
+    const input = { source: { projectId: "project-1", title: "Project", sessionIds: ["session-1"] },
+      packageKind: "evidence" as const, records: records(["session-1"]), trajectoryMembers: [oversized], producerVersion: "test" };
+    assert.throws(() => researchPackageArchiveBytes(input), /over the importer's 67108864-byte metadata bound/u);
+    assert.throws(() => estimateResearchPackageBytes(input), /over the importer's 67108864-byte metadata bound/u);
   });
 
   it("counts a member once when the same payload is passed twice", () => {
