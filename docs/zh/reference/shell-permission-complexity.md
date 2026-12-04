@@ -20,7 +20,7 @@
 
 `shell_structure_patch` 选择 `_collect_tree_sitter_flags` 作为切点——`_parse_with_tree_sitter` 每次都会在该模块上查找它，所以已经被 `tool_policy` 绑定过的 `parse_shell_for_permission` 也能看到放宽：
 
-- 只有当命令变成 `too_complex` 的唯一原因是参数展开时，才清掉这一个标记；引擎自己的成功路径随即返回 `simple`，并带上完整的分段列表。管道与 `;` 从不会触发该判定，因此既不构成降级理由，也不会被清掉；
+- 只有当命令变成 `too_complex` 的唯一原因是参数展开、且命令里不含 `&&`、`||`、`&`、`|&` 时，才清掉这一个标记；引擎自己的成功路径随即返回 `simple`，并带上完整的分段列表。管道与 `;` 从不会触发该判定，因此既不构成降级理由，也不会被清掉；
 - 不伪造结论：补丁从不自己构造 `simple` 结果，分段取不出来的命令仍走引擎自己的 `too_complex`；
 - 完全没有结构标记的命令原样保留，因此反引号续行、parse errors 这类读不出的输入仍是 `too_complex`；
 - 每次降级记录 `permission.shell_ast.downgraded` 日志，带上看到的 operators。

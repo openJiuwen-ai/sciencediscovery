@@ -49,10 +49,10 @@ structure — pipes, `;`-separated statements and variable expansion — at the
 `_collect_tree_sitter_flags` seam the engine resolves at call time. It edits no
 wheel file and replaces no dependency; the engine still decides, and what it
 still considers complex (command substitution, process substitution, heredocs,
-subshells, command groups, `&&`/`&`/`|&` combinations) keeps asking. Input/output
-redirection on its own is already `simple`; it keeps a command asking only when
-that command also carries something the hook would otherwise relax, such as a
-`$var` expansion. The rule and
+subshells, command groups) keeps asking. Input/output redirection and
+`&&`/`||`/`&`/`|&` on their own are already `simple`; they keep a command asking
+only when that command also carries something the hook would otherwise relax,
+such as a `$var` expansion. The rule and
 its measurements are in `docs/en/reference/shell-permission-complexity.md` and
 `docs/zh/reference/shell-permission-complexity.md`.
 Ready MCP connectors can become available in the same task through
