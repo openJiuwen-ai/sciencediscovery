@@ -32,6 +32,12 @@ function isRunFailureCode(code: string | undefined): code is keyof typeof TEXT.r
  * failed, the model was rate-limited or ran out of time, the answer stopped on
  * something unexpected, or the model wrote a tool call the parser rejected.
  *
+ * The two stream classes are retryable for the same reason the sentences above
+ * them say so: a stream that broke or a response that could not be read is
+ * transient by nature, and the gateway already replayed it to its bound before
+ * reporting. Leaving them out would draw a card that advises a retry while
+ * withholding the control.
+ *
  * A missing credential is not here, and neither is a deleted Session model:
  * those need a setting changed first, and a retry would fail the same way. The
  * `SESSION_MODEL_UNAVAILABLE` card is not even this card — the transcript draws
@@ -42,6 +48,8 @@ const RETRYABLE_RUN_FAILURES: ReadonlySet<string> = new Set([
   "rate-limited",
   "semantic-error",
   "server-error",
+  "stream-interrupted",
+  "stream-invalid",
   "transport-error",
   "invalid-tool-call",
 ]);

@@ -8,7 +8,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 import type { ApiClient } from "../src/api/client.js";
 import type { ComposerReference } from "../src/api/types.js";
-import { TEXT } from "../src/text.js";
+import { setLanguage, TEXT } from "../src/text.js";
 import { ArtifactDialog } from "../src/views/ArtifactDialog.js";
 import { FileBadge } from "../src/views/FileBadge.js";
 import { Rail } from "../src/views/Rail.js";
@@ -43,6 +43,38 @@ describe("desktop component coverage for failure and attachment surfaces", () =>
     assert.ok(html.includes(TEXT.runFailure.technicalDetails));
     assert.ok(html.includes("timeout"));
     assert.ok(html.includes("gateway stalled"));
+  });
+
+  it("shows the cause the gateway recorded, in the active language, above the raw text", () => {
+    // The producer writes a stable English token; the card must render a sentence
+    // in whatever language is active and keep the raw text below it. Asserting the
+    // helper alone would stay green if the card stopped drawing the line at all.
+    const message = "interaction round execution failed: model stream network; gateway request chatcmpl-4d5e6f7a";
+    for (const [locale, cause, raw] of [
+      ["zh-CN", "网关记录到最近一次模型流中断。", /model stream network/],
+      ["en", "The gateway recorded the most recent model stream interruption.", /model stream network/],
+    ] as const) {
+      setLanguage(locale);
+      const html = markup(<RunFailureCard code="stream-interrupted" message={message} />);
+      assert.match(html, /class="run-failure-stream-cause"/, locale);
+      assert.ok(html.includes(cause), `${locale} must render its own sentence`);
+      assert.match(html, raw, `${locale} must keep the evidence verbatim`);
+      // The token itself never appears as prose: it is only inside the raw <pre>.
+      assert.ok(!html.includes(`<p class="run-failure-stream-cause">${cause}model stream`), locale);
+    }
+    setLanguage("en");
+  });
+
+  it("draws no cause line when the reported text carries no readable class", () => {
+    // A future class, or a message with no appended token, must leave the card as
+    // it was rather than inventing a cause this build cannot name.
+    setLanguage("en");
+    for (const message of ["interaction round execution failed",
+      "interaction round execution failed: model stream quantum_flux; gateway request chatcmpl-1"]) {
+      const html = markup(<RunFailureCard code="semantic-error" message={message} />);
+      assert.doesNotMatch(html, /run-failure-stream-cause/, message);
+      assert.ok(html.includes("interaction round execution failed"), "the raw text is still shown");
+    }
   });
 
   it("keeps upload cards compact while exposing the remaining files", () => {
