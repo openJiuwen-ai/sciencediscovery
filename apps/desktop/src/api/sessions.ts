@@ -16,6 +16,7 @@ import type { ApiClient } from "./client.js";
 import type {
   ArtifactVersionProvenance,
   CreateSessionRequest,
+  ExecutionRun,
   Project,
   RuntimeSettingsDetails,
   ScientificArtifact,
@@ -208,6 +209,18 @@ export function listArtifactOutputs(
 ): Promise<SessionArtifactOutput[]> {
   return client.request<SessionArtifactOutput[]>(
     `/api/sessions/${encodeURIComponent(sessionId)}/artifact-outputs`,
+  );
+}
+
+/**
+ * The code and shell executions recorded for a Session: what ran, and which
+ * workspace files each one created or modified. A run that never reached
+ * `declare_artifact` still leaves this record, which is what lets the transcript
+ * say what a turn wrote without asking the model to.
+ */
+export function listExecutionRuns(client: ApiClient, sessionId: string): Promise<ExecutionRun[]> {
+  return client.request<ExecutionRun[]>(
+    `/api/sessions/${encodeURIComponent(sessionId)}/execution-runs`,
   );
 }
 

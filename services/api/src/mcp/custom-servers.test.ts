@@ -14,6 +14,7 @@ import { createTest } from "../../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,6 +23,7 @@ import { spawn } from "node:child_process";
 import { createMcpSourceRegistry } from "@sciencediscovery/mcp-sources";
 import { McpSourceCatalog, McpGovernanceBroker } from "@sciencediscovery/data-source";
 import { CustomMcpServers, normalizeCustomMcpConfig } from "./custom-servers.js";
+import { customMcpAdapter } from "./custom-adapter.js";
 import { McpNodeClient } from "./node-client.js";
 import { SessionStore } from "../store.js";
 import { inspectMcpTool } from "./inspector.js";
@@ -35,6 +37,32 @@ function deferred() {
   const promise = new Promise<void>((done) => { resolve = done; });
   return { promise, resolve };
 }
+
+test("custom records keep URL-valued identifiers and DOI URLs as links", async () => {
+  const adapter = customMcpAdapter(
+    "url-records",
+    normalizeCustomMcpConfig({ name: "URL records", command: process.execPath, enabled: true }),
+    [],
+  );
+  const context = {
+    retrievedAt: "now",
+    source: { governance: { license: "provided" } },
+    tool: { id: "tool" },
+  } as never;
+  const raw = {
+    content: [],
+    structuredContent: { records: [
+      { identifier: "https://example.org/record/1", title: "URL identifier" },
+      { doi: "https://doi.org/10.1000/xyz", title: "DOI URL" },
+    ] },
+  } as never;
+  const result = await adapter.normalizeResult(context, raw);
+  assert.equal(result.records.length, 2);
+  assert.equal(result.records[0]!.url, "https://example.org/record/1");
+  assert.equal(result.records[0]!.primaryCitation.markdown, "[URL identifier](https://example.org/record/1)");
+  assert.equal(result.records[1]!.url, "https://doi.org/10.1000/xyz");
+  assert.equal(result.records[1]!.primaryCitation.markdown, "[DOI URL](https://doi.org/10.1000/xyz)");
+});
 
 test("custom MCP mutations do not wait for the full catalog refresh", async () => {
   const dir = await mkdtemp(join(tmpdir(), "custom-mcp-background-"));
@@ -333,6 +361,119 @@ test("custom configuration rejects malformed URLs, fields and secrets", () => {
     { name: "x", command: "node", timeoutSeconds: 0 },
     { name: "x", url: "http://localhost", headers: { Authorization: "a\nb" } },
   ]) assert.throws(() => normalizeCustomMcpConfig(value));
+});
+
+for (const cached of [false, true]) test(`custom records and typed errors reach the broker and CAS (cache=${cached})`, async () => {
+  // #1749: the generic adapter used to hardcode `records: []`, so a call that
+  // returned two records was audited as `resultCount: 0`. A throwaway server is
+  // used instead of the shared fixture so the contract baseline (recorded from
+  // the real backend) is not disturbed.
+  const f = await setup();
+  const recordsServer = join(f.dir, "records-server.mjs");
+  const sdkServer = import.meta.resolve("@modelcontextprotocol/sdk/server/index.js");
+  const sdkStdio = import.meta.resolve("@modelcontextprotocol/sdk/server/stdio.js");
+  const sdkTypes = import.meta.resolve("@modelcontextprotocol/sdk/types.js");
+  writeFileSync(recordsServer, [
+    `import { Server } from "${sdkServer}";`,
+    `import { StdioServerTransport } from "${sdkStdio}";`,
+    `import { CallToolRequestSchema, ListToolsRequestSchema } from "${sdkTypes}";`,
+    `const server = new Server({ name: "records", version: "1.0.0" }, { capabilities: { tools: {} } });`,
+    `server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [{`,
+    `  name: "find", description: "Return two records.", inputSchema: { type: "object", properties: { fail: { type: "boolean" } } },`,
+    `  outputSchema: { type: "object", additionalProperties: true },`,
+    `}] }));`,
+    `let calls = 0;`,
+    `server.setRequestHandler(CallToolRequestSchema, async request => {`,
+    `  calls += 1;`,
+    `  if (request.params.arguments?.fail) return { isError: true,`,
+    `    content: [{ type: "text", text: "not found after timeout" }],`,
+    `    structuredContent: { ok: false, kind: "transport", failureKind: "unreachable",`,
+    `      endpoint: "https://api.example.org", failureScope: "unknown", records: [], untrusted: true } };`,
+    `  return {`,
+    `  content: [{ type: "text", text: "found 2; call " + calls }],`,
+    `  structuredContent: { records: [`,
+    `    { doi: "10.1021/acs.jpclett.3c00738.s001", title: "Promotion Effect of Water Layer", year: 2023 },`,
+    `    { identifier: "10.1021/second", title: "Second work" },`,
+    `  ] },`,
+    `}; });`,
+    `await server.connect(new StdioServerTransport());`,
+  ].join("\n"));
+  try {
+    const saved = await f.manager.save({ name: "Records", transport: "stdio", command: process.execPath, args: [recordsServer], enabled: true });
+    const tested = await f.manager.test(saved.id);
+    assert.equal(tested.status, "ready");
+    // Drain save-time discovery before changing this fixture's cache policy.
+    await f.manager.close();
+    await f.catalog.refresh();
+    const adapter = f.registry.get(saved.sourceId);
+    assert.equal(adapter.manifest.cache.enabled, false, "production custom servers keep caching disabled");
+    if (cached) {
+      // Exercise broker replay only for this owned, read-only fixture. Generic
+      // custom tools may have side effects and must never gain caching here.
+      f.registry.upsert({ ...adapter, manifest: { ...adapter.manifest,
+        cache: { enabled: true, scope: "session", ttlSeconds: 60 },
+      } });
+    }
+    const project = await f.store.createProject("Records");
+    const session = await f.store.createSession(project.id, "records", { enabledConnectorIds: [saved.sourceId] }, {}, { allowUnconfiguredModel: true });
+    const broker = new McpGovernanceBroker(f.dir, f.store, f.registry, f.catalog, f.client);
+    const tool = Object.values(f.registry.get(saved.sourceId).manifest.tools).find((item) => item.mcpToolName === "find")!;
+    const response = await broker.invoke({
+      input: {}, projectId: project.id, sessionId: session.id, sourceId: saved.sourceId,
+      toolCallId: "records-call", toolId: tool.id, turnId: "turn", authorize: async () => undefined,
+    });
+    assert.equal(response.invocation.resultCount, 2);
+    assert.equal(response.result.records.length, 2);
+    assert.equal(response.result.records[0]!.identifier, "10.1021/acs.jpclett.3c00738.s001");
+    assert.equal(response.result.records[0]!.title, "Promotion Effect of Water Layer");
+    assert.equal(response.result.records[0]!.url, "https://doi.org/10.1021/acs.jpclett.3c00738.s001");
+    assert.equal(response.result.records[0]!.primaryCitation.url, "https://doi.org/10.1021/acs.jpclett.3c00738.s001");
+    assert.match(response.result.records[0]!.primaryCitation.markdown, /\]\(https:\/\/doi\.org\/10\.1021/);
+    assert.equal(response.result.records[1]!.url, "");
+    assert.equal(response.result.records[1]!.primaryCitation.url, "");
+    assert.equal(response.result.records[1]!.primaryCitation.markdown, "Second work (10.1021/second)");
+    // Persisted ledger and normalized CAS blob agree with the live path.
+    const [recorded] = await f.store.listMcpInvocations(session.id);
+    assert.ok(recorded);
+    assert.equal(recorded.resultCount, 2);
+    assert.ok(recorded.normalizedResult);
+    const normalized = JSON.parse((await broker.cas.read(recorded.normalizedResult.hash)).toString("utf8")) as { records: unknown[] };
+    assert.equal(normalized.records.length, 2);
+    const repeated = await broker.invoke({
+      input: {}, projectId: project.id, sessionId: session.id, sourceId: saved.sourceId,
+      toolCallId: "records-repeat", toolId: tool.id, turnId: "turn", authorize: async () => undefined,
+    });
+    assert.equal(repeated.invocation.cache.hit, cached);
+    assert.equal(repeated.invocation.resultCount, 2);
+    assert.equal(repeated.result.records.length, 2);
+    if (cached) assert.equal(repeated.invocation.rawResponse?.hash, response.invocation.rawResponse?.hash);
+    const repeatedRows = await f.store.listMcpInvocations(session.id);
+    assert.ok(repeatedRows.every(row => row.resultCount === 2));
+    const failed = await inspectMcpTool(saved.id, { sessionId: session.id, toolName: "find", input: { fail: true } },
+      { servers: f.manager, registry: f.registry, broker, store: f.store });
+    assert.equal(failed.ok, false);
+    const raw = failed.raw;
+    assert.ok(raw && typeof raw === "object" && !Array.isArray(raw));
+    assert.equal(raw.isError, true);
+    const failure = raw.structuredContent;
+    assert.ok(failure && typeof failure === "object" && !Array.isArray(failure));
+    assert.equal(failure.failureKind, "unreachable");
+    assert.equal(failure.untrusted, true);
+    assert.deepEqual(failure.records, []);
+    const failedRow = (await f.store.listMcpInvocations(session.id)).find(row => row.id === failed.invocationId);
+    assert.equal(failedRow?.sourceId, saved.sourceId);
+    assert.equal(failedRow?.toolId, tool.id);
+    assert.equal(failedRow?.status, "failed");
+    assert.equal(failedRow?.resultCount, 0);
+    assert.equal(failedRow?.error?.retryable, true);
+    assert.equal(failedRow?.attempts[0]?.status, "transport-error");
+    assert.equal(failedRow?.attempts[0]?.errorCode, "TRANSPORT_ERROR");
+    assert.equal(failedRow?.attempts[0]?.upstream, undefined);
+    assert.deepEqual(failedRow?.attempts[0]?.failure, failure);
+    assert.match(failedRow?.error?.message ?? "", /not found after timeout/);
+  } finally {
+    await f.close();
+  }
 });
 
 for (const field of ["env", "headers"] as const) {

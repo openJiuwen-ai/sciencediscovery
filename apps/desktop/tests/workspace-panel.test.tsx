@@ -98,6 +98,18 @@ test("a fresh panel offers two group tabs and opens on 工作区", () => {
   assert.doesNotMatch(markup, /返回产物和文件/);
 });
 
+test("an open document offers full screen from its tab bar, and only an open document does", () => {
+  const markup = render(document());
+  const control = /<button[^>]*aria-label="全屏阅读"[^>]*aria-pressed="false"[^>]*>/u;
+  assert.match(markup, control);
+  // It is the last of the document's actions, after the download.
+  assert.ok(markup.indexOf('aria-label="下载"') < markup.indexOf('aria-label="全屏阅读"'));
+  // The document tab bar is what holds the control, and a panel with nothing
+  // open has none: the placeholder has no way into full screen to offer.
+  assert.doesNotMatch(render(initialTabState()), /全屏阅读/);
+  assert.doesNotMatch(render(initialTabState()), /退出全屏/);
+});
+
 test("a child's record carries its own way back to the panel's groups", () => {
   const child: Subagent = {
     createdAt: "2026-01-01T00:00:00.000Z",

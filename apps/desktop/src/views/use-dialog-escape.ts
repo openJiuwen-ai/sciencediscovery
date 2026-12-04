@@ -12,9 +12,30 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type RefObject } from "react";
 
 import { claimsEscape, enterDialog, isTopDialog, leaveDialog } from "./dialog-escape.js";
+
+/**
+ * Answers Escape while this dialog holds the top token.
+ *
+ * Both hooks below need the same listener; it is kept here so the ranking rule
+ * — the token decides, and the event is only claimed when this dialog is the
+ * one on top — is written once.
+ */
+function useEscapeHandler(token: RefObject<symbol | null>, enabled: boolean, onEscape: () => void): void {
+  useEffect(() => {
+    if (!enabled || typeof document === "undefined") return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      const current = token.current;
+      if (current === null || !isTopDialog(current) || !claimsEscape(event)) return;
+      event.preventDefault();
+      onEscape();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [enabled, onEscape, token]);
+}
 
 /**
  * Escape closes this dialog, if it is the topmost one.
@@ -37,15 +58,30 @@ export function useTopmostEscape(onEscape: () => void, enabled = true): void {
     };
   }, []);
 
+  useEscapeHandler(token, enabled, onEscape);
+}
+
+/**
+ * Escape for a surface that is mounted always and open only sometimes.
+ *
+ * `useTopmostEscape` takes its token at mount, which ranks an always-mounted
+ * consumer by when it was rendered rather than by what is open. This one takes
+ * the token when `open` turns true and gives it back when it turns false, so a
+ * menu opened over the workspace panel's full screen answers Escape before the
+ * panel does — one key closes one layer — and stops answering once it closes.
+ */
+export function useTopmostEscapeWhileOpen(onEscape: () => void, open: boolean): void {
+  const token = useRef<symbol | null>(null);
+
   useEffect(() => {
-    if (!enabled) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      const current = token.current;
-      if (current === null || !isTopDialog(current) || !claimsEscape(event)) return;
-      event.preventDefault();
-      onEscape();
+    if (!open) return;
+    const entered = enterDialog();
+    token.current = entered;
+    return () => {
+      leaveDialog(entered);
+      if (token.current === entered) token.current = null;
     };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [enabled, onEscape]);
+  }, [open]);
+
+  useEscapeHandler(token, open, onEscape);
 }

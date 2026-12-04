@@ -31,6 +31,8 @@ export interface TrajectoryPort {
   detail(sessionId: string, id: string, signal: AbortSignal): Promise<TrajectoryDetail>;
   export(sessionId: string, signal: AbortSignal): Promise<Blob>;
 }
+export * from "./input-rows.js";
+
 export function object(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 }

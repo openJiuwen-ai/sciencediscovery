@@ -21,7 +21,7 @@ import {
   type ComponentProps,
   type CSSProperties,
 } from "react";
-import { appendEvolveDirection, isEvidenceSessionReadOnly, isEvolveRunActive, type EvolveAlgorithm, type EvolveDirectionInput } from "@sciencediscovery/schema";
+import { appendEvolveDirection, isEvidenceSessionReadOnly, isEvolveRunLive, type EvolveAlgorithm, type EvolveDirectionInput } from "@sciencediscovery/schema";
 
 import { ApiClient, ApiRequestError } from "./api/client.js";
 import { TOKEN_STORAGE_KEY } from "./state/storage.js";
@@ -210,6 +210,8 @@ export function App({ initialToken }: Props) {
    *  `previewTurnArtifact`. Assigned during render, the way `use-workspace`
    *  keeps its own `tabsRef`. */
   const openArtifactInPanelRef = useRef<(output: SessionArtifactOutput) => void>(() => {});
+  /** The same for a turn's file list — see `openWorkspaceFile`. */
+  const openWorkspaceFileRef = useRef<(path: string) => void>(() => {});
   const outputsRef = useRef<readonly SessionArtifactOutput[]>([]);
   /** The subagent whose execution the panel is showing, if any. It is a
    *  mode of the panel rather than a fourth tab: the transcript's line opens
@@ -902,6 +904,16 @@ export function App({ initialToken }: Props) {
     if (output !== undefined) openArtifactInPanelRef.current(output);
   }, []);
 
+  /**
+   * A row of a turn's file list (#1797): read the file in the panel, where files
+   * are read. It is the workspace's file as it is now and not one fixed version
+   * — only a declared artifact has one of those — so there is nothing to match
+   * on but its path. Stable for the same reason as `previewTurnArtifact`.
+   */
+  const openWorkspaceFile = useCallback((path: string) => {
+    openWorkspaceFileRef.current(path);
+  }, []);
+
   /** Back from a child's record or a tool's text to the panel's own groups. */
   const closePanelDetail = useCallback(() => {
     setOpenSubagentId(undefined);
@@ -1378,6 +1390,15 @@ export function App({ initialToken }: Props) {
     sessionId: state.sessionId,
   });
 
+  // Whether the panel is stretched over the conversation column. The column is
+  // covered while it is, so it takes no keyboard focus of its own: the focus
+  // would land on a control the reader cannot see. It sits above the boot
+  // screens' early returns like the hooks around it.
+  const [panelFullscreen, setPanelFullscreen] = useState(false);
+  // The search palette floats over the workspace below the panel's full-screen
+  // layer, so the reading mode stands down while it is open.
+  const [searchPaletteOpen, setSearchPaletteOpen] = useState(false);
+
   // Returning from HUAWEI ID takes priority over every other gate: the ticket
   // has to be exchanged even when the machine already has its local token (and
   // therefore a perfectly usable, signed-out workspace). A sign-in that came
@@ -1595,7 +1616,7 @@ export function App({ initialToken }: Props) {
    *  wants attention, else the newest. The tab appears for any run, so there is
    *  always something behind it when the Session has one. */
   const evolveRun = evolve.runs.find((run) => run.id === evolveRunId)
-    ?? evolve.runs.find((run) => isEvolveRunActive(run.status))
+    ?? evolve.runs.find((run) => isEvolveRunLive(run))
     ?? evolve.runs[0];
   /** Retry writes a new run into the Session, so a read-only Session only
    *  gets the reason. The server enforces the same rule; this keeps the card
@@ -1807,6 +1828,17 @@ export function App({ initialToken }: Props) {
   // open tab and moves it to the requested version, which is exactly the gesture
   // a card asks for.
   openArtifactInPanelRef.current = openDependencyInPanel;
+
+  // A turn's file row opens the workspace file itself: the panel shows the
+  // files group, where a document opened from the workspace belongs, and the
+  // subagent or tool detail steps aside for it as it does for a dependency.
+  openWorkspaceFileRef.current = (path) => {
+    setPanelGroup("files");
+    setWorkspaceOpen(true);
+    setOpenSubagentId(undefined);
+    setOpenTool(undefined);
+    void actions.openFile({ path });
+  };
 
   // The dialog only keeps its offset while the panel is still showing the
   // dependency: pointing the panel at another document or another group ends
@@ -2033,11 +2065,12 @@ export function App({ initialToken }: Props) {
             searchResults={state.searchResults}
             onSearch={(query) => actions.search(query)}
             onSearchOpen={(result) => actions.openSearchResult(result)}
+            onSearchPanelChange={setSearchPaletteOpen}
             sessionsByProject={state.sessionsByProject}
           />
         ) : null}
 
-        <main className="main-area">
+        <main className="main-area" inert={panelFullscreen}>
           <SessionBar
             actions={actions}
             detail={state.detail}
@@ -2119,12 +2152,14 @@ export function App({ initialToken }: Props) {
                   onDecidePermission={decidePermission}
                   onOpenArtifactPanel={openArtifactPanel}
                   onOpenSubagent={openSubagentDetails}
+                  onOpenWorkspaceFile={openWorkspaceFile}
                   onPreviewArtifact={previewTurnArtifact}
                   onPublishArtifact={writableAction(state.detail, actions.publishWorkspaceArtifact)}
                   onOpenTool={openToolDetails}
                   onBranch={isEvidenceSessionReadOnly(state.detail) || state.running ? undefined : messageId => setPackageRequest({ kind: "branch", sessionId: state.detail?.id, projectId: state.detail?.projectId, messageId })}
                   onReferenceClick={openReference}
                   outputs={state.outputs}
+                  executionRuns={state.executionRuns}
                   pending={state.pendingMessage}
                   reviews={state.reviews}
                   reviewerActive={reviewerActive}
@@ -2169,8 +2204,14 @@ export function App({ initialToken }: Props) {
           files={state.panelFiles}
           onCloseDetail={closePanelDetail}
           onCollapse={collapsePanel}
+          escapeStandDown={settingsOpen}
+          onFullscreenChange={setPanelFullscreen}
           onReferenceClick={openReference}
           onSelectGroup={setPanelGroup}
+          // The account page and the search palette are drawn below the
+          // panel's full-screen layer, so the reading mode ends when either
+          // opens rather than leaving them hidden under the panel.
+          open={panelOpen && !accountOpen && !searchPaletteOpen}
           outputs={state.outputs}
           resize={resize}
           sessionId={state.sessionId}
@@ -2298,7 +2339,7 @@ export function App({ initialToken }: Props) {
 
       {evolveCreate === undefined ? null : (
         <EvolveCreateDialog
-          activeRun={evolve.runs.some((run) => isEvolveRunActive(run.status))}
+          activeRun={evolve.runs.some((run) => isEvolveRunLive(run))}
           archived={sessionReadOnly(state.detail) === "archived"}
           error={evolve.error}
           initialAlgorithm={evolveCreate.algorithm}

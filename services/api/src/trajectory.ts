@@ -1,9 +1,14 @@
 // Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
 // Licensed under the Apache License, Version 2.0 (the "License");
-import { openSessionTrajectory, type RecordedEvent } from "@sciencediscovery/trajectory/server";
-import { object, redact, type TrajectoryAgent, type TrajectoryDetail } from "@sciencediscovery/trajectory";
+import {
+  openSessionTrajectory, type RecordedEvent, type TrajectoryModelInput, type TrajectoryRequestRef,
+} from "@sciencediscovery/trajectory/server";
+import {
+  alignModelInput, object, redact,
+  type TrajectoryAgent, type TrajectoryDetail, type TrajectoryInputRequest, type TrajectoryInputRows,
+} from "@sciencediscovery/trajectory";
 import type { SessionStore } from "./store.js";
-import { readPackageTrajectory } from "./research-package-trajectory.js";
+import { readPackageTrajectory, type PackageTrajectory } from "./research-package-trajectory.js";
 
 /**
  * How many recorded Run events this view may hold while it is built.
@@ -37,6 +42,168 @@ export function trajectoryMaxEvents(env: NodeJS.ProcessEnv = process.env): numbe
     throw new Error(`${TRAJECTORY_MAX_EVENTS_ENV} must be an integer between ${MIN_TRAJECTORY_MAX_EVENTS} and ${MAX_TRAJECTORY_MAX_EVENTS}, received "${raw}"`);
   }
   return value;
+}
+
+/** One request in an Agent's order, with its input available from either the live store or the imported package. */
+interface RequestEntry {
+  id: string;
+  agentId: string;
+  turn?: number;
+  runId?: string;
+  /** Present for imported requests; live requests read it from the version store. */
+  input?: unknown;
+  compaction?: unknown;
+}
+
+function systemPromptOf(input: unknown): string {
+  const value = object(input).systemPrompt;
+  return typeof value === "string" ? value : "";
+}
+
+function toolCountOf(input: unknown): number {
+  const tools = object(input).tools;
+  return Array.isArray(tools) ? tools.length : 0;
+}
+
+function messageCountOf(input: unknown): number {
+  const history = object(input).history;
+  return Array.isArray(history) ? history.length : 0;
+}
+
+/**
+ * Requests recorded inside an imported package, in index order.
+ *
+ * A context snapshot is not an index entry of its own; any entry that carries
+ * its `contextId` shows the same input, so the first such entry fixes the
+ * request's position among the imported runs.
+ */
+function packageInputRequests(archived: PackageTrajectory | undefined): RequestEntry[] {
+  if (archived === undefined) return [];
+  const details = new Map(archived.details.map((detail) => [detail.entry.id, detail]));
+  const seen = new Set<string>(), requests: RequestEntry[] = [];
+  for (const entry of [...archived.index.entries, ...(archived.index.untimedEntries ?? archived.index.historicalEntries ?? [])]) {
+    if (typeof entry.contextId !== "string" || seen.has(entry.contextId)) continue;
+    const context = details.get(entry.id)?.context;
+    if (context === undefined || context.input === undefined) continue;
+    seen.add(entry.contextId);
+    const assembly = object(context.assembly);
+    const turn = typeof assembly.turn === "number" ? assembly.turn : entry.turn;
+    // Producers record the rendered context as `renderedContext`; older
+    // records used `rendered`.
+    const rendered = object(object(assembly.trace).renderedContext ?? object(assembly.trace).rendered);
+    requests.push({
+      id: entry.contextId, agentId: entry.agentId,
+      ...(typeof turn === "number" ? { turn } : {}),
+      ...(typeof entry.runId === "string" ? { runId: entry.runId } : {}),
+      input: redact(context.input),
+      compaction: object(rendered.compaction),
+    });
+  }
+  return requests;
+}
+
+/** Imported requests precede live ones for the same Agent; each list keeps its own recorded order. */
+function requestOrder(live: readonly TrajectoryRequestRef[], archived: readonly RequestEntry[], agentId: string): RequestEntry[] {
+  return [
+    ...archived.filter((request) => request.agentId === agentId),
+    ...live.filter((request) => request.agentId === agentId).map((request) => ({
+      id: request.id, agentId: request.agentId,
+      ...(request.turn === undefined ? {} : { turn: request.turn }),
+      ...(request.runId === undefined ? {} : { runId: request.runId }),
+    })),
+  ];
+}
+
+/**
+ * New rows for a batch of requests: what each request added over the previous
+ * request of the same Agent, plus prompt changes and compaction markers.
+ *
+ * The comparison runs here, never on the client, and nothing is invented when
+ * the two snapshots do not line up: the marker row says so instead.
+ */
+async function trajectoryInputRows(input: {
+  sessionId: string;
+  live: { requests: readonly TrajectoryRequestRef[]; modelInput(id: string): Promise<TrajectoryModelInput | undefined> };
+  archived?: PackageTrajectory;
+  ids: readonly string[];
+  signal: AbortSignal;
+}): Promise<TrajectoryInputRows> {
+  const archived = packageInputRequests(input.archived);
+  const byId = new Map<string, RequestEntry>();
+  for (const request of archived) byId.set(request.id, request);
+  for (const request of input.live.requests) {
+    if (!byId.has(request.id)) {
+      byId.set(request.id, {
+        id: request.id, agentId: request.agentId,
+        ...(request.turn === undefined ? {} : { turn: request.turn }),
+        ...(request.runId === undefined ? {} : { runId: request.runId }),
+      });
+    }
+  }
+  const orders = new Map<string, RequestEntry[]>();
+  const orderFor = (agentId: string): RequestEntry[] => {
+    let order = orders.get(agentId);
+    if (order === undefined) {
+      order = requestOrder(input.live.requests, archived, agentId);
+      orders.set(agentId, order);
+    }
+    return order;
+  };
+  const read = async (request: RequestEntry): Promise<{ input: unknown; compaction?: unknown } | undefined> => {
+    if (request.input !== undefined) {
+      return { input: request.input, ...(request.compaction === undefined ? {} : { compaction: request.compaction }) };
+    }
+    try {
+      return await input.live.modelInput(request.id);
+    } catch {
+      // One missing or invalid snapshot is a `missing` card for that request,
+      // not a failed batch; cancellation still propagates.
+      input.signal.throwIfAborted();
+      return undefined;
+    }
+  };
+  const requests: TrajectoryInputRequest[] = [];
+  for (const id of input.ids) {
+    const request = byId.get(id);
+    if (request === undefined) { requests.push({ id, missing: true }); continue; }
+    const order = orderFor(request.agentId), position = order.findIndex((entry) => entry.id === id);
+    const previous = position > 0 ? order[position - 1] : undefined;
+    const current = await read(request);
+    if (current === undefined) { requests.push({ id, agentId: request.agentId, missing: true }); continue; }
+    // "First" is a fact about the recorded order, not about whether the
+    // predecessor's input happened to be readable.
+    const first = previous === undefined;
+    const prior = first ? undefined : await read(previous);
+    const retry = !first && previous !== undefined && previous.runId !== undefined && previous.runId === request.runId
+      && previous.turn !== undefined && previous.turn === request.turn;
+    if (!first && prior === undefined) {
+      // The predecessor is recorded but unreadable. Do not claim this is the
+      // first request and do not re-list its snapshot as new input.
+      requests.push({
+        id, agentId: request.agentId,
+        ...(request.turn === undefined ? {} : { turn: request.turn }),
+        ...(retry ? { retry: true } : {}),
+        unknownPrevious: true,
+        toolCount: toolCountOf(current.input),
+        messageCount: messageCountOf(current.input),
+        rows: [], total: 0, truncated: false,
+      });
+      continue;
+    }
+    const aligned = alignModelInput(prior?.input, current.input, { compaction: current.compaction });
+    requests.push({
+      id, agentId: request.agentId,
+      ...(request.turn === undefined ? {} : { turn: request.turn }),
+      ...(first ? { first: true } : {}),
+      ...(retry ? { retry: true } : {}),
+      ...(first ? { systemPrompt: systemPromptOf(current.input) } : {}),
+      toolCount: toolCountOf(current.input),
+      messageCount: messageCountOf(current.input),
+      ...(first ? {} : { systemChanged: aligned.systemChanged === true, toolsChanged: aligned.toolsChanged === true }),
+      rows: aligned.rows, total: aligned.total, truncated: aligned.truncated,
+    });
+  }
+  return { schemaVersion: 1, sessionId: input.sessionId, requests };
 }
 
 /** The authenticated API host resolves ownership. The component never imports SessionStore. */
@@ -147,7 +314,9 @@ export async function sessionTrajectory(
   if (omittedEvents > 0) {
     live.index.warnings.push(`Only the newest ${maxEvents.toLocaleString("en-US")} recorded Run events are shown; ${omittedEvents.toLocaleString("en-US")} older events were left out to keep this view within its budget. Raise ${TRAJECTORY_MAX_EVENTS_ENV} to include more.`);
   }
-  if (!archived) return { ...live, eventCounts, archivedRunIds, visitedStreams };
+  const inputRows = (ids: readonly string[]): Promise<TrajectoryInputRows> =>
+    trajectoryInputRows({ sessionId, live, archived, ids, signal });
+  if (!archived) return { ...live, eventCounts, archivedRunIds, visitedStreams, inputRows };
   const untimed = [...(archived.index.untimedEntries ?? archived.index.historicalEntries ?? []), ...(live.index.untimedEntries ?? [])];
   const index = { ...live.index, agents: [...new Map([...archived.index.agents, ...live.index.agents].map((agent) => [agent.id, agent])).values()],
     entries: [...archived.index.entries, ...live.index.entries], untimedEntries: untimed, historicalEntries: untimed,
@@ -163,5 +332,8 @@ export async function sessionTrajectory(
     for (const entry of [...index.entries, ...untimed]) yield JSON.stringify({ type: "entry", ...await detail(entry.id) }) + "\n";
     yield JSON.stringify({ type: "complete", entries: index.entries.length + untimed.length, capturedAt: index.capturedAt }) + "\n";
   }
-  return { index, detail, exportRecords, eventCounts, archivedRunIds, visitedStreams };
+  return {
+    index, detail, exportRecords, eventCounts, archivedRunIds, visitedStreams, inputRows,
+    requests: live.requests, modelInput: live.modelInput,
+  };
 }

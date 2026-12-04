@@ -119,9 +119,12 @@ export function turnLineage(
  * yields nothing rather than a guess: attributing a file by timestamp would turn
  * project history into invented chat history, and the version stays reachable
  * from the panel's artifact list either way.
+ *
+ * An execution record names its run the same way, in a field that is also called
+ * `turnId`, so it is resolved by the same walk.
  */
 export function ownerRunId(
-  version: ScientificArtifactVersion,
+  version: Pick<ScientificArtifactVersion, "turnId">,
   lineage: TurnLineage,
 ): string | undefined {
   const visited = new Set<string>();

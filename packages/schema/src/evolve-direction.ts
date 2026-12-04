@@ -52,6 +52,19 @@ export function appendEvolveDirection(command: string, direction: EvolveDirectio
   return command.trimEnd() + "\n\n```evolve-input\n" + JSON.stringify(direction) + "\n```";
 }
 
+/**
+ * The command without the direction block it carries, when that block parses.
+ *
+ * The setup dialog appends what it collected to the message the agent reads; it
+ * is input for the search, not something the person wrote. A block that does
+ * not parse is left alone rather than silently dropped (#1704 review).
+ */
+export function withoutEvolveDirection(command: string): string {
+  const direction = readEvolveDirection(command);
+  if (direction === undefined || direction === "invalid") return command;
+  return command.trimEnd().replace(DIRECTION_BLOCK, "").trimEnd();
+}
+
 export function readEvolveDirection(command: string): EvolveDirectionInput | "invalid" | undefined {
   if (!DIRECTED_COMMAND.test(command.trimStart())) return undefined;
   const block = DIRECTION_BLOCK.exec(command.trimEnd());

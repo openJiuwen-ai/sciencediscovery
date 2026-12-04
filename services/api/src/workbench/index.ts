@@ -15,6 +15,8 @@
 import { INBOX_PROJECT_KIND, type ChatMessage, type ComposerReference, type Project, type Session, type WorkbenchSearchResponse, type WorkbenchSearchResult } from "@sciencediscovery/schema";
 
 import { SkillCatalog } from "@sciencediscovery/specialist";
+import { MAX_SCAN_ARTIFACTS, scanArtifacts, type ArtifactScanCandidate } from "../search/artifact-scan.js";
+import type { ArtifactTextReader } from "../search/artifact-text.js";
 import { snippetFor } from "../search/snippet.js";
 import { SessionStore } from "../store.js";
 
@@ -112,7 +114,7 @@ async function contentSnippets(
 export async function searchWorkbench(
   store: SessionStore,
   query: string,
-  options: { limit?: number; offset?: number } = {},
+  options: { cas?: ArtifactTextReader; limit?: number; offset?: number } = {},
 ): Promise<WorkbenchSearchResponse> {
   const needle = query.trim().toLocaleLowerCase().slice(0, 200);
   const limit = boundedInteger(options.limit, MAX_SEARCH_RESULTS, 1, MAX_SEARCH_RESULTS);
@@ -132,6 +134,11 @@ export async function searchWorkbench(
     ? await contentSnippets(store, projects, sessionsByProject, needle, titleMatches)
     : new Map<string, string>();
   const results: WorkbenchSearchResult[] = [];
+  /** Bodies to search after the name pass, with the row they belong to. */
+  const contentCandidates: ArtifactScanCandidate[] = [];
+  /** Project id -> the index just past that Project's rows in `results`. */
+  const blockEnds = new Map<string, number>();
+  const artifactRows = new Map<string, WorkbenchSearchResult>();
 
   for (const project of projects) {
     // The bucket itself is not a row a reader can navigate to, so it never
@@ -177,8 +184,7 @@ export async function searchWorkbench(
     }
     for (const artifact of store.listProjectArtifacts(project.id)) {
       const session = sessions.find((item) => item.id === artifact.createdInSessionId);
-      if (!matches(artifact.name, artifact.title ?? "", artifact.createdInSessionTitle, scopeName(project))) continue;
-      results.push({
+      const row: WorkbenchSearchResult = {
         detail: `${inbox ? "Standalone conversation" : project.name} / ${session?.title ?? "Deleted Session"} · ${artifact.origin}`,
         id: `artifact:${artifact.id}`,
         kind: "artifact",
@@ -189,8 +195,64 @@ export async function searchWorkbench(
         ...(inbox ? {} : { projectName: project.name }),
         updatedAt: artifact.updatedAt,
         ...(session ? { sessionId: session.id, sessionTitle: session.title } : {}),
+      };
+      if (matches(artifact.name, artifact.title ?? "", artifact.createdInSessionTitle, scopeName(project))) {
+        results.push(row);
+        continue;
+      }
+      // The name did not match: the body may still carry the query (#1687).
+      // An exact Session-id lookup is a request to open that Session, never a
+      // content search, so it does not pay for one (F1). The gathering is also
+      // bounded by the same ceiling the scan uses, because listing an
+      // Artifact's versions is itself a catalog-wide read (F2).
+      if (!needle || options.cas === undefined || idLookup) continue;
+      if (contentCandidates.length >= MAX_SCAN_ARTIFACTS) continue;
+      const versions = store.listProjectArtifactVersions(project.id, artifact.id);
+      const latest = versions.at(-1);
+      if (latest === undefined) continue;
+      artifactRows.set(artifact.id, row);
+      contentCandidates.push({
+        bytes: latest.content.size,
+        hash: latest.content.hash,
+        id: artifact.id,
+        mime: latest.mediaType,
+        name: artifact.name,
       });
     }
+    // The rows of one Project are contiguous, so this is the end of its block —
+    // whether or not any of its Artifacts produced a row (F5).
+    blockEnds.set(project.id, results.length);
+  }
+  if (needle && options.cas !== undefined && contentCandidates.length > 0) {
+    const scan = await scanArtifacts(options.cas, contentCandidates, query);
+    const byProject = new Map<string, WorkbenchSearchResult[]>();
+    for (const hit of scan.hits) {
+      if (hit.matched !== "content" || hit.snippet === undefined) continue;
+      const row = artifactRows.get(hit.id);
+      if (row === undefined) continue;
+      const bucket = byProject.get(row.projectId) ?? [];
+      bucket.push({ ...row, snippet: hit.snippet });
+      byProject.set(row.projectId, bucket);
+    }
+    // Each Project's content hits sit at the end of that Project's own block,
+    // so a page that only carries the first rows still reaches them (F3). The
+    // boundary comes from where the Project's rows were built to end, not from
+    // the kind of its last row: a Project whose Artifacts all missed by name
+    // contributes no Artifact row at all — the ordinary case for a body-only hit
+    // — and a Project with no other row contributes no row at all, so neither
+    // case may leave its hit behind every later Project's rows (F5).
+    const ordered: WorkbenchSearchResult[] = [];
+    let cursor = 0;
+    for (const project of projects) {
+      const end = blockEnds.get(project.id) ?? results.length;
+      ordered.push(...results.slice(cursor, end));
+      cursor = end;
+      const bucket = byProject.get(project.id);
+      if (bucket !== undefined) ordered.push(...bucket);
+    }
+    ordered.push(...results.slice(cursor));
+    results.length = 0;
+    results.push(...ordered);
   }
   const total = results.length;
   const page = results.slice(offset, offset + limit);

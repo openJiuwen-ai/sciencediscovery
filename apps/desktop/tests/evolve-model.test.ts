@@ -16,7 +16,7 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 
-import type { EvolveEventRecord, EvolveRun } from "@sciencediscovery/schema";
+import { appendEvolveDirection, type EvolveEventRecord, type EvolveRun } from "@sciencediscovery/schema";
 
 import type { RunStreamEvent } from "../src/api/types.js";
 import {
@@ -24,6 +24,7 @@ import {
   evolveCommand,
   evolveCommandAlgorithm,
   evolveCommandCheckpointMode,
+  evolveCommandDisplayText,
   evolveCommandGoal,
   evolveDraftTask,
   isEvolveCommand,
@@ -432,4 +433,99 @@ test("context folding keeps the changed rows and their neighbours", () => {
     folded.rows.map((row) => row.text),
     ["line 9", "line 10", "line ten", "line 11"],
   );
+});
+
+test("the transcript form keeps the design flags and drops only --allow-direct", () => {
+  const sent = evolveCommand("puct", "提升薄膜通量并保持选择性", "auto", true);
+  assert.equal(sent, "/evolve-design --algorithm puct --no-confirm --allow-direct 提升薄膜通量并保持选择性");
+  assert.equal(
+    evolveCommandDisplayText(sent),
+    "/evolve-design --algorithm puct --no-confirm 提升薄膜通量并保持选择性",
+  );
+  assert.doesNotMatch(evolveCommandDisplayText(sent), /--allow-direct/u);
+
+  // A command without the acceptance switch is drawn as it was sent, in order.
+  assert.equal(
+    evolveCommandDisplayText("/evolve-design --algorithm openevolve 只用开源模型"),
+    "/evolve-design --algorithm openevolve 只用开源模型",
+  );
+  assert.equal(evolveCommandDisplayText("/evolve-design 提升通量"), "/evolve-design 提升通量");
+  assert.equal(evolveCommandDisplayText("/evolve-design"), "/evolve-design");
+
+  // Only the explicit `=true` spelling is the flag's value; the flag itself is
+  // written without one, so a bare `true`/`false` after it is the goal's first
+  // word (F4 on #1704: `false positives …` lost its first word).
+  assert.equal(
+    evolveCommandDisplayText("/evolve-design --algorithm puct --allow-direct=true 目标"),
+    "/evolve-design --algorithm puct 目标",
+  );
+  const falsePositives = "/evolve-design --algorithm puct --no-confirm --allow-direct false positives must stay low";
+  assert.equal(
+    evolveCommandDisplayText(falsePositives),
+    "/evolve-design --algorithm puct --no-confirm false positives must stay low",
+    "a goal that starts with false keeps its first word",
+  );
+  assert.equal(
+    evolveCommandGoal(falsePositives),
+    "false positives must stay low",
+    "and the setup detour seeds the sentence the person wrote",
+  );
+  assert.equal(
+    evolveCommandDisplayText("/evolve-design --allow-direct true negatives matter"),
+    "/evolve-design true negatives matter",
+    "a goal that starts with true keeps its first word too",
+  );
+
+  // A goal that itself begins with a flag is introduced by a line break, and the
+  // break is what ends the flags: the goal keeps its own text.
+  const flagged = evolveCommand("puct", "--dry-run 先算一遍");
+  assert.equal(flagged, "/evolve-design --algorithm puct\n--dry-run 先算一遍");
+  assert.equal(evolveCommandDisplayText(flagged), "/evolve-design --algorithm puct\n--dry-run 先算一遍");
+
+  // Anything that is not this command keeps every character.
+  assert.equal(evolveCommandDisplayText("帮我看看 --allow-direct 是什么意思"), "帮我看看 --allow-direct 是什么意思");
+  assert.equal(evolveCommandDisplayText("/evolve 别的命令"), "/evolve 别的命令");
+  assert.equal(evolveCommandDisplayText(""), "");
+});
+
+test("a multi-line goal keeps its lines in the transcript form", () => {
+  const sent = evolveCommand("puct", "第一行目标\n第二行约束");
+  assert.equal(evolveCommandDisplayText(sent), "/evolve-design --algorithm puct 第一行目标\n第二行约束");
+});
+
+test("a custom-scope send shows its flags and goal, not the direction block the dialog appended", () => {
+  // #1704: with 自定义演进参数 on, the dialog sends `appendEvolveDirection(...)`,
+  // so the message the agent reads carries a fenced JSON block. The row must
+  // print what the person wrote; the block is input for the search.
+  const direction = { baseline: JSON.stringify({ window: 8, capacity: 32 }), editable: ["window"] };
+  const sent = appendEvolveDirection(
+    "/evolve-design --algorithm openevolve --no-confirm --allow-direct 让压缩比更高，且完全无损",
+    direction,
+  );
+  const shown = evolveCommandDisplayText(sent);
+  assert.equal(shown, "/evolve-design --algorithm openevolve --no-confirm 让压缩比更高，且完全无损");
+  assert.doesNotMatch(shown, /evolve-input|baseline|window/u);
+  // The message itself is untouched: the back end still reads the block.
+  assert.match(sent, /```evolve-input/u);
+  assert.match(sent, /"baseline"/u);
+});
+
+test("a block the schema cannot parse is left alone rather than dropped", () => {
+  const broken = "/evolve-design 保持选择性\n\n```evolve-input\n{not json}\n```";
+  assert.match(evolveCommandDisplayText(broken), /evolve-input/u);
+});
+
+test("a goal that begins with true or false survives the switch the dialog writes", () => {
+  // The Windows dialog writes `--allow-direct` with no value, then the goal on
+  // the same line; `false positives` is an ordinary research goal.
+  const sent = evolveCommand("puct", "false positives must stay low", "auto", true);
+  assert.equal(
+    sent,
+    "/evolve-design --algorithm puct --no-confirm --allow-direct false positives must stay low",
+  );
+  assert.equal(
+    evolveCommandDisplayText(sent),
+    "/evolve-design --algorithm puct --no-confirm false positives must stay low",
+  );
+  assert.equal(evolveCommandGoal(sent), "false positives must stay low");
 });

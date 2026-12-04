@@ -11,9 +11,20 @@ export interface SessionTrajectorySource {
   /** Server-owned relocation of imported evidence; never used to discover source refs. */
   agentAliases?: Record<string, string>;
 }
-interface Assembly { capturedAt?: string; state: AgentStateRef; modelContext: AgentStateRef; turn: number }
+/** One recorded request in the order the Agent made it. */
+export interface TrajectoryRequestRef { id: string; agentId: string; turn?: number; runId?: string }
+/** The exact model input of one request, plus the compaction policy statistics it recorded. */
+export interface TrajectoryModelInput { input: unknown; compaction?: unknown }
+interface Assembly { capturedAt?: string; state: AgentStateRef; modelContext: AgentStateRef; turn: number; trace?: unknown }
 function timestamp(value: unknown): string | null {
   return typeof value === "string" && Number.isFinite(Date.parse(value)) ? new Date(value).toISOString() : null;
+}
+function compareKey(left: readonly number[], right: readonly number[]): number {
+  for (let index = 0; index < left.length; index += 1) {
+    const a = left[index] ?? Number.POSITIVE_INFINITY, b = right[index] ?? Number.POSITIVE_INFINITY;
+    if (a !== b) return a < b ? -1 : 1;
+  }
+  return 0;
 }
 function toolRecord(value: unknown): { type: unknown; trace: Record<string, unknown> } {
   const event = object(value), step = object(event.step);
@@ -35,6 +46,23 @@ export async function openSessionTrajectory(dataDir: string, source: SessionTraj
   const journal: JournalEvent[] = [], journalRuns = new Set<string>(), coveredExecutions = new Set<string>();
   const unifiedRuns = new Set<string>();
   const contexts = new Map<string, { ref: AgentStateRef; assembly: Assembly; agentId: string; runId?: string; requestId?: string }>();
+  // Requests are ordered by trajectory publication, then turn, then attempt —
+  // not by discovery order, because attempt payloads are read after the steps.
+  const contextOrder = new Map<string, { key: [number, number, number]; insertion: number }>();
+  const trajectoryOrder = new Map<string, number>();
+  let insertion = 0;
+  const trajectoryIndex = (agentId: string, trajectoryId: string | undefined): number =>
+    trajectoryId === undefined ? Number.POSITIVE_INFINITY : trajectoryOrder.get(`${agentId}:${trajectoryId}`) ?? Number.POSITIVE_INFINITY;
+  /** Key a context by the request that recorded it; the earliest attempt wins. */
+  const noteContext = (ref: AgentStateRef, attempt?: { turn: number; index: number }) => {
+    const id = `context:${ref.digest}`, context = contexts.get(id);
+    if (context === undefined) return;
+    const turn = attempt?.turn ?? (Number.isFinite(context.assembly.turn) ? context.assembly.turn : Number.POSITIVE_INFINITY);
+    const key: [number, number, number] = [trajectoryIndex(context.agentId, context.runId), turn, attempt?.index ?? Number.POSITIVE_INFINITY];
+    const previous = contextOrder.get(id);
+    if (previous === undefined) contextOrder.set(id, { key, insertion: insertion++ });
+    else if (compareKey(key, previous.key) < 0) previous.key = key;
+  };
   const legacyLinks = new Map<string, { contextId: string; args?: unknown }>();
   const responses = new Map<string, string>(), calls = new Map<string, { contextId: string; agentId: string } | null>();
   const rememberCall = (id: string, contextId: string, agentId: string) => {
@@ -170,6 +198,15 @@ export async function openSessionTrajectory(dataDir: string, source: SessionTraj
     const scopes = source.agents.map(agent => ({ agent, steps: refs.history(`agents/${encodeURIComponent(agent.id)}/head`),
       starts: refs.list(`agents/${encodeURIComponent(agent.id)}/trajectories/`) }));
     for (const { agent, steps, starts } of scopes) {
+      // Publication order, not name order: trajectory ids are random and an
+      // Agent's runs must stay in the order they were committed.
+      const orderedStarts = [...starts].sort((left, right) =>
+        (refs.publicationSequence(left.name) ?? 0) - (refs.publicationSequence(right.name) ?? 0)
+        || left.name.localeCompare(right.name));
+      orderedStarts.forEach((start, index) => {
+        trajectoryOrder.set(`${agent.id}:${decodeURIComponent(start.name.split("/").at(-1)!)}`, index);
+      });
+      let fallbackOrder = orderedStarts.length;
       const trajectories = new Set(starts.map(start => decodeURIComponent(start.name.split("/").at(-1)!)));
       for (const ref of steps) {
         signal.throwIfAborted();
@@ -177,7 +214,9 @@ export async function openSessionTrajectory(dataDir: string, source: SessionTraj
           const step = await record(ref, "TrajectoryStep") as TrajectoryStep;
           if (step.agentId !== agent.id) throw new Error("Step ownership mismatch");
           trajectories.add(step.trajectoryId);
+          if (!trajectoryOrder.has(`${agent.id}:${step.trajectoryId}`)) trajectoryOrder.set(`${agent.id}:${step.trajectoryId}`, fallbackOrder++);
           await addContext(agent.id, step.context);
+          noteContext(step.context);
           for (const segment of step.eventSegments) await addSegment(agent.id, segment.events);
           const contextId = `context:${step.context.digest}`;
           if (journalRuns.has(`${agent.id}:${step.trajectoryId}`)) continue;
@@ -199,9 +238,12 @@ export async function openSessionTrajectory(dataDir: string, source: SessionTraj
           catch { signal.throwIfAborted(); warnings.add(`Some event segments for ${agent.label} cannot be read.`); }
         }
         for (const attempt of refs.list(`attempts/${encodeURIComponent(trajectory)}/`)) {
-          for (const ref of refs.history(attempt.name)) {
-            try { await addContext(agent.id, ref); }
-            catch { signal.throwIfAborted(); warnings.add(`Some model attempts for ${agent.label} cannot be read.`); }
+          const turn = Number(attempt.name.split("/").at(-1));
+          for (const [index, ref] of refs.history(attempt.name).entries()) {
+            try {
+              await addContext(agent.id, ref);
+              noteContext(ref, { turn: Number.isFinite(turn) ? turn : Number.POSITIVE_INFINITY, index });
+            } catch { signal.throwIfAborted(); warnings.add(`Some model attempts for ${agent.label} cannot be read.`); }
           }
         }
       }
@@ -210,7 +252,7 @@ export async function openSessionTrajectory(dataDir: string, source: SessionTraj
   for (let i = 0; i < journal.length; i++) {
     const event = journal[i]!, contextId = event.contextRef ? `context:${event.contextRef.digest}` : undefined;
     if (event.contextRef) {
-      try { await addContext(event.agentId, event.contextRef); }
+      try { await addContext(event.agentId, event.contextRef); noteContext(event.contextRef); }
       catch { signal.throwIfAborted(); warnings.add("A journal context is missing or invalid; the event remains available."); }
     }
     const packets = [event];
@@ -253,7 +295,7 @@ export async function openSessionTrajectory(dataDir: string, source: SessionTraj
     const evidence = metadata.agentId === item.agentId ? metadata : {};
     const contextRef = evidence.contextRef as AgentStateRef | undefined;
     if (contextRef) {
-      try { await addContext(item.agentId, contextRef); linkedContexts.add(`context:${contextRef.digest}`); }
+      try { await addContext(item.agentId, contextRef); linkedContexts.add(`context:${contextRef.digest}`); noteContext(contextRef); }
       catch { signal.throwIfAborted(); warnings.add("A Run event context is missing or invalid; the event remains available."); }
     }
     // Chat projections of recorded model/tool events are not a second timeline.
@@ -314,6 +356,42 @@ export async function openSessionTrajectory(dataDir: string, source: SessionTraj
         return { ...object(saved.kind === "ModelAction" ? object(saved.value).result : saved.value), ...event, type: eventType };
       });
   }
+  // Every recorded request, in the order its Agent made it. A request is a
+  // context snapshot; several entries and events can point at the same one.
+  const orderedIds = [...contexts.keys()].sort((left, right) => {
+    const a = contextOrder.get(left), b = contextOrder.get(right);
+    return compareKey(a?.key ?? [], b?.key ?? [])
+      || (a?.insertion ?? 0) - (b?.insertion ?? 0)
+      || left.localeCompare(right);
+  });
+  const requests: TrajectoryRequestRef[] = orderedIds.map((id) => {
+    const context = contexts.get(id)!;
+    return {
+      id, agentId: context.agentId,
+      ...(Number.isFinite(context.assembly.turn) ? { turn: context.assembly.turn } : {}),
+      ...(context.runId === undefined ? {} : { runId: context.runId }),
+    };
+  });
+  const inputs = new Map<string, Promise<TrajectoryModelInput | undefined>>();
+  /** The exact input sent for one request, redacted. What was recorded is returned as-is; nothing is inferred. */
+  const modelInput = (id: string): Promise<TrajectoryModelInput | undefined> => {
+    const cached = inputs.get(id);
+    if (cached !== undefined) return cached;
+    const pending = (async () => {
+      const context = contexts.get(id);
+      if (context === undefined) return undefined;
+      signal.throwIfAborted();
+      const snapshot = object(await record(context.assembly.modelContext, "ModelContextSnapshot"));
+      const trace = object(context.assembly.trace);
+      // Producers record the rendered context as `renderedContext`; older
+      // records used `rendered`. Accept both, as the system-prompt reader does.
+      const rendered = object(trace.renderedContext ?? trace.rendered);
+      const compaction = object(rendered.compaction);
+      return { input: redact(snapshot.input), ...(Object.keys(compaction).length === 0 ? {} : { compaction }) };
+    })();
+    inputs.set(id, pending);
+    return pending;
+  };
   const ordered = orderEvents(entries);
   // Assign element by element: spreading `ordered` into `splice` passes one
   // argument per entry, and V8 refuses that call once a long Session has more
@@ -401,7 +479,7 @@ export async function openSessionTrajectory(dataDir: string, source: SessionTraj
     }
     yield JSON.stringify({ type: "complete", entries: entries.length + history.length, capturedAt: index.capturedAt }) + "\n";
   }
-  return { index, detail, exportRecords };
+  return { index, detail, exportRecords, requests, modelInput };
 }
 
 /** Merge stream heads by wall time without reversing a producer's sequence. */

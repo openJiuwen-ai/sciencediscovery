@@ -1,6 +1,7 @@
 // Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
 // Licensed under the Apache License, Version 2.0 (the "License");
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { isEvidenceSessionReadOnly } from "@sciencediscovery/schema";
 import { readResearchPackageBlob, ResearchPackageDownloadStalledError } from "../api/research-package-stream.js";
 import { ApiRequestError, isAbortError, type ApiClient } from "../api/client.js";
@@ -13,7 +14,7 @@ import { getSession } from "../api/sessions.js";
 import { formatBytes } from "../app/format-bytes.js";
 import { TEXT } from "../text.js";
 import { untitled } from "../app/session-order.js";
-import { claimsEscape } from "./dialog-escape.js";
+import { useTopmostEscapeWhileOpen } from "./use-dialog-escape.js";
 import { copyPollStep } from "./research-package-copy-poll.js";
 import { exportPollStep } from "./research-package-poll.js";
 import { omissionRows } from "./research-package-omissions.js";
@@ -25,6 +26,23 @@ import "../styles/research-package.css";
  * next to it, and the cap keeps measuring them (#1347).
  */
 const downloadBytesOf = (value?: PackagePreview) => value?.downloadBytes ?? value?.estimatedBytes;
+
+/** The dialog is mounted on the body, like every other dialog of this app.
+ *
+ *  It is opened from the session column, which stays usable while the
+ *  workspace panel covers the conversation; a dialog drawn inside `<main>`
+ *  would inherit that column's `inert` during the panel's full screen and
+ *  paint above the panel without being usable (review 2026-12-04, F2). The
+ *  node is returned as it is where there is no document, so a static render
+ *  still reaches it. */
+function withBodyPortal(node: ReactNode): ReactNode {
+  // Portals need a real body. The unit tests render without one (a document
+  // stub with listeners only), so a missing `document.body` falls back to
+  // inline markup instead of throwing.
+  return typeof document === "undefined" || document.body === undefined
+    ? node
+    : createPortal(node, document.body);
+}
 
 export interface PackageRequest {
   kind: "export" | "import" | "branch"; projectId?: string; sessionId?: string; messageId?: string;
@@ -269,6 +287,16 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
   const requestId = useRef(crypto.randomUUID());
   const copying = useRef(false);
   const busyRef = useRef(false);
+  // Escape belongs to the dialog stack while this dialog is open: the surface
+  // it is opened over — the panel's full screen — stands back, and the key
+  // closes this dialog only.
+  useTopmostEscapeWhileOpen(() => {
+    // A dialog appended after this one in the document — one that has not
+    // joined the stack yet — still owns the key.
+    const panel = document.querySelector<HTMLElement>(".research-package-dialog");
+    if ([...document.querySelectorAll('[role="dialog"]')].at(-1) !== panel) return;
+    if (!busyRef.current) close();
+  }, dialog !== undefined);
   const exportsRef = useRef<ExportRecord[]>([]);
   const flashTimers = useRef(new Map<number, ReturnType<typeof setTimeout>>());
   const flashSeq = useRef(0);
@@ -444,7 +472,6 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
     panel?.querySelector<HTMLElement>("button:not(:disabled), input:not(:disabled), select")?.focus();
     const onKey = (event: KeyboardEvent) => {
       if ([...document.querySelectorAll('[role="dialog"]')].at(-1) !== panel) return;
-      if (claimsEscape(event)) { event.preventDefault(); if (!busyRef.current) close(); }
       if (event.key !== "Tab" || !panel) return;
       const items = [...panel.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled), select:not(:disabled), summary")];
       const first = items[0], last = items.at(-1);
@@ -683,7 +710,7 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
       <button aria-label={t.close} className="research-toast-close" onClick={() => dismissFlash(flash.id)} type="button">×</button>
     </div>)}</div> : null}
     {!dialog && (error || exportNotice) ? <p role="alert" className="research-package-error">{error || exportNotice}</p> : null}
-    {dialog ? <div className="modal-backdrop" onClick={() => !busy && close()}><section className={`modal-panel research-package-dialog${dialog === "import" ? " is-import" : ""}`} role="dialog" aria-modal="true" aria-labelledby="research-package-title" onClick={event => event.stopPropagation()}>
+    {dialog ? withBodyPortal(<div className="modal-backdrop" onClick={() => !busy && close()}><section className={`modal-panel research-package-dialog${dialog === "import" ? " is-import" : ""}`} role="dialog" aria-modal="true" aria-labelledby="research-package-title" onClick={event => event.stopPropagation()}>
       <header className="modal-header"><h2 id="research-package-title">{dialog === "export" ? t.export : dialog === "import" ? t.import : t.branch}</h2><div className="research-dialog-tools"><button className="modal-close" aria-label={t.close} disabled={busy} onClick={() => close()} type="button">×</button></div></header>
       <div className="modal-body">
         {dialog === "export" ? <>
@@ -790,6 +817,6 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
         });
         else if (file && projectId) void perform(async () => { const result = await importPackage(client, projectId, file, inspectedProject === projectId ? inspection?.packageChecksum : undefined); await onRefresh(); setDialog(undefined); const source = result.importedSessionIds[0]; if (source) onOpen(source); });
       }}>{busy ? t.working : dialog === "export" ? t.startExport : dialog === "import" ? t.confirmImport : t.branch}</button></footer>
-    </section></div> : null}
+    </section></div>) : null}
   </>;
 }

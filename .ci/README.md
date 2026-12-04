@@ -258,16 +258,19 @@ In **Actions → Package → Run workflow**, select the branch and choose
 | --- | --- |
 | `linux-windows` (default) | Native Linux single-file packages for x86_64 and ARM64, then a Windows x64 NSIS installer |
 | `macos` | Apple Silicon DMG with ad-hoc signing |
-| `all` | Both sets of packages. macOS builds in parallel with Linux. Windows starts after the Linux binaries and Runner SEA artifacts pass their checks. |
+| `macos-signed` | Apple Silicon DMG signed with Developer ID and notarized; requires the `SD_MAC_*` repo secrets |
+| `all` | Both sets of packages, with macOS built in the signed and notarized mode; requires the `SD_MAC_*` repo secrets. macOS builds in parallel with Linux. Windows starts after the Linux binaries and Runner SEA artifacts pass their checks. |
 
 The profile runs L1 and the selected builds. The **package-gate** check requires
 successful packaging for every selected target. Artifacts carry the revision
-in their names and are retained for seven days. The macOS files are for build
-verification and use ad-hoc signing without notarization. This profile is also
+in their names and are retained for seven days. The `macos` files are for build
+verification and use ad-hoc signing without notarization; `macos-signed` and
+`all` use Developer ID signing and notarization. This profile is also
 available to `workflow_call` with `profile: package` and the same platform input.
 
 ```bash
 gh workflow run package.yml --ref <branch> -f package-platform=all
+gh workflow run package.yml --ref <branch> -f package-platform=macos-signed
 ```
 
 ### Merge queue and credentials: repository setup

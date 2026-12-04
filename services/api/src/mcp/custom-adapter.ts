@@ -15,7 +15,95 @@
 import { createHash } from "node:crypto";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { Ajv } from "ajv";
-import type { CustomMcpServerConfig, JsonValue, McpCatalogTool, McpSourceAdapter, McpToolManifest } from "@sciencediscovery/schema";
+import type { CustomMcpServerConfig, JsonValue, McpCatalogTool, McpRecord, McpSourceAdapter, McpToolManifest } from "@sciencediscovery/schema";
+
+/** Provider record lists vary, so only unambiguous fields become a standard
+ * `McpRecord`; when a record cannot be identified it is left out rather than
+ * synthesized into a citation the provider never published. */
+const RECORD_IDENTIFIER_KEYS = ["doi", "identifier", "id", "url", "pmid", "pmcid", "accession"] as const;
+const RECORD_TITLE_KEYS = ["title", "name", "label"] as const;
+
+function textAt(entry: Record<string, unknown>, keys: readonly string[]): string | undefined {
+  for (const key of keys) {
+    const value = entry[key];
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return undefined;
+}
+
+function absoluteHttpUrl(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return /^https?:\/\//i.test(trimmed) ? trimmed : undefined;
+}
+
+/** Only absolute HTTP(S) URLs are safe to hand to the model and UI as links.
+ * A DOI, PMID or PMCID is resolved through its canonical provider URL; any
+ * other identifier keeps an empty URL and a plain-text citation label. */
+function recordUrl(entry: Record<string, unknown>, identifierKey: (typeof RECORD_IDENTIFIER_KEYS)[number], identifier: string): string {
+  const stated = absoluteHttpUrl(entry.url);
+  if (stated) return stated;
+  const identifierUrl = absoluteHttpUrl(identifier);
+  if (identifierUrl) return identifierUrl;
+  if (identifierKey === "doi") return `https://doi.org/${identifier}`;
+  if (identifierKey === "pmid") return `https://pubmed.ncbi.nlm.nih.gov/${identifier}/`;
+  if (identifierKey === "pmcid") return `https://www.ncbi.nlm.nih.gov/pmc/articles/${identifier}/`;
+  return "";
+}
+
+function customRecords(id: string, structured: unknown): McpRecord[] {
+  const list = structured !== null && typeof structured === "object" && !Array.isArray(structured)
+    ? (structured as Record<string, unknown>).records
+    : undefined;
+  if (!Array.isArray(list)) return [];
+  const records: McpRecord[] = [];
+  for (const item of list) {
+    if (item === null || typeof item !== "object" || Array.isArray(item)) continue;
+    const entry = item as Record<string, unknown>;
+    let identifier: string | undefined;
+    let identifierKey: (typeof RECORD_IDENTIFIER_KEYS)[number] | undefined;
+    for (const key of RECORD_IDENTIFIER_KEYS) {
+      if (typeof entry[key] === "string" && entry[key].trim()) {
+        identifier = entry[key].trim();
+        identifierKey = key;
+        break;
+      }
+    }
+    if (!identifier || !identifierKey) continue;
+    const url = recordUrl(entry, identifierKey, identifier);
+    const title = textAt(entry, RECORD_TITLE_KEYS) ?? identifier;
+    const year = entry.year !== undefined ? String(entry.year) : undefined;
+    const citation = {
+      identifier,
+      identifierType: "custom-record",
+      label: `${title} (${identifier})`,
+      markdown: url ? `[${title}](${url})` : `${title} (${identifier})`,
+      role: "database-record" as const,
+      source: id,
+      url,
+    };
+    records.push({
+      citations: [citation],
+      contentScope: "structured-record",
+      crossReferences: [],
+      fullTextRetrieved: false,
+      identifier,
+      identifierType: "custom-record",
+      primaryCitation: citation,
+      source: id,
+      structuredData: entry as JsonValue,
+      title,
+      url,
+      warnings: [],
+      ...(typeof entry.abstract === "string" ? { abstract: entry.abstract } : {}),
+      ...(Array.isArray(entry.authors) && entry.authors.every((author) => typeof author === "string")
+        ? { authors: entry.authors as string[] }
+        : {}),
+      ...(year !== undefined ? { year } : {}),
+    });
+  }
+  return records;
+}
 
 /** Keep tool names unique and within the 64-character provider name limit. */
 function toolId(name: string): string {
@@ -43,7 +131,9 @@ export function customMcpAdapter(id: string, config: CustomMcpServerConfig, disc
       kind: "analysis",
       mcpToolName: tool.name,
       permission: { action: "connector", resourceTemplate: `${id}/${localId}`, summaryTemplate: `${config.name}: ${tool.name}` },
-      resultType: "structured-data",
+      // Evidence records when the payload can be mapped; the adapter still
+      // falls back to an empty list for anything it cannot identify.
+      resultType: "evidence-records",
       retryPolicy: { initialDelayMs: 0, jitterRatio: 0, maxAttempts: 1, maxDelayMs: 0, multiplier: 1, respectRetryAfter: false, retryOn: [] },
       routing: { keywords: [], mode: "off", priority: 0 },
       timeoutMs: config.timeoutSeconds * 1_000,
@@ -83,11 +173,16 @@ export function customMcpAdapter(id: string, config: CustomMcpServerConfig, disc
       return { valid: true, input: structuredClone(input) as JsonValue };
     },
     async normalizeResult(context, raw) {
+      // A generic server's payload becomes standard records when it publishes an
+      // identifiable `records` list; otherwise the raw content stays the whole
+      // result, exactly as documented. This is what lets the broker count and
+      // cite what the provider actually returned (#1749).
+      const records = customRecords(id, raw.structuredContent);
       return {
         attribution: config.name,
         data: { content: raw.content as JsonValue, ...(raw.structuredContent !== undefined ? { structuredContent: raw.structuredContent } : {}) },
         license: context.source.governance.license,
-        records: [],
+        records,
         retrievedAt: context.retrievedAt,
         sourceId: id,
         toolId: context.tool.id,

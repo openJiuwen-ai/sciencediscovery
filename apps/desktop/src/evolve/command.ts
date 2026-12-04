@@ -27,7 +27,7 @@
  * still what designs the run.
  */
 
-import type { EvolveAlgorithm, EvolveCheckpointMode } from "@sciencediscovery/schema";
+import { withoutEvolveDirection, type EvolveAlgorithm, type EvolveCheckpointMode } from "@sciencediscovery/schema";
 
 export const EVOLVE_COMMAND = "/evolve-design";
 
@@ -45,8 +45,12 @@ export function isEvolveSkill(skill: { id: string }): boolean {
  *  leading run of them is consumed, and only across spaces and tabs: a goal
  *  that itself begins with a flag is introduced by a line break, so the break
  *  — not the dash — is what ends the flags. A goal that merely mentions a
- *  flag keeps its own text. */
-const LEADING_FLAGS = /^[ \t]*(?:--(?:algorithm[ \t]+(?:puct|openevolve)|no-confirm|allow-direct)\b[ \t]*)+/;
+ *  flag keeps its own text.
+ *
+ *  `--allow-direct` is written without a value; a bare `true`/`false` after it is
+ *  the goal's first word (`false positives must stay low`), not the flag's value.
+ *  Only an explicit `=true` / `=false` belongs to the flag. */
+const LEADING_FLAGS = /^[ \t]*(?:--(?:algorithm[ \t]+(?:puct|openevolve)|no-confirm)\b[ \t]*|--allow-direct\b(?:[ \t]*=[ \t]*(?:true|false))?[ \t]*)+/;
 
 export function isEvolveCommand(text: string): boolean {
   return new RegExp(`^${EVOLVE_COMMAND}(?:\\s|$)`).test(text.trim());
@@ -54,6 +58,46 @@ export function isEvolveCommand(text: string): boolean {
 
 function afterCommand(text: string): string {
   return text.trim().slice(EVOLVE_COMMAND.length);
+}
+
+/** What a `/evolve-design` message reads as in the transcript.
+ *
+ *  The flags the dialog collected are for the agent, but two of them also say
+ *  how the design runs, and the reader may need to see that. Only
+ *  `--allow-direct` — the acceptance switch — is dropped; `--algorithm` and
+ *  `--no-confirm` stay exactly as they were sent. The transcript keeps the
+ *  message itself unchanged, so the back end still reads every flag. Anything
+ *  that is not an evolve command is returned untouched.
+ */
+export function evolveCommandDisplayText(text: string): string {
+  if (!isEvolveCommand(text)) return text;
+  // The dialog appends the direction it collected (自定义演进参数) to the message
+  // the agent reads. That fenced block is input, not something the person wrote,
+  // so the row prints the command and the goal without it. Only a block the
+  // schema can parse is removed — the message itself is never touched (#1704).
+  const visible = withoutEvolveDirection(text);
+  const rawFlags = leadingFlags(visible);
+  const target = afterCommand(visible).slice(rawFlags.length);
+  const flags = displayFlags(rawFlags);
+  const goal = target.trim();
+  // A goal that starts with a flag is introduced by a line break; keeping that
+  // break is what keeps the goal's own leading `--` out of the flags.
+  const separator = /^(?:\r?\n)+/u.exec(target)?.[0] ?? " ";
+  const command = flags === "" ? EVOLVE_COMMAND : `${EVOLVE_COMMAND} ${flags}`;
+  return goal === "" ? command : `${command}${separator}${goal}`;
+}
+
+/** The one flag the row drops: the person's acceptance of unconfined
+ *  candidates is a switch, not a description of the design. Only an explicit
+ *  `=true` / `=false` is the flag's value — a bare `true`/`false` after it is the
+ *  goal's first word. */
+const DISPLAY_ALLOW_DIRECT = /--allow-direct\b(?:[ \t]*=[ \t]*(?:true|false))?/gu;
+
+function displayFlags(flags: string): string {
+  return flags
+    .replace(DISPLAY_ALLOW_DIRECT, "")
+    .replace(/[ \t]{2,}/gu, " ")
+    .trim();
 }
 
 /** The command's own flags: its leading run, before the goal. */

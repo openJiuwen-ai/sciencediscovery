@@ -525,3 +525,179 @@ test("a clipped snippet never splits an emoji in half", async () => {
   assert.doesNotMatch(snippet, /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u,
     "a surrogate pair is never cut in half");
 });
+
+test("an artifact the name pass misses is found by its body, with the matching line", async () => {
+  const version = {
+    artifactId: "artifact-body",
+    content: { hash: "hash-body", size: 40 },
+    id: "version-body",
+    mediaType: "text/markdown",
+    version: 1,
+  };
+  const body = { ...artifact(0), id: "artifact-body", logicalName: "notes.md", name: "notes.md", title: undefined };
+  const store = {
+    listProjectArtifactVersions: () => [version],
+    listProjectArtifacts: () => [body],
+    listProjects: () => [project],
+    listSessions: () => [session(0)],
+    readMessages: async () => [],
+  } as unknown as SessionStore;
+  const reads: string[] = [];
+  const cas = {
+    async *stream(hash: string) {
+      reads.push(hash);
+      yield Buffer.from("first line\nmembrane pressure rose 8%\n", "utf8");
+    },
+  };
+
+  const answer = await searchWorkbench(store, "membrane pressure", { cas });
+  const hit = answer.results.find((row) => row.id === "artifact:artifact-body");
+  assert.ok(hit, "the artifact is a result");
+  assert.equal(hit!.snippet, "membrane pressure rose 8%", "the body's matching line rides along");
+  assert.deepEqual(reads, ["hash-body"], "only the body that had to be searched was read");
+});
+
+test("a body-only hit stays inside its own Project's block", async () => {
+  // Two Projects, the first with an Artifact matched only by its body and no
+  // name-hit Artifact. Anchoring the insertion on an Artifact row would drop
+  // that hit behind the second Project's rows, which is the shape F3 was about
+  // (F5).
+  const first = { ...project, id: "project-a", name: "Catalyst lab" };
+  const second = { ...project, id: "project-b", name: "Membrane group" };
+  const version = {
+    artifactId: "artifact-notes",
+    content: { hash: "hash-notes", size: 26 },
+    id: "version-notes",
+    mediaType: "text/markdown",
+    version: 1,
+  };
+  const notes = {
+    ...artifact(0),
+    createdInSessionId: "a0",
+    createdInSessionTitle: "Run notes",
+    id: "artifact-notes",
+    logicalName: "notes.md",
+    name: "notes.md",
+    projectId: "project-a",
+    title: undefined,
+  };
+  const cas = {
+    async *stream() {
+      yield Buffer.from("membrane pressure rose 8%\n", "utf8");
+    },
+  };
+  const store = {
+    listProjectArtifactVersions: () => [version],
+    listProjectArtifacts: (projectId: string) => (projectId === "project-a" ? [notes] : []),
+    listProjects: () => [first, second],
+    listSessions: (projectId: string) => (projectId === "project-a"
+      ? [{ ...session(0), id: "a0", projectId: "project-a", title: "Membrane pressure run" },
+        { ...session(0), id: "a1", projectId: "project-a", title: "Membrane pressure again" }]
+      : [{ ...session(0), id: "b0", projectId: "project-b", title: "Membrane pressure review" },
+        { ...session(0), id: "b1", projectId: "project-b", title: "Membrane pressure follow-up" }]),
+    readMessages: async () => [],
+  } as unknown as SessionStore;
+
+  const answer = await searchWorkbench(store, "membrane pressure", { cas });
+  assert.deepEqual(answer.results.map((row) => row.id), [
+    "session:a0", "session:a1", "artifact:artifact-notes", "session:b0", "session:b1",
+  ], "the first Project's content hit comes before the second Project's rows");
+  assert.equal(answer.results[2]?.snippet, "membrane pressure rose 8%");
+
+  // The same, with a Project that contributes no other row at all: there is no
+  // row to anchor on either, and its hit must still not sink to the end.
+  const quiet = { ...project, id: "project-quiet", name: "Quiet lab" };
+  const quietNotes = { ...notes, createdInSessionId: "q0", id: "artifact-quiet", projectId: "project-quiet" };
+  const quietStore = {
+    listProjectArtifactVersions: () => [version],
+    listProjectArtifacts: (projectId: string) => (projectId === "project-quiet" ? [quietNotes] : []),
+    listProjects: () => [quiet, second],
+    listSessions: (projectId: string) => (projectId === "project-quiet"
+      ? []
+      : [{ ...session(0), id: "b0", projectId: "project-b", title: "Membrane pressure review" }]),
+    readMessages: async () => [],
+  } as unknown as SessionStore;
+
+  const withQuiet = await searchWorkbench(quietStore, "membrane pressure", { cas });
+  assert.deepEqual(withQuiet.results.map((row) => row.id), ["artifact:artifact-quiet", "session:b0"],
+    "a Project with no row of its own still keeps its content hit in front of later Projects");
+});
+
+test("an artifact found by name is not read, so it carries no snippet", async () => {
+  const version = {
+    artifactId: "artifact-name",
+    content: { hash: "hash-name", size: 40 },
+    id: "version-name",
+    mediaType: "text/markdown",
+    version: 1,
+  };
+  const named = { ...artifact(0), id: "artifact-name", logicalName: "membrane-notes.md", name: "membrane-notes.md" };
+  const store = {
+    listProjectArtifactVersions: () => [version],
+    listProjectArtifacts: () => [named],
+    listProjects: () => [project],
+    listSessions: () => [session(0)],
+    readMessages: async () => [],
+  } as unknown as SessionStore;
+  const reads: string[] = [];
+  const cas = {
+    async *stream(hash: string) {
+      reads.push(hash);
+      yield Buffer.from("nothing relevant here", "utf8");
+    },
+  };
+
+  const answer = await searchWorkbench(store, "membrane", { cas });
+  const hit = answer.results.find((row) => row.id === "artifact:artifact-name");
+  assert.ok(hit);
+  assert.equal(hit!.snippet, undefined, "a name hit has no line to show");
+  assert.deepEqual(reads, [], "the body stays closed");
+});
+
+test("an exact Session-id lookup does not open artifact bodies", async () => {
+  // The id hit already answers the request; the content scan is for queries,
+  // not for opening a Session (F1).
+  const version = {
+    artifactId: "artifact-body", content: { hash: "hash-body", size: 10 },
+    id: "version-body", mediaType: "text/markdown", version: 1,
+  };
+  const body = { ...artifact(0), id: "artifact-body", logicalName: "notes.md", name: "notes.md" };
+  const store = {
+    listProjectArtifactVersions: () => [version],
+    listProjectArtifacts: () => [body],
+    listProjects: () => [project],
+    listSessions: () => [session(0)],
+    readMessages: async () => [],
+  } as unknown as SessionStore;
+  const reads: string[] = [];
+  const cas = {
+    async *stream(hash: string) { reads.push(hash); yield Buffer.from("anything", "utf8"); },
+  };
+  const answer = await searchWorkbench(store, "session-0", { cas });
+  assert.ok(answer.results.some((row) => row.kind === "session"), "the Session is the hit");
+  assert.deepEqual(reads, [], "no artifact body was opened for a lookup");
+});
+
+test("a content hit follows its own Project's artifacts, not the whole name pass", async () => {
+  const named = { ...artifact(0), id: "artifact-named", logicalName: "membrane-notes.md", name: "membrane-notes.md" };
+  const body = { ...artifact(1), id: "artifact-body", logicalName: "notes.md", name: "notes.md" };
+  const version = {
+    artifactId: "artifact-body", content: { hash: "hash-body", size: 10 },
+    id: "version-body", mediaType: "text/markdown", version: 1,
+  };
+  const store = {
+    listProjectArtifactVersions: () => [version],
+    listProjectArtifacts: () => [named, body],
+    listProjects: () => [project],
+    listSessions: () => [session(0)],
+    readMessages: async () => [],
+  } as unknown as SessionStore;
+  const cas = {
+    async *stream() { yield Buffer.from("membrane pressure here", "utf8"); },
+  };
+  const answer = await searchWorkbench(store, "membrane", { cas });
+  const ids = answer.results.map((row) => row.id);
+  const at = (id: string) => ids.indexOf(id);
+  assert.ok(at("artifact:artifact-named") >= 0, "the name hit is first");
+  assert.ok(at("artifact:artifact-body") > at("artifact:artifact-named"), "the body hit follows it");
+});

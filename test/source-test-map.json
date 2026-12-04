@@ -454,6 +454,11 @@
           "source": "apps/desktop/e2e/panel-interactions.spec.ts",
           "layer": "e2e",
           "complexity": "C4"
+        },
+        {
+          "source": "apps/desktop/e2e/panel-fullscreen.spec.ts",
+          "layer": "e2e",
+          "complexity": "C4"
         }
       ]
     },
@@ -1469,6 +1474,18 @@
       ]
     },
     {
+      "source": "packages/trajectory/src/input-rows.ts",
+      "risk": "P2",
+      "owner": "trajectory",
+      "tests": [
+        {
+          "source": "packages/trajectory/src/input-rows.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "packages/trajectory/src/presentation.ts",
       "risk": "P2",
       "owner": "trajectory",
@@ -1901,6 +1918,35 @@
       ]
     },
     {
+      "source": "apps/desktop/src/app/turn-files.ts",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/turn-files.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/views/TurnFilesCard.tsx",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/turn-files-card.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "apps/desktop/e2e/turn-files.spec.ts",
+          "layer": "ui-st",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "apps/desktop/src/views/AttachmentTray.tsx",
       "risk": "P1",
       "owner": "desktop",
@@ -2193,6 +2239,23 @@
           "source": "apps/desktop/tests/trajectory-export.test.ts",
           "layer": "ut",
           "complexity": "C1"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/app/reading-anchor.ts",
+      "risk": "P2",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/reading-anchor.test.ts",
+          "layer": "ut",
+          "complexity": "C1"
+        },
+        {
+          "source": "apps/desktop/e2e/panel-fullscreen.spec.ts",
+          "layer": "e2e",
+          "complexity": "C3"
         }
       ]
     },
