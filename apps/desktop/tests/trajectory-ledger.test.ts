@@ -133,6 +133,18 @@ describe("trajectory ledger", () => {
     assert.equal(rows.find((row) => row.kind === "user")?.text, "new");
   });
 
+  it("marks a request whose predecessor could not be read", () => {
+    const ledger = buildLedger(index([
+      entry("e1", { kind: "output", eventType: "model.completed", contextId: "context:one", turn: 1, timestamp: at(1) }),
+    ]), {
+      requests: [request("context:one", 1, { unknownPrevious: true, rows: [], messageCount: 1, toolCount: 0 })],
+    });
+    const rows = ledger.turns[0]!.rows;
+    assert.deepEqual(rows.map((row) => row.kind), ["uncompared", "request", "assistant"]);
+    assert.equal(rows[0]!.requestId, "context:one");
+    assert.equal(rows[1]!.first, undefined);
+  });
+
   it("puts compaction markers before the request row and keeps their counts", () => {
     const ledger = buildLedger(index([
       entry("e1", { kind: "output", eventType: "model.completed", contextId: "context:one", turn: 2, timestamp: at(2) }),

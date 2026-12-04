@@ -215,7 +215,8 @@
 }
 
 .trajectory-kind[data-kind="compacted"],
-.trajectory-kind[data-kind="trimmed"] {
+.trajectory-kind[data-kind="trimmed"],
+.trajectory-kind[data-kind="uncompared"] {
   background: var(--insight-soft);
   color: var(--warning-strong);
 }

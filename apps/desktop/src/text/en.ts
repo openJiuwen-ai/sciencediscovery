@@ -423,6 +423,7 @@ export const EN: Text = {
       request: (number: number) => `Request ${number}`,
       compacted: "Compacted",
       trimmed: "History trimmed",
+      uncompared: "Not compared",
       update: "Update",
     },
     requestMeta: (messages: number, tools: number) => `${messages} messages · ${tools} tools`,
@@ -434,6 +435,7 @@ export const EN: Text = {
       ["Context compacted", messages === undefined ? "" : `${messages} messages merged`, pruned === undefined ? "" : `${pruned} tool results pruned`].filter(Boolean).join(" · "),
     trimmedRow: (messages: number | undefined, pruned: number | undefined) =>
       ["Older history changed", messages === undefined ? "" : `${messages} messages dropped`, pruned === undefined ? "" : `${pruned} tool results pruned`].filter(Boolean).join(" · "),
+    uncomparedRow: "The previous request's input could not be read, so this request was not compared.",
     timeUnknown: "—",
     inspector: {
       overview: "Overview",
