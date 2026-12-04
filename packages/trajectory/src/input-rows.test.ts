@@ -25,7 +25,7 @@ const input = (history: unknown[], systemPrompt = "rules", tools: unknown[] = []
 
 test("an appended user message is the only new row", () => {
   const previous = input([user("q1"), assistant("a1"), tool("r1")]);
-  const aligned = alignModelInput(previous, input([...previous.history!, user("q2")]));
+  const aligned = alignModelInput(previous, input([...previous.history, user("q2")]));
   assert.deepEqual(aligned.rows, [{ kind: "user", text: "q2", position: 3 }]);
   assert.equal(aligned.total, 1);
   assert.equal(aligned.truncated, false);
@@ -44,7 +44,7 @@ test("invocation-local context is compared by source and only reported when it c
     { kind: "context", source: "durable:memory", text: "two", position: 3 },
   ]);
 
-  const added = alignModelInput(previous, input([...previous.history!, user("q2"), attachment("a-1", "artifact", "declared output")]));
+  const added = alignModelInput(previous, input([...previous.history, user("q2"), attachment("a-1", "artifact", "declared output")]));
   assert.deepEqual(added.rows.find((row) => row.kind === "context"), {
     kind: "context", source: "attachment:artifact", text: "declared output", position: 4,
   });
