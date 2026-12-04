@@ -12,33 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-/**
- * E2E-META
- * Purpose: Verify the experimental local research workflow through the real Web conversation: start, live status, refresh recovery, delivery, download, continuation and stop.
- * Steps:
- *   1. Open the operator-prepared isolated Session with the dynamic research profile enabled.
- *   2. Send a natural-language request through the composer and observe the research card reach an active state.
- *   3. Refresh while active and verify the same operation persists without a duplicate launch.
- *   4. Wait for delivery, open the note and solution, download the solution and compare its sha256 with the delivered version.
- *   5. Use Continue from this result, edit the prefilled request, send it, verify the second operation starts from the first solution version, then stop it from the card.
- *   6. Inspect the desktop and narrow viewport and write the evidence record.
- * Environment: Operator-prepared isolated API/store (ROUND25_RESEARCH_*), pinned ScienceFlow engine and Python, synthetic local access token.
- * Type: real
- * LLM: Real company-gateway Qwen model stored in the isolated Session; no stub or judge.
- * WebSearch: none requested
- * PaperSources: none
- * MCP: none
- * OtherExternal: Configured model gateway, local ScienceFlow process and local browser only.
- * Credentials: E2E_API_TOKEN; ROUND25_RESEARCH_* identities. No model token is read by the test.
- * CostSideEffects: Real model and CPU engine calls; one experiment and a stopped second run. Records stay in the isolated store.
- */
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
 import { expect } from "@playwright/test";
 
-import { test } from "./helpers/e2e.ts";
+import { allowRealEnvException, requireRealStack, test } from "./helpers/e2e.ts";
 import { apiBaseUrl, authorizationHeader } from "./e2e-auth.js";
 import { openProjectSession, sendUserMessage, waitForRunTerminal } from "./helpers/journeys.ts";
 
@@ -97,10 +77,32 @@ function required(name: string): string {
   return value;
 }
 
+/**
+ * E2E-META
+ * Purpose: Verify the experimental local research workflow through the real Web conversation: start, live status, refresh recovery, delivery, download, continuation and stop.
+ * Steps:
+ *   1. Open the operator-prepared isolated Session with the dynamic research profile enabled.
+ *   2. Send a natural-language request through the composer and observe the research card reach an active state.
+ *   3. Refresh while active and verify the same operation persists without a duplicate launch.
+ *   4. Wait for delivery, open the note and solution, download the solution and compare its sha256 with the delivered version.
+ *   5. Use Continue from this result, edit the prefilled request, send it, verify the second operation starts from the first solution version, then stop it from the card.
+ *   6. Inspect the desktop and narrow viewport and write the evidence record.
+ * Environment: Operator-prepared isolated API/store (ROUND25_RESEARCH_*), pinned ScienceFlow engine and Python, synthetic local access token.
+ * Type: real
+ * LLM: Real company-gateway Qwen model stored in the isolated Session; no stub or judge.
+ * WebSearch: none requested
+ * PaperSources: none
+ * MCP: none
+ * OtherExternal: Configured model gateway, local ScienceFlow process and local browser only.
+ * Credentials: E2E_API_TOKEN; ROUND25_RESEARCH_* identities. No model token is read by the test.
+ * CostSideEffects: Real model and CPU engine calls; one experiment and a stopped second run. Records stay in the isolated store.
+ */
 test("L3-round25: run, observe, stop and continue research from the Web conversation", {
   tag: ["@real", "@category:e2e", "@os:linux", "@arch:amd64", "@model:real", "@tier:l3", "@sandbox:none"],
-}, async ({ page, journey }) => {
+}, async ({ page, journey }, testInfo) => {
   test.setTimeout(1_800_000);
+  allowRealEnvException(testInfo, "Isolated Session carries its own configured model gateway and ROUND25_RESEARCH_* identities; no E2E_LLM_* credential is used.");
+  await requireRealStack(testInfo, apiBaseUrl());
   const sessionId = required("ROUND25_RESEARCH_SESSION_ID");
   const projectName = required("ROUND25_RESEARCH_PROJECT_NAME");
   const projectId = required("ROUND25_RESEARCH_PROJECT_ID");

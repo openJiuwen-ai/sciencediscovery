@@ -294,7 +294,7 @@ no attempt identity, no stop semantics and no reporting, so the Reader, stop and
 A new **research-run execution kind** owned by the Runner's `ExecutionManager`,
 plus a fixed Runner-owned bootstrap, plus a control channel. The graph:
 
-```
+```text
 Runner process
 └─ bwrap monitor                         <- the ChildProcess the Runner owns;
    │  (detached group leader;              R10 handle = pid + start time +
@@ -402,7 +402,7 @@ No signal is sent to the monitor, and no host pid is guessed. The stop travels
 through a control directory the workload reads, and the engine's own control
 task is what cancels the run:
 
-```
+```text
 Runner: create <stateRoot>/.control/ (0700, Runner-owned) before spawn,
         keep an open dirfd for it
 Runner: on a stop intent, atomically write .control/stop
@@ -589,7 +589,7 @@ the honest conclusion is that a real start stays blocked (§8).
 
 ### 4.1 Sequence
 
-```
+```text
 user action
   → API: identity, write gate, session runner permission
        (assertSessionAllowsRunner); resolve runnerFor(runnerId);
@@ -687,7 +687,7 @@ Delivery rules:
 Path rewriting is a **Runner-owned, persisted, one-way map**, recorded before
 spawn:
 
-```
+```text
 workspaceRoot          → /workspace
 stateRoot (per exec)   → /scienceflow-state
 input store entry      → /inputs/<planDigest> or /inputs/<inputRefId>
@@ -993,7 +993,7 @@ converts it.
 All intervals are counted from `t0`, the spawn instant, on a monotonic clock. The
 hard deadline is absolute and nothing extends it.
 
-```
+```text
 t0                 spawn; boundary captured (process.hrtime.bigint())
 researchBudget     min(plan wall clock, Runner policy)     engine soft deadline
 reportBudget       plan-derived report budget              engine subprocess budget
@@ -1006,7 +1006,7 @@ stopAt             min(t0 + researchBudget, forceKillAt - (reportBudget + drainG
 
 Required relation, checked at admission and refused (never clamped) if violated:
 
-```
+```text
 hardDeadlineMs >= researchBudget + reportBudget + drainGrace + verificationWindow
 ```
 
@@ -1287,7 +1287,7 @@ condition to be asserted, and makes the bootstrap responsible for reaping. The
 implementation checkpoint for Round 13 measured the shape on the real sandbox
 before accepting that premise, and it does not hold:
 
-```
+```bash
 $ bwrap --unshare-all --unshare-user --die-with-parent --cap-drop ALL \
     --clearenv ... python3 -I -B - <<'PY'
   print(json.loads(open('/proc/self/status'...)))  # reads /proc/self/stat + /proc/1/cmdline

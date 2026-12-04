@@ -23,6 +23,22 @@ the Session's Agent (section 9); it starts no run and re-evaluates nothing. Roun
 22 makes an Agent-authored plan the input of a real managed run and brings its
 evaluated attempts back with an Agent interpretation (section 10).
 
+## Trust statement and residual risk
+
+> Confirmed for this experimental pilot: the local research mode is opt-in,
+> default-off and administrator-gated. When enabled it runs the ScienceFlow
+> engine and a conversation-authored evaluator as ordinary children of the API
+> process with the API process environment — **outside the Runner sandbox, seccomp
+> filters and execution-boundary handle**. The trusted boundary is the
+> operator-staged engine checkout, interpreter, task package and the engine's
+> workspace path guard, not OS-level isolation.
+
+Residual risk accepted by enabling the mode: model-generated and evaluator code
+runs with the API user's privileges and can read the data directory, credentials
+and other host files that account can read. The mode provides no hostile-code
+isolation and no hard token or spend cap. The formal Runner-sandboxed execution
+path is unchanged and remains the protected path.
+
 ## 1. What this pilot is
 
 An operator started ScienceFlow managed research runs on the engine's own

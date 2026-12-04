@@ -70,7 +70,7 @@ const INPUTS = (() => {
     sha256: createHash("sha256").update(entry.content).digest("hex"),
   }));
   const manifest = {
-    schemaVersion: SCIENCE_FLOW_INPUT_BUNDLE_VERSION as typeof SCIENCE_FLOW_INPUT_BUNDLE_VERSION,
+    schemaVersion: SCIENCE_FLOW_INPUT_BUNDLE_VERSION,
     contractDigest,
     files,
   };

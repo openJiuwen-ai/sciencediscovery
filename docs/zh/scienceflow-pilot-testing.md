@@ -2,6 +2,12 @@
 
 在 ScienceDiscovery（SD）会话中描述计算实验，由 Agent 使用 ScienceFlow（SF）执行，并把结果交付回会话。
 
+> 本试用为实验性的本机执行：启用后在 API 进程内以普通子进程方式启动 ScienceFlow
+> 引擎和会话自编评测器，**不经过 Runner 沙箱、seccomp 过滤或 execution-boundary**。
+> 模型生成的代码以 API 用户权限运行，可读取该账户能访问的数据目录与凭据。该模式
+> 仅限管理员配置启用、默认关闭，且需自行承担宿主机执行风险。正式的 Runner 沙箱
+> 执行路径保持不变。
+
 ## 1. 准备环境
 
 使用 Linux / WSL，预先安装 Git、Node.js 22.19+、pnpm 11.1.2、uv 0.9+ 和 Python 3。

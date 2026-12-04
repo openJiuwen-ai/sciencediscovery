@@ -172,12 +172,14 @@ export async function publishResearchPlan(
   // research copy: this Session's plan gets its own artifact instead of a
   // version that no start could ever accept.
   let forceNewArtifact = false;
-  if (input.artifactId) {
+  let revisionBaseVersionId: string | undefined;
+  if (input.artifactId && input.baseVersionId) {
+    revisionBaseVersionId = input.baseVersionId;
     target = store.getProjectArtifact(input.projectId, input.artifactId);
     if (!target || target.deletedAt || target.createdInSessionId !== input.sessionId) {
       throw new ResearchPlanRefusal("plan-not-found", "The plan to revise is not a live artifact of this Session");
     }
-    const base = store.getProjectArtifactVersion(input.projectId, input.baseVersionId!);
+    const base = store.getProjectArtifactVersion(input.projectId, input.baseVersionId);
     if (!base || base.artifactId !== target.id) {
       throw new ResearchPlanRefusal("plan-version-mismatch", "The base version does not belong to that plan");
     }
@@ -230,7 +232,7 @@ export async function publishResearchPlan(
   let created;
   try {
     created = await store.createArtifactVersion({
-      ...(target ? { artifactId: target.id, baseVersionId: input.baseVersionId! } : {}),
+      ...(target ? { artifactId: target.id, baseVersionId: revisionBaseVersionId } : {}),
       content: stored,
       ...(input.description ? { description: input.description } : {}),
       ...(forceNewArtifact ? { forceNewArtifact: true } : {}),

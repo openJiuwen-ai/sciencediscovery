@@ -426,7 +426,7 @@ export function captureProcessIdentitySync(
   const bootId = readBootIdSync(procRoot);
   if (bootId === null) return null;
   const deadline = Date.now() + (options.timeoutMs ?? IDENTITY_CAPTURE_TIMEOUT_MS);
-  for (;;) {
+  while (true) {
     const read = readProcessStatSync(procRoot, pid);
     if (read.status === "ok" && read.stat.state !== "Z"
       && read.stat.sessionId === pid && read.stat.processGroupId === pid) {
@@ -525,7 +525,7 @@ export function captureSandboxBoundarySync(
     own = self.namespace;
   }
   const deadline = Date.now() + (options.namespaceTimeoutMs ?? NAMESPACE_CAPTURE_TIMEOUT_MS);
-  for (;;) {
+  while (true) {
     const namespaces = discoverSandboxNamespacesSync(procRoot, pid, own);
     if (namespaces.length > 0) return { identity, namespaces };
     const current = readProcessStatSync(procRoot, pid);

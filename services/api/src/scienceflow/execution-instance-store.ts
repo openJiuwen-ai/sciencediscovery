@@ -519,7 +519,7 @@ function parseExit(value: unknown): ExecutionInstanceExit | null | undefined {
   const endedAt = requireTimestamp(value.endedAt);
   if (endedAt === undefined) return undefined;
   if (code === null && signal === null) return undefined;
-  return { code: code as number | null, signal: signal as string | null, endedAt };
+  return { code: typeof code === "number" ? code : null, signal: typeof signal === "string" ? signal : null, endedAt };
 }
 
 function parseLogs(value: unknown): ExecutionInstanceLogRecord | null {

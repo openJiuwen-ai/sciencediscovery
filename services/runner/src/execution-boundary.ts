@@ -397,7 +397,7 @@ export async function terminateExecutionBoundary(
   }
 
   const deadline = Date.now() + termGraceMs;
-  for (;;) {
+  while (true) {
     const scan = await scanNamespaceMembers(procRoot, handle.namespaces, { uid: handle.uid });
     if (scan.complete && scan.members.length === 0) {
       return { signaled, confirmed: true, status: statusFor({ state: "gone", terminationConfirmed: true }) };
@@ -423,7 +423,7 @@ export async function terminateExecutionBoundary(
   }
 
   const killDeadline = Date.now() + killGraceMs;
-  for (;;) {
+  while (true) {
     const scan = await scanNamespaceMembers(procRoot, handle.namespaces, { uid: handle.uid });
     if (scan.complete && scan.members.length === 0) {
       return { signaled, confirmed: true, status: statusFor({ state: "gone", terminationConfirmed: true }) };

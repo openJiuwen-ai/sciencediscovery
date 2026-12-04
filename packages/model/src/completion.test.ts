@@ -17,6 +17,7 @@ const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux",
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { completeChatRequest, createModelRequest, ModelRequestError, streamModelTurn } from "./index.js";
+import type { ModelEndpoint } from "./index.js";
 import { protocolProvider } from "../../../test/helpers/protocol-provider.js";
 const protocols = ["openai-chat-completions", "openai-responses", "anthropic-messages"] as const;
 const policy = { maxRetries: 0, maxTokens: 128, requestTimeoutMs: 1000, topP: .8 };
@@ -145,7 +146,9 @@ for (const protocol of protocols) test(`${protocol} handles a missing provider t
     : { type: "content_block_start", index: 0, content_block: { type: "tool_use", name: "echo", input: {} } };
   const server = createServer(async (req, res) => { for await (const _chunk of req) {} res.writeHead(200, { "content-type": "text/event-stream" }); res.end(`data: ${JSON.stringify(frame)}\n\n`); });
   await new Promise<void>(r => server.listen(0, "127.0.0.1", r));
-  const endpoint = { apiProtocol: protocol, baseUrl: `http://127.0.0.1:${(server.address() as any).port}`, model: "s", proxy: { mode: "direct" as const } };
+  const boundAddress = server.address();
+  const boundPort = boundAddress && typeof boundAddress === "object" ? boundAddress.port : 0;
+  const endpoint: ModelEndpoint = { apiProtocol, baseUrl: `http://127.0.0.1:${boundPort}`, model: "s", proxy: { mode: "direct" } };
   try {
     const turn = await streamModelTurn(endpoint, "s", [], [], policy, AbortSignal.timeout(1000));
     // Chat Completions mints a correlation id and says so; the other two
