@@ -154,16 +154,21 @@ test("Seatbelt cd shim collapses a dot-dot pair back under the prefix", async ()
   assert.equal(result.stdout, "/workspace\n/workspace/sub\n/\n");
 });
 
-test("Seatbelt cd shim rewrites the first argument and passes the rest through", async () => {
-  const root = await canonicalPath(await mkdtemp(join(tmpdir(), "seatbelt-cd-args-")));
+test("Seatbelt cd shim forwards the dash operand without rewriting it", async () => {
+  const root = await canonicalPath(await mkdtemp(join(tmpdir(), "seatbelt-cd-dash-")));
   await mkdir(join(root, "sub"));
-  // `cd dir name` is the legacy two-argument form (bash still supports
-  // it): only the first argument names the directory. The shim must
-  // rewrite argument 0 and forward the rest untouched, or the form breaks.
-  const script = `${seatbeltPwdShim(root)}cd /workspace/sub subname && pwd`;
+  // `cd -` is a genuine single-operand form the shim must forward as-is:
+  // builtin cd resolves OLDPWD itself (a rewrite here would break history
+  // navigation). Redirect the directory echo `cd -` prints on stdout so
+  // only the mapped pwd line is asserted. There is deliberately no
+  // two-argument case: bash's cd takes one operand and rejects a second
+  // with "too many arguments" (bash 5) — silently ignoring it is a bash
+  // 3.2 quirk, not a contract.
+  const script = `${seatbeltPwdShim(root)}`
+    + `cd /workspace/sub && cd - >/dev/null && pwd`;
   const result = spawnSync("/bin/bash", ["--noprofile", "--norc", "-c", script], { cwd: root, encoding: "utf8" });
   assert.equal(result.status, 0);
-  assert.equal(result.stdout, "/workspace/sub\n");
+  assert.equal(result.stdout, "/workspace\n");
 });
 
 test("Seatbelt pwd shim stays quiet outside the workspace root", async () => {
