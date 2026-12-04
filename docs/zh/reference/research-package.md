@@ -2,7 +2,7 @@
 
 ScienceDiscovery 使用 `.sdresearch` 作为科研证据包的文件后缀。证据包由 `research-package` 插件提供，插件在构建时安装并由宿主显式启用；包本身只是数据格式，不是可执行插件。
 
-## 首版格式
+## 包格式
 
 首版格式标识为 `sciencediscovery-research-package`。当前 schema version 为 `2`：从 schema 2 起，会话轨迹明细不再写入 `records.json`，而是按 SHA-256 内容寻址写入 `trajectory/<sha256>.json` 成员，`records.json` 只保留索引与指向成员的指针（`detailsPaths`）。没有任何轨迹成员时，导出仍写出 schema version `1`，与旧包完全一致。默认 `packageKind` 为 `evidence`。归档采用 tar+gzip，包含：
 
@@ -93,5 +93,5 @@ projects/<projectId>/research-packages/<packageChecksum>/<operationId>/
   snapshot.sdresearch
 ```
 
-导入后的本地副本在不同阶段不同：该副本仍原样保留包内 `manifest.json`（schema 2，含 `trajectory` 清单项），而`records.json` 在 C-b 落地后才以内联形式写出；到那时副本才会同时改写 manifest 为 schema `1`。原始的 `<packageChecksum>.sdresearch` 始终保持导入时的字节不变。
+导入后的本地副本保留包内的 `manifest.json` 与 `records.json`，导入流程不重写这两个文件；原始归档 `snapshot.sdresearch` 始终保持导入时的字节不变。schema 1 包的 `records.json` 本来就内联轨迹明细；schema 2 包的明细在 `trajectory/` 成员里，并回记录发生在导入侧（随 API 侧成员并回一起提供），到那时副本会改写为内联 `records.json` 与对应的 schema 1 manifest，使二者互相一致。
 旧版本包若没有工作区当前文件、科学记忆或历史执行记录，系统无法从哈希或元数据重建这些内容，会在 receipt 中保留相应遗漏说明；需要使用更新后的版本从原始项目重新导出。包中的工作区修订目前保存完整修订元数据及当前文件字节；旧修订字节与独立 Notebook 执行历史尚未持久化，因此不承诺恢复它们。运行中的任务导入后会标记为已取消，不会自动重跑；跨环境获得相同结论还需要兼容的软件、数据、模型、硬件与随机性设置。

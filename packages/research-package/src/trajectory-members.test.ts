@@ -13,7 +13,8 @@
 // limitations under the License.
 
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { createWriteStream } from "node:fs";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { Readable } from "node:stream";
@@ -30,6 +31,7 @@ import {
   inspectResearchPackage,
   jsonBytes,
   researchPackageArchiveBytes,
+  writeResearchPackage,
 } from "./index.js";
 
 const { describe, it } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"] });
@@ -62,13 +64,15 @@ function packageWith(members: readonly Uint8Array[], recordsValue: unknown = rec
 }
 
 /** Rewrite the schema version inside a package without changing its length. */
-function withSchemaVersion(bytes: Uint8Array, version: 1 | 3): Uint8Array {
+function withSchemaVersion(bytes: Uint8Array, version: 1 | 2 | 3): Uint8Array {
   const raw = Buffer.from(gunzipSync(bytes));
   const text = raw.toString("latin1");
-  const from = version === 1 ? '"schemaVersion":2' : '"schemaVersion":2';
+  const current = /"schemaVersion":(\d)/u.exec(text);
+  assert.ok(current, "the manifest states its schema version");
+  const from = current[0];
   const to = `"schemaVersion":${version}`;
   assert.equal(from.length, to.length, "the rewrite must keep the archive offsets");
-  const rewritten = text.replace(from, to);
+  const rewritten = text.slice(0, current.index) + to + text.slice(current.index + from.length);
   assert.notEqual(rewritten, text, "the manifest was not rewritten");
   return gzipSync(Buffer.from(rewritten, "latin1"), { level: 6 });
 }
@@ -127,6 +131,49 @@ describe("a trajectory is a member of its own", () => {
       assert.equal(error.code, RESEARCH_PACKAGE_SCHEMA_UNSUPPORTED_CODE);
       return true;
     });
+  });
+
+  it("refuses a schema-2 package that carries no trajectory member, on both paths", async () => {
+    // Relabelled or stripped: a package that says 2 but lists no `trajectory/…`
+    // entry has lost the payload its records point at, so it is refused whole.
+    const bytes = withSchemaVersion(packageWith([]), 2);
+    assert.throws(() => importResearchPackage(bytes), /schema 2 must carry its trajectory members/u);
+    const directory = await mkdtemp(resolve(tmpdir(), "trajectory-members-"));
+    try {
+      await assert.rejects(
+        importResearchPackageStreamed(Readable.from([Buffer.from(bytes)]), { objectDirectory: directory }),
+        /schema 2 must carry its trajectory members/u,
+      );
+    } finally { await rm(directory, { recursive: true, force: true }).catch(() => undefined); }
+  });
+
+  it("refuses a schema-1 manifest that labels an entry as a trajectory member", () => {
+    // The downgrade direction: members are only legal in schema 2, so a build that
+    // reads this as schema 1 must not accept a `trajectory/…` entry it cannot use.
+    const bytes = withSchemaVersion(packageWith([member({ sessionId: "session-1", details: [{ id: "a" }] })]), 1);
+    assert.throws(() => importResearchPackage(bytes), /Invalid research package trajectory entry/u);
+    assert.throws(() => inspectResearchPackage(bytes), /Invalid research package trajectory entry/u);
+  });
+
+  it("round-trips a package through the streamed writer and the streamed importer", async () => {
+    // The API writes with `writeResearchPackage` and imports with the streamed
+    // reader; every other case here starts from the buffered writer.
+    const payload = member({ sessionId: "session-1", details: [{ id: "one" }] });
+    const directory = await mkdtemp(resolve(tmpdir(), "trajectory-members-"));
+    try {
+      const file = resolve(directory, "package.sdresearch");
+      const receipt = await writeResearchPackage({
+        source: { projectId: "project-1", title: "Project", sessionIds: ["session-1"] },
+        packageKind: "evidence", records: records(["session-1"]), trajectoryMembers: [payload], producerVersion: "test",
+      }, createWriteStream(file));
+      const written = await readFile(file);
+      assert.equal(receipt.packageChecksum, createHash("sha256").update(written).digest("hex"), "the receipt covers the bytes that reached the sink");
+      assert.equal(inspectResearchPackage(written).manifest.schemaVersion, 2);
+      const imported = await importResearchPackageStreamed(Readable.from([written]), { objectDirectory: resolve(directory, "objects") });
+      assert.equal(imported.manifest.schemaVersion, 2);
+      assert.equal(imported.trajectoryMembers.size, 1);
+      assert.equal(Buffer.from([...imported.trajectoryMembers.values()][0]!).toString("utf8"), Buffer.from(payload).toString("utf8"));
+    } finally { await rm(directory, { recursive: true, force: true }).catch(() => undefined); }
   });
 
   it("refuses to write a member the importer would refuse", () => {
@@ -193,6 +240,7 @@ describe("a trajectory is a member of its own", () => {
     const payload = member({ sessionId: "session-1", details: [{ id: "one" }] });
     const raw = Buffer.from(gunzipSync(packageWith([payload])));
     const index = raw.indexOf(Buffer.from(payload));
+    assert.ok(index > 0, "the member payload should be in the archive");
     const corruptAt = index + payload.length - 3;
     raw[corruptAt] = (raw[corruptAt] ?? 0) ^ 0x01;
     const corrupted = await open(gzipSync(raw, { level: 6 }));
