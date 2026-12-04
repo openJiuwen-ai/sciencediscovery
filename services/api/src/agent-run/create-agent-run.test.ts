@@ -73,6 +73,65 @@ test("createAgentRun forwards capability-package context factories through the c
   assert.equal(received?.[0], factory);
 });
 
+test("a non-native executor cannot complete while the shared completion gate is unmet", async () => {
+  const failure = { code: "REQUIRED_DELIVERABLE_MISSING", message: "report.md missing", feedback: "produce it" };
+  let received: NativeAgentOptions["completionGate"];
+  const profile = createMainAgentProfile({
+    connectorIds: [], gatewayThreadId: "session-gate", runTimeoutMs: 30_000, workspaceRoot: "/workspace",
+  });
+  const handle = createAgentRun(profile, {
+    completionGate: async () => failure,
+    createAgent(options) {
+      received = options.completionGate;
+      return {
+        abort() {},
+        beginExternalWait: () => () => undefined,
+        // This fake ignores the option entirely: the shared runner must still
+        // enforce the terminal boundary for an external executor.
+        async execute() { return { finalMessages: [] }; },
+        async prompt() {},
+        subscribe: () => () => undefined,
+      };
+    },
+    workspace: workspaceBindings(),
+  }, {
+    agentRunId: "agent-run-gate",
+    history: [],
+    prompt: "write report.md",
+    purpose: "subagent_task",
+    requestExecutionId: "execution-gate",
+  });
+  assert.ok(received, "the native executor still receives the gate for its in-loop recovery");
+  await assert.rejects(handle.execute(), /REQUIRED_DELIVERABLE_MISSING: report\.md missing/);
+});
+
+test("a suspended executor result keeps its continuation semantics without a completion check", async () => {
+  let checks = 0;
+  const profile = createMainAgentProfile({
+    connectorIds: [], gatewayThreadId: "session-suspended", runTimeoutMs: 30_000, workspaceRoot: "/workspace",
+  });
+  const handle = createAgentRun(profile, {
+    completionGate: async () => { checks += 1; return { code: "REQUIRED_DELIVERABLE_MISSING", message: "missing", feedback: "produce" }; },
+    createAgent: () => ({
+      abort() {},
+      beginExternalWait: () => () => undefined,
+      async execute() { return { finalMessages: [], suspended: true }; },
+      async prompt() {},
+      subscribe: () => () => undefined,
+    }),
+    workspace: workspaceBindings(),
+  }, {
+    agentRunId: "agent-run-suspended",
+    history: [],
+    prompt: "wait for configuration",
+    purpose: "subagent_task",
+    requestExecutionId: "execution-suspended",
+  });
+  const result = await handle.execute();
+  assert.equal(result.suspended, true);
+  assert.equal(checks, 0);
+});
+
 test("the run handle reports the bound only when the executor can name one", async () => {
   // A native loop knows the bound it composed; the JiuwenSwarm backend leaves the
   // turn budget to its own loop and reports nothing, so the record keeps the
@@ -429,4 +488,50 @@ test("a backend that reports only the loop summary still reaches the run's total
   }, { agentRunId: "usage-summary", history: [], prompt: "inspect", purpose: "initial", requestExecutionId: "usage-summary-execution" });
   await handle.execute();
   assert.deepEqual(retained, usage);
+});
+
+test("an entire plan cannot be marked completed while explicit task obligations remain unmet", async () => {
+  const { operationIdentity } = await import("./constraint-policy.js");
+  let received: NativeAgentOptions | undefined;
+  const profile = createMainAgentProfile({ connectorIds: [], gatewayThreadId: "plan-contract", runTimeoutMs: 30000, workspaceRoot: "/workspace" });
+  const planStore = {
+    async latest() { return undefined; },
+    async update(input: import("@sciencediscovery/schema").UpdatePlanRequest, toolCallId: string) {
+      return { agentId: "main", items: input.plan, toolCallId, turn: 0, updatedAt: new Date().toISOString() };
+    },
+  };
+  const handle = createAgentRun(profile, {
+    planStore,
+    requiredOperations: [{ tool: "web_fetch", fingerprint: operationIdentity("web_fetch", { url: "https://example.org" }) }],
+    createAgent(options) {
+      received = options;
+      return { abort() {}, beginExternalWait: () => () => undefined, async execute() { return { finalMessages: [], suspended: true }; }, async prompt() {}, subscribe: () => () => undefined };
+    },
+    workspace: workspaceBindings(),
+  }, { agentRunId: "plan-contract", requestExecutionId: "plan-contract", history: [], prompt: "verify", purpose: "initial" });
+  assert.ok(received?.planStore);
+  await assert.rejects(received.planStore.update({ plan: [{ status: "completed", step: "verify" }] }, "update"), /REQUIRED_OPERATION_UNRESOLVED/u);
+  await received.planStore.update({ plan: [{ status: "in_progress", step: "verify" }] }, "update");
+  assert.ok(received.constraintPolicy);
+  await received.constraintPolicy.observe({ id: "plan", name: "update_plan", args: {} }, { content: "", isError: false, details: { items: [{ status: "in_progress", step: "verify" }] } });
+  await received.constraintPolicy.observe({ id: "fetch", name: "web_fetch", args: { url: "https://example.org" } }, { content: "ok", isError: false });
+  assert.equal((await received.constraintPolicy.check())?.code, "PLAN_FINAL_UPDATE_REQUIRED");
+  const finalPlan = await received.planStore.update({ plan: [{ status: "completed", step: "verify" }] }, "final-update");
+  await received.constraintPolicy.observe({ id: "final-update", name: "update_plan", args: {} }, { content: "", isError: false, details: finalPlan });
+  assert.equal(await received.constraintPolicy.check(), undefined);
+  await handle.execute();
+});
+
+test("task metadata does not silently expand an explicit tool allowlist", async () => {
+  let received: NativeAgentOptions | undefined;
+  const profile = createSubagentProfile({ connectorIds: [], gatewayThreadId: "restricted", allowedToolNames: ["run_shell"], deniedToolNames: [], presetId: "general", maxModelTurns: 4, runTimeoutMs: 30000, skills: [], workspaceRoot: "/workspace" });
+  const handle = createAgentRun(profile, {
+    createAgent(options) {
+      received = options;
+      return { abort() {}, beginExternalWait: () => () => undefined, async execute() { return { finalMessages: [] }; }, async prompt() {}, subscribe: () => () => undefined };
+    }, workspace: workspaceBindings(),
+  }, { agentRunId: "restricted", requestExecutionId: "restricted", purpose: "initial", history: [], prompt: "inspect" });
+  assert.deepEqual(received?.toolPolicy?.allowed, ["run_shell"]);
+  await received?.constraintPolicy?.before({ id: "allowed", name: "run_shell", args: { command: "true" } });
+  await handle.execute();
 });

@@ -533,10 +533,105 @@ test("loop guard warning and stop decisions keep structured details", async () =
   const warning = await registry.execute({ args: { value: "same" }, id: "2", name: "echo" }, new AbortController().signal);
   assert.equal(warning.isError, false);
   assert.equal((warning.details as { warning?: { code?: string } }).warning?.code, "REPEATED_TOOL_CALL");
+  assert.match(warning.content, /REPEATED_TOOL_CALL/u);
+  assert.match(warning.content, /ok/u, "the real result follows the warning instead of being replaced");
   const stopped = await registry.execute({ args: { value: "same" }, id: "3", name: "echo" }, new AbortController().signal);
   assert.equal(stopped.isError, true);
   assert.equal((stopped.details as { error?: { code?: string } }).error?.code, "TOOL_LOOP_DETECTED");
-  assert.equal(executed, 1);
+  assert.equal(executed, 2, "a warning is advisory and still executes the real attempt");
+});
+
+test("failure warnings execute the attempt and a success resets the streak", async () => {
+  let fail = true;
+  let executed = 0;
+  const registry = new ToolRegistry([{
+    name: "flaky", label: "flaky", description: "flaky", parameters: Type.Object({ value: Type.String() }),
+    async execute() {
+      executed += 1;
+      return fail
+        ? { content: [{ type: "text" as const, text: "boom" }], details: { ok: false }, isError: true }
+        : { content: [{ type: "text" as const, text: "ok" }], details: { ok: true } };
+    },
+  }], {
+    createResultMessage: resultMessage,
+    loopGuard: new ToolLoopGuard(10, 20, 2, 4),
+  });
+  const run = (value: string) => registry.execute({ args: { value }, id: value, name: "flaky" }, new AbortController().signal);
+
+  assert.equal((await run("a1")).isError, true);
+  assert.equal((await run("a2")).isError, true);
+  assert.equal(executed, 2, "below the warning threshold nothing is attached");
+
+  const warned = await run("a3");
+  assert.equal(warned.isError, true);
+  assert.equal((warned.details as { warning?: { code?: string } }).warning?.code, "REPEATED_TOOL_FAILURE");
+  assert.equal(executed, 3, "the warning did not suppress the attempt");
+
+  fail = false;
+  const recovered = await run("b1");
+  assert.equal(recovered.isError, false);
+  assert.equal((recovered.details as { warning?: { code?: string } }).warning?.code, "REPEATED_TOOL_FAILURE",
+    "the recovering success still carries the warning that preceded it");
+  assert.equal(executed, 4);
+
+  const clean = await run("c1");
+  assert.equal(clean.isError, false);
+  assert.equal((clean.details as { warning?: unknown }).warning, undefined, "success cleared the failure streak");
+  assert.equal(executed, 5);
+});
+
+test("varying failures reach the stop, and the stop itself permits a repaired retry", async () => {
+  let fail = true;
+  let executed = 0;
+  const registry = new ToolRegistry([{
+    name: "flaky", label: "flaky", description: "flaky", parameters: Type.Object({ value: Type.String() }),
+    async execute() {
+      executed += 1;
+      return fail
+        ? { content: [{ type: "text" as const, text: "boom" }], details: { ok: false }, isError: true }
+        : { content: [{ type: "text" as const, text: "ok" }], details: { ok: true } };
+    },
+  }], {
+    createResultMessage: resultMessage,
+    loopGuard: new ToolLoopGuard(10, 20, 2, 4),
+  });
+  const run = (value: string) => registry.execute({ args: { value }, id: value, name: "flaky" }, new AbortController().signal);
+
+  for (let attempt = 0; attempt < 4; attempt += 1) assert.equal((await run(`f${attempt}`)).isError, true);
+  const stopped = await run("f4");
+  assert.equal(stopped.isError, true);
+  assert.equal((stopped.details as { error?: { code?: string } }).error?.code, "TOOL_FAILURE_STREAK");
+  assert.equal(executed, 4, "the stop suppresses execution");
+
+  fail = false;
+  const repaired = await run("repaired");
+  assert.equal(repaired.isError, false, "the stop cleared the streak so a legitimate repair can retry");
+  assert.equal(executed, 5);
+});
+
+test("an identical-argument warning cannot bypass the failure stop", async () => {
+  let executed = 0;
+  const registry = new ToolRegistry([{
+    name: "flaky", label: "flaky", description: "flaky", parameters: Type.Object({ value: Type.String() }),
+    async execute() {
+      executed += 1;
+      return { content: [{ type: "text" as const, text: "boom" }], details: { ok: false }, isError: true };
+    },
+  }], {
+    createResultMessage: resultMessage,
+    // Identical calls warn at 2; the failure breaker trips at 2 as well.
+    loopGuard: new ToolLoopGuard(2, 100, 1, 2),
+  });
+  const run = (value: string) => registry.execute({ args: { value }, id: value, name: "flaky" }, new AbortController().signal);
+
+  assert.equal((await run("same")).isError, true);
+  const warned = await run("same");
+  assert.equal((warned.details as { warning?: { code?: string } }).warning?.code, "REPEATED_TOOL_ATTEMPTS");
+  const stopped = await run("same");
+  assert.equal(stopped.isError, true);
+  assert.equal((stopped.details as { error?: { code?: string } }).error?.code, "TOOL_FAILURE_STREAK",
+    "the failure breaker has priority over the identical-argument warning");
+  assert.equal(executed, 2);
 });
 
 test("tool details sanitizer truncates nested, cyclic, and oversized structures", () => {

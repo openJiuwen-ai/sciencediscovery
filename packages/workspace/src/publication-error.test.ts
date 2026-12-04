@@ -25,3 +25,19 @@ test("publication precondition errors remain structured and retryable through th
   assert.equal(batch.isError, true);
   assert.deepEqual(JSON.parse(batch.content).artifacts, [{ path: "report.md", ok: false, error: failure.message, errorDetails: failure }]);
 });
+
+test("a translated upload refusal keeps the same structured tool result", async () => {
+  const failure = { code: "ARTIFACT_UPLOAD_REDECLARED" as const,
+    message: '"report.md" is a user_upload Artifact, not a file this run produced.',
+    retryable: true as const,
+    guidance: "Use a different output path or continue the upload deliberately with artifact_id and base_version_id." };
+  const tools = createWorkspaceTools(process.cwd(), {
+    enabledConnectorIds: [], executePython: async () => { throw new Error("unused"); },
+    declareArtifact: async () => { throw new ArtifactPublicationError(failure); },
+  });
+  const registry = new ToolRegistry(tools, { createResultMessage: (call, content) => ({ role: "tool" as const, toolCallId: call.id, content }) });
+  const result = await registry.execute({ id: "upload-single", name: "declare_artifact", args: { path: "report.md" } },
+    new AbortController().signal);
+  assert.equal(result.isError, true);
+  assert.deepEqual(JSON.parse(result.content), { ok: false, error: failure });
+});

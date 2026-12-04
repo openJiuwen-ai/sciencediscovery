@@ -2,7 +2,7 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 
 export interface ArtifactPublicationFailure {
-  code: "ARTIFACT_CITATION_REQUIRED" | "ARTIFACT_CITATION_UNRESOLVED";
+  code: "ARTIFACT_CITATION_REQUIRED" | "ARTIFACT_CITATION_UNRESOLVED" | "ARTIFACT_UPLOAD_REDECLARED" | "ARTIFACT_EVALUATION_INVALID";
   message: string;
   guidance: string;
   missingAliases?: string[];

@@ -3817,6 +3817,9 @@ export class SessionStore {
         throw new Error("Source run has not reached a safe continuation boundary");
       }
       const next: SessionRun = {
+        ...(source.webDisclosure ? { webDisclosure: source.webDisclosure } : {}),
+        ...(source.requiredArtifacts ? { requiredArtifacts: structuredClone(source.requiredArtifacts) } : {}),
+        ...(source.operationRequirements ? { operationRequirements: structuredClone(source.operationRequirements) } : {}),
         annotationIds: [],
         configurationContinuation: {
           requestId: proposal.id, sourceRunId: source.id, connectorName: proposal.connectorName,
@@ -5492,7 +5495,15 @@ export class SessionStore {
           revisions.push(structuredClone(current));
           continue;
         }
-        if (current && input.mode === "link" && sameObservedState) {
+        // An unchanged declaration in a later run must still record that run's
+        // ownership. Reusing the earlier revision would leave its runId on the
+        // old execution, and attaching the new artifactVersionId to it would
+        // rewrite provenance the earlier run published. Fall through and mint a
+        // declaration revision instead; the old revision stays immutable.
+        const declarationOwnerChanged = Boolean(current
+          && input.artifactVersionId !== undefined
+          && (current.runId !== input.runId || current.subagentId !== input.subagentId));
+        if (current && input.mode === "link" && sameObservedState && !declarationOwnerChanged) {
           let revised = false;
           if (input.contentHash && !current.contentHash) {
             current.contentHash = input.contentHash;
@@ -5512,7 +5523,9 @@ export class SessionStore {
 
         const now = new Date().toISOString();
         const fileId = record?.id ?? randomUUID();
-        const contentHash = input.contentHash ?? parent?.contentHash;
+        const revisionParent = parent ?? (declarationOwnerChanged ? current : undefined);
+        const contentHash = input.contentHash ?? parent?.contentHash
+          ?? (declarationOwnerChanged ? current?.contentHash : undefined);
         const revision: WorkspaceFileRevision = {
           publicationSequence: publicationSequences.get(input)!,
           artifactVersionIds: input.artifactVersionId ? [input.artifactVersionId] : [],
@@ -5524,7 +5537,7 @@ export class SessionStore {
           modifiedAt: input.modifiedAt,
           origin: input.origin,
           ...(input.originMeta ? { originMeta: structuredClone(input.originMeta) } : {}),
-          ...(parent ? { parentRevisionId: parent.id } : {}),
+          ...(revisionParent ? { parentRevisionId: revisionParent.id } : {}),
           path,
           projectId: session.projectId,
           ...(input.runId ? { runId: input.runId } : {}),
@@ -5691,6 +5704,20 @@ export class SessionStore {
       left.version.createdAt.localeCompare(right.version.createdAt)
       || left.version.version - right.version.version,
     );
+  }
+
+  /**
+   * File revisions recorded for one Session. Artifact declarations carry the
+   * publishing run/subagent plus the artifact version they registered, so a
+   * completion check can tell a current-run declaration (including a no-op
+   * re-declaration of unchanged bytes) from an older or sibling output.
+   */
+  listWorkspaceFileRevisions(sessionId: string): WorkspaceFileRevision[] {
+    const session = this.getSession(sessionId);
+    if (!session) throw new SessionStoreHttpError("Session not found", 404);
+    return structuredClone(this.catalog.workspaceFileRevisions
+      .filter((revision) => revision.sessionId === sessionId && revision.projectId === session.projectId)
+      .toSorted((left, right) => left.createdAt.localeCompare(right.createdAt)));
   }
 
   listProjectArtifacts(projectId: string): ScientificArtifact[] {
@@ -5980,6 +6007,14 @@ export class SessionStore {
       throw new Error("Artifact dependency must reference a version in the same Project");
     }
     const now = new Date().toISOString();
+    if (!explicit && (input.origin ?? "llm_declared") === "llm_declared" && input.sourcePath) {
+      const sourcePath = normalizeWorkspaceRelativePath(this.workspacePath(input.sessionId), input.sourcePath);
+      const sourceRecord = this.catalog.workspaceFileRecords.find(record => record.sessionId === input.sessionId && record.path === sourcePath);
+      const source = sourceRecord ? this.catalog.workspaceFileRevisions.find(revision => revision.id === sourceRecord.currentRevisionId) : undefined;
+      if (source && (source.origin === "upload" || source.origin === "mcp-download") && source.contentHash === input.content.hash) {
+        throw new SessionStoreHttpError("ARTIFACT_UPLOAD_REDECLARED: the unchanged file is a registered source. Use its source reference, or explicitly revise the source Artifact after producing a derived output.", 409, "ARTIFACT_UPLOAD_REDECLARED");
+      }
+    }
     const implicitCandidates = explicit || input.forceNewArtifact ? [] : this.catalog.artifacts.filter((candidate) =>
       candidate.projectId === projectId && candidate.name === logicalName && !candidate.deletedAt
       && this.artifactSharesResearchScope(input.sessionId, candidate.createdInSessionId)
@@ -6024,6 +6059,22 @@ export class SessionStore {
         + `To publish this work as a new Artifact instead, call declare_artifact with path and new_artifact=true.`,
         409,
         "ARTIFACT_SESSION_CONFLICT",
+      );
+    }
+    // `declare_artifact` is for files this run produced. A path-only agent
+    // declaration that resolves to an upload (or another non-agent source)
+    // would silently append to that source record and misattribute the write,
+    // so the join must be deliberate: a new output path, or an explicit
+    // artifact_id plus base_version_id revision. Uploads keep their existing
+    // Project-chain behaviour; this only rejects an implicit agent join.
+    if (!explicit && (input.origin ?? "llm_declared") === "llm_declared"
+      && implicit && (implicit.origin === "user_upload" || implicit.origin === "mcp_download")) {
+      throw new SessionStoreHttpError(
+        `ARTIFACT_UPLOAD_REDECLARED: ${JSON.stringify(implicit.name)} is a ${implicit.origin} Artifact, not a file this run produced. `
+        + "declare_artifact must publish produced files, not re-declare an upload or another source record. Publish the produced file under a different path or name. "
+        + "To revise this Artifact deliberately, pass its artifact_id and current base_version_id from list_artifacts.",
+        409,
+        "ARTIFACT_UPLOAD_REDECLARED",
       );
     }
     let artifact = explicit ?? implicit;
@@ -7140,10 +7191,19 @@ export class SessionStore {
     resourceValue: string,
     context: { executionId?: string; toolCallId?: string } = {},
   ): Promise<{ allowed: true; authorization: PermissionAuthorization }> {
+    // Disclosure is never a JiuwenSwarm-bridge decision: its engine approved a
+    // tool call, not this exact operation/value. It must go through
+    // requestPermission's explicit card.
+    if (action === "web_disclosure" || action === "workflow_start") throw new Error("This action requires explicit user consent");
     const session = this.assertSessionWritable(sessionId);
+    const resource = resourceValue.trim().slice(0, 500);
     if (context.toolCallId) {
+      // Reuse only the authorization for this same action and resource. A bare
+      // toolCallId match could turn a bridge approval for one operation into an
+      // authorization for an unrelated connector/host operation.
       const already = this.listPermissionAuthorizations(sessionId)
-        .find((candidate) => candidate.toolCallId === context.toolCallId);
+        .find((candidate) => candidate.toolCallId === context.toolCallId
+          && candidate.action === action && candidate.resource === resource);
       if (already) return { allowed: true, authorization: already };
     }
     const authorization = this.createPermissionAuthorization({
@@ -7151,7 +7211,7 @@ export class SessionStore {
       ...context,
       outcome: "allowed",
       permissionEpochId: session.permissionEpochId,
-      resource: resourceValue.trim().slice(0, 500),
+      resource,
       session,
       source: "jiuwenswarm",
     });
@@ -7170,7 +7230,7 @@ export class SessionStore {
     | { allowed: false; request: PermissionRequest }
   > {
     const session = this.assertSessionWritable(sessionId);
-    if (!new Set<PermissionAction>(["sandbox_network", "direct_code", "artifact_download", "code", "connector", "directory", "host", "remote_job"]).has(action)) {
+    if (!new Set<PermissionAction>(["sandbox_network", "direct_code", "artifact_download", "code", "connector", "directory", "host", "remote_job", "web_disclosure", "workflow_start"]).has(action)) {
       throw new Error("Unsupported permission action");
     }
     const resource = resourceValue.trim().slice(0, 500);
@@ -7195,7 +7255,11 @@ export class SessionStore {
         }
       }
     }
-    if (session.approvalMode === "always_allow" && action !== "direct_code") {
+    // Always Allow covers ordinary operations, but sending a credential-shaped
+    // value to a third-party web endpoint is a data-disclosure decision that
+    // needs the same explicit card as direct host execution. It is its own
+    // action so it cannot inherit a connector/host grant either.
+    if (session.approvalMode === "always_allow" && action !== "direct_code" && action !== "web_disclosure" && action !== "workflow_start") {
       const authorization = this.createPermissionAuthorization({
         action,
         ...context,
@@ -7413,7 +7477,12 @@ export class SessionStore {
     this.catalog.permissionEpochs.push(permissionEpoch);
     const resolvedPendingRequests = approvalMode === "always_allow"
       ? this.catalog.permissionRequests.filter((request) =>
-          request.sessionId === session.id && request.state === "pending" && request.action !== "direct_code")
+          // Bulk mode switching resolves ordinary pending operations only.
+          // Direct host execution and web disclosure are explicit-consent
+          // decisions; switching to Always Allow must not silently answer a
+          // card the user has not decided.
+          request.sessionId === session.id && request.state === "pending"
+          && request.action !== "direct_code" && request.action !== "web_disclosure" && request.action !== "workflow_start")
       : [];
     const authorizations = resolvedPendingRequests.map((request) => {
       request.decidedAt = permissionEpoch.createdAt;
@@ -7561,6 +7630,9 @@ export class SessionStore {
   }
 
   async createSessionRun(input: {
+    webDisclosure?: SessionRun["webDisclosure"];
+    requiredArtifacts?: string[];
+    operationRequirements?: SessionRun["operationRequirements"];
     notificationDelivery?: SessionRun["notificationDelivery"];
     automaticWake?: boolean;
     wakeAfterRunId?: string;
@@ -7583,6 +7655,9 @@ export class SessionStore {
     // latest array inside the barrier for the same reason.
     return await this.mutateArray<SessionRun, SessionRun>(this.sessionRunsPath(input.sessionId), (runs) => {
       const run: SessionRun = {
+        ...(input.webDisclosure ? { webDisclosure: input.webDisclosure } : {}),
+        ...(input.requiredArtifacts ? { requiredArtifacts: structuredClone(input.requiredArtifacts) } : {}),
+        ...(input.operationRequirements ? { operationRequirements: structuredClone(input.operationRequirements) } : {}),
         ...(input.notificationDelivery ? { notificationDelivery: structuredClone(input.notificationDelivery) } : {}),
         ...(input.automaticWake ? { automaticWake: true } : {}),
         ...(input.wakeAfterRunId ? { wakeAfterRunId: input.wakeAfterRunId } : {}),

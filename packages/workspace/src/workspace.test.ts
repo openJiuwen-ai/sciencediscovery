@@ -2922,3 +2922,30 @@ test("findWindowsReservedDeviceSegment walks a path on both separators", () => {
   assert.equal(findWindowsReservedDeviceSegment(root, at("nul.dir/x.csv")), "nul.dir");
   assert.equal(findWindowsReservedDeviceSegment(root, at("notes/conifer.csv")), undefined);
 });
+
+test("read_file resolves symlinks only inside the selected authorized root", async context => {
+  const root = resolve(process.cwd(), ".tmp/r", `read-boundary-${process.pid}-${Date.now()}`);
+  const workspaceRoot = resolve(root, "workspace");
+  await mkdir(workspaceRoot, { recursive: true });
+  context.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(resolve(root, "host-only.txt"), "outside");
+  await writeFile(resolve(workspaceRoot, "inside.txt"), "inside");
+  await symlink(resolve(root, "host-only.txt"), resolve(workspaceRoot, "outside-link.txt"));
+  await symlink(resolve(workspaceRoot, "inside.txt"), resolve(workspaceRoot, "inside-link.txt"));
+  const tool = createWorkspaceTools(workspaceRoot, { enabledConnectorIds: [], executePython: async () => { throw new Error("unused"); } }).find(tool => tool.name === "read_file");
+  assert.ok(tool);
+  await assert.rejects(tool.execute("outside", { path: "outside-link.txt" }), /escapes the authorized workspace/u);
+  assert.match(JSON.stringify(await tool.execute("inside", { path: "inside-link.txt" })), /inside/u);
+});
+
+test("large staged skill scripts are executed from their package instead of paged into context", async context => {
+  const root = resolve(process.cwd(), ".tmp/r", `script-context-${process.pid}-${Date.now()}`);
+  const skillPackagesRoot = resolve(root, "packages");
+  await mkdir(resolve(skillPackagesRoot, "analysis/scripts"), { recursive: true });
+  await mkdir(resolve(root, "workspace"), { recursive: true });
+  context.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(resolve(skillPackagesRoot, "analysis/scripts/run.py"), "x".repeat(40_001));
+  const read = createWorkspaceTools(resolve(root, "workspace"), { skillPackagesRoot, enabledConnectorIds: [], executePython: async () => { throw new Error("unused"); } }).find(tool => tool.name === "read_file");
+  assert.ok(read);
+  await assert.rejects(read.execute("large", { path: "$SCIENCEDISCOVERY_SKILLS_DIR/analysis/scripts/run.py" }), /too large to load into context/u);
+});

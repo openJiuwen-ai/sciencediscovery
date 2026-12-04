@@ -21,11 +21,15 @@ import type {
 } from "@sciencediscovery/orchestration";
 import type { ContextContributorFactory } from "@sciencediscovery/context";
 import type { WorkspaceAgentOptions } from "@sciencediscovery/workspace";
+import { join } from "node:path";
+import { RunConstraintPolicy } from "./constraint-policy.js";
 import type { PlanStore } from "@sciencediscovery/plan";
 
 import { createJiuwenSwarmAgentFactory, jiuwenSwarmConfigFromEnv } from "./jiuwenswarm-agent.js";
 import {
   createNativeAgent,
+  planFinalUpdateFailure,
+  type CompletionGateFailure,
   type NativeAgentHandle,
   type NativeAgentOptions,
 } from "../native-agent/index.js";
@@ -39,6 +43,13 @@ export interface AgentRunBindings {
   observer?: (event: AgentEvent) => void;
   recordEvent?: (event: import("@sciencediscovery/schema").RunStreamEvent) => Promise<void>;
   planStore?: PlanStore;
+  completionGate?: () => Promise<CompletionGateFailure | undefined> | CompletionGateFailure | undefined;
+  /** Host-only session state directory, outside every writable workspace. */
+  constraintStateRoot?: string;
+  requiredArtifacts?: readonly string[];
+  requiredOperations?: readonly { tool: string; fingerprint: string }[];
+  checkRequiredArtifacts?: (paths: string[]) => Promise<CompletionGateFailure | undefined>;
+  authorizeWorkflow?: (workflow: string, callId: string, signal?: AbortSignal) => Promise<void>;
   runIdleTimeoutMs?: number;
   readVersioningAuthorities?: () => Promise<unknown>;
   suspendAfterTurn?: () => boolean | Promise<boolean>;
@@ -67,8 +78,35 @@ export function createAgentRun(
   input: AgentRunInput,
 ): AgentRunHandle {
   const gatewayHistory = structuredClone(input.history);
+  const constraintPolicy = new RunConstraintPolicy({
+    requireManifest: !profile.toolPolicy.allowedToolNames || profile.toolPolicy.allowedToolNames.includes("register_task_requirements"),
+    artifacts: bindings.requiredArtifacts,
+    operations: bindings.requiredOperations,
+    ...(bindings.constraintStateRoot ? { statePath: join(bindings.constraintStateRoot, `${encodeURIComponent(input.requestExecutionId)}.json`) } : {}),
+    reviewer: profile.resources.presetId?.startsWith("reviewer-specialist-") === true,
+    authorizeWorkflow: bindings.authorizeWorkflow,
+    checkArtifacts: bindings.checkRequiredArtifacts,
+  });
+  const completionGate = async (options: { ignorePlan?: boolean } = {}) => {
+    const own = await constraintPolicy.check(options);
+    const domain = await bindings.completionGate?.();
+    return own && domain ? { code: own.code, message: `${own.message} ${domain.message}`, feedback: `${own.feedback}\n${domain.feedback}` } : own ?? domain;
+  };
+  const planStore: PlanStore | undefined = bindings.planStore ? {
+    latest: signal => bindings.planStore?.latest(signal) ?? Promise.resolve(undefined),
+    update: async (input, toolCallId, signal) => {
+      if (input.plan.length && input.plan.every(item => item.status === "completed")) {
+        const failure = await completionGate({ ignorePlan: true });
+        if (failure) throw new Error(`${failure.code}: finish the registered task obligations before marking the whole plan completed`);
+      }
+      if (!bindings.planStore) throw new Error("Plan store is unavailable");
+      return bindings.planStore.update(input, toolCallId, signal);
+    },
+  } : undefined;
   const agent = (bindings.createAgent ?? defaultAgentFactory())({
     ...bindings.workspace,
+    constraintPolicy,
+    extraTools: [...(bindings.workspace.extraTools ?? []), ...constraintPolicy.tools],
     ...(bindings.pluginSettings ? { pluginSettings: structuredClone(bindings.pluginSettings) } : {}),
     ...(bindings.disabledPlugins ? { disabledPlugins: bindings.disabledPlugins } : {}),
     versioning: {
@@ -84,7 +122,8 @@ export function createAgentRun(
         external: await bindings.readVersioningAuthorities?.() ?? null,
       }),
     },
-    ...(bindings.planStore ? { planStore: bindings.planStore } : {}),
+    ...(planStore ? { planStore } : {}),
+    completionGate,
     ...(bindings.contextContributorFactories?.length
       ? { contextContributorFactories: bindings.contextContributorFactories }
       : {}),
@@ -145,6 +184,17 @@ export function createAgentRun(
       executed = true;
       try {
         const result = await agent.execute(input.prompt);
+        // The shared runner owns the terminal boundary for every executor. The
+        // native loop uses the same gate for an in-loop corrective turn, while a
+        // JiuwenSwarm or external runtime has no such seam: it must not be
+        // reported complete without its explicitly declared files. A suspended
+        // run has not finished, so it keeps its existing continuation semantics.
+        if (!result.suspended) {
+          const failure = await completionGate();
+          if (failure) throw new Error(`${failure.code}: ${failure.message}`);
+          const planFailure = bindings.planStore ? planFinalUpdateFailure(await bindings.planStore.latest(), result.finalMessages) : undefined;
+          if (planFailure) throw new Error(`${planFailure.code}: ${planFailure.message}`);
+        }
         return {
           agentRunId: input.agentRunId,
           finalMessages: result.finalMessages,

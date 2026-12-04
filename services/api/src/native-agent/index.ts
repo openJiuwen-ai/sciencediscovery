@@ -63,6 +63,7 @@ import {
 } from "@sciencediscovery/model";
 import type { Agent, AgentEvent, AgentHistoryMessage } from "@sciencediscovery/orchestration";
 import type { PlanStore } from "@sciencediscovery/plan";
+import type { PlanSnapshot } from "@sciencediscovery/schema";
 import type { EvolveToolRuntime } from "@sciencediscovery/evolve";
 import {
   DEFAULT_MAX_PARALLEL_TOOL_CALLS,
@@ -114,6 +115,7 @@ export function configuredMaxParallelToolCalls(
 }
 
 export interface NativeAgentOptions extends WorkspaceAgentOptions {
+  constraintPolicy?: import("../agent-run/constraint-policy.js").RunConstraintPolicy;
   versioning?: AgentVersioningOptions;
   /** Stable identity for logging/tracing; use the session id. */
   sessionId: string;
@@ -145,6 +147,22 @@ export interface NativeAgentOptions extends WorkspaceAgentOptions {
   evolve?: EvolveToolRuntime;
   planStore?: PlanStore;
   suspendAfterTurn?: () => boolean | Promise<boolean>;
+  /**
+   * Domain-owned completion precondition, checked before a tool-free turn is
+   * accepted as the final answer. Returning a failure asks the model for one
+   * bounded continuation that fixes it; a second failure throws so the run
+   * cannot be reported as completed. The caller supplies the check because
+   * only the composition root knows what this run explicitly promised.
+   */
+  completionGate?: () => Promise<CompletionGateFailure | undefined> | CompletionGateFailure | undefined;
+}
+
+export interface CompletionGateFailure {
+  code: string;
+  /** Final error message for the failed run. */
+  message: string;
+  /** Message sent to the model for its one corrective continuation. */
+  feedback: string;
 }
 
 export interface NativeAgentRunResult {
@@ -302,12 +320,14 @@ export function createToolRegistry(
       tracker: new ToolOutputReadTracker(toolOutputSettings.readPolicy),
     }),
   ].map((tool) => hooks.deferTool?.(tool.name) ? { ...tool, deferred: true } : tool), {
+    beforeExecute: (call, signal) => options.constraintPolicy?.before(call, signal) ?? Promise.resolve(),
     batchPolicies: plugins.contributions.flatMap((item) => item.batchPolicies),
     createResultMessage: (call, content, output) => ({
       role: "tool", tool_call_id: call.id, name: call.name, content,
       ...(output ? { additional_kwargs: { tool_output: output } } : {}),
     }),
-    commitResult: async ({ call, content, isError, sequence }) => {
+    commitResult: async ({ call, content, details, isError, sequence }) => {
+      await options.constraintPolicy?.observe(call, { content, details, isError });
       durable.observe(call, { content, isError }, sequence);
       for (const contribution of plugins.contributions) {
         await contribution.commitResult?.({ call, content, isError, sequence });
@@ -752,6 +772,33 @@ class NativeAgent implements NativeAgentHandle {
             && isPreambleWithoutAnswer(messageText(turn.assistantMessage.content)),
           feedback: () => preambleFeedback(),
         },
+        ...((this.options.completionGate || this.options.planStore) ? {
+          completionRecovery: {
+            maxRecoveries: 1,
+            check: async ({ attempt, history }: { attempt: number; history: readonly WireMessage[] }) => {
+              const failures: CompletionGateFailure[] = [];
+              const planFailure = this.options.planStore
+                ? planFinalUpdateFailure(await this.options.planStore.latest(), history)
+                : undefined;
+              if (planFailure) failures.push(planFailure);
+              if (this.options.completionGate) {
+                const domainFailure = await this.options.completionGate();
+                if (domainFailure) failures.push(domainFailure);
+              }
+              if (!failures.length) return undefined;
+              // One shared corrective turn addresses every unmet precondition;
+              // a separate budget per check would let the first one spend the
+              // only continuation and fail the run for the second.
+              return {
+                failure: new Error(failures.map((entry) => `${entry.code}: ${entry.message}`).join(" ")),
+                feedback: {
+                  role: "user",
+                  content: `[Completion check ${attempt}/1] ${failures.map((entry) => entry.feedback).join("\n")}`,
+                },
+              };
+            },
+          },
+        } : {}),
         suspendAfterTurn: this.options.suspendAfterTurn,
         waitController: this.waitController,
       });
@@ -958,6 +1005,42 @@ function preambleFeedback(): WireMessage {
     + "Do not restate the plan. Continue now with the actual work: call the tools you need and then return "
     + "the result the user asked for. If the task is already complete, state the outcome and the files it "
     + "produced instead of promising a later step." };
+}
+
+/**
+ * Observable part of the plan contract: before the final answer, the model
+ * makes one last whole-plan update after its last substantive tool operation.
+ *
+ * Only a plan that is in use (non-empty) is checked, and a plan cleared to an
+ * empty list is valid. Truthfulness of the statuses is not asserted; a blocked
+ * or unfinished step may legitimately remain after being revised. If the
+ * snapshot's anchor is no longer in the visible history (compaction or a plan
+ * from an earlier context), this cannot prove a violation and returns nothing.
+ */
+export function planFinalUpdateFailure(
+  snapshot: PlanSnapshot | undefined,
+  history: readonly AgentHistoryMessage[],
+): CompletionGateFailure | undefined {
+  if (!snapshot?.items.length) return undefined;
+  const anchor = history.findLastIndex((message) => Array.isArray(message.tool_calls)
+    && message.tool_calls.some((call) => {
+      const id = (call as { id?: unknown }).id;
+      return typeof id === "string" && id === snapshot.toolCallId;
+    }));
+  if (anchor < 0) return undefined;
+  // A tool batch in the same model turn as the plan update already used that
+  // update; only a later tool-using turn can prove the plan became stale. The
+  // terminal answer is tool-free, so it does not count.
+  const laterToolTurn = history.slice(anchor + 1).some((message) =>
+    message.role === "assistant" && Array.isArray(message.tool_calls) && message.tool_calls.length > 0);
+  if (!laterToolTurn) return undefined;
+  return {
+    code: "PLAN_FINAL_UPDATE_REQUIRED",
+    message: "The plan was not updated after a later tool-using turn.",
+    feedback: "Before the final answer, call update_plan once with the complete current plan. "
+      + "Mark steps that succeeded completed, leave blocked or unfinished steps explicit, and revise steps that changed. "
+      + "Then give the final answer after the tool result.",
+  };
 }
 
 /** Build the same workspace tools as before, so handlers + governance are unchanged.

@@ -461,6 +461,11 @@ export type SessionRunBlockedReason =
   | { kind: "configuration"; requestId: string };
 
 export interface SessionRun {
+  /** Exact per-request consent for tasks with private inputs that cannot be classified by patterns. */
+  webDisclosure?: "sensitive_only" | "confirm_all";
+  requiredArtifacts?: string[];
+  /** Exact required calls are persisted as fingerprints, never raw arguments. */
+  operationRequirements?: Array<{ tool: string; fingerprint: string }>;
   /** Trusted notification context, never accepted from SendMessageRequest. */
   notificationDelivery?: {
     sessionId: string; agentId: string; epoch: number; agentEpoch: number;
@@ -742,6 +747,10 @@ export interface SessionThinkingControls {
 }
 
 export interface SendMessageRequest {
+  webDisclosure?: "sensitive_only" | "confirm_all";
+  /** Explicit user/API delivery contract; cannot be removed by model tools. */
+  requiredArtifacts?: string[];
+  requiredOperations?: Array<{ tool: string; arguments: Record<string, unknown> }>;
   annotationIds?: string[];
   content: string;
   references?: ComposerReference[];

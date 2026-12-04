@@ -54,3 +54,22 @@ test("plain outputs, fenced examples and disabled citation capabilities remain p
   assert.doesNotThrow(() => assertReportCitationContract("json", '{"url":"https://example.org"}', [], true));
   assert.doesNotThrow(() => assertReportCitationContract("markdown", "[Paper](https://example.org)", [], false));
 });
+
+test("one registered alias does not cover another source-cited paragraph", () => {
+  assert.throws(() => assertReportCitationContract("markdown",
+    "Supported finding [evidence1]. [Paper](https://example.org/one)\n\nUnregistered finding [2].",
+    [{ id: "ev-1", kind: "evidence", label: "evidence1" }], true), /each source-cited paragraph/u);
+  assert.doesNotThrow(() => assertReportCitationContract("markdown",
+    "Finding [1] [evidence1].\n\n## References\n\n[1] Paper. https://doi.org/10.1234/example",
+    [{ id: "ev-1", kind: "evidence", label: "evidence1" }], true));
+});
+
+test("indented and longer closing fences remain code examples", () => {
+  for (const body of ["   ```md\n[Paper](https://example.org) [evidence1]\n   ````\n", "~~~md\nClaim [1]\n~~~~\n"]) {
+    assert.doesNotThrow(() => assertReportCitationContract("markdown", body, [], true));
+  }
+});
+
+test("a numeric index without a bibliography is not by itself a literature citation", () => {
+  assert.doesNotThrow(() => assertReportCitationContract("markdown", "The nonzero component is x[1].", [], true));
+});
