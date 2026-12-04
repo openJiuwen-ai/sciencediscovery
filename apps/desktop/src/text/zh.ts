@@ -426,6 +426,7 @@ export const ZH = {
       request: (number: number) => `请求 ${number}`,
       compacted: "已压缩",
       trimmed: "历史记录被裁剪",
+      uncompared: "未比较",
       update: "更新",
     },
     requestMeta: (messages: number, tools: number) => `${messages} 条消息 · ${tools} 个工具`,
@@ -437,6 +438,7 @@ export const ZH = {
       ["上下文已压缩", messages === undefined ? "" : `合并 ${messages} 条消息`, pruned === undefined ? "" : `裁剪 ${pruned} 条工具结果`].filter(Boolean).join(" · "),
     trimmedRow: (messages: number | undefined, pruned: number | undefined) =>
       ["较早的历史记录已变化", messages === undefined ? "" : `移出 ${messages} 条消息`, pruned === undefined ? "" : `裁剪 ${pruned} 条工具结果`].filter(Boolean).join(" · "),
+    uncomparedRow: "上一条请求的输入无法读取，本请求未做比较。",
     timeUnknown: "—",
     inspector: {
       overview: "概述",

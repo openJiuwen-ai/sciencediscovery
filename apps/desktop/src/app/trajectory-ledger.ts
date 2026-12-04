@@ -61,6 +61,8 @@ export interface LedgerInputRequest {
   turn?: number;
   missing?: true;
   first?: true;
+  /** A recorded predecessor exists but its input could not be read. */
+  unknownPrevious?: true;
   retry?: true;
   systemPrompt?: string;
   toolCount?: number;
@@ -82,7 +84,8 @@ export type LedgerRowKind =
   | "mcp"
   | "request"
   | "compacted"
-  | "trimmed";
+  | "trimmed"
+  | "uncompared";
 
 export interface LedgerRow {
   key: string;
@@ -270,6 +273,16 @@ export function buildLedger(index: LedgerIndex, inputs: LedgerInputs | undefined
       const turnOfRequest = request.turn ?? requestTurn.get(request.id) ?? null;
       for (const [index, row] of (request.rows ?? []).entries()) {
         if (row.kind === "compacted" || row.kind === "trimmed") rows.push(markerRow(request.id, turnOfRequest, time, row, index));
+      }
+      if (request.unknownPrevious === true) {
+        rows.push({
+          key: `uncompared:${request.id}`,
+          kind: "uncompared",
+          text: "",
+          requestId: request.id,
+          turn: turnOfRequest,
+          time,
+        });
       }
       rows.push({
         key: `request:${request.id}`,

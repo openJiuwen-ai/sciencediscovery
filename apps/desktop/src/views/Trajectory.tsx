@@ -70,6 +70,7 @@ function kindLabel(row: LedgerRow, requestNumber: number | undefined): string {
     case "mcp": return labels.mcp;
     case "compacted": return labels.compacted;
     case "trimmed": return labels.trimmed;
+    case "uncompared": return labels.uncompared;
     default: return row.kind;
   }
 }
@@ -77,6 +78,7 @@ function kindLabel(row: LedgerRow, requestNumber: number | undefined): string {
 function rowText(row: LedgerRow): string {
   if (row.kind === "compacted") return TEXT.trajectoryView.compactedRow(row.messages, row.pruned);
   if (row.kind === "trimmed") return TEXT.trajectoryView.trimmedRow(row.messages, row.pruned);
+  if (row.kind === "uncompared") return TEXT.trajectoryView.uncomparedRow;
   if (row.kind === "context" && row.source !== undefined) return sourceLabel(row.source);
   if (row.kind === "assistant" && (row.text === "model.completed" || row.text === "Model result")) return "";
   return row.text;
