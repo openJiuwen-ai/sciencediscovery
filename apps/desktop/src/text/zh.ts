@@ -3134,7 +3134,7 @@ export const ZH = {
       `删除「${title}」不可恢复：它的消息、运行记录、工作区文件与工具输出会一并删除。`,
     /** The label above the name the reader has to retype before a Project goes. */
     typeToConfirm: (name: string) => `输入项目名称「${name}」以确认`,
-    archivedBanner: "只读",
+    archivedBanner: "这条会话已归档，处于只读状态。恢复后可以继续发消息与运行。",
     archivedRestore: "恢复",
     archivedRestoring: "正在恢复…",
     archivedBackToSessions: "返回会话管理",

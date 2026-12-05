@@ -3071,7 +3071,7 @@ export const EN: Text = {
     deleteWarning: (title: string) =>
       `Deleting "${title}" is permanent: its messages, run records, workspace files and tool outputs go with it.`,
     typeToConfirm: (name: string) => `Type the project name "${name}" to confirm`,
-    archivedBanner: "Read-only",
+    archivedBanner: "This session is archived and read-only. Restore it to send messages and run again.",
     archivedRestore: "Restore",
     archivedRestoring: "Restoring…",
     archivedBackToSessions: "Back to session management",
