@@ -41,7 +41,7 @@
   border: 0;
   background: none;
   color: #191919;
-  font-size: 16px;
+  font-size: 14px;
   font-weight: 400;
   line-height: 32px;
   white-space: nowrap;
@@ -150,7 +150,7 @@
   border: 1px solid var(--border);
   background: var(--surface);
   color: var(--text-secondary);
-  font-size: 12.5px;
+  font-size: 12px;
   line-height: 1.45;
   transition: background 0.15s ease, color 0.15s ease;
 }
@@ -220,7 +220,7 @@
   border-radius: 8px;
   background: var(--surface-soft);
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 700;
 }
 /* The main area of a row doubles as the "open details" affordance, so it is a button that
@@ -243,13 +243,13 @@ button.settings-card-main:hover strong { color: var(--primary-strong); }
   align-items: center;
   gap: 7px;
   color: var(--text-strong);
-  font-size: 13px;
+  font-size: 14px;
 }
 .settings-card-main small {
   display: block;
   margin-top: 2px;
   color: var(--text-faint);
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.5;
 }
 .settings-card-actions { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
@@ -259,7 +259,7 @@ button.settings-card-main:hover strong { color: var(--primary-strong); }
   flex: 0 0 auto;
   max-width: 220px;
   color: var(--text-secondary);
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.45;
   text-align: right;
 }
@@ -273,7 +273,7 @@ button.settings-card-main:hover strong { color: var(--primary-strong); }
   border-radius: var(--radius-xs);
   background: var(--surface-soft);
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   line-height: 1.5;
 }
@@ -292,7 +292,7 @@ button.settings-card-main:hover strong { color: var(--primary-strong); }
   border-radius: var(--radius-pill);
   background: var(--surface-soft);
   color: var(--text-faint);
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 650;
 }
 .settings-tag.is-on { background: var(--success-soft); color: var(--success); }
@@ -323,7 +323,7 @@ button.settings-card-main:hover strong { color: var(--primary-strong); }
   border: 1px dashed var(--border-strong);
   border-radius: var(--radius-m);
   color: var(--text-faint);
-  font-size: 12.5px;
+  font-size: 12px;
   text-align: center;
 }
 .chip-select { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -361,7 +361,7 @@ button.settings-card-main:hover strong { color: var(--primary-strong); }
   background: var(--primary-soft);
   color: var(--primary-strong);
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
   cursor: pointer;
   vertical-align: baseline;
@@ -370,7 +370,7 @@ button.settings-card-main:hover strong { color: var(--primary-strong); }
   background: var(--primary-tint);
   border-color: var(--primary);
 }
-.artifact-jump-arrow { font-family: var(--font-sans); font-size: 11px; }
+.artifact-jump-arrow { font-family: var(--font-sans); font-size: 12px; }
 
 /* Interactive timeline cards are repainted in place, so each one owns a stable host node. */
 .card-host { display: block; }
@@ -383,7 +383,7 @@ button.settings-card-main:hover strong { color: var(--primary-strong); }
   align-items: center;
   gap: 8px;
   padding: 5px 0;
-  font-size: 12.5px;
+  font-size: 12px;
   color: var(--text-secondary);
   border-top: 1px solid var(--border-soft);
 }
@@ -398,7 +398,7 @@ button.settings-card-main:hover strong { color: var(--primary-strong); }
   display: block;
   margin-top: 6px;
   color: var(--success);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 .row-note.is-error { color: var(--danger); }
 /* A refused number keeps its text; the border says which field the note belongs
@@ -509,7 +509,7 @@ button.settings-card-main:hover strong { color: var(--primary-strong); }
   color: var(--info, #3a6ea5);
   cursor: pointer;
   user-select: none;
-  font-size: 12.5px;
+  font-size: 12px;
 }
 .settings-section details.direct-execution-details > summary::marker { content: ""; }
 .settings-section details.direct-execution-details > summary::before {
@@ -532,7 +532,7 @@ button.settings-card-main:hover strong { color: var(--primary-strong); }
   border-top: 0.5px solid var(--border, rgba(0, 0, 0, 0.15));
   padding-top: 6px;
 }
-.settings-section details.direct-execution-details > ul > li { margin-top: 3px; font-size: 12.5px; }
+.settings-section details.direct-execution-details > ul > li { margin-top: 3px; font-size: 12px; }
 
 /* Inside a form the controls stack under their labels and fill the card,
    because a form row is read top to bottom rather than scanned. */
@@ -577,7 +577,7 @@ button.settings-card-main:hover strong { color: var(--primary-strong); }
   border-radius: var(--radius-s);
   background: var(--surface);
   color: var(--text);
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.6;
   resize: vertical;
 }
@@ -623,7 +623,7 @@ a.secondary-button {
   border-radius: 12px;
   background: var(--surface);
   color: var(--danger);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 650;
 }
 .danger-button:hover:not(:disabled) { background: var(--danger-soft); }
@@ -648,7 +648,7 @@ a.secondary-button {
   margin-top: 4px;
   color: var(--text-faint);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12px;
 }
 /* The expanded skill card shows the body of SKILL.md, which is the one thing
    the row above the divider does not already say. The heading names it, and
@@ -658,7 +658,7 @@ a.secondary-button {
   display: block;
   margin-bottom: 4px;
   color: var(--text-faint);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 650;
 }
 .settings-detail-body {
@@ -695,7 +695,7 @@ a.secondary-button {
 /* A form field with a label above it, outside `.settings-row`: the machine
    forms are read top to bottom, so every control owns a full line. */
 .machine-field { display: grid; gap: 5px; }
-.machine-field > span { color: var(--text-strong); font-size: 12.5px; font-weight: 650; }
+.machine-field > span { color: var(--text-strong); font-size: 12px; font-weight: 650; }
 
 /* The connect story. Fixed height with its own scroll so a long attempt cannot
    push the cards below it off the page while it runs. */
@@ -709,7 +709,7 @@ a.secondary-button {
 }
 .connect-log-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
 .connect-log-head strong { flex: 1; color: var(--text-strong); font-size: 12px; }
-.connect-log-head small { color: var(--primary-strong); font-size: 11px; font-weight: 650; }
+.connect-log-head small { color: var(--primary-strong); font-size: 12px; font-weight: 650; }
 .connect-log-body {
   display: grid;
   gap: 3px;
@@ -719,7 +719,7 @@ a.secondary-button {
 .connect-log-line {
   color: var(--text-secondary);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.55;
   word-break: break-word;
 }
@@ -737,8 +737,8 @@ a.secondary-button {
   border-radius: var(--radius-m);
   background: var(--warning-soft);
 }
-.host-key-card strong { color: var(--text-strong); font-size: 13px; }
-.host-key-card p { margin: 0; color: var(--text-secondary); font-size: 12.5px; line-height: 1.6; }
+.host-key-card strong { color: var(--text-strong); font-size: 14px; }
+.host-key-card p { margin: 0; color: var(--text-secondary); font-size: 12px; line-height: 1.6; }
 
 /* Which machines a Project's Sessions may use. A checkbox list rather than a
    row per machine: the question is "which of these", so the answers belong
@@ -756,8 +756,8 @@ a.secondary-button {
 }
 .runner-choice:hover { border-color: var(--border-strong); }
 .runner-choice input { margin: 2px 0 0; flex: 0 0 auto; }
-.runner-choice span { color: var(--text-strong); font-size: 13px; }
-.runner-choice small { display: block; margin-top: 2px; color: var(--text-faint); font-size: 11.5px; }
+.runner-choice span { color: var(--text-strong); font-size: 14px; }
+.runner-choice small { display: block; margin-top: 2px; color: var(--text-faint); font-size: 12px; }
 
 /* The one action a machine section carries. The section's heading is the
    group's, so this row holds the button and nothing else. */
@@ -778,7 +778,7 @@ a.secondary-button {
 .resource-meter { display: grid; gap: 4px; }
 .resource-meter-head { display: flex; align-items: center; gap: 8px; font-size: 12px; }
 .resource-meter-head span { flex: 1; color: var(--text-secondary); }
-.resource-meter-head strong { color: var(--text-strong); font-family: var(--font-mono); font-size: 11.5px; }
+.resource-meter-head strong { color: var(--text-strong); font-family: var(--font-mono); font-size: 12px; }
 .resource-meter-track {
   height: 6px;
   border-radius: var(--radius-pill);
@@ -789,7 +789,7 @@ a.secondary-button {
 .resource-meter.is-success .resource-meter-track > span { background: var(--success-bright); }
 .resource-meter.is-info .resource-meter-track > span { background: var(--primary); }
 .resource-meter.is-warning .resource-meter-track > span { background: var(--insight); }
-.resource-path { color: var(--text-faint); font-family: var(--font-mono); font-size: 11px; word-break: break-all; }
+.resource-path { color: var(--text-faint); font-family: var(--font-mono); font-size: 12px; word-break: break-all; }
 /* A disk about to run out is an alert, not a colour: it says what will fail. */
 .resource-alert {
   padding: 8px 10px;
@@ -797,7 +797,7 @@ a.secondary-button {
   border-radius: var(--radius-s);
   background: var(--warning-soft);
   color: var(--warning-strong);
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.6;
 }
 .resource-stats {
@@ -813,10 +813,10 @@ a.secondary-button {
   border-radius: var(--radius-s);
   background: var(--surface);
 }
-.resource-stats small { color: var(--text-faint); font-size: 10.5px; }
-.resource-stats strong { color: var(--text-strong); font-family: var(--font-mono); font-size: 13px; }
-.resource-stats strong small { font-family: var(--font-sans); font-size: 10.5px; }
-.resource-captured { color: var(--text-faint); font-size: 11px; }
+.resource-stats small { color: var(--text-faint); font-size: 12px; }
+.resource-stats strong { color: var(--text-strong); font-family: var(--font-mono); font-size: 14px; }
+.resource-stats strong small { font-family: var(--font-sans); font-size: 12px; }
+.resource-captured { color: var(--text-faint); font-size: 12px; }
 
 /* The NPU cards. Rows rather than cards: what an operator compares across them
    is one column at a time, and the columns only line up on a grid. */
@@ -831,7 +831,7 @@ a.secondary-button {
 }
 .npu-head { display: flex; align-items: baseline; gap: 8px; }
 .npu-head strong { flex: 1; color: var(--text-strong); font-size: 12px; }
-.npu-head small { color: var(--text-faint); font-size: 11px; }
+.npu-head small { color: var(--text-faint); font-size: 12px; }
 .npu-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
 .npu-row {
   display: grid;
@@ -852,13 +852,13 @@ a.secondary-button {
   overflow: hidden;
   color: var(--text-strong);
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .npu-cell { display: grid; gap: 3px; }
-.npu-cell-caption { color: var(--text-faint); font-size: 10px; }
-.npu-cell-value { color: var(--text-secondary); font-family: var(--font-mono); font-size: 10.5px; }
+.npu-cell-caption { color: var(--text-faint); font-size: 12px; }
+.npu-cell-value { color: var(--text-secondary); font-family: var(--font-mono); font-size: 12px; }
 /* Every reading keeps its slot even when it did not arrive, so the columns stay
    aligned from one card to the next. */
 .npu-bar { display: block; height: 6px; }
@@ -876,15 +876,15 @@ a.secondary-button {
   min-width: 62px;
   color: var(--text-secondary);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12px;
   text-align: right;
 }
 .npu-chip.is-warm { color: var(--insight-strong); }
 .npu-chip.is-hot { color: var(--danger); font-weight: 650; }
-.npu-reason { grid-column: 1 / -1; color: var(--warning-strong); font-size: 11px; line-height: 1.55; }
+.npu-reason { grid-column: 1 / -1; color: var(--warning-strong); font-size: 12px; line-height: 1.55; }
 .npu-foot { display: grid; gap: 6px; }
-.npu-foot > small { color: var(--text-faint); font-size: 11px; }
-.npu-unsaved { color: var(--warning-strong); font-size: 11px; font-weight: 650; }
+.npu-foot > small { color: var(--text-faint); font-size: 12px; }
+.npu-unsaved { color: var(--warning-strong); font-size: 12px; font-weight: 650; }
 
 /* The key-file browser. A dialog rather than an inline panel: it is a detour
    from the form, and the form has to be exactly as it was when it closes. */
@@ -898,9 +898,9 @@ a.secondary-button {
   overflow: auto;
 }
 .key-browser-head { display: flex; align-items: center; gap: 8px; }
-.key-browser-head strong { flex: 1; color: var(--text-strong); font-size: 13px; }
+.key-browser-head strong { flex: 1; color: var(--text-strong); font-size: 14px; }
 .key-browser-actions { display: flex; gap: 6px; }
-.key-browser-directory { color: var(--text-faint); font-family: var(--font-mono); font-size: 11px; word-break: break-all; }
+.key-browser-directory { color: var(--text-faint); font-family: var(--font-mono); font-size: 12px; word-break: break-all; }
 .key-browser-list { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
 .key-browser-list button {
   display: flex;
@@ -910,7 +910,7 @@ a.secondary-button {
   justify-content: space-between;
 }
 .key-browser-list span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.key-browser-list small { color: var(--text-faint); font-size: 10.5px; }
+.key-browser-list small { color: var(--text-faint); font-size: 12px; }
 
 /* What is offered to import from the user's own ssh_config. */
 .ssh-config-list {
@@ -936,7 +936,7 @@ a.secondary-button {
 .ssh-config-entry:hover { border-color: var(--border-strong); background: var(--surface-hover); }
 .ssh-config-entry:disabled { opacity: .6; }
 .ssh-config-entry strong { color: var(--text-strong); font-family: var(--font-mono); font-size: 12px; }
-.ssh-config-entry small { color: var(--text-faint); font-size: 11px; }
+.ssh-config-entry small { color: var(--text-faint); font-size: 12px; }
 
 /* 技能's header: the installed count beside the title, and one 添加技能 press
    for all three sources. The count is a chip rather than a sentence because it
@@ -963,7 +963,7 @@ a.secondary-button {
 }
 .settings-group-detail.is-skill-list .skill-list-head { margin-bottom: 30px; }
 .settings-group-detail.is-skill-list .skill-list-head h3 {
-  font-size: 24px;
+  font-size: 20px;
   line-height: 1.5;
 }
 .settings-group-detail.is-skill-list .skill-list-head p { color: #595959; }
@@ -1031,7 +1031,7 @@ a.secondary-button {
   display: block;
   overflow: hidden;
   color: #191919;
-  font-size: 18px;
+  font-size: 14px;
   font-weight: 600;
   line-height: 28px;
   text-overflow: ellipsis;
@@ -1111,8 +1111,8 @@ a.secondary-button {
 }
 .skill-add-item:hover .skill-add-icon { border-color: var(--border-strong); color: var(--text-strong); }
 .skill-add-copy { display: grid; gap: 2px; min-width: 0; }
-.skill-add-copy strong { color: var(--text-strong); font-size: 12.5px; font-weight: 600; }
-.skill-add-copy small { color: var(--text-secondary); font-size: 11.5px; line-height: 1.45; }
+.skill-add-copy strong { color: var(--text-strong); font-size: 12px; font-weight: 600; }
+.skill-add-copy small { color: var(--text-secondary); font-size: 12px; line-height: 1.45; }
 
 /* 技能's pages replace the pane's scroll area: the trail bar is pinned across
    the top, and the page below scrolls under it. */
@@ -1150,7 +1150,7 @@ a.secondary-button {
   align-items: center;
   gap: 6px;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
 }
 .skill-breadcrumb button { color: inherit; font-size: inherit; font-weight: inherit; }
@@ -1179,7 +1179,7 @@ a.secondary-button {
   border-radius: 9px;
   background: var(--surface-soft);
   color: var(--text-strong);
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 650;
 }
 /* The three add pages share one measure, so moving between them does not move
@@ -1219,8 +1219,8 @@ a.secondary-button {
   color: var(--text-secondary);
 }
 .skill-drop.is-dragging .skill-drop-icon { border-color: var(--primary-border-soft); color: var(--primary-strong); }
-.skill-drop-title { color: var(--text-strong); font-size: 13px; font-weight: 600; }
-.skill-drop-hint { max-width: 440px; color: var(--text-secondary); font-size: 11.5px; line-height: 1.55; }
+.skill-drop-title { color: var(--text-strong); font-size: 14px; font-weight: 600; }
+.skill-drop-hint { max-width: 440px; color: var(--text-secondary); font-size: 12px; line-height: 1.55; }
 .skill-file-row {
   display: flex;
   align-items: center;
@@ -1231,7 +1231,7 @@ a.secondary-button {
   background: var(--surface);
 }
 .skill-file-name { min-width: 0; flex: 1; overflow: hidden; color: var(--text-strong); font-family: var(--font-mono); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
-.skill-file-size { flex: 0 0 auto; color: var(--text-faint); font-size: 11px; }
+.skill-file-size { flex: 0 0 auto; color: var(--text-faint); font-size: 12px; }
 .skill-file-remove {
   display: inline-flex;
   flex: 0 0 auto;
@@ -1241,7 +1241,7 @@ a.secondary-button {
   height: 24px;
   border-radius: var(--radius-pill);
   color: var(--text-faint);
-  font-size: 16px;
+  font-size: 14px;
   line-height: 1;
 }
 .skill-file-remove:hover:not(:disabled) { background: var(--surface-hover); color: var(--text-strong); }
@@ -1272,7 +1272,7 @@ a.secondary-button {
   justify-content: space-between;
   gap: 16px;
 }
-.skill-git-results-head h3 { color: var(--text-strong); font-size: 13.5px; }
+.skill-git-results-head h3 { color: var(--text-strong); font-size: 14px; }
 .skill-git-results-head .row-note { margin: 4px 0 0; }
 .skill-git-select-bar {
   display: flex;
@@ -1286,7 +1286,7 @@ a.secondary-button {
   align-items: center;
   gap: 8px;
   color: var(--text-secondary);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 /* What inspection found in the repository. A row is a label around the
@@ -1316,16 +1316,16 @@ a.secondary-button {
   align-items: center;
   gap: 8px;
   color: var(--text-strong);
-  font-size: 12.5px;
+  font-size: 12px;
 }
-.skill-candidate-main small { color: var(--text-secondary); font-size: 11.5px; line-height: 1.5; }
+.skill-candidate-main small { color: var(--text-secondary); font-size: 12px; line-height: 1.5; }
 .skill-candidate-main small.is-error { color: var(--danger); }
 .skill-candidate-status {
   padding: 1px 7px;
   border-radius: var(--radius-pill);
   background: var(--surface-subtle);
   color: var(--text-secondary);
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 600;
 }
 .skill-candidate-status.is-new { background: var(--primary-tint); color: var(--primary-strong); }
@@ -1412,7 +1412,7 @@ a.secondary-button {
 .skill-editor-reference-head .settings-field-label {
   overflow: hidden;
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1424,13 +1424,13 @@ a.secondary-button {
   border-radius: 8px;
   background: transparent;
   color: var(--text-secondary);
-  font-size: 18px;
+  font-size: 14px;
   line-height: 1;
 }
 .skill-editor-reference-close:hover { background: var(--surface-hover); color: var(--text-strong); }
-.skill-editor-reference-body { min-height: 180px; font-family: var(--font-mono); font-size: 12.5px; }
+.skill-editor-reference-body { min-height: 180px; font-family: var(--font-mono); font-size: 12px; }
 .skill-editor-reference-actions { display: flex; justify-content: flex-end; }
-.skill-editor-reference-actions .primary-button { min-height: 32px; padding: 5px 14px; font-size: 12.5px; }
+.skill-editor-reference-actions .primary-button { min-height: 32px; padding: 5px 14px; font-size: 12px; }
 /* 撰写 / 上传: one choice about the content below, drawn as one control. */
 .skill-editor-mode {
   display: inline-flex;
@@ -1446,7 +1446,7 @@ a.secondary-button {
   background: transparent;
   color: var(--text-secondary);
   font: inherit;
-  font-size: 12.5px;
+  font-size: 12px;
 }
 .skill-editor-mode button.is-active {
   background: var(--surface);
@@ -1457,7 +1457,7 @@ a.secondary-button {
 .skill-editor-body {
   min-height: 280px;
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: 12px;
   line-height: 1.6;
 }
 /* The two uploads share one dashed target: both open a file picker, and both
@@ -1480,8 +1480,8 @@ a.secondary-button {
 .skill-editor-drop:hover:not(:disabled) { border-color: var(--primary-border-soft); background: var(--surface-hover); }
 .skill-editor-drop:disabled { opacity: .6; cursor: default; }
 .skill-editor-drop.is-reference { padding: 22px 20px; }
-.skill-editor-drop-title { color: var(--text-strong); font-size: 13px; font-weight: 600; }
-.skill-editor-drop-hint { color: var(--text-secondary); font-size: 11.5px; line-height: 1.55; }
+.skill-editor-drop-title { color: var(--text-strong); font-size: 14px; font-weight: 600; }
+.skill-editor-drop-hint { color: var(--text-secondary); font-size: 12px; line-height: 1.55; }
 .skill-editor-hidden-input { display: none; }
 /* 高级设置: one fold for the package's optional fields and its files. */
 .skill-editor-advanced { border-top: 1px solid var(--border-soft); padding-top: 14px; }
@@ -1494,7 +1494,7 @@ a.secondary-button {
   background: none;
   color: var(--text-strong);
   font: inherit;
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 600;
 }
 .skill-editor-advanced-toggle:hover { color: var(--primary-strong); }
@@ -1503,7 +1503,7 @@ a.secondary-button {
 .skill-editor-advanced-body { display: grid; gap: 12px; margin-top: 14px; }
 .skill-editor-references-head { display: flex; justify-content: space-between; gap: 16px; }
 .skill-editor-references-head > div { display: grid; gap: 2px; }
-.skill-editor-usage { color: var(--text-faint); font-size: 11.5px; }
+.skill-editor-usage { color: var(--text-faint); font-size: 12px; }
 .skill-editor-resources { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
 /* The selected file opens in place, under its own row, so the editor appears
    where the reader pressed rather than at the end of a long list. */
@@ -1528,18 +1528,18 @@ a.secondary-button {
   min-width: 0;
   overflow: hidden;
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.skill-editor-resource-size { flex: 0 0 auto; color: var(--text-faint); font-size: 11px; }
+.skill-editor-resource-size { flex: 0 0 auto; color: var(--text-faint); font-size: 12px; }
 /* The row is the way into the editor; saying so once at the end of the row is
    cheaper than making the reader discover it by pressing. */
 .skill-editor-resource-edit {
   flex: 0 0 auto;
   opacity: 0;
   color: var(--primary-strong);
-  font-size: 11px;
+  font-size: 12px;
   transition: opacity .12s ease;
 }
 .skill-editor-resource:hover .skill-editor-resource-edit,
@@ -1602,7 +1602,7 @@ a.secondary-button {
 .skill-detail-head .skill-detail-title h3 {
   min-width: 0;
   color: #191919;
-  font-size: 21px;
+  font-size: 20px;
   font-weight: 650;
   letter-spacing: -.01em;
   line-height: 1.3;
@@ -1632,16 +1632,16 @@ a.secondary-button {
 /* The instruction is read at length, so it takes the transcript's measure
    rather than the settings pane's denser one. `.text` is defined later, hence
    the doubled class. */
-.skill-detail-file.text { font-size: 14.5px; line-height: 23px; }
+.skill-detail-file.text { font-size: 14px; line-height: 23px; }
 .skill-detail-file .md-scroll { max-width: 100%; }
 /* 详情 is a stack of label-over-value facts, read top to bottom like the
    package's own frontmatter — not a two-column table. */
 .skill-detail-meta-card { display: grid; gap: 20px; max-width: 520px; }
 .skill-detail-row { display: grid; gap: 4px; }
-.skill-detail-row > span { color: var(--text-faint); font-size: 12.5px; }
+.skill-detail-row > span { color: var(--text-faint); font-size: 12px; }
 .skill-detail-row > strong {
   color: #191919;
-  font-size: 14.5px;
+  font-size: 14px;
   font-weight: 400;
   line-height: 1.45;
   overflow-wrap: anywhere;
@@ -1745,7 +1745,7 @@ a.secondary-button {
 }
 .skill-dialog-head h3 {
   color: #191919;
-  font-size: 18px;
+  font-size: 14px;
   font-weight: 600;
   line-height: 28px;
 }
@@ -1937,7 +1937,7 @@ a.secondary-button {
 .skill-toast.is-error .skill-toast-icon { color: #f23030; }
 .skill-toast-copy { display: grid; flex: 1; gap: 1px; min-width: 0; }
 .skill-toast-copy strong { font-size: 12px; font-weight: 400; }
-.skill-toast-copy small { overflow: hidden; color: #808080; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.skill-toast-copy small { overflow: hidden; color: #808080; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .skill-toast-retry { flex: 0 0 auto; color: #1476ff; font-size: 12px; white-space: nowrap; }
 .skill-toast-retry:hover { text-decoration: underline; }
 .skill-toast-close {
@@ -2063,7 +2063,7 @@ a.secondary-button {
   height: 32px;
   padding: 0;
   color: #191919;
-  font-size: 16px;
+  font-size: 14px;
   font-weight: 400;
   line-height: 32px;
   white-space: nowrap;
@@ -2086,14 +2086,14 @@ a.secondary-button {
 .skill-detail-doc.text h1,
 .skill-detail-doc.text h2 {
   margin: 24px 0 8px;
-  font-size: 18px;
+  font-size: 14px;
   line-height: 28px;
 }
 .skill-detail-doc.text h1:first-child,
 .skill-detail-doc.text h2:first-child { margin-top: 0; }
 .skill-detail-doc.text h3 {
   margin: 20px 0 8px;
-  font-size: 16px;
+  font-size: 14px;
   line-height: 24px;
 }
 .skill-detail-doc.text table { font-size: 14px; }
@@ -2121,7 +2121,7 @@ a.secondary-button {
 .skill-file-tree-title {
   margin: 0 0 12px;
   color: #191919;
-  font-size: 16px;
+  font-size: 14px;
   font-weight: 600;
   line-height: 24px;
 }
@@ -2163,7 +2163,7 @@ a.secondary-button {
   margin: 0;
   overflow: hidden;
   color: #191919;
-  font-size: 16px;
+  font-size: 14px;
   font-weight: 600;
   line-height: 24px;
   text-overflow: ellipsis;
@@ -2177,12 +2177,12 @@ a.secondary-button {
 .skill-file-doc.text h1,
 .skill-file-doc.text h2 {
   margin: 20px 0 8px;
-  font-size: 16px;
+  font-size: 14px;
   line-height: 24px;
 }
 .skill-file-doc.text h1:first-child,
 .skill-file-doc.text h2:first-child { margin-top: 0; }
-.skill-file-doc.text h3 { margin: 18px 0 8px; font-size: 15px; line-height: 22px; }
+.skill-file-doc.text h3 { margin: 18px 0 8px; font-size: 14px; line-height: 22px; }
 .skill-file-doc.text table { font-size: 14px; }
 .skill-file-pre {
   margin: 16px 0 0;
@@ -2198,7 +2198,7 @@ a.secondary-button {
   white-space: pre-wrap;
   word-break: break-word;
 }
-.skill-file-note { margin: 16px 0 0; color: #808080; font-size: 13px; }
+.skill-file-note { margin: 16px 0 0; color: #808080; font-size: 14px; }
 .skill-file-note.is-error { color: #f23030; }
 
 
@@ -2322,7 +2322,7 @@ a.secondary-button {
   border-radius: 6px;
   background: #fff;
   color: #191919;
-  font-size: 13px;
+  font-size: 14px;
 }
 .skill-tree-check {
   display: inline-flex;
@@ -2351,7 +2351,7 @@ a.secondary-button {
   background: transparent;
   color: #191919;
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: 12px;
   line-height: 22px;
   outline: 0;
   resize: vertical;
@@ -2386,7 +2386,7 @@ a.secondary-button {
 }
 .skill-confirm h3 {
   color: #191919;
-  font-size: 18px;
+  font-size: 14px;
   font-weight: 600;
   line-height: 28px;
 }
@@ -2436,7 +2436,7 @@ a.secondary-button {
   border: 0;
   background: transparent;
   color: var(--text-hint);
-  font-size: 13px;
+  font-size: 14px;
   padding: 2px 0;
   cursor: pointer;
 }

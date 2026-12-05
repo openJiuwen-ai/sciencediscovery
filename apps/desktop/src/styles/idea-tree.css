@@ -81,7 +81,7 @@
 
 .idea-panel-header h2 {
   margin: 2px 0 0;
-  font-size: 15px;
+  font-size: 14px;
   line-height: 21px;
   color: var(--text-heading);
 }
@@ -127,7 +127,7 @@
 }
 
 .idea-panel-header .eyebrow {
-  font-size: 11px;
+  font-size: 12px;
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--muted);
@@ -273,7 +273,7 @@
   background: none;
   color: var(--text-secondary);
   cursor: pointer;
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1;
 }
 
@@ -290,7 +290,7 @@
 .idea-tree-zoom-level {
   min-width: 38px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   text-align: center;
 }
@@ -302,7 +302,7 @@
   padding: 0 7px;
   color: var(--muted);
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .idea-tree-zoom-fit:hover {
@@ -354,7 +354,7 @@
   margin: 0;
   padding: 12px;
   color: var(--muted);
-  font-size: 13px;
+  font-size: 14px;
 }
 
 /* One node is a small card: the hypothesis is what identifies it, so the node
@@ -410,7 +410,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 10px;
+  font-size: 12px;
   letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--muted);
@@ -441,7 +441,7 @@
   align-items: center;
   gap: 6px;
   margin-top: auto;
-  font-size: 10px;
+  font-size: 12px;
   color: var(--muted);
 }
 
@@ -460,7 +460,7 @@
 
 .idea-tree-node-score {
   margin-left: auto;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
@@ -476,13 +476,13 @@
 
 .idea-node-detail h3 {
   margin: 0 0 6px;
-  font-size: 13px;
+  font-size: 14px;
   color: var(--text-heading);
 }
 
 .idea-node-hypothesis {
   margin: 0 0 8px;
-  font-size: 13px;
+  font-size: 14px;
   color: var(--text);
 }
 

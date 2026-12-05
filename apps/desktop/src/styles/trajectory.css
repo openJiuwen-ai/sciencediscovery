@@ -184,7 +184,7 @@
 .trajectory-state {
   padding: 24px 18px;
   color: var(--muted);
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .trajectory-state p {
@@ -236,7 +236,7 @@
   padding: 1px 6px;
   background: var(--surface-sunk);
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
 }
 
@@ -301,7 +301,7 @@
   padding: 0 5px;
   background: var(--primary-softer);
   color: var(--primary-strong);
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .trajectory-badge-retry {
@@ -387,7 +387,7 @@
   padding: 0 4px;
   background: transparent;
   color: var(--muted);
-  font-size: 18px;
+  font-size: 14px;
   line-height: 1;
   cursor: pointer;
 }

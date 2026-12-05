@@ -64,7 +64,7 @@
   margin: 0 0 8px;
   color: var(--text-strong);
   font-family: var(--font-display);
-  font-size: 19px;
+  font-size: 20px;
   font-weight: 700;
   letter-spacing: -.01em;
 }
@@ -72,7 +72,7 @@
 .boot-body {
   margin: 0;
   color: var(--text-secondary);
-  font-size: 13.5px;
+  font-size: 14px;
   line-height: 1.65;
 }
 /* The hint is the fallback detail: read after the body, never instead of it. */

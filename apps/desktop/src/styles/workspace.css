@@ -36,7 +36,7 @@
 }
 .workspace-header h2 {
   font-family: var(--font-display);
-  font-size: 16px;
+  font-size: 14px;
   font-weight: 700;
   letter-spacing: -.01em;
   color: var(--text-strong);
@@ -45,7 +45,7 @@
   display: block;
   margin-top: 2px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
   letter-spacing: .04em;
   text-transform: uppercase;
   font-weight: 600;
@@ -83,7 +83,7 @@
 
 .workspace-section .title {
   color: var(--text-strong);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 700;
   letter-spacing: .005em;
 }
@@ -94,7 +94,7 @@
   border-radius: 999px;
   background: var(--surface-hover);
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
   text-align: center;
   font-variant-numeric: tabular-nums;
@@ -116,9 +116,9 @@
   border-radius: 10px;
   background: var(--surface);
   color: var(--danger-bright);
-  font-size: 18px;
+  font-size: 14px;
 }
-.error-card .error-title { color: var(--danger-deep); font-size: 13px; font-weight: 700; }
+.error-card .error-title { color: var(--danger-deep); font-size: 14px; font-weight: 700; }
 .error-card .error-desc { color: var(--danger); font-size: 12px; line-height: 1.5; margin-top: 2px; }
 .error-card button {
   padding: 7px 14px;
@@ -135,7 +135,7 @@
 .collapsed-section > header .chev {
   margin-left: auto;
   color: var(--text-faint);
-  font-size: 11px;
+  font-size: 12px;
   transition: transform .12s ease;
 }
 .collapsed-section[open] > header .chev { transform: rotate(90deg); }
@@ -162,7 +162,7 @@
   border-radius: 5px;
   background: var(--surface-soft);
   color: var(--text-faint);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 /* tabbed workspace panel */
@@ -266,7 +266,7 @@ body.is-resizing .workspace-splitter::after {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.workspace-tab .tab-icon { font-size: 13px; color: var(--text-faint); }
+.workspace-tab .tab-icon { font-size: 14px; color: var(--text-faint); }
 .workspace-tab.active .tab-icon { color: var(--primary); }
 .workspace-tab .tab-close {
   width: 16px;
@@ -291,7 +291,7 @@ body.is-resizing .workspace-splitter::after {
   border: 0;
   background: none;
   color: var(--text-secondary);
-  font-size: 18px;
+  font-size: 14px;
   cursor: pointer;
 }
 .tab-add:hover { background: var(--surface-hover); color: var(--text-strong); }
@@ -308,7 +308,7 @@ body.is-resizing .workspace-splitter::after {
   padding: 80px 16px;
   line-height: 1.7;
 }
-.tab-content strong { color: var(--text-secondary); display: block; font-size: 13px; margin-bottom: 4px; }
+.tab-content strong { color: var(--text-secondary); display: block; font-size: 14px; margin-bottom: 4px; }
 
 .workspace-footer {
   border-top: 1px solid var(--border);
@@ -339,13 +339,13 @@ body.is-resizing .workspace-splitter::after {
 }
 .panel-section .artifacts-count {
   color: var(--text-faint);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
 }
 .panel-section .artifacts-chev {
   margin-left: auto;
   color: var(--text-faint);
-  font-size: 11px;
+  font-size: 12px;
   transition: transform .12s ease;
 }
 .panel-section[open] > summary .artifacts-chev { transform: rotate(180deg); }
@@ -395,7 +395,7 @@ body.is-resizing .workspace-splitter::after {
   border: 1px solid var(--border);
   border-radius: var(--radius-s);
   background: var(--surface-subtle);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 .tree-rootname {
   min-width: 0;
@@ -437,14 +437,14 @@ button.tree-filecount:hover { color: var(--primary-strong); }
 .tree-row.is-file:hover .tree-name { color: var(--primary-strong); }
 .tree-chev {
   color: var(--text-faint);
-  font-size: 9px;
+  font-size: 12px;
   transition: transform .12s ease;
 }
-.tree-icon { font-size: 11px; line-height: 1; text-align: center; }
+.tree-icon { font-size: 12px; line-height: 1; text-align: center; }
 .tree-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tree-size, .tree-age {
   color: var(--text-faint);
-  font-size: 10.5px;
+  font-size: 12px;
   white-space: nowrap;
   text-align: right;
   font-variant-numeric: tabular-nums;
@@ -471,7 +471,7 @@ button.tree-filecount:hover { color: var(--primary-strong); }
 .tree-empty {
   padding: 14px 10px;
   color: var(--text-faint);
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.7;
 }
 
@@ -485,7 +485,7 @@ button.tree-filecount:hover { color: var(--primary-strong); }
 }
 .artifact-view-header h3 {
   color: var(--text-strong);
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 700;
   font-family: var(--font-mono);
   letter-spacing: -.005em;
@@ -506,7 +506,7 @@ button.tree-filecount:hover { color: var(--primary-strong); }
   display: block;
   margin-top: 4px;
   color: var(--text-faint);
-  font-size: 11px;
+  font-size: 12px;
 }
 /* A path is one long token with no space in it, so the line-breaking rules that
    cover prose will not split it, and at the panel's 280px floor the header —
@@ -518,14 +518,14 @@ button.tree-filecount:hover { color: var(--primary-strong); }
 .artifact-view-body h4 {
   margin: 14px 0 6px;
   color: var(--text-strong);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 700;
 }
 .artifact-view-body h4:first-of-type { margin-top: 0; }
 .artifact-view-body .meta-line {
   margin: 0 0 6px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
 }
 .artifact-view-body ul {
   list-style: none;
@@ -546,7 +546,7 @@ button.tree-filecount:hover { color: var(--primary-strong); }
 }
 .artifact-view-body li code {
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 12px;
   background: var(--surface-soft);
   padding: 1px 5px;
   border-radius: 3px;
@@ -556,7 +556,7 @@ button.tree-filecount:hover { color: var(--primary-strong); }
   display: inline-block;
   font-style: normal;
   color: var(--text-faint);
-  font-size: 11px;
+  font-size: 12px;
   margin-right: 4px;
 }
 .artifact-view-body .bibtex {
@@ -567,7 +567,7 @@ button.tree-filecount:hover { color: var(--primary-strong); }
   border-radius: var(--radius-s);
   color: var(--text-secondary);
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 12px;
   line-height: 1.6;
   white-space: pre-wrap;
   overflow-x: auto;
@@ -580,7 +580,7 @@ button.tree-filecount:hover { color: var(--primary-strong); }
 }
 .artifact-name {
   color: var(--text-strong);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
   font-family: var(--font-mono);
   white-space: nowrap;
@@ -652,7 +652,7 @@ button.tree-filecount:hover { color: var(--primary-strong); }
   place-items: center;
   border-radius: 5px;
   color: var(--text-faint);
-  font-size: 11px;
+  font-size: 12px;
 }
 .artifact-mini-button:hover { background: var(--surface-sunk); color: var(--primary-strong); }
 
@@ -682,7 +682,7 @@ button.tree-filecount:hover { color: var(--primary-strong); }
   border-radius: 4px;
   background: var(--surface-soft);
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 .provenance-timeline { display: grid; gap: 0; margin: 0; padding: 0 0 0 16px; list-style: none; }
 .provenance-timeline li {
@@ -717,7 +717,7 @@ button.tree-filecount:hover { color: var(--primary-strong); }
   border-radius: var(--radius-m);
   background: var(--surface-subtle);
   color: var(--text-faint);
-  font-size: 12.5px;
+  font-size: 12px;
 }
 
 /* Static stand-in for the Plotly canvas: axes labelled, so the mapping above reads as
@@ -757,7 +757,7 @@ button.tree-filecount:hover { color: var(--primary-strong); }
 .plot-axis-x, .plot-axis-y {
   position: absolute;
   color: var(--text-faint);
-  font-size: 10.5px;
+  font-size: 12px;
 }
 .plot-axis-x { right: 8px; bottom: 6px; }
 .plot-axis-y { left: 8px; top: 6px; }
@@ -773,7 +773,7 @@ button.tree-filecount:hover { color: var(--primary-strong); }
   border-radius: var(--radius-m);
   background: var(--surface-subtle);
   color: var(--text-secondary);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 .artifact-window-note strong { color: var(--text-strong); }
 
@@ -790,7 +790,7 @@ button.tree-filecount:hover { color: var(--primary-strong); }
 .csv-builder-rail-label {
   padding: 2px 4px 6px;
   color: var(--text-faint);
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 700;
   letter-spacing: .06em;
   text-transform: uppercase;
@@ -818,7 +818,7 @@ button.tree-filecount:hover { color: var(--primary-strong); }
 }
 .csv-mapping-label {
   color: var(--text-faint);
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 700;
   letter-spacing: .06em;
   text-transform: uppercase;
@@ -838,7 +838,7 @@ button.tree-filecount:hover { color: var(--primary-strong); }
   background: var(--surface-subtle);
   color: var(--text);
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 .plot-frame {
   padding: 12px;
@@ -857,7 +857,7 @@ button.tree-filecount:hover { color: var(--primary-strong); }
   border-radius: var(--radius-m);
   background: var(--insight-soft);
   color: var(--insight-strong);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 650;
 }
 .ipynb-cell {
@@ -876,7 +876,7 @@ button.tree-filecount:hover { color: var(--primary-strong); }
   background: var(--surface-subtle);
   color: var(--text-faint);
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 12px;
 }
 .ipynb-cell-head .ipynb-prompt { color: var(--primary); font-weight: 700; }
 .ipynb-source {
@@ -884,7 +884,7 @@ button.tree-filecount:hover { color: var(--primary-strong); }
   padding: 10px 12px;
   color: var(--text);
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.65;
   white-space: pre-wrap;
   cursor: default;
@@ -896,7 +896,7 @@ button.tree-filecount:hover { color: var(--primary-strong); }
   background: var(--surface-subtle);
   color: var(--text-secondary);
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: 12px;
   white-space: pre-wrap;
 }
 
@@ -914,7 +914,7 @@ button.tree-filecount:hover { color: var(--primary-strong); }
   background: var(--surface-subtle);
   color: var(--text-secondary);
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.65;
   white-space: pre-wrap;
   word-break: break-word;
@@ -963,7 +963,7 @@ button.tree-filecount:hover { color: var(--primary-strong); }
 .tok-number { color: #b45309; }
 .tok-decorator { color: #a06a00; }
 
-.doc-note { margin: 0; color: var(--muted); font-size: 11.5px; }
+.doc-note { margin: 0; color: var(--muted); font-size: 12px; }
 
 .data-view { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 /* A table cannot be narrowed below its content, so the document's own width is
@@ -978,7 +978,7 @@ button.tree-filecount:hover { color: var(--primary-strong); }
   border-collapse: separate;
   border-spacing: 0;
   min-width: 100%;
-  font-size: 12.5px;
+  font-size: 12px;
 }
 .data-table th,
 .data-table td {
@@ -1017,12 +1017,12 @@ button.tree-filecount:hover { color: var(--primary-strong); }
   background: var(--surface-subtle);
   color: var(--muted-light);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12px;
   text-align: right;
   user-select: none;
 }
 .data-table tbody tr:hover .data-gutter { background: var(--primary-softer); }
-.data-caption { margin: 0; color: var(--muted); font-size: 11.5px; }
+.data-caption { margin: 0; color: var(--muted); font-size: 12px; }
 .data-caption a { color: var(--primary); text-decoration: none; }
 .data-caption a:hover { text-decoration: underline; }
 
@@ -1122,7 +1122,7 @@ button.tree-filecount:hover { color: var(--primary-strong); }
   border-radius: var(--radius-pill);
   background: rgba(255, 255, 255, .88);
   color: var(--text-secondary);
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 650;
   box-shadow: var(--shadow-1);
 }
@@ -1146,7 +1146,7 @@ button.tree-filecount:hover { color: var(--primary-strong); }
   overflow: hidden;
   color: var(--text);
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 650;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1154,7 +1154,7 @@ button.tree-filecount:hover { color: var(--primary-strong); }
 .molstar-head-meta {
   flex: 1;
   color: var(--text-faint);
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 650;
 }
 .molstar-shell.is-fullscreen .molstar-canvas { inset: 40px 0 0 0; }
@@ -1167,7 +1167,7 @@ button.tree-filecount:hover { color: var(--primary-strong); }
   border-radius: var(--radius-s);
   background: rgba(255, 255, 255, .92);
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: 14px;
   box-shadow: var(--shadow-1);
 }
 .molstar-close:hover { background: var(--surface-hover); color: var(--text); }
@@ -1180,7 +1180,7 @@ button.tree-filecount:hover { color: var(--primary-strong); }
   place-content: center;
   padding: 18px;
   color: var(--text-secondary);
-  font-size: 11.5px;
+  font-size: 12px;
   pointer-events: none;
   text-align: center;
 }

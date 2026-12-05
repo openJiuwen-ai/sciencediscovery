@@ -1,0 +1,23 @@
+/* Use the General > Interface Language selector as the desktop control style. */
+select:not([multiple]) {
+  height: 34px !important;
+  border: 1px solid #e2e2e2 !important;
+  border-radius: 8px !important;
+  background-color: #fff !important;
+  color: #191919 !important;
+  padding: 0 10px !important;
+  font-size: 14px !important;
+}
+select:not([multiple]):hover:not(:disabled) { border-color: #c9c9c9 !important; }
+select:not([multiple]):focus-visible {
+  border-color: var(--primary) !important;
+  box-shadow: 0 0 0 3px rgba(20, 118, 255, .12) !important;
+}
+.field-combo-menu,
+.list-select-menu,
+.composer-dropdown.is-models,
+.doc-version-menu {
+  border: 1px solid #e2e2e2;
+  border-radius: 8px;
+  background: #fff;
+}
