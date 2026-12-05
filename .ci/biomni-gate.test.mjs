@@ -14,7 +14,7 @@ import { profiles } from '../test/support/tagged/profiles.mjs';
 import { biomniCase, realShards } from '../test/support/tagged/execution.mjs';
 import { PROVIDER_FAULT } from '../test/support/tagged/provider-fault.mjs';
 import { dataset, l5Tasks, manifestHash, evaluateSuite, projectMetrics, validateMetrics, renderSuite } from './biomni-gate.mjs';
-import { generationTokens, judgeTokens, teamWorkflowEvidence, toolMetrics, settled, selectedProcesses, MEASUREMENT_VERSION } from '../test/benchmarks/biomnibench-da/metrics.mjs';
+import { generationTokens, judgeTokens, teamWorkflowEvidence, toolMetrics, orphanedChildExecutions, settled, selectedProcesses, MEASUREMENT_VERSION } from '../test/benchmarks/biomnibench-da/metrics.mjs';
 const { test } = createTest(import.meta.url, { tags: ['category:ut', 'os:linux', 'arch:amd64', 'arch:arm64'] });
 const catalog = l5Tasks.map(t => ({ id: `playwright:test/biomnibench-da-swarm.spec.ts::BiomniBench-${t.id}%20analysis`,
   source: 'test/biomnibench-da-swarm.spec.ts', sourceHash: 'a'.repeat(64), runner: 'playwright',
@@ -170,6 +170,11 @@ test('tool rounds deduplicate lifecycle events, group parallel calls and include
 
 test('background executions, timers, children and queued wakes prevent early completion', () => {
   const done = {runs:[{status:'completed'}],children:[],activity:{executions:[],transfers:[],timers:[]}};
+  const expired = { ...done, children: [{ id: 'expired', status: 'timed_out' }], activity: { ...done.activity,
+    executions: [{ id: 'job', agentId: 'subagent:expired', state: 'running' }] } };
+  assert.deepEqual(orphanedChildExecutions(expired), ['job']);
+  assert.deepEqual(orphanedChildExecutions({ ...expired, activity: { ...expired.activity, timers: [{ state: 'scheduled' }] } }), []);
+  assert.deepEqual(orphanedChildExecutions({ ...expired, children: [{ id: 'expired', status: 'running' }] }), []);
   assert.equal(settled(done),true);
   for (const kind of ['executions','transfers','timers']) assert.equal(settled({...done,activity:{...done.activity,[kind]:[{state:'pending'}]}}),false);
   assert.equal(settled({...done,children:[{status:'running'}]}),false);

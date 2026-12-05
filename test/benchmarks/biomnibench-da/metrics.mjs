@@ -110,6 +110,16 @@ export function settled(snapshot) {
     && [...snapshot.activity.executions, ...snapshot.activity.transfers, ...snapshot.activity.timers].every(x => terminal.has(x.state ?? x.status));
 }
 
+// If every other actor has stopped, a timed-out child's command cannot be
+// collected by its owner. Give the Runner time to confirm cancellation.
+export function orphanedChildExecutions(snapshot) {
+  const expired = new Set(snapshot.children.filter(c => c.status === 'timed_out').map(c => `subagent:${c.id}`));
+  const pending = snapshot.activity.executions.filter(e => expired.has(e.agentId) && ['queued', 'running'].includes(e.state));
+  if (!pending.length) return [];
+  const remaining = snapshot.activity.executions.filter(e => !pending.includes(e));
+  return settled({ ...snapshot, activity: { ...snapshot.activity, executions: remaining } }) ? pending.map(e => e.id).sort() : [];
+}
+
 // Terminal subagents can publish bookkeeping after the main response.
 export function mainConsumedAsyncResults(snapshot, main) {
   const finished = Date.parse(main.finishedAt);

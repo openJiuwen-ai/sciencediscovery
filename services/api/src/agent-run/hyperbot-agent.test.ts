@@ -39,7 +39,7 @@ test("Hyperbot reads the mounted skill revision and its referenced document thro
     const tools = await prepareHyperbotTools({
       config: { baseUrl: "https://model.example/v1", model: "fixture", dataDir },
       enabledConnectorIds: [], sessionId: "labels", workspaceRoot: dataDir,
-      executeShell: unused, executePython: unused, invokedSkillIds: ["labels", "outside-scope"],
+      executeShell: unused, executePython: unused,
       skills: [{
         id: "labels", version: "2", revision: 2, description: "Convert labels", content: instructions,
         hash: "a".repeat(64), resources: [resource], readResource: (path) => {
@@ -50,8 +50,7 @@ test("Hyperbot reads the mounted skill revision and its referenced document thro
     }, "Convert labels", new AbortController().signal, () => {});
     try {
       assert.ok(!tools.catalog.some(tool => tool.name === "task"));
-      assert.match(tools.systemPrompt, /user invoked the following skills for this request: "labels"\./);
-      assert.ok(!tools.systemPrompt.includes("outside-scope"));
+      assert.doesNotMatch(tools.systemPrompt, /load each .* before starting/i);
       assert.ok(!tools.systemPrompt.includes(instructions));
       const read = await tools.execute({ callId: "read1", modelToolCallId: "read1", name: "read_skill", parameters: { skillId: "labels" } });
       assert.equal(read.ok, true);

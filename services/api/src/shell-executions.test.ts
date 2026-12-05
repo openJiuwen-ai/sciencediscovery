@@ -414,6 +414,39 @@ test("explicit cancellation retains committed result and stopped Agent inbox wit
   assert.equal(f.notices.timers(owner)[0]!.state, "cancelled");
 });
 
+test("child timeout during Runner acceptance cancels only the accepted child command and waits for its receipt", async context => {
+  const f = await fixture(context);
+  const child = { ...owner, agentId: "subagent:test" };
+  const controller = new AbortController();
+  const entering = deferred<void>(), accept = deferred<void>(), stop = deferred<void>();
+  let id = "";
+  const runner = {
+    startShellExecution: async (request: ShellExecutionRequest) => {
+      id = request.executionId;
+      entering.resolve();
+      await accept.promise;
+      return { ...child, id, state: "running", queuedAt: "now" };
+    },
+    cancelShellExecution: async (target: string, scope: typeof owner) => {
+      assert.equal(target, id);
+      assert.deepEqual(scope, child);
+      stop.resolve();
+    },
+    getShellExecution: async () => {
+      await stop.promise;
+      return { ...child, id, state: "cancelled", queuedAt: "now", result: f.result, version: f.ref };
+    },
+  } as unknown as RunnerClient;
+  const started = f.service.start(child, { ...identity, ownerSignal: controller.signal }, () => runner,
+    async (executionId, dispatch) => dispatch(request(executionId)));
+  await entering.promise;
+  controller.abort();
+  accept.resolve();
+  const job = await started;
+  assert.equal((await f.service.wait(job.id, child, 1000)).state, "cancelled");
+  assert.deepEqual(f.service.list(owner), []);
+});
+
 test("cancelling an unconfirmed execution settles it instead of blocking the workspace forever", async (context) => {
   // #1012: the record was left `unknown` by a failed commit, the workspace guard
   // then refused every new command in it, and `cancel` only forwarded to the

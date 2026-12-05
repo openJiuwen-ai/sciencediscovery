@@ -29,14 +29,11 @@ export async function prepareHyperbotTools(
     });
     const catalog = registry.catalogSpecs();
     const names = new Set(catalog.map(({ name }) => name));
-    const invoked = (options.skills ?? []).filter((skill) => options.invokedSkillIds?.includes(skill.id));
     const { systemPrompt: workspacePrompt } = composeSystemPrompt({ ...options, runContract: undefined }, names, names.has("read_skill") ? options.skills ?? [] : [],
       registry.promptSections());
     const systemPrompt = [
       workspacePrompt,
-      names.has("read_skill") && (invoked.length
-        ? `The user invoked the following skills for this request: ${invoked.map((skill) => JSON.stringify(skill.id)).join(", ")}. Load each with read_skill(skillId) before starting its task and follow the frozen instructions and their referenced workflow.`
-        : "Use read_skill(skillId) to load a selected ScienceDiscovery skill's frozen instructions."),
+      names.has("read_skill") && "Use read_skill(skillId) to load a selected ScienceDiscovery skill's frozen instructions.",
       names.has("read_skill_resource") && "Use read_skill_resource for files referenced by the skill. For a partial Hyperbot result, use read_tool_result with its result_id and next_offset to continue reading.",
       names.has("task")
         ? "Use the platform task tool to delegate and collect results."

@@ -16,7 +16,7 @@ import { collectFinalDelivery } from "./helpers/real-delivery.ts";
 import { requiredArtifacts } from "./helpers/real-delivery.mjs";
 import { mainRunChain } from "./helpers/run-chain.ts";
 import { loadAnalysisPrompt, cases, manifest, researchTeamReference } from "./benchmarks/biomnibench-da/cases.ts";
-import { allowsUnknownJudgeUsage, generationTokens, judgeTokens, machineIdentity, MEASUREMENT_VERSION, mainConsumedAsyncResults, settled, settledDeliveryOutcome, startMemorySampler, teamWorkflowEvidence, toolMetrics } from "./benchmarks/biomnibench-da/metrics.mjs";
+import { allowsUnknownJudgeUsage, generationTokens, judgeTokens, machineIdentity, MEASUREMENT_VERSION, mainConsumedAsyncResults, orphanedChildExecutions, settled, settledDeliveryOutcome, startMemorySampler, teamWorkflowEvidence, toolMetrics } from "./benchmarks/biomnibench-da/metrics.mjs";
 import { manifestHash, validateMetrics } from "../.ci/biomni-gate.mjs";
 import { biomniCase } from "./support/tagged/execution.mjs";
 import { validatePlan } from "./support/tagged/plan.mjs";
@@ -28,12 +28,22 @@ const outputs = ["trace.md", "answer.txt"];
 
 async function waitForResearch(page: any, sessionId: string, rootRunId: string, budget: number) {
   const prefix = `/api/sessions/${sessionId}`, deadline = Date.now() + budget;
+  let orphanedSince: number | undefined;
   let previous = "", stableAt = Date.now();
   while (Date.now() < deadline) {
     const [runs, children, activity] = await Promise.all([
       drbApi<any[]>(page, `${prefix}/runs`), drbApi<any[]>(page, `${prefix}/subagents`), drbApi<any>(page, `${prefix}/agent-activity`),
     ]);
     const snapshot = { runs, children, activity };
+    const orphaned = orphanedChildExecutions(snapshot);
+    if (orphaned.length) {
+      orphanedSince ??= Date.now();
+      if (Date.now() - orphanedSince >= 60_000) {
+        throw new Error(`Runner did not settle executions owned by timed-out children: ${orphaned.join(", ")}`);
+      }
+    } else {
+      orphanedSince = undefined;
+    }
     const last = mainRunChain(runs, rootRunId).at(-1);
     if (last?.status === "completed" && settled(snapshot)) {
       const consumedAsyncResults = mainConsumedAsyncResults(snapshot, last);
