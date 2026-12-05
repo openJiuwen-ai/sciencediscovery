@@ -4,7 +4,7 @@
 import { DurableContextStore } from "@sciencediscovery/context";
 import type { AgentEvent, AgentHistoryMessage } from "@sciencediscovery/orchestration";
 
-import { composeSystemPrompt, createToolRegistry, startPluginScope, type NativeAgentOptions } from "../native-agent/index.js";
+import { composeSystemPrompt, formatRunContract, createToolRegistry, startPluginScope, type NativeAgentOptions } from "../native-agent/index.js";
 import { stateProvider, type ExternalAgentTrajectory } from "./external-agent-trajectory.js";
 import { waitForRecording } from "./recording-wait.js";
 
@@ -29,8 +29,15 @@ export async function prepareHyperbotTools(
     });
     const catalog = registry.catalogSpecs();
     const names = new Set(catalog.map(({ name }) => name));
-    const { systemPrompt } = composeSystemPrompt(options, names, names.has("read_skill") ? options.skills ?? [] : [],
+    const { systemPrompt: workspacePrompt } = composeSystemPrompt({ ...options, runContract: undefined }, names, names.has("read_skill") ? options.skills ?? [] : [],
       registry.promptSections());
+    const systemPrompt = [
+      workspacePrompt,
+      names.has("read_skill") && "For explicitly invoked ScienceDiscovery skills, use read_skill(skillId) to load the frozen instructions and read_skill_resource for their referenced files. Use the skill's declared specialistId with task for each delegated stage.",
+      names.has("task") && "Dispatch ScienceDiscovery specialists through the platform task tool. Give each specialist its required inputs and collect its result. An independent evaluation requires a separate evaluator task after the analysis.",
+      options.environments && "For scientific computation, discover a ready managed environment with environment_list, and pass its environment_id to run_shell. Use environment_install on a named environment for missing dependencies.",
+      options.runContract && formatRunContract(options.runContract),
+    ].filter(Boolean).join("\n\n");
     const transcript: AgentHistoryMessage[] = [];
     return {
       catalog, transcript, systemPrompt,

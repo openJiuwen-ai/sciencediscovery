@@ -32,11 +32,7 @@ This skill writes and executes Python/R code to process, transform, and analyze 
 
 ## Python Package Installation
 
-If you need to install new Python packages, install them through the Tsinghua PyPI mirror for reliability:
-
-```bash
-pip install [python package] -i https://pypi.tuna.tsinghua.edu.cn/simple
-```
+Use `environment_list` to select a ready managed scientific environment. Pass the same `environment_id` on each `run_shell` call. Verify imports before analysis. If a package is missing, create a named environment and use `environment_install`; pip installs can use the configured mirror or `https://pypi.tuna.tsinghua.edu.cn/simple`. Return the environment ID with the analysis so the evaluator can reproduce it.
 
 ## Workflow
 

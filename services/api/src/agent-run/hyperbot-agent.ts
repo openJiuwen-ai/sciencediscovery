@@ -288,8 +288,8 @@ class HyperbotAgent implements NativeAgentHandle {
     }
     const protectedInstructions = tools?.systemPrompt ?? [this.options.workflowInstructions,
       this.options.runContract ? formatRunContract(this.options.runContract) : undefined].filter(Boolean).join("\n\n");
-    if (!text.trim() || text.length > 12_000 || protectedInstructions.length > 96_000
-      || history.some(({ input, output }) => input.length > 12_000 || output.length > 64_000)) {
+    if (!text.trim() || text.length > 64_000 || protectedInstructions.length > 96_000
+      || history.some(({ input, output }) => input.length > 64_000 || output.length > 64_000)) {
       throw new Error("This run exceeds Hyperbot's text or history limits");
     }
     const externalId = `sd-${sha256([this.options.sessionId, identities.trajectoryId, identities.requestExecutionId])}`;

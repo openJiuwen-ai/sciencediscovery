@@ -8,9 +8,10 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect } from "@playwright/test";
 import { requireRealEnv, requireRealStack, test } from "./helpers/e2e.ts";
-import { cancelActiveSessionRuns, cleanupJourney, createProjectAndSession, openProjectSession } from "./helpers/journeys.ts";
+import { cancelActiveSessionRuns, cleanupJourney, createProjectAndSession, environmentSetup, openProjectSession } from "./helpers/journeys.ts";
 import { drbApi, positiveNumber } from "./helpers/deepresearchbench.ts";
 import { apiBaseUrl, authorizationHeader } from "./e2e-auth.js";
+import { waitForEnvironmentSetup } from "./helpers/environment-setup.ts";
 import { collectFinalDelivery } from "./helpers/real-delivery.ts";
 import { requiredArtifacts } from "./helpers/real-delivery.mjs";
 import { mainRunChain } from "./helpers/run-chain.ts";
@@ -108,6 +109,8 @@ for (const sample of cases) {
         }
         await execute(python, [join(scripts, "prepare.py"), "verify", "--root", env.BIOMNI_DATA_ROOT!, "--case", sample.id], { timeout: preparationBudget });
         await requireRealStack(testInfo);
+        const environment = await waitForEnvironmentSetup(timeout => environmentSetup(page, timeout));
+        expect(environment.state, `Scientific runner before model submission: ${environment.message}`).toBe("ready");
         fixture = await createProjectAndSession(page, { approvalMode: "always_allow", ...thinking,
           model: { apiToken: env.E2E_LLM_TOKEN!, baseUrl: env.E2E_LLM_BASE_URL!, model: env.E2E_LLM_MODEL!, name: `BiomniBench ${sample.id} ${Date.now()}`,
             apiVariant, ...thinking },
@@ -171,6 +174,33 @@ for (const sample of cases) {
         for (const name of outputs) {
           const artifact = requiredArtifacts(finished.delivery.artifacts, outputs).found.get(name)!;
           await writeFile(testInfo.outputPath(name), artifact.text);
+        }
+        const children = finished.snapshot.children;
+        const completedRole = (id: string) => children.filter((child: any) =>
+          child.specialistId === id && child.status === "completed" && child.turnCount > 0);
+        const engineers = completedRole("builtin-code-engineer");
+        const evaluators = completedRole("builtin-result-evaluator");
+        const writers = completedRole("builtin-report-writer");
+        expect(engineers.length, "Completed code-engineer task").toBeGreaterThan(0);
+        const review = evaluators.find((child: any) =>
+          engineers.some((engineer: any) => engineer.finishedAt <= child.createdAt) &&
+          /\b(ACCEPT_AND_PROCEED|REVISE_AND_RETRY)\b/.test(JSON.stringify(child.structuredResult ??
+            child.steps.filter((step: any) => step.kind === "assistant").at(-1)?.content ?? "")));
+        expect(review, "Independent result-evaluator returned a decision after analysis").toBeTruthy();
+        expect(writers.some((writer: any) => writer.createdAt >= review!.finishedAt),
+          "Report-writer completed after independent review").toBe(true);
+        if (plan.execution.backend === "hyperbot") {
+          const successful = new Set(records.filter(r => r.event.type === "tool.completed" &&
+            r.event.trace.status === "completed").map(r => r.event.trace.id));
+          const reads = records.filter(r => r.event.type === "tool.started" && successful.has(r.event.trace.id))
+            .map(r => r.event.trace);
+          const team = researchTeamReference.id;
+          const readDocument = (file: string) => reads.some(t =>
+            (t.name === "read_file" && String(t.args?.path).endsWith(`/${team}/${file}`)) ||
+            (t.args?.skillId === team && (file === "SKILL.md" ? t.name === "read_skill" :
+              t.name === "read_skill_resource" && t.args.path === file)));
+          expect(readDocument("SKILL.md"), "Lead loaded the selected team skill").toBe(true);
+          expect(readDocument("references/workflow.md"), "Lead read the team workflow").toBe(true);
         }
       });
       await journey.step("Score and validate the evidence", "Require a valid original-rubric score and usable usage; flag unknown spend from failed Judge transport attempts.", async () => {

@@ -248,6 +248,40 @@ if [[ "$group" == real ]]; then export E2E_BIOMNI_FIXTURE_ROOT="$SCIENCE_DISCOVE
 # with that instance for the port and puts its own address in front of whoever the
 # suite then talks to, so the layer keeps a block of its own. An explicit override
 # still wins, which is how two runs share one machine.
+# Linux release shards can share the host network across private /tmp mounts.
+# Lease all three public listeners together for the lifetime of this shell.
+if [[ "${CI_E2E_LEASE_PORTS:-${SCIENCE_TAG_PLAN:+1}}" == 1 && "$backend" == hyperbot && "$(uname -s)" == Linux ]]; then
+  lease_dir="${XDG_CACHE_HOME:-$HOME/.cache}/sciencediscovery/e2e-ports"
+  mkdir -p -- "$lease_dir" || exit 2
+  read -r ephemeral_low ephemeral_high < /proc/sys/net/ipv4/ip_local_port_range
+  leased=0
+  start_slot=$((RANDOM % 1024))
+  for ((offset=0; offset<1024; offset++)); do
+    base=$((18000 + ((start_slot + offset) % 1024) * 4))
+    if ((base <= ephemeral_high && base + 2 >= ephemeral_low)); then continue; fi
+    exec 8>"$lease_dir/$base.lock" || exit 2
+    flock -n 8 || continue
+    if python3 - "$base" <<'PYPORT'
+import socket, sys
+from contextlib import ExitStack
+try:
+    with ExitStack() as stack:
+        for port in range(int(sys.argv[1]), int(sys.argv[1]) + 3):
+            listener = stack.enter_context(socket.socket())
+            listener.bind(("127.0.0.1", port))
+except OSError:
+    sys.exit(1)
+PYPORT
+    then
+      SCIENCE_AGENT_PORT=$base
+      SCIENCE_AGENT_RUNNER_PORT=$((base + 1))
+      SCIENCE_AGENT_MEMORY_GRAPH_PORT=$((base + 2))
+      leased=1
+      break
+    fi
+  done
+  if (( ! leased )); then echo 'No free Hyperbot E2E port block' >&2; exit 2; fi
+fi
 export SCIENCE_AGENT_PORT="${SCIENCE_AGENT_PORT:-4410}"
 export SCIENCE_AGENT_RUNNER_PORT="${SCIENCE_AGENT_RUNNER_PORT:-4411}"
 export SCIENCE_AGENT_MEMORY_GRAPH_PORT="${SCIENCE_AGENT_MEMORY_GRAPH_PORT:-17774}"
