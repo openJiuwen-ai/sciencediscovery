@@ -10,6 +10,7 @@
 // limitations under the License.
 
 import { createServer } from "node:http";
+import { replyWithDiscovery } from "./helpers/tool-discovery.mjs";
 import type { AddressInfo } from "node:net";
 import { expect, type Page } from "@playwright/test";
 import { test } from "./helpers/e2e.ts";
@@ -43,6 +44,7 @@ async function controlledModel() {
         const latestUser = [...(body.messages ?? [])].reverse().find((message) => message.role === "user"
           && !(typeof message.content === "string" && message.content.startsWith("<runtime_context_data ")))?.content;
         const notification = typeof latestUser === "string" && latestUser.startsWith("[Execution notifications]");
+        if (!notification && invocation === 4 && replyWithDiscovery(body, ["query_graph"], response)) return;
         // Automatic execution notifications must not consume a user journey turn.
         const step = notification ? -2 : body.tools?.length ? invocation++ : -1;
         response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });

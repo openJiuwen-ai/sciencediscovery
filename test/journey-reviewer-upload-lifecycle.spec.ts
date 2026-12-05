@@ -73,7 +73,7 @@ test.describe("Jiuwen reviewer feedback attribution", { tag: ["@isolation:global
         const content = await page.request.get(`${apiBaseUrl()}${prefix}/artifact-versions/${versions[0]!.id}/content`, { headers: authorizationHeader(), timeout: 10_000 });
         expect(content.ok()).toBeTruthy();
         expect(await content.text()).toBe(REPORT);
-        expect(stub.calls.filter(call => call.turn === index && call.tool).map(call => call.tool)).toEqual(["materialize_artifact", "declare_artifact"]);
+        expect(stub.calls.filter(call => call.turn === index && call.step >= 0 && call.tool).map(call => call.tool)).toEqual(["materialize_artifact", "declare_artifact"]);
         return { run, version: versions[0]! };
       };
       await journey.step("Publish an owned fixture and complete a normal automatic Quick audit", "The uploaded seed is not automatically reviewed; exactly the Jiuwen-declared copy has one real Quick review and ready feedback.", async () => {

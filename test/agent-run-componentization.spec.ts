@@ -18,6 +18,7 @@ import type { AddressInfo } from "node:net";
 import { expect, type Page } from "@playwright/test";
 
 import { test } from "./helpers/e2e.ts";
+import { chunkToolNames, replyWithDiscovery, scenarioMessages } from "./helpers/tool-discovery.mjs";
 import { apiBaseUrl, authorizationHeader } from "./e2e-auth.js";
 
 // Static suite metadata is inherited by each framework-expanded journey.
@@ -121,7 +122,7 @@ async function createProjectAndSession(
 }
 
 type ChatMessage = { content?: string; role?: string };
-type ChatBody = { messages?: ChatMessage[] };
+type ChatBody = { messages?: ChatMessage[]; tools?: Array<{ function?: { name?: string } }> };
 
 function sseChunk(id: string, model: string, delta: Record<string, unknown>, finishReason: string | null, usage?: unknown) {
   return {
@@ -164,12 +165,14 @@ function startMockLlm(
     request.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
     request.on("end", async () => {
       const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as ChatBody;
+      const scenarioBody = { ...body, messages: scenarioMessages(body.messages ?? []) };
       const systemPrompt = body.messages?.find((m) => m.role === "system")?.content ?? "";
       const ctx = {
-        hasToolResult: body.messages?.some((m) => m.role === "tool") ?? false,
+        hasToolResult: scenarioBody.messages.some((m) => m.role === "tool"),
         isSubagent: systemPrompt.includes(SUBAGENT_PRESET_MARKER),
       };
-      const payload = await handler(body, ctx);
+      const payload = await handler(scenarioBody, ctx);
+      if (replyWithDiscovery(body, chunkToolNames(payload), response)) return;
       response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
       for (const chunk of payload) {
         response.write(`data: ${JSON.stringify(chunk)}\n\n`);

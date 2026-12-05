@@ -13,6 +13,7 @@
  */
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
+import { discoveryCall } from "../helpers/tool-discovery.mjs";
 import { createRequire } from "node:module";
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -81,6 +82,8 @@ function modelResponse(body) {
       assert.ok(toolText("cfg-invoke").includes("OWNED_RESEARCH_RESULT"));
       content = `${marker}:RESEARCH_COMPLETE`;
     }
+    const discovery = call && discoveryCall(body, [call.name]);
+    if (discovery) call = { name: "tool_search", id: discovery.id, args: JSON.parse(discovery.function.arguments) };
     if (call) assert.ok(tools.some(tool => tool.function?.name === call.name), `Tool is actually exposed: ${call.name}`);
     metrics.push({ action: call?.args?.action ?? call?.name ?? "answer", mode });
   }

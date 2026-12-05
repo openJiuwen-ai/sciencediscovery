@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { discoveryCall, scenarioMessages } from "./tool-discovery.mjs";
 
 type Message = { role?: string; content?: unknown; tool_calls?: Array<{ id?: string }> };
 export type ResearchStep = {
@@ -49,7 +50,7 @@ export async function researchModel(scripts: Record<string, ResearchScriptStep[]
       const body = JSON.parse(Buffer.concat(chunks).toString()) as {
         messages?: Message[]; tools?: Array<{ function?: { name?: string } }>;
       };
-      const messages = body.messages ?? [];
+      const messages: Message[] = scenarioMessages(body.messages ?? []);
       const offered = (body.tools ?? []).map(t => t.function?.name ?? "");
       const system = messages.filter(m => m.role === "system").map(m => String(m.content)).join("\n");
       const isChild = system.includes("Applied subagent preset general-purpose");
@@ -71,10 +72,12 @@ export async function researchModel(scripts: Record<string, ResearchScriptStep[]
       if (route === "summary" && !options.summary) throw new Error("Unexpected compression request without a summary fixture");
       const selected = route === "summary" ? { text: options.summary!(messages) }
         : route === "title" ? { text: options.summary?.(messages) ?? "Local research fixture" } : scripts[route]?.[index];
-      const step = typeof selected === "function" ? selected({ messages, results, route, index }) : selected;
+      let step = typeof selected === "function" ? selected({ messages, results, route, index }) : selected;
       if (!step) throw new Error(`Unexpected model step ${route}:${index}`);
+      const discovery = discoveryCall(body, (step.tools ?? []).map(tool => tool.name));
+      if (discovery) step = { tools: [{ name: "tool_search", arguments: JSON.parse(discovery.function.arguments) }] };
       for (const tool of step.tools ?? []) if (!offered.includes(tool.name)) throw new Error(`Tool not offered: ${route}:${tool.name}`);
-      const call = { route, step: index, startedAt: Date.now(), tools: offered, results, messages,
+      const call = { route, step: discovery ? -1 : index, startedAt: Date.now(), tools: offered, results, messages: body.messages ?? [],
       } as typeof calls[number];
       calls.push(call);
       if (step.httpStatus) {
@@ -92,7 +95,7 @@ export async function researchModel(scripts: Record<string, ResearchScriptStep[]
       if (step.gate) await Promise.race([gate(step.gate).promise, closed]);
       if (cancelled) { call.aborted = true; return; }
       if (step.tools) response.write(chunk({ tool_calls: step.tools.map((tool, i) => ({
-        index: i, id: `${prefix}${index}_${i}`, type: "function",
+        index: i, id: discovery?.id ?? `${prefix}${index}_${i}`, type: "function",
         function: { name: tool.name, arguments: tool.rawArguments ?? JSON.stringify(tool.arguments) },
       })) }));
       if (step.text) response.write(chunk({ content: step.text }));

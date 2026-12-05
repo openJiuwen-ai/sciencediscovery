@@ -175,7 +175,10 @@ test("Custom Specialist receives dedicated MCP and returns results through Swarm
       expect(observedSources).toEqual([evidence(lane)]);
       toolSources.push(observedSources[0]!);
       for (const call of stub.calls.filter(({ route }) => route === lane)) {
-        expect(call.tools).toContain(toolName);
+        if (call.step === -1) {
+          expect(call.tools).toContain("tool_search");
+          expect(call.messages.find(({ role }) => role === "system")?.content).toContain(toolName);
+        } else expect(call.tools).toContain(toolName);
         expect(call.messages.find(({ role }) => role === "system")?.content).toContain(instructions);
       }
     }
