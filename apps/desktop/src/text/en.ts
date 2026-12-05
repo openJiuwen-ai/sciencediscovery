@@ -938,7 +938,12 @@ export const EN: Text = {
     imageFailed: (label: string) => `This image cannot be shown: ${label}`,
     imageOpen: "Open the image in the panel",
     fileOpen: (path: string) => `Open ${path} in the panel`,
-    codeFold: (lines: number) => `Show ${lines} lines`,
+    /** A fenced block with no info string. */
+    codeBlock: "Code",
+    codeCopied: "Copied",
+    codeCopy: "Copy code",
+    codeUnwrap: "Keep source columns",
+    codeWrap: "Wrap lines",
   },
   subagent: {
     lineLabel: "Subagent",

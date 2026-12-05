@@ -949,7 +949,12 @@ export const ZH = {
     imageFailed: (label: string) => `图片无法显示：${label}`,
     imageOpen: "在右侧面板打开图片",
     fileOpen: (path: string) => `在右侧面板打开 ${path}`,
-    codeFold: (lines: number) => `展开 ${lines} 行代码`,
+    /** 没有语言标注的代码块。 */
+    codeBlock: "代码块",
+    codeCopied: "已复制",
+    codeCopy: "复制代码",
+    codeUnwrap: "保持原样不换行",
+    codeWrap: "自动换行",
   },
   /** One delegated subagent. It is named by what it was asked to do, never by a
    *  role or a persona: the transcript shows a line, and the right panel shows

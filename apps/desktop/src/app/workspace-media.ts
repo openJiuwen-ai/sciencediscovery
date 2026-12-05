@@ -95,9 +95,6 @@ function workspacePathOf(value: string): string | undefined {
   return normalizeWorkspacePath(decoded);
 }
 
-/** How many lines a fenced block needs before it starts folded. */
-export const CODE_FOLD_LINES = 30;
-
 /**
  * The largest workspace image the prose will read. A data URL carries a third
  * more than its bytes and lives in the transcript's state, and the panel's
