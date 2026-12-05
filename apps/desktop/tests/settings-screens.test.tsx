@@ -520,6 +520,9 @@ describe("the sandbox network layout", () => {
     assert.equal(rule(row, "border"), "0");
     assert.equal(rule(row, "border-radius"), "0");
     assert.equal(rule(row, "background"), "transparent");
+    // Without this the shared 16px gap survives and the ruled rows still float
+    // apart, which is what made them read as separate cards (#1666 review).
+    assert.equal(rule(row, "margin"), "0");
     assert.equal(rule(`${row} + .settings-row`, "border-top"), "1px solid var(--border-soft)");
     const pills = `${prefix} .settings-section .seg-pills`;
     assert.equal(rule(pills, "border"), "0");
