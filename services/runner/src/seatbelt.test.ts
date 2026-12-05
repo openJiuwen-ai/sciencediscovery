@@ -11,7 +11,7 @@ import { join } from "node:path";
 
 import { spawnSync } from "node:child_process";
 
-import { buildSeatbeltProfile, canonicalPath, seatbeltPwdShim, seatbeltString, seatbeltWorkspaceMapping } from "./seatbelt.js";
+import { buildSeatbeltProfile, canonicalPath, seatbeltPwdShim, seatbeltRegex, seatbeltString, seatbeltWorkspaceMapping, shimsCacheFromHost } from "./seatbelt.js";
 
 test("Seatbelt strings escape profile metacharacters", () => {
   assert.equal(seatbeltString('a\\b"c'), '"a\\\\b\\"c"');
@@ -40,6 +40,59 @@ test("networked Seatbelt profile grants only its loopback proxy port", async () 
   assert.match(profile, /network-outbound \(remote ip "localhost:32123"\)/);
   assert.doesNotMatch(profile, /network-outbound\)\s*$/m);
   assert.doesNotMatch(profile, /remote tcp/);
+});
+
+test("the shim cache is read by file, never written, and never its directory", async () => {
+  const root = await canonicalPath(await mkdtemp(join(tmpdir(), "seatbelt-shim-")));
+  const workspace = join(root, "workspace");
+  const userTemp = join(root, "T");
+  await Promise.all([mkdir(workspace), mkdir(userTemp)]);
+  const shimsCache = await shimsCacheFromHost(userTemp);
+  assert.ok(shimsCache);
+  assert.equal(shimsCache.file, join(userTemp, "xcrun_db"));
+  const profile = await buildSeatbeltProfile({ readPaths: [workspace], shimsCache, writePaths: [workspace] });
+  // Read names the cache file and its temporary siblings one by one.
+  for (const literal of [`(literal "${join(userTemp, "xcrun_db")}")`, "xcrun_db-"]) {
+    const rule = profile.split("\n").find((line) => line.includes("file-read*") && line.includes(literal));
+    assert.ok(rule, `file-read* must name ${literal}`);
+  }
+  // The siblings are matched as a prefix of the same file name, not the directory,
+  // and only on the read side — there is exactly one regex rule.
+  const regexRules = profile.split("\n").filter((line) => line.includes("(regex #"));
+  assert.equal(regexRules.length, 1, regexRules.join("\n"));
+  const [cachePattern] = regexRules;
+  const pattern = cachePattern ?? "";
+  assert.ok(pattern.includes("file-read*"), pattern);
+  assert.ok(pattern.includes(`${join(userTemp, "xcrun_db")}-`), pattern);
+  // Write is absent on purpose: the grant only silences a warning that stderr
+  // stripping already keeps from the model, and it would let sandboxed code
+  // leave bytes in a host cache that unsandboxed Xcode tools read. Removing
+  // this assertion is how a later reader "fixes" the remaining stderr line.
+  assert.doesNotMatch(
+    profile,
+    /file-write\*[^\n]*xcrun_db/,
+    "the shim cache must never be writable: sandboxed code would own host state",
+  );
+  assert.doesNotMatch(profile, new RegExp(`file-(?:read|write)\\* \\(subpath "${userTemp}"\\)`));
+});
+
+test("an absent per-user temp directory leaves the profile unchanged", async () => {
+  const root = await canonicalPath(await mkdtemp(join(tmpdir(), "seatbelt-noshim-")));
+  const profile = await buildSeatbeltProfile({ readPaths: [root], writePaths: [root] });
+  assert.doesNotMatch(profile, /xcrun_db/);
+  const blank = await buildSeatbeltProfile({
+    readPaths: [root],
+    shimsCache: await shimsCacheFromHost("   "),
+    writePaths: [root],
+  });
+  assert.equal(blank, profile);
+});
+
+test("regex operands escape path metacharacters without a second pass", () => {
+  assert.equal(seatbeltRegex("/a.b/x-"), '#"/a\\.b/x-"');
+  assert.equal(seatbeltRegex("/a+b/x-"), '#"/a\\+b/x-"');
+  // A quote would otherwise close the Scheme string early.
+  assert.equal(seatbeltRegex(`/a"b`), '#"/a\\"b"');
 });
 
 test("workspace mapping preserves the logical provenance path", async () => {

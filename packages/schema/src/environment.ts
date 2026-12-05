@@ -288,15 +288,21 @@ export interface ShellExecutionRequest extends ShellRecoveryOptions {
   workspaceRoot: string;
 }
 
+/** Actionable interpretation of a Shell failure; stderr remains the source evidence. */
+export interface ShellExecutionDiagnostic {
+  code: "COMMAND_NOT_FOUND" | "SANDBOX_WRITE_DENIED" | "SANDBOX_XCRUN_CACHE_DENIED";
+  /** The missing command, for `COMMAND_NOT_FOUND`. */
+  command?: string;
+  /** The path a sandbox refused to write, for the `SANDBOX_*` codes. */
+  path?: string;
+  instruction: string;
+}
+
 export interface ShellExecutionResult extends Omit<ScientificExecutionResult, "environmentRevisionId" | "language"> {
   /** Rooted publication receipt; separate from the content tree. */
   workspaceVersion?: ScientificExecutionResult["workspaceSnapshot"];
   /** Actionable interpretation of a Shell failure; stderr remains the source evidence. */
-  diagnostic?: {
-    code: "COMMAND_NOT_FOUND";
-    command: string;
-    instruction: string;
-  };
+  diagnostic?: ShellExecutionDiagnostic;
   environmentRevisionId: string;
   language: "shell";
 }
