@@ -397,6 +397,22 @@ test("Cmd/Ctrl+K does not open the search over a dialog that is already open", a
       leaveDialog(token);
       assert.equal(hasOpenDialog(), false, "and the stack is empty again");
     }
+
+    // A surface the reader is *in* rather than under — the full-screen reading
+    // mode — keeps its Escape rank but must not block the shortcut: the palette
+    // is what stands that mode down (#1732 queue review, panel-fullscreen.spec).
+    const readingMode = enterDialog(false);
+    try {
+      assert.equal(hasOpenDialog(), false, "the reading mode is not a dialog over the page");
+      await act(async () => {
+        view = create(sidebar());
+      });
+      const opened = await press();
+      assert.equal(overlay(), 1, "the palette opens over the reading mode");
+      assert.equal(opened.defaultPrevented, true, "and the shortcut is taken");
+    } finally {
+      leaveDialog(readingMode);
+    }
   } finally {
     if (view !== undefined) {
       const open = view;

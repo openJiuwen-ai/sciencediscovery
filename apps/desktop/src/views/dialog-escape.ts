@@ -45,24 +45,30 @@ export function claimsEscape(event: { defaultPrevented: boolean; key: string }):
  * the last one before acting on Escape. Closing order decides, not mount
  * order. `useTopmostEscape` is the React wrapper every dialog uses.
  */
-const openDialogs: symbol[] = [];
+const openDialogs: Array<{ token: symbol; blocksSearch: boolean }> = [];
 
-/** Registers a freshly opened dialog and returns the token it is known by. */
-export function enterDialog(): symbol {
+/** Registers a freshly opened dialog and returns the token it is known by.
+ *
+ *  `blocksSearch` is what a shortcut that opens a surface of its own asks about:
+ *  a dialog owns the keyboard and must not have a palette opened over it, but a
+ *  surface the reader is *in* rather than *under* — the full-screen reading mode
+ *  the search is meant to stand down — takes a token for the Escape ranking and
+ *  still lets the shortcut through (#1732 queue review). */
+export function enterDialog(blocksSearch = true): symbol {
   const token = Symbol("dialog");
-  openDialogs.push(token);
+  openDialogs.push({ token, blocksSearch });
   return token;
 }
 
 /** Forgets a dialog that has closed. Safe to call for a token already gone. */
 export function leaveDialog(token: symbol): void {
-  const index = openDialogs.lastIndexOf(token);
+  const index = openDialogs.findLastIndex((entry) => entry.token === token);
   if (index >= 0) openDialogs.splice(index, 1);
 }
 
 /** Whether this dialog is the one a key press is meant for. */
 export function isTopDialog(token: symbol): boolean {
-  return openDialogs.at(-1) === token;
+  return openDialogs.at(-1)?.token === token;
 }
 
 /**
@@ -73,7 +79,7 @@ export function isTopDialog(token: symbol): boolean {
  * field they cannot see, and take the visible dialog out of reach.
  */
 export function hasOpenDialog(): boolean {
-  return openDialogs.length > 0;
+  return openDialogs.some((entry) => entry.blocksSearch);
 }
 
 /**
