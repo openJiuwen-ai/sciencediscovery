@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import type { RunnerBlockedResult } from "@sciencediscovery/schema";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-import { RunnerUnavailableError } from "./runner-readiness.js";
+import { RunnerUnavailableError, runnerBlockedModelText } from "./runner-readiness.js";
 import { createWorkspaceTools } from "./workspace.js";
 
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:windows", "arch:amd64", "arch:arm64"] });
@@ -116,3 +116,21 @@ test("run_shell does not turn unrelated exceptions into readiness failures", asy
   assert.ok(tool);
   await assert.rejects(tool.execute("call", { command: "echo hello" }), error);
 });
+
+for (const action of ["cancel", "retry", "switch"] as const) {
+  test(`Runner result carries the framework's ${action} decision without implying dispatch`, () => {
+    const blocked = shellBlock();
+    const runner = { ...blocked.runner, runnerId: action === "switch" ? "remote" : "local", ready: true };
+    blocked.recovery = { action, operationId: blocked.operationId, dispatched: false,
+      ...(action === "cancel" ? {} : { runner }), instruction: action === "cancel"
+        ? "This operation was cancelled. Do not resubmit it without a new user request."
+        : "Runner is ready. No code was executed. Issue a NEW execution call only if appropriate." };
+    const original = structuredClone(blocked);
+    const text = runnerBlockedModelText(blocked);
+    assert.deepEqual(JSON.parse(text.split("\n")[0]!).recovery,
+      { action, ...(action === "cancel" ? {} : { runnerId: runner.runnerId, ready: true }) });
+    assert.match(text, action === "cancel" ? /cancelled.*Do not resubmit/ : /No code was executed.*NEW execution/);
+    assert.doesNotMatch(text, /call wait_for_runner\(operation_id\)/);
+    assert.deepEqual(blocked, original);
+  });
+}

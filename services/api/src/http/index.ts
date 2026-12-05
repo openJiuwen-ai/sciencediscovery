@@ -3667,6 +3667,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           {
             approvalMode: body.approvalMode,
             autoApplyLowRiskConfiguration: body.autoApplyLowRiskConfiguration,
+            runnerRecovery: body.runnerRecovery,
             reviewCriteria: body.reviewCriteria,
             reviewMode: body.reviewMode,
             remoteRunnerHostIds: body.remoteRunnerHostIds,

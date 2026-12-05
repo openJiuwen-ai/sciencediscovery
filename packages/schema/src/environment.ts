@@ -579,9 +579,19 @@ export interface RunnerBlockedResult {
   operationId: string;
   runner: RunnerCheckResult;
   instruction: string;
+  /** User decision collected by the framework before returning this failed call. */
+  recovery?: RunnerRecoveryResult;
 }
 
 export type ExecutionBlockDecision = { action: "retry" | "cancel" } | { action: "switch"; runnerId: string };
+
+export interface RunnerRecoveryResult {
+  action: ExecutionBlockDecision["action"];
+  operationId: string;
+  dispatched: false;
+  runner?: RunnerCheckResult;
+  instruction: string;
+}
 
 export interface RunnerHealth {
   runnerInstanceId?: string;

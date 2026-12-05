@@ -36,6 +36,8 @@ export function runnerBlockedModelText(result: RunnerBlockedResult): string {
       code: result.code,
       dispatched: result.dispatched,
       operationId: result.operationId,
+      ...(result.recovery ? { recovery: { action: result.recovery.action,
+        ...(result.recovery.runner ? { runnerId: result.recovery.runner.runnerId, ready: result.recovery.runner.ready } : {}) } } : {}),
       runner: {
         runnerId: runner.runnerId,
         connected: runner.connected,
@@ -46,6 +48,7 @@ export function runnerBlockedModelText(result: RunnerBlockedResult): string {
     }),
     "reason:", reason,
     ...(suggestions.length ? ["suggestions:", ...suggestions.map(value => `- ${value}`)] : []),
-    "No code was dispatched or queued. Python readiness is independent; python through run_shell still needs Bash. Continue other work, explain the blocker and finish, or call wait_for_runner(operation_id) if choosing to wait for user help; text alone does not wait. Respect the user's constraints. Checking or waiting executes nothing; use a new execution call after repair. Do not retry unchanged failures.",
+    result.recovery ? result.recovery.instruction
+      : "No code was dispatched or queued. Python readiness is independent; python through run_shell still needs Bash. Continue other work, explain the blocker and finish, or call wait_for_runner(operation_id) if choosing to wait for user help; text alone does not wait. Respect the user's constraints. Checking or waiting executes nothing; use a new execution call after repair. Do not retry unchanged failures.",
   ].join("\n");
 }

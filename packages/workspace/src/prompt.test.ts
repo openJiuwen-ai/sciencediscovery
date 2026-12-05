@@ -338,6 +338,8 @@ test("runner, transfer and timer rules follow their own tools while execution sa
   assert.doesNotMatch(transfer, /Foreground wait_ms|Use timer_create|RUNNER_UNAVAILABLE/);
   const runner = promptFor("wait_for_runner");
   assert.match(runner, /RUNNER_UNAVAILABLE/);
+  assert.match(runner, /framework automatically pauses the tool/);
+  assert.match(runner, /After cancellation do not resubmit/);
   assert.match(runner, /Direct execution requires separate explicit consent/);
   assert.doesNotMatch(runner, /Sandbox and direct tools are peers|Only a NEW run_direct_shell/);
   const shell = promptFor("run_shell");

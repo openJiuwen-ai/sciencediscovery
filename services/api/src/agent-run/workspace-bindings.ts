@@ -14,6 +14,8 @@
 
 import type {
   RunnerCheckResult,
+  RunnerRecoveryResult,
+  RunnerRecoveryPolicy,
   AgentShellExecution,
   Environment,
   KernelMode,
@@ -59,6 +61,8 @@ export interface RemoteExecutionTarget {
 
 export interface WorkspaceExecutionBindingOptions {
   explicitHandoff?: boolean;
+  /** Only ask opts into automatic UI decisions; fail/absent preserve legacy failure delivery. */
+  runnerRecovery?: RunnerRecoveryPolicy;
   beginExternalWait?: () => (() => void);
   agentId: string;
   rootRunId?: string;
@@ -189,8 +193,8 @@ export function createWorkspaceExecutionBindings(
    * mount path; a failed sync fails the execution rather than running without
    * the Skills the Session selected.
    */
-  // These records describe FAILED calls, not scheduled executions. They only
-  // let this agent explicitly ask the user about an operation it attempted.
+  // These records describe pre-dispatch blockers, never scheduled executions.
+  // Ask policy waits for the user; fail policy returns the blocker immediately.
   const blockedOperations = new Map<string, { runner: RunnerCheckResult; toolCallId?: string; summary: string;
     requiresShell?: boolean }>();
   const waitingOperations = new Set<string>();
@@ -256,6 +260,54 @@ export function createWorkspaceExecutionBindings(
     options.store.assertSessionAllowsRunner(options.sessionId, runnerId);
     return result;
   };
+  const waitForRunner = async (operationId: string, signal?: AbortSignal, waitToolCallId?: string): Promise<RunnerRecoveryResult> => {
+    signal?.throwIfAborted();
+    const operation = blockedOperations.get(operationId);
+    if (!operation || waitingOperations.has(operationId)) throw new Error("Unknown, expired or already waiting operation for this Agent run");
+    options.store.assertSessionWritable(options.sessionId);
+    options.store.assertSessionAllowsRunner(options.sessionId, operation.runner.runnerId);
+    waitingOperations.add(operationId);
+    let release: (() => void) | undefined;
+    try {
+      release = options.beginExternalWait?.();
+      const alternatives = [];
+      for (const runnerId of options.store.effectiveRunnerIds(options.sessionId)) {
+        if (runnerId === operation.runner.runnerId) continue;
+        try {
+          if ((await checkRunner(runnerId, signal, false, operation.requiresShell)).ready) alternatives.push({ runnerId, label: runnerId });
+        } catch { signal?.throwIfAborted(); }
+      }
+      const blocked = { sessionId: options.sessionId, executionId: options.executionId,
+        agentId: options.agentId, operationId, toolCallId: operation.toolCallId,
+        runnerId: operation.runner.runnerId, reason: operation.runner.reason,
+        suggestions: operation.runner.suggestions, summary: operation.summary, alternatives };
+      executionLogger().info("runner_wait_requested", { ...blocked, waitToolCallId });
+      const decision = await options.store.executionBlocks.wait(blocked, signal);
+      blockedOperations.delete(operationId);
+      signal?.throwIfAborted();
+      options.store.assertSessionWritable(options.sessionId);
+      executionLogger().info("execution_decision", { ...blocked, decision });
+      if (decision.action === "cancel") return { action: "cancel", operationId, dispatched: false,
+        // No fresh check runs on this branch, so naming `check_runner` as
+        // the way to recheck a blocker it cannot report would send the
+        // caller in a circle (#1108 criterion 7).
+        instruction: "This operation was cancelled or the wait expired. Do not resubmit it without a new user request. You may continue unrelated work." };
+      const runner = await checkRunner(decision.action === "switch" ? decision.runnerId : operation.runner.runnerId,
+        signal, true, operation.requiresShell);
+      operation.runner = runner;
+      if (!runner.ready) blockedOperations.set(operationId, operation);
+      // Never execute here: a completed failed call cannot come back to life.
+      return { action: decision.action, operationId, dispatched: false, runner,
+        instruction: runner.ready
+          ? "Runner is ready. No code was executed. Decide whether to issue a NEW execution call. For a switched Runner prepare its workspace, inputs and environment first; normal permissions still apply."
+          : "Runner is still unavailable. No code was executed. Decide whether to wait again, do other work or finish; do not automatically retry." };
+    } finally {
+      release?.(); waitingOperations.delete(operationId);
+      // Failed rechecks can be discussed and explicitly waited on again.
+      if (signal?.aborted) blockedOperations.delete(operationId);
+    }
+  };
+
   /**
    * `requiresShell` blocks a Shell call when the Runner explicitly reports its
    * managed Shell as unavailable. An absent `shell` field means an older
@@ -274,11 +326,21 @@ export function createWorkspaceExecutionBindings(
         else throw new Error("Too many pending Runner decisions; resolve existing requests first");
       }
       blockedOperations.set(operationId, { runner, toolCallId, summary: summary.slice(0, 500), requiresShell });
-      throw new RunnerUnavailableError({ code: "RUNNER_UNAVAILABLE", dispatched: false, operationId, runner,
+      let recovery: RunnerRecoveryResult | undefined;
+      if (options.runnerRecovery === "ask") {
+        recovery = await waitForRunner(operationId, signal);
+        // Only explicit user rechecks drive recovery; no polling or model turn.
+        while (recovery.action !== "cancel" && recovery.runner?.ready === false) {
+          recovery = await waitForRunner(operationId, signal);
+        }
+      }
+      signal?.throwIfAborted();
+      throw new RunnerUnavailableError({ code: "RUNNER_UNAVAILABLE", dispatched: false, operationId, runner, ...(recovery ? { recovery } : {}),
         instruction: (shellUnavailable
           ? "This call has finished without dispatching code: the target Runner reports its managed Shell as unavailable, so no Shell execution record was created. The independent Python execution channel is unaffected; python -c through run_shell still requires Bash. Report the Shell blocker with its repair steps. "
           : "This call has finished without dispatching code. ")
-          + "Decide whether to continue other work, explain the blocker and finish, or wait for user help. If you decide to wait, including when the user requested a pause for their decision, call wait_for_runner(operation_id); text saying 'paused' or 'waiting' does not create a pending operation or interactive card. Showing the card does not repair, install, switch machines or execute code and needs no extra confirmation merely to display the requested choices. Preserve the user's constraints after receiving their decision. check_runner is diagnostic only. Do not repeatedly retry unchanged failures. Nothing will execute automatically." });
+          + (recovery ? "The framework paused this operation for a Runner decision. " + recovery.instruction
+            : "Decide whether to continue other work, explain the blocker and finish, or call wait_for_runner(operation_id) for user help. Nothing executes automatically. Preserve the user's constraints and do not repeatedly retry unchanged failures.") });
     }
     let target = resolveExecutionTarget(machine);
     if (target.runnerId !== "local" && options.skillPackagesRoot) {
@@ -507,53 +569,7 @@ export function createWorkspaceExecutionBindings(
     },
     runnerReadiness: {
       check: (machine, signal) => checkRunner(machine, signal),
-      wait: async (operationId, signal, waitToolCallId) => {
-        signal?.throwIfAborted();
-        const operation = blockedOperations.get(operationId);
-        if (!operation || waitingOperations.has(operationId)) throw new Error("Unknown, expired or already waiting operation for this Agent run");
-        options.store.assertSessionWritable(options.sessionId);
-        options.store.assertSessionAllowsRunner(options.sessionId, operation.runner.runnerId);
-        waitingOperations.add(operationId);
-        let release: (() => void) | undefined;
-        try {
-          release = options.beginExternalWait?.();
-          const alternatives = [];
-          for (const runnerId of options.store.effectiveRunnerIds(options.sessionId)) {
-            if (runnerId === operation.runner.runnerId) continue;
-            try {
-              if ((await checkRunner(runnerId, signal, false, operation.requiresShell)).ready) alternatives.push({ runnerId, label: runnerId });
-            } catch { signal?.throwIfAborted(); }
-          }
-          const blocked = { sessionId: options.sessionId, executionId: options.executionId,
-            agentId: options.agentId, operationId, toolCallId: operation.toolCallId,
-            runnerId: operation.runner.runnerId, reason: operation.runner.reason,
-            suggestions: operation.runner.suggestions, summary: operation.summary, alternatives };
-          executionLogger().info("runner_wait_requested", { ...blocked, waitToolCallId });
-          const decision = await options.store.executionBlocks.wait(blocked, signal);
-          blockedOperations.delete(operationId);
-          signal?.throwIfAborted();
-          options.store.assertSessionWritable(options.sessionId);
-          executionLogger().info("execution_decision", { ...blocked, decision });
-          if (decision.action === "cancel") return { action: "cancel", operationId, dispatched: false,
-            // No fresh check runs on this branch, so naming `check_runner` as
-            // the way to recheck a blocker it cannot report would send the
-            // caller in a circle (#1108 criterion 7).
-            instruction: "This operation was cancelled or the wait expired. Do not resubmit it without a new user request. You may continue unrelated work." };
-          const runner = await checkRunner(decision.action === "switch" ? decision.runnerId : operation.runner.runnerId,
-            signal, true, operation.requiresShell);
-          operation.runner = runner;
-          if (!runner.ready) blockedOperations.set(operationId, operation);
-          // Never execute here: a completed failed call cannot come back to life.
-          return { action: decision.action, operationId, dispatched: false, runner,
-            instruction: runner.ready
-              ? "Runner is ready. No code was executed. Decide whether to issue a NEW execution call. For a switched Runner prepare its workspace, inputs and environment first; normal permissions still apply."
-              : "Runner is still unavailable. No code was executed. Decide whether to wait again, do other work or finish; do not automatically retry." };
-        } finally {
-          release?.(); waitingOperations.delete(operationId);
-          // Failed rechecks can be discussed and explicitly waited on again.
-          if (signal?.aborted) blockedOperations.delete(operationId);
-        }
-      },
+      wait: waitForRunner,
     },
     timers: {
       create: async (input) => {

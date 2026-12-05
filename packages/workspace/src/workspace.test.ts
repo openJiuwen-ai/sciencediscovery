@@ -94,7 +94,7 @@ test("run_shell describes the target-specific Windows shell contract", () => {
   assert.match(tools.find((tool) => tool.name === "check_runner")!.description, /platform, Shell, guaranteed utilities/);
 });
 
-test("Runner waiting instructions distinguish a requested card from repair authorization", async () => {
+test("Runner waiting tool documents automatic recovery and retains unresolved-operation compatibility", async () => {
   const calls: string[] = [];
   const tools = createWorkspaceTools(process.cwd(), {
     enabledConnectorIds: [], executePython: async () => ({}) as PythonExecutionResult,
@@ -104,10 +104,10 @@ test("Runner waiting instructions distinguish a requested card from repair autho
     },
   });
   const wait = tools.find(tool => tool.name === "wait_for_runner")!;
-  assert.match(wait.description, /does NOT create a pending operation/);
-  assert.match(wait.description, /does NOT repair the host/);
-  assert.match(wait.description, /do not ask for extra permission/);
-  assert.match(wait.description, /explain the blocker and finish/);
+  assert.match(wait.description, /readiness failures already pause automatically/);
+  assert.match(wait.description, /do not call this tool again for a completed recovery decision/);
+  assert.match(wait.description, /never repairs the host, grants permissions, executes or replays code/);
+  assert.match(wait.description, /unresolved failures/);
   assert.deepEqual(calls, []);
   await wait.execute("call", { operation_id: "blocked-operation" });
   assert.deepEqual(calls, ["blocked-operation"]);

@@ -106,6 +106,9 @@ export function isEvidenceSessionReadOnly(session: Pick<Session, "researchSnapsh
   return Boolean(snapshot && (snapshot.role === "imported_snapshot" || snapshot.state !== "ready"));
 }
 
+/** Pre-dispatch Runner failure handling; absent preserves immediate failure results. */
+export type RunnerRecoveryPolicy = "ask" | "fail";
+
 export interface Session {
   researchSnapshot?: ResearchSnapshot;
   /** Server-owned branch boundary; points to the immediate source, never a live link. */
@@ -147,6 +150,7 @@ export interface Session {
    */
   remoteRunnerHostIds?: string[];
   runnerIds?: string[];
+  runnerRecovery?: RunnerRecoveryPolicy;
   /** Enables automatic Reviewer Specialist tasks for this Session only. */
   reviewerAutomaticReviewEnabled: boolean;
   /** Quick is the default; Deep adds semantic verification for this Session. */
@@ -696,6 +700,7 @@ export interface CreateSessionRequest {
   reviewMode?: "auto" | "manual";
   remoteRunnerHostIds?: string[];
   runnerIds?: string[];
+  runnerRecovery?: RunnerRecoveryPolicy;
   settingsOverrides?: RuntimeSettingsOverrides;
   specialistId?: string;
   title?: string;
@@ -717,6 +722,7 @@ export interface UpdateSessionRequest {
   /** Set to null to drop the override and inherit the Project's allowed machines. */
   remoteRunnerHostIds?: string[] | null;
   runnerIds?: string[] | null;
+  runnerRecovery?: RunnerRecoveryPolicy;
   reviewModelId?: string;
   reviewThinkingEffort?: ModelThinkingEffort;
   semanticReviewEnabled?: boolean;

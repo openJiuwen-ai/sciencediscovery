@@ -835,6 +835,8 @@ async function executeAgentRun(
   if (!session) {
     throw new ApiStatusError(404, "Session not found");
   }
+  // Pin the recovery policy for the entire run, including children created later.
+  const runnerRecovery = session.runnerRecovery;
   const persistedRun = await store.getSessionRun(sessionId, runId);
   if (persistedRun) settingsSnapshot = { ...settingsSnapshot, enabledConnectorIds: nativeApprovedRunConnectorIds(store, persistedRun) };
   const configurationResume = persistedRun?.configurationResume;
@@ -1512,6 +1514,7 @@ async function executeAgentRun(
     ...createArtifactBindings(store.workspacePath(sessionId), runId),
     ...(scientificEnvironments ? { environments: scientificEnvironments } : {}),
     ...createWorkspaceExecutionBindings({
+      runnerRecovery,
       rootRunId: runId,
       beginExternalWait: () => {
         if (!mainExecution) throw new Error("No main AgentRun is active");
@@ -2059,6 +2062,7 @@ async function executeAgentRun(
             ...createArtifactBindings(subagentWorkspaceRoot, childExecution.identity.executionId, handoff.privateWorkspacePath, subagent.id,
               memoryGraphSink.enabled && specialist?.enabledSkillIds?.includes("report-writer") === true),
             ...createWorkspaceExecutionBindings({
+              runnerRecovery,
               rootRunId: runId,
               beginExternalWait: () => {
                 if (!subagentRunHandle) throw new Error("No subagent AgentRun is active");
