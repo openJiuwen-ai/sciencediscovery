@@ -203,6 +203,10 @@ contextBridge.exposeInMainWorld("sdShell", {
   wizardIntroDone: true,
   /** Fallback page: persist a user-provided token, then reconnect. */
   saveToken: (token: string): Promise<boolean> => ipcRenderer.invoke("sd-shell:save-token", token),
+  /** Open an http(s) URL in the system browser. The main process rejects
+   *  every other scheme and returns false when the OS refuses; callers keep
+   *  their copyable-URL fallback. */
+  openExternal: (url: string): Promise<boolean> => ipcRenderer.invoke("sd-shell:open-external", url),
   /** The SPA reports its locale choice so the shell can hand it to the
    *  fail-closed page (a different origin that cannot read the SPA's
    *  localStorage — F13). Best-effort: no return value the SPA needs. */
