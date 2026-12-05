@@ -86,6 +86,9 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
   const [objectiveClipped, setObjectiveClipped] = useState(false);
   const objectiveRef = useRef<HTMLParagraphElement>(null);
   const objectiveToggle = useRef<HTMLButtonElement>(null);
+  /** The last measurement's answer, so the collapse hand-off can tell whether
+   *  the control it just focused is about to be removed. */
+  const objectiveClippedRef = useRef(false);
   /** Set when a collapse may take the control away, so the keyboard is handed
    *  to the paragraph rather than dropped on the page. */
   const keepKeyboard = useRef(false);
@@ -111,7 +114,9 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
       // reader is about to press again. The collapsed measurement is kept until
       // the text is clamped again (#1657 review, F3).
       if (objectiveExpanded) return;
-      setObjectiveClipped(node.scrollHeight - node.clientHeight > 1);
+      const clipped = node.scrollHeight - node.clientHeight > 1;
+      objectiveClippedRef.current = clipped;
+      setObjectiveClipped(clipped);
     };
     measure();
     if (typeof ResizeObserver === "undefined") return undefined;
@@ -125,11 +130,21 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
    *  fallback if a render ever removes the control the click came from. */
   useLayoutEffect(() => {
     if (!keepKeyboard.current) return;
+    const target = objectiveToggle.current;
+    if (target !== null && typeof target.focus === "function") {
+      target.focus();
+      // A resize between the expand and the collapse can make the text fit: the
+      // measurement in the same commit then removes this control. Keep the flag
+      // for the commit that actually removes it; clear it only when the last
+      // measurement says the control survives (#1657 review, F9).
+      if (objectiveClippedRef.current) keepKeyboard.current = false;
+      return;
+    }
     keepKeyboard.current = false;
-    const target = objectiveToggle.current ?? objectiveRef.current;
+    const paragraph = objectiveRef.current;
     // Both are host nodes in the renderer, but `?.` is not a guard: a node-like
     // stand-in without `focus` would throw here instead of moving on.
-    if (target !== null && typeof target.focus === "function") target.focus();
+    if (paragraph !== null && typeof paragraph.focus === "function") paragraph.focus();
   }, [objectiveClipped, objectiveExpanded]);
 
   /** A read or a control can answer after the panel is gone — the reader closed
