@@ -480,6 +480,8 @@ export const EN: Text = {
      *  than a design goal. */
     ideaTreePlaceholder: "Describe the question to research and how to judge it",
     send: "Send",
+    sendNoModel: "Choose a model before sending",
+    sendBusy: "Sending, one moment",
     stop: "Stop",
     /** The send key while a run is active: the message joins the queue behind
      *  it instead of waiting for the turn to end. The stop button stays beside

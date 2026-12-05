@@ -48,6 +48,8 @@ function render(
     approvalMode?: "ask_for_dangerous" | "always_allow";
     selectedModelId?: string | null;
     unavailableModel?: boolean;
+    readOnlyReason?: string;
+    jwBlocked?: string;
   } = {},
 ): string {
   return renderToStaticMarkup(
@@ -70,7 +72,9 @@ function render(
       onSend={() => {}}
       onStop={() => {}}
       onUpload={() => {}}
+      jwBlocked={options.jwBlocked}
       projectName={options.projectName}
+      readOnlyReason={options.readOnlyReason}
       projects={(options.projects ?? []) as never}
       running={running}
       seededCommand={options.seededCommand}
@@ -1253,4 +1257,55 @@ test("an onlyIfEmpty seed refused by existing text reports the seed it dropped",
   } finally {
     await act(async () => { view.unmount(); });
   }
+});
+
+test("a send that cannot be pressed says why, in the order the reader can act on", () => {
+  // #1840: the button's title was always 发送, so a disabled arrow explained
+  // nothing. Read-only wins, then a connection that is not ready, then a model
+  // that has not been chosen; the press itself and `canSend` are untouched.
+  const titleOf = (markup: string) => /<button[^>]*send-button-icon[^>]*title="([^"]*)"/u.exec(markup)?.[1];
+
+  const noModel = render(undefined, { selectedModelId: null });
+  assert.equal(titleOf(noModel), TEXT.composer.sendNoModel, "no model: the title asks for one");
+
+  const readOnly = render(undefined, { readOnlyReason: "已归档，只读" });
+  assert.equal(titleOf(readOnly), "已归档，只读", "read-only: the session's own reason");
+
+  const blocked = render(undefined, { jwBlocked: "连接未就绪" });
+  assert.equal(titleOf(blocked), "连接未就绪", "not ready: the connection's reason");
+
+  const both = render(undefined, { jwBlocked: "连接未就绪", readOnlyReason: "已归档，只读" });
+  assert.equal(titleOf(both), "已归档，只读", "read-only outranks the connection");
+
+  const withModel = render();
+  assert.equal(titleOf(withModel), TEXT.composer.send, "an empty draft just says 发送");
+});
+
+test("a send that can be pressed carries no blocked reason, and a run keeps its own titles", async () => {
+  let view: ReturnType<typeof create> | undefined;
+  try {
+    await act(async () => {
+      view = create(composerElement());
+    });
+    const textarea = view!.root.findByType("textarea");
+    await act(async () => textarea.props.onChange({ target: { value: "写一段话" } }));
+    const send = view!.root.findAllByType("button")
+      .find((node) => node.props["aria-label"] === TEXT.composer.send);
+    assert.ok(send, "the send button is drawn");
+    assert.equal(send!.props["title"], TEXT.composer.send, "a pressable send explains nothing");
+    assert.equal(send!.props["disabled"], false, "and is enabled");
+  } finally {
+    if (view) await act(async () => view!.unmount());
+  }
+
+  // A run keeps two answers of its own: 停止 for the run, 排队 for the queue.
+  const running = render(true);
+  assert.match(running, new RegExp(`title="${TEXT.composer.stopHint}"`, "u"), "the run's own hint");
+  assert.match(running, new RegExp(`title="${TEXT.composer.queue}"`, "u"), "the queue's own word");
+  assert.doesNotMatch(running, new RegExp(`title="${TEXT.composer.sendNoModel}"`, "u"));
+
+  const blockedQueue = render(true, { selectedModelId: null });
+  assert.match(blockedQueue, new RegExp(`aria-label="${TEXT.composer.queue}"[^>]*title="${TEXT.composer.sendNoModel}"`, "u"),
+    "a disabled queue explains the missing model");
+  assert.match(blockedQueue, new RegExp(`title="${TEXT.composer.stopHint}"`, "u"), "stop keeps its own hint");
 });
