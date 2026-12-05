@@ -470,15 +470,8 @@ try {
     );
     if (scenario === "archived-session") {
       assert.equal(bannerOf().length, 0, "the row outlived the restore");
-      // The banner copy is two characters now (只读 / Read-only), so a
-      // page-wide substring search would match unrelated text — it is scoped to
-      // the status lines the row announces.
-      assert.equal(
-        root().findAllByProps({ role: "status" })
-          .filter(node => text(node).includes(TEXT.errors.archivedBanner)).length,
-        0,
-        "the archived sentence is still announced after the restore",
-      );
+      assert.ok(!text(root()).includes(TEXT.errors.archivedBanner),
+        "the archived sentence is still on the page after the restore");
     } else {
       assert.equal(bannerOf().length, 1, "a refused restore dropped the row");
       const viewport = root().findAllByProps({ className: "toast-viewport" });
