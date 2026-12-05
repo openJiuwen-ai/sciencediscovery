@@ -179,3 +179,21 @@ test("Node normalization rejects forged MCP identities and artifact hosts", asyn
     /identity does not match/,
   );
 });
+
+test("every literature search declares the retrieval window it can pass on (#1892)", () => {
+  // The window is only usable if the model can send it: a connector that
+  // forwards `from_date` but does not declare it receives nothing.
+  const sources = createPublicBiomedSources();
+  for (const sourceId of ["arxiv", "pubmed", "europe-pmc"]) {
+    const source = sources.find((entry) => entry.manifest.id === sourceId)!;
+    const search = source.manifest.tools.search!;
+    const properties = (search.inputSchema as { properties?: Record<string, { pattern?: string }> }).properties ?? {};
+    for (const field of ["from_date", "to_date"]) {
+      assert.ok(field in properties, `${sourceId} search must declare ${field}`);
+      assert.equal(properties[field]!.pattern, "^\\d{4}-\\d{2}-\\d{2}$", `${sourceId}.${field} is an ISO date`);
+    }
+    // Optional: a bare cutoff is `to_date` alone.
+    assert.deepEqual((search.inputSchema as { required?: string[] }).required, ["query"],
+      `${sourceId} keeps only query required`);
+  }
+});
