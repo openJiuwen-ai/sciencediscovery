@@ -723,3 +723,34 @@ test("an unexpected tool exception is logged with its name and stack, while the 
     console.error = original;
   }
 });
+
+test("a payload sibling no longer erases the metadata that follows it (#1893)", () => {
+  // 437 steps whose string leaves total far more than the 64k budget, with the
+  // causal summary as the LAST sibling — the shape reported in #1893, where 11
+  // of 19 persisted task results lost id/status/stopReason this way.
+  const steps = Array.from({ length: 437 }, (_, index) => ({
+    kind: index % 2 === 0 ? "tool" : "message",
+    detail: `${index}:${"d".repeat(900)}`,
+  }));
+  const summary = {
+    id: "child-1",
+    status: "completed",
+    stopReason: "timed_out",
+    subagent_status: "completed",
+    subagent_stop_reason: "wall_clock",
+    turnCount: 3,
+  };
+  const sanitized = sanitizeToolDetails({ subagent: { steps }, summary }) as {
+    subagent: { steps: unknown[] };
+    summary: Record<string, unknown>;
+    __detailsBoundary: { truncated: boolean };
+  };
+
+  assert.equal(sanitized.__detailsBoundary.truncated, true);
+  // The metadata survives intact rather than being relabelled field by field.
+  assert.deepEqual(sanitized.summary, summary);
+  // And the walk stops at the budget instead of truncating every later leaf.
+  const tail = sanitized.subagent.steps.at(-1) as string;
+  assert.match(tail, /items omitted/u);
+  assert.ok(!sanitized.subagent.steps.some((step) => JSON.stringify(step) === '{"kind":"[truncated]"}'));
+});
