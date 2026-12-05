@@ -194,6 +194,17 @@ def _blocked_search_results(messages: list[dict[str, Any]], route: LlmRoute) -> 
     return failed_ids
 
 
+def _search_auth_feedback(*, blocked: bool = False) -> str:
+    error = {
+        "code": "WEB_SEARCH_AUTH_REQUIRED", "retryable": False,
+        "message": "Free search is unavailable for this run after a provider authentication/IP rejection.",
+        "guidance": "Changing query words cannot fix authentication. Do not retry free_search or unavailable__free_search. Use retrieved sources or another permitted tool, or report the source gap. A new run may retry after provider access is restored.",
+    }
+    if blocked:
+        error["dispatched"] = False
+    return json.dumps({"ok": False, "error": error})
+
+
 def _native_result_feedback(messages: list[dict[str, Any]], route: LlmRoute,
                             visible_tools: set[str]) -> dict[str, str]:
     """Normalize paired native results only; never rewrite source records or execute alternatives."""
@@ -215,6 +226,10 @@ def _native_result_feedback(messages: list[dict[str, Any]], route: LlmRoute,
             continue
         name = calls.get(call_id, "")
         text = _native_result_text(message.get("content"))
+        if (name == "unavailable__free_search" and "free_search" in route.blocked_native_tools
+                and text == "Ability not found in resource_mgr: unavailable__free_search"):
+            feedback[call_id] = _search_auth_feedback(blocked=True)
+            continue
         if name == "fetch_webpage" and text:
             # The model gateway shares the graph's content-quality classifier. Decode
             # SDK Python/JSON wrappers here so it can inspect the actual page text.
@@ -286,11 +301,7 @@ def rewrite_request(body: dict[str, Any], route: LlmRoute) -> dict[str, Any]:
             message["content"] = feedback[message["tool_call_id"]]
         if (message.get("role") == "tool" and isinstance(message.get("tool_call_id"), str)
                 and message["tool_call_id"] in failed_searches):
-            message["content"] = json.dumps({"ok": False, "error": {
-                "code": "WEB_SEARCH_AUTH_REQUIRED", "retryable": False,
-                "message": "Free search is unavailable for this run after a provider authentication/IP rejection.",
-                "guidance": "Changing query words cannot fix authentication. Do not retry free_search. Use retrieved sources or another permitted tool, or report the source gap. A new run may retry after provider access is restored.",
-            }})
+            message["content"] = _search_auth_feedback()
         if message.get("role") == "system" and route.system_prompt is not None:
             if replaced:
                 continue  # one system prompt
