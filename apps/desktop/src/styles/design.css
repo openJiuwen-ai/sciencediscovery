@@ -6234,6 +6234,29 @@ body.is-resizing {
 /* Why a Session is in the list, on its own row: a long Project name above it
    must not be able to hide the matching line. */
 .search-hit-snippet { display: block; color: var(--text); font-size: 11px; line-height: 16px; }
+/* A truncated list says how much is on screen out of the total the route
+   counted, and offers the page after it. */
+.search-panel-more {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px 2px;
+}
+.search-panel-more-count { color: var(--muted); font-size: 11px; line-height: 16px; }
+.search-panel-more-button {
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-strong);
+  font: inherit;
+  font-size: 12px;
+  line-height: 16px;
+  cursor: pointer;
+}
+.search-panel-more-button:hover:not(:disabled) { background: rgba(127, 127, 127, 0.10); }
+.search-panel-more-button:disabled { cursor: default; opacity: .45; }
 /* The footer is the dialog's only filter: 全部 groups the hits, a kind shows
    only itself. */
 .search-panel-foot { display: flex; gap: 4px; padding: 8px 10px; border-top: 1px solid var(--border); }

@@ -1999,6 +1999,8 @@ export function App({ initialToken }: Props) {
             searchQuery={state.searchQuery}
             searchResults={state.searchResults}
             onSearch={(query) => actions.search(query)}
+            onSearchMore={() => actions.searchMore()}
+            searchMoreBusy={actions.searchMoreBusy}
             onSearchOpen={(result) => actions.openSearchResult(result)}
             onSearchPanelChange={setSearchPaletteOpen}
             sessionsByProject={state.sessionsByProject}
