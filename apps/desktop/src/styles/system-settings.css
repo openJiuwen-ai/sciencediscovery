@@ -192,6 +192,12 @@
   z-index: 1;
 }
 
+.settings-heading-help { position: relative; display: inline-flex; vertical-align: middle; margin-left: 6px; }
+.settings-detail-header:has(.settings-heading-help) h3 { display: inline; }
+.settings-heading-help-trigger { display: inline-grid; width: 24px; height: 24px; place-items: center; border: 0; border-radius: 4px; background: transparent; color: #666; cursor: help; }
+.settings-heading-help-trigger:hover, .settings-heading-help-trigger:focus-visible { background: #ececec; }
+.settings-heading-help-popover { position: absolute; z-index: 10; top: 28px; left: 0; width: min(320px, 70vw); padding: 10px 12px; border: 1px solid #ddd; border-radius: 8px; background: white; box-shadow: 0 8px 24px #0002; color: #333; font-size: 13px; line-height: 1.5; }
+
 .settings-group-detail {
   flex: 1;
   min-width: 0;
