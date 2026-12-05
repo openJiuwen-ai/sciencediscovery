@@ -1557,6 +1557,10 @@ async function executeAgentRun(
     workflowInstructions,
     pluginSettings: settingsSnapshot.plugins,
     config: agentConfig,
+    // The credits model authenticates with the account access token, which the
+    // desktop rotates on a timer. Read it per request so a run that outlives
+    // the token it started with does not fail with 401 invalid_token.
+    resolveModelToken: () => store.getModelApiToken(selectedModel.id),
     createSkill: async (input) => {
       return await skillCatalog.createReviewDraft(input, {
         sessionId,
@@ -2111,6 +2115,9 @@ async function executeAgentRun(
             pluginSettings: settingsSnapshot.plugins,
             ...(unsandboxedExecution !== undefined ? { unsandboxedExecution } : {}),
             config: agentConfig,
+            // Subagents talk to the same endpoint and must follow the same token
+            // rotation as the run that started them.
+            resolveModelToken: () => store.getModelApiToken(selectedModel.id),
             enabledConnectorIds: subagentConnectorIds,
             ...(approvalsByJiuwenSwarm ? { requestApproval } : {}),
             ...(scientificEnvironments ? { environments: scientificEnvironments } : {}),
