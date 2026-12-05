@@ -296,6 +296,25 @@ async function waitFor(predicate: () => Promise<boolean> | boolean, label: strin
   assert.fail(`timed out waiting for ${label}`);
 }
 
+/**
+ * The operational log, read once a line is actually in it.
+ *
+ * `finish()` writes the run's terminal status before it logs, and the log line
+ * can be two awaits beyond that write (`publishWinner` runs in between), so a
+ * test that waits for the status and then reads the file can read it empty —
+ * the file exists from `configureApiLogging` onward, so the failure surfaces as
+ * an assertion on `''` rather than a missing file. Wait on the line itself.
+ */
+async function waitForLog(logDir: string, line: RegExp): Promise<string> {
+  const path = resolve(logDir, "logs", "api.log");
+  let text = "";
+  await waitFor(async () => {
+    text = await readFile(path, "utf8").catch(() => "");
+    return line.test(text);
+  }, `the log line ${line}`);
+  return text;
+}
+
 test("a full run is persisted, published and settled", async () => {
   const sidecar = await startFakeSidecar({
     events: [
@@ -1129,8 +1148,9 @@ test("a finished search that publishes nothing names its reason in the log", asy
   await waitFor(async () => (await store.readRun(run.id))?.status === "succeeded", "the run to finish");
 
   assert.deepEqual(published, []);
-  const log = await readFile(resolve(logDir, "logs", "api.log"), "utf8");
-  assert.match(log, new RegExp(`event=evolve_publish_skipped bestNodeIndex=0 reason=seed_won runId=${run.id}`));
+  const expected = new RegExp(`event=evolve_publish_skipped bestNodeIndex=0 reason=seed_won runId=${run.id}`);
+  const log = await waitForLog(logDir, expected);
+  assert.match(log, expected);
 });
 
 test("a budget stop logs that nothing was published", async () => {
@@ -1152,6 +1172,7 @@ test("a budget stop logs that nothing was published", async () => {
   const run = await orchestrator.start({ goal: goal(6, { maxTokens: 4_000 }), sessionId: "s1" });
   await waitFor(async () => (await store.readRun(run.id))?.status === "budget_exhausted", "the token gate");
 
-  const log = await readFile(resolve(logDir, "logs", "api.log"), "utf8");
-  assert.match(log, new RegExp(`event=evolve_publish_skipped bestNodeIndex=1 reason=budget_exhausted runId=${run.id}`));
+  const expected = new RegExp(`event=evolve_publish_skipped bestNodeIndex=1 reason=budget_exhausted runId=${run.id}`);
+  const log = await waitForLog(logDir, expected);
+  assert.match(log, expected);
 });
