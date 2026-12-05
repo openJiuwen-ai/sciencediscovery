@@ -58,7 +58,7 @@ test("CFG-R08 first global model notifies other projects and credential repair o
   f.updates.clear();
   await f.store.runConfigurationTransaction(f.session.id, () => f.store.applyConfigurationDomainSync(f.session.id, "model.repair_credential", { modelId }, "replacement-key"));
   assert.equal(f.updates.get(f.session.id), 1); assert.equal(f.updates.get(f.sibling.id), 1); assert.equal(f.updates.get(f.other.id), undefined);
-  assert.equal(f.store.getModelApiToken(independent.id), "other-key");
+  assert.equal(await f.store.getModelApiToken(independent.id), "other-key");
 });
 
 test("CFG-R09 no-run requests persist one timeline identity through preview, decision and restart", async context => {

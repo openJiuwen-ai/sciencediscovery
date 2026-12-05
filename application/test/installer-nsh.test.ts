@@ -345,3 +345,564 @@ test("every guard Quit sets a non-zero error level first", () => {
       + "button's code is 1");
   }
 });
+
+// ---------------------------------------------------------------------------
+// [W30] Install-time AV warm-up contract. The warm-up moves a measured
+// one-time Defender image scan (sd-services.exe +5.24s, sd-jw.exe +9.24s on
+// the same-machine A/B logs, 2026-11-27) out of first start and into the
+// install tail. These assertions pin the coupling the comment block relies
+// on; a drifted warm-up that silently stops warming is worse than none —
+// it costs install time AND the cold-start gap stays.
+test("W30 warm-up probes BOTH frozen exes with the exact payload paths", () => {
+  // The payload onedir shapes come from assemble-backend.mjs's PyInstaller
+  // --distpath layout (frozen/sd-jw/sd-jw/sd-jw.exe, TWO levels) and
+  // jiuwenswarm.mjs frozenJwExeCandidates' payload-deploy rel. If assemble
+  // ever moves them, both files change together — this catches the third.
+  assert.ok(installerNsh.includes('resources\\envs-template\\frozen\\sd-services\\sd-services\\sd-services.exe'),
+    "sd-services.exe probe path drifted from the payload onedir shape");
+  assert.ok(installerNsh.includes('resources\\backend\\jw\\frozen\\sd-jw\\sd-jw\\sd-jw.exe'),
+    "sd-jw.exe probe path drifted from the payload onedir shape");
+});
+
+test("W30 warm-up is best-effort: FileExists-gated, never judges the exit code", () => {
+  // The probes sit inside an ${If} ${FileExists}...${AndIf} ${FileExists}
+  // gate (venv-rail payloads no-op) — extract the customInstall macro and
+  // assert the gate wraps both probes.
+  const m = /!macro customInstall([\s\S]*?)!macroend/.exec(installerNsh);
+  assert.ok(m, "customInstall macro not found");
+  const body = m![1];
+  const gateIdx = body.indexOf("${FileExists}");
+  const probeIdx = body.indexOf("nsExec::ExecToLog");
+  // The W30 comment block inside the macro MENTIONS nsExec::ExecToLog, so a
+  // bare indexOf finds prose before code. Judge the executable lines only.
+  const codeOnly = body.split("\n").filter(l => !l.trim().startsWith(";")).join("\n");
+  const gateIdxCode = codeOnly.indexOf("${FileExists}");
+  const probeIdxCode = codeOnly.indexOf("nsExec::ExecToLog");
+  assert.ok(gateIdxCode >= 0 && gateIdxCode < probeIdxCode,
+    "warm-up probes must sit after the FileExists gate (a venv-rail payload "
+    + "with no frozen exes must skip the whole block); got gate="
+    + gateIdxCode + " probe=" + probeIdxCode);
+  // Usage probes legitimately exit 2; AV blocks/quarantines exit their own
+  // ways. The macro must LOG $R0, never branch on it — a judged exit code
+  // would turn a moved probe's death into a failed install.
+  assert.ok(!/\$\{If\} \$R0/.test(body),
+    "customInstall branches on the probe exit code — warm-up must be "
+    + "best-effort (log-only), a failed warm-up is not a failed install");
+  // Detachment is the W34-② contract: the 14th package's real install showed
+  // a 12s frozen tail (two serial nsExec waits, no UI feedback). Every
+  // warm-up probe line must go through cmd `start /b` — a probe that waits
+  // is the "installer babysits the probe" antipattern back.
+  const probeLines = codeOnly.match(/nsExec::ExecToLog[^\n]*/g) ?? [];
+  assert.ok(probeLines.length >= 3,
+    `expected at least 3 warm-up probe lines (sd-services/sd-jw/main-exe), found ${probeLines.length}`);
+  for (const line of probeLines) {
+    assert.ok(line.includes("cmd /c start /b"),
+      `warm-up probe is not detached: "${line.trim()}" — serial probes caused `
+      + "the 12s frozen install tail (W34-②)");
+  }
+});
+
+test("W30 warm-up logs to install-diagnostics.log through ONE handle", () => {
+  // Interleaving guard: NSIS FileOpen "a" on one file from two live handles
+  // risks torn lines in the diagnostic log. The macro must open $9 once and
+  // close it once, with every warm-up FileWrite going through $9.
+  const m = /!macro customInstall([\s\S]*?)!macroend/.exec(installerNsh);
+  assert.ok(m, "customInstall macro not moved");
+  const body = m![1];
+  const opens = (body.match(/FileOpen \$9/g) ?? []).length;
+  const closes = (body.match(/FileClose \$9/g) ?? []).length;
+  assert.equal(opens, 1, `expected exactly one FileOpen $9, found ${opens}`);
+  assert.equal(closes, 1, `expected exactly one FileClose $9, found ${closes}`);
+  assert.ok(!/FileOpen \$[0-8]/.test(body),
+    "customInstall opens a second log handle — two live handles on one file "
+    + "interleave partial lines");
+  const warmupWrites = (body.match(/FileWrite \$9 "[^"]*warmup/g) ?? []).length;
+  // W34-② backgrounded the probes: the log now records LAUNCHES, not
+  // exits — one line per probe (2 frozen + 1 main-exe with its fired-gate
+  // skip line) = 4 writes; [W35] probe 4 (api-tree file-cache warmup)
+  // adds a 5th.
+  assert.equal(warmupWrites, 5,
+    `expected 5 warm-up log lines (bg-start ×3 + main-exe start/skip pair + api-files bg-start), found ${warmupWrites}`);
+});
+
+// ---------------------------------------------------------------------------
+// [W35] api-tree file-cache warmup probe contract.
+//
+// The 15th package's cold-start bill still carries api spawn→listen ~4.2s:
+// the module graph is cheap warm (~0.9s) but its COLD read pays 24-27s of
+// file IO + Defender per-file scanning (W35-lab, 2026-11-30). One sequential
+// read pass over services\api\dist + node_modules collapses a following
+// cold import 29x (24.2s→0.85s on the r15 tree). The installer-side probe
+// must follow the established discipline: staged PS1, detached launch,
+// innermost redirection, fail-open, GetTime-stamped log line.
+test("W35 api-file warmup PS1 is staged and launched detached with a done-marker", () => {
+  const m = /!macro customInstall([\s\S]*?)!macroend/.exec(installerNsh);
+  assert.ok(m, "customInstall macro not found");
+  const body = m![1];
+  const codeOnly = body.split("\n").filter(l => !l.trim().startsWith(";")).join("\n");
+  // Stage the PS1 from build resources (same $PLUGINSDIR pattern as the
+  // sentinel - the file is a build input, not an extraction product).
+  const stageIdx = codeOnly.indexOf('File "${BUILD_RESOURCES_DIR}\\extra\\install_file_warmup.ps1"');
+  const launchIdx = codeOnly.indexOf("install_file_warmup.ps1");
+  assert.ok(stageIdx >= 0,
+    "customInstall must stage install_file_warmup.ps1 via File from ${BUILD_RESOURCES_DIR}");
+  // The launch must come after the staging.
+  assert.ok(launchIdx > stageIdx,
+    "the file-warmup launch must come after its File staging");
+  // [W35R1] The staging MUST land in $PLUGINSDIR: File copies to the CURRENT
+  // OutPath, so the File instruction needs the full three-line dance
+  // (SetOutPath "$PLUGINSDIR" → File → SetOutPath "$INSTDIR") or the PS1
+  // lands in the install dir mid-extraction while the launch line still
+  // points at $PLUGINSDIR — powershell -File then fails silently and the
+  // warmup never runs (17th-package field evidence: no warmup-done.txt,
+  // HEALTH-200 27.9s). Assert the dance AROUND the File instruction.
+  const setOutIdx = codeOnly.lastIndexOf('SetOutPath "$PLUGINSDIR"', stageIdx);
+  assert.ok(setOutIdx >= 0,
+    "the warmup File staging must be preceded by SetOutPath \"$PLUGINSDIR\" "
+    + "(the File instruction copies to the CURRENT OutPath — without the "
+    + "preamble the PS1 lands in the install dir and the launch from "
+    + "$PLUGINSDIR fails silently)");
+  const between = codeOnly.slice(setOutIdx + 'SetOutPath "$PLUGINSDIR"'.length, stageIdx);
+  assert.ok(!/SetOutPath\s+"\$[A-Z]/.test(between),
+    "nothing may change the OutPath between the SetOutPath \"$PLUGINSDIR\" "
+    + "and the warmup File instruction");
+  const after = codeOnly.slice(stageIdx);
+  const restoreIdx = after.indexOf('SetOutPath "$INSTDIR"');
+  assert.ok(restoreIdx >= 0 && restoreIdx < after.indexOf("nsExec::ExecToLog"),
+    "the OutPath must be restored to $INSTDIR after the warmup File staging "
+    + "and before the launch (keep the .nsi's later File instructions in the "
+    + "install dir as extraction expects)");
+  // The target dir argument is the payload's backend root.
+  assert.ok(codeOnly.includes('"$INSTDIR\\resources\\backend"'),
+    "the file-warmup probe must receive the payload backend root ($INSTDIR\\resources\\backend)");
+  // Detached: innermost-cmd double form (W34R discipline — a bare
+  // powershell layer would hold the nsExec pipe's write handle for the
+  // whole 48s+ warmup in interactive mode).
+  assert.ok(/nsExec::ExecToLog 'cmd \/c start \/b "" cmd \/c "powershell[^\n]*install_file_warmup[^\n]*< nul > nul 2>&1/.test(codeOnly),
+    "the file-warmup probe must launch through the innermost-cmd double form "
+    + "(powershell inside cmd /c with < nul > nul 2>&1) — a bare powershell "
+    + "layer holds the nsExec pipe for the whole warmup duration (W34R)");
+});
+
+test("W35 api-file warmup PS1 shape: whole-tree sequential read, fail-open, done-marker", () => {
+  const ps1 = read("build/extra/install_file_warmup.ps1");
+  assert.ok(ps1.includes("$ErrorActionPreference = \"SilentlyContinue\""),
+    "fail-open discipline: every failure path exits quietly, the warmup "
+    + "never blocks or fails an install");
+  assert.ok(ps1.includes('"services\\api\\dist"'),
+    "the warmup must cover services\\api\\dist (the api module graph)");
+  assert.ok(ps1.includes('"node_modules"'),
+    "the warmup must cover the backend node_modules tree (the import graph's dependency half)");
+  assert.ok(ps1.includes("[IO.File]::Open("),
+    "the warmup must actually READ file contents (open+read to the end) - "
+    + "enumerating alone does not populate the OS file cache or trigger the "
+    + "Defender scan");
+  assert.ok(ps1.includes("warmup-done.txt"),
+    "the done-marker (with duration) is what a support session or next "
+    + "install reads to know the warmup ran and how long it took");
+  // Arg contract: the target dir comes from $args[0] (installer passes
+  // $INSTDIR\resources\backend); an absent arg must exit 0, not walk a
+  // wrong default.
+  assert.ok(ps1.includes("$args[0]"),
+    "the target dir must come from the installer's argument, not a guessed default");
+});
+
+// ---------------------------------------------------------------------------
+// [W34] Install-time Defender prewarm sentinel contract.
+//
+// The sentinel moves the main exe's 27s Defender image scan (measured on the
+// 14th package's real-user first start, inside CreateProcess — before app
+// code runs) into the extraction window. Three coupling rules, each of which
+// the first implementation broke in the field:
+//   1. the PS1 must be STAGED before it is launched (launching from
+//      $INSTDIR\resources at .onInit points at a file extraction has not
+//      written yet);
+//   2. the dir marker must be writable from the directory page — the only
+//      NSIS hook that fires there is the NATIVE .onVerifyInstDir callback,
+//      not an electron-builder macro (26.15.3 has no onVerifyInstDir
+//      expansion point; a !macro of that name is dead code);
+//   3. the main-exe probe must not double-scan when the sentinel already
+//      fired (fired.txt gate in customInstall).
+test("W34 sentinel PS1 is staged to $PLUGINSDIR before launch, never from $INSTDIR", () => {
+  // Stage: customInit must `File` the PS1 from BUILD_RESOURCES_DIR into
+  // $PLUGINSDIR, then launch it FROM $PLUGINSDIR. The broken first version
+  // launched from $INSTDIR\resources — nonexistent at .onInit, so the
+  // sentinel never ran.
+  const init = /!macro customInit([\s\S]*?)!macroend/.exec(installerNsh);
+  assert.ok(init, "customInit macro not found");
+  const body = init![1];
+  const codeOnly = body.split("\n").filter(l => !l.trim().startsWith(";")).join("\n");
+  const stageIdx = codeOnly.indexOf("File \"${BUILD_RESOURCES_DIR}\\extra\\install_prewarm_sentinel.ps1\"");
+  const launchIdx = codeOnly.indexOf("nsExec::ExecToLog 'cmd /c start /b \"\" powershell");
+  assert.ok(stageIdx >= 0,
+    "customInit must stage install_prewarm_sentinel.ps1 via File from ${BUILD_RESOURCES_DIR}");
+  assert.ok(launchIdx > stageIdx,
+    "the sentinel launch must come after the File staging (launching before "
+    + "staging points at a file that does not exist yet)");
+  assert.ok(codeOnly.includes("-File \"$PLUGINSDIR\\install_prewarm_sentinel.ps1\""),
+    "the sentinel must be launched from $PLUGINSDIR — $INSTDIR\\resources is an "
+    + "extraction product and does not exist at .onInit");
+});
+
+test("W34 dir marker comes from the NATIVE .onVerifyInstDir callback", () => {
+  // electron-builder 26.15.3 has NO !macro onVerifyInstDir expansion point
+  // (verified: templates/nsis/ greps clean). The first version wrote a
+  // !macro of that name — dead code, dir.txt never written. The native
+  // NSIS callback is the only hook that fires on directory-page changes.
+  assert.ok(!/^!macro onVerifyInstDir/m.test(installerNsh),
+    "a !macro onVerifyInstDir is dead code — electron-builder 26.15.3 never "
+    + "expands it (no expansion point in templates/nsis/); use the native "
+    + "NSIS `Function .onVerifyInstDir` callback instead");
+  const fn = /Function \.onVerifyInstDir([\s\S]*?)FunctionEnd/.exec(installerNsh);
+  assert.ok(fn, "the native .onVerifyInstDir callback is missing");
+  const code = fn![1]
+    .split(/\r?\n/)
+    .filter((l) => !/^\s*;/.test(l))
+    .join("\n");
+  assert.ok(code.includes("sd-sentinel\\dir.txt"),
+    ".onVerifyInstDir must write the dir.txt marker under %TEMP%\\sd-sentinel");
+  // The marker carries the BARE $INSTDIR — the APP_FILENAME append decision
+  // (StrContains at instFilesPre) runs LATER than this callback, so a
+  // replication here would just be a guess the sentinel re-makes anyway;
+  // the sentinel PS1 probes BOTH candidate exe paths instead.
+  assert.ok(!/\$\{StrContains\}/.test(code),
+    ".onVerifyInstDir must NOT re-run the instFilesPre append logic — it runs "
+    + "later than this callback; the sentinel resolves both candidates itself");
+  assert.ok(/FileWrite \$9 "\$INSTDIR"/.test(code),
+    "the marker must carry the bare $INSTDIR for the sentinel's dual-candidate probe");
+});
+
+test("W34 customInstall main-exe probe defers to the sentinel's fired marker", () => {
+  // The sentinel fires the main-exe probe during extraction; customInstall's
+  // tail probe is the fail-open FALLBACK. Without the fired.txt gate the
+  // tail would re-scan the same 195MB image — a second 27s Defender scan
+  // hidden in the install tail (exactly the W34-② antipattern).
+  const m = /!macro customInstall([\s\S]*?)!macroend/.exec(installerNsh);
+  assert.ok(m, "customInstall macro not found");
+  const body = m![1];
+  assert.ok(body.includes('IfFileExists "$TEMP\\sd-sentinel\\fired.txt"'),
+    "customInstall must gate the main-exe probe on the sentinel's fired marker");
+  assert.ok(/ELECTRON_RUN_AS_NODE=1/.test(body),
+    "the main-exe probe must run in ELECTRON_RUN_AS_NODE mode (no app code, "
+    + "no single-instance lock, exits on stdin EOF)");
+  assert.ok(/< nul/.test(body),
+    "the main-exe probe must redirect stdin from NUL so the Node process "
+    + "exits immediately after the scan (REPL gets EOF)");
+});
+
+test("W34 sentinel PS1 exists in build/extra and carries the probe contract", () => {
+  // The PS1 is staged from ${BUILD_RESOURCES_DIR}\extra — if it moves or
+  // loses its core moves (dual-candidate poll, exclusive-read readiness,
+  // fired marker, detached probe), the sentinel silently no-ops. Static
+  // shape assertions, same discipline as the nsh ones.
+  const ps1 = read("build/extra/install_prewarm_sentinel.ps1");
+  assert.ok(ps1.includes("sd-sentinel"),
+    "the sentinel must key on the %TEMP%\\sd-sentinel marker directory");
+  assert.ok(ps1.includes('"dir.txt"'),
+    "the sentinel must read the .onVerifyInstDir dir marker");
+  assert.ok((ps1.match(/Join-Path \$dir/g) ?? []).length >= 2,
+    "the sentinel must probe BOTH exe landing spots (bare $INSTDIR and the "
+    + "instFilesPre-appended subdirectory) — the dir marker carries the bare "
+    + "path and the append decision runs later than the marker write");
+  assert.ok(ps1.includes('[IO.File]::Open($candidate, "Open", "Read", "None")'),
+    "the exclusive-read probe is what detects the exe is fully written (the "
+    + "writer's open handle blocks a Read-sharing-mode-None open)");
+  assert.ok(ps1.includes("-gt 100MB"),
+    "the size gate keeps a torn/placeholder file from being executed");
+  assert.ok(ps1.includes('"fired.txt"'),
+    "the fired marker is what lets customInstall skip a re-scan");
+  assert.ok(ps1.includes("ELECTRON_RUN_AS_NODE=1"),
+    "the probe must run the main exe in Node mode — zero app side effects");
+  assert.ok(ps1.includes("< nul"),
+    "stdin EOF from NUL makes the Node process self-exit after the scan");
+  assert.ok(ps1.includes("$ErrorActionPreference = \"SilentlyContinue\""),
+    "fail-open discipline: every failure path exits quietly, the sentinel "
+    + "never blocks or fails an install");
+});
+
+// ---------------------------------------------------------------------------
+// [W34R] Interactive-install tail-freeze fix contract.
+//
+// The 15th package's field report ("install tail frozen tens of seconds")
+// exposed two defects the silent-install acceptance could not see:
+//   1. PIPE-HANDLE INHERITANCE: nsExec::ExecToLog reads its output pipe to
+//      EOF in interactive mode; a `start /b` grandchild inherits the pipe's
+//      WRITE handle, so a "detached" probe held the pipe open for its whole
+//      lifetime (X6 experiment: form A held 56s, form B 23s — vs 1.4s with
+//      the redirection on the INNERMOST cmd). /S silent installs return
+//      fast (no UI message pump), which is why the 15th package's SILENT
+//      acceptance read as "zero hang" while the real interactive install
+//      froze ~50s at the tail. THE FIX: every probe line redirects
+//      stdin/stdout/stderr at the INNERMOST cmd layer, so nothing
+//      downstream ever touches the nsExec pipe.
+//   2. FIRST-SEEN-WINS SENTINEL LOCK-ON: .onVerifyInstDir fires first with
+//      the DEFAULT directory (the 15th package's dir.txt existed at 9:09:55,
+//      before the user had even seen the page) and rewrites it when the user
+//      picks a real one (9:10:02). The sentinel's old two-phase design read
+//      the marker ONCE and locked on — staring at the default path's
+//      nonexistent exe for its whole 180s window. THE FIX: the dir wait is
+//      folded into the probe loop and re-reads the marker every tick
+//      (latest-wins). customInit additionally sweeps stale markers from a
+//      PREVIOUS install before launching the sentinel.
+test("W34R warm-up probes detach at the INNERMOST cmd (no pipe-handle inheritance)", () => {
+  const m = /!macro customInstall([\s\S]*?)!macroend/.exec(installerNsh);
+  assert.ok(m, "customInstall macro not found");
+  const body = m![1];
+  const codeOnly = body.split("\n").filter(l => !l.trim().startsWith(";")).join("\n");
+  const probeLines = codeOnly.match(/nsExec::ExecToLog[^\n]*/g) ?? [];
+  assert.ok(probeLines.length >= 3,
+    `expected at least 3 warm-up probe lines, found ${probeLines.length}`);
+  for (const line of probeLines) {
+    // The fixed form: outer cmd `start /b` + INNERMOST `cmd /c "... < nul > nul 2>&1"`
+    assert.ok(line.includes("cmd /c start /b \"\" cmd /c "),
+      `warm-up probe is not double-cmd detached: "${line.trim()}" — a single `
+      + "cmd layer leaves the probe inheriting the nsExec pipe (W34R form-A bug)");
+    assert.ok(/< nul > nul 2>&1/.test(line),
+      `warm-up probe lacks INNERMOST redirection: "${line.trim()}" — without `
+      + "< nul > nul 2>&1 on the inner cmd the start /b grandchild inherits the "
+      + "nsExec output pipe's write handle and the interactive install's tail "
+      + "freezes until the probe dies (15th package: ~50s)");
+  }
+});
+
+test("W34R each warm-up log line re-stamps GetTime (no stale register reuse)", () => {
+  // The 15th package's install-diagnostics.log printed three probe lines all
+  // stamped "9:10:53" while the file's mtime said 9:11:43 — one GetTime call
+  // served all three writes and the 50s Pop block hid between the stamps.
+  // Every warmup FileWrite must be PRECEDED by its own GetTime.
+  const m = /!macro customInstall([\s\S]*?)!macroend/.exec(installerNsh);
+  assert.ok(m, "customInstall macro not found");
+  const body = m![1];
+  const codeOnly = body.split("\n").filter(l => !l.trim().startsWith(";")).join("\n");
+  const lines = codeOnly.split("\n");
+  let stampCount = 0;
+  for (let i = 0; i < lines.length; i++) {
+    if (/FileWrite \$9 "\[\$3-\$2-\$1 \$5:\$6:\$7\] warmup/.test(lines[i])) {
+      // look back for a GetTime between the previous warmup write and this one
+      let j = i - 1;
+      let found = false;
+      while (j >= 0 && !/FileWrite \$9/.test(lines[j])) {
+        if (/\$\{GetTime\}/.test(lines[j])) { found = true; break; }
+        j--;
+      }
+      if (!found) {
+        assert.fail(`warmup write at line ${i} has no preceding GetTime: "${lines[i].trim()}"`);
+      }
+      stampCount++;
+    }
+  }
+  assert.ok(stampCount >= 3,
+    `expected at least 3 timestamped warmup writes, found ${stampCount}`);
+});
+
+test("W34R customInit sweeps stale sentinel markers before launching the sentinel", () => {
+  // A previous install's dir.txt/fired.txt survive in %TEMP%\sd-sentinel.
+  // A stale dir.txt sentry-locks the sentinel onto the PREVIOUS install's
+  // directory before .onVerifyInstDir rewrites it; a stale fired.txt makes
+  // customInstall skip the main-exe probe on a fresh install that never
+  // got warmed. Both must be deleted before the sentinel launches.
+  const init = /!macro customInit([\s\S]*?)!macroend/.exec(installerNsh);
+  assert.ok(init, "customInit macro not found");
+  const body = init![1];
+  const codeOnly = body.split("\n").filter(l => !l.trim().startsWith(";")).join("\n");
+  const dirDel = codeOnly.indexOf('Delete "$TEMP\\sd-sentinel\\dir.txt"');
+  const firedDel = codeOnly.indexOf('Delete "$TEMP\\sd-sentinel\\fired.txt"');
+  const launch = codeOnly.indexOf("nsExec::ExecToLog 'cmd /c start /b \"\" powershell");
+  assert.ok(dirDel >= 0 && firedDel >= 0,
+    "customInit must Delete both stale sd-sentinel markers (dir.txt + fired.txt)");
+  assert.ok(launch > dirDel && launch > firedDel,
+    "the stale-marker sweep must precede the sentinel launch — markers left "
+    + "behind sentry-lock the sentinel or falsely suppress the tail probe");
+});
+
+test("W34R sentinel re-reads the dir marker every tick (latest-wins, no lock-on)", () => {
+  // The sentinel's dir wait is folded INTO the probe loop: every 500ms tick
+  // re-reads dir.txt, so a user who changes the directory AFTER the page's
+  // first paint redirects the sentinel to the real target. The old
+  // two-phase design locked onto the first non-empty content (the DEFAULT
+  // path — .onVerifyInstDir fires on first paint) and stared at a
+  // nonexistent exe for the whole window.
+  const ps1 = read("build/extra/install_prewarm_sentinel.ps1");
+  const probeLoop = /while \(\[DateTime\]::UtcNow -lt \$deadline\) \{([\s\S]*?)\n\}/.exec(ps1);
+  assert.ok(probeLoop,
+    "the sentinel's single probe loop was not found — the dir wait and the exe "
+    + "probe must be ONE loop (latest-wins)");
+  const loopBody = probeLoop![1];
+  assert.ok(/Get-Content -LiteralPath \$dirMarker -Raw/.test(loopBody),
+    "the probe loop must re-read dir.txt on every tick — a one-shot read "
+    + "locks onto the directory page's FIRST value (the default path) and "
+    + "the sentinel dies staring at a nonexistent exe (15th package fired.txt "
+    + "mystery)");
+  assert.ok(/Join-Path \$dir/g.test(loopBody) && (loopBody.match(/Join-Path \$dir/g) ?? []).length >= 2,
+    "the in-loop probe must still cover BOTH exe landing spots");
+  assert.ok(ps1.includes("AddSeconds(240)"),
+    "the fused loop's window is 240s (was 60s dir wait + 180s probe, but "
+    + "in-sequence they double-counted the navigation delay)");
+  // Single loop, not two: the old shape had two while-loops.
+  const whileCount = (ps1.match(/while \(\[DateTime\]::UtcNow/g) ?? []).length;
+  assert.equal(whileCount, 1,
+    `expected exactly ONE while loop (the fused latest-wins loop), found ${whileCount}`);
+});
+
+// ---------------------------------------------------------------------------
+// problems W38: same-root upgrade must not run the old uninstaller first.
+// The patch below carries the gate; these tests pin its shape. Style note:
+// the app-builder patch is a build INPUT (read as a file, like the nsh), so
+// its assertions live here next to the installer.nsh ones they couple to.
+// ---------------------------------------------------------------------------
+
+const appBuilderPatch = read("patches/app-builder-lib@26.15.3.patch");
+
+/** The patched installSection.nsh template, reconstructed from the patch's
+ * added lines. Contract tests assert against the PATCH (what ships in the
+ * repo), not against node_modules (recreated on every install). */
+function patchedInstallSection(): string {
+  const fileHeader = "diff --git a/templates/nsis/installSection.nsh";
+  const start = appBuilderPatch.indexOf(fileHeader);
+  assert.ok(start >= 0, "installSection.nsh section missing from the app-builder patch");
+  const next = appBuilderPatch.indexOf("\ndiff --git ", start + 1);
+  const section = next < 0 ? appBuilderPatch.slice(start) : appBuilderPatch.slice(start, next);
+  // '+' lines are the patched content (strip the leading '+' only).
+  return section.split("\n").filter(l => l.startsWith("+")).map(l => l.slice(1)).join("\n");
+}
+
+test("W38 same-root gate exists: sdInplaceUpgrade is computed from registry InstallLocation", () => {
+  // The gate variable is the ONE decision everything else reads. It must be
+  // computed from the key electron-builder WRITES (INSTALL_REGISTRY_KEY),
+  // not the uninstall key, and must require BOTH a matching
+  // InstallLocation and an existing UninstallString (old version present).
+  const t = patchedInstallSection();
+  const m = [
+    'Var /GLOBAL sdInplaceUpgrade',
+    'StrCpy $sdInplaceUpgrade "0"',
+    'ReadRegStr $R8 SHCTX "${INSTALL_REGISTRY_KEY}" "InstallLocation"',
+    'ReadRegStr $R9 SHCTX "${UNINSTALL_REGISTRY_KEY}" "UninstallString"',
+    '${If} $R8 == "$INSTDIR"',
+    '${AndIf} $R9 != ""',
+    'StrCpy $sdInplaceUpgrade "1"',
+  ];
+  for (const line of m) {
+    assert.ok(t.includes(line), `gate line missing from patched template: ${line}`);
+  }
+  const decl = (t.match(/Var \/GLOBAL sdInplaceUpgrade/g) ?? []).length;
+  assert.equal(decl, 1, "sdInplaceUpgrade must be declared exactly once");
+});
+
+test("W38 handshake gate: same-root skips uninstallOldVersion, different-root keeps it verbatim", () => {
+  // The stock calls must SURVIVE inside the ${Else} branch (different-root /
+  // disabled-switch builds keep the old behavior), and the same-root branch
+  // must contain the resources pre-clean. Order matters: gate → pre-clean.
+  const t = patchedInstallSection();
+  const gate = t.indexOf('${If} $sdInplaceUpgrade == "1"');
+  const skip = t.indexOf("skipping old-uninstaller handshake");
+  const preclean = t.indexOf('RMDir /r "$INSTDIR\\resources"');
+  const stockCall = t.indexOf("!insertmacro uninstallOldVersion SHELL_CONTEXT");
+  assert.ok(gate >= 0, "the ${If} same-root branch is missing");
+  assert.ok(skip > gate, "the skip DetailPrint must be inside the same-root branch");
+  assert.ok(preclean > gate && preclean > skip,
+    "the resources pre-clean must come after the gate decision");
+  assert.ok(stockCall > gate,
+    "the stock uninstallOldVersion call must survive (different-root branch) — "
+    + "W38 REMOVES the handshake only for same-root upgrades, never wholesale");
+  // The pre-clean must be FileExists-gated (idempotent re-runs) and must NOT
+  // touch anything outside $INSTDIR\resources.
+  assert.ok(/IfFileExists "\$INSTDIR\\resources\\\*\. \*"/.test(t.replace(/\s+/g, " ")) || t.includes('IfFileExists "$INSTDIR\\resources\\*.*"'),
+    "the pre-clean must be guarded by IfFileExists (idempotency)");
+});
+
+test("W38 logs rotation: install-diagnostics.log survives upgrades with one kept generation", () => {
+  // With the ⓪ uninstall-first flow gone, $INSTDIR\logs is no longer wiped
+  // on every update — the log would grow unboundedly across versions
+  // without bounded rotation (risk 5 of design/D1 §4.3).
+  const init = /!macro customInit([\s\S]*?)!macroend/.exec(installerNsh);
+  assert.ok(init, "customInit macro not found");
+  const body = init![1];
+  const codeOnly = body.split("\n").filter(l => !l.trim().startsWith(";")).join("\n");
+  const rotate = codeOnly.indexOf('Delete "$INSTDIR\\logs\\install-diagnostics.log.1"');
+  const rename = codeOnly.indexOf('Rename "$INSTDIR\\logs\\install-diagnostics.log" "$INSTDIR\\logs\\install-diagnostics.log.1"');
+  const open = codeOnly.indexOf('FileOpen $9 "$INSTDIR\\logs\\install-diagnostics.log" a');
+  assert.ok(rotate >= 0 && rename >= 0,
+    "customInit must rotate install-diagnostics.log (Delete .1 then Rename to .1)");
+  assert.ok(open > rename,
+    "the rotation must run BEFORE the FileOpen that writes the start marker");
+  // Only ONE generation kept — no .2/.3 chain (bounded, not a tail).
+  assert.ok(!body.includes("install-diagnostics.log.2"),
+    "rotation keeps exactly one previous generation (.1), not a chain");
+});
+
+test("W38 escape hatch: main-exe missing after the extract chain wipes the tree and aborts", () => {
+  // Risk 3 of design/D1 §4.3: after pre-clean, a half-written tree would
+  // hard-fail frozen-verify on first launch ("reinstall" UX). The hatch
+  // turns that into a clean abort: fail marker → wipe → non-zero exit.
+  const t = patchedInstallSection();
+  const hatch = t.indexOf("${If} $sdInplaceUpgrade == \"1\"\n${AndIfNot} ${FileExists} \"$INSTDIR\\${APP_EXECUTABLE_FILENAME}\"");
+  assert.ok(hatch >= 0,
+    "the escape-hatch gate (same-root AND main exe missing) is missing");
+  assert.ok(t.includes("[W38-FAIL]"),
+    "the fail marker line is missing — the diagnostics log must record WHY the tree was wiped");
+  assert.ok(/SetErrorLevel 3/.test(t),
+    "silent installs (quitAndInstall) must get a non-zero exit code (SetErrorLevel 3)");
+  // The hatch runs AFTER the pre-clean gate (both read the same variable —
+  // the hatch is meaningless on a flow that never skipped the handshake),
+  // and BEFORE the phase-③ bar collapse (the tail that follows a
+  // successful extract). Stock anchors (installApplicationFiles /
+  // registryAddInstallInfo) are hunk CONTEXT lines, not + lines, so the
+  // order is pinned against the W38 blocks themselves.
+  const gate = t.indexOf('${If} $sdInplaceUpgrade == "1"');
+  const collapse = t.indexOf("# Phase ③: collapse the bar");
+  assert.ok(gate >= 0 && hatch > gate,
+    "the hatch must come after the same-root gate — a fresh/different-root install never wipes");
+  assert.ok(collapse < 0 || hatch < collapse,
+    "the hatch must come before the phase-③ tail collapse — a failed install "
+    + "aborts before the success tail runs");
+});
+
+test("W38 rollback switch: SD_DISABLE_INPLACE_UPGRADE restores the stock handshake", () => {
+  // Emergency lever: defining SD_DISABLE_INPLACE_UPGRADE at compile time
+  // must short-circuit the gate to 0, which sends BOTH the handshake gate
+  // and the marquee back to stock behavior. The switch wraps the gate
+  // computation itself, so the pre-clean can never run in a disabled build.
+  const t = patchedInstallSection();
+  const ifndef = t.indexOf("!ifndef SD_DISABLE_INPLACE_UPGRADE");
+  const gate = t.indexOf("ReadRegStr $R8 SHCTX");
+  const endif = t.indexOf("!endif", ifndef);
+  assert.ok(ifndef >= 0 && gate > ifndef && gate < endif,
+    "the gate computation must sit INSIDE !ifndef SD_DISABLE_INPLACE_UPGRADE");
+});
+
+test("W38 marquee coupling: same-root upgrades get the fresh-install bar, not the ⓪ marquee", () => {
+  // The marquee branch announces the old-uninstaller removal phase; with the
+  // handshake skipped the marquee would scroll forever with nothing behind
+  // it. The branch must additionally require the gate to be 0.
+  const t = patchedInstallSection();
+  const marqueeIf = t.indexOf('${If} $9 != ""');
+  assert.ok(marqueeIf >= 0, "the marquee ReadRegStr/If pair was not found");
+  const andIf = t.indexOf('${AndIf} $sdInplaceUpgrade == "0"', marqueeIf);
+  assert.ok(andIf >= 0 && andIf - marqueeIf < 400,
+    "the marquee branch must carry ${AndIf} $sdInplaceUpgrade == \"0\" right after its ${If} — "
+    + "otherwise a same-root upgrade starts a marquee for a phase that never runs");
+});
+
+test("W38 logs structural exemption: pre-clean path never touches $INSTDIR\\logs", () => {
+  // $INSTDIR\logs (shell.log + install diagnostics) is the ONLY run-time
+  // writable thing inside the install root; the pre-clean deletes
+  // $INSTDIR\resources, a SIBLING of logs. The patch must not contain any
+  // RMDir/Delete that targets logs (guard shape, risk 6 of design/D1 §4.3).
+  const t = patchedInstallSection();
+  const deleters = [...t.matchAll(/(RMDir|Delete)\b[^\n]*/g)].map(m => m[0]);
+  for (const d of deleters) {
+    assert.ok(!d.includes("logs"),
+      `a delete instruction targets the logs path: ${d} — logs must survive the pre-clean`);
+  }
+});
+
+test("W38 installer.nsh contract: diagnostics rotation and patch pin live in the same repo state", () => {
+  // Cross-file coupling: installer.nsh's rotation only makes sense BECAUSE
+  // the patch stops wiping logs; the patch's gate only makes sense BECAUSE
+  // installer.nsh's customInit keeps feeding the diagnostics markers. If
+  // someone reverts one without the other, this fails.
+  assert.ok(installerNsh.includes("install-diagnostics.log.1"),
+    "installer.nsh lost the W38 rotation while the patch still ships the inplace gate");
+  assert.ok(appBuilderPatch.includes("sdInplaceUpgrade"),
+    "the app-builder patch lost the W38 gate while installer.nsh still ships the rotation");
+});

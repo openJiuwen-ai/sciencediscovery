@@ -120,7 +120,7 @@ export function createConfigurationDomainAdapters(options: Options): Configurati
     },
     verify: async context => {
       const model = store.getModel(text(context.input, "modelId"));
-      return context.input.restoreInheritance === true || (model && (store.getModelApiToken(model.id) || store.modelAllowsMissingToken(model)))
+      return context.input.restoreInheritance === true || (model && (((await store.getModelApiToken(model.id)) ?? false) || store.modelAllowsMissingToken(model)))
         ? { ok: true } : { ok: false, code: "MODEL_CREDENTIAL_REQUIRED", message: "Choose a usable model or repair its credential first.", retryable: true };
     },
     apply: context => apply("model.select", context),

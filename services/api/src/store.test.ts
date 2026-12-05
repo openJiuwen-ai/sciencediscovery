@@ -1908,6 +1908,10 @@ test("SessionStore migrates legacy web proxy modes into the authenticated settin
 
     const initial = new SessionStore(tempRoot);
     await initial.load();
+    // [F9] The legacy-row fixture needs the key file to exist for its manual
+    // encrypt. Lazy-key semantics leave a fresh data dir unresolved after
+    // load() — resolve it explicitly before reading model-secrets.key.
+    if (mode === "custom") await initial.ensureSecretKey();
     const database = new DatabaseSync(resolve(tempRoot, "catalog.sqlite"));
     const row = database.prepare("SELECT json FROM catalog_state WHERE id = 1").get() as { json: string };
     const catalog = JSON.parse(row.json) as Record<string, unknown>;
@@ -2447,7 +2451,7 @@ test("SessionStore encrypts model API tokens and preserves them across reloads",
     name: "Science model",
   });
   assert.equal(model.hasApiToken, true);
-  assert.equal(store.getModelApiToken(model.id), "stored-provider-token");
+  assert.equal(await store.getModelApiToken(model.id), "stored-provider-token");
   const sqliteFiles = await Promise.all(["catalog.sqlite", "catalog.sqlite-wal"].map(async (name) => {
     try {
       return await readFile(resolve(tempRoot, name));
@@ -2463,7 +2467,7 @@ test("SessionStore encrypts model API tokens and preserves them across reloads",
   const reopened = new SessionStore(tempRoot);
   await reopened.load();
   assert.equal(reopened.getModel(model.id)?.hasApiToken, true);
-  assert.equal(reopened.getModelApiToken(model.id), "stored-provider-token");
+  assert.equal(await reopened.getModelApiToken(model.id), "stored-provider-token");
 
   await reopened.updateModel(model.id, {
     baseUrl: model.baseUrl,
@@ -2471,7 +2475,7 @@ test("SessionStore encrypts model API tokens and preserves them across reloads",
     name: "Renamed science model",
     vision: true,
   });
-  assert.equal(reopened.getModelApiToken(model.id), "stored-provider-token");
+  assert.equal(await reopened.getModelApiToken(model.id), "stored-provider-token");
 
   const cleared = await reopened.updateModel(model.id, {
     apiToken: null,
@@ -2481,7 +2485,65 @@ test("SessionStore encrypts model API tokens and preserves them across reloads",
     vision: false,
   });
   assert.equal(cleared.hasApiToken, false);
-  assert.equal(reopened.getModelApiToken(model.id), undefined);
+  assert.equal(await reopened.getModelApiToken(model.id), undefined);
+});
+
+test("SessionStore retries secret key resolution after a failed first attempt", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `catalog-secret-key-retry-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => rm(tempRoot, { force: true, recursive: true }));
+
+  const store = new SessionStore(tempRoot);
+  await store.load();
+  // [F4] behavioural contract: a failed unwrap (DPAPI spawn contention, key
+  // from another account) must clear the memo so the NEXT ensureSecretKey()
+  // call retries instead of rejecting for the process's lifetime.
+  const secretKeyInternals = store as unknown as { loadOrCreateSecretKey: () => Promise<Buffer> };
+  const original = secretKeyInternals.loadOrCreateSecretKey.bind(store);
+  let attempts = 0;
+  secretKeyInternals.loadOrCreateSecretKey =
+    async () => {
+      attempts++;
+      if (attempts === 1) throw new Error("injected key unwrap failure");
+      return original();
+    };
+  await assert.rejects(store.ensureSecretKey(), /injected key unwrap failure/);
+  // [F4] contract part 2: the failure is NOT cached — the second call must
+  // re-enter loadOrCreateSecretKey (attempts increments) rather than replay
+  // the stored rejection. The healed underlying path now succeeds.
+  await store.ensureSecretKey();
+  assert.equal(attempts, 2, "the second call re-invoked loadOrCreateSecretKey instead of replaying the rejection");
+  // A real secret surface works end-to-end after the retry.
+  const model = await store.createModel({ name: "Retry model", model: "retry-model", baseUrl: "https://models.example.test/v1", apiToken: "retry-token" });
+  assert.equal(await store.getModelApiToken(model.id), "retry-token");
+});
+
+test("SessionStore lazily resolves the secret key on the first token read of a fresh boot", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `catalog-secret-key-lazy-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => rm(tempRoot, { force: true, recursive: true }));
+
+  // [F9] Behavioural counterpart to the source-shape W34 contract suite:
+  // a fresh data dir with one encrypted token must be readable WITHOUT any
+  // pre-resolution step. Before F9 the read path was synchronous and a
+  // freshly booted store threw "Model credential storage is not
+  // initialized" here (the internal callers that never cross the HTTP
+  // secret-surface guard — run resume, migrations, paper/evolution).
+  const seed = new SessionStore(tempRoot);
+  await seed.load();
+  const model = await seed.createModel({ name: "Lazy model", model: "lazy-model", baseUrl: "https://models.example.test/v1", apiToken: "lazy-token" });
+
+  // Reopen the data dir: the reader never resolves the key eagerly.
+  const reader = new SessionStore(tempRoot);
+  await reader.load();
+  assert.equal(reader["secretKey"], undefined, "load() must leave the key unresolved (lazy W33/W34 shape)");
+  assert.equal(await reader.getModelApiToken(model.id), "lazy-token",
+    "the first token read must resolve the key on demand and return the plaintext");
+  assert.ok(reader["secretKey"], "the on-demand read must have populated the key");
+  // The provider shared-token fallback also resolves lazily.
+  const provider = await reader.createProvider({ name: "Lazy provider", baseUrl: "https://models.example.test/v1", apiProtocol: "openai-chat-completions", apiVariant: "openai", apiToken: "provider-shared-token" });
+  const profile = await reader.materializeProviderModel(provider.id, "lazy-provider-model");
+  assert.equal(await reader.getModelApiToken(profile.id), "provider-shared-token");
 });
 
 test("SessionStore persists model protocol settings and migrates legacy defaults", async (context) => {
@@ -3086,7 +3148,7 @@ test("SessionStore seeds, validates, and persists memory-graph settings + passwo
     neo4jUser: "neo4j",
     hasNeo4jPassword: false,
   });
-  assert.equal(store.getMemoryGraphNeo4jPassword(), undefined);
+  assert.equal(await store.getMemoryGraphNeo4jPassword(), undefined);
 
   // The backend defaults to the local store and only moves when asked to.
   assert.equal((await store.updateMemoryGraphSettings({ backend: "neo4j" })).backend, "neo4j");
@@ -3103,7 +3165,7 @@ test("SessionStore seeds, validates, and persists memory-graph settings + passwo
   await store.updateMemoryGraphSettings({ neo4jPassword: initialPassword });
   assert.equal(store.getMemoryGraphSettings().enabled, false);
   assert.equal(store.getMemoryGraphSettings().hasNeo4jPassword, true);
-  assert.equal(store.getMemoryGraphNeo4jPassword(), initialPassword);
+  assert.equal(await store.getMemoryGraphNeo4jPassword(), initialPassword);
 
   // Toggling enabled + changing HTTP/User in the same PUT.
   const updated = await store.updateMemoryGraphSettings({
@@ -3123,12 +3185,12 @@ test("SessionStore seeds, validates, and persists memory-graph settings + passwo
   const replacementPassword = `pw-${randomUUID()}`;
   // Preserve the legacy writer normalization; MCP exact drafts do not change this endpoint.
   await store.updateMemoryGraphSettings({ neo4jPassword: ` \t${replacementPassword}\n ` });
-  assert.equal(store.getMemoryGraphNeo4jPassword(), replacementPassword);
+  assert.equal(await store.getMemoryGraphNeo4jPassword(), replacementPassword);
 
   // Removing the password (null clears it; hasNeo4jPassword flips back).
   const cleared = await store.updateMemoryGraphSettings({ neo4jPassword: null });
   assert.equal(cleared.hasNeo4jPassword, false);
-  assert.equal(store.getMemoryGraphNeo4jPassword(), undefined);
+  assert.equal(await store.getMemoryGraphNeo4jPassword(), undefined);
 
   // Validation: unknown keys are dropped silently (a leftover pre-HTTP
   // `neo4jBolt` key in an old catalog row must not wedge boot). Keep enabled
@@ -3176,7 +3238,7 @@ test("SessionStore seeds the memory-graph password from env on first load only",
   const seeded = new SessionStore(tempRoot, undefined, undefined, "env-seed-password");
   await seeded.load();
   assert.equal(seeded.getMemoryGraphSettings().hasNeo4jPassword, true);
-  assert.equal(seeded.getMemoryGraphNeo4jPassword(), "env-seed-password");
+  assert.equal(await seeded.getMemoryGraphNeo4jPassword(), "env-seed-password");
   // Someone who already had a Neo4j password was using Neo4j: the upgrade keeps
   // them on it instead of dropping them onto the empty local store.
   assert.equal(seeded.getMemoryGraphSettings().backend, "neo4j");
@@ -3186,7 +3248,7 @@ test("SessionStore seeds the memory-graph password from env on first load only",
   const reopened = new SessionStore(tempRoot);
   await reopened.load();
   assert.equal(reopened.getMemoryGraphSettings().hasNeo4jPassword, true);
-  assert.equal(reopened.getMemoryGraphNeo4jPassword(), "env-seed-password");
+  assert.equal(await reopened.getMemoryGraphNeo4jPassword(), "env-seed-password");
   assert.equal(reopened.getMemoryGraphSettings().backend, "neo4j");
 });
 
@@ -5173,7 +5235,7 @@ test("model providers: preset creation, token fallback, sync, and lifecycle", as
   assert.equal(provider.apiVariant, "deepseek");
   assert.equal(provider.modelDiscovery, "openai-models");
   assert.equal(provider.hasApiToken, true);
-  assert.equal(store.getProviderApiToken(provider.id), "sk-deepseek");
+  assert.equal(await store.getProviderApiToken(provider.id), "sk-deepseek");
 
   // Materialized models copy the connection and inherit the provider token.
   const profile = await store.materializeProviderModel(provider.id, "deepseek-v4-flash");
@@ -5181,7 +5243,7 @@ test("model providers: preset creation, token fallback, sync, and lifecycle", as
   assert.equal(profile.baseUrl, provider.baseUrl);
   assert.equal(profile.apiVariant, "deepseek");
   assert.equal(profile.hasApiToken, true);
-  assert.equal(store.getModelApiToken(profile.id), "sk-deepseek");
+  assert.equal(await store.getModelApiToken(profile.id), "sk-deepseek");
   const again = await store.materializeProviderModel(provider.id, "deepseek-v4-flash");
   assert.equal(again.id, profile.id, "re-materializing the same pair reuses the profile");
   assert.equal(store.getGlobalSettings().effective.modelId, profile.id, "first usable model claims the task-model slot");
@@ -5211,14 +5273,14 @@ test("model providers: preset creation, token fallback, sync, and lifecycle", as
 
   // Removing the provider token turns off effective availability everywhere.
   await store.updateProvider(provider.id, { apiToken: null });
-  assert.equal(store.getModelApiToken(profile.id), undefined);
+  assert.equal(await store.getModelApiToken(profile.id), undefined);
   assert.equal(store.getModel(profile.id)!.hasApiToken, false);
 
   // Deleting a provider clears settings references but removes the provider.
   await store.deleteProvider(provider.id);
   assert.equal(store.listProviders().length, 0);
   assert.equal(store.getModel(profile.id), undefined);
-  assert.equal(store.getProviderApiToken(provider.id), undefined);
+  assert.equal(await store.getProviderApiToken(provider.id), undefined);
 });
 
 test("rolling back the first provider model restores the previous global settings", async (context) => {
@@ -5537,9 +5599,9 @@ test("standalone profiles are grouped into one migrated provider per connection"
   // provider starts empty and each profile keeps resolving its own.
   const sharedProvider = migrated.getProvider(providerOf(flash.id))!;
   assert.equal(sharedProvider.hasApiToken, false);
-  assert.equal(migrated.getProviderApiToken(sharedProvider.id), undefined);
-  assert.equal(migrated.getModelApiToken(flash.id), "shared-endpoint-token");
-  assert.equal(migrated.getModelApiToken(other.id), "other-endpoint-token");
+  assert.equal(await migrated.getProviderApiToken(sharedProvider.id), undefined);
+  assert.equal(await migrated.getModelApiToken(flash.id), "shared-endpoint-token");
+  assert.equal(await migrated.getModelApiToken(other.id), "other-endpoint-token");
   assert.equal(sharedProvider.modelDiscovery, "openai-models",
     "whether a hand-configured endpoint lists models is discovered by asking it");
   assert.equal(sharedProvider.tokenOptional, false, "standalone profiles always required their own token");
@@ -5584,9 +5646,9 @@ test("migrating never merges credentials across profiles in the same group", asy
   const [provider] = migrated.listProviders();
   assert.equal(migrated.listProviders().length, 1, "the same connection is one provider");
   assert.equal(provider!.hasApiToken, false, "no credential is copied onto the provider");
-  assert.equal(migrated.getProviderApiToken(provider!.id), undefined);
-  assert.equal(migrated.getModelApiToken(first.id), "first-token");
-  assert.equal(migrated.getModelApiToken(second.id), "second-token");
+  assert.equal(await migrated.getProviderApiToken(provider!.id), undefined);
+  assert.equal(await migrated.getModelApiToken(first.id), "first-token");
+  assert.equal(await migrated.getModelApiToken(second.id), "second-token");
 
   // Clearing one profile's token still means "no token", not "fall back to a
   // sibling's": the migration must not widen what a credential can reach.
@@ -5597,8 +5659,8 @@ test("migrating never merges credentials across profiles in the same group", asy
     name: first.name,
     vision: false,
   });
-  assert.equal(migrated.getModelApiToken(first.id), undefined);
-  assert.equal(migrated.getModelApiToken(second.id), "second-token");
+  assert.equal(await migrated.getModelApiToken(first.id), undefined);
+  assert.equal(await migrated.getModelApiToken(second.id), "second-token");
 });
 
 test("a legacy catalog with standalone profiles migrates on load without any user step", async (context) => {
@@ -5876,7 +5938,7 @@ test("a provider saved without a token lets its models run tokenless", async (co
     name: "Local gateway",
   });
   assert.equal(provider.hasApiToken, false, "the list can tell an empty token from a hidden one");
-  assert.equal(store.getProviderApiToken(provider.id), undefined);
+  assert.equal(await store.getProviderApiToken(provider.id), undefined);
 
   const model = await store.materializeProviderModel(provider.id, "local-model");
   assert.equal(model.hasApiToken, false);
@@ -5892,7 +5954,7 @@ test("a provider saved without a token lets its models run tokenless", async (co
   assert.equal(secured.hasApiToken, true);
   assert.equal(store.modelAllowsMissingToken(store.getModel(model.id)!), false,
     "an endpoint that has a credential must use it");
-  assert.equal(store.getModelApiToken(model.id), "now-required");
+  assert.equal(await store.getModelApiToken(model.id), "now-required");
 
   // Removing it again returns to the tokenless contract.
   const cleared = await store.updateProvider(provider.id, { apiToken: null });

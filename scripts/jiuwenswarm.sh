@@ -193,6 +193,18 @@ cmd_setup() {
       # ruff, pylint, pytest, ...) out of the shipped venv — they are build-time
       # tooling the runtime never imports (size scan 2026-11-02: ~40 MB).
       uv sync --python 3.12 --no-default-groups
+      # [W39] assemble-backend's freeze build runs PyInstaller FROM THIS venv
+      # ("Build contract: PyInstaller runs from the staged tree's OWN venv
+      # python"), but PyInstaller lives in the jw pyproject's `dev` extra —
+      # which --no-default-groups just excluded. The r22 fresh tree exposed
+      # the gap: assemble failed with "No module named PyInstaller" (the
+      # pre-r22 trees only worked because their venvs predated the SIZEOPT
+      # split). Install the build tool exactly as the jw uv.lock pins BOTH
+      # halves (pyinstaller 6.20.0 + hooks-contrib 2026.4 — the assemble
+      # preflight compares the staged venv against that lock; a >= range or
+      # an unpinned dependency resolves to a newer release and fails the
+      # preflight); the dev group stays out.
+      uv pip install "pyinstaller==6.20.0" "pyinstaller-hooks-contrib==2026.4"
     )
   fi
   mkdir -p "$jw_data_dir"

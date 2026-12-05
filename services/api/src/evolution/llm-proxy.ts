@@ -140,7 +140,7 @@ export async function handleEvolveCompletion(
   }
 
   const model = deps.store.getModel(grant.modelId);
-  const apiToken = model ? deps.store.getModelApiToken(model.id) : undefined;
+  const apiToken = model ? await deps.store.getModelApiToken(model.id) : undefined;
   if (!model || !apiToken) {
     return sendError(response, 503, "The model this run was created with has no API token");
   }

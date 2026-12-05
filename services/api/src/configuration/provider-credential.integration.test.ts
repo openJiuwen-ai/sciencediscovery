@@ -47,7 +47,7 @@ test("CFG-X02f: manual rotation never reads the old key, preserves child overrid
   assert.ok(!JSON.stringify(card).includes("synthetic-replacement"));
   assert.equal((await h.framework.decide(h.session.id, card.id, approve(card))).state, "applied");
   const next = structuredClone(h.store.configurationProviderConnectionSource(h.provider.id)), saved = ciphertext(h.store);
-  assert.equal(readOwnedProvider(h.provider.id), "synthetic-replacement");
+  assert.equal(await readOwnedProvider(h.provider.id), "synthetic-replacement");
   assert.notDeepEqual(saved, ciphers); assert.deepEqual(saved.filter(row => row.model_id === h.child.id), ciphers.filter(row => row.model_id === h.child.id));
   for (const field of ["baseUrl", "name", "apiProtocol", "apiVariant", "modelDiscovery", "proxyPolicy", "tokenOptional"] as const) assert.deepEqual(next.provider?.[field], before.provider?.[field]);
   for (const child of before.children) { const current = next.children.find(item => item.id === child.id)!; for (const field of ["name", "model", "baseUrl", "facts", "apiVariant", "hasApiToken", "proxyPolicy"] as const) assert.deepEqual(current[field], child[field]); }

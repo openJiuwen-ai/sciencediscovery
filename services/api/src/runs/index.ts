@@ -981,7 +981,7 @@ async function executeAgentRun(
   if (!initialPermissionEpoch) {
     throw new ApiStatusError(500, "The session Permission Epoch is not available");
   }
-  const apiToken = store.getModelApiToken(selectedModel.id);
+  const apiToken = await store.getModelApiToken(selectedModel.id);
   if (!apiToken && !store.modelAllowsMissingToken(selectedModel)) {
     throw new ApiStatusError(400, "The selected model does not have a saved API token", "model-credential-missing");
   }
@@ -2404,12 +2404,12 @@ async function executeAgentRun(
                 },
                 maxTurns: subagentConfig.maxTurns,
                 credential: async (runtimeSignal, needInput) => {
-                  let key = store.runtimeApiKey(sessionId, codexRuntime.kind);
+                  let key = await store.runtimeApiKey(sessionId, codexRuntime.kind);
                   if (!key) {
                     await needInput();
                     while (!key) {
                       await runtimeDelay(250, undefined, { signal: runtimeSignal });
-                      key = store.runtimeApiKey(sessionId, codexRuntime.kind);
+                      key = await store.runtimeApiKey(sessionId, codexRuntime.kind);
                     }
                     subagent = { ...subagent, runtimeOptions: store.listSubagents(sessionId).find(child => child.id === subagent.id)?.runtimeOptions ?? effectiveCodexRuntime, runtimeInput: { ...subagent.runtimeInput!, state: "configured" } };
                     await store.updateSubagent({ ...subagent, steps });
@@ -3474,7 +3474,7 @@ async function refineFirstSessionTitle(
   if (session.title !== provisionalTitle) return session;
   const invocationId = `session-naming:${firstRun.id}`;
   const model = store.getModel(firstRun.settingsSnapshot.modelId);
-  const apiToken = model ? store.getModelApiToken(model.id) : undefined;
+  const apiToken = model ? await store.getModelApiToken(model.id) : undefined;
   if (!model || !apiToken) return session;
 
   const refined = await generateRefinedSessionTitle({
