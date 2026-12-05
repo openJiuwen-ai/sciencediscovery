@@ -491,7 +491,7 @@ export function ArtifactDialog({
             >
               {TEXT.memory.artifactDialog.download}
             </button>
-            <button aria-label={TEXT.memory.closeDialog} className="modal-close" onClick={onClose} type="button">
+            <button aria-label={TEXT.dialog.close} className="modal-close" onClick={onClose} type="button">
               ×
             </button>
           </div>

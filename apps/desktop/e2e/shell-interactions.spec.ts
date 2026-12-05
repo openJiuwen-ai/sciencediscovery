@@ -190,7 +190,8 @@ test.describe("Toast", () => {
     await saveNetworkPolicy(page);
     const notice = page.locator(".toast.toast-info");
     await expect(notice).toBeVisible();
-    await notice.getByRole("button", { name: "取消" }).click();
+    // The toast's × dismisses the notification; it is not a 取消 (#1790).
+    await notice.getByRole("button", { name: "关闭通知", exact: true }).click();
     await expect(page.locator(".toast")).toHaveCount(0);
   });
 });

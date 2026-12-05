@@ -1254,7 +1254,7 @@ test.describe("设置对话框", () => {
     // The surface covers the whole window, so there is no corner of backdrop
     // left to click and no close control of its own: the rail's 会话 is the
     // pointer's way out, and Escape the keyboard's.
-    await expect(dialog.getByRole("button", { name: "关闭设置" })).toHaveCount(0);
+    await expect(dialog.getByRole("button", { name: "关闭" })).toHaveCount(0);
     await page.getByRole("button", { name: "会话", exact: true }).click();
     await expect(dialog).toBeHidden();
   });
@@ -1280,7 +1280,7 @@ test.describe("设置对话框", () => {
     // second way out of a dialog that already has two.
     await expect(dialog.getByRole("button", { name: "保存", exact: true })).toHaveCount(0);
     await expect(dialog.getByRole("button", { name: "保存并关闭" })).toHaveCount(0);
-    await expect(dialog.getByRole("button", { name: "关闭设置" })).toHaveCount(0);
+    await expect(dialog.getByRole("button", { name: "关闭" })).toHaveCount(0);
 
     // Every pane has already written what the reader did, so leaving needs no
     // confirmation step of its own.
@@ -1747,7 +1747,7 @@ test.describe("模型", () => {
     };
 
     const withX = await openAndProbe("probe-x");
-    await withX.getByRole("button", { name: "关闭设置", exact: true }).click();
+    await withX.getByRole("button", { name: "关闭", exact: true }).click();
     await expect(withX).toBeHidden();
     expect(providerOrModelWrites(mock)).toEqual([]);
 

@@ -141,7 +141,7 @@ export const EN: Text = {
     untitledSession: "Research session", downloadFailed: "The evidence package could not be downloaded. Try again.",
     readOnly: "Imported evidence · Read-only. Create an independent copy to continue with the retained materials.", copying: "Copying research in the background…", failed: "Operation failed",
     recalculating: "Recalculating…",
-    omissionsSummary: (count: number) => `Not included: ${count} workspace file${count === 1 ? "" : "s"}`, download: "Download", preparing: "Preparing the package in the background…", close: "Close", copyMissing: "The conversation or operation record for this copy no longer exists; waiting has stopped. Create a new continuation.", copyPollingFailed: "Unable to read copy progress; retries have stopped. Refresh or try again later.", legacyUnavailable: "The local service is temporarily unavailable, retrying…", exportPollingFailed: "Unable to read export progress; retries have stopped. Export again later.", exportMissing: "The export task no longer exists. Export again.",
+    omissionsSummary: (count: number) => `Not included: ${count} workspace file${count === 1 ? "" : "s"}`, download: "Download", preparing: "Preparing the package in the background…", close: "Close", closeBranch: "Close the branch dialog", copyMissing: "The conversation or operation record for this copy no longer exists; waiting has stopped. Create a new continuation.", copyPollingFailed: "Unable to read copy progress; retries have stopped. Refresh or try again later.", legacyUnavailable: "The local service is temporarily unavailable, retrying…", exportPollingFailed: "Unable to read export progress; retries have stopped. Export again later.", exportMissing: "The export task no longer exists. Export again.",
     exportDownloadStartTimeout: "Timed out waiting for the evidence package download to start. Check your connection and try again.",
     exportDownloadStalled: "The evidence package download stalled. Check your connection and try again.",
     necessary: "Necessary", recordsBytes: "Record data", retryPreview: "Recalculate size", previewRetrying: "Still calculating the size…", pendingLong: "The size preview is taking unusually long. Recalculate it, or cancel and try again later.", detailsRaw: "Technical details", taskMissing: "That export task no longer exists. Export again.", taskExpired: "The exported file has expired. Export again.", taskRestarted: "The export was still running when the service restarted. Export again.", taskRevisionChanged: "The conversation has changed. Recalculate the size preview, then export again.", complete: "Complete", exportTypes: "Export type", badgeConversation: "Conversation", badgeCurrentFiles: "Current files", badgeDependencies: "Dependencies", badgeFileVersions: "File versions", badgeHistory: "Existing history", selectAll: "Select all", filesWithCount: (count: number) => `Workspace files (${count})`, otherContent: "Also include", readOnlyTitle: "Read-only snapshot", readOnlyBadge: "Read only", contextFrom: "Context from", dropHint: "Drop or choose a research package", necessaryHint: "Keeps the conversation, the current files and the required dependencies", completeHint: "Includes every file, historical version and research record", graph: "Include the full scientific memory", estimate: "Estimated size", estimateDownload: "Estimated download", downloadNote: "The downloaded .sdresearch file is gzip-compressed: the estimate is the size of that download, and the uncompressed estimate is the archive it unpacks to.", estimateFailed: "Could not estimate the size", estimateUncompressed: "Uncompressed estimate", calculating: "Calculating scope and size…", sizeLimit: (size: string) => `Uncompressed limit: ${size}`, overLimit: (size: string, limit: string) => `This selection is ${size} uncompressed, over the ${limit} limit. Switch to the necessary export, or deselect the largest workspace files.`, overLimitNecessaryOnly: "The necessary export is already the smallest scope: only exporting anyway, or deselecting workspace files, can make it fit.", overLimitRisk: "Exporting anyway reads the whole scope and compresses it in memory: it can take a long time and may exhaust this machine's memory.", exportAnyway: "Export anyway", overLimitConfirmed: "Over-limit export confirmed. The package will exceed the documented limit.", packageTooLarge: "This research package is over the size limit this build accepts. If you exported it, export again with a smaller scope; if someone sent it to you, ask them for a smaller export.", packageMetadataTooLarge: "The record data is over the 64 MiB limit this build can read. If you exported it, including the full trajectory is what most often pushes it over: uncheck it and export again, or use the necessary export. If someone sent it to you, ask them for a smaller export.", evidenceOnly: "Packages support inspection and continuation. Import does not execute code or restore permission grants.", choose: "Select a .sdresearch package", objects: "content objects", importOmissions: (count: number) => `Not included: ${count} item${count === 1 ? "" : "s"}`, omissionText: {
@@ -469,6 +469,17 @@ export const EN: Text = {
       detail: "Could not read the record detail",
       inputs: "Could not read the new input rows",
     },
+  },
+  /** The accessible name of every dialog's top-right ×. The footer's Cancel
+   *  is a different action; two of them in one dialog are indistinguishable to
+   *  a screen reader or voice control (#1790). */
+  dialog: {
+    close: "Close",
+  },
+
+  /** The × on a notification dismisses that notification; it cancels nothing. */
+  toast: {
+    dismiss: "Dismiss notification",
   },
 
   composer: {
@@ -1555,7 +1566,6 @@ export const EN: Text = {
       toastGitFailed: "GitHub import failed.",
       toastProgress: (done: number, total: number) => `Importing (${done}/${total})`,
       toastRetry: "Retry",
-      toastClose: "Dismiss notice",
       git: {
         title: "Import from GitHub",
         description:
@@ -2709,6 +2719,9 @@ export const EN: Text = {
       installing: "Preparing…",
       install: "Prepare runtime",
       close: "Close",
+      /** The footer button. Every dialog's × is the plain "Close", so this one
+       *  says what it closes instead of repeating it (#1790). */
+      closeSheet: "Close runtime setup",
     },
 
     panel: {

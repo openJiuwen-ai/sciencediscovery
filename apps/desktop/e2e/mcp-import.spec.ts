@@ -284,7 +284,7 @@ test.describe("MCP 服务器 JSON 导入", () => {
       await drawer.getByRole("button", { name: "确认添加 2 台服务器", exact: true }).click();
       try {
         await expect(drawer.getByRole("button", { name: "取消", exact: true })).toBeDisabled();
-        await expect(drawer.getByRole("button", { name: "关闭设置", exact: true })).toBeDisabled();
+        await expect(drawer.getByRole("button", { name: "关闭", exact: true })).toBeDisabled();
         await page.keyboard.press("Escape"); await expect(drawer).toBeVisible();
         await page.keyboard.press("Tab"); await expect(drawer).toBeFocused();
       } finally { release(); }

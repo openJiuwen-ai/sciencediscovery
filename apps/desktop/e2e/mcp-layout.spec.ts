@@ -98,7 +98,7 @@ test("MCP 服务器 cards, read-only details and responsive bilingual dialogs", 
       await editor.getByRole("button", { name: "保存", exact: true }).click();
       try {
         await expect(editor.getByRole("button", { name: "取消", exact: true })).toBeDisabled();
-        await expect(editor.getByRole("button", { name: "关闭设置", exact: true })).toBeDisabled();
+        await expect(editor.getByRole("button", { name: "关闭", exact: true })).toBeDisabled();
         await expect(editor.getByLabel("名称", { exact: true })).toBeDisabled();
         await page.keyboard.press("Escape");
         await expect(editor).toBeVisible();
@@ -118,7 +118,7 @@ test("MCP 服务器 cards, read-only details and responsive bilingual dialogs", 
         expect(box!.x).toBeGreaterThanOrEqual(0);
         expect(box!.x + box!.width).toBeLessThanOrEqual(width + 1);
         await expect(drawer.getByRole("button", { name: "编辑", exact: true })).toBeInViewport();
-        const close = drawer.getByRole("button", { name: "关闭设置", exact: true });
+        const close = drawer.getByRole("button", { name: "关闭", exact: true });
         await drawer.getByRole("button", { name: "Research tools的更多操作", exact: true }).focus();
         await page.keyboard.press("Shift+Tab");
         await expect(drawer.getByRole("button", { name: "编辑", exact: true })).toBeFocused();
