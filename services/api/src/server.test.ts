@@ -3375,8 +3375,13 @@ test("native MCP literature flow produces an audited cited summary", { tags: ["s
   const searchSchema = {
       additionalProperties: false,
       properties: {
+        // Keep the fixture equal to the server's advertised signature: when the
+        // catalog and the server disagree, readiness omits the tool as degraded
+        // and the model has nothing to call (#1892).
+        from_date: { maxLength: 10, minLength: 10, pattern: "^\\d{4}-\\d{2}-\\d{2}$", type: "string" },
         limit: { default: 5, maximum: 25, minimum: 1, type: "integer" },
         query: { maxLength: 500, minLength: 1, type: "string" },
+        to_date: { maxLength: 10, minLength: 10, pattern: "^\\d{4}-\\d{2}-\\d{2}$", type: "string" },
       },
       required: ["query"],
       type: "object",
