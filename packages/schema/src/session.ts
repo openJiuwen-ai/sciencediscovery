@@ -53,6 +53,15 @@ export function createLocalSessionTitle(
   return fallbackSessionTitle(createdAt);
 }
 
+/**
+ * Whether a Session still carries the provisional name its first message
+ * earned: the untouched sentinel, or the neutral timestamp placeholder that a
+ * long first message stores until background naming replaces it.
+ */
+export function isProvisionalSessionTitle(title: string, createdAt: string): boolean {
+  return title === UNTITLED_SESSION_TITLE || title === fallbackSessionTitle(createdAt);
+}
+
 /** Persisted separately from archive state; archive/restore never unlocks evidence. */
 export interface ScientificMemorySummary {
   kind: "summary";

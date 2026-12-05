@@ -6,6 +6,7 @@ import {
   createLocalSessionTitle,
   fallbackSessionTitle,
   isEvidenceSessionReadOnly,
+  isProvisionalSessionTitle,
 } from "./session.js";
 
 const { test } = createTest(import.meta.url, {
@@ -18,6 +19,15 @@ test("session title normalization preserves Unicode boundaries and uses a neutra
   assert.equal(createLocalSessionTitle("😀".repeat(SESSION_TITLE_MAX_CHARACTERS + 1), "2026-11-18T09:10:00.000Z"), "Session 11-18 09:10");
   assert.equal(createLocalSessionTitle("   ", "bad-date"), UNTITLED_SESSION_TITLE);
   assert.equal(fallbackSessionTitle("2026-01-02T03:04:05.000Z"), "Session 01-02 03:04");
+});
+
+test("a provisional title is the sentinel or this Session's own timestamp placeholder", () => {
+  const createdAt = "2026-01-02T03:04:05.000Z";
+  assert.equal(isProvisionalSessionTitle(UNTITLED_SESSION_TITLE, createdAt), true);
+  assert.equal(isProvisionalSessionTitle(fallbackSessionTitle(createdAt), createdAt), true);
+  assert.equal(isProvisionalSessionTitle("Peptide toxicity subtypes", createdAt), false);
+  assert.equal(isProvisionalSessionTitle(fallbackSessionTitle("2026-01-02T03:05:00.000Z"), createdAt), false,
+    "another minute's placeholder is a user-visible title, not this Session's provisional name");
 });
 
 test("evidence snapshots are read-only until a ready working copy exists", () => {
