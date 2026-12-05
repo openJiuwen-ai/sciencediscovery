@@ -228,7 +228,12 @@ describe("the settings dialog", () => {
     const markup = renderDialog("timeouts");
 
     assert.ok(markup.includes(TEXT.settings.system.groups.timeouts.label));
-    assert.ok(markup.includes(TEXT.settings.system.groups.timeouts.description));
+    // 超时 is one of the pages whose obvious description this PR removes, and it
+    // keeps no help trigger, so the sentence is gone rather than folded away.
+    assert.ok(
+      !markup.includes(TEXT.settings.system.groups.timeouts.description),
+      "the timeout page still repeats the description this PR hides",
+    );
     assert.ok(markup.includes(TEXT.settings.loading));
   });
 });
