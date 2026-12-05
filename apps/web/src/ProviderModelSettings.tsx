@@ -49,6 +49,11 @@ import {
 
 import type { SettingsApiClient } from "./api/settings.js";
 import { isAuthFailure } from "./api/auth.js";
+import {
+  loadProviderListRecoveringOnce,
+  type CredentialRecoveryOutcome,
+} from "./auth/rejected-credential.js";
+import { CREDITS_PROVIDER_NAME } from "./auth/credits-model.js";
 import { ModelConnectivityButton } from "./ModelConnectivityButton.js";
 import { ModelDeletionDialog } from "./ModelDeletionDialog.js";
 import { ModelConnectWizard } from "./ModelConnectWizard.js";
@@ -803,6 +808,9 @@ export const ProviderModelSettings = forwardRef<ProviderModelSettingsHandle, {
   initialWizardOpen?: boolean;
   onEditDefaultModel?: () => void;
   onError: (reason: string | Error) => void;
+  /** Rotate a rejected credits session and write the new token into the
+   *  provider before the model list is retried once. */
+  onRejectedCredential?: () => Promise<CredentialRecoveryOutcome>;
   /** Only used by the wizard's first-model path; the registry itself never
    *  edits the default, it points at Global defaults → Task model. */
   onDefaultModelSet?: (modelId: string) => Promise<void>;
@@ -826,6 +834,7 @@ export const ProviderModelSettings = forwardRef<ProviderModelSettingsHandle, {
   onModelsChange,
   onNotice,
   onProvidersChange,
+  onRejectedCredential,
   presets,
   providers,
   proxySettings,
@@ -868,8 +877,20 @@ export const ProviderModelSettings = forwardRef<ProviderModelSettingsHandle, {
     const sequence = (listingRequests.current.get(providerId) ?? 0) + 1;
     listingRequests.current.set(providerId, sequence);
     setListings((current) => ({ ...current, [providerId]: { ...current[providerId], error: undefined, loading: true } }));
+    const providerName = providers.find((provider) => provider.id === providerId)?.name ?? "";
+    // Only the credits provider may rotate the account session. A custom
+    // provider's bad API key is its own configuration fault, and one recovery
+    // plus one retry is the whole budget: an error that returns keeps the same
+    // visible message instead of looping.
+    const recover = providerName === CREDITS_PROVIDER_NAME ? onRejectedCredential : undefined;
     try {
-      const list = await client.listProviderModels(providerId, refresh);
+      const list = recover
+        ? await loadProviderListRecoveringOnce({
+          providerName,
+          load: () => client.listProviderModels(providerId, refresh),
+          recover,
+        })
+        : await client.listProviderModels(providerId, refresh);
       if (listingRequests.current.get(providerId) === sequence) {
         setListings((current) => ({ ...current, [providerId]: { list, loading: false } }));
       }

@@ -3482,6 +3482,17 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
             if (error instanceof ModelDiscoveryError) {
               // Surface the upstream failure honestly; the UI keeps manual
               // model entry available as the fallback path.
+              //
+              // A rejected credential is different from every other upstream
+              // failure: a client that holds a refreshable account session can
+              // rotate the token, write it back to the provider and retry once.
+              // The stable code is what lets it tell that case apart, exactly
+              // as RUNNER_AUTH_FAILED marks a rejected service credential. The
+              // preview route deliberately keeps the plain 502: it lists an
+              // unsaved draft, which has no stored session to refresh.
+              if (error.statusCode === 401) {
+                throw new ApiStatusError(502, error.message, "PROVIDER_CREDENTIAL_REJECTED");
+              }
               throw new ApiStatusError(502, error.message);
             }
             throw error;

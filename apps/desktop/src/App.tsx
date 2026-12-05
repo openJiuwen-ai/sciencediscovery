@@ -28,6 +28,10 @@ import { TOKEN_STORAGE_KEY } from "./state/storage.js";
 import { AccountApiError, accountsConfigured, revokeAccountSession } from "./auth/account.js";
 import { CREDITS_PROVIDER_NAME, ensureCreditsModel } from "./auth/credits-model.js";
 import { requiresLocalToken } from "./auth/gate.js";
+import {
+  recoverRejectedCreditsCredential,
+  type CredentialRecoveryOutcome,
+} from "./auth/rejected-credential.js";
 import { clearSession, readSession, saveSession, sessionRefreshDelayMs, type UserSession } from "./auth/session.js";
 import { ensureFreshAccountSession } from "./auth/session-refresh.js";
 import { sendWithFreshSession } from "./auth/run-session.js";
@@ -285,27 +289,72 @@ export function App({ initialToken }: Props) {
    *  rotation start a second update while the first is still in flight, and
    *  the older request could finish last, leaving the provider with the token
    *  the run no longer holds. */
-  const creditsSync = useRef<{ token: string; promise: Promise<void> } | undefined>(undefined);
-  const syncCreditsModel = useCallback((session: UserSession): Promise<void> => {
+  const creditsSync = useRef<{ token: string; promise: Promise<boolean> } | undefined>(undefined);
+  const syncCreditsModel = useCallback((session: UserSession): Promise<boolean> => {
     const token = session.accessToken;
     if (creditsSync.current?.token === token) return creditsSync.current.promise;
-    const previous = creditsSync.current?.promise ?? Promise.resolve();
-    const entry = { token, promise: Promise.resolve() };
+    const previous = creditsSync.current?.promise ?? Promise.resolve(true);
+    const entry = { token, promise: Promise.resolve(false) };
     const promise = previous
       .catch(() => undefined)
       .then(() => ensureCreditsModel(client, session))
       .then((models) => {
         creditsModelToken.current = token;
         if (models) void actions.refreshCatalog();
+        return true;
       })
       .catch(() => {
         // Leave the token unset so the next send or effect retries the sync.
         if (creditsSync.current === entry) creditsSync.current = undefined;
+        return false;
       });
     entry.promise = promise;
     creditsSync.current = entry;
     return promise;
   }, [client, actions]);
+
+  /**
+   * Turn a token the account gateway refused into a renewed session and a
+   * provider write.
+   *
+   * The session store matches the rejected token before refreshing, so two
+   * entry points that saw the same rejection (a model-list refresh and a
+   * failed run, say) produce one refresh rather than replaying a single-use
+   * refresh token twice. A refused refresh means only signing in again can
+   * recover, so the stored session is dropped and the gate offers that.
+   */
+  const recoverRejectedCredential = useCallback(async (
+    rejectedAccessToken: string,
+  ): Promise<CredentialRecoveryOutcome> => {
+    if (!accountsConfigured()) return "unavailable";
+    const before = accountSessionRef.current?.refreshToken;
+    const result = await recoverRejectedCreditsCredential({
+      current: accountSessionRef.current,
+      rejectedAccessToken,
+      ensureFreshSession: ensureFreshAccountSession,
+      syncProvider: syncCreditsModel,
+    });
+    if (result.outcome === "denied") {
+      clearSession();
+      accountSessionRef.current = undefined;
+      setAccountSession(undefined);
+      setToken("");
+    } else if (result.session && accountSessionRef.current?.refreshToken === before) {
+      // A refresh that outlived a sign-out must not sign the user back in.
+      setAccountSession(result.session);
+    }
+    return result.outcome;
+  }, [syncCreditsModel]);
+
+  /** The 设置 › 模型 entry point: only the credits provider asks for this, and
+   *  the original error stays on screen unless the retry can go ahead. */
+  const recoverRejectedCredentialForModels = useCallback(async (): Promise<CredentialRecoveryOutcome> => {
+    const rejectedAccessToken = accountSessionRef.current?.accessToken;
+    if (!rejectedAccessToken) return "unavailable";
+    const outcome = await recoverRejectedCredential(rejectedAccessToken);
+    if (outcome === "denied") actions.toast(TEXT.account.sessionExpired, "error");
+    return outcome;
+  }, [actions, recoverRejectedCredential]);
 
   useEffect(() => {
     if (!accountSession || boot !== "ready") return;
@@ -1130,6 +1179,30 @@ export function App({ initialToken }: Props) {
   const selectedModelUsesCredits = (): boolean => state.models.some(
     (model) => model.id === state.selectedModelId && isCreditsModel(model),
   );
+
+  /**
+   * A run the account gateway stopped with 401 is the same rejected token the
+   * model list sees. Rotate it and store the new provider token once per
+   * failure, then tell the reader to send again: the run itself is not
+   * replayed, because that would spend another turn (and credits) on a send
+   * the reader has not asked for.
+   */
+  const recoveredRunFailure = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const error = state.run.error;
+    if (!error || error.code !== "unauthorized" || !accountsConfigured()) return;
+    const runModelId = state.detail?.modelId ?? state.selectedModelId;
+    if (!state.models.some((model) => model.id === runModelId && isCreditsModel(model))) return;
+    const key = `${state.run.runId ?? ""}:${state.run.startedAt ?? ""}:${error.message}`;
+    if (recoveredRunFailure.current === key) return;
+    recoveredRunFailure.current = key;
+    const rejectedAccessToken = accountSessionRef.current?.accessToken;
+    if (!rejectedAccessToken) return;
+    void recoverRejectedCredential(rejectedAccessToken).then((outcome) => {
+      if (outcome === "refreshed") actions.toast(TEXT.account.sessionRefreshed, "info");
+      else if (outcome === "denied") actions.toast(TEXT.account.sessionExpired, "error");
+    }).catch(() => undefined);
+  }, [actions, recoverRejectedCredential, state.detail?.modelId, state.models, state.run.error, state.run.runId, state.run.startedAt, state.selectedModelId]);
 
   /**
    * Sends after the credits model is known to carry a usable token.
@@ -2225,6 +2298,7 @@ export function App({ initialToken }: Props) {
             setSettingsOpen(false);
             openGuide();
           }}
+          onRejectedCredential={recoverRejectedCredentialForModels}
           signedIn={accountSession !== undefined}
           state={state}
         />

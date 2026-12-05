@@ -17,6 +17,10 @@ import { useState } from "react";
 import type { ApiClient } from "../../api/client.js";
 import { CREDITS_PROVIDER_NAME } from "../../auth/credits-model.js";
 import {
+  loadProviderListRecoveringOnce,
+  type CredentialRecoveryOutcome,
+} from "../../auth/rejected-credential.js";
+import {
   deleteModel,
   listProviderModels,
   testModel,
@@ -45,6 +49,9 @@ interface Props {
    *  sign-in — but reads as unavailable rather than as a working model. */
   signedIn: boolean;
   state: WorkspaceState;
+  /** Rotate a rejected credits session and write the new token into the
+   *  provider before the model list is retried once. */
+  onRejectedCredential?: () => Promise<CredentialRecoveryOutcome>;
 }
 
 const TONES = ["tone-1", "tone-2", "tone-3", "tone-4", "tone-5", "tone-6"];
@@ -66,7 +73,7 @@ const TONES = ["tone-1", "tone-2", "tone-3", "tone-4", "tone-5", "tone-6"];
  * so switching models never means retyping an id. A standalone profile has no
  * provider to ask, and keeps a free-text name.
  */
-export function ModelSettings({ actions, adding, client, onAddingChange, signedIn, state }: Props) {
+export function ModelSettings({ actions, adding, client, onAddingChange, onRejectedCredential, signedIn, state }: Props) {
   const [probing, setProbing] = useState<string>();
   const [probe, setProbe] = useState<Record<string, { ok: boolean; text: string }>>({});
   /** Which row is open, and the name being typed into it. */
@@ -281,6 +288,7 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
                       <ModelPicker
                         client={client}
                         onChanged={actions.refreshCatalog}
+                        onRejectedCredential={onRejectedCredential}
                         profile={profile}
                         provider={provider}
                       />
@@ -405,12 +413,15 @@ export function providerChoices(
 export function ModelPicker({
   client,
   onChanged,
+  onRejectedCredential,
   profile,
   provider,
 }: {
   client: ApiClient;
   /** Re-read the model catalog so the composer's menu follows the new name. */
   onChanged: () => Promise<void>;
+  /** See {@link ModelSettings.onRejectedCredential}. */
+  onRejectedCredential?: () => Promise<CredentialRecoveryOutcome>;
   profile: ModelProfile;
   provider: ModelProvider;
 }) {
@@ -418,7 +429,17 @@ export function ModelPicker({
   const [choice, setChoice] = useState(profile.model);
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState<string>();
-  const loaded = useLoaded<ProviderModelList>(() => listProviderModels(client, provider.id, force));
+  /** Asking to refresh is the moment the gateway may refuse the credits token;
+   *  the recovery is what turns that into a new token and one retry instead of
+   *  an error the reader cannot act on. */
+  const recoverCredential = provider.name === CREDITS_PROVIDER_NAME ? onRejectedCredential : undefined;
+  const loaded = useLoaded<ProviderModelList>(() => recoverCredential
+    ? loadProviderListRecoveringOnce({
+      providerName: provider.name,
+      load: () => listProviderModels(client, provider.id, force),
+      recover: recoverCredential,
+    })
+    : listProviderModels(client, provider.id, force));
 
   const list = loaded.value;
   const labelOf = (entry: { displayName?: string; id: string }) => entry.displayName || entry.id;
