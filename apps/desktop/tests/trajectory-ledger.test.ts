@@ -207,11 +207,25 @@ describe("trajectory request windows", () => {
     assert.deepEqual(initialRequestWindow([], 2), []);
   });
 
-  it("loads the page before the oldest loaded request, once", () => {
+  it("loads the page before the loaded tail and stops only at the start", () => {
     assert.deepEqual(earlierRequestWindow(ids, new Set([ids[2]!, ids[3]!]), 2), [ids[0], ids[1]]);
-    assert.deepEqual(earlierRequestWindow(ids, new Set([ids[2]!]), 1), [ids[1]]);
-    assert.deepEqual(earlierRequestWindow(ids, new Set([ids[1]!, ids[3]!]), 2), [ids[0]]);
-    assert.equal(earlierRequestWindow(ids, new Set([ids[0]!]), 2), undefined);
+    assert.deepEqual(earlierRequestWindow(ids, new Set([ids[0]!, ids[2]!, ids[3]!]), 2), [ids[1]]);
+    assert.deepEqual(earlierRequestWindow(ids, new Set([ids[3]!]), 1), [ids[2]]);
+    assert.equal(earlierRequestWindow(ids, new Set(ids), 2), undefined);
     assert.equal(earlierRequestWindow(ids, new Set(), 2), undefined);
+  });
+
+  it("pages the whole gap between the pinned first request and the newest page", () => {
+    const many = Array.from({ length: 25 }, (_, index) => `context:${index}`);
+    const loaded = new Set(initialRequestWindow(many, 5));
+    const pages: string[][] = [];
+    let earlier = earlierRequestWindow(many, loaded, 5);
+    while (earlier !== undefined && earlier.length > 0) {
+      pages.push(earlier);
+      earlier.forEach((id) => loaded.add(id));
+      earlier = earlierRequestWindow(many, loaded, 5);
+    }
+    assert.deepEqual([...loaded].sort(), [...many].sort(), "every request is reachable");
+    assert.equal(new Set(pages.flat()).size, pages.flat().length, "no page repeats a request");
   });
 });

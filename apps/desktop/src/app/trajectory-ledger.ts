@@ -405,9 +405,18 @@ export function initialRequestWindow(requestIds: readonly string[], size = 20): 
   return page.includes(requestIds[0]!) ? page : [requestIds[0]!, ...page];
 }
 
-/** The page before the oldest loaded request, or undefined when the start is reached. */
+/**
+ * The page before the loaded tail, or undefined when the start is reached.
+ *
+ * The first request is pinned into the initial batch, so its presence must not
+ * end paging: only a contiguous run reaching back to id 0 means every request
+ * is loaded. The run is measured from the newest id; the pinned first request
+ * joins it once the gap before it has been filled.
+ */
 export function earlierRequestWindow(requestIds: readonly string[], loaded: ReadonlySet<string>, size = 20): string[] | undefined {
-  const firstLoaded = requestIds.findIndex((id) => loaded.has(id));
-  if (firstLoaded <= 0) return undefined;
-  return requestIds.slice(Math.max(0, firstLoaded - size), firstLoaded);
+  if (requestIds.length === 0 || !loaded.has(requestIds[requestIds.length - 1]!)) return undefined;
+  let start = requestIds.length;
+  while (start > 0 && loaded.has(requestIds[start - 1]!)) start -= 1;
+  if (start === 0) return undefined;
+  return requestIds.slice(Math.max(0, start - size), start).filter((id) => !loaded.has(id));
 }

@@ -132,6 +132,7 @@ describe("trajectory board", () => {
       assert.match(painted, /skills/);
       assert.match(painted, /bash/);
       assert.match(painted, new RegExp(TEXT.trajectoryView.requestMeta(4, 2)));
+      assert.match(painted, new RegExp(TEXT.trajectoryView.toolsRow(2)));
       assert.match(painted, new RegExp(TEXT.trajectoryView.firstBadge));
       assert.ok(rows(view, "request").length === 1);
       assert.ok(rows(view, "tool").length === 1);
