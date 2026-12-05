@@ -249,7 +249,7 @@ if [[ "$group" == real ]]; then export E2E_BIOMNI_FIXTURE_ROOT="$SCIENCE_DISCOVE
 # suite then talks to, so the layer keeps a block of its own. An explicit override
 # still wins, which is how two runs share one machine.
 # Linux release shards can share the host network across private /tmp mounts.
-# Lease all three public listeners together for the lifetime of this shell.
+# Lease the API, runner, memory graph and Desktop preview together.
 if [[ "${CI_E2E_LEASE_PORTS:-${SCIENCE_TAG_PLAN:+1}}" == 1 && "$backend" == hyperbot && "$(uname -s)" == Linux ]]; then
   lease_dir="${XDG_CACHE_HOME:-$HOME/.cache}/sciencediscovery/e2e-ports"
   mkdir -p -- "$lease_dir" || exit 2
@@ -258,7 +258,7 @@ if [[ "${CI_E2E_LEASE_PORTS:-${SCIENCE_TAG_PLAN:+1}}" == 1 && "$backend" == hype
   start_slot=$((RANDOM % 1024))
   for ((offset=0; offset<1024; offset++)); do
     base=$((18000 + ((start_slot + offset) % 1024) * 4))
-    if ((base <= ephemeral_high && base + 2 >= ephemeral_low)); then continue; fi
+    if ((base <= ephemeral_high && base + 3 >= ephemeral_low)); then continue; fi
     exec 8>"$lease_dir/$base.lock" || exit 2
     flock -n 8 || continue
     if python3 - "$base" <<'PYPORT'
@@ -266,7 +266,7 @@ import socket, sys
 from contextlib import ExitStack
 try:
     with ExitStack() as stack:
-        for port in range(int(sys.argv[1]), int(sys.argv[1]) + 3):
+        for port in range(int(sys.argv[1]), int(sys.argv[1]) + 4):
             listener = stack.enter_context(socket.socket())
             listener.bind(("127.0.0.1", port))
 except OSError:
@@ -276,6 +276,8 @@ PYPORT
       SCIENCE_AGENT_PORT=$base
       SCIENCE_AGENT_RUNNER_PORT=$((base + 1))
       SCIENCE_AGENT_MEMORY_GRAPH_PORT=$((base + 2))
+      export E2E_DESKTOP_PORT=$((base + 3))
+      export E2E_DESKTOP_VITE_CACHE_DIR="$runtime_root/desktop-vite-cache"
       leased=1
       break
     fi
