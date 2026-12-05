@@ -114,9 +114,10 @@ test("an element larger than the budget becomes its own member and still rejoins
 });
 
 test("a shard of many small details rejoins without spreading them into one call", () => {
-  // A 16 MiB shard holds about 140,000 minimal details; `push(...shard)` overflows
-  // the call stack at that size, so the rejoin appends one at a time.
-  const details = Array.from({ length: 120_000 }, (_, index) => ({ entry: { id: `e${index}` }, value: {} }));
+  // Above the engine's spread limit, measured on this Node: 125,000 arguments
+  // still succeed and 128,000 throw, so 200,000 makes a `push(...shard)`
+  // regression fail here instead of passing quietly (#1539 review, F12).
+  const details = Array.from({ length: 200_000 }, (_, index) => ({ entry: { id: `e${index}` }, value: {} }));
   const records = [{ trajectory: { index: { entries: [] }, details, runIds: [] } }] as never;
   const split = splitTrajectoryMembers(records);
   const rejoined = rejoinTrajectoryMembers({ sessions: split.records },
