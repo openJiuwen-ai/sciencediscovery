@@ -1,46 +1,30 @@
-/* Use the General > Interface Language selector as the desktop control style. */
-select:not([multiple]) {
-  height: 34px !important;
-  border: 1px solid #e2e2e2 !important;
-  border-radius: 8px !important;
-  background-color: #fff !important;
-  color: #191919 !important;
-  padding: 0 10px !important;
-  font-size: 14px !important;
+/* Use the General > Interface Language selector as the default desktop control
+ * style.
+ *
+ * Deliberately `:where()` and without `!important` (review, #1913): a rule that
+ * wins by importance kills every component-level select in the app — the dense
+ * settings rows, the composer's orchestration controls, the version picker and
+ * the research-import picker all declare their own height and padding, and none
+ * of them could take effect. `:where()` keeps the specificity at zero so a
+ * component can still say "27px here", and this sheet only fills in what
+ * nothing else declared.
+ *
+ * For the same reason there is no `appearance: base-select` here: forcing it
+ * replaces each component's own `appearance` (several set `none`) by load
+ * order. Where the app wants the customisable picker it can ask for it. */
+:where(select:not([multiple])) {
+  height: 34px;
+  border: 1px solid #e2e2e2;
+  border-radius: 8px;
+  background-color: #fff;
+  color: #191919;
+  padding: 0 10px;
+  font-size: 14px;
 }
-select:not([multiple]):hover:not(:disabled) { border-color: #c9c9c9 !important; }
-select:not([multiple]):focus-visible {
-  border-color: var(--primary) !important;
-  box-shadow: 0 0 0 3px rgba(20, 118, 255, .12) !important;
-}
-@supports (appearance: base-select) {
-  select:not([multiple]),
-  select:not([multiple])::picker(select) { appearance: base-select; }
-  select:not([multiple])::picker(select) {
-    border: 1px solid #e2e2e2;
-    border-radius: 8px;
-    background: #fff;
-    padding: 5px;
-    box-shadow: 0 14px 36px rgba(15, 23, 42, .18);
-  }
-  select:not([multiple]) option {
-    min-height: 36px;
-    border-radius: 4px;
-    padding: 7px 10px;
-    color: #191919;
-    font-size: 14px;
-  }
-  select:not([multiple]) option:hover,
-  select:not([multiple]) option:checked { background: var(--primary-softer); }
-  select:not([multiple])::picker-icon {
-    content: "";
-    width: 6px;
-    height: 6px;
-    margin-right: 3px;
-    border-right: 1px solid #8c8c8c;
-    border-bottom: 1px solid #8c8c8c;
-    transform: rotate(45deg);
-  }
+:where(select:not([multiple])):hover:not(:disabled) { border-color: #c9c9c9; }
+:where(select:not([multiple])):focus-visible {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px rgba(20, 118, 255, .12);
 }
 .field-combo-menu,
 .list-select-menu,
