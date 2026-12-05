@@ -5,7 +5,7 @@
 ## 1. Stack and relationship to `apps/web`
 
 - React 19, Vite, `@vitejs/plugin-react`, plain CSS; no router, no state library, no UI kit — the same constraints as `apps/web`.
-- Markdown through `react-markdown` and `remark-gfm` only.
+- Markdown through `react-markdown` and `remark-gfm` only. Workspace images and links to files are drawn by its custom renderers; a fenced block renders in full inside a card whose header names the language and offers a wrap toggle and a copy action. No plugin is added.
 - Types come from `@sciencediscovery/schema` through `src/api/types.ts`, which re-exports them with `import type`. That re-export is what keeps the schema barrel out of the browser bundle; adding a value import there would pull the whole catalog into `dist`.
 - `apps/desktop` depends on no service and on no other app. The architecture checker treats `apps/*` as hosts, so this direction is the allowed one and packages may never reach back into it.
 

@@ -20,8 +20,9 @@ import type { useConfigurationRequests } from "../app/use-configuration-requests
 import { useLanguage } from "../app/use-language.js";
 import { configurationRequestActions, decideLegacyConnectorConfiguration, type DesktopConfigurationRequest } from "../api/configuration.js";
 import { legacyConfigurationPresentation } from "../app/legacy-configuration.js";
+import { MAX_WORKSPACE_IMAGE_BYTES, type WorkspaceMedia } from "../app/workspace-media.js";
 import { LegacyConnectorConfigurationCard } from "./LegacyConnectorConfigurationCard.js";
-import { cancelRun } from "../api/sessions.js";
+import { cancelRun, readWorkspaceFile, type DocumentBytes } from "../api/sessions.js";
 import { ApiRequestError } from "../api/client.js";
 
 import { evolveCommandDisplayText } from "../evolve/command.js";
@@ -239,6 +240,7 @@ function MessageRow({
   onBranch,
   onReferenceClick,
   uploads,
+  workspaceMedia,
 }: {
   usage?: ReactNode;
   answered?: boolean;
@@ -246,6 +248,8 @@ function MessageRow({
   onBranch?: () => void;
   onReferenceClick?: (reference: ComposerReference) => void;
   uploads?: readonly UploadedFile[];
+  /** The Session workspace a stored answer's images and file links read. */
+  workspaceMedia?: WorkspaceMedia;
 }) {
   // An automatic wake carries no user-authored body — the schema keeps the
   // model-facing prompt out of `content` precisely so a wake is never shown as
@@ -291,6 +295,7 @@ function MessageRow({
           onBranch={onBranch}
           onReferenceClick={onReferenceClick}
           references={message.references}
+          workspaceMedia={workspaceMedia}
         />
       </div>
     </div>
@@ -550,6 +555,44 @@ export function Conversation({
     () => turnFilesByRun(executionRuns ?? NO_EXECUTIONS, outputs ?? NO_OUTPUTS, lineage, workspaceFiles),
     [executionRuns, lineage, outputs, workspaceFiles],
   );
+  /** A signature of the listing's paths, not of its contents: a settle refresh
+   *  re-parses the listing, so every size and timestamp changes, while the
+   *  prose only needs to know which paths exist. Tying the reader's identity to
+   *  this signature is what stops every image in the transcript from being read
+   *  again after each run. */
+  const workspacePathKey = useMemo(
+    () => workspaceFiles.map((file) => file.path).sort().join("\n"),
+    [workspaceFiles],
+  );
+  /** Reads already made in this Session, so a remount or a panel refresh does
+   *  not fetch the same bytes twice; cleared when the Session changes. */
+  const workspaceReads = useRef<{ sessionId?: string; reads: Map<string, Promise<DocumentBytes>> }>({ reads: new Map() });
+  /** What an answer's prose can read and open: the Session's workspace files,
+   *  read with its authenticated client and opened in the panel. The object
+   *  keeps its identity until the set of paths changes, so Markdown bodies are
+   *  not re-rendered on every keystroke or settle. */
+  const workspaceMedia = useMemo<WorkspaceMedia | undefined>(() => {
+    const sessionId = detail?.id;
+    if (sessionId === undefined || onOpenWorkspaceFile === undefined) return undefined;
+    const paths = new Set(workspacePathKey === "" ? [] : workspacePathKey.split("\n"));
+    const cache = workspaceReads.current;
+    if (cache.sessionId !== sessionId) {
+      cache.sessionId = sessionId;
+      cache.reads.clear();
+    }
+    return {
+      has: (path) => paths.has(path),
+      open: (path) => onOpenWorkspaceFile(path),
+      read: (path) => {
+        const hit = cache.reads.get(path);
+        if (hit !== undefined) return hit;
+        const read = readWorkspaceFile(client, sessionId, path, MAX_WORKSPACE_IMAGE_BYTES);
+        cache.reads.set(path, read);
+        void read.catch(() => cache.reads.delete(path));
+        return read;
+      },
+    };
+  }, [client, detail?.id, onOpenWorkspaceFile, workspacePathKey]);
   const referenceClick = useMemo(
     () => onReferenceClick === undefined
       ? undefined
@@ -709,6 +752,7 @@ export function Conversation({
                   onBranch={onBranch && message.role === "assistant" ? () => onBranch(message.id) : undefined}
                   onReferenceClick={referenceClick}
                   uploads={uploads.byMessage.get(message.id)}
+                  workspaceMedia={workspaceMedia}
                 />
               ) : (
                 <AssistantTurns
@@ -720,6 +764,7 @@ export function Conversation({
                   onDecide={onDecidePermission}
                   onOpenArtifactPanel={onOpenArtifactPanel}
                   onOpenWorkspaceFile={onOpenWorkspaceFile}
+                  workspaceMedia={workspaceMedia}
                   onPreviewArtifact={onPreviewArtifact}
                   onPublishArtifact={onPublishArtifact}
                   onOpenSubagent={onOpenSubagent}
@@ -750,6 +795,7 @@ export function Conversation({
                   onDecide={onDecidePermission}
                   onOpenArtifactPanel={onOpenArtifactPanel}
                   onOpenWorkspaceFile={onOpenWorkspaceFile}
+                  workspaceMedia={workspaceMedia}
                   onPreviewArtifact={onPreviewArtifact}
                   onPublishArtifact={onPublishArtifact}
                   onOpenSubagent={onOpenSubagent}
@@ -775,6 +821,7 @@ export function Conversation({
             onDecide={onDecidePermission}
             onOpenArtifactPanel={onOpenArtifactPanel}
             onOpenWorkspaceFile={onOpenWorkspaceFile}
+            workspaceMedia={workspaceMedia}
             onPreviewArtifact={onPreviewArtifact}
             onPublishArtifact={onPublishArtifact}
             onOpenSubagent={onOpenSubagent}
@@ -809,6 +856,7 @@ export function Conversation({
             onDecide={onDecidePermission}
             onOpenArtifactPanel={onOpenArtifactPanel}
             onOpenWorkspaceFile={onOpenWorkspaceFile}
+            workspaceMedia={workspaceMedia}
             onPreviewArtifact={onPreviewArtifact}
             onPublishArtifact={onPublishArtifact}
             onOpenSubagent={onOpenSubagent}

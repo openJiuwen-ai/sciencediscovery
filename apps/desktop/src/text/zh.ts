@@ -918,6 +918,21 @@ export const ZH = {
     collapse: "收起",
     open: "在右侧面板打开",
   },
+  /** The prose's own reading of the workspace: a relative image, a link to a
+   *  file, and a fenced block long enough to fold (#1797). */
+  markdown: {
+    imageLoading: (label: string) => `正在加载图片：${label}`,
+    imageMissing: (label: string) => `图片未找到：${label}`,
+    imageFailed: (label: string) => `图片无法显示：${label}`,
+    imageOpen: "在右侧面板打开图片",
+    fileOpen: (path: string) => `在右侧面板打开 ${path}`,
+    /** 没有语言标注的代码块。 */
+    codeBlock: "代码块",
+    codeCopied: "已复制",
+    codeCopy: "复制代码",
+    codeUnwrap: "保持原样不换行",
+    codeWrap: "自动换行",
+  },
   /** One delegated subagent. It is named by what it was asked to do, never by a
    *  role or a persona: the transcript shows a line, and the right panel shows
    *  the work. */
