@@ -16,7 +16,7 @@ import { collectFinalDelivery } from "./helpers/real-delivery.ts";
 import { requiredArtifacts } from "./helpers/real-delivery.mjs";
 import { mainRunChain } from "./helpers/run-chain.ts";
 import { loadAnalysisPrompt, cases, manifest, researchTeamReference } from "./benchmarks/biomnibench-da/cases.ts";
-import { allowsUnknownJudgeUsage, generationTokens, judgeTokens, machineIdentity, MEASUREMENT_VERSION, readyForDelivery, settled, settledDeliveryOutcome, startMemorySampler, teamWorkflowEvidence, toolMetrics } from "./benchmarks/biomnibench-da/metrics.mjs";
+import { allowsUnknownJudgeUsage, generationTokens, judgeTokens, machineIdentity, MEASUREMENT_VERSION, mainConsumedAsyncResults, settled, settledDeliveryOutcome, startMemorySampler, teamWorkflowEvidence, toolMetrics } from "./benchmarks/biomnibench-da/metrics.mjs";
 import { manifestHash, validateMetrics } from "../.ci/biomni-gate.mjs";
 import { biomniCase } from "./support/tagged/execution.mjs";
 import { validatePlan } from "./support/tagged/plan.mjs";
@@ -35,13 +35,14 @@ async function waitForResearch(page: any, sessionId: string, rootRunId: string, 
     ]);
     const snapshot = { runs, children, activity };
     const last = mainRunChain(runs, rootRunId).at(-1);
-    if (last && readyForDelivery(snapshot, last)) {
+    if (last?.status === "completed" && settled(snapshot)) {
+      const consumedAsyncResults = mainConsumedAsyncResults(snapshot, last);
       const delivery = await collectFinalDelivery(page, sessionId, last.id, rootRunId, outputs);
       const { missing } = requiredArtifacts(delivery.artifacts, outputs);
       const fingerprint = JSON.stringify([snapshot, delivery.artifacts.map(a => [a.id, a.version]), delivery.errors]);
       if (fingerprint !== previous) { previous = fingerprint; stableAt = Date.now(); }
-      const outcome = settledDeliveryOutcome(delivery.status, missing, Date.now() - stableAt, delivery.errors);
-      if (outcome === "delivered") return { snapshot, delivery, runId: last.id, mainFinishedAt: last.finishedAt };
+      const outcome = settledDeliveryOutcome(delivery.status, missing, Date.now() - stableAt, delivery.errors, consumedAsyncResults);
+      if (outcome === "delivered") return { snapshot, delivery, runId: last.id, mainFinishedAt: last.finishedAt, consumedAsyncResults };
       if (outcome === "missing") throw new Error(`Research completed without required final artifacts: ${missing.join(", ")}`);
     } else {
       previous = ""; stableAt = Date.now();
@@ -176,6 +177,7 @@ for (const sample of cases) {
         );
       });
       await journey.step("Score and validate the evidence", "Require a valid original-rubric score and usable usage; flag unknown spend from failed Judge transport attempts.", async () => {
+        metrics.team_workflow.main_consumed_async_results = finished.consumedAsyncResults;
         metrics.team_workflow.children_finished_after_main = finished.snapshot.children.filter(
           (child: any) => Date.parse(child.finishedAt) > Date.parse(finished.mainFinishedAt),
         ).length;
@@ -215,6 +217,7 @@ for (const sample of cases) {
           };
         }
         validateMetrics(metrics, entry, plan);
+        if (!finished.consumedAsyncResults) throw new Error("Main delivery preceded a terminal execution, transfer, or fired timer");
         completed = true;
       });
     } catch (error) {

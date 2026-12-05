@@ -110,11 +110,8 @@ export function settled(snapshot) {
     && [...snapshot.activity.executions, ...snapshot.activity.transfers, ...snapshot.activity.timers].every(x => terminal.has(x.state ?? x.status));
 }
 
-// A terminal child can publish its status after the main response. Its timestamp
-// cannot change again. Queued work, shell results, transfers and timer wakes
-// still have to settle before the main delivery can be consumed.
-export function readyForDelivery(snapshot, main) {
-  if (!settled(snapshot) || main?.status !== 'completed') return false;
+// Terminal subagents can publish bookkeeping after the main response.
+export function mainConsumedAsyncResults(snapshot, main) {
   const finished = Date.parse(main.finishedAt);
   return [...snapshot.activity.executions, ...snapshot.activity.transfers]
     .every(x => !x.finishedAt || Date.parse(x.finishedAt) <= finished)
@@ -123,8 +120,10 @@ export function readyForDelivery(snapshot, main) {
 
 // Allow time for final artifact publication once the entire run chain is idle.
 // Missing declared files cannot be substituted with files from the seeded workspace.
-export function settledDeliveryOutcome(status, missing, quietMs, errors) {
-  if (status === 'passed' && !missing.length && quietMs >= 5_000) return 'delivered';
+export function settledDeliveryOutcome(status, missing, quietMs, errors, consumedAsyncResults = true) {
+  // Give an expected main wake time to consume a late result before adjudicating.
+  const requiredQuietMs = consumedAsyncResults ? 5_000 : 30_000;
+  if (status === 'passed' && !missing.length && quietMs >= requiredQuietMs) return 'delivered';
   const readFailure = errors.some(message => message !== 'No declared Artifact from this Run chain');
   if (missing.length && !readFailure && quietMs >= 30_000) return 'missing';
   return 'waiting';

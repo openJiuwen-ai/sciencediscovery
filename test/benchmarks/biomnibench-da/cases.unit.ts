@@ -5,7 +5,7 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createTest } from "../../support/tagged/compat.mjs";
-import { readyForDelivery, settledDeliveryOutcome } from "./metrics.mjs";
+import { mainConsumedAsyncResults, settled, settledDeliveryOutcome } from "./metrics.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import { analysisPrompt, loadAnalysisPrompt, researchTeamParameters, researchTeamReference, selectedCases, cases, manifest, L5_EXCLUDED_CASE_IDS } from "./cases.ts";
 
@@ -94,10 +94,10 @@ test("completed child bookkeeping can follow the main handoff while active work 
   const child = { status: "completed", finishedAt: "2026-01-01T10:00:08Z" };
   const activity = { executions: [], transfers: [], timers: [] };
   const snapshot = { runs: [main], children: [child], activity };
-  assert.equal(readyForDelivery(snapshot, main), true);
-  assert.equal(readyForDelivery({ ...snapshot, children: [{ status: "running" }] }, main), false);
-  assert.equal(readyForDelivery({ ...snapshot, runs: [main, { status: "queued" }] }, main), false);
-  assert.equal(readyForDelivery({ ...snapshot, activity: {
+  assert.equal(mainConsumedAsyncResults(snapshot, main), true);
+  assert.equal(settled({ ...snapshot, children: [{ status: "running" }] }), false);
+  assert.equal(settled({ ...snapshot, runs: [main, { status: "queued" }] }), false);
+  assert.equal(mainConsumedAsyncResults({ ...snapshot, activity: {
     ...activity, executions: [{ state: "completed", finishedAt: child.finishedAt }],
   } }, main), false);
 });
@@ -108,4 +108,6 @@ test("an idle delivery reports missing files and preserves retries for unreadabl
   assert.equal(settledDeliveryOutcome("failed", ["answer.txt"], 30_000, ["No declared Artifact from this Run chain"]), "missing");
   assert.equal(settledDeliveryOutcome("partial", ["answer.txt"], 30_000, ["version: read error"]), "waiting");
   assert.equal(settledDeliveryOutcome("passed", [], 5_000, []), "delivered");
+  assert.equal(settledDeliveryOutcome("passed", [], 5_000, [], false), "waiting");
+  assert.equal(settledDeliveryOutcome("passed", [], 30_000, [], false), "delivered");
 });
