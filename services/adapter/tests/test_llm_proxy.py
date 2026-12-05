@@ -401,14 +401,18 @@ def test_hidden_tool_feedback_only_suggests_currently_visible_platform_alternati
     assert body == original, "model feedback must not mutate recorded history"
 
 
-@pytest.mark.parametrize("wrap", [lambda text: text, lambda text: repr({"result": text}),
-                                 lambda text: json.dumps({"result": text}),
-                                 lambda text: [{"type": "text", "text": text}]])
+@pytest.mark.parametrize("wrap", ["plain", "repr", "json", "text_parts"])
 def test_native_fetch_wrappers_are_decoded_for_the_shared_gateway_quality_gate(wrap):
     text = "URL: https://example.test/article\nStatus: 200\nContent:\nTitle: Just a moment...\nWarning: This page maybe requiring CAPTCHA."
+    content = {
+        "plain": text,
+        "repr": repr({"result": text}),
+        "json": json.dumps({"result": text}),
+        "text_parts": [{"type": "text", "text": text}],
+    }[wrap]
     body = {"messages": [
         {"role": "assistant", "tool_calls": [{"id": "fetch", "function": {"name": "fetch_webpage", "arguments": "{}"}}]},
-        {"role": "tool", "tool_call_id": "fetch", "content": wrap(text)},
+        {"role": "tool", "tool_call_id": "fetch", "content": content},
     ]}
     assert rewrite_request(body, ROUTE)["messages"][-1]["content"] == text
 
