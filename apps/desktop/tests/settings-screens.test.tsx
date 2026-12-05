@@ -405,6 +405,43 @@ describe("the directory's search box", () => {
     }
   });
 
+  it("keeps composition keys and the unfiltered directory out of the combobox", async () => {
+    const opened: string[] = [];
+    const view = await mountDialog((group) => opened.push(group));
+    try {
+      assert.equal(box(view).props.role, undefined);
+      assert.equal(box(view).props["aria-controls"], undefined);
+      await act(async () => box(view).props.onKeyDown({ key: "ArrowDown", preventDefault() { throw new Error("unfiltered arrow was taken"); } }));
+      assert.equal(box(view).props["aria-activedescendant"], undefined);
+
+      await type(view, "网络");
+      await act(async () => box(view).props.onKeyDown({ key: "ArrowDown", preventDefault() {} }));
+      await act(async () => box(view).props.onKeyDown({ key: "Enter", nativeEvent: { isComposing: true }, preventDefault() {} }));
+      await act(async () => box(view).props.onKeyDown({ key: "Enter", keyCode: 229, preventDefault() {} }));
+      await act(async () => box(view).props.onKeyDown({ key: "ArrowDown", nativeEvent: { isComposing: true }, preventDefault() { throw new Error("IME arrow was taken"); } }));
+      assert.deepEqual(opened, [], "candidate selection does not open a settings page");
+    } finally {
+      await act(async () => view.unmount());
+    }
+  });
+
+  it("reopens the folded directory with the slash shortcut", async () => {
+    const view = await mountDialog();
+    try {
+      const toggle = view.root.findByProps({ className: "settings-nav-head" }).findByType("button");
+      await act(async () => toggle.props.onClick());
+      assert.ok(JSON.stringify(view.toJSON()).includes("is-nav-collapsed"));
+      await act(async () => {
+        for (const fn of windowListeners.get("keydown") ?? []) {
+          fn({ key: "/", target: null, defaultPrevented: false, metaKey: false, ctrlKey: false, altKey: false, preventDefault() {} } as never);
+        }
+      });
+      assert.ok(!JSON.stringify(view.toJSON()).includes("is-nav-collapsed"));
+    } finally {
+      await act(async () => view.unmount());
+    }
+  });
+
   it("does not fold a category whose heading is clicked while a query is active", async () => {
     const view = await mountDialog();
     try {
