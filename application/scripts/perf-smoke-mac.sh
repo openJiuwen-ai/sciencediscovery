@@ -624,8 +624,22 @@ send_first_chat() {
   # frame carrying "running" satisfied both on DIFFERENT lines, which is the
   # exact false green this repair exists to remove. The order-independent
   # form is simply BOTH orders as alternatives, both on one line:
-  chat_done_re='"type":"run\.status".*"status":"completed"\|"status":"completed".*"type":"run\.status"\|run\.completed'
-  chat_dead_re='"type":"run\.status".*"status":"\(failed\|cancelled\|interrupted\)"\|"status":"\(failed\|cancelled\|interrupted\)".*"type":"run\.status"\|run\.\(failed\|cancelled\|interrupted\)'
+  #
+  # R-C19: the third alternative used to be the bare substring `run\.completed`
+  # (and `run\.(failed|cancelled|interrupted)` for dead). A bare substring is
+  # satisfied by ANY frame whose text mentions the name — measured on this
+  # branch, a tool trace of
+  #   {"tool":{"output":"saw type run.completed earlier"},"type":"tool.result"}
+  # matched it, so a run still thinking could be read as finished. The bare
+  # form is kept — `run.completed` and `run.cancelled` are real terminal EVENT
+  # TYPES here (services/api/src/runs/index.ts), not a `status` value, and
+  # dropping them would miss genuine failures, which is worse than a false
+  # green — but it is now anchored to the serialised key: `"type":"run…"`.
+  # JSON.stringify escapes a nested copy as \"type\":\"run.completed\", so a
+  # frame merely quoting the name no longer matches while a real terminal
+  # frame still does.
+  chat_done_re='"type":"run\.status".*"status":"completed"\|"status":"completed".*"type":"run\.status"\|"type":"run\.completed"'
+  chat_dead_re='"type":"run\.status".*"status":"\(failed\|cancelled\|interrupted\)"\|"status":"\(failed\|cancelled\|interrupted\)".*"type":"run\.status"\|"type":"run\.\(failed\|cancelled\|interrupted\)"'
   chat_is_done() { grep -q "$chat_done_re" "$SMOKE_DIR/first-chat-sse.log" 2>/dev/null; }
   chat_is_dead() { grep -q "$chat_dead_re" "$SMOKE_DIR/first-chat-sse.log" 2>/dev/null; }
   for _ in $(seq 1 "$chat_rounds"); do
