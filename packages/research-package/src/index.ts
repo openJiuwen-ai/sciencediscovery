@@ -508,8 +508,8 @@ function prepareResearchPackage(input: ExportInput, maxBytes: number = RESEARCH_
  * pads the manifest approximately and can differ by a few percent either way.
  */
 export function researchPackageArchiveBytes(input: ExportInput, objectSizes?: ReadonlyMap<string, number>,
-  additionalRecordBytes = 0, unpinnedObjectBytes: readonly number[] = []): number {
-  return researchPackageArchiveParts(input, objectSizes, additionalRecordBytes, unpinnedObjectBytes).archiveBytes;
+  additionalRecordBytes = 0, unpinnedObjectBytes: readonly number[] = [], memberBytes?: readonly number[]): number {
+  return researchPackageArchiveParts(input, objectSizes, additionalRecordBytes, unpinnedObjectBytes, memberBytes).archiveBytes;
 }
 
 /** The tar size split into the parts a compression ratio has to treat differently. */
@@ -520,6 +520,8 @@ export type ResearchPackageArchiveParts = {
   recordsBytes: number;
   /** Raw payload bytes carried by object entries. */
   objectBytes: number;
+  /** Raw JSON payload carried by the `trajectory/…` members. */
+  memberBytes: number;
 };
 
 /**
@@ -529,9 +531,13 @@ export type ResearchPackageArchiveParts = {
  * JSON records and applies a payload ratio to the objects. Both numbers come from the
  * same walk that already produced the tar size, so asking for the split costs nothing
  * extra.
+ *
+ * `memberBytes` names the payload of the trajectory members when the caller knows
+ * their sizes but holds no bytes — a preview measures the details and lets them go.
+ * It replaces `input.trajectoryMembers` rather than adding to it.
  */
 export function researchPackageArchiveParts(input: ExportInput, objectSizes?: ReadonlyMap<string, number>,
-  additionalRecordBytes = 0, unpinnedObjectBytes: readonly number[] = []): ResearchPackageArchiveParts {
+  additionalRecordBytes = 0, unpinnedObjectBytes: readonly number[] = [], memberBytes?: readonly number[]): ResearchPackageArchiveParts {
   const objects = [...(input.objects ?? [])];
   const recordsBytes = jsonByteLength(input.records) + additionalRecordBytes;
   const readmeBytes = Buffer.byteLength(input.readme ?? DEFAULT_README);
@@ -539,9 +545,10 @@ export function researchPackageArchiveParts(input: ExportInput, objectSizes?: Re
   const sizes: number[] = [recordsBytes, readmeBytes];
   // A member's address is its checksum, so its path has a fixed width and the
   // placeholder inventory entry is exactly as long as the real one.
-  for (const { bytes } of uniqueTrajectoryMembers(input.trajectoryMembers)) {
-    inventory.push({ path: `trajectory/${HASH_PLACEHOLDER}.json`, sizeBytes: bytes.byteLength, checksum: HASH_PLACEHOLDER, kind: "trajectory" });
-    sizes.push(bytes.byteLength);
+  const members = memberBytes ?? uniqueTrajectoryMembers(input.trajectoryMembers).map((member) => member.bytes.byteLength);
+  for (const size of members) {
+    inventory.push({ path: `trajectory/${HASH_PLACEHOLDER}.json`, sizeBytes: size, checksum: HASH_PLACEHOLDER, kind: "trajectory" });
+    sizes.push(size);
   }
   for (const object of objects) {
     const size = objectSizes?.get(object.path) ?? objectSize(object);
@@ -563,9 +570,12 @@ export function researchPackageArchiveParts(input: ExportInput, objectSizes?: Re
     source: input.source, inventory, omissions: [...(input.omissions ?? [])],
     ...(input.exportProfile ? { exportProfile: input.exportProfile } : {}),
   };
-  // `sizes` starts with the records and the README; everything after is an object.
-  const objectBytes = sizes.slice(2).reduce((sum, size) => sum + size, 0);
-  return { archiveBytes: archiveTotalBytes([jsonByteLength(manifest), ...sizes]), recordsBytes, objectBytes };
+  // `sizes` starts with the records, the README and the members; everything after is
+  // an object. The members are reported apart: their payload is JSON, so the download
+  // estimate compresses it with the records rather than with the object payloads.
+  const memberTotal = members.reduce((sum, size) => sum + size, 0);
+  const objectBytes = sizes.slice(2 + members.length).reduce((sum, size) => sum + size, 0);
+  return { archiveBytes: archiveTotalBytes([jsonByteLength(manifest), ...sizes]), recordsBytes, objectBytes, memberBytes: memberTotal };
 }
 
 /** Whether a package built from this input stays within maxBytes (default: the shared cap). */
@@ -1037,18 +1047,18 @@ export { canonical, sha256 };
  * that is what they become, rather than being folded into the record bytes.
  */
 export function estimateResearchPackageBytes(input: ExportInput, objectSizes?: ReadonlyMap<string, number>,
-  additionalRecordBytes = 0, unpinnedObjectBytes: readonly number[] = []): number {
+  additionalRecordBytes = 0, unpinnedObjectBytes: readonly number[] = [], memberBytes?: readonly number[]): number {
   if (!Number.isSafeInteger(additionalRecordBytes) || additionalRecordBytes < 0) throw new Error("Invalid additional record size");
   const padded = (size: number) => TAR_BLOCK + Math.ceil(size / TAR_BLOCK) * TAR_BLOCK;
   const recordBytes = jsonByteLength(input.records) + additionalRecordBytes;
   const readmeBytes = Buffer.byteLength(input.readme ?? "# ScienceDiscovery Research Package\n\nThis package contains immutable research evidence. Package bytes are not executed during import.\n");
-  const members = uniqueTrajectoryMembers(input.trajectoryMembers);
+  const members = memberBytes ?? uniqueTrajectoryMembers(input.trajectoryMembers).map((member) => member.bytes.byteLength);
   const objectCount = (input.objects?.length ?? 0) + unpinnedObjectBytes.length;
   // Inventory and manifest metadata are small compared with evidence payloads.
   const manifestEstimate = jsonByteLength({ source: input.source, omissions: input.omissions, exportProfile: input.exportProfile })
     + 1024 + (objectCount + members.length) * 256;
   return padded(recordBytes) + padded(readmeBytes) + padded(manifestEstimate)
-    + members.reduce((sum, member) => sum + padded(member.bytes.byteLength), 0)
+    + members.reduce((sum, size) => sum + padded(size), 0)
     + (input.objects ?? []).reduce((sum, object) => sum + padded(objectSizes?.get(object.path) ?? objectSize(object)), 0)
     + unpinnedObjectBytes.reduce((sum, size) => sum + padded(size), 0) + TAR_BLOCK * 2;
 }
@@ -1196,9 +1206,11 @@ export function estimateResearchPackageDownloadBytes(parts: ResearchPackageArchi
   const metadataRatio = (records === undefined && !measuredRecordText.length
     ? undefined : sampledJsonGzipRatio(records, measuredRecordText)) ?? RESEARCH_PACKAGE_DOWNLOAD_RATIO;
   const componentBytes = parts.recordsBytes + parts.objectBytes;
-  // Everything the tar holds beyond the records and the payloads: the manifest, the
-  // README and the block padding, all of which gzip well.
-  const metadataBytes = parts.recordsBytes + Math.max(0, parts.archiveBytes - componentBytes);
+  // Everything the tar holds beyond the records and the payloads: the members, the
+  // manifest, the README and the block padding. A member's payload is JSON like the
+  // records, so it is compressed by the same measured ratio rather than as an object.
+  const metadataBytes = parts.recordsBytes + parts.memberBytes
+    + Math.max(0, parts.archiveBytes - componentBytes - parts.memberBytes);
   // Opaque payloads keep their own ratio so an image-heavy export is not reported as
   // if it were text (#1347 review F3.3). Text payloads — and every object byte when the
   // caller supplies no split — use the text ratio; bytes the caller left unclassified

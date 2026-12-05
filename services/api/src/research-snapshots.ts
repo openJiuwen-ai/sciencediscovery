@@ -14,7 +14,7 @@
 
 
 import { createHash, randomUUID } from "node:crypto";
-import { createReadStream } from "node:fs";
+import { createReadStream, createWriteStream } from "node:fs";
 import { constants as fsConstants } from "node:fs";
 import { mkdir, readFile, writeFile, stat, lstat, readdir, utimes, copyFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
@@ -49,6 +49,7 @@ import { PREVIEW_EVIDENCE_MUTATED, PREVIEW_RESEARCH_UNREADABLE, ResearchExportPr
 import { ResearchPackageExports, type ResearchPackageExportOptions } from "./research-package-exports.js";
 import { sessionTrajectory } from "./trajectory.js";
 import { emptyPackageTrajectory, importedTrajectoryAccess, remapPackageTrajectory, validatePackageTrajectory, writePackageTrajectory, type PackageTrajectory } from "./research-package-trajectory.js";
+import { inlineTrajectoryRecords, rejoinTrajectoryMembers, splitTrajectoryMembers, trajectoryMemberPath, TRAJECTORY_MEMBER_PLACEHOLDER, trajectoryMemberSizes } from "./research-package-members.js";
 import { casHashes, versionRefs, remapRunEvent, remapRunStreamId, remapReferences, remapMessages, exportHistory, ResearchPackageIds, restoreHistory, restoreEvidenceItems, remapMemorySnapshot, remapWorkspaceProvenance, type PackageHistory } from "./research-package-history.js";
 
 type ResearchEngine = ReturnType<typeof createPlatformServices>["ideaResearch"];
@@ -67,7 +68,16 @@ const unavailableIdeaResearch = {
   cleanup: async (): Promise<void> => undefined,
 } as unknown as ResearchEngine;
 type PreviewSizing = {
-  objectSizes: Map<string, number>; additionalRecordBytes: number;
+  objectSizes: Map<string, number>;
+  /**
+   * Payload of each `trajectory/…` member the same selection would write, in order.
+   *
+   * The preview measures every detail and drops it, so it cannot hand the members to
+   * the size estimators as bytes. Their sizes describe the same shards the writer
+   * produces, which is what keeps `archiveBytes` and `recordsBytes` equal to the
+   * package the download endpoint then builds.
+   */
+  trajectoryMemberBytes: number[];
   /**
    * Sizes of objects the writer will add but whose address the preview cannot know
    * without reading the payload — a workspace file the exporter copies and hashes
@@ -275,7 +285,10 @@ function trimTrajectory(trajectory: PackageTrajectory, runs: Set<string>): Packa
   const selectedIds = new Set(selected.map((entry) => entry.id));
   const untimed = (trajectory.index.untimedEntries ?? trajectory.index.historicalEntries ?? []).filter((entry) => selectedIds.has(entry.id));
   return { index: { ...trajectory.index, entries: trajectory.index.entries.filter((entry) => selectedIds.has(entry.id)), untimedEntries: untimed, historicalEntries: untimed,
-    warnings: [...trajectory.index.warnings, "必要导出仅包含最近模型输入、最终输出和相关工具摘要；不包含完整思考及事件流。"] }, details, runIds: [...runs] };
+    warnings: [...trajectory.index.warnings, "必要导出仅包含最近模型输入、最终输出和相关工具摘要；不包含完整思考及事件流。"] }, details, runIds: [...runs],
+    // A preview describes the members the writer would produce as pointers in place of
+    // the details it never held; trimming must keep them, or its estimate loses them.
+    ...(trajectory.detailsPaths?.length ? { detailsPaths: trajectory.detailsPaths } : {}) };
 }
 
 /** How many per-entry trajectory omissions a receipt may carry before it is summarised. */
@@ -778,6 +791,10 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
       const retained = new Set<string>();
       const unreadable: string[] = [];
       let counted = 0;
+      // The measured length of every kept detail, in order. The preview turns these
+      // into the member layout the writer would produce, so its numbers describe the
+      // same package without ever holding the details.
+      const detailSizes: number[] = [];
       // Keyed by walk shape as well as session: the summarized walk and the full
       // one measure different byte counts, so replaying across them would
       // under-count `estimatedBytes`. Only the two `complete` full-trajectory
@@ -792,7 +809,8 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
           if ("unreadable" in item) { unreadable.push(item.unreadable); continue; }
           retained.add(item.id);
           if (!preview) continue;
-          preview.additionalRecordBytes += item.bytes + (counted++ ? 1 : 0);
+          detailSizes.push(item.bytes);
+          counted += 1;
           for (const hash of item.hashes) preview.hashes.add(hash);
           for (const [key, ref] of item.refs) preview.refs.set(key, ref);
         }
@@ -815,13 +833,14 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
           retained.add(entry.id);
           if (preview) {
             const kept = summarize ? necessaryTrajectoryDetail(detail) : detail;
-            // The records skeleton keeps []; add its elements and commas only.
-            // Retain compact refs and weak size memo entries, never all details.
+            // The records skeleton keeps the pointers only; the detail itself becomes
+            // a member. Retain compact refs and weak size memo entries, never details.
             const bytes = jsonByteLength(kept, preview.jsonSizes);
             const hashes = [...casHashes(kept, preview.casVisited)];
             const refs: Array<[string, ObjectRef]> = [...versionRefs(kept, preview.refsVisited)]
               .map((ref): [string, ObjectRef] => [`${ref.pool}:${ref.digest}`, ref]);
-            preview.additionalRecordBytes += bytes + (counted++ ? 1 : 0);
+            detailSizes.push(bytes);
+            counted += 1;
             for (const hash of hashes) preview.hashes.add(hash);
             for (const [key, ref] of refs) preview.refs.set(key, ref);
             // Bounded JSON text of what these bytes look like, so the download estimate
@@ -841,7 +860,13 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
       if (unreadable.length > TRAJECTORY_OMISSION_LIMIT) {
         omissions.push(`trajectory:${record.session.id}:${unreadable.length - TRAJECTORY_OMISSION_LIMIT} more entries could not be read; the entries listed above are only the first few.`);
       }
-      return { ...record.trajectory, index: filterTrajectoryIndex(record.trajectory.index, retained), details };
+      // A preview keeps no details but still has to describe the package the same
+      // selection would write: the record carries one pointer per member the writer
+      // would emit, and the member payloads are booked by size for the estimators.
+      const memberSizes = preview ? trajectoryMemberSizes(detailSizes) : [];
+      if (preview && memberSizes.length) preview.trajectoryMemberBytes.push(...memberSizes);
+      return { ...record.trajectory, index: filterTrajectoryIndex(record.trajectory.index, retained), details,
+        ...(preview && memberSizes.length ? { detailsPaths: memberSizes.map(() => TRAJECTORY_MEMBER_PLACEHOLDER) } : {}) };
     };
     const recordsStarted = performance.now();
     let trajectoryMs = 0;
@@ -1181,19 +1206,23 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
       }
       preview.payloadBytes = payload;
     }
+    // The details leave `records.json` here, after every count and measurement that
+    // describes the package has been taken from the records themselves.
+    const split = splitTrajectoryMembers(selectedSessionRecords);
     return {
       source: { projectId, title: project.name, sessionIds: sessions.map((item) => item.id) },
       packageKind: "evidence",
       exportProfile,
       records: {
         exportLevel: level, exportProfile,
-        project: { ...project, settingsOverrides: undefined }, sessions: selectedSessionRecords, artifacts: selectedArtifacts,
+        project: { ...project, settingsOverrides: undefined }, sessions: split.records, artifacts: selectedArtifacts,
         environmentRevisions, versionObjects: [...versionObjects.values()],
         ...(packagedIdeaResearch.length ? { ideaResearch: { sessions: packagedIdeaResearch } } : {}),
         ...(evolveRuns.runs.length ? { evolve: { runs: evolveRuns.runs, candidates: evolveCandidateSources } } : {}),
         ...(packageMemoryGraph ? { memoryGraph: packageMemoryGraph } : {}),
         ...(memoryGraphSummary ? { memoryGraphSummary } : {}),
       },
+      trajectoryMembers: split.members,
       objects: [...objects.values()],
       omissions: [
         ...omissions,
@@ -1234,7 +1263,7 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
       // dropped the listing for every profile after it. A standalone preview gets a
       // throwaway map, which is the same behaviour as before the sharing existed.
       const workspaceListings = (scope ?? new Map()) as PreviewWorkspaceListings;
-      const preview: PreviewSizing = { objectSizes: new Map(), additionalRecordBytes: 0, unpinnedObjectBytes: [], hashes: new Set(), refs: new Map(),
+      const preview: PreviewSizing = { objectSizes: new Map(), trajectoryMemberBytes: [], unpinnedObjectBytes: [], hashes: new Set(), refs: new Map(),
         jsonSizes: new WeakMap(), casVisited: new WeakSet(), refsVisited: new WeakSet(), recordSamples: recordSampleFor(revision),
         payloadHints: new Map(), payloadBytes: { text: 0, opaque: 0 },
         trajectorySizing: includeFullTrajectory ? trajectorySizingFor(revision) : undefined,
@@ -1253,9 +1282,9 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
         if (previewDependencies.size > 192) previewDependencies.delete(previewDependencies.keys().next().value!);
       }
       const selectedPaths = new Set(records.sessions?.find((record) => record.session.id === sessionId)?.workspace?.map((file) => file.path));
-      const archive = researchPackageArchiveParts(input, preview.objectSizes, preview.additionalRecordBytes, preview.unpinnedObjectBytes);
+      const archive = researchPackageArchiveParts(input, preview.objectSizes, 0, preview.unpinnedObjectBytes, preview.trajectoryMemberBytes);
       return {
-        revision, estimatedBytes: estimateResearchPackageBytes(input, preview.objectSizes, preview.additionalRecordBytes, preview.unpinnedObjectBytes), estimateKind: "uncompressed" as const,
+        revision, estimatedBytes: estimateResearchPackageBytes(input, preview.objectSizes, 0, preview.unpinnedObjectBytes, preview.trajectoryMemberBytes), estimateKind: "uncompressed" as const,
         // The cap and the exact tar size the export would be refused on. Both are
         // additive: a client that ignores them keeps the old behaviour, and a client
         // that uses them gates on the quantity the exporter itself checks rather than
@@ -1270,9 +1299,9 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
         // The metadata half of the same selection (#1539). `records.json` is read
         // whole by the importer, so it is bounded separately from the archive: an
         // export over that bound would be a package this build cannot reopen.
-        // What the writer will actually serialise: the skeleton plus the trajectory
-        // details it inlines when the selection asks for them (#1539 review).
-        recordsBytes: jsonByteLength(input.records) + preview.additionalRecordBytes,
+        // What the writer will actually serialise: the skeleton with its pointers,
+        // because the details themselves leave as members (#1539).
+        recordsBytes: jsonByteLength(input.records),
         files: sessionId ? (await (preview.workspaceListings
           ? previewWorkspaceListing(preview.workspaceListings, store, sessionId)
           : listWorkspaceFiles(store, sessionId, true))).map((file) => ({ ...file, selected: selectedPaths.has(file.path) })) : [],
@@ -1331,18 +1360,22 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
           }
           if (!prior) packageNames.set(key, { id: artifact.id, name });
         }
+        // Schema 2 keeps a Session's details in `trajectory/…` members; put them back
+        // before anything validates, writes or remaps them, so the whole restore path
+        // keeps seeing one self-contained trajectory (schema 1 is returned untouched).
+        const importedRecords = rejoinTrajectoryMembers(imported.records, imported.trajectoryMembers);
         snapshot = { operationId, role, state: "importing", createdAt, sessionIds: restoredSessionIds,
           packageChecksum: imported.receipt.packageChecksum, sourceSnapshotSessionId: options.sourceSessionId,
           exportLevel: imported.manifest.exportProfile?.level,
           historyLimited: imported.manifest.exportProfile ? !imported.manifest.exportProfile.capabilities.fullTrajectory : undefined,
-          scientificMemorySummary: (imported.records as { memoryGraphSummary?: ScientificMemorySummary }).memoryGraphSummary };
+          scientificMemorySummary: (importedRecords as { memoryGraphSummary?: ScientificMemorySummary }).memoryGraphSummary };
         if (sessionId) await store.setResearchSnapshots([{ sessionId, snapshot }]);
         if (sessionId && await sessionHasResearchHistory(sessionId)) {
           // No imported records have been written yet; preserve a used session as-is.
           await store.clearResearchSnapshot(sessionId, operationId);
           throw new SessionStoreHttpError("Research package import is only available for a new empty session", 409);
         }
-        const packageRecords = imported.records as {
+        const packageRecords = importedRecords as {
           sessions?: Array<{ session?: { id?: string }; runs?: SessionRun[]; subagents?: PackageHistory["subagents"]; trajectory?: PackageTrajectory; workspace?: Array<{ path: string; objectPath?: string }> }>;
           memoryGraph?: MemoryGraphSnapshot;
           memoryGraphSummary?: ScientificMemorySummary;
@@ -1371,10 +1404,19 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
         }
         const root = resolve(store.dataDir, "projects", project.id, "research-packages", imported.receipt.packageChecksum, operationId);
         await mkdir(resolve(root, "objects"), { recursive: true });
-        await writeFile(resolve(root, "manifest.json"), `${JSON.stringify(imported.manifest, null, 2)}\n`, { flag: "wx" }).catch((error: NodeJS.ErrnoException) => {
+        // This directory holds the joined inline copy, not the package as shipped: its
+        // records carry the details and no pointers. Its manifest says schema 1 and lists
+        // no members, so the two files agree with each other and with validateFiles —
+        // which also means the `records.json` entry has to be recomputed over the bytes
+        // written here, not the shipped entry measured over the split pointers (#1539 F3).
+        const copyRecords = jsonBytes(inlineTrajectoryRecords(importedRecords));
+        const copyManifest = { ...imported.manifest, schemaVersion: 1 as const,
+          inventory: [...imported.manifest.inventory.filter((entry) => entry.kind !== "trajectory" && entry.kind !== "records"),
+            { path: "records.json", sizeBytes: copyRecords.byteLength, checksum: sha256(copyRecords), kind: "records" as const }] };
+        await writeFile(resolve(root, "manifest.json"), `${JSON.stringify(copyManifest, null, 2)}\n`, { flag: "wx" }).catch((error: NodeJS.ErrnoException) => {
           if (error.code !== "EEXIST") throw error;
         });
-        await writeFile(resolve(root, "records.json"), jsonBytes(imported.records), { flag: "wx" }).catch((error: NodeJS.ErrnoException) => {
+        await writeFile(resolve(root, "records.json"), copyRecords, { flag: "wx" }).catch((error: NodeJS.ErrnoException) => {
           if (error.code !== "EEXIST") throw error;
         });
         await writeFile(resolve(root, "README.md"), imported.readme, { flag: "wx" }).catch((error: NodeJS.ErrnoException) => {
@@ -1412,7 +1454,7 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
         };
         type PackageArtifactVersion = ScientificArtifactVersion & { objectPath?: string };
         type PackageArtifact = ScientificArtifact & { versions?: PackageArtifactVersion[] };
-        const records = imported.records as {
+        const records = importedRecords as {
           sessions?: PackageSessionRecord[];
           artifacts?: PackageArtifact[];
           environmentRevisions?: EnvironmentRevision[];
@@ -1843,7 +1885,12 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
           if (records.memoryGraph && !(captured.records as { memoryGraph?: MemoryGraphSnapshot }).memoryGraph) {
             throw new Error("无法核对已恢复的科学记忆，请检查图谱服务后重新导入。");
           }
-          verifyResearchCopy(imported.records, captured.records, ids, targetBySource, projectId, evolveRunIdMap);
+          // `captured` is a build input, so its trajectory is already split; the copy it
+          // freezes is written from the rejoined records. Compare like with like, or a
+          // schema-1 snapshot fails and a schema-2 one compares two empty arrays.
+          const capturedInline = rejoinTrajectoryMembers(captured.records,
+            new Map((captured.trajectoryMembers ?? []).map((member) => [trajectoryMemberPath(member), member])));
+          verifyResearchCopy(importedRecords, capturedInline, ids, targetBySource, projectId, evolveRunIdMap);
           // Internal capture preserves every restored record; it must not relabel a necessary package as complete.
           const sourceProfile = imported.manifest.exportProfile;
           // The internal frozen snapshot is not a download: it is what a continuation
@@ -1860,7 +1907,23 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
         // A read-only import already has an immutable, checksummed package on disk:
         // copying it keeps the snapshot byte-identical without holding it in memory.
         if (frozenFile) await copyFile(frozenFile, resolve(root, "snapshot.sdresearch"), fsConstants.COPYFILE_EXCL);
-        else await writeFile(resolve(root, "snapshot.sdresearch"), frozenBytes!, { flag: "wx" });
+        else if (frozenBytes) await writeFile(resolve(root, "snapshot.sdresearch"), frozenBytes, { flag: "wx" });
+        else {
+          // The caller handed over the parsed package alone - neither the bytes nor the
+          // upload they came from - so the frozen copy is written from what was parsed.
+          // The records and the members go back exactly as they arrived: keeping the
+          // split layout keeps a schema-2 copy inside the importer's metadata bound.
+          const rebuilt = await writeResearchPackage({
+            source: imported.manifest.source, records: imported.records,
+            objects: [...imported.objects].map(([path, bytes]) => ({ path, bytes })),
+            trajectoryMembers: [...imported.trajectoryMembers.values()],
+            omissions: imported.manifest.omissions, readme: Buffer.from(imported.readme).toString("utf8"),
+            packageKind: imported.manifest.packageKind, producerVersion: imported.manifest.producer.version,
+            createdAt: imported.manifest.createdAt,
+            ...(imported.manifest.exportProfile ? { exportProfile: imported.manifest.exportProfile } : {}),
+          }, createWriteStream(resolve(root, "snapshot.sdresearch"), { flags: "wx" }), RESEARCH_PACKAGE_MAX_MAX_BYTES);
+          frozenChecksum = rebuilt.packageChecksum;
+        }
         const continuationAvailable = restoreFailures.length === 0;
         const result = {
           ...imported.receipt,
