@@ -502,7 +502,6 @@ export function Trajectory({ client, sessionId, title, onClose }: Props) {
                 return (
                   <div
                     className={sub ? "trajectory-row trajectory-sub-row" : "trajectory-row"}
-                    data-indent={row.indent === true || undefined}
                     data-kind={row.kind}
                     data-row-key={item.key}
                     data-selected={selected?.key === item.key || undefined}

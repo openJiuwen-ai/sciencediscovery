@@ -55,17 +55,17 @@ test("the trajectory board opens from the header, reads a request and returns to
   const board = page.locator(".trajectory");
   await expect(board).toBeVisible();
   // The recorded request, its new user row, the assistant reply and both tool
-  // rows are on screen; the tool result is indented under its call.
+  // rows are on screen; the result aligns with its call.
   await expect(board.locator(".trajectory-row[data-kind='request']")).toHaveCount(1);
   await expect(board).toContainText("请求 1");
   await expect(board).toContainText("读取结构文件");
   await expect(board).toContainText("run_shell");
-  await expect(board.locator(".trajectory-row[data-kind='tool-result']").first()).toHaveAttribute("data-indent", "true");
-  // Indented under the call it belongs to, not just marked.
+  await expect(board.locator(".trajectory-row[data-kind='tool-result']").first()).not.toHaveAttribute("data-indent", "true");
+  // The result starts at the same left edge as the call it belongs to.
   const call = await board.locator(".trajectory-row[data-kind='tool'] .trajectory-kind").first().boundingBox();
   const result = await board.locator(".trajectory-row[data-kind='tool-result'] .trajectory-kind").first().boundingBox();
   if (call === null || result === null) throw new Error("the tool rows have no box to measure");
-  expect(result.x).toBeGreaterThan(call.x + 10);
+  expect(Math.abs(result.x - call.x)).toBeLessThan(2);
 
   // The task tool row expands the sub-agent's own ledger; the tool result row
   // keeps the summary the task returned.

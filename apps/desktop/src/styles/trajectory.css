@@ -162,10 +162,6 @@
   font-weight: 600;
 }
 
-.trajectory-row[data-indent="true"] .trajectory-event {
-  padding-left: 24px;
-}
-
 .trajectory-event {
   display: flex;
   align-items: center;

@@ -137,7 +137,7 @@ describe("trajectory board", () => {
       assert.ok(rows(view, "request").length === 1);
       assert.ok(rows(view, "tool").length === 1);
       assert.ok(rows(view, "tool-result").length === 1);
-      assert.equal(rows(view, "tool-result")[0]!.props["data-indent"], true);
+      assert.equal(rows(view, "tool-result")[0]!.props["data-indent"], undefined, "tool results align with their call");
     } finally {
       await act(async () => { view.unmount(); });
       host.restore();
