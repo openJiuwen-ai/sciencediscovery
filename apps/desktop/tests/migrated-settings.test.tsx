@@ -18,7 +18,7 @@ import { randomUUID } from "node:crypto";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 import { ApiClient } from "../src/api/client.js";
 import { runnerEnvironmentApi } from "../src/api/settings.js";
-import type { Environment, ProxySettingsDetails, ScientificEnvironmentSetup, SystemQuotaSettings, RunnerTarget, UpdateWebSettingsRequest, WebSettingsDetails } from "../src/api/types.js";
+import type { Environment, ProxySettingsDetails, ScientificEnvironmentSetup, SystemQuotaSettings, RunnerTarget, UpdateWebSettingsRequest, WebKeyProvider, WebSettingsDetails } from "../src/api/types.js";
 import type { ConfirmRequest } from "../src/app/use-workspace.js";
 import { setLanguage, TEXT } from "../src/text.js";
 import { QuotaSettings } from "../src/views/settings/QuotaSettings.js";
@@ -70,6 +70,11 @@ function web(): WebSettingsDetails { return {
   backend: "jiuwenswarm", deepseekEnabled: false, fetchProvider: "jina", searchCacheTtlSeconds: 789, fetchCacheTtlSeconds: 456,
   freeSearchEngines: { bing: true, duckduckgo: true, "brave-html": false }, paidSearchProviders: ["exa", "deepseek"],
   proxyPolicy: "inherit", providers: [{ provider: "jina", hasApiKey: true }],
+}; }
+function nativeWeb(): WebSettingsDetails { return {
+  backend: "native", deepseekEnabled: false, fetchProvider: "jina", searchCacheTtlSeconds: 789, fetchCacheTtlSeconds: 456,
+  freeSearchEngines: { bing: true, duckduckgo: true, "brave-html": false }, paidSearchProviders: ["tavily", "deepseek"],
+  proxyPolicy: "inherit", providers: [{ provider: "jina", hasApiKey: true }, { provider: "tavily", hasApiKey: true }, { provider: "deepseek", hasApiKey: true }],
 }; }
 const setup: ScientificEnvironmentSetup = {
   state: "ready", phase: "complete", allowedChannels: [], completedAt: null, components: {
@@ -206,11 +211,65 @@ test("Swarm credentials support keep, replace and explicit removal without expos
   } finally { await close(view); }
 });
 
-test("a native backend does not offer Swarm-only controls", async () => {
-  const client = new Client(() => ({ ...web(), backend: "native" }));
+test("a native backend renders the native web search fields instead of an unsupported notice", async () => {
+  const client = nativeClient(nativeWeb());
   const view = await mount(<WebSearchSettings client={client} onConfirm={noConfirm} />);
-  try { assert.equal(view.root.findAllByProps({ role: "switch" }).length, 0); assert.ok(markup(view).includes(TEXT.settings.system.migrated.web.unsupported)); }
-  finally { await close(view); }
+  const text = TEXT.settings.system.migrated.web;
+  try {
+    assert.ok(!markup(view).includes("当前后端不是 JiuwenSwarm"));
+    assert.equal(view.root.findAllByProps({ role: "switch" }).length, 8, "three free engines, four paid opt-ins and the DeepSeek master switch");
+    for (const engine of ["DuckDuckGo", "Bing", "Brave HTML", "Tavily", "Exa", "Brave"]) {
+      assert.ok(view.root.findByProps({ "aria-label": engine, role: "switch" }), `Missing native engine switch: ${engine}`);
+    }
+    assert.equal(view.root.findByProps({ "aria-label": text.fetchProvider }).props.value, "jina");
+    const options = view.root.findByProps({ "aria-label": text.fetchProvider }).findAllByType("option").map(node => node.props.value);
+    assert.deepEqual(options, ["jina", "tavily", "exa", "deepseek"]);
+    assert.equal(view.root.findByProps({ "aria-label": text.searchCache }).props.value, "789");
+    assert.equal(view.root.findByProps({ "aria-label": text.fetchCache }).props.value, "456");
+    assert.ok(markup(view).includes(text.proxy));
+    assert.ok(markup(view).includes(text.configured));
+  } finally { await close(view); }
+});
+
+test("native web settings changes are written through PUT /api/web/settings", async () => {
+  const settings = nativeWeb(); const client = nativeClient(settings);
+  const view = await mount(<WebSearchSettings client={client} onConfirm={noConfirm} />);
+  const text = TEXT.settings.system.migrated.web;
+  try {
+    await act(async () => { handler(view.root.findByProps({ "aria-label": "Brave HTML", role: "switch" }), "onClick"); });
+    assert.deepEqual(writes(client)[0], { path: "/api/web/settings", method: "PUT", body: { freeSearchEngines: { bing: true, duckduckgo: true, "brave-html": true } } });
+    await act(async () => { handler(view.root.findByProps({ "aria-label": "Brave", role: "switch" }), "onClick"); });
+    assert.deepEqual(writes(client)[1]?.body, { paidSearchProviders: ["tavily", "brave", "deepseek"] });
+    await act(async () => { handler(view.root.findByProps({ "aria-label": text.fetchProvider }), "onChange", { target: { value: "exa" } }); });
+    assert.deepEqual(writes(client)[2]?.body, { fetchProvider: "exa" });
+    await act(async () => { handler(view.root.findByProps({ "aria-label": text.searchCache }), "onChange", { target: { value: "120" } }); });
+    await act(async () => { handler(view.root.findByProps({ "aria-label": text.searchCache }), "onBlur"); });
+    assert.deepEqual(writes(client)[3]?.body, { searchCacheTtlSeconds: 120 });
+    await act(async () => { handler(view.root.findByProps({ "aria-label": text.fetchCache }), "onChange", { target: { value: "240" } }); });
+    await act(async () => { handler(view.root.findByProps({ "aria-label": text.fetchCache }), "onBlur"); });
+    assert.deepEqual(writes(client)[4]?.body, { fetchCacheTtlSeconds: 240 });
+    await act(async () => { handler(view.root.findByProps({ "aria-label": text.proxy }), "onChange", { target: { value: "proxy:custom" } }); });
+    assert.deepEqual(writes(client)[5]?.body, { proxyPolicy: "proxy:custom" });
+    assert.equal(writes(client).every(call => call.path === "/api/web/settings"), true);
+  } finally { await close(view); }
+});
+
+test("native paid ids, the DeepSeek opt-in and the provider key list stay distinct", async () => {
+  const settings = nativeWeb(); const client = nativeClient(settings);
+  const view = await mount(<WebSearchSettings client={client} onConfirm={noConfirm} />);
+  const text = TEXT.settings.system.migrated.web;
+  try {
+    await act(async () => { handler(view.root.findByProps({ "aria-label": "DeepSeek", role: "switch" }), "onClick"); });
+    assert.deepEqual(writes(client)[0]?.body, { paidSearchProviders: ["tavily"] });
+    await act(async () => { handler(view.root.findByProps({ "aria-label": text.deepseekEnable }), "onClick"); });
+    assert.deepEqual(writes(client)[1]?.body, { deepseekEnabled: true });
+    await act(async () => { handler(view.root.findByProps({ "aria-label": `DeepSeek · ${text.configure}` }), "onClick"); });
+    const credential = randomUUID();
+    await act(async () => { handler(view.root.findByProps({ "aria-label": text.key }), "onChange", { target: { value: ` ${credential} ` } }); });
+    await act(async () => { await handler(view.root.findByType("form"), "onSubmit", { preventDefault() {} }); });
+    assert.deepEqual(writes(client)[2]?.body, { providerApiKeys: { deepseek: credential } });
+    assert.ok(!markup(view).includes(credential));
+  } finally { await close(view); }
 });
 
 test("Runner changes discard late local answers and keep source preferences global", async () => {
@@ -513,6 +572,22 @@ function editableWebClient(settings: WebSettingsDetails) {
       }
     }
     return settings;
+  });
+}
+function nativeClient(settings: WebSettingsDetails) {
+  return new Client(call => {
+    if (call.path === "/api/proxy/settings" && call.method === "GET") return proxy();
+    if (call.path === "/api/web/settings" && call.method === "PUT") {
+      const { providerApiKeys, ...values } = call.body as UpdateWebSettingsRequest;
+      Object.assign(settings, values);
+      for (const [provider, value] of Object.entries(providerApiKeys ?? {})) {
+        const state = settings.providers.find(item => item.provider === provider);
+        if (state) state.hasApiKey = value !== null;
+        else settings.providers.push({ provider: provider as WebKeyProvider, hasApiKey: value !== null });
+      }
+    }
+    if (call.path === "/api/web/settings") return settings;
+    throw new Error(`Unexpected ${call.path}`);
   });
 }
 async function openDeepseekKey(view: ReactTestRenderer) {
