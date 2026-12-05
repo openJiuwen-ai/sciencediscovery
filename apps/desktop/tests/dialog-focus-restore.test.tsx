@@ -39,7 +39,7 @@ function installDocument(): () => void {
   const before = {
     document: Object.getOwnPropertyDescriptor(globalThis, "document"),
     HTMLElement: Object.getOwnPropertyDescriptor(globalThis, "HTMLElement"),
-    act: Object.getOwnPropertyDescriptor(globalThis, "IS_REACT_ACT_ENVIRONMENT"),
+    IS_REACT_ACT_ENVIRONMENT: Object.getOwnPropertyDescriptor(globalThis, "IS_REACT_ACT_ENVIRONMENT"),
   };
   Object.defineProperty(globalThis, "document", {
     configurable: true,
