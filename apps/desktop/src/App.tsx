@@ -2417,7 +2417,7 @@ export function App({ initialToken }: Props) {
         <ConfirmDialog
           onDismiss={actions.dismissConfirm}
           request={state.confirm}
-          restoreFocus={() => typeof document.querySelector === "function"
+          restoreFocus={() => typeof document !== "undefined" && typeof document.querySelector === "function"
             ? document.querySelector<HTMLElement>(".side-new-split > .side-new")
             : null}
         />
