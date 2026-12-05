@@ -431,6 +431,7 @@ prepare_local() {
 
   data_dir="$(absolute_from_repository "${SCIENCE_DISCOVERY_DATA_DIR:-.sciencediscovery-data}")"
   migrate_legacy_data_dir "$data_dir"
+  export SCIENCE_AGENT_DATA_DIR="$data_dir"
   local envs_dir="$data_dir/envs"
 
   if [[ "$no_build" -eq 0 ]]; then

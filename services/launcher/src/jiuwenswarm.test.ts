@@ -93,15 +93,18 @@ describe("adapterServiceDefinition", () => {
       baseEnv: {}, pythonBinary: "/cache/payload/abc/python/bin/python3", log: () => {},
     });
     const service = adapterServiceDefinition(paths, {}, {
-      publicPort: 4310, legacyPort: 4410, host: "127.0.0.1",
+      publicPort: 4310, legacyPort: 4410, host: "127.0.0.1", dataDir: "/data",
       endpoints: { gatewayPort: 20001, webPort: 20000 },
+      authToken: "generated-access-token",
     });
     assert.deepEqual(service.args, ["-m", "sciencediscovery_adapter.server"]);
     assert.equal(service.env.PYTHONPATH, "/cache/payload/abc/adapter/site-packages");
     assert.equal(service.env.SCIENCE_AGENT_PORT, "4310");
     assert.equal(service.env.SCIENCE_AGENT_LEGACY_PORT, "4410");
+    assert.equal(service.env.SCIENCE_AGENT_DATA_DIR, "/data");
     assert.equal(service.env.JIUWENSWARM_GATEWAY_URL, "ws://127.0.0.1:20001/tui");
     assert.equal(service.env.JIUWENSWARM_MGMT_URL, "ws://127.0.0.1:20000/ws");
     assert.equal(service.healthUrl, "http://127.0.0.1:4310/agent/info");
+    assert.deepEqual(service.healthHeaders, { authorization: "Bearer generated-access-token" });
   });
 });

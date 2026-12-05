@@ -219,6 +219,10 @@ interface Props {
   /** Bumped by the shell when the skill catalog may have changed under this
    *  composer — 设置 was just closed. See the palette's read below. */
   skillsEpoch?: number;
+  /** Bumped by the shell when the expert catalog may have changed under this
+   *  composer — 设置 → 专家 was just closed. Without it a role disabled there
+   *  would still be drawn as enabled, and a renamed one with its old name. */
+  specialistsEpoch?: number;
   unavailableModel?: boolean;
   /** Why the selection is unusable, when the shell knows better than the
    *  default "the model was deleted" copy — a signed-out credits model, say. */
@@ -566,7 +570,26 @@ export function SessionSettingsMenu({
   const [panel, setPanel] = useState<SettingsPanel>();
   const reviewerFlyout = useFlyoutPlacement();
   const expertsFlyout = useFlyoutPlacement();
-  const selectedExpert = (experts ?? []).find((row) => row.id === selectedSpecialistId);
+  // Three states, not two. "Unbound" is only when the Session holds no id at
+  // all: a bound id whose row the catalog cannot show yet (still loading, the
+  // row was just disabled and the read is in flight, or the catalog on screen
+  // predates the binding) must never be drawn as 无. Doing that told the reader
+  // the binding was gone while the server still had it (#binding-visibility).
+  const selectedExpert = selectedSpecialistId === undefined
+    ? undefined
+    : (experts ?? []).find((row) => row.id === selectedSpecialistId);
+  const expertLabel = selectedSpecialistId === undefined
+    ? TEXT.composer.expertsNone
+    : selectedExpert === undefined
+      ? TEXT.composer.expertsBoundUnavailable
+      : `${selectedExpert.name}${selectedExpert.enabled === false ? ` · ${TEXT.composer.expertsDisabled}` : ""}`;
+  const expertHint = selectedSpecialistId === undefined
+    ? TEXT.composer.expertsHint
+    : selectedExpert === undefined
+      ? TEXT.composer.boundExpertUnavailableHint
+      : selectedExpert.enabled === false
+        ? TEXT.composer.boundExpertDisabledHint
+        : TEXT.composer.expertsHint;
   const toggle = (next: SettingsPanel) => setPanel((current) => (current === next ? undefined : next));
 
   return (
@@ -696,23 +719,16 @@ export function SessionSettingsMenu({
             </span>
             <span className="session-menu-label">{TEXT.composer.experts}</span>
             <span className="session-menu-value">
-              <span className="session-menu-value-text">
-                {selectedExpert === undefined ? TEXT.composer.expertsNone
-                  : `${selectedExpert.name}${selectedExpert.enabled === false ? ` · ${TEXT.composer.expertsDisabled}` : ""}`}
-              </span>
+              <span className="session-menu-value-text">{expertLabel}</span>
               <ChevronRightGlyph />
             </span>
             {/* The row's explanation, shown over it on hover. It is aria-hidden
                 because a tooltip inside the button would otherwise be read as
                 part of the row's name; the hidden sentence below carries the
                 same words to assistive technology. */}
-            <span aria-hidden="true" className="session-menu-tip">
-              {selectedExpert?.enabled === false ? TEXT.composer.boundExpertDisabledHint : TEXT.composer.expertsHint}
-            </span>
+            <span aria-hidden="true" className="session-menu-tip">{expertHint}</span>
           </button>
-          <span className="sr-only" id="session-experts-hint">
-            {selectedExpert?.enabled === false ? TEXT.composer.boundExpertDisabledHint : TEXT.composer.expertsHint}
-          </span>
+          <span className="sr-only" id="session-experts-hint">{expertHint}</span>
         </div>
 
         {panel === "reviewer" ? (
@@ -1048,6 +1064,7 @@ export function Composer({
   seededCommand,
   selectedModelId,
   skillsEpoch = 0,
+  specialistsEpoch = 0,
   surfaceKey,
   unavailableModel = false,
   unavailableModelText,
@@ -1099,10 +1116,20 @@ export function Composer({
   const token = useRef<HTMLSpanElement>(null);
 
   // Keep the bound expert's name visible while refreshing after a settings change.
+  // The epoch is in the cache key, not just a dependency: `useLoaded` re-reads
+  // when the remembered key changes, and a disable in 设置 must reach this
+  // composer without a window reload (#binding-visibility).
   const experts = useLoaded(
     () => client === undefined ? Promise.resolve([]) : listSpecialists(client),
-    client === undefined ? undefined : { client, key: "composer-specialists" },
+    client === undefined ? undefined : { client, key: `composer-specialists:${specialistsEpoch}` },
   );
+  // The last catalog actually read. A new epoch starts the cache empty, so for
+  // one frame `experts.value` is undefined; painting the bound expert's name
+  // from this keeps 会话设置 from flashing "unavailable" whenever 设置 closes.
+  // A fresh answer always replaces it, so a deleted role still disappears.
+  const lastExperts = useRef<Specialist[]>([]);
+  if (experts.value !== undefined) lastExperts.current = experts.value;
+  const expertCatalog = experts.value ?? lastExperts.current;
 
   /** The skills `/` can offer. Read once with the experts: both are small
    *  catalogs, and the palette has to have something to draw the moment the
@@ -1503,7 +1530,7 @@ export function Composer({
               automaticReviewEnabled={automaticReviewEnabled}
               reviewerEnabled={reviewerEnabled}
               reviewerRunning={reviewerRunning}
-              experts={experts.value?.filter((expert) => expert.enabled !== false || expert.id === selectedSpecialistId) ?? []}
+              experts={expertCatalog.filter((expert) => expert.enabled !== false || expert.id === selectedSpecialistId)}
               expertsLoading={experts.loading}
               onAutomaticReview={onAutomaticReview}
               onReviewLevel={onReviewLevel}

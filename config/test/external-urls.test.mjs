@@ -29,6 +29,27 @@ test("external URL configuration preserves current defaults", () => {
   assert.deepEqual(externalUrlList("web.jina_endpoints"), ["https://r.jinaai.cn", "https://r.jina.ai"]);
 });
 
+test("the shared config and both preprint/ChEMBL consumers agree on their constants", async () => {
+  // One place lists the DOI prefixes the product accepts (`PREPRINT_DOI_PREFIXES`);
+  // this file and the Python gateway mirror it. A drift between them is exactly
+  // what broke medRxiv's 10.64898/ lookups, so the trio is asserted here.
+  const { readFile } = await import("node:fs/promises");
+  const { resolve } = await import("node:path");
+  const root = resolve(import.meta.dirname, "../..");
+  const config = JSON.parse(await readFile(resolve(root, "config/external-urls.json"), "utf8"));
+  assert.deepEqual(config.data_sources.preprints.doi_prefixes, ["10.1101/", "10.64898/"]);
+
+  const biomed = await readFile(resolve(root, "packages/mcp-sources/src/public-biomed.ts"), "utf8");
+  assert.match(biomed, /PREPRINT_DOI_PREFIXES = \["10\.1101\/", "10\.64898\/"\]/);
+  assert.ok(!/\^10\\\.1101\/\.\+\$/.test(biomed), "no prefix-locked pattern remains");
+
+  const gateway = await readFile(
+    resolve(root, "services/gateway/src/sciencediscovery_gateway/public_biomed_mcp.py"), "utf8");
+  assert.match(gateway, /r"10\\\.\(\?:1101\|64898\)\/\.\+"/, "the gateway accepts the same prefixes");
+  assert.match(gateway, /molecule_api/, "the gateway reads the shared ChEMBL collection URL");
+  assert.ok(config.data_sources.chembl.molecule_api.endsWith("/chembl/api/data/molecule.json"));
+});
+
 test("external URL configuration fails clearly for missing keys and template arguments", () => {
   assert.throws(() => externalUrl("data_sources.missing"), /missing required key/u);
   assert.throws(

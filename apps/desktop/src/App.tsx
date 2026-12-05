@@ -170,6 +170,11 @@ export function App({ initialToken }: Props) {
    *  window reloads. Another page's close does not re-read it. */
   const [skillsEpoch, setSkillsEpoch] = useState(0);
   const skillsVisited = useRef(false);
+  /** The same signal for 专家: a role disabled, renamed or edited in 设置 must
+   *  reach the composer's 会话设置 row without a window reload, because that row
+   *  is what says whether the open Session's binding is usable. */
+  const [specialistsEpoch, setSpecialistsEpoch] = useState(0);
+  const specialistsVisited = useRef(false);
   /** The citation whose memory card is open. It is a dialog over whichever
    *  document cites it, not a surface: closing it leaves the reader exactly
    *  where the chip was pressed. */
@@ -1512,6 +1517,7 @@ export function App({ initialToken }: Props) {
     // so the user page is never buried under the settings surface.
     setAccountOpen(false);
     if (group === "skills") skillsVisited.current = true;
+    if (group === "specialists") specialistsVisited.current = true;
     setSettingsOpen(true);
   };
 
@@ -1522,6 +1528,12 @@ export function App({ initialToken }: Props) {
     if (skillsVisited.current) {
       skillsVisited.current = false;
       setSkillsEpoch((epoch) => epoch + 1);
+    }
+    // The same reasoning for 专家: a disable or an edit there is the reason the
+    // open Session's 专家 row can be stale.
+    if (specialistsVisited.current) {
+      specialistsVisited.current = false;
+      setSpecialistsEpoch((epoch) => epoch + 1);
     }
   };
 
@@ -1904,6 +1916,7 @@ export function App({ initialToken }: Props) {
     // page and the conversation are named the way `Landing` is keyed.
     surfaceKey: landingKey(state),
     skillsEpoch,
+    specialistsEpoch,
     unavailableModel: creditsModelSignedOut
       || Boolean(state.detail?.settingsOverrides?.modelId && !state.models.some(model => model.id === state.detail?.settingsOverrides.modelId)),
     unavailableModelText: creditsModelSignedOut ? TEXT.errors.modelSignInRequired : undefined,
@@ -2232,6 +2245,7 @@ export function App({ initialToken }: Props) {
           onClose={closeSettings}
           onGroupChange={(next) => {
             if (next === "skills") skillsVisited.current = true;
+            if (next === "specialists") specialistsVisited.current = true;
             setSettingsGroup(next);
           }}
           // 设置 is where a user looks when the interface is what they cannot

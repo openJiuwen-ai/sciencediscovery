@@ -362,6 +362,8 @@ export async function serve(context: ServeContext, log: (message: string) => voi
         legacyPort: settings.port + 100,
         host: settings.host,
         endpoints,
+        dataDir: settings.dataDir,
+        authToken: credentials.authToken.token,
       })]);
     }
 

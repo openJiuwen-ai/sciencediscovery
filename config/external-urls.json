@@ -65,6 +65,10 @@
       "search_template": "https://europepmc.org/search?query=EXT_ID%3A{identifier}"
     },
     "preprints": {
+      "doi_prefixes": [
+        "10.1101/",
+        "10.64898/"
+      ],
       "details_by_range_template": "https://api.biorxiv.org/details/{server}/{start}/{end}/{cursor}/json",
       "details_by_doi_template": "https://api.biorxiv.org/details/{server}/{doi}/na/json",
       "content_template": "https://www.{server}.org/content/{doi}v{version}",
@@ -90,6 +94,7 @@
       "analysis_api": "https://reactome.org/AnalysisService/identifiers/projection"
     },
     "chembl": {
+      "molecule_api": "https://www.ebi.ac.uk/chembl/api/data/molecule.json",
       "explore_template": "https://www.ebi.ac.uk/chembl/explore/{kind}/CHEMBL{identifier}",
       "resource_search_template": "https://www.ebi.ac.uk/chembl/api/data/{resource}/search.json",
       "activity_api": "https://www.ebi.ac.uk/chembl/api/data/activity.json",

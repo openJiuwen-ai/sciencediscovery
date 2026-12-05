@@ -263,6 +263,95 @@ async def test_the_default_route_needs_its_own_key_and_a_run_in_progress():
         assert no_run.status_code == 503 and "no run in progress" in no_run.json()["error"]["message"]
 
 
+async def test_the_default_route_serves_the_platform_default_with_no_run():
+    """A cron job firing after its creating run ended has no `latest()` to borrow.
+
+    The application configures a stable API-owned gateway at startup. It must
+    serve JiuwenSwarm's own `chat.send` without borrowing an active run.
+    """
+    routes = LlmRoutes()
+    routes.set_platform_default(base_url="http://llm.test/v1/", api_key="sk-platform", model="platform-model")
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        seen["auth"] = request.headers.get("authorization")
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": "scheduled ok"}}]})
+
+    async with _client(routes, handler) as client:
+        response = await client.post(
+            "/llm/default/v1/chat/completions",
+            json={"model": "sciencediscovery-default", "messages": [{"role": "user", "content": "remind me"}]},
+            headers={"authorization": f"Bearer {routes.default_key}"},
+        )
+    assert response.status_code == 200
+    assert seen["url"] == "http://llm.test/v1/chat/completions", "the trailing slash is trimmed"
+    assert seen["auth"] == "Bearer sk-platform"
+    assert seen["body"]["model"] == "platform-model", "the real model id, not the alias"
+
+
+async def test_the_platform_default_refreshes_an_empty_key_from_the_stored_token(tmp_path, monkeypatch):
+    (tmp_path / "secrets").mkdir()
+    (tmp_path / "secrets" / "auth-token").write_text("stored-key\n", encoding="utf-8")
+    monkeypatch.setenv("SCIENCE_AGENT_DATA_DIR", str(tmp_path))
+    routes = LlmRoutes()
+    routes.set_platform_default(base_url="http://llm.test/v1", api_key="", model="platform-model")
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["auth"] = request.headers.get("authorization")
+        return httpx.Response(200, json={"choices": []})
+
+    async with _client(routes, handler) as client:
+        response = await client.post(
+            "/llm/default/v1/chat/completions",
+            json={"messages": []},
+            headers={"authorization": f"Bearer {routes.default_key}"},
+        )
+    assert response.status_code == 200
+    assert seen["auth"] == "Bearer stored-key"
+
+
+async def test_an_unrelated_live_run_cannot_replace_the_platform_default():
+    routes = LlmRoutes()
+    token = routes.add(replace(ROUTE, model="run-model"))
+    routes.set_platform_default(base_url="http://llm.test/v1", api_key="sk-platform", model="platform-model")
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": "ok"}}]})
+
+    async with _client(routes, handler) as client:
+        await client.post(
+            "/llm/default/v1/chat/completions", json={"messages": []},
+            headers={"authorization": f"Bearer {routes.default_key}"},
+        )
+    assert token in routes._routes
+    assert seen["body"]["model"] == "platform-model"
+
+
+def test_setting_a_platform_default_requires_every_field():
+    routes = LlmRoutes()
+    for incomplete in (
+        {"base_url": "", "api_key": "k", "model": "m"},
+        {"base_url": "http://x/v1", "api_key": "k", "model": ""},
+    ):
+        with pytest.raises(ValueError):
+            routes.set_platform_default(**incomplete)
+    assert routes.platform_default() is None
+    routes.set_platform_default(base_url="http://api.test/v1", api_key="", model="m")
+    assert routes.platform_default().api_key == ""
+
+
+def test_clearing_the_platform_default_restores_the_no_run_refusal():
+    routes = LlmRoutes()
+    routes.set_platform_default(base_url="http://x/v1", api_key="k", model="m")
+    routes.remove_platform_default()
+    assert routes.default_route() is None
+
+
 async def test_the_default_route_is_not_mistaken_for_a_runs_token():
     routes = LlmRoutes()
     async with _client(routes, lambda request: httpx.Response(200, json={})) as client:

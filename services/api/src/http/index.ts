@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import { handlePlatformCompletion } from "./platform-completion.js";
 import { diagnosticIds, diagnosticLogPaths, errorDiagnosticSnapshot } from "./error-diagnostics.js";
 import { decodePathParam } from "./path-params.js";
 import { isLoopbackHost, verifyAccountAccessToken } from "./account-verification.js";
@@ -1499,6 +1500,10 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       if (await handleMcpOAuthCallback(request, response, url, platform.customMcpServers)) return;
       if (url.pathname.startsWith("/api/") && !isAuthorized(request, config.authToken)) {
         sendError(response, 401, "Unauthorized");
+        return;
+      }
+      if (request.method === "POST" && url.pathname === "/api/internal/llm/default/v1/chat/completions") {
+        await handlePlatformCompletion(request, response, store);
         return;
       }
       if (request.method === "GET" && url.pathname === "/api/error-diagnostics") {

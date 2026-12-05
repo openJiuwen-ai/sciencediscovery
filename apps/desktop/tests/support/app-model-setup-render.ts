@@ -40,6 +40,7 @@ register("./render-css-loader.mjs", import.meta.url);
 const { SESSION_STORAGE_KEY } = await import("@sciencediscovery/account-session");
 const { App } = await import("../../src/App.js");
 const { Composer } = await import("../../src/views/Composer.js");
+const { SystemSettingsDialog } = await import("../../src/views/SystemSettingsDialog.js");
 const { LoginPage } = await import("../../src/views/LoginPage.js");
 const { TEXT } = await import("../../src/text.js");
 
@@ -156,7 +157,7 @@ globalThis.fetch = async (input, init = {}) => {
   }
   else if (path === "/api/health") result = { status: "ok" };
   else if (path === "/api/models") result = data.models;
-  else if (path === "/api/specialists" || path === "/api/skills") result = [];
+  else if (path === "/api/specialists" || path === "/api/skills" || path === "/api/connectors") result = [];
   // When the scenario signs in, the credits-gateway routes are answered above.
   // A build with no account-service base never reaches them: its provider list
   // is empty and the App skips the sync.
@@ -335,6 +336,24 @@ try {
     await click(root().findByProps({ className: "side-new" }));
     assert.ok(calls.includes("POST /api/projects/inbox/sessions"));
     assertModel();
+  } else if (scenario === "specialists-refresh") {
+    assertModel();
+    const composer = root().findByType(Composer);
+    const before = composer.props.specialistsEpoch;
+    const openSettings = composer.props.onOpenSettings;
+    assert.ok(typeof before === "number");
+    assert.ok(typeof openSettings === "function");
+    await act(async () => { openSettings(); });
+    const dialog = root().findByType(SystemSettingsDialog);
+    assert.notEqual(dialog.props.group, "specialists");
+    const changeGroup = dialog.props.onGroupChange;
+    assert.ok(typeof changeGroup === "function");
+    await act(async () => { changeGroup("specialists"); });
+    const closeSettings = root().findByType(SystemSettingsDialog).props.onClose;
+    assert.ok(typeof closeSettings === "function");
+    await act(async () => { closeSettings(); });
+    assert.equal(root().findByType(Composer).props.specialistsEpoch, before + 1,
+      "visiting Experts from another settings pane must refresh the composer catalog");
   } else if (scenario === "new-project") {
     assertModel();
     // Exercise the real Composer -> App -> create-project API callback; the
