@@ -245,6 +245,28 @@ def test_the_reason_is_the_status_that_ended_the_call_not_the_one_that_was_retri
     assert "model_stream_truncated" not in failures[0], "the retried 422 body is not reused"
 
 
+def test_structural_422_after_truncation_reports_the_second_body(monkeypatch):
+    import io
+    import urllib.error
+    calls, failures = [], []
+
+    def respond(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            detail = b'{"code":"model_stream_truncated"}'
+        else:
+            detail = b'{"code":"model_response_invalid","error":"invalid envelope"}'
+        raise urllib.error.HTTPError("http://synthetic.test", 422, "failure", {}, io.BytesIO(detail))
+
+    monkeypatch.setattr("urllib.request.urlopen", respond)
+    complete = completion_for("http://synthetic.test", "token", broken_stream_backoff=0)
+    assert complete("hello", on_failure=failures.append) == ""
+    assert len(calls) == 2
+    assert len(failures) == 1
+    assert "model_response_invalid" in failures[0] and "invalid envelope" in failures[0]
+    assert "model_stream_truncated" not in failures[0]
+
+
 def test_capped_empty_completion_is_charged_once_without_retry(monkeypatch):
     import io
     calls, usage = [], []

@@ -24,28 +24,36 @@ const t = TEXT.evolve;
 test("a run that lost expansions says how many, and why", () => {
   // #1669: the card used to show only 搜索或评估失败, or nothing at all when the
   // run succeeded on half its budget.
-  const notice = evolveDroppedNotice({ droppedExpansions: 4, status: "succeeded" });
+  const notice = evolveDroppedNotice({ droppedExpansions: 4, bestNodeIndex: 2 });
   assert.equal(notice, t.droppedExpansions(4));
   assert.ok(notice?.includes("4"));
   assert.ok(notice?.includes("422"), "the provider reason is named, not just a count");
 });
 
 test("one lost expansion reads as one, not as a count", () => {
-  assert.equal(evolveDroppedNotice({ droppedExpansions: 1, status: "succeeded" }), t.droppedExpansions(1));
+  assert.equal(evolveDroppedNotice({ droppedExpansions: 1, bestNodeIndex: 0 }), t.droppedExpansions(1));
 });
 
 test("a run that lost nothing gets no notice", () => {
-  assert.equal(evolveDroppedNotice({ status: "succeeded" }), undefined);
-  assert.equal(evolveDroppedNotice({ droppedExpansions: 0, status: "succeeded" }), undefined);
+  assert.equal(evolveDroppedNotice({}), undefined);
+  assert.equal(evolveDroppedNotice({ droppedExpansions: 0 }), undefined);
 });
 
 test("a run where every expansion was lost says why, and claims no score", () => {
   // The failure reason and the count are two facts; the card shows both. A run
-  // that lost every attempt is `failed`, so the "fewer attempts" sentence,
-  // which promises a score, would name something that does not exist (#1669).
-  const notice = evolveDroppedNotice({ droppedExpansions: 8, status: "failed" });
+  // with no scored node must not promise a score, whatever its terminal status.
+  const notice = evolveDroppedNotice({ droppedExpansions: 8 });
   assert.equal(notice, t.droppedExpansionsFailed(8));
   assert.ok(notice?.includes("8"));
   assert.equal(notice?.includes("score"), false, "a failed run must not promise a score");
   assert.notEqual(notice, t.droppedExpansions(8));
+});
+
+
+test("stopped and budget-exhausted runs without a score make no score claim", () => {
+  for (const status of ["stopped", "budget_exhausted"] as const) {
+    const run = { droppedExpansions: 2, status };
+    assert.equal(evolveDroppedNotice(run), t.droppedExpansionsFailed(2));
+  }
+  assert.equal(evolveDroppedNotice({ droppedExpansions: 2, bestNodeIndex: 0 }), t.droppedExpansions(2));
 });

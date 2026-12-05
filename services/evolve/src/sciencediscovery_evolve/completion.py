@@ -278,6 +278,9 @@ def completion_for(
                         # documented single-shot rule (docs/*/model-api-compatibility.md).
                         if _is_truncated_stream(body_seen["detail"]):
                             retried_broken_stream = True
+                            # The next attempt owns its own error body, even if
+                            # it also answers 422 with a different cause.
+                            body_seen = {"code": None, "detail": ""}
                             error.close()
                             log.warning("completion broken stream HTTP 422; retrying once after %ss",
                                         broken_stream_backoff)
