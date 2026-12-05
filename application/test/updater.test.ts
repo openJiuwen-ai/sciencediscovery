@@ -1,4 +1,4 @@
-// Tests for src/updater.ts (B4-3, D4 §5 — F11 conservative policy).
+// Tests for src/updater.ts (B4-3, D4 §5 — F11 conservative policy, W41 card).
 // All pure-decision coverage; the electron-updater wiring (setupAutoUpdate)
 // is exercised through a fake AutoUpdaterLike at the flow level.
 
@@ -12,10 +12,12 @@ import {
   nextCheckDelayMs,
   shouldPromptForUpdate,
   stackStateFrom,
+  updateCardModel,
   updateEnabled,
   updatePolicy,
   setupAutoUpdate,
   type AutoUpdaterLike,
+  type UpdateCardModel,
 } from "../src/updater.ts";
 
 // --- policy constants ---------------------------------------------------------
@@ -97,6 +99,77 @@ test("updateEnabled: packaged only — dev never hits the feed", () => {
   assert.equal(updateEnabled(true), true);
 });
 
+// --- [W41] updateCardModel (pure) ---------------------------------------------
+
+test("card model: idle paints nothing", () => {
+  const m = updateCardModel("idle", "", null, "zh-CN");
+  assert.equal(m.visible, false);
+  assert.equal(m.title, "");
+  assert.equal(m.version, "");
+  assert.equal(m.actionLabel, "");
+  assert.equal(m.dismissLabel, "", "a hidden card has no close label to read out");
+  assert.equal(m.busy, false);
+  assert.equal(m.progress, null);
+});
+
+test("card model: available offers 「开始更新」 and is not busy", () => {
+  const zh = updateCardModel("available", "0.4.1", null, "zh-CN");
+  assert.equal(zh.visible, true);
+  assert.equal(zh.title, "新版本已就绪");
+  assert.equal(zh.actionLabel, "开始更新");
+  assert.equal(zh.dismissLabel, "关闭");
+  assert.equal(zh.version, "0.4.1");
+  assert.equal(zh.busy, false);
+  assert.equal(zh.progress, null, "no progress before the transfer starts");
+
+  const en = updateCardModel("available", "0.4.1", null, "en");
+  assert.equal(en.title, "New version available");
+  assert.equal(en.actionLabel, "Start update");
+  assert.equal(en.dismissLabel, "Close");
+  // Copy is per-locale, never a mixed string.
+  assert.ok(!/[\u4e00-\u9fa5]/.test(en.title + en.actionLabel + en.dismissLabel), "en copy must carry no CJK");
+});
+
+test("card model: the close label follows the locale like the visible copy", () => {
+  // An English aria-label on a Chinese card reads wrong aloud, so the label
+  // travels in the model with the rest of the copy.
+  const phases = ["available", "downloading", "ready"] as const;
+  for (const phase of phases) {
+    assert.equal(updateCardModel(phase, "0.4.1", 50, "zh-CN").dismissLabel, "关闭", `${phase} zh label`);
+    assert.equal(updateCardModel(phase, "0.4.1", 50, "en").dismissLabel, "Close", `${phase} en label`);
+  }
+});
+
+test("card model: downloading shows a percentage, button inert, close hidden", () => {
+  const zh = updateCardModel("downloading", "0.4.1", 42.7, "zh-CN");
+  assert.equal(zh.visible, true);
+  assert.equal(zh.title, "正在下载 42%", "floored, not rounded");
+  assert.equal(zh.busy, true);
+  assert.equal(zh.progress, 42.7, "raw percent kept for the bar width");
+  const en = updateCardModel("downloading", "0.4.1", 42.7, "en");
+  assert.equal(en.title, "Downloading 42%");
+  assert.equal(en.actionLabel, "Downloading…");
+  assert.equal(en.busy, true);
+});
+
+test("card model: downloading with an unknown total drops the percentage", () => {
+  const zh = updateCardModel("downloading", "0.4.1", null, "zh-CN");
+  assert.equal(zh.title, "正在下载", "no dangling space or NaN");
+  assert.equal(zh.progress, null);
+  assert.equal(zh.busy, true);
+});
+
+test("card model: ready offers 「重启并安装」", () => {
+  const zh = updateCardModel("ready", "0.4.1", 100, "zh-CN");
+  assert.equal(zh.visible, true);
+  assert.equal(zh.title, "更新已下载，可以安装");
+  assert.equal(zh.actionLabel, "重启并安装");
+  assert.equal(zh.busy, false);
+  assert.equal(zh.progress, null, "a finished transfer shows no bar");
+  const en = updateCardModel("ready", "0.4.1", 100, "en");
+  assert.equal(en.actionLabel, "Restart and install");
+});
+
 // --- setupAutoUpdate flow (fake updater, injected timers) ----------------------
 
 interface ScheduledFn { fn: () => void; delay: number }
@@ -145,18 +218,23 @@ function makeFakeUpdater(): AutoUpdaterLike & {
 }
 
 function makeSetupHarness(opts?: {
-  promptAnswer?: boolean;
+  locale?: "zh-CN" | "en";
   stackFacts?: () => { hasHandle: boolean; stopInFlight: boolean };
   stopStack?: () => Promise<void>;
 }) {
   const updater = makeFakeUpdater();
   const timers: ScheduledFn[] = [];
   const logs: string[] = [];
-  const notifications: { kind: string; detail: string }[] = [];
+  /** [W41] Every card model pushed to the renderer, in order. */
+  const cards: UpdateCardModel[] = [];
   const drainBlockedMessages: string[] = [];
   const drainDismissedEvents: number[] = [];
   let retryHook: (() => void) | null = null;
   let dismissHook: (() => void) | null = null;
+  let cardAction: (() => void) | null = null;
+  let cardDismiss: (() => void) | null = null;
+  let cardRepaint: (() => void) | null = null;
+  let locale: "zh-CN" | "en" = opts?.locale ?? "zh-CN";
   const app = {
     getVersion: () => "0.3.0",
     on: (_e: string, _l: () => void) => {},
@@ -165,15 +243,24 @@ function makeSetupHarness(opts?: {
   const harness = {
     updater,
     timers,
-    notifications,
     logs,
+    cards,
     drainBlockedMessages,
     drainDismissedEvents,
     get stopCalls() { return stopCalls; },
+    /** The card currently on screen (last push). */
+    get card(): UpdateCardModel { return cards[cards.length - 1]; },
     fire(event: string, ...args: unknown[]) {
       for (const l of updater.events.get(event) ?? []) l(...args);
     },
     runTimers() { for (const t of timers.splice(0)) t.fn(); },
+    /** Simulates the user clicking the card's action button (「开始更新」 /
+     *  「重启并安装」) — the overlay calls this over IPC. */
+    clickCard() { cardAction?.(); },
+    /** Simulates the user clicking the card's × close button. */
+    clickCardClose() { cardDismiss?.(); },
+    /** Simulates the SPA reporting a different language (repaint hook). */
+    switchLocale(next: "zh-CN" | "en") { locale = next; cardRepaint?.(); },
     /** Simulates the user clicking "stop and install" in the F8 dialog. */
     clickDrainRetry() { retryHook?.(); },
     /** Simulates the user clicking "not now" in the F15 drain dialog. */
@@ -183,8 +270,8 @@ function makeSetupHarness(opts?: {
     app,
     autoUpdater: updater,
     log: line => logs.push(line),
-    prompt: async () => opts?.promptAnswer ?? true,
-    notify: (kind, detail) => notifications.push({ kind, detail }),
+    onCard: model => cards.push(model),
+    locale: () => locale,
     stackFacts: opts?.stackFacts ?? (() => ({ hasHandle: false, stopInFlight: false })),
     stopStack: opts?.stopStack ?? (async () => { stopCalls++; }),
     setTimeout: ((fn: () => void, delay: number) => {
@@ -195,8 +282,16 @@ function makeSetupHarness(opts?: {
     onDrainDismissed: () => drainDismissedEvents.push(1),
     registerDrainRetry: retry => { retryHook = retry; },
     registerDrainDismiss: dismiss => { dismissHook = dismiss; },
+    registerCardAction: action => { cardAction = action; },
+    registerCardDismiss: dismiss => { cardDismiss = dismiss; },
+    registerCardRepaint: repaint => { cardRepaint = repaint; },
   });
   return harness;
+}
+
+/** Let the fake updater's promises and the stopStack chains settle. */
+async function flush(times = 1): Promise<void> {
+  for (let i = 0; i < times; i += 1) await new Promise(r => setImmediate(r));
 }
 
 test("flow: knobs forced off, first check scheduled after cold-start delay", () => {
@@ -216,28 +311,132 @@ test("flow: timer fires checkForUpdates, then reschedules on the interval", () =
   assert.equal(h.timers[0].delay, UPDATE_CHECK_INTERVAL_MS);
 });
 
-test("flow: declined prompt downloads nothing, re-offers on next check", async () => {
-  const h = makeSetupHarness({ promptAnswer: false });
-  h.fire("update-available", { version: "0.3.1" });
-  await new Promise(r => setImmediate(r)); // let the prompt promise resolve
-  assert.equal(h.updater.downloads, 0, "declined → no download");
-  h.fire("update-available", { version: "0.3.1" }); // re-offer next interval
-  await new Promise(r => setImmediate(r));
-  assert.equal(h.updater.downloads, 0);
+// --- [W41] card-driven flow --------------------------------------------------
+// The card replaces the modal prompt: discovery paints the card and NOTHING
+// is downloaded until the user clicks; the install waits for a second click.
+// Both decisions are the user's, and neither is modal.
+
+test("flow (W41): startup paints an invisible card (idle)", () => {
+  const h = makeSetupHarness();
+  assert.equal(h.cards.length, 1, "one initial paint so the renderer has state");
+  assert.equal(h.card.visible, false, "nothing offered → card hidden");
 });
 
-test("flow: confirmed prompt downloads, drain gate passes, installs non-silent", async () => {
+test("flow (W41): update-available paints the card and downloads NOTHING", () => {
   const h = makeSetupHarness();
   h.fire("update-available", { version: "0.3.1" });
-  await new Promise(r => setImmediate(r)); // let the prompt promise resolve
-  assert.equal(h.updater.downloads, 1, "confirmed → exactly one download");
-  assert.ok(h.notifications.some(n => n.kind === "downloading"));
+  assert.equal(h.updater.downloads, 0, "discovery must never start the transfer");
+  assert.equal(h.card.visible, true);
+  assert.equal(h.card.title, "新版本已就绪");
+  assert.equal(h.card.actionLabel, "开始更新");
+  assert.equal(h.card.version, "0.3.1");
+  assert.equal(h.card.busy, false);
+});
+
+test("flow (W41): clicking the card starts exactly one download", () => {
+  const h = makeSetupHarness();
+  h.fire("update-available", { version: "0.3.1" });
+  h.clickCard();
+  assert.equal(h.updater.downloads, 1);
+  assert.equal(h.card.busy, true, "card flips to downloading immediately");
+  assert.equal(h.card.title, "正在下载", "no percentage until the first progress tick");
+  // A second click while the transfer runs must not start another one.
+  h.clickCard();
+  assert.equal(h.updater.downloads, 1);
+});
+
+test("flow (W41): download-progress ticks update the card percentage", () => {
+  const h = makeSetupHarness();
+  h.fire("update-available", { version: "0.3.1" });
+  h.clickCard();
+  h.fire("download-progress", { percent: 12.4 });
+  assert.equal(h.card.title, "正在下载 12%");
+  assert.equal(h.card.progress, 12.4);
+  h.fire("download-progress", { percent: 87.9 });
+  assert.equal(h.card.title, "正在下载 87%");
+  assert.equal(h.card.progress, 87.9);
+  assert.equal(h.updater.downloads, 1, "progress ticks never re-download");
+});
+
+test("flow (W41): update-downloaded flips the card to ready and installs NOTHING", () => {
+  const h = makeSetupHarness();
+  h.fire("update-available", { version: "0.3.1" });
+  h.clickCard();
   h.fire("update-downloaded");
-  await new Promise(r => setImmediate(r)); // let the stopStack .then chain run
-  assert.equal(h.stopCalls, 1, "stack stopped through the drain gate");
+  assert.equal(h.updater.installs.length, 0, "no install without a second click");
+  assert.equal(h.stopCalls, 0, "backend untouched");
+  assert.equal(h.card.title, "更新已下载，可以安装");
+  assert.equal(h.card.actionLabel, "重启并安装");
+  assert.equal(h.card.busy, false);
+});
+
+test("flow (W41): clicking ready runs the drain gate, stops the stack, installs visibly", async () => {
+  const h = makeSetupHarness();
+  h.fire("update-available", { version: "0.3.1" });
+  h.clickCard();
+  h.fire("update-downloaded");
+  h.clickCard();
+  await flush(2); // stopStack promise + quitAndInstall
+  assert.equal(h.stopCalls, 1, "the backend is stopped before the swap");
   assert.equal(h.updater.installs.length, 1);
   assert.equal(h.updater.installs[0].silent, false, "never a silent install");
   assert.equal(h.updater.installs[0].forceRunAfter, true);
+});
+
+test("flow (W41): clicking the card while idle does nothing", () => {
+  const h = makeSetupHarness();
+  h.clickCard();
+  assert.equal(h.updater.downloads, 0);
+  assert.equal(h.updater.installs.length, 0);
+});
+
+test("flow (W41): closing the card drops the offer and stops re-offering it", () => {
+  const h = makeSetupHarness();
+  h.fire("update-available", { version: "0.3.1" });
+  assert.equal(h.card.visible, true);
+  h.clickCardClose();
+  assert.equal(h.card.visible, false, "card gone");
+  assert.equal(h.updater.downloads, 0, "closing never downloads");
+  // The same version is not re-offered this session (no nag loop).
+  h.fire("update-available", { version: "0.3.1" });
+  assert.equal(h.card.visible, false, "dismissed version stays dismissed");
+  // A NEWER version still shows: dismissal is per-version, not a mute.
+  h.fire("update-available", { version: "0.3.2" });
+  assert.equal(h.card.visible, true);
+  assert.equal(h.card.version, "0.3.2");
+});
+
+test("flow (W41): engine copy follows the reported locale and repaints on a switch", () => {
+  const h = makeSetupHarness({ locale: "en" });
+  h.fire("update-available", { version: "0.3.1" });
+  assert.equal(h.card.title, "New version available");
+  assert.equal(h.card.actionLabel, "Start update");
+  // The SPA reports zh-CN: the card on screen switches copy without waiting
+  // for the next phase transition.
+  h.switchLocale("zh-CN");
+  assert.equal(h.card.title, "新版本已就绪");
+  assert.equal(h.card.actionLabel, "开始更新");
+  assert.equal(h.card.version, "0.3.1", "a repaint keeps the offer");
+});
+
+test("flow (W41): a repaint while idle pushes nothing (no phantom card)", () => {
+  const h = makeSetupHarness();
+  const before = h.cards.length;
+  h.switchLocale("en");
+  assert.equal(h.cards.length, before, "idle repaint is a no-op");
+  assert.equal(h.card.visible, false);
+});
+
+test("flow (W41): a failed download falls back to offering it again", async () => {
+  const h = makeSetupHarness();
+  (h.updater as unknown as { downloadUpdate: () => Promise<unknown> }).downloadUpdate =
+    async () => { throw new Error("network down"); };
+  h.fire("update-available", { version: "0.3.1" });
+  h.clickCard();
+  await flush(1);
+  assert.equal(h.card.title, "新版本已就绪", "card returns to the offer, not a dead state");
+  assert.equal(h.card.busy, false);
+  assert.ok(h.logs.some(l => l.includes("update download failed")));
 });
 
 // --- F14: pin the REAL electron-updater event names --------------------------------
@@ -271,11 +470,14 @@ test("flow: running stack blocks install at the drain gate", async () => {
     stackFacts: () => ({ hasHandle: true, stopInFlight: false }),
   });
   h.fire("update-available", { version: "0.3.1" });
-  await new Promise(r => setImmediate(r));
-  h.fire("update-downloaded");
+  h.clickCard();               // start the transfer
+  h.fire("update-downloaded"); // card is ready
+  h.clickCard();               // user asks to install → gate blocks
+  await flush(1);
   assert.equal(h.updater.installs.length, 0, "install must NOT run over a live stack");
   assert.equal(h.stopCalls, 0);
-  assert.ok(h.notifications.some(n => n.kind === "drain-blocked"));
+  assert.equal(h.drainBlockedMessages.length, 1, "the drain dialog is offered");
+  assert.equal(h.card.actionLabel, "重启并安装", "card stays ready — the user can retry");
 });
 
 test("flow (F8): blocked install goes pending, drain-retry stops the stack and installs", async () => {
@@ -283,14 +485,15 @@ test("flow (F8): blocked install goes pending, drain-retry stops the stack and i
     stackFacts: () => ({ hasHandle: true, stopInFlight: false }),
   });
   h.fire("update-available", { version: "0.3.1" });
-  await new Promise(r => setImmediate(r));
+  h.clickCard();
   h.fire("update-downloaded");
+  h.clickCard();
+  await flush(1);
   assert.equal(h.updater.installs.length, 0);
   assert.equal(h.drainBlockedMessages.length, 1, "onDrainBlocked wired the dialog");
   // User clicks "stop and install" in the F8 dialog.
   h.clickDrainRetry();
-  await new Promise(r => setImmediate(r));
-  await new Promise(r => setImmediate(r)); // stopStack promise + quitAndInstall
+  await flush(2); // stopStack promise + quitAndInstall
   assert.equal(h.stopCalls, 1, "retry stops the backend first");
   assert.equal(h.updater.installs.length, 1, "then installs");
   assert.equal(h.updater.installs[0].silent, false, "still a visible install");
@@ -300,8 +503,7 @@ test("flow (F8): blocked install goes pending, drain-retry stops the stack and i
 test("flow (F8): drain-retry with nothing pending is a no-op", async () => {
   const h = makeSetupHarness();
   h.clickDrainRetry(); // stale dialog click, no download ever completed
-  await new Promise(r => setImmediate(r));
-  await new Promise(r => setImmediate(r));
+  await flush(2);
   assert.equal(h.stopCalls, 0, "must not stop the backend for nothing");
   assert.equal(h.updater.installs.length, 0, "must not install anything");
 });
@@ -311,8 +513,9 @@ test("flow (F8): pending install suppresses the next periodic check (no duplicat
     stackFacts: () => ({ hasHandle: true, stopInFlight: false }),
   });
   h.fire("update-available", { version: "0.3.1" });
-  await new Promise(r => setImmediate(r));
-  h.fire("update-downloaded"); // blocked → pendingInstall
+  h.clickCard();
+  h.fire("update-downloaded");
+  h.clickCard(); // gate blocks → pendingInstall
   h.runTimers(); // next periodic check fires while the install is pending
   assert.equal(h.updater.checks, 0, "check skipped while an install is pending");
   assert.equal(h.updater.downloads, 1, "no duplicate download");
@@ -323,15 +526,16 @@ test("flow (F15): dismissing the drain dialog drops the pending install — peri
     stackFacts: () => ({ hasHandle: true, stopInFlight: false }),
   });
   h.fire("update-available", { version: "0.3.1" });
-  await new Promise(r => setImmediate(r));
-  h.fire("update-downloaded"); // blocked → pendingInstall
+  h.clickCard();
+  h.fire("update-downloaded");
+  h.clickCard(); // gate blocks → pendingInstall
   // While pending, the next check is suppressed (F8's no-duplicate rule).
   h.runTimers();
   assert.equal(h.updater.checks, 0);
   // User clicks 暂不安装.
   h.clickDrainDismiss();
   assert.equal(h.drainDismissedEvents.length, 1, "onDrainDismissed fired");
-  // Now the next periodic check runs again (re-offers the update).
+  // Now the next periodic check runs again.
   h.runTimers();
   assert.equal(h.updater.checks, 1, "checks resume after dismissal");
   assert.equal(h.updater.installs.length, 0, "dismissal must never install");
@@ -340,25 +544,31 @@ test("flow (F15): dismissing the drain dialog drops the pending install — peri
 test("flow (F15): dismissal with nothing pending is a no-op", async () => {
   const h = makeSetupHarness();
   h.clickDrainDismiss(); // stale dialog click, nothing ever downloaded
-  await new Promise(r => setImmediate(r));
+  await flush(1);
   assert.equal(h.drainDismissedEvents.length, 0, "no pending install → no event");
   assert.equal(h.stopCalls, 0);
   assert.equal(h.updater.installs.length, 0);
 });
 
-test("flow (F15): after dismissal the update re-downloads on the next confirm (no zombie pending)", async () => {
+test("flow (F15): after dismissal the card still installs once the backend stops", async () => {
+  // The package is on disk; dismissal only drops the PENDING install. The
+  // card stays ready, so a later click (now that the backend is down) still
+  // installs — no re-download, no zombie pendingInstall.
+  let stackDown = false;
   const h = makeSetupHarness({
-    stackFacts: () => ({ hasHandle: true, stopInFlight: false }),
+    stackFacts: () => ({ hasHandle: !stackDown, stopInFlight: false }),
   });
   h.fire("update-available", { version: "0.3.1" });
-  await new Promise(r => setImmediate(r));
-  assert.equal(h.updater.downloads, 1);
-  h.fire("update-downloaded"); // blocked → pending
-  h.clickDrainDismiss();       // dropped
-  // Next cycle: prompt again, user confirms → a fresh download is allowed.
-  h.fire("update-available", { version: "0.3.1" });
-  await new Promise(r => setImmediate(r));
-  assert.equal(h.updater.downloads, 2, "re-confirm re-downloads — no zombie pendingInstall");
+  h.clickCard();
+  h.fire("update-downloaded");
+  h.clickCard();            // blocked
+  h.clickDrainDismiss();    // dropped
+  await flush(1);
+  assert.equal(h.updater.downloads, 1, "nothing re-downloads");
+  stackDown = true;         // the user stopped the backend in the meantime
+  h.clickCard();
+  await flush(2);
+  assert.equal(h.updater.installs.length, 1, "the on-disk package installs on the next click");
 });
 
 test("flow (F8): retry resolves stopStack only after the tree is gone, then installs", async () => {
@@ -368,13 +578,14 @@ test("flow (F8): retry resolves stopStack only after the tree is gone, then inst
     stopStack: () => new Promise<void>(resolve => { resolveStop = resolve; }),
   });
   h.fire("update-available", { version: "0.3.1" });
-  await new Promise(r => setImmediate(r));
+  h.clickCard();
   h.fire("update-downloaded");
+  h.clickCard();
   h.clickDrainRetry();
-  await new Promise(r => setImmediate(r));
+  await flush(1);
   assert.equal(h.updater.installs.length, 0, "install must wait for stopStack to resolve");
   resolveStop?.();
-  await new Promise(r => setImmediate(r));
+  await flush(1);
   assert.equal(h.updater.installs.length, 1, "installs once the tree is confirmed gone");
 });
 
@@ -386,23 +597,34 @@ test("flow (F9): externalStackAlive counts as a handle for the drain gate", asyn
     stackFacts: () => ({ hasHandle: true, stopInFlight: false }),
   });
   h.fire("update-available", { version: "0.3.1" });
-  await new Promise(r => setImmediate(r));
+  h.clickCard();
   h.fire("update-downloaded");
+  h.clickCard();
+  await flush(1);
   assert.equal(h.updater.installs.length, 0);
   assert.equal(h.drainBlockedMessages.length, 1);
   // main.ts stopStack handles both handle and external stacks; after it
   // resolves the retry installs.
   h.clickDrainRetry();
-  await new Promise(r => setImmediate(r));
-  await new Promise(r => setImmediate(r));
+  await flush(2);
   assert.equal(h.updater.installs.length, 1);
 });
 
-test("flow: same-version feed glitch never prompts", async () => {
+test("flow: same-version feed glitch never paints the card", () => {
   const h = makeSetupHarness();
   h.fire("update-available", { version: "0.3.0" });
-  await new Promise(r => setImmediate(r));
+  assert.equal(h.card.visible, false);
   assert.equal(h.updater.downloads, 0);
+});
+
+test("flow: a repeated update-available for the same version does not restart the card", () => {
+  const h = makeSetupHarness();
+  h.fire("update-available", { version: "0.3.1" });
+  h.clickCard(); // downloading
+  const before = h.cards.length;
+  h.fire("update-available", { version: "0.3.1" }); // feed glitch mid-transfer
+  assert.equal(h.cards.length, before, "no repaint, no phase reset");
+  assert.equal(h.updater.downloads, 1);
 });
 
 test("flow: check errors are logged, never thrown, schedule continues", async () => {
@@ -411,7 +633,8 @@ test("flow: check errors are logged, never thrown, schedule continues", async ()
   (h.updater as unknown as { checkForUpdates: () => Promise<unknown> }).checkForUpdates =
     async () => { throw new Error("offline"); };
   h.runTimers();
-  await new Promise(r => setImmediate(r)); // let the rejection reach the .catch
+  await flush(1); // let the rejection reach the .catch
   assert.ok(h.logs.some(l => l.includes("update check failed")));
   assert.equal(h.timers.length, 1, "next check still scheduled");
+  assert.equal(h.card.visible, false, "an offline check paints nothing");
 });

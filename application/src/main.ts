@@ -44,7 +44,7 @@ import {
 import { runSeatbeltProbe, type SeatbeltVerdict } from "./sandbox-probe.ts";
 import { readDirectExecution, writeDirectExecution } from "./direct-execution.ts";
 import { startSignInCallbackServer, type SignInCallbackServer } from "./signin-callback.ts";
-import { setupAutoUpdate, updateEnabled } from "./updater.ts";
+import { setupAutoUpdate, updateEnabled, type UpdateCardModel } from "./updater.ts";
 import { type AgentInfo } from "./agent-ready.ts";
 // electron-updater exports a PLATFORM SINGLETON (NsisUpdater on win /
 // MacUpdater on darwin) — use it as-is, never `new`. esbuild bundles this
@@ -213,6 +213,21 @@ let drainRetryInstall: (() => void) | null = null;
 /** F15: the updater's drain-dismiss hook — drops the pending install so
  * the periodic checks resume after the user picks 「暂不安装」. */
 let drainDropPending: (() => void) | null = null;
+/** [W41] The update card's action hook (click 「开始更新」 / 「重启并安装」).
+ *  The renderer's overlay in preload.ts calls it over IPC; the updater
+ *  branches on its own phase (start the transfer vs. gate + install). */
+let updateCardAction: (() => void) | null = null;
+/** [W41] The card's close button — drops the current offer so the next
+ *  periodic check re-offers it instead of the card reappearing at once. */
+let updateCardDismiss: (() => void) | null = null;
+/** [W41] Repaint hook — re-emits the current card model after a locale
+ *  switch (see sd-shell:report-locale). */
+let updateCardRepaint: (() => void) | null = null;
+/** [W41] Last card model pushed to the renderer. Kept because the very
+ *  first push races the renderer's listener registration (the overlay only
+ *  subscribes once its document exists) — the page's did-finish-load
+ *  re-sends this, same pattern as lastJiuwenState. */
+let lastUpdateCard: UpdateCardModel | null = null;
 /** Endpoints of the current run; the save-token IPC handler reloads the UI. */
 let currentEndpoints: Endpoints | null = null;
 // --- wizard state ---
@@ -290,6 +305,29 @@ function writeShellLocale(locale: "zh-CN" | "en"): void {
   } catch {
     // Best-effort mirror: nothing reads it today; a miss is harmless.
   }
+}
+
+/** [W41] Read back the locale the SPA reported. The update card is painted
+ *  by the shell overlay (preload.ts), which — unlike the SPA — has no i18n
+ *  runtime of its own, so the main process bakes the copy into the model.
+ *  Defaults to zh-CN: the mirror is only written once the SPA has actually
+ *  reported, and a fresh install has no SPA yet when the first check runs. */
+function readShellLocale(): "zh-CN" | "en" {
+  try {
+    const stored = readFileSync(join(app.getPath("userData"), "locale"), "utf8").trim();
+    return stored === "en" ? "en" : "zh-CN";
+  } catch {
+    return "zh-CN";
+  }
+}
+
+/** [W41] Push the update card's state to the renderer overlay.
+ *  Fire-and-forget: a card that cannot be painted (window gone, page still
+ *  loading) is re-sent from did-finish-load via lastUpdateCard. */
+function pushUpdateCard(model: UpdateCardModel): void {
+  lastUpdateCard = model;
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.webContents.send("sd-shell:update-card", model);
 }
 
 // --- [mac-direct] installation-level opt-in -----------------------------------
@@ -1625,7 +1663,16 @@ function createWindow(): void {
   // fragment included) until the adapter binds or the budget runs out; then
   // fall back to the loading page, which offers a manual retry.
   let uiLoadRetries = 0;
-  mainWindow.webContents.on("did-finish-load", () => { uiLoadRetries = 0; });
+  mainWindow.webContents.on("did-finish-load", () => {
+    uiLoadRetries = 0;
+    // [W41] Re-send the card: the updater's first push fires before this
+    // page (and therefore the overlay's listener) exists. Also covers a
+    // reload — the phase lives in the main process, so the card comes back
+    // exactly as it was, without re-checking the feed.
+    if (lastUpdateCard) {
+      mainWindow?.webContents.send("sd-shell:update-card", lastUpdateCard);
+    }
+  });
   mainWindow.webContents.on("did-fail-load", (_e, code, desc, url, isMainFrame) => {
     logToDisk(`[renderer:load-fail] ${code} ${desc} ${url}`);
     if (!currentEndpoints || !shouldRetryUiLoad(code, url, isMainFrame === true, currentEndpoints.ui)) return;
@@ -1749,9 +1796,29 @@ ipcMain.handle("sd-shell:save-token", async (_event, token: string) => {
 // follow it (the original consumer — the fail-closed page — is retired;
 // the handler keeps the bridge contract stable and mirrors best-effort).
 ipcMain.handle("sd-shell:report-locale", (_event, locale: unknown) => {
-  if (locale === "zh-CN" || locale === "en") writeShellLocale(locale);
+  if (locale === "zh-CN" || locale === "en") {
+    writeShellLocale(locale);
+    // [W41] A language switch repaints the visible update card with the new
+    // copy — the update surface is shell-owned, so the SPA's choice has to
+    // reach it explicitly. No-op while nothing is offered.
+    updateCardRepaint?.();
+  }
   return true;
 });
+
+// [W41] The card overlay's two buttons, from the shell overlay (preload.ts).
+// Both are fire-and-forget: the updater owns the phase machine and pushes
+// the new model back, so the renderer never holds update state of its own.
+ipcMain.handle("sd-shell:update-card-action", () => {
+  updateCardAction?.();
+  return true;
+});
+ipcMain.handle("sd-shell:update-card-dismiss", () => {
+  updateCardDismiss?.();
+  return true;
+});
+/** Pull once on mount — the overlay subscribes after the first push. */
+ipcMain.handle("sd-shell:update-card-get", () => lastUpdateCard);
 
 // --- account session: OS-keychain-backed storage -----------------------------
 // The renderer's `localStorage` would hold the 30-day refresh token in clear
@@ -2480,29 +2547,10 @@ void app.whenReady().then(async () => {
       app,
       autoUpdater,
       log,
-      prompt: async version => {
-        const answer = await dialog.showMessageBox({
-          type: "info",
-          title: "ScienceDiscovery 更新",
-          message: `新版本 ${version} 可用`,
-          detail: "下载并安装更新？你可以稍后再装——检查会定期重新提醒。",
-          buttons: ["下载并安装", "暂不更新"],
-          defaultId: 0,
-          cancelId: 1,
-          noLink: true,
-        });
-        return answer.response === 0;
-      },
-      notify: (kind, detail) => {
-        log(`update: ${kind} ${detail}`);
-        if (Notification.isSupported() && mainWindow) {
-          const body = kind === "downloading" ? `正在下载新版本 ${detail}…`
-            : kind === "ready" ? "更新已就绪，即将重启安装"
-            : kind === "drain-blocked" ? detail
-            : `更新失败：${detail}`;
-          new Notification({ title: "ScienceDiscovery 更新", body }).show();
-        }
-      },
+      // [W41] The ready card replaces the old modal prompt. The main process
+      // owns the model; the renderer (shell overlay in preload.ts) paints it.
+      onCard: (model) => { pushUpdateCard(model); },
+      locale: () => readShellLocale(),
       stackFacts: () => ({
         // F9: a reused (not spawned) backend is just as live — the drain
         // gate must block on it too, or the update swaps the .app under a
@@ -2556,6 +2604,10 @@ void app.whenReady().then(async () => {
       },
       registerDrainRetry: (retry) => { drainRetryInstall = retry; },
       registerDrainDismiss: (dismiss) => { drainDropPending = dismiss; },
+      // [W41] The card's two buttons, routed from the renderer over IPC.
+      registerCardAction: (action) => { updateCardAction = action; },
+      registerCardDismiss: (dismiss) => { updateCardDismiss = dismiss; },
+      registerCardRepaint: (repaint) => { updateCardRepaint = repaint; },
     });
   }
 

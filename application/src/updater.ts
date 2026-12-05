@@ -84,6 +84,79 @@ export function drainGateMessage(verdict: DrainVerdict): string | null {
   return "The backend is still shutting down. The update will continue once it has fully stopped.";
 }
 
+/** [W41] Phase of the update journey the ready card reflects. Pure.
+ *  "idle"      — nothing found (or dismissed by the user);
+ *  "available" — a newer version exists, the card offers 「开始更新」;
+ *  "downloading"— the user clicked; progress is reported separately;
+ *  "ready"     — the package is on disk, the card offers 「重启并安装」.
+ *  The card is the only surface: no modal, no OS notification. */
+export type UpdatePhase = "idle" | "available" | "downloading" | "ready";
+
+/** What the ready card should render for a given phase. Pure.
+ *  `progress` is 0–100 while downloading (null when unknown — electron-updater
+ *  reports bytes without a total early in the transfer). */
+export interface UpdateCardModel {
+  visible: boolean;
+  title: string;
+  /** Version the card is about; empty when nothing is offered. */
+  version: string;
+  actionLabel: string;
+  /** Accessible name for the close button. Carried here because the overlay
+   *  has no dictionary of its own — same reason the copy above lives in the
+   *  model (an English aria-label on a Chinese card reads wrong aloud). */
+  dismissLabel: string;
+  /** True while the action button is inert (transfer in flight). */
+  busy: boolean;
+  progress: number | null;
+}
+
+export function updateCardModel(
+  phase: UpdatePhase,
+  version: string,
+  progress: number | null,
+  locale: "zh-CN" | "en",
+): UpdateCardModel {
+  const zh = locale === "zh-CN";
+  if (phase === "idle") {
+    return {
+      visible: false, title: "", version: "", actionLabel: "",
+      dismissLabel: "", busy: false, progress: null,
+    };
+  }
+  if (phase === "available") {
+    return {
+      visible: true,
+      title: zh ? "新版本已就绪" : "New version available",
+      version,
+      actionLabel: zh ? "开始更新" : "Start update",
+      dismissLabel: zh ? "关闭" : "Close",
+      busy: false,
+      progress: null,
+    };
+  }
+  if (phase === "downloading") {
+    const suffix = progress === null ? "" : ` ${Math.floor(progress)}%`;
+    return {
+      visible: true,
+      title: zh ? `正在下载${suffix}` : `Downloading${suffix}`,
+      version,
+      actionLabel: zh ? "下载中…" : "Downloading…",
+      dismissLabel: zh ? "关闭" : "Close",
+      busy: true,
+      progress,
+    };
+  }
+  return {
+    visible: true,
+    title: zh ? "更新已下载，可以安装" : "Update downloaded",
+    version,
+    actionLabel: zh ? "重启并安装" : "Restart and install",
+    dismissLabel: zh ? "关闭" : "Close",
+    busy: false,
+    progress: null,
+  };
+}
+
 /** Compute the next check delay. Pure.
  * The FIRST check is delayed past the cold start; every subsequent check
  * runs on the flat interval regardless of wall-clock drift (a check that
@@ -127,10 +200,13 @@ export interface SetupOptions {
   autoUpdater: AutoUpdaterLike;
   /** Main-process logger (goes to the shell log). */
   log: (line: string) => void;
-  /** Prompt the user; resolves true when they confirmed the download. */
-  prompt: (version: string) => Promise<boolean>;
-  /** Notify the user of progress / completion / errors (fire-and-forget). */
-  notify: (kind: "downloading" | "ready" | "error" | "drain-blocked", detail: string) => void;
+  /** [W41] Push the card state to the renderer (fire-and-forget). Replaces
+   *  the old modal `prompt`: the card IS the prompt, and it never blocks.
+   *  Called on every phase change and on every progress tick. */
+  onCard: (model: UpdateCardModel) => void;
+  /** [W41] Locale used for the card copy. Read per call so a locale change
+   *  takes effect on the next phase transition. */
+  locale: () => "zh-CN" | "en";
   /** Facts for the drain gate, supplied by main.ts. */
   stackFacts: () => { hasHandle: boolean; stopInFlight: boolean };
   /** Stop the stack (drain gate passes only when it resolves). */
@@ -156,16 +232,35 @@ export interface SetupOptions {
    *  visible install for a PENDING (gate-blocked) update. Pure plumbing:
    *  main.ts holds the reference; the updater never imports main. */
   registerDrainRetry?: (retry: () => void) => void;
+  /** [W41] Receives the card's action hook: the renderer calls it when the
+   *  user clicks the card button. Behaviour depends on the current phase —
+   *  "available" starts the download, "ready" runs the drain gate and
+   *  installs. Same plumbing pattern as registerDrainRetry. */
+  registerCardAction?: (action: () => void) => void;
+  /** [W41] Receives the dismiss hook: the card's close button drops the
+   *  current offer so the next periodic check re-offers it without the card
+   *  reappearing the instant the user closed it. */
+  registerCardDismiss?: (dismiss: () => void) => void;
+  /** [W41] Receives a repaint hook: re-emits the CURRENT card model with the
+   *  locale `locale()` returns right now. main.ts calls it when the SPA
+   *  reports a different language, so a card on screen switches copy instead
+   *  of waiting for the next phase transition to catch up. */
+  registerCardRepaint?: (repaint: () => void) => void;
 }
 
 /**
- * Wire the F11 conservative update flow. Thin IO.
+ * Wire the [W41] card-driven update flow. Thin IO.
  *
  * Flow: (startup + interval) → checkForUpdates → [update-available] →
- * prompt (NOT auto-download) → downloadUpdate → [update-downloaded] →
- * drain gate → stopStack → quitAndInstall(false, true).
- * The non-silent quitAndInstall keeps the user's eyes on the restart —
- * "never silent" applies to the whole journey, not just the download.
+ * card "available" (NO download yet) → user clicks → downloadUpdate →
+ * [download-progress] ticks → [update-downloaded] → card "ready" →
+ * user clicks → drain gate → stopStack → quitAndInstall(false, true).
+ *
+ * Differences from the F11 modal flow this replaces: nothing is modal, and
+ * the install never happens on its own. The card holds the decision at both
+ * ends (start the transfer, start the install), which is strictly less
+ * intrusive than a dialog that interrupts and an install that restarts the
+ * app mid-use.
  */
 export function setupAutoUpdate(opts: SetupOptions): void {
   const { app, autoUpdater, log } = opts;
@@ -174,22 +269,42 @@ export function setupAutoUpdate(opts: SetupOptions): void {
   const policy = updatePolicy();
 
   // F11: never silent — both automatic knobs OFF. The only path to install
-  // is the user confirming the prompt, then the drain gate, then an
-  // explicit (visible) quitAndInstall.
+  // is the user clicking the card, then the drain gate, then an explicit
+  // (visible) quitAndInstall.
   autoUpdater.autoDownload = false;
   autoUpdater.autoInstallOnAppQuit = false;
 
   let checkTimer: ReturnType<typeof setTimeoutImpl> | null = null;
   let hasCheckedAlready = false;
-  let promptedVersion: string | null = null;
-  let promptExpiresAt = 0;
   let downloadInFlight = false;
   // F8: a downloaded update that the drain gate blocked stays pending —
   // "blocked" must mean "install after the backend stops", not "never".
-  // The onDrainBlocked hook offers the user that path; stopStackThenInstall
-  // is the single door to the visible install for both gate-pass and
-  // gate-blocked-then-drained paths.
   let pendingInstall = false;
+
+  // [W41] Card state. `phase` is the single source the renderer paints;
+  // `offeredVersion` survives a dismiss so the next check can re-offer
+  // without the card resurrecting immediately.
+  let phase: UpdatePhase = "idle";
+  let offeredVersion = "";
+  let downloadProgress: number | null = null;
+  /** Versions the user closed the card on. A re-check skips these so the
+   *  card does not pop back within the same session; a NEW version still
+   *  shows. */
+  const dismissedVersions = new Set<string>();
+
+  const pushCard = (): void => {
+    opts.onCard(updateCardModel(phase, offeredVersion, downloadProgress, opts.locale()));
+  };
+
+  const setPhase = (next: UpdatePhase): void => {
+    phase = next;
+    if (next !== "downloading") downloadProgress = null;
+    pushCard();
+  };
+
+  // Initial paint: the renderer may attach after setup runs, so main.ts
+  // re-sends the current model when the page finishes loading.
+  pushCard();
 
   const scheduleNext = (): void => {
     const delay = nextCheckDelayMs(hasCheckedAlready, policy);
@@ -207,6 +322,58 @@ export function setupAutoUpdate(opts: SetupOptions): void {
     });
   };
 
+  /** [W41] The one action the card's button drives, branched on phase.
+   *  "available" → start the transfer; "ready" → gate + install. */
+  const runCardAction = (): void => {
+    if (phase === "available") {
+      if (downloadInFlight) return;
+      downloadInFlight = true;
+      setPhase("downloading");
+      autoUpdater.downloadUpdate().catch(err => {
+        downloadInFlight = false;
+        log(`update download failed: ${String(err)}`);
+        // Fall back to offering it again rather than leaving a dead card.
+        setPhase("available");
+      });
+      return;
+    }
+    if (phase === "ready") {
+      const facts = opts.stackFacts();
+      const verdict = drainGateVerdict(stackStateFrom(facts.hasHandle, facts.stopInFlight));
+      if (!verdict.ok) {
+        const msg = drainGateMessage(verdict)!;
+        log(`update ready but drain gate blocked: ${verdict.reason}`);
+        pendingInstall = true;
+        opts.onDrainBlocked?.(msg);
+        return;
+      }
+      log("update: user clicked install — stopping the backend, then installing");
+      stopStackThenInstall();
+      return;
+    }
+    // idle / downloading: the button is inert; ignore stray clicks.
+  };
+  opts.registerCardAction?.(runCardAction);
+
+  // [W41] Closing the card drops the current offer: the version is
+  // remembered as dismissed so the next 6h check does not resurrect it.
+  opts.registerCardDismiss?.(() => {
+    if (phase === "available" && offeredVersion) {
+      dismissedVersions.add(offeredVersion);
+      log(`update ${offeredVersion}: card dismissed — will re-offer on the next check`);
+      offeredVersion = "";
+      setPhase("idle");
+    }
+  });
+
+  // [W41] Repaint on demand: a locale switch re-renders the visible card
+  // with the new copy (the model carries the strings, so a repaint is just
+  // a new model — no renderer-side dictionary).
+  opts.registerCardRepaint?.(() => {
+    if (phase === "idle") return;
+    pushCard();
+  });
+
   // F8: the drain-blocked dialog's "stop and install" lands here — a
   // pending install exists (the gate blocked it), so rerun the same
   // stopStack → visible install sequence. Guarded: with nothing pending
@@ -223,7 +390,7 @@ export function setupAutoUpdate(opts: SetupOptions): void {
   // "暂不安装" click froze update checks for the whole session.
   opts.registerDrainDismiss?.(() => {
     if (!pendingInstall) return;
-    log("update: user dismissed the drain-blocked dialog — pending install dropped, periodic checks resume");
+    log("update: user dismissed the drain-blocked dialog — periodic checks resume");
     pendingInstall = false;
     opts.onDrainDismissed?.();
   });
@@ -242,31 +409,25 @@ export function setupAutoUpdate(opts: SetupOptions): void {
     const version = (info as { version?: string } | undefined)?.version ?? null;
     if (!version) return;
     if (!shouldPromptForUpdate(app.getVersion(), version)) return;
-    // Respect a still-valid earlier prompt for the same version (the
-    // interval re-fired while the user is still deciding).
-    const samePending = promptedVersion === version && Date.now() < promptExpiresAt;
-    if (samePending) return;
-    promptedVersion = version;
-    promptExpiresAt = Date.now() + policy.promptTtlMs;
-    void opts.prompt(version).then(confirmed => {
-      promptExpiresAt = 0;
-      if (!confirmed) {
-        log(`update ${version}: declined — will re-offer on the next check`);
-        return;
-      }
-      if (downloadInFlight || pendingInstall) return;
-      downloadInFlight = true;
-      opts.notify("downloading", version);
-      autoUpdater.downloadUpdate().catch(err => {
-        downloadInFlight = false;
-        opts.notify("error", String(err));
-      });
-    });
+    // The user closed this exact version earlier this session.
+    if (dismissedVersions.has(version)) return;
+    // Already offering / transferring / holding this one — do not restart.
+    if (offeredVersion === version && phase !== "idle") return;
+    log(`update ${version}: available — card shown, no download until the user clicks`);
+    offeredVersion = version;
+    setPhase("available");
   });
 
   autoUpdater.on("update-not-available", () => {
-    // Quiet: no notification for "you are up to date" (F11: prompt only
-    // when there is something to decide).
+    // Quiet: nothing to offer means nothing on screen (F11 spirit).
+  });
+
+  // [W41] Byte-level progress for the card's "Downloading 42%" title.
+  autoUpdater.on("download-progress", (progress: unknown) => {
+    const p = progress as { percent?: number } | undefined;
+    if (phase !== "downloading") return;
+    downloadProgress = typeof p?.percent === "number" ? p.percent : null;
+    pushCard();
   });
 
   // F14: the real electron-updater event is "update-downloaded" (exports
@@ -277,24 +438,9 @@ export function setupAutoUpdate(opts: SetupOptions): void {
   // asserts the exact UpdaterEvents set.
   autoUpdater.on("update-downloaded", () => {
     downloadInFlight = false;
-    // Drain gate BEFORE install (F19 inheritance).
-    const facts = opts.stackFacts();
-    const verdict = drainGateVerdict(stackStateFrom(facts.hasHandle, facts.stopInFlight));
-    if (!verdict.ok) {
-      const msg = drainGateMessage(verdict)!;
-      log(`update ready but drain gate blocked: ${verdict.reason}`);
-      pendingInstall = true;
-      opts.notify("drain-blocked", msg);
-      // F8: "blocked" must not be a dead end. The hook (main.ts) offers
-      // "stop the backend and install now". F15: if the user DISMISSES
-      // that offer, onDrainDismissed drops the pending install so the
-      // periodic checks (and re-prompts) resume instead of silently
-      // freezing for the rest of the session.
-      opts.onDrainBlocked?.(msg);
-      return;
-    }
-    opts.notify("ready", app.getVersion());
-    stopStackThenInstall();
+    if (offeredVersion) dismissedVersions.delete(offeredVersion);
+    log("update downloaded: card switched to install-ready (install waits for the click)");
+    setPhase("ready");
   });
 
   autoUpdater.on("error", (err: unknown) => {
@@ -308,5 +454,5 @@ export function setupAutoUpdate(opts: SetupOptions): void {
   // Startup check delayed past the cold start (bandwidth contention with
   // the backend's first-boot provisioning would be user-visible).
   scheduleNext();
-  log(`auto-update armed (first check in ${Math.round(policy.firstDelayMs / 1000)}s, then every ${Math.round(policy.intervalMs / 3_600_000)}h; prompts only, never silent)`);
+  log(`auto-update armed (first check in ${Math.round(policy.firstDelayMs / 1000)}s, then every ${Math.round(policy.intervalMs / 3_600_000)}h; card-driven, nothing downloads or installs on its own)`);
 }
