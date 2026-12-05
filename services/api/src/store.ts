@@ -19,7 +19,7 @@ import { filterEnabledMcpSources } from "@sciencediscovery/mcp-sources";
 import type { ConfigurationLiveActivation, ConfigurationSnapshot } from "./configuration/types.js";
 import { normalizeSpecialistRuntime } from "./specialist-runtime/config.js";
 import type { ConfigurationScope, ConfigurationValues as ScopedConfigurationValues } from "@sciencediscovery/schema";
-import { DEFAULT_MODEL_API_VARIANT, DEFAULT_MODEL_DISCOVERY, effectiveRunnerIds, isEvidenceSessionReadOnly, normalizePermissionDescription, specialistCapabilityAccess } from "@sciencediscovery/schema";
+import { DEFAULT_MODEL_API_VARIANT, DEFAULT_MODEL_DISCOVERY, effectiveRunnerIds, isEvidenceSessionReadOnly, neverAutoApproves, normalizePermissionDescription, specialistCapabilityAccess } from "@sciencediscovery/schema";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { ExecutionBlocks } from "@sciencediscovery/governance";
 import { createHash, randomUUID } from "node:crypto";
@@ -7195,7 +7195,9 @@ export class SessionStore {
         }
       }
     }
-    if (session.approvalMode === "always_allow" && action !== "direct_code") {
+    // A host-directory grant exposes host data to a model-driven caller, so
+    // it belongs with direct_code: always a card, never auto-approved.
+    if (session.approvalMode === "always_allow" && !neverAutoApproves(action)) {
       const authorization = this.createPermissionAuthorization({
         action,
         ...context,
@@ -7411,9 +7413,13 @@ export class SessionStore {
     session.permissionEpochId = permissionEpoch.id;
     session.updatedAt = permissionEpoch.createdAt;
     this.catalog.permissionEpochs.push(permissionEpoch);
+    // Switching to Full access settles everything waiting on a card except the
+    // actions that must always be answered explicitly: a directory grant that
+    // is pending when the user flips the mode would otherwise become an
+    // authorization the user never saw a card for.
     const resolvedPendingRequests = approvalMode === "always_allow"
       ? this.catalog.permissionRequests.filter((request) =>
-          request.sessionId === session.id && request.state === "pending" && request.action !== "direct_code")
+          request.sessionId === session.id && request.state === "pending" && !neverAutoApproves(request.action))
       : [];
     const authorizations = resolvedPendingRequests.map((request) => {
       request.decidedAt = permissionEpoch.createdAt;

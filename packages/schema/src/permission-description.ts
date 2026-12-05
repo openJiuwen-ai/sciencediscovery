@@ -49,6 +49,7 @@ export type PermissionDescription =
   }
   | { kind: "specialist-runtime"; runtime: string; workspaceRoot: string }
   | { hosts: string[]; kind: "network"; purpose: string; runnerId: string }
+  | { kind: "directory"; mode: "read-only"; paths: string[]; purpose: string; runnerId: string; subagentId?: string }
   | {
     environmentId?: string;
     kind: "environment";
@@ -97,7 +98,13 @@ export function formatPermissionDescription(
 }
 
 const MAX_IDENTIFIER = 200;
-const MAX_PATH = 1024;
+/**
+ * The longest path a permission description keeps. Exported because the
+ * consent gate has to refuse a path this long before a card is shown: the
+ * ticket and the Runner use the full string, so a longer path would make
+ * the card name a truncated path while a different one is granted.
+ */
+export const MAX_PATH = 1024;
 const MAX_COMMAND = 20_000;
 const MAX_HOSTS = 16;
 const MAX_PATHS = 50;
@@ -176,6 +183,15 @@ export function normalizePermissionDescription(value: unknown): PermissionDescri
       const hosts = texts(raw.hosts, MAX_HOSTS);
       const purpose = text(raw.purpose);
       return runnerId && hosts && purpose ? { hosts, kind: "network", purpose, runnerId } : undefined;
+    }
+    case "directory": {
+      if (raw.mode !== "read-only") return undefined;
+      const runnerId = text(raw.runnerId);
+      const paths = texts(raw.paths, 8);
+      const purpose = text(raw.purpose);
+      if (!runnerId || !paths?.length || !purpose) return undefined;
+      const subagentId = text(raw.subagentId);
+      return { kind: "directory", mode: "read-only", paths, purpose, runnerId, ...(subagentId ? { subagentId } : {}) };
     }
     case "environment": {
       if (!["create", "delete", "install", "setup", "uninstall"].includes(String(raw.operation))) return undefined;

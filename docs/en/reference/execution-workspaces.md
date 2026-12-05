@@ -47,6 +47,33 @@ The product does not automatically copy external symlink targets. Use `workspace
 already in another managed Workspace; it does not import arbitrary host directories. After correcting
 the data, retry the computation and verify its real outputs instead of substituting synthetic data.
 
+### Reading host paths outside the sandbox (read-only consent)
+
+When the data already lives on the host (for example `/HyperAI-Data/.../report.md`) and copying it is
+impractical, name the path to the Agent in the conversation. The sandbox cannot see it by default (the
+mount allowlist isolates it); the Agent calls `request_directory_access` to request a **read-only**
+mount: a conversation permission card shows the exact paths and purpose, and the user approves or
+denies. After approval the Agent passes a one-use token in the next `run_shell`, and that execution's
+sandbox mounts the directory read-only: files are readable, writes fail outright (EROFS). Content
+that needs changing should be copied into the workspace first.
+
+![Directory permission card (en)](../../images/directory-card-en.png)
+
+- Consent matches paths exactly: what is approved is the absolute path (or paths, in one declaration)
+  the user confirmed, never widened to a parent directory and never a wildcard. The sandbox binds
+  the directory **at the approved path** (even when the approved path is a host symlink, what is
+  mounted is its canonical target, at the path the user approved).
+- Full access (`always_allow`) mode **never skips** the directory card: every read-only directory
+  grant must be confirmed by the user in the conversation.
+- The token is one-use, valid only for that execution, Agent and Runner; a denial keeps the paths
+  invisible, and the Agent reports the blocked read explicitly.
+- No read-write mount exists: writing to the host goes through the explicit `request_direct_execution`
+  consent instead.
+- Persistent sessions (persistent kernels/shells) do not accept one-use directory tokens; directory
+  consent applies to one-shot executions.
+- Details (validation, denied roots and their subtrees, epoch snapshot semantics) live in
+  [Sandbox execution](../developer-docs/sandbox-execution.md) 3.1.5.
+
 ## Environment changes
 
 Use `environment_create`, `environment_install` and `environment_uninstall` to manage packages. The creation language selects initial tools, not a permanent restriction: conda can add Python or R, after which pip or CRAN/Bioconductor can operate in that same environment. Updates change the managed prefix in place without cloning every Revision. Execution resolves the latest state by environment ID and records the actual Revision used. Rebuilding a historical environment is not exposed to the Agent.
