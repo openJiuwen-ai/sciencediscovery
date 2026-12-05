@@ -4603,6 +4603,18 @@
       ]
     },
     {
+      "source": "services/api/src/agent-run/sd-perf.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/agent-run/sd-perf.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "apps/desktop/src/App.tsx",
       "risk": "P1",
       "owner": "desktop",
@@ -4635,8 +4647,7 @@
           "complexity": "C1"
         }
       ]
-    }
-,
+    },
     {
       "source": "apps/desktop/src/views/ArchivedSessionBanner.tsx",
       "risk": "P1",
@@ -4662,6 +4673,18 @@
       ]
     },
     {
+      "source": "services/api/src/agent-run/jiuwenswarm-agent.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/agent-run/jiuwenswarm-agent.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
       "source": "apps/desktop/src/views/retry-prompt.ts",
       "risk": "P1",
       "owner": "desktop",
@@ -4670,6 +4693,18 @@
           "source": "apps/desktop/tests/run-failure-retry.test.tsx",
           "layer": "ut",
           "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/agent-run/jiuwenswarm-model-gateway.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/agent-run/jiuwenswarm-model-gateway.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
         }
       ]
     },
@@ -4720,8 +4755,7 @@
           "complexity": "C3"
         }
       ]
-    }
-,
+    },
     {
       "source": "services/api/src/runs/index.ts",
       "risk": "P1",
