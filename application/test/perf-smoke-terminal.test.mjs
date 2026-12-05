@@ -44,6 +44,10 @@ function patternFromScript(name) {
 const doneRe = patternFromScript("chat_done_re");
 const deadRe = patternFromScript("chat_dead_re");
 
+// Read the win twin up front so the R-C19 assertions below can also hold it to
+// account, not just the bash side.
+const winScript = readFileSync(resolve(here, "..", "scripts", "perf-smoke-win.ps1"), "utf8");
+
 /** One SSE frame is one line — exactly what `grep -q` sees. */
 const frames = (lines) => lines.map((o) => `data: ${JSON.stringify(o)}`).join("\n");
 
@@ -84,9 +88,58 @@ test("F12: failed / cancelled / interrupted are all recognised as terminal-bad",
   }
 });
 
-test("F12: a bare event name still counts — other emitters never publish run.status", () => {
-  assert.ok(doneRe.test("data: run.completed"), "a bare run.completed line is a terminal signal");
-  assert.ok(deadRe.test("data: run.failed"), "a bare run.failed line is a terminal signal");
+// R-C19: the bare-name alternative was a false green.
+// `run.completed` / `run.cancelled` ARE real terminal event types here (not a
+// `status` value — see the `type: "run.completed"` / `type: "run.cancelled"`
+// emitters in services/api/src/runs/index.ts), so the name must stay
+// recognised; dropping it would miss genuine failures, which is worse than a
+// false green. What changed is that the name is now anchored to its key:
+// `"type":"run.completed"`. Measured before this test existed, a tool trace of
+//   {"tool":{"output":"saw type run.completed earlier"},"type":"tool.result"}
+// satisfied the bare form, so a chat still thinking could read as drained.
+// JSON.stringify escapes a nested copy to \"type\":\"run.completed\", which the
+// anchored form does not match — that is what closes the hole.
+
+test("R-C19: a frame that merely MENTIONS the terminal event name is not a terminal frame", () => {
+  // The exact false green: the run is still going, a tool printed the name.
+  const quoting = `data: ${JSON.stringify({ tool: { output: "saw type run.completed earlier" }, type: "tool.result" })}\n`;
+  assert.ok(!doneRe.test(quoting), "quoting run.completed in tool output must not read as the run finishing");
+  const quotingDead = `data: ${JSON.stringify({ tool: { output: "the run.failed path" }, type: "tool.result" })}\n`;
+  assert.ok(!deadRe.test(quotingDead), "quoting run.failed in tool output must not read as a dead run");
+});
+
+test("R-C19: a real bare-type terminal event is still recognised", () => {
+  // The other half of the fix: tightening must not lose a genuine terminal
+  // event. `type` may sit anywhere in the object; only the key is anchored.
+  const completed = `data: ${JSON.stringify({ files: [], message: "done", type: "run.completed" })}\n`;
+  assert.ok(doneRe.test(completed), "a real run.completed event is still terminal");
+  const cancelled = `data: ${JSON.stringify({ files: [], reason: "Run cancelled", runId: "r1", type: "run.cancelled" })}\n`;
+  assert.ok(deadRe.test(cancelled), "a real run.cancelled event is still terminal-bad");
+  assert.ok(!doneRe.test(cancelled), "a cancelled run must never read as done");
+});
+
+test("R-C19: the unanchored bare-name alternative is gone from both scripts", () => {
+  // A regression would put the substring back. `\|run\.completed` is the exact
+  // shape that was there; the anchored `"type":"run\.completed"` is fine.
+  assert.ok(
+    !/"type":"run\\\.status"\.\*"status":"completed"\\\|"status":"completed"\.\*"type":"run\\\.status"\\\|run\\\.completed'/.test(script),
+    "the shell pattern must no longer end in the unanchored bare name",
+  );
+  assert.ok(/"type":"run\\\.completed"'/.test(script), "the shell pattern must carry the anchored form");
+  assert.ok(
+    !/\$_ -match 'run\\\.completed'/.test(winScript),
+    "the win twin must no longer use the unanchored bare name",
+  );
+  assert.ok(/\$_ -match '"type":"run\\\.completed"'/.test(winScript), "the win twin must carry the anchored form");
+});
+
+test("F12: a bare event name line still counts — the smoke keeps a cheap fallback", () => {
+  // NOT a real api frame (writeSse always emits `data: {json}`), so this is
+  // deliberately weaker than the assertions above: it only records that a
+  // log line carrying the event name as a key is accepted. Kept because the
+  // win twin's frame splitter can yield partial lines on a truncated log.
+  assert.ok(doneRe.test('data: {"type":"run.completed"}'), "an event-name frame is a terminal signal");
+  assert.ok(deadRe.test('data: {"type":"run.failed"}'), "a failed event-name frame is a terminal signal");
 });
 
 test("F12: the script consults the helpers, not an inline duplicate pattern", () => {
@@ -110,17 +163,17 @@ test("F12: the script consults the helpers, not an inline duplicate pattern", ()
 // extracts the per-frame predicate, and evaluates it against the same
 // frame corpus the bash side is held to. If the two sides ever disagree
 // about what "a finished run" means, this fails.
-const winScript = readFileSync(resolve(here, "..", "scripts", "perf-smoke-win.ps1"), "utf8");
 
 test("F12 (win): the per-frame predicate agrees with the bash pattern's verdicts", () => {
   // A single "frame" is one SSE `data: {json}` line. Mirror the PowerShell
   // predicate exactly (see the $doneFrame block) and check it answers the
   // same way the bash-side regex does on the same corpus.
   const doneOnFrame = (frame) =>
-    (/\"type\":\"run\.status\"/.test(frame) && /\"status\":\"completed\"/.test(frame)) || /run\.completed/.test(frame);
+    (/\"type\":\"run\.status\"/.test(frame) && /\"status\":\"completed\"/.test(frame)) ||
+    /\"type\":\"run\.completed\"/.test(frame);
   const deadOnFrame = (frame) =>
     (/\"type\":\"run\.status\"/.test(frame) && /\"status\":\"(failed|cancelled|interrupted)\"/.test(frame)) ||
-    /run\.(failed|cancelled|interrupted)/.test(frame);
+    /\"type\":\"run\.(failed|cancelled|interrupted)\"/.test(frame);
 
   const corpus = [
     ["real terminal frame (run,status,type order)", frames([runStatus("running"), runStatus("completed")]), true, false],
@@ -128,8 +181,21 @@ test("F12 (win): the per-frame predicate agrees with the bash pattern's verdicts
     ["tool completed, run still running", frames([runStatus("running"), { tool: { name: "x" }, status: "completed" }]), false, false],
     ["failed frame", frames([runStatus("failed")]), false, true],
     ["interrupted frame", frames([runStatus("interrupted")]), false, true],
-    ["bare run.completed", "data: run.completed", true, false],
-    ["bare run.failed", "data: run.failed", false, true],
+    ["run.completed event", `data: ${JSON.stringify({ files: [], message: "done", type: "run.completed" })}`, true, false],
+    ["run.cancelled event", `data: ${JSON.stringify({ files: [], reason: "Run cancelled", type: "run.cancelled" })}`, false, true],
+    // R-C19: this one must be FALSE on both sides — it was true before.
+    [
+      "tool trace quoting run.completed",
+      `data: ${JSON.stringify({ tool: { output: "saw type run.completed earlier" }, type: "tool.result" })}`,
+      false,
+      false,
+    ],
+    [
+      "tool trace quoting run.failed",
+      `data: ${JSON.stringify({ tool: { output: "the run.failed path" }, type: "tool.result" })}`,
+      false,
+      false,
+    ],
   ];
 
   for (const [label, log, wantDone, wantDead] of corpus) {

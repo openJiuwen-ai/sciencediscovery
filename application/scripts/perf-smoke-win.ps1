@@ -407,15 +407,21 @@ try {
     # an ordered pattern too. Split into frames first (each SSE event is one
     # `data: {json}` line) and require each half on the SAME line. Key order is
     # not pinned by the schema, so both orders are accepted rather than
-    # assuming one; `run.completed` stays a valid signal on its own because
-    # other emitters publish the bare event name.
+    # assuming one. `run.completed` is a real terminal EVENT TYPE here (not a
+    # status value; see services/api/src/runs/index.ts), so it stays a valid
+    # signal on its own — but R-C19 anchored it to the serialised key
+    # `"type":"run…"`. The bare substring it used to be was satisfied by any
+    # frame mentioning the name in its text, e.g. a tool trace quoting it,
+    # which read a still-running chat as drained. JSON.stringify escapes a
+    # nested copy as \"type\":\"run.completed\", so anchoring costs nothing and
+    # removes the false green.
     $sseFrames = @($sse -split "`r?`n")
     $doneFrame = @($sseFrames | Where-Object {
-      ($_ -match '"type":"run\.status"' -and $_ -match '"status":"completed"') -or $_ -match 'run\.completed'
+      ($_ -match '"type":"run\.status"' -and $_ -match '"status":"completed"') -or $_ -match '"type":"run\.completed"'
     })
     $deadFrame = @($sseFrames | Where-Object {
       ($_ -match '"type":"run\.status"' -and $_ -match '"status":"(failed|cancelled|interrupted)"') -or
-      $_ -match 'run\.(failed|cancelled|interrupted)'
+      $_ -match '"type":"run\.(failed|cancelled|interrupted)"'
     })
     if ($deadFrame.Count -gt 0) {
       Write-Host "[perf-smoke-win] first chat run reached a FAILED/CANCELLED/INTERRUPTED terminal status (sse log: $sseLog) — the 5 chain broke mid-run, not a segment hang"
@@ -443,7 +449,9 @@ try {
   # F55: the path rides argv (an embedded path loses to PowerShell's
   # two-character "\\" literal); a read that fails or yields nothing readable
   # falls to the floor LOUDLY (the floor exists for a broken number, not for a
-  # broken read — the mac twin fails the run when the budget file is missing).
+  # broken read — and the mac twin behaves the same way: it prints the 20 s
+  # floor and continues rather than failing the run, so both platforms judge
+  # a missing budget identically).
   function Settle-Warmup {
     param([Parameter(Mandatory=$true)][string]$Label)
     $budgetPath = Join-Path $ScriptDir "perf-budget.json"
