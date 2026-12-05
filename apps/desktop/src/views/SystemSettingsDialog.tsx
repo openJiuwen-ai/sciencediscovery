@@ -18,6 +18,7 @@ import { createSession, ensureInbox } from "../api/sessions.js";
 import type { ApiClient } from "../api/client.js";
 import type { Specialist } from "../api/types.js";
 import type { WorkspaceActions, WorkspaceState } from "../app/use-workspace.js";
+import { commitsOnEnter } from "../app/ime-enter.js";
 import { TEXT } from "../text.js";
 import { claimsEscape } from "./dialog-escape.js";
 import { SidebarToggle } from "./SidebarToggle.js";
@@ -196,7 +197,7 @@ export function SystemSettingsDialog({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [navOpen]);
 
   // The backdrop makes this surface modal for the pointer; until #1485 it was
   // modal for the pointer only. The focus stayed on the rail's 设置, #1485
@@ -355,12 +356,12 @@ export function SystemSettingsDialog({
           </div>
           <div className="settings-nav-search">
             <input
-              aria-activedescendant={navMatches[navActive] === undefined ? undefined : `settings-nav-option-${navMatches[navActive]}`}
-              aria-autocomplete="list"
-              aria-controls="settings-nav-results"
-              aria-expanded={filtering && navMatches.length > 0}
+              aria-activedescendant={filtering && navMatches[navActive] !== undefined ? `settings-nav-option-${navMatches[navActive]}` : undefined}
+              aria-autocomplete={filtering ? "list" : undefined}
+              aria-controls={filtering ? "settings-nav-results" : undefined}
+              aria-expanded={filtering ? navMatches.length > 0 : undefined}
               aria-label={TEXT.settings.system.navSearch}
-              role="combobox"
+              role={filtering ? "combobox" : undefined}
               onChange={(event) => {
                 setNavQuery(event.target.value);
                 setNavActive(-1);
@@ -378,7 +379,7 @@ export function SystemSettingsDialog({
                   return;
                 }
                 if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-                  if (navMatches.length === 0) return;
+                  if (!filtering || event.nativeEvent?.isComposing === true || navMatches.length === 0) return;
                   event.preventDefault();
                   const delta = event.key === "ArrowDown" ? 1 : -1;
                   // Starting at -1, `(current + delta + len) % len` lands on
@@ -391,7 +392,7 @@ export function SystemSettingsDialog({
                   );
                   return;
                 }
-                if (event.key === "Enter") {
+                if (filtering && commitsOnEnter(event)) {
                   const target = navMatches[navActive];
                   if (target !== undefined) {
                     event.preventDefault();
@@ -419,7 +420,7 @@ export function SystemSettingsDialog({
               </button>
             ) : null}
           </div>
-          <div className="settings-nav-scroll" id="settings-nav-results" role="listbox" aria-label={TEXT.settings.system.navSearch}>
+          <div className="settings-nav-scroll" id="settings-nav-results" role={filtering ? "listbox" : undefined} aria-label={filtering ? TEXT.settings.system.navSearch : undefined}>
             {filtering && navMatches.length > 0 ? (
               <p className="sr-only" role="status">{TEXT.settings.system.navSearchCount(navMatches.length)}</p>
             ) : null}
