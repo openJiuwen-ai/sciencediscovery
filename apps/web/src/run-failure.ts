@@ -25,8 +25,8 @@ const FAILURE_MESSAGE_KEYS: Record<RunFailureCode, MessageKey> = {
   "rate-limited": "runFailure.rate-limited",
   "semantic-error": "runFailure.semantic-error",
   "server-error": "runFailure.server-error",
-  "stream-interrupted": "runFailure.stream-interrupted",
-  "stream-invalid": "runFailure.stream-invalid",
+  "stream-dropped": "runFailure.stream-dropped",
+  "stream-unreadable": "runFailure.stream-unreadable",
   timeout: "runFailure.timeout",
   "transport-error": "runFailure.transport-error",
   unauthorized: "runFailure.unauthorized",
@@ -42,15 +42,16 @@ export function formatRunFailure(code: RunFailureCode | undefined): string {
 }
 
 /** The classes the gateway reports as one of the two stream failure codes. Kept in
- *  step with `codeForStreamFailure` in `services/api/src/run-failure.ts`. */
+ *  step with `codeForStreamFailure` in `services/api/src/run-failure.ts`.
+ *  `aborted` is absent on purpose: it is the reader stopping the run, so there is
+ *  no fault to explain. */
 const STREAM_CAUSE_BY_CLASS: Readonly<Record<string, MessageKey>> = {
-  network: "runFailure.streamCause.stream-interrupted",
-  timeout: "runFailure.streamCause.stream-interrupted",
-  aborted: "runFailure.streamCause.stream-interrupted",
-  parse: "runFailure.streamCause.stream-invalid",
-  invalid_response: "runFailure.streamCause.stream-invalid",
-  empty_completion: "runFailure.streamCause.stream-invalid",
-  reasoning_only: "runFailure.streamCause.stream-invalid",
+  network: "runFailure.streamCause.stream-dropped",
+  timeout: "runFailure.streamCause.stream-dropped",
+  parse: "runFailure.streamCause.stream-unreadable",
+  invalid_response: "runFailure.streamCause.stream-unreadable",
+  empty_completion: "runFailure.streamCause.stream-unreadable",
+  reasoning_only: "runFailure.streamCause.stream-unreadable",
 };
 
 /**

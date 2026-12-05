@@ -664,8 +664,12 @@ export const RUN_FAILURE_CODES = [
   "rate-limited",
   "semantic-error",
   "server-error",
-  "stream-interrupted",
-  "stream-invalid",
+  // Named for the stream stopping, not for the run being "interrupted": a run
+  // status already uses that word for a run the reader or a restart stopped,
+  // and one surface cannot carry both meanings. Do not fold these back into
+  // `stream-interrupted`.
+  "stream-dropped",
+  "stream-unreadable",
   "timeout",
   "transport-error",
   "unauthorized",

@@ -36,32 +36,39 @@ type StreamClass = (typeof STREAM_CLASSES)[number];
 /**
  * What the gateway's class says about a run that ended on a fixed string.
  *
- * `network`, `timeout` and `aborted` all mean the stream stopped before it could
- * produce a turn, so they map to one code that says exactly that and no more: the
- * gateway's `network` test also matches the word "connection" anywhere in an
- * unrelated error, so claiming the model service could not be reached would send
- * the reader to check a network that may be fine. `parse`, `invalid_response`,
+ * `network` and `timeout` mean the stream stopped before it could produce a turn,
+ * so they map to one code that says exactly that and no more: the gateway's
+ * `network` test also matches the word "connection" anywhere in an unrelated
+ * error, so claiming the model service could not be reached would send the reader
+ * to check a network that may be fine. `parse`, `invalid_response`,
  * `empty_completion` and `reasoning_only` mean a turn arrived that could not be
  * used. `provider_http` carries a status, which is a fact rather than an
  * inference, so it keeps the specific class the status names.
+ *
+ * `aborted` is deliberately absent: it is what the gateway's own abort listener
+ * throws, so it means the reader stopped the run. Calling that a model stream
+ * failure would tell someone who pressed Stop that their model broke, and offer
+ * them a retry of the work they just cancelled. It falls through to the general
+ * classification, where the cancellation the adapter reports is what decides.
  */
-function codeForStreamFailure(classification: StreamClass, httpStatus?: number): RunFailureCode {
+function codeForStreamFailure(classification: StreamClass, httpStatus?: number): RunFailureCode | undefined {
   switch (classification) {
     case "network":
     case "timeout":
-    case "aborted":
-      return "stream-interrupted";
+      return "stream-dropped";
     case "parse":
     case "invalid_response":
     case "empty_completion":
     case "reasoning_only":
-      return "stream-invalid";
+      return "stream-unreadable";
     case "provider_http":
       if (httpStatus === 401 || httpStatus === 403) return "unauthorized";
       if (httpStatus === 429) return "rate-limited";
       return "server-error";
     case "unknown":
       return "semantic-error";
+    case "aborted":
+      return undefined;
   }
 }
 
@@ -88,7 +95,12 @@ export function classifyRunFailure(error: unknown): RunFailureCode {
   // prose markers below: the appended class is a fact about the request that failed, while the
   // markers would read the surrounding sentence and land on the catch-all.
   const stream = streamFailureOf(message);
-  if (stream) return codeForStreamFailure(stream.classification, stream.httpStatus);
+  if (stream) {
+    // A class that names no failure of its own (`aborted` — the reader stopped the
+    // run) falls through to the markers below instead of being turned into one.
+    const code = codeForStreamFailure(stream.classification, stream.httpStatus);
+    if (code !== undefined) return code;
+  }
   if (error instanceof Error && error.name === "TimeoutError") return "timeout";
   // The idle-stall wording ("Agent run stalled: no ... progress for N ms")
   // carries no "timeout" substring, so match the stall phrasing explicitly.
