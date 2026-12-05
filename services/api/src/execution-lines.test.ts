@@ -207,3 +207,31 @@ describe("line counts of one execution's files", () => {
     }
   });
 });
+
+describe("the trailing newline is a terminator, not a line (#1904)", () => {
+  it("counts a created file by its lines, with or without the final newline", () => {
+    assert.deepEqual(countLineChanges("", "a\nb\n"), { added: 2, deleted: 0 });
+    assert.deepEqual(countLineChanges("", "a\nb"), { added: 2, deleted: 0 });
+  });
+
+  it("counts one appended line as one, whichever side ends with a newline", () => {
+    assert.deepEqual(countLineChanges("a\nb\n", "a\nb\nc\n"), { added: 1, deleted: 0 });
+    assert.deepEqual(countLineChanges("a\nb", "a\nb\nc\n"), { added: 1, deleted: 0 });
+  });
+
+  it("does not report a change when only the final newline moves", () => {
+    assert.deepEqual(countLineChanges("a\nb\n", "a\nb"), { added: 0, deleted: 0 });
+    assert.deepEqual(countLineChanges("a\nb", "a\nb\n"), { added: 0, deleted: 0 });
+  });
+
+  it("still counts a blank line, and an empty file has none", () => {
+    assert.deepEqual(countLineChanges("", ""), { added: 0, deleted: 0 });
+    assert.deepEqual(countLineChanges("", "\n"), { added: 1, deleted: 0 });
+    assert.deepEqual(countLineChanges("", "a\n\n"), { added: 2, deleted: 0 });
+  });
+
+  it("reads CRLF the same way", () => {
+    assert.deepEqual(countLineChanges("", "a\r\nb\r\n"), { added: 2, deleted: 0 });
+    assert.deepEqual(countLineChanges("a\r\nb\r\n", "a\r\nb"), { added: 0, deleted: 0 });
+  });
+});

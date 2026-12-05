@@ -71,6 +71,22 @@ function sharedLines(left: readonly string[], right: readonly string[]): number 
 }
 
 /**
+ * The text's lines, as an editor counts them.
+ *
+ * A trailing newline terminates the last line; it does not start an empty one.
+ * Splitting alone adds that empty element, which used to be counted as a line —
+ * so creating `a\\nb\\n` reported three lines and deleting the final newline
+ * reported a removed line (#1904). One trailing empty element is dropped; an
+ * empty file has no lines, and a blank line (`a\\n\\n`) still counts as one.
+ */
+export function textLines(text: string): string[] {
+  if (text.length === 0) return [];
+  const parts = text.split(/\r?\n/);
+  if (parts.at(-1) === "") parts.pop();
+  return parts;
+}
+
+/**
  * How many lines the later text added and removed.
  *
  * The common prefix and suffix are trimmed first, so an edit in a large file
@@ -80,8 +96,8 @@ function sharedLines(left: readonly string[], right: readonly string[]): number 
  * the only one available at that size.
  */
 export function countLineChanges(before: string, after: string): { added: number; deleted: number } {
-  const left = before.length === 0 ? [] : before.split(/\r?\n/);
-  const right = after.length === 0 ? [] : after.split(/\r?\n/);
+  const left = textLines(before);
+  const right = textLines(after);
   if (left.length > MAX_COUNTED_LINES || right.length > MAX_COUNTED_LINES) {
     return { added: right.length, deleted: left.length };
   }
