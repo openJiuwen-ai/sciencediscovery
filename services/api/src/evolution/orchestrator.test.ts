@@ -1174,13 +1174,15 @@ test("a budget stop logs that nothing was published", async () => {
   });
 
   const run = await orchestrator.start({ goal: goal(6, { maxTokens: 4_000 }), sessionId: "s1" });
-  await waitFor(async () => {
-    if ((await store.readRun(run.id))?.status !== "budget_exhausted") return false;
-    const log = await readFile(resolve(logDir, "logs", "api.log"), "utf8").catch(() => "");
-    return log.includes(`event=evolve_publish_skipped bestNodeIndex=1 reason=budget_exhausted runId=${run.id}`);
-  }, "the token gate and the skipped-publication log line");
-
+  // Same race as the seed-won test above: the budget gate makes the run
+  // terminal BEFORE `finish` awaits publishWinner, and the skip line is
+  // written inside that second await. Waiting on the status alone returns in
+  // the window where the run is budget_exhausted but the line is not on disk
+  // yet — the read below then sees a log without it. Wait for the line this
+  // test asserts, not for its precursor. The status is asserted again below,
+  // so the original intent (the gate stopped the run) survives.
   const expected = new RegExp(`event=evolve_publish_skipped bestNodeIndex=1 reason=budget_exhausted runId=${run.id}`);
   const log = await waitForLog(logDir, expected);
   assert.match(log, expected);
+  assert.equal((await store.readRun(run.id))?.status, "budget_exhausted", "the gate still stopped the run");
 });
