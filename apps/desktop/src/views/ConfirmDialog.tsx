@@ -76,7 +76,7 @@ export function ConfirmDialog({
         <header className="modal-header">
           {eyebrow === "" ? null : <span className="modal-eyebrow">{eyebrow}</span>}
           <h2 id="confirm-title">{request.title}</h2>
-          <button aria-label={TEXT.menu.cancel} className="modal-close" onClick={onDismiss} type="button">
+          <button aria-label={request.dismiss ?? TEXT.menu.cancel} className="modal-close" onClick={onDismiss} type="button">
             ×
           </button>
         </header>
@@ -130,7 +130,7 @@ export function ConfirmDialog({
         </div>
         <footer className="modal-footer confirm-footer">
           <button className="secondary-button" onClick={onDismiss} type="button">
-            {TEXT.menu.cancel}
+            {request.dismiss ?? TEXT.menu.cancel}
           </button>
           <button
             className="primary-button"
