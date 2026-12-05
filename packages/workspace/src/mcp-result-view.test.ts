@@ -333,3 +333,30 @@ test("the retention size estimate never refuses a result that fits the bound", a
   const keptHoles = await dispatch(holey);
   assert.equal(typeof JSON.parse(keptHoles.response.content)._retainedOutput.ref, "string");
 });
+
+
+test("field-level reduction says so instead of advising a smaller query (#1891)", async () => {
+  // Eight results whose long abstracts alone overshoot the budget: the reducer
+  // shortens fields inside records and never drops one. That is the shape that
+  // used to answer "Refine the query or lower the result limit.", which cannot
+  // bring back a shortened abstract.
+  const canonical = { records: Array.from({ length: 8 }, (_, index) => ({
+    abstract: `${index}:${"A".repeat(6_000)}`,
+    contentScope: "abstract",
+    identifier: `W${100 + index}`,
+    primaryCitation: { identifier: `W${100 + index}`, source: "openalex",
+      markdown: `[OpenAlex:W${100 + index}](https://openalex.org/W${100 + index})` },
+    title: `Result ${index}`,
+  })) };
+  const { response } = await dispatch(canonical, false, "openalex", "search");
+  const view = JSON.parse(response.content);
+
+  assert.equal(view.truncated, true);
+  assert.equal(view.records.length, 8);
+  assert.equal(view.recordsOmitted, undefined);
+  assert.ok(view.records.some((record: { abstractTruncated?: boolean }) => record.abstractTruncated === true));
+  assert.match(view.instruction, /No record was omitted/u);
+  assert.doesNotMatch(view.instruction, /Refine the query|lower the result limit/u);
+  assert.match(view.instruction, /_retainedOutput/u);
+  assert.match(view.instruction, /read_tool_output/u);
+});
