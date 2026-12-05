@@ -2054,7 +2054,7 @@ export const EN: Text = {
       navSearchClear: "Clear the search",
       navSearchEmpty: (query: string) => `No settings page matches “${query}”`,
       navSearchCount: (count: number) => `${count} settings ${count === 1 ? "page" : "pages"} match`,
-
+      helpAbout: (label: string) => `About ${label}`,
       save: "Save",
       saving: "Saving…",
       categories: {

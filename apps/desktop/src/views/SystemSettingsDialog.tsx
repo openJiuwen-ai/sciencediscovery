@@ -131,8 +131,20 @@ export function SystemSettingsDialog({
   useEffect(() => {
     if (!helpOpen) return;
     const close = (event: KeyboardEvent) => { if (event.key === "Escape") setHelpOpen(false); };
+    /** A circled "!" reads like a tooltip, so a reader will not guess Escape:
+     *  a pointer press anywhere outside the help block dismisses it too, and the
+     *  trigger itself toggles (#1914 review). */
+    const dismiss = (event: PointerEvent) => {
+      const target = event.target as Element | null;
+      if (target?.closest?.(".settings-heading-help, .settings-heading-help-popover")) return;
+      setHelpOpen(false);
+    };
     window.addEventListener("keydown", close);
-    return () => window.removeEventListener("keydown", close);
+    window.addEventListener("pointerdown", dismiss);
+    return () => {
+      window.removeEventListener("keydown", close);
+      window.removeEventListener("pointerdown", dismiss);
+    };
   }, [helpOpen]);
   const [addingModel, setAddingModel] = useState(false);
   /** The query in the directory's own search box (#1814). The tree is 16 pages
@@ -474,10 +486,9 @@ export function SystemSettingsDialog({
                   <h3>{meta.label}</h3>
                   {GROUPS_WITH_HELP.includes(group) ? (
                     <span className="settings-heading-help">
-                      <button aria-expanded={helpOpen} aria-label={`关于${meta.label}`} className="settings-heading-help-trigger" onClick={() => setHelpOpen(!helpOpen)} type="button">
+                      <button aria-controls={helpOpen ? "settings-heading-help" : undefined} aria-expanded={helpOpen} aria-label={TEXT.settings.system.helpAbout(meta.label)} className="settings-heading-help-trigger" onClick={() => setHelpOpen(!helpOpen)} type="button">
                         <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 4h.01"/></svg>
                       </button>
-                      {helpOpen ? <span className="settings-heading-help-popover" role="tooltip">{meta.description}</span> : null}
                     </span>
                   ) : null}
                 </div>
@@ -487,6 +498,9 @@ export function SystemSettingsDialog({
                   </button>
                 ) : null}
               </header>
+              {/* A disclosure, not a tooltip: it stays open on click, so it sits in the flow
+                  under the heading instead of covering the first row it explains (#1914). */}
+              {helpOpen ? <div className="settings-heading-help-popover" id="settings-heading-help">{meta.description}</div> : null}
 
               {pane}
             </div>
