@@ -287,6 +287,9 @@ export async function startModelGateway(
   streamer: Streamer = streamModelTurn,
   observer?: ModelCallObserver,
   lifecycle?: ModelGatewayLifecycle,
+  /** The token for the next upstream request. Read per request so a run
+   *  follows a credential rotated while it is running. */
+  resolveToken?: () => string | undefined,
 ): Promise<ModelGateway> {
   const token = randomUUID();
   const produced = new Map<string, Record<string, unknown>>();
@@ -363,7 +366,15 @@ export async function startModelGateway(
         : endpoint.thinkingMode === undefined || endpoint.thinkingMode === "auto"
           ? (typeof body.reasoning_split === "boolean" ? (body.reasoning_split ? "enabled" : "disabled") : undefined)
           : undefined;
-      requestEndpoint = { ...endpoint, ...(thinkingMode ? { thinkingMode } : {}) };
+      // The access token can be rotated while the run is still going: read the
+      // current one for every request instead of reusing the endpoint's
+      // snapshot. A missing value keeps that snapshot (a local model has none).
+      const currentToken = resolveToken?.();
+      requestEndpoint = {
+        ...endpoint,
+        ...(currentToken ? { apiToken: currentToken } : {}),
+        ...(thinkingMode ? { thinkingMode } : {}),
+      };
       translated = toModelRequest(body, restore);
     } catch (error) {
       fail(400, error instanceof Error ? error.message : "Invalid gateway request",

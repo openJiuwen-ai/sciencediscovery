@@ -140,6 +140,26 @@ const post = (g: { url: string; token: string }, body: unknown, token = g.token)
 const events = async (response: Response) => (await response.text()).split("\n\n").filter((part) => part.startsWith("data: ") && !part.includes("[DONE]"))
   .map((part) => JSON.parse(part.slice(6)));
 
+test("a run follows a model token rotated between its requests", async () => {
+  // The credits model authenticates with a short-lived account token the
+  // desktop rotates while a run is still going. The gateway must read the
+  // current token per request instead of reusing the run's starting snapshot.
+  let token = "token-before-rotation";
+  const { calls, streamer } = fakeStreamer(answer());
+  const controller = new AbortController();
+  const g = await startModelGateway({ ...ENDPOINT, apiToken: token }, POLICY, controller.signal, streamer, undefined, undefined,
+    () => token);
+  try {
+    assert.equal((await post(g, { messages: [{ role: "user", content: "first" }] })).status, 200);
+    token = "token-after-rotation";
+    assert.equal((await post(g, { messages: [{ role: "user", content: "second" }] })).status, 200);
+    const tokenOf = (index: number) => (calls[index]?.endpoint as { apiToken?: string } | undefined)?.apiToken;
+    assert.equal(tokenOf(0), "token-before-rotation");
+    assert.equal(tokenOf(1), "token-after-rotation",
+      "the second request must use the rotated token, not the one the run started with");
+  } finally { await g.close(); }
+});
+
 test("gateway accounting and chat usage preserve reasoning values and missing reports in unary and streaming responses", async () => {
   for (const stream of [false, true]) for (const reasoningTokens of [undefined, null, 0, 71]) {
     const usage: ModelUsage = { inputTokens: 100, outputTokens: 80, totalTokens: 180, reasoningTokens };

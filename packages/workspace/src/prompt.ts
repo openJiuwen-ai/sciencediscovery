@@ -337,6 +337,11 @@ export interface WorkspaceAgentOptions {
   directExecution?: WorkspaceToolOptions["directExecution"];
   remoteRunners?: WorkspaceToolOptions["remoteRunners"];
   config: AgentConfig;
+  /** The model token to use for a request, read when the request is made. A run
+   *  outlives a short-lived access token, so a token captured at run start would
+   *  fail the run once that token expires; resolving per request lets the run
+   *  follow a rotation instead. */
+  resolveModelToken?: () => string | undefined;
   createSkill?: (input: CreateSkillPackageRequest, signal?: AbortSignal) => Promise<SkillReviewDraftSummary>;
   enabledConnectorIds: ConnectorId[];
   extraTools?: WorkspaceToolOptions["extraTools"];
