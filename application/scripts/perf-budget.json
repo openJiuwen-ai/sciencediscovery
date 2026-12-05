@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "updated": "2026-11-24",
-  "source": "design doc P1 sec4a hang / sec4b regression (mac-design/perf-guard, 2026-11-24). Baselines are what the parser pairs actually measure on the 2026-11-24 three-session log of the signed v0.4.0 build.",
+  "updated": "2026-12-04",
+  "source": "design doc P1 sec4a hang / sec4b regression (mac-design/perf-guard, 2026-11-24). The budgets come from two different places and the header states which, because a single sentence used to claim both were measured: (1) SHELL-domain components (shell-boot .. warmup-done) are what the parser pairs actually measure on the 2026-11-24 three-session log of the signed v0.4.0 build; (2) API-domain components (run-enqueue .. recording-done) carry DESIGN budget values, NOT measurements from that log -- their instrumentation postdates it (added by the six-metric work), so the 2026-11-24 log cannot contain them. Calibrating (2) against real hardware is tracked in issue #1770 finding 2. First real-hardware values from a DMG built off this branch (macOS arm64, one mock-answered chat) were agent-build 1554ms vs the 1500ms design value (1.04x, inside the x1.4 band) and skills-import 1341ms vs 800ms (1.68x, the only api row above its regression line). An earlier report cited 4569ms / 3891ms: those came from a release DMG that predates this instrumentation, so they measured a different chain and must not be used as calibration input.",
   "mechanism": "hang = fixed seconds, hard fail on exceed; regression = baseline x tolerance, warn on exceed, hard fail on 2nd consecutive run. Missing event pair = hang. Judged per session kind (first/warm); see scripts/lib/perf-verdict.mjs.",
   "toleranceRatio": 1.4,
   "sessions": {
@@ -45,6 +45,38 @@
       "warmup-done": {
         "hangMs": 60000,
         "baselineMs": 1260
+      },
+      "run-enqueue": {
+        "hangMs": 10000,
+        "baselineMs": 100
+      },
+      "run-schedule": {
+        "hangMs": 15000,
+        "baselineMs": 200
+      },
+      "agent-build": {
+        "hangMs": 30000,
+        "baselineMs": 1500
+      },
+      "skills-list": {
+        "hangMs": 30000,
+        "baselineMs": 500
+      },
+      "skills-import": {
+        "hangMs": 30000,
+        "baselineMs": 800
+      },
+      "model-dispatch": {
+        "hangMs": 60000,
+        "baselineMs": 2000
+      },
+      "first-byte": {
+        "hangMs": 120000,
+        "baselineMs": 3000
+      },
+      "recording-done": {
+        "hangMs": 30000,
+        "baselineMs": 1000
       }
     },
     "warm": {
@@ -83,6 +115,38 @@
       "warmup-done": {
         "hangMs": 60000,
         "baselineMs": 623
+      },
+      "run-enqueue": {
+        "hangMs": 10000,
+        "baselineMs": 100
+      },
+      "run-schedule": {
+        "hangMs": 15000,
+        "baselineMs": 200
+      },
+      "agent-build": {
+        "hangMs": 30000,
+        "baselineMs": 1500
+      },
+      "skills-list": {
+        "hangMs": 30000,
+        "baselineMs": 500
+      },
+      "skills-import": {
+        "hangMs": 30000,
+        "baselineMs": 800
+      },
+      "model-dispatch": {
+        "hangMs": 60000,
+        "baselineMs": 2000
+      },
+      "first-byte": {
+        "hangMs": 120000,
+        "baselineMs": 3000
+      },
+      "recording-done": {
+        "hangMs": 30000,
+        "baselineMs": 1000
       }
     }
   }

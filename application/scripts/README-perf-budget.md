@@ -1,13 +1,21 @@
 # perf-budget — CI timing guards
 
-耗时看护门禁：把壳 / start-stack / jiuwenswarm 三域已打好的
-`[SD-PERF]` / `[perf]` / `[warmup]` 毫秒打点，变成可判定的两层预算
-（挂死预算 + 回归预算）。设计文档见
+耗时看护门禁：把壳（shell）/ start-stack（stack）/ jiuwenswarm（jw）/
+首对话 api 域共 **四域**已打好的 `[SD-PERF]` / `[perf]` / `[warmup]`
+毫秒打点，变成可判定的两层预算（挂死预算 + 回归预算）。设计文档见
 `mac-design` 仓 `perf-guard/design/P1_耗时看护体系设计.md` §4。
 
 ## 一分钟上手
 
 ```bash
+# 本地一键六指标（macOS，对现成 DMG 跑全链：安装时长→包大小→
+# 首启/热启两轮冒烟→卸载残留→HTML 报告，约 5 分钟）
+bash scripts/perf-local-metrics.sh --dmg <path-to-DMG>
+#   DMG 缺省依次找 application/release/*-mac*.dmg、$SD_PERF_DMG_DIR
+#   --skip-smoke        只跑安装时长+包大小+报告（快速模式）
+#   输出 release/perf-local/<时间戳>/（D3 JSON + 各门禁日志 + report.html）
+#   冒烟需 App 未在运行（Electron 单实例锁）；单门禁失败不中断链
+
 # 判定一份 shell.log（出包冒烟后跑；退出码 0=过 / 1=挂死 / 2=用法错 / 3=零判定行）
 node scripts/perf-gate.mjs ~/Library/Logs/sd-shell/shell.log
 
@@ -16,7 +24,7 @@ node scripts/perf-gate.mjs <log> --json
 node scripts/perf-gate.mjs <log> --fail-on-regression   # 发布跑或两连击时用
 node scripts/perf-gate.mjs <log> --hang-only             # CI 机器无本机基线时
 
-# 单测（31 项，fixture 钉死 2026-11-24 真机实数）
+# 单测（36 项，fixture 钉死 2026-11-24 真机实数）
 node --experimental-strip-types --no-warnings --test test/perf-budget.test.ts
 ```
 
@@ -107,6 +115,15 @@ shell.log ──parse-perf-timeline.mjs──▶ 事件流（按 module-load 切
 ## 接线状态
 
 - **已就绪**（本 PR）：机制件 + CLI + 单测，纯函数零行为变化。
+- **本地一键**（本 PR）：`perf-local-metrics.sh` 把 CI 跑的门禁链原样搬到
+  本地（对现成 DMG，无需先构建），产 `report.html` 单文件离线报告
+  （六指标卡片 + 证据日志）；真机全链验证过（本分支自出包，arm64 DMG，
+  六指标六项全部实测）；且首跑即在残留检查中抓到真实孤儿进程（app 侧
+  退出清理缺口，单独跟踪）。macOS 与 Windows 双平台均已就绪：
+  `perf-local-metrics.sh` / `perf-local-metrics-win.ps1` 同构，
+  `perf-smoke-mac.sh` / `perf-smoke-win.ps1` 同构，win 侧另有
+  `ps1-static-guard.mjs` 静态守卫。
+  `perf-report-html.mjs` 也可单独对任一 `SD_PERF_JSON_DIR` 输出目录使用。
 - **已就绪**（本 PR 增补）：`--hang-only` 模式（CI 机器无本机基线时
   只判挂死层）+ `perf-smoke-mac.sh` 冒烟脚本（出包后真启动 App：
   **真实 home 三轨道**——wizard 状态备份/预种/恢复、日志字节偏移增量、
@@ -117,3 +134,10 @@ shell.log ──parse-perf-timeline.mjs──▶ 事件流（按 module-load 切
   开启）+ `ci.yml` macos-desktop env/artifact；fork Package@macos 首跑
   绿（ok 10/hang 0/exit 0）。两连击计数逻辑放 CI wrapper（P3-2 后）。
 - **P3-3**（可选）：Windows 侧 `package-sd-windows.sh` 同构对接。
+- **两连击的当前边界**（诚实清单）：trend 链只对**判定结果为
+  `regression`** 的行计数。CI 冒烟跑在 `--hang-only` 下（runner 无本机
+  基线，回归层无意义——构建机基线铁律），timing 指标只判挂死层，不产
+  regression 行，**不参与两连击**；尺寸门禁（`perf-size-gate`，不走
+  hang-only）的 regression 行才进链。runner 本机基线（P3-2）落地后，
+  换回全量判定，timing 的 regression 行才会进链。PR/README 承诺的
+  “同一回归两连击升 fail”在 timing 侧到时生效，当前只对 size 生效。

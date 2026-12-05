@@ -1064,6 +1064,11 @@ jobs:
     name: Windows desktop installer
     runs-on: windows-latest
     timeout-minutes: 120
+    permissions:
+      # T3.2 two-strike: gh run list/download of THIS workflow's previous
+      # perf-metrics artifact (the trend chain carrier). Read-only.
+      actions: read
+      contents: read
     defaults:
       run:
         shell: pwsh
@@ -1199,6 +1204,130 @@ jobs:
           Write-Host "Bundled Python build: $expectedBuild"
           Write-Host "Installer: $($installers[0].Name) ($($installers[0].Length) bytes)"
 
+      # D4/D5/D7 (six-metric guard, Windows side): installer size + payload
+      # composition, silent-install duration, and post-uninstall residue.
+      # All gates emit D3-unified JSON rows; SD_PERF_MACHINE tags every row.
+      # D3 collection: each gate files its JSON under perf-metrics/ (the
+      # job-level env), uploaded at the end of the job.
+      - name: Size gate (D4) — installer + payload composition
+        env:
+          SD_PERF_MACHINE: windows-latest-x64
+          SD_PERF_JSON_DIR: ${{ github.workspace }}/perf-metrics
+        run: |
+          $installer = (Get-ChildItem -Path 'application/release/ScienceDiscovery-*-win-x64-setup.exe' -File)[0].FullName
+          $manifest = Join-Path $env:GITHUB_WORKSPACE 'application/build/resources/version.json'
+          node application/scripts/perf-size-gate.mjs $installer $manifest --json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Install duration gate (D5) — NSIS silent install, timed
+        env:
+          SD_PERF_MACHINE: windows-latest-x64
+          SD_PERF_JSON_DIR: ${{ github.workspace }}/perf-metrics
+        run: |
+          $installer = (Get-ChildItem -Path 'application/release/ScienceDiscovery-*-win-x64-setup.exe' -File)[0].FullName
+          powershell -NoProfile -ExecutionPolicy Bypass -File application/scripts/perf-install-gate-win.ps1 -Installer $installer
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Uninstall residue check (D7) — processes, ports, footprint
+        env:
+          SD_PERF_MACHINE: windows-latest-x64
+          SD_PERF_JSON_DIR: ${{ github.workspace }}/perf-metrics
+        run: |
+          # The D5 step above installed into a temp dir; uninstall by
+          # running the NSIS uninstaller (or removing the dir), then sweep
+          # the residue by reference. NSIS relaunches: the parent exits
+          # while the child still deletes — poll (bounded) for the dir to
+          # disappear before sweeping, so a live uninstaller is not read
+          # as residue (F16 race half).
+          $gates = Get-ChildItem -Path $env:TEMP -Directory -Filter 'sd-install-gate.*' -ErrorAction SilentlyContinue
+          if (-not $gates) {
+            Write-Host "no install-dir found (install gate skipped?) — residue check skipped"
+            exit 0
+          }
+          $target = $gates[0].FullName
+          $uninst = Get-ChildItem -Path $target -Recurse -Filter 'Uninstall*.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($uninst) {
+            Start-Process -FilePath $uninst.FullName -ArgumentList '/S' -Wait
+            # NSIS child still deleting after the parent exits: wait for
+            # the dir to actually disappear (bounded — a stuck uninstaller
+            # falls through and the sweep reports the leftovers).
+            for ($i = 0; $i -lt 60 -and (Test-Path -LiteralPath $target); $i++) { Start-Sleep -Seconds 2 }
+          } else {
+            Remove-Item -Recurse -Force $target -ErrorAction SilentlyContinue
+          }
+          # Env-var hand-off (F16 self-match half): the dir in argv would
+          # put the path in the checker's own command line — S6.1 sweeps
+          # command lines containing the path and would flag the checker
+          # itself on every run.
+          $env:SD_INSTALL_DIR_RESIDUE = $target
+          powershell -NoProfile -ExecutionPolicy Bypass -File application/scripts/perf-uninstall-check-win.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # T3.2 two-strike escalation — the Windows twin of the macos-desktop
+      # step above (same trend.json chain, pattern perf-metrics-windows-*).
+      - name: Two-strike escalation + trend chain
+        if: always() # chain the trend even when a gate red-ed this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SD_PERF_RUN_ID: ${{ github.run_id }}
+          SD_PERF_SHA: ${{ github.sha }}
+          SD_PERF_BRANCH: ${{ github.ref_name }}
+        run: |
+          $metricsDir = "$env:GITHUB_WORKSPACE/perf-metrics"
+          if (-not (Test-Path $metricsDir)) {
+            Write-Host "perf-metrics dir missing — gates never ran (build failed upstream?); no trend to chain"
+            exit 0
+          }
+          $branch = if ($env:GITHUB_HEAD_REF) { $env:GITHUB_HEAD_REF } else { $env:GITHUB_REF_NAME }
+          $prevDir = ""
+          # Find the previous run that ACTUALLY carries a perf-metrics
+          # artifact — the desktop jobs run only under daily/release
+          # profiles, reached via nightly.yml's workflow_call (runs that
+          # answer to the NIGHTLY workflow name, invisible to -w ci.yml),
+          # and a run with no artifact (PR/merge push on ci.yml) must be
+          # walked past, not treated as "fresh chain". -R scoping is the
+          # fork guard (same-repo heads only).
+          $prevRunId = $null
+          $prevRunJson = gh run list -R $env:GITHUB_REPOSITORY -b $branch --status completed --limit 15 --json databaseId 2>$null
+          if ($prevRunJson) {
+            $runs = @($prevRunJson | ConvertFrom-Json | Where-Object { $_.databaseId -ne [int]$env:GITHUB_RUN_ID })
+            foreach ($r in $runs) {
+              $artCount = gh api "repos/$($env:GITHUB_REPOSITORY)/actions/runs/$($r.databaseId)/artifacts?per_page=100" --jq 'any(.artifacts[]; .name | startswith("perf-metrics-windows"))' 2>$null
+              if ("$artCount" -match 'true') { $prevRunId = $r.databaseId; break }
+            }
+          }
+          if ($prevRunId) {
+            Write-Host "previous run with perf-metrics artifact: $prevRunId — fetching it"
+            New-Item -ItemType Directory -Force -Path "$env:TEMP/perf-prev" | Out-Null
+            gh run download -R $env:GITHUB_REPOSITORY $prevRunId -p "perf-metrics-windows-x64-*" -D "$env:TEMP/perf-prev" 2>$null
+            $downloadRc = $LASTEXITCODE
+            # gh extracts each artifact into <dest>/<artifact-name>/, so
+            # trend.json lands one level down — locate it explicitly.
+            $trend = if ($downloadRc -eq 0) { Get-ChildItem "$env:TEMP/perf-prev" -Filter trend.json -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1 } else { $null }
+            if ($trend) {
+              $prevDir = $trend.DirectoryName
+            } else {
+              Write-Host "no perf-metrics artifact on the previous run — fresh chain"
+            }
+          } else {
+            Write-Host "no previous completed run with a perf-metrics artifact on branch $branch — fresh chain"
+          }
+          $args_ = @("application/scripts/perf-two-strike.mjs", "--current", "$env:GITHUB_WORKSPACE/perf-metrics")
+          if ($prevDir) { $args_ += @("--previous", $prevDir) }
+          node @args_
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # D3 collection: all gates filed their JSON under perf-metrics/ —
+      # upload it always (failure evidence matters more than success).
+      - name: Upload perf metrics (D3)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: perf-metrics-windows-x64-${{ github.sha }}
+          path: perf-metrics/
+          if-no-files-found: warn
+          retention-days: 14
+
       - name: Upload the Windows installer
         uses: actions/upload-artifact@v4
         with:
@@ -1226,6 +1355,11 @@ jobs:
     if: ${{ needs.policy.outputs.macos_desktop == 'true' }}
     runs-on: macos-15
     timeout-minutes: 120
+    permissions:
+      # T3.2 two-strike: gh run list/download of THIS workflow's previous
+      # perf-metrics artifact (the trend chain carrier). Read-only.
+      actions: read
+      contents: read
     env:
       UV_MANAGED_PYTHON: "1"
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
@@ -1256,6 +1390,13 @@ jobs:
       SD_PERF_SMOKE: "1"
       SD_PERF_SMOKE_ARGS: "--hang-only"
       SD_SMOKE_LOG_OUT: ${{ github.workspace }}/perf-smoke-shell.log
+      # D3 machine tag: every gate's --json rows carry it so trend artifacts
+      # and baselines stay machine-relative (build-machine-baseline rule).
+      SD_PERF_MACHINE: macos-15-arm64
+      # D3 collection: every gate files its JSON here; the artifact upload
+      # below concatenates them into the perf-metrics artifact (machine-
+      # tagged, one file per gate kind: sessions/size/install/uninstall).
+      SD_PERF_JSON_DIR: ${{ github.workspace }}/perf-metrics
     steps:
       - uses: actions/checkout@v4
         with:
@@ -1308,12 +1449,123 @@ jobs:
         # staple + spctl on DMG and .app), plus its step-0 material preflight,
         # so a blank identity/notary secret dies in the first minute, not
         # after the provisioning spend (F2).
+        # build-mac.sh step 6 (perf smoke, two rounds: first + warm session)
+        # and step 7 (size + install gates) run inside, gated by
+        # SD_PERF_SMOKE=1 above; a hang anywhere fails this step.
         run: |
           if [ "${SD_MAC_SIGN:-0}" = "1" ]; then
             bash application/scripts/build-mac-signed-from-scratch.sh
           else
             bash application/scripts/build-mac-from-scratch.sh
           fi
+
+      # D7 (S6): uninstall-residue sweep — the smoke persisted its throwaway
+      # .app/dataDir paths into perf-metrics/smoke-paths.json (its EXIT trap
+      # wipes the dirs themselves first). Residue is judged BY REFERENCE:
+      # a leaked process keeps the deleted path in its argv, a failed
+      # wizard-state restore keeps it on disk — so the check must sweep the
+      # throwaway paths, not the packed release .app (no surviving process
+      # can reference that). Fall back to the release .app only when the
+      # smoke did not hand off paths (older flow / smoke skipped).
+      - name: Uninstall residue check (processes, ports, data footprint)
+        env:
+          SD_PERF_MACHINE: macos-15-arm64
+          SD_PERF_JSON_DIR: ${{ github.workspace }}/perf-metrics
+        run: |
+          PATHS="$SD_PERF_JSON_DIR/smoke-paths.json"
+          if [ -f "$PATHS" ]; then
+            bash application/scripts/perf-uninstall-check-mac.sh --paths-from "$PATHS" --json
+          elif [ -d "application/release/mac-arm64/ScienceDiscovery.app" ]; then
+            echo "no smoke-paths.json — sweeping the packed .app (reduced coverage)"
+            bash application/scripts/perf-uninstall-check-mac.sh --app "application/release/mac-arm64/ScienceDiscovery.app" --json
+          else
+            echo "no packed .app found — smoke did not run; residue check skipped (build step would have failed first)"
+          fi
+
+      # T3.2 two-strike escalation (L-C3 noise rule): a single run over a
+      # regression line only warns; the SECOND consecutive run over the same
+      # line fails. The chain state is the previous run's perf-metrics
+      # artifact (trend.json) — downloaded here, compared, re-chained into
+      # this run's artifact below. A missing previous artifact (first run
+      # on the branch) or an unmeasured run just starts a fresh chain.
+      # PR events: runs match by the PR's head branch (GITHUB_HEAD_REF);
+      # branch pushes match GITHUB_REF_NAME.
+      - name: Two-strike escalation + trend chain
+        if: always() # chain the trend even when a gate red-ed this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SD_PERF_RUN_ID: ${{ github.run_id }}
+          SD_PERF_SHA: ${{ github.sha }}
+          SD_PERF_BRANCH: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ ! -d "$SD_PERF_JSON_DIR" ]; then
+            echo "perf-metrics dir missing — gates never ran (build failed upstream?); no trend to chain"
+            exit 0
+          fi
+          BRANCH="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}"
+          PREV_DIR=""
+          # Find the previous run that ACTUALLY carries a perf-metrics
+          # artifact. Two traps fixed here:
+          #  (1) the desktop jobs run only under daily/release profiles,
+          #      which reach this workflow via nightly.yml's workflow_call —
+          #      those runs answer to the NIGHTLY workflow name, so
+          #      filtering -w ci.yml misses them; a run with no artifact
+          #      (PR/merge push on ci.yml) must be walked past, not
+          #      treated as "fresh chain".
+          #  (2) matching by branch name alone lets two forks sharing a
+          #      head-branch name share one chain — but runs listed by
+          #      -R <this repo> only ever carry this repo's head, so the
+          #      repo scoping IS the fork guard.
+          # gh run list walks newest-first; probe each candidate for the
+          # artifact and stop at the first that has it.
+          PREV_RUN_ID=""
+          if command -v gh >/dev/null 2>&1; then
+            CANDIDATES="$(gh run list -R "${GITHUB_REPOSITORY}" -b "${BRANCH}" \
+              --status completed --limit 15 --json databaseId \
+              --jq "[.[] | select(.databaseId != ${GITHUB_RUN_ID})] | .[].databaseId" 2>/dev/null || true)"
+            for RID in ${CANDIDATES}; do
+              if gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RID}/artifacts?per_page=100" \
+                   --jq 'any(.artifacts[]; .name | startswith("perf-metrics-macos"))' 2>/dev/null \
+                   | grep -q 'true'; then
+                PREV_RUN_ID="$RID"
+                break
+              fi
+            done
+          fi
+          if [ -n "$PREV_RUN_ID" ]; then
+            echo "previous run with perf-metrics artifact: ${PREV_RUN_ID} — fetching it"
+            mkdir -p /tmp/perf-prev
+            # name is sha-suffixed (not knowable here); match by pattern.
+            # gh extracts each artifact into <dest>/<artifact-name>/, so
+            # trend.json lands one level down — locate it explicitly.
+            if gh run download -R "${GITHUB_REPOSITORY}" "${PREV_RUN_ID}" \
+                 -p "perf-metrics-macos-arm64-*" -D /tmp/perf-prev 2>/dev/null; then
+              TREND="$(find /tmp/perf-prev -name trend.json -type f 2>/dev/null | head -1 || true)"
+              if [ -n "$TREND" ]; then
+                PREV_DIR="$(dirname "$TREND")"
+              else
+                echo "previous run has no trend.json (older than T3.2) — fresh chain"
+              fi
+            else
+              echo "no perf-metrics artifact on the previous run — fresh chain"
+            fi
+          else
+            echo "no previous completed run with a perf-metrics artifact on branch ${BRANCH} — fresh chain"
+          fi
+          node application/scripts/perf-two-strike.mjs \
+            --current "$SD_PERF_JSON_DIR" ${PREV_DIR:+--previous "$PREV_DIR"}
+
+      # D3 collection: all gates filed their JSON under perf-metrics/ —
+      # upload it always (failure evidence matters more than success).
+      - name: Upload perf metrics (D3)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: perf-metrics-macos-arm64-${{ github.sha }}
+          path: perf-metrics/
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Upload the macOS installer
         uses: actions/upload-artifact@v4

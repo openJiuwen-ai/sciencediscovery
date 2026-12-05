@@ -1121,16 +1121,29 @@ test("a finished search that publishes nothing names its reason in the log", asy
   });
   cleanup(() => sidecar.close());
   const published: string[] = [];
-  const { orchestrator, store } = await harness(sidecar.url, "publish-seed-won-log", {
+  const { orchestrator } = await harness(sidecar.url, "publish-seed-won-log", {
     publishResult: async ({ winnerCodeHash }) => { published.push(winnerCodeHash); },
   });
 
   const run = await orchestrator.start({ goal: goal(), sessionId: "s1" });
-  await waitFor(async () => (await store.readRun(run.id))?.status === "succeeded", "the run to finish");
+  // The status flip is NOT the last thing that happens: `finish` awaits
+  // finishRun (which makes the run terminal) and only then awaits
+  // publishWinner, and the skip line is written inside that second await. A
+  // wait on the status alone therefore returns in a window where the run is
+  // succeeded but the line is not on disk yet — two consecutive CI runs read
+  // the log in exactly that window and failed. Wait for the thing this test
+  // asserts (the line), not for its precursor.
+  const skipLine = new RegExp(`event=evolve_publish_skipped bestNodeIndex=0 reason=seed_won runId=${run.id}`);
+  // api.log may not exist yet (it is appended to on first write), and readFile
+  // throws ENOENT rather than returning "" — the empty string keeps the poll
+  // polling instead of exploding on the first attempt.
+  const readLog = async () => {
+    try { return await readFile(resolve(logDir, "logs", "api.log"), "utf8"); } catch { return ""; }
+  };
+  await waitFor(async () => skipLine.test(await readLog()), "the publish skip to be logged");
 
   assert.deepEqual(published, []);
-  const log = await readFile(resolve(logDir, "logs", "api.log"), "utf8");
-  assert.match(log, new RegExp(`event=evolve_publish_skipped bestNodeIndex=0 reason=seed_won runId=${run.id}`));
+  assert.match(await readLog(), skipLine);
 });
 
 test("a budget stop logs that nothing was published", async () => {
@@ -1150,8 +1163,22 @@ test("a budget stop logs that nothing was published", async () => {
   });
 
   const run = await orchestrator.start({ goal: goal(6, { maxTokens: 4_000 }), sessionId: "s1" });
-  await waitFor(async () => (await store.readRun(run.id))?.status === "budget_exhausted", "the token gate");
+  // Same race as the seed-won test above: the budget gate makes the run
+  // terminal BEFORE `finish` awaits publishWinner, and the skip line is
+  // written inside that second await. Waiting on the status alone returns in
+  // the window where the run is budget_exhausted but the line is not on disk
+  // yet — the read below then sees a log without it. Wait for the line this
+  // test asserts, not for its precursor.
+  const skipLine = new RegExp(`event=evolve_publish_skipped bestNodeIndex=1 reason=budget_exhausted runId=${run.id}`);
+  const logPath = resolve(logDir, "logs", "api.log");
+  // The log is appended to on first write, so it may not exist yet; readFile
+  // throws ENOENT instead of returning "" — the empty string keeps the poll
+  // polling instead of exploding on the first attempt.
+  const readLog = async () => {
+    try { return await readFile(logPath, "utf8"); } catch { return ""; }
+  };
+  await waitFor(async () => skipLine.test(await readLog()), "the budget-stop skip to be logged");
 
-  const log = await readFile(resolve(logDir, "logs", "api.log"), "utf8");
-  assert.match(log, new RegExp(`event=evolve_publish_skipped bestNodeIndex=1 reason=budget_exhausted runId=${run.id}`));
+  assert.match(await readLog(), skipLine);
+  assert.equal((await store.readRun(run.id))?.status, "budget_exhausted", "the gate still stopped the run");
 });

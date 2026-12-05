@@ -1,0 +1,1326 @@
+#!/usr/bin/env node
+// perf-report-html: render the six-metric guard's JSON outputs (the D3
+// unified-metrics contract) into ONE self-contained HTML report — the
+// local one-click run's deliverable.
+//
+// INPUT: a directory holding the gate JSON files the runner wrapper
+// collected (any subset is loadable; a missing file reads as "not run",
+// never as green):
+//   size.json        perf-size-gate.mjs        (kind "size")
+//   install.json     perf-install-gate-mac.sh  (kind "install")
+//   sessions.json    perf-gate.mjs             (kind "sessions", 1-2 judged sessions)
+//   uninstall.json   perf-uninstall-check-mac.sh (kind "uninstall")
+//   smoke-paths.json perf-smoke-mac.sh         (throwaway path hand-off, D7)
+//   trend.json       OPTIONAL history hand-off (CI artifact chain). When
+//                    present its per-run entries extend the sparkline
+//                    history; local runs fall back to sibling timestamped
+//                    dirs (see "trend history" below).
+//   *.log            any *.log in the dir is folded into a collapsible
+//                    evidence panel (perf-gate human report, gate stdout)
+//
+// TREND HISTORY (sparkline data source — the reason this report has curves):
+//   1. trend.json in <json-dir> (CI: two-strike re-chains the previous
+//      runs' entries into it, capped at 30) — each entry's gate rows are
+//      one data point per component.
+//   2. sibling dirs named ^\d{8}-\d{6}$ next to <json-dir> (the local
+//      one-click run's release/perf-local/<stamp>/ layout) — each dir's
+//      gate JSONs are one run's points.
+//   The current dir's own rows are ALWAYS the last point (it is the
+//   freshest measurement). Points are colored by that run's verdict; the
+//   budget draws as an orange dashed line; skipped/null durations leave a
+//   GAP (an exemption is not a measurement — it must not read as a dip
+//   to zero).
+//
+// OUTPUT: <dir>/report.html (plus --out <path> override). Self-contained:
+// inline CSS only, no network, no JS dependencies. The verdict color
+// semantics are fixed project-wide:
+//   ok          green    #22c55e
+//   regression  orange   #f59e0b
+//   hang        red      #ef4444
+//   blocked     orange   #f59e0b (cascade, attributed upstream)
+//   skipped     bluegray #64748b
+//   not-judged  gray     #94a3b8
+//
+// Exit codes: 0 report written; 2 usage error (no dir / unreadable).
+//
+// Usage:
+//   node scripts/perf-report-html.mjs <json-dir> [--out <path>]
+import { readFileSync, writeFileSync, existsSync, readdirSync } from "node:fs";
+import { dirname, join, basename, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const here = dirname(fileURLToPath(import.meta.url));
+
+function usage() {
+  console.log(`usage: node scripts/perf-report-html.mjs <json-dir> [--out <path>] [--machine-filter <off|auto>]`);
+}
+function failUsage(msg) {
+  console.error(`perf-report-html: ${msg}`);
+  usage();
+  process.exit(2);
+}
+
+// --- argv ---------------------------------------------------------------------
+// Flag parsing BEFORE positional resolution (F20): `--out <path>` before the
+// directory used to swallow the directory — argv filtered the flags but not
+// the flag's VALUE, so `--out /tmp/out.html /tmp/dir` resolved jsonDir to
+// /tmp/out.html and died with a misleading "dir not found" on a documented
+// invocation. Extract the value out of the token stream first, then what
+// remains is purely positional.
+const rawArgv = process.argv.slice(2);
+const positional = [];
+let outPath = null;
+let machineFilterMode = "auto"; // auto (default): filter when the local chain mixes machines; off: never filter
+for (let i = 0; i < rawArgv.length; i++) {
+  if (rawArgv[i] === "--out") {
+    if (i + 1 >= rawArgv.length) failUsage("--out needs a <path> value");
+    outPath = resolve(rawArgv[++i]);
+  } else if (rawArgv[i] === "--machine-filter") {
+    const v = rawArgv[i + 1];
+    if (v !== "off" && v !== "auto") failUsage(`--machine-filter needs off|auto (got "${v ?? ""}")`);
+    machineFilterMode = v;
+    i++;
+  } else if (rawArgv[i].startsWith("--machine-filter=")) {
+    // F59: the GNU `--flag=value` form. The report's own hints print
+    // `--machine-filter=off` (and have since the machine-split feature
+    // landed), but the parser only accepted the two-token form, so a reader
+    // who copied the hint out of the report got `unknown flag` and exit 2 —
+    // a documented invocation that cannot run. Accept both spellings rather
+    // than pick a side: the hint text is user-facing prose, the two-token
+    // form is what the tests and scripts already use, and neither is wrong.
+    const v = rawArgv[i].slice("--machine-filter=".length);
+    if (v !== "off" && v !== "auto") failUsage(`--machine-filter needs off|auto (got "${v}")`);
+    machineFilterMode = v;
+  } else if (rawArgv[i].startsWith("--")) {
+    failUsage(`unknown flag: ${rawArgv[i]} (only --out and --machine-filter are supported)`);
+  } else {
+    positional.push(rawArgv[i]);
+  }
+}
+if (positional.length < 1) failUsage("missing <json-dir> path");
+const jsonDir = resolve(positional[0]);
+
+if (!existsSync(jsonDir)) failUsage(`json dir not found: ${jsonDir}`);
+
+// --- load what is there (missing files read as not-run, never green) ------------
+function loadJson(name) {
+  const p = join(jsonDir, name);
+  if (!existsSync(p)) return null;
+  try {
+    return JSON.parse(readFileSync(p, "utf8"));
+  } catch (e) {
+    // F19: a corrupt gate output is a "not run" with a reason, NOT a usable
+    // document — treating it as one fed the false-green headline.
+    return { parseError: e.message, path: p, kind: "corrupt" };
+  }
+}
+const sizeDoc = loadJson("size.json");
+const installDoc = loadJson("install.json");
+const sessionsDoc = loadJson("sessions.json");
+const uninstallDoc = loadJson("uninstall.json");
+const smokePaths = loadJson("smoke-paths.json");
+
+// fold *.log files (max 200KB each, evidence panels)
+const logFiles = [];
+if (existsSync(jsonDir)) {
+  for (const f of readdirSync(jsonDir)) {
+    if (f.endsWith(".log")) {
+      const p = join(jsonDir, f);
+      try {
+        const text = readFileSync(p, "utf8");
+        logFiles.push({ name: f, text: text.length > 200000 ? text.slice(-200000) + "\n…(truncated, full log at " + p + ")" : text });
+      } catch {}
+    }
+  }
+}
+
+// --- helpers --------------------------------------------------------------------
+const VERDICT_COLOR = {
+  ok: "#22c55e",
+  regression: "#f59e0b",
+  hang: "#ef4444",
+  blocked: "#f59e0b",
+  skipped: "#64748b",
+  "not-judged": "#94a3b8",
+};
+const VERDICT_LABEL = {
+  ok: "通过",
+  regression: "回归预警",
+  hang: "超时/超标",
+  blocked: "被上游阻塞",
+  skipped: "跳过（合理）",
+  "not-judged": "未测量",
+};
+
+function esc(s) {
+  return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+function fmtMs(ms) {
+  if (ms === null || ms === undefined) return "—";
+  // F44: tick values are division products ((yMax/4)*k) and arrive as
+  // 0.30000000000000004-style floats — the integer-ms fast path would
+  // print the residue into the SVG. Non-integer inputs round to one
+  // decimal; integer ms keep the exact value.
+  const v = Number.isInteger(ms) ? ms : Math.round(ms * 10) / 10;
+  if (v >= 1000) return (v / 1000).toFixed(1) + "s";
+  return v + "ms";
+}
+function fmtMB(mb) {
+  if (mb === null || mb === undefined) return "—";
+  // F42: sizes are floats on the wire (version.json piecesMB) — a 600→554.2
+  // move printed 54.200000000000045MB; round to one decimal, the same
+  // precision the gate rows themselves report.
+  return (Math.round(mb * 10) / 10) + "MB";
+}
+
+function verdictBadge(v) {
+  const c = VERDICT_COLOR[v] || "#94a3b8";
+  const l = VERDICT_LABEL[v] || v;
+  return `<span class="badge" style="background:${c}1a;color:${c};border:1px solid ${c}55">${esc(l)}</span>`;
+}
+
+const API_DOMAIN_COMPONENTS = [
+  "run-enqueue", "run-schedule", "agent-build", "skills-list",
+  "skills-import", "model-dispatch", "first-byte", "recording-done",
+];
+
+function rowHtml(r, unit = "ms") {
+  const val = unit === "MB" ? fmtMB(r.durationMs) : fmtMs(r.durationMs);
+  const note = r.note || r.missing || (r.blockedBy ? `blocked by ${r.blockedBy}` : "");
+  return `<tr>
+  <td>${esc(r.component)}</td>
+  <td>${val}</td>
+  <td>${esc(r.budget ?? "—")}</td>
+  <td>${verdictBadge(r.verdict)}</td>
+  <td class="note">${esc(note)}</td>
+</tr>`;
+}
+
+// --- trend history (sparkline data) -------------------------------------------------
+// The curves' data: one entry per historical run, NEWEST LAST, the current
+// dir's own rows always the last point. Sources:
+//   1. trend.json inside <json-dir> (CI artifact chain, capped at 30) —
+//      when present it IS the history: two-strike re-chains the previous
+//      runs' entries into it every CI run.
+//   2. sibling dirs named ^\d{8}-\d{6}$ next to <json-dir> — the local
+//      one-click run's release/perf-local/<stamp>/ layout.
+// A malformed source is skipped (its run leaves a gap in the curve), never
+// fatal — the report's deliverable is the current run; history is context.
+const STAMP_DIR_RE = /^\d{8}-\d{6}$/;
+// the same ranking the ⑤ merge uses: only measured verdicts compete for
+// the worse one; skipped/not-judged are exemptions, never measurements.
+const TREND_SEVERITY = { hang: 5, regression: 4, blocked: 3, ok: 2, "not-judged": 1, skipped: 0 };
+
+function gateRowsFromDir(dir) {
+  // one run dir -> { rows, machine } (rows: the flat gate rows of any
+  // subset of the four docs, each keeping its own sessionKind so
+  // ③(first)/④(warm) never mix) or null when the dir holds no readable
+  // rows at all. machine: the run's D3 machine tag when any doc carries
+  // one — the trend chain filters on it (a mac run and a win run are
+  // different machines; their durations are not comparable points on one
+  // curve, and a mixed chain would fake deltas between hardware).
+  const out = [];
+  let sawRows = false;
+  let machine = null;
+  let generatedAt = null; // the run's own timestamp — the current run's x label
+  for (const [name, pick] of [
+    ["size.json", (d) => d.rows || []],
+    ["install.json", (d) => d.rows || []],
+    ["uninstall.json", (d) => d.rows || []],
+    ["sessions.json", (d) => (d.sessions || []).flatMap((s) => s.rows || [])],
+  ]) {
+    const p = join(dir, name);
+    if (!existsSync(p)) continue;
+    try {
+      const doc = JSON.parse(readFileSync(p, "utf8"));
+      if (!machine && typeof doc.machine === "string" && doc.machine) machine = doc.machine;
+      if (!generatedAt && typeof doc.generatedAt === "string" && doc.generatedAt) generatedAt = doc.generatedAt;
+      for (const r of pick(doc) || []) {
+        if (!r || !r.component) continue;
+        sawRows = true;
+        out.push(r);
+      }
+    } catch {}
+  }
+  return sawRows ? { rows: out, machine, generatedAt } : null;
+}
+
+function mergeApiRow(rows) {
+  // one run's ⑤ point for a component: the same worse-verdict merge the
+  // current-run ⑤ block applies — a round's skipped exemption can never
+  // bury the other round's real measurement.
+  let best = null;
+  for (const r of rows) {
+    if (!best || (TREND_SEVERITY[r.verdict] ?? 0) > (TREND_SEVERITY[best.verdict] ?? 0)) best = r;
+  }
+  return best;
+}
+
+// sparkline: one polyline per row, x = run index, y = durationMs.
+// Points are colored by THAT run's verdict; skipped/null durations leave a
+// GAP (an exemption is not a measurement — it must not read as a dip to
+// zero); the budget draws as an orange dashed line when in range.
+function sparklineSvg(series, opts = {}) {
+  // series: [ row | null, ... ] (newest last; null = that run has no point)
+  const W = opts.width ?? 300;
+  const H = opts.height ?? 44;
+  const measured = series.filter((r) => r && typeof r.durationMs === "number");
+  if (measured.length === 0) return "";
+  const maxV = Math.max(...measured.map((r) => r.durationMs), 1);
+  const budget = typeof opts.budget === "number" ? opts.budget : null;
+  const yMax = budget ? Math.max(maxV, budget) * 1.08 : maxV * 1.15;
+  const y = (v) => (H - 5 - (v / yMax) * (H - 12)).toFixed(1);
+  const x = (i) => (series.length === 1 ? W - 6 : 4 + (i * (W - 10)) / (series.length - 1)).toFixed(1);
+  const parts = [];
+  if (budget && budget <= yMax) {
+    parts.push(`<line x1="2" y1="${y(budget)}" x2="${W - 2}" y2="${y(budget)}" stroke="#f59e0b" stroke-width="1" stroke-dasharray="4 3" opacity="0.8"/>`);
+  }
+  // contiguous segments of measured points; a lone point renders its dot
+  let seg = [];
+  const flush = () => {
+    if (seg.length >= 2) {
+      parts.push(`<polyline fill="none" stroke="${opts.color ?? "#64748b"}" stroke-width="1.4" points="${seg.map((i) => `${x(i)},${y(series[i].durationMs)}`).join(" ")}"/>`);
+    }
+    seg = [];
+  };
+  series.forEach((r, i) => {
+    if (!r || typeof r.durationMs !== "number") {
+      flush();
+      return;
+    }
+    parts.push(`<circle cx="${x(i)}" cy="${y(r.durationMs)}" r="2.2" fill="${VERDICT_COLOR[r.verdict] || "#94a3b8"}"/>`);
+    seg.push(i);
+  });
+  flush();
+  // F63: a decorative mini-chart carries aria-hidden and must NOT also claim
+  // role="img" — that told a screen reader "here is a meaningful image" and
+  // then "ignore it", and different readers resolve that contradiction
+  // differently (some announce a nameless graphic). The sparkline is a
+  // glance-level aid; the big chart below it is the readable one.
+  return `<svg class="spark" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">${parts.join("")}</svg>`;
+}
+
+// run label for the x axis: DATES, not opaque ids — the user reads the
+// axis to see WHEN each point was measured. A stamp dir "20261201-110000"
+// or a trend entry's generatedAt becomes "12-01 11:00". The string parts
+// are sliced directly (no Date re-zoning): a local-chain stamp IS machine
+// local time, and the CI chain's ISO string is UTC — re-zoning either
+// would move points across day boundaries and lie about both. A runId
+// (GitHub's numeric run id) is traceability data, not an axis label; it
+// stays in trend.json for forensics.
+function stampDateLabel(s) {
+  const m = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})/.exec(String(s ?? ""));
+  return m ? `${m[2]}-${m[3]} ${m[4]}:${m[5]}` : "";
+}
+function isoDateLabel(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(String(iso ?? ""));
+  return m ? `${m[2]}-${m[3]} ${m[4]}:${m[5]}` : "";
+}
+function runLabelShort(label, idx, total) {
+  const s = String(label ?? "");
+  const stamp = stampDateLabel(s);
+  if (stamp) return stamp; // "20261201-110000" -> "12-01 11:00" (date first)
+  if (s === "当前" || s.length <= 12) return s;
+  return `${s.slice(0, 10)}…`;
+}
+
+// big chart: the expanded view of one row — axis ticks, per-point value
+// labels, run labels on the x axis, budget dashed. The same verdict/gap
+// discipline as the sparkline, at reading size (one chart to study, not
+// twenty to scan).
+function bigChartSvg(series, opts = {}) {
+  // F66: >6 runs rotate the date labels -40° so they stop colliding, but the
+  // bottom padding stayed at 30px — sized for unrotated text. A rotated
+  // "12-01 11:00" needs ~39px of vertical projection while only 16px were
+  // available below the baseline, so the labels were clipped by the viewBox
+  // (the CSS `overflow: hidden` on the card then hid the evidence). Widen
+  // the bottom gutter AND grow the box by the same amount, so the plot area
+  // keeps its height instead of shrinking to pay for the labels.
+  const rotated = series.length > 6;
+  const W = opts.width ?? 640;
+  const padBottom = rotated ? 58 : 30;
+  const H = (opts.height ?? 190) + (padBottom - 30);
+  const P = { l: 56, r: 14, t: 18, b: padBottom }; // room for y ticks + value labels + run labels
+  const unit = opts.unit ?? "ms";
+  const measured = series.filter((r) => r && typeof r.durationMs === "number");
+  if (measured.length === 0) return "";
+  const maxV = Math.max(...measured.map((r) => r.durationMs), 1);
+  const budget = typeof opts.budget === "number" ? opts.budget : null;
+  const yMax = budget ? Math.max(maxV, budget) * 1.12 : maxV * 1.18;
+  const iw = W - P.l - P.r;
+  const ih = H - P.t - P.b;
+  const x = (i) => (series.length === 1 ? P.l + iw / 2 : P.l + (i * iw) / (series.length - 1));
+  const y = (v) => P.t + ih - (v / yMax) * ih;
+  const fmt = (v) => (unit === "MB" ? fmtMB(v) : fmtMs(v));
+  const parts = [];
+  // gridlines + y ticks (4 bands)
+  for (let k = 0; k <= 4; k++) {
+    const v = (yMax / 4) * k;
+    const yy = y(v);
+    parts.push(`<line x1="${P.l}" y1="${yy.toFixed(1)}" x2="${W - P.r}" y2="${yy.toFixed(1)}" stroke="#e2e8f0" stroke-width="1"/>`);
+    parts.push(`<text x="${P.l - 6}" y="${(yy + 4).toFixed(1)}" text-anchor="end" class="tick">${fmt(v)}</text>`);
+  }
+  // x axis: DATE labels (rotated when >6 runs); the raw stamp/run id rides
+  // a <title> so the axis reads as a timeline while traceability survives.
+  // The FRESHEST run's tick is bolded — every point now carries a date, so
+  // "which one is the newest" needs a visual cue, not a special word.
+  const manyRuns = series.length > 6;  const lastIdx = series.length - 1;
+  series.forEach((r, i) => {
+    if (!r && series.length > 1) return; // gap slot: no dot, no label
+    const lbl = esc(runLabelShort(opts.runLabels?.[i] ?? "", i, series.length));
+    const tip = esc(opts.runTitles?.[i] || opts.runLabels?.[i] || "");
+    const tx = x(i).toFixed(1);
+    const ty = H - P.b + 14;
+    const tipTag = tip ? `<title>${tip}</title>` : "";
+    const w = i === lastIdx ? ' font-weight="700"' : "";
+    if (manyRuns) {
+      parts.push(`<text x="${tx}" y="${ty}" text-anchor="end"${w} transform="rotate(-40 ${tx} ${ty})" class="tick">${tipTag}${lbl}</text>`);
+    } else {
+      parts.push(`<text x="${tx}" y="${ty}" text-anchor="middle"${w} class="tick">${tipTag}${lbl}</text>`);
+    }
+  });
+  // budget line
+  if (budget && budget <= yMax) {
+    const by = y(budget).toFixed(1);
+    parts.push(`<line x1="${P.l}" y1="${by}" x2="${W - P.r}" y2="${by}" stroke="#f59e0b" stroke-width="1.2" stroke-dasharray="6 4" opacity="0.85"/>`);
+    parts.push(`<text x="${W - P.r}" y="${(Number(by) - 4).toFixed(1)}" text-anchor="end" class="tick" fill="#b45309">预算 ${fmt(budget)}</text>`);
+  }
+  // line segments (gaps preserved — an exemption is not a measurement)
+  let seg = [];
+  const flush = () => {
+    if (seg.length >= 2) {
+      parts.push(`<polyline fill="none" stroke="${opts.color ?? "#64748b"}" stroke-width="2" points="${seg.map((i) => `${x(i).toFixed(1)},${y(series[i].durationMs).toFixed(1)}`).join(" ")}"/>`);
+    }
+    seg = [];
+  };
+  series.forEach((r, i) => {
+    if (!r || typeof r.durationMs !== "number") {
+      flush();
+      return;
+    }
+    seg.push(i);
+  });
+  flush();
+  // dots + value labels: the latest measured point is always labeled;
+  // earlier points label every one when <=5 measured, every 2nd when more
+  const lastMeasuredIdx = series.reduce((acc, r, i) => (r && typeof r.durationMs === "number" ? i : acc), -1);
+  const labelEvery = measured.length <= 5 ? 1 : 2;
+  let mIdx = 0;
+  series.forEach((r, i) => {
+    if (!r || typeof r.durationMs !== "number") return;
+    const cx = x(i).toFixed(1);
+    const cy = y(r.durationMs).toFixed(1);
+    parts.push(`<circle cx="${cx}" cy="${cy}" r="3.4" fill="${VERDICT_COLOR[r.verdict] || "#94a3b8"}"/>`);
+    const isLast = i === lastMeasuredIdx;
+    const doLabel = isLast || mIdx % labelEvery === 0;
+    if (doLabel) {
+      parts.push(`<text x="${cx}" y="${(Number(cy) - 9).toFixed(1)}" text-anchor="middle" class="tick val">${fmt(r.durationMs)}</text>`);
+    }
+    mIdx++;
+  });
+  // F63: role="img" without a name is an unlabelled graphic — a screen
+  // reader announces "image" and nothing else, so the chart is present but
+  // unreadable. Every bigchart now carries a label naming what is plotted
+  // and over how many runs; callers pass it, and the fallback still says
+  // something better than nothing.
+  const label = opts.label
+    ? esc(String(opts.label))
+    : `趋势图：${series.filter((p) => p && typeof p.durationMs === "number").length} 个测量点`;
+  return `<svg class="bigchart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${label}">${parts.join("")}</svg>`;
+}
+
+// collect the history chain (newest last, current run LAST):
+//   trend.json present?   -> its entries + the current dir
+//   else                  -> sibling stamp dirs + the current dir
+// machine split (the local-chain case when the same perf-local dir serves
+// two machines — the user's mac and the user's win box): a run from
+// another machine is NOT a comparable point on this machine's curves —
+// durations across hardware are not deltas, and a mixed chain would fake
+// them. These three outer-scope values carry the split's outcome to
+// trendSectionHtml (the note under the section title) and the card header.
+let currentMachineTag = null; // the CURRENT run's D3 machine tag, if any
+let machineFiltered = 0; // runs dropped from the curve chain (other machines)
+const trendDoc = loadJson("trend.json");
+const historyRuns = (() => {
+  let runs = []; // { label, rows, machine? } — rows: flat gate rows of that run
+  // F38: a malformed trend entry must degrade to "no history", never take
+  // the whole report down — the report's deliverable is the CURRENT run's
+  // six cards; history is context. The old shape only checked the container
+  // (`Array.isArray(trendDoc.history)`) while iterating each entry's
+  // `gates`/`rows` unchecked, so `{"history":[{"gates":{}}]}` threw during
+  // module evaluation and no report was written at all.
+  const trendHistory = (() => {
+    try {
+      const h = trendDoc && !trendDoc.parseError && Array.isArray(trendDoc.history) ? trendDoc.history : [];
+      const out = [];
+      for (const e of h) {
+        if (!e || typeof e !== "object") continue;
+        const rows = [];
+        for (const g of Array.isArray(e.gates) ? e.gates : []) {
+          for (const r of Array.isArray(g && g.rows) ? g.rows : []) {
+            if (r && r.component) rows.push(r);
+          }
+        }
+        if (rows.length === 0) continue;
+        // label: the DATE the run was measured (generatedAt), not the runId —
+        // a GitHub run id is an opaque number on an axis; the id itself stays
+        // as the hover title (and in trend.json) for forensics. Legacy
+        // entries without a parseable generatedAt fall back to the runId.
+        const dateLbl = isoDateLabel(e.generatedAt);
+        const label = dateLbl || (e.runId != null ? String(e.runId) : "?");
+        const title = [dateLbl && e.runId != null ? `run ${e.runId}` : null, e.sha && `sha ${String(e.sha).slice(0, 10)}`, e.branch && `branch ${e.branch}`]
+          .filter(Boolean).join(" · ") || label;
+        out.push({ label, title, rows });
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  })();
+  if (trendHistory.length > 0) {
+    runs.push(...trendHistory);
+  } else {
+    // local chain: sibling stamp dirs (the current dir excluded, appended below)
+    const parent = dirname(jsonDir);
+    let stamps = [];
+    try {
+      stamps = readdirSync(parent)
+        .filter((d) => STAMP_DIR_RE.test(d) && join(parent, d) !== jsonDir)
+        .sort();
+    } catch {}
+    for (const s of stamps) {
+      const g = gateRowsFromDir(join(parent, s));
+      if (g) {
+        // label: the DATE the run was measured (a stamp IS machine-local
+        // time — "20261201-110000" -> "12-01 11:00"); the raw stamp stays
+        // as the hover title for traceability.
+        runs.push({ label: stampDateLabel(s) || s, title: s, rows: g.rows, machine: g.machine });
+      }
+    }
+  }
+  // the current run is always the freshest point — EXCEPT when the trend
+  // chain's last entry already IS this run (F36): perf-two-strike appends
+  // this run's entry to trend.json inside the metrics dir before upload, so
+  // a downloaded CI artifact dir carries a chain whose last entry is the
+  // run being reported. Appending the dir again drew the same measurement
+  // twice, and prevMeasured() returned the current run itself — delta 0,
+  // the 环比 column dead exactly where the history is authoritative. Match
+  // on the row signature: same component+sessionKind+durationMs set means
+  // the entry already carries this run's numbers.
+  const current = gateRowsFromDir(jsonDir);
+  if (current) {
+    const last = runs.length > 0 ? runs[runs.length - 1] : null;
+    const signature = (rows) => rows.map((r) => `${r.component}|${r.sessionKind ?? ""}|${r.durationMs}`).sort().join(";");
+    const duplicate = last && signature(last.rows) === signature(current.rows);
+    // the current run's own label: its DATE, not the word 当前 (the user
+    // reads the axis to see WHEN — "当前" answers neither). The current
+    // dir's stamp IS the machine-local measurement time; the docs'
+    // generatedAt (ISO, UTC in CI) is the fallback; 当前 survives only as
+    // the last resort when neither parses. The freshest tick is bolded so
+    // the newest point still stands out on the axis.
+    const currentLabel = stampDateLabel(basename(jsonDir)) || isoDateLabel(current.generatedAt) || "当前";
+    if (duplicate) {
+      last.label = currentLabel; // relabel, never draw twice
+      if (!last.title) last.title = stampDateLabel(basename(jsonDir)) ? basename(jsonDir) : (current.generatedAt || null);
+    } else {
+      runs.push({
+        label: currentLabel,
+        title: stampDateLabel(basename(jsonDir)) ? basename(jsonDir) : (current.generatedAt || null),
+        rows: current.rows,
+        machine: current.machine,
+      });
+    }
+  }
+  // machine split (see the declaration block above): keep this machine's
+  // runs (and machine-less legacy runs — pre-machine-tag dirs stay
+  // comparable rather than vanishing); count what was filtered so the
+  // report can SAY it (never silently).
+  currentMachineTag = current?.machine || null;
+  if (currentMachineTag && machineFilterMode !== "off" && !trendDoc) {
+    const kept = [];
+    for (const r of runs) {
+      if (r.machine && r.machine !== currentMachineTag) {
+        machineFiltered++;
+        continue;
+      }
+      kept.push(r);
+    }
+    if (machineFiltered > 0) runs = kept;
+  }
+  return runs;
+})();
+const hasRealHistory = historyRuns.length >= 2;
+// F19/F24: the cards and the headline are built from SIX metric GROUPS, each
+// tracked as judged / not-run (with reason). The old shape counted only
+// hang/regression into the banner, so a missing sessions.json (skip-smoke,
+// a dead smoke) or a corrupt gate output read as ALL-OK — the exact
+// false-green the file's own header promises never to produce.
+const groups = []; // { id, title, unit, rows, hint, judged, reason?, worst }
+let overallHang = 0;
+let overallRegression = 0;
+
+function worstRowVerdict(rows) {
+  // hang > regression > not-judged/blocked > skipped > ok — the card badge
+  // carries the worst thing its own rows say (F24: an exit-3 size doc with
+  // a not-judged piece must not wear a green 通过 badge; F27: a skipped row
+  // keeps the verdict layer's own 跳过（合理） label instead of collapsing
+  // into 未测量 — relayed, not laundered).
+  const has = (v) => rows.some((r) => r.verdict === v);
+  if (rows.length === 0) return "not-judged";
+  if (has("hang")) return "hang";
+  if (has("regression")) return "regression";
+  if (has("not-judged") || has("blocked")) return "not-judged";
+  if (has("skipped")) return "skipped";
+  return "ok";
+}
+
+function docWithRows(doc, id, title, unit, makeHint) {
+  if (!doc) {
+    groups.push({ id, title, unit, rows: [], judged: false, reason: "未运行（文件不存在）" });
+    return;
+  }
+  if (doc.parseError) {
+    groups.push({ id, title, unit, rows: [], judged: false, reason: `解析失败：${doc.parseError}` });
+    return;
+  }
+  const rows = doc.rows || [];
+  overallHang += rows.filter((r) => r.verdict === "hang").length;
+  overallRegression += rows.filter((r) => r.verdict === "regression").length;
+  groups.push({ id, title, unit, rows, judged: true, hint: makeHint() });
+}
+
+docWithRows(sizeDoc, "size", "① 安装包大小", "MB", () => `installer ${sizeDoc.installer?.mb ?? "—"}MB · platform ${sizeDoc.platform ?? "—"}`);
+docWithRows(installDoc, "install", "② 安装时长", "ms", () => `ditto 计时 · ${basename(installDoc.installer || "")}`);
+
+// ③④ first / warm sessions, ⑤ the api-domain rows split OUT of them (F24:
+// all six groups always render — a single-session doc used to drop ④
+// entirely while the banner still claimed all six passed). ⑤'s rows are the
+// api-domain components judged inside whichever session saw a chat; the
+// no-chat smoke exemption reports them skipped, which is the verdict
+// layer's own design decision — relayed, not laundered.
+const SESSION_GROUPS = [
+  { kind: "first", title: "③ 首次初始化" },
+  { kind: "warm", title: "④ 热启动" },
+];
+const sessionsPresent = sessionsDoc && !sessionsDoc.parseError;
+const judgedSessions = sessionsPresent ? (sessionsDoc.sessions || []) : [];
+// ⑤ rows: api-domain rows split OUT of the session cards, collected per
+// session (F29: pooling them across sessions rendered every component
+// twice in the normal two-round smoke). The ⑤ table shows ONE row per
+// component — from the session that actually judged a chat, falling back
+// to the first session's exemption shape when no chat was sent.
+const apiRowsBySession = new Map(); // session kind -> api rows
+for (const spec of SESSION_GROUPS) {
+  const s = judgedSessions.find((x) => x.kind === spec.kind);
+  if (s) {
+    const sessionApiRows = (s.rows || []).filter((r) => API_DOMAIN_COMPONENTS.includes(r.component));
+    apiRowsBySession.set(spec.kind, sessionApiRows);
+    // F28: count each row ONCE — the session summary's hang/regression
+    // covers the api rows too, and the ⑤ block below counts those again;
+    // a single hanging api row used to render "hang 2". Derive this card's
+    // counters from the rows it actually renders (the shell rows), and let
+    // the ⑤ block own the api rows' counters.
+    const shellRows = (s.rows || []).filter((r) => !API_DOMAIN_COMPONENTS.includes(r.component));
+    const hang = shellRows.filter((r) => r.verdict === "hang").length;
+    const reg = shellRows.filter((r) => r.verdict === "regression").length;
+    const ok = shellRows.filter((r) => r.verdict === "ok").length;
+    overallHang += hang; overallRegression += reg;
+    groups.push({
+      id: `session-${spec.kind}`, title: spec.title, unit: "ms",
+      rows: shellRows, judged: true,
+      hint: s.note || `${ok} ok / ${reg} regression / ${hang} hang`,
+    });
+  } else if (sessionsPresent) {
+    // the doc exists but this session kind is absent — measured less than
+    // the chain expects; judged: false keeps the banner honest (F1 shape).
+    groups.push({
+      id: `session-${spec.kind}`, title: spec.title, unit: "ms", rows: [],
+      judged: false,
+      reason: judgedSessions.length === 0
+        ? "无 session 被判定（F1：宁可红，不可假绿）"
+        : `sessions.json 无 ${spec.kind} 会话（smoke 只跑了一轮或该轮未判定）`,
+    });
+  } else {
+    const why = sessionsDoc?.parseError
+      ? `sessions.json 解析失败：${sessionsDoc.parseError}`
+      : "未运行（sessions.json 不存在）";
+    groups.push({ id: `session-${spec.kind}`, title: spec.title, unit: "ms", rows: [], judged: false, reason: why });
+  }
+}
+// ⑤ 首对话: ONE row per component (F29: pooling api rows across both smoke
+// rounds rendered every component twice in the normal two-round smoke),
+// MERGED across rounds so no measured verdict is ever discarded (F30: the
+// F29 one-session selection dropped the other round's api rows entirely —
+// a warm-round hang could vanish from the whole report while the banner
+// read 六指标全部通过). Per component: the worse verdict wins; a tie keeps
+// the first session's row (it is the ⑤ metric's own definition — 首对话),
+// with the other round's verdict noted. judged ONLY when some api row
+// carries a real verdict — an all-skipped ⑤ (the no-chat smoke exemption)
+// or an empty one is NOT a measurement (F27); the exemption is relayed
+// verbatim as the reason, never laundered into green.
+{
+  const firstApi = apiRowsBySession.get("first") || [];
+  const warmApi = apiRowsBySession.get("warm") || [];
+  // Severity notes (maintainer round): skipped means "this ROUND sent no
+  // chat" (the no-chat exemption) — it is not a measured result and must
+  // never out-rank the other round's real verdict; not-judged likewise
+  // yields to any real measurement. Only measured verdicts compete for
+  // the worse one, so one real round keeps ⑤ judged while the other's
+  // exemption rides in the note.
+  const VERDICT_SEVERITY = { hang: 5, regression: 4, blocked: 3, ok: 2, "not-judged": 1, skipped: 0 };
+  // merge by component: keep ONE row per component, preferring the worse
+  // verdict; a tie prefers the first session (⑤'s own definition); the
+  // other round's verdict is appended to the note so it is never lost.
+  const merged = new Map();
+  for (const [rows, roundLabel] of [[firstApi, "first"], [warmApi, "warm"]]) {
+    for (const r of rows) {
+      const prev = merged.get(r.component);
+      if (!prev) {
+        merged.set(r.component, { ...r });
+        continue;
+      }
+      const prevSev = VERDICT_SEVERITY[prev.verdict] ?? 0;
+      const curSev = VERDICT_SEVERITY[r.verdict] ?? 0;
+      if (curSev > prevSev) {
+        merged.set(r.component, { ...r, note: `${r.note ? r.note + " · " : ""}warm 轮判定（first 轮 ${prev.verdict}）` });
+      } else {
+        const other = prev.note || "";
+        merged.set(r.component, { ...prev, note: `${other ? other + " · " : ""}first 轮判定（warm 轮 ${r.verdict}）` });
+      }
+    }
+  }
+  const apiRows = [...merged.values()];
+  const hasJudgedApi = apiRows.some((r) => r.verdict !== "skipped");
+  if (hasJudgedApi) {
+    const hang = apiRows.filter((r) => r.verdict === "hang").length;
+    const reg = apiRows.filter((r) => r.verdict === "regression").length;
+    overallHang += hang; overallRegression += reg;
+    groups.push({
+      id: "first-chat", title: "⑤ 首对话", unit: "ms",
+      rows: apiRows, judged: true,
+      hint: "api 域 8 组件（run-enqueue → recording-done）· 两轮判定按组件合并（差者胜出，另轮判定注于备注）",
+    });
+  } else if (apiRows.length > 0) {
+    groups.push({
+      id: "first-chat", title: "⑤ 首对话", unit: "ms",
+      rows: apiRows, judged: false,
+      reason: "未发送对话（无对话豁免）——api 域 8 组件按豁免跳过（真实首对话由 CI/发布跑覆盖）",
+    });
+  } else if (sessionsPresent) {
+    groups.push({ id: "first-chat", title: "⑤ 首对话", unit: "ms", rows: [], judged: false, reason: "无 first 会话承载 api 域判定" });
+  } else {
+    const why = sessionsDoc?.parseError
+      ? `sessions.json 解析失败：${sessionsDoc.parseError}`
+      : "未运行（sessions.json 不存在）";
+    groups.push({ id: "first-chat", title: "⑤ 首对话", unit: "ms", rows: [], judged: false, reason: why });
+  }
+}
+
+docWithRows(uninstallDoc, "uninstall", "⑥ 卸载残留", "ms", () => "进程 / 端口 / 数据目录足迹扫描");
+
+// cards = groups with per-card worst verdict for the badge
+const cards = groups.map((g) => ({ ...g, worst: worstRowVerdict(g.rows) }));
+
+// --- HTML build --------------------------------------------------------------------
+const generatedAt = new Date().toISOString().replace("T", " ").replace(/\.\d+Z$/, " UTC");
+const machine = sizeDoc?.machine || installDoc?.machine || sessionsDoc?.machine || uninstallDoc?.machine || "unknown";
+
+// F19: the headline derives from the SIX GROUPS, not just the counters — a
+// run that measured everything and found nothing says 全部通过; anything
+// unmeasured (missing file, corrupt json, absent session kind) says
+// 未测完 and NAMES the groups, so the report's own deliverable can never
+// claim a pass it did not measure. F31: the honesty gate is per group AND
+// per row — a judged group carrying a not-judged/blocked row (an exit-3
+// size doc whose manifest lacks a piece) is partially unmeasured, and the
+// banner must not pass over the gap its own card badge names 未测量.
+const unmeasured = groups.filter((g) => !g.judged || g.rows.some((r) => r.verdict === "not-judged" || r.verdict === "blocked"));
+const overallHangAny = overallHang > 0;
+const overallRegAny = overallRegression > 0;
+const overallColor = overallHangAny ? "#ef4444" : overallRegAny ? "#f59e0b" : unmeasured.length > 0 ? "#94a3b8" : "#22c55e";
+const overallLabel = overallHangAny
+  ? "存在超标（需修复）"
+  : overallRegAny
+    ? (unmeasured.length > 0 ? "存在回归预警 + 未测完" : "存在回归预警（两连击规则监控中）")
+    : unmeasured.length > 0
+      ? `未测完（${unmeasured.map((g) => g.title.split("（")[0]).join("、")}）`
+      : "六指标全部通过";
+const overallMeta = `hang ${overallHang} · regression ${overallRegression} · 未测量 ${unmeasured.length}/6`;
+
+// card list -> sections (F21: a not-run card renders its REASON — the one
+// thing that keeps "未测量" from reading as green — instead of dropping it;
+// F27: a not-run card that still HAS rows (the all-skipped ⑤ exemption)
+// renders them too, with the card badge relaying worstRowVerdict — the
+// verdict layer judged those rows skipped, and 跳过（合理） is its own
+// label, never laundered into 未测量)
+function cardSection(c) {
+  if (!c.judged && c.rows.length === 0) {
+    return `<section class="card">
+  <header><span class="title">${esc(c.title)}</span>${verdictBadge("not-judged")}</header>
+  <p class="hint">${esc(c.reason || "未运行")}</p>
+</section>`;
+  }
+  if (!c.judged) {
+    // the ⑤ exemption shape: rows exist (all skipped) but the metric was
+    // not measured — reason first, rows beneath, badge relays the rows'
+    // own worst verdict.
+    const rowsHtml = c.rows.map((r) => rowHtml(r, c.unit)).join("");
+    return `<section class="card">
+  <header><span class="title">${esc(c.title)}</span>${verdictBadge(worstRowVerdict(c.rows))}</header>
+  <p class="hint">${esc(c.reason || "未运行")}</p>
+  <table>
+    <thead><tr><th>组件</th><th>测量值</th><th>预算</th><th>判定</th><th>备注</th></tr></thead>
+    <tbody>${rowsHtml}</tbody>
+  </table>
+</section>`;
+  }
+  const rowsHtml = c.rows.map((r) => rowHtml(r, c.unit)).join("");
+  return `<section class="card">
+  <header><span class="title">${esc(c.title)}</span>${verdictBadge(c.worst)}</header>
+  <p class="hint">${esc(c.hint || "")}</p>
+  <table>
+    <thead><tr><th>组件</th><th>测量值</th><th>预算</th><th>判定</th><th>备注</th></tr></thead>
+    <tbody>${rowsHtml}</tbody>
+  </table>
+</section>`;
+}
+
+const cardsHtml = cards.map(cardSection).join("\n");
+
+// --- trend section (the curves) ---------------------------------------------------
+// one card per metric, one row per component: sparkline (x = run, y = ms,
+// budget dashed) + the latest value + delta-vs-previous-run. ⑥ is skipped
+// (a residue sweep is pass/fail — there is no duration to curve). With no
+// history (only the current run), one hint line renders instead: the
+// curves are for SEEING the wobble, and one point is not a wobble.
+function trendRowFor(runs, comp, sessionKind) {
+  // rows aligned to the run chain, null where that run lacks the point
+  const series = runs.map((run) => {
+    const cands = run.rows.filter((r) => r.component === comp && (r.sessionKind ?? "") === sessionKind);
+    if (cands.length === 0) return null;
+    return cands[0];
+  });
+  return series;
+}
+
+function latestMeasured(series) {
+  for (let i = series.length - 1; i >= 0; i--) {
+    if (series[i] && typeof series[i].durationMs === "number") return { idx: i, row: series[i] };
+  }
+  return null;
+}
+
+function prevMeasured(series, afterIdx) {
+  for (let i = afterIdx - 1; i >= 0; i--) {
+    if (series[i] && typeof series[i].durationMs === "number") return series[i];
+  }
+  return null;
+}
+
+function trendSectionHtml() {
+  if (!hasRealHistory) {
+    const filteredNote = machineFiltered > 0
+      ? `（已过滤 ${machineFiltered} 个其他机器的 run：跨机器时长不可比——见卡头机器标注；--machine-filter=off 可关闭）`
+      : "";
+    return `<p class="hint" style="margin:4px 0 12px">历史趋势：暂无可比历史 run（本次为第一个数据点，再次运行后此处将出现曲线）${filteredNote}。</p>`;
+  }
+  const labels = historyRuns.map((r) => esc(r.label));
+  const headerLabel = labels.length > 8
+    ? `趋势（${labels.length} 个 run，左起最早 → 右最新：${esc(labels[0])} … ${labels[labels.length - 1]}）`
+    : `趋势（左起最早 → 右最新：${labels.join(" → ")}）`;
+  // machine split note: the chain is THIS machine's runs only — the other
+  // machine's runs (the win box next to this mac, or vice versa) were
+  // filtered out, and the report says so instead of silently narrowing.
+  const machineNote = machineFiltered > 0
+    ? `<p class="hint" style="margin:2px 0 10px">曲线仅含本机（${esc(currentMachineTag || "unknown")}）的 run——已过滤 ${machineFiltered} 个其他机器的 run（跨机器时长不可比，混合链会产生假环比）。用 --machine-filter=off 渲染全链。</p>`
+    : (currentMachineTag ? `<p class="hint" style="margin:2px 0 10px">趋势链按机器（${esc(currentMachineTag)}）区分——不同机器的 run 不进同一条曲线。</p>` : "");
+  const parts = [];
+  let seq = 0; // per-card sequence for the detail-row ids
+  let chatExemptAnywhere = false; // ⑤ placeholder rendered — suppress the no-data hint
+  for (const c of cards) {
+    if (c.id === "uninstall") continue; // ⑥ pass/fail — no duration curve
+    const body = [];
+    const detailRows = [];
+    const detailIdxByRow = new Set(); // row indexes that own an expander
+    // F65 (direction corrected): ① and ② hold exactly one row, so the card-top
+    // metric curve IS that row's series — the same line was drawn twice.
+    // The duplicate to drop is the FOLDED one, not the visible one: 组件明细
+    // defaults CLOSED, so removing the card-top curve left those cards showing
+    // no curve at all until the reader opened a fold (measured: ② fell to zero
+    // visible lines). Keep the at-a-glance curve, drop the copy behind the
+    // fold; the row keeps its sparkline and its numbers.
+    const rowChartDuplicatesMetricCurve = (c.id === "size" || c.id === "install") && c.rows.length === 1;
+    c.rows.forEach((r, ri) => {
+      const sessionKind = r.sessionKind ?? "";
+      let series;
+      if (c.id === "first-chat") {
+        // ⑤: one point per run — the same worse-verdict merge as the
+        // current-run ⑤ block (both rounds' rows live in the run's rows)
+        series = historyRuns.map((run) => {
+          const cands = run.rows.filter((x) => x.component === r.component && API_DOMAIN_COMPONENTS.includes(x.component));
+          if (cands.length === 0) return null;
+          return mergeApiRow(cands);
+        });
+      } else {
+        series = trendRowFor(historyRuns, r.component, sessionKind);
+      }
+      const latest = latestMeasured(series);
+      const svg = sparklineSvg(series, { budget: r.budget, color: c.unit === "MB" ? "#8b5cf6" : "#0ea5e9" });
+      // ⑤'s exemption rows stay VISIBLE (the user asked for the small
+      // metrics, not silence): a skipped api row renders as a row with a
+      // skipped badge + its budget — an exemption is not a measurement, so
+      // no curve, no fake zero, but the row itself never vanishes.
+      const isModelCall = r.component === "model-dispatch" || r.component === "first-byte";
+      if (!latest && !svg) {
+        if (c.id === "first-chat") {
+          const skippedNote = r.verdict === "skipped"
+            ? (isModelCall
+              ? "skipped（无对话豁免 · 真实模型调用未发生——此段计时的是调度链，非模型推理）"
+              : "skipped（无对话豁免 · 未发送对话，此段未计时）")
+            : (r.note || "未测量");
+          body.push(`<tr class="trend-row skipped-row">
+  <td>${esc(r.component)}</td>
+  <td><span class="skip-note">${esc(skippedNote)}</span></td>
+  <td class="num">—</td>
+  <td class="num">—</td>
+</tr>`);
+        }
+        return; // never measured anywhere — no curve row for other cards
+      }
+      // the expandable big chart: only when the series has something to
+      // chart (measured points exist — same discipline as the sparkline)
+      const big = rowChartDuplicatesMetricCurve ? "" : bigChartSvg(series, {
+        budget: r.budget,
+        unit: c.unit,
+        color: c.unit === "MB" ? "#8b5cf6" : "#0ea5e9",
+        runLabels: historyRuns.map((h) => h.label),
+        runTitles: historyRuns.map((h) => h.title || h.label),
+        label: `${c.title} · ${r.component} 跨 ${historyRuns.length} 个 run 的趋势（虚线为预算）`,
+      });
+      if (big) detailIdxByRow.add(ri);
+      const val = c.unit === "MB" ? fmtMB(latest?.row.durationMs) : fmtMs(latest?.row.durationMs);
+      const prev = latest ? prevMeasured(series, latest.idx) : null;
+      let delta = "";
+      if (latest && prev) {
+        const d = latest.row.durationMs - prev.durationMs;
+        const pct = prev.durationMs > 0 ? Math.round((d / prev.durationMs) * 100) : null;
+        if (Math.abs(d) > 0) {
+          // F42: the sign is explicit for BOTH directions — d > 0 ? "+" : "-".
+          // The F37 shape (`sign = d > 0 ? "+" : ""` + Math.abs) lost the
+          // minus on every shrink, so a 600→554.2 MB move printed a
+          // positive-looking number; fmtMs(d) keeps its own minus, so the
+          // two branches now agree. fmtMB rounds (see F42 note there).
+          // The percent is Math.round output (already signed), so it never
+          // takes the wrapper sign — that printed "--8%" on a shrink.
+          const sign = d > 0 ? "+" : "-";
+          const cls = d > 0 ? "delta-up" : "delta-down";
+          // F37: the size rows carry MB in durationMs — the delta must wear
+          // the row's own unit, never a time unit.
+          const deltaText = c.unit === "MB" ? fmtMB(Math.abs(d)) : fmtMs(Math.abs(d));
+          // F60: the percent used to ride Math.round's own sign, so a shrink
+          // printed （-25%）but a growth printed （25%）— asymmetric, and an
+          // unsigned number reads as neutral exactly where the reader needs
+          // to know the direction. Note the F42 comment above is right that
+          // the percent must not take the WRAPPER sign (that printed "--8%"
+          // on a shrink); it needs its OWN explicit sign, derived from the
+          // same `d` the outer sign came from so the two can never disagree.
+          const pctText = pct === null ? "" : `（${pct > 0 ? "+" : pct < 0 ? "-" : ""}${Math.abs(pct)}%）`;
+          delta = `<span class="${cls}">${sign}${deltaText}${pctText}</span>`;
+        }
+      }
+      // measured model-call rows wear their own callout: the user asked for
+      // the model cost to be legible at a glance — dispatch latency and the
+      // first response byte, each tagged 模型调用 so they read as the
+      // model-facing cost of the chat chain, separate from the scheduling
+      // segments around them.
+      const measuredModelCall = c.id === "first-chat" && isModelCall && latest
+        ? ` <span class="model-tag">模型调用 ${esc(val)}</span>`
+        : "";
+      // F64: the expander was mouse-only. The row carried aria-expanded but
+      // no tabindex/role, so it was not focusable and Space/Enter did
+      // nothing — a keyboard user could see the ▸ and never open the chart.
+      // tabindex makes it focusable, role="button" tells assistive tech what
+      // it does, and the keydown handler below mirrors the click.
+      // F65: data-t is only meaningful when `big` exists — it is the key the
+      // toggle script uses to find id="d-<data-t>". A row whose chart was
+      // dropped (single-row ① ② cards) must not carry a data-t, or the report
+      // ships a hover cursor and an expander key that open nothing (the click
+      // handler finds tr[data-t], then getElementById misses).
+      body.push(`<tr class="trend-row"${big ? ` data-t="${seq}-${ri}" tabindex="0" role="button" aria-expanded="false"` : ""}>
+  <td>${esc(r.component)}${measuredModelCall}</td>
+  <td>${svg || "—"}${big ? '<span class="chev row-chev" aria-hidden="true">▸</span>' : ""}</td>
+  <td class="num">${esc(val)}</td>
+  <td class="num">${delta || "—"}</td>
+</tr>`);
+      if (big) {
+        const kindTag = c.id === "session-first" || c.id === "session-warm" ? `（${sessionKind === "first" ? "first" : "warm"}）` : "";
+        detailRows.push(`<tr class="trend-detail" id="d-${seq}-${ri}" hidden>
+  <td colspan="4">${big}<p class="hint" style="margin:2px 0 0">${esc(r.component)}${esc(kindTag)} · 点 = run（按当次判定着色）· 虚线 = 预算 · 空隙 = 该 run 未测量（豁免不是测量）</p></td>
+</tr>`);
+      }
+    });
+    // ⑤ absent from the trend: the card must NOT vanish silently. When the
+    // history carries ⑤'s rows but every point is skipped (the no-chat
+    // exemption — "pure launch smoke"), an honest placeholder card renders
+    // with the exemption note; never a fake zero-point curve (an exemption
+    // is not a measurement), never silence (the user cannot tell "not
+    // measured" from "not rendered"). F49: the banner means "no api point
+    // anywhere is measured" — a chain that ever measured a chat must never
+    // wear the exemption notice (that would print 未测量 over a measured
+    // curve, F27's contract violated from the other side).
+    let chatExemptHtml = "";
+    if (c.id === "first-chat") {
+      const noApiPointMeasuredAnywhere = historyRuns.every((run) => {
+        const apiRows = run.rows.filter((x) => API_DOMAIN_COMPONENTS.includes(x.component));
+        return apiRows.every((x) => x.verdict === "skipped" || typeof x.durationMs !== "number");
+      });
+      if (noApiPointMeasuredAnywhere) {
+        chatExemptAnywhere = true;
+        chatExemptHtml = `<div class="chat-exempt">
+  <span class="exempt-badge">未测量</span>
+  <span class="hint">历史 run 均未发送对话（无对话豁免）——api 域 8 组件全为 skipped：无数据点，不画假曲线。发送真实对话的 run（CI macOS job / 带 chat 的本地链）将在此出现曲线。</span>
+</div>`;
+      }
+    }
+    if (body.length === 0 && !chatExemptHtml) continue; // nothing to render at all
+    // 大指标曲线: the metric-level series, always visible at the card top —
+    // the summary the eye lands on before diving into the component rows.
+    // ① = the installer row (the DMG total; the pieces sum double-counts a
+    // compressed payload), ② = its single row, ③④⑤ = the sum of that run's
+    // measured components in the card's domain (labeled 合计 — an honest
+    // drift signal, NOT wall-clock). Gap discipline: a run with zero
+    // measured rows is a gap, never a zero.
+    const metricSeries = (() => {
+      if (c.id === "size") return trendRowFor(historyRuns, "installer", "size");
+      if (c.id === "install") {
+        const r0 = c.rows[0];
+        if (r0 === undefined) return null; // a gap, not a zero (the file's own rule)
+        return trendRowFor(historyRuns, r0.component, r0.sessionKind ?? "");
+      }
+      if (c.id === "session-first" || c.id === "session-warm") {
+        const kind = c.id === "session-first" ? "first" : "warm";
+        return historyRuns.map((run) => {
+          const rows = run.rows.filter((x) => (x.sessionKind ?? "") === kind && !API_DOMAIN_COMPONENTS.includes(x.component));
+          const measured = rows.filter((x) => typeof x.durationMs === "number");
+          if (measured.length === 0) return null;
+          return {
+            component: "合计", sessionKind: kind,
+            durationMs: measured.reduce((s, x) => s + x.durationMs, 0),
+            budget: measured.reduce((s, x) => s + (typeof x.budget === "number" ? x.budget : 0), 0),
+            verdict: worstRowVerdict(rows),
+          };
+        });
+      }
+      if (c.id === "first-chat") {
+        return historyRuns.map((run) => {
+          const comps = [...new Set(run.rows.filter((x) => API_DOMAIN_COMPONENTS.includes(x.component)).map((x) => x.component))];
+          const merged = comps.map((comp) => mergeApiRow(run.rows.filter((x) => x.component === comp && API_DOMAIN_COMPONENTS.includes(x.component))));
+          const measured = merged.filter((x) => x && typeof x.durationMs === "number");
+          if (measured.length === 0) return null;
+          return {
+            component: "合计",
+            durationMs: measured.reduce((s, x) => s + x.durationMs, 0),
+            budget: measured.reduce((s, x) => s + (typeof x.budget === "number" ? x.budget : 0), 0),
+            verdict: worstRowVerdict(merged),
+          };
+        });
+      }
+      return null;
+    })();
+    let metricCurveHtml = "";
+    // F65: ① and ② hold exactly one row, so the card-top metric curve and the
+    // expandable row detail drew the identical series — measured, the ② card
+    // carried 2 bigcharts of one line. The duplicate is removed at the ROW
+    // side (see rowChartDuplicatesMetricCurve above), not here: the card-top
+    // curve is the one the reader sees without opening a fold, so it stays on
+    // every card. Sum cards (③④⑤) keep both — their card-top curve is the
+    // per-run SUM while the rows below are its components, a different view.
+    if (metricSeries) {
+      const latestM = latestMeasured(metricSeries);
+      if (latestM) {
+        const isSum = c.id.startsWith("session-") || c.id === "first-chat";
+        const metricLabel = c.id === "size"
+          ? "installer（包总大小）"
+          : c.id === "install" ? `${c.rows[0]?.component ?? "install"}（总时长）` : "组件时长合计";
+        const semHint = isSum
+          ? "点 = 该 run 组件测量值求和（非墙钟）· 点色 = 当轮最差判定 · 虚线 = 预算合计"
+          : "点 = 主组件行 · 点色 = 当次判定 · 虚线 = 预算 · 组件明细折叠在下方";
+        const metricBig = bigChartSvg(metricSeries, {
+          budget: latestM.row.budget,
+          unit: c.unit,
+          color: c.unit === "MB" ? "#8b5cf6" : "#0ea5e9",
+          runLabels: historyRuns.map((h) => h.label),
+          runTitles: historyRuns.map((h) => h.title || h.label),
+          label: `${c.title} · 指标曲线 ${metricLabel}，跨 ${historyRuns.length} 个 run`,
+        });
+        if (metricBig) {
+          metricCurveHtml = `<div class="metric-curve">
+  <div class="metric-curve-head"><span class="m-label">指标曲线 · ${esc(metricLabel)}</span><span class="hint">${esc(semHint)}</span></div>
+  ${metricBig}
+</div>`;
+        }
+      }
+    }
+    // 趋势卡形态（三层）：整卡 <details> 可折叠（默认展开——曲线是主诉
+    // 求）→ 卡顶常驻「指标曲线」大图 → 「组件明细」嵌套 <details> 默认
+    // 折叠，展开后每行 sparkline 可点击放大该组件的大曲线（坐标轴 +
+    // 逐点数值 + run 标签）。行级大图默认隐藏，由报告尾部一段内联脚本
+    // 做事件委托切换；零依赖，报告仍是单文件离线文档。
+    const rowsFoldHtml = body.length > 0
+      ? `<details class="trend-rows">
+    <summary><span>组件明细（${body.length} 个 · 点行展开大图）</span><span class="chev" aria-hidden="true">▸</span></summary>
+    <table class="trend-table">
+      <thead><tr><th>组件</th><th>曲线（每点=一次 run · 预算=虚线）</th><th>最新值</th><th>环比</th></tr></thead>
+      <tbody>${body.join("")}${detailRows.join("")}</tbody>
+    </table>
+  </details>`
+      : "";
+    parts.push(`<details class="card trend" open data-c="${seq}">
+  <summary><span class="title">${esc(c.title)} · ${headerLabel}</span>${verdictBadge(c.worst)}<span class="chev" aria-hidden="true">▾</span></summary>
+  ${chatExemptHtml}
+  ${metricCurveHtml}
+  ${rowsFoldHtml}
+</details>`);
+    seq++;
+  }
+  if (parts.length === 0 && !chatExemptAnywhere) {
+    return `<p class="hint" style="margin:4px 0 12px">历史趋势：找到了 ${historyRuns.length} 个历史 run，但无可曲线化的时长数据。</p>`;
+  }
+  return `${machineNote}${parts.join("\n")}`;
+}
+
+// collapsible evidence logs
+const logsHtml = logFiles.length
+  ? logFiles.map((l) => `<details class="log"><summary>${esc(l.name)}</summary><pre>${esc(l.text)}</pre></details>`).join("\n")
+  : "<p class='hint'>（本次运行未落盘日志文件）</p>";
+
+// smoke paths info line
+const smokeInfo = smokePaths && !smokePaths.parseError
+  ? `smoke 交接：appCopy=<code>${esc(smokePaths.appCopy || "")}</code> dataDir=<code>${esc(smokePaths.dataDir || "")}</code>`
+  : "";
+
+// CI system overview (static text — the design, not this run's data)
+const ciOverview = `
+<section class="card wide">
+  <header><span class="title">CI 体系总览（六指标 × 两层判定 × 两连击）</span></header>
+  <table>
+    <thead><tr><th>指标</th><th>门禁</th><th>数据源</th><th>hang 线（绝对）</th><th>regression 线（基线×1.4）</th></tr></thead>
+    <tbody>
+      <tr><td>① 安装包大小</td><td>perf-size-gate.mjs</td><td>DMG stat + version.json piecesMB</td><td>830MB（installer）</td><td>776MB</td></tr>
+      <tr><td>② 安装时长</td><td>perf-install-gate-mac.sh / win.ps1</td><td>ditto 计时 / NSIS /S 计时</td><td>180s</td><td>60.2s</td></tr>
+      <tr><td>③ 首次初始化</td><td>perf-gate.mjs（smoke round 1）</td><td>shell.log 时间线（19 组件）</td><td>per-component（见明细）</td><td>per-component</td></tr>
+      <tr><td>④ 热启动</td><td>perf-gate.mjs（smoke round 2）</td><td>同一日志的 warm session</td><td>per-component</td><td>per-component</td></tr>
+      <tr><td>⑤ 首对话</td><td>perf-gate.mjs（api 域 8 对）</td><td>api.log [api] sd-perf 打点</td><td>per-component</td><td>per-component</td></tr>
+      <tr><td>⑥ 卸载残留</td><td>perf-uninstall-check-*.sh/.ps1</td><td>进程/端口/数据足迹三扫描</td><td>存在即 fail</td><td>—</td></tr>
+    </tbody>
+  </table>
+  <p class="hint">两层判定：hang = 绝对线，单次超即红；regression = 基线×1.4，首跑 warn、两连击才 fail（CI 查上一 run 的 perf-metrics artifact 判连击）。判定日志随 run 落盘，trend.json 链随 artifact 传递。</p>
+</section>`;
+
+const html = `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ScienceDiscovery 性能六指标报告</title>
+<style>
+  :root {
+    color-scheme: light;
+  }
+  * { box-sizing: border-box; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", "Microsoft YaHei", sans-serif;
+    margin: 0; padding: 24px;
+    background: #f8fafc; color: #0f172a;
+    line-height: 1.6;
+  }
+  .wrap { max-width: 1100px; margin: 0 auto; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .sub { color: #64748b; font-size: 13px; margin-bottom: 20px; }
+  .overall {
+    display: flex; align-items: center; gap: 12px;
+    border: 1px solid ${overallColor}55; background: ${overallColor}0d;
+    border-radius: 10px; padding: 14px 18px; margin-bottom: 20px;
+  }
+  .overall .dot { width: 12px; height: 12px; border-radius: 50%; background: ${overallColor}; }
+  .overall .label { font-weight: 600; color: ${overallColor}; }
+  .overall .meta { margin-left: auto; color: #64748b; font-size: 13px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(480px, 1fr)); gap: 16px; }
+  @media (max-width: 1000px) { .grid { grid-template-columns: 1fr; } }
+  .card {
+    background: #ffffff; border: 1px solid #e2e8f0; border-radius: 10px;
+    padding: 16px 18px; break-inside: avoid;
+  }
+  .card.wide { grid-column: 1 / -1; }
+  .card header { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
+  .card .title { font-weight: 600; font-size: 15px; }
+  .card .hint { color: #64748b; font-size: 12px; margin: 4px 0 10px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid #e2e8f0; vertical-align: top; }
+  th { color: #64748b; font-weight: 500; font-size: 12px; }
+  td.note { color: #64748b; font-size: 12px; }
+  td code, p code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; background: #f1f5f9; padding: 1px 4px; border-radius: 3px; }
+  .badge {
+    display: inline-block; padding: 1px 10px; border-radius: 999px;
+    font-size: 12px; font-weight: 500; white-space: nowrap;
+  }
+  .trend-table td svg.spark { display: block; width: 300px; height: 44px; }
+  .trend-table td { vertical-align: middle; }
+  .trend-table td.num { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; }
+  .delta-up { color: #dc2626; font-weight: 500; }
+  .delta-down { color: #16a34a; font-weight: 500; }
+  /* collapsible trend cards + expandable row detail charts */
+  details.card.trend { padding: 0; overflow: hidden; }
+  details.card.trend > summary {
+    list-style: none; cursor: pointer; display: flex; align-items: center; gap: 10px;
+    padding: 14px 18px 8px; user-select: none;
+  }
+  details.card.trend > summary::-webkit-details-marker { display: none; }
+  details.card.trend > summary .title { font-weight: 600; font-size: 15px; }
+  details.card.trend > summary .chev { color: #64748b; font-size: 12px; margin-left: auto; transition: transform 0.15s ease; }
+  details.card.trend:not([open]) > summary .chev { transform: rotate(-90deg); }
+  details.card.trend .trend-table { margin: 0 18px 14px; }
+  /* the ⑤ no-chat placeholder: honest absence, never a silent vanish */
+  .chat-exempt {
+    margin: 2px 18px 10px; padding: 10px 12px; display: flex; gap: 10px; align-items: flex-start;
+    background: #fffbeb; border: 1px solid #fde68a; border-radius: 6px;
+  }
+  .chat-exempt .exempt-badge {
+    flex: none; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 500;
+    background: #fef3c7; color: #92400e; border: 1px solid #fde68a;
+  }
+  .chat-exempt .hint { margin: 0; }
+  /* ⑤ skipped rows stay visible with their reason; model-call rows tag their cost */
+  tr.trend-row.skipped-row td { color: #94a3b8; }
+  tr.trend-row.skipped-row .skip-note { font-size: 11px; color: #92400e; background: #fef3c7; border: 1px solid #fde68a; border-radius: 4px; padding: 1px 6px; white-space: nowrap; }
+  .model-tag { font-size: 11px; color: #1d4ed8; background: #dbeafe; border: 1px solid #bfdbfe; border-radius: 4px; padding: 1px 6px; margin-left: 6px; white-space: nowrap; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  /* the metric-level curve: always visible at the card top */
+  .metric-curve { margin: 2px 18px 10px; padding: 10px 12px 12px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; }
+  .metric-curve-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 6px; flex-wrap: wrap; }
+  .metric-curve-head .m-label { font-weight: 600; font-size: 13px; color: #0f172a; }
+  .metric-curve-head .hint { font-size: 11px; }
+  /* the nested component details: folded by default */
+  details.trend-rows { margin: 0 18px 14px; border: 1px solid #e2e8f0; border-radius: 6px; overflow: hidden; }
+  details.trend-rows > summary {
+    list-style: none; cursor: pointer; display: flex; align-items: center; gap: 8px;
+    padding: 9px 12px; background: #f8fafc; font-size: 13px; font-weight: 500; color: #334155; user-select: none;
+  }
+  details.trend-rows > summary::-webkit-details-marker { display: none; }
+  details.trend-rows > summary .chev { color: #64748b; font-size: 11px; margin-left: auto; transition: transform 0.15s ease; }
+  details.trend-rows[open] > summary .chev { transform: rotate(90deg); }
+  details.trend-rows[open] > summary { border-bottom: 1px solid #e2e8f0; }
+  details.trend-rows .trend-table { margin: 0; }
+  tr.trend-row[data-t] { cursor: pointer; }
+  tr.trend-row[data-t]:hover { background: #f1f5f9; }
+  tr.trend-row[data-t] td svg.spark { cursor: pointer; }
+  tr.trend-row[aria-expanded="true"] { background: #f1f5f9; }
+  /* F64: focus must be visible now that the expander is reachable by Tab —
+     a keyboard user tabbing through rows cannot otherwise tell which one
+     Space would open. outline-offset keeps it from being clipped by the
+     table's own border. */
+  tr.trend-row:focus-visible { outline: 2px solid #2563eb; outline-offset: -2px; }
+  tr.trend-row[role="button"] { cursor: pointer; }
+  .chev.row-chev { color: #64748b; font-size: 11px; margin-left: 4px; display: inline-block; transition: transform 0.15s ease; }
+  tr.trend-row[aria-expanded="true"] .chev.row-chev { transform: rotate(90deg); }
+  tr.trend-detail > td { padding: 10px 12px 14px; background: #f8fafc; border-bottom: 1px solid #e2e8f0; }
+  svg.bigchart { display: block; width: 100%; max-width: 640px; height: auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 6px; }
+  svg.bigchart text.tick { font-size: 10px; fill: #64748b; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  svg.bigchart text.val { fill: #0f172a; font-weight: 600; }
+  details.log {
+    background: #ffffff; border: 1px solid #e2e8f0; border-radius: 10px;
+    margin-top: 8px; padding: 10px 14px;
+  }
+  details.log summary { cursor: pointer; font-weight: 500; font-size: 13px; color: #334155; }
+  details.log pre {
+    overflow: auto; max-height: 420px; font-size: 11px; line-height: 1.45;
+    background: #f8fafc; border-radius: 6px; padding: 10px; margin: 8px 0 0;
+    white-space: pre-wrap; word-break: break-all;
+  }
+  .section-title { font-size: 15px; font-weight: 600; margin: 28px 0 10px; color: #0f172a; }
+  .smoke-info { font-size: 12px; color: #64748b; margin: 8px 0 16px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-all; }
+  footer { margin-top: 28px; color: #94a3b8; font-size: 11px; text-align: center; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>ScienceDiscovery 桌面端性能六指标报告</h1>
+  <p class="sub">机器 ${esc(machine)} · 生成于 ${esc(generatedAt)} · 报告目录 ${esc(jsonDir)}</p>
+
+  <div class="overall">
+    <span class="dot"></span>
+    <span class="label">${esc(overallLabel)}</span>
+    <span class="meta">${esc(overallMeta)}</span>
+  </div>
+
+  <div class="section-title">历史趋势曲线</div>
+  ${trendSectionHtml()}
+
+  <div class="section-title">六指标卡片</div>
+  <div class="grid">
+${cardsHtml}
+  </div>
+
+  <div class="section-title">CI 体系总览</div>
+  <div class="grid">
+${ciOverview}
+  </div>
+
+  <div class="section-title">判定日志（证据）</div>
+  ${smokeInfo ? `<p class="smoke-info">${smokeInfo}</p>` : ""}
+  ${logsHtml}
+
+  <footer>perf-report-html.mjs · 单文件离线报告 · 判定颜色语义与项目 CI 一致</footer>
+</div>
+<script>
+(function () {
+  "use strict";
+  // trend rows: click to toggle the row's big-chart detail row. Event
+  // delegation on the container — one listener, no per-row wiring. The
+  // detail row's id mirrors the body row's data-t (d-<seq>-<ri>).
+  function toggleRow(tr) {
+    var id = "d-" + tr.getAttribute("data-t");
+    var detail = document.getElementById(id);
+    if (!detail) return; // row has no expandable chart
+    var open = detail.hasAttribute("hidden");
+    if (open) {
+      detail.removeAttribute("hidden");
+      tr.setAttribute("aria-expanded", "true");
+    } else {
+      detail.setAttribute("hidden", "");
+      tr.setAttribute("aria-expanded", "false");
+    }
+  }
+  document.addEventListener("click", function (ev) {
+    var tr = ev.target.closest ? ev.target.closest("tr.trend-row[data-t]") : null;
+    if (!tr) return;
+    toggleRow(tr);
+  });
+  // F64: the same toggle from the keyboard. Only rows that own a chart get
+  // tabindex (see the row template), so this never traps focus on a row
+  // that cannot open anything. Space and Enter both activate — the two keys
+  // a button is expected to answer to — and preventDefault stops Space from
+  // scrolling the page out from under the reader.
+  document.addEventListener("keydown", function (ev) {
+    if (ev.key !== "Enter" && ev.key !== " " && ev.key !== "Spacebar") return;
+    var el = ev.target;
+    var tr = el && el.closest ? el.closest("tr.trend-row[data-t]") : null;
+    if (!tr) return;
+    if (!document.getElementById("d-" + tr.getAttribute("data-t"))) return;
+    ev.preventDefault();
+    toggleRow(tr);
+  });
+})();
+</script>
+</body>
+</html>
+`;
+
+// --- write ---------------------------------------------------------------------------
+outPath = outPath || join(jsonDir, "report.html");
+try {
+  writeFileSync(outPath, html);
+} catch (e) {
+  console.error(`perf-report-html: write failed: ${e.message}`);
+  process.exit(2);
+}
+console.log(`perf-report-html: ${outPath} (${(Buffer.byteLength(html) / 1024).toFixed(1)}KB, ${cards.length} cards, ${logFiles.length} logs, ${hasRealHistory ? `trend ${historyRuns.length} runs` : "trend none"})`);
