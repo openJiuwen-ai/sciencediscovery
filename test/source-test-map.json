@@ -4683,8 +4683,7 @@
           "complexity": "C1"
         }
       ]
-    }
-,
+    },
     {
       "source": "apps/desktop/src/views/ArchivedSessionBanner.tsx",
       "risk": "P1",
