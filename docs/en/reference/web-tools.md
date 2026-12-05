@@ -1,6 +1,6 @@
 # Web Search and Web Fetch
 
-This page documents the **product-owned** `web_search` and `web_fetch` tools. They are visible by default in the native executor. The default JiuwenSwarm backend exposes its own `free_search`/`paid_search` and `fetch_webpage` instead; set `SCIENCE_AGENT_JIUWENSWARM_TOOLS=ours` to use the product tools. The permission, provider, cache, audit, and slash-command details below describe product Web calls; do not assume they apply to Swarm's Web tools. See [Agent backends](agent-backends.md).
+This page documents the **product-owned** `web_search` and `web_fetch` tools. They are visible by default in the native executor. The default JiuwenSwarm backend exposes its own `free_search`/`paid_search` and `fetch_webpage` instead; set `SCIENCE_AGENT_JIUWENSWARM_TOOLS=ours` to use the product tools, or `SCIENCE_AGENT_JIUWENSWARM_WEB_TOOLS=ours` to keep the product Web tools while JiuwenSwarm's other tools stay in use. The permission, provider, cache, audit, and slash-command details below describe product Web calls; do not assume they apply to Swarm's Web tools. See [Agent backends](agent-backends.md).
 
 ## Boundary
 

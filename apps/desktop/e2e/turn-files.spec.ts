@@ -116,11 +116,20 @@ test("a finished turn names the files it wrote, in the session workspace", async
     ],
     executionRunsBySession: {
       [SESSION]: [
-        execution("exec-pillars", DONE, [
-          "report.md", "figures/pillars.svg", "gen_pillars.py", "data/metrics.json",
-          "__pycache__/gen_pillars.cpython-312.pyc",
-        ]),
-        execution("exec-retry", FAILED, ["figures/pillars-v2.svg"], "failed"),
+        {
+          ...execution("exec-pillars", DONE, [
+            "report.md", "figures/pillars.svg", "gen_pillars.py", "data/metrics.json",
+            "__pycache__/gen_pillars.cpython-312.pyc",
+          ]),
+          lineChanges: {
+            "data/metrics.json": { added: 4, deleted: 1 },
+            "gen_pillars.py": { added: 120, deleted: 0 },
+          },
+        },
+        {
+          ...execution("exec-retry", FAILED, ["figures/pillars-v2.svg"], "failed"),
+          lineChanges: { "figures/pillars-v2.svg": { added: 0, deleted: 0, binary: true } },
+        },
         // A child runs in a workspace of its own, so its path is not one of the
         // session's; the delegating run wrote one of its own as well.
         execution("exec-child", "child-agent", ["sub/notes.md"]),
@@ -198,12 +207,18 @@ test("a finished turn names the files it wrote, in the session workspace", async
   await expect(declared).toContainText("gen_pillars.py");
   // A file the run only generated a cache for is not the reader's file.
   await expect(declared).not.toContainText("__pycache__");
+  // The counts the server reported, per row and summed in the heading.
+  await expect(declared).toContainText("+120");
+  await expect(declared).toContainText("+4");
+  await expect(declared).toContainText("−1");
   await expect(page.locator(".turn-artifacts-title")).toHaveCount(0);
   await expect(page.locator(".turn-artifacts")).toContainText("五大架构竞争力支柱架构图");
 
   // The failed run's file is named between the failure and the workspace
   // listing, and its row opens the file in the right panel.
+  // A binary side has no counts to show.
   const failed = page.locator(".turn-files").filter({ hasText: "已编辑 figures/pillars-v2.svg" });
+  await expect(failed).not.toContainText("+0");
   await expect(failed).toHaveCount(1);
   const failure = page.locator(".run-failure").first();
   await failure.scrollIntoViewIfNeeded();

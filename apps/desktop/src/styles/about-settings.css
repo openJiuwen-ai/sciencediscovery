@@ -1,0 +1,48 @@
+/* 设置 › 关于: label on the left, the value and its copy control on the right.
+   Long SHAs and timestamps may wrap inside the value instead of pushing the
+   copy button out of the pane. */
+.about-value {
+  align-items: center;
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  min-width: 0;
+}
+.about-value > span,
+.about-value > a {
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.about-value > a {
+  color: var(--primary);
+  text-decoration: none;
+}
+.about-value > a:hover,
+.about-value > a:focus-visible {
+  text-decoration: underline;
+}
+.about-copy {
+  flex: 0 0 auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+  font: inherit;
+  font-size: 11px;
+  line-height: 1;
+  padding: 5px 8px;
+}
+.about-copy:hover,
+.about-copy:focus-visible {
+  border-color: var(--primary);
+  color: var(--text-heading);
+  outline: none;
+}
+.about-copy:disabled {
+  cursor: not-allowed;
+  opacity: .55;
+}
+/* The no-shell state is a warning about what the reader cannot see, not a row
+   value: colour it like the other warn notes. */
+.settings-hint.is-warn { color: var(--warning-strong); }

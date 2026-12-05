@@ -31,6 +31,8 @@ import {
   createJiuwenSwarmAgentFactory,
   jiuwenSwarmSessionKey,
   jiuwenSwarmConfigFromEnv,
+  jiuwenSwarmWebBackend,
+  webSettingsBackends,
 } from "./jiuwenswarm-agent.js";
 
 /** A fake adapter: records the request and lets each test script the reply. */
@@ -1888,6 +1890,20 @@ test("JiuwenSwarm's own prompt is kept with ours before it by default, and repla
   }
 });
 
+test("the Web backend follows every tool list that runs the product Web tools", () => {
+  assert.equal(jiuwenSwarmWebBackend(undefined), "native", "no JiuwenSwarm runtime means the product tools answer");
+  assert.equal(jiuwenSwarmWebBackend({ adapterUrl: "http://a" }), "jiuwenswarm");
+  assert.equal(jiuwenSwarmWebBackend({ adapterUrl: "http://a", webTools: "ours" }), "native");
+  assert.equal(jiuwenSwarmWebBackend({ adapterUrl: "http://a", tools: "ours" }), "native", "TOOLS=ours runs the product list too");
+});
+
+test("the Web settings response keeps the executor backend and reports the Web implementation separately", () => {
+  assert.deepEqual(webSettingsBackends(undefined), { backend: "native", webBackend: "native" });
+  assert.deepEqual(webSettingsBackends({ adapterUrl: "http://a" }), { backend: "jiuwenswarm", webBackend: "jiuwenswarm" });
+  assert.deepEqual(webSettingsBackends({ adapterUrl: "http://a", webTools: "ours" }), { backend: "jiuwenswarm", webBackend: "native" });
+  assert.deepEqual(webSettingsBackends({ adapterUrl: "http://a", tools: "ours" }), { backend: "jiuwenswarm", webBackend: "native" });
+});
+
 test("the prompt mode is chosen by SCIENCE_AGENT_JIUWENSWARM_PROMPT", () => {
   const env = { SCIENCE_AGENT_EXECUTOR: "jiuwenswarm", SCIENCE_AGENT_ADAPTER_URL: "http://a" };
   assert.equal(jiuwenSwarmConfigFromEnv(env)?.prompt, undefined, "unset means append");
@@ -1968,6 +1984,33 @@ test("with JiuwenSwarm's tools, web search and fetching are JiuwenSwarm's, in th
     assert.equal(["free_search", "paid_search", "fetch_webpage"].some((name) => sent[0].hiddenJiuwenSwarmTools.includes(name)), false,
       "JiuwenSwarm's web tools stay offered in place of ours");
     assert.ok(names(sent[1]).includes("web_search") && names(sent[1]).includes("web_fetch"), "ours with SCIENCE_AGENT_JIUWENSWARM_TOOLS=ours");
+  } finally {
+    await adapter.close();
+  }
+});
+
+test("SCIENCE_AGENT_JIUWENSWARM_WEB_TOOLS=ours keeps ScienceDiscovery's web tools and hides JiuwenSwarm's", async () => {
+  const sent: any[] = [];
+  const adapter = await fakeAdapter(async ({ body }, response) => { sent.push(body); response.writeHead(200); response.end(line({ done: { finalText: "ok" } })); });
+  const opts = () => options({ webSearch: (async () => []) as never, webFetch: (async () => ({})) as never });
+  try {
+    await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url, webTools: "ours" })(opts()).execute("a");
+    await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url, webTools: "ours" })(options()).execute("b");
+    const names = (body: any) => body.tools.map((tool: { name: string }) => tool.name);
+    assert.ok(names(sent[0]).includes("web_search") && names(sent[0]).includes("web_fetch"), "the product Web tools stay");
+    assert.ok(["free_search", "paid_search", "fetch_webpage"].every((name) => sent[0].hiddenJiuwenSwarmTools.includes(name)),
+      "JiuwenSwarm's Web tools are hidden");
+    assert.equal(sent[0].jiuwenSwarmTools, "all", "JiuwenSwarm's other tools stay");
+    assert.match(sent[0].systemPrompt, /## Web search and page reading/);
+    assert.match(sent[0].systemPrompt, /Web search and page reading use ScienceDiscovery's `web_search` and `web_fetch` tools/);
+    assert.equal(sent[0].systemPrompt.includes("free_search (or paid_search)"), false, "the prompt keeps the product tool names");
+    // Web access unchecked: no product Web tools, and JiuwenSwarm's stay hidden too.
+    assert.equal(names(sent[1]).includes("web_search") || names(sent[1]).includes("web_fetch"), false);
+    assert.ok(["free_search", "paid_search", "fetch_webpage"].every((name) => sent[1].hiddenJiuwenSwarmTools.includes(name)));
+    assert.equal(sent[1].systemPrompt.includes("## Web search and page reading"), false, "no Web tools, no Web instruction");
+    const env = { SCIENCE_AGENT_EXECUTOR: "jiuwenswarm", SCIENCE_AGENT_ADAPTER_URL: "http://a" };
+    assert.equal(jiuwenSwarmConfigFromEnv(env)?.webTools, undefined);
+    assert.equal(jiuwenSwarmConfigFromEnv({ ...env, SCIENCE_AGENT_JIUWENSWARM_WEB_TOOLS: "ours" })?.webTools, "ours");
   } finally {
     await adapter.close();
   }

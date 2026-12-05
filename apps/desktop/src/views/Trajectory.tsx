@@ -1,0 +1,472 @@
+// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+
+import type { ApiClient } from "../api/client.js";
+import {
+  fetchTrajectoryDetail,
+  fetchTrajectoryIndex,
+  fetchTrajectoryInputRows,
+  type TrajectoryDetail,
+  type TrajectoryIndex,
+  type TrajectoryInputRows,
+} from "../api/trajectory.js";
+import {
+  buildLedger,
+  earlierRequestWindow,
+  initialRequestWindow,
+  type Ledger,
+  type LedgerRow,
+  type LedgerTurn,
+} from "../app/trajectory-ledger.js";
+import { TEXT } from "../text.js";
+
+interface Props {
+  client: ApiClient;
+  sessionId: string;
+  title?: string;
+  onClose: () => void;
+}
+
+type DetailTab = "overview" | "raw";
+
+interface FlatItem {
+  key: string;
+  type: "header" | "turn" | "row";
+  row?: LedgerRow;
+  turn?: LedgerTurn;
+}
+
+const ROW_HEIGHT = 30;
+const OVERSCAN = 10;
+const RAW_PREVIEW_CHARACTERS = 20_000;
+
+function messageOf(reason: unknown): string {
+  return reason instanceof Error ? reason.message : String(reason);
+}
+
+function kindLabel(row: LedgerRow, requestNumber: number | undefined): string {
+  const labels = TEXT.trajectoryView.kind;
+  if (row.kind === "request") return labels.request(requestNumber ?? 0);
+  switch (row.kind) {
+    case "system": return labels.system;
+    case "context": return labels.context;
+    case "user": return labels.user;
+    case "assistant": return labels.assistant;
+    case "tool": return labels.tool;
+    case "tool-result": return labels.toolResult;
+    case "mcp": return labels.mcp;
+    case "compacted": return labels.compacted;
+    case "trimmed": return labels.trimmed;
+    case "uncompared": return labels.uncompared;
+    default: return row.kind;
+  }
+}
+
+function rowText(row: LedgerRow): string {
+  if (row.kind === "compacted") return TEXT.trajectoryView.compactedRow(row.messages, row.pruned);
+  if (row.kind === "trimmed") return TEXT.trajectoryView.trimmedRow(row.messages, row.pruned);
+  if (row.kind === "uncompared") return TEXT.trajectoryView.uncomparedRow;
+  if (row.kind === "context" && row.source === undefined && row.toolCount !== undefined) return TEXT.trajectoryView.toolsRow(row.toolCount);
+  if (row.kind === "context" && row.source !== undefined) return sourceLabel(row.source);
+  if (row.kind === "assistant" && (row.text === "model.completed" || row.text === "Model result")) return "";
+  return row.text;
+}
+
+function sourceLabel(source: string): string {
+  const labels = TEXT.trajectoryView.contextSource;
+  if (source.startsWith("durable:")) return labels.durable(source.slice("durable:".length));
+  if (source.startsWith("attachment:")) return labels.attachment(source.slice("attachment:".length));
+  if (source === "runtime") return labels.runtime;
+  return labels.other(source);
+}
+
+function clock(time: string | null): string {
+  if (time === null) return TEXT.trajectoryView.timeUnknown;
+  const parsed = Date.parse(time);
+  if (!Number.isFinite(parsed)) return TEXT.trajectoryView.timeUnknown;
+  return new Date(parsed).toLocaleTimeString(TEXT.languageTag, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+
+function span(row: LedgerRow): string | null {
+  if (row.time === null || row.endTime === undefined) return null;
+  const start = Date.parse(row.time), end = Date.parse(row.endTime);
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return null;
+  const milliseconds = Math.max(0, end - start);
+  return milliseconds >= 1000 ? `${(milliseconds / 1000).toFixed(1)} s` : `${Math.round(milliseconds)} ms`;
+}
+
+function snapshotOf(detail: TrajectoryDetail | undefined): unknown {
+  return detail?.context?.input;
+}
+
+function rawValue(row: LedgerRow, detail: TrajectoryDetail | undefined): unknown {
+  const snapshot = snapshotOf(detail);
+  if (snapshot !== undefined) {
+    if (row.kind === "request" || row.kind === "system" || (row.kind === "context" && row.source === undefined)) return snapshot;
+    if ((row.kind === "user" || row.kind === "context") && row.position !== undefined) {
+      const history = (snapshot as { history?: unknown }).history;
+      if (Array.isArray(history) && history[row.position] !== undefined) return history[row.position];
+    }
+  }
+  if (detail !== undefined) return detail.value;
+  if (row.kind === "compacted" || row.kind === "trimmed") {
+    return { kind: row.kind, messages: row.messages, pruned: row.pruned };
+  }
+  return undefined;
+}
+
+/**
+ * The Session's trajectory board: the recorded requests and their entries in
+ * one ledger, with a details panel for whichever row is selected.
+ *
+ * The board reads the index and the batch of new input rows; it never compares
+ * snapshots itself. The first request is loaded with the tail window so the
+ * system prompt is on screen, and earlier pages load on demand.
+ */
+export function Trajectory({ client, sessionId, title, onClose }: Props) {
+  const [index, setIndex] = useState<TrajectoryIndex>();
+  const [inputs, setInputs] = useState<TrajectoryInputRows>();
+  const [loading, setLoading] = useState(true);
+  const [loadingEarlier, setLoadingEarlier] = useState(false);
+  const [indexError, setIndexError] = useState<string>();
+  const [inputsError, setInputsError] = useState<string>();
+  const [collapsed, setCollapsed] = useState<ReadonlySet<number | null>>(new Set());
+  const [selected, setSelected] = useState<LedgerRow>();
+  const [detail, setDetail] = useState<TrajectoryDetail>();
+  const [detailError, setDetailError] = useState<string>();
+  const [tab, setTab] = useState<DetailTab>("overview");
+  const [showAllRaw, setShowAllRaw] = useState(false);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewport, setViewport] = useState(600);
+  const scroller = useRef<HTMLDivElement>(null);
+
+  const reload = useCallback(async (signal: AbortSignal) => {
+    setLoading(true);
+    setIndexError(undefined);
+    setInputsError(undefined);
+    setSelected(undefined);
+    try {
+      const nextIndex = await fetchTrajectoryIndex(client, sessionId, signal);
+      if (signal.aborted) return;
+      setIndex(nextIndex);
+      const requestIds = buildLedger(nextIndex, undefined).requestIds;
+      const window = initialRequestWindow(requestIds);
+      if (window.length === 0) {
+        setInputs({ schemaVersion: 1, sessionId, requests: [] });
+        setLoading(false);
+        return;
+      }
+      try {
+        const rows = await fetchTrajectoryInputRows(client, sessionId, window, signal);
+        if (!signal.aborted) setInputs(rows);
+      } catch (reason) {
+        if (!signal.aborted) setInputsError(messageOf(reason));
+      }
+      if (!signal.aborted) setLoading(false);
+    } catch (reason) {
+      if (signal.aborted) return;
+      setIndexError(messageOf(reason));
+      setLoading(false);
+    }
+  }, [client, sessionId]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void reload(controller.signal);
+    return () => controller.abort();
+  }, [reload]);
+
+  const ledger = useMemo(() => (index === undefined ? undefined : buildLedger(index, inputs)), [index, inputs]);
+  const requestNumbers = useMemo(() => {
+    const numbers = new Map<string, number>();
+    (ledger?.requestIds ?? []).forEach((id, position) => numbers.set(id, position + 1));
+    return numbers;
+  }, [ledger]);
+  const loadedIds = useMemo(() => new Set((inputs?.requests ?? [])
+    .filter((request) => request.missing !== true)
+    .map((request) => request.id)), [inputs]);
+  const earlier = useMemo(() => (ledger === undefined ? undefined
+    : earlierRequestWindow(ledger.requestIds, loadedIds)), [ledger, loadedIds]);
+
+  const loadEarlier = useCallback(async () => {
+    if (ledger === undefined || earlier === undefined || loadingEarlier) return;
+    setLoadingEarlier(true);
+    try {
+      const next = await fetchTrajectoryInputRows(client, sessionId, earlier);
+      setInputs((current) => current === undefined ? next : {
+        ...current,
+        requests: [
+          ...next.requests.filter((request) => !current.requests.some((existing) => existing.id === request.id)),
+          ...current.requests,
+        ],
+      });
+    } catch (reason) {
+      setInputsError(messageOf(reason));
+    } finally {
+      setLoadingEarlier(false);
+    }
+  }, [client, earlier, ledger, loadingEarlier, sessionId]);
+
+  useEffect(() => {
+    if (selected === undefined || selected.entryId === undefined) {
+      setDetail(undefined);
+      setDetailError(undefined);
+      setShowAllRaw(false);
+      setTab("overview");
+      return;
+    }
+    const controller = new AbortController();
+    setDetail(undefined);
+    setDetailError(undefined);
+    setShowAllRaw(false);
+    setTab("overview");
+    void fetchTrajectoryDetail(client, sessionId, selected.entryId, controller.signal)
+      .then((value) => { if (!controller.signal.aborted) setDetail(value); })
+      .catch((reason) => { if (!controller.signal.aborted) setDetailError(messageOf(reason)); });
+    return () => controller.abort();
+  }, [client, selected, sessionId]);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key !== "Escape") return;
+      if (selected !== undefined) {
+        event.preventDefault();
+        setSelected(undefined);
+        return;
+      }
+      onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose, selected]);
+
+  useEffect(() => {
+    const element = scroller.current;
+    if (element === null) return;
+    if (typeof ResizeObserver === "undefined") {
+      setViewport(element.clientHeight || 600);
+      return;
+    }
+    const observer = new ResizeObserver(() => setViewport(element.clientHeight || 600));
+    observer.observe(element);
+    setViewport(element.clientHeight || 600);
+    return () => observer.disconnect();
+  }, [loading]);
+
+  const items = useMemo(() => {
+    const flat: FlatItem[] = [];
+    if (ledger === undefined) return flat;
+    for (const row of ledger.headerRows) flat.push({ key: row.key, type: "header", row });
+    for (const turn of ledger.turns) {
+      flat.push({ key: `turn:${turn.turn ?? "none"}`, type: "turn", turn });
+      if (collapsed.has(turn.turn)) continue;
+      for (const row of turn.rows) flat.push({ key: row.key, type: "row", row });
+    }
+    return flat;
+  }, [collapsed, ledger]);
+
+  const start = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN);
+  const end = Math.min(items.length, Math.ceil((scrollTop + viewport) / ROW_HEIGHT) + OVERSCAN);
+  const raw = selected === undefined ? undefined : rawValue(selected, detail);
+  const rawText = raw === undefined ? "" : JSON.stringify(raw, null, 2) ?? String(raw);
+  const rawShown = showAllRaw || rawText.length <= RAW_PREVIEW_CHARACTERS
+    ? rawText : `${rawText.slice(0, RAW_PREVIEW_CHARACTERS)}\n…`;
+
+  const toggleTurn = (turn: number | null): void => {
+    setCollapsed((current) => {
+      const next = new Set(current);
+      if (next.has(turn)) next.delete(turn); else next.add(turn);
+      return next;
+    });
+  };
+
+  return (
+    <section className="trajectory" aria-label={TEXT.trajectoryView.title}>
+      <header className="trajectory-toolbar">
+        <h1 className="trajectory-title">{title ?? TEXT.trajectoryView.title}</h1>
+        {ledger !== undefined ? (
+          <span className="trajectory-summary">
+            {TEXT.trajectoryView.summary(ledger.turns.length, ledger.entryCount, ledger.agentCount)}
+          </span>
+        ) : null}
+        <div className="trajectory-actions">
+          {earlier !== undefined ? (
+            <button className="trajectory-button" disabled={loadingEarlier} onClick={() => void loadEarlier()} type="button">
+              {loadingEarlier ? TEXT.trajectoryView.loadingEarlier : TEXT.trajectoryView.loadEarlier}
+            </button>
+          ) : null}
+          <button className="trajectory-button" onClick={() => { const controller = new AbortController(); void reload(controller.signal); }} type="button">
+            {TEXT.trajectoryView.refresh}
+          </button>
+          <button className="trajectory-button trajectory-back" onClick={onClose} type="button">
+            {TEXT.trajectoryView.back}
+          </button>
+        </div>
+      </header>
+
+      {index !== undefined && index.warnings.length > 0 ? (
+        <details className="trajectory-warnings">
+          <summary>{TEXT.trajectoryView.integrity(index.warnings.length)}</summary>
+          <ul>{index.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>
+        </details>
+      ) : null}
+      {inputsError !== undefined ? (
+        <p className="trajectory-notice" role="alert">
+          {TEXT.trajectoryView.errors.inputs}：{inputsError}
+        </p>
+      ) : null}
+      {ledger?.untimed === true ? <p className="trajectory-notice">{TEXT.trajectoryView.untimed}</p> : null}
+
+      <div className="trajectory-split">
+        <div
+          className="trajectory-list"
+          onScroll={(event) => {
+            setScrollTop(event.currentTarget.scrollTop);
+            // Reaching the top asks for the page before it, once; the loader
+            // ignores the repeated events while that page is in flight.
+            if (event.currentTarget.scrollTop <= 8) void loadEarlier();
+          }}
+          ref={scroller}
+        >
+          {loading ? (
+            <p className="trajectory-state">{TEXT.trajectoryView.loading}</p>
+          ) : indexError !== undefined ? (
+            <div className="trajectory-state" role="alert">
+              <p>{TEXT.trajectoryView.loadError}：{indexError}</p>
+              <button className="trajectory-button" onClick={() => { const controller = new AbortController(); void reload(controller.signal); }} type="button">
+                {TEXT.trajectoryView.retry}
+              </button>
+            </div>
+          ) : ledger !== undefined && ledger.requestIds.length === 0 && ledger.entryCount === 0 ? (
+            <p className="trajectory-state">{TEXT.trajectoryView.empty}</p>
+          ) : (
+            <div className="trajectory-inner">
+              <div style={{ height: start * ROW_HEIGHT }} aria-hidden="true" />
+              {items.slice(start, end).map((item) => item.type === "turn"
+                ? (
+                  <div
+                    className="trajectory-turn"
+                    data-turn={item.turn?.turn ?? "none"}
+                    key={item.key}
+                    onClick={() => toggleTurn(item.turn?.turn ?? null)}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); toggleTurn(item.turn?.turn ?? null); } }}
+                  >
+                    <span className="trajectory-turn-label">
+                      {item.turn?.turn === null ? TEXT.trajectoryView.noTimeGroup : TEXT.trajectoryView.turn(item.turn!.turn)}
+                    </span>
+                    <span className="trajectory-turn-count">{item.turn?.rows.length ?? 0}</span>
+                    <span className="trajectory-turn-caret" aria-hidden="true">{collapsed.has(item.turn?.turn ?? null) ? "▸" : "▾"}</span>
+                  </div>
+                )
+                : (
+                  <div
+                    className="trajectory-row"
+                    data-indent={item.row!.indent === true || undefined}
+                    data-kind={item.row!.kind}
+                    data-row-key={item.key}
+                    data-selected={selected?.key === item.key || undefined}
+                    key={item.key}
+                    onClick={() => setSelected(item.row)}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); setSelected(item.row); } }}
+                  >
+                    <span className="trajectory-event">
+                      <span className="trajectory-kind" data-kind={item.row!.kind}>
+                        {kindLabel(item.row!, requestNumbers.get(item.row!.requestId ?? ""))}
+                      </span>
+                      {item.row!.kind === "request" ? (
+                        <span className="trajectory-meta">
+                          {TEXT.trajectoryView.requestMeta(item.row!.messageCount ?? 0, item.row!.toolCount ?? 0)}
+                          {item.row!.first === true ? <span className="trajectory-badge">{TEXT.trajectoryView.firstBadge}</span> : null}
+                          {item.row!.retry === true ? <span className="trajectory-badge trajectory-badge-retry">{TEXT.trajectoryView.retryBadge}</span> : null}
+                        </span>
+                      ) : rowText(item.row!) !== "" ? (
+                        <span className="trajectory-text">{rowText(item.row!)}</span>
+                      ) : null}
+                    </span>
+                    <span className="trajectory-time" title={item.row!.time ?? undefined}>
+                      {span(item.row!) ?? clock(item.row!.time)}
+                    </span>
+                  </div>
+                ))}
+              <div style={{ height: Math.max(0, items.length - end) * ROW_HEIGHT }} aria-hidden="true" />
+            </div>
+          )}
+        </div>
+
+        {selected !== undefined ? (
+          <aside className="trajectory-inspector" aria-label={TEXT.trajectoryView.inspector.raw} data-row-kind={selected.kind}>
+            <header className="trajectory-inspector-head">
+              <span className="trajectory-kind" data-kind={selected.kind}>
+                {kindLabel(selected, requestNumbers.get(selected.requestId ?? ""))}
+              </span>
+              <span className="trajectory-inspector-time">{clock(selected.time)}</span>
+              <button className="trajectory-inspector-close" onClick={() => setSelected(undefined)} type="button" aria-label={TEXT.trajectoryView.inspector.close}>
+                ×
+              </button>
+            </header>
+            <div className="trajectory-tabs" role="tablist">
+              <button aria-selected={tab === "overview"} className={tab === "overview" ? "trajectory-tab active" : "trajectory-tab"} onClick={() => setTab("overview")} role="tab" type="button">
+                {TEXT.trajectoryView.inspector.overview}
+              </button>
+              <button aria-selected={tab === "raw"} className={tab === "raw" ? "trajectory-tab active" : "trajectory-tab"} onClick={() => setTab("raw")} role="tab" type="button">
+                {TEXT.trajectoryView.inspector.raw}
+              </button>
+            </div>
+            <div className="trajectory-inspector-body">
+              {tab === "overview" ? (
+                <dl className="trajectory-overview">
+                  <div><dt>{TEXT.trajectoryView.inspector.type}</dt><dd>{kindLabel(selected, requestNumbers.get(selected.requestId ?? ""))}</dd></div>
+                  {selected.turn !== null ? <div><dt>{TEXT.trajectoryView.inspector.turn}</dt><dd>{selected.turn}</dd></div> : null}
+                  {selected.requestId !== undefined ? (
+                    <div><dt>{TEXT.trajectoryView.inspector.request}</dt><dd>{requestNumbers.get(selected.requestId) ?? "—"}</dd></div>
+                  ) : null}
+                  {selected.messageCount !== undefined ? <div><dt>{TEXT.trajectoryView.inspector.messages}</dt><dd>{selected.messageCount}</dd></div> : null}
+                  {selected.toolCount !== undefined ? <div><dt>{TEXT.trajectoryView.inspector.tools}</dt><dd>{selected.toolCount}</dd></div> : null}
+                  {selected.inputRows !== undefined ? <div><dt>{TEXT.trajectoryView.inspector.rows}</dt><dd>{TEXT.trajectoryView.inspector.requestRows(selected.inputRows)}</dd></div> : null}
+                  {selected.status !== undefined ? <div><dt>{TEXT.trajectoryView.inspector.status}</dt><dd>{selected.status}</dd></div> : null}
+                  {selected.time !== null ? <div><dt>{TEXT.trajectoryView.inspector.started}</dt><dd>{clock(selected.time)}</dd></div> : null}
+                  {selected.endTime !== undefined ? <div><dt>{TEXT.trajectoryView.inspector.ended}</dt><dd>{clock(selected.endTime)}</dd></div> : null}
+                  {span(selected) !== null ? <div><dt>{TEXT.trajectoryView.inspector.duration}</dt><dd>{span(selected)}</dd></div> : null}
+                </dl>
+              ) : (
+                <>
+                  {detailError !== undefined ? <p className="trajectory-notice" role="alert">{TEXT.trajectoryView.errors.detail}：{detailError}</p> : null}
+                  {rawText === "" && detailError === undefined ? (
+                    <p className="trajectory-notice">{TEXT.trajectoryView.inspector.unavailable}</p>
+                  ) : (
+                    <pre className="trajectory-raw">{rawShown}</pre>
+                  )}
+                  {rawText.length > RAW_PREVIEW_CHARACTERS ? (
+                    <button className="trajectory-button" onClick={() => setShowAllRaw((current) => !current)} type="button">
+                      {showAllRaw ? TEXT.trajectoryView.inspector.showLess : TEXT.trajectoryView.inspector.showAll}
+                    </button>
+                  ) : null}
+                  {selected.kind === "request" || selected.kind === "system" ? (
+                    <p className="trajectory-hint">{TEXT.trajectoryView.inspector.snapshot}</p>
+                  ) : null}
+                </>
+              )}
+            </div>
+          </aside>
+        ) : null}
+      </div>
+    </section>
+  );
+}

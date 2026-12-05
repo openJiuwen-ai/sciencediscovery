@@ -78,6 +78,19 @@ test("free engine switches reflect the stored per-engine state", () => {
   );
 });
 
+test("a product-owned Web backend selects the native matrix even when JiuwenSwarm runs the agent", () => {
+  const owned = { ...settings, backend: "jiuwenswarm" as const, webBackend: "native" as const };
+  const html = renderToStaticMarkup(createElement(WebSettingsEditor, {
+    draft: createWebSettingsDraft(owned),
+    onChange: () => undefined,
+    settings: owned,
+  }));
+  assert.doesNotMatch(html, /not used by the JiuwenSwarm backend/);
+  const checkboxes = [...html.matchAll(/<input type="checkbox"([^>]*)\/?>/g)].map((match) => match[1] ?? "");
+  assert.equal(checkboxes.length, 8, "four paid providers, three free engines and the DeepSeek opt-in");
+  assert.match(html, /Tavily/);
+});
+
 test("the update request carries both tiers so a cleared selection is not silently kept", () => {
   const draft = createWebSettingsDraft(settings);
   const request = webSettingsRequest({

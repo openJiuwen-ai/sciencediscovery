@@ -184,6 +184,16 @@ contextBridge.exposeInMainWorld("sdShell", {
    *  swapped without UA sniffing. Truth comes from the main process's world,
    *  not the renderer. */
   platform: process.platform,
+  /** [About] Read-only build identity for 设置 › 关于, resolved by the main
+   *  process from the packaged `resources/version.json` (with
+   *  `app.getVersion()` and `process.platform` as dev fallbacks). A plain
+   *  browser has no bridge and the SPA falls back to `/health`. */
+  build: (): Promise<{
+    appVersion?: string;
+    repoCommit?: string;
+    builtAt?: string;
+    platform?: string;
+  } | null> => ipcRenderer.invoke("sd-shell:build-identity"),
   /** Takeover: the shell wizard (data directory) and the startup flow
    *  always complete before any SPA is loaded in this app — loadUi happens
    *  only after the stack is healthy, which only happens after the data-dir

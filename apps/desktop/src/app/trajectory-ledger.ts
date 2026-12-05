@@ -1,0 +1,422 @@
+// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+/**
+ * Fold a trajectory index and the batch of new input rows into the ledger the
+ * view draws. This module is deliberately pure: the client never compares
+ * snapshots, and every row here is either a recorded index entry or a row the
+ * server aligned for one request.
+ */
+
+export interface LedgerAgent {
+  id: string;
+  label: string;
+  parentId?: string;
+}
+
+export interface LedgerEntry {
+  id: string;
+  agentId: string;
+  kind: string;
+  label: string;
+  timestamp: string | null;
+  endTime?: string;
+  contextId?: string;
+  runId?: string;
+  turn?: number;
+  eventType?: string;
+  status?: string;
+}
+
+export interface LedgerIndex {
+  agents: readonly LedgerAgent[];
+  entries: readonly LedgerEntry[];
+  untimedEntries?: readonly LedgerEntry[];
+  historicalEntries?: readonly LedgerEntry[];
+  warnings?: readonly string[];
+}
+
+export interface LedgerInputRow {
+  kind: "user" | "context" | "compacted" | "trimmed";
+  text?: string;
+  source?: string;
+  position?: number;
+  messages?: number;
+  pruned?: number;
+}
+
+export interface LedgerInputRequest {
+  id: string;
+  turn?: number;
+  missing?: true;
+  first?: true;
+  /** A recorded predecessor exists but its input could not be read. */
+  unknownPrevious?: true;
+  retry?: true;
+  systemPrompt?: string;
+  toolCount?: number;
+  messageCount?: number;
+  rows?: readonly LedgerInputRow[];
+}
+
+export interface LedgerInputs {
+  requests: readonly LedgerInputRequest[];
+}
+
+export type LedgerRowKind =
+  | "system"
+  | "context"
+  | "user"
+  | "assistant"
+  | "tool"
+  | "tool-result"
+  | "mcp"
+  | "request"
+  | "compacted"
+  | "trimmed"
+  | "uncompared";
+
+export interface LedgerRow {
+  key: string;
+  kind: LedgerRowKind;
+  /** Source text: a message preview, a tool name or a marker. The view adds labels. */
+  text: string;
+  /** Context rows: stable source key from the server (`durable:…`, `attachment:…`). */
+  source?: string;
+  /** Index entry this row opens, when it has one. */
+  entryId?: string;
+  requestId?: string;
+  turn: number | null;
+  time: string | null;
+  endTime?: string;
+  status?: string;
+  /** Tool results sit under their call. */
+  indent?: boolean;
+  /** Input rows: position inside the recorded snapshot. */
+  position?: number;
+  messages?: number;
+  pruned?: number;
+  messageCount?: number;
+  toolCount?: number;
+  /** Request rows: user and context rows this request added. */
+  inputRows?: number;
+  retry?: boolean;
+  first?: boolean;
+}
+
+export interface LedgerTurn {
+  turn: number | null;
+  rows: LedgerRow[];
+  start: string | null;
+  end: string | null;
+}
+
+export interface Ledger {
+  headerRows: LedgerRow[];
+  turns: LedgerTurn[];
+  /** Every request the index knows, whether or not its rows are loaded. */
+  requestIds: string[];
+  /** Visible index entries, for the summary line. */
+  entryCount: number;
+  agentCount: number;
+  /** Some visible records have no reliable time. */
+  untimed: boolean;
+  warnings: string[];
+}
+
+const REQUEST_ID_PREFIX = "context:";
+
+/** Entries that belong in the ledger: one row per assistant reply, tool call,
+ *  tool result and MCP invocation. Stream deltas and internal state stay out. */
+export function isLedgerEntry(entry: LedgerEntry): boolean {
+  if (entry.id.startsWith("before:") || entry.kind === "state" || entry.kind === "lifecycle" || entry.kind === "thinking") return false;
+  if (entry.kind === "input") return false;
+  if (entry.kind === "output") return entry.eventType === "model.completed";
+  return entry.kind === "tool" || entry.kind === "mcp";
+}
+
+function mainAgentId(index: LedgerIndex): string | undefined {
+  return (index.agents.find((agent) => agent.parentId === undefined) ?? index.agents[0])?.id;
+}
+
+function timestampNumber(value: string | null | undefined): number | null {
+  if (typeof value !== "string") return null;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function firstLine(text: string, max = 120): string {
+  const line = text.split(/\r?\n/u).find((candidate) => candidate.trim().length > 0)?.trim() ?? "";
+  return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+}
+
+function entryRowKind(entry: LedgerEntry): LedgerRowKind | undefined {
+  if (entry.kind === "output") return "assistant";
+  if (entry.kind === "mcp") return "mcp";
+  if (entry.kind !== "tool") return undefined;
+  const type = entry.eventType ?? "";
+  if (type === "tool.started" || type === "tool_execution_start") return "tool";
+  if (type === "tool.completed" || type === "tool_execution_end") return "tool-result";
+  return "tool";
+}
+
+function markerRow(requestId: string, turn: number | null, time: string | null, row: LedgerInputRow, index: number): LedgerRow {
+  return {
+    key: `${requestId}:${row.kind}:${index}`,
+    kind: row.kind,
+    text: "",
+    requestId, turn, time,
+    ...(row.messages === undefined ? {} : { messages: row.messages }),
+    ...(row.pruned === undefined ? {} : { pruned: row.pruned }),
+  };
+}
+
+/**
+ * Build the main Agent's ledger from the index and the loaded input rows.
+ *
+ * Only requests whose rows are loaded are drawn; their index entries come with
+ * them. Sub-agent entries stay out of the main ledger, and entries for earlier
+ * requests wait until that page is loaded. When the batch is empty (not yet
+ * fetched or failed), the entry rows still render so the view can explain
+ * itself instead of going blank.
+ */
+export function buildLedger(index: LedgerIndex, inputs: LedgerInputs | undefined): Ledger {
+  const mainId = mainAgentId(index);
+  const allEntries = [...index.entries, ...(index.untimedEntries ?? index.historicalEntries ?? [])];
+  const visible = allEntries.filter((entry) => entry.agentId === mainId && isLedgerEntry(entry));
+  const requestIds: string[] = [];
+  const requestNumber = new Map<string, number>();
+  const requestTime = new Map<string, string | null>();
+  const requestTurn = new Map<string, number | undefined>();
+  const entryRepresentative = new Map<string, string>();
+  for (const entry of allEntries) {
+    if (entry.agentId !== mainId || entry.contextId === undefined) continue;
+    const id = entry.contextId;
+    if (!requestNumber.has(id)) {
+      requestIds.push(id);
+      requestNumber.set(id, requestIds.length);
+      requestTime.set(id, entry.timestamp ?? null);
+    } else if (requestTime.get(id) === null && entry.timestamp !== null) {
+      requestTime.set(id, entry.timestamp);
+    }
+    if (!entryRepresentative.has(id)) entryRepresentative.set(id, entry.id);
+    if (requestTurn.get(id) === undefined && entry.turn !== undefined) requestTurn.set(id, entry.turn);
+  }
+  // A request row the index cannot see still gets its place from the batch.
+  for (const request of inputs?.requests ?? []) {
+    if (!requestNumber.has(request.id)) {
+      requestIds.push(request.id);
+      requestNumber.set(request.id, requestIds.length);
+      requestTime.set(request.id, null);
+    }
+    if (request.turn !== undefined && requestTurn.get(request.id) === undefined) requestTurn.set(request.id, request.turn);
+  }
+
+  const loaded = new Map<string, LedgerInputRequest>();
+  for (const request of inputs?.requests ?? []) {
+    if (request.missing !== true && request.rows !== undefined) loaded.set(request.id, request);
+  }
+
+  // Turn buckets. A turn exists when a loaded request or a visible entry names it.
+  const turns = new Map<number | null, { requests: LedgerInputRequest[]; entries: LedgerEntry[]; orphans: LedgerEntry[] }>();
+  const bucket = (turn: number | null) => {
+    let value = turns.get(turn);
+    if (value === undefined) { value = { requests: [], entries: [], orphans: [] }; turns.set(turn, value); }
+    return value;
+  };
+  for (const request of loaded.values()) {
+    bucket(request.turn ?? requestTurn.get(request.id) ?? null).requests.push(request);
+  }
+  const loadedTurn = (entry: LedgerEntry): number | null =>
+    entry.turn ?? (entry.contextId === undefined ? null : requestTurn.get(entry.contextId) ?? null);
+  // An entry belongs to its request, so an entry whose request is outside the
+  // loaded window waits with that request. Entries without a request attach to
+  // their turn; before the batch arrives, every entry is drawn by its turn so
+  // the view can show something while the rows load.
+  if (loaded.size === 0) {
+    for (const entry of visible) bucket(entry.turn ?? null).orphans.push(entry);
+  } else {
+    for (const entry of visible) {
+      if (entry.contextId !== undefined) {
+        if (!loaded.has(entry.contextId)) continue;
+        bucket(loadedTurn(entry)).entries.push(entry);
+      } else if (turns.has(entry.turn ?? null)) {
+        bucket(entry.turn ?? null).orphans.push(entry);
+      }
+    }
+  }
+  for (const value of turns.values()) {
+    value.requests.sort((left, right) => (requestNumber.get(left.id) ?? 0) - (requestNumber.get(right.id) ?? 0));
+  }
+
+  const turnsOut: LedgerTurn[] = [];
+  for (const [turn, value] of [...turns.entries()].sort((left, right) => {
+    if (left[0] === null) return 1;
+    if (right[0] === null) return -1;
+    return left[0] - right[0];
+  })) {
+    const rows: LedgerRow[] = [];
+    for (const request of value.requests) {
+      const time = requestTime.get(request.id) ?? null;
+      const turnOfRequest = request.turn ?? requestTurn.get(request.id) ?? null;
+      for (const [index, row] of (request.rows ?? []).entries()) {
+        if (row.kind === "compacted" || row.kind === "trimmed") rows.push(markerRow(request.id, turnOfRequest, time, row, index));
+      }
+      if (request.unknownPrevious === true) {
+        rows.push({
+          key: `uncompared:${request.id}`,
+          kind: "uncompared",
+          text: "",
+          requestId: request.id,
+          turn: turnOfRequest,
+          time,
+        });
+      }
+      rows.push({
+        key: `request:${request.id}`,
+        kind: "request",
+        text: "",
+        requestId: request.id,
+        ...(entryRepresentative.get(request.id) === undefined ? {} : { entryId: entryRepresentative.get(request.id) }),
+        turn: turnOfRequest,
+        time,
+        ...(request.messageCount === undefined ? {} : { messageCount: request.messageCount }),
+        ...(request.toolCount === undefined ? {} : { toolCount: request.toolCount }),
+        ...(request.rows === undefined ? {} : {
+          inputRows: request.rows.filter((row) => row.kind === "user" || row.kind === "context").length,
+        }),
+        ...(request.retry === true ? { retry: true } : {}),
+        ...(request.first === true ? { first: true } : {}),
+      });
+      if (request.retry === true) continue;
+      for (const [position, row] of (request.rows ?? []).entries()) {
+        if (row.kind !== "user" && row.kind !== "context") continue;
+        rows.push({
+          key: `input:${request.id}:${position}`,
+          kind: row.kind,
+          text: row.text ?? "",
+          ...(row.source === undefined ? {} : { source: row.source }),
+          requestId: request.id,
+          ...(entryRepresentative.get(request.id) === undefined ? {} : { entryId: entryRepresentative.get(request.id) }),
+          turn: turnOfRequest,
+          time,
+          ...(row.position === undefined ? {} : { position: row.position }),
+        });
+      }
+      for (const entry of value.entries.filter((candidate) => candidate.contextId === request.id)) {
+        const kind = entryRowKind(entry);
+        if (kind === undefined) continue;
+        rows.push({
+          key: `entry:${entry.id}`,
+          kind,
+          text: entry.label,
+          entryId: entry.id,
+          requestId: request.id,
+          turn: entry.turn ?? turnOfRequest,
+          time: entry.timestamp,
+          ...(entry.endTime === undefined ? {} : { endTime: entry.endTime }),
+          ...(entry.status === undefined ? {} : { status: entry.status }),
+          ...(kind === "tool-result" ? { indent: true } : {}),
+        });
+      }
+    }
+    for (const entry of value.orphans) {
+      const kind = entryRowKind(entry);
+      if (kind === undefined) continue;
+      rows.push({
+        key: `entry:${entry.id}`,
+        kind,
+        text: entry.label,
+        entryId: entry.id,
+        turn: entry.turn ?? turn,
+        time: entry.timestamp,
+        ...(entry.endTime === undefined ? {} : { endTime: entry.endTime }),
+        ...(entry.status === undefined ? {} : { status: entry.status }),
+        ...(kind === "tool-result" ? { indent: true } : {}),
+      });
+    }
+    if (rows.length === 0) continue;
+    const times = rows.flatMap((row) => [timestampNumber(row.time), timestampNumber(row.endTime) ?? timestampNumber(row.time)])
+      .filter((value): value is number => value !== null);
+    turnsOut.push({
+      turn,
+      rows,
+      start: times.length === 0 ? null : new Date(Math.min(...times)).toISOString(),
+      end: times.length === 0 ? null : new Date(Math.max(...times)).toISOString(),
+    });
+  }
+
+  // The header shows the first request once, with the prompt and tool catalog
+  // it was sent. It is loaded separately from the tail window.
+  const first = [...loaded.values()].find((request) => request.first === true)
+    ?? (inputs?.requests ?? []).find((request) => request.first === true);
+  const headerRows: LedgerRow[] = [];
+  if (first !== undefined) {
+    const time = requestTime.get(first.id) ?? null;
+    headerRows.push({
+      key: `system:${first.id}`,
+      kind: "system",
+      text: firstLine(first.systemPrompt ?? ""),
+      requestId: first.id,
+      entryId: entryRepresentative.get(first.id),
+      turn: first.turn ?? requestTurn.get(first.id) ?? null,
+      time,
+    });
+    headerRows.push({
+      key: `context:${first.id}`,
+      kind: "context",
+      text: "",
+      requestId: first.id,
+      turn: first.turn ?? requestTurn.get(first.id) ?? null,
+      time,
+      ...(first.toolCount === undefined ? {} : { toolCount: first.toolCount }),
+    });
+  }
+
+  return {
+    headerRows,
+    turns: turnsOut,
+    requestIds,
+    entryCount: visible.length,
+    agentCount: index.agents.length,
+    untimed: visible.some((entry) => entry.timestamp === null),
+    warnings: [...(index.warnings ?? [])],
+  };
+}
+
+/**
+ * The requests to load first: the newest page, plus the session's first
+ * request so the ledger can show the system prompt.
+ */
+export function initialRequestWindow(requestIds: readonly string[], size = 20): string[] {
+  if (requestIds.length === 0) return [];
+  const page = requestIds.slice(Math.max(0, requestIds.length - size));
+  return page.includes(requestIds[0]!) ? page : [requestIds[0]!, ...page];
+}
+
+/**
+ * The page before the loaded tail, or undefined when the start is reached.
+ *
+ * The first request is pinned into the initial batch, so its presence must not
+ * end paging: only a contiguous run reaching back to id 0 means every request
+ * is loaded. The run is measured from the newest id; the pinned first request
+ * joins it once the gap before it has been filled.
+ */
+export function earlierRequestWindow(requestIds: readonly string[], loaded: ReadonlySet<string>, size = 20): string[] | undefined {
+  if (requestIds.length === 0 || !loaded.has(requestIds[requestIds.length - 1]!)) return undefined;
+  let start = requestIds.length;
+  while (start > 0 && loaded.has(requestIds[start - 1]!)) start -= 1;
+  if (start === 0) return undefined;
+  return requestIds.slice(Math.max(0, start - size), start).filter((id) => !loaded.has(id));
+}

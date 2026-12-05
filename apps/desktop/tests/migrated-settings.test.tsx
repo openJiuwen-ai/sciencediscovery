@@ -187,6 +187,16 @@ test("Swarm search hides native fields and patches only the selected engine", as
   } finally { await close(view); }
 });
 
+test("a product-owned Web backend shows the native notice instead of the Swarm controls", async () => {
+  const settings = { ...web(), webBackend: "native" as const };
+  const client = new Client(() => settings);
+  const view = await mount(<WebSearchSettings client={client} onConfirm={noConfirm} />);
+  try {
+    assert.ok(markup(view).includes(TEXT.settings.system.migrated.web.unsupported));
+    assert.equal(view.root.findAllByProps({ role: "switch" }).length, 0);
+  } finally { await close(view); }
+});
+
 test("Swarm credentials support keep, replace and explicit removal without exposing a saved secret", async () => {
   const client = new Client(() => web()); let confirmation: ConfirmRequest | undefined;
   const view = await mount(<WebSearchSettings client={client} onConfirm={request => { confirmation = request; }} />);

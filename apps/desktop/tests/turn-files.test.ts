@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-import type { ExecutionRun, SessionArtifactOutput } from "../src/api/types.js";
+import type { SessionArtifactOutput, SessionExecutionRun } from "../src/api/types.js";
 import { fileKind, normalizeWorkspacePath, TOOLING_DIRECTORIES, turnFilesByRun } from "../src/app/turn-files.js";
 import { turnLineage } from "../src/app/turn-artifacts.js";
 
@@ -12,7 +12,7 @@ let seq = 0;
 const ref = { hash: "a".repeat(64), size: 12 };
 
 /** One recorded execution, as `GET /api/sessions/:id/execution-runs` returns it. */
-function execution(over: Partial<ExecutionRun> = {}): ExecutionRun {
+function execution(over: Partial<SessionExecutionRun> = {}): SessionExecutionRun {
   seq += 1;
   return {
     cgroupMode: "none",
@@ -194,6 +194,25 @@ describe("the files a turn wrote (#1797)", () => {
     const servedNames = [...serverNames].sort();
     assert.deepEqual(desktopNames, servedNames,
       "IGNORED_WORKSPACE_DIRECTORIES and TOOLING_DIRECTORIES must move together");
+  });
+
+  it("sums the line counts one file's executions reported", () => {
+    const files = turnFilesByRun([
+      execution({ createdFiles: ["gen_pillars.py"], lineChanges: { "gen_pillars.py": { added: 120, deleted: 0 } } }),
+      execution({ modifiedFiles: ["gen_pillars.py"], lineChanges: { "gen_pillars.py": { added: 4, deleted: 1 } } }),
+    ], [], LINEAGE).get("run-1") ?? [];
+    // The row keeps its "created" change; the later edits add to its counts.
+    assert.deepEqual(files, [{ change: "created", path: "gen_pillars.py", added: 124, deleted: 1 }]);
+  });
+
+  it("marks a file binary instead of counting its lines", () => {
+    const files = turnFilesByRun([
+      execution({
+        createdFiles: ["figures/pillars.png"],
+        lineChanges: { "figures/pillars.png": { added: 0, deleted: 0, binary: true } },
+      }),
+    ], [], LINEAGE).get("run-1") ?? [];
+    assert.deepEqual(files, [{ change: "created", path: "figures/pillars.png", binary: true }]);
   });
 
   it("takes each file's size from the workspace listing, and lists a file it does not carry", () => {

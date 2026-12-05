@@ -1,0 +1,231 @@
+// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+import { createTest } from "../../../test/support/tagged/compat.mjs";
+const { describe, it } = createTest(import.meta.url, {
+  tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"],
+});
+import assert from "node:assert/strict";
+
+import {
+  buildLedger,
+  earlierRequestWindow,
+  initialRequestWindow,
+  type LedgerEntry,
+  type LedgerIndex,
+} from "../src/app/trajectory-ledger.js";
+
+const main = { id: "main:s", label: "Main" };
+const at = (seconds: number) => new Date(Date.UTC(2026, 11, 4, 10, 0, seconds)).toISOString();
+
+function entry(id: string, overrides: Partial<LedgerEntry> = {}): LedgerEntry {
+  return {
+    id, agentId: "main:s", kind: "tool", label: "bash", timestamp: at(0),
+    ...overrides,
+  };
+}
+
+function index(entries: LedgerEntry[], agents = [main]): LedgerIndex {
+  return { agents, entries, warnings: [] };
+}
+
+const request = (id: string, turn: number, overrides: Record<string, unknown> = {}) => ({
+  id, turn, rows: [], ...overrides,
+});
+
+describe("trajectory ledger", () => {
+  it("draws one row per recorded reply, call, result and MCP invocation of the main agent", () => {
+    const ledger = buildLedger(index([
+      entry("e1", { kind: "output", eventType: "model.completed", contextId: "context:one", turn: 1, timestamp: at(1) }),
+      entry("e2", { kind: "tool", eventType: "tool.started", contextId: "context:one", turn: 1, label: "bash" }),
+      entry("e3", { kind: "tool", eventType: "tool.completed", contextId: "context:one", turn: 1, label: "bash" }),
+      entry("e4", { kind: "mcp", eventType: "mcp.invocation", contextId: "context:one", turn: 1, label: "search" }),
+      entry("sub", { agentId: "subagent:x", kind: "output", eventType: "model.completed", contextId: "context:sub", turn: 1 }),
+      entry("delta", { kind: "output", eventType: "model_delta", contextId: "context:one", turn: 1 }),
+      entry("state", { kind: "state", contextId: "context:one", turn: 1 }),
+    ]), {
+      requests: [request("context:one", 1, {
+        first: true, systemPrompt: "rules for the turn", toolCount: 2, messageCount: 5,
+        rows: [{ kind: "user", text: "question", position: 0 }],
+      })],
+    });
+
+    assert.deepEqual(ledger.turns.map((turn) => turn.turn), [1]);
+    assert.deepEqual(ledger.turns[0]!.rows.map((row) => row.kind), [
+      "request", "user", "assistant", "tool", "tool-result", "mcp",
+    ]);
+    assert.equal(ledger.turns[0]!.rows[4]!.indent, true);
+    assert.equal(ledger.turns[0]!.rows[0]!.messageCount, 5);
+    assert.equal(ledger.turns[0]!.rows[0]!.toolCount, 2);
+    assert.deepEqual(ledger.headerRows.map((row) => row.kind), ["system", "context"]);
+    assert.equal(ledger.headerRows[0]!.text, "rules for the turn");
+    assert.equal(ledger.headerRows[1]!.toolCount, 2);
+    assert.equal(ledger.entryCount, 4, "sub-agent, delta and state entries stay out");
+  });
+
+  it("numbers requests from the whole index and waits for the window", () => {
+    const ledger = buildLedger(index([
+      entry("e1", { kind: "output", eventType: "model.completed", contextId: "context:one", turn: 1, timestamp: at(1) }),
+      entry("e2", { kind: "output", eventType: "model.completed", contextId: "context:two", turn: 2, timestamp: at(2) }),
+      entry("e3", { kind: "output", eventType: "model.completed", contextId: "context:three", turn: 3, timestamp: at(3) }),
+    ]), {
+      requests: [
+        request("context:two", 2, { rows: [{ kind: "user", text: "q2", position: 0 }] }),
+        request("context:three", 3, { rows: [{ kind: "user", text: "q3", position: 0 }] }),
+      ],
+    });
+
+    assert.deepEqual(ledger.requestIds, ["context:one", "context:two", "context:three"]);
+    assert.deepEqual(ledger.turns.map((turn) => turn.turn), [2, 3]);
+    assert.equal(ledger.turns[0]!.rows[0]!.requestId, "context:two");
+    assert.deepEqual(ledger.turns[0]!.rows.map((row) => row.kind), ["request", "user", "assistant"]);
+    assert.equal(
+      ledger.turns.flatMap((turn) => turn.rows).some((row) => row.requestId === "context:one"),
+      false,
+      "entries of requests outside the window stay out",
+    );
+  });
+
+  it("shows the first request's prompt header once, even outside the loaded window", () => {
+    const ledger = buildLedger(index([
+      entry("e1", { kind: "output", eventType: "model.completed", contextId: "context:one", turn: 1, timestamp: at(1) }),
+      entry("e2", { kind: "output", eventType: "model.completed", contextId: "context:two", turn: 2, timestamp: at(2) }),
+    ]), {
+      requests: [
+        request("context:one", 1, { first: true, systemPrompt: "rules", toolCount: 3, rows: undefined }),
+        request("context:two", 2, { rows: [{ kind: "user", text: "q2", position: 0 }] }),
+      ],
+    });
+
+    assert.deepEqual(ledger.headerRows.map((row) => row.kind), ["system", "context"]);
+    assert.equal(ledger.headerRows[0]!.entryId, "e1");
+    assert.equal(ledger.headerRows[0]!.requestId, "context:one");
+    assert.equal(ledger.headerRows[1]!.toolCount, 3);
+    assert.deepEqual(ledger.turns.map((turn) => turn.turn), [2], "the first request's turn has no loaded rows");
+  });
+
+  it("marks a re-assembled request as a retry and withholds its superseded rows", () => {
+    const ledger = buildLedger(index([
+      entry("e1", { kind: "output", eventType: "model.completed", contextId: "context:one", turn: 1, timestamp: at(1) }),
+      entry("e2", { kind: "output", eventType: "model.completed", contextId: "context:two", turn: 1, timestamp: at(2) }),
+    ]), {
+      requests: [
+        request("context:one", 1, { retry: true, rows: [{ kind: "user", text: "old", position: 0 }] }),
+        request("context:two", 1, { rows: [{ kind: "user", text: "new", position: 0 }] }),
+      ],
+    });
+
+    const rows = ledger.turns[0]!.rows;
+    const first = rows.find((row) => row.requestId === "context:one");
+    assert.equal(first?.retry, true);
+    assert.equal(rows.some((row) => row.kind === "user" && row.requestId === "context:one"), false);
+    assert.equal(rows.find((row) => row.kind === "user")?.text, "new");
+  });
+
+  it("marks a request whose predecessor could not be read", () => {
+    const ledger = buildLedger(index([
+      entry("e1", { kind: "output", eventType: "model.completed", contextId: "context:one", turn: 1, timestamp: at(1) }),
+    ]), {
+      requests: [request("context:one", 1, { unknownPrevious: true, rows: [], messageCount: 1, toolCount: 0 })],
+    });
+    const rows = ledger.turns[0]!.rows;
+    assert.deepEqual(rows.map((row) => row.kind), ["uncompared", "request", "assistant"]);
+    assert.equal(rows[0]!.requestId, "context:one");
+    assert.equal(rows[1]!.first, undefined);
+  });
+
+  it("puts compaction markers before the request row and keeps their counts", () => {
+    const ledger = buildLedger(index([
+      entry("e1", { kind: "output", eventType: "model.completed", contextId: "context:one", turn: 2, timestamp: at(2) }),
+    ]), {
+      requests: [request("context:one", 2, {
+        rows: [
+          { kind: "compacted", messages: 2, pruned: 1 },
+          { kind: "trimmed", messages: 3 },
+          { kind: "user", text: "q", position: 4 },
+        ],
+      })],
+    });
+
+    const rows = ledger.turns[0]!.rows;
+    assert.deepEqual(rows.map((row) => row.kind), ["compacted", "trimmed", "request", "user", "assistant"]);
+    assert.equal(rows[0]!.messages, 2);
+    assert.equal(rows[0]!.pruned, 1);
+    assert.equal(rows[1]!.messages, 3);
+  });
+
+  it("keeps context entries without a request only in a loaded turn", () => {
+    const ledger = buildLedger(index([
+      entry("e1", { kind: "output", eventType: "model.completed", contextId: "context:one", turn: 2, timestamp: at(2) }),
+      entry("e2", { kind: "tool", eventType: "tool.completed", label: "orphan", turn: 2, timestamp: at(3) }),
+      entry("e3", { kind: "tool", eventType: "tool.completed", label: "earlier", turn: 1, timestamp: at(1) }),
+    ]), { requests: [request("context:one", 2)] });
+
+    const rows = ledger.turns[0]!.rows;
+    assert.equal(rows.some((row) => row.text === "orphan"), true);
+    assert.equal(ledger.turns.some((turn) => turn.turn === 1), false);
+    assert.equal(ledger.turns[0]!.rows.some((row) => row.text === "earlier"), false);
+  });
+
+  it("lists untimed entries by turn when nothing was loaded yet", () => {
+    const ledger = buildLedger(index([
+      entry("e1", { kind: "output", eventType: "model.completed", contextId: "context:one", turn: 1, timestamp: null }),
+      entry("e2", { kind: "tool", eventType: "tool.completed", turn: 1, timestamp: null }),
+    ]), undefined);
+
+    assert.equal(ledger.untimed, true);
+    assert.deepEqual(ledger.turns.map((turn) => turn.turn), [1]);
+    assert.deepEqual(ledger.turns[0]!.rows.map((row) => row.kind), ["assistant", "tool-result"]);
+    assert.equal(ledger.headerRows.length, 0);
+  });
+
+  it("reports an empty ledger for an empty index", () => {
+    const ledger = buildLedger(index([]), undefined);
+    assert.deepEqual(ledger, {
+      headerRows: [], turns: [], requestIds: [], entryCount: 0, agentCount: 1, untimed: false, warnings: [],
+    });
+  });
+});
+
+describe("trajectory request windows", () => {
+  const ids = ["context:a", "context:b", "context:c", "context:d"];
+
+  it("loads the newest page plus the first request", () => {
+    assert.deepEqual(initialRequestWindow(ids, 2), [ids[0], ids[2], ids[3]]);
+    assert.deepEqual(initialRequestWindow(ids, 4), ids);
+    assert.deepEqual(initialRequestWindow([], 2), []);
+  });
+
+  it("loads the page before the loaded tail and stops only at the start", () => {
+    assert.deepEqual(earlierRequestWindow(ids, new Set([ids[2]!, ids[3]!]), 2), [ids[0], ids[1]]);
+    assert.deepEqual(earlierRequestWindow(ids, new Set([ids[0]!, ids[2]!, ids[3]!]), 2), [ids[1]]);
+    assert.deepEqual(earlierRequestWindow(ids, new Set([ids[3]!]), 1), [ids[2]]);
+    assert.equal(earlierRequestWindow(ids, new Set(ids), 2), undefined);
+    assert.equal(earlierRequestWindow(ids, new Set(), 2), undefined);
+  });
+
+  it("pages the whole gap between the pinned first request and the newest page", () => {
+    const many = Array.from({ length: 25 }, (_, index) => `context:${index}`);
+    const loaded = new Set(initialRequestWindow(many, 5));
+    const pages: string[][] = [];
+    let earlier = earlierRequestWindow(many, loaded, 5);
+    while (earlier !== undefined && earlier.length > 0) {
+      pages.push(earlier);
+      earlier.forEach((id) => loaded.add(id));
+      earlier = earlierRequestWindow(many, loaded, 5);
+    }
+    assert.deepEqual([...loaded].sort(), [...many].sort(), "every request is reachable");
+    assert.equal(new Set(pages.flat()).size, pages.flat().length, "no page repeats a request");
+  });
+});
