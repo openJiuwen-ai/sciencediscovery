@@ -280,13 +280,24 @@ export function loadServerConfig(env: NodeJS.ProcessEnv = process.env): ServerCo
       ? resolve(repositoryRoot, env.SCIENCE_AGENT_PAPER_PYTHON_PATH.trim())
       : resolve(dataDir, "envs/paper/bin/python"),
     paperWorkerPath: resolve(repositoryRoot, env.SCIENCE_AGENT_PAPER_WORKER_PATH?.trim() || "services/paper/paper_worker.py"),
-    // [D3 P2-2] frozen rail: an explicit env override wins, else a
-    // sd-services onedir under the data dir (the P2-5 assemble layout)
-    // is used when present. SD_SD_SERVICES_FREEZE=0 forces the venv
-    // rail (verification window).
+    // [D3 P2-2] frozen rail: an explicit env override wins when the file is
+    // actually runnable, else a sd-services onedir under the data dir (the
+    // P2-5 assemble layout) is used when present. SD_SD_SERVICES_FREEZE=0
+    // forces the venv rail (verification window). [PR #1806 review] the
+    // explicit override is now existence-checked: the shell's env values are
+    // platform-spelled (win32 `.exe`, darwin bare Mach-O), and a mismatched
+    // value used to reach PaperService as a spawn target that does not
+    // exist — a first-use failure, not a config choice. resolveMcpPython
+    // applies the same runnableFile guard to the same env var.
     ...(() => {
       const explicit = env.SCIENCE_AGENT_SD_SERVICES_EXE?.trim();
-      if (explicit) return { paperFrozenCommand: { exe: resolve(repositoryRoot, explicit), args: ["paper"] } };
+      if (explicit) {
+        const exe = resolve(repositoryRoot, explicit);
+        if (existsSync(exe)) return { paperFrozenCommand: { exe, args: ["paper"] } };
+        // Unrunnable explicit value: fall through to the data-dir rail so
+        // a stale env (e.g. a pre-fix shell) degrades instead of failing
+        // the first paper dispatch.
+      }
       if (env.SD_SD_SERVICES_FREEZE === "0") return {};
       const frozenExe = resolve(dataDir, "frozen", "sd-services", "sd-services", "sd-services.exe");
       return existsSync(frozenExe) ? { paperFrozenCommand: { exe: frozenExe, args: ["paper"] } } : {};
