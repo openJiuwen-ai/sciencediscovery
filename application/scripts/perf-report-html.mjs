@@ -52,7 +52,7 @@ import { fileURLToPath } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 
 function usage() {
-  console.log(`usage: node scripts/perf-report-html.mjs <json-dir> [--out <path>]`);
+  console.log(`usage: node scripts/perf-report-html.mjs <json-dir> [--out <path>] [--machine-filter <off|auto>]`);
 }
 function failUsage(msg) {
   console.error(`perf-report-html: ${msg}`);
@@ -80,6 +80,17 @@ for (let i = 0; i < rawArgv.length; i++) {
     if (v !== "off" && v !== "auto") failUsage(`--machine-filter needs off|auto (got "${v ?? ""}")`);
     machineFilterMode = v;
     i++;
+  } else if (rawArgv[i].startsWith("--machine-filter=")) {
+    // F59: the GNU `--flag=value` form. The report's own hints print
+    // `--machine-filter=off` (and have since the machine-split feature
+    // landed), but the parser only accepted the two-token form, so a reader
+    // who copied the hint out of the report got `unknown flag` and exit 2 —
+    // a documented invocation that cannot run. Accept both spellings rather
+    // than pick a side: the hint text is user-facing prose, the two-token
+    // form is what the tests and scripts already use, and neither is wrong.
+    const v = rawArgv[i].slice("--machine-filter=".length);
+    if (v !== "off" && v !== "auto") failUsage(`--machine-filter needs off|auto (got "${v}")`);
+    machineFilterMode = v;
   } else if (rawArgv[i].startsWith("--")) {
     failUsage(`unknown flag: ${rawArgv[i]} (only --out and --machine-filter are supported)`);
   } else {
@@ -282,7 +293,12 @@ function sparklineSvg(series, opts = {}) {
     seg.push(i);
   });
   flush();
-  return `<svg class="spark" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-hidden="true">${parts.join("")}</svg>`;
+  // F63: a decorative mini-chart carries aria-hidden and must NOT also claim
+  // role="img" — that told a screen reader "here is a meaningful image" and
+  // then "ignore it", and different readers resolve that contradiction
+  // differently (some announce a nameless graphic). The sparkline is a
+  // glance-level aid; the big chart below it is the readable one.
+  return `<svg class="spark" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">${parts.join("")}</svg>`;
 }
 
 // run label for the x axis: DATES, not opaque ids — the user reads the
@@ -314,9 +330,18 @@ function runLabelShort(label, idx, total) {
 // discipline as the sparkline, at reading size (one chart to study, not
 // twenty to scan).
 function bigChartSvg(series, opts = {}) {
+  // F66: >6 runs rotate the date labels -40° so they stop colliding, but the
+  // bottom padding stayed at 30px — sized for unrotated text. A rotated
+  // "12-01 11:00" needs ~39px of vertical projection while only 16px were
+  // available below the baseline, so the labels were clipped by the viewBox
+  // (the CSS `overflow: hidden` on the card then hid the evidence). Widen
+  // the bottom gutter AND grow the box by the same amount, so the plot area
+  // keeps its height instead of shrinking to pay for the labels.
+  const rotated = series.length > 6;
   const W = opts.width ?? 640;
-  const H = opts.height ?? 190;
-  const P = { l: 56, r: 14, t: 18, b: 30 }; // room for y ticks + value labels + run labels
+  const padBottom = rotated ? 58 : 30;
+  const H = (opts.height ?? 190) + (padBottom - 30);
+  const P = { l: 56, r: 14, t: 18, b: padBottom }; // room for y ticks + value labels + run labels
   const unit = opts.unit ?? "ms";
   const measured = series.filter((r) => r && typeof r.durationMs === "number");
   if (measured.length === 0) return "";
@@ -340,8 +365,7 @@ function bigChartSvg(series, opts = {}) {
   // a <title> so the axis reads as a timeline while traceability survives.
   // The FRESHEST run's tick is bolded — every point now carries a date, so
   // "which one is the newest" needs a visual cue, not a special word.
-  const manyRuns = series.length > 6;
-  const lastIdx = series.length - 1;
+  const manyRuns = series.length > 6;  const lastIdx = series.length - 1;
   series.forEach((r, i) => {
     if (!r && series.length > 1) return; // gap slot: no dot, no label
     const lbl = esc(runLabelShort(opts.runLabels?.[i] ?? "", i, series.length));
@@ -395,7 +419,15 @@ function bigChartSvg(series, opts = {}) {
     }
     mIdx++;
   });
-  return `<svg class="bigchart" viewBox="0 0 ${W} ${H}" role="img">${parts.join("")}</svg>`;
+  // F63: role="img" without a name is an unlabelled graphic — a screen
+  // reader announces "image" and nothing else, so the chart is present but
+  // unreadable. Every bigchart now carries a label naming what is plotted
+  // and over how many runs; callers pass it, and the fallback still says
+  // something better than nothing.
+  const label = opts.label
+    ? esc(String(opts.label))
+    : `趋势图：${series.filter((p) => p && typeof p.durationMs === "number").length} 个测量点`;
+  return `<svg class="bigchart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${label}">${parts.join("")}</svg>`;
 }
 
 // collect the history chain (newest last, current run LAST):
@@ -810,6 +842,14 @@ function trendSectionHtml() {
     const body = [];
     const detailRows = [];
     const detailIdxByRow = new Set(); // row indexes that own an expander
+    // F65 (direction corrected): ① and ② hold exactly one row, so the card-top
+    // metric curve IS that row's series — the same line was drawn twice.
+    // The duplicate to drop is the FOLDED one, not the visible one: 组件明细
+    // defaults CLOSED, so removing the card-top curve left those cards showing
+    // no curve at all until the reader opened a fold (measured: ② fell to zero
+    // visible lines). Keep the at-a-glance curve, drop the copy behind the
+    // fold; the row keeps its sparkline and its numbers.
+    const rowChartDuplicatesMetricCurve = (c.id === "size" || c.id === "install") && c.rows.length === 1;
     c.rows.forEach((r, ri) => {
       const sessionKind = r.sessionKind ?? "";
       let series;
@@ -849,12 +889,13 @@ function trendSectionHtml() {
       }
       // the expandable big chart: only when the series has something to
       // chart (measured points exist — same discipline as the sparkline)
-      const big = bigChartSvg(series, {
+      const big = rowChartDuplicatesMetricCurve ? "" : bigChartSvg(series, {
         budget: r.budget,
         unit: c.unit,
         color: c.unit === "MB" ? "#8b5cf6" : "#0ea5e9",
         runLabels: historyRuns.map((h) => h.label),
         runTitles: historyRuns.map((h) => h.title || h.label),
+        label: `${c.title} · ${r.component} 跨 ${historyRuns.length} 个 run 的趋势（虚线为预算）`,
       });
       if (big) detailIdxByRow.add(ri);
       const val = c.unit === "MB" ? fmtMB(latest?.row.durationMs) : fmtMs(latest?.row.durationMs);
@@ -876,7 +917,15 @@ function trendSectionHtml() {
           // F37: the size rows carry MB in durationMs — the delta must wear
           // the row's own unit, never a time unit.
           const deltaText = c.unit === "MB" ? fmtMB(Math.abs(d)) : fmtMs(Math.abs(d));
-          delta = `<span class="${cls}">${sign}${deltaText}${pct !== null ? `（${pct}%）` : ""}</span>`;
+          // F60: the percent used to ride Math.round's own sign, so a shrink
+          // printed （-25%）but a growth printed （25%）— asymmetric, and an
+          // unsigned number reads as neutral exactly where the reader needs
+          // to know the direction. Note the F42 comment above is right that
+          // the percent must not take the WRAPPER sign (that printed "--8%"
+          // on a shrink); it needs its OWN explicit sign, derived from the
+          // same `d` the outer sign came from so the two can never disagree.
+          const pctText = pct === null ? "" : `（${pct > 0 ? "+" : pct < 0 ? "-" : ""}${Math.abs(pct)}%）`;
+          delta = `<span class="${cls}">${sign}${deltaText}${pctText}</span>`;
         }
       }
       // measured model-call rows wear their own callout: the user asked for
@@ -887,7 +936,17 @@ function trendSectionHtml() {
       const measuredModelCall = c.id === "first-chat" && isModelCall && latest
         ? ` <span class="model-tag">模型调用 ${esc(val)}</span>`
         : "";
-      body.push(`<tr class="trend-row" data-t="${seq}-${ri}"${big ? ' aria-expanded="false"' : ""}>
+      // F64: the expander was mouse-only. The row carried aria-expanded but
+      // no tabindex/role, so it was not focusable and Space/Enter did
+      // nothing — a keyboard user could see the ▸ and never open the chart.
+      // tabindex makes it focusable, role="button" tells assistive tech what
+      // it does, and the keydown handler below mirrors the click.
+      // F65: data-t is only meaningful when `big` exists — it is the key the
+      // toggle script uses to find id="d-<data-t>". A row whose chart was
+      // dropped (single-row ① ② cards) must not carry a data-t, or the report
+      // ships a hover cursor and an expander key that open nothing (the click
+      // handler finds tr[data-t], then getElementById misses).
+      body.push(`<tr class="trend-row"${big ? ` data-t="${seq}-${ri}" tabindex="0" role="button" aria-expanded="false"` : ""}>
   <td>${esc(r.component)}${measuredModelCall}</td>
   <td>${svg || "—"}${big ? '<span class="chev row-chev" aria-hidden="true">▸</span>' : ""}</td>
   <td class="num">${esc(val)}</td>
@@ -969,6 +1028,13 @@ function trendSectionHtml() {
       return null;
     })();
     let metricCurveHtml = "";
+    // F65: ① and ② hold exactly one row, so the card-top metric curve and the
+    // expandable row detail drew the identical series — measured, the ② card
+    // carried 2 bigcharts of one line. The duplicate is removed at the ROW
+    // side (see rowChartDuplicatesMetricCurve above), not here: the card-top
+    // curve is the one the reader sees without opening a fold, so it stays on
+    // every card. Sum cards (③④⑤) keep both — their card-top curve is the
+    // per-run SUM while the rows below are its components, a different view.
     if (metricSeries) {
       const latestM = latestMeasured(metricSeries);
       if (latestM) {
@@ -985,6 +1051,7 @@ function trendSectionHtml() {
           color: c.unit === "MB" ? "#8b5cf6" : "#0ea5e9",
           runLabels: historyRuns.map((h) => h.label),
           runTitles: historyRuns.map((h) => h.title || h.label),
+          label: `${c.title} · 指标曲线 ${metricLabel}，跨 ${historyRuns.length} 个 run`,
         });
         if (metricBig) {
           metricCurveHtml = `<div class="metric-curve">
@@ -1147,6 +1214,12 @@ const html = `<!DOCTYPE html>
   tr.trend-row[data-t]:hover { background: #f1f5f9; }
   tr.trend-row[data-t] td svg.spark { cursor: pointer; }
   tr.trend-row[aria-expanded="true"] { background: #f1f5f9; }
+  /* F64: focus must be visible now that the expander is reachable by Tab —
+     a keyboard user tabbing through rows cannot otherwise tell which one
+     Space would open. outline-offset keeps it from being clipped by the
+     table's own border. */
+  tr.trend-row:focus-visible { outline: 2px solid #2563eb; outline-offset: -2px; }
+  tr.trend-row[role="button"] { cursor: pointer; }
   .chev.row-chev { color: #64748b; font-size: 11px; margin-left: 4px; display: inline-block; transition: transform 0.15s ease; }
   tr.trend-row[aria-expanded="true"] .chev.row-chev { transform: rotate(90deg); }
   tr.trend-detail > td { padding: 10px 12px 14px; background: #f8fafc; border-bottom: 1px solid #e2e8f0; }
@@ -1204,9 +1277,7 @@ ${ciOverview}
   // trend rows: click to toggle the row's big-chart detail row. Event
   // delegation on the container — one listener, no per-row wiring. The
   // detail row's id mirrors the body row's data-t (d-<seq>-<ri>).
-  document.addEventListener("click", function (ev) {
-    var tr = ev.target.closest ? ev.target.closest("tr.trend-row[data-t]") : null;
-    if (!tr) return;
+  function toggleRow(tr) {
     var id = "d-" + tr.getAttribute("data-t");
     var detail = document.getElementById(id);
     if (!detail) return; // row has no expandable chart
@@ -1218,6 +1289,25 @@ ${ciOverview}
       detail.setAttribute("hidden", "");
       tr.setAttribute("aria-expanded", "false");
     }
+  }
+  document.addEventListener("click", function (ev) {
+    var tr = ev.target.closest ? ev.target.closest("tr.trend-row[data-t]") : null;
+    if (!tr) return;
+    toggleRow(tr);
+  });
+  // F64: the same toggle from the keyboard. Only rows that own a chart get
+  // tabindex (see the row template), so this never traps focus on a row
+  // that cannot open anything. Space and Enter both activate — the two keys
+  // a button is expected to answer to — and preventDefault stops Space from
+  // scrolling the page out from under the reader.
+  document.addEventListener("keydown", function (ev) {
+    if (ev.key !== "Enter" && ev.key !== " " && ev.key !== "Spacebar") return;
+    var el = ev.target;
+    var tr = el && el.closest ? el.closest("tr.trend-row[data-t]") : null;
+    if (!tr) return;
+    if (!document.getElementById("d-" + tr.getAttribute("data-t"))) return;
+    ev.preventDefault();
+    toggleRow(tr);
   });
 })();
 </script>

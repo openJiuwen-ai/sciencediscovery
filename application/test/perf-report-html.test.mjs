@@ -705,17 +705,19 @@ test("F36: a trend.json whose last entry IS the current run renders one current 
     const html = readFileSync(join(dir, "report.html"), "utf8");
     const trend = html.split("历史趋势曲线")[1].split("CI 体系总览")[0];
     // F36's own invariant: the current run is never drawn twice. Per-chart
-    // counting: the metric-level curve and the row-level chart each carry
-    // exactly the TWO run points (40s, 52s) — a duplicate append would make
-    // one of them 3+.
+    // counting: every rendered curve carries exactly the TWO run points
+    // (40s, 52s) — a duplicate append would make one of them 3+.
+    // (F65 later removed the ② card's folded duplicate chart, so on this
+    // single-row fixture the surviving chart is the card-top curve alone;
+    // the per-chart equality below is what F36 actually pins and it holds.)
     const chartCircles = (trend.match(/<svg class="(?:spark|bigchart)"[^>]*>[\s\S]*?<\/svg>/g) || [])
       .map((s) => (s.match(/<circle /g) || []).length);
-    assert.ok(chartCircles.length >= 2, "the metric curve and the row chart both render");
+    assert.ok(chartCircles.length >= 2, "the metric curve and the row sparkline both render");
     for (const n of chartCircles) {
       assert.equal(n, 2, "F36: every chart shows two DISTINCT points (40s, 52s) — the duplicate append is gone");
     }
-    // the ② card: metric-level curve at the top (install-dit), component
-    // rows folded in the nested details by default
+    // the ② card: the metric-level curve is the VISIBLE one (F65 dropped the
+    // folded copy of the very same line), component rows below it.
     const installCard = (trend.split(`<details class="card trend"`).find((s) => s.includes("② 安装时长")) || "");
     assert.ok(installCard.includes("指标曲线"), "the metric-level curve renders at the card top");
     assert.ok(/<details class="trend-rows"[^>]*>\s*<summary>/.test(installCard), "the component rows live in a nested fold");
@@ -820,6 +822,18 @@ test("trend UI: cards fold (details/summary), rows expand big charts, the toggle
       rows: [{ component: "install-dit", durationMs: 40000, verdict: "ok", budget: 180000, sessionKind: "install" }],
     }));
     writeFileSync(join(dir, "install.json"), JSON.stringify(INSTALL_OK));
+    // F65 removed the expander from single-row cards (① ②): there the fold
+    // held a second copy of the card-top curve. The expander's real home is a
+    // multi-row card, so the session fixture below is what exercises it.
+    const sess = (boot, ui) => JSON.stringify({
+      machine: "m", generatedAt: "t", mode: "full", exitCode: 0,
+      sessions: [{ kind: "first", rows: [
+        { component: "shell-boot", durationMs: boot, verdict: "ok", budget: 30000, sessionKind: "first" },
+        { component: "shell-ui", durationMs: ui, verdict: "ok", budget: 10000, sessionKind: "first" },
+      ] }],
+    });
+    writeFileSync(join(parent, "20261201-110000", "sessions.json"), sess(6000, 2800));
+    writeFileSync(join(dir, "sessions.json"), sess(6500, 3000));
     const res = runReport(dir);
     assert.equal(res.status, 0, `stderr: ${res.stderr}`);
     const html = readFileSync(join(dir, "report.html"), "utf8");
@@ -1495,6 +1509,391 @@ test("R-C16: the install metric-curve label falls back when the card has no rows
     // the label must not read "undefined（总时长）" — that is what the
     // unguarded template literal printed once the series guard let it through
     assert.ok(!/undefined（总时长）/.test(html), "the label never interpolates an undefined component");
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+// --- F59: the report's own hints printed a command that could not run. The
+// machine-split notes say `--machine-filter=off`; the parser only accepted
+// the two-token form, so a reader who copied the hint out of the report got
+// `unknown flag: --machine-filter=off` and exit 2. Every test was green
+// because they all used the two-token spelling — the tests covered the
+// implementation and never the sentence the user actually reads.
+//
+// Three assertions, in increasing order of generality:
+//   1. both spellings do the same thing
+//   2. every `--machine-filter=...` occurrence in the RENDERED html executes
+//   3. the usage line names the flag (it omitted it entirely before)
+test("F59: --machine-filter=off (the form the report prints) executes, not just --machine-filter off", () => {
+  const parent = tmp();
+  const dir = join(parent, "20261203-100000");
+  mkdirSync(join(parent, "20261201-100000"), { recursive: true });
+  mkdirSync(dir, { recursive: true });
+  try {
+    const mk = (machine, ms) => JSON.stringify({
+      machine, generatedAt: "t", mode: "full", exitCode: 0,
+      sessions: [{ kind: "first", rows: [
+        { component: "shell-boot", durationMs: ms, verdict: "ok", budget: 30000, sessionKind: "first" },
+      ] }],
+    });
+    writeFileSync(join(parent, "20261201-100000", "sessions.json"), mk("other-box", 9000));
+    writeFileSync(join(dir, "sessions.json"), mk("mac-book", 1100));
+
+    // 1. the `=` form must exit 0 and produce a report
+    const eq = runReport(dir, ["--machine-filter=off"]);
+    assert.equal(eq.status, 0, `F59: the report's own hint form must run\nstderr: ${eq.stderr}`);
+    assert.ok(!/unknown flag/.test(eq.stderr), "F59: no unknown-flag rejection for the documented form");
+    const htmlEq = readFileSync(join(dir, "report.html"), "utf8");
+
+    // …and it must behave like the two-token form, not merely not-crash:
+    // both render the full mixed chain, so the other machine's run charts
+    const two = runReport(dir, ["--machine-filter", "off"]);
+    assert.equal(two.status, 0, `stderr: ${two.stderr}`);
+    const htmlTwo = readFileSync(join(dir, "report.html"), "utf8");
+    const trendOf = (h) => h.split("历史趋势曲线")[1].split("CI 体系总览")[0];
+    assert.ok(trendOf(htmlEq).includes("9.0s"), "the =off form charts the other machine's run too (same as two-token)");
+    assert.equal(
+      (trendOf(htmlEq).match(/polyline/g) || []).length,
+      (trendOf(htmlTwo).match(/polyline/g) || []).length,
+      "F59: both spellings produce the same chain, not two different behaviours",
+    );
+
+    // 3. the usage line names the flag
+    const bad = runReport(dir, ["--machine-filter=bogus"]);
+    assert.equal(bad.status, 2, "an invalid value still fails");
+    assert.ok(/--machine-filter/.test(bad.stderr + bad.stdout), "F59: usage names --machine-filter (it omitted the flag before)");
+
+    // 2. generality: anything the report PRINTS as `--machine-filter=<v>`
+    // must execute. This is the assertion that would have caught the bug
+    // that shipped: it looks at the rendered prose, not at the test's own
+    // hardcoded flag spelling.
+    const autoRun = runReport(dir); // default auto → hints may be printed
+    assert.equal(autoRun.status, 0);
+    const autoHtml = readFileSync(join(dir, "report.html"), "utf8");
+    const printed = new Set((autoHtml.match(/--machine-filter=[a-z]+/g) || []));
+    assert.ok(printed.size > 0, "the report does print the =form hint (this test would be vacuous otherwise)");
+    for (const flag of printed) {
+      const res = runReport(dir, [flag]);
+      assert.equal(res.status, 0, `F59: the report prints "${flag}" but it does not run\nstderr: ${res.stderr}`);
+    }
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+// --- F60: the delta's percent rode Math.round's own sign, so a shrink read
+// （-25%）but a growth read （25%）. Unsigned is not neutral here — it is the
+// one number the reader scans to learn the direction, and it disagreed with
+// the sign printed right next to it in the same span. The F42 comment is
+// correct that the percent must not take the WRAPPER sign (that produced
+// "--8%"); it needs its own, derived from the same delta so they cannot
+// disagree.
+test("F60: the delta percent is signed in BOTH directions, matching the value beside it", () => {
+  const parent = tmp();
+  const dir = join(parent, "20261201-120000");
+  mkdirSync(join(parent, "20261201-100000"), { recursive: true });
+  mkdirSync(dir, { recursive: true });
+  const install = (ms) => JSON.stringify({
+    machine: "m", generatedAt: "t", kind: "install", installer: "/x.dmg", exitCode: 0,
+    rows: [{ component: "install-dit", durationMs: ms, verdict: "ok", budget: 180000, sessionKind: "install" }],
+  });
+  try {
+    writeFileSync(join(parent, "20261201-100000", "install.json"), install(12000));
+
+    // growth 12s -> 15s: both the value and the percent carry "+"
+    writeFileSync(join(dir, "install.json"), install(15000));
+    assert.equal(runReport(dir).status, 0);
+    let html = readFileSync(join(dir, "report.html"), "utf8");
+    assert.ok(/delta-up">\+3\.0s（\+25%）/.test(html), "F60: growth prints +3.0s（+25%）");
+    assert.ok(!/（25%）/.test(html), "F60: no unsigned percent survives in a growth");
+
+    // shrink 12s -> 9s: both carry "-"
+    writeFileSync(join(dir, "install.json"), install(9000));
+    assert.equal(runReport(dir).status, 0);
+    html = readFileSync(join(dir, "report.html"), "utf8");
+    assert.ok(/delta-down">-3\.0s（-25%）/.test(html), "F60: shrink prints -3.0s（-25%）");
+    assert.ok(!/（25%）/.test(html), "F60: no unsigned percent survives in a shrink");
+
+    // the generic invariant: inside every delta span, the number of "+"/"-"
+    // prefixes before a % equals the sign on the value — the two never
+    // disagree. This is what the asymmetry violated.
+    for (const m of html.matchAll(/delta-(up|down)">([^<]*)</g)) {
+      const [, dirTag, body] = m;
+      const pctPart = body.match(/（([+-]?)(\d+)%）/);
+      if (!pctPart) continue;
+      const pctSign = pctPart[1];
+      assert.equal(pctSign, dirTag === "up" ? "+" : "-", `F60: ${dirTag} delta "${body}" has percent sign "${pctSign}"`);
+    }
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+// --- F62: documentation that states a count drifts silently. The README
+// said "31 项" while perf-budget.test.ts had 36, and "三域" while the budget
+// covered four (shell / stack / jw / api). No test looked at prose, so the
+// drift was invisible until a reviewer read the file.
+test("F62: the README's stated test count matches the suite it names", () => {
+  const readme = readFileSync(join(here, "scripts", "README-perf-budget.md"), "utf8");
+  const m = readme.match(/单测（(\d+)\s*项/);
+  assert.ok(m, "the README still states a test count (if this moved, update the regex)");
+  const stated = Number(m[1]);
+  // run the suite the README points at, and read its own total.
+  // The env scrub is load-bearing: when this test itself runs under
+  // `node --test`, the runner exports NODE_TEST_CONTEXT=child-v8, the child
+  // inherits it, and that nested runner exits 0 while writing NOTHING to
+  // stdout — so `res.stdout` is empty and the assertion fails with the
+  // misleading "the runner printed a test total". Deleting the variable
+  // gives the child a normal standalone runner again.
+  const childEnv = { ...process.env };
+  delete childEnv.NODE_TEST_CONTEXT;
+  const res = spawnSync(
+    process.execPath,
+    ["--experimental-strip-types", "--no-warnings", "--test", join(here, "test", "perf-budget.test.ts")],
+    { encoding: "utf8", env: childEnv },
+  );
+  assert.equal(res.status, 0, `the suite the README names must pass\nstderr: ${res.stderr}`);
+  const total = res.stdout.match(/^# tests (\d+)$/m);
+  assert.ok(total, "the runner printed a test total");
+  assert.equal(stated, Number(total[1]), `F62: README says ${stated} 项, suite has ${total[1]}`);
+});
+
+// F62b: the domain count in the header. The budget file's own component
+// lists are the truth; the prose must agree with them.
+test("F62: the README's stated domain count matches the domains in the budget", () => {
+  const readme = readFileSync(join(here, "scripts", "README-perf-budget.md"), "utf8");
+  const m = readme.match(/([一二三四五六])域/);
+  assert.ok(m, "the README still states a domain count");
+  const cn = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6 }[m[1]];
+  const budget = JSON.parse(readFileSync(join(here, "scripts", "perf-budget.json"), "utf8"));
+  // Group by the same domains the parser's pair table uses. Names are
+  // literal here on purpose: the point is to pin the grouping, and a clever
+  // regex over names like `api-ready` (a STACK component, not api-domain)
+  // is how the first version of this test got the wrong answer.
+  const DOMAINS = {
+    shell: ["shell-boot", "shell-ui", "warmup-done"],
+    stack: ["unpack", "runner-ready", "memory-graph-ready", "evolve-ready", "api-ready"],
+    jw: ["jw-ready", "agent-ready"],
+    api: ["run-enqueue", "run-schedule", "agent-build", "skills-list",
+      "skills-import", "model-dispatch", "first-byte", "recording-done"],
+  };
+  const all = new Set();
+  for (const sess of Object.values(budget.sessions || {})) {
+    for (const k of Object.keys(sess)) all.add(k);
+  }
+  const actual = Object.values(DOMAINS).filter((names) => names.some((n) => all.has(n))).length;
+  assert.equal(cn, actual, `F62: README says ${cn} 域, budget carries ${actual}`);
+  // and every component must belong to exactly one domain — an unlisted one
+  // means the grouping above drifted from the budget file
+  const listed = new Set(Object.values(DOMAINS).flat());
+  const orphans = [...all].filter((k) => !listed.has(k));
+  assert.deepEqual(orphans, [], "F62: every budget component belongs to a named domain");
+});
+
+// --- F63/F64: the report is a deliverable a person reads, so its charts and
+// its expanders have to work for a person who is not using a mouse.
+//   F63  role="img" with no accessible name announced "image" and nothing
+//        else; the sparkline claimed role="img" AND aria-hidden="true",
+//        a contradiction (meaningful vs ignore-me) that readers resolve
+//        inconsistently.
+//   F64  the row expander was a mouse-only click handler on a <tr>: not
+//        focusable, no keyboard activation, though it already carried
+//        aria-expanded — the attribute promised a disclosure widget the
+//        keyboard could not reach.
+test("F63: every chart is either named or explicitly decorative, never both", () => {
+  const { parent, dir } = trendFixture();
+  try {
+    for (const [stamp, ms] of [["20261201-110000", 50000], ["20261201-113000", 60000]]) {
+      mkdirSync(join(parent, stamp), { recursive: true });
+      writeFileSync(join(parent, stamp, "install.json"), JSON.stringify({
+        ...INSTALL_OK,
+        rows: [{ component: "install-dit", durationMs: ms, verdict: "ok", budget: 180000, sessionKind: "install" }],
+      }));
+    }
+    writeFileSync(join(dir, "install.json"), JSON.stringify(INSTALL_OK));
+    assert.equal(runReport(dir).status, 0);
+    const html = readFileSync(join(dir, "report.html"), "utf8");
+
+    // every bigchart: role="img" AND an aria-label with real content
+    const bigs = html.match(/<svg class="bigchart"[^>]*>/g) || [];
+    assert.ok(bigs.length > 0, "the fixture renders big charts");
+    for (const tag of bigs) {
+      assert.ok(/role="img"/.test(tag), `bigchart lost its role: ${tag}`);
+      const label = tag.match(/aria-label="([^"]*)"/);
+      assert.ok(label, `F63: bigchart has no aria-label: ${tag}`);
+      assert.ok(label[1].trim().length >= 8, `F63: aria-label is not descriptive: "${label[1]}"`);
+      assert.ok(!/aria-hidden="true"/.test(tag), `F63: a named chart must not also be hidden: ${tag}`);
+    }
+
+    // every sparkline: no role="img" (it is decorative and hidden)
+    const sparks = html.match(/<svg class="spark"[^>]*>/g) || [];
+    assert.ok(sparks.length > 0, "the fixture renders sparklines");
+    for (const tag of sparks) {
+      assert.ok(!/role="img"/.test(tag), `F63: a decorative sparkline must not claim role="img": ${tag}`);
+      assert.ok(/aria-hidden="true"/.test(tag), `F63: sparkline stays hidden from assistive tech: ${tag}`);
+    }
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+test("F64: the row expander is focusable, labelled as a button, and answers the keyboard", () => {
+  const { parent, dir } = trendFixture();
+  try {
+    // F65 moved the row expander OFF the single-row cards (① ②): when the
+    // card-top curve already plots that one row's series, the fold held a
+    // duplicate. The expander's home is the multi-row cards, so the fixture
+    // is the ③ session card — two component rows, each with its own chart.
+    const sess = (boot, ui) => JSON.stringify({
+      machine: "m", generatedAt: "t", mode: "full", exitCode: 0,
+      sessions: [{ kind: "first", rows: [
+        { component: "shell-boot", durationMs: boot, verdict: "ok", budget: 30000, sessionKind: "first" },
+        { component: "shell-ui", durationMs: ui, verdict: "ok", budget: 10000, sessionKind: "first" },
+      ] }],
+    });
+    mkdirSync(join(parent, "20261201-110000"), { recursive: true });
+    writeFileSync(join(parent, "20261201-110000", "sessions.json"), sess(6000, 2800));
+    writeFileSync(join(dir, "sessions.json"), sess(6500, 3000));
+    assert.equal(runReport(dir).status, 0);
+    const html = readFileSync(join(dir, "report.html"), "utf8");
+
+    // every row that owns a chart must be reachable: tabindex + role + state
+    const expandable = html.match(/<tr class="trend-row"[^>]*aria-expanded="false"[^>]*>/g) || [];
+    assert.ok(expandable.length > 0, "the fixture renders an expandable row");
+    for (const tag of expandable) {
+      assert.ok(/tabindex="0"/.test(tag), `F64: expandable row is not focusable: ${tag}`);
+      assert.ok(/role="button"/.test(tag), `F64: expandable row does not announce itself as a control: ${tag}`);
+    }
+
+    // a row WITHOUT a chart must not become a focus stop (that would add a
+    // tab stop that does nothing) — pinned via the inverted check: any
+    // trend-row lacking aria-expanded must lack tabindex too
+    for (const tag of html.match(/<tr class="trend-row"[^>]*>/g) || []) {
+      if (!/aria-expanded=/.test(tag)) {
+        assert.ok(!/tabindex="0"/.test(tag), `F64: a row with no chart must not be focusable: ${tag}`);
+      }
+    }
+
+    // the keyboard path exists and mirrors the click path
+    assert.ok(/addEventListener\("keydown"/.test(html), "F64: no keydown handler in the report");
+    assert.ok(/ev\.key !== "Enter"/.test(html), "F64: Enter is handled");
+    assert.ok(/\bkey === " "\b|" " \|\|/.test(html) || /ev\.key !== " "/.test(html), "F64: Space is handled");
+    assert.ok(/preventDefault/.test(html), "F64: Space must not scroll the page while activating a row");
+    // focus visibility: a focusable control with no visible focus ring is
+    // only half reachable
+    assert.ok(/:focus-visible/.test(html), "F64: focus must be visible");
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+// --- F65: the ①/② cards drew the same series twice. Those two cards hold
+// exactly one row, so the card-top "metric curve" and the expandable row
+// detail were the same line; measured on ②, two identical bigcharts of one
+// series. The duplicate that must go is the FOLDED one — 组件明细 defaults
+// CLOSED, so dropping the card-top curve instead left the card with no
+// visible curve at all until the reader opened a fold (the first attempt at
+// this fix did exactly that and was caught by F36). The sum cards (③④⑤)
+// keep both: their card-top curve is the per-run sum while the rows below
+// are its components, so that pair is information, not repetition.
+test("F65: a single-row card curves its series once, in the always-visible slot", () => {
+  const { parent, dir } = trendFixture();
+  try {
+    for (const [stamp, ms] of [["20261201-110000", 50000], ["20261201-113000", 60000]]) {
+      mkdirSync(join(parent, stamp), { recursive: true });
+      writeFileSync(join(parent, stamp, "install.json"), JSON.stringify({
+        ...INSTALL_OK,
+        rows: [{ component: "install-dit", durationMs: ms, verdict: "ok", budget: 180000, sessionKind: "install" }],
+      }));
+    }
+    writeFileSync(join(dir, "install.json"), JSON.stringify(INSTALL_OK));
+    assert.equal(runReport(dir).status, 0);
+    const html = readFileSync(join(dir, "report.html"), "utf8");
+    const card = html.split(`<details class="card trend"`).find((s) => s.slice(0, 300).includes("② 安装时长"));
+    assert.ok(card, "the ② trend card renders");
+    const bigs = (card.match(/<svg class="bigchart"/g) || []).length;
+    assert.equal(bigs, 1, `F65: the ② card must render one chart, not a duplicate (found ${bigs})`);
+    const sparks = (card.match(/<svg class="spark"/g) || []).length;
+    assert.equal(sparks, 1, "the inline sparkline stays (it is the row's at-a-glance form)");
+    // the surviving chart is the VISIBLE one: it sits in the card-top
+    // metric-curve block, not inside the closed 组件明细 fold. Dropping the
+    // visible copy instead would satisfy a bare "one chart" count while
+    // leaving the reader with nothing to see — the mistake this pins.
+    const beforeFold = card.split('class="trend-rows"')[0];
+    assert.ok(beforeFold.includes("<svg class=\"bigchart\""), "F65: the surviving curve is the always-visible card-top one");
+    assert.ok(beforeFold.includes("指标曲线 ·"), "F65: the card-top curve keeps its header");
+    const afterFold = card.split('class="trend-rows"')[1] || "";
+    assert.ok(!afterFold.includes("<svg class=\"bigchart\""), "F65: the fold holds no duplicate of that same line");
+    // and the row no longer advertises an expander it cannot open
+    assert.ok(!/<tr class="trend-row" data-t="[^"]*" tabindex="0"/.test(card), "F65: a row with no chart in the fold is not a focus stop");
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+test("F65: a multi-row sum card KEEPS its metric curve — the aggregate is a different view", () => {
+  const { parent, dir } = trendFixture();
+  try {
+    const sess = (ms) => JSON.stringify({
+      machine: "m", generatedAt: "t", mode: "full", exitCode: 0,
+      sessions: [{ kind: "first", rows: [
+        { component: "shell-boot", durationMs: ms, verdict: "ok", budget: 30000, sessionKind: "first" },
+        { component: "shell-ui", durationMs: 3000, verdict: "ok", budget: 10000, sessionKind: "first" },
+      ] }],
+    });
+    mkdirSync(join(parent, "20261201-110000"), { recursive: true });
+    writeFileSync(join(parent, "20261201-110000", "sessions.json"), sess(6000));
+    writeFileSync(join(dir, "sessions.json"), sess(6500));
+    assert.equal(runReport(dir).status, 0);
+    const html = readFileSync(join(dir, "report.html"), "utf8");
+    const card = html.split(`<details class="card trend"`).find((s) => s.slice(0, 300).includes("③ 首次初始化"));
+    assert.ok(card, "the ③ trend card renders");
+    assert.ok(card.includes("指标曲线 ·"), "F65: the sum card keeps its aggregate curve — it is not a duplicate of any row");
+    const bigs = (card.match(/<svg class="bigchart"/g) || []).length;
+    assert.ok(bigs >= 2, `F65: aggregate + at least one row chart (found ${bigs})`);
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+// --- F66: >6 runs rotate the x labels -40°, but the bottom gutter stayed at
+// the 30px it needed for horizontal text. The rotated label projects ~39px
+// below its baseline while only 16px remained, so the viewBox clipped it and
+// the card's `overflow: hidden` hid the evidence.
+test("F66: with more than six runs the x labels get room to rotate", () => {
+  const parent = tmp();
+  const current = join(parent, "20261208-100000");
+  try {
+    for (let i = 1; i <= 8; i++) {
+      const d = join(parent, `2026120${i}-100000`);
+      mkdirSync(d, { recursive: true });
+      writeFileSync(join(d, "install.json"), JSON.stringify({
+        ...INSTALL_OK,
+        rows: [{ component: "install-dit", durationMs: 40000 + i * 1000, verdict: "ok", budget: 180000, sessionKind: "install" }],
+      }));
+    }
+    assert.equal(runReport(current).status, 0);
+    const html = readFileSync(join(current, "report.html"), "utf8");
+
+    const rotated = html.match(/transform="rotate\(-40 ([\d.]+) ([\d.]+)\)"/g) || [];
+    assert.ok(rotated.length >= 7, "past six runs the labels rotate");
+
+    const svgTag = (html.match(/<svg class="bigchart" viewBox="0 0 640 (\d+)"/) || []);
+    assert.ok(svgTag.length, "the bigchart renders");
+    const boxH = Number(svgTag[1]);
+    assert.ok(boxH > 190, `F66: the box must grow to hold rotated labels (got ${boxH})`);
+
+    // the geometry that actually matters: the label's rotated vertical
+    // projection has to fit in the space below its baseline
+    for (const m of rotated) {
+      const [, , by] = m.match(/rotate\(-40 ([\d.]+) ([\d.]+)\)/);
+      const baseline = Number(by);
+      const avail = boxH - baseline;
+      // "12-01 11:00": 11 chars at the 10px tick size
+      const projected = 11 * 10 * 0.55 * Math.sin((40 * Math.PI) / 180);
+      assert.ok(avail >= projected, `F66: label needs ${projected.toFixed(1)}px below baseline, only ${avail.toFixed(1)}px available`);
+    }
   } finally {
     rmSync(parent, { recursive: true, force: true });
   }
