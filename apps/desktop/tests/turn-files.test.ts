@@ -202,7 +202,7 @@ describe("the files a turn wrote (#1797)", () => {
       execution({ modifiedFiles: ["gen_pillars.py"], lineChanges: { "gen_pillars.py": { added: 4, deleted: 1 } } }),
     ], [], LINEAGE).get("run-1") ?? [];
     // The row keeps its "created" change; the later edits add to its counts.
-    assert.deepEqual(files, [{ change: "created", path: "gen_pillars.py", added: 124, deleted: 1 }]);
+    assert.deepEqual(files, [{ change: "created", path: "gen_pillars.py", runId: "run-1", added: 124, deleted: 1 }]);
   });
 
   it("marks a file binary instead of counting its lines", () => {
@@ -212,7 +212,7 @@ describe("the files a turn wrote (#1797)", () => {
         lineChanges: { "figures/pillars.png": { added: 0, deleted: 0, binary: true } },
       }),
     ], [], LINEAGE).get("run-1") ?? [];
-    assert.deepEqual(files, [{ change: "created", path: "figures/pillars.png", binary: true }]);
+    assert.deepEqual(files, [{ change: "created", path: "figures/pillars.png", runId: "run-1", binary: true }]);
   });
 
   it("takes each file's size from the workspace listing, and lists a file it does not carry", () => {
@@ -226,8 +226,8 @@ describe("the files a turn wrote (#1797)", () => {
       workspace,
     ).get("run-1") ?? [];
     assert.deepEqual(listed, [
-      { change: "created", path: "beyond-the-listing.csv" },
-      { change: "created", path: "figures/pillars.png", size: 434_176 },
+      { change: "created", path: "beyond-the-listing.csv", runId: "run-1" },
+      { change: "created", path: "figures/pillars.png", runId: "run-1", size: 434_176 },
     ]);
   });
 

@@ -840,7 +840,13 @@ export const ZH = {
     } satisfies Record<FileKind, string>,
     expand: (count: number) => `展开其余 ${count} 个`,
     collapse: "收起",
-    open: "在右侧面板打开",
+    open: "查看本轮改动",
+    diffTab: "改动",
+    diffBinary: "二进制文件有变动，无法按行展示。",
+    diffCoarse: "改动过大，无法逐行对照；这里只给出增删行数。",
+    diffEmpty: "没有行变动。",
+    diffOversized: "文件过大，无法在这里对比。",
+    diffUnavailable: "本轮写入前的内容读不到，无法对比。",
   },
   /** One delegated subagent. It is named by what it was asked to do, never by a
    *  role or a persona: the transcript shows a line, and the right panel shows

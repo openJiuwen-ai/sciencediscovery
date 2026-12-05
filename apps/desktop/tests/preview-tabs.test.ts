@@ -67,6 +67,18 @@ test("clicking a document that is already open focuses its tab instead of openin
   assert.equal(again.tabs[0]?.content, first.tabs[0]?.content, "and nothing is read again");
 });
 
+test("a file's comparison and the file itself are two tabs, whichever opens first", () => {
+  const diff = placeDocument(initialTabState().tabs, HOME_TAB_ID, { ...DOC, diff: true });
+  assert.equal(diff.tabs[0]?.diffMode, true);
+  const file = placeDocument(diff.tabs, diff.activeTabId, DOC);
+  assert.equal(file.reused, false, "asking for the file does not land on its comparison");
+  assert.equal(file.tabs.length, 2);
+  const back = placeDocument(file.tabs, file.activeTabId, { ...DOC, diff: true });
+  assert.equal(back.reused, true, "asking for the comparison again focuses its tab");
+  assert.equal(back.activeTabId, diff.activeTabId);
+  assert.equal(back.tabs.length, 2);
+});
+
 test("an open document comes to the front from whichever tab is showing", () => {
   const first = placeDocument(initialTabState().tabs, HOME_TAB_ID, DOC);
   const second = placeDocument(first.tabs, first.activeTabId, { label: "notes.md", path: "out/notes.md" });
