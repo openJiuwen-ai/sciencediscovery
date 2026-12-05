@@ -69,13 +69,13 @@ export function evolveFailureCode(
  *  from fewer attempts than planned — and beside the failure reason when every
  *  expansion was lost. */
 export function evolveDroppedNotice(
-  run: Pick<EvolveRun, "droppedExpansions" | "status">,
+  run: Pick<EvolveRun, "droppedExpansions" | "bestNodeIndex">,
 ): string | undefined {
   const count = run.droppedExpansions ?? 0;
   if (count <= 0) return undefined;
-  // A run that lost every attempt is `failed` and has no score, so the
-  // "fewer attempts" sentence would claim something that does not exist.
-  return run.status === "failed" ? TEXT.evolve.droppedExpansionsFailed(count) : TEXT.evolve.droppedExpansions(count);
+  // A stopped or budget-exhausted run can also have no scored node. Use the
+  // recorded winner, not the terminal status, before referring to a score.
+  return run.bestNodeIndex === undefined ? TEXT.evolve.droppedExpansionsFailed(count) : TEXT.evolve.droppedExpansions(count);
 }
 
 /** The localized reason shown beside `失败`, or `undefined` for any other
