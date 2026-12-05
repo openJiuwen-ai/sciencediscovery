@@ -113,14 +113,14 @@ export function SpecialistsSettings({ client, onConfirm, onSubpageChange, onTry 
         : <div className="specialist-page">
           <header className="specialist-page-heading"><h2>{labels.heading}</h2><p>{labels.help}</p></header>
           <div className="settings-catalog-toolbar specialist-toolbar">
-            <SpecialistSourceTabs value={source} onChange={setSource} counts={{ all: page.specialists.length, mine: page.specialists.filter(s => !s.builtIn).length, official: page.specialists.filter(s => s.builtIn).length }} />
+            <SpecialistSourceTabs value={source} onChange={setSource} panelId="specialist-list" counts={{ all: page.specialists.length, mine: page.specialists.filter(s => !s.builtIn).length, official: page.specialists.filter(s => s.builtIn).length }} />
             <div className="settings-catalog-actions">
               <BulkToggles busy={busy || page.specialists.length === 0} onAll={next => void setAll(next)} variant="toolbar" />
               <CatalogSearch label={labels.search} value={query} onChange={setQuery} />
               <button className="pill-button is-dark" disabled={busy} type="button" onClick={() => { setNotice(undefined); setView({ kind: "create" }); }}>{labels.add}</button>
             </div>
           </div>
-          <div className="specialist-grid">
+          <div aria-labelledby={`specialist-source-tab-${source}`} className="specialist-grid" id="specialist-list" role="tabpanel">
             {page.specialists.filter(s => (source === "all" || Boolean(s.builtIn) === (source === "official")) && `${s.name} ${s.description}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())).map(specialist => <article className="specialist-card settings-card" key={specialist.id}>
               <button className="specialist-card-open" type="button" aria-label={labels.view(specialist.name)} onClick={() => { setNotice(undefined); setView({ kind: "detail", specialist }); }}>
                 <span className="specialist-identity"><SpecialistMark name={specialist.name} /><span><strong>{specialist.name}</strong><Badges specialist={specialist} /></span></span><span className="specialist-card-description">{specialist.description}</span>
