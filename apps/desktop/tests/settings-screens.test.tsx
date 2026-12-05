@@ -325,7 +325,8 @@ describe("the directory's search box", () => {
   it("keeps the pages a query matches, and opens their category", async () => {
     const view = await mountDialog();
     try {
-      assert.equal(pageButtons(view).length, 16, "the whole directory is drawn before anything is typed");
+      assert.equal(pageButtons(view).length, Object.keys(TEXT.settings.system.groups).length,
+        "the whole directory is drawn before anything is typed");
 
       await type(view, "超时");
       const kept = pageButtons(view);
@@ -333,7 +334,8 @@ describe("the directory's search box", () => {
       assert.ok(JSON.stringify(view.toJSON()).includes(TEXT.settings.system.groups.timeouts.label));
 
       await type(view, "");
-      assert.equal(pageButtons(view).length, 16, "clearing the box brings the directory back");
+      assert.equal(pageButtons(view).length, Object.keys(TEXT.settings.system.groups).length,
+        "clearing the box brings the directory back");
     } finally {
       await act(async () => view.unmount());
     }
@@ -352,7 +354,8 @@ describe("the directory's search box", () => {
       });
       assert.equal(box(view).props.value, "", "Escape empties the box");
       assert.equal(stopped, true, "and keeps the key from the surface's own Escape");
-      assert.equal(pageButtons(view).length, 16, "the directory is back");
+      assert.equal(pageButtons(view).length, Object.keys(TEXT.settings.system.groups).length,
+        "the directory is back");
     } finally {
       await act(async () => view.unmount());
     }
