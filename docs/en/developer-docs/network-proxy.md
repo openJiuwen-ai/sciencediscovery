@@ -8,7 +8,7 @@ ScienceDiscovery provides an instance-level proxy registry and unified policy mo
 |---|---|---|
 | `custom_url` | Encrypted HTTP, HTTPS, or SOCKS5 URL | Fixed enterprise address or credential URL |
 | `environment` | Reads uppercase/lowercase HTTP(S)/ALL proxy and NO_PROXY variables | Container, systemd, or launcher injection |
-| `system` | Reads manual GNOME `gsettings` HTTP/HTTPS proxy | Configured Linux workstation |
+| `system` | Reads manual Windows proxy settings or the GNOME HTTP/HTTPS proxy for the backend user | Windows or GNOME Linux workstation |
 
 Module policies are `inherit` (LLM/Web/default MCP behavior), `none` (explicit direct access ignoring proxy environment), or `proxy:<id>`. The global default is only `none` or `proxy:<id>` to avoid recursive inheritance. A referenced proxy cannot be deleted until global/model/Web/MCP references change.
 
@@ -27,7 +27,7 @@ New outbound code should accept `ProxyPolicy`, resolve closest to the request, a
 - Legacy Web settings migrate once into the registry and old ciphertext is removed.
 - Custom URLs use the model-token AES-256-GCM key; protect the key with the data directory during backup/migration.
 - Custom URLs remain available for editing through the authenticated settings API. Environment summaries mask credentials. Logs, audit, and diagnostic errors must not expose proxy credentials; protect the bearer token and browser session.
-- `system` supports only manual GNOME proxying. Headless Linux, PAC/auto, and unreadable `gsettings` fail explicitly rather than silently going direct. Results/failures cache for about 60 seconds.
+- `system` uses one proxy address. On Windows it reads the current user's manual settings and prefers the HTTPS entry, then HTTP, a common address, or the SOCKS entry. Windows automatic detection and proxy scripts are unsupported, and a PAC-only setup returns an error. GNOME automatic mode and unreadable desktop settings also return an error. Results and errors are cached for about 60 seconds.
 - Built-in MCP currently uses stdio and environment injection. Future HTTP/SSE MCP clients need explicit proxy integration.
 - stdio MCP reads gateway environment rather than a Node-projected environment. Standard `.env` deployment aligns them; nonstandard differing process environments can make UI and MCP egress disagree.
 - Managed environment setup, creation and package installation receive the global policy per operation. Runner scopes it with async-local storage and passes it to micromamba downloads and package subprocesses, without changing the process-wide environment. Environment mode resolves on the Runner host. A remote Runner rejects a custom loopback proxy address belonging to the control host. Pinned version, checksum validation, caching and existing retry behavior are preserved.
