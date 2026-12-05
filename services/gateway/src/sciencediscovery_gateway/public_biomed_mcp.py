@@ -290,8 +290,46 @@ def _arxiv_total(root: ET.Element, returned: int) -> int:
     return int(raw) if raw.isdigit() else returned
 
 
-async def _arxiv_search(query: str, limit: int, offset: int = 0) -> dict[str, Any]:
+_ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _date_window(from_date: str | None, to_date: str | None) -> tuple[str | None, str | None] | None:
+    """Validate an optional retrieval window, or None when neither end is given.
+
+    A systematic review declares its cutoff before it searches, and filtering the
+    <=25 records a relevance-ordered provider happens to return is not that
+    window — so the constraint has to reach the provider. Both ends are ISO dates
+    and either may be omitted, which covers a cutoff (`to_date` only) and an
+    interval (#1892).
+    """
+    start = (from_date or "").strip() or None
+    end = (to_date or "").strip() or None
+    for value in (start, end):
+        if value is None:
+            continue
+        # A shape check alone would accept 2020-13-01; the provider would then
+        # quietly return nothing, which reads like "no such literature".
+        try:
+            if not _ISO_DATE.fullmatch(value):
+                raise ValueError
+            datetime.strptime(value, "%Y-%m-%d")
+        except ValueError:
+            raise ValueError("from_date and to_date must be ISO dates (YYYY-MM-DD)") from None
+    if start is not None and end is not None and start > end:
+        raise ValueError("from_date must not be after to_date")
+    return (start, end) if start is not None or end is not None else None
+
+
+async def _arxiv_search(query: str, limit: int, offset: int = 0,
+                        from_date: str | None = None, to_date: str | None = None) -> dict[str, Any]:
     normalized_query = query if ":" in query else f"all:{query}"
+    window = _date_window(from_date, to_date)
+    if window is not None:
+        start, end = window
+        # arXiv spells its window as one bracketed range inside the query.
+        submitted = (start or "0001-01-01").replace("-", "") + "0000"
+        until = (end or "9999-12-31").replace("-", "") + "2359"
+        normalized_query = f"({normalized_query}) AND submittedDate:[{submitted} TO {until}]"
     bounded_limit = max(1, min(limit, 25))
     bounded_offset = max(0, min(offset, 10_000))
     root = await _arxiv_feed({
@@ -337,10 +375,22 @@ async def _arxiv_get_paper(identifier: str) -> dict[str, Any]:
     )
 
 
-async def _pubmed_search(query: str, limit: int) -> dict[str, Any]:
+async def _pubmed_search(query: str, limit: int,
+                         from_date: str | None = None, to_date: str | None = None) -> dict[str, Any]:
+    window = _date_window(from_date, to_date)
+    search_params: dict[str, Any] = {"db": "pubmed", "retmax": max(1, min(limit, 25)), "retmode": "json", "term": query}
+    if window is not None:
+        # E-utilities filters by publication date with its own parameters and a
+        # YYYY/MM/DD spelling.
+        start, end = window
+        if start is not None:
+            search_params["mindate"] = start.replace("-", "/")
+        if end is not None:
+            search_params["maxdate"] = end.replace("-", "/")
+        search_params["datetype"] = "pdat"
     search = await _get_json(
         external_url("data_sources.ncbi.eutils_esearch"),
-        params={"db": "pubmed", "retmax": max(1, min(limit, 25)), "retmode": "json", "term": query},
+        params=search_params,
     )
     ids = [
         value for value in search.get("esearchresult", {}).get("idlist", [])
@@ -373,7 +423,13 @@ async def _pubmed_search(query: str, limit: int) -> dict[str, Any]:
     return _result("pubmed", "search", records)
 
 
-async def _europe_pmc_search(query: str, limit: int) -> dict[str, Any]:
+async def _europe_pmc_search(query: str, limit: int,
+                             from_date: str | None = None, to_date: str | None = None) -> dict[str, Any]:
+    window = _date_window(from_date, to_date)
+    if window is not None:
+        # Europe PMC takes the window inside the query itself.
+        start, end = window
+        query = f"({query}) AND (FIRST_PDATE:[{start or '1800-01-01'} TO {end or '2100-12-31'}])"
     payload = await _get_json(
         external_url("data_sources.europe_pmc.search_api"),
         params={"format": "json", "pageSize": max(1, min(limit, 25)), "query": query, "resultType": "core"},
@@ -501,9 +557,10 @@ async def _pmc_pdf_candidate(source: str, identifier: str) -> dict[str, Any]:
 
 
 @SERVER.tool()
-async def arxiv_search(query: str, limit: int = 5, offset: int = 0) -> dict[str, Any]:
-    """Search arXiv metadata and abstracts."""
-    return await _arxiv_search(query, limit, offset)
+async def arxiv_search(query: str, limit: int = 5, offset: int = 0,
+                       from_date: str | None = None, to_date: str | None = None) -> dict[str, Any]:
+    """Search arXiv metadata and abstracts, optionally inside a submission window."""
+    return await _arxiv_search(query, limit, offset, from_date, to_date)
 
 
 @SERVER.tool()
@@ -533,9 +590,10 @@ async def arxiv_prepare_paper_download(identifier: str) -> dict[str, Any]:
 
 
 @SERVER.tool()
-async def pubmed_search(query: str, limit: int = 5) -> dict[str, Any]:
-    """Search PubMed metadata."""
-    return await _pubmed_search(query, limit)
+async def pubmed_search(query: str, limit: int = 5,
+                        from_date: str | None = None, to_date: str | None = None) -> dict[str, Any]:
+    """Search PubMed metadata, optionally inside a publication window."""
+    return await _pubmed_search(query, limit, from_date, to_date)
 
 
 @SERVER.tool()
@@ -547,9 +605,10 @@ async def pubmed_prepare_paper_download(identifier: str) -> dict[str, Any]:
 
 
 @SERVER.tool(name="europe-pmc_search")
-async def europe_pmc_search(query: str, limit: int = 5) -> dict[str, Any]:
-    """Search Europe PMC metadata and abstracts."""
-    return await _europe_pmc_search(query, limit)
+async def europe_pmc_search(query: str, limit: int = 5,
+                            from_date: str | None = None, to_date: str | None = None) -> dict[str, Any]:
+    """Search Europe PMC metadata and abstracts, optionally inside a first-publication window."""
+    return await _europe_pmc_search(query, limit, from_date, to_date)
 
 
 @SERVER.tool(name="europe-pmc_prepare_paper_download")
