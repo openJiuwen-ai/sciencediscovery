@@ -1,8 +1,8 @@
 # perf-budget — CI timing guards
 
-耗时看护门禁：把壳 / start-stack / jiuwenswarm 三域已打好的
-`[SD-PERF]` / `[perf]` / `[warmup]` 毫秒打点，变成可判定的两层预算
-（挂死预算 + 回归预算）。设计文档见
+耗时看护门禁：把壳（shell）/ start-stack（stack）/ jiuwenswarm（jw）/
+首对话 api 域共 **四域**已打好的 `[SD-PERF]` / `[perf]` / `[warmup]`
+毫秒打点，变成可判定的两层预算（挂死预算 + 回归预算）。设计文档见
 `mac-design` 仓 `perf-guard/design/P1_耗时看护体系设计.md` §4。
 
 ## 一分钟上手
@@ -24,7 +24,7 @@ node scripts/perf-gate.mjs <log> --json
 node scripts/perf-gate.mjs <log> --fail-on-regression   # 发布跑或两连击时用
 node scripts/perf-gate.mjs <log> --hang-only             # CI 机器无本机基线时
 
-# 单测（31 项，fixture 钉死 2026-11-24 真机实数）
+# 单测（36 项，fixture 钉死 2026-11-24 真机实数）
 node --experimental-strip-types --no-warnings --test test/perf-budget.test.ts
 ```
 
@@ -117,9 +117,12 @@ shell.log ──parse-perf-timeline.mjs──▶ 事件流（按 module-load 切
 - **已就绪**（本 PR）：机制件 + CLI + 单测，纯函数零行为变化。
 - **本地一键**（本 PR）：`perf-local-metrics.sh` 把 CI 跑的门禁链原样搬到
   本地（对现成 DMG，无需先构建），产 `report.html` 单文件离线报告
-  （六指标卡片 + 证据日志）；真机全链验证过（0.4.0 arm64 DMG），
-  且首跑即在残留检查中抓到真实孤儿进程（app 侧退出清理缺口，
-  单独跟踪）。当前 macOS 专用；Windows 侧等 pwsh 用例落地后同构。
+  （六指标卡片 + 证据日志）；真机全链验证过（本分支自出包，arm64 DMG，
+  六指标六项全部实测）；且首跑即在残留检查中抓到真实孤儿进程（app 侧
+  退出清理缺口，单独跟踪）。macOS 与 Windows 双平台均已就绪：
+  `perf-local-metrics.sh` / `perf-local-metrics-win.ps1` 同构，
+  `perf-smoke-mac.sh` / `perf-smoke-win.ps1` 同构，win 侧另有
+  `ps1-static-guard.mjs` 静态守卫。
   `perf-report-html.mjs` 也可单独对任一 `SD_PERF_JSON_DIR` 输出目录使用。
 - **已就绪**（本 PR 增补）：`--hang-only` 模式（CI 机器无本机基线时
   只判挂死层）+ `perf-smoke-mac.sh` 冒烟脚本（出包后真启动 App：
