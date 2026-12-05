@@ -509,7 +509,7 @@ test("an external CAPTCHA result cannot upgrade a search hit to full content", a
 test("old cached challenges fail before being mirrored, and rejected re-fetches preserve valid source history", async t => {
   const root = resolve(process.cwd(), ".tmp/r", `web-cached-challenge-${Date.now()}-${process.pid}`);
   await mkdir(root, { recursive: true }); t.after(() => rm(root, { force: true, recursive: true }));
-  const { WebCache, webCacheKey } = await import("../../../../packages/data-source/src/web/cache.js");
+  const { WebCache, webCacheKey } = await import("@sciencediscovery/data-source");
   const { CasStore } = await import("@sciencediscovery/cas");
   const cache = new WebCache(root); t.after(() => cache.close());
   const challenge = "URL: https://example.org/paper\nStatus: 200\nTitle: Just a moment...\nContent:\nThis page maybe requiring CAPTCHA, please make sure you are authorized to access this page.";
