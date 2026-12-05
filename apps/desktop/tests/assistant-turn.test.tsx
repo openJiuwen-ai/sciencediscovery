@@ -130,12 +130,15 @@ describe("a run folds into one line", () => {
     turn: 1,
   };
 
-  it("says 正在规划下一步 while it is still going, and keeps the answer in view", () => {
+  it("says 正在规划下一步 while it is still going, and draws no reply under it", () => {
     const html = render({ turns: [turn(answered)] });
     assert.match(html, /正在规划下一步/);
-    // The line stands in for the run; the answer it produced is beside it, not
-    // inside it. Both matter: one is the summary, the other is the point.
-    assert.ok(html.indexOf("正在规划下一步") < html.indexOf("the answer"));
+    // While the run is going, the line is the whole entry: a reply that has
+    // streamed so far waits inside the fold, so it can neither appear under the
+    // line nor be pulled back when another invocation starts.
+    const fold = html.indexOf('<details class="msg-collapse run-fold"');
+    assert.ok(fold !== -1);
+    assert.ok(html.indexOf("the answer") < closesAt(html, fold), "the reply is inside the fold");
     assert.equal(html.match(/class="msg-collapse run-fold"/gu)?.length, 1);
   });
 
@@ -355,11 +358,11 @@ describe("a run folds into one line", () => {
     assert.equal((html.match(/>等待权限确认/gu) ?? []).length, 2);
   });
 
-  it("folds the previous turn's sentence away while the next turn is only thinking", () => {
+  it("keeps an earlier turn's sentence inside the fold while the next turn is only thinking", () => {
     // The model opens a turn with its reasoning, and the turn before it may
-    // still hold the sentence that introduced a tool call. Showing that as the
-    // run's answer for as long as the tool runs — and then pulling it back into
-    // the fold — is a transcript that changes its mind in front of the reader.
+    // still hold the sentence that introduced a tool call. Only the newest
+    // turn's reply may stand under the fold; that sentence is work the run has
+    // moved past, so it belongs inside the fold with the rest of the run.
     const html = render({
       turns: [
         turn({
@@ -375,6 +378,34 @@ describe("a run folds into one line", () => {
     assert.ok(fold < sentence && sentence < closesAt(html, fold), "the sentence is inside the fold");
     assert.equal(html.match(/let me check the file/gu)?.length, 1, "and not also outside it");
     assert.match(html, /正在规划下一步/);
+  });
+
+  it("draws a reply under the fold only once the run has ended, and only its last one", () => {
+    // A running turn is its line alone. Once it ends, the newest turn's reply
+    // stands under the line and every earlier reply stays inside the fold, so
+    // neither is drawn twice.
+    const turns = [
+      turn({
+        responses: [{ content: "let me check the file", responseId: "a", settled: true, truncated: false }],
+        turn: 1,
+      }),
+      turn({
+        responses: [{ content: "the answer", responseId: "b", settled: false, truncated: false }],
+        thinking: "reading the file",
+        turn: 2,
+      }),
+    ];
+    const running = render({ turns });
+    const runningFold = running.indexOf('<details class="msg-collapse run-fold"');
+    assert.ok(runningFold !== -1);
+    assert.ok(running.indexOf("the answer") < closesAt(running, runningFold), "nothing is drawn while it runs");
+
+    const html = render({ terminal: true, turns });
+    const fold = html.indexOf('<details class="msg-collapse run-fold"');
+    assert.ok(fold !== -1);
+    assert.ok(html.indexOf("let me check the file") < closesAt(html, fold), "the old sentence is in the fold");
+    assert.ok(html.indexOf("the answer") > closesAt(html, fold), "the last reply is outside it");
+    assert.equal(html.match(/let me check the file/gu)?.length, 1);
   });
 
   it("draws one stream rather than one section per turn", () => {
