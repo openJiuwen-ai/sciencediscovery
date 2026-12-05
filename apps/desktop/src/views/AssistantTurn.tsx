@@ -874,13 +874,13 @@ export const AssistantTurns = memo(function AssistantTurns({
   const written = run.terminal
     ? <TurnFilesCard files={files} onOpenFile={onOpenWorkspaceFile} />
     : undefined;
-  // While the run is going, only the turn being written counts as its answer.
-  // The model opens the next turn with its thinking, and the turn before it may
-  // still be holding the sentence that introduced a tool call — printing that as
-  // the result for as long as the tool runs, and then pulling it back into the
-  // fold, is a transcript that changes its mind in front of the reader.
-  const newest = run.turns.at(-1)?.turn;
-  const shown = live && answer !== undefined && answer.turn !== newest ? undefined : answer;
+  // While a run is going, its line is the whole entry: nothing is drawn under
+  // it until the run has ended, so a stage reply neither streams there nor is
+  // pulled back later. Once the run is over, only its last reply stands under
+  // the line; every earlier reply stays inside the fold with the rest of the
+  // run. The exception is a completion payload that arrives without a streamed
+  // body — the run has already ended when it exists, and it is the answer.
+  const shown = live ? undefined : answer;
   const decide = (request: PermissionRequest, decision: PermissionDecision) => {
     // An `allow_matching` answer decides every pending sibling, and it does so
     // server-side — recording the group key locks those cards in the same tick
