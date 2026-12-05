@@ -16,14 +16,14 @@ There is no Python sidecar hop: `POST /internal/web/invoke` and the gateway web 
 
 ## Search as one aggregated capability
 
-Search is no longer a provider the user picks. `web_search` walks a fixed list of engines and returns the first one that produces results:
+Search is no longer a provider the user picks. `web_search` tries the engines in a fixed order and returns the first answer that has rows:
 
 1. **Paid tier**, in order: Tavily → Exa → Brave Search API → DeepSeek. A provider is attempted only if it is switched on *and* has a stored API key; an unkeyed provider is skipped without a request.
-2. **Free tier**, in order: DuckDuckGo → Bing → Brave (public result page). Each engine has its own switch; a switched-off engine is never requested.
+2. **Free tier**: Keenable and DuckDuckGo start together and the first to return usable rows wins; if neither does, Bing and then Brave (public result page) are tried in order. Each engine has its own switch; a switched-off engine is never requested.
 
 Paid before free is deliberate: a keyed vendor gives a stable API contract and better results, and the free engines are there so search still works when no key is configured, a key is exhausted, or one engine starts rate-limiting.
 
-The free engines read the vendors' public result pages, so all three share one failure mode — a layout change yields zero rows. That is treated as a failed attempt, and the aggregation moves to the next engine; only when every candidate fails does the call fail. Bing's organic links are wrapped in `bing.com/ck/a` redirects, which the client decodes back to the destination so that citations and `web_fetch` see the real page rather than a tracker.
+Keenable answers from its own JSON index without a key and names the app in a header the endpoint requires, so a result-page redesign cannot break it; its public endpoint limits per egress address, and after HTTP 429 it is skipped for a few minutes. DuckDuckGo, Bing and Brave read the vendors' public result pages, so they share one failure mode — a layout change yields zero rows. That is treated as a failed attempt, and the aggregation moves to the next engine; only when every candidate fails does the call fail. Bing's organic links are wrapped in `bing.com/ck/a` redirects, which the client decodes back to the destination so that citations and `web_fetch` see the real page rather than a tracker.
 
 If no engine is available at all — no paid key and every free engine off — the call fails as `INVALID_INPUT` pointing at Web settings, without contacting anyone. If enabled DeepSeek is the only selected paid engine and lacks a key, the error is `MISSING_CREDENTIALS`.
 
@@ -32,7 +32,7 @@ If no engine is available at all — no paid key and every free engine off — t
 **System configuration → Web providers** offers:
 
 - Paid search providers: Tavily, Exa, Brave Search API, DeepSeek — each with a switch, and a key entered below.
-- Free search engines: DuckDuckGo, Bing, Brave (free) — switches only, no key.
+- Free search engines: Keenable, DuckDuckGo, Bing, Brave (free) — switches only, no key.
 - Fetch: Jina Reader (default), Tavily, Exa, and DeepSeek. Fetch is still a single configured provider, not an aggregation. Jina tries `https://r.jinaai.cn`, then `https://r.jina.ai` only after network errors, timeout, 429, 5xx, or empty response; 401/403 and other 4xx fail directly.
 - Jina key is optional. Jina/Tavily/Exa/Brave/DeepSeek keys are encrypted with AES-256-GCM, and APIs return only `hasApiKey`.
 - Web-only proxy modes are `environment` (standard proxy variables), `custom` (HTTP/HTTPS/SOCKS5 URL), and `direct`. A custom URL is encrypted and write-only and does not affect models, MCP, downloaders, or other processes.

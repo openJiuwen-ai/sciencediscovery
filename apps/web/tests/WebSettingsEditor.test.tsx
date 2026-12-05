@@ -27,7 +27,7 @@ const settings = {
   deepseekEnabled: false,
   fetchCacheTtlSeconds: 86_400,
   fetchProvider: "jina",
-  freeSearchEngines: { bing: true, "brave-html": false, duckduckgo: true },
+  freeSearchEngines: { bing: true, "brave-html": false, duckduckgo: true, keenable: false },
   paidSearchProviders: ["tavily", "exa", "brave"],
   providers: [
     { hasApiKey: true, provider: "jina" },
@@ -69,12 +69,12 @@ test("free engine switches reflect the stored per-engine state", () => {
     settings,
   }));
 
-  // brave-html is off in the fixture; the other two are on.
+  // The four free engines follow the paid switches: keenable and brave-html are off in the fixture.
   const checkboxes = [...html.matchAll(/<input type="checkbox"([^>]*)\/?>/g)].map((match) => match[1] ?? "");
-  assert.equal(checkboxes.length, 8);
+  assert.equal(checkboxes.length, 9);
   assert.deepEqual(
-    checkboxes.slice(4, 7).map((attributes) => attributes.includes("checked")),
-    [true, true, false],
+    checkboxes.slice(4, 8).map((attributes) => attributes.includes("checked")),
+    [false, true, true, false],
   );
 });
 
@@ -87,7 +87,7 @@ test("a product-owned Web backend selects the native matrix even when JiuwenSwar
   }));
   assert.doesNotMatch(html, /not used by the JiuwenSwarm backend/);
   const checkboxes = [...html.matchAll(/<input type="checkbox"([^>]*)\/?>/g)].map((match) => match[1] ?? "");
-  assert.equal(checkboxes.length, 8, "four paid providers, three free engines and the DeepSeek opt-in");
+  assert.equal(checkboxes.length, 9, "four paid providers, four free engines and the DeepSeek opt-in");
   assert.match(html, /Tavily/);
 });
 

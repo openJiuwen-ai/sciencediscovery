@@ -139,6 +139,77 @@ test("search tries paid engines first, then free ones, and caches under the engi
   });
 });
 
+test("the free race adopts the first usable answer and cancels the other engine", async (contextTest) => {
+  const root = resolve(process.cwd(), ".tmp", `web-broker-race-${Date.now()}-${process.pid}`);
+  await mkdir(root, { recursive: true });
+  contextTest.after(() => rm(root, { force: true, recursive: true }));
+  const calls: string[] = [];
+  const providers = {
+    async invoke(input: { provider: string; signal?: AbortSignal }) {
+      calls.push(input.provider);
+      if (input.provider === "duckduckgo") {
+        await new Promise<void>((resolve) => input.signal?.addEventListener("abort", () => resolve(), { once: true }));
+        return { content: "", durationMs: 2, errorCode: "cancelled", errorMessage: "aborted", isError: true };
+      }
+      return { content: '{"results":[{"url":"https://keenable.test/a"}]}', durationMs: 1, isError: false };
+    },
+  } as unknown as NativeWebProviderClient;
+  const broker = new WebBroker(root, store({
+    freeSearchEngines: { keenable: true, duckduckgo: true, bing: true }, paidSearchProviders: [],
+  }), providers);
+
+  const result = await broker.search("TP53", context, permission([])) as {
+    content: string; invocation: { attempts: Array<{ provider: string; status: string }> };
+  };
+  assert.equal(result.content, '{"results":[{"url":"https://keenable.test/a"}]}');
+  assert.deepEqual(calls.sort(), ["duckduckgo", "keenable"], "both engines start, and Bing is not reached");
+  assert.ok(result.invocation.attempts.some((attempt) => attempt.provider === "keenable" && attempt.status === "succeeded"));
+});
+
+test("the free fallback runs Bing only after both race engines fail, and skips disabled engines", async (contextTest) => {
+  const root = resolve(process.cwd(), ".tmp", `web-broker-fallback-${Date.now()}-${process.pid}`);
+  await mkdir(root, { recursive: true });
+  contextTest.after(() => rm(root, { force: true, recursive: true }));
+  const calls: string[] = [];
+  const providers = {
+    async invoke(input: { provider: string }) {
+      calls.push(input.provider);
+      if (input.provider === "bing") return { content: '{"results":[{"url":"https://bing.test/a"}]}', durationMs: 1, isError: false };
+      if (input.provider === "keenable") return { content: "", durationMs: 1, errorCode: "timeout", errorMessage: "timed out", isError: true };
+      return { content: "", durationMs: 1, errorCode: "semantic-error", errorMessage: "No results found", isError: true };
+    },
+  } as unknown as NativeWebProviderClient;
+  const broker = new WebBroker(root, store({
+    freeSearchEngines: { keenable: true, duckduckgo: true, bing: true, "brave-html": false }, paidSearchProviders: [],
+  }), providers);
+
+  const result = await broker.search("TP53", context, permission([])) as { content: string };
+  assert.equal(result.content, '{"results":[{"url":"https://bing.test/a"}]}');
+  assert.deepEqual(calls, ["keenable", "duckduckgo", "bing"]);
+});
+
+test("a rate-limited Keenable is skipped by the next search on the same broker", async (contextTest) => {
+  const root = resolve(process.cwd(), ".tmp", `web-broker-cooldown-${Date.now()}-${process.pid}`);
+  await mkdir(root, { recursive: true });
+  contextTest.after(() => rm(root, { force: true, recursive: true }));
+  const calls: string[] = [];
+  const providers = {
+    async invoke(input: { provider: string }) {
+      calls.push(input.provider);
+      if (input.provider === "bing") return { content: '{"results":[{"url":"https://bing.test/a"}]}', durationMs: 1, isError: false };
+      if (input.provider === "keenable") return { content: "", durationMs: 1, errorCode: "rate-limited", errorMessage: "HTTP 429", isError: true };
+      return { content: "", durationMs: 1, errorCode: "timeout", errorMessage: "timed out", isError: true };
+    },
+  } as unknown as NativeWebProviderClient;
+  const broker = new WebBroker(root, store({
+    freeSearchEngines: { keenable: true, duckduckgo: true, bing: true, "brave-html": false }, paidSearchProviders: [],
+  }), providers);
+
+  await broker.search("TP53", context, permission([]));
+  await broker.search("BRCA1", { ...context, toolCallId: "call-2" }, permission([]));
+  assert.deepEqual(calls, ["keenable", "duckduckgo", "bing", "duckduckgo", "bing"], "the second search leaves Keenable out");
+});
+
 test("unkeyed paid providers and switched-off free engines are never requested", async (contextTest) => {
   const root = resolve(process.cwd(), ".tmp", `web-broker-skip-${Date.now()}-${process.pid}`);
   await mkdir(root, { recursive: true });
