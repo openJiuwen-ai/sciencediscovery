@@ -440,7 +440,7 @@ test("JSON on a stream request retains strict shape, byte and cancellation limit
     ['{}', 100, /Invalid Chat completion response/],
     ['[]', 100, /Invalid model completion response/],
     ['{"choices":', 100, /malformed JSON/],
-    ['x'.repeat(200), 100, /valid completed response/],
+    ['x'.repeat(200), 100, /exceeds the byte limit \(100 bytes\)/],
   ] as const) {
     let calls = 0;
     await assert.rejects(completeChatRequest(endpoint, body, AbortSignal.timeout(1000), async (_url, init) => {

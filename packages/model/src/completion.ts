@@ -95,18 +95,22 @@ export async function completeChatRequest(
     } catch (error) {
       if (error instanceof ModelJsonResponse) return normalizeCompletionResponse(endpoint, error.body);
       if (!(error instanceof ModelRequestError)) {
-        const status = modelWireDiagnosticsOf(error)?.httpStatus;
+        const diagnostics = modelWireDiagnosticsOf(error);
+        const status = diagnostics?.httpStatus;
         if (!signal.aborted && status !== undefined && status >= 200 && status < 300) {
           // Once headers have been accepted, a socket/timeout failure must stay
           // retriable. A clean stream that simply omits its completion marker
           // still reaches the InvalidModelResponseError below; only transport
           // failures are converted to the sidecar's retryable 502 here.
-          const classification = modelWireDiagnosticsOf(error)?.error?.classification ?? classifyModelWireError(error);
+          const classification = diagnostics?.error?.classification ?? classifyModelWireError(error);
           if (classification === "network" || classification === "timeout") {
             const detail = error instanceof Error ? error.message : String(error);
             throw new ModelRequestError(`Model stream failed after response headers: ${detail}`, 502, detail);
           }
-          throw new InvalidModelResponseError("Model stream did not produce a valid completed response");
+          if (error instanceof Error && error.message === "Model response exceeds the byte limit") {
+            throw new InvalidModelResponseError(`Model response exceeds the byte limit (${maxResponseBytes} bytes)`);
+          }
+          throw new InvalidModelResponseError(`Model stream did not produce a valid completed response (${classification}, ${diagnostics?.bytes} bytes, ${diagnostics?.sseParseErrors} parse errors)`);
         }
         throw error;
       }

@@ -461,6 +461,11 @@ if [[ "$group" == real ]]; then
   export SD_CI_DIAGNOSTICS_DIR="$results_root/api-diagnostics"
   export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--import=\"$repository_root/.ci/api-diagnostics.mjs\""
 fi
+# Real release shards start several Python services on the same host. Cold
+# imports can exceed the interactive launcher's ten-second readiness budget.
+if [[ "$group" == real ]]; then
+  export SCIENCE_DISCOVERY_HEALTH_TIMEOUT_SECONDS="${SCIENCE_DISCOVERY_HEALTH_TIMEOUT_SECONDS:-120}"
+fi
 printf -v E2E_STARTUP_COMMAND '%q ' ./scripts/start-stack.sh "${stack_arguments[@]}"
 export E2E_STARTUP_COMMAND="${E2E_STARTUP_COMMAND% }"
 if command -v setsid >/dev/null 2>&1; then
@@ -476,6 +481,7 @@ stack_pid=$!
 # Under software emulation the services take far longer to provision their
 # Python environments and listen, so the wait is a knob rather than a constant.
 health_timeout="${CI_E2E_STACK_TIMEOUT_SECONDS:-180}"
+if [[ "$group" == real ]]; then health_timeout="${CI_E2E_STACK_TIMEOUT_SECONDS:-600}"; fi
 healthy=0
 for _ in $(seq 1 "$health_timeout"); do
   if curl --silent --fail "$E2E_BASE_URL/health" >/dev/null; then
