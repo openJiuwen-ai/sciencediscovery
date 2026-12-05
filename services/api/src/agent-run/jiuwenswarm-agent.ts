@@ -17,6 +17,7 @@ import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 
 import type { AgentEvent } from "@sciencediscovery/orchestration";
+import type { WebBackend } from "@sciencediscovery/schema";
 import { TOOL_SEARCH_NAME, TOOL_SEARCH_SPEC, requiredArgumentsOf, type AgentTool } from "@sciencediscovery/tools";
 
 import { DurableContextStore } from "@sciencediscovery/context";
@@ -83,6 +84,13 @@ export interface JiuwenSwarmAgentConfig {
    * ScienceDiscovery's only (and JiuwenSwarm's todo tools for planning).
    */
   tools?: "jiuwenswarm" | "ours";
+  /**
+   * Whose Web tools the model gets, independent of `tools`. `jiuwenswarm` (default): JiuwenSwarm's
+   * `free_search`/`paid_search` and `fetch_webpage` stand in for ScienceDiscovery's `web_search`/`web_fetch`, which
+   * are withheld. `ours`: ScienceDiscovery's Web tools stay and JiuwenSwarm's are hidden. Choose `ours` when
+   * ScienceDiscovery owns the search engines, their settings and their cache.
+   */
+  webTools?: "jiuwenswarm" | "ours";
   /**
    * Whose skill mechanism the model uses. `jiuwenswarm` (default, with the `prepend` prompt and JiuwenSwarm's
    * tools): the run's skills are installed in JiuwenSwarm, listed by its prompt and loaded with its `skill_tool`;
@@ -161,6 +169,15 @@ export const JIUWENSWARM_HOST_TOOLS = ["bash", "read_file", "write_file", "edit_
 export const HOST_TOOLS_SECTION = "Commands, scripts and file writes run in the sandbox through run_shell; read workspace files with read_file and list_files. Use workspace-relative paths in run_shell (for example, report.md): the host working directory shown by JiuwenSwarm is not accessible at the same absolute path inside the sandbox. JiuwenSwarm's bash, write_file, edit_file, glob, grep and read_pdf are not available here. skill_index may show absolute host paths for Skills, but those paths are not workspace paths: never pass them to read_file or run_shell. Load an indexed Skill with skill_tool(skill_name=<name>, relative_file_path=\"SKILL.md\"), and use skill_tool for its referenced package files. If skill_tool fails, including a filesystem lock error, immediately load that Skill with read_skill(skillId=<ScienceDiscovery skill id>) instead; use read_skill_resource for its referenced package files. Do not try to recover a failed skill_tool call by reading its host path with run_shell.";
 
 /**
+ * What the model is told when ScienceDiscovery owns the Web tools while JiuwenSwarm's other tools are in use:
+ * JiuwenSwarm's prompt still names its own Web tools.
+ */
+export const WEB_TOOLS_OURS_SECTION = [
+  "## Web search and page reading",
+  "Web search and page reading use ScienceDiscovery's `web_search` and `web_fetch` tools. JiuwenSwarm's own `free_search`, `paid_search` and `fetch_webpage` are not available in this run; ignore any generic instructions that recommend them.",
+].join("\n");
+
+/**
  * ScienceDiscovery's tools JiuwenSwarm's permission engine asks the user about: those that needed approval before
  * (they execute, reach a host or a Runner, or download), and every custom MCP connector tool (`mcp__...`). The
  * others are allowed. JiuwenSwarm is given this per tool; what the user then chooses ("always") is kept there.
@@ -230,10 +247,28 @@ export function jiuwenSwarmConfigFromEnv(env: NodeJS.ProcessEnv = process.env): 
     ...(env.SCIENCE_AGENT_JIUWENSWARM_PLANNING?.trim() === "update_plan" ? { planning: "update_plan" as const } : {}),
     ...(env.SCIENCE_AGENT_JIUWENSWARM_PROMPT?.trim() === "replace" ? { prompt: "replace" as const } : {}),
     ...(env.SCIENCE_AGENT_JIUWENSWARM_TOOLS?.trim() === "ours" ? { tools: "ours" as const } : {}),
+    ...(env.SCIENCE_AGENT_JIUWENSWARM_WEB_TOOLS?.trim() === "ours" ? { webTools: "ours" as const } : {}),
     ...(env.SCIENCE_AGENT_JIUWENSWARM_SKILLS?.trim() === "ours" ? { skills: "ours" as const } : {}),
     ...(env.SCIENCE_AGENT_SKILL_SELECTION?.trim() === "desktop" ? { skillSelection: "desktop" as const } : {}),
     subagents,
   };
+}
+
+/**
+ * Which implementation answers Web search and fetch for a run, and therefore which Web settings take effect. The
+ * product's own tools answer whenever the run's tool list is ScienceDiscovery's (`TOOLS=ours`) or its Web tools are
+ * (`WEB_TOOLS=ours`); every JiuwenSwarm run without those keeps JiuwenSwarm's Web tools.
+ */
+export function jiuwenSwarmWebBackend(config: JiuwenSwarmAgentConfig | undefined): WebBackend {
+  return !config || config.tools === "ours" || config.webTools === "ours" ? "native" : "jiuwenswarm";
+}
+
+/**
+ * The `backend` and `webBackend` fields of a Web settings response: the executor, and the implementation that
+ * answers Web calls. They differ exactly when a JiuwenSwarm run uses the product Web tools.
+ */
+export function webSettingsBackends(config: JiuwenSwarmAgentConfig | undefined): { backend: WebBackend; webBackend: WebBackend } {
+  return { backend: config ? "jiuwenswarm" : "native", webBackend: jiuwenSwarmWebBackend(config) };
 }
 
 type Listener = (event: AgentEvent) => void;
@@ -388,12 +423,18 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
     // plugin is switched off has no update_plan, and then no planning tool of either kind.
     const jiuwenSwarmPlans = (this.config.planning ?? "todo") === "todo" && Boolean(this.options.planStore) && tools.has("update_plan");
     if (jiuwenSwarmPlans) tools.delete("update_plan");
-    // Web search and page fetching are JiuwenSwarm's own when its tools are in use, but only in place of ours: a run
-    // without web_search or web_fetch (Web access unchecked for the Session) must not get JiuwenSwarm's either.
+    // Web search and page fetching are JiuwenSwarm's own when its tools are in use and the run has not asked for
+    // ScienceDiscovery's, but only in place of ours: a run without web_search or web_fetch (Web access unchecked for
+    // the Session) must not get JiuwenSwarm's either. When ScienceDiscovery owns the Web tools, JiuwenSwarm's are
+    // always hidden: the model uses ours, whose engines, settings, cache and audit ScienceDiscovery controls.
     const allJiuwenSwarmTools = (this.config.tools ?? "jiuwenswarm") === "jiuwenswarm";
+    const jiuwenSwarmWebTools = allJiuwenSwarmTools && (this.config.webTools ?? "jiuwenswarm") === "jiuwenswarm";
     const hiddenWebTools = allJiuwenSwarmTools
-      ? Object.entries(JIUWENSWARM_NATIVE_WEB_TOOLS).flatMap(([ours, theirs]) => tools.has(ours) ? [] : theirs) : [];
-    if (allJiuwenSwarmTools) for (const name of Object.keys(JIUWENSWARM_WEB_TOOLS)) tools.delete(name);
+      ? jiuwenSwarmWebTools
+        ? Object.entries(JIUWENSWARM_NATIVE_WEB_TOOLS).flatMap(([ours, theirs]) => tools.has(ours) ? [] : theirs)
+        : Object.values(JIUWENSWARM_NATIVE_WEB_TOOLS).flat()
+      : [];
+    if (jiuwenSwarmWebTools) for (const name of Object.keys(JIUWENSWARM_WEB_TOOLS)) tools.delete(name);
     // With JiuwenSwarm's own sub-agent tools the model does not also get ours: those sub-agents run inside
     // JiuwenSwarm, with none of ScienceDiscovery's tools, sandbox, handoff or provenance.
     // [windows-desktop] F6 (gap 1a, 0.B0 审查#5): on an unsandboxed provider those
@@ -717,12 +758,14 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
     // replaced does the model need to be told about the todo tools here.
     const keepJiuwenSwarmPrompt = (this.config.prompt ?? "prepend") === "prepend";
     const allJiuwenSwarmTools = (this.config.tools ?? "jiuwenswarm") === "jiuwenswarm";
-    // With JiuwenSwarm's tools the model is no longer limited to the ones registered here, and the rules about
-    // web content name JiuwenSwarm's web tools.
-    const ours = allJiuwenSwarmTools
-      ? Object.entries(JIUWENSWARM_WEB_TOOLS).reduce((text, [mine, theirs]) => text.replaceAll(mine, theirs),
-        composed.replace("Use only the registered workspace tools. ", ""))
-      : composed;
+    const jiuwenSwarmWebTools = allJiuwenSwarmTools && (this.config.webTools ?? "jiuwenswarm") === "jiuwenswarm";
+    // With JiuwenSwarm's tools the model is no longer limited to the ones registered here. The rules about web
+    // content name JiuwenSwarm's web tools only while those are the tools the model gets.
+    const withoutRegisteredOnly = allJiuwenSwarmTools
+      ? composed.replace("Use only the registered workspace tools. ", "") : composed;
+    const ours = jiuwenSwarmWebTools
+      ? Object.entries(JIUWENSWARM_WEB_TOOLS).reduce((text, [mine, theirs]) => text.replaceAll(mine, theirs), withoutRegisteredOnly)
+      : withoutRegisteredOnly;
     const withHostRule = allJiuwenSwarmTools ? `${ours}\n\n${HOST_TOOLS_SECTION}` : ours;
     const replacementSections = keepJiuwenSwarmPrompt ? [] : [
       ...(jiuwenSwarmPlans ? [TODO_PLANNING_SECTION] : []),
@@ -734,7 +777,10 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
     const systemPromptSeed = this.options.seedModelContext && this.options.gatewayHistory?.length
       ? seedHistoryText(this.options.gatewayHistory) : "";
     const clarificationRule = "Ask clarification questions in a regular assistant message. Include any choices the user needs and end the turn so they can reply in chat.";
-    const systemPrompt = [systemPromptSeed, withHostRule, clarificationRule, ...replacementSections,
+    // The rule names the product Web tools, so it is only added when the run actually has one of them.
+    const webToolRule = allJiuwenSwarmTools && !jiuwenSwarmWebTools && (toolNames.has("web_search") || toolNames.has("web_fetch"))
+      ? [WEB_TOOLS_OURS_SECTION] : [];
+    const systemPrompt = [systemPromptSeed, withHostRule, clarificationRule, ...webToolRule, ...replacementSections,
       ...(this.options.unsandboxedExecution === true ? [UNSANDBOXED_SUBAGENT_SECTION] : []), ...delegationRule]
       .filter(Boolean).join("\n\n");
     const nativeToolNames = [...(jiuwenSwarmPlans ? JIUWENSWARM_TODO_TOOLS : []), ...(jiuwenSwarmSubagents ? JIUWENSWARM_SUBAGENT_TOOLS : [])];

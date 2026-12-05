@@ -37,6 +37,7 @@
  */
 import { useEffect, useState } from "react";
 
+import type { BuildIdentity } from "../api/models.js";
 import { TEXT } from "../text.js";
 
 export interface JiuwenReadiness {
@@ -49,6 +50,12 @@ export interface JiuwenReadiness {
 interface SdShellJiuwen {
   onJiuwenState?: (cb: (state: JiuwenReadiness) => void) => () => void;
   getJiuwenState?: () => Promise<JiuwenReadiness | null>;
+  /** The packaged build's identity, read by the main process from
+   *  `resources/version.json` (with `app.getVersion()` as the dev fallback).
+   *  Absent in a plain browser and in a shell whose preload predates this
+   *  field; the About page then falls back to `/health` and finally says it
+   *  has no identity. */
+  build?: () => Promise<BuildIdentity | null>;
   /** Takeover marker: the shell already ran its data-directory wizard
    *  and the startup flow before loading this SPA (constant true from the
    *  preload; absent in a plain browser). */

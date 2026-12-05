@@ -21,6 +21,7 @@ import type { WorkspaceActions, WorkspaceState } from "../app/use-workspace.js";
 import { TEXT } from "../text.js";
 import { claimsEscape } from "./dialog-escape.js";
 import { SidebarToggle } from "./SidebarToggle.js";
+import { AboutSettings } from "./settings/AboutSettings.js";
 import { GeneralSettings } from "./settings/GeneralSettings.js";
 import { ModelSettings } from "./settings/ModelSettings.js";
 import { ModelUsageSettings } from "./settings/ModelUsageSettings.js";
@@ -41,6 +42,7 @@ import { IdeaTreeSettings } from "./settings/IdeaTreeSettings.js";
 /** The original desktop nav, extended with MCP, 专家, 科学记忆 and 超时. */
 export type SettingsGroup =
   | "general"
+  | "about"
   | "memory"
   | "models"
   | "usage"
@@ -60,7 +62,7 @@ export type SettingsGroup =
 type CategoryId = "system" | "intelligence" | "connection" | "workspace";
 
 const CATEGORIES: { groups: SettingsGroup[]; id: CategoryId }[] = [
-  { groups: ["general"], id: "system" },
+  { groups: ["general", "about"], id: "system" },
   // 科学记忆 is how the agent remembers what it read and made, so it sits with
   // the intelligence settings and after 专家, the last thing that is given to
   // the agent rather than the environment it runs in.
@@ -200,6 +202,8 @@ export function SystemSettingsDialog({
     switch (group) {
       case "general":
         return <GeneralSettings onShowGuide={onShowGuide} />;
+      case "about":
+        return <AboutSettings client={client} />;
       case "memory":
         return <MemorySettings client={client} />;
       case "models":

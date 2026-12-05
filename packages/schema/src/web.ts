@@ -126,8 +126,14 @@ export interface UpdateWebSettingsRequest extends Partial<WebSettings> {
 
 export interface WebSettingsDetails extends WebSettings {
   providers: WebProviderState[];
-  /** Which backend the settings apply to; absent means the built-in one. */
+  /** Which implementation runs agent turns: the executor, not the Web implementation. */
   backend?: WebBackend;
+  /**
+   * Which implementation answers Web search and fetch: `native` whenever the product Web tools are the ones that
+   * run, including under JiuwenSwarm with `SCIENCE_AGENT_JIUWENSWARM_WEB_TOOLS=ours`. The Web settings page uses
+   * this to choose its matrix; `backend` stays the executor signal for skills and language.
+   */
+  webBackend?: WebBackend;
 }
 
 export type WebOperation = "search" | "fetch";

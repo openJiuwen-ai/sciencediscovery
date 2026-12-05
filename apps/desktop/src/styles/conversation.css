@@ -714,8 +714,13 @@
   flex: 0 0 auto;
   color: var(--text-faint);
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+/* The counts read the way a diff does: green for what the run added, red for
+   what it removed. */
+.turn-file-added { color: var(--success); }
+.turn-file-deleted { color: var(--danger); }
 .turn-file-toggle {
   display: block;
   width: 100%;
