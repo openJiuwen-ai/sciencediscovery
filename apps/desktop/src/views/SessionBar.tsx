@@ -164,7 +164,7 @@ export function SessionBar({
         <PromptDialog
           accept={TEXT.menu.confirm}
           fieldLabel={TEXT.sessionBar.sessionTitle}
-          restoreFocus={() => typeof document.querySelector === "function"
+          restoreFocus={() => typeof document !== "undefined" && typeof document.querySelector === "function"
             ? document.querySelector<HTMLElement>(".task-head-title")
             : null}
           onCancel={() => setRenaming(false)}
