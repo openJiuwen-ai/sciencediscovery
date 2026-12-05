@@ -4561,6 +4561,11 @@
         },
         {
           "complexity": "C3",
+          "layer": "ut",
+          "source": "apps/desktop/tests/search-dialog-keyboard.test.tsx"
+        },
+        {
+          "complexity": "C3",
           "layer": "st",
           "source": "apps/desktop/e2e/search-dialog.spec.ts"
         }
