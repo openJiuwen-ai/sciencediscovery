@@ -262,6 +262,9 @@ export async function main(args=process.argv.slice(2)) {
   const workers=slice==='ut'?utWorkers(process.env.CI_UT_WORKERS):1;
   const categories=query.category??(light?['ut']:slice==='shared'?['ut','st','e2e']:[slice === 'e2e-real' ? 'e2e' : slice]);
   const needUT=!light&&categories.includes('ut'), needPW=categories.includes('e2e');
+  // Playwright's default transform cache is per OS user. Independent shards
+  // can collect an incomplete suite when they compile the same spec at once.
+  if (needPW) env.PWTEST_CACHE_DIR ??= resolve(process.env.CI_RUNTIME_DIR || outputDir, 'playwright-cache');
   env.CI_E2E_BACKEND=execution.backend;
   // The E2E group can split preparation from execution: a host installs
   // everything and hands the workspace over, and this half only runs.
