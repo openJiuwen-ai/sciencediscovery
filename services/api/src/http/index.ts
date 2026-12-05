@@ -116,7 +116,7 @@ function cacheInspectedResearchPackage(projectId: string, checksum: string,
 
 import {
   buildWorkspaceSystemPrompt,
-  type WorkspaceAgentOptions,
+  type CreditBackedWorkspaceOptions,
   WORKSPACE_SYSTEM_PROMPT_VERSION,
 } from "@sciencediscovery/workspace";
 import type { AgentConfig } from "@sciencediscovery/model";
@@ -967,7 +967,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         };
         const reviewerSkills = runtimeSettings.plugins?.skill?.enabled === false ? [] : skillCatalog.resolve(["citation-reviewer", "computation-reviewer", "literature-searcher"]);
         const reviewerConnectorIds = filterEnabledMcpSources(runtimeSettings.enabledConnectorIds, runtimeSettings.plugins);
-        const reviewerWorkspace: WorkspaceAgentOptions = {
+        const reviewerWorkspace: CreditBackedWorkspaceOptions = {
           pluginSettings: structuredClone(runtimeSettings.plugins),
           config: {
             apiToken,
