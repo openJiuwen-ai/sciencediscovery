@@ -101,7 +101,7 @@ import type {
   WorkspaceFileProvenance,
   WorkspaceUploadResult,
 } from "@sciencediscovery/schema";
-import { createLocalSessionTitle, DEFAULT_SYSTEM_TIMEOUT_SETTINGS, UNTITLED_SESSION_TITLE } from "@sciencediscovery/schema";
+import { createLocalSessionTitle, DEFAULT_SYSTEM_TIMEOUT_SETTINGS, fallbackSessionTitle, UNTITLED_SESSION_TITLE } from "@sciencediscovery/schema";
 import {
   createWorkspaceTools,
   DEFAULT_MAX_CONCURRENT_SUBAGENTS,
@@ -2459,6 +2459,59 @@ test("creating a Project opens an implicit Session and refines its first-message
   });
   assert.equal(secondRun.status, 200);
   await secondRun.text();
+  assert.equal(namingModel.namingRequests.length, 1);
+});
+
+test("a Session named before its first run still gets the automatic title on that run", { tags: ["swarm:required"] }, async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `session-pre-run-name-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => removeTestRoot(tempRoot));
+  const namingModel = await startAutoNamingModel(context);
+  const { origin } = await startTestApi(context, tempRoot);
+  await createTestModel(origin, {
+    baseUrl: namingModel.baseUrl,
+    model: "auto-name-model",
+    name: "Auto name model",
+  });
+
+  const created = await jsonRequest<CreateProjectResponse>(`${origin}/api/projects`, {
+    body: JSON.stringify({ name: "Pre-run naming" }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  assert.equal(created.response.status, 201);
+  const sessionId = created.body.firstSession.id;
+  // The message-first path (an Idea Tree research started from the composer)
+  // stores this same placeholder before any run exists. Reaching the state
+  // through the API is equivalent: the first run must still refine it.
+  const placeholder = fallbackSessionTitle(created.body.firstSession.createdAt);
+  const renamed = await jsonRequest<Session>(`${origin}/api/sessions/${sessionId}`, {
+    body: JSON.stringify({ title: placeholder }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "PATCH",
+  });
+  assert.equal(renamed.response.status, 200);
+  assert.equal(renamed.body.title, placeholder);
+
+  const firstMessage = "Analyze TP53 expression across the uploaded single-cell cohorts and compare conditions";
+  const run = await fetch(`${origin}/api/sessions/${sessionId}/messages`, {
+    body: JSON.stringify({ content: firstMessage }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  assert.equal(run.status, 200);
+  await run.text();
+
+  let named: Session | undefined;
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const current = await jsonRequest<Session>(`${origin}/api/sessions/${sessionId}`, { headers: authorization });
+    if (current.body.title === AUTO_NAMING_STORED_TITLE) {
+      named = current.body;
+      break;
+    }
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 25));
+  }
+  assert.equal(named?.title, AUTO_NAMING_STORED_TITLE);
   assert.equal(namingModel.namingRequests.length, 1);
 });
 

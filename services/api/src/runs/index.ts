@@ -32,7 +32,7 @@ import { CONFIGURATION_CONNECTOR_DISCOVERY_INSTRUCTIONS } from "../configuration
 import { randomUUID } from "node:crypto";
 import { Type } from "typebox";
 import type { AgentTool } from "@sciencediscovery/tools";
-import { isEvidenceSessionReadOnly, specialistCapabilityAccess } from "@sciencediscovery/schema";
+import { isEvidenceSessionReadOnly, isProvisionalSessionTitle, specialistCapabilityAccess } from "@sciencediscovery/schema";
 import { pluginEnabled } from "@sciencediscovery/plugin-sdk";
 import { filterEnabledMcpSources } from "@sciencediscovery/mcp-sources";
 import { versioningAuthorities } from "../agent-run/versioning-authorities.js";
@@ -3455,12 +3455,23 @@ async function applyInitialSessionTitle(
 ): Promise<Session | undefined> {
   if (firstRun.queueOrder !== 1) return undefined;
   const session = store.getSession(firstRun.sessionId);
-  if (!session || session.archivedAt || session.title !== UNTITLED_SESSION_TITLE) return undefined;
-  return await store.compareAndSetSessionTitle(
-    session.id,
-    UNTITLED_SESSION_TITLE,
-    createLocalSessionTitle(firstRun.prompt, session.createdAt),
-  );
+  if (!session || session.archivedAt || !isProvisionalSessionTitle(session.title, session.createdAt)) {
+    return undefined;
+  }
+  if (session.title === UNTITLED_SESSION_TITLE) {
+    return await store.compareAndSetSessionTitle(
+      session.id,
+      UNTITLED_SESSION_TITLE,
+      createLocalSessionTitle(firstRun.prompt, session.createdAt),
+    );
+  }
+  // A message can name a Session before its first run exists: an Idea Tree
+  // research started from the composer writes the user message without a run,
+  // and the message write stores the neutral timestamp placeholder. Returning
+  // the Session lets the caller schedule the refinement it would otherwise
+  // skip forever. A user or model title is not provisional and keeps its
+  // existing precedence.
+  return session;
 }
 
 async function refineFirstSessionTitle(
@@ -3475,7 +3486,12 @@ async function refineFirstSessionTitle(
   const invocationId = `session-naming:${firstRun.id}`;
   const model = store.getModel(firstRun.settingsSnapshot.modelId);
   const apiToken = model ? store.getModelApiToken(model.id) : undefined;
-  if (!model || !apiToken) return session;
+  if (!model || !apiToken) {
+    console.warn(
+      `Session ${session.id} kept its provisional title: ${model ? "no API token" : "model unavailable"}`,
+    );
+    return session;
+  }
 
   const refined = await generateRefinedSessionTitle({
     apiToken,
