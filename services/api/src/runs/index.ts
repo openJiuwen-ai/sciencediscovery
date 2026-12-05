@@ -32,7 +32,7 @@ import { CONFIGURATION_CONNECTOR_DISCOVERY_INSTRUCTIONS } from "../configuration
 import { randomUUID } from "node:crypto";
 import { Type } from "typebox";
 import type { AgentTool } from "@sciencediscovery/tools";
-import { isEvidenceSessionReadOnly, isProvisionalSessionTitle, PermissionWaitExpiredError, specialistCapabilityAccess } from "@sciencediscovery/schema";
+import { isEvidenceSessionReadOnly, isProvisionalSessionTitle, neverAutoApproves, PermissionWaitExpiredError, specialistCapabilityAccess } from "@sciencediscovery/schema";
 import { pluginEnabled } from "@sciencediscovery/plugin-sdk";
 import { filterEnabledMcpSources } from "@sciencediscovery/mcp-sources";
 import { versioningAuthorities } from "../agent-run/versioning-authorities.js";
@@ -1400,8 +1400,10 @@ async function executeAgentRun(
     readAuthorization: (authorizationId) => store.getPermissionAuthorization(authorizationId),
     // With the JiuwenSwarm backend its permission engine decides before a tool runs; ScienceDiscovery records that.
     // That path authorizes outright and never waits, so it carries no wait limit.
+    // The never-auto-approve actions stay with our own card flow even then: a backend answering for the user is
+    // exactly the blanket approval the directory grant must not accept.
     requestPermission: routeSpecialistPermissions(
-      (action, resource, summary, context) => approvalsByJiuwenSwarm && action !== "direct_code" && action !== "sandbox_network"
+      (action, resource, summary, context) => approvalsByJiuwenSwarm && action !== "sandbox_network" && !neverAutoApproves(action)
         ? store.authorizeByJiuwenSwarm(sessionId, action, resource, context)
         : store.requestPermission(sessionId, action, resource, summary, withWaitLimit(context)),
       (action, resource, summary, context) => store.requestPermission(sessionId, action, resource, summary, withWaitLimit(context)),

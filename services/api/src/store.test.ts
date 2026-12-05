@@ -4846,6 +4846,44 @@ test("SessionStore never auto-approves a host-directory grant, even under always
   assert.equal(store.listPermissionAuthorizations(session.id).length, 0, "no silent authorization record either");
 });
 
+test("switching to always-allow leaves a pending host-directory card for the user", async (context) => {
+  // The mode switch is the second of the three card-less paths: flipping to
+  // Full access settles every pending request, and a directory grant that was
+  // waiting must survive it — otherwise the model gets a read authorization
+  // the user never answered a card for, under a control documented as safe.
+  const tempRoot = resolve(process.cwd(), ".tmp", `catalog-directory-mode-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => rm(tempRoot, { force: true, recursive: true }));
+  const store = new SessionStore(tempRoot);
+  await store.load();
+  const model = await store.createModel({
+    apiToken: "directory-mode-test-token",
+    baseUrl: "https://models.example.test/v1",
+    model: "science-model",
+    name: "Directory mode test model",
+  });
+  const project = await store.createProject("Directory mode", { modelId: model.id, reviewModelId: model.id });
+  const session = await store.createSession(project.id, "Directory mode session");
+  const directory = await store.requestPermission(
+    session.id, "directory", "sandbox-directory:abc", "Read-only host directories on local for this Agent run",
+  );
+  const code = await store.requestPermission(
+    session.id, "code", "workspace-code", "Run code", { executionId: "execution-code" },
+  );
+  if (directory.allowed || code.allowed) throw new Error("Expected pending permission requests");
+
+  const changed = await store.setApprovalMode(session.id, "always_allow");
+  // Only the ordinary action was settled by the mode change.
+  assert.equal(changed.resolvedPendingRequests.length, 1);
+  assert.equal(changed.resolvedPendingRequests[0]?.action, "code");
+  const stillPending = store.listPermissionRequests(session.id).filter((request) => request.action === "directory");
+  assert.equal(stillPending.length, 1);
+  assert.equal(stillPending[0]?.state, "pending", "the directory card must still be waiting for the user");
+  assert.equal(store.listPermissionAuthorizations(session.id)
+    .filter((authorization) => authorization.action === "directory").length, 0,
+    "no directory authorization may be minted by a mode switch");
+});
+
 test("SessionStore resolves every pending action when always-allow is enabled and cancels orphaned executions", async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `catalog-mode-switch-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });
