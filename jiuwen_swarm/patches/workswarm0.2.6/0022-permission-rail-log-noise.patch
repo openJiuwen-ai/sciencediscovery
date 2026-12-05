@@ -6,7 +6,8 @@ and JiuwenSwarm's source-level redaction (install_source_record_masking ->
 _sanitize_log_text) runs several regexes over that multi-KB message, costing
 ~330-400ms per new session (measured: `agent rails built` permission_rail
 376ms). Logging the counts at DEBUG instead drops permission_rail to ~44ms
-with no behaviour change; the detail is still available at debug level.
+with no permission behaviour change. DEBUG logs retain counts and model
+metadata; these three messages no longer include the full tool-name lists.
 
 --- a/jiuwenswarm/agents/harness/common/rails/interrupt/interrupt_helpers.py
 +++ b/jiuwenswarm/agents/harness/common/rails/interrupt/interrupt_helpers.py
