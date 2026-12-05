@@ -87,11 +87,13 @@ test("an install with no conversation of its own opens on the sample Session", a
   const transcript = JSON.parse(messages) as Array<{ createdAt?: string; kind?: string; role?: string }>;
   const question = transcript.find((message) => message.role === "user"
     && (message.kind === undefined || message.kind === "message"));
-  assert.ok(question?.createdAt, "the sample has a readable first question");
+  assert.ok(question, "the sample has a readable first question");
+  assert.ok(question.createdAt, "the sample's first question has a timestamp");
   const attachment = store.getWorkspaceFileProvenance(session.id, "subspace_score_table.csv");
-  assert.equal(attachment?.currentRevision.origin, "upload");
+  assert.ok(attachment, "the input table has provenance");
+  assert.equal(attachment.currentRevision.origin, "upload");
   assert.ok(
-    Date.parse(attachment!.currentRevision.createdAt) <= Date.parse(question.createdAt),
+    Date.parse(attachment.currentRevision.createdAt) <= Date.parse(question.createdAt),
     "the attachment is stamped before the question it belongs to",
   );
 
