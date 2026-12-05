@@ -102,12 +102,24 @@ die()  { printf '\033[1;31m[perf-smoke] FAIL: %s\033[0m\n' "$*" >&2; exit "$2"; 
 # Returns 0 when the pair completed, 1 when the window elapsed or the app died.
 settle_warmup() {
   local label="$1"
-  local budget_ms cycles
+  local budget_ms cycles budget_src
   budget_ms="$(node -p "require('$SCRIPT_DIR/../scripts/perf-budget.json').sessions.warm['warmup-done'].hangMs" 2>/dev/null || printf 0)"
   case "$budget_ms" in (*[!0-9]*|"") budget_ms=0;; esac
-  [ "$budget_ms" -ge 20000 ] || budget_ms=20000
+  # F61: the message used to claim "from perf-budget.json" unconditionally,
+  # so when the 20s floor supplied the number (missing file, unreadable
+  # json, or a budget below the floor) the line named a source that did not
+  # produce it. Track which one actually won and say that.
+  if [ "$budget_ms" -ge 20000 ]; then
+    budget_src="from perf-budget.json"
+  elif [ "$budget_ms" -gt 0 ]; then
+    budget_src="perf-budget.json said ${budget_ms}ms, raised to the 20s floor"
+    budget_ms=20000
+  else
+    budget_src="20s floor (perf-budget.json unreadable)"
+    budget_ms=20000
+  fi
   cycles=$(( budget_ms / 1000 ))
-  step "$label: settling (warmup window ${budget_ms}ms, from perf-budget.json)"
+  step "$label: settling (warmup window ${budget_ms}ms, ${budget_src})"
   local i
   for i in $(seq 1 "$cycles"); do
     tail -c +"$((LOG_OFFSET + 1))" "$LOG_PATH" 2>/dev/null | grep -q '\[warmup\] first-chat .*-> 200' && return 0
@@ -538,7 +550,7 @@ send_first_chat() {
     -H "Authorization: Bearer $token" -H 'content-type: application/json' \
     -d '{"name":"sd-smoke-mock","baseUrl":"http://127.0.0.1:'"$MOCK_PORT"'/v1","model":"sd-mock","apiProtocol":"openai-chat-completions","apiToken":"sd-smoke-mock-token"}' \
     | python3 -c 'import json,sys; print(json.load(sys.stdin).get("id",""))' 2>/dev/null || true)"
-  [ -n "$model_id" ] || { printf '[perf-smock] mock model registration failed\n' >&2; kill "$MOCK_PID" 2>/dev/null || true; return 1; }
+  [ -n "$model_id" ] || { printf '[perf-smoke] mock model registration failed\n' >&2; kill "$MOCK_PID" 2>/dev/null || true; return 1; }
   project_id="$(curl -sS --max-time 10 -X POST "$api_origin/api/inbox" \
     -H "Authorization: Bearer $token" -H 'content-type: application/json' -d '{}' \
     | python3 -c 'import json,sys; print(json.load(sys.stdin).get("id",""))' 2>/dev/null || true)"
@@ -594,11 +606,31 @@ send_first_chat() {
   # name (run.failed) are accepted — the old pattern missed `interrupted`
   # and the bare names, so a run that ended either way was reported as
   # "stalled" instead of the terminal status it actually reached.
-  chat_done_re='"type":"run.status".*"status":"completed"\|run.completed\|"status":"completed"'
-  chat_dead_re='"status":"failed"\|"status":"cancelled"\|"status":"interrupted"\|run.failed\|run.cancelled\|run.interrupted'
+  # F12: the previous "precise" alternative was
+  #   '"type":"run.status".*"status":"completed"'
+  # and it could NEVER match. The api serialises the event object directly
+  # (services/api/src/runs/index.ts `writeSse` → JSON.stringify(event)), and
+  # the terminal frame is built as { run, status, type } — so the bytes are
+  # {"run":…,"status":"completed","type":"run.status"} and `type` follows
+  # `status`, the opposite of what the pattern assumed. The precise branch was
+  # dead code; every pass this smoke ever reported came from the bare
+  # `"status":"completed"`, which any tool-trace frame may also satisfy.
+  #
+  # Key order is an implementation detail, so the fix must not depend on it.
+  # The two halves must hold on the SAME line (each SSE event is one
+  # `data: {json}` line), which is what `grep -q` gives — but a single
+  # ordered `.*` cannot, and two independent greps over the whole file do
+  # NOT either: a tool frame carrying "status":"completed" plus a run.status
+  # frame carrying "running" satisfied both on DIFFERENT lines, which is the
+  # exact false green this repair exists to remove. The order-independent
+  # form is simply BOTH orders as alternatives, both on one line:
+  chat_done_re='"type":"run\.status".*"status":"completed"\|"status":"completed".*"type":"run\.status"\|run\.completed'
+  chat_dead_re='"type":"run\.status".*"status":"\(failed\|cancelled\|interrupted\)"\|"status":"\(failed\|cancelled\|interrupted\)".*"type":"run\.status"\|run\.\(failed\|cancelled\|interrupted\)'
+  chat_is_done() { grep -q "$chat_done_re" "$SMOKE_DIR/first-chat-sse.log" 2>/dev/null; }
+  chat_is_dead() { grep -q "$chat_dead_re" "$SMOKE_DIR/first-chat-sse.log" 2>/dev/null; }
   for _ in $(seq 1 "$chat_rounds"); do
-    grep -q "$chat_done_re" "$SMOKE_DIR/first-chat-sse.log" 2>/dev/null && break
-    grep -q "$chat_dead_re" "$SMOKE_DIR/first-chat-sse.log" 2>/dev/null && break
+    chat_is_done && break
+    chat_is_dead && break
     kill -0 "$APP_PID" 2>/dev/null || break
     sleep 2
   done
@@ -606,11 +638,11 @@ send_first_chat() {
   # was cancelled, or never reached a terminal status within the budget is
   # a fixture-side (or product) failure the ⑤ pairs would misread as hangs.
   # Consult the terminal status and name the failure explicitly.
-  if grep -q "$chat_dead_re" "$SMOKE_DIR/first-chat-sse.log" 2>/dev/null; then
+  if chat_is_dead; then
     printf '[perf-smoke] first chat run reached a FAILED/CANCELLED/INTERRUPTED terminal status (sse log: %s) — the ⑤ chain broke mid-run, not a segment hang\n' "$SMOKE_DIR/first-chat-sse.log" >&2
     return 1
   fi
-  if ! grep -q "$chat_done_re" "$SMOKE_DIR/first-chat-sse.log" 2>/dev/null; then
+  if ! chat_is_done; then
     printf '[perf-smoke] first chat run never reached a terminal status within the chat budget (%ss, sse log: %s) — the run stalled\n' "$chat_budget_s" "$SMOKE_DIR/first-chat-sse.log" >&2
     return 1
   fi

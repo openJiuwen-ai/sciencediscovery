@@ -400,11 +400,28 @@ try {
     }
     # F34/F40: the drain's exit is NOT a verdict — consult the terminal status
     $sse = if (Test-Path $sseLog) { Get-Content -Raw $sseLog } else { "" }
-    if ($sse -match '"status":"(failed|cancelled|interrupted)"' -or $sse -match "run\.(failed|cancelled|interrupted)") {
+    # F12 (win twin): the old test was a bare `-match '"status":"completed"'`
+    # over the WHOLE file, so any frame that merely carried that value — a
+    # tool's own completed status, a nested artefact — satisfied it. -Raw makes
+    # it worse: one string, so any two halves anywhere in the log would match
+    # an ordered pattern too. Split into frames first (each SSE event is one
+    # `data: {json}` line) and require each half on the SAME line. Key order is
+    # not pinned by the schema, so both orders are accepted rather than
+    # assuming one; `run.completed` stays a valid signal on its own because
+    # other emitters publish the bare event name.
+    $sseFrames = @($sse -split "`r?`n")
+    $doneFrame = @($sseFrames | Where-Object {
+      ($_ -match '"type":"run\.status"' -and $_ -match '"status":"completed"') -or $_ -match 'run\.completed'
+    })
+    $deadFrame = @($sseFrames | Where-Object {
+      ($_ -match '"type":"run\.status"' -and $_ -match '"status":"(failed|cancelled|interrupted)"') -or
+      $_ -match 'run\.(failed|cancelled|interrupted)'
+    })
+    if ($deadFrame.Count -gt 0) {
       Write-Host "[perf-smoke-win] first chat run reached a FAILED/CANCELLED/INTERRUPTED terminal status (sse log: $sseLog) — the 5 chain broke mid-run, not a segment hang"
       return $false
     }
-    if (-not ($sse -match '"status":"completed"' -or $sse -match "run\.completed")) {
+    if ($doneFrame.Count -eq 0) {
       Write-Host "[perf-smoke-win] first chat run never reached a terminal status within the chat budget (${budgetS}s, sse log: $sseLog) — the run stalled"
       return $false
     }
