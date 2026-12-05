@@ -2166,7 +2166,13 @@ export function App({ initialToken }: Props) {
       ) : null}
 
       {state.confirm ? (
-        <ConfirmDialog onDismiss={actions.dismissConfirm} request={state.confirm} />
+        <ConfirmDialog
+          onDismiss={actions.dismissConfirm}
+          request={state.confirm}
+          restoreFocus={() => typeof document.querySelector === "function"
+            ? document.querySelector<HTMLElement>(".side-new-split > .side-new")
+            : null}
+        />
       ) : null}
 
       <FeedbackDialog />
