@@ -28,6 +28,12 @@
  * ending is answered once per design, with a sentence that names the one thing
  * the turn owed.
  *
+ * A design started *with* pauses is never pushed: it is waiting for a reader by
+ * construction. It still has an ending that needs saying, though. When such a
+ * turn stops on a checkpoint the model wrote as prose, there is no card and no
+ * confirm button; the client sends nothing and raises a notice whose action is
+ * the confirmation sentence itself.
+ *
  * It refuses to guess. A run that did not complete (failed, cancelled, lost
  * its stream), a design started with pauses, a Session that already has a
  * search, an answer that ends on anything but a non-final auto card, or a
@@ -41,7 +47,7 @@ import type { EvolveCheckpointMode } from "@sciencediscovery/schema";
 import type { RunStreamState } from "../run-stream/model.js";
 import { TEXT } from "../text.js";
 
-import { trailingAutoStep } from "./checkpoint.js";
+import { proseCheckpoint, trailingAutoStep } from "./checkpoint.js";
 import { isEvolveCommand } from "./command.js";
 
 /** The text a finished turn ended with: the persisted answer when the server
@@ -146,17 +152,30 @@ export interface AutoContinueInput {
  *  past a turn that ended with nothing at all. */
 const STALLED_STEP = 0;
 
-/** Why the client is no longer moving an unattended design forward.
+/** Why the client is no longer moving a design forward, or what it is waiting
+ *  for.
  *
- *  `stopped` is the ending that came back after it was carried once: pushing
- *  it again would be a paid turn answering a step that has already been
+ *  `stopped` is the auto ending that came back after it was carried once:
+ *  pushing it again would be a paid turn answering a step that has already been
  *  answered. `unstarted` is a turn that called `create_evolve_run` and still
  *  produced no search — the call did not go through, and the answer in the
- *  conversation holds the reason. Both are endings that leave the design
- *  idle, and both need the reader to know it. */
-export interface AutoContinueNotice {
-  reason: "stopped" | "unstarted";
-}
+ *  conversation holds the reason. Both leave an unattended design idle, and both
+ *  need the reader to know it.
+ *
+ *  `confirm` is a different thing entirely: a design started *with* pauses, whose
+ *  turn ended on a checkpoint written as prose. The design is waiting for the
+ *  reader by construction; what is missing is the card and its button. Nothing
+ *  is sent for this reason — the notice only says which sentence continues the
+ *  design, and its action is that sentence.
+ *
+ *  `step` is present only when the prose proved which checkpoint is waiting (an
+ *  imperative ask in its closing paragraph). A generic checkpoint — a title and
+ *  a reply instruction, no ask — carries no step, and its sentence names none:
+ *  an ambiguous answer must not send a numbered confirmation for the wrong
+ *  step. */
+export type AutoContinueNotice =
+  | { reason: "stopped" | "unstarted" }
+  | { reason: "confirm"; step?: number; total?: number };
 
 /** What the hook did to the conversation, for the transcript to draw.
  *
@@ -306,11 +325,40 @@ export function useAutoContinue({
       latestSend.current(TEXT.evolve.checkpoint.autoContinue(next.step, next.total));
       return;
     }
-    // The same stall, one shape later: the turn ended with no card to continue
-    // from and no search to show for it. Nothing in the conversation can move
-    // it — the design is unattended, and the search it was drawing up does not
-    // exist — so the client sends one sentence, once per design, and only for
-    // a design that was started without pauses.
+    // The same stall, one shape later, for a design started *with* pauses: the
+    // model ended the turn on a checkpoint written as prose, so the card that
+    // carries the confirm button was never drawn. The design is waiting for a
+    // person on purpose, so the client must not send anything — it only says
+    // which sentence continues it. `stopped`/`unstarted` drive a push; this
+    // reason never does.
+    if (pace === "confirm") {
+      if (answer === undefined) return;
+      if (searchStarted === true || run.evolveRunsCreated > 0) {
+        // The search this design owed exists now; nothing is waiting.
+        writeNotice(undefined);
+        return;
+      }
+      const checkpoint = proseCheckpoint(answer);
+      // A later turn that ends without checkpoint markers clears the hint: the
+      // design moved on, and a block that still offered to confirm an old step
+      // would send a sentence for a checkpoint already answered.
+      writeNotice(
+        checkpoint === undefined
+          ? undefined
+          : {
+            reason: "confirm",
+            ...(checkpoint.step === undefined ? {} : { step: checkpoint.step }),
+            ...(checkpoint.total === undefined ? {} : { total: checkpoint.total }),
+          },
+        design,
+      );
+      return;
+    }
+    // The unattended stall, one shape later: the turn ended with no card to
+    // continue from and no search to show for it. Nothing in the conversation
+    // can move it — the design is unattended, and the search it was drawing up
+    // does not exist — so the client sends one sentence, once per design, and
+    // only for a design that was started without pauses.
     if (pace !== "auto") return;
     if (searchStarted === true || run.evolveRunsCreated > 0) {
       // The search this design owed exists now; nothing is stalled.
