@@ -188,7 +188,11 @@ function sanitizeAuditChild(
   key: string | undefined,
   following: number,
 ): unknown {
-  if (state.bounded) return sanitizeDetailValue(value, state, depth + 1, key);
+  // The reserve applies to every path. It used to be skipped when
+  // `state.bounded` was set — which is the path `sanitizeToolDetails` takes for
+  // persisted tool details — so a large payload sibling spent the whole budget
+  // and the metadata that follows it (`status`, `stopReason`, the child id) was
+  // relabelled field by field afterwards (#1893).
   const before = state.remainingChars;
   const reserve = Math.min(
     Math.ceil(before / 4),
@@ -273,7 +277,7 @@ function sanitizeDetailValue(value: unknown, state: DetailSanitizeState, depth: 
     const limit = state.bounded ? Math.min(value.length, MAX_DETAIL_ARRAY_ITEMS) : value.length;
     let processed = 0;
     for (; processed < limit; processed += 1) {
-      if (!state.bounded && !chargeDetailEntry(state, 0)) break;
+      if (!chargeDetailEntry(state, 0)) break;
       const sanitized = sanitizeAuditChild(state, value[processed], depth, undefined, limit - processed - 1);
       if (sanitized !== undefined) values.push(sanitized);
     }
@@ -292,7 +296,7 @@ function sanitizeDetailValue(value: unknown, state: DetailSanitizeState, depth: 
   let processed = 0;
   for (; processed < limit; processed += 1) {
     const [entryKey, entryValue] = entries[processed]!;
-    if (!state.bounded && !chargeDetailEntry(state, entryKey.length)) break;
+    if (!chargeDetailEntry(state, entryKey.length)) break;
     const sanitized = sanitizeAuditChild(state, entryValue, depth, entryKey, limit - processed - 1);
     if (sanitized !== undefined) result[entryKey] = sanitized;
   }
