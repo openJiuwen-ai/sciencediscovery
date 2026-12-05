@@ -685,6 +685,12 @@ importers:
         specifier: 26.1.1
         version: 26.1.1
 
+  packages/scienceflow-reader:
+    devDependencies:
+      '@types/node':
+        specifier: 26.1.1
+        version: 26.1.1
+
   packages/skill:
     dependencies:
       '@sciencediscovery/context':
@@ -881,6 +887,9 @@ importers:
       '@sciencediscovery/schema':
         specifier: workspace:*
         version: link:../../packages/schema
+      '@sciencediscovery/scienceflow-reader':
+        specifier: workspace:*
+        version: link:../../packages/scienceflow-reader
       '@sciencediscovery/skill':
         specifier: workspace:*
         version: link:../../packages/skill
@@ -964,6 +973,9 @@ importers:
       '@sciencediscovery/schema':
         specifier: workspace:*
         version: link:../../packages/schema
+      '@sciencediscovery/scienceflow-reader':
+        specifier: workspace:*
+        version: link:../../packages/scienceflow-reader
     devDependencies:
       '@types/node':
         specifier: 26.1.1

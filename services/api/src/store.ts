@@ -40,6 +40,17 @@ import type { ConnectorConfigurationRequest } from "@sciencediscovery/schema";
 
 import { ConfigurationRepository } from "./configuration/repository.js";
 import { ConfigurationCredentialBridge } from "./configuration/credential-bridge.js";
+import { ScienceFlowRegistrationRepository } from "./scienceflow/registration-repository.js";
+import { ScienceFlowLocalResearchRepository } from "./scienceflow/local-research-repository.js";
+import { PreparedTaskValidationRepository } from "./scienceflow/local-research-task-repository.js";
+import {
+  ResearchParentRepository,
+  ResearchResultSelectionRepository,
+} from "./scienceflow/local-research-results-repository.js";
+import { ResearchPreparationRepository } from "./scienceflow/local-research-overhead-repository.js";
+import { ScienceFlowExecutionPlanRepository } from "./scienceflow/execution-plan-repository.js";
+import { ScienceFlowRuntimeCheckRepository } from "./scienceflow/runtime-check-repository.js";
+import { ScienceFlowPreparedInputsRepository } from "./scienceflow/prepared-inputs-repository.js";
 import { configurationDecisionReady } from "./configuration/interaction-wait.js";
 import { nativeConfigurationChoiceRecord, nativeRunOverlay } from "./configuration/native-choices.js";
 
@@ -735,6 +746,15 @@ export class SessionStore {
   private notificationStore?: AgentNotifications;
   private shellExecutionStore?: ShellExecutions;
   private transferStore?: WorkspaceTransfers;
+  private scienceFlowRegistrationStore?: ScienceFlowRegistrationRepository;
+  private scienceFlowExecutionPlanStore?: ScienceFlowExecutionPlanRepository;
+  private scienceFlowRuntimeCheckStore?: ScienceFlowRuntimeCheckRepository;
+  private scienceFlowPreparedInputsStore?: ScienceFlowPreparedInputsRepository;
+  private scienceFlowLocalResearchStore?: ScienceFlowLocalResearchRepository;
+  private scienceFlowPreparedTaskValidationStore?: PreparedTaskValidationRepository;
+  private scienceFlowResearchResultSelectionStore?: ResearchResultSelectionRepository;
+  private scienceFlowResearchParentStore?: ResearchParentRepository;
+  private scienceFlowResearchPreparationStore?: ResearchPreparationRepository;
   private loaded = false;
   private saveQueue = Promise.resolve();
   /** Physical reclamation outlives the request that asked for it; deletes queue
@@ -794,6 +814,65 @@ export class SessionStore {
   get shellExecutions(): ShellExecutions {
     if (!this.shellExecutionStore) throw new Error("Shell Execution storage is not initialized");
     return this.shellExecutionStore;
+  }
+
+  get scienceFlowRegistrations(): ScienceFlowRegistrationRepository {
+    if (!this.scienceFlowRegistrationStore) throw new Error("ScienceFlow registration storage is not initialized");
+    return this.scienceFlowRegistrationStore;
+  }
+
+  get scienceFlowExecutionPlans(): ScienceFlowExecutionPlanRepository {
+    if (!this.scienceFlowExecutionPlanStore) throw new Error("ScienceFlow execution plan storage is not initialized");
+    return this.scienceFlowExecutionPlanStore;
+  }
+
+  get scienceFlowRuntimeChecks(): ScienceFlowRuntimeCheckRepository {
+    if (!this.scienceFlowRuntimeCheckStore) throw new Error("ScienceFlow runtime check storage is not initialized");
+    return this.scienceFlowRuntimeCheckStore;
+  }
+
+  get scienceFlowPreparedInputs(): ScienceFlowPreparedInputsRepository {
+    if (!this.scienceFlowPreparedInputsStore) throw new Error("ScienceFlow prepared input storage is not initialized");
+    return this.scienceFlowPreparedInputsStore;
+  }
+
+  /** Experimental local research operations, including the ones a rebuilt
+   *  service still has to observe. */
+  get scienceFlowResearchOperations(): ScienceFlowLocalResearchRepository {
+    if (!this.scienceFlowLocalResearchStore) throw new Error("ScienceFlow local research storage is not initialized");
+    return this.scienceFlowLocalResearchStore;
+  }
+
+  /** The probes a prepared task version actually passed. */
+  get scienceFlowPreparedTaskValidations(): PreparedTaskValidationRepository {
+    if (!this.scienceFlowPreparedTaskValidationStore) {
+      throw new Error("ScienceFlow prepared task validation storage is not initialized");
+    }
+    return this.scienceFlowPreparedTaskValidationStore;
+  }
+
+  /** Explicit `selected_for_next` decisions; survives a service rebuild. */
+  get scienceFlowResearchResultSelections(): ResearchResultSelectionRepository {
+    if (!this.scienceFlowResearchResultSelectionStore) {
+      throw new Error("ScienceFlow research result selection storage is not initialized");
+    }
+    return this.scienceFlowResearchResultSelectionStore;
+  }
+
+  /** Per-contract research-line budgets, reservations and decision history. */
+  get scienceFlowResearchParents(): ResearchParentRepository {
+    if (!this.scienceFlowResearchParentStore) {
+      throw new Error("ScienceFlow research parent storage is not initialized");
+    }
+    return this.scienceFlowResearchParentStore;
+  }
+
+  /** Preparation and evaluator-probe overhead, attributable to a contract or the Session. */
+  get scienceFlowResearchPreparations(): ResearchPreparationRepository {
+    if (!this.scienceFlowResearchPreparationStore) {
+      throw new Error("ScienceFlow research preparation storage is not initialized");
+    }
+    return this.scienceFlowResearchPreparationStore;
   }
 
   get transfers(): WorkspaceTransfers {
@@ -953,6 +1032,15 @@ export class SessionStore {
     });
     this.transferStore = new WorkspaceTransfers(this.database, new VersionStore(this.dataDir));
     this.shellExecutionStore = new ShellExecutions(this.database, new VersionStore(this.dataDir), this.notificationStore);
+    this.scienceFlowRegistrationStore = new ScienceFlowRegistrationRepository(this.database);
+    this.scienceFlowExecutionPlanStore = new ScienceFlowExecutionPlanRepository(this.database);
+    this.scienceFlowRuntimeCheckStore = new ScienceFlowRuntimeCheckRepository(this.database);
+    this.scienceFlowPreparedInputsStore = new ScienceFlowPreparedInputsRepository(this.database);
+    this.scienceFlowLocalResearchStore = new ScienceFlowLocalResearchRepository(this.database);
+    this.scienceFlowPreparedTaskValidationStore = new PreparedTaskValidationRepository(this.database);
+    this.scienceFlowResearchResultSelectionStore = new ResearchResultSelectionRepository(this.database);
+    this.scienceFlowResearchParentStore = new ResearchParentRepository(this.database);
+    this.scienceFlowResearchPreparationStore = new ResearchPreparationRepository(this.database);
     this.secretKey = await this.loadOrCreateSecretKey();
     this.migrateRemoteHostTokens();
     const modelIdsWithSecrets = new Set((this.database.prepare("SELECT model_id FROM model_secrets").all() as Array<{ model_id: string }>).map((row) => row.model_id));
@@ -1682,6 +1770,19 @@ export class SessionStore {
     if (exists("configuration_native_runs_v3")) this.database.prepare("DELETE FROM configuration_native_runs_v3 WHERE session_id=?").run(sessionId);
     if (exists("configuration_credential_drafts")) new ConfigurationCredentialBridge(this.database, this.configurationSecretCipher()).clearSession(sessionId);
     if (exists("configuration_endpoint_consents")) this.database.prepare("DELETE FROM configuration_endpoint_consents WHERE session_id=?").run(sessionId);
+    if (exists("science_flow_run_registrations")) this.scienceFlowRegistrationStore?.deleteSession(sessionId);
+    if (exists("science_flow_execution_plans")) this.scienceFlowExecutionPlanStore?.deleteSession(sessionId);
+    if (exists("science_flow_runtime_checks")) this.scienceFlowRuntimeCheckStore?.deleteSession(sessionId);
+    if (exists("science_flow_prepared_inputs")) this.scienceFlowPreparedInputsStore?.deleteSession(sessionId);
+    if (exists("science_flow_local_research_operations")) this.scienceFlowLocalResearchStore?.deleteSession(sessionId);
+    if (exists("science_flow_prepared_task_validations")) {
+      this.scienceFlowPreparedTaskValidationStore?.deleteSession(sessionId);
+    }
+    if (exists("science_flow_research_result_selections")) {
+      this.scienceFlowResearchResultSelectionStore?.deleteSession(sessionId);
+    }
+    if (exists("science_flow_research_parents")) this.scienceFlowResearchParentStore?.deleteSession(sessionId);
+    if (exists("science_flow_research_preparations")) this.scienceFlowResearchPreparationStore?.deleteSession(sessionId);
   }
 
 
@@ -6882,6 +6983,18 @@ export class SessionStore {
       throw error;
     }
     this.database?.prepare("DELETE FROM permission_authorizations WHERE project_id = ?").run(projectId);
+    // Registrations are control-plane metadata; a deleted Project leaves no
+    // queryable orphan behind, even if a Session row drifted. Session-scoped
+    // cleanup above already covers the normal path.
+    this.scienceFlowRegistrationStore?.deleteProject(projectId);
+    this.scienceFlowExecutionPlanStore?.deleteProject(projectId);
+    this.scienceFlowRuntimeCheckStore?.deleteProject(projectId);
+    this.scienceFlowPreparedInputsStore?.deleteProject(projectId);
+    this.scienceFlowLocalResearchStore?.deleteProject(projectId);
+    this.scienceFlowPreparedTaskValidationStore?.deleteProject(projectId);
+    this.scienceFlowResearchResultSelectionStore?.deleteProject(projectId);
+    this.scienceFlowResearchParentStore?.deleteProject(projectId);
+    this.scienceFlowResearchPreparationStore?.deleteProject(projectId);
     for (const session of sessions) {
       this.database?.prepare("DELETE FROM specialist_runtime_secrets WHERE session_id IN (?, ?, ?)").run(session.id, `claude-code:${session.id}`, `acp:${session.id}`);
       this.database?.prepare("DELETE FROM connector_configuration_requests WHERE session_id = ?").run(session.id);
