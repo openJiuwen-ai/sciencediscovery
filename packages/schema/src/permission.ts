@@ -100,6 +100,15 @@ export interface PermissionRequest {
    * wait was unbounded. Taken from the run's own settings snapshot, not read
    * back from the current settings: settings activate on the next run, so a
    * card rendered from today's value would state a limit this run never had.
+   *
+   * Absent means the limit was not recorded — **not** that the wait is
+   * unlimited. Only the requests an agent run blocks on are filled in, at the
+   * two call sites in `services/api/src/runs/index.ts`. The other creation
+   * sites (`POST /api/sessions/:id/permission-requests`, the remote-job gate in
+   * `store.ts`, artifact downloads via the governed download manager) do not
+   * wait inside the request: they return the request and let the caller come
+   * back with a decision, so `permissionWaitTimeoutMs` never governs them and
+   * there is no limit to state. A reader must not read silence as "unlimited".
    */
   waitTimeoutMs?: number;
 }
