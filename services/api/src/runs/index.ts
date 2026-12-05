@@ -2751,7 +2751,10 @@ async function executeAgentRun(
       runIdleTimeoutMs: timeoutSettings.gatewayIdleTimeoutMs,
       suspendAfterTurn: () => listConfigurationInteractions(store, sessionId).some((request) =>
         request.runId === runId && CONFIGURATION_PENDING_STATES.has(request.state)),
-      workspace: agentOptions,
+      workspace: {
+        ...agentOptions,
+        invokedSkillIds: composerReferences.filter((reference) => reference.kind === "skill").map((reference) => reference.id),
+      },
     },
     profile: mainProfile,
     requestExecutionId: requestExecution.identity.executionId,

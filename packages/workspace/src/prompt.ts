@@ -402,6 +402,8 @@ export interface WorkspaceAgentOptions {
   publishSkillLibraryUpdate?: WorkspaceToolOptions["publishSkillLibraryUpdate"];
   /** Trace provenance chain + broken signal (`trace_provenance` tool). */
   traceProvenance?: WorkspaceToolOptions["traceProvenance"];
+  /** Skills directly invoked by the user for this turn, within the effective catalog. */
+  invokedSkillIds?: readonly string[];
   skills?: RuntimeSkill[];
   specialist?: { description: string; instructions: string; name: string };
   specialists?: WorkspaceToolOptions["specialists"];
