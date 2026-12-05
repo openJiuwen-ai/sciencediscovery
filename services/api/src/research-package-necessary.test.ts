@@ -40,7 +40,7 @@ const EVENT_COUNT = 200;
 /** The preview sizing object the service builds per request (research-snapshots.ts). */
 function sizing() {
   return {
-    objectSizes: new Map<string, number>(), additionalRecordBytes: 0, unpinnedObjectBytes: [] as number[],
+    objectSizes: new Map<string, number>(), trajectoryMemberBytes: [] as number[], unpinnedObjectBytes: [] as number[],
     hashes: new Set<string>(), refs: new Map(),
     jsonSizes: new WeakMap<object, number>(), casVisited: new WeakSet<object>(), refsVisited: new WeakSet<object>(),
     workspaceListings: new Map(),
