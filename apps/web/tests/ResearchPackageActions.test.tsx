@@ -800,6 +800,45 @@ test("a selection preview that stays pending ends in the localized stalled notic
   }
 });
 
+test("import completion states that another copy was created and exposes it as a status", async () => {
+  const previousDocument = globalThis.document;
+  const previousWindow = globalThis.window;
+  globalThis.window = { setInterval, clearInterval } as unknown as Window & typeof globalThis;
+  globalThis.document = { activeElement: null, addEventListener: () => undefined, removeEventListener: () => undefined } as unknown as Document;
+  const calls: Array<{ sessionId?: string; checksum?: string }> = [];
+  const client = {
+    inspectResearchPackage: async () => ({ manifest: { source: { title: "研究包" }, omissions: [] }, objectCount: 1, recordsBytes: 10, packageChecksum: "package-fingerprint" }),
+    importResearchPackage: async (_projectId: string, _bytes: Blob, sessionId?: string, checksum?: string) => {
+      calls.push({ sessionId, checksum });
+      // #1626: an explicit session target still restores a copy, and now says so.
+      return { importedSessionIds: ["session-a"], artifactCount: 0, omissions: [], duplicateInProject: true };
+    },
+  } as unknown as ApiClient;
+  let renderer: ReactTestRenderer | undefined;
+  try {
+    await act(async () => {
+      renderer = create(createElement(LocaleProvider, { initialLocale: "zh-CN" }, createElement(ResearchPackageDialogs, {
+        client, onClose: () => undefined,
+        target: { projectId: "project-a", sessionId: "session-a", kind: "import" },
+      })));
+    });
+    const fileInput = () => renderer!.root.findAll((item) => item.type === "input" && item.props.type === "file").at(-1)!;
+    await act(async () => { fileInput().props.onChange({ target: { files: [{ name: "study.sdresearch", size: 24 }] } }); });
+    await act(async () => { await Promise.resolve(); });
+    assert.ok(renderedText(renderer!).includes("研究包"));
+    await act(async () => { button(renderer!, "导入证据包").props.onClick(); });
+    await act(async () => { await Promise.resolve(); });
+    assert.deepEqual(calls, [{ sessionId: "session-a", checksum: "package-fingerprint" }]);
+    const statuses = renderer!.root.findAll((item) => item.props?.role === "status")
+      .map((item) => item.children.filter((child) => typeof child === "string").join(""));
+    assert.ok(statuses.some((text) => text.includes("该研究包已导入过此项目；本次导入创建了新的副本。")), statuses.join("|"));
+  } finally {
+    if (renderer) await act(async () => renderer!.unmount());
+    globalThis.document = previousDocument;
+    globalThis.window = previousWindow;
+  }
+});
+
 /** Drive the real import dialog to its complete stage with the receipt the API
  *  returned, so the assertion is about what a person sees after importing. */
 async function importReceipt(receipt: Record<string, unknown>) {

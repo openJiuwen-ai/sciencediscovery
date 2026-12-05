@@ -815,7 +815,13 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
           else if (task.status === "failed") { const message = taskErrorMessage(task.error); patchExport(task.id, { phase: "pack-failed", error: message ?? t.failed, rawError: task.error }); pushFlash("error", message ?? t.failed); }
           else if (task.status === "canceled") { patchExport(task.id, { phase: "canceled" }); pushFlash("neutral", t.exportCanceled); }
         });
-        else if (file && projectId) void perform(async () => { const result = await importPackage(client, projectId, file, inspectedProject === projectId ? inspection?.packageChecksum : undefined); await onRefresh(); setDialog(undefined); const source = result.importedSessionIds[0]; if (source) onOpen(source); });
+        else if (file && projectId) void perform(async () => { const result = await importPackage(client, projectId, file, inspectedProject === projectId ? inspection?.packageChecksum : undefined); await onRefresh(); setDialog(undefined); const source = result.importedSessionIds[0]; if (source) onOpen(source);
+          // A dialog that just closes is indistinguishable from an import that
+          // did nothing (#1626). Say which of the two happened: the original
+          // session was opened because the package is already here, or the
+          // restored sessions were created.
+          pushFlash("success", result.alreadyImported ? t.importedAlreadyInProject
+            : result.importedSessionIds.length > 1 ? t.importedSessionCount(result.importedSessionIds.length) : t.importedSuccess); });
       }}>{busy ? t.working : dialog === "export" ? t.startExport : dialog === "import" ? t.confirmImport : t.branch}</button></footer>
     </section></div>) : null}
   </>;
