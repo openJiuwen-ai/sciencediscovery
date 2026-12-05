@@ -33,6 +33,7 @@
 | `src/molecular.ts` | whether an artifact is a molecular or crystal structure, and which format it is; pure, and free of any Mol* import |
 | `src/app/tool-io.ts` | a tool's input and output split for display: one labelled section per value, by the shape the value has rather than the name it was given; kept pure |
 | `src/app/turn-files.ts` | the files a finished run wrote that none of its declared artifacts stands for, read off the run's execution records and grouped by run; kept pure |
+| `src/views/FileDiffView.tsx` | what one run did to one workspace file, drawn as a unified line comparison; opened from the turn's file list into the right panel |
 | `src/run-stream/` | `model.ts` (state shape, text merging), `reducer.ts` (event fold), `permission.ts` (which requests are still open, and which a grant would cover) and `replay.ts` (a finished run rebuilt from its events, and where it goes in the transcript) |
 | `src/views/` | one file per surface: `Sidebar`, `SessionBar`, `Conversation`, `AssistantTurn`, `Composer`, `WorkspacePanel`, `StructureViewer`, `SettingsDialog`, `SetupWizard`, `ModelForm`, plus dialogs |
 | `src/views/settings/` | the settings dialog's five pages, one file each, plus `rows.tsx` carrying the shared row, switch and loading frame, `RemoteHosts.tsx` carrying the machine list and the Project allowlist, and `RunnerResources.tsx` the resource, NPU, `ssh_config` and key-browser panels |

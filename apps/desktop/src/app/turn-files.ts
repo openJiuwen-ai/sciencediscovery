@@ -33,6 +33,9 @@ export interface TurnFile {
   change: TurnFileChange;
   /** Workspace-relative, with `/` between the segments. */
   path: string;
+  /** The run whose change to the file the row opens. It is the turn's run id,
+   *  which the diff route reads the run's executions by. */
+  runId: string;
   /** How many bytes the file holds now; absent when the listing does not carry it. */
   size?: number;
   /** Lines the run's executions added and removed, summed over them. Absent
@@ -208,7 +211,7 @@ export function turnFilesByRun(
         return;
       }
       const size = sizeOf.get(path);
-      files.set(path, { change, path, ...(size === undefined ? {} : { size }), ...lineFields(line) });
+      files.set(path, { change, path, runId, ...(size === undefined ? {} : { size }), ...lineFields(line) });
     };
     for (const path of execution.createdFiles) record(path, "created");
     for (const path of execution.modifiedFiles) record(path, "modified");

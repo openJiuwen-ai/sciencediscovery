@@ -210,6 +210,8 @@ export function App({ initialToken }: Props) {
   const openArtifactInPanelRef = useRef<(output: SessionArtifactOutput) => void>(() => {});
   /** The same for a turn's file list — see `openWorkspaceFile`. */
   const openWorkspaceFileRef = useRef<(path: string) => void>(() => {});
+  /** The same for a turn's file change — see `openWorkspaceFileDiff`. */
+  const openWorkspaceFileDiffRef = useRef<(runId: string, path: string) => void>(() => {});
   const outputsRef = useRef<readonly SessionArtifactOutput[]>([]);
   /** The subagent whose execution the panel is showing, if any. It is a
    *  mode of the panel rather than a fourth tab: the transcript's line opens
@@ -871,6 +873,16 @@ export function App({ initialToken }: Props) {
    */
   const openWorkspaceFile = useCallback((path: string) => {
     openWorkspaceFileRef.current(path);
+  }, []);
+
+  /**
+   * A row of a turn's file list opens what the run did to that file, which is
+   * what the card is about; the file itself stays reachable from the panel and
+   * from a link in the answer. Stable for the same reason as
+   * `openWorkspaceFile`.
+   */
+  const openWorkspaceFileDiff = useCallback((runId: string, path: string) => {
+    openWorkspaceFileDiffRef.current(runId, path);
   }, []);
 
   /** Back from a child's record or a tool's text to the panel's own groups. */
@@ -1775,6 +1787,16 @@ export function App({ initialToken }: Props) {
     void actions.openFile({ path });
   };
 
+  // A turn's file row opens the run's change to that file. The panel is where
+  // documents are read, and the comparison is another document there.
+  openWorkspaceFileDiffRef.current = (runId, path) => {
+    setPanelGroup("files");
+    setWorkspaceOpen(true);
+    setOpenSubagentId(undefined);
+    setOpenTool(undefined);
+    void actions.openFileDiff(runId, { path });
+  };
+
   // The dialog only keeps its offset while the panel is still showing the
   // dependency: pointing the panel at another document or another group ends
   // the gesture, and the dialog goes back to the middle of the window.
@@ -2108,6 +2130,7 @@ export function App({ initialToken }: Props) {
                   onOpenArtifactPanel={openArtifactPanel}
                   onOpenSubagent={openSubagentDetails}
                   onOpenWorkspaceFile={openWorkspaceFile}
+                  onOpenWorkspaceFileDiff={openWorkspaceFileDiff}
                   onPreviewArtifact={previewTurnArtifact}
                   onPublishArtifact={writableAction(state.detail, actions.publishWorkspaceArtifact)}
                   onOpenTool={openToolDetails}

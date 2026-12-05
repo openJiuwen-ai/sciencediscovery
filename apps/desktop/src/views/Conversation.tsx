@@ -102,6 +102,8 @@ interface Props {
   executionRuns?: readonly ExecutionRun[];
   /** Open a workspace file in the right panel, from a turn's file list. */
   onOpenWorkspaceFile?: (path: string) => void;
+  /** Open what a run did to a file, from a turn's file list. */
+  onOpenWorkspaceFileDiff?: (runId: string, path: string) => void;
   /** Opens the memory card behind a `[alias]` chip in an answer. The report
    *  preview and the conversation point at the same card. */
   onReferenceClick?: (reference: ComposerReference, sessionId?: string) => void;
@@ -394,6 +396,7 @@ export function Conversation({
   outputs,
   executionRuns,
   onOpenWorkspaceFile,
+  onOpenWorkspaceFileDiff,
   pending,
   reviews = [],
   reviewerActive,
@@ -720,6 +723,7 @@ export function Conversation({
                   onDecide={onDecidePermission}
                   onOpenArtifactPanel={onOpenArtifactPanel}
                   onOpenWorkspaceFile={onOpenWorkspaceFile}
+                  onOpenWorkspaceFileDiff={onOpenWorkspaceFileDiff}
                   onPreviewArtifact={onPreviewArtifact}
                   onPublishArtifact={onPublishArtifact}
                   onOpenSubagent={onOpenSubagent}
@@ -750,6 +754,7 @@ export function Conversation({
                   onDecide={onDecidePermission}
                   onOpenArtifactPanel={onOpenArtifactPanel}
                   onOpenWorkspaceFile={onOpenWorkspaceFile}
+                  onOpenWorkspaceFileDiff={onOpenWorkspaceFileDiff}
                   onPreviewArtifact={onPreviewArtifact}
                   onPublishArtifact={onPublishArtifact}
                   onOpenSubagent={onOpenSubagent}
@@ -775,6 +780,7 @@ export function Conversation({
             onDecide={onDecidePermission}
             onOpenArtifactPanel={onOpenArtifactPanel}
             onOpenWorkspaceFile={onOpenWorkspaceFile}
+            onOpenWorkspaceFileDiff={onOpenWorkspaceFileDiff}
             onPreviewArtifact={onPreviewArtifact}
             onPublishArtifact={onPublishArtifact}
             onOpenSubagent={onOpenSubagent}
@@ -809,6 +815,7 @@ export function Conversation({
             onDecide={onDecidePermission}
             onOpenArtifactPanel={onOpenArtifactPanel}
             onOpenWorkspaceFile={onOpenWorkspaceFile}
+            onOpenWorkspaceFileDiff={onOpenWorkspaceFileDiff}
             onPreviewArtifact={onPreviewArtifact}
             onPublishArtifact={onPublishArtifact}
             onOpenSubagent={onOpenSubagent}
