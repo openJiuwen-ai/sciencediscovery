@@ -6,6 +6,7 @@ import { importResearchPackage, sha256, type ExportInput } from "@sciencediscove
 import type { MemoryGraphSnapshot } from "@sciencediscovery/memory";
 import { researchTrajectoryFixture } from "../../../test/support/research-package.fixture.js";
 import { buildConversationBranch } from "./conversation-branches.js";
+import { rejoinTrajectoryMembers, splitTrajectoryMembers, trajectoryMemberPath } from "./research-package-members.js";
 import { countExport, IDEA_RESEARCH_ACTIVE_OMISSION, type ExportArtifact, type ExportSessionRecord } from "./research-snapshots.js";
 
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
@@ -223,4 +224,31 @@ test("trajectory ownership resolves request IDs and exact contexts instead of tr
   assert.deepEqual(copy.trajectory.details.find((row) => row.entry.id === "old-input")!.context, template.context);
   assert.ok(output.omissions?.some((item) => item.includes("轨迹") && item.includes("请求归属")));
   assert.deepEqual(input, original);
+});
+test("a branch of a split package carries its own details, not the source's members", async () => {
+  // #1539 F1: `buildResearchPackageInput` returns split records (details: [], pointers)
+  // plus the members. The branch prunes `trajectory.details`, so on a split input that
+  // filter was a no-op and the package shipped the source's full members against a
+  // pruned index — a package the import then refuses.
+  const { input, source } = branchFixture();
+  const records = input.records as Records;
+  const split = splitTrajectoryMembers(records.sessions);
+  const sourceDetails = split.records[0]!.trajectory.details.length;
+  assert.equal(sourceDetails, 0, "the split layout leaves the pruning filter nothing to read");
+  const splitInput: ExportInput = { ...input, records: { ...(input.records as object), sessions: split.records }, trajectoryMembers: split.members };
+
+  const output = await buildConversationBranch(splitInput, source.session.id, "fixture-answer", async () => { throw new Error("missing"); }, countExport);
+  const branch = output.records as Records;
+  const copy = branch.sessions[0]!;
+  const ids = new Set([...copy.trajectory.index.entries, ...(copy.trajectory.index.untimedEntries ?? [])].map((entry) => entry.id));
+  assert.ok(ids.size > 0, "the branch keeps the selected prefix");
+  assert.equal(copy.trajectory.details.length, 0, "the branch returns the split layout too");
+
+  const members = output.trajectoryMembers ?? [];
+  const rejoined = rejoinTrajectoryMembers(output.records, new Map(members.map((member) => [trajectoryMemberPath(member), member]))) as Records;
+  const kept = rejoined.sessions[0]!.trajectory;
+  assert.deepEqual(kept.details.map((detail) => detail.entry.id), ["input-source", "thinking-source"],
+    "the members carry the branch's details, not the source's");
+  assert.equal(kept.details.length, ids.size, "index and details agree, so the import validates");
+  assert.ok(kept.details.every((detail) => ids.has(detail.entry.id)));
 });

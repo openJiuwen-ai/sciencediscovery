@@ -5,6 +5,7 @@ import type { MemoryGraphSnapshot } from "@sciencediscovery/memory";
 import type { EnvironmentRevision, WorkspaceFileProvenance } from "@sciencediscovery/schema";
 import type { TrajectoryEntry } from "@sciencediscovery/trajectory";
 import { casHashes, versionRefs } from "./research-package-history.js";
+import { rejoinTrajectoryMembers, splitTrajectoryMembers, trajectoryMemberPath } from "./research-package-members.js";
 import { IDEA_RESEARCH_ACTIVE_OMISSION, type ExportArtifact, type ExportSessionRecord } from "./research-snapshots.js";
 import { SessionStoreHttpError } from "./store.js";
 
@@ -19,6 +20,13 @@ export async function buildConversationBranch(
     environmentRevisions?: EnvironmentRevision[]; versionObjects?: ReturnType<typeof versionRefs>;
     [key: string]: unknown;
   };
+  // A schema-2 input (C-b) keeps each Session's details in `trajectory/…` members and
+  // leaves `details: []` behind. The pruning below filters `trajectory.details`, so join
+  // them back first; the branch is split again before it is returned, from its own
+  // filtered index, so the members carry exactly what the branch kept (#1539 review).
+  const sourceMembers = new Map((input.trajectoryMembers ?? []).map((member) => [trajectoryMemberPath(member), member]));
+  const hadMembers = sourceMembers.size > 0;
+  if (hadMembers) records.sessions = (rejoinTrajectoryMembers(records, sourceMembers) as typeof records).sessions;
   const source = records.sessions.find((row) => row.session.id === sourceId);
   if (!source) throw new SessionStoreHttpError("Source session not found", 404);
   const index = source.messages.findIndex((row) => row.id === messageId);
@@ -130,6 +138,8 @@ export async function buildConversationBranch(
   source.trajectory.index.agents = source.trajectory.index.agents.filter((agent) => agents.has(agent.id));
   const entryIds = new Set([...source.trajectory.index.entries, ...source.trajectory.index.untimedEntries].map((entry) => entry.id));
   source.trajectory.details = source.trajectory.details.filter((detail) => entryIds.has(detail.entry.id));
+  // The pointers describe the source package's members; the branch names its own below.
+  if (!source.trajectory.details.length) source.trajectory.detailsPaths = undefined;
   source.trajectory.runIds = [...turnIds];
   // Do not inherit an imported package's broader trajectory read authority.
   source.trajectory.access = undefined;
@@ -299,6 +309,11 @@ export async function buildConversationBranch(
     omit("来源证据包中已省略的历史内容无法通过会话分叉补回。");
   }
   records.exportProfile = profile;
-  return { ...input, source: { ...input.source, sessionIds: [sourceId] }, records, exportProfile: profile,
+  // The branch is split like its source was: the members carry the branch's pruned
+  // details, not the source's, and a branch that kept nothing carries none.
+  const split = hadMembers ? splitTrajectoryMembers([source]) : undefined;
+  return { ...input, source: { ...input.source, sessionIds: [sourceId] },
+    records: split ? { ...records, sessions: split.records } : records,
+    trajectoryMembers: split ? split.members : input.trajectoryMembers, exportProfile: profile,
     objects: [...objects].filter(([hash]) => needed.has(hash)).map(([, object]) => object), omissions };
 }

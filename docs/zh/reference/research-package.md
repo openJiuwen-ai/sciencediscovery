@@ -93,5 +93,5 @@ projects/<projectId>/research-packages/<packageChecksum>/<operationId>/
   snapshot.sdresearch
 ```
 
-导入后的本地副本保留包内的 `manifest.json` 与 `records.json`，导入流程不重写这两个文件；原始归档 `snapshot.sdresearch` 始终保持导入时的字节不变。schema 1 包的 `records.json` 本来就内联轨迹明细；schema 2 包的明细在 `trajectory/` 成员里，并回记录发生在导入侧（随 API 侧成员并回一起提供），到那时副本会改写为内联 `records.json` 与对应的 schema 1 manifest，使二者互相一致。
+导入后的本地副本按包版本处理：schema 1 包原样保留包内的 `manifest.json` 与内联 `records.json`；schema 2 包的 `trajectory/` 成员在导入时并回记录，副本写出内联 `records.json`，并把 manifest 改写为 schema `1`、按实际写出的字节重算 `records.json` 清单项，使二者互相一致。原始归档 `snapshot.sdresearch` 始终保持导入时的字节不变。
 旧版本包若没有工作区当前文件、科学记忆或历史执行记录，系统无法从哈希或元数据重建这些内容，会在 receipt 中保留相应遗漏说明；需要使用更新后的版本从原始项目重新导出。包中的工作区修订目前保存完整修订元数据及当前文件字节；旧修订字节与独立 Notebook 执行历史尚未持久化，因此不承诺恢复它们。运行中的任务导入后会标记为已取消，不会自动重跑；跨环境获得相同结论还需要兼容的软件、数据、模型、硬件与随机性设置。
