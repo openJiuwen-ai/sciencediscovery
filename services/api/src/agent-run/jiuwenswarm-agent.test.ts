@@ -653,6 +653,129 @@ test("a reported failure that names its own cause keeps it, even with gateway ev
   }
 });
 
+/**
+ * The class the adapter put on its own `run.failed`, which the run used to discard.
+ *
+ * The adapter classifies the failures it catches itself and sends the result as
+ * `errorCode`, which the schema requires. Reading it back is the only way a tool or
+ * sandbox failure can reach a code of its own: the gateway never saw those requests,
+ * so it has no class to append, and the adapter's wording is all that is left.
+ */
+async function failureOf(reported: unknown, error: string): Promise<Error> {
+  const event = reported === undefined
+    ? { type: "run.failed", error }
+    : { type: "run.failed", error, errorCode: reported };
+  const adapter = await fakeAdapter((_request, response) => {
+    response.writeHead(200);
+    response.end(line({ event }) + line({ done: { finalText: "" } }));
+  });
+  try {
+    const failure = await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url })(options())
+      .execute("go").then(() => undefined, (thrown: Error) => thrown);
+    assert.ok(failure, "the run must still fail");
+    return failure;
+  } finally {
+    await adapter.close();
+  }
+}
+
+test("a reported class reaches the run when the gateway has no record of the failure", async () => {
+  // The tool and sandbox path: no model request is in flight, so nothing above can
+  // classify the run, and the text is one this build has no vocabulary for. The class
+  // the adapter reported is the whole of the evidence.
+  const { classifyRunFailure } = await import("../run-failure.js");
+  const cases: Array<[string, string]> = [
+    ["transport-error", "[181001] model call failed: APIConnectionError: Connection error."],
+    ["server-error", "execution failed: upstream overloaded"],
+    ["unauthorized", "sandbox rejected the request: access denied by policy"],
+    ["rate-limited", "sandbox refused: quota exhausted for this project"],
+    ["timeout", "sandbox exceeded its wall clock budget"],
+  ];
+  for (const [reported, text] of cases) {
+    const failure = await failureOf(reported, text);
+    assert.equal(classifyRunFailure(failure), reported, `${reported}: ${text}`);
+    assert.match(failure.message, new RegExp(`adapter failure ${reported}`), "the class is carried in the text");
+    assert.ok(failure.message.startsWith(text), "the reported text is kept verbatim in front of it");
+  }
+});
+
+test("a class this build cannot name is not carried at all", async () => {
+  // `RUN_FAILURE_CODES` has a title and a way out for every value, and the two clients
+  // render from it. Passing an unknown class through would reach the card as an empty
+  // title, which is worse than the catch-all it degrades to; the text is left alone so
+  // the failure reads exactly as the adapter reported it.
+  const { classifyRunFailure } = await import("../run-failure.js");
+  const unknown = await failureOf("quantum-flux", "sandbox exited unexpectedly");
+  assert.equal(unknown.message, "sandbox exited unexpectedly", "no token is appended for an unknown class");
+  assert.equal(classifyRunFailure(unknown), "semantic-error");
+});
+
+test("the adapter's catch-all is not carried as if it were evidence", async () => {
+  // `semantic-error` is what the adapter reports when it recognised nothing either.
+  // Appending it would change no code and only lengthen a message the reader has to
+  // read, so it stays out of the text.
+  const caught = await failureOf("semantic-error", "sandbox exited unexpectedly");
+  assert.equal(caught.message, "sandbox exited unexpectedly");
+});
+
+test("a run that fails without a reported class behaves as it did before", async () => {
+  // The field is required by the schema, but a run can still end on a `done` with a
+  // status and never emit `run.failed`. The old path must not change: no token, the
+  // reported text, and the catch-all when it names nothing.
+  const { classifyRunFailure } = await import("../run-failure.js");
+  const bare = await failureOf(undefined, "interaction round execution failed");
+  assert.equal(bare.message, "interaction round execution failed");
+  assert.equal(classifyRunFailure(bare), "semantic-error");
+  // And a message that names its own cause keeps deciding, with nothing appended.
+  const named = await failureOf("transport-error", "Model request failed with status 403: forbidden");
+  assert.doesNotMatch(named.message, /adapter failure/, "a stated cause is not supplemented");
+  assert.equal(classifyRunFailure(named), "unauthorized");
+});
+
+test("a class in the text does not outrank what the text itself names", async () => {
+  // Both signals are computed from the same sentence. When the sentence names a cause,
+  // that is the more specific answer; the reported class is only a fallback for the
+  // vocabulary this build lacks.
+  const { classifyRunFailure } = await import("../run-failure.js");
+  const failure = await failureOf("semantic-error", "429 rate limit exceeded");
+  assert.equal(classifyRunFailure(failure), "rate-limited");
+  assert.equal(
+    classifyRunFailure(new Error("interaction round execution failed; adapter failure semantic-error")),
+    "semantic-error",
+    "the catch-all token changes nothing when it is the only evidence",
+  );
+});
+
+test("a model stream failure still reports the stream, not the reported class", async () => {
+  // A run that ends on a model stream has a class from the gateway, which names the
+  // request that failed. That is more specific than the adapter's own guess, so the
+  // reported class must not pre-empt it — even when the adapter filled the field in.
+  const adapter = await fakeAdapter(async ({ body }, response) => {
+    response.writeHead(200);
+    await fetch(`${body.model.baseUrl}/chat/completions`, {
+      method: "POST", headers: { authorization: `Bearer ${body.model.apiKey}` }, body: JSON.stringify({ messages: [] }),
+    }).then(r => r.text()).catch(() => undefined);
+    response.end(
+      line({ event: { type: "run.failed", error: "interaction round execution failed", errorCode: "server-error" } })
+      + line({ done: { finalText: "" } }),
+    );
+  });
+  try {
+    const agent = createJiuwenSwarmAgentFactory({
+      adapterUrl: adapter.url,
+      modelStreamer: async () => { throw new Error("terminated"); },
+    })(options());
+    const error = await agent.execute("go").then(() => undefined, (failure: Error) => failure);
+    assert.ok(error);
+    assert.match(error.message, /model stream network/, "the gateway's class is the one carried");
+    assert.doesNotMatch(error.message, /adapter failure/, "the reported class is not appended as well");
+    const { classifyRunFailure } = await import("../run-failure.js");
+    assert.equal(classifyRunFailure(error), "stream-dropped");
+  } finally {
+    await adapter.close();
+  }
+});
+
 test("an adapter that refuses the run is reported with its status", async () => {
   const adapter = await fakeAdapter((_request, response) => {
     response.writeHead(401);
