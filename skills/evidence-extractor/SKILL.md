@@ -1,6 +1,6 @@
 ---
 name: evidence-extractor
-description: Use this skill when a research workflow needs source-grounded evidence extraction from a `literature_sources.json` package or compatible source list. Produces an integration-ready evidence package with claims, evidence, citations, confidence/strength labels, quality notes, and partial results when some sources cannot be processed. Not for literature search, deduplication, final report writing, cross-source synthesis, or workflow coordination.
+description: Extract cited claims, findings and confidence labels from supplied source lists. Use for source-grounded evidence packages, including partial results; not search, deduplication, report writing, final synthesis or coordination.
 ---
 
 # Evidence Extractor

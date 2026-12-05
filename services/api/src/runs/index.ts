@@ -13,6 +13,8 @@ import { settingsConfirmationInstruction } from "../configuration/settings-confi
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import { capabilityObservationEvent } from "../agent-run/capability-observations.js";
+
 import { setTimeout as runtimeDelay } from "node:timers/promises";
 import { ApiStatusError } from "../http/api-status-error.js";
 export { ApiStatusError };
@@ -20,7 +22,10 @@ import { routeSpecialistPermissions } from "../specialist-runtime/permissions.js
 import { createNativeAgent } from "../native-agent/index.js";
 import { mainRuntimeConfigTool } from "../specialist-runtime/main-config.js";
 import { codexAgentFactory } from "../specialist-runtime/agent.js";
-import { createSessionTitleTool, sessionTitleInstructions } from "./session-title-tool.js";
+import { createSessionTitleTool } from "./session-title-tool.js";
+import { assertReportCitationContract } from "./report-citations.js";
+import { ReportReferenceBuffer } from "./report-references.js";
+import { WebPageEvidenceGate } from "./webpage-evidence.js";
 import { materializeArtifact } from "../artifacts/materialize.js";
 import { CONFIGURATION_PENDING_STATES, configurationDecisionReady, getConfigurationInteraction, listConfigurationInteractions } from "../configuration/interaction-wait.js";
 import { persistNativeConfigurationWait } from "../configuration/runtime-bridge.js";
@@ -969,7 +974,6 @@ async function executeAgentRun(
   const workflowInstructions = [
     CONFIGURATION_CONNECTOR_DISCOVERY_INSTRUCTIONS,
     ideaTreeLeadInstructions(settingsSnapshot.ideaTreeSettings),
-    sessionTitleInstructions(session.title),
   ].filter(Boolean).join("\n\n");
   let leaseHeartbeatQueue = Promise.resolve();
   let leaseHeartbeatTimer: ReturnType<typeof setInterval> | undefined;
@@ -1229,10 +1233,8 @@ async function executeAgentRun(
   // entries whose turnId matches the declaring context, so a subagent's claims
   // are not absorbed by a report the leader declares (and vice versa). Deduped
   // by (id, version, label) so a claim cited N times does not push N copies.
-  const chipMapBuffer: Array<{ turnId: string; reference: ComposerReference }> = [];
-  const claimIds: Array<{ turnId: string; claimId: string }> = [];
-  const referenceKey = (reference: ComposerReference): string =>
-    `${reference.id}#${reference.version ?? ""}#${reference.label}`;
+  const reportReferences = new ReportReferenceBuffer();
+  const webpageEvidence = new WebPageEvidenceGate(store.dataDir);
   /** A chip_map entry as the report version stores it. The owning Session
    *  travels with it so the citation card reads a node created in another
    *  Session where it actually lives. */
@@ -1243,41 +1245,6 @@ async function executeAgentRun(
     ...(entry.sessionId === undefined ? {} : { sessionId: entry.sessionId }),
     ...(entry.version === undefined ? {} : { version: entry.version }),
   });
-  const pushChipReference = (turnId: string, reference: ComposerReference): void => {
-    // Dedup within the buffer: the same alias→node from multiple declare_claim
-    // calls in one context should land once on the report, not N times.
-    const key = `${turnId}#${referenceKey(reference)}`;
-    if (chipMapBuffer.some((entry) => `${entry.turnId}#${referenceKey(entry.reference)}` === key)) return;
-    chipMapBuffer.push({ turnId, reference });
-  };
-  const pushClaimId = (turnId: string, claimId: string): void => {
-    const key = `${turnId}#${claimId}`;
-    if (claimIds.some((entry) => `${entry.turnId}#${entry.claimId}` === key)) return;
-    claimIds.push({ turnId, claimId });
-  };
-  // Per-run drain closure: returns + clears only the entries tagged with this
-  // turnId, leaving other execution contexts buffered for a later report in
-  // that context. Without a turnId (legacy callers / non-contextual drain),
-  // drain everything to preserve prior behavior. Passed per-call into
-  // declareWorkspaceArtifact so concurrent runs in one process never overwrite
-  // each other's accumulator (the prior singleton instance field was stomped
-  // by whichever run called setReferencesProvider last).
-  const drainReferences = (turnId?: string): { references: ComposerReference[]; claimIds: string[] } => {
-    const drainAll = turnId === undefined;
-    const matching = (entry: { turnId: string }): boolean => drainAll || entry.turnId === turnId;
-    const references = chipMapBuffer.filter(matching).map((entry) => entry.reference);
-    const claimIdsDrained = claimIds.filter(matching).map((entry) => entry.claimId);
-    // Keep only the entries that did NOT match; rebuild so the index access is
-    // well-typed under noUncheckedIndexedAccess (splice-by-index widens to
-    // ``T | undefined``).
-    const keepRefs = chipMapBuffer.filter((entry) => !matching(entry));
-    const keepClaims = claimIds.filter((entry) => !matching(entry));
-    chipMapBuffer.length = 0;
-    chipMapBuffer.push(...keepRefs);
-    claimIds.length = 0;
-    claimIds.push(...keepClaims);
-    return { references, claimIds: claimIdsDrained };
-  };
   let assistantText = "";
   let turnTruncated = false;
   let workspaceSnapshot = new Map<string, string>();
@@ -1433,6 +1400,7 @@ async function executeAgentRun(
     turnId: string,
     sourcePathPrefix?: string,
     parentSubagentId?: string,
+    citationChainEnabled = memoryGraphSink.enabled,
   ): Pick<WorkspaceAgentOptions, "declareArtifact" | "getFileProvenance" | "listArtifacts" | "readArtifact" | "materializeArtifact"> => ({
     materializeArtifact: (input, signal) => materializeArtifact(store, { ...input, signal, sessionId, workspaceRoot, sourcePathPrefix, subagentId: parentSubagentId }),
     declareArtifact: async (input) => {
@@ -1457,41 +1425,15 @@ async function executeAgentRun(
         name: input.name?.trim() || defaultName,
         path: input.path,
         parentSubagentId,
-        referencesProvider: drainReferences,
+        referenceSnapshot: turnId => reportReferences.snapshot(turnId),
+        validateReport: ({ kind, body, references }) => assertReportCitationContract(kind, body, references,
+          citationChainEnabled && memoryGraphSink.enabled && Boolean(memoryGraphClient)),
         sessionId,
         sourcePath,
         turnId,
         workspaceRoot,
       });
       await emit({ artifact: result.artifact, type: "artifact.upserted", version: result.version });
-      // Reconcile [alias] tokens written in the report body against the chip
-      // references drained onto this version. A token in the body with no
-      // matching reference means a declare_claim ran without the alias in its
-      // cites_evidence_aliases/cites_artifact_aliases — that chip will render
-      // as plain text. Log it so the failure is diagnosable from the run log,
-      // and (for report kinds) inject an instruction telling the LLM to
-      // re-declare the missing aliases + re-declare the output.
-      const kind = result.artifact.kind;
-      const isReportKind = kind === "markdown" || kind === "latex" || kind === "report";
-      if (isReportKind) {
-        const refLabels = new Set((result.version.references ?? []).map((reference) => reference.label));
-        let bodyLabels: Set<string> | null = null;
-        try {
-          const bodyPath = join(workspaceRoot, input.path);
-          const body = await readFile(bodyPath, "utf8");
-          bodyLabels = new Set(Array.from(body.matchAll(/\[(evidence|artifact|sourcefile|dbrecord)\d+\]/g)).map((match) => match[0].slice(1, -1)));
-        } catch {
-          // Body unreadable (path moved/deleted/non-text) — skip reconciliation;
-          // never block the declare on a read failure.
-        }
-        if (bodyLabels) {
-          const orphan = Array.from(bodyLabels).filter((label) => !refLabels.has(label));
-          if (orphan.length) {
-            result.instruction =
-              `The report body contains ${orphan.map((label) => `[${label}]`).join(", ")} tokens that have no matching entry in any declare_claim's cites_evidence_aliases/cites_artifact_aliases/cites_source_file_aliases/cites_dbrecord_aliases, so they will render as plain text instead of clickable chips. To fix: for each missing artifact alias, call list_artifacts to resolve its artifact_id (or reuse the id an earlier declare_artifact returned), then call declare_claim again passing cites_artifact_aliases={"artifactN": "<artifact_id>"} for each; for a missing evidence alias, pass cites_evidence_aliases={"evidenceN": "<evidence_id>"}; for a missing sourcefile alias, the file_id is the SourceFile node's file_id (obtain via query_graph or list_files), pass cites_source_file_aliases={"sourcefileN": "<file_id>"} — only for non-PDF data files (a PDF must go via declare_evidence → cites_evidence_aliases). For a missing dbrecord alias (a db-search record this session retrieved), pass cites_dbrecord_aliases={"dbrecordN": "<source>:<identifier>"} — source is the db source id from the search results (e.g. "uniprot"), identifier is the record’s primary id (e.g. "P38398"); use query_graph to look up source/identifier when unsure (a bare identifier is only accepted when unambiguous within the session, otherwise the sidecar 422s with db_record_not_found). Then call declare_artifact(output) again so the new chip references drain onto a fresh version. Never write a [alias] token in the body without a matching key in the same declare_claim's alias params.`;
-          }
-        }
-      }
       return result;
     },
     getFileProvenance: async (path) => {
@@ -1654,7 +1596,7 @@ async function executeAgentRun(
       // aren't in the graph, and OR keeps the loose recall — term-AND would
       // zero out results on the first absent word. Explicit pass makes the
       // intent visible; behavior is unchanged from the default.
-      return memoryGraphClient.queryMatch(query, sessionId, "any_term");
+      return webpageEvidence.annotate(await memoryGraphClient.queryMatch(query, sessionId, "any_term"));
     },
     declareEvidence: async (input) => {
       if (!memoryGraphClient || !memoryGraphSink.enabled) {
@@ -1663,8 +1605,8 @@ async function executeAgentRun(
       // The Evidence is registered as a chip only when a subsequent
       // declare_claim cites it via an alias (the claim's chip_map carries the
       // alias → evidence_id mapping); declare_evidence itself has no alias to
-      // register, so it does not push to chipMapBuffer here.
-      return memoryGraphClient.declareEvidence(input, sessionId);
+      // register, so it does not push to reportReferences here.
+      return webpageEvidence.declare(input, sessionId, memoryGraphClient);
     },
     declareClaim: async (input) => {
       if (!memoryGraphClient || !memoryGraphSink.enabled) {
@@ -1718,9 +1660,9 @@ async function executeAgentRun(
         // Tagged with this run's id so the report this leader declares drains
         // only the leader's claims, not a subagent's.
         for (const [alias, entry] of Object.entries(result.chipMap)) {
-          pushChipReference(runId, chipReference(alias, entry));
+          reportReferences.addReference(runId, chipReference(alias, entry));
         }
-        pushClaimId(runId, result.claimId);
+        reportReferences.addClaim(runId, result.claimId);
       }
       return result;
     },
@@ -2114,7 +2056,8 @@ async function executeAgentRun(
             enabledConnectorIds: subagentConnectorIds,
             ...(approvalsByJiuwenSwarm ? { requestApproval } : {}),
             ...(scientificEnvironments ? { environments: scientificEnvironments } : {}),
-            ...createArtifactBindings(subagentWorkspaceRoot, childExecution.identity.executionId, handoff.privateWorkspacePath, subagent.id),
+            ...createArtifactBindings(subagentWorkspaceRoot, childExecution.identity.executionId, handoff.privateWorkspacePath, subagent.id,
+              memoryGraphSink.enabled && specialist?.enabledSkillIds?.includes("report-writer") === true),
             ...createWorkspaceExecutionBindings({
               rootRunId: runId,
               beginExternalWait: () => {
@@ -2185,7 +2128,7 @@ async function executeAgentRun(
             // so the report-writer subagent can build Evidence/Claim nodes,
             // emit [alias] chips, and have them drained onto the report
             // Artifact version it writes. declare_claim pushes into the
-            // shared run-scoped chipMapBuffer/claimIds (same closure as the
+            // shared run-scoped reportReferences (same closure as the
             // leader's declareClaim), which provenanceRecorder drains when
             // declare_artifact writes a markdown/latex/report version.
             // trace_provenance/review_checkpoint are reviewer-specialist tools
@@ -2203,13 +2146,13 @@ async function executeAgentRun(
                   // entities that aren't in the graph, and OR keeps the loose
                   // recall — term-AND would zero out results on the first
                   // absent word.
-                  return memoryGraphClient.queryMatch(query, sessionId, "any_term");
+                  return webpageEvidence.annotate(await memoryGraphClient.queryMatch(query, sessionId, "any_term"));
                 },
                 declareEvidence: async (input) => {
                   if (!memoryGraphClient || !memoryGraphSink.enabled) {
                     return { status: "error", code: "memory_graph_disabled", message: "memory graph not available" };
                   }
-                  return memoryGraphClient.declareEvidence(input, sessionId);
+                  return webpageEvidence.declare(input, sessionId, memoryGraphClient);
                 },
                 declareClaim: async (input) => {
                   if (!memoryGraphClient || !memoryGraphSink.enabled) {
@@ -2240,9 +2183,9 @@ async function executeAgentRun(
                   );
                   if (result.status === "ok") {
                     for (const [alias, entry] of Object.entries(result.chipMap)) {
-                      pushChipReference(childExecution.identity.executionId, chipReference(alias, entry));
+                      reportReferences.addReference(childExecution.identity.executionId, chipReference(alias, entry));
                     }
-                    pushClaimId(childExecution.identity.executionId, result.claimId);
+                    reportReferences.addClaim(childExecution.identity.executionId, result.claimId);
                   }
                   return result;
                 },
@@ -2288,10 +2231,15 @@ async function executeAgentRun(
               name: subagentConfig.name,
             },
             skills: subagentSkills,
+            inheritGlobalSdkSkills: settingsSnapshot.skillSelectionMode === "all" && pluginEnabled(settingsSnapshot.plugins, "skill")
+              && (!sessionSpecialist || specialistCapabilityAccess(sessionSpecialist) !== "specific")
+              && (!specialist || specialistCapabilityAccess(specialist) !== "specific"),
             ...(specialist ? { specialist: { description: specialist.description, instructions: specialist.instructions, name: specialist.name } } : {}),
             workspaceRoot: subagentWorkspaceRoot,
           };
           const observeSubagentEvent = (event: Parameters<NonNullable<import("../agent-run/create-agent-run.js").AgentRunBindings["observer"]>>[0]) => {
+            const observation = capabilityObservationEvent(event, `subagent:${subagent.id}`);
+            if (observation) void emit(observation);
             if (event.type === "turn_start") {
               activeMessageStep = undefined;
               const nextTurn = subagent.turnCount + 1;
@@ -2592,6 +2540,8 @@ async function executeAgentRun(
     history: promptHistory,
     ...(skillPackagesRoot ? { skillPackagesRoot } : {}),
     skills: runtimeSkills,
+    inheritGlobalSdkSkills: settingsSnapshot.skillSelectionMode === "all" && pluginEnabled(settingsSnapshot.plugins, "skill")
+      && (!sessionSpecialist || specialistCapabilityAccess(sessionSpecialist) !== "specific"),
     specialists: store.listSpecialists()
       .filter((specialist) => specialist.enabled !== false)
       .map((specialist) => ({
@@ -2650,6 +2600,8 @@ async function executeAgentRun(
   });
   const observeMainEvent: NonNullable<import("../agent-run/create-agent-run.js").AgentRunBindings["observer"]> = (event) => {
     const publish = (value: RunStreamEvent) => emit({ ...value, ...(event.evidence ? { evidence: event.evidence } : {}) });
+    const observation = capabilityObservationEvent(event, "main");
+    if (observation) void publish(observation);
     const active = activeSessions.get(sessionId);
     if (active) active.lastActivityAt = new Date().toISOString();
     if (event.type === "model_usage") {
@@ -3551,6 +3503,7 @@ export function computeSettingsSnapshot(store: SessionStore, sessionId: string):
     enabledConnectorIds: capabilities.connectorIds,
     enabledSkillIds: capabilities.skillIds,
   };
+
   // A specific Specialist's skill set is its own list. Pinned libraries are a
   // separate Session-level way to recall skills, so they cannot remain in the
   // snapshot or an empty specific selection would still receive their skills.

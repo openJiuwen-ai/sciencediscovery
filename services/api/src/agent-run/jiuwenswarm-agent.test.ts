@@ -13,12 +13,13 @@
 // limitations under the License.
 
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import { setTimeout as delay } from "node:timers/promises";
-import type { ModelUsage, streamModelTurn } from "@sciencediscovery/model";
+import type { ModelTurn, ModelUsage, streamModelTurn } from "@sciencediscovery/model";
 
 import type { AgentEvent } from "@sciencediscovery/orchestration";
 import { Type } from "typebox";
@@ -30,6 +31,8 @@ import { createToolRegistry, startPluginScope, type NativeAgentOptions } from ".
 import {
   createJiuwenSwarmAgentFactory,
   jiuwenSwarmSessionKey,
+  JIUWENSWARM_HOST_TOOLS,
+  JIUWENSWARM_NATIVE_WEB_TOOLS,
   jiuwenSwarmConfigFromEnv,
 } from "./jiuwenswarm-agent.js";
 
@@ -58,6 +61,25 @@ async function fakeAdapter(
 }
 
 const line = (value: unknown) => JSON.stringify(value) + "\n";
+
+async function readBridgeReply(response: Response): Promise<{ isError: boolean; text: string }> {
+  const value: unknown = await response.json();
+  assert.ok(value && typeof value === "object" && "isError" in value && typeof value.isError === "boolean"
+    && "text" in value && typeof value.text === "string");
+  return { isError: value.isError, text: value.text };
+}
+
+
+async function discoverTools(body: { bridge: { url: string; token: string } }, response: ServerResponse, names: string[]) {
+  const args = { query: `select:${names.join(",")}` };
+  response.write(line({ event: { type: "tool.started", trace: { id: `discover-${names.join("-")}`, name: "tool_search", args, status: "running" } } }));
+  const reply = await fetch(body.bridge.url, { method: "POST", headers: { authorization: `Bearer ${body.bridge.token}` },
+    body: JSON.stringify({ name: "tool_search", arguments: args }) });
+  assert.equal(reply.status, 200);
+  const result = await readBridgeReply(reply);
+  assert.equal(result.isError, false, result.text);
+}
+
 
 test("the JiuwenSwarm adapter receives the platform base and the selected Specialist role", async () => {
   const adapter = await fakeAdapter((_request, response) => {
@@ -311,6 +333,7 @@ test("plugin-contributed tools (update_plan) are offered to the adapter and run 
   const adapter = await fakeAdapter(async ({ body }, response) => {
     offered = body.tools.map((tool: { name: string }) => tool.name);
     response.writeHead(200);
+    await discoverTools(body, response, ["update_plan"]);
     response.write(line({ event: { type: "tool.started", trace: { id: "call-plan", name: "update_plan", args: { plan: [{ step: "Do it", status: "in_progress" }] }, status: "running" } } }));
     const call = await fetch(body.bridge.url, {
       method: "POST", headers: { authorization: `Bearer ${body.bridge.token}` },
@@ -325,7 +348,7 @@ test("plugin-contributed tools (update_plan) are offered to the adapter and run 
     await agent.execute("plan it");
     assert.ok(offered.includes("update_plan"), `offered: ${offered.join(", ")}`);
     assert.ok(offered.includes("echo"), "the workspace tools are still offered");
-    assert.equal(events.filter((event) => event.type === "tool_execution_end").length, 1);
+    assert.equal(events.filter((event) => event.type === "tool_execution_end" && event.toolName === "update_plan").length, 1);
     assert.equal(reply.isError, false, reply.text);
     assert.deepEqual(updates, [{ plan: [{ status: "in_progress", step: "Do it" }] }]);
   } finally {
@@ -989,7 +1012,7 @@ test("tool details in the run's events are sanitised and bounded like the native
   }
 });
 
-test("deferred tools (custom MCP) are callable at once, and tool_search is offered and answers", async () => {
+test("deferred tools are registered for execution and become callable after tool_search", async () => {
   const bulky = {
     label: "Bulky", name: "mcp__custom-1__bulky", description: "A deferred MCP tool.", deferred: true,
     parameters: Type.Object({ text: Type.String() }),
@@ -1023,7 +1046,7 @@ test("deferred tools (custom MCP) are callable at once, and tool_search is offer
   }
 });
 
-test("a run with no deferred tools is not offered tool_search", async () => {
+test("tool_search is registered before executor-owned tools are discovered", async () => {
   let offered: string[] = [];
   const adapter = await fakeAdapter(async ({ body }, response) => {
     offered = body.tools.map((tool: { name: string }) => tool.name);
@@ -1032,13 +1055,13 @@ test("a run with no deferred tools is not offered tool_search", async () => {
   });
   try {
     await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url })(options()).execute("go");
-    assert.ok(!offered.includes("tool_search"), offered.join(", "));
+    assert.ok(offered.includes("tool_search"), offered.join(", "));
   } finally {
     await adapter.close();
   }
 });
 
-test("the tools offered are exactly the native registry's, every one with its own schema (plus tool_search when some are deferred)", async () => {
+test("the tools offered are exactly the native registry's, every one with its own schema plus tool and skill discovery", async () => {
   const planStore = { latest: async () => undefined, update: async () => ({ id: "p", steps: [] }) as never };
   const deferredTool = {
     label: "D", name: "mcp__custom-2__d", description: "deferred", deferred: true,
@@ -1087,9 +1110,10 @@ function timedTools(log: string[], concurrencySafe: boolean) {
 }
 
 /** One model response with two tool calls; JiuwenSwarm calls them side by side, the second one first. */
-async function respondWithTwoCalls(names: [string, string], calls: Array<{ args?: unknown; name: string }>, script?: { reverse?: boolean }) {
+async function respondWithTwoCalls(names: [string, string], calls: Array<{ args?: unknown; name: string }>, script?: { reverse?: boolean; discover?: string[] }) {
   return await fakeAdapter(async ({ body }, response) => {
     response.writeHead(200);
+    if (script?.discover) await discoverTools(body, response, script.discover);
     response.write(line({ event: { type: "assistant.response.started", responseId: "r1", turn: 1 } }));
     calls.forEach((call, index) => response.write(line({ event: { type: "tool.started", trace: { id: `c${index + 1}`, name: call.name, args: call.args ?? {}, status: "running" } } })));
     const send = (call: { args?: unknown; name: string }) => fetch(body.bridge.url, {
@@ -1127,7 +1151,7 @@ test("two update_plan calls in one response: the earlier one is superseded, as i
   const planStore = { latest: async () => undefined, update: async (input: unknown) => { updates.push(input); return { id: "p", steps: [] } as never; } };
   const first = { plan: [{ step: "first", status: "pending" }] };
   const second = { plan: [{ step: "second", status: "pending" }] };
-  const adapter = await respondWithTwoCalls(["update_plan", "update_plan"], [{ name: "update_plan", args: first }, { name: "update_plan", args: second }]);
+  const adapter = await respondWithTwoCalls(["update_plan", "update_plan"], [{ name: "update_plan", args: first }, { name: "update_plan", args: second }], { discover: ["update_plan"] });
   try {
     await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url, planning: "update_plan" })(options({ planStore: planStore as never })).execute("plan");
     assert.deepEqual(updates, [{ plan: [{ status: "pending", step: "second" }] }]);
@@ -1208,6 +1232,8 @@ test("by default the model plans with JiuwenSwarm's todo tools, not our update_p
     assert.deepEqual(sent.nativeTools, ["todo_create", "todo_modify", "todo_list", "todo_get"]);
     assert.equal(sent.tools.some((tool: { name: string }) => tool.name === "update_plan"), false);
     assert.equal(sent.hiddenJiuwenSwarmTools.includes("todo_create"), false);
+    assert.match(sent.systemPrompt, /keep a task list with todo_create and todo_modify/);
+    assert.doesNotMatch(sent.systemPrompt, /select:todo_create/);
   } finally {
     await adapter.close();
   }
@@ -1325,8 +1351,9 @@ test("default delegation uses platform task and hides the Swarm-native lifecycle
   try {
     await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url })(withRunSubagent()).execute("go");
     assert.ok(sent.tools.some((tool: { name: string }) => tool.name === "task"));
-    assert.match(sent.tools.find((tool: { name: string }) => tool.name === "task")?.description ?? "",
-      /Do not also request the complete report or source package/);
+    const taskDescription = sent.tools.find((tool: { name: string }) => tool.name === "task")?.description ?? "";
+    assert.match(taskDescription, /declare_artifact plus a concise handoff with artifact ID\/version/);
+    assert.match(taskDescription, /Request full inline output only when the user needs it/);
     assert.equal(sent.toolTimeoutSeconds, subagentCapableParentRunTimeoutMs() / 1000);
     assert.equal("nativeTools" in sent, false);
     assert.equal(sent.jiuwenSwarmTools, "all");
@@ -1334,6 +1361,7 @@ test("default delegation uses platform task and hides the Swarm-native lifecycle
       assert.ok(sent.hiddenJiuwenSwarmTools.includes(name), `${name} must be hidden even with all native tools enabled`);
     }
     assert.match(sent.systemPrompt, /Delegation for this run uses only the platform task tool/);
+    assert.match(sent.systemPrompt, /If task is not visible, discover it with tool_search\(query="select:task"\)/);
   } finally {
     await adapter.close();
   }
@@ -1518,6 +1546,7 @@ test("a task call that leaves out its prompt is withheld, and only the model's r
       method: "POST", headers: { authorization: `Bearer ${body.model.apiKey}` },
       body: JSON.stringify({ stream: true, messages }),
     }).then((reply) => reply.text()));
+    await discoverTools(body, response, ["task"]);
     // The first turn: the model calls task without its instructions.
     await ask([{ role: "user", content: "go" }]);
     // The recovery turn: the model re-issues the call with a prompt.
@@ -1812,19 +1841,19 @@ test("no part of the conversation is sent to the adapter: JiuwenSwarm holds the 
   }
 });
 
-test("JiuwenSwarm's own prompt is kept with ours before it by default, and replaced only when asked", async () => {
+test("the product prompt replaces SDK rules by default; prepend remains an explicit compatibility option", async () => {
   const sent: any[] = [];
   const adapter = await fakeAdapter(async ({ body }, response) => { sent.push(body); response.writeHead(200); response.end(line({ done: { finalText: "ok" } })); });
   try {
     const { store } = planRecorder();
     await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url, subagents: "jiuwenswarm" })(withRunSubagent({ planStore: store as never })).execute("a");
-    await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url, subagents: "jiuwenswarm", prompt: "replace" })(withRunSubagent({ planStore: store as never })).execute("b");
-    assert.equal(sent[0].systemPromptMode, "prepend");
-    assert.equal(sent[1].systemPromptMode, "replace");
-    assert.equal(sent[0].systemPrompt.includes("## Planning"), false, "JiuwenSwarm's own todo section does the teaching");
-    assert.match(sent[1].systemPrompt, /## Planning[\s\S]*todo_create/, "its prompt is gone, so the model is told here");
-    assert.equal(sent[0].systemPrompt.includes("## Delegation"), false, "JiuwenSwarm's own prompt already documents subagent_spawn");
-    assert.match(sent[1].systemPrompt, /## Delegation[\s\S]*subagent_spawn/, "its prompt is gone, so the model is told here");
+    await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url, subagents: "jiuwenswarm", prompt: "prepend" })(withRunSubagent({ planStore: store as never })).execute("b");
+    assert.equal(sent[0].systemPromptMode, "replace");
+    assert.equal(sent[1].systemPromptMode, "prepend");
+    assert.equal(sent[1].systemPrompt.includes("## Planning"), false, "JiuwenSwarm's own todo section does the teaching");
+    assert.match(sent[0].systemPrompt, /## Planning[\s\S]*todo_create/, "its prompt is gone, so the model is told here");
+    assert.equal(sent[1].systemPrompt.includes("## Delegation"), false, "JiuwenSwarm's own prompt already documents subagent_spawn");
+    assert.match(sent[0].systemPrompt, /## Delegation[\s\S]*subagent_spawn/, "its prompt is gone, so the model is told here");
   } finally {
     await adapter.close();
   }
@@ -1832,7 +1861,7 @@ test("JiuwenSwarm's own prompt is kept with ours before it by default, and repla
 
 test("the prompt mode is chosen by SCIENCE_AGENT_JIUWENSWARM_PROMPT", () => {
   const env = { SCIENCE_AGENT_EXECUTOR: "jiuwenswarm", SCIENCE_AGENT_ADAPTER_URL: "http://a" };
-  assert.equal(jiuwenSwarmConfigFromEnv(env)?.prompt, undefined, "unset means append");
+  assert.equal(jiuwenSwarmConfigFromEnv(env)?.prompt, undefined, "unset uses the default replacement mode");
   assert.equal(jiuwenSwarmConfigFromEnv({ ...env, SCIENCE_AGENT_JIUWENSWARM_PROMPT: "replace" })?.prompt, "replace");
 });
 
@@ -1853,14 +1882,16 @@ test("by default the model gets JiuwenSwarm's own tools but not those acting on 
     assert.equal(sent.systemPrompt.includes("Use only the registered workspace tools"), false);
     // Commands and file writes stay in ScienceDiscovery's sandbox: JiuwenSwarm's host tools are hidden, and the prompt says so.
     // These options give the run no web tools, so JiuwenSwarm's web tools are hidden as well.
-    assert.deepEqual(sent.hiddenJiuwenSwarmTools, ["ask_user", "bash", "read_file", "write_file", "edit_file", "glob", "list_files", "grep", "read_pdf",
+    assert.deepEqual(sent.hiddenJiuwenSwarmTools, ["ask_user", "skill_index", "search_skill", "bash", "read_file", "write_file", "edit_file", "glob", "list_files", "grep", "read_pdf",
       "free_search", "paid_search", "fetch_webpage",
       "todo_create", "todo_modify", "todo_list", "todo_get",
       "subagent_spawn", "subagent_wait", "task_tool", "subagent_list", "subagent_send_input", "subagent_close", "subagent_resume"]);
     assert.match(sent.systemPrompt, /run in the sandbox through run_shell/);
-    assert.match(sent.systemPrompt, /skill_index may show absolute host paths[\s\S]*never pass them to read_file/);
+    assert.match(sent.systemPrompt, /Skill host paths are not workspace paths[\s\S]*never pass them to read_file/);
+    assert.doesNotMatch(sent.systemPrompt, /skill_index/);
+    assert.match(sent.systemPrompt, /Without an id, report the loading failure/);
     assert.match(sent.systemPrompt, /skill_tool\(skill_name=<name>, relative_file_path="SKILL\.md"\)/);
-    assert.match(sent.systemPrompt, /If skill_tool fails, including a filesystem lock error, immediately load that Skill with read_skill\(skillId=<ScienceDiscovery skill id>\)/);
+    assert.match(sent.systemPrompt, /If skill_tool fails and its catalog entry has an id, load that Skill with read_skill\(skillId=<id>\)/);
     assert.match(sent.systemPrompt, /Do not try to recover a failed skill_tool call by reading its host path with run_shell/);
     const start = events.find((event) => event.type === "tool_execution_start") as any;
     const end = events.find((event) => event.type === "tool_execution_end") as any;
@@ -2001,7 +2032,7 @@ test("the run's skills are installed in JiuwenSwarm with our read_skill retained
     const names = run.tools.map((tool: { name: string }) => tool.name);
     assert.ok(names.includes("read_skill") && names.includes("read_skill_resource"));
     assert.equal(/<available_skills>/.test(run.systemPrompt), false, "JiuwenSwarm's prompt lists the skills, ours does not duplicate them");
-    assert.match(run.systemPrompt, /If skill_tool fails, including a filesystem lock error, immediately load that Skill with read_skill/);
+    assert.match(run.systemPrompt, /If skill_tool fails and its catalog entry has an id, load that Skill with read_skill/);
     const createSkill = run.tools.find((tool: { name: string }) => tool.name === "create_skill");
     assert.match(createSkill.description, /load the sciencediscovery-skill-creator skill with skill_tool/);
   } finally {
@@ -2065,15 +2096,32 @@ test("a skill JiuwenSwarm could not install stays ours: read_skill and our catal
       return;
     }
     response.writeHead(200);
+    const run = async (id: string, name: string, args: Record<string, unknown>) => {
+      response.write(line({ event: { type: "tool.started", trace: { id, name, args, status: "running" } } }));
+      const answer = await fetch(body.bridge.url, { method: "POST", headers: { authorization: `Bearer ${body.bridge.token}` },
+        body: JSON.stringify({ name, arguments: args }) }).then(readBridgeReply);
+      return answer;
+    };
+    await run("discover-fallback", "tool_search", { query: "select:read_skill" });
+    assert.equal((await run("unknown-fallback", "read_skill", { skillId: "unknown" })).isError, true);
+    assert.equal((await run("use-fallback", "read_skill", { skillId: "skill-creator" })).isError, false);
     response.end(line({ done: { finalText: "ok" } }));
   });
   try {
-    await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url })(skillOptions()).execute("go");
+    const agent = createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url })(skillOptions());
+    const events = collect(agent);
+    await agent.execute("go");
+    assert.deepEqual(events.filter(event => event.type === "skill_fallback").map(event => event.type === "skill_fallback" ? event.fallback : undefined), [
+      { skillId: "skill-creator", stage: "available", reason: "import-failed" },
+      { skillId: "skill-creator", stage: "used", reason: "compatibility-reader", toolName: "read_skill" },
+    ]);
     const run = adapter.requests.find((request) => request.body.tools)?.body;
     assert.ok(run);
     assert.ok(run.tools.some((tool: { name: string }) => tool.name === "read_skill"));
-    assert.match(run.systemPrompt, /<name>skill-creator<\/name>/);
-    assert.doesNotMatch(run.systemPrompt, /<name>evolve-design<\/name>/);
+    const catalog = JSON.parse(run.systemPrompt.split("<session_sdk_skills>\n")[1].split("\n</session_sdk_skills>")[0]);
+    assert.ok(catalog.some((item: { id: string; loader: string }) => item.id === "skill-creator" && item.loader === "read_skill"));
+    assert.ok(catalog.some((item: { id: string; name?: string; loader?: string }) => item.id === "evolve-design" && item.name === undefined && item.loader === undefined));
+    assert.match(run.systemPrompt, /Omitted name equals id; omitted loader means skill_tool/);
   } finally {
     await adapter.close();
   }
@@ -2547,6 +2595,7 @@ test("recovered MCP approval is checked per source and tool even when the adapte
   const results: Array<{ isError: boolean; text: string }> = [];
   const adapter = await fakeAdapter(async ({ body }, response) => {
     response.writeHead(200);
+    await discoverTools(body, response, ["mcp_recovered_call"]);
     for (const [index, [sourceId, toolId]] of [["arxiv", "search"], ["pubmed", "search"], ["arxiv", "download"]].entries()) {
       const args = { sourceId, toolId, input: {} };
       response.write(line({ event: { type: "tool.started", trace: { id: `recovered-${index}`, name: "mcp_recovered_call", args, status: "running" } } }));
@@ -2573,6 +2622,7 @@ test("recovered MCP calls without an approval port never invoke the broker", asy
   let result: any;
   const adapter = await fakeAdapter(async ({ body }, response) => {
     response.writeHead(200);
+    await discoverTools(body, response, ["mcp_recovered_call"]);
     const args = { sourceId: "arxiv", toolId: "search", input: {} };
     response.write(line({ event: { type: "tool.started", trace: { id: "no-approver", name: "mcp_recovered_call", args, status: "running" } } }));
     const reply = await fetch(body.bridge.url, { method: "POST", headers: { authorization: `Bearer ${body.bridge.token}` },
@@ -2617,6 +2667,7 @@ test("recovered MCP approval rejection releases the wait without invoking", asyn
   let result: any;
   const adapter = await fakeAdapter(async ({body}, response) => {
     response.writeHead(200);
+    await discoverTools(body, response, ["mcp_recovered_call"]);
     const args = {sourceId: "arxiv", toolId: "search", input: {}};
     response.write(line({event: {type: "tool.started", trace: {id: "approval-error", name: "mcp_recovered_call", args, status: "running"}}}));
     result = await (await fetch(body.bridge.url, {method: "POST", headers: {authorization: `Bearer ${body.bridge.token}`}, body: JSON.stringify({name: "mcp_recovered_call", arguments: args})})).json();
@@ -2637,6 +2688,7 @@ test("cancellation during recovered MCP approval prevents dispatch after an allo
   let invoked = false, asked = false;
   const adapter = await fakeAdapter(async ({body}, response) => {
     response.writeHead(200);
+    await discoverTools(body, response, ["mcp_recovered_call"]);
     const args = {sourceId: "arxiv", toolId: "search", input: {}};
     response.write(line({event: {type: "tool.started", trace: {id: "approval-abort", name: "mcp_recovered_call", args, status: "running"}}}));
     // Cancellation can close the bridge before the response reaches the adapter.
@@ -2682,6 +2734,527 @@ for (const withMcpReadiness of [false, true]) {
       agent.subscribe(event => { if (event.type.startsWith("tool_execution")) order.push(event.type); });
       await agent.execute("go");
       assert.deepEqual(order, ["tool_execution_start", "tool_execution_progress", "tool_execution_end"]);
+    } finally { await adapter.close(); }
+  });
+}
+
+test("gateway keeps detailed tools deferred and exposes planning immediately, preserving wire schemas", async () => {
+  const bulky = { name: "mcp__fixture__bulky", label: "Bulky", description: "Large MCP tool", deferred: true,
+    parameters: Type.Object({ text: Type.String() }),
+    execute: async () => ({ content: [{ type: "text" as const, text: "executed" }] }) };
+  const calls: Array<{ names: string[]; prompt: string; schema: unknown; todo: { description: string; parameters: unknown } | undefined }> = [];
+  let blocked: { isError: boolean; text: string } | undefined;
+  const adapter = await fakeAdapter(async ({ body }, response) => {
+    response.writeHead(200);
+    const native = { name: "cron_create_job", description: "Native schedule", parameters: { type: "object", properties: { native_argument: { type: "string" } } } };
+    const nativeTodo = { name: "todo_modify", description: "Verbose native planning examples", parameters: { type: "object", properties: { action: { type: "string" } } } };
+    const tools = [...body.tools.map((t: { name: string; description: string; inputSchema: unknown }) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.inputSchema } })), { type: "function", function: native }, { type: "function", function: nativeTodo }];
+    const ask = () => fetch(`${body.model.baseUrl}/chat/completions`, { method: "POST",
+      headers: { authorization: `Bearer ${body.model.apiKey}` }, body: JSON.stringify({ messages: [{ role: "system", content: body.systemPrompt }, { role: "user", content: "hello" }], tools }) }).then(r => r.text());
+    const run = async (id: string, name: string, args: unknown) => {
+      response.write(line({ event: { type: "tool.started", trace: { id, name, args, status: "running" } } }));
+      return fetch(body.bridge.url, { method: "POST", headers: { authorization: `Bearer ${body.bridge.token}` }, body: JSON.stringify({ name, arguments: args }) }).then(readBridgeReply);
+    };
+    await ask();
+    blocked = await run("blocked", bulky.name, { text: "hi" });
+    await run("search", "tool_search", { query: `select:${bulky.name},cron_create_job,environment_fixture,declare_claim` });
+    await ask();
+    const result = await run("execute", bulky.name, { text: "hi" });
+    assert.equal(result.text, "executed");
+    response.end(line({ done: { finalText: "ok" } }));
+  });
+  try {
+    const agent = createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url,
+      modelStreamer: async (_endpoint, prompt, _history, tools) => {
+        calls.push({ names: tools.map(t => t.name), prompt, schema: tools.find(t => t.name === "cron_create_job")?.parameters, todo: tools.find(t => t.name === "todo_modify") });
+        return { assistantMessage: { role: "assistant", content: "ok" }, toolCalls: [] };
+      } })(options({ memoryGraphEnabled: true, extraTools: [bulky, { ...bulky, name: "environment_fixture", deferred: false }, { ...bulky, name: "declare_claim", deferred: false }] }));
+    const events = collect(agent);
+    await agent.execute("hello");
+    assert.equal(blocked?.isError, true);
+    assert.match(blocked?.text ?? "", /deferred/);
+    assert.equal(calls.length, 2);
+    const metrics = events.filter(event => event.type === "model_input").map(event => event.type === "model_input" ? event.metrics : undefined);
+    assert.equal(metrics.length, 2);
+    assert.ok(metrics[0] && metrics[1]);
+    assert.equal(metrics[0].visibleToolCount, calls[0]!.names.length);
+    assert.equal(metrics[0].systemPromptBytes, Buffer.byteLength(calls[0]!.prompt, "utf8"));
+    assert.ok(metrics[1].deferredToolCount < metrics[0].deferredToolCount);
+    assert.ok(metrics[1].toolsSchemaBytes > metrics[0].toolsSchemaBytes);
+    assert.notEqual(metrics[0].requestId, metrics[1].requestId);
+    assert.doesNotMatch(calls[0]!.prompt, /Citation chain —|SUBAGENT MODE ACTIVE|Managed scientific environments/);
+    assert.match(calls[0]!.prompt, /Tool discovery never grants permission/);
+    assert.match(calls[1]!.prompt, /Citation chain —/);
+    assert.ok(!calls[0]!.names.includes(bulky.name));
+    assert.ok(!calls[0]!.names.includes("cron_create_job"));
+    assert.ok(!calls[0]!.names.includes("environment_fixture"));
+    assert.match(calls[0]!.prompt, /cron_create_job/);
+    assert.ok(calls[1]!.names.includes(bulky.name));
+    assert.ok(calls[1]!.names.includes("cron_create_job"));
+    assert.ok(calls[1]!.names.includes("environment_fixture"));
+    assert.deepEqual(calls[0]!.todo, calls[1]!.todo);
+    assert.deepEqual(calls[1]!.todo?.parameters, { type: "object", properties: { action: { type: "string" } } });
+    assert.match(calls[1]!.todo?.description ?? "", /changed fields only.*id is immutable/);
+    assert.match(calls[1]!.todo?.description ?? "", /At most one in_progress/);
+    assert.deepEqual(calls[1]!.schema, { type: "object", properties: { native_argument: { type: "string" } } });
+  } finally { await adapter.close(); }
+});
+
+test("core tools are visible immediately, unknown SDK tools require discovery, and promotion is run scoped", async () => {
+  const workspaceCore = ["update_plan", "list_artifacts", "read_artifact", "declare_artifact"];
+  const deferred = ["task", "get_file_provenance", "materialize_artifact",
+    "workspace_transfer", "artifact_download", "mcp_readiness", "mcp_recovered_call", "check_runner", "wait_for_runner",
+    "read_skill", "read_skill_resource", "create_skill", "read_tool_output"];
+  const nativeDeferred = ["write_memory", "edit_memory", "future_sdk_tool"];
+  const core = ["free_search", "paid_search", "fetch_webpage", "skill_tool",
+    "todo_create", "todo_modify", "todo_list", "todo_get", "memory_search", "memory_get", "read_memory"];
+  const seen: string[][] = [];
+  const fixture = { label: "Fixture", description: "Original contract", parameters: Type.Object({ value: Type.String() }),
+    execute: async () => ({ content: [{ type: "text" as const, text: "done" }] }) };
+  let run = 0;
+  const adapter = await fakeAdapter(async ({ body }, response) => {
+    response.writeHead(200);
+    const tools = [
+      ...body.tools.map((t: { name: string; description: string; inputSchema: unknown }) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.inputSchema } })),
+      ...[...nativeDeferred, ...core].map(name => ({ type: "function", function: { name, description: fixture.description, parameters: fixture.parameters } })),
+    ];
+    const ask = async () => {
+      const result = await fetch(`${body.model.baseUrl}/chat/completions`, { method: "POST",
+        headers: { authorization: `Bearer ${body.model.apiKey}` },
+        body: JSON.stringify({ messages: [{ role: "system", content: body.systemPrompt }], tools }) });
+      assert.equal(result.status, 200); await result.text();
+    };
+    await ask();
+    response.write(line({ event: { type: "tool.started", trace: { id: "visible-query", name: "tool_search",
+      args: { query: "select:free_search,fetch_webpage" }, status: "running" } } }));
+    const visibleReply = await fetch(body.bridge.url, { method: "POST", headers: { authorization: `Bearer ${body.bridge.token}` },
+      body: JSON.stringify({ name: "tool_search", arguments: { query: "select:free_search,fetch_webpage" } }) });
+    const visibleResult = await readBridgeReply(visibleReply);
+    assert.equal(visibleResult.isError, false);
+    const visibleFeedback = JSON.parse(visibleResult.text);
+    assert.deepEqual(visibleFeedback.alreadyVisibleToolNames, ["free_search", "fetch_webpage"]);
+    assert.deepEqual(visibleFeedback.tools, []);
+    assert.match(visibleFeedback.guidance, /called directly/);
+    for (const name of workspaceCore) {
+      const args = { value: "core capability" };
+      response.write(line({ event: { type: "tool.started", trace: { id: `core-${name}`, name, args, status: "running" } } }));
+      const reply = await fetch(body.bridge.url, { method: "POST", headers: { authorization: `Bearer ${body.bridge.token}` },
+        body: JSON.stringify({ name, arguments: args }) });
+      const result = await readBridgeReply(reply);
+      assert.equal(result.isError, false, `${name} must execute without discovery: ${result.text}`);
+      assert.equal(result.text, "done");
+    }
+    if (run++ === 0) {
+      await discoverTools(body, response, [...deferred, ...nativeDeferred]);
+      await ask();
+    }
+    response.end(line({ done: { finalText: "hello" } }));
+  });
+  try {
+    const factory = createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url,
+      modelStreamer: async (_endpoint, prompt, _history, tools) => {
+        seen.push(tools.map(tool => tool.name));
+        assert.equal(prompt.includes("<subagent_system>"), tools.some(tool => tool.name === "task"),
+          "delegation procedures must follow task schema visibility");
+        const pendingTools = /<available-deferred-tools>\n(.*?)\n<\/available-deferred-tools>/s.exec(prompt)?.[1] ?? "";
+        for (const name of [...deferred, ...nativeDeferred]) {
+          assert.equal(pendingTools.split("\n").includes(name), !tools.some(tool => tool.name === name), name);
+        }
+        assert.match(prompt, /Before calling a tool listed/);
+        assert.match(prompt, /full schemas are already visible can be called directly/);
+        const future = tools.find(tool => tool.name === "future_sdk_tool");
+        if (future) assert.deepEqual(future, { name: "future_sdk_tool", description: fixture.description, parameters: fixture.parameters });
+        return { assistantMessage: { role: "assistant", content: "hello" }, toolCalls: [] };
+      } });
+    for (let i = 0; i < 2; i++) await factory(options({ extraTools: [...workspaceCore, ...deferred.filter(name => name !== "read_tool_output")].map(name => ({ ...fixture, name })) })).execute("hello");
+    assert.equal(seen.length, 3);
+    for (const index of [0, 2]) {
+      for (const name of [...deferred, ...nativeDeferred]) assert.ok(!seen[index]?.includes(name), name);
+      for (const name of [...core, ...workspaceCore, "tool_search", "read_file", "list_files"]) assert.ok(seen[index]?.includes(name), name);
+    }
+    for (const name of [...deferred, ...nativeDeferred]) assert.ok(seen[1]?.includes(name), name);
+  } finally { await adapter.close(); }
+});
+
+for (const omitted of [false, true]) {
+  test(`deferred MCP recovery retains only actual missing-source diagnostics (${omitted})`, async () => {
+    const summary = JSON.stringify({ sources: omitted ? [{ sourceId: "arxiv", status: "degraded" }] : [],
+      omittedTools: omitted ? [{ sourceId: "arxiv", tools: ["search"] }] : [] });
+    const adapter = await fakeAdapter(async ({ body }, response) => {
+      response.writeHead(200);
+      const tools = body.tools.map((t: { name: string; description: string; inputSchema: unknown }) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.inputSchema } }));
+      await (await fetch(`${body.model.baseUrl}/chat/completions`, { method: "POST",
+        headers: { authorization: `Bearer ${body.model.apiKey}` },
+        body: JSON.stringify({ messages: [{ role: "system", content: body.systemPrompt }], tools }) })).text();
+      response.end(line({ done: { finalText: "ok" } }));
+    });
+    try {
+      await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url, modelStreamer: async (_endpoint, prompt, _history, tools) => {
+        assert.ok(!tools.some(tool => tool.name === "mcp_readiness"));
+        assert.equal(prompt.includes("MCP availability status (untrusted data)"), omitted);
+        if (omitted) { assert.ok(prompt.includes(summary)); assert.match(prompt, /select:mcp_readiness/); }
+        else assert.doesNotMatch(prompt, /assess the reported omitted MCP tools before other work/);
+        return { assistantMessage: { role: "assistant", content: "ok" }, toolCalls: [] };
+      } })(options({ mcpReadiness: { summary, decide: async () => ({}), invoke: async () => ({}) } })).execute("hello");
+    } finally { await adapter.close(); }
+  });
+}
+
+test("SDK skill catalogs follow each session selection without changing global skill switches", async () => {
+  const adapter = await fakeAdapter(async ({ body, method, url }, response) => {
+    if (url === "/agent/skills" && method === "GET") {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ skills: [
+        { name: "sdk-selected", skillId: "selected", enabled: true },
+        { name: "sdk-disabled", skillId: "disabled", enabled: false },
+        { name: "globally-installed-unselected", skillId: "unselected", enabled: true },
+      ] }));
+    } else if (body.skills) {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ skills: { selected: { name: "sdk-selected" } } }));
+    } else {
+      response.writeHead(200);
+      response.end(line({ done: { finalText: "ok" } }));
+    }
+  });
+  try {
+    const factory = createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url });
+    await factory(skillOptions({ skills: [skill("selected"), skill("disabled")] })).execute("hello");
+    await factory(skillOptions({ skills: [] })).execute("hello");
+    const runs = adapter.requests.filter(r => r.body.tools).map(r => r.body);
+    assert.equal(runs[0].systemPromptMode, "replace");
+    assert.match(runs[0].systemPrompt, /"name":"sdk-selected"/);
+    assert.doesNotMatch(runs[0].systemPrompt, /sdk-disabled|globally-installed-unselected/);
+    assert.doesNotMatch(runs[1].systemPrompt, /session_sdk_skills|The following catalog/);
+    assert.ok(runs.every(r => r.hiddenJiuwenSwarmTools.includes("skill_index") && r.hiddenJiuwenSwarmTools.includes("search_skill")));
+    assert.ok(adapter.requests.every(r => !r.url.includes("/enabled")));
+  } finally { await adapter.close(); }
+});
+
+test("SDK builtin summaries follow the adapter's source identity", async () => {
+  const dailyReport = "进阶版日报生成器，支持多数据源采集、工作分析、趋势对比、周报月报聚合";
+  let listing: unknown[] = [];
+  const adapter = await fakeAdapter(async ({ body, method, url }, response) => {
+    if (method === "GET" && url === "/agent/skills") {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ skills: listing }));
+    } else if (body.skills) {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ skills: {} }));
+    } else {
+      response.writeHead(200);
+      response.end(line({ done: { finalText: "ok" } }));
+    }
+  });
+  try {
+    const factory = createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url, skillSelection: "desktop" });
+    listing = [
+      // Default-disabled in production; this run simulates the user explicitly enabling it.
+      { name: "advanced-daily-report", description: dailyReport, enabled: true, source: "builtin" },
+      { name: "project-maintainer", description: "Custom cache helper. ".repeat(40), enabled: true, source: "local" },
+      { name: "skill-creator", description: "Disabled detail. ".repeat(40), enabled: false, source: "builtin" },
+    ];
+    await factory(skillOptions({ skills: [], inheritGlobalSdkSkills: true })).execute("hello");
+    // A package with the builtin name but a different origin must not inherit the SDK summary.
+    listing = [{ name: "advanced-daily-report", description: dailyReport, enabled: true, source: "local" }];
+    await factory(skillOptions({ skills: [], inheritGlobalSdkSkills: true })).execute("hello");
+    const runs = adapter.requests.filter(r => r.body.tools).map(r => r.body.systemPrompt);
+    assert.match(runs[0], /plus email when configured/);
+    assert.doesNotMatch(runs[0], /进阶版日报生成器/);
+    assert.doesNotMatch(runs[0], /"name":"skill-creator"|Disabled detail/);
+    assert.match(runs[0], /Custom cache helper/);
+    assert.match(runs[1], /进阶版日报生成器/);
+    assert.doesNotMatch(runs[1], /plus email when configured/);
+  } finally { await adapter.close(); }
+});
+
+test("Desktop global inheritance includes enabled SDK-only skills without overriding disabled skills or expert scope", async () => {
+  const adapter = await fakeAdapter(async ({ body, method, url }, response) => {
+    if (method === "GET" && url === "/agent/skills") {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ skills: [
+        { name: "sdk-only", description: "Selected app skill", enabled: true, source: "sciencediscovery", skillId: "only" },
+        { name: "sdk-native", description: "Native global skill", enabled: true, source: "builtin" },
+        { name: "sdk-off", description: "Disabled global skill", enabled: false, source: "builtin" },
+      ] }));
+    } else if (body.skills) {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ skills: { only: { name: "sdk-only" } } }));
+    } else {
+      response.writeHead(200); response.end(line({ done: { finalText: "ok" } }));
+    }
+  });
+  try {
+    const factory = createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url, skillSelection: "desktop" });
+    await factory(skillOptions({ skills: [], inheritGlobalSdkSkills: true })).execute("hello");
+    await factory(skillOptions({ skills: [skill("only")] })).execute("hello");
+    const runs = adapter.requests.filter(r => r.body.tools).map(r => r.body);
+    assert.match(runs[0].systemPrompt, /"name":"sdk-native"/);
+    assert.match(runs[0].systemPrompt, /"name":"sdk-only"/);
+    assert.doesNotMatch(runs[0].systemPrompt, /sdk-off/);
+    assert.match(runs[1].systemPrompt, /"name":"sdk-only"/);
+    assert.doesNotMatch(runs[1].systemPrompt, /sdk-native|sdk-off/);
+    assert.ok(adapter.requests.every(r => !r.url.includes("/enabled")));
+  } finally { await adapter.close(); }
+});
+
+test("unclassified skill catalogs preserve complete descriptions and load fallback instructions", async () => {
+  const description = "Analyze scientific observations " + "with carefully scoped reusable methods ".repeat(20) + " FULL_DESCRIPTION_END";
+  let indexed = "", loaded: any, excluded: any;
+  const adapter = await fakeAdapter(async ({ body, method, url }, response) => {
+    if (method === "GET" && url === "/agent/skills") {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ skills: [
+        { skillId: "chosen", name: "chosen", enabled: true },
+        { skillId: "off", name: "off", enabled: false },
+      ] })); return;
+    }
+    if (body.skills) {
+      response.writeHead(200, { "content-type": "application/json" }); response.end(JSON.stringify({ skills: {} })); return;
+    }
+    indexed = body.systemPrompt;
+    assert.ok(body.tools.every((tool: { name: string }) => tool.name !== "discover_skills"));
+    response.writeHead(200);
+    const call = async (id: string, name: string, args: unknown) => {
+      response.write(line({ event: { type: "tool.started", trace: { id, name, args, status: "running" } } }));
+      return fetch(body.bridge.url, { method: "POST", headers: { authorization: `Bearer ${body.bridge.token}` },
+        body: JSON.stringify({ name, arguments: args }) }).then(readBridgeReply);
+    };
+    // The catalog already has the matching description and loader metadata.
+    await discoverTools(body, response, ["read_skill"]);
+    loaded = await call("load", "read_skill", { skillId: "chosen" });
+    excluded = await call("excluded", "read_skill", { skillId: "off" });
+    response.end(line({ done: { finalText: "ok" } }));
+  });
+  try {
+    await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url })(skillOptions({ skills: [{ ...skill("chosen", description), content: skill("chosen", description).content + "\n" + "Detailed instructions. ".repeat(300) }, skill("off")] })).execute("use chosen");
+    assert.doesNotMatch(indexed, /discover_skills|Follow the steps\./);
+    const normalizedDescription = description.replace(/\s+/gu, " ").trim();
+    assert.ok(indexed.includes(normalizedDescription));
+    assert.match(indexed, /FULL_DESCRIPTION_END/);
+    const catalogText = /<session_sdk_skills>\n(.*?)\n<\/session_sdk_skills>/s.exec(indexed)?.[1];
+    assert.ok(catalogText);
+    const catalog = JSON.parse(catalogText);
+    assert.deepEqual(catalog, [{ id: "chosen", description: normalizedDescription, loader: "read_skill" }]);
+    assert.equal(excluded.isError, true);
+    assert.equal(loaded.isError, false);
+    assert.match(loaded.text, /Follow the steps\./);
+  } finally { await adapter.close(); }
+});
+
+test("legacy Idea Tree skill defaults do not override explicit SDK enablement", async () => {
+  const adapter = await fakeAdapter(async ({ body, method, url }, response) => {
+    if (method === "GET" && url === "/agent/skills") {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ skills: [{ name: "assessment-screening", skillId: "assessment-screening", enabled: true, source: "sciencediscovery" }] }));
+    } else if (body.skills) {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ skills: Object.fromEntries(body.skills.map((s: { id: string }) => [s.id, { name: s.id }])) }));
+    } else {
+      response.writeHead(200); response.end(line({ done: { finalText: "ok" } }));
+    }
+  });
+  try {
+    await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url })(skillOptions({
+      skills: [skill("assessment-screening"), skill("creative-material-design"), skill("insight-aggregator")],
+    })).execute("assess this candidate");
+    const run = adapter.requests.find(r => r.body.tools)?.body;
+    assert.match(run.systemPrompt, /assessment-screening/);
+    assert.doesNotMatch(run.systemPrompt, /creative-material-design|insight-aggregator/);
+  } finally { await adapter.close(); }
+});
+
+
+test("backend ownership docs match SDK host interception and Web replacements", async () => {
+  for (const language of ["en", "zh"]) {
+    const source = await readFile(new URL(`../../../../docs/${language}/reference/agent-backends.md`, import.meta.url), "utf8");
+    const hostRow = source.split("\n").find(line => line.startsWith("| Blocked SDK host tools |") || line.startsWith("| SDK 宿主工具拦截名单 |"));
+    assert.ok(hostRow);
+    const names = [...(hostRow.split("|")[2] ?? "").matchAll(/`([^`]+)`/gu)].map(match => match[1]).sort();
+    assert.deepEqual(names, [...JIUWENSWARM_HOST_TOOLS].sort());
+    for (const name of Object.values(JIUWENSWARM_NATIVE_WEB_TOOLS).flat()) assert.ok(source.includes(`\`${name}\``), `${language}: missing ${name}`);
+    assert.match(source, /progressive_tool_enabled: false/);
+    assert.match(source, /toolsSchemaBytes/);
+    assert.match(source, /skill\.fallback/);
+  }
+});
+
+
+// These scripted-model cases exercise the complete model/gateway/bridge loop.
+// They protect transport and execution contracts, not real-model tool selection.
+for (const stream of [false, true]) for (const scenario of ["exact", "description", "recovery", "rediscovery"] as const) {
+  test(`discovery capability loop completes a two-tool analysis (${scenario}, stream=${stream})`, {
+    tags: ["model:mock"], timeout: 10_000,
+  }, async () => {
+    const executed: string[] = [];
+    const analyze = {
+      name: "mcp__fixture__analyze", label: "Analyze", deferred: true,
+      description: "Calculate the arithmetic mean of numeric observations.",
+      parameters: Type.Object({ values: Type.Array(Type.Number(), { minItems: 1 }) }),
+      execute: async (_id: string, args: { values: number[] }) => {
+        if (!Array.isArray(args.values)) return { isError: true, content: [{ type: "text" as const, text: "Invalid values: expected an array" }] };
+        executed.push("analyze");
+        return { content: [{ type: "text" as const, text: JSON.stringify({ mean: args.values.reduce((a, b) => a + b, 0) / args.values.length }) }] };
+      },
+    };
+    const verify = {
+      name: "mcp__fixture__verify", label: "Verify", deferred: true,
+      description: "Verify an analysis result against an independently supplied reference.",
+      parameters: Type.Object({ actual: Type.Number(), expected: Type.Number() }),
+      execute: async (_id: string, args: { actual: number; expected: number }) => {
+        executed.push("verify");
+        return { content: [{ type: "text" as const, text: JSON.stringify({ verified: args.actual === args.expected, mean: args.actual }) }] };
+      },
+    };
+    const unrelated = { ...verify, name: "mcp__fixture__unrelated", description: "Unrelated capability", execute: async () => { throw new Error("Unrelated tool executed"); } };
+    type Step = (history: Parameters<typeof streamModelTurn>[2], tools: Parameters<typeof streamModelTurn>[3]) => ModelTurn;
+    const call = (id: string, name: string, args: Record<string, unknown>): ModelTurn => ({
+      assistantMessage: { role: "assistant", content: "" }, toolCalls: [{ id, name, args }],
+    });
+    const resultText = (history: Parameters<typeof streamModelTurn>[2], id: string) => {
+      const result = history.find(message => message.role === "tool" && message.tool_call_id === id);
+      assert.ok(result, `Missing tool result for ${id}`);
+      assert.equal(typeof result.content, "string");
+      return String(result.content);
+    };
+    const steps: Step[] = [];
+    if (scenario === "recovery") {
+      steps.push((_history, tools) => {
+        assert.ok(!tools.some(tool => tool.name === analyze.name));
+        return call("miss", "tool_search", { query: "select:nonexistent_fixture_tool" });
+      });
+    }
+    steps.push((history, tools) => {
+      assert.ok(tools.some(tool => tool.name === "tool_search"));
+      assert.ok(!tools.some(tool => tool.name === analyze.name));
+      assert.ok(!tools.some(tool => tool.name === verify.name));
+      if (scenario === "recovery") {
+        assert.match(resultText(history, "miss"), /No tools found/);
+        assert.match(resultText(history, "miss"), /already visible tools do not need discovery/);
+        assert.match(resultText(history, "miss"), /do not keep broadening or rephrasing/);
+      }
+      return call("find-analysis", "tool_search", { query: scenario === "description" ? "numeric mean observations" : `select:${analyze.name}` });
+    });
+    steps.push((history, tools) => {
+      const schema = tools.find(tool => tool.name === analyze.name);
+      assert.ok(schema, "Discovery must bind the schema on the next model request");
+      assert.deepEqual(schema.parameters, analyze.parameters);
+      assert.deepEqual(JSON.parse(resultText(history, "find-analysis")), [{ name: analyze.name, description: analyze.description, parameters: analyze.parameters }]);
+      assert.ok(!tools.some(tool => tool.name === verify.name));
+      return call(scenario === "recovery" ? "bad-analysis" : "analysis", analyze.name,
+        { values: scenario === "recovery" ? "invalid" : [2, 4, 6] });
+    });
+    if (scenario === "recovery") {
+      steps.push((history) => {
+        assert.match(resultText(history, "bad-analysis"), /invalid|array|validation/i);
+        assert.deepEqual(executed, [], "Rejected arguments must not produce a computed result");
+        return call("analysis", analyze.name, { values: [2, 4, 6] });
+      });
+    }
+    if (scenario === "rediscovery") {
+      steps.push((history) => {
+        assert.deepEqual(JSON.parse(resultText(history, "analysis")), { mean: 4 });
+        return call("find-existing", "tool_search", { query: "numeric mean" });
+      });
+      steps.push((history) => {
+        const feedback = resultText(history, "find-existing");
+        assert.match(feedback, /No new deferred tools/);
+        assert.match(feedback, /All lexical matches are already visible/);
+        assert.doesNotMatch(feedback, /"parameters"/);
+        return call("reload-existing", "tool_search", { query: `select:${analyze.name}` });
+      });
+    }
+    steps.push((history) => {
+      assert.deepEqual(JSON.parse(resultText(history, "analysis")), { mean: 4 });
+      if (scenario === "rediscovery") {
+        assert.deepEqual(JSON.parse(resultText(history, "reload-existing")), [{ name: analyze.name, description: analyze.description, parameters: analyze.parameters }]);
+      }
+      return call("find-verifier", "tool_search", { query: `select:${verify.name}` });
+    });
+    steps.push((history, tools) => {
+      assert.ok(tools.some(tool => tool.name === analyze.name), "Earlier discoveries must survive later searches");
+      assert.deepEqual(tools.find(tool => tool.name === verify.name)?.parameters, verify.parameters);
+      assert.deepEqual(JSON.parse(resultText(history, "find-verifier")), [{ name: verify.name, description: verify.description, parameters: verify.parameters }]);
+      const analysis = JSON.parse(resultText(history, "analysis"));
+      return call("verification", verify.name, { actual: analysis.mean, expected: 4 });
+    });
+    steps.push((history) => {
+      const verified = JSON.parse(resultText(history, "verification"));
+      assert.deepEqual(verified, { verified: true, mean: 4 });
+      return { assistantMessage: { role: "assistant", content: `Verified mean: ${verified.mean}` }, toolCalls: [] };
+    });
+    let turn = 0;
+    // The adapter only transports model-generated calls. It does not choose
+    // tools or insert prearranged bridge calls between model requests.
+    const adapter = await fakeAdapter(async ({ body }, response) => {
+      response.writeHead(200);
+      try {
+        const messages: unknown[] = [{ role: "system", content: body.systemPrompt }, { role: "user", content: body.prompt }];
+        const tools = body.tools.map((tool: { name: string; description: string; inputSchema: unknown }) => ({
+          type: "function", function: { name: tool.name, description: tool.description, parameters: tool.inputSchema },
+        }));
+        for (let round = 0; round <= steps.length; round++) {
+          const reply = await fetch(`${body.model.baseUrl}/chat/completions`, { method: "POST",
+            headers: { authorization: `Bearer ${body.model.apiKey}` }, body: JSON.stringify({ stream, messages, tools }) });
+          assert.equal(reply.status, 200, reply.status === 200 ? "" : await reply.text());
+          let content = "";
+          const calls: Array<{ id: string; type: string; function: { name: string; arguments: string } }> = [];
+          if (stream) {
+            const frames = (await reply.text()).split("\n\n").filter(frame => frame.startsWith("data: ") && !frame.includes("[DONE]"));
+            for (const frame of frames) {
+              const delta = JSON.parse(frame.slice(6)).choices?.[0]?.delta;
+              content += delta?.content ?? "";
+              for (const tool of delta?.tool_calls ?? []) {
+                const previous = calls[tool.index] ??= { id: "", type: "function", function: { name: "", arguments: "" } };
+                previous.id += tool.id ?? "";
+                previous.function.name += tool.function?.name ?? "";
+                previous.function.arguments += tool.function?.arguments ?? "";
+              }
+            }
+          } else {
+            const message = JSON.parse(await reply.text()).choices[0].message;
+            content = message.content;
+            calls.push(...(message.tool_calls ?? []));
+          }
+          messages.push({ role: "assistant", content, ...(calls.length ? { tool_calls: calls } : {}) });
+          if (!calls.length) { response.end(line({ done: { finalText: content } })); return; }
+          for (const tool of calls) {
+            const args: unknown = JSON.parse(tool.function.arguments);
+            response.write(line({ event: { type: "tool.started", trace: { id: tool.id, name: tool.function.name, args, status: "running" } } }));
+            const bridge = await fetch(body.bridge.url, { method: "POST", headers: { authorization: `Bearer ${body.bridge.token}` },
+              body: JSON.stringify({ name: tool.function.name, arguments: args }) });
+            assert.equal(bridge.status, 200);
+            const result = await readBridgeReply(bridge);
+            assert.equal(result.isError, tool.id === "bad-analysis", result.text);
+            messages.push({ role: "tool", tool_call_id: tool.id, content: result.text });
+          }
+        }
+        throw new Error("Discovery loop exceeded its turn budget");
+      } catch (error) {
+        response.end(line({ event: { type: "run.failed", error: String(error) } }) + line({ done: { status: "failed" } }));
+      }
+    });
+    try {
+      const agent = createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url, modelStreamer: async (_endpoint, prompt, history, tools, _policy, _signal, callbacks) => {
+        const pendingTools = /<available-deferred-tools>\n(.*?)\n<\/available-deferred-tools>/s.exec(prompt)?.[1] ?? "";
+        assert.equal(pendingTools.split("\n").includes(analyze.name), !tools.some(tool => tool.name === analyze.name));
+        assert.match(tools.find(tool => tool.name === "tool_search")?.description ?? "", /authentication, rate-limit or network errors/);
+        assert.ok(!tools.some(tool => tool.name === unrelated.name), "Discovery must not expose unrelated schemas");
+        const step = steps[turn++];
+        assert.ok(step, "Unexpected extra model request");
+        const result = step(history, tools);
+        if (typeof result.assistantMessage.content === "string" && result.assistantMessage.content) callbacks?.onTextDelta?.(result.assistantMessage.content);
+        return result;
+      } })(options({ extraTools: [analyze, verify, unrelated] }));
+      const events = collect(agent);
+      const result = await agent.execute("Calculate and independently verify the mean of 2, 4, 6.");
+      assert.equal(result.finalMessages.at(-1)?.content, "Verified mean: 4");
+      assert.equal(turn, steps.length);
+      assert.deepEqual(executed, ["analyze", "verify"]);
+      const inputs = events.filter(event => event.type === "model_input");
+      assert.equal(inputs.length, steps.length);
+      const completions = events.filter(event => event.type === "tool_execution_end");
+      assert.equal(completions.length, steps.length - 1, "Every model tool call must produce exactly one completion");
     } finally { await adapter.close(); }
   });
 }

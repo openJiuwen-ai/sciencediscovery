@@ -31,9 +31,11 @@ test("task admission counts plain replies and rejects excess calls before upstre
   let progress = 0;
   const usages: Array<ModelUsage | undefined> = [];
   const { calls, streamer } = fakeStreamer(answer(), [["text", "working"]]);
+  const inputs: unknown[] = [];
   const g = await startModelGateway(ENDPOINT, POLICY, controller.signal, streamer, undefined, {
     progress() { progress++; }, beforeTurn() { if (++turns > 1) controller.abort(); },
     onUsage(usage) { usages.push(usage); },
+    onRequest(input) { inputs.push(input); },
   });
   const compaction = { messages: [{ role: "user", content: "## NON-NEGOTIABLE OUTPUT RULES\nDo NOT call any tools.\nYou are an Execution State Compression Assistant.\n<coverage_check>\n<state_snapshot>" }],
     tools: [{ type: "function", function: { name: "task" } }] };
@@ -54,6 +56,7 @@ test("task admission counts plain replies and rejects excess calls before upstre
     assert.equal(turns, 1, "a task with no tools is still a model turn");
     assert.equal((await post(g, { stream: true, messages: [] })).status, 502);
     assert.equal(calls.length, 3, "the over-budget request must never reach the model");
+    assert.equal(inputs.length, 1, "only admitted task inputs are observed");
     assert.equal(usages.length, 1, "only the admitted task call is accounted, not compaction, housekeeping or refused calls");
   } finally { await g.close(); }
 });
@@ -497,6 +500,68 @@ test("text parts of a message are joined and several system messages become one 
   ] });
   assert.equal(request.systemPrompt, "A\n\nB");
   assert.deepEqual(request.history, [{ role: "user", content: "hello" }, { role: "tool", tool_call_id: "c1", name: "echo", content: "out" }]);
+});
+
+for (const page of [
+  "Status: 200\nTitle: Just a moment...\nWarning: Target URL returned error 403: Forbidden\n## Performing security verification\nThis page is displayed while the website verifies you are not a bot.",
+  "URL: https://example.test/article\nStatus: 200\nContent:\nTitle: Just a moment...\nWarning: This page maybe requiring CAPTCHA.\n## Are you a robot?",
+  "URL: https://example.test/article\nStatus: 200\nTitle: Checking your browser - reCAPTCHA\nContent:\nChecking your browser before accessing example.test ...",
+  "<html><title>Just a moment...</title><p>Enable JavaScript and cookies to continue</p></html>",
+]) test(`native fetch challenge becomes actionable model feedback: ${page.slice(0, 80)}`, () => {
+  const body = { messages: [
+    { role: "assistant", tool_calls: [{ id: "fetch", function: { name: "fetch_webpage", arguments: "{}" } }] },
+    { role: "tool", tool_call_id: "fetch", content: page },
+  ] };
+  const original = structuredClone(body);
+  const result = toModelRequest(body).history.at(-1);
+  assert.equal(result?.role, "tool");
+  const error = JSON.parse(String(result?.content)).error;
+  assert.equal(error.code, "WEB_FETCH_ACCESS_CHALLENGE");
+  assert.equal(error.retryable, false);
+  assert.match(error.guidance, /Do not cite.*another accessible source/);
+  assert.doesNotMatch(String(result?.content), /Are you a robot/);
+  assert.deepEqual(body, original, "raw source history remains unchanged");
+});
+
+test("quality feedback preserves real abstracts, CAPTCHA research, unrelated tools and user text", () => {
+  for (const [name, content] of [
+    ["fetch_webpage", "URL: https://example.test\nStatus: 200\nTitle: CAPTCHA research\nContent:\nWe studied pages saying verify you are human."],
+    ["fetch_webpage", "Abstract: Light drives photosynthesis."],
+    ["fetch_webpage", "[ERROR]: temporary network timeout"],
+    ["read_file", "Title: Just a moment...\nWarning: This page maybe requiring CAPTCHA."],
+  ]) {
+    const messages = [
+      { role: "assistant", tool_calls: [{ id: "call", function: { name, arguments: "{}" } }] },
+      { role: "tool", tool_call_id: "call", content },
+      { role: "tool", tool_call_id: "orphan", content },
+      { role: "user", content },
+    ];
+    assert.deepEqual(toModelRequest({ messages }).history, messages);
+  }
+});
+
+for (const stream of [false, true]) test(`fetch challenge is withheld from the provider without closing fetch (stream=${stream})`, async () => {
+  const histories: Array<Parameters<typeof streamModelTurn>[2]> = [];
+  const streamer: typeof streamModelTurn = async (_endpoint, _system, history, tools) => {
+    histories.push(history);
+    assert.equal(tools[0]?.name, "fetch_webpage");
+    return answer();
+  };
+  const g = await gateway(streamer);
+  const page = "Status: 200\nTitle: Just a moment...\nWarning: This page maybe requiring CAPTCHA.";
+  try {
+    const response = await post(g, { stream, messages: [
+      { role: "assistant", tool_calls: [{ id: "blocked", type: "function", function: { name: "fetch_webpage", arguments: "{}" } }] },
+      { role: "tool", tool_call_id: "blocked", content: page },
+      { role: "assistant", tool_calls: [{ id: "ok", type: "function", function: { name: "fetch_webpage", arguments: "{}" } }] },
+      { role: "tool", tool_call_id: "ok", content: "Abstract: Successful source." },
+    ], tools: [{ type: "function", function: { name: "fetch_webpage", parameters: { type: "object" } } }] });
+    assert.equal(response.status, 200);
+    await response.text();
+    assert.equal(histories.length, 1);
+    assert.equal(JSON.parse(String(histories[0][1]?.content)).error.code, "WEB_FETCH_ACCESS_CHALLENGE");
+    assert.equal(histories[0][3]?.content, "Abstract: Successful source.");
+  } finally { await g.close(); }
 });
 
 test("what a provider needs sent back is restored: JiuwenSwarm's rebuilt assistant message is replaced by the model client's own", async () => {

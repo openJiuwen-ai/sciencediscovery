@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import { createHash, randomUUID } from "node:crypto";
+import { blockedWebContentReason } from "./web/content-quality.js";
 
 import {
   DEFAULT_MCP_RATE_LIMIT_QUEUE,
@@ -327,7 +328,7 @@ export async function mcpRecordToProduct(
       };
     case "web_page": {
       let contentHash: string | undefined;
-      if (rawText && rawText.length > 0) {
+      if (rawText && rawText.length > 0 && !blockedWebContentReason(rawText)) {
         try {
           contentHash = (await dataCas.put(rawText)).hash;
         } catch (error) {

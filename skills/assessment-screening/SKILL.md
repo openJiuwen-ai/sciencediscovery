@@ -1,6 +1,6 @@
 ---
 name: assessment-screening
-description: Independent multi-dimensional assessor for material design candidates. Loads configurable scoring rubrics to evaluate candidates from different expert perspectives. Each dispatch produces structured scores, pros/cons, and verification data without sharing results with other assessors.
+description: Independently score supplied material candidates with a specified expert rubric; return scores, pros/cons and verification data without sharing between assessors. Not for design, cross-assessor synthesis or literature retrieval.
 ---
 
 # Assessment Screening
