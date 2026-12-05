@@ -32,7 +32,7 @@ import {
   errorDocumentCode,
   isErrorDocument,
 } from "./index.js";
-import { decodeBingRedirect, parseBingHtml, parseBraveHtml, parseDuckDuckGoHtml } from "./free-engines.js";
+import { decodeBingRedirect, parseBingHtml, parseBraveHtml, parseDuckDuckGoHtml, parseDuckDuckGoRelayMarkdown, parseKeenableResponse } from "./free-engines.js";
 import { assertPublicUrl, isBlockedAddress, PublicUrlError } from "./url-guard.js";
 
 interface Captured {
@@ -142,6 +142,42 @@ test("Brave free-page parsing extracts each web result and honours the cap", () 
   const rows = parseBraveHtml(html, 2);
   assert.equal(rows.length, 2);
   assert.deepEqual(rows[0], { content: "Snippet 1", title: "Result 1", url: "https://example.test/1" });
+});
+
+test("Keenable results become rows, and malformed entries are dropped without failing the whole answer", () => {
+  const body = JSON.stringify({ results: [
+    { title: "Agent benchmarks", url: "https://example.test/bench", snippet: "A survey of <b>agent</b> benchmarks." },
+    { title: "No snippet" , url: "https://example.test/two" },
+    { title: "No url", snippet: "dropped" },
+    { title: "Bad scheme", url: "javascript:alert(1)" },
+  ] });
+  assert.deepEqual(parseKeenableResponse(body, 5), [
+    { content: "A survey of agent benchmarks.", title: "Agent benchmarks", url: "https://example.test/bench" },
+    { content: "", title: "No snippet", url: "https://example.test/two" },
+  ]);
+  assert.equal(parseKeenableResponse(body, 1).length, 1, "the caller's cap still applies");
+  assert.throws(() => parseKeenableResponse("not json", 5), /unreadable/);
+  assert.throws(() => parseKeenableResponse('{"results": "x"}', 5), /unreadable/);
+});
+
+test("the DuckDuckGo relay's markdown becomes rows without its own navigation links", () => {
+  const text = [
+    "Title: agent benchmark at DuckDuckGo",
+    "",
+    "[Agent benchmarks [1]](https://duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.test%2Fbench)",
+    "example.test",
+    "A survey.",
+    "",
+    "[Next page](https://duckduckgo.com/?q=agent&page=2)",
+    "[![favicon](https://duckduckgo.com/favicon.ico)](https://example.test/favicon)",
+    "[Duplicate](https://example.test/bench)",
+    "[Second](https://example.test/two)",
+  ].join("\n");
+  assert.deepEqual(parseDuckDuckGoRelayMarkdown(text, 5), [
+    { content: "", title: "Agent benchmarks [1]", url: "https://example.test/bench" },
+    { content: "", title: "Second", url: "https://example.test/two" },
+  ]);
+  assert.equal(parseDuckDuckGoRelayMarkdown(text, 1).length, 1);
 });
 
 test("a page that no longer matches yields no rows instead of throwing", () => {

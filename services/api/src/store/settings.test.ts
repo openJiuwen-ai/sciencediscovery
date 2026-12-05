@@ -50,7 +50,7 @@ test("a stored paid route migrates to that paid provider alone, free tier off", 
   });
 
   assert.deepEqual(migrated.paidSearchProviders, ["tavily"]);
-  assert.deepEqual(migrated.freeSearchEngines, { bing: false, "brave-html": false, duckduckgo: false });
+  assert.deepEqual(migrated.freeSearchEngines, { bing: false, "brave-html": false, duckduckgo: false, keenable: false });
 });
 
 test("a stored free route migrates to the free tier without enabling paid providers", () => {
