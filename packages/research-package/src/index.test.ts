@@ -114,9 +114,9 @@ test("the download estimate describes the gzip file, not the uncompressed tar (#
   assert.equal(estimateResearchPackageDownloadBytes(parts), Math.round(parts.archiveBytes * RESEARCH_PACKAGE_DOWNLOAD_RATIO));
   assert.equal(RESEARCH_PACKAGE_DOWNLOAD_RATIO, 0.25);
   assert.equal(RESEARCH_PACKAGE_OBJECT_DOWNLOAD_RATIO, 0.3);
-  assert.equal(estimateResearchPackageDownloadBytes({ archiveBytes: 0, recordsBytes: 0, objectBytes: 0 }, {}), 0);
-  assert.throws(() => estimateResearchPackageDownloadBytes({ archiveBytes: -1, recordsBytes: 0, objectBytes: 0 }), /archive size/i);
-  assert.throws(() => estimateResearchPackageDownloadBytes({ archiveBytes: 1.5, recordsBytes: 0, objectBytes: 0 }), /archive size/i);
+  assert.equal(estimateResearchPackageDownloadBytes({ archiveBytes: 0, recordsBytes: 0, objectBytes: 0, memberBytes: 0 }, {}), 0);
+  assert.throws(() => estimateResearchPackageDownloadBytes({ archiveBytes: -1, recordsBytes: 0, objectBytes: 0, memberBytes: 0 }), /archive size/i);
+  assert.throws(() => estimateResearchPackageDownloadBytes({ archiveBytes: 1.5, recordsBytes: 0, objectBytes: 0, memberBytes: 0 }), /archive size/i);
 });
 
 test("exports and imports a deterministic evidence package", () => {

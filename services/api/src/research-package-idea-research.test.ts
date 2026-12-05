@@ -67,7 +67,7 @@ function researchView(id = "research-source"): PackageIdeaResearchItem {
 /** The preview sizing object the service builds per request (research-snapshots.ts). */
 function sizing() {
   return {
-    objectSizes: new Map<string, number>(), additionalRecordBytes: 0, unpinnedObjectBytes: [] as number[],
+    objectSizes: new Map<string, number>(), trajectoryMemberBytes: [] as number[], unpinnedObjectBytes: [] as number[],
     hashes: new Set<string>(), refs: new Map(),
     jsonSizes: new WeakMap<object, number>(), casVisited: new WeakSet<object>(), refsVisited: new WeakSet<object>(),
     workspaceListings: new Map(),
@@ -275,10 +275,10 @@ test("a research change invalidates the cached complete preview and matches a fr
     const input = await f.snapshots.buildResearchPackageInput(f.project.id, f.session.id, "complete",
       undefined, undefined, preview as never, true, true);
     assert.equal(second.estimatedBytes,
-      estimateResearchPackageBytes(input, preview.objectSizes, preview.additionalRecordBytes, preview.unpinnedObjectBytes),
+      estimateResearchPackageBytes(input, preview.objectSizes, 0, preview.unpinnedObjectBytes, preview.trajectoryMemberBytes),
       "the cached and fresh estimates agree after the research change");
     assert.equal(second.archiveBytes,
-      researchPackageArchiveBytes(input, preview.objectSizes, preview.additionalRecordBytes, preview.unpinnedObjectBytes),
+      researchPackageArchiveBytes(input, preview.objectSizes, 0, preview.unpinnedObjectBytes, preview.trajectoryMemberBytes),
       "the export preflight sees the same archive size as a fresh build");
   } finally {
     f.store.close();

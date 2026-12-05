@@ -31,6 +31,45 @@ import { SessionStoreHttpError } from "./store.js";
 export function trajectoryMemberPath(bytes: Uint8Array): string { return `trajectory/${sha256(bytes)}.json`; }
 
 /**
+ * A pointer of the width the writer produces, for a caller that measures but does not
+ * hold the details — the preview, which must report the package the same selection
+ * would produce without keeping a trajectory in memory.
+ */
+export const TRAJECTORY_MEMBER_PLACEHOLDER = `trajectory/${"0".repeat(64)}.json`;
+
+/**
+ * The payload length of each member `splitTrajectoryMembers` would write, given the
+ * compact JSON length of every detail in order.
+ *
+ * The preview cannot hand the details to the size estimators, so it describes the
+ * members by their sizes instead. This has to reproduce the shard boundaries of
+ * `splitTrajectoryMembers` exactly: both count one comma per element and a two-byte
+ * bracket pair per shard, and both charge the comma of the last element even though
+ * the writer omits it.
+ */
+export function trajectoryMemberSizes(detailBytes: readonly number[], memberBytes = TRAJECTORY_MEMBER_BYTES): number[] {
+  const sizes: number[] = [];
+  let elements = 0;
+  let charged = 2;
+  let payload = 2;
+  const flush = () => {
+    if (!elements) return;
+    sizes.push(payload);
+    elements = 0;
+    charged = 2;
+    payload = 2;
+  };
+  for (const bytes of detailBytes) {
+    if (elements && charged + bytes + 1 > memberBytes) flush();
+    payload += bytes + (elements ? 1 : 0);
+    charged += bytes + 1;
+    elements += 1;
+  }
+  flush();
+  return sizes;
+}
+
+/**
  * The most one member may weigh. The importer reads every metadata entry whole
  * under a 64 MiB bound — the very bound this issue is about — and a member is a
  * metadata entry, so one Session's trajectory (190 MB in the report) cannot be a

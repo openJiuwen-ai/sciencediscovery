@@ -13,6 +13,7 @@ import type { TestContext } from "node:test";
 import { RESEARCH_PACKAGE_MAX_BYTES, RESEARCH_PACKAGE_MAX_MAX_BYTES, RESEARCH_PACKAGE_MAX_METADATA_BYTES, createResearchPackage, importResearchPackage, estimateResearchPackageBytes, researchPackageArchiveBytes, sha256, type ResearchPackageExportProfile, jsonByteLength } from "@sciencediscovery/research-package";
 import { createApiServer, closeApiServer } from "./http/index.js";
 import { IDEA_RESEARCH_EXPORT_OMISSION } from "./research-snapshots.js";
+import { rejoinTrajectoryMembers } from "./research-package-members.js";
 import type { ApiServerDependencies } from "./http/index.js";
 import { ApiStatusError } from "./http/api-status-error.js";
 import { ResearchExportPreviews } from "./research-export-previews.js";
@@ -140,6 +141,10 @@ test("incremental previews match exported evidence and profile sizes", async (co
       source: exported.manifest.source, records: exported.records, readme: Buffer.from(exported.readme).toString(),
       omissions: exported.manifest.omissions, exportProfile: exported.manifest.exportProfile,
       objects: [...exported.objects].map(([path, bytes]) => ({ path, bytes })),
+      // A schema-2 export carries the trajectory as members, so the package the
+      // endpoint produced has them too: measuring the pointers alone would leave
+      // their entries and payload out of every number the dialog shows.
+      trajectoryMembers: [...exported.trajectoryMembers.values()],
     };
     assert.equal(preview.estimatedBytes, estimateResearchPackageBytes(exportedInput), query);
     // The dialog gates on these two fields: the shared cap, and the exact tar size
@@ -408,7 +413,9 @@ test("complete preview and download avoid aggregate record strings and retain im
     downloaded = Buffer.from(await (await request(`/api/projects/${target.id}/research-package?sessionId=${target.firstSession.id}&level=complete`)).arrayBuffer());
   } finally { JSON.stringify = stringify; }
   const exported = importResearchPackage(downloaded!);
-  const records = exported.records as { sessions: Array<{ trajectory: { details: TrajectoryDetail[] } }> };
+  // The download is schema 2: its details travel as members, so the comparison is
+  // made against the package a reader gets after the members are put back.
+  const records = rejoinTrajectoryMembers(exported.records, exported.trajectoryMembers) as { sessions: Array<{ trajectory: { details: TrajectoryDetail[] } }> };
   assert.deepEqual(records.sessions[0]!.trajectory.details.map((detail) => detail.context?.input), historical.records.sessions[0]!.trajectory.details.map((detail) => detail.context?.input));
   const destination = await project();
   await request(`/api/projects/${destination.id}/research-package/import?sessionId=${destination.firstSession.id}`, { method: "POST", body: downloaded! });
@@ -957,8 +964,10 @@ test("necessary export keeps current evidence dependencies, reports omissions an
   const readPackage = async (level: string, selection = "") => importResearchPackage(Buffer.from(await (await request(`${exportPath}?sessionId=${id}&level=${level}${selection}`)).arrayBuffer()));
   const complete = await readPackage("complete");
   const necessary = await readPackage("necessary");
-  const completeRecords = complete.records as typeof records;
-  const selected = necessary.records as typeof records;
+  // Both exports are schema 2: the trajectory details are package members, so they
+  // are put back before a case asks the records about them.
+  const completeRecords = rejoinTrajectoryMembers(complete.records, complete.trajectoryMembers) as typeof records;
+  const selected = rejoinTrajectoryMembers(necessary.records, necessary.trajectoryMembers) as typeof records;
   assert.equal(completeRecords.artifacts[0]!.versions.length, 4);
   assert.deepEqual(selected.artifacts[0]!.versions.map((version) => version.version), [2, 3, 4]);
   assert.equal(selected.sessions[0]!.validations.artifactReviews.length, 1);
