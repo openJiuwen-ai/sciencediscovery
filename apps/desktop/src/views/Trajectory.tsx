@@ -79,6 +79,7 @@ function rowText(row: LedgerRow): string {
   if (row.kind === "compacted") return TEXT.trajectoryView.compactedRow(row.messages, row.pruned);
   if (row.kind === "trimmed") return TEXT.trajectoryView.trimmedRow(row.messages, row.pruned);
   if (row.kind === "uncompared") return TEXT.trajectoryView.uncomparedRow;
+  if (row.kind === "context" && row.source === undefined && row.toolCount !== undefined) return TEXT.trajectoryView.toolsRow(row.toolCount);
   if (row.kind === "context" && row.source !== undefined) return sourceLabel(row.source);
   if (row.kind === "assistant" && (row.text === "model.completed" || row.text === "Model result")) return "";
   return row.text;
