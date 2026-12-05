@@ -2469,6 +2469,16 @@ a.secondary-button {
   outline-offset: 1px;
 }
 
+/* The box is `type="search"` on purpose — the field is a search field — and
+ * Chromium then paints its own cancel ✕ inside it, next to the app's clear
+ * button. Two ways to do one thing, and the UA one has no accessible name, so
+ * the UA affordance is hidden and the app's button stays the only one (#1817
+ * review). The desktop shell is Chromium, so the prefixed rule is enough. */
+.settings-nav-search input[type="search"]::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
 .settings-nav-search-clear {
   width: 20px;
   height: 20px;
