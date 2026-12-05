@@ -2886,8 +2886,8 @@ export const ZH = {
       "rate-limited": "模型请求受限",
       "semantic-error": "运行异常",
       "server-error": "模型服务异常",
-      "stream-interrupted": "运行中断",
-      "stream-invalid": "模型响应无法读取",
+      "stream-dropped": "模型流未完成",
+      "stream-unreadable": "模型响应无法读取",
       "transport-error": "模型服务连接失败",
       unauthorized: "模型鉴权失败",
       "invalid-tool-call": "工具调用无效",
@@ -2914,8 +2914,8 @@ export const ZH = {
     // The backend uses semantic-error as a catch-all; do not assert a cause.
     "semantic-error": "运行中遇到了意外问题，任务未能完成。建议重试；若持续出现，请展开技术详情排查原因。",
     "server-error": "模型服务返回服务器错误，运行已停止。建议稍后重试；若持续出现，请检查服务状态或更换模型。",
-    "stream-interrupted": "模型流未能完成，任务已中断。建议重试；若持续出现，请展开技术详情并附上其中的请求编号反馈。",
-    "stream-invalid": "模型返回的响应无法读取，任务已中断。建议重试；若持续出现，可更换模型后重试。",
+    "stream-dropped": "模型流在返回结果前停止，运行未能完成。建议重试；若持续出现，请展开技术详情并附上其中的请求编号反馈。",
+    "stream-unreadable": "模型返回的响应无法读取，运行未能完成。建议重试；若持续出现，可更换模型后重试。",
     "transport-error": "无法连接模型服务，运行已停止。建议检查网络、代理设置及模型服务地址后重试。",
     unauthorized: "模型服务拒绝了当前凭据，运行已停止。建议在系统设置的模型注册表中检查 API Key 及访问权限后重试。如果使用的是华为账号积分模型，请先在账号页重新登录。",
     "invalid-tool-call": "模型生成的工具调用参数无法解析，该调用未执行，运行已停止。建议重试；若反复出现，可更换模型。",
@@ -2929,8 +2929,8 @@ export const ZH = {
      *  与 `toolDiagnostics` 同一套做法：后端不知道界面语言，只写稳定令牌，
      *  这一句按当前字典重新生成。只陈述网关记录到了什么，不断言具体根因。 */
     streamCause: {
-      "stream-interrupted": "网关记录到最近一次模型流中断。",
-      "stream-invalid": "网关记录到最近一次模型响应无法读取。",
+      "stream-dropped": "网关记录到最近一次模型流中途停止。",
+      "stream-unreadable": "网关记录到最近一次模型响应无法读取。",
     },
     technicalDetails: "技术详情",
   },

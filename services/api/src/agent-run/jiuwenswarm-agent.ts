@@ -783,8 +783,11 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
         // classified it: append the class and its request id, but only when the
         // reported text carries no cause of its own — an error that already names a
         // timeout or a credential must not be overwritten by a weaker inference.
+        // `aborted` is the gateway's own abort listener, so it means the reader
+        // stopped the run; attaching it would describe a cancellation as a fault and
+        // invite a retry of work that was deliberately cancelled.
         const stream = modelGateway.lastStreamFailure();
-        if (stream && !namesOwnCause(failure)) {
+        if (stream && stream.classification !== "aborted" && !namesOwnCause(failure)) {
           const hint = `model stream ${stream.classification}; gateway request ${stream.requestId}` +
             (stream.httpStatus === undefined ? "" : `; http status ${stream.httpStatus}`);
           failure = `${failure}: ${hint}`;

@@ -69,11 +69,11 @@ describe("desktop component coverage for failure and attachment surfaces", () =>
     // helper alone would stay green if the card stopped drawing the line at all.
     const message = "interaction round execution failed: model stream network; gateway request chatcmpl-4d5e6f7a";
     for (const [locale, cause, raw] of [
-      ["zh-CN", "网关记录到最近一次模型流中断。", /model stream network/],
-      ["en", "The gateway recorded the most recent model stream interruption.", /model stream network/],
+      ["zh-CN", "网关记录到最近一次模型流中途停止。", /model stream network/],
+      ["en", "The gateway recorded the most recent model stream stopping partway through.", /model stream network/],
     ] as const) {
       inLanguage(locale, () => {
-        const html = markup(<RunFailureCard code="stream-interrupted" message={message} />);
+        const html = markup(<RunFailureCard code="stream-dropped" message={message} />);
         assert.match(html, /class="run-failure-stream-cause"/, locale);
         assert.ok(html.includes(cause), `${locale} must render its own sentence`);
         assert.match(html, raw, `${locale} must keep the evidence verbatim`);
