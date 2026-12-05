@@ -422,8 +422,6 @@
   background: var(--surface-soft);
   color: var(--text-secondary);
   font-size: 12px;
-  cursor: pointer;
-  user-select: none;
 }
 
 .trajectory-kind[data-kind="subagent-group"] {
