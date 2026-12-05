@@ -33,9 +33,13 @@ export async function prepareHyperbotTools(
       registry.promptSections());
     const systemPrompt = [
       workspacePrompt,
-      names.has("read_skill") && "For explicitly invoked ScienceDiscovery skills, use read_skill(skillId) to load the frozen instructions and read_skill_resource for their referenced files. Use the skill's declared specialistId with task for each delegated stage.",
-      names.has("task") && "Dispatch ScienceDiscovery specialists through the platform task tool. Give each specialist its required inputs and collect its result. An independent evaluation requires a separate evaluator task after the analysis.",
-      options.environments && "For scientific computation, discover a ready managed environment with environment_list, and pass its environment_id to run_shell. Use environment_install on a named environment for missing dependencies.",
+      names.has("read_skill") && "For explicitly invoked ScienceDiscovery skills, use read_skill(skillId) to load the frozen instructions.",
+      names.has("read_skill_resource") && "Read the workflow and supporting documents named by the selected skill with read_skill_resource.",
+      names.has("task")
+        ? "Use the platform task tool for delegated stages. Pass the skill's specialistId and the original question within that specialist's scope. Give dependent stages the preceding result's artifact IDs and versions. Wait for each prerequisite before dispatching its consumer."
+        : "Delegation is unavailable in this run. Carry out your assigned stage using the registered tools and return its result to the caller.",
+      names.has("read_tool_output") && "When a tool handoff includes a retained output reference, use read_tool_output to recover missing information before acting on the handoff.",
+      names.has("environment_list") && "For scientific computation, discover a ready managed environment with environment_list, and pass its environment_id to run_shell. Use environment_install on a named environment for missing dependencies.",
       options.runContract && formatRunContract(options.runContract),
     ].filter(Boolean).join("\n\n");
     const transcript: AgentHistoryMessage[] = [];

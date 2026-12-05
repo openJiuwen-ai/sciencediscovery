@@ -200,6 +200,8 @@ Run computational analysis through an evaluate-and-revise loop, then finalize th
 
 #### Step 3.1 — Dispatch code-engineer (round 1)
 
+Pass the user's scientific question in its original wording. Identify the requested comparisons, outputs and the unit of analysis. Distinguish the user's requirements from analytical choices you propose. When different reasonable choices change the answer, document the choice and its impact in the results.
+
 1. Launch code-engineer via the `task` tool, setting `specialistId=builtin-code-engineer`, with the analysis sub-task brief (see input format below) — inputs are passed in the task prompt directly
    - Input Format
 
@@ -231,6 +233,8 @@ Run computational analysis through an evaluate-and-revise loop, then finalize th
    **On failure** — ask code-engineer to re-emit (max 1 retry)
 
 #### Step 3.2 — Dispatch result-evaluator
+
+Include that same question and the artifact ID and version of each analysis output being submitted for review. In addition to reproducing results, check that the outputs answer each requested comparison, that reported tables support the interpretation, and that analytical choices made in the brief preserve the user's objective. Return the decision together with the artifact versions it covers.
 
 1. Launch result-evaluator via the `task` tool, setting `specialistId=builtin-result-evaluator`, with the evaluation sub-task brief (see input format below) — inputs are passed in the task prompt directly
    - Input Format
@@ -285,6 +289,8 @@ Run computational analysis through an evaluate-and-revise loop, then finalize th
 
 #### Step 3.4 — Integrate the Analysis Summary
 
+After a revision, obtain a new evaluator decision on the revised outputs before proceeding. A decision from a previous round covers only that round. If the iteration cap is reached, carry the incomplete status and unresolved findings into the handoff and final report.
+
 Stitch the accepted output from code-engineer into a single Analysis Summary (see summary format below) according to the following rules:
    1. **Schema rule** — all required sections present, no placeholder text
    2. **Content rule** — addresses the scoped objective, no fabricated data, no off-scope analysis
@@ -317,6 +323,8 @@ Stitch the accepted output from code-engineer into a single Analysis Summary (se
 Always dispatch the report-writer to produce outputs. If the user specified output files, formats, or content constraints in their original request, pass them through to the report-writer; otherwise dispatch with no additional requirements and let the report-writer apply its defaults.
 
 #### Step 5.1 — Dispatch report-writer
+
+Send the original question, the latest evaluation decision, and the reviewed artifact IDs and versions. Link each requested comparison to its reviewed result or documented limitation. The writer should open those versions, preserve the interpretation supported by the analysis, and verify that the final files cover the question. If a necessary finding is missing, return the gap to the coordinator.
 
 1. Launch report-writer via the `task` tool, setting `specialistId=builtin-report-writer`, with the dispatch brief (see input format below) — inputs are passed in the task prompt directly
    - Input Format
