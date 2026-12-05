@@ -31,6 +31,7 @@ import { isEvolveRunActive, type EvolveRun } from "@sciencediscovery/schema";
 
 import { elapsedSeconds, evolveShortTitle } from "../../evolve/model.js";
 import {
+  evolveDroppedNotice,
   evolveFailureLabel,
   evolveStatusLabel,
   evolveStatusTone,
@@ -111,6 +112,7 @@ function EvolveRunCard({
   useElapsedClock(active);
   const elapsed = elapsedSeconds(run);
   const failure = evolveFailureLabel(run);
+  const dropped = evolveDroppedNotice(run);
   const retry = async () => {
     if (!onRetry || retrying) return;
     setRetrying(true);
@@ -124,7 +126,7 @@ function EvolveRunCard({
     }
   };
   return (
-    <article className={`evolve-run-card${failure ? " is-evolve-failed" : ""}`}>
+    <article className={`evolve-run-card${failure ? " is-evolve-failed" : ""}${dropped ? " has-evolve-notice" : ""}`}>
       <button
         className="evolve-run-open"
         onClick={() => onOpen(run.id)}
@@ -132,6 +134,7 @@ function EvolveRunCard({
           run.goal.statement,
           evolveStatusLabel(run.status),
           ...(failure ? [failure] : []),
+          ...(dropped ? [dropped] : []),
           ...(run.goal.checkpointMode === "auto" ? [TEXT.evolve.autoPaceTitle] : []),
           TEXT.evolve.openPanel,
         ].join(" · ")}
@@ -157,6 +160,7 @@ function EvolveRunCard({
           {active ? TEXT.evolve.working : evolveStatusLabel(run.status)}
         </span>
         {failure ? <span className="evolve-run-reason">{failure}</span> : null}
+        {dropped ? <span className="evolve-run-notice">{dropped}</span> : null}
       </button>
       {run.status === "failed" && onRetry ? (
         <button

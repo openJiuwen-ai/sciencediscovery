@@ -2595,8 +2595,11 @@ export const ZH = {
    *
    *  The run card in the transcript and the full panel share this block; the
    *  words are written for the panel first and shortened for the card, so a
-   *  search is called the same thing in both places. */
-  evolve: {
+   *  search is called the same thing in both places. */  evolve: {
+    /** A provider failure cost the run expansions; the score came from fewer
+     *  attempts than planned (#1669). */
+    droppedExpansions: (count: number) => `有 ${count} 个扩展因服务端 422 丢弃，本次评分只基于更少的尝试。`,
+    droppedExpansionsFailed: (count: number) => `有 ${count} 个扩展因服务端 422 丢弃。`,
     title: "程序演进",
     open: "程序演进",
     moreRuns: (count: number) => `还有 ${count} 个`,
