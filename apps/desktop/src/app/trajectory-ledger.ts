@@ -112,8 +112,6 @@ export interface LedgerRow {
   time: string | null;
   endTime?: string;
   status?: string;
-  /** Tool results sit under their call. */
-  indent?: boolean;
   /** Input rows: position inside the recorded snapshot. */
   position?: number;
   messages?: number;
@@ -356,7 +354,7 @@ export function buildLedger(
           time: entry.timestamp,
           ...(entry.endTime === undefined ? {} : { endTime: entry.endTime }),
           ...(entry.status === undefined ? {} : { status: entry.status }),
-          ...(kind === "tool-result" ? { indent: true } : {}),
+          
         });
       }
     }
@@ -373,7 +371,7 @@ export function buildLedger(
         time: entry.timestamp,
         ...(entry.endTime === undefined ? {} : { endTime: entry.endTime }),
         ...(entry.status === undefined ? {} : { status: entry.status }),
-        ...(kind === "tool-result" ? { indent: true } : {}),
+        
       });
     }
     if (rows.length === 0) continue;

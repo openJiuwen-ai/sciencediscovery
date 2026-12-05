@@ -65,7 +65,6 @@ describe("trajectory ledger", () => {
     assert.deepEqual(ledger.turns[0]!.rows.map((row) => row.kind), [
       "request", "user", "assistant", "tool", "tool-result", "mcp",
     ]);
-    assert.equal(ledger.turns[0]!.rows[4]!.indent, true);
     assert.equal(ledger.turns[0]!.rows[0]!.messageCount, 5);
     assert.equal(ledger.turns[0]!.rows[0]!.toolCount, 2);
     assert.deepEqual(ledger.headerRows.map((row) => row.kind), ["system", "context"]);
