@@ -1326,4 +1326,9 @@ test("a send that can be pressed carries no blocked reason, and a run keeps its 
   assert.match(running, new RegExp(`title="${TEXT.composer.stopHint}"`, "u"), "the run's own hint");
   assert.match(running, new RegExp(`title="${TEXT.composer.queue}"`, "u"), "the queue's own word");
   assert.doesNotMatch(running, new RegExp(`title="${TEXT.composer.sendNoModel}"`, "u"));
+
+  const blockedQueue = render(true, { selectedModelId: null });
+  assert.match(blockedQueue, new RegExp(`aria-label="${TEXT.composer.queue}"[^>]*title="${TEXT.composer.sendNoModel}"`, "u"),
+    "a disabled queue explains the missing model");
+  assert.match(blockedQueue, new RegExp(`title="${TEXT.composer.stopHint}"`, "u"), "stop keeps its own hint");
 });
