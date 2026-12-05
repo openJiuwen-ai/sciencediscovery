@@ -1951,6 +1951,12 @@ export const EN: Text = {
       title: "Settings",
       eyebrow: "Settings",
       navLabel: "Settings directory",
+      navSearch: "Search settings",
+      navSearchPlaceholder: "Search settings (press / to focus)",
+      navSearchClear: "Clear the search",
+      navSearchEmpty: (query: string) => `No settings page matches “${query}”`,
+      navSearchCount: (count: number) => `${count} settings ${count === 1 ? "page" : "pages"} match`,
+
       save: "Save",
       saving: "Saving…",
       categories: {

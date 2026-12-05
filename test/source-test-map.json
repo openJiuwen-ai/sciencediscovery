@@ -2564,6 +2564,18 @@
       ]
     },
     {
+      "owner": "desktop",
+      "risk": "P1",
+      "source": "apps/desktop/src/views/settings/nav-filter.ts",
+      "tests": [
+        {
+          "complexity": "C2",
+          "layer": "ut",
+          "source": "apps/desktop/tests/settings-nav-filter.test.ts"
+        }
+      ]
+    },
+    {
       "source": "apps/desktop/src/views/settings/ModelSettings.tsx",
       "risk": "P1",
       "owner": "desktop",
