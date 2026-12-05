@@ -982,6 +982,10 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
             ...(roleThinking(selectedModel, store.listProviders(), runtimeSettings.reviewThinkingEffort)
               ?? { thinkingEffort: selectedModel.thinkingEffort, thinkingMode: selectedModel.thinkingMode }),
           },
+          // The credits model authenticates with the account access token, which
+          // the desktop rotates on a timer. Read it when each review subagent
+          // starts so a long deep review does not fail on its first token.
+          resolveModelToken: () => store.getModelApiToken(selectedModel.id),
           enabledConnectorIds: reviewerConnectorIds,
           executePython: async () => { throw new Error("Reviewer Specialist cannot execute code"); },
           executeShell: async () => { throw new Error("Reviewer Specialist cannot execute code"); },
