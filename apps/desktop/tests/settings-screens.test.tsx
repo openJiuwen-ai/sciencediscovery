@@ -27,11 +27,13 @@ import type { WorkspaceActions, WorkspaceState } from "../src/app/use-workspace.
 import { CREDITS_PROVIDER_NAME } from "../src/auth/credits-model.js";
 import { TEXT } from "../src/text.js";
 import { SystemSettingsDialog } from "../src/views/SystemSettingsDialog.js";
+import { NetworkSettings } from "../src/views/settings/NetworkSettings.js";
 import { ModelSettings } from "../src/views/settings/ModelSettings.js";
 import { McpServers } from "../src/views/settings/system/McpServers.js";
 import { SpecialistsSettings } from "../src/views/settings/system/Specialists.js";
 import { TimeoutSettings } from "../src/views/settings/system/Timeouts.js";
 import { StubClient } from "./api-stub.js";
+import { baseRules, declaration, stylesheet } from "./support/css-contrast.js";
 
 const noop = () => {};
 const client = new StubClient().asClient();
@@ -262,5 +264,42 @@ describe("the server-backed settings panes", () => {
 
     assert.ok(markup.includes("settings-section"));
     assert.ok(markup.includes(TEXT.settings.loading));
+  });
+});
+
+describe("the sandbox network layout", () => {
+  const css = stylesheet(import.meta.url, "overlays.css");
+  const rule = (selector: string, property: string) => {
+    const matches = baseRules(css, selector);
+    assert.equal(matches.length, 1, `${selector} has one scoped rule`);
+    return declaration(matches[0]!, property);
+  };
+  const prefix = ".settings-group-detail .settings-page-network";
+
+  it("keeps the sandbox layout inside its own page wrapper", () => {
+    const markup = renderToStaticMarkup(
+      <NetworkSettings client={client} onConfirm={noop} toast={noop} />,
+    );
+    assert.match(markup, /class="settings-page-network"/);
+  });
+
+  it("separates modules without a trailing rule or gap", () => {
+    assert.equal(rule(`${prefix} .settings-section`, "margin-bottom"), "40px");
+    assert.equal(rule(`${prefix} .settings-section`, "border-bottom"), "0");
+    assert.equal(rule(`${prefix} .settings-section:last-child`, "margin-bottom"), "0");
+  });
+
+  it("unboxes rows, rules only adjacent rows, and unboxes the mode selector", () => {
+    const row = `${prefix} .settings-row`;
+    assert.equal(rule(row, "border"), "0");
+    assert.equal(rule(row, "border-radius"), "0");
+    assert.equal(rule(row, "background"), "transparent");
+    // Without this the shared 16px gap survives and the ruled rows still float
+    // apart, which is what made them read as separate cards (#1666 review).
+    assert.equal(rule(row, "margin"), "0");
+    assert.equal(rule(`${row} + .settings-row`, "border-top"), "1px solid var(--border-soft)");
+    const pills = `${prefix} .settings-section .seg-pills`;
+    assert.equal(rule(pills, "border"), "0");
+    assert.equal(rule(pills, "background"), "transparent");
   });
 });
