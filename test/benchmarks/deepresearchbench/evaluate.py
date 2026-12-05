@@ -83,13 +83,17 @@ def preflight(upstream, mode):
     if backend not in ("openai", "openrouter"):
         raise ValueError("LLM_BACKEND must be openai or openrouter")
     if mode == "full":
-        required.append("JINA_API_KEY")
+        # Hyperbot's research path uses DeepSeek's native web tools. Its FACT
+        # checker reads cited pages through the same provider's Fetch API.
+        required.append("DEEPSEEK_API_KEY")
     missing = [k for k in required if not os.environ.get(k)]
     if missing:
         raise ValueError("Missing evaluation credentials: " + ", ".join(missing))
     sys.path.insert(0, str(upstream))
     import requests, tqdm  # noqa: F401 — fail before the costly agent run
     from utils import api
+    if mode == "full":
+        api.READ_API_KEY = os.environ["DEEPSEEK_API_KEY"]
     return api
 
 
@@ -115,6 +119,8 @@ def evaluate(args, result):
                   judges={"race": api.Model, "clean": api.CLEAN_Model, "fact": api.FACT_Model},
                   judge_backend=api.LLM_BACKEND, upstream_commit=UPSTREAM_COMMIT,
                   reference_sha256=hashlib.sha256(reference["article"].encode()).hexdigest())
+    if args.mode == "full":
+        result["fact_source_reader"] = "deepseek-fetch"
     # These details are needed to compare runs. Do not persist endpoints or credentials.
     write(args.output / "criteria.json", criteria)
     write(args.output / "reference.json", reference)

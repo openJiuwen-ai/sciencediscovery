@@ -5,6 +5,7 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, writeFile } from "node:fs/promises";
+import { createInterface } from "node:readline";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { resolve } from "node:path";
@@ -59,10 +60,12 @@ export async function prepareHyperbotRuntime(root, { tools = false, webSearch = 
     },
     async start(scienceUrl, fixture) {
       const ownerToken = randomUUID();
+      const workerControlTimeout = process.env.HYPERBOT_WORKER_CONTROL_TIMEOUT_SECONDS;
       const child = spawn(process.execPath, [resolve(home, "server/dist/headless.js"), "serve"], {
         cwd: root,
         env: {
           PATH: process.env.PATH,
+          ...(workerControlTimeout && { HYPERBOT_WORKER_CONTROL_TIMEOUT_SECONDS: workerControlTimeout }),
           HYPERBOT_API_TOKEN: ownerToken,
           HYPERBOT_DB: database,
           HYPERBOT_HOME: home,
@@ -86,6 +89,9 @@ export async function prepareHyperbotRuntime(root, { tools = false, webSearch = 
       });
       let output = "";
       child.stderr.on("data", (chunk) => { output = (output + chunk).slice(-6000); });
+      createInterface({ input: child.stderr }).on("line", line => {
+        if (/^worker-timeout route=[a-z-]+ stage=[a-zA-Z_]+ elapsed_ms=[0-9]+$/.test(line)) console.error(line);
+      });
       const exited = once(child, "exit");
       const close = async () => {
         if (child.exitCode !== null || child.signalCode !== null) return;
@@ -95,7 +101,7 @@ export async function prepareHyperbotRuntime(root, { tools = false, webSearch = 
       };
       try {
         await new Promise((done, reject) => {
-          const timeout = setTimeout(() => reject(new Error("Hyperbot did not start")), 20_000);
+          const timeout = setTimeout(() => reject(new Error("Hyperbot did not start")), 120_000);
           child.on("error", reject);
           void exited.then(() => reject(new Error("Hyperbot exited during startup")), reject);
           child.stdout.on("data", (chunk) => {
@@ -131,7 +137,9 @@ export async function prepareHyperbotRuntime(root, { tools = false, webSearch = 
         };
       } catch (error) {
         await close().catch(() => undefined);
-        throw new Error("Could not start the Hyperbot journey runtime", { cause: error });
+        const code = output.match(/\b(EADDRINUSE|ENOMEM|ENOSPC|EMFILE|EACCES|EAGAIN|ENAMETOOLONG|MODULE_NOT_FOUND)\b/)?.[1];
+        const reason = code ?? child.signalCode ?? (error.message === "Hyperbot did not start" ? "startup timeout" : "process exited");
+        throw new Error(`Could not start the Hyperbot journey runtime (${reason}, exit=${child.exitCode})`, { cause: error });
       }
     },
   };

@@ -3,7 +3,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { realModelApiVariant, realModelThinking } from "./helpers/real-model-thinking.ts";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect } from "@playwright/test";
@@ -65,7 +65,7 @@ for (const sample of cases) {
  *   1. Verify pinned authorized input files; stage nested data in a disposable local session workspace.
  *   2. Attach the research-team Skill as a structured reference, submit the original instruction with parameter and delivery appendices, and wait for final artifacts.
  *   3. Score the trace and answer using the original rubric; validate and retain all required metrics.
- * Environment: Isolated Linux Swarm stack, authorized pinned data, sufficient disk/RAM and product scientific runtime.
+ * Environment: Isolated Linux backend with task delegation, authorized pinned data, sufficient disk/RAM and product scientific runtime.
  * Type: real
  * LLM: Real configured generator and separately configured rubric judge.
  * WebSearch: Disabled by a non-enforcing Skill parameter in the submitted prompt; original task restrictions apply.
@@ -75,14 +75,15 @@ for (const sample of cases) {
  * Credentials: E2E_API_TOKEN, E2E_LLM_BASE_URL/E2E_LLM_MODEL/E2E_LLM_TOKEN, BIOMNI_JUDGE_BASE_URL/BIOMNI_JUDGE_MODEL/BIOMNI_JUDGE_API_KEY.
  * CostSideEffects: Billable generation/judging; temporary sessions; L5 full-public baseline candidate, not a PR default.
  */
-  test(`BiomniBench-${sample.id} ${sample.title}`, { tag: ["@real", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:real", "@judge:llm", "@sandbox:bubblewrap", "@status:external", "@tier:l5"], annotation: { type: "capability", description: "swarm-task" } }, async ({ page, journey }, testInfo) => {
+  test(`BiomniBench-${sample.id} ${sample.title}`, { tag: ["@real", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:real", "@judge:llm", "@sandbox:bubblewrap", "@status:external", "@tier:l5"], annotation: { type: "capability", description: "task-delegation" } }, async ({ page, journey }, testInfo) => {
     const budget = positiveNumber("E2E_BIOMNI_RUN_TIMEOUT_MS", 10_800_000);
     const workspaceBudget = positiveNumber("SCIENCE_AGENT_MAX_WORKSPACE_BYTES", 40 * 1024 ** 3);
     const evaluationBudget = positiveNumber("E2E_BIOMNI_EVAL_TIMEOUT_MS", 3_900_000);
-    const preparationBudget = 1_800_000;
+    const downloadOnDemand = process.env.E2E_BIOMNI_DOWNLOAD_ON_DEMAND === "1";
+    const preparationBudget = positiveNumber("E2E_BIOMNI_PREPARE_TIMEOUT_MS", 3_600_000);
     test.setTimeout(budget + 2 * evaluationBudget + 2 * preparationBudget + 360_000);
-    expect(process.env.E2E_SWARM_TASK, "BLOCKED: isolated Swarm stack required").toBe("1");
-    const env = requireRealEnv(testInfo, "BIOMNI_DATA_ROOT", "E2E_BIOMNI_FIXTURE_ROOT", "E2E_LLM_BASE_URL", "E2E_LLM_MODEL", "E2E_LLM_TOKEN", "BIOMNI_JUDGE_BASE_URL", "BIOMNI_JUDGE_MODEL", "BIOMNI_JUDGE_API_KEY", "SCIENCE_TAG_PLAN");
+    expect(process.env.E2E_TASK_DELEGATION, "BLOCKED: backend task-delegation capability required").toBe("1");
+    const env = requireRealEnv(testInfo, "BIOMNI_DATA_ROOT", "E2E_BIOMNI_FIXTURE_ROOT", "E2E_LLM_BASE_URL", "E2E_LLM_MODEL", "E2E_LLM_TOKEN", "BIOMNI_JUDGE_BASE_URL", "BIOMNI_JUDGE_MODEL", "BIOMNI_JUDGE_API_KEY", "SCIENCE_TAG_PLAN", ...(downloadOnDemand ? ["HF_TOKEN"] : []));
     if ((process.env.E2E_BIOMNI_EVALUATION ?? "rubric") !== "rubric") throw new Error("L5 requires rubric scoring");
     const plan = validatePlan(JSON.parse(await readFile(env.SCIENCE_TAG_PLAN!, "utf8")));
     const entry = plan.entries.find((e: any) => biomniCase(e) === sample.id);
@@ -97,11 +98,14 @@ for (const sample of cases) {
     let fixture: Awaited<ReturnType<typeof createProjectAndSession>> | undefined;
     let memory: Awaited<ReturnType<typeof startMemorySampler>> | undefined;
     let completed = false;
-    journey.scenario({ goal: `Complete and score public task ${sample.id}; record score, tool rounds, memory, latency and tokens.`, preconditions: ["isolated Swarm", "pinned authorized inputs", "candidate baseline mode"] });
+    journey.scenario({ goal: `Complete and score public task ${sample.id}; record score, tool rounds, memory, latency and tokens.`, preconditions: ["isolated backend with task delegation", "pinned authorized inputs", "candidate baseline mode"] });
     try {
       await journey.step("Prepare the scientific task", "Verify the pinned task and place only input data in the disposable workspace.", async () => {
         const apiVariant = realModelApiVariant();
         const thinking = realModelThinking();
+        if (downloadOnDemand) {
+          await execute(python, [join(scripts, "prepare.py"), "download", "--root", env.BIOMNI_DATA_ROOT!, "--case", sample.id], { timeout: preparationBudget });
+        }
         await execute(python, [join(scripts, "prepare.py"), "verify", "--root", env.BIOMNI_DATA_ROOT!, "--case", sample.id], { timeout: preparationBudget });
         await requireRealStack(testInfo);
         fixture = await createProjectAndSession(page, { approvalMode: "always_allow", ...thinking,
@@ -222,7 +226,13 @@ for (const sample of cases) {
       metrics.finished_at = new Date().toISOString();
       await writeFile(testInfo.outputPath("benchmark-metrics.json"), JSON.stringify(metrics, null, 2));
       await testInfo.attach("benchmark-metrics", { path: testInfo.outputPath("benchmark-metrics.json"), contentType: "application/json" });
-      if (fixture) await cleanupJourney(page, fixture);
+      try {
+        if (fixture) await cleanupJourney(page, fixture);
+      } finally {
+        // A full local corpus run uses one ARM64 worker and downloads only the
+        // active task, keeping its verified inputs from accumulating on disk.
+        if (downloadOnDemand) await rm(task, { recursive: true, force: true });
+      }
       // Retain shutdown evidence without replacing the research failure that
       // is already propagating from catch. A cleanup-only failure still fails.
       if (metrics.cleanup_error && metrics.error === undefined) throw new Error(metrics.cleanup_error);

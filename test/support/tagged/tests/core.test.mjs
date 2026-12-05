@@ -151,6 +151,15 @@ test('environment preflight never changes a plan', async () => {
   assert.equal(JSON.stringify(p), snapshot);
   assert.equal((await preflight(p, { platform: 'linux', arch: 'x64', env: {} })).ok, true);
 });
+test('task delegation capability is backend-neutral while Swarm-native requirements stay specific', async () => {
+  const requested = ['category:e2e', 'os:linux', 'arch:amd64', 'model:none'];
+  const entry = item({ runner: 'playwright', requirements: ['task-delegation'], tags: requested });
+  const hyperbot = plan([entry], { execution: { backend: 'hyperbot' } });
+  const context = { platform: 'linux', arch: 'x64', env: { SCIENCE_E2E_HYPERBOT_HOME: '/tmp/hyperbot' } };
+  assert.equal((await preflight(hyperbot, context)).ok, true);
+  const swarmSpecific = plan([item({ ...entry, requirements: ['swarm-task'] })], { execution: { backend: 'hyperbot' } });
+  assert.ok((await preflight(swarmSpecific, context)).problems.some(problem => problem.code === 'UNSUPPORTED_BACKEND_CAPABILITY'));
+});
 test('real subject and live judge requirements remain orthogonal', async () => {
   const jt = tags.filter(t => t !== 'judge:none').concat('judge:llm');
   const p = plan([item({ tags: jt })]);

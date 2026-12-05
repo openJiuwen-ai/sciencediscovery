@@ -15,9 +15,11 @@ process.once("SIGTERM", stop);
 
 let sidecar;
 try {
-  const runtime = await prepareHyperbotRuntime(root, { tools: true });
+  const webSearch = process.env.SCIENCE_E2E_HYPERBOT_WEB_SEARCH === "1";
+  const runtime = await prepareHyperbotRuntime(root, { tools: true, webSearch });
   // All case models are selected in ScienceDiscovery and routed by execution ID.
-  sidecar = await runtime.start(scienceUrl, { url: "http://127.0.0.1:1/v1", token: randomUUID(), model: "ci-readiness" });
+  sidecar = await runtime.start(scienceUrl, { url: "http://127.0.0.1:1/v1",
+    token: webSearch ? process.env.DEEPSEEK_API_KEY ?? "" : randomUUID(), model: "ci-readiness" });
   shutdown.signal.throwIfAborted();
   await sidecar.checkWorker();
   await checkHostContract(runtime.env);

@@ -23,15 +23,15 @@ def read_source(url, api_key, *, deadline=None, cache=None, diagnostic=None):
         info["attempts"] += 1
         response = None
         try:
-            response = requests.get(f"https://r.jina.ai/{url}", headers={
-                "Accept": "application/json", "Authorization": api_key,
-                "X-Timeout": "60000", "X-With-Generated-Alt": "true"},
+            response = requests.post("https://api.deepseek.com/v1/tools/fetch", headers={
+                "Accept": "application/json", "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json"}, json={"url": url},
                 timeout=(connect, min(90, remaining - connect)))
             response.raise_for_status()
-            data = response.json()["data"]
+            data = response.json()
             if not data.get("content", "").strip():
                 raise ValueError("Empty source")
-            content = "\n\n".join(data.get(k, "") or "" for k in ("title", "description", "content"))
+            content = "\n\n".join(data.get(k, "") or "" for k in ("title", "content"))
             if cache is not None:
                 cache[url] = content
             return content

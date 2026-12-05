@@ -42,7 +42,12 @@ export async function preflight(plan, {
   for (const entry of plan.entries) {
     if (entry.tags.includes('status:quarantined')) problems.push({ key: entry.key, code: 'QUARANTINED_REQUIRED_CASE' });
     for (const capability of entry.requirements ?? []) {
-      if (capability !== 'swarm-task' || entry.backend !== 'jiuwenswarm') problems.push({ key:entry.key,code:'UNSUPPORTED_BACKEND_CAPABILITY',requirement:capability,backend:entry.backend });
+      const supported = capability === 'swarm-task'
+        ? entry.backend === 'jiuwenswarm'
+        : capability === 'task-delegation'
+          ? ['jiuwenswarm', 'hyperbot', 'legacy'].includes(entry.backend)
+          : false;
+      if (!supported) problems.push({ key: entry.key, code: 'UNSUPPORTED_BACKEND_CAPABILITY', requirement: capability, backend: entry.backend });
     }
     if (entry.backend === 'hyperbot') {
       needEnv(entry, ['SCIENCE_E2E_HYPERBOT_HOME']);

@@ -68,7 +68,7 @@ for (const [id,title] of scenarios) {
  * Credentials: E2E_API_TOKEN, E2E_LLM_BASE_URL, E2E_LLM_MODEL, E2E_LLM_TOKEN.
  * CostSideEffects: Billable model calls with no suite request/token cap; reported usage and unreported calls are recorded. Temporary records removed in finally.
  */
-  test(`L3-${id}: ${title}`, { tag: ['@real','@category:e2e','@os:linux','@arch:amd64','@model:real','@tier:l3','@sandbox:bubblewrap'] }, async ({page,journey}, info) => {
+  test(`L3-${id}: ${title}`, { tag: ['@real','@category:e2e','@os:linux','@arch:amd64','@arch:arm64','@model:real','@tier:l3','@sandbox:bubblewrap'] }, async ({page,journey}, info) => {
     test.setTimeout(180_000);
     journey.scenario({ goal: title, preconditions: ['Isolated selected backend', 'Real OpenAI-compatible model', 'Shared basic API usage ledger'] });
     const real = requireRealEnv(info,'E2E_LLM_BASE_URL','E2E_LLM_MODEL','E2E_LLM_TOKEN');

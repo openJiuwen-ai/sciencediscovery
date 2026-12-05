@@ -53,14 +53,6 @@ test.describe("error diagnostics", { tag: ["@isolation:session", "@category:e2e"
         let issueUrl = "";
         let diagnosticRequests = 0;
         page.on("request", request => { if (request.url().includes("/api/error-diagnostics")) diagnosticRequests++; });
-        // Fault injection changes the request only: API validation and logging run normally.
-        await page.route("**/api/projects", async route => {
-          if (route.request().method() !== "POST") { await route.continue(); return; }
-          const response = await route.fetch({ postData: JSON.stringify({ name: "Diagnostic failure", description: "x".repeat(2001) }) });
-          expect(response.status()).toBeGreaterThanOrEqual(400);
-          requestId = response.headers()["x-request-id"];
-          await route.fulfill({ response, json: { error: 'Project description is too long. /home/alice/log.txt /Users/bob/file.ts C:\\Users\\charlie\\AppData\\log.txt api_key="synthetic-private-key" ' + "诊断测试 ".repeat(400) } });
-        });
         await context.route("https://github.com/**", async route => {
           issueUrl = route.request().url();
           await route.fulfill({ contentType: "text/html", body: "<p>Issue draft navigation captured locally.</p>" });
@@ -68,10 +60,32 @@ test.describe("error diagnostics", { tag: ["@isolation:session", "@category:e2e"
         const toast = page.locator(".toast.error");
         await journey.step("触发真实请求错误", "创建失败显示可操作的错误 Toast，已有表单草稿仍可见。", async () => {
           await page.goto("/");
-          // Initial Project/Session selection closes the narrow navigation drawer.
-          // Wait for the actual Session view before opening it, not just the shell.
+          // A fresh Hyperbot test layer can start without the demo Project that
+          // the JiuwenSwarm suite seeds. Create a harmless baseline Session so
+          // this diagnostic journey does not depend on global seed data.
+          if (await page.locator(".session-bar-session").count() === 0) {
+            const showNavigation = page.getByRole("button", { name: zh ? "打开导航" : "Open navigation" });
+            if (zh && await showNavigation.isVisible()) await showNavigation.click();
+            await page.getByRole("button", { name: zh ? "添加项目" : "Add project", exact: true }).click();
+            const baseline = page.getByRole("dialog", { name: zh ? "创建项目" : "Create Project" });
+            await baseline.getByLabel(zh ? "项目名称" : "Project name", { exact: true }).fill(`Diagnostic baseline ${Date.now()}`);
+            await baseline.getByRole("button", { name: zh ? "创建项目" : "Create Project", exact: true }).click();
+            const staleToast = page.locator(".toast.error");
+            if (await staleToast.isVisible()) {
+              await staleToast.getByRole("button", { name: zh ? "关闭通知" : "Dismiss notification", exact: true }).click();
+            }
+          }
           await expect(page.locator(".session-bar-session")).toBeVisible();
           await expect(page.locator("form.composer textarea")).toBeEditable();
+          // Fault injection changes only the next request: API validation and
+          // logging still run normally, and the baseline Session stays intact.
+          await page.route("**/api/projects", async route => {
+            if (route.request().method() !== "POST") { await route.continue(); return; }
+            const response = await route.fetch({ postData: JSON.stringify({ name: "Diagnostic failure", description: "x".repeat(2001) }) });
+            expect(response.status()).toBeGreaterThanOrEqual(400);
+            requestId = response.headers()["x-request-id"];
+            await route.fulfill({ response, json: { error: 'Project description is too long. /home/alice/log.txt /Users/bob/file.ts C:\\Users\\charlie\\AppData\\log.txt api_key="synthetic-private-key" ' + "诊断测试 ".repeat(400) } });
+          });
           const showNavigation = page.getByRole("button", { name: zh ? "打开导航" : "Open navigation" });
           if (zh) {
             await expect(showNavigation).toBeVisible();

@@ -40,6 +40,7 @@ export type HyperbotAgentConfig = {
   token: string;
   modelRoute: string;
   botId?: string;
+  unlimitedModelTurns?: boolean;
   toolCatalog?: { id: string; version: string };
 } & ({ mode: "fixed"; model: string } | { mode: "gateway"; gatewayToken: string });
 
@@ -53,6 +54,8 @@ export function hyperbotConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Hyp
   const gatewayToken = env.SCIENCE_AGENT_HYPERBOT_GATEWAY_TOKEN?.trim();
   const toolCatalogId = env.SCIENCE_AGENT_HYPERBOT_TOOL_CATALOG?.trim();
   const catalogVersion = env.SCIENCE_AGENT_HYPERBOT_TOOL_CATALOG_VERSION?.trim() || "1";
+  const unlimitedModelTurns = env.SCIENCE_AGENT_HYPERBOT_UNLIMITED_MODEL_TURNS?.trim() || "0";
+  if (!["0", "1"].includes(unlimitedModelTurns)) throw new Error("SCIENCE_AGENT_HYPERBOT_UNLIMITED_MODEL_TURNS must be 0 or 1");
   if (!configuredUrl || !token || !modelRoute || (!model && !gatewayToken)) {
     throw new Error("Hyperbot needs SCIENCE_AGENT_HYPERBOT_URL, TOKEN, MODEL_ROUTE and either MODEL or GATEWAY_TOKEN");
   }
@@ -70,7 +73,7 @@ export function hyperbotConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Hyp
     throw new Error("Invalid Hyperbot tool catalog reference");
   }
   if (botId && !reference.test(botId)) throw new Error("Invalid Hyperbot bot ID");
-  const shared = { url, token, modelRoute, ...(botId && { botId }), ...(toolCatalogId && { toolCatalog: { id: toolCatalogId, version: catalogVersion } }) };
+  const shared = { url, token, modelRoute, ...(botId && { botId }), ...(unlimitedModelTurns === "1" && { unlimitedModelTurns: true }), ...(toolCatalogId && { toolCatalog: { id: toolCatalogId, version: catalogVersion } }) };
   return gatewayToken ? { ...shared, mode: "gateway", gatewayToken } : { ...shared, mode: "fixed", model: model! };
 }
 
@@ -202,7 +205,7 @@ class HyperbotAgent implements NativeAgentHandle {
   private readonly controller = new AbortController();
   private readonly listeners = new Set<(event: AgentEvent) => void>();
   private readonly deadlines: RunDeadlines;
-  readonly enforcedMaxModelTurns: number;
+  readonly enforcedMaxModelTurns: number | undefined;
   private started = false;
   private response?: { id: string; turn: number };
   private lastWorkerCall?: string;
@@ -214,7 +217,7 @@ class HyperbotAgent implements NativeAgentHandle {
   private readonly receipts = new Map<string, { ok: boolean; content: string }>();
 
   constructor(private readonly config: HyperbotAgentConfig, private readonly options: NativeAgentOptions) {
-    this.enforcedMaxModelTurns = Math.min(options.maxModelTurns ?? 128, 1024);
+    this.enforcedMaxModelTurns = config.unlimitedModelTurns ? undefined : Math.min(options.maxModelTurns ?? 128, 1024);
     this.deadlines = new RunDeadlines(options.runTimeoutMs ?? 0, options.runIdleTimeoutMs ?? 0, () => this.abort());
     if (config.mode === "gateway") this.trajectory = new ExternalAgentTrajectory(options, "hyperbot");
   }
@@ -261,7 +264,7 @@ class HyperbotAgent implements NativeAgentHandle {
     }
     const identities = this.options.versioning;
     if (!identities) throw new Error("Hyperbot requires a ScienceDiscovery request and trajectory ID");
-    if (!Number.isSafeInteger(this.enforcedMaxModelTurns) || this.enforcedMaxModelTurns < 0) throw new Error("Invalid Hyperbot model budget");
+    if (this.enforcedMaxModelTurns !== undefined && (!Number.isSafeInteger(this.enforcedMaxModelTurns) || this.enforcedMaxModelTurns < 0)) throw new Error("Invalid Hyperbot model budget");
     const tools = this.config.toolCatalog ? await prepareHyperbotTools(this.options, text, signal, (event) => this.emit(event), this.trajectory) : undefined;
     try { return await this.executeRun(text, identities, tools); }
     finally {
@@ -296,7 +299,7 @@ class HyperbotAgent implements NativeAgentHandle {
       ...(this.config.mode === "gateway" && { model: { id: this.options.config.model, acceptsImages: false } }),
       ...(tools && { toolCatalog: this.config.toolCatalog }),
       context: { revision, history, ...(protectedInstructions && { protectedInstructions }) },
-      budget: { maxModelCalls: this.enforcedMaxModelTurns },
+      ...(this.enforcedMaxModelTurns !== undefined ? { budget: { maxModelCalls: this.enforcedMaxModelTurns } } : {}),
     };
     const execution = JSON.stringify(input);
     if (Buffer.byteLength(execution) > 192 * 1024) throw new Error("This run exceeds Hyperbot's context size limit");
@@ -426,7 +429,7 @@ class HyperbotAgent implements NativeAgentHandle {
         await delay(120, undefined, { signal });
       }
       if (settled.state !== "succeeded" || !settled.output) {
-        if (!modelGatewayFailure && taskModelTurns >= this.enforcedMaxModelTurns) {
+        if (!modelGatewayFailure && this.enforcedMaxModelTurns !== undefined && taskModelTurns >= this.enforcedMaxModelTurns) {
           throw new Error(`Agent exceeded maxTurns=${this.enforcedMaxModelTurns}`);
         }
         throw new Error(modelGatewayFailure ?? `Hyperbot execution ended with ${settled.error ?? settled.state}`);

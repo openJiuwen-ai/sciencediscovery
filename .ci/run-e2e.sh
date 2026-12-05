@@ -303,6 +303,7 @@ if [[ "$backend" == "jiuwenswarm" ]]; then
   # docs/en/reference/jiuwenswarm-migration-status.md).
   export SCIENCE_AGENT_JIUWENSWARM_SUBAGENTS=task
   export E2E_SWARM_TASK=1
+  export E2E_TASK_DELEGATION=1
   if [[ "$swarm_offline_fixture" == 1 ]]; then
     # Research mocks script platform tool contracts; standard/real use product defaults.
     export SCIENCE_AGENT_JIUWENSWARM_PLANNING=update_plan
@@ -423,10 +424,18 @@ done
 
 if [[ "$backend" == "hyperbot" ]]; then
   unset E2E_SWARM_TASK
+  export E2E_TASK_DELEGATION=1
+  if [[ "$group" == "real" && -n "${E2E_LLM_TOKEN:-}" ]]; then
+    # Real Hyperbot journeys use Hyperbot's native DeepSeek web-search plugin.
+    # Reuse the configured DeepSeek model credential; never print it.
+    export HYPERBOT_WORKER_CONTROL_TIMEOUT_SECONDS="${HYPERBOT_WORKER_CONTROL_TIMEOUT_SECONDS:-240}"
+    export SCIENCE_E2E_HYPERBOT_WEB_SEARCH=1
+    export DEEPSEEK_API_KEY="${DEEPSEEK_API_KEY:-$E2E_LLM_TOKEN}"
+  fi
   hyperbot_root="$(mktemp -d "$runtime_root/hyperbot.XXXXXX")" || exit 2
   node .ci/hyperbot-e2e.mjs "$hyperbot_root" "$E2E_BASE_URL" > "$results_root/hyperbot.log" 2>&1 &
   hyperbot_pid=$!
-  for _ in $(seq 1 36); do
+  for _ in $(seq 1 155); do
     if [[ -f "$hyperbot_root/startup.env" ]] || ! kill -0 "$hyperbot_pid" 2>/dev/null; then break; fi
     sleep 1
   done
