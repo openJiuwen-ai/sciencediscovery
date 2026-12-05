@@ -16,7 +16,6 @@ import assert from "node:assert/strict";
 
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 import {
-  CODE_FOLD_LINES,
   resolveWorkspaceFileLink,
   resolveWorkspaceImageSource,
 } from "../src/app/workspace-media.js";
@@ -70,11 +69,5 @@ describe("a link destination in an answer (#1797)", () => {
     assert.equal(resolveWorkspaceFileLink("#section", has), undefined);
     assert.equal(resolveWorkspaceFileLink("/abs/path", has), undefined);
     assert.equal(resolveWorkspaceFileLink("../gen_pillars.py", has), undefined);
-  });
-});
-
-describe("the line count that decides the fold", () => {
-  it("counts the lines of a fence without its trailing newline", () => {
-    assert.equal(CODE_FOLD_LINES, 30);
   });
 });

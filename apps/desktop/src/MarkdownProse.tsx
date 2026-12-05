@@ -25,12 +25,12 @@ import {
 } from "./app/memory-chips.js";
 import { fileKind } from "./app/turn-files.js";
 import {
-  CODE_FOLD_LINES,
   resolveWorkspaceFileLink,
   resolveWorkspaceImageSource,
   type WorkspaceMedia,
 } from "./app/workspace-media.js";
 import { TEXT } from "./text.js";
+import { CodeBlock } from "./views/CodeBlock.js";
 import { KindIcon } from "./views/TurnArtifactStrip.js";
 import { WorkspaceImage } from "./views/WorkspaceImage.js";
 
@@ -62,8 +62,8 @@ interface Props {
   workspaceMedia?: WorkspaceMedia;
 }
 
-/** Text content of one hast node, which is what a fenced block's line count is
- *  taken from. */
+/** Text content of one hast node: a fenced block's source, for its copy
+ *  button. */
 function textOf(node: HastNode | undefined): string {
   if (node === undefined) return "";
   if (node.type === "text") return node.value ?? "";
@@ -72,14 +72,24 @@ function textOf(node: HastNode | undefined): string {
 
 interface HastNode {
   children?: HastNode[];
+  properties?: { className?: unknown };
+  tagName?: string;
   type?: string;
   value?: string;
 }
 
-/** Lines in a fenced block, ignoring the newline the fence itself ends on. */
-export function codeLines(text: string): number {
-  if (text.trim() === "") return 0;
-  return text.replace(/\n+$/, "").split("\n").length;
+/** The fence's info string, from the `language-…` class react-markdown puts on
+ *  its `<code>`. */
+function languageOf(node: HastNode | undefined): string | undefined {
+  const code = (node?.children ?? []).find((child) => child.tagName === "code");
+  const className = code?.properties?.className;
+  const names = Array.isArray(className)
+    ? className
+    : typeof className === "string" ? className.split(/\s+/u) : [];
+  for (const name of names) {
+    if (typeof name === "string" && name.startsWith("language-")) return name.slice("language-".length);
+  }
+  return undefined;
 }
 
 /** Let graph:// chip URLs through unchanged (the custom `a` renderer turns
@@ -206,16 +216,11 @@ export const MarkdownProse = memo(function MarkdownProse({ children, onFileLink,
           // than leaving a broken image behind.
           return alt === undefined || alt === "" ? null : <span className="md-image-state">{alt}</span>;
         },
-        pre: ({ children, node }) => {
-          const lines = codeLines(textOf(node));
-          if (lines < CODE_FOLD_LINES) return <pre>{children}</pre>;
-          return (
-            <details className="md-code-fold">
-              <summary>{TEXT.markdown.codeFold(lines)}</summary>
-              <pre>{children}</pre>
-            </details>
-          );
-        },
+        pre: ({ children, node }) => (
+          <CodeBlock code={textOf(node).replace(/\n$/u, "")} language={languageOf(node)}>
+            {children}
+          </CodeBlock>
+        ),
         table: ({ children: rows }) => (
           <div className="md-scroll">
             <table>{rows}</table>

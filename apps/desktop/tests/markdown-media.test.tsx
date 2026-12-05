@@ -21,7 +21,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 import { ApiRequestError } from "../src/api/client.js";
 import type { WorkspaceMedia } from "../src/app/workspace-media.js";
-import { codeLines, MarkdownProse } from "../src/MarkdownProse.js";
+import { MarkdownProse } from "../src/MarkdownProse.js";
 import { TEXT } from "../src/text.js";
 import { act, create, type ReactTestRenderer } from "./support/dom-renderer.js";
 
@@ -124,23 +124,23 @@ describe("a file link in an answer (#1797)", () => {
   });
 });
 
-describe("a long fenced block in an answer (#1797)", () => {
-  const block = (lines: number) => `\`\`\`python\n${Array.from({ length: lines }, (_, index) => `value_${index} = ${index}`).join("\n")}\n\`\`\``;
+describe("a fenced block in an answer (#1797)", () => {
+  const block = (lines: number, language = "python") =>
+    `\`\`\`${language}\n${Array.from({ length: lines }, (_, index) => `value_${index} = ${index}`).join("\n")}\n\`\`\``;
 
-  it("folds a block at thirty lines and says how many it holds", () => {
-    const html = renderToStaticMarkup(<MarkdownProse>{block(30)}</MarkdownProse>);
-    assert.ok(html.includes('class="md-code-fold"'));
-    assert.ok(html.includes(TEXT.markdown.codeFold(30)));
+  it("draws a card with the language and the actions, and the block in full", () => {
+    const html = renderToStaticMarkup(<MarkdownProse>{block(40)}</MarkdownProse>);
+    assert.equal(html.includes("<details"), false);
+    assert.ok(html.includes('class="md-code-block"'));
+    assert.ok(html.includes('<span class="md-code-lang">python</span>'));
+    assert.ok(html.includes(TEXT.markdown.codeWrap));
+    assert.ok(html.includes(TEXT.markdown.codeCopy));
+    assert.ok(html.includes("value_0 = 0"));
+    assert.ok(html.includes("value_39 = 39"), "the last line is in the document");
   });
 
-  it("leaves a shorter block open", () => {
-    const html = renderToStaticMarkup(<MarkdownProse>{block(29)}</MarkdownProse>);
-    assert.equal(html.includes("md-code-fold"), false);
-    assert.ok(html.includes("<pre>"));
-  });
-
-  it("counts a fence without its trailing newline", () => {
-    assert.equal(codeLines("a\nb\nc\n"), 3);
-    assert.equal(codeLines(""), 0);
+  it("names a block with no info string", () => {
+    const html = renderToStaticMarkup(<MarkdownProse>{"```\nplain\n```"}</MarkdownProse>);
+    assert.ok(html.includes(`<span class="md-code-lang">${TEXT.markdown.codeBlock}</span>`));
   });
 });

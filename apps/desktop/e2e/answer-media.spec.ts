@@ -1,11 +1,11 @@
 /**
  * E2E-META
- * Purpose: Exercise an answer's workspace image, file link and folded code block against the deterministic API fixture.
+ * Purpose: Exercise an answer's workspace image, file link and long code block against the deterministic API fixture.
  * Steps:
  *   1. Open a Session whose finished run answers with a relative image, a file link and a long fenced block.
  *   2. Assert the image is drawn from the workspace bytes, not as a broken app-relative image.
  *   3. Assert the file link is a file link and opens the file in the right panel.
- *   4. Assert the long block is folded by default and opens on the summary.
+ *   4. Assert the long block renders in full, in a card with its language header.
  *   5. Assert a path the workspace does not hold says the image was not found.
  * Environment: Isolated Desktop Vite app with deterministic local API mocks.
  * Type: mocked
@@ -66,7 +66,7 @@ test.beforeEach(async ({ page }) => {
   );
 });
 
-test("an answer shows a workspace image, a file link and a folded block", async ({ page }) => {
+test("an answer shows a workspace image, a file link and a long block in full", async ({ page }) => {
   const session = makeSession({
     title: "支柱",
     messages: [
@@ -132,12 +132,13 @@ test("an answer shows a workspace image, a file link and a folded block", async 
   await link.click();
   await expect(page.locator(".workspace-panel")).toContainText("gen_pillars.py");
 
-  // Forty lines are folded by default; the summary opens them.
-  const fold = page.locator(".md-code-fold");
-  await expect(fold).toHaveCount(1);
-  await expect(fold.locator("pre")).toBeHidden();
-  await fold.locator("summary").click();
-  await expect(fold.locator("pre")).toBeVisible();
+  // Forty lines render in full inside a card: the header names the language,
+// and the last line is in the document rather than behind a summary.
+  const block = page.locator(".md-code-block").filter({ hasText: "value_39 = 39" });
+  await expect(block).toHaveCount(1);
+  await expect(block.locator(".md-code-lang")).toHaveText("python");
+  await expect(block.getByRole("button", { name: "自动换行" })).toBeVisible();
+  await expect(block.getByRole("button", { name: "复制代码" })).toBeVisible();
 
   // A path the workspace does not hold says so instead of leaving a broken image.
   await expect(page.getByText("图片未找到：figures/missing.png")).toBeVisible();
