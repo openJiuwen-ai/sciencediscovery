@@ -94,7 +94,8 @@ function isAppOrigin(target: URL, uiUrl: string | null): boolean {
     && target.port === ui.port;
 }
 
-/** Windows and default macOS filesystems are case-insensitive. */
+/** Windows filesystems are case-insensitive. Both paths compared here come
+ *  from the same `distDir` string, so the other platforms need no folding. */
 export function samePath(a: string, b: string, caseInsensitive = process.platform === "win32"): boolean {
   const left = resolve(a);
   const right = resolve(b);

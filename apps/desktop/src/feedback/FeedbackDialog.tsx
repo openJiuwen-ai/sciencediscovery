@@ -32,7 +32,7 @@ import {
 import { errorIssueUrl } from "@sciencediscovery/operational-logging/diagnostics";
 
 import { buildVersionLabel } from "../app/build-identity.js";
-import { openExternalInShell } from "../app/shell-bridge.js";
+import { delegateExternalToShell } from "../app/shell-bridge.js";
 import { useBuildIdentity } from "../app/use-build-identity.js";
 import { useLanguage } from "../app/use-language.js";
 import { TEXT } from "../text.js";
@@ -92,7 +92,7 @@ async function copyToClipboard(text: string): Promise<boolean> {
  * rendering the whole dialog.
  */
 export function openIssueDraft(url: string): void {
-  if (openExternalInShell(url)) return;
+  if (delegateExternalToShell(url)) return;
   const tabWindow = window.open("about:blank", "_blank");
   if (!tabWindow) return;
   tabWindow.opener = null;

@@ -112,7 +112,9 @@ export async function openExternalUrl(
     await open(target.toString());
     return true;
   } catch (err) {
-    log?.(`openExternal failed: ${String((err as Error)?.message ?? err)}`);
+    // A platform error can quote the URL; the log must not gain a token.
+    const message = String((err as Error)?.message ?? err).replace(/https?:\/\/\S+/gu, "<url>");
+    log?.(`openExternal failed: ${message}`);
     return false;
   }
 }

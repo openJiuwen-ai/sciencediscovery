@@ -166,11 +166,16 @@ test("openExternalUrl re-stringifies the URL and only allows http(s)", async () 
   assert.equal(opened.length, 1);
 });
 
-test("openExternalUrl reports an OS refusal instead of throwing", async () => {
+test("openExternalUrl reports an OS refusal instead of throwing, with the URL redacted", async () => {
   const logs: string[] = [];
-  assert.equal(await openExternalUrl("https://example.com/", () => { throw new Error("no handler"); }, (line) => { logs.push(line); }), false);
+  assert.equal(await openExternalUrl(
+    "https://example.com/",
+    () => { throw new Error("no handler for https://example.com/path?token=secret"); },
+    (line) => { logs.push(line); },
+  ), false);
   assert.equal(logs.length, 1);
-  assert.doesNotMatch(logs[0]!, /example\.com/, "a failing URL is not echoed in full");
+  assert.match(logs[0]!, /<url>/);
+  assert.doesNotMatch(logs[0]!, /example\.com|secret/, "a failing URL is not echoed in full");
 });
 
 test("createWindow installs the guard", () => {
