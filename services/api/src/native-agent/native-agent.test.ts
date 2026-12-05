@@ -78,6 +78,33 @@ for (const shouldWait of [false, true]) {
   });
 }
 
+test("a native run follows a model token rotated between its turns", async () => {
+  // The credits model authenticates with a short-lived account token the
+  // desktop rotates while a run is still going. The native executor builds its
+  // model client once, so it must resolve the token per turn instead of
+  // reusing the endpoint snapshot it was constructed with.
+  let token: string | undefined = "token-before-rotation";
+  const seen: Array<string | undefined> = [];
+  const restore = setModelTurnStreamerForTest(async (endpoint) => {
+    seen.push(endpoint.apiToken);
+    if (seen.length === 1) {
+      token = "token-after-rotation";
+      return toolTurn("list_files", { path: "." });
+    }
+    return textTurn("done");
+  });
+  try {
+    const base = workspace();
+    await createNativeAgent({
+      ...base,
+      config: { ...base.config, apiToken: "token-before-rotation" },
+      resolveModelToken: () => token,
+    } as NativeAgentOptions).execute("List the workspace.");
+    assert.deepEqual(seen, ["token-before-rotation", "token-after-rotation"],
+      "the second turn must use the rotated token, not the constructor snapshot");
+  } finally { restore(); }
+});
+
 function workspace(): Pick<NativeAgentOptions, "config" | "enabledConnectorIds" | "executePython" | "executeShell" | "sessionId" | "workspaceRoot"> {
   const root = mkdtempSync(join(tmpdir(), "native-agent-"));
   writeFileSync(join(root, "readme.md"), "hello");
