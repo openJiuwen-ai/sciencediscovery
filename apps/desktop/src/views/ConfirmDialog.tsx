@@ -18,6 +18,7 @@ import { commitsOnEnter } from "../app/ime-enter.js";
 import type { ConfirmRequest } from "../app/use-workspace.js";
 import { TEXT } from "../text.js";
 import { useTopmostEscape } from "./use-dialog-escape.js";
+import { useRestoreFocus } from "./use-restore-focus.js";
 
 /**
  * The gate in front of everything irreversible.
@@ -29,8 +30,11 @@ import { useTopmostEscape } from "./use-dialog-escape.js";
 export function ConfirmDialog({
   onDismiss,
   request,
+  restoreFocus,
 }: {
   onDismiss: () => void;
+  /** Where the focus goes when what opened this is gone (a deleted row). */
+  restoreFocus?: () => HTMLElement | null | undefined;
   request: ConfirmRequest;
 }) {
   const [replacement, setReplacement] = useState(request.modelReplacement?.models.length === 1 ? request.modelReplacement.models[0]?.id ?? "" : "");
@@ -53,6 +57,9 @@ export function ConfirmDialog({
   // the reader opened last, and the surface behind it — settings on `window`,
   // a card on `document` — stays open until the question is answered.
   useTopmostEscape(onDismiss);
+  // The confirmation takes the focus for its buttons and its field; closing it
+  // has to put the reader back where they were (#1853).
+  useRestoreFocus(restoreFocus);
 
   // A confirmation that names its own context wears an eyebrow chip; one that
   // passes "" is a plain decision and shows no chip at all. A chip that repeats
@@ -69,6 +76,7 @@ export function ConfirmDialog({
     <div className="modal-backdrop" onPointerDown={onDismiss}>
       <div
         aria-labelledby="confirm-title"
+        aria-modal="true"
         className="modal-panel modal-panel-narrow confirm-dialog"
         onPointerDown={(event) => event.stopPropagation()}
         role="dialog"
