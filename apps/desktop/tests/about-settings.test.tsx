@@ -76,11 +76,14 @@ test("设置 › 关于 is one click away in the system category", () => {
     />,
   );
 
-  // The directory entry carries the About description, and the pane is the
-  // About page (its hook has not resolved in static markup, so the loading
-  // frame is what proves the switch ran).
-  assert.ok(markup.includes(`title="${TEXT.settings.system.groups.about.description}"`));
+  // The directory entry is still the way in, but it no longer carries the
+  // description as a tooltip: descriptions became on-demand help in #1914, and
+  // About is not one of the groups that keeps a trigger.
   assert.ok(markup.includes(TEXT.settings.system.groups.about.label));
+  assert.ok(
+    !markup.includes(`title="${TEXT.settings.system.groups.about.description}"`),
+    "the directory entry still repeats the description as a tooltip",
+  );
   assert.ok(markup.includes(t().loading));
 });
 
