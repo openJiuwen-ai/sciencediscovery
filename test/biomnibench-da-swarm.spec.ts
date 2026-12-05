@@ -182,10 +182,16 @@ for (const sample of cases) {
         const evaluators = completedRole("builtin-result-evaluator");
         const writers = completedRole("builtin-report-writer");
         expect(engineers.length, "Completed code-engineer task").toBeGreaterThan(0);
-        const review = evaluators.find((child: any) =>
-          engineers.some((engineer: any) => engineer.finishedAt <= child.createdAt) &&
-          /\b(ACCEPT_AND_PROCEED|REVISE_AND_RETRY)\b/.test(JSON.stringify(child.structuredResult ??
-            child.steps.filter((step: any) => step.kind === "assistant").at(-1)?.content ?? "")));
+        const receipts = records.filter(r => r.event.type === "tool.completed" &&
+          r.event.trace.name === "task" && r.event.trace.status === "completed")
+          .map(r => r.event.trace.details?.summary);
+        const review = evaluators.find((child: any) => {
+          const receipt = receipts.find(result => result?.id === child.id && result.status === "completed");
+          const decision = child.structuredResult ?? receipt?.finalText ??
+            child.steps.filter((step: any) => step.kind === "assistant").at(-1)?.content;
+          return engineers.some((engineer: any) => engineer.finishedAt <= child.createdAt) &&
+            /\b(ACCEPT_AND_PROCEED|REVISE_AND_RETRY)\b/.test(JSON.stringify(decision ?? ""));
+        });
         expect(review, "Independent result-evaluator returned a decision after analysis").toBeTruthy();
         expect(writers.some((writer: any) => writer.createdAt >= review!.finishedAt),
           "Report-writer completed after independent review").toBe(true);
