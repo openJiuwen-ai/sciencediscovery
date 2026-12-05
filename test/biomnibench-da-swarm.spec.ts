@@ -16,7 +16,7 @@ import { collectFinalDelivery } from "./helpers/real-delivery.ts";
 import { requiredArtifacts } from "./helpers/real-delivery.mjs";
 import { mainRunChain } from "./helpers/run-chain.ts";
 import { loadAnalysisPrompt, cases, manifest, researchTeamReference } from "./benchmarks/biomnibench-da/cases.ts";
-import { allowsUnknownJudgeUsage, generationTokens, judgeTokens, machineIdentity, MEASUREMENT_VERSION, settled, startMemorySampler, toolMetrics } from "./benchmarks/biomnibench-da/metrics.mjs";
+import { allowsUnknownJudgeUsage, generationTokens, judgeTokens, machineIdentity, MEASUREMENT_VERSION, settled, startMemorySampler, teamWorkflowEvidence, toolMetrics } from "./benchmarks/biomnibench-da/metrics.mjs";
 import { manifestHash, validateMetrics } from "../.ci/biomni-gate.mjs";
 import { biomniCase } from "./support/tagged/execution.mjs";
 import { validatePlan } from "./support/tagged/plan.mjs";
@@ -175,39 +175,9 @@ for (const sample of cases) {
           const artifact = requiredArtifacts(finished.delivery.artifacts, outputs).found.get(name)!;
           await writeFile(testInfo.outputPath(name), artifact.text);
         }
-        const children = finished.snapshot.children;
-        const completedRole = (id: string) => children.filter((child: any) =>
-          child.specialistId === id && child.status === "completed" && child.turnCount > 0);
-        const engineers = completedRole("builtin-code-engineer");
-        const evaluators = completedRole("builtin-result-evaluator");
-        const writers = completedRole("builtin-report-writer");
-        expect(engineers.length, "Completed code-engineer task").toBeGreaterThan(0);
-        const receipts = records.filter(r => r.event.type === "tool.completed" &&
-          r.event.trace.name === "task" && r.event.trace.status === "completed")
-          .map(r => r.event.trace.details?.summary);
-        const review = evaluators.find((child: any) => {
-          const receipt = receipts.find(result => result?.id === child.id && result.status === "completed");
-          const decision = child.structuredResult ?? receipt?.finalText ??
-            child.steps.filter((step: any) => step.kind === "assistant").at(-1)?.content;
-          return engineers.some((engineer: any) => engineer.finishedAt <= child.createdAt) &&
-            /\b(ACCEPT_AND_PROCEED|REVISE_AND_RETRY)\b/.test(JSON.stringify(decision ?? ""));
-        });
-        expect(review, "Independent result-evaluator returned a decision after analysis").toBeTruthy();
-        expect(writers.some((writer: any) => writer.createdAt >= review!.finishedAt),
-          "Report-writer completed after independent review").toBe(true);
-        if (plan.execution.backend === "hyperbot") {
-          const successful = new Set(records.filter(r => r.event.type === "tool.completed" &&
-            r.event.trace.status === "completed").map(r => r.event.trace.id));
-          const reads = records.filter(r => r.event.type === "tool.started" && successful.has(r.event.trace.id))
-            .map(r => r.event.trace);
-          const team = researchTeamReference.id;
-          const readDocument = (file: string) => reads.some(t =>
-            (t.name === "read_file" && String(t.args?.path).endsWith(`/${team}/${file}`)) ||
-            (t.args?.skillId === team && (file === "SKILL.md" ? t.name === "read_skill" :
-              t.name === "read_skill_resource" && t.args.path === file)));
-          expect(readDocument("SKILL.md"), "Lead loaded the selected team skill").toBe(true);
-          expect(readDocument("references/workflow.md"), "Lead read the team workflow").toBe(true);
-        }
+        metrics.team_workflow = teamWorkflowEvidence(
+          finished.snapshot.children, records, plan.execution.backend, researchTeamReference.id,
+        );
       });
       await journey.step("Score and validate the evidence", "Require a valid original-rubric score and usable usage; flag unknown spend from failed Judge transport attempts.", async () => {
         const judgeStart = performance.now();

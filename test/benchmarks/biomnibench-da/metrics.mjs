@@ -5,6 +5,38 @@ import { cpus, totalmem, release } from 'node:os';
 
 export const MEASUREMENT_VERSION = 'biomni-worker-v1';
 const count = value => Number.isSafeInteger(value) && value >= 0;
+// These fields describe observed research-team execution independently of rubric scoring.
+export function teamWorkflowEvidence(children, records, backend, skillId) {
+  const completed = id => children.filter(child =>
+    child.specialistId === id && child.status === 'completed' && child.turnCount > 0);
+  const engineers = completed('builtin-code-engineer');
+  const traces = records.map(record => record.event).filter(event => event.trace);
+  const successful = traces.filter(event => event.type === 'tool.completed' && event.trace.status === 'completed')
+    .map(event => event.trace);
+  const reviews = completed('builtin-result-evaluator').filter(child => {
+    const receipt = successful.find(trace => trace.name === 'task' &&
+      trace.details?.summary?.id === child.id && trace.details.summary.status === 'completed');
+    const decision = child.structuredResult ?? receipt?.details.summary.finalText ??
+      child.steps?.filter(step => step.kind === 'assistant').at(-1)?.content;
+    return engineers.some(engineer => engineer.finishedAt <= child.createdAt) &&
+      /\b(ACCEPT_AND_PROCEED|REVISE_AND_RETRY)\b/.test(JSON.stringify(decision ?? ''));
+  });
+  const result = {
+    engineer_completed: engineers.length > 0,
+    independent_review_recorded: reviews.length > 0,
+    writer_completed_after_review: completed('builtin-report-writer').some(writer =>
+      reviews.some(review => writer.createdAt >= review.finishedAt)),
+  };
+  if (backend !== 'hyperbot') return result;
+  const ids = new Set(successful.map(trace => trace.id));
+  const reads = traces.filter(event => event.type === 'tool.started' && ids.has(event.trace.id));
+  const read = file => reads.some(({ trace: { name, args } }) =>
+    (name === 'read_file' && String(args?.path).endsWith(`/${skillId}/${file}`)) ||
+    (args?.skillId === skillId && (file === 'SKILL.md' ? name === 'read_skill' :
+      name === 'read_skill_resource' && args.path === file)));
+  return { ...result, team_skill_read: read('SKILL.md'), team_workflow_read: read('references/workflow.md') };
+}
+
 export function generationTokens(usage, beforeIds = []) {
   if (!Array.isArray(usage?.invocations)) throw new Error('MISSING_TOKEN_LEDGER');
   const before = new Set(beforeIds), seen = new Set();

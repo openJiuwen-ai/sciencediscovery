@@ -82,6 +82,10 @@ export function projectMetrics(doc) {
   out.identity.machine = pick(doc.identity?.machine, ['os', 'arch', 'kernel', 'cpu', 'cores', 'memory_bytes', 'node']);
   out.measurements = pick(doc.measurements, ['score', ...resourceKeys, 'reported_total_tokens', 'total_tokens_basis', 'memory_samples', 'memory_interval_ms', 'memory_scope', 'judge_ms', 'generation_input_tokens', 'generation_output_tokens', 'judge_input_tokens', 'judge_output_tokens']);
   out.evaluation = pick(doc.evaluation, ['status', 'score', 'gating']);
+  if (doc.team_workflow) {
+    const fields = ['engineer_completed', 'independent_review_recorded', 'writer_completed_after_review', 'team_skill_read', 'team_workflow_read'];
+    out.team_workflow = pick(doc.team_workflow, fields.filter(key => typeof doc.team_workflow[key] === 'boolean'));
+  }
   if (doc.evaluation?.rubric) out.evaluation.rubric = rubricProjection(doc.evaluation.rubric);
   // Informational only. Never put a local score into measurements.score.
   if (doc.local_evaluation) {
