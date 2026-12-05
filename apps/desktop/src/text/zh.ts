@@ -139,7 +139,7 @@ export const ZH = {
     untitledSession: "科研会话", downloadFailed: "证据包下载失败，请重试。",
     readOnly: "导入证据快照 · 只读。创建独立副本后，可使用已有材料继续研究。", copying: "正在复制研究记录，可切换会话…", failed: "操作失败",
     recalculating: "正在重算…",
-    omissionsSummary: (count: number) => `未包含 ${count} 个工作区文件`, download: "下载", preparing: "正在后台准备证据包…", close: "关闭", copyMissing: "复制任务对应的会话或操作记录已不存在，已停止等待。请重新创建续聊。", copyPollingFailed: "暂时无法读取复制进度，已停止重试。请稍后刷新或重新操作。", legacyUnavailable: "本地服务暂时不可用，正在重试…", exportPollingFailed: "暂时无法读取导出进度，已停止重试。请稍后重新导出。", exportMissing: "导出任务已不存在，请重新导出。",
+    omissionsSummary: (count: number) => `未包含 ${count} 个工作区文件`, download: "下载", preparing: "正在后台准备证据包…", close: "关闭", closeBranch: "关闭分支对话框", copyMissing: "复制任务对应的会话或操作记录已不存在，已停止等待。请重新创建续聊。", copyPollingFailed: "暂时无法读取复制进度，已停止重试。请稍后刷新或重新操作。", legacyUnavailable: "本地服务暂时不可用，正在重试…", exportPollingFailed: "暂时无法读取导出进度，已停止重试。请稍后重新导出。", exportMissing: "导出任务已不存在，请重新导出。",
     exportDownloadStartTimeout: "等待证据包开始下载超时。请检查网络连接后重试。",
     exportDownloadStalled: "证据包下载长时间没有收到数据。请检查网络连接后重试。",
     necessary: "必要导出", recordsBytes: "记录数据", retryPreview: "重新计算大小", previewRetrying: "仍在计算大小…", pendingLong: "大小预览迟迟没有完成，可以重新计算，或先取消稍后再试。", detailsRaw: "技术细节", taskMissing: "导出任务已不存在，请重新导出。", taskExpired: "导出文件已过期，请重新导出。", taskRestarted: "服务重启时导出尚未完成，请重新导出。", taskRevisionChanged: "会话内容已更新，请先重新计算大小预览，再重新导出。", complete: "完整导出", exportTypes: "选择导出类型", badgeConversation: "会话记录", badgeCurrentFiles: "当前文件与产物", badgeDependencies: "依赖证据", badgeFileVersions: "文件与产物版本", badgeHistory: "已有研究历史", selectAll: "全选", filesWithCount: (count: number) => `工作区文件（${count}）`, otherContent: "选择其他内容", readOnlyTitle: "当前为只读快照", readOnlyBadge: "只读", contextFrom: "上下文来自", dropHint: "拖拽或选择需导入的研究包", necessaryHint: "保留会话记录、当前文件与必要依赖", completeHint: "包含所有文件、历史版本和研究资料", graph: "包含完整科学记忆", estimate: "预计大小", estimateDownload: "预计下载", downloadNote: "下载的 .sdresearch 为 gzip 压缩包：预计大小为下载后的文件大小，未压缩估算为其解压后的归档大小。", estimateFailed: "预估大小失败", estimateUncompressed: "未压缩估算", calculating: "正在计算范围与大小…", sizeLimit: (size: string) => `未压缩上限：${size}`, overLimit: (size: string, limit: string) => `当前选择未压缩为 ${size}，超过上限 ${limit}。请改用必要导出，或取消勾选最大的工作区文件。`, overLimitNecessaryOnly: "必要导出已经是最小范围：只有「仍要导出」或取消勾选工作区文件才能让它放下。", overLimitRisk: "仍要导出会把整个范围读入内存并压缩：可能耗时很久，也可能耗尽本机内存。", exportAnyway: "仍要导出", overLimitConfirmed: "已确认超限导出。该证据包会超过已标注的上限。", packageTooLarge: "该证据包超过此版本接受的体积上限。若由你导出，请用更小的范围重新导出；若由他人发送，请让对方用小一些的范围重新导出。", packageMetadataTooLarge: "记录数据超过此版本可读取的 64 MiB 上限。若由你导出，最常见的原因是勾选了「包含完整轨迹」：取消勾选后重新导出，或改用必要导出；若是他人发来的包，请让对方用小一些的范围重新导出。", evidenceOnly: "证据包用于检查和继续研究；导入不会执行代码或恢复历史授权。", choose: "选择 .sdresearch 研究包", objects: "个内容对象", importOmissions: (count: number) => `未包含 ${count} 项`, omissionText: {
@@ -472,6 +472,20 @@ export const ZH = {
       detail: "读取记录详情失败",
       inputs: "读取新增内容失败",
     },
+  },
+  /** 每个弹窗右上角 × 的统一可访问名称。底部的「取消」是另一个动作：同一个
+   *  对话框里出现两个「取消」，读屏和语音输入都无法区分要按的是哪一个
+   *  （#1790）。视觉与行为不变，只改这个名称。 */
+  dialog: {
+    close: "关闭",
+  },
+
+  /** 通知条上的 × 不是「取消」某个动作，而是关掉这条通知（#1790）。 */
+  toast: {
+    dismiss: "关闭通知",
+    /** #1828：超过可见上限的旧通知折叠在这条入口后面。 */
+    more: (count: number) => `还有 ${count} 条通知`,
+    collapse: "收起",
   },
 
   composer: {
@@ -1586,7 +1600,6 @@ export const ZH = {
       toastGitFailed: "GitHub 技能导入失败",
       toastProgress: (done: number, total: number) => `正在导入(${done}/${total})`,
       toastRetry: "点击重试",
-      toastClose: "关闭提示",
       git: {
         title: "从 GitHub 导入",
         description: "先检查仓库里有哪些技能包，再选择要导入的条目；导入会固定在你看到的那次提交上。",
@@ -2765,6 +2778,9 @@ export const ZH = {
       installing: "正在准备…",
       install: "准备运行时",
       close: "关闭",
+      /** 页脚的按钮。右上角 × 统一叫「关闭」，页脚若也这么叫，读屏和语音就分不清
+       *  两个按钮（#1790）。 */
+      closeSheet: "关闭运行时设置",
     },
 
     panel: {
