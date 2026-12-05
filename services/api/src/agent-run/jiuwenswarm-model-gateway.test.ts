@@ -502,12 +502,12 @@ test("text parts of a message are joined and several system messages become one 
   assert.deepEqual(request.history, [{ role: "user", content: "hello" }, { role: "tool", tool_call_id: "c1", name: "echo", content: "out" }]);
 });
 
-for (const page of [
-  "Status: 200\nTitle: Just a moment...\nWarning: Target URL returned error 403: Forbidden\n## Performing security verification\nThis page is displayed while the website verifies you are not a bot.",
-  "URL: https://example.test/article\nStatus: 200\nContent:\nTitle: Just a moment...\nWarning: This page maybe requiring CAPTCHA.\n## Are you a robot?",
-  "URL: https://example.test/article\nStatus: 200\nTitle: Checking your browser - reCAPTCHA\nContent:\nChecking your browser before accessing example.test ...",
-  "<html><title>Just a moment...</title><p>Enable JavaScript and cookies to continue</p></html>",
-]) test(`native fetch challenge becomes actionable model feedback: ${page.slice(0, 80)}`, () => {
+for (const [name, page] of [
+  ["security verification", "Status: 200\nTitle: Just a moment...\nWarning: Target URL returned error 403: Forbidden\n## Performing security verification\nThis page is displayed while the website verifies you are not a bot."],
+  ["CAPTCHA warning", "URL: https://example.test/article\nStatus: 200\nContent:\nTitle: Just a moment...\nWarning: This page maybe requiring CAPTCHA.\n## Are you a robot?"],
+  ["browser check", "URL: https://example.test/article\nStatus: 200\nTitle: Checking your browser - reCAPTCHA\nContent:\nChecking your browser before accessing example.test ..."],
+  ["JavaScript and cookie challenge", "<html><title>Just a moment...</title><p>Enable JavaScript and cookies to continue</p></html>"],
+]) test(`native fetch challenge becomes actionable model feedback: ${name}`, () => {
   const body = { messages: [
     { role: "assistant", tool_calls: [{ id: "fetch", function: { name: "fetch_webpage", arguments: "{}" } }] },
     { role: "tool", tool_call_id: "fetch", content: page },
