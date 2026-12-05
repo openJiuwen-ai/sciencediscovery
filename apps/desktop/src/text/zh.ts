@@ -2928,6 +2928,8 @@ export const ZH = {
     },
     pause: "暂停",
     resume: "继续",
+    objectiveExpand: "展开任务描述",
+    objectiveCollapse: "收起任务描述",
     end: "结束",
     open: "打开任务面板",
     create: {

@@ -2877,6 +2877,8 @@ export const EN: Text = {
     },
     pause: "Pause",
     resume: "Continue",
+    objectiveExpand: "Show the whole task",
+    objectiveCollapse: "Collapse the task",
     end: "End",
     open: "Open the task panel",
     create: {

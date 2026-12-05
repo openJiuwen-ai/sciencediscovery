@@ -63,6 +63,16 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
   onResearchChanged?: (view: IdeaResearchView, sessionId: string) => void;
 }) {
   const [view, setView] = useState<IdeaResearchView>();
+  const [objectiveOpen, setObjectiveOpen] = useState(false);
+  const [objectiveClamped, setObjectiveClamped] = useState(false);
+  const objectiveRef = useRef<HTMLParagraphElement>(null);
+  // Only offer the toggle when the collapsed text is taller than the six-line
+  // clamp (#1644): a short objective must not grow a control.
+  useEffect(() => {
+    const node = objectiveRef.current;
+    if (!node || objectiveOpen) return;
+    setObjectiveClamped(node.scrollHeight > node.clientHeight + 1);
+  }, [objectiveOpen, view]);
   const [error, setError] = useState<string>();
   const [unavailable, setUnavailable] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -205,7 +215,27 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
       <header className="idea-panel-header">
         <div>
           <span className="eyebrow">{t.heading}</span>
-          <h2>{research.objective}</h2>
+          {/* The objective is what the author typed to start the research, so it
+            is body text with its own line structure, not a headline (#1644).
+            Clamped so a long one cannot push the tree off the narrow panel; the
+            whole text stays reachable through `title`. */}
+          <p
+            className={`idea-objective${objectiveOpen ? " is-expanded" : ""}`}
+            ref={objectiveRef}
+            title={research.objective}
+          >
+            {research.objective}
+          </p>
+          {objectiveClamped || objectiveOpen ? (
+            <button
+              aria-expanded={objectiveOpen}
+              className="idea-objective-toggle"
+              onClick={() => setObjectiveOpen((open) => !open)}
+              type="button"
+            >
+              {objectiveOpen ? t.objectiveCollapse : t.objectiveExpand}
+            </button>
+          ) : null}
         </div>
         {onClose ? <button className="icon-button" aria-label={TEXT.settings.close} onClick={onClose} type="button">×</button> : null}
       </header>
