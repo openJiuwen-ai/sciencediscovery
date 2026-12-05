@@ -24,9 +24,46 @@ import { createMainAgentProfile, type AgentEvent } from "@sciencediscovery/orche
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 import { configuredAgentExecutor, createAgentRun } from "./create-agent-run.js";
 import { createHyperbotAgentFactory, hyperbotConfigFromEnv } from "./hyperbot-agent.js";
+import { prepareHyperbotTools } from "./hyperbot-tools.js";
 
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "arch:amd64", "arch:arm64"] });
 const token = "science-hyperbot-fixture-token";
+
+test("Hyperbot reads the mounted skill revision and its referenced document through the execution catalog", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "sd-skill-read-"));
+  const content = "A label field is UTF-8. ".repeat(450) + "End of format.";
+  const resource = { path: "format.md", kind: "reference" as const, size: Buffer.byteLength(content), hash: "b".repeat(64) };
+  const instructions = "Convert the supplied labels using format.md.";
+  const unused = async () => { throw new Error("this skill only reads resources"); };
+  try {
+    const tools = await prepareHyperbotTools({
+      config: { baseUrl: "https://model.example/v1", model: "fixture", dataDir },
+      enabledConnectorIds: [], sessionId: "labels", workspaceRoot: dataDir,
+      executeShell: unused, executePython: unused,
+      skills: [{
+        id: "labels", version: "2", revision: 2, description: "Convert labels", content: instructions,
+        hash: "a".repeat(64), resources: [resource], readResource: (path) => {
+          assert.equal(path, resource.path);
+          return { ...resource, content, revision: 2, skillId: "labels" };
+        },
+      }],
+    }, "Convert labels", new AbortController().signal, () => {});
+    try {
+      assert.ok(!tools.catalog.some(tool => tool.name === "task"));
+      assert.ok(!tools.systemPrompt.includes(instructions));
+      const read = await tools.execute({ callId: "read1", modelToolCallId: "read1", name: "read_skill", parameters: { skillId: "labels" } });
+      assert.equal(read.ok, true);
+      assert.ok(read.content.includes(instructions));
+      const file = await tools.execute({ callId: "read2", modelToolCallId: "read2", name: "read_skill_resource", parameters: { skillId: "labels", path: resource.path } });
+      assert.equal(file.ok, true);
+      assert.equal(file.content, content);
+    } finally {
+      await tools.dispose();
+    }
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
 
 test("projects a Hyperbot run into ScienceDiscovery and resumes the execution cursor after stream rotation", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "sd-hyperbot-agent-test-"));

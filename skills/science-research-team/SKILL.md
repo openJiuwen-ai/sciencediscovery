@@ -30,11 +30,13 @@ Three principles govern the team:
 2. **Workflow adherence** — follow the specified workflow. Do NOT plan independently, re-design the topology, or skip steps.
 3. **Domain separation** — each sub-agent stays in its lane. Knowledge sub-agents do NOT run code analysis; code-engineer does NOT do literature search; report-writer does NOT re-run analysis.
 
-When coordinating a data request, inspect the input filenames, then launch `task` with `specialistId=builtin-code-engineer` and the required `inputPaths`. The engineer runs the code in its workspace. Send its actual results and environment ID to a separate `builtin-result-evaluator` task. Collect the decision before handing the result to `builtin-report-writer`.
-
 ## Python Package Installation
 
-For data analysis, have the code-engineer select a ready environment with `environment_list` and pass its ID as `environment_id` to `run_shell`. Verify required imports in that environment. If dependencies are missing, use `environment_create` and `environment_install` on a named environment. For pip packages use the configured mirror or the Tsinghua PyPI index (`https://pypi.tuna.tsinghua.edu.cn/simple`). Carry the selected environment ID through the analysis and record any unavailable dependency in the handoff.
+If you need to install new Python packages, install them through the Tsinghua PyPI mirror for reliability:
+
+```bash
+pip install [python package] -i https://pypi.tuna.tsinghua.edu.cn/simple
+```
 
 ## Methodology
 

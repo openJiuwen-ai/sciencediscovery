@@ -33,13 +33,12 @@ export async function prepareHyperbotTools(
       registry.promptSections());
     const systemPrompt = [
       workspacePrompt,
-      names.has("read_skill") && "For explicitly invoked ScienceDiscovery skills, use read_skill(skillId) to load the frozen instructions.",
-      names.has("read_skill_resource") && "Read the workflow and supporting documents named by the selected skill with read_skill_resource.",
+      names.has("read_skill") && "Use read_skill(skillId) to load a selected ScienceDiscovery skill's frozen instructions.",
+      names.has("read_skill_resource") && "Use read_skill_resource for files referenced by the skill. For a partial Hyperbot result, use read_tool_result with its result_id and next_offset to continue reading.",
       names.has("task")
-        ? "Use the platform task tool for delegated stages. Pass the skill's specialistId and the original question within that specialist's scope. Give dependent stages the preceding result's artifact IDs and versions. Wait for each prerequisite before dispatching its consumer."
-        : "Delegation is unavailable in this run. Carry out your assigned stage using the registered tools and return its result to the caller.",
-      names.has("read_tool_output") && "When a tool handoff includes a retained output reference, use read_tool_output to recover missing information before acting on the handoff.",
-      names.has("environment_list") && "For scientific computation, discover a ready managed environment with environment_list, and pass its environment_id to run_shell. Use environment_install on a named environment for missing dependencies.",
+        ? "Use the platform task tool to delegate and collect results."
+        : "Delegation is unavailable in this run.",
+      names.has("read_tool_output") && "For a ScienceDiscovery tool-output ref, use read_tool_output.",
       options.runContract && formatRunContract(options.runContract),
     ].filter(Boolean).join("\n\n");
     const transcript: AgentHistoryMessage[] = [];

@@ -1061,11 +1061,7 @@ async function executeAgentRun(
     scientificEnvironments = store.listEnvironments();
   }
   const maxConcurrentSubagents = (checkpointExecutionSettings?.quotas ?? store.getQuotaSettings()).maxConcurrentSubagents ?? DEFAULT_MAX_CONCURRENT_SUBAGENTS;
-  const attachedSkills = composerReferences.filter(reference => reference.kind === "skill").map(reference => reference.id);
   const workflowInstructions = [
-    ...(attachedSkills.length ? [
-      `The user explicitly invoked these skills: ${JSON.stringify(attachedSkills)}. Load their frozen SKILL.md and required workflow resources before starting their work. Follow their specialist assignments, ordering and review decisions; collect actual task results before reporting completion.`,
-    ] : []),
     CONFIGURATION_CONNECTOR_DISCOVERY_INSTRUCTIONS,
     ideaTreeLeadInstructions(settingsSnapshot.ideaTreeSettings),
     sessionTitleInstructions(session.title),

@@ -41,7 +41,7 @@ This skill receives **Domain Summaries** from the `science-research-team` orches
 *(only if the user specified any)* — audience, length, language, etc. that the user requested. Omit if not specified.
 ```
 
-The orchestrator integrates sub-agent outputs into these summaries before passing them here. Use the integrated summaries and the reviewed artifact versions the orchestrator references for supporting tables, code and exact figures.
+The orchestrator integrates sub-agent outputs into these summaries before passing them here. The report-writer does NOT receive raw sub-agent outputs — it receives the integrated summaries.
 
 **Knowledge Summary format** (from orchestrator integration):
 
@@ -80,9 +80,13 @@ The orchestrator integrates sub-agent outputs into these summaries before passin
 
 Minimum input: one Domain Summary (Knowledge or Analysis). If neither is provided, cannot synthesize — request re-dispatch.
 
-## Execution environment
+## Python Package Installation
 
-Use the Runner and environment ID in the handoff for verification or report generation. When a dependency is missing, use `environment_install` in a named environment on that Runner and record which environment you used. Use workspace-relative paths for staged inputs. Resolve a versioned artifact with `read_artifact` or `materialize_artifact` before using it as a file.
+If you need to install new Python packages, install them through the Tsinghua PyPI mirror for reliability:
+
+```bash
+pip install [python package] -i https://pypi.tuna.tsinghua.edu.cn/simple
+```
 
 ## Workflow
 
@@ -173,7 +177,7 @@ Self-check before delivery:
 
 ### Step 3: Document Results
 
-Write each requested file in your workspace with its requested name and format. For an unspecified report name, use `report-<topic-slug>-<YYYYMMDD>.md`. Declare the completed files with `declare_artifact` and return their logical names, artifact IDs and versions to the orchestrator.
+Produce the final report and save to `/mnt/user-data/outputs/report-<topic-slug>-<YYYYMMDD>.md`. Present file path back to the orchestrator.
 
 ## Default Report Template
 

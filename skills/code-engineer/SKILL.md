@@ -32,7 +32,11 @@ This skill writes and executes Python/R code to process, transform, and analyze 
 
 ## Python Package Installation
 
-Use `environment_list` to select a ready managed scientific environment. Pass the same `environment_id` on each `run_shell` call. Verify imports before analysis. If a package is missing, create a named environment and use `environment_install`; pip installs can use the configured mirror or `https://pypi.tuna.tsinghua.edu.cn/simple`. Return the environment ID with the analysis so the evaluator can reproduce it.
+If you need to install new Python packages, install them through the Tsinghua PyPI mirror for reliability:
+
+```bash
+pip install [python package] -i https://pypi.tuna.tsinghua.edu.cn/simple
+```
 
 ## Workflow
 
@@ -56,7 +60,7 @@ Before writing analysis code, inspect the data to understand its schema and char
 ```bash
 python "$SCIENCEDISCOVERY_SKILLS_DIR/code-engineer/scripts/execute.py" \
   --action inspect \
-  --files data/data.xlsx
+  --files /path/to/data.xlsx
 ```
 
 This returns:
@@ -71,7 +75,8 @@ Based on the analysis objectives and data schema, write Python/R code to perform
 
 For long-running Python jobs, use `python -u` (or `PYTHONUNBUFFERED=1`) when
 redirecting output to a log. Print meaningful progress with `flush=True` so
-progress is visible before the process exits. For a background job, use `execution_status` and `execution_logs` with its execution ID. Wait for the computations your handoff depends on and check their terminal results before returning to the team.
+progress is visible before the process exits. A quiet log alone does not prove
+that a job has stalled; inspect the running process before restarting it.
 
 #### Execute Python Code
 
@@ -79,9 +84,9 @@ progress is visible before the process exits. For a background job, use `executi
 python "$SCIENCEDISCOVERY_SKILLS_DIR/code-engineer/scripts/execute.py" \
   --action run \
   --language python \
-  --code-file analysis_step1.py \
-  --files data/data.xlsx \
-  --output-file outputs/analysis_results.json
+  --code-file /path/to/workspace/analysis_step1.py \
+  --files /path/to/data.xlsx \
+  --output-file /path/to/outputs/analysis_results.json
 ```
 
 #### Execute R Code
@@ -90,9 +95,9 @@ python "$SCIENCEDISCOVERY_SKILLS_DIR/code-engineer/scripts/execute.py" \
 python "$SCIENCEDISCOVERY_SKILLS_DIR/code-engineer/scripts/execute.py" \
   --action run \
   --language r \
-  --code-file analysis_step1.R \
-  --files data/data.xlsx \
-  --output-file outputs/analysis_results.json
+  --code-file /path/to/workspace/analysis_step1.R \
+  --files /path/to/data.xlsx \
+  --output-file /path/to/outputs/analysis_results.json
 ```
 
 #### Run Inline Code Snippet
@@ -101,8 +106,8 @@ python "$SCIENCEDISCOVERY_SKILLS_DIR/code-engineer/scripts/execute.py" \
 python "$SCIENCEDISCOVERY_SKILLS_DIR/code-engineer/scripts/execute.py" \
   --action run \
   --language python \
-  --code "import pandas as pd; df = pd.read_excel('data/data.xlsx'); print(df.describe())" \
-  --output-file outputs/summary_stats.csv
+  --code "import pandas as pd; df = pd.read_excel('/path/to/data.xlsx'); print(df.describe())" \
+  --output-file /path/to/outputs/summary_stats.csv
 ```
 
 ### Step 5: Document and Return Results
@@ -148,7 +153,7 @@ Task: "Analyze the correlation between variable X and Y in dataset.csv, and test
 ```bash
 python "$SCIENCEDISCOVERY_SKILLS_DIR/code-engineer/scripts/execute.py" \
   --action inspect \
-  --files data/dataset.csv
+  --files /path/to/dataset.csv
 ```
 
 ### Step 2: Write analysis code and execute
@@ -157,9 +162,9 @@ python "$SCIENCEDISCOVERY_SKILLS_DIR/code-engineer/scripts/execute.py" \
 python "$SCIENCEDISCOVERY_SKILLS_DIR/code-engineer/scripts/execute.py" \
   --action run \
   --language python \
-  --code-file correlation_analysis.py \
-  --files data/dataset.csv \
-  --output-file outputs/correlation_results.json
+  --code-file /path/to/workspace/correlation_analysis.py \
+  --files /path/to/dataset.csv \
+  --output-file /path/to/outputs/correlation_results.json
 ```
 
 Where `correlation_analysis.py` contains:
@@ -168,7 +173,7 @@ Where `correlation_analysis.py` contains:
 import pandas as pd
 from scipy import stats
 
-data = pd.read_csv('data/dataset.csv')
+data = pd.read_csv('/path/to/dataset.csv')
 corr, p_value = stats.pearsonr(data['X'], data['Y'])
 
 print(f"Pearson correlation: r={corr:.4f}, p={p_value:.6f}")
@@ -186,7 +191,7 @@ Return structured results with method justification, assumptions, limitations, a
 After code execution:
 
 - Present key findings directly in conversation — highlight the most important results, not just raw output
-- For large or multi-step results, save the files and return the artifact IDs and versions from `declare_artifact`
+- For large or multi-step results, export to file and share via `present_files` tool
 - Always explain computational findings in plain language with actionable takeaways
 - When code produces tables or statistics, format them clearly for readability
 - Suggest follow-up analyses or refinements when patterns are interesting or inconclusive
@@ -237,11 +242,11 @@ For analyses where result quality matters, use the `result-evaluator` skill to e
 - Statistical analyses where methodology correctness is critical
 - Complex multi-step analyses where errors can compound
 
-When the research team delegates the analysis to you, return the declared results and code, environment ID, methodology and data provenance to the coordinator. The coordinator dispatches the independent result-evaluator.
+To evaluate: load `/mnt/skills/custom/result-evaluator/SKILL.md` and provide the full Result Package (structured data + methodology documentation + data traceability + analysis code) as evaluation input.
 
 ## Notes
 
-- Python execution uses the selected Runner environment. Install missing packages with its environment management tools.
+- Python execution uses the system Python environment with auto-installation of missing packages
 - R execution requires R to be installed on the system (auto-detected via `Rscript` or `R`)
 - For large datasets, DuckDB handles them efficiently without loading everything into memory
 - Column names with spaces are accessible using double quotes in SQL: `"Column Name"`
