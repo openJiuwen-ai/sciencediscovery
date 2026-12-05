@@ -74,6 +74,8 @@ const CATEGORIES: { groups: SettingsGroup[]; id: CategoryId }[] = [
   { groups: ["timeouts", "quotas", "session-management", "export-history"], id: "workspace" },
 ];
 
+const GROUPS_WITH_HELP: SettingsGroup[] = ["memory", "mcp", "idea-tree", "sandbox-network", "remote", "quotas", "web", "proxies"];
+
 function categoryOf(group: SettingsGroup): CategoryId {
   return CATEGORIES.find((category) => category.groups.includes(group))?.id ?? "system";
 }
@@ -124,6 +126,14 @@ export function SystemSettingsDialog({
   /** The directory folds away like the session sidebar it sits where of; the
    *  pane keeps the width rather than reflowing around a zero column. */
   const [navOpen, setNavOpen] = useState(true);
+  const [helpOpen, setHelpOpen] = useState(false);
+  useEffect(() => setHelpOpen(false), [group]);
+  useEffect(() => {
+    if (!helpOpen) return;
+    const close = (event: KeyboardEvent) => { if (event.key === "Escape") setHelpOpen(false); };
+    window.addEventListener("keydown", close);
+    return () => window.removeEventListener("keydown", close);
+  }, [helpOpen]);
   const [addingModel, setAddingModel] = useState(false);
   /** The query in the directory's own search box (#1814). The tree is 16 pages
    *  deep; a reader who knows the page's name should not have to walk it. */
@@ -435,7 +445,6 @@ export function SystemSettingsDialog({
                           id={`settings-nav-option-${item}`}
                           onClick={() => onGroupChange(item)}
                           role={filtering ? "option" : undefined}
-                          title={TEXT.settings.system.groups[item].description}
                           type="button"
                         >
                           <strong>{TEXT.settings.system.groups[item].label}</strong>
@@ -463,7 +472,14 @@ export function SystemSettingsDialog({
               <header className="settings-detail-header">
                 <div>
                   <h3>{meta.label}</h3>
-                  <p>{meta.description}</p>
+                  {GROUPS_WITH_HELP.includes(group) ? (
+                    <span className="settings-heading-help">
+                      <button aria-expanded={helpOpen} aria-label={`关于${meta.label}`} className="settings-heading-help-trigger" onClick={() => setHelpOpen(!helpOpen)} type="button">
+                        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 4h.01"/></svg>
+                      </button>
+                      {helpOpen ? <span className="settings-heading-help-popover" role="tooltip">{meta.description}</span> : null}
+                    </span>
+                  ) : null}
                 </div>
                 {group === "models" ? (
                   <button className="pill-button is-dark" onClick={() => setAddingModel(true)} type="button">
