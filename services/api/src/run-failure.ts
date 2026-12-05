@@ -22,7 +22,7 @@
  * so a failing run stays diagnosable.
  */
 
-import type { RunFailureCode } from "@sciencediscovery/schema";
+import { RUN_FAILURE_CODES, type RunFailureCode } from "@sciencediscovery/schema";
 
 /** The gateway's own classification of a failed model stream, as it appears in a
  *  terminal error the run appended it to. Keep in step with
@@ -32,6 +32,18 @@ const STREAM_CLASSES = [
 ] as const;
 
 type StreamClass = (typeof STREAM_CLASSES)[number];
+
+/**
+ * The token the run appends to a `run.failed` carrying the adapter's own class.
+ *
+ * The executor recomputes the code from the error *text*, so a class only survives to
+ * the card if it is written into that text. Kept as one pattern so reading the class and
+ * lifting it back out of the prose cannot drift apart. Codes are kebab-case
+ * (`rate-limited`) and one is upper snake (`SESSION_MODEL_UNAVAILABLE`), so the value
+ * may contain hyphens and underscores; a narrower class would truncate `rate-limited`
+ * to `rate` and silently drop evidence that did arrive.
+ */
+const REPORTED_FAILURE = /\s*;?\s*\badapter failure [A-Za-z][A-Za-z_-]*/u;
 
 /**
  * What the gateway's class says about a run that ended on a fixed string.
@@ -82,7 +94,12 @@ export function classifyRunFailure(error: unknown): RunFailureCode {
   if (error instanceof Error && "code" in error && error.code === "model-credential-missing") {
     return "model-credential-missing";
   }
-  const message = (error instanceof Error ? error.message : String(error ?? "")).toLowerCase();
+  // Read from the message as written: a code is an identifier, and one of them
+  // (`SESSION_MODEL_UNAVAILABLE`) is upper snake, so lowercasing before this would make
+  // it unrecognisable. Everything below reads the lowered copy it always has.
+  const raw = error instanceof Error ? error.message : String(error ?? "");
+  const reported = reportedFailureOf(raw);
+  const message = raw.toLowerCase();
   // The provider answered; the model's own tool call could not be read. Checked first: the tool
   // names this message lists are arbitrary and may contain words the classes below look for.
   if (message.includes("model returned invalid tool arguments")) return "invalid-tool-call";
@@ -101,26 +118,38 @@ export function classifyRunFailure(error: unknown): RunFailureCode {
     const code = codeForStreamFailure(stream.classification, stream.httpStatus);
     if (code !== undefined) return code;
   }
+  // The adapter's class was read above, but it is decided last. It is taken out of the
+  // text before the markers below read that text, because a code word is not prose:
+  // `adapter failure timeout` would otherwise satisfy the "timeout" marker, and a
+  // `transport-error` token the "transport" one, letting the token classify itself and
+  // outrank the cause the message actually stated.
+  const prose = reported === undefined ? message : message.replace(REPORTED_FAILURE, " ");
   if (error instanceof Error && error.name === "TimeoutError") return "timeout";
   // The idle-stall wording ("Agent run stalled: no ... progress for N ms")
   // carries no "timeout" substring, so match the stall phrasing explicitly.
-  if (["timed out", "timeout", "stalled", "no gateway progress"].some((marker) => message.includes(marker))) {
+  if (["timed out", "timeout", "stalled", "no gateway progress"].some((marker) => prose.includes(marker))) {
     return "timeout";
   }
-  if (/\b(?:401|403)\b/u.test(message) || message.includes("unauthor") || message.includes("forbidden")) {
+  if (/\b(?:401|403)\b/u.test(prose) || prose.includes("unauthor") || prose.includes("forbidden")) {
     return "unauthorized";
   }
-  if (/\b429\b/u.test(message) || message.includes("rate limit") || message.includes("too many requests")) {
+  if (/\b429\b/u.test(prose) || prose.includes("rate limit") || prose.includes("too many requests")) {
     return "rate-limited";
   }
-  if (/\b(?:500|502|503|504)\b/u.test(message) || ["server error", "service unavailable"].some((marker) => message.includes(marker))) {
+  if (/\b(?:500|502|503|504)\b/u.test(prose) || ["server error", "service unavailable"].some((marker) => prose.includes(marker))) {
     return "server-error";
   }
   if (["econnrefused", "econnreset", "enotfound", "socket hang up", "network", "transport", "is unavailable", "broken pipe"]
-    .some((marker) => message.includes(marker))) {
+    .some((marker) => prose.includes(marker))) {
     return "transport-error";
   }
-  return "semantic-error";
+  // The weakest evidence, decided last: the adapter computes its class from the same
+  // text this function reads, so anything the prose above names is the more specific
+  // answer. What the class adds is the vocabulary this build lacks — `APIConnectionError`,
+  // `ConnectError`, `overloaded` — which is exactly what a failing tool or sandbox step
+  // reports. The run only appends it to a text that named no cause, so in practice the
+  // markers above have already declined by the time it is read.
+  return reported ?? "semantic-error";
 }
 
 /**
@@ -139,6 +168,24 @@ function streamFailureOf(message: string): { classification: StreamClass; httpSt
   if (classification === undefined) return undefined;
   const status = appended[2] === undefined ? undefined : Number(appended[2]);
   return { classification, ...(status === undefined || !Number.isFinite(status) ? {} : { httpStatus: status }) };
+}
+
+/**
+ * The classification the adapter reported for this failure, carried as a token.
+ *
+ * The adapter classifies every `run.failed` it emits — the frames it reads off the
+ * gateway and the transport exceptions it catches — and puts the result in the event's
+ * `errorCode`, which the schema requires. The executor recomputes the code from the
+ * error *text*, so a class only survives to the card if it is written into that text;
+ * this reads it back. Only values this build knows are accepted: an adapter that starts
+ * reporting something new degrades to the catch-all rather than reaching a card with no
+ * wording for it.
+ */
+function reportedFailureOf(message: string): RunFailureCode | undefined {
+  const reported = REPORTED_FAILURE.exec(message);
+  if (!reported) return undefined;
+  const code = reported[0].trim().replace(/^;\s*/u, "").slice("adapter failure ".length);
+  return (RUN_FAILURE_CODES as readonly string[]).includes(code) ? code as RunFailureCode : undefined;
 }
 
 /** The original failure text, preserved verbatim for the user and the record. */
