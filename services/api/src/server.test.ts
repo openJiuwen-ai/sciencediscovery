@@ -132,7 +132,7 @@ import { SkillCatalog } from "@sciencediscovery/specialist";
 import { DEFAULT_AGENT_IDLE_TIMEOUT_MS, type NativeAgentOptions } from "./native-agent/index.js";
 import { createPublicBiomedSources } from "@sciencediscovery/mcp-sources";
 import { SAMPLE_SESSION_MARKER } from "./sample-session/index.js";
-import { SessionStore } from "./store.js";
+import { PermissionRequestExpiredError, SessionStore } from "./store.js";
 import { EvolutionStore } from "./evolution/store.js";
 import type { McpCatalog, McpInvokeResponse } from "@sciencediscovery/schema";
 import type { McpTransportClient } from "@sciencediscovery/data-source";
@@ -2923,7 +2923,7 @@ test("aggregateToolText preserves every textual tool-result block", () => {
   }), "first diagnostic\nPython execution timed out after 25 ms");
 });
 
-test("permission wait timeout and abort cancel only the abandoned request and emit its terminal state", async (context) => {
+test("permission wait timeout expires only the abandoned request, aborts cancel their own, and both emit one terminal state", async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `permission-timeout-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });
   context.after(() => removeTestRoot(tempRoot));
@@ -2953,18 +2953,52 @@ test("permission wait timeout and abort cancel only the abandoned request and em
     runId: run.id,
     sessionId: session.id,
   };
+  // The timeout has to name the request, not only the duration: this string is
+  // what reaches the person who comes back to a failed turn, and "timed out"
+  // without "which question" is what made the turn read as a generic error
+  // (#1765, acceptance 3). Asserted part by part so a partial message fails.
   await assert.rejects(
     waitForPermissionDecision(store, pending.request, 10, undefined, runWait),
-    /Permission wait timed out after 10 ms: Query PubMed/,
+    (error: unknown) =>
+      error instanceof Error
+      && error.message.includes("Permission wait timed out after 10 ms")
+      && error.message.includes("connector pubmed")
+      && error.message.includes(pending.request.id)
+      && error.message.includes("Query PubMed"),
   );
+  // A wait that ran out is `expired`, not `cancelled`: nobody said no, so the
+  // record must not read as a refusal (#1765). The card keeps this state and
+  // the server refuses a decision made after it.
   const timedOut = store.getPermissionRequest(pending.request.id);
-  assert.equal(timedOut?.state, "cancelled");
+  assert.equal(timedOut?.state, "expired");
   assert.ok(timedOut?.decidedAt);
   assert.equal(events.filter((event) => event.type === "permission.resolved").length, 1);
-  assert.equal((await store.getSessionRun(session.id, run.id))?.status, "running");
+  // The run record has to name the wait, not only the failure (#1765,
+  // acceptance 3). `blockedReason` is cleared as the run resumes, so without
+  // `endedOn` this record would say a run stopped and not what it stopped on.
+  const blockedRun = await store.getSessionRun(session.id, run.id);
+  assert.equal(blockedRun?.status, "running");
+  assert.deepEqual(blockedRun?.endedOn, {
+    action: "connector",
+    kind: "permission",
+    outcome: "expired",
+    requestId: pending.request.id,
+    resource: "pubmed",
+  });
+  // The two fields point in opposite directions and must not be confused:
+  // the live wait is gone, the accounting of it is not.
+  assert.equal(blockedRun?.blockedReason, undefined);
   await assert.rejects(
     store.decidePermissionRequest(pending.request.id, "allow_once"),
-    /Permission request was already decided/,
+    /expired/,
+  );
+  // An expired question stays on screen, so a decision can still arrive for
+  // it — and it must refuse rather than grant. `allow_matching` is the
+  // dangerous one: it would write a Session-wide grant from a card whose run
+  // is already gone (#1765, W4).
+  await assert.rejects(
+    store.decidePermissionRequest(pending.request.id, "allow_matching"),
+    /expired/,
   );
 
   const aborted = await store.requestPermission(session.id, "connector", "arxiv", "Query arXiv");
@@ -2975,11 +3009,20 @@ test("permission wait timeout and abort cancel only the abandoned request and em
     waitForPermissionDecision(store, aborted.request, 0, controller.signal, runWait),
     (error: unknown) => error instanceof Error && error.name === "AbortError",
   );
+  // An aborted wait is a genuine cancellation — the run ended underneath the
+  // question — so it keeps that state rather than borrowing the timeout's.
   const abortedRequest = store.getPermissionRequest(aborted.request.id);
   assert.equal(abortedRequest?.state, "cancelled");
   assert.ok(abortedRequest?.decidedAt);
   assert.equal(events.filter((event) => event.type === "permission.resolved").length, 2);
-  assert.equal((await store.getSessionRun(session.id, run.id))?.status, "running");
+  const resumed = await store.getSessionRun(session.id, run.id);
+  assert.equal(resumed?.status, "running");
+  // Attribution follows the outcome rather than being a fixed label: the same
+  // field records a stop as a cancellation here and as an expiry above, which
+  // is what lets the transcript say which of the two happened (#1765).
+  assert.equal(resumed?.endedOn?.outcome, "cancelled");
+  assert.equal(resumed?.endedOn?.requestId, aborted.request.id);
+  assert.equal(resumed?.endedOn?.resource, "arxiv");
 });
 
 test("runtime-status Kernel teardown is authenticated and proxied to the Runner", async (context) => {
@@ -6522,6 +6565,62 @@ test("concurrent permission decisions serialize and return an authoritative conf
     { headers: authorization },
   );
   assert.deepEqual(requests.body.map((request) => request.state), ["allowed", "allowed"]);
+});
+
+/**
+ * #1765: the expired card is deliberately left on screen, which makes a late
+ * decision reachable. The guarantee that has to hold is that such a decision
+ * grants nothing — `allow_matching` most of all, because it would write a
+ * Session-wide grant for a run that had already given up and so widen every
+ * later run. Proven on the real timeout path rather than a hand-set state.
+ */
+test("an expired request refuses every late decision and writes no grant", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `api-permission-expired-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => removeTestRoot(tempRoot));
+  const store = new SessionStore(tempRoot);
+  await store.load();
+  const model = await store.createModel({
+    apiToken: "test-token",
+    baseUrl: "https://models.example.test/v1",
+    model: "test-model",
+    name: "Test model",
+  });
+  await store.replaceGlobalSettings({ modelId: model.id });
+  const project = await store.createProject("Permission expired");
+  const session = await store.createSession(project.id, "Permission expired");
+  const run = await store.createSessionRun({
+    prompt: "Wait for permission",
+    sessionId: session.id,
+    settingsSnapshot: store.resolveRuntimeSettings(session.id).effective,
+  });
+  await store.updateSessionRunStatus(session.id, run.id, "running", { startedAt: new Date().toISOString() });
+  const pending = await store.requestPermission(session.id, "code", "workspace-code", "Run Python", {
+    executionId: run.id,
+    waitTimeoutMs: 1500,
+  });
+  if (pending.allowed) throw new Error("Expected a pending permission request");
+  // The wait running out is what leaves the request `expired`.
+  await assert.rejects(
+    waitForPermissionDecision(store, pending.request, 10, undefined, {
+      emit: () => {},
+      runId: run.id,
+      sessionId: session.id,
+    }),
+    /Permission wait timed out/,
+  );
+
+  // Every answer, not just one: a card with three buttons is three ways in.
+  for (const decision of ["allow_once", "allow_matching", "deny"] as const) {
+    await assert.rejects(
+      store.decidePermissionRequest(pending.request.id, decision),
+      (error: unknown) => error instanceof PermissionRequestExpiredError,
+      `${decision} must be refused on an expired request`,
+    );
+  }
+  // The decisive assertion: no standing grant was written by any of them.
+  assert.deepEqual(store.listPermissionGrants(), [], "an expired request must not write a Session-wide grant");
+  assert.equal(store.getPermissionRequest(pending.request.id)?.state, "expired");
 });
 
 /**

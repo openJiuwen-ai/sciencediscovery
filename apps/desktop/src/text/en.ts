@@ -808,6 +808,10 @@ export const EN: Text = {
      *  to the generic `blocked` word above. */
     blockedPermission: "Waiting for permission: approve or deny the request below",
     blockedConfiguration: "Waiting for configuration: apply or dismiss the change below",
+    endedOnExpired: (action: string, resource: string) =>
+      `This run ended on an unanswered authorization request and did not execute: ${action} · ${resource}`,
+    endedOnCancelled: (action: string, resource: string) =>
+      `This run was stopped while waiting for an authorization and did not execute: ${action} · ${resource}`,
     completed: "Completed",
     failed: "Failed",
     cancelled: "Cancelled",
@@ -1160,6 +1164,11 @@ export const EN: Text = {
     decided: "Decided",
     execution: "Execution",
     toolCall: "Tool call",
+    expiredEyebrow: "Permission expired",
+    expiredNote:
+      "The wait ran out, this request no longer grants anything, and the action did not run. The card stays as a record of what was asked.",
+    waitUnlimited: "This run waits for your answer with no time limit.",
+    waitLimited: (seconds: number) => `This run waits at most ${seconds} s; after that the action does not run.`,
     actions: {
       artifact_download: "Download an artifact",
       code: "Run local code",
@@ -2418,7 +2427,7 @@ export const EN: Text = {
         kernelIdle: "Kernel idle timeout",
         kernelIdleHint: "How long a persistent kernel may sit idle before it is reclaimed.",
         permissionWait: "Approval wait timeout",
-        permissionWaitHint: "The longest wait for a user's approval.",
+        permissionWaitHint: "The longest wait for a user's approval. After it runs out the action does not run and the card stays, marked as expired. Set it to unlimited to wait until the user answers.",
         runnerExec: "Execution timeout",
         runnerExecHint: "The longest one code execution in the sandbox may take.",
         seconds: "seconds",
