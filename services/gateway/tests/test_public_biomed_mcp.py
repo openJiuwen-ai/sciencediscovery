@@ -1072,6 +1072,75 @@ class PublicBiomedMcpTests(unittest.IsolatedAsyncioTestCase):
         request = httpx.Request("GET", "https://export.arxiv.org/api/query")
         _raise_for_status(httpx.Response(200, request=request))
 
+    async def test_a_retrieval_window_reaches_each_provider_in_its_own_spelling(self) -> None:
+        # arXiv carries the window inside search_query.
+        seen: dict = {}
+
+        async def arxiv_text(url, **kwargs):
+            seen.update(kwargs)
+            return '<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom"></feed>'
+
+        with patch(
+            "sciencediscovery_gateway.public_biomed_mcp._get_text",
+            new=AsyncMock(side_effect=arxiv_text),
+        ):
+            await _arxiv_search("example", 1, 0, "2020-01-02", "2020-03-04")
+        self.assertIn(
+            "submittedDate:[202001020000 TO 202003042359]",
+            seen["params"]["search_query"],
+        )
+
+        # PubMed filters with its own parameters and a YYYY/MM/DD spelling.
+        calls: list = []
+
+        async def pubmed_json(url, **kwargs):
+            calls.append(dict(kwargs.get("params") or {}))
+            return {"esearchresult": {"idlist": []}}
+
+        with patch(
+            "sciencediscovery_gateway.public_biomed_mcp._get_json",
+            new=AsyncMock(side_effect=pubmed_json),
+        ):
+            await _pubmed_search("p53", 5, "2020-01-02", "2020-03-04")
+        self.assertEqual(calls[0]["mindate"], "2020/01/02")
+        self.assertEqual(calls[0]["maxdate"], "2020/03/04")
+        self.assertEqual(calls[0]["datetype"], "pdat")
+
+        # Europe PMC takes it inside the query text.
+        epmc: list = []
+
+        async def europe_json(url, **kwargs):
+            epmc.append(dict(kwargs.get("params") or {}))
+            return {"resultList": {"result": []}}
+
+        with patch(
+            "sciencediscovery_gateway.public_biomed_mcp._get_json",
+            new=AsyncMock(side_effect=europe_json),
+        ):
+            await _europe_pmc_search("open", 5, "2020-01-02", "2020-03-04")
+        self.assertIn("FIRST_PDATE:[2020-01-02 TO 2020-03-04]", epmc[0]["query"])
+
+    async def test_a_bare_cutoff_needs_only_the_end_of_the_window(self) -> None:
+        epmc: list = []
+
+        async def europe_json(url, **kwargs):
+            epmc.append(dict(kwargs.get("params") or {}))
+            return {"resultList": {"result": []}}
+
+        with patch(
+            "sciencediscovery_gateway.public_biomed_mcp._get_json",
+            new=AsyncMock(side_effect=europe_json),
+        ):
+            await _europe_pmc_search("open", 5, None, "2020-03-04")
+        self.assertIn("FIRST_PDATE:[1800-01-01 TO 2020-03-04]", epmc[0]["query"])
+
+    async def test_a_window_that_is_not_a_date_or_is_inverted_is_refused(self) -> None:
+        with self.assertRaises(ValueError):
+            await _pubmed_search("p53", 5, "2020-13-01", None)
+        with self.assertRaises(ValueError):
+            await _arxiv_search("x", 1, 0, "2021-01-01", "2020-01-01")
+
+
 
 if __name__ == "__main__":
     unittest.main()
