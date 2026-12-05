@@ -621,7 +621,7 @@ test("a fixed failure string is supplemented with the class the gateway recorded
     assert.match(error.message, /gateway request chatcmpl-/, "the failing request is named so it can be reported");
     // The text the reader sees still classifies as the interrupted stream, not the catch-all.
     const { classifyRunFailure } = await import("../run-failure.js");
-    assert.equal(classifyRunFailure(error), "stream-interrupted");
+    assert.equal(classifyRunFailure(error), "stream-dropped");
   } finally {
     await adapter.close();
   }

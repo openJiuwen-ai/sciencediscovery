@@ -154,8 +154,8 @@ test("the toast names the recorded stream cause in the active language", () => {
   // actually draws the sentence, so deleting the toast line turns this red.
   const technicalDetail = "interaction round execution failed: model stream network; gateway request chatcmpl-4d5e6f7a";
   for (const [initialLocale, cause] of [
-    ["en", "The gateway recorded the most recent model stream interruption."],
-    ["zh-CN", "网关记录到最近一次模型流中断。"],
+    ["en", "The gateway recorded the most recent model stream stopping partway through."],
+    ["zh-CN", "网关记录到最近一次模型流中途停止。"],
   ] as const) {
     const html = renderToStaticMarkup(createElement(LocaleProvider, { initialLocale,
       children: createElement(ToastViewport, { onDismiss: () => undefined, toasts: [{

@@ -48,8 +48,8 @@ const RETRYABLE_RUN_FAILURES: ReadonlySet<string> = new Set([
   "rate-limited",
   "semantic-error",
   "server-error",
-  "stream-interrupted",
-  "stream-invalid",
+  "stream-dropped",
+  "stream-unreadable",
   "transport-error",
   "invalid-tool-call",
 ]);
@@ -98,15 +98,16 @@ export function streamCauseFromDiagnostic(message: string): string | undefined {
 
 /** The classes the gateway reports as one of the two stream failure codes. Kept in
  *  step with `codeForStreamFailure` in `services/api/src/run-failure.ts`: the backend
- *  decides the code, and this only decides which sentence accompanies it. */
+ *  decides the code, and this only decides which sentence accompanies it.
+ *  `aborted` is absent on purpose — it is the reader stopping the run, so there is
+ *  no fault to explain and the run is not shown as a failure at all. */
 const STREAM_CAUSE_BY_CLASS: Readonly<Record<string, keyof typeof TEXT.runFailure.streamCause>> = {
-  network: "stream-interrupted",
-  timeout: "stream-interrupted",
-  aborted: "stream-interrupted",
-  parse: "stream-invalid",
-  invalid_response: "stream-invalid",
-  empty_completion: "stream-invalid",
-  reasoning_only: "stream-invalid",
+  network: "stream-dropped",
+  timeout: "stream-dropped",
+  parse: "stream-unreadable",
+  invalid_response: "stream-unreadable",
+  empty_completion: "stream-unreadable",
+  reasoning_only: "stream-unreadable",
 };
 
 export function formatRunFailureTitle(

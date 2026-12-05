@@ -135,7 +135,7 @@ describe("retry on a failed run (#1844)", () => {
     // Every class whose own copy advises a retry must also offer the control:
     // a card that says "retry" while withholding the button contradicts itself.
     const retryable = ["timeout", "rate-limited", "semantic-error", "server-error",
-      "stream-interrupted", "stream-invalid", "transport-error", "invalid-tool-call"];
+      "stream-dropped", "stream-unreadable", "transport-error", "invalid-tool-call"];
     for (const code of retryable) {
       assert.equal(isRetryableRunFailure(code), true, code);
     }

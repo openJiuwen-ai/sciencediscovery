@@ -104,15 +104,16 @@ test("every model wire class that ends a run maps to a code of its own", () => {
   // Both executors replace the model exception with one of the fixed strings, so
   // the appended class is all that is left of the cause. Each class must reach a
   // code; landing on the catch-all would send the reader back to a blank card.
+  // `aborted` is the exception and is asserted separately: it is the reader
+  // stopping the run, so it must not become a failure code at all.
   const cases: Array<[string, string]> = [
-    ["aborted", "stream-interrupted"],
-    ["empty_completion", "stream-invalid"],
-    ["invalid_response", "stream-invalid"],
-    ["network", "stream-interrupted"],
-    ["parse", "stream-invalid"],
+    ["empty_completion", "stream-unreadable"],
+    ["invalid_response", "stream-unreadable"],
+    ["network", "stream-dropped"],
+    ["parse", "stream-unreadable"],
     ["provider_http", "server-error"],
-    ["reasoning_only", "stream-invalid"],
-    ["timeout", "stream-interrupted"],
+    ["reasoning_only", "stream-unreadable"],
+    ["timeout", "stream-dropped"],
     ["unknown", "semantic-error"],
   ];
   for (const fixed of FIXED_STRINGS) {
@@ -121,6 +122,31 @@ test("every model wire class that ends a run maps to a code of its own", () => {
       assert.equal(classifyRunFailure(error), expected, `${fixed} / ${classification}`);
     }
   }
+});
+
+test("a run the reader stopped is not reported as a model stream failure", () => {
+  // `aborted` is what the gateway's own abort listener throws when the run's
+  // signal fires, so it means Stop was pressed. Reporting it as a stream failure
+  // would tell someone who cancelled that their model broke and offer a retry of
+  // the work they just cancelled. It must not produce either stream code, and the
+  // wording that reaches them must not advise a retry.
+  for (const fixed of FIXED_STRINGS) {
+    const error = appended(fixed, "model stream aborted; gateway request chatcmpl-9b2e");
+    const code = classifyRunFailure(error);
+    assert.notEqual(code, "stream-dropped", `${fixed}: a cancellation is not a dropped stream`);
+    assert.notEqual(code, "stream-unreadable", `${fixed}: a cancellation is not an unreadable stream`);
+  }
+  // With nothing else to go on it stays the catch-all rather than inventing a fault.
+  assert.equal(classifyRunFailure(appended(FIXED_STRINGS[0], "model stream aborted; gateway request chatcmpl-9b2e")), "semantic-error");
+});
+
+test("a cancellation the adapter reports outranks the gateway's abort class", () => {
+  // The adapter names the cancellation in its own words when the reader stops a
+  // run. That text must decide the code, not the `aborted` class that the aborted
+  // model request happened to leave behind.
+  const cancelled = new Error("Swarm run was cancelled: model stream aborted; gateway request chatcmpl-7c1d");
+  assert.notEqual(classifyRunFailure(cancelled), "stream-dropped");
+  assert.notEqual(classifyRunFailure(cancelled), "stream-unreadable");
 });
 
 test("a classified HTTP status keeps the specific code the status names", () => {
@@ -147,7 +173,7 @@ test("an appended class alone does not overwrite the text the user reads", () =>
   // the diagnostic, because the reader needs the request id to report the failure.
   const detail = `${FIXED_STRINGS[0]}: model stream network; gateway request chatcmpl-4d5e6f7a`;
   const error = new Error(detail);
-  assert.equal(classifyRunFailure(error), "stream-interrupted");
+  assert.equal(classifyRunFailure(error), "stream-dropped");
   assert.equal(runFailureMessage(error), detail);
 });
 
