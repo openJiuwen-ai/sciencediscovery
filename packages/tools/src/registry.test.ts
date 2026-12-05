@@ -754,3 +754,18 @@ test("a payload sibling no longer erases the metadata that follows it (#1893)", 
   assert.match(tail, /items omitted/u);
   assert.ok(!sanitized.subagent.steps.some((step) => JSON.stringify(step) === '{"kind":"[truncated]"}'));
 });
+
+test("a cut names an omitted content-addressed reference instead of dropping it", () => {
+  const ref = { pool: "data", digest: `sha256:${"a".repeat(64)}`, size: 10, mediaType: "text/plain" };
+  // One sibling spends the budget on its own, so the reference that follows it
+  // is never visited. It must still be named: a split reference has an invalid
+  // digest and cannot be dereferenced at all.
+  // 40 siblings of 4,000 characters spend the 64,000 budget several times over,
+  // so the walk stops before `late` is ever visited.
+  const saturated = Object.fromEntries(
+    Array.from({ length: 40 }, (_, index) => [`field${index}`, "x".repeat(4_000)]),
+  );
+  const sanitized = sanitizeToolDetails({ ...saturated, late: ref }) as Record<string, unknown>;
+  assert.equal(sanitized.late, "[reference omitted: detail budget]");
+  assert.ok(typeof sanitized.__omittedKeys === "number");
+});
