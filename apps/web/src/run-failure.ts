@@ -25,6 +25,8 @@ const FAILURE_MESSAGE_KEYS: Record<RunFailureCode, MessageKey> = {
   "rate-limited": "runFailure.rate-limited",
   "semantic-error": "runFailure.semantic-error",
   "server-error": "runFailure.server-error",
+  "stream-dropped": "runFailure.stream-dropped",
+  "stream-unreadable": "runFailure.stream-unreadable",
   timeout: "runFailure.timeout",
   "transport-error": "runFailure.transport-error",
   unauthorized: "runFailure.unauthorized",
@@ -37,4 +39,33 @@ export function formatRunFailure(code: RunFailureCode | undefined): string {
     ? FAILURE_MESSAGE_KEYS[code]
     : "runFailure.unknown";
   return translateActive(key);
+}
+
+/** The classes the gateway reports as one of the two stream failure codes. Kept in
+ *  step with `codeForStreamFailure` in `services/api/src/run-failure.ts`.
+ *  `aborted` is absent on purpose: it is the reader stopping the run, so there is
+ *  no fault to explain. */
+const STREAM_CAUSE_BY_CLASS: Readonly<Record<string, MessageKey>> = {
+  network: "runFailure.streamCause.stream-dropped",
+  timeout: "runFailure.streamCause.stream-dropped",
+  parse: "runFailure.streamCause.stream-unreadable",
+  invalid_response: "runFailure.streamCause.stream-unreadable",
+  empty_completion: "runFailure.streamCause.stream-unreadable",
+  reasoning_only: "runFailure.streamCause.stream-unreadable",
+};
+
+/**
+ * The message key that explains the model stream the gateway recorded, when the
+ * backend appended its classification to a fixed upstream string.
+ *
+ * The backend writes a stable token (`model stream <class>; gateway request <id>`)
+ * because it cannot know the interface language. Returning the key rather than the
+ * sentence lets a React caller translate through its own locale context: the module
+ * level `translateActive` is only updated from an effect, so a component that read
+ * it during render would keep the previous language for one paint after a switch.
+ */
+export function streamCauseKeyFromDiagnostic(message: string): MessageKey | undefined {
+  const appended = /\bmodel stream ([a-z_]+);/u.exec(message);
+  if (!appended) return undefined;
+  return STREAM_CAUSE_BY_CLASS[appended[1] ?? ""];
 }

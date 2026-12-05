@@ -18,11 +18,13 @@ import type { AddressInfo } from "node:net";
 
 import type { AgentEvent } from "@sciencediscovery/orchestration";
 import type { WebBackend } from "@sciencediscovery/schema";
+import { RUN_FAILURE_CODES, type RunFailureCode } from "@sciencediscovery/schema";
 import { TOOL_SEARCH_NAME, TOOL_SEARCH_SPEC, requiredArgumentsOf, type AgentTool } from "@sciencediscovery/tools";
 
 import { DurableContextStore } from "@sciencediscovery/context";
 
 import { startModelGateway, withoutWithheldNotice, type ModelGateway } from "./jiuwenswarm-model-gateway.js";
+import { classifyRunFailure } from "../run-failure.js";
 import { importSkillsToJiuwenSwarm, listJiuwenSwarmSkills, skillLoadedBy } from "./jiuwenswarm-skills.js";
 import { seedHistoryText } from "./history-seed.js";
 import { JiuwenSwarmTrajectory, stateProvider } from "./jiuwenswarm-trajectory.js";
@@ -214,6 +216,32 @@ function approvalCallDetail(question: ApprovalQuestion): string | undefined {
   if (!toolName || !summary?.startsWith(`${toolName}:`)) return undefined;
   const detail = summary.slice(toolName.length + 1).trim();
   return detail || undefined;
+}
+
+/**
+ * Whether the reported failure already names a cause of its own.
+ *
+ * JiuwenSwarm replaces the exception it caught with one of a few fixed strings, and
+ * those strings are the ones the classifier cannot place. Anything the classifier
+ * *can* place — a timeout, a rejected credential, a rate limit — came from a path
+ * that already knows what happened, so the gateway's weaker inference must not
+ * overwrite it.
+ */
+function namesOwnCause(failure: string): boolean {
+  return classifyRunFailure(new Error(failure)) !== "semantic-error";
+}
+
+/**
+ * The class the adapter reported on a `run.failed`, if this build can render it.
+ *
+ * The adapter keeps its own small set of classes and the schema requires the field,
+ * so a value can arrive that this build has no wording for. Passing it on would give
+ * the card an empty title — worse than the catch-all — so anything outside
+ * `RUN_FAILURE_CODES` is treated as no evidence at all rather than as a new code.
+ */
+function reportedFailureCode(value: unknown): RunFailureCode | undefined {
+  return typeof value === "string" && (RUN_FAILURE_CODES as readonly string[]).includes(value)
+    ? value as RunFailureCode : undefined;
 }
 
 /** JiuwenSwarm's own todo tools, left visible to the model unless planning is `update_plan`. */
@@ -680,7 +708,7 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
 
   private async stream(
     text: string, tools: Map<string, AgentTool>, bridgeUrl: string, bridgeToken: string,
-    announcements: ToolAnnouncements, transcript: Transcript, modelGateway: { token: string; url: string },
+    announcements: ToolAnnouncements, transcript: Transcript, modelGateway: Pick<ModelGateway, "token" | "url" | "lastStreamFailure">,
     jiuwenSwarmPlans = false, jiuwenSwarmSubagents = false, hiddenWebTools: readonly string[] = [],
   ): Promise<string> {
     const { config: model } = this.options;
@@ -809,7 +837,39 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
           failure ??= "Swarm adapter returned an invalid terminal status";
         }
       }
-      else if (line.event.type === "run.failed") failure = String(line.event.error);
+      else if (line.event.type === "run.failed") {
+        failure = String(line.event.error);
+        // JiuwenSwarm catches the model exception and reports a fixed string, so the
+        // text alone says nothing about the cause. The gateway served that request and
+        // classified it: append the class and its request id, but only when the
+        // reported text carries no cause of its own — an error that already names a
+        // timeout or a credential must not be overwritten by a weaker inference.
+        // `aborted` is the gateway's own abort listener, so it means the reader
+        // stopped the run; attaching it would describe a cancellation as a fault and
+        // invite a retry of work that was deliberately cancelled.
+        const stream = modelGateway.lastStreamFailure();
+        if (stream && stream.classification !== "aborted" && !namesOwnCause(failure)) {
+          const hint = `model stream ${stream.classification}; gateway request ${stream.requestId}` +
+            (stream.httpStatus === undefined ? "" : `; http status ${stream.httpStatus}`);
+          failure = `${failure}: ${hint}`;
+        }
+        else if (!namesOwnCause(failure)) {
+          // The gateway had no record, so this run did not end on a model stream —
+          // a tool or sandbox step failed, or the adapter never reached the model.
+          // The adapter classified that failure itself and put the class on this
+          // event; carry it as a token the classifier reads back. Only a class this
+          // build has wording for is carried: an unknown one would reach the card as
+          // an empty title, which is worse than the catch-all it degrades to.
+          const reported = reportedFailureCode(line.event.errorCode);
+          // The catch-all is not evidence: it is the class the adapter falls back to
+          // when it recognised nothing either. Appending it would add a token that
+          // changes no code and only lengthens the diagnostic, so the text is left
+          // as the adapter reported it.
+          if (reported !== undefined && reported !== "semantic-error") {
+            failure = `${failure}; adapter failure ${reported}`;
+          }
+        }
+      }
       else translator.handle(line.event);
     }
     if (failure !== undefined) throw new Error(failure);

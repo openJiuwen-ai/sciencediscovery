@@ -15,12 +15,16 @@
 import assert from "node:assert/strict";
 
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-import { setLanguage } from "../src/text.js";
-import { formatRunFailure, formatRunFailureTitle } from "../src/run-failure.js";
+import { RUN_FAILURE_CODES } from "@sciencediscovery/schema";
+import { getLanguage, setLanguage, TEXT } from "../src/text.js";
+import { formatRunFailure, formatRunFailureTitle, streamCauseFromDiagnostic } from "../src/run-failure.js";
 
 const { describe, it, beforeEach } = createTest(import.meta.url, {
-  tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"],
+  tags: ["category:ut", "os:linux", "os:macos", "os:windows", "arch:amd64", "arch:arm64"],
 });
+
+/** The string JiuwenSwarm's round handler reports when a model round dies. */
+const FIXED = "interaction round execution failed";
 
 describe("formatRunFailure", () => {
   beforeEach(() => {
@@ -106,16 +110,23 @@ describe("failure titles and timeout guidance", () => {
   beforeEach(() => setLanguage("zh-CN"));
 
   it("uses a specific title for every stable failure class and a safe fallback", () => {
-    const titles = {
+    // Read the classes from the schema so a new one cannot arrive without a title:
+    // a missing title is a blank heading on a real failure card. `SESSION_MODEL_UNAVAILABLE`
+    // is the one exception — the turn renders that class itself instead of a card.
+    const titles: Record<Exclude<(typeof RUN_FAILURE_CODES)[number], "SESSION_MODEL_UNAVAILABLE">, string> = {
       timeout: "运行超时",
       unauthorized: "模型鉴权失败",
       "rate-limited": "模型请求受限",
       "transport-error": "模型服务连接失败",
       "server-error": "模型服务异常",
+      "stream-dropped": "模型流未完成",
+      "stream-unreadable": "模型响应无法读取",
       "invalid-tool-call": "工具调用无效",
       "model-credential-missing": "模型还没有配置 API Key",
       "semantic-error": "运行异常",
     };
+    const covered = [...Object.keys(titles), "SESSION_MODEL_UNAVAILABLE"].sort();
+    assert.deepEqual(covered, [...RUN_FAILURE_CODES].sort(), "every class needs a title and no extra one");
     for (const [code, title] of Object.entries(titles)) assert.equal(formatRunFailureTitle(code), title);
     for (const code of [undefined, "future-code", "__proto__", "constructor"]) {
       assert.equal(formatRunFailureTitle(code), "运行失败");
@@ -202,6 +213,90 @@ describe("timeout scope", () => {
       const malformed = { kind: "runner_exec", timeoutMs: 0 } as const;
       assert.doesNotMatch(formatRunFailure("timeout", "opaque", malformed, "notice"), /run.*terminated|运行已.*终止/i);
       assert.match(formatRunFailure("timeout"), /run.*terminated|运行已.*终止/i);
+    }
+  });
+});
+
+describe("failure wording stays in one language", () => {
+  // Half-translated text is harder to read than either language: a Chinese
+  // sentence with an English clause in it makes the reader parse two grammars.
+  // Each locale must render a whole sentence in its own script, so switching the
+  // interface language is a switch rather than a patch over the other one's string.
+  // Product names and established terms are exempt, as they are everywhere else.
+  const TERMS = ["API", "Key", "Agent"];
+  it("renders each summary and its stream cause without the other language", () => {
+    const prose = ["timeout", "unauthorized", "rate-limited", "transport-error", "server-error",
+      "invalid-tool-call", "model-credential-missing", "semantic-error", "stream-dropped", "stream-unreadable"] as const;
+    const before = getLanguage();
+    try {
+      for (const locale of ["zh-CN", "en"] as const) {
+        setLanguage(locale);
+        for (const code of prose) {
+          const message = formatRunFailure(code);
+          const cause = streamCauseFromDiagnostic(`${FIXED}: model stream ${code === "stream-unreadable" ? "parse" : "network"}; gateway request chatcmpl-1`);
+          assert.ok(cause, `${code} must render a stream cause so both sentences are compared`);
+          for (const text of [message, cause]) {
+            if (locale === "zh-CN") {
+              const latin = TERMS.reduce((rest, term) => rest.replaceAll(term, ""), text);
+              assert.doesNotMatch(latin, /[A-Za-z]{2,}/, `zh-CN ${code} must not mix in English words: ${text}`);
+            } else {
+              assert.doesNotMatch(text, /[\u4e00-\u9fff]/, `en ${code} must not mix in Chinese characters: ${text}`);
+            }
+          }
+        }
+      }
+    } finally {
+      // The language is shared by the whole file; restore it rather than assuming
+      // a default, or every later case runs in whichever locale this one ended on.
+      setLanguage(before);
+    }
+  });
+});
+
+describe("a stream failure is not confused with a stopped run", () => {
+  // A run status `interrupted` means the run did not reach a normal end (the reader
+  // stopped it, or a restart cut it off), and it draws as a stop divider. The new
+  // failure codes describe the model stream instead. Both surfaces used to say
+  // "interrupted", so a reader could not tell "I stopped this" from "the stream
+  // died", and any future code matching on the word would conflate them too. These
+  // cases pin the wording apart; the codes themselves are named `stream-*` for the
+  // same reason.
+  const stopped = () => TEXT.conversation.interrupted;
+
+  it("gives the stream codes titles that name the model, not the run", () => {
+    const before = getLanguage();
+    try {
+      for (const locale of ["zh-CN", "en"] as const) {
+        setLanguage(locale);
+        const stop = stopped();
+        for (const code of ["stream-dropped", "stream-unreadable"] as const) {
+          const title = formatRunFailureTitle(code);
+          assert.notEqual(title, stop, `${locale} ${code} must not reuse the stopped-run word`);
+          // The shared word is what made the two indistinguishable. Requiring the
+          // stream title to avoid it entirely is the check that survives rewording.
+          assert.doesNotMatch(
+            title,
+            locale === "zh-CN" ? /中断/u : /interrupt/iu,
+            `${locale} ${code} title must not reuse the stopped-run wording: ${title}`,
+          );
+        }
+      }
+    } finally {
+      setLanguage(before);
+    }
+  });
+
+  it("keeps the stopped-run word itself unchanged", () => {
+    // The fix is on the new codes, not on the existing status: a run the reader
+    // stopped still says so, in both languages.
+    const before = getLanguage();
+    try {
+      setLanguage("zh-CN");
+      assert.equal(stopped(), "已中断");
+      setLanguage("en");
+      assert.equal(stopped(), "Interrupted");
+    } finally {
+      setLanguage(before);
     }
   });
 });

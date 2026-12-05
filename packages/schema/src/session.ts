@@ -644,20 +644,34 @@ export type RunStreamEvent = { evidence?: AgentEventEvidence } & (
   | { error: string; errorCode: RunFailureCode; files?: WorkspaceFile[]; type: "run.failed" });
 
 /**
+ * Every stable failure class, as a value so a test can require that each one has
+ * a message in both locales. A new class reaches the UI only after its wording
+ * lands, which is what keeps a blank failure card from shipping.
+ */
+export const RUN_FAILURE_CODES = [
+  "SESSION_MODEL_UNAVAILABLE",
+  "invalid-tool-call",
+  "model-credential-missing",
+  "rate-limited",
+  "semantic-error",
+  "server-error",
+  // Named for the stream stopping, not for the run being "interrupted": a run
+  // status already uses that word for a run the reader or a restart stopped,
+  // and one surface cannot carry both meanings. Do not fold these back into
+  // `stream-interrupted`.
+  "stream-dropped",
+  "stream-unreadable",
+  "timeout",
+  "transport-error",
+  "unauthorized",
+] as const;
+
+/**
  * Stable failure classes for a run. The classification accompanies the original
  * error text rather than replacing it, so callers can branch on a code while
  * the user still sees what the provider actually said.
  */
-export type RunFailureCode =
-  | "SESSION_MODEL_UNAVAILABLE"
-  | "invalid-tool-call"
-  | "model-credential-missing"
-  | "rate-limited"
-  | "semantic-error"
-  | "server-error"
-  | "timeout"
-  | "transport-error"
-  | "unauthorized";
+export type RunFailureCode = (typeof RUN_FAILURE_CODES)[number];
 
 export interface SessionRunEvent {
   createdAt: string;

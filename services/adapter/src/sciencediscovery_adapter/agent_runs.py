@@ -48,7 +48,7 @@ from . import gateway
 from .config import Settings
 from .configuration_capabilities import configuration_capabilities
 from .diagnostics import emit as trace_boundary
-from .events import RunEventMapper
+from .events import RunEventMapper, classify_failure
 from .llm_proxy import DEFAULT_ALIAS, LlmRoute, LlmRoutes
 from .mcp_server import SERVER_NAME, Toolset, ToolsetRegistry
 from .models import ModelProfile, ModelSync
@@ -593,7 +593,14 @@ class AgentRunner:
         except (gateway.GatewayError, ValueError, httpx.HTTPError) as error:
             terminal_status = "failed"
             trace_boundary("run.error", **trace_context, error_type=type(error).__name__)
-            failure = {"type": "run.failed", "error": str(error), "errorCode": "transport-error"}
+            # Classify this message like every other `run.failed`, rather than asserting
+            # the transport class for all three exception types. They are not one thing:
+            # a `GatewayError("…stream ended without a terminal event")` is a protocol
+            # fault and an unsupported-protocol `ValueError` is a configuration one, and
+            # both used to be reported as a connection failure. The TS side now reads this
+            # field, so a wrong class here would tell the reader to check a network that
+            # is fine — the catch-all is the honest answer when the text names no cause.
+            failure = {"type": "run.failed", "error": str(error), "errorCode": classify_failure(str(error))}
             yield json.dumps({"event": failure}, ensure_ascii=False) + "\n"
             yield json.dumps({"done": {"status": "failed", "finalText": "", "unmapped": mapper.unmapped, "cancelled": False}}) + "\n"
         finally:

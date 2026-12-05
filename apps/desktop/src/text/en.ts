@@ -2939,6 +2939,8 @@ export const EN: Text = {
       "rate-limited": "Model request limit reached",
       "semantic-error": "Unexpected run error",
       "server-error": "Model service error",
+      "stream-dropped": "Model stream stopped",
+      "stream-unreadable": "Model response unreadable",
       "transport-error": "Model connection failed",
       unauthorized: "Model authentication failed",
       "invalid-tool-call": "Invalid tool call",
@@ -2965,6 +2967,8 @@ export const EN: Text = {
     // The backend uses semantic-error as a catch-all; do not assert a cause.
     "semantic-error": "An unexpected issue prevented the task from completing. Retry; if this persists, open the technical details to investigate.",
     "server-error": "The model service returned a server error and the run has stopped. Retry later; if this persists, check the service status or switch models.",
+    "stream-dropped": "The model stream stopped before it produced a result, so the run did not finish. Retry; if this persists, open the technical details and include the request ID in your report.",
+    "stream-unreadable": "The model's response could not be read, so the run did not finish. Retry; if this persists, try another model.",
     "transport-error": "The model service could not be reached and the run has stopped. Check your network, proxy settings and model service URL, then retry.",
     unauthorized: "The model service rejected the credentials and the run has stopped. Check the API key and access permissions in System settings' model registry, then retry. If you use the HUAWEI ID credits model, sign in again from the account page first.",
     "invalid-tool-call": "The model's tool call arguments could not be parsed. That call was not executed and the run has stopped. Retry; if this persists, switch models.",
@@ -2974,6 +2978,14 @@ export const EN: Text = {
     retryBlockedRunning: "A run is in progress; retry when it ends.",
     retryBlockedReadOnly: "This transcript is read-only, so a message cannot be sent again.",
     retryBlockedNoModel: "No model is available; add one in Settings and retry.",
+    /** The English wording of the class token the backend appends to a fixed upstream
+     *  string (`model stream <class>`). Same arrangement as `toolDiagnostics`: the
+     *  producer writes a stable token, the renderer re-generates the sentence in the
+     *  active language. It states what the gateway recorded, not a root cause. */
+    streamCause: {
+      "stream-dropped": "The gateway recorded the most recent model stream stopping partway through.",
+      "stream-unreadable": "The gateway recorded the most recent unreadable model response.",
+    },
     technicalDetails: "Technical details",
   },
 

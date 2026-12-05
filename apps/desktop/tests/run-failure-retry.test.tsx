@@ -23,8 +23,8 @@ import type { ChatMessage, SessionDetail } from "../src/api/types.js";
 import { emptyRunStream, type RunStreamState } from "../src/run-stream/model.js";
 import type { RunReplay } from "../src/run-stream/replay.js";
 import { retryBlockedReason } from "../src/app/send-gate.js";
-import { isRetryableRunFailure } from "../src/run-failure.js";
-import { TEXT } from "../src/text.js";
+import { formatRunFailure, isRetryableRunFailure } from "../src/run-failure.js";
+import { getLanguage, setLanguage, TEXT } from "../src/text.js";
 import { AssistantTurns } from "../src/views/AssistantTurn.js";
 import { Conversation } from "../src/views/Conversation.js";
 import { retryAnchorContent } from "../src/views/retry-prompt.js";
@@ -132,8 +132,27 @@ describe("retry on a failed run (#1844)", () => {
   });
 
   it("sorts the codes a retry can clear from the ones that need a setting first", () => {
-    for (const code of ["timeout", "rate-limited", "semantic-error", "server-error", "transport-error", "invalid-tool-call"]) {
+    // Every class whose own copy advises a retry must also offer the control:
+    // a card that says "retry" while withholding the button contradicts itself.
+    const retryable = ["timeout", "rate-limited", "semantic-error", "server-error",
+      "stream-dropped", "stream-unreadable", "transport-error", "invalid-tool-call"];
+    for (const code of retryable) {
       assert.equal(isRetryableRunFailure(code), true, code);
+    }
+    for (const locale of ["en", "zh-CN"] as const) {
+      const before = getLanguage();
+      setLanguage(locale);
+      try {
+        for (const code of retryable) {
+          // The advice and the control must agree in both languages, so the check
+          // reads the wording the reader actually sees rather than the code alone.
+          assert.match(formatRunFailure(code), locale === "en" ? /retry/i : /重试/, `${locale} ${code} advises a retry, so it must offer one`);
+        }
+      } finally {
+        // The language is shared file-wide state; leaving it on `en` here would
+        // decide what every later test in this file sees.
+        setLanguage(before);
+      }
     }
     for (const code of ["SESSION_MODEL_UNAVAILABLE", "unauthorized", "model-credential-missing", undefined, "unknown-code"]) {
       assert.equal(isRetryableRunFailure(code), false, String(code));
