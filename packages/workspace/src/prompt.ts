@@ -416,3 +416,14 @@ export interface WorkspaceAgentOptions {
   skillPackagesRoot?: string;
   workspaceRoot: string;
 }
+
+/**
+ * A workspace whose model authenticates with a short-lived account token.
+ *
+ * The token is rotated while a run is in flight, so these call sites must
+ * resolve it when each request is made. Keeping the resolver required turns a
+ * missing wire-up into a type error instead of a production 401.
+ */
+export type CreditBackedWorkspaceOptions = WorkspaceAgentOptions & {
+  resolveModelToken: NonNullable<WorkspaceAgentOptions["resolveModelToken"]>;
+};

@@ -1061,6 +1061,205 @@
    ]
   },
   {
+   "id": "l2-model-token-rotation",
+   "description": "A run follows a model token rotated while its first tool is still running.",
+   "stub": {
+    "main": [
+     {
+      "tool": "run_shell",
+      "arguments": {
+       "command": "sleep 3"
+      }
+     },
+     {
+      "expectToken": "rotated-contract-token",
+      "text": "The run followed the rotated token."
+     }
+    ]
+   },
+   "steps": [
+    {
+     "name": "remember the global settings",
+     "request": {
+      "method": "GET",
+      "path": "/api/settings"
+     },
+     "capture": {
+      "originalOverrides": "$.overrides"
+     },
+     "expectStatus": 200,
+     "covers": [
+      "GET /api/settings"
+     ]
+    },
+    {
+     "name": "register the stub model",
+     "request": {
+      "method": "POST",
+      "path": "/api/models",
+      "body": {
+       "vision": false,
+       "apiToken": "{{stubToken}}",
+       "baseUrl": "{{stubBaseUrl}}",
+       "model": "{{stubModel}}",
+       "name": "L2 stub model"
+      }
+     },
+     "capture": {
+      "modelId": "$.id"
+     },
+     "expectStatus": 201,
+     "covers": [
+      "POST /api/models"
+     ]
+    },
+    {
+     "name": "create a project",
+     "request": {
+      "method": "POST",
+      "path": "/api/projects",
+      "body": {
+       "name": "L2 project"
+      }
+     },
+     "capture": {
+      "projectId": "$.id",
+      "sessionId": "$.firstSession.id"
+     },
+     "expectStatus": 201
+    },
+    {
+     "name": "choose the model",
+     "request": {
+      "method": "PATCH",
+      "path": "/api/sessions/{{sessionId}}",
+      "body": {
+       "modelId": "{{modelId}}",
+       "title": "L2 session"
+      }
+     },
+     "expectStatus": 200
+    },
+    {
+     "name": "choose the approval mode",
+     "request": {
+      "method": "PATCH",
+      "path": "/api/sessions/{{sessionId}}",
+      "body": {
+       "approvalMode": "always_allow"
+      }
+     },
+     "expectStatus": 200
+    },
+    {
+     "name": "send a message",
+     "request": {
+      "method": "POST",
+      "path": "/api/sessions/{{sessionId}}/runs",
+      "body": {
+       "content": "Run a slow command, then answer."
+      }
+     },
+     "capture": {
+      "runId": "$.id"
+     },
+     "expectStatus": 201,
+     "covers": [
+      "POST /api/sessions/:id/runs"
+     ]
+    },
+    {
+     "name": "run events",
+     "request": {
+      "method": "GET",
+      "path": "/api/sessions/{{sessionId}}/runs/{{runId}}/events",
+      "headers": {
+       "accept": "text/event-stream"
+      }
+     },
+     "stream": {
+      "until": [
+       "run.completed",
+       "run.failed",
+       "run.cancelled"
+      ],
+      "timeoutMs": 60000,
+      "profile": "run-events",
+      "reactions": [
+       {
+        "when": "tool.started",
+        "request": {
+         "method": "PUT",
+         "path": "/api/models/{{modelId}}",
+         "body": {
+          "name": "L2 stub model",
+          "model": "{{stubModel}}",
+          "baseUrl": "{{stubBaseUrl}}",
+          "apiToken": "rotated-contract-token"
+         }
+        }
+       }
+      ]
+     },
+     "covers": [
+      "GET /api/sessions/:id/runs/:runId/events",
+      "PUT /api/models/:id"
+     ]
+    },
+    {
+     "name": "the run completed with the rotated token",
+     "request": {
+      "method": "GET",
+      "path": "/api/sessions/{{sessionId}}/runs/{{runId}}"
+     },
+     "poll": {
+      "path": "$.status",
+      "in": [
+       "completed"
+      ],
+      "timeoutMs": 30000
+     },
+     "covers": [
+      "GET /api/sessions/:id/runs/:runId"
+     ]
+    },
+    {
+     "name": "delete the project",
+     "request": {
+      "method": "DELETE",
+      "path": "/api/projects/{{projectId}}",
+      "body": {
+       "confirmationId": "{{projectId}}"
+      }
+     },
+     "always": true
+    },
+    {
+     "name": "restore the global settings",
+     "request": {
+      "method": "PUT",
+      "path": "/api/settings",
+      "body": "{{originalOverrides}}"
+     },
+     "always": true,
+     "covers": [
+      "PUT /api/settings"
+     ]
+    },
+    {
+     "name": "delete the model",
+     "request": {
+      "method": "DELETE",
+      "path": "/api/models/{{modelId}}"
+     },
+     "always": true,
+     "covers": [
+      "DELETE /api/models/:id"
+     ]
+    }
+   ]
+  },
+  {
    "id": "l2-provider-unauthorized",
    "description": "The model endpoint rejects the key.",
    "stub": {

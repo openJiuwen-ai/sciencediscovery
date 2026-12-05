@@ -50,6 +50,7 @@ import {
   DEFAULT_MAX_CONCURRENT_SUBAGENTS,
   DEFAULT_MAX_TOTAL_SUBAGENTS,
   subagentFinalText,
+  type CreditBackedWorkspaceOptions,
   type WorkspaceAgentOptions,
   WORKSPACE_SYSTEM_PROMPT_VERSION,
 } from "@sciencediscovery/workspace";
@@ -1553,7 +1554,7 @@ async function executeAgentRun(
       store,
       turnId: runId,
     });
-  const agentOptions: WorkspaceAgentOptions = {
+  const agentOptions: CreditBackedWorkspaceOptions = {
     workflowInstructions,
     pluginSettings: settingsSnapshot.plugins,
     config: agentConfig,
@@ -2111,7 +2112,7 @@ async function executeAgentRun(
             responseSink: requestExecution.responseSink,
           });
           let subagentRunHandle: ReturnType<typeof runSubagentTask> | undefined;
-          const subagentWorkspace: WorkspaceAgentOptions = {
+          const subagentWorkspace: CreditBackedWorkspaceOptions = {
             pluginSettings: settingsSnapshot.plugins,
             ...(unsandboxedExecution !== undefined ? { unsandboxedExecution } : {}),
             config: agentConfig,
