@@ -466,20 +466,17 @@ export function Trajectory({ client, sessionId, title, onClose }: Props) {
                   );
                 }
                 if (item.type === "subagent-title") {
+                  // A static heading: the delegation row above owns the only
+                  // collapse control for this sub-agent.
                   return (
                     <div
                       className="trajectory-subagent-title"
                       data-subagent={item.subagentId}
                       key={item.key}
-                      onClick={() => toggleSubagent(item.subagentId ?? "")}
-                      onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); toggleSubagent(item.subagentId ?? ""); } }}
-                      role="button"
-                      tabIndex={0}
                     >
                       <span className="trajectory-kind" data-kind="context">{TEXT.trajectoryView.inspector.subagent}</span>
                       <span className="trajectory-text">{TEXT.trajectoryView.subagentTitle(item.row?.subagentLabel ?? "")}</span>
                       <span className="trajectory-turn-count">{TEXT.trajectoryView.subagentRecords(item.row?.subagentCount ?? 0)}</span>
-                      <span className="trajectory-turn-caret" aria-hidden="true">▾</span>
                     </div>
                   );
                 }
