@@ -36,7 +36,7 @@ import type {
   RuntimeSettingsOverrides,
 } from "../../../api/types.js";
 import type { ConfirmRequest, Toast } from "../../../app/use-workspace.js";
-import { canOpenExternalInShell, openExternalInShell } from "../../../app/shell-bridge.js";
+import { canOpenExternalInShell, delegateExternalToShell } from "../../../app/shell-bridge.js";
 import { useLoaded } from "../../../app/use-loaded.js";
 import { writeSettingsCache } from "../../../app/settings-cache.js";
 import { TEXT } from "../../../text.js";
@@ -238,7 +238,7 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
     if (popup !== null) popup.opener = null;
     try {
       const started = await startMcpAuthorization(client, server.id, `${window.location.origin}/api/mcp/oauth/callback`);
-      if (delegated) openExternalInShell(started.authorizationUrl);
+      if (delegated) delegateExternalToShell(started.authorizationUrl);
       else if (popup !== null && !popup.closed) popup.location.replace(started.authorizationUrl);
       setAuthorizingUrl({ id: server.id, url: started.authorizationUrl });
       loaded.reload();

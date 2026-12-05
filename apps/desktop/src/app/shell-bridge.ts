@@ -94,14 +94,14 @@ export function canOpenExternalInShell(): boolean {
 }
 
 /**
- * Hand an http(s) URL to the shell. Returns true when the bridge took it —
- * the caller must then not open a window itself. The decision is synchronous
- * on purpose: a popup opened after an `await` is blocked by the browser.
- * The shell's false answer is intentionally ignored here; every caller keeps
- * a visible fallback (copy-all in the feedback failure view, the authorization
- * link in the MCP row).
+ * Hand an http(s) URL to the shell. The return value means **handed over**,
+ * not "opened": the main process answers asynchronously and may still refuse
+ * the URL. The caller must then not open a window itself, and keeps its own
+ * visible fallback for a refusal (copy-all in the feedback failure view, the
+ * authorization link in the MCP row). The decision is synchronous on purpose:
+ * a popup opened after an `await` is blocked by the browser.
  */
-export function openExternalInShell(url: string): boolean {
+export function delegateExternalToShell(url: string): boolean {
   const open = openExternalBridge();
   if (!open) return false;
   void open(url).catch(() => undefined);
