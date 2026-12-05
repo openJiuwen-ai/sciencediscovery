@@ -16,7 +16,7 @@ import { collectFinalDelivery } from "./helpers/real-delivery.ts";
 import { requiredArtifacts } from "./helpers/real-delivery.mjs";
 import { mainRunChain } from "./helpers/run-chain.ts";
 import { loadAnalysisPrompt, cases, manifest, researchTeamReference } from "./benchmarks/biomnibench-da/cases.ts";
-import { allowsUnknownJudgeUsage, generationTokens, judgeTokens, machineIdentity, MEASUREMENT_VERSION, settled, startMemorySampler, teamWorkflowEvidence, toolMetrics } from "./benchmarks/biomnibench-da/metrics.mjs";
+import { allowsUnknownJudgeUsage, generationTokens, judgeTokens, machineIdentity, MEASUREMENT_VERSION, readyForDelivery, settled, startMemorySampler, teamWorkflowEvidence, toolMetrics } from "./benchmarks/biomnibench-da/metrics.mjs";
 import { manifestHash, validateMetrics } from "../.ci/biomni-gate.mjs";
 import { biomniCase } from "./support/tagged/execution.mjs";
 import { validatePlan } from "./support/tagged/plan.mjs";
@@ -35,18 +35,12 @@ async function waitForResearch(page: any, sessionId: string, rootRunId: string, 
     ]);
     const snapshot = { runs, children, activity };
     const last = mainRunChain(runs, rootRunId).at(-1);
-    if (settled(snapshot) && last?.status === "completed") {
-      // Terminal executions must precede the final answer, not complete after it.
-      const workFinished = [...activity.executions, ...activity.transfers, ...children]
-        .every((x: any) => !x.finishedAt || Date.parse(x.finishedAt) <= Date.parse(last.finishedAt));
-      const timersConsumed = activity.timers.every((x: any) => x.state !== "fired" || x.dueAt <= Date.parse(last.finishedAt));
-      if (workFinished && timersConsumed) {
-        const delivery = await collectFinalDelivery(page, sessionId, last.id, rootRunId, outputs);
-        const fingerprint = JSON.stringify([snapshot, delivery.artifacts.map(a => [a.id, a.version])]);
-        if (fingerprint !== previous) { previous = fingerprint; stableAt = Date.now(); }
-        if (delivery.status === "passed" && requiredArtifacts(delivery.artifacts, outputs).missing.length === 0
-            && Date.now() - stableAt >= 5_000) return { snapshot, delivery, runId: last.id };
-      } else { previous = ""; stableAt = Date.now(); }
+    if (last && readyForDelivery(snapshot, last)) {
+      const delivery = await collectFinalDelivery(page, sessionId, last.id, rootRunId, outputs);
+      const fingerprint = JSON.stringify([snapshot, delivery.artifacts.map(a => [a.id, a.version])]);
+      if (fingerprint !== previous) { previous = fingerprint; stableAt = Date.now(); }
+      if (delivery.status === "passed" && requiredArtifacts(delivery.artifacts, outputs).missing.length === 0
+          && Date.now() - stableAt >= 5_000) return { snapshot, delivery, runId: last.id, mainFinishedAt: last.finishedAt };
     } else {
       previous = ""; stableAt = Date.now();
       if (settled(snapshot) && last && ["failed", "cancelled"].includes(last.status)) {
@@ -180,6 +174,9 @@ for (const sample of cases) {
         );
       });
       await journey.step("Score and validate the evidence", "Require a valid original-rubric score and usable usage; flag unknown spend from failed Judge transport attempts.", async () => {
+        metrics.team_workflow.children_finished_after_main = finished.snapshot.children.filter(
+          (child: any) => Date.parse(child.finishedAt) > Date.parse(finished.mainFinishedAt),
+        ).length;
         const judgeStart = performance.now();
         metrics.evaluation = { status: "running", gating: true };
         await execute(python, [join(scripts, "judge.py"), "--case", sample.id, "--rubric", join(task, "tests/rubric.txt"),

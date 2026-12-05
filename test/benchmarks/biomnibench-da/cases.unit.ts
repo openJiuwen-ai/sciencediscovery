@@ -5,6 +5,7 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createTest } from "../../support/tagged/compat.mjs";
+import { readyForDelivery } from "./metrics.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import { analysisPrompt, loadAnalysisPrompt, researchTeamParameters, researchTeamReference, selectedCases, cases, manifest, L5_EXCLUDED_CASE_IDS } from "./cases.ts";
 
@@ -86,4 +87,17 @@ test("only da-11-1 requests incremental delivery without shortening the scientif
       assert.doesNotMatch(prompt, /incrementally|2000 characters|replay successful writes/);
     }
   }
+});
+
+test("completed child bookkeeping can follow the main handoff while active work and late execution still gate delivery", () => {
+  const main = { status: "completed", finishedAt: "2026-01-01T10:00:00Z" };
+  const child = { status: "completed", finishedAt: "2026-01-01T10:00:08Z" };
+  const activity = { executions: [], transfers: [], timers: [] };
+  const snapshot = { runs: [main], children: [child], activity };
+  assert.equal(readyForDelivery(snapshot, main), true);
+  assert.equal(readyForDelivery({ ...snapshot, children: [{ status: "running" }] }, main), false);
+  assert.equal(readyForDelivery({ ...snapshot, runs: [main, { status: "queued" }] }, main), false);
+  assert.equal(readyForDelivery({ ...snapshot, activity: {
+    ...activity, executions: [{ state: "completed", finishedAt: child.finishedAt }],
+  } }, main), false);
 });

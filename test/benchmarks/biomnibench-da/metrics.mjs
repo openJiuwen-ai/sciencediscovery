@@ -110,6 +110,17 @@ export function settled(snapshot) {
     && [...snapshot.activity.executions, ...snapshot.activity.transfers, ...snapshot.activity.timers].every(x => terminal.has(x.state ?? x.status));
 }
 
+// A terminal child can publish its status after the main response. Its timestamp
+// cannot change again. Queued work, shell results, transfers and timer wakes
+// still have to settle before the main delivery can be consumed.
+export function readyForDelivery(snapshot, main) {
+  if (!settled(snapshot) || main?.status !== 'completed') return false;
+  const finished = Date.parse(main.finishedAt);
+  return [...snapshot.activity.executions, ...snapshot.activity.transfers]
+    .every(x => !x.finishedAt || Date.parse(x.finishedAt) <= finished)
+    && snapshot.activity.timers.every(x => x.state !== 'fired' || x.dueAt <= finished);
+}
+
 export function selectedProcesses(rows) {
   const selected = new Set(rows.filter(r => r.matches).map(r => r.pid));
   let changed = true;
