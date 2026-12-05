@@ -264,7 +264,7 @@ import {
 import { SessionStoreHttpError, SessionEvidenceLockedError } from "../store.js";
 import { providerBadgeLabel, type ExecutionBadge, type ExecutionCapability } from "@sciencediscovery/execution-router";
 import { validateLiveProvider } from "../store/providers.js";
-import { normalizeApiToken } from "../store/secrets.js";
+import { modelSecretKey, normalizeApiToken, warmModelSecretKey } from "../store/secrets.js";
 import { remoteWorkspaceKey, syncRemoteWorkspace } from "../remote-runner.js";
 import { normalizeRemoteHostEndpoint } from "../store/remote-hosts.js";
 import {
@@ -404,6 +404,7 @@ import { configurationFramework } from "../configuration/framework.js";
 import { handleConfigurationHttp } from "../configuration/http.js";
 import { prepareNativeConnectorActivation } from "../configuration/native-activation.js";
 import { digest as configurationDigest } from "../configuration/validation.js";
+import { seedSampleSession } from "../sample-session/index.js";
 import {
   createPlatformServices,
   initializePlatformServices,
@@ -439,6 +440,34 @@ function closeHttpServer(server: Server): Promise<void> {
       else resolveClose();
     });
   });
+}
+
+/**
+ * [W34-①] Routes whose handlers read or write encrypted credentials
+ * (model tokens, provider keys, proxy URLs, memory-graph password, remote
+ * host credentials, runtime subagent keys). The dispatcher resolves the
+ * DPAPI model-secret key before these routes run, so the synchronous
+ * decrypt/encrypt helpers never see an unresolved key. Conservative on
+ * purpose: a route that only *lists* hosts or models is included when its
+ * handler touches `getModelApiToken`/`remoteHostSecret`-style reads — an
+ * extra route here costs nothing (the key resolution is memoized), a
+ * missing one costs a 500.
+ */
+const SECRET_SURFACE_PATH_PREFIXES = [
+  "/api/models",
+  "/api/providers",
+  "/api/settings",
+  "/api/proxy",
+  "/api/web",
+  "/api/memory",
+  "/api/remote-hosts",
+  "/api/runners",
+] as const;
+const SECRET_SURFACE_SUBSTRING = "/runtime-input"; // configureCodex / configureRuntime POSTs match /api/sessions/:id/runtime-input/:kind
+
+function secretSurfaceRoute(pathname: string): boolean {
+  if (pathname.includes(SECRET_SURFACE_SUBSTRING)) return true;
+  return SECRET_SURFACE_PATH_PREFIXES.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
 }
 
 export function closeApiServer(server: Server): Promise<void> {
@@ -1173,21 +1202,34 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
   // The catalog is installed before the store loads: saved thinking values are
   // narrowed against it while model profiles are read, so a later install
   // would constrain them against an empty catalog.
-  const ready = modelCatalog.load()
-    .then(() => skillLibraryCatalog.load())
-    .then(() => store.setConfigurationSkillLibrarySource(() => skillLibraryCatalog.list()))
-    .then(() => skillLibraryCatalog.seedBuiltInSkillLibrary(bundledSkillsRoot))
-    .then(() => initializePlatformServices(platform, config, skillLibraryCatalog))
-    .then(() => conversationalConfiguration().service.recoverPendingVerifications())
-    .then(() => store.plugins.bindAssets(async (settings) => {
+  // [W33-0] Per-step timing on the ready chain: the 13th package's install
+  // logs showed a ~5.09s dark segment between `service_started` and the first
+  // `framework_component_*` line (12th package: 326ms for the same span),
+  // with zero log lines inside — the steps below were the only candidates.
+  // Each step now logs its own durationMs so the next boot pinpoints the
+  // slow one. Purely observational: same order, same semantics, same errors.
+  const readyStep = <T>(name: string, run: () => Promise<T>): Promise<T> => {
+    const startedAt = Date.now();
+    return run().then(
+      (value) => { apiLog.info("ready_step", { step: name, durationMs: Date.now() - startedAt }); return value; },
+      (error) => { apiLog.info("ready_step", { step: name, durationMs: Date.now() - startedAt, failed: true }); throw error; },
+    );
+  };
+  const ready = readyStep("model_catalog_load", () => modelCatalog.load())
+    .then(() => readyStep("skill_library_load", () => skillLibraryCatalog.load()))
+    .then(() => readyStep("set_configuration_skill_source", async () => { store.setConfigurationSkillLibrarySource(() => skillLibraryCatalog.list()); }))
+    .then(() => readyStep("seed_built_in_skill_library", () => skillLibraryCatalog.seedBuiltInSkillLibrary(bundledSkillsRoot)))
+    .then(() => readyStep("initialize_platform_services", () => initializePlatformServices(platform, config, skillLibraryCatalog)))
+    .then(() => readyStep("recover_pending_verifications", () => conversationalConfiguration().service.recoverPendingVerifications()))
+    .then(() => readyStep("bind_assets", async () => { store.plugins.bindAssets(async (settings) => {
       const refs = await skillLibraryCatalog.resolveEnabledRefs(settings.enabledSkillLibraries);
       const skills = skillCatalog.resolve(settings.enabledSkillIds ?? []).map(({id,hash,revision,version}) => ({id,hash,revision:revision ?? null,version}));
       return {settings:{...settings,enabledSkillLibraries:settings.enabledSkillLibraries?.map((mount) => ({
         ...mount,versionId:refs.find((ref) => ref.libraryId===mount.libraryId && (!mount.versionId || mount.versionId==="head" || ref.versionId===mount.versionId))!.versionId,
       }))},assets:{skills,libraries:refs}};
-    }))
-    .then(() => recoverContinuations())
-    .then(() => reviewerAuditCoordinator.resume())
+    }); }))
+    .then(() => readyStep("recover_continuations", () => recoverContinuations()))
+    .then(() => readyStep("reviewer_audit_resume", () => reviewerAuditCoordinator.resume()))
     .then(() => undefined)
     // Initialization is the process's own work, not something the caller sent.
     // Tag a failed component so a request that waits here answers "service
@@ -1214,12 +1256,67 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
   // short-lived test server is — would otherwise leave this loop running against a server that no longer
   // exists, one more concurrent caller hammering the shared adapter for no reason. Tied to the server's
   // own close event below, not a bare setTimeout chain.
+  // [rc3 field fix] The flat 5x3s window races the stack's own startup: the
+  // adapter answers as soon as IT is up, but JiuwenSwarm's gateway (whose
+  // config.set the adapter forwards to) lands ~13s+ later on a cold start,
+  // so the whole retry budget expired on HTTP 502 before the target endpoint
+  // existed - the install log showed exactly five sync failures inside the
+  // startup window, then silence. Widen to a two-phase ladder: fast attempts
+  // first (adapter still warming), then slow ones spanning the gateway's
+  // cold-start tail. Still bounded and abortable so a test server that
+  // closes early kills the chain.
+  const WEB_SYNC_RETRY_DELAYS_MS = [3_000, 3_000, 5_000, 10_000, 20_000];
   const jiuwenSwarmWebSyncAbort = new AbortController();
+  // [W33-1] The model-secret key is now resolved lazily ([W33-1] in
+  // store.ts / custom-servers.ts: fresh installs skip the DPAPI unwrap —
+  // a powershell.exe child measured ~5s inside the startup contention
+  // window — until ciphertext exists). Warm it in the background once the
+  // boot settles, so the first interactive credential write finds it ready
+  // instead of paying the spawn on a request. Best-effort: a failure here
+  // surfaces only when real usage hits the same memoized promise, and
+  // short-lived test servers simply never reach the 10s delay.
+  void ready.then(async () => {
+    await delay(10_000, undefined, undefined).catch(() => undefined);
+    await modelSecretKey(resolve(config.dataDir, "model-secrets.key")).catch(() => undefined);
+  }).catch(() => undefined);
+  // [W37-②] Two boot-window companions now wait for `ready` instead of
+  // firing inside initialize_platform_services. E1's three-arm attribution
+  // (lab, r19 tree, 2026-12-01) measured initialize_platform_services at
+  // 10795ms with both active, 4546ms with the MCP spawn neutered, and 104ms
+  // with the seed off — the step's own code is ~100ms; everything else was
+  // the two companions' cold-start IO (three sd-services.exe children under
+  // Defender's first scan + the seed's DPAPI powershell.exe chain) starving
+  // the remaining store work in the same window. Waiting for `ready` (plus
+  // a short settle delay so the health check answers first) moves both
+  // costs outside the boot contention window. Failure semantics are
+  // unchanged: the same warn lines fire on failure, the seed's store writes
+  // stay serialized on the settingsMutationQueue, and a mid-seed failure
+  // still rolls back for the next start to retry.
+  const catalogBootRefresh = ready.then(async () => {
+    await delay(2_000, undefined, undefined).catch(() => undefined);
+    // [W37-② regression, CFG-T31] Await the refresh before any recovery that
+    // compares resource versions: the configuration outbox tick starts as
+    // soon as the catalog's first refresh lands (see catalogBootRefresh below),
+    // and its isCurrent gate digests the catalog snapshot — an un-refreshed
+    // catalog made every crash recovery look like a connectorCatalog baseline
+    // change, suppressing the activation permanently (one verdict, no retry).
+    // A failed refresh resolves (not rejects) so the tick still starts and
+    // recovery runs exactly as it did pre-W37-②.
+    await mcpCatalog.refresh().catch((error) => {
+      apiLog.warn("mcp_catalog_startup_failed", { errorMessage: shortErrorMessage(error) });
+      console.warn("MCP catalog was unavailable during API startup:", error);
+    });
+    if (config.sampleSession) {
+      void seedSampleSession(store).catch((error: unknown) => {
+        apiLog.warn("sample_session_failed", { reason: shortErrorMessage(error) });
+      });
+    }
+  }).catch(() => undefined);
   if (jiuwenSwarm) {
     void ready.then(async () => {
-      for (let attempt = 0; attempt < 5 && !jiuwenSwarmWebSyncAbort.signal.aborted; attempt += 1) {
+      for (let attempt = 0; attempt < WEB_SYNC_RETRY_DELAYS_MS.length && !jiuwenSwarmWebSyncAbort.signal.aborted; attempt += 1) {
         if ((await syncJiuwenSwarmWeb()).ok) return;
-        await delay(3_000, undefined, { signal: jiuwenSwarmWebSyncAbort.signal }).catch(() => undefined);
+        await delay(WEB_SYNC_RETRY_DELAYS_MS[attempt]!, undefined, { signal: jiuwenSwarmWebSyncAbort.signal }).catch(() => undefined);
       }
     }).catch(() => undefined);
   }
@@ -1377,6 +1474,21 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
     const requestPath = (request.url ?? "/").split("?", 1)[0] || "/";
     try {
       const url = new URL(request.url ?? "/", "http://localhost");
+      // [W34-①] Secret-surface routes resolve the DPAPI model-secret key
+      // BEFORE dispatch. The 14th package measured 5371ms when the key
+      // resolved inside session_store during boot (data dir with one
+      // model_secrets row); now the boot path never resolves it, so these
+      // routes pay the one-time memoized cost at first interactive use
+      // instead — and the ready+10s background prewarm usually wins the
+      // race, making even this a no-op. Reads need the key for decryption
+      // (getModelApiToken and friends throw when it is unresolved); writes
+      // call ensureSecretKey themselves, but the dispatcher-side guard
+      // covers synchronous writer entry points (configureCodex et al.).
+      if (secretSurfaceRoute(url.pathname)) {
+        await store.ensureSecretKey().catch((error) => {
+          apiLog.warn("secret_key_resolution_failed", { requestId, error: String(error) });
+        });
+      }
       // The desktop shell has already authenticated the person through HUAWEI
       // ID. Its local control plane still needs the internal bearer token, but
       // asking a person to copy that token is a setup step, not a security
@@ -1945,8 +2057,12 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         return;
       }
       if (request.method === "POST" && url.pathname === "/api/mcp/sources/reload") {
+        // [W31-④] reloadIfChanged: the shell's first-chat warmup fires this
+        // right after boot, and an unconditional reload reset the connections
+        // the boot refresh had just established (three stdio child processes
+        // re-spawned for nothing). Real configuration changes still rebuild.
         sendJson(response, 200, {
-          catalog: await mcpCatalog.reload(),
+          catalog: await mcpCatalog.reloadIfChanged(),
           sources: mcpCatalog.listStatuses(),
         });
         return;
@@ -5647,14 +5763,22 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       }
     } finally { configurationBusy = false; }
   };
-  void ready.then(() => {
+  void (async () => {
+    // [W37-② regression, CFG-T31] The recovery tick must not start before the
+    // catalog's first refresh: settle() digests the catalog snapshot in its
+    // isCurrent gate, and an empty (un-refreshed) catalog suppresses crash
+    // recovery permanently. catalogBootRefresh is the same ready.then hook
+    // that performs the first refresh; awaiting it delays the first tick by
+    // exactly the refresh, while a failed refresh still unblocks the tick
+    // (recovery then behaves as it did pre-W37-②).
+    await catalogBootRefresh;
     if (configurationClosed) return;
     configurationTimer = setInterval(() => {
       void processConfigurationTimers().catch((error) => apiLog.warn("configuration_timer_failed", { errorMessage: shortErrorMessage(error) }));
     }, 1_000);
     configurationTimer.unref();
     void processConfigurationTimers().catch((error) => apiLog.warn("configuration_timer_failed", { errorMessage: shortErrorMessage(error) }));
-  }).catch(() => undefined);
+  })().catch(() => undefined);
   server.once("close", () => { configurationClosed = true; clearInterval(configurationTimer); });
   server.on("close", () => {
     store.close();
@@ -5671,6 +5795,15 @@ export async function startApiServer(config = loadServerConfig()): Promise<Serve
   // SIGTERM handling or the memory watch (#1105 F1).
   const budget = heapBudget();
   const trajectoryEvents = trajectoryMaxEvents();
+  // [W33-1] The early warmModelSecretKey() prefetch from [W31-①] is GONE:
+  // measurements on the 13th package showed the powershell.exe DPAPI spawn
+  // costs ~5s inside the startup CPU-contention window no matter where it
+  // is issued (as a prefetch it parked the cost on ready-chain fs calls —
+  // skill_library_load's mkdir queued 5012ms behind it; without it, the
+  // same 5s fell on the first memo consumer). The key is now lazy
+  // ([W33-1] in store.ts / custom-servers.ts: fresh installs skip it until
+  // ciphertext exists) and warms in the background after the boot settles
+  // (the ready.then hook above), outside the contention window entirely.
   const server = createApiServer(config);
   await new Promise<void>((resolveListen, reject) => {
     server.once("error", reject);

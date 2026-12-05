@@ -492,6 +492,60 @@ async function waitForRemoval(path: string, timeoutMs = 10_000): Promise<void> {
   }
 }
 
+/**
+ * [W37-② regression] The MCP catalog refresh and the sample-session seed now
+ * run from a `ready.then` hook (plus a settle delay) instead of inside the
+ * boot window, so an API that just started listening briefly reports fixture
+ * connectors as unavailable and has not seeded the sample Session yet. Tests
+ * that assert on either of those observables wait for the same milestones the
+ * application itself waits for. `connectors` polls `/api/mcp/sources` until
+ * every WANTED source is ready (only the fixture's transport can serve them —
+ * the built-in registry lists many more sources that stay unavailable here);
+ * `sampleSession` waits for the sample Project to appear, and
+ * `sampleSessionTitle` (+ `sampleRoot`) deepens it to the seed's completion
+ * marker: seedSampleSession writes project → session → artifact blobs →
+ * dozens of files → subagents → the .sample-session-seeded marker LAST (its
+ * all-or-nothing completion signal), so any observable the test asserts on
+ * below the project row — runs, workspace files, artifact outputs — can
+ * still be in flight at every earlier milestone. The marker file is the one
+ * gate that covers them all. Both only
+ * apply to the tests that need them, keeping the rest of the suite on the
+ * pre-W37-② "listening is enough" contract.
+ */
+async function awaitBootTestBoot(origin: string, options: { connectors?: readonly string[]; sampleSession?: boolean; sampleSessionTitle?: string; sampleRoot?: string } = {}): Promise<void> {
+  const deadline = Date.now() + 30_000;
+  for (;;) {
+    try {
+      const health = await fetch(`${origin}/api/health`, { signal: AbortSignal.timeout(2_000) });
+      if (health.status === 200) {
+        if (options.sampleSession) {
+          if (options.sampleSessionTitle && options.sampleRoot) {
+            // The seed's write order is project → session → artifact blobs →
+            // dozens of files → subagents → marker LAST (its all-or-nothing
+            // completion signal). Every API-visible milestone — sessions
+            // listed, runs non-empty, files served — appears BEFORE the writes
+            // that follow it, so polling any of them races the tail of the
+            // seed (run 47013378955: the files assertion read the workspace
+            // before work/sensitivity_summary.md landed). The marker file is
+            // the one wait that subsumes them all.
+            if (existsSync(resolve(options.sampleRoot, SAMPLE_SESSION_MARKER))) return;
+          } else {
+            // Shallow tier: the sample Project listing is enough.
+            const projects = await jsonRequest<Project[]>(`${origin}/api/projects`, { headers: authorization, signal: AbortSignal.timeout(2_000) });
+            if (projects.body.some((project) => project.name === "示例项目")) return;
+          }
+        } else if (options.connectors?.length) {
+          const sources = await jsonRequest<Array<{ manifest: { id: string }; status: { status: string } }>>(`${origin}/api/mcp/sources`, { headers: authorization, signal: AbortSignal.timeout(2_000) });
+          const wanted = options.connectors;
+          if (wanted.every((id) => sources.body.some((source) => source.manifest.id === id && source.status.status === "ready"))) return;
+        } else return;
+      }
+    } catch { /* boot still settling; keep polling */ }
+    if (Date.now() >= deadline) assert.fail(`Fixture API did not reach the awaited boot milestone within 30s: ${JSON.stringify(options)}`);
+    await new Promise((done) => setTimeout(done, 100));
+  }
+}
+
 async function removeTestRoot(root: string): Promise<void> {
   const api = testApiOrigins.get(root);
   if (api) {
@@ -1157,6 +1211,7 @@ test("a first start seeds the sample Session, and a later one does not repeat it
   await mkdir(root, { recursive: true });
   context.after(() => removeTestRoot(root));
   const { origin } = await startTestApi(context, root, undefined, { sampleSession: true });
+  await awaitBootTestBoot(origin, { sampleSession: true, sampleSessionTitle: "脓毒症内型评分聚类分析", sampleRoot: root });
 
   const projects = await jsonRequest<Project[]>(`${origin}/api/projects`, { headers: authorization });
   const sample = projects.body.find((project) => project.name === "示例项目");
@@ -3459,6 +3514,7 @@ test("native MCP literature flow produces an audited cited summary", { tags: ["s
     reload: async () => pubmedCatalog,
   };
   const { origin } = await startTestApi(context, tempRoot, mcpTransport);
+  await awaitBootTestBoot(origin, { connectors: ["pubmed"] });
   const model = await createTestModel(origin, {
     baseUrl: modelServer.baseUrl,
     model: "literature-test-model",
@@ -10439,6 +10495,11 @@ test("deep checkpoint forwards selected MCP readiness without duplicating main n
       }}]} as unknown as McpInvokeResponse;
   }};
   const {origin} = await startTestApi(context, tempRoot, transport);
+  // Only pubmed's manifest maps to the fixture's "biomed" server; arxiv's
+  // manifest rides a different mcpServerId that this transport never serves,
+  // so waiting for both would never return (same trap the first version of
+  // this helper fell into server-side).
+  await awaitBootTestBoot(origin, { connectors: ["pubmed"] });
   const model = await createTestModel(origin);
   const project = await jsonRequest<CreateProjectResponse>(`${origin}/api/projects`, {headers: authorization, method: "POST", body: JSON.stringify({name: "Review MCP"})});
   const session = await jsonRequest<Session>(`${origin}/api/projects/${project.body.id}/sessions`, {headers: authorization, method: "POST",
