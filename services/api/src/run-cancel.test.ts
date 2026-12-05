@@ -371,30 +371,41 @@ function startMultiTurnUsageGateway(context: TestContext): Promise<{ origin: str
   });
 }
 
-/** Delegates one task on the first turn, then answers. */
+/** Discovers task when deferred, delegates once, then answers. */
 function startDelegatedUsageGateway(context: TestContext): Promise<{ origin: string; runCount: () => number }> {
   let runCount = 0;
-  const server = createHttpServer((request, response) => {
+  const server = createHttpServer(async (request, response) => {
     if (request.url === "/chat/completions" && request.method === "POST") {
       runCount += 1;
-      const turn = runCount;
-      request.resume();
-      request.on("end", () => {
-        response.writeHead(200, { "content-type": "text/event-stream" });
-        if (turn === 1) {
-          writeSseEvent(response, {
-            choices: [{ delta: { tool_calls: [{ index: 0, id: "call-task", type: "function", function: { name: "task", arguments: JSON.stringify({ description: "Check the workspace", prompt: "Reply with the word done and nothing else." }) } }] } }],
-          });
-          writeSseEvent(response, { choices: [], usage: { prompt_tokens: 7, completion_tokens: 3, total_tokens: 10 } });
-          writeSseEvent(response, { choices: [{ delta: {}, finish_reason: "tool_calls" }] });
-        } else {
-          writeSseEvent(response, { choices: [{ delta: { content: "Done" } }] });
-          writeSseEvent(response, { choices: [], usage: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 } });
-          writeSseEvent(response, { choices: [{ delta: {}, finish_reason: "stop" }] });
-        }
-        response.write("data: [DONE]\n\n");
-        response.end();
-      });
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(Buffer.from(chunk));
+      const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+        messages?: Array<{ role?: string; content?: string; tool_call_id?: string }>;
+        tools?: Array<{ function?: { name?: string } }>;
+      };
+      const isChild = body.messages?.some(message => message.role === "system"
+        && message.content?.includes("Applied subagent preset general-purpose"));
+      const hasTaskResult = body.messages?.some(message => message.role === "tool" && message.tool_call_id === "call-task");
+      const discover = !isChild && !hasTaskResult && !body.tools?.some(tool => tool.function?.name === "task");
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      if (discover) {
+        writeSseEvent(response, { choices: [{ delta: { tool_calls: [{ index: 0, id: "call-discover-task", type: "function",
+          function: { name: "tool_search", arguments: JSON.stringify({ query: "select:task" }) } }] } }] });
+        writeSseEvent(response, { choices: [], usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 } });
+        writeSseEvent(response, { choices: [{ delta: {}, finish_reason: "tool_calls" }] });
+      } else if (!isChild && !hasTaskResult) {
+        writeSseEvent(response, {
+          choices: [{ delta: { tool_calls: [{ index: 0, id: "call-task", type: "function", function: { name: "task", arguments: JSON.stringify({ description: "Check the workspace", prompt: "Reply with the word done and nothing else." }) } }] } }],
+        });
+        writeSseEvent(response, { choices: [], usage: { prompt_tokens: 7, completion_tokens: 3, total_tokens: 10 } });
+        writeSseEvent(response, { choices: [{ delta: {}, finish_reason: "tool_calls" }] });
+      } else {
+        writeSseEvent(response, { choices: [{ delta: { content: "Done" } }] });
+        writeSseEvent(response, { choices: [], usage: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 } });
+        writeSseEvent(response, { choices: [{ delta: {}, finish_reason: "stop" }] });
+      }
+      response.write("data: [DONE]\n\n");
+      response.end();
       return;
     }
     response.writeHead(404).end();
@@ -856,7 +867,8 @@ test("a delegated child writes exactly one delegation-track usage row", { tags: 
 
     // Delegated spend belongs to the same run but a different invocation, so the
     // child's 5/2/7 is one `delegation-track` row of its own (#1109). The parent
-    // row keeps the parent's two turns (7/3/10 + 5/2/7).
+    // row keeps the parent's turns (7/3/10 + 5/2/7), plus the discovery
+    // turn's 3/1/4 when task is deferred on JiuwenSwarm.
     const usage = await getUsage(api, sessionId);
     const delegated = usage.invocations.filter((invocation) => invocation.invocationKind === "delegation-track");
     assert.equal(delegated.length, 1);
@@ -864,9 +876,10 @@ test("a delegated child writes exactly one delegation-track usage row", { tags: 
     assert.equal(delegated[0]?.totalTokens, 7);
     assert.equal(delegated[0]?.turnsRecorded, 1);
     const parent = usage.invocations.find((invocation) => invocation.invocationKind === "task");
-    assert.equal(parent?.totalTokens, 17);
-    assert.equal(parent?.turnsRecorded, 2);
+    assert.equal(parent?.totalTokens, onJiuwenSwarm ? 21 : 17);
+    assert.equal(parent?.turnsRecorded, onJiuwenSwarm ? 3 : 2);
     assert.equal(usage.totals.invocationCount, 2);
+    assert.equal(usage.totals.totalTokens, onJiuwenSwarm ? 28 : 24);
   } finally {
     const current = (await listRuns(api, sessionId)).find((candidate) => candidate.id === run.id);
     if (current && ["queued", "running", "blocked"].includes(current.status)) {

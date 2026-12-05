@@ -628,7 +628,8 @@ test("dynamic capability assembly follows deferred tool promotion on the next tu
     await agent.execute("find literature");
     assert.equal(calls[0]!.tools.some((tool) => tool.name === "mcp__biomed__search"), false);
     assert.equal(calls[1]!.tools.some((tool) => tool.name === "mcp__biomed__search"), true);
-    assert.match(calls[1]!.systemPrompt, /mcp__biomed__search/u);
+    assert.match(calls[0]!.systemPrompt, /<available-deferred-tools>[\s\S]*mcp__biomed__search/u);
+    assert.doesNotMatch(calls[1]!.systemPrompt, /mcp__biomed__search/u);
   } finally {
     restore();
   }

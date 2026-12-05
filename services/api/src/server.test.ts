@@ -252,6 +252,7 @@ function rootSseGolden(stream: string): string[] {
       && event.type !== "run.status"
       // Evidence-only records are not chat milestones; checked independently below.
       && event.type !== "agent.record"
+      && event.type !== "model.input"
     )
     .map((event) => event.type);
 }
@@ -1731,16 +1732,29 @@ async function startSkillCreatorModel(context: TestContext): Promise<{
     const chunks: Buffer[] = [];
     for await (const chunk of request) chunks.push(Buffer.from(chunk));
     const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
-      messages?: Array<{ role?: string }>;
+      messages?: Array<{ role?: string; tool_call_id?: string }>;
       tools?: Array<{ function?: { name?: string } }>;
     };
     toolNames.push(body.tools?.map((tool) => tool.function?.name ?? "") ?? []);
     const toolResultCount = body.messages?.filter((message) => message.role === "tool").length ?? 0;
+    const discover = toolResultCount === 0 && body.tools?.some(tool => tool.function?.name === "tool_search")
+      && !body.tools?.some(tool => tool.function?.name === "read_skill");
+    const discoveryOffset = discover || body.messages?.some(message => message.tool_call_id === "call-discover-skill-creator") ? 1 : 0;
     const completionId = `chatcmpl-skill-creator-${toolResultCount}`;
     // Exercise ScienceDiscovery's public read_skill contract on both executors.
     // SDK-local import aliases depend on which built-in skills its distribution
     // contains; they are not the identity of this platform-owned skill.
-    const delta = toolResultCount === 0
+    const delta = discover
+      ? {
+          role: "assistant",
+          tool_calls: [{
+            function: { arguments: JSON.stringify({ query: "select:read_skill,create_skill" }), name: "tool_search" },
+            id: "call-discover-skill-creator",
+            index: 0,
+            type: "function",
+          }],
+        }
+      : toolResultCount === discoveryOffset
       ? {
           role: "assistant",
           tool_calls: [{
@@ -1750,7 +1764,7 @@ async function startSkillCreatorModel(context: TestContext): Promise<{
             type: "function",
           }],
         }
-      : toolResultCount === 1
+      : toolResultCount === discoveryOffset + 1
         ? {
             role: "assistant",
             tool_calls: [{
@@ -1778,7 +1792,7 @@ async function startSkillCreatorModel(context: TestContext): Promise<{
       object: "chat.completion.chunk",
     };
     const finish = {
-      choices: [{ delta: {}, finish_reason: toolResultCount >= 2 ? "stop" : "tool_calls", index: 0 }],
+      choices: [{ delta: {}, finish_reason: toolResultCount >= discoveryOffset + 2 ? "stop" : "tool_calls", index: 0 }],
       created: 1,
       id: completionId,
       model: "skill-creator-test-model",
@@ -1825,7 +1839,7 @@ async function startSubagentModel(
   concurrencyBarrierTimedOut: () => boolean;
   releaseSubagent: () => void;
   requests: Array<{
-    messages?: Array<{ content?: string; role?: string }>;
+    messages?: Array<{ content?: string; role?: string; tool_call_id?: string }>;
     tools?: Array<{ function?: { name?: string } }>;
   }>;
   setSpecialistId: (id: string) => void;
@@ -1856,7 +1870,7 @@ async function startSubagentModel(
   });
   let subagentCompletion = 0;
   const requests: Array<{
-    messages?: Array<{ content?: string; role?: string }>;
+    messages?: Array<{ content?: string; role?: string; tool_call_id?: string }>;
     tools?: Array<{ function?: { name?: string } }>;
   }> = [];
   const modelServer = createHttpServer(async (request, response) => {
@@ -1866,7 +1880,17 @@ async function startSubagentModel(
     requests.push(body);
     const systemPrompt = body.messages?.find((message) => message.role === "system")?.content ?? "";
     const isSubagent = systemPrompt.includes("Applied subagent preset general-purpose");
-    const hasToolResult = body.messages?.some((message) => message.role === "tool") ?? false;
+    const hasToolResult = body.messages?.some((message) => message.role === "tool" && message.tool_call_id !== "call-discover-task") ?? false;
+    if (!isSubagent && !hasToolResult && !body.tools?.some((tool) => tool.function?.name === "task")
+      && body.tools?.some((tool) => tool.function?.name === "tool_search")) {
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.write(`data: ${JSON.stringify({ choices: [{ delta: { role: "assistant", tool_calls: [{
+        id: "call-discover-task", index: 0, type: "function",
+        function: { name: "tool_search", arguments: JSON.stringify({ query: "select:task" }) },
+      }] }, finish_reason: "tool_calls", index: 0 }] })}\n\n`);
+      response.end("data: [DONE]\n\n");
+      return;
+    }
     const completionId = isSubagent
       ? `chatcmpl-subagent-${++subagentCompletion}`
       : hasToolResult ? "chatcmpl-parent-result" : "chatcmpl-parent-task";

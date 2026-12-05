@@ -559,8 +559,10 @@ for (const stream of [false, true]) test(`fetch challenge is withheld from the p
     assert.equal(response.status, 200);
     await response.text();
     assert.equal(histories.length, 1);
-    assert.equal(JSON.parse(String(histories[0][1]?.content)).error.code, "WEB_FETCH_ACCESS_CHALLENGE");
-    assert.equal(histories[0][3]?.content, "Abstract: Successful source.");
+    const history = histories[0];
+    assert.ok(history);
+    assert.equal(JSON.parse(String(history[1]?.content)).error.code, "WEB_FETCH_ACCESS_CHALLENGE");
+    assert.equal(history[3]?.content, "Abstract: Successful source.");
   } finally { await g.close(); }
 });
 

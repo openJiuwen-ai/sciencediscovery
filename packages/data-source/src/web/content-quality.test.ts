@@ -11,7 +11,7 @@ for (const [name, content] of [
   ["JavaScript and cookie challenge", "<html><title>Just a moment...</title><p>Enable JavaScript and cookies to continue</p></html>"],
   ["security verification", "URL: https://nph.onlinelibrary.wiley.com/doi/example\nStatus: 200\nContent:\nTitle: Just a moment...\nWarning: Target URL returned error 403: Forbidden\nWarning: This page maybe not yet fully loaded, consider explicitly specify a timeout.\nMarkdown Content:\n## Performing security verification\nThis page is displayed while the website verifies you are not a bot."],
   ["access denied", "URL: https://example.org\nStatus: 403\nContent:\nAccess denied"],
-]) test(`access/error interstitial is not source content: ${name}`, () => {
+] as const) test(`access/error interstitial is not source content: ${name}`, () => {
   assert.ok(blockedWebContentReason(content));
 });
 
