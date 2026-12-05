@@ -49,6 +49,7 @@ import { saveSkillPackage } from "../../app/skill-export.js";
 import { skillMark } from "../../app/slash.js";
 import { useLoaded } from "../../app/use-loaded.js";
 import { TEXT } from "../../text.js";
+import { useTabs } from "../use-tabs.js";
 import { SkillAddMenu } from "./SkillAddMenu.js";
 import { SkillDialog } from "./SkillDialog.js";
 import { SkillToasts, type SkillToastItem } from "./SkillToasts.js";
@@ -257,6 +258,13 @@ export function SkillsSettings({ client, onConfirm }: Props) {
   const [notice, setNotice] = useState<string>();
   const [query, setQuery] = useState("");
   const [scope, setScope] = useState<SkillScope>("all");
+  const scopeTabs = useTabs({
+    idBase: "skill",
+    onChange: setScope,
+    sharedPanelId: "skill-list-panel",
+    value: scope,
+    values: ["all", "mine", "official"] as const,
+  });
   const [exportStatus, setExportStatus] = useState<{
     error?: boolean;
     id: string;
@@ -734,17 +742,16 @@ export function SkillsSettings({ client, onConfirm }: Props) {
           <div className="settings-catalog-toolbar skill-toolbar">
             {page ? (
               <div
+                {...scopeTabs.tabListProps}
                 aria-label={TEXT.settings.skills.tabs.label}
                 id="skill-tabs"
                 role="tablist"
               >
                 {(["all", "mine", "official"] as const).map((tab) => (
                   <button
-                    aria-controls="skill-list-panel"
-                    aria-selected={scope === tab}
+                    {...scopeTabs.tabProps(tab)}
                     key={tab}
                     onClick={() => setScope(tab)}
-                    role="tab"
                     type="button"
                   >
                     {TEXT.settings.skills.tabs[tab](counts[tab])}
@@ -901,7 +908,7 @@ export function SkillsSettings({ client, onConfirm }: Props) {
                 </div> : null}
                 {failure ? <small className="row-note is-error" role="alert">{failure}</small> : null}
                 {notice ? <small className="row-note" role="status">{notice}</small> : null}
-                <div aria-labelledby="skill-tabs" id="skill-list-panel" role="tabpanel">
+                <div {...scopeTabs.panelProps(scope)}>
                   {emptyMessage === undefined ? (
                     <div className="settings-list skill-grid">
                       {rows.map((row) => (
