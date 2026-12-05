@@ -99,6 +99,18 @@ const IDEA_RESEARCH_REASONS: Record<string, string> = {
   'Service restarted; continue manually': '服务已重启，可手动继续',
 };
 
+/** A stage failure the engine prefixes with its role, e.g. `ideate: ...`. The
+ *  prose after the prefix is an implementation detail; the stage is what the
+ *  reader needs, and the raw sentence stays available as secondary detail. */
+const IDEA_RESEARCH_STAGE_REASONS: Record<string, string> = {
+  ideate: '构想阶段没有产出可用假设，研究已中断。如需继续探索，请新建一个研究。',
+};
+
+function ideaResearchStageReason(reason: string): string | undefined {
+  const stage = /^([a-z_]+):\s/u.exec(reason)?.[1];
+  return stage === undefined ? undefined : IDEA_RESEARCH_STAGE_REASONS[stage];
+}
+
 /**
  * Every user-visible string, in one place — Simplified Chinese.
  *
@@ -2817,12 +2829,18 @@ export const ZH = {
     batch: (done: number, total: number) => `本轮 ${done}/${total}`,
     tokens: (tokens: number) => `${tokens} tokens`,
     tokensUnknown: "token 用量未上报",
-    reason: (reason: string) => IDEA_RESEARCH_REASONS[reason] ?? reason,
+    reason: (reason: string) => IDEA_RESEARCH_REASONS[reason] ?? ideaResearchStageReason(reason) ?? reason,
+    /** The engine's own sentence, shown under the localized summary when that
+     *  summary replaces a stage failure; otherwise the summary is already the
+     *  raw reason and there is nothing secondary to add. */
+    reasonDetail: (reason: string) => IDEA_RESEARCH_REASONS[reason] === undefined && ideaResearchStageReason(reason) !== undefined ? reason : undefined,
     budgetExhausted: (used: number | null, limit: number | null) => {
       const spent = used === null ? "已用 token 未上报" : `已用 ${used} tokens`;
       const cap = limit === null ? "未设置上限" : `上限 ${limit} tokens`;
       return `token 预算已用尽，研究已结束（${spent}，${cap}）。如需继续，请提高 token 上限后新建研究。`;
     },
+    roundBudgetSpent: (round: number, maxRounds: number) =>
+      `轮次预算已用尽（已进行 ${round}/${maxRounds} 轮，且没有待处理的批次）。要继续探索，请新建一个研究。`,
     pause: "暂停",
     resume: "继续",
     end: "结束",

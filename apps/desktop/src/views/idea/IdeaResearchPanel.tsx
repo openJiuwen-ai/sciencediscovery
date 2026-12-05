@@ -41,6 +41,17 @@ function isUnavailable(reason: unknown): boolean {
   return reason instanceof ApiRequestError && reason.status === 503;
 }
 
+/** A refusal that arrives after the client-side guard, e.g. because another window
+ *  advanced the research. Its code carries the numbers, so the error bar can
+ *  explain it in the reader's language instead of printing the engine's English. */
+function refusalMessage(reason: unknown): string {
+  if (reason instanceof ApiRequestError && reason.code === "IDEA_RESEARCH_ROUND_BUDGET_SPENT") {
+    const { maxRounds, round } = reason.details ?? {};
+    if (typeof maxRounds === "number" && typeof round === "number") return t.roundBudgetSpent(round, maxRounds);
+  }
+  return reason instanceof Error ? reason.message : String(reason);
+}
+
 /** How many consecutive reconnect attempts a dropped stream gets before the panel
  *  stops retrying by itself and leaves the error on screen with 重试. */
 const MAX_RECONNECTS = 4;
@@ -107,7 +118,7 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
         setUnavailable(true);
         if (keepError !== undefined) setError(keepError);
       } else {
-        setError(keepError ?? (reason instanceof Error ? reason.message : String(reason)));
+        setError(keepError ?? refusalMessage(reason));
       }
     }
   }, [client, researchId, sessionId]);
@@ -134,7 +145,7 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
           setUnavailable(true);
           return;
         }
-        setError(reason instanceof Error ? reason.message : String(reason));
+        setError(refusalMessage(reason));
         attempt += 1;
         if (attempt > MAX_RECONNECTS) return;
         timer = globalThis.setTimeout(() => {
@@ -170,7 +181,7 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
         setUnavailable(true);
         await load();
       } else {
-        const message = reason instanceof Error ? reason.message : String(reason);
+        const message = refusalMessage(reason);
         setError(message);
         // The engine refused; re-read rather than leave the optimistic state behind,
         // but keep the refusal on the error bar: the reload is not its resolution.
@@ -196,10 +207,24 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
   const research = view.research;
   // Re-read the node from the view that is on screen: a frame may have replaced it.
   const selectedNode = selectedId === undefined ? undefined : view.graph.nodes.find((node) => node.id === selectedId);
-  const canResume = research.status === "paused" || research.status === "interrupted";
+  const resumable = research.status === "paused" || research.status === "interrupted";
   // A spent budget is terminal: there is no 继续, and the engine's English reason is
   // replaced by a Chinese note that names the used and limit token counts.
   const budgetExhausted = research.status === "budget_exhausted";
+  // The engine refuses `continue` once the rounds are spent and nothing is pending
+  // (research_service.py), so offering the action here would only send the reader
+  // into that refusal. The API refusal stays as the backstop for other clients.
+  const roundBudgetSpent = resumable && research.round >= research.settings.maxRounds && research.batch.length === 0;
+  const canResume = resumable && !roundBudgetSpent;
+  // A recognized stage failure (e.g. `ideate: ...`) keeps its localized summary
+  // and raw sentence even at the spent boundary: the round budget explains why
+  // there is no 继续, while the stage reason explains why the research stopped.
+  const stageReasonDetail = !budgetExhausted && research.reason ? t.reasonDetail(research.reason) : undefined;
+  // At the spent boundary the budget paragraph already explains the engine's own
+  // round-budget refusal, so repeating that sentence adds nothing. Every other
+  // reason still belongs on the card: it is why the research stopped.
+  const boundaryReason = research.reason && !/^Research has spent its round budget/u.test(research.reason)
+    ? research.reason : undefined;
   return (
     <section className="idea-panel" aria-label={t.heading}>
       <header className="idea-panel-header">
@@ -223,7 +248,22 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
       ) : null}
       {budgetExhausted
         ? <p className="idea-panel-reason">{t.budgetExhausted(research.usageKnown ? research.tokens : null, research.settings.maxTokens ?? null)}</p>
-        : research.reason ? <p className="idea-panel-reason">{t.reason(research.reason)}</p> : null}
+        : roundBudgetSpent
+          ? <>
+            <p className="idea-panel-reason">{t.roundBudgetSpent(research.round, research.settings.maxRounds)}</p>
+            {boundaryReason
+              ? <>
+                <p className="idea-panel-reason">{t.reason(boundaryReason)}</p>
+                {stageReasonDetail ? <p className="idea-panel-reason-detail">{stageReasonDetail}</p> : null}
+              </>
+              : null}
+          </>
+          : research.reason
+            ? <>
+              <p className="idea-panel-reason">{t.reason(research.reason)}</p>
+              {stageReasonDetail ? <p className="idea-panel-reason-detail">{stageReasonDetail}</p> : null}
+            </>
+            : null}
       {error ? (
         <div className="idea-panel-error" role="alert">
           <span>{error}</span>
@@ -241,7 +281,7 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
       <footer className="idea-panel-actions">
         {research.status === "running" ? <button className="secondary-button" disabled={busy} onClick={() => void control("pause")} type="button">{t.pause}</button> : null}
         {canResume ? <button className="secondary-button" disabled={busy} onClick={() => void control("continue")} type="button">{t.resume}</button> : null}
-        {LIVE.includes(research.status) || canResume || research.status === "paused"
+        {LIVE.includes(research.status) || resumable
           ? (confirmEnd
             ? <>
               <span className="idea-panel-confirm">{t.endConfirm}</span>
