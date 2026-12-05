@@ -80,7 +80,7 @@
   border-radius: 999px;
   background: var(--primary-soft);
   color: var(--primary-strong);
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 700;
   letter-spacing: .05em;
   text-transform: uppercase;
@@ -88,7 +88,7 @@
 .tour-card h3 {
   margin-top: 10px;
   font-family: var(--font-display);
-  font-size: 18px;
+  font-size: 14px;
   font-weight: 700;
   letter-spacing: -.01em;
   color: var(--text-strong);
@@ -96,7 +96,7 @@
 .tour-card p {
   margin-top: 6px;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.6;
 }
 .tour-actions {
@@ -122,7 +122,7 @@
   border-radius: 999px;
   background: var(--insight-soft);
   color: var(--insight-strong);
-  font-size: 9px;
+  font-size: 12px;
   font-weight: 800;
   letter-spacing: .06em;
   text-transform: uppercase;
@@ -168,7 +168,7 @@
 .modal-header h2 {
   margin-top: 6px;
   font-family: var(--font-display);
-  font-size: 22px;
+  font-size: 20px;
   font-weight: 700;
   letter-spacing: -.02em;
   color: var(--text-strong);
@@ -176,7 +176,7 @@
 .modal-header p {
   margin-top: 6px;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.55;
 }
 .modal-eyebrow {
@@ -185,7 +185,7 @@
   border-radius: 999px;
   background: var(--primary-soft);
   color: var(--primary-strong);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
   letter-spacing: .05em;
   text-transform: uppercase;
@@ -200,7 +200,7 @@
   place-items: center;
   border-radius: 8px;
   color: var(--text-faint);
-  font-size: 18px;
+  font-size: 14px;
 }
 .modal-close:hover { background: var(--surface-hover); color: var(--text-heading); }
 .modal-body { padding: 20px 28px; overflow-y: auto; }
@@ -253,14 +253,14 @@
   display: block;
   margin-bottom: 6px;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 650;
 }
 .form-field > small {
   display: block;
   margin-top: 4px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
 }
 /* The one small line that is a refusal rather than a hint. */
 .form-field > small.form-field-problem { color: var(--danger); }
@@ -307,7 +307,7 @@
   min-height: 38px;
   padding: 8px 18px;
   border-radius: 12px;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 650;
 }
 .primary-button {
@@ -348,7 +348,7 @@
   display: grid;
   place-items: center;
   border-radius: 10px;
-  font-size: 18px;
+  font-size: 14px;
 }
 .settings-category strong {
   display: block;
@@ -364,7 +364,7 @@
 }
 .settings-category .arrow {
   color: var(--text-faint);
-  font-size: 16px;
+  font-size: 14px;
 }
 
 /* settings aipoch-style 2-column */
@@ -392,7 +392,7 @@
 .settings-nav-heading {
   padding: 12px 12px 6px;
   color: var(--text-faint);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
   letter-spacing: .08em;
   text-transform: uppercase;
@@ -405,7 +405,7 @@
   padding: 7px 10px;
   border-radius: 6px;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 550;
   text-align: left;
   transition: background .12s ease, color .12s ease;
@@ -455,7 +455,7 @@
   place-items: center;
   border-radius: var(--radius-s);
   color: var(--text-secondary);
-  font-size: 16px;
+  font-size: 14px;
   font-weight: 700;
 }
 .history-btn:hover { background: var(--surface-hover); color: var(--text-strong); }
@@ -463,7 +463,7 @@
   flex: 1;
   min-width: 0;
   color: var(--text-strong);
-  font-size: 16px;
+  font-size: 14px;
   font-weight: 650;
   letter-spacing: -.005em;
 }
@@ -487,7 +487,7 @@
   gap: 8px;
   margin-bottom: 16px;
   color: var(--text-strong);
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 700;
   letter-spacing: -.005em;
 }
@@ -502,8 +502,8 @@
   justify-content: space-between;
   align-items: center;
 }
-.settings-section .settings-row .row-title strong { color: var(--text-heading); font-size: 13px; font-weight: 650; }
-.settings-section .settings-row .row-title small { color: var(--muted); font-size: 11px; }
+.settings-section .settings-row .row-title strong { color: var(--text-heading); font-size: 14px; font-weight: 650; }
+.settings-section .settings-row .row-title small { color: var(--muted); font-size: 12px; }
 /* The mark that replaced the always-visible explanation (#1638). It sits on the
    label's baseline so the title still reads as one line, and it is a button —
    hover and focus are the same affordance, not two different mechanisms. */
@@ -521,7 +521,7 @@
   color: var(--muted);
   cursor: help;
   display: inline-flex;
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 700;
   height: 15px;
   justify-content: center;
@@ -578,7 +578,7 @@
   border-radius: var(--radius-s);
   box-shadow: var(--shadow-3);
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: 12px;
   left: 0;
   line-height: 1.55;
   max-width: min(360px, 60vw);
@@ -666,7 +666,7 @@
   gap: 12px;
   padding: 10px 0;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: 14px;
   cursor: pointer;
 }
 .settings-section .info-link:hover { color: var(--primary-strong); }
@@ -686,7 +686,7 @@
 .settings-section .settings-help {
   margin-bottom: 16px;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.6;
 }
 .settings-section select,
@@ -697,7 +697,7 @@
   border-radius: var(--radius-s);
   background: var(--surface);
   color: var(--text);
-  font-size: 13px;
+  font-size: 14px;
 }
 .settings-section .scale-select {
   appearance: none;
@@ -728,7 +728,7 @@
   background: var(--surface);
   box-shadow: var(--shadow-2);
   color: var(--text);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
   opacity: 0;
   transform: translateY(8px);
@@ -780,7 +780,7 @@
   border-radius: var(--radius-s);
   background: var(--surface-subtle);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-faint);
   word-break: break-all;
 }
@@ -829,7 +829,7 @@
   text-align: center;
 }
 .drop-card.is-blocked { border-color: var(--border-strong); }
-.drop-mark { font-size: 22px; color: var(--primary-strong); }
+.drop-mark { font-size: 20px; color: var(--primary-strong); }
 .drop-card.is-blocked .drop-mark { color: var(--muted); }
 .drop-title { color: var(--text-heading); font-size: 14px; font-weight: 600; }
 .drop-body { color: var(--muted); font-size: 12px; line-height: 1.6; }
@@ -860,7 +860,7 @@
   display: flex;
   flex-direction: column;
   gap: 0.25rem;
-  font-size: 0.85rem;
+  font-size: 14px;
   line-height: 1.4;
 }
 .jw-banner-body strong {
