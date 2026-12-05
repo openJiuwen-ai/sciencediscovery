@@ -65,7 +65,6 @@ describe("trajectory ledger", () => {
     assert.deepEqual(ledger.turns[0]!.rows.map((row) => row.kind), [
       "request", "user", "assistant", "tool", "tool-result", "mcp",
     ]);
-    assert.equal(ledger.turns[0]!.rows[4]!.indent, true);
     assert.equal(ledger.turns[0]!.rows[0]!.messageCount, 5);
     assert.equal(ledger.turns[0]!.rows[0]!.toolCount, 2);
     assert.deepEqual(ledger.headerRows.map((row) => row.kind), ["system", "context"]);
@@ -190,10 +189,61 @@ describe("trajectory ledger", () => {
     assert.equal(ledger.headerRows.length, 0);
   });
 
+  it("pairs a task call with the sub-agent delegated from its run", () => {
+    const ledger = buildLedger(index([
+      entry("call", { kind: "tool", eventType: "tool.started", label: "task", runId: "r1", turn: 1, timestamp: at(1) }),
+      entry("result", { kind: "tool", eventType: "tool.completed", label: "task", runId: "r1", turn: 1, timestamp: at(3) }),
+      entry("sub-out", { agentId: "subagent:child", kind: "output", eventType: "model.completed", contextId: "context:sub", turn: 1, timestamp: at(2) }),
+      entry("sub-tool", { agentId: "subagent:child", kind: "tool", eventType: "tool.completed", label: "bash", turn: 1, timestamp: at(2) }),
+    ], [
+      main,
+      { id: "subagent:child", label: "核查结构", parentId: "main:s", parentRunId: "r1" },
+    ]), undefined);
+
+    const call = ledger.turns[0]!.rows.find((row) => row.kind === "tool");
+    assert.equal(call?.subagentId, "subagent:child");
+    assert.equal(call?.subagentLabel, "核查结构");
+    assert.equal(call?.subagentCount, 2);
+    assert.equal(call?.taskResultEntryId, "result");
+    assert.deepEqual(ledger.subagents, [{
+      id: "subagent:child", label: "核查结构", parentRunId: "r1", count: 2, matched: true,
+    }]);
+  });
+
+  it("keeps a sub-agent with no delegation row as its own group at the end of the turn", () => {
+    const ledger = buildLedger(index([
+      entry("out", { kind: "output", eventType: "model.completed", contextId: "context:one", turn: 1, timestamp: at(1) }),
+      entry("sub-out", { agentId: "subagent:orphan", kind: "output", eventType: "model.completed", contextId: "context:sub", turn: 1, timestamp: at(2) }),
+    ], [
+      main,
+      { id: "subagent:orphan", label: "独立核查", parentId: "main:s", parentRunId: "run-absent" },
+    ]), undefined);
+
+    const group = ledger.turns[0]!.rows.find((row) => row.kind === "subagent-group");
+    assert.equal(group?.subagentId, "subagent:orphan");
+    assert.equal(group?.text, "独立核查");
+    assert.equal(ledger.subagents[0]!.matched, false);
+  });
+
+  it("builds a sub-agent's own ledger with its own request numbering and no header", () => {
+    const ledger = buildLedger(index([
+      entry("sub-out", { agentId: "subagent:child", kind: "output", eventType: "model.completed", contextId: "context:sub", turn: 1, timestamp: at(2) }),
+      entry("sub-second", { agentId: "subagent:child", kind: "output", eventType: "model.completed", contextId: "context:sub2", turn: 2, timestamp: at(4) }),
+    ], [
+      main,
+      { id: "subagent:child", label: "核查结构", parentId: "main:s", parentRunId: "r1" },
+    ]), { requests: [{ id: "context:sub", turn: 1, rows: [{ kind: "user", text: "q", position: 0 }] }] },
+    { agentId: "subagent:child", includeHeader: false });
+
+    assert.deepEqual(ledger.requestIds, ["context:sub", "context:sub2"]);
+    assert.deepEqual(ledger.headerRows, []);
+    assert.equal(ledger.turns[0]!.rows[0]!.requestId, "context:sub");
+  });
+
   it("reports an empty ledger for an empty index", () => {
     const ledger = buildLedger(index([]), undefined);
     assert.deepEqual(ledger, {
-      headerRows: [], turns: [], requestIds: [], entryCount: 0, agentCount: 1, untimed: false, warnings: [],
+      headerRows: [], turns: [], requestIds: [], entryCount: 0, agentCount: 1, untimed: false, warnings: [], subagents: [],
     });
   });
 });

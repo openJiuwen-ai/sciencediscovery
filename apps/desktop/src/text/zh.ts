@@ -439,6 +439,13 @@ export const ZH = {
     trimmedRow: (messages: number | undefined, pruned: number | undefined) =>
       ["较早的历史记录已变化", messages === undefined ? "" : `移出 ${messages} 条消息`, pruned === undefined ? "" : `裁剪 ${pruned} 条工具结果`].filter(Boolean).join(" · "),
     uncomparedRow: "上一条请求的输入无法读取，本请求未做比较。",
+    subCalls: "子调用",
+    expandSubagent: (count: number) => `▸ ${count} 条`,
+    collapseSubagent: "▾ 收起",
+    subagentTitle: (label: string) => `子 Agent · ${label}`,
+    subagentRecords: (count: number) => `${count} 条记录`,
+    subagentLoading: "正在读取子 Agent 的轨迹…",
+    subagentError: "读取子 Agent 的轨迹失败",
     timeUnknown: "—",
     inspector: {
       overview: "概述",
@@ -460,6 +467,11 @@ export const ZH = {
       snapshot: "本次请求的完整快照",
       unavailable: "没有可显示的原始内容。",
       requestRows: (count: number) => `${count} 行新增内容`,
+      subagent: "子 Agent",
+      subagentType: "子 Agent 类型",
+      task: "任务",
+      result: "结果",
+      records: "记录数",
     },
     contextSource: {
       durable: (channel: string) => `持久状态 · ${channel}`,
