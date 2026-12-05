@@ -590,6 +590,49 @@ test("a clamped objective gets the control, and it shows the rest", async () => 
   panel.unmount();
 });
 
+test("a resize between expanding and collapsing hands the keyboard to the paragraph", async () => {
+  // F9: the collapse commit focuses the control, then its own measurement can
+  // find that a resize made the text fit and remove the control again. The
+  // keyboard must move to the paragraph instead of falling to the page.
+  const objective = Array.from({ length: 4 }, () => "评估不同预处理工艺对膜通量衰减的影响并给出参数组合与运行条件，同时说明取舍理由").join("\n");
+  const collapsed = { scrollHeight: 300, clientHeight: 143 };
+  const focused: string[] = [];
+  const paragraphBox = () => {
+    // The renderer builds one host node per element and reuses it, so the box
+    // reads the live numbers: changing `collapsed` must be visible to the next
+    // measurement, the way a real resize is.
+    const node: { focus: () => void } = { focus: () => focused.push("paragraph") };
+    Object.defineProperty(node, "scrollHeight", { get: () => collapsed.scrollHeight });
+    Object.defineProperty(node, "clientHeight", { get: () => collapsed.clientHeight });
+    return node;
+  };
+  const box = {
+    createNodeMock: (element: { type?: unknown; props?: Record<string, unknown> }) => {
+      if (element.type === "p") {
+        const open = String(element.props?.["className"] ?? "").split(" ").includes("is-expanded");
+        return open ? { scrollHeight: 143, clientHeight: 143, focus: () => focused.push("paragraph") } : paragraphBox();
+      }
+      if (element.type === "button") return { focus: () => focused.push("button") };
+      return null;
+    },
+  };
+  const panel = await mountPanel(objective, box);
+  assert.ok(toggleOf(panel), "the tall text starts clamped");
+
+  await act(async () => { toggleOf(panel)!.props.onClick(); });
+  assert.equal(toggleOf(panel)!.props["aria-expanded"], true, "the control opened the text");
+  focused.length = 0;
+
+  // The reader widens the panel between the two clicks: the text now fits in the
+  // six lines, so the collapse render's own measurement removes the control.
+  collapsed.clientHeight = 300;
+  await act(async () => { toggleOf(panel)!.props.onClick(); });
+
+  assert.equal(toggleOf(panel), undefined, "the control is gone: nothing is hidden any more");
+  assert.deepEqual(focused, ["button", "paragraph"], "the keyboard went from the removed control to the paragraph");
+  panel.unmount();
+});
+
 test("text that fits the clamp gets no control, however many lines were authored", async () => {
   // Nine authored lines, but the box says nothing is hidden: the control follows
   // the rendered box, not the text.
