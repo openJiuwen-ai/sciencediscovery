@@ -216,3 +216,66 @@ test("the two fixed strings are the only ones the run has to supplement", () => 
     assert.notEqual(classifyRunFailure(new Error(message)), "semantic-error", message);
   }
 });
+
+test("the class the adapter reported decides a failure the text cannot name", () => {
+  // The adapter classifies the failures it catches itself and sends the class on the
+  // `run.failed` event. The run appends it as a token because this function recomputes
+  // the code from the text. These are the cases the gateway never sees — a tool call,
+  // a sandbox step, an adapter-side transport fault — so this token is all there is.
+  const cases: Array<[string, string]> = [
+    ["unauthorized", "sandbox rejected the request: HTTP 401 Unauthorized"],
+    ["rate-limited", "429 too many requests"],
+    ["timeout", "request timed out after 300s"],
+    ["transport-error", "[181001] model call failed: APIConnectionError: Connection error."],
+    ["server-error", "execution failed: upstream overloaded"],
+  ];
+  for (const [code, text] of cases) {
+    assert.equal(classifyRunFailure(new Error(`${text}; adapter failure ${code}`)), code, text);
+  }
+});
+
+test("a class this build has no wording for is not read at all", () => {
+  // `RUN_FAILURE_CODES` carries a title and a way out for every value, and both clients
+  // render from that dictionary. An adapter that starts reporting something new must
+  // degrade to the catch-all rather than reach a card it has no words for.
+  assert.equal(
+    classifyRunFailure(new Error("sandbox exited unexpectedly; adapter failure quantum-flux")),
+    "semantic-error",
+  );
+  // The token is kebab-case (`rate-limited`) and one code is upper snake, so a pattern
+  // that stopped at a hyphen or an underscore would silently drop real evidence.
+  assert.equal(classifyRunFailure(new Error("boom; adapter failure rate-limited")), "rate-limited");
+  assert.equal(
+    classifyRunFailure(new Error("boom; adapter failure SESSION_MODEL_UNAVAILABLE")),
+    "SESSION_MODEL_UNAVAILABLE",
+  );
+});
+
+test("what the text names outranks the class the adapter reported", () => {
+  // Both signals are computed from the same sentence. A cause the text itself names is
+  // the more specific answer, so the reported class is read last and only as a fallback.
+  assert.equal(
+    classifyRunFailure(new Error("429 rate limit exceeded; adapter failure semantic-error")),
+    "rate-limited",
+  );
+  assert.equal(
+    classifyRunFailure(new Error("Model request failed with status 403: forbidden; adapter failure timeout")),
+    "unauthorized",
+  );
+  // And the catch-all token, on its own, changes nothing.
+  assert.equal(
+    classifyRunFailure(new Error("interaction round execution failed; adapter failure semantic-error")),
+    "semantic-error",
+  );
+});
+
+test("a gateway record outranks the class the adapter reported", () => {
+  // A run that ended on a model stream has a class naming the request that failed, which
+  // is more specific than the adapter's own guess about the whole run.
+  assert.equal(
+    classifyRunFailure(new Error(
+      "interaction round execution failed: model stream network; gateway request chatcmpl-1; adapter failure server-error",
+    )),
+    "stream-dropped",
+  );
+});

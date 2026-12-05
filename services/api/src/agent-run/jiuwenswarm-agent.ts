@@ -18,6 +18,7 @@ import type { AddressInfo } from "node:net";
 
 import type { AgentEvent } from "@sciencediscovery/orchestration";
 import type { WebBackend } from "@sciencediscovery/schema";
+import { RUN_FAILURE_CODES, type RunFailureCode } from "@sciencediscovery/schema";
 import { TOOL_SEARCH_NAME, TOOL_SEARCH_SPEC, requiredArgumentsOf, type AgentTool } from "@sciencediscovery/tools";
 
 import { DurableContextStore } from "@sciencediscovery/context";
@@ -228,6 +229,19 @@ function approvalCallDetail(question: ApprovalQuestion): string | undefined {
  */
 function namesOwnCause(failure: string): boolean {
   return classifyRunFailure(new Error(failure)) !== "semantic-error";
+}
+
+/**
+ * The class the adapter reported on a `run.failed`, if this build can render it.
+ *
+ * The adapter keeps its own small set of classes and the schema requires the field,
+ * so a value can arrive that this build has no wording for. Passing it on would give
+ * the card an empty title — worse than the catch-all — so anything outside
+ * `RUN_FAILURE_CODES` is treated as no evidence at all rather than as a new code.
+ */
+function reportedFailureCode(value: unknown): RunFailureCode | undefined {
+  return typeof value === "string" && (RUN_FAILURE_CODES as readonly string[]).includes(value)
+    ? value as RunFailureCode : undefined;
 }
 
 /** JiuwenSwarm's own todo tools, left visible to the model unless planning is `update_plan`. */
@@ -838,6 +852,22 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
           const hint = `model stream ${stream.classification}; gateway request ${stream.requestId}` +
             (stream.httpStatus === undefined ? "" : `; http status ${stream.httpStatus}`);
           failure = `${failure}: ${hint}`;
+        }
+        else if (!namesOwnCause(failure)) {
+          // The gateway had no record, so this run did not end on a model stream —
+          // a tool or sandbox step failed, or the adapter never reached the model.
+          // The adapter classified that failure itself and put the class on this
+          // event; carry it as a token the classifier reads back. Only a class this
+          // build has wording for is carried: an unknown one would reach the card as
+          // an empty title, which is worse than the catch-all it degrades to.
+          const reported = reportedFailureCode(line.event.errorCode);
+          // The catch-all is not evidence: it is the class the adapter falls back to
+          // when it recognised nothing either. Appending it would add a token that
+          // changes no code and only lengthens the diagnostic, so the text is left
+          // as the adapter reported it.
+          if (reported !== undefined && reported !== "semantic-error") {
+            failure = `${failure}; adapter failure ${reported}`;
+          }
         }
       }
       else translator.handle(line.event);
