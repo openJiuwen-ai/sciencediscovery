@@ -205,6 +205,26 @@ function sanitizeAuditChild(
   return sanitized;
 }
 
+interface CasReference {
+  pool: "data" | "agent-state";
+  digest: string;
+  size: number;
+  mediaType: string;
+}
+
+/** A content-addressed store reference, the one object shape a cut may not
+ *  split: a partially written reference has an invalid digest and cannot be
+ *  dereferenced at all. */
+function isCasReference(value: unknown): boolean {
+  if (typeof value !== "object" || value === null) return false;
+  const ref = value as Record<string, unknown>;
+  return (ref.pool === "data" || ref.pool === "agent-state")
+    && typeof ref.digest === "string" && /^sha256:[a-f0-9]{64}$/.test(ref.digest)
+    && typeof ref.size === "number" && Number.isSafeInteger(ref.size) && ref.size >= 0
+    && typeof ref.mediaType === "string" && ref.mediaType.length > 0
+    && Object.keys(ref).length === 4;
+}
+
 function sanitizeDetailValue(value: unknown, state: DetailSanitizeState, depth: number, key?: string): unknown {
   if (key && REDACTED_DETAIL_KEY.test(key)) {
     state.omitted = true;
@@ -227,22 +247,16 @@ function sanitizeDetailValue(value: unknown, state: DetailSanitizeState, depth: 
   // produces a reference-shaped object with an invalid pool/digest, which
   // cannot be recorded in a trajectory. Keep the whole reference or omit the
   // whole value; the authoritative object remains in its original store.
-  if (typeof value === "object" && value !== null) {
-    const ref = value as Record<string, unknown>;
-    if ((ref.pool === "data" || ref.pool === "agent-state")
-      && typeof ref.digest === "string" && /^sha256:[a-f0-9]{64}$/.test(ref.digest)
-      && typeof ref.size === "number" && Number.isSafeInteger(ref.size) && ref.size >= 0
-      && typeof ref.mediaType === "string" && ref.mediaType.length > 0
-      && Object.keys(ref).length === 4) {
-      const chars = ref.pool.length + ref.digest.length + ref.mediaType.length;
-      if (chars > state.remainingChars
-        || (state.bounded && ref.mediaType.length > MAX_DETAIL_STRING_CHARS)) {
-        state.truncated = true;
-        return "[reference omitted: detail budget]";
-      }
-      state.remainingChars -= chars;
-      return { pool: ref.pool, digest: ref.digest, size: ref.size, mediaType: ref.mediaType };
+  if (isCasReference(value)) {
+    const ref = value as CasReference;
+    const chars = ref.pool.length + ref.digest.length + ref.mediaType.length;
+    if (chars > state.remainingChars
+      || (state.bounded && ref.mediaType.length > MAX_DETAIL_STRING_CHARS)) {
+      state.truncated = true;
+      return "[reference omitted: detail budget]";
     }
+    state.remainingChars -= chars;
+    return { pool: ref.pool, digest: ref.digest, size: ref.size, mediaType: ref.mediaType };
   }
   if (value instanceof Date) {
     if (Number.isNaN(value.getTime())) return null;
@@ -302,6 +316,13 @@ function sanitizeDetailValue(value: unknown, state: DetailSanitizeState, depth: 
   }
   if (processed < entries.length) {
     state.truncated = true;
+    // A cut may not drop a reference silently. The unvisited entries are
+    // counted by `__omittedKeys`; a reference among them is named with the same
+    // placeholder the per-entry path returns, so it is never half written.
+    for (let index = processed; index < entries.length; index += 1) {
+      const [entryKey, entryValue] = entries[index]!;
+      if (isCasReference(entryValue)) result[entryKey] = "[reference omitted: detail budget]";
+    }
     result.__omittedKeys = entries.length - processed;
   }
   state.seen.delete(value);
