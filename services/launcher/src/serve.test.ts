@@ -240,11 +240,12 @@ describe("serve topology", () => {
 
   test("forwards operator runner tuning and the bubblewrap path", () => {
     const context = contextFor({
-      baseEnv: { SCIENCE_AGENT_EXEC_TIMEOUT_MS: "60000", SCIENCE_AGENT_SCIENTIFIC_CHANNELS: "conda-forge" },
+      baseEnv: { SCIENCE_AGENT_EXEC_TIMEOUT_MS: "60000", SCIENCE_AGENT_SCIENTIFIC_CHANNELS: "conda-forge", SCIENCE_AGENT_PYPI_INDEX: "https://mirror.example/simple" },
     });
     context.settings.bwrapPath = "/usr/local/bin/bwrap";
     const [runner] = planServices(context);
     assert.equal(runner?.env.SCIENCE_AGENT_EXEC_TIMEOUT_MS, "60000");
+    assert.equal(runner?.env.SCIENCE_AGENT_PYPI_INDEX, "https://mirror.example/simple");
     assert.equal(runner?.env.SCIENCE_AGENT_SCIENTIFIC_CHANNELS, "conda-forge");
     assert.equal(runner?.env.SCIENCE_AGENT_BWRAP_PATH, "/usr/local/bin/bwrap");
   });

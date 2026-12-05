@@ -547,7 +547,7 @@ prepare_local() {
   # ScienceDiscovery managed scientific environment revision.
   local passthrough value
   for passthrough in SCIENCE_AGENT_PROVISIONER_PATH \
-                     SCIENCE_AGENT_PACKAGE_CACHE_DIR SCIENCE_AGENT_SCIENTIFIC_CHANNELS \
+                     SCIENCE_AGENT_PACKAGE_CACHE_DIR SCIENCE_AGENT_PYPI_INDEX SCIENCE_AGENT_SCIENTIFIC_CHANNELS \
                      SCIENCE_AGENT_KERNEL_IDLE_MS SCIENCE_AGENT_EXEC_TIMEOUT_MS \
                      SCIENCE_AGENT_NPU_BROKER SCIENCE_AGENT_NPU_WORKLOAD_CONFIG \
                      SCIENCE_AGENT_NPU_PYTHON \

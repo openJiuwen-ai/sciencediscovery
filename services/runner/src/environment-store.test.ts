@@ -188,7 +188,7 @@ test("scientific environment lifecycle advances immutable revisions only after s
 
   await assert.rejects(store.install(task.id, ["conflict=1"], ["conda-forge"]), /dependency conflict/);
   assert.equal(store.list().find((environment) => environment.id === task.id)?.currentRevisionId, uninstalled.id);
-  await assert.rejects(store.install("starter-python", ["scanpy=1.10"]), /read-only/);
+  await assert.rejects(store.install("starter-python", ["scanpy=1.10"]), { code: "ENVIRONMENT_READ_ONLY" });
   await assert.rejects(store.uninstall("starter-python", ["numpy"]), /read-only/);
   await assert.rejects(store.deleteTask("starter-python"), /cannot be deleted/);
 

@@ -218,6 +218,14 @@ export interface ManagedProvisionerRetryOptions {
   sleep?: (delayMs: number) => Promise<void>;
 }
 
+export class ReadOnlyEnvironmentError extends Error {
+  readonly code = "ENVIRONMENT_READ_ONLY";
+
+  constructor() {
+    super("Starter environments are read-only; create a task environment first");
+  }
+}
+
 export class ManagedProvisionerError extends Error {
   readonly failure: ManagedProvisionerFailure;
   /** The release the Runner tried to install, so the message can name it. */
@@ -928,7 +936,7 @@ export class EnvironmentStore {
   ): Promise<EnvironmentRevision> {
     this.assertAvailable();
     const environment = this.requiredEnvironment(id);
-    if (environment.kind === "starter") throw new Error("Starter environments are read-only; create a task environment first");
+    if (environment.kind === "starter") throw new ReadOnlyEnvironmentError();
     if (!["bioconductor", "conda", "cran", "pip"].includes(manager)) {
       throw new Error(`Unsupported environment package manager: ${String(manager)}`);
     }
@@ -1049,7 +1057,7 @@ export class EnvironmentStore {
   private async uninstallUnlocked(id: string, packages: string[]): Promise<EnvironmentRevision> {
     this.assertAvailable();
     const environment = this.requiredEnvironment(id);
-    if (environment.kind === "starter") throw new Error("Starter environments are read-only; create a task environment first");
+    if (environment.kind === "starter") throw new ReadOnlyEnvironmentError();
     const normalizedPackages = uniqueSorted(packages.map(safePackage));
     if (!normalizedPackages.length) throw new Error("At least one package is required");
     const previousRevision = this.currentRevision(id);
