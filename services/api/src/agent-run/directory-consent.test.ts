@@ -117,6 +117,33 @@ test("rejects non-absolute, relative-segment, sensitive and broad roots before a
   assert.equal(f.requests.length, 1, "only the valid request opened a card");
 });
 
+test("rejects control characters and over-long paths, which the card cannot state faithfully", async () => {
+  const f = fixture();
+  // The card interpolates the path verbatim into one sentence. A newline (or
+  // any other control character) lets a model append what reads as a second
+  // approved path, so the user would approve a sentence the ticket never asks
+  // for. Nothing here names a real directory either.
+  for (const path of ["/data/reports\nrm -rf /", "/data/rep\x00orts", "/data/rep\x7forts", "/data/rep\torts"]) {
+    const decision = await f.consent.request({ ...input, paths: [path] });
+    assert.equal(decision.state, "blocked", `${JSON.stringify(path)} must be refused`);
+    assert.equal(decision.blockedPaths?.[0]?.reason, "control characters in path");
+    assert.equal(decision.authorizationId, undefined);
+  }
+  // The description truncates every path at MAX_PATH while the ticket and the
+  // Runner use the full string, so a longer path would make the card name a
+  // directory that is not the one mounted. Refuse instead of truncating.
+  const tooLong = `/${"a".repeat(1024)}`;
+  const decision = await f.consent.request({ ...input, paths: [tooLong] });
+  assert.equal(decision.state, "blocked");
+  assert.equal(decision.blockedPaths?.[0]?.reason, "path longer than 1024 characters");
+  assert.equal(decision.authorizationId, undefined);
+  // Exactly MAX_PATH still fits, so the boundary is not off by one.
+  const fits = await f.consent.request({ ...input, paths: [`/${"a".repeat(1023)}`] });
+  assert.equal(fits.state, "allowed");
+  assert.deepEqual(fits.paths, [`/${"a".repeat(1023)}`]);
+  assert.equal(f.requests.length, 1, "only the boundary-length request opened a card");
+});
+
 test("mixed declarations keep invalid paths blocked but ask about the valid ones", async () => {
   const f = fixture();
   const decision = await f.consent.request({ ...input, paths: ["/etc", "/data/reports"] });

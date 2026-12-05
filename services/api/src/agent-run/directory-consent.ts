@@ -13,7 +13,7 @@
 // limitations under the License.
 
 import { createHash } from "node:crypto";
-import { epochDirectoryMounts, isDeniedDirectoryMountRoot, isReservedSandboxMountPath,
+import { epochDirectoryMounts, isDeniedDirectoryMountRoot, isReservedSandboxMountPath, MAX_PATH,
   type DirectoryAccessPermissionResult, type PermissionDirectoryMount, type PermissionEpoch,
   type PermissionAuthorizationSource } from "@sciencediscovery/schema";
 import type { AgentPermissionRuntime } from "@sciencediscovery/governance";
@@ -39,10 +39,19 @@ const RETRY = "No code was executed by this decision. Pass directory_authorizati
 function normalizeConsentPath(raw: string): { path?: string; error?: string } {
   const value = raw.trim();
   if (!value) return { error: "empty path" };
-  if (value.includes("\0")) return { error: "NUL byte in path" };
+  // Control characters never name a real directory, and the card interpolates
+  // this string verbatim: a newline would let a model add what looks like a
+  // second approved path to the sentence the user is deciding on.
+  if (/[\x00-\x1f\x7f]/.test(value)) return { error: "control characters in path" };
   if (!value.startsWith("/")) return { error: "not an absolute host path" };
   // Collapse duplicate separators and trailing slashes without resolving symlinks.
   const collapsed = value.replace(/\/+/g, "/").replace(/\/$/, "") || "/";
+  // The permission description truncates every path at MAX_PATH (1024), but the
+  // ticket and the Runner use the full string — a longer path would make the card
+  // name a truncated path while a different full path is mounted.
+  if (collapsed.length > MAX_PATH) {
+    return { error: `path longer than ${MAX_PATH} characters` };
+  }
   if (collapsed.split("/").some((segment) => segment === "." || segment === "..")) {
     return { error: "relative segments (., ..) are not allowed" };
   }
@@ -85,7 +94,9 @@ export function createDirectoryConsent(options: {
     const paths: string[] = [];
     const blockedPaths: Array<{ path: string; reason: string }> = [];
     for (const raw of input.paths) {
-      if (typeof raw !== "string" || raw.length > 4096) { blockedPaths.push({ path: String(raw).slice(0, 100), reason: "path too long or not a string" }); continue; }
+      // Length is checked in normalizeConsentPath so every refusal names its own
+      // reason (the card limit is lower than PATH_MAX, see MAX_PATH).
+      if (typeof raw !== "string") { blockedPaths.push({ path: String(raw).slice(0, 100), reason: "not a string" }); continue; }
       const normalized = normalizeConsentPath(raw);
       if (normalized.error || !normalized.path) { blockedPaths.push({ path: raw.slice(0, 100), reason: normalized.error ?? "unrecognized path" }); continue; }
       if (!paths.includes(normalized.path)) paths.push(normalized.path);

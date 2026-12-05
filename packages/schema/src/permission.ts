@@ -130,6 +130,27 @@ export function epochDirectoryMounts(epoch: Pick<PermissionEpoch, "directoryMoun
 
 export type PermissionAction = "sandbox_network" | "direct_code" | "artifact_download" | "code" | "connector" | "directory" | "host" | "remote_job";
 
+/**
+ * Actions that must always be settled by an explicit user decision, never by
+ * a blanket mode or a routing backend that answers for the user. The three
+ * code paths that authorize without a card — `requestPermission`'s
+ * always_allow branch, `setApprovalMode("always_allow")` resolving pending
+ * requests, and the JiuwenSwarm router — all read this set, so a new
+ * never-auto-approve action is added once and cannot be honoured by two of
+ * the three.
+ *
+ * `direct_code` runs arbitrary commands on the host outside the sandbox;
+ * `directory` exposes host data the sandbox otherwise cannot see, which is
+ * the one invariant the whole grant exists to protect (every host-directory
+ * grant has a card, even under Full access).
+ */
+export const NEVER_AUTO_APPROVE_ACTIONS: readonly PermissionAction[] = ["direct_code", "directory"];
+
+/** True when the action must be answered by an explicit user decision. */
+export function neverAutoApproves(action: unknown): boolean {
+  return typeof action === "string" && (NEVER_AUTO_APPROVE_ACTIONS as readonly string[]).includes(action);
+}
+
 export type PermissionGrantScope = "once" | "conversation" | "project" | "global" | "session";
 
 export type PermissionDecision = "allow_matching" | "allow_once" | "deny";

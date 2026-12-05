@@ -98,7 +98,13 @@ export function formatPermissionDescription(
 }
 
 const MAX_IDENTIFIER = 200;
-const MAX_PATH = 1024;
+/**
+ * The longest path a permission description keeps. Exported because the
+ * consent gate has to refuse a path this long before a card is shown: the
+ * ticket and the Runner use the full string, so a longer path would make
+ * the card name a truncated path while a different one is granted.
+ */
+export const MAX_PATH = 1024;
 const MAX_COMMAND = 20_000;
 const MAX_HOSTS = 16;
 const MAX_PATHS = 50;
