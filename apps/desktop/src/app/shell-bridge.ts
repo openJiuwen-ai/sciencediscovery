@@ -76,6 +76,36 @@ interface SdShellJiuwen {
    *  verdicts to null because the row's group is darwin-only (review F14).
    *  Absent in a plain browser and in builds whose preload predates U5c. */
   seatbeltStatus?: () => Promise<SeatbeltStatusPayload | null>;
+  /** Open an http(s) URL in the system browser. The shell validates the
+   *  scheme itself and answers false when it cannot open the URL. Absent in
+   *  a plain browser and in a shell whose preload predates this field. */
+  openExternal?: (url: string) => Promise<boolean>;
+}
+
+function openExternalBridge(): ((url: string) => Promise<boolean>) | undefined {
+  if (typeof window === "undefined") return undefined;
+  const open = (window as typeof window & { sdShell?: SdShellJiuwen }).sdShell?.openExternal;
+  return typeof open === "function" ? open : undefined;
+}
+
+/** True when the shell can open links in the system browser. */
+export function canOpenExternalInShell(): boolean {
+  return openExternalBridge() !== undefined;
+}
+
+/**
+ * Hand an http(s) URL to the shell. Returns true when the bridge took it —
+ * the caller must then not open a window itself. The decision is synchronous
+ * on purpose: a popup opened after an `await` is blocked by the browser.
+ * The shell's false answer is intentionally ignored here; every caller keeps
+ * a visible fallback (copy-all in the feedback failure view, the authorization
+ * link in the MCP row).
+ */
+export function openExternalInShell(url: string): boolean {
+  const open = openExternalBridge();
+  if (!open) return false;
+  void open(url).catch(() => undefined);
+  return true;
 }
 
 /** [U5c] The normalized verdict the settings row renders from. [F18]

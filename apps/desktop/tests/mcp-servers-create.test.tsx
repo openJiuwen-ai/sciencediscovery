@@ -405,6 +405,33 @@ test("授权 detaches the popup from this window, and a blocked popup still leav
   }
 });
 
+test("授权 hands the consent page to the shell instead of opening an in-app window", async () => {
+  const shell = globalThis.window as unknown as {
+    sdShell?: { openExternal?: (url: string) => Promise<boolean> };
+    open?: (...args: unknown[]) => unknown;
+  };
+  const opened: unknown[] = [];
+  const external: string[] = [];
+  try {
+    shell.open = (...args: unknown[]) => { opened.push(args); return null; };
+    shell.sdShell = { openExternal: async (url) => { external.push(url); return true; } };
+    const api = fakeClient({ servers: [server({ authorization: { state: "required" } })] });
+    const renderer = await mount(api);
+    try {
+      await openDetails(renderer);
+      await act(async () => { button(renderer.root, t.authorize).props.onClick(); });
+      await act(async () => { await flush(); });
+      assert.deepEqual(external, ["https://provider.test/authorize"]);
+      assert.equal(opened.length, 0, "no in-app or module-created popup");
+    } finally {
+      renderer.unmount();
+    }
+  } finally {
+    delete shell.sdShell;
+    delete shell.open;
+  }
+});
+
 test("JSON drafts resolve protocol aliases and keep each editable configuration", async () => {
   const renderer = await mount(fakeClient());
   await openImport(renderer);
