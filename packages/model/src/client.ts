@@ -286,6 +286,8 @@ export interface ModelClientPolicy {
   maxTokens: number;
   requestTimeoutMs: number;
   maxResponseBytes?: number;
+  /** Optional wire limit for text/event-stream framing. JSON keeps maxResponseBytes. */
+  maxEventStreamBytes?: number;
   temperature?: number;
   topP?: number;
   thinking?: { type: string };
@@ -651,7 +653,9 @@ async function requestWithRetry(options: RequestOptions, recorder: ModelWireReco
       throw new Error(`Model endpoint is unavailable: ${lastError.message}`);
     }
     if (statusCode >= 200 && statusCode < 300) {
-      const body = boundedModelBody(responseBody, dispatcher, options.policy.maxResponseBytes);
+      const isEventStream = /^text\/event-stream(?:\s*;|$)/i.test(contentType);
+      const cap = isEventStream ? options.policy.maxEventStreamBytes ?? options.policy.maxResponseBytes : options.policy.maxResponseBytes;
+      const body = boundedModelBody(responseBody, dispatcher, cap);
       if (options.policy.acceptJsonResponse && /^application\/(?:[\w.-]+\+)?json(?:\s*;|$)/i.test(contentType ?? "")) {
         const chunks: Uint8Array[] = [];
         for await (const chunk of body) {
@@ -696,12 +700,18 @@ async function requestWithRetry(options: RequestOptions, recorder: ModelWireReco
   throw lastError ?? new Error("Model request failed");
 }
 
+export class ModelResponseSizeError extends Error {
+  constructor(limit: number) {
+    super(`Model response exceeds the byte limit (${limit} bytes)`);
+  }
+}
+
 async function* boundedModelBody(body: AsyncIterable<Uint8Array>, dispatcher?: Dispatcher, cap = 16 * 1024 * 1024) {
   let bytes = 0;
   try {
     for await (const chunk of body) {
       bytes += chunk.byteLength;
-      if (bytes > cap) throw new Error("Model response exceeds the byte limit");
+      if (bytes > cap) throw new ModelResponseSizeError(cap);
       yield chunk;
     }
   } finally {

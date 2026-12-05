@@ -13,7 +13,7 @@
 // limitations under the License.
 
 import type { RuntimeMessage } from "@sciencediscovery/runtime-core";
-import { classifyModelWireError, createModelRequest, normalizeUsage, proxyDispatcher, resolveModelClientPolicy, streamModelTurn, modelWireDiagnosticsOf, ModelRequestError, ModelJsonResponse, type ModelEndpoint } from "./client.js";
+import { classifyModelWireError, createModelRequest, normalizeUsage, proxyDispatcher, resolveModelClientPolicy, streamModelTurn, modelWireDiagnosticsOf, ModelResponseSizeError, ModelRequestError, ModelJsonResponse, type ModelEndpoint } from "./client.js";
 import { request } from "undici";
 import { Readable } from "node:stream";
 
@@ -63,6 +63,7 @@ export async function completeChatRequest(
   fetchImpl?: typeof fetch,
   maxResponseBytes = 4 * 1024 * 1024,
   streamUpstream = false,
+  maxEventStreamBytes = maxResponseBytes,
 ): Promise<Response> {
   const unsupported = Object.keys(body).filter(k => !["messages", "model", "max_tokens", "temperature", "top_p", "thinking", "tools", "stream"].includes(k));
   if (unsupported.length) throw new Error(`Unsupported model parameters: ${unsupported.join(", ")}`);
@@ -82,16 +83,20 @@ export async function completeChatRequest(
     try {
       const turn = await streamModelTurn(selected, systemPrompt, body.messages.filter(m => m.role !== "system"), tools, {
         maxTokens: body.max_tokens ?? resolveModelClientPolicy().maxTokens,
-        maxRetries: 0, requestTimeoutMs: 20 * 60_000, maxResponseBytes, fetchImpl, acceptJsonResponse: true,
+        maxRetries: 0, requestTimeoutMs: 20 * 60_000, maxResponseBytes, maxEventStreamBytes, fetchImpl, acceptJsonResponse: true,
         temperature: body.temperature, topP: body.top_p, thinking: body.thinking,
       }, signal);
       if (!turn.completionObserved) throw new InvalidModelResponseError("Model stream ended without a completion marker");
       const usage = turn.usage;
-      return Response.json({ choices: [{ message: turn.assistantMessage,
+      const completion = JSON.stringify({ choices: [{ message: turn.assistantMessage,
         finish_reason: turn.truncated ? "length" : turn.toolCalls.length ? "tool_calls" : "stop" }],
         ...(usage ? { usage: { prompt_tokens: usage.inputTokens, completion_tokens: usage.outputTokens,
           total_tokens: usage.totalTokens, cache_read_input_tokens: usage.cacheReadTokens,
           cache_creation_input_tokens: usage.cacheWriteTokens } } : {}) });
+      if (maxEventStreamBytes > maxResponseBytes && Buffer.byteLength(completion) > maxResponseBytes) {
+        throw new InvalidModelResponseError(`Model completion exceeds the byte limit (${maxResponseBytes} bytes)`);
+      }
+      return new Response(completion, { headers: { "content-type": "application/json" } });
     } catch (error) {
       if (error instanceof ModelJsonResponse) return normalizeCompletionResponse(endpoint, error.body);
       if (!(error instanceof ModelRequestError)) {
@@ -107,8 +112,8 @@ export async function completeChatRequest(
             const detail = error instanceof Error ? error.message : String(error);
             throw new ModelRequestError(`Model stream failed after response headers: ${detail}`, 502, detail);
           }
-          if (error instanceof Error && error.message === "Model response exceeds the byte limit") {
-            throw new InvalidModelResponseError(`Model response exceeds the byte limit (${maxResponseBytes} bytes)`);
+          if (error instanceof ModelResponseSizeError) {
+            throw new InvalidModelResponseError(error.message);
           }
           throw new InvalidModelResponseError(`Model stream did not produce a valid completed response (${classification}, ${diagnostics?.bytes} bytes, ${diagnostics?.sseParseErrors} parse errors)`);
         }

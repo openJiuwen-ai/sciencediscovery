@@ -433,6 +433,22 @@ for (const apiProtocol of protocols) test(`${apiProtocol} accepts JSON on the sa
   }
 });
 
+test("stream framing and the assembled answer have independent byte limits", async () => {
+  const endpoint = { baseUrl: "http://synthetic.invalid/v1", model: "synthetic", proxy: { mode: "direct" as const } };
+  const body = { messages: [{ role: "user", content: "question" }] };
+  const invoke = (content: string, wireLimit: number) => {
+    const data = JSON.stringify({ choices: [{ delta: { content }, finish_reason: "stop" }] });
+    const stream = `:${" ".repeat(512)}\n\ndata: ${data}\n\ndata: [DONE]\n\n`;
+    return completeChatRequest(endpoint, body, AbortSignal.timeout(1000),
+      async () => new Response(stream, { headers: { "content-type": "text/event-stream" } }), 256, true, wireLimit);
+  };
+  assert.equal((await (await invoke("short answer", 2048)).json()).choices[0].message.content, "short answer");
+  await assert.rejects(invoke("short answer", 512), /byte limit \(512 bytes\)/);
+  await assert.rejects(invoke("x".repeat(300), 2048), /completion exceeds the byte limit \(256 bytes\)/);
+  await assert.rejects(completeChatRequest(endpoint, body, AbortSignal.timeout(1000),
+    async () => Response.json({ padding: "x".repeat(300) }), 256, true, 2048), /byte limit \(256 bytes\)/);
+});
+
 test("JSON on a stream request retains strict shape, byte and cancellation limits without retry", async () => {
   const endpoint = { baseUrl: "http://synthetic.invalid/v1", model: "synthetic", proxy: { mode: "direct" as const } };
   const body = { messages: [{ role: "user", content: "synthetic" }] };

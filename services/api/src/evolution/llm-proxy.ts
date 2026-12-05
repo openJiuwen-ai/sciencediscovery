@@ -121,6 +121,9 @@ export interface EvolveCompletionDeps {
 }
 
 const CALL_CEILING_MS = 20 * 60_000;
+// Long reasoning turns carry a JSON envelope and provider metadata for each
+// streamed delta. The assembled completion retains its existing 4 MiB limit.
+const MAX_EVENT_STREAM_BYTES = 64 * 1024 * 1024;
 const inFlight = new Set<number>();
 
 export async function handleEvolveCompletion(
@@ -176,7 +179,7 @@ export async function handleEvolveCompletion(
     const controller = new AbortController();
     response.on("close", () => { if (!response.writableEnded) controller.abort(); });
     upstream = await completeChatRequest({ ...model, ...grant.thinking, ...stageThinking, apiToken, proxy: resolveProxyForUrl(deps.store.resolveProxy(model.proxyPolicy), model.baseUrl) }, body,
-      AbortSignal.any([controller.signal, grant.controller.signal, AbortSignal.timeout(CALL_CEILING_MS)]), deps.fetchImpl, undefined, true);
+      AbortSignal.any([controller.signal, grant.controller.signal, AbortSignal.timeout(CALL_CEILING_MS)]), deps.fetchImpl, undefined, true, MAX_EVENT_STREAM_BYTES);
   } catch (error) {
     inFlight.delete(began);
     const invalidResponse = error instanceof InvalidModelResponseError;
