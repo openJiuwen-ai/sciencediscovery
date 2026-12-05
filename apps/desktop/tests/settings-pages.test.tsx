@@ -19,7 +19,7 @@ import assert from "node:assert/strict";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-import type { ApiClient } from "../src/api/client.js";
+import { ApiClient, ApiRequestError } from "../src/api/client.js";
 import type {
   ConnectorManifest,
   ModelProfile,
@@ -33,6 +33,8 @@ import type { WorkspaceActions, WorkspaceState } from "../src/app/use-workspace.
 import { getLanguage, setLanguage, TEXT } from "../src/text.js";
 import { writeSettingsCache } from "../src/app/settings-cache.js";
 import type { ReactTestRenderer } from "./support/dom-renderer.js";
+import { CREDITS_PROVIDER_NAME } from "../src/auth/credits-model.js";
+import { PROVIDER_CREDENTIAL_REJECTED } from "../src/auth/rejected-credential.js";
 import { StubClient } from "./api-stub.js";
 import { GeneralSettings } from "../src/views/settings/GeneralSettings.js";
 import { SandboxDirectSettings } from "../src/views/settings/SandboxDirectSettings.js";
@@ -326,6 +328,46 @@ describe("the model field of a provider-backed profile", () => {
     // that used to ask the same question a second time.
     assert.ok(!markup.includes("primary-button"), "保存 came back beside the dropdown");
     assert.ok(!markup.includes("secondary-button"), "取消 came back beside the dropdown");
+  });
+
+  it("refreshes a rejected credits token and retries the listing once", async () => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const creditsProvider = { ...provider, id: "credits-1", name: CREDITS_PROVIDER_NAME };
+    const creditsProfile = { ...profile, providerId: "credits-1" };
+    const stub = new StubClient();
+    stub
+      .fail(new ApiRequestError(
+        "The provider model list request failed with status 401: invalid_token",
+        502,
+        PROVIDER_CREDENTIAL_REJECTED,
+      ))
+      .reply({ fetchedAt: "2026-01-01T00:00:00.000Z", models: [], providerId: "credits-1", source: "remote" });
+    let recoveries = 0;
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(
+        <ModelPicker
+          client={stub.asClient()}
+          onChanged={async () => {}}
+          onRejectedCredential={async () => {
+            recoveries += 1;
+            return "refreshed";
+          }}
+          profile={creditsProfile}
+          provider={creditsProvider}
+        />,
+      );
+    });
+    try {
+      assert.equal(recoveries, 1, "the rejected credits token was not refreshed");
+      assert.equal(stub.calls.length, 2, "the listing was not retried exactly once");
+      assert.deepEqual(stub.calls.map((call) => call.path), [
+        "/api/providers/credits-1/models",
+        "/api/providers/credits-1/models",
+      ]);
+    } finally {
+      await act(async () => { view.unmount(); });
+    }
   });
 });
 

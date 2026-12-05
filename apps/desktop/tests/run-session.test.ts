@@ -88,6 +88,21 @@ test("a denied account request retries with the refreshed session", async () => 
   assert.equal(result, renewed);
 });
 
+test("a denied account request forces a refresh of the token that was refused", async () => {
+  const current = session("rejected");
+  const renewed = session("renewed");
+  let forced: { rejectedAccessToken: string } | undefined;
+
+  const result = await recoverDeniedSession(current, async (_current, options) => {
+    forced = options.force;
+    return renewed;
+  });
+
+  assert.deepEqual(forced, { rejectedAccessToken: "rejected" },
+    "a local clock that still says valid must not skip the refresh");
+  assert.equal(result, renewed);
+});
+
 test("a refresh that keeps the same token leaves the caller to sign out", async () => {
   const current = session("expired");
 

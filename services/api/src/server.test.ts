@@ -7934,7 +7934,7 @@ test("provider REST discovers models, reports upstream failure, and keeps manual
   await mkdir(tempRoot, { recursive: true });
   context.after(() => removeTestRoot(tempRoot));
 
-  let failDiscovery = false;
+  let discoveryFailure: { body: unknown; status: number } | undefined;
   const receivedAuth: Array<string | undefined> = [];
   const upstream = createHttpServer((request, response) => {
     receivedAuth.push(request.headers.authorization);
@@ -7943,9 +7943,9 @@ test("provider REST discovers models, reports upstream failure, and keeps manual
       response.end(JSON.stringify({ error: "not found" }));
       return;
     }
-    if (failDiscovery) {
-      response.writeHead(403, { "content-type": "application/json" });
-      response.end(JSON.stringify({ error: { message: "model-list permission denied" } }));
+    if (discoveryFailure) {
+      response.writeHead(discoveryFailure.status, { "content-type": "application/json" });
+      response.end(JSON.stringify(discoveryFailure.body));
       return;
     }
     response.writeHead(200, { "content-type": "application/json" });
@@ -8033,20 +8033,68 @@ test("provider REST discovers models, reports upstream failure, and keeps manual
   const afterPreview = await jsonRequest<{ providers: ModelProvider[] }>(`${origin}/api/providers`, { headers: authorization });
   assert.equal(afterPreview.body.providers.length, 1, "a preview never saves a provider");
 
-  failDiscovery = true;
-  const failedPreview = await jsonRequest<{ error: string }>(`${origin}/api/providers/preview-models`, {
+  // A permission failure is honest and has no stable code: only a rejected
+  // credential tells the client to rotate the account session.
+  discoveryFailure = { body: { error: { message: "model-list permission denied" } }, status: 403 };
+  const failedPreview = await jsonRequest<{ code?: string; error: string }>(`${origin}/api/providers/preview-models`, {
     body: previewBody,
     headers: { ...authorization, "content-type": "application/json" },
     method: "POST",
   });
   assert.equal(failedPreview.response.status, 502);
   assert.match(failedPreview.body.error, /403.*model-list permission denied/);
-  const failedRefresh = await jsonRequest<{ error: string }>(
+  assert.equal(failedPreview.body.code, undefined);
+  const failedRefresh = await jsonRequest<{ code?: string; error: string }>(
     `${origin}/api/providers/${provider.body.id}/models?refresh=1`,
     { headers: authorization },
   );
   assert.equal(failedRefresh.response.status, 502);
   assert.match(failedRefresh.body.error, /403.*model-list permission denied/);
+  assert.equal(failedRefresh.body.code, undefined);
+
+  // The credits model authenticates with the account session token. A gateway
+  // 401 is the one failure a client can heal: rotate the rejected token, write
+  // it to the provider and retry. The stable code is what says so.
+  discoveryFailure = {
+    body: { error: { code: "invalid_token", message: "access token is not valid" } },
+    status: 401,
+  };
+  const rejectedPreview = await jsonRequest<{ code?: string; error: string }>(`${origin}/api/providers/preview-models`, {
+    body: previewBody,
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  assert.equal(rejectedPreview.response.status, 502);
+  assert.match(rejectedPreview.body.error, /401.*invalid_token/);
+  assert.equal(rejectedPreview.body.code, undefined,
+    "a preview lists an unsaved draft with no stored session to refresh");
+  const rejectedRefresh = await jsonRequest<{ code?: string; error: string }>(
+    `${origin}/api/providers/${provider.body.id}/models?refresh=1`,
+    { headers: authorization },
+  );
+  assert.equal(rejectedRefresh.response.status, 502);
+  assert.match(rejectedRefresh.body.error, /401.*invalid_token/);
+  assert.equal(rejectedRefresh.body.code, "PROVIDER_CREDENTIAL_REJECTED");
+
+  // Every other upstream answer keeps its plain 502.
+  discoveryFailure = { body: { error: { message: "rate limited" } }, status: 429 };
+  const rateLimitedRefresh = await jsonRequest<{ code?: string; error: string }>(
+    `${origin}/api/providers/${provider.body.id}/models?refresh=1`,
+    { headers: authorization },
+  );
+  assert.equal(rateLimitedRefresh.response.status, 502);
+  assert.match(rateLimitedRefresh.body.error, /429.*rate limited/);
+  assert.equal(rateLimitedRefresh.body.code, undefined);
+
+  discoveryFailure = { body: { error: { message: "upstream exploded" } }, status: 500 };
+  const failedUpstreamRefresh = await jsonRequest<{ code?: string; error: string }>(
+    `${origin}/api/providers/${provider.body.id}/models?refresh=1`,
+    { headers: authorization },
+  );
+  assert.equal(failedUpstreamRefresh.response.status, 502);
+  assert.match(failedUpstreamRefresh.body.error, /500.*upstream exploded/);
+  assert.equal(failedUpstreamRefresh.body.code, undefined);
+  discoveryFailure = undefined;
 
   const fallback = await jsonRequest<ModelProfile>(`${origin}/api/providers/${provider.body.id}/models`, {
     body: JSON.stringify({ model: "verified-manual-id", vision: true }),
