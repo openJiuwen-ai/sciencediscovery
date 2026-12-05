@@ -2520,6 +2520,8 @@ async function executeAgentRun(
             maxTurnsExceeded: maxTurnsExceeded || ceilingStop,
             parentAborted: parentSignal.aborted || childController.signal.aborted,
           });
+          // The model runtime can hit its own turn or time budget before the wall timer.
+          if (failure.status === "timed_out" && !childSignal.aborted) childController.abort(failureError);
           subagent = {
             ...subagent,
             ...(codexRuntime ? { runtimeDiagnostics: { ...subagent.runtimeDiagnostics, fallbackCount: subagent.runtimeDiagnostics?.fallbackCount ?? 0,
