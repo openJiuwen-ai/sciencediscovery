@@ -238,7 +238,7 @@
 .attach-name {
   overflow: hidden;
   color: var(--text);
-  font-size: 13px;
+  font-size: 14px;
   line-height: 18px;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -324,7 +324,7 @@
   border-radius: 5px;
   background: linear-gradient(135deg, #1c2531 0%, #344054 100%);
   color: #fff;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
   font-family: var(--font-mono);
 }

@@ -1,8 +1,8 @@
 .side-new-split { display:flex; flex-direction:column; gap:2px; }
 .side-new-split .side-new { flex:1; min-width:0; margin-top:0; }
 .side-import-button img { width:16px; height:16px; flex:0 0 16px; }
-.research-package-notice { color:var(--muted); font-size:12px; line-height:1.6; margin:8px 0; }
-.research-package-degraded-list { color:var(--muted); font-size:12px; line-height:1.6; margin:0 0 8px 18px; padding:0;
+.research-package-notice { color:var(--muted); font-size: 12px; line-height:1.6; margin:8px 0; }
+.research-package-degraded-list { color:var(--muted); font-size: 12px; line-height:1.6; margin:0 0 8px 18px; padding:0;
   max-height:min(40vh, 320px); overflow-y:auto; overscroll-behavior:contain; }
 /* An address (`sha256:<64 hex>:unavailable source object`) is one unbreakable
  * word: without this its min-content width becomes the row's floor, and the
@@ -44,15 +44,15 @@
 .research-profile-badges { display: flex; flex-wrap: wrap; gap: 4px; margin: 10px 0 8px; }
 .research-badge {
   background: var(--surface-sunk); border-radius: 4px; color: var(--text-secondary);
-  font-size: 11px; line-height: 1; padding: 4px 6px;
+  font-size: 12px; line-height: 1; padding: 4px 6px;
 }
 .is-selected .research-badge { background: var(--primary-tint); color: var(--primary-strong); }
 .research-profile-description { color: var(--muted); font-size: 12px; line-height: 1.6; margin-bottom: 14px; }
 .research-package-size { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; width: 100%; border-top: 1px solid var(--border-soft); padding-top: 10px; margin-top: auto; }
-.research-package-size span { font-size: 11px; color: var(--muted); }
+.research-package-size span { font-size: 12px; color: var(--muted); }
 .research-package-size b { font-size: 14px; font-weight: 650; color: var(--text-strong); font-variant-numeric: tabular-nums; }
 /* The dialog's own section headings, as in the mock. */
-.research-field-label { color: var(--text-secondary); font-size: 13px; font-weight: 600; margin: 18px 0 8px; }
+.research-field-label { color: var(--text-secondary); font-size: 14px; font-weight: 600; margin: 18px 0 8px; }
 .research-field-label:first-child { margin-top: 0; }
 /* The dialog's buttons deliberately keep the shared .primary-button /
    .secondary-button styling (design.css): a bespoke green, 10px-radius primary
@@ -61,16 +61,16 @@
 /* The arrow's stroke stays a literal hex: it lives inside a data URI, which
    cannot read a CSS custom property. `#667085` is that arrow's existing colour,
    kept so this stays a pure token pass rather than a visual change. */
-.research-import-project select { width:100%; min-height:38px; margin-top:6px; padding:8px 12px; appearance:none; border:1px solid var(--border-strong); border-radius:var(--radius-s); background:var(--surface); color:var(--text); font-size:14px; background-image:url("data:image/svg+xml;charset=US-ASCII,%3Csvg width='10' height='6' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M1 1l4 4 4-4' stroke='%23667085' stroke-width='1.5' fill='none' stroke-linecap='round'/%3E%3C/svg%3E"); background-repeat:no-repeat; background-position:right 12px center; padding-right:30px; }
-.research-import-project > span { display:block; font-size:11px; font-weight:400; color:var(--muted); margin-top:6px; }
+.research-import-project select { width:100%; min-height:38px; margin-top:6px; padding:8px 12px; appearance:none; border:1px solid var(--border-strong); border-radius:var(--radius-s); background:var(--surface); color:var(--text); font-size: 14px; background-image:url("data:image/svg+xml;charset=US-ASCII,%3Csvg width='10' height='6' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M1 1l4 4 4-4' stroke='%23667085' stroke-width='1.5' fill='none' stroke-linecap='round'/%3E%3C/svg%3E"); background-repeat:no-repeat; background-position:right 12px center; padding-right:30px; }
+.research-import-project > span { display:block; font-size: 12px; font-weight:400; color:var(--muted); margin-top:6px; }
 .research-package-options { display: flex; flex-direction: column; gap: 10px; margin: 12px 0 0; }
-.research-package-options label { align-items: center; display: flex; gap: 8px; font-size: 13px; }
+.research-package-options label { align-items: center; display: flex; gap: 8px; font-size: 14px; }
 /* The selection's own size sits under the payload switches: a paragraph has no
    default margin here, so it needs its own gap to read as a separate line. */
 .research-package-selected-size { margin: 12px 0 0; }
 .research-files-block { margin: 14px 0 0; }
-.research-files-block > summary { color: var(--text-secondary); cursor: pointer; font-size: 13px; font-weight: 600; }
-.research-select-all { align-items: center; display: flex; gap: 8px; font-size: 13px; margin: 12px 0 10px; }
+.research-files-block > summary { color: var(--text-secondary); cursor: pointer; font-size: 14px; font-weight: 600; }
+.research-select-all { align-items: center; display: flex; gap: 8px; font-size: 14px; margin: 12px 0 10px; }
 .research-file-grid { display: grid; gap: 8px 16px; grid-template-columns: repeat(3, minmax(0, 1fr)); max-height: 168px; overflow: auto; }
 .research-file-grid label { align-items: center; display: flex; gap: 8px; font-size: 12px; min-width: 0; }
 /* A long name keeps its head and its extension: the middle is what goes. */
@@ -84,32 +84,32 @@
    <input type="file"> renders its button in the browser/Electron locale, which
    stays Chinese in an English UI. The input itself is kept for a11y and
    keyboard use, visually hidden, and the label is the click target. */
-.research-package-upload { display:flex; align-items:center; gap:12px; border:1px dashed var(--border-strong); padding:14px 16px; border-radius:var(--radius-s); color:var(--text-secondary); font-size:13px; cursor:pointer; }
+.research-package-upload { display:flex; align-items:center; gap:12px; border:1px dashed var(--border-strong); padding:14px 16px; border-radius:var(--radius-s); color:var(--text-secondary); font-size: 14px; cursor:pointer; }
 .research-package-upload:focus-within { border-color:var(--primary); box-shadow:var(--shadow-glow); }
 .research-package-upload-input { position:absolute; width:1px; height:1px; padding:0; margin:-1px; border:0; overflow:hidden; clip:rect(0 0 0 0); clip-path:inset(50%); opacity:0; white-space:nowrap; }
-.research-package-status { font-size:12px; padding:8px 28px; display:flex; gap:12px; align-items:center; overflow-wrap:anywhere; }
+.research-package-status { font-size: 12px; padding:8px 28px; display:flex; gap:12px; align-items:center; overflow-wrap:anywhere; }
 .research-package-status.is-failed { color:var(--danger); background:var(--danger-soft); }
-.research-package-error { color:var(--danger); font-size:13px; overflow-wrap:anywhere; }
-.research-import-meta { color:var(--text-secondary); font-size:13px; margin-bottom:8px; }
+.research-package-error { color:var(--danger); font-size: 14px; overflow-wrap:anywhere; }
+.research-import-meta { color:var(--text-secondary); font-size: 14px; margin-bottom:8px; }
 /* The package's own omissions sit under the meta line. The count is the useful
    part, so the rows start collapsed behind it; the dialog body already scrolls,
    so the open list must not grow a scroll area of its own. A row explains itself
    on hover, which is why it shows a help cursor and a dotted underline. */
 .research-import-omissions { border-top:1px solid var(--border-soft); margin-top:10px; padding-top:10px; }
-.research-import-omissions > summary { color:var(--text-secondary); cursor:pointer; font-size:12px; font-weight:600; list-style-position:inside; }
+.research-import-omissions > summary { color:var(--text-secondary); cursor:pointer; font-size: 12px; font-weight:600; list-style-position:inside; }
 .research-import-omissions > summary:hover { color:var(--text); }
-.research-import-omissions.is-empty { color:var(--text-secondary); font-size:12px; font-weight:600; margin:10px 0 0; }
-.research-import-omissions-list { color:var(--muted); font-size:12px; line-height:1.6; margin:6px 0 0; padding-left:18px; }
+.research-import-omissions.is-empty { color:var(--text-secondary); font-size: 12px; font-weight:600; margin:10px 0 0; }
+.research-import-omissions-list { color:var(--muted); font-size: 12px; line-height:1.6; margin:6px 0 0; padding-left:18px; }
 .research-import-omissions-list li { border-bottom:1px dotted var(--border-strong); cursor:help; overflow-wrap:anywhere; }
 @media(max-width:600px) { .research-package-profiles { grid-template-columns:1fr; } }
-.research-package-progress-toggle { border:0; background:none; color:inherit; cursor:pointer; font-size:12px; padding:0; }
+.research-package-progress-toggle { border:0; background:none; color:inherit; cursor:pointer; font-size: 12px; padding:0; }
 .research-package-progress-list { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:6px; }
 .research-package-progress-list li { display:flex; align-items:center; gap:12px; }
-.research-package-progress-list button { border:0; background:none; color:var(--danger); cursor:pointer; font-size:11px; padding:0; }
+.research-package-progress-list button { border:0; background:none; color:var(--danger); cursor:pointer; font-size: 12px; padding:0; }
 .research-package-saved { border-top:1px solid var(--border-soft); margin-top:16px; padding-top:12px; }
-.research-package-saved h3 { font-size:12px; font-weight:600; color:var(--text-secondary); margin:0 0 8px; }
-.research-package-saved-row { display:flex; align-items:center; gap:12px; font-size:12px; color:var(--text-secondary); padding:4px 0; overflow-wrap:anywhere; }
-.research-package-saved-row button { border:0; background:none; color:var(--primary); cursor:pointer; font-size:12px; padding:0; text-decoration:underline; }
+.research-package-saved h3 { font-size: 12px; font-weight:600; color:var(--text-secondary); margin:0 0 8px; }
+.research-package-saved-row { display:flex; align-items:center; gap:12px; font-size: 12px; color:var(--text-secondary); padding:4px 0; overflow-wrap:anywhere; }
+.research-package-saved-row button { border:0; background:none; color:var(--primary); cursor:pointer; font-size: 12px; padding:0; text-decoration:underline; }
 .research-package-saved-row .is-error { color:var(--danger); }
 
 /* The stack follows the conversation column and clears its header controls. */
@@ -161,8 +161,8 @@
 .research-file-card-header { align-items: center; display: flex; gap: 12px; min-width: 0; }
 .research-file-card-icon { color: var(--warning-ink, #b45309); display: grid; place-items: center; }
 .research-file-card-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.research-file-card-body b { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.research-file-card-body span { color: var(--muted); font-size: 11px; }
+.research-file-card-body b { font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.research-file-card-body span { color: var(--muted); font-size: 12px; }
 .research-file-card-reselect {
   border: 1px solid var(--border-strong); border-radius: var(--radius-pill, 999px);
   color: var(--text); cursor: pointer; flex-shrink: 0; font-size: 12px; margin-left: auto;
@@ -189,7 +189,7 @@
   padding: 10px 12px; border: 1px solid var(--warning-border, #d9a441);
   border-radius: 8px; background: var(--warning-surface, rgba(217, 164, 65, 0.12));
 }
-.research-package-limit p { margin: 0; font-size: 13px; line-height: 1.5; }
+.research-package-limit p { margin: 0; font-size: 14px; line-height: 1.5; }
 .research-package-limit button { align-self: flex-start; }
 
 .research-package-upload { min-height: 190px; flex-direction: column; justify-content: center; background: #fafafa; }
@@ -206,10 +206,10 @@
 
 .research-package-upload.is-dragging { border-color: #1677ff; background: #eff6ff; }
 .research-package-resume { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 0 28px 12px; padding: 18px 20px; border: 1px solid var(--border); border-radius: 20px; box-shadow: var(--shadow-1); }
-.research-package-resume strong { font-size: 15px; }
+.research-package-resume strong { font-size: 14px; }
 .research-package-dialog.is-import { width: min(700px, calc(100vw - 32px)); }
 .research-package-dialog.is-import .modal-body { padding-bottom: 24px; }
-.research-package-dialog.is-import .research-dialog-lede { font-size: 13px; margin-bottom: 20px; }
+.research-package-dialog.is-import .research-dialog-lede { font-size: 14px; margin-bottom: 20px; }
 .research-package-dialog.is-import .research-field-label { margin-top: 20px; }
 .research-package-dialog.is-import .research-import-select { min-height: 42px; }
 .research-package-dialog.is-import .research-package-upload { min-height: 208px; border-radius: 8px; }

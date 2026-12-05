@@ -42,7 +42,7 @@
 
 .login-brand-name {
   color: var(--login-ink);
-  font-size: 18px;
+  font-size: 14px;
   line-height: 28px;
   font-weight: 600;
   letter-spacing: .1px;
@@ -66,7 +66,7 @@
 .login-content h1 {
   margin: 0 0 16px;
   color: var(--login-ink);
-  font-size: 32px;
+  font-size: 20px;
   line-height: 48px;
   font-weight: 600;
   letter-spacing: 0;
@@ -208,7 +208,7 @@
 }
 .login-page .field-label .opt {
   color: var(--login-muted);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 400;
 }
 .login-page .field-input,
@@ -331,7 +331,7 @@
   max-width: 600px;
   margin: 16px 0 0;
   color: var(--login-muted);
-  font-size: 13px;
+  font-size: 14px;
   line-height: 20px;
 }
 
@@ -344,7 +344,7 @@
   border-radius: 50%;
   background: #fff;
   color: var(--login-ink);
-  font-size: 9px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -385,7 +385,7 @@
   background: none;
   color: var(--login-muted);
   font: inherit;
-  font-size: 13px;
+  font-size: 14px;
   line-height: 20px;
   text-align: center;
   cursor: pointer;
@@ -402,7 +402,7 @@
   border-radius: 50%;
   background: #d5f2dc;
   color: #01802b;
-  font-size: 26px;
+  font-size: 20px;
 }
 
 /* ---------- right artwork: the same panel as the setup wizard ---------- */
@@ -448,7 +448,7 @@
   font-family: "HarmonyOS Sans", "Segoe UI", system-ui, sans-serif;
   /* The English title is 42 characters: no size that reads well puts it on one
      line in this column, so break it evenly rather than leaving a short tail. */
-  font-size: clamp(20px, 2.5vw, 44px);
+  font-size: 20px;
   font-weight: 400;
   line-height: 1.12;
   letter-spacing: .2px;
@@ -459,7 +459,7 @@
    from the panel's own width keeps it inside panel − 48px from the 340px floor
    to the 710px cap. */
 .login-art-copy h2:lang(zh) {
-  font-size: clamp(18px, 5.4cqw, 44px);
+  font-size: 20px;
   white-space: nowrap;
 }
 
@@ -471,7 +471,7 @@
 @media (max-height: 720px) {
   .login-brand { padding-top: 20px; }
   .login-content { padding-top: 40px; padding-bottom: 24px; }
-  .login-content h1 { font-size: 28px; line-height: 40px; }
+  .login-content h1 { font-size: 20px; line-height: 40px; }
   .login-actions { margin-top: 32px; }
 }
 

@@ -207,7 +207,7 @@
   min-width: 0;
   overflow: hidden;
   color: var(--text);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
   line-height: 1.4;
   text-overflow: ellipsis;
@@ -220,7 +220,7 @@
   border-radius: var(--radius-pill);
   background: var(--surface);
   color: var(--muted);
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 700;
   line-height: 1.5;
   white-space: nowrap;
@@ -267,7 +267,7 @@
   border-radius: var(--radius-pill);
   background: var(--surface);
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .review-rerun:hover {
@@ -279,7 +279,7 @@
   margin: 0;
   padding: 0 2px;
   color: var(--muted-light);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .review-items {
@@ -299,7 +299,7 @@
 .review-item-label {
   margin-bottom: 6px;
   color: var(--muted-light);
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 500;
   letter-spacing: .04em;
   line-height: 1;
@@ -319,7 +319,7 @@
   border-radius: 4px;
   background: var(--surface-soft);
   color: var(--muted);
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 600;
   line-height: 1.5;
 }
@@ -359,7 +359,7 @@
   border-radius: var(--radius-pill);
   background: var(--surface-soft);
   color: var(--muted-light);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
   white-space: nowrap;
 }

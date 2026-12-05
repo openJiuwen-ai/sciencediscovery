@@ -42,7 +42,7 @@
   background: var(--surface-sunk);
   color: var(--text-strong);
   font-family: var(--font-mono);
-  font-size: .85em;
+  font-size: 12px;
   line-height: 1.55;
   vertical-align: baseline;
   cursor: pointer;
@@ -89,7 +89,7 @@
   align-items: center;
   gap: 7px;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: 12px;
   line-height: 1.4;
   white-space: nowrap;
 }
@@ -165,7 +165,7 @@
   padding-right: 40px;
   color: var(--text-strong);
   font-family: var(--font-display);
-  font-size: 18px;
+  font-size: 14px;
   font-weight: 700;
   line-height: 1.4;
   letter-spacing: -.01em;
@@ -178,7 +178,7 @@
   border-radius: var(--radius-pill);
   background: var(--surface-sunk);
   color: var(--muted);
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 700;
   letter-spacing: .05em;
   text-transform: uppercase;
@@ -207,7 +207,7 @@
   position: relative;
   padding: 11px 1px 10px;
   color: var(--muted);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 500;
   transition: color .15s ease;
 }
@@ -240,7 +240,7 @@
 .memory-dialog-footer .memory-delete-error {
   margin-right: auto;
   color: var(--danger);
-  font-size: 12.5px;
+  font-size: 12px;
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
@@ -261,7 +261,7 @@
 .memory-state p {
   max-width: 52ch;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: 12px;
   line-height: 1.6;
 }
 .memory-state .secondary-button { margin-top: 4px; }
@@ -282,7 +282,7 @@
 .evidence-content-label {
   margin: 0 0 2px;
   color: var(--muted);
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 650;
   letter-spacing: .04em;
   text-transform: uppercase;
@@ -290,7 +290,7 @@
 .evidence-content-text {
   margin: 0;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.55;
   white-space: pre-wrap;
   word-break: break-word;
@@ -306,7 +306,7 @@
   display: inline-grid;
   grid-template-columns: auto auto;
   gap: 6px;
-  font-size: 11px;
+  font-size: 12px;
 }
 .evidence-meta-prop dt { color: var(--muted); }
 .evidence-meta-prop dd { margin: 0; color: var(--text-secondary); }
@@ -325,7 +325,7 @@
 .memory-fact dt {
   margin-bottom: 1px;
   color: var(--muted);
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 600;
   letter-spacing: .05em;
   text-transform: uppercase;
@@ -333,7 +333,7 @@
 .memory-fact dd {
   margin: 0;
   color: var(--text-secondary);
-  font-size: 12.5px;
+  font-size: 12px;
   line-height: 1.55;
   overflow-wrap: anywhere;
 }
@@ -356,7 +356,7 @@
   margin: 0;
   padding: 9px 12px 2px;
   color: var(--primary);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
   letter-spacing: .05em;
   text-transform: uppercase;
@@ -365,7 +365,7 @@
   margin: 0;
   padding: 0 12px 4px;
   color: var(--text-strong);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
   line-height: 1.5;
   overflow-wrap: anywhere;
@@ -389,7 +389,7 @@
 }
 .evidence-source-paper-link {
   color: var(--primary);
-  font-size: 11px;
+  font-size: 12px;
   text-decoration: underline;
   text-decoration-style: dotted;
   overflow-wrap: anywhere;
@@ -421,7 +421,7 @@
   border-radius: 12px;
   background: var(--surface-subtle);
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
   transition: background .15s ease, border-color .15s ease;
 }
@@ -453,7 +453,7 @@
 .memory-provenance-block > h4 {
   margin-bottom: 8px;
   color: var(--text-strong);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
 }
 
@@ -482,7 +482,7 @@
   border-radius: var(--radius-pill);
   background: var(--surface);
   color: var(--text-secondary);
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.6;
   overflow-wrap: anywhere;
   transition: background .15s ease, border-color .15s ease;
@@ -519,14 +519,14 @@ button.memory-dependency:hover {
 .memory-code-head strong,
 .memory-execution-head strong {
   color: var(--text-strong);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
 }
 .memory-code-head .memory-node-action { margin: 0 0 0 auto; }
 .memory-run-id {
   margin-left: auto;
   color: var(--muted-light);
-  font-size: 10.5px;
+  font-size: 12px;
 }
 .memory-code-body,
 .memory-log-body {
@@ -536,7 +536,7 @@ button.memory-dependency:hover {
   background: var(--surface-sunk);
   color: var(--text-secondary);
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.55;
   overflow: auto;
   white-space: pre;
@@ -546,14 +546,14 @@ button.memory-dependency:hover {
   gap: 6px;
   margin-bottom: 6px;
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: 12px;
   overflow-wrap: anywhere;
 }
 .memory-working-dir code { color: var(--text-secondary); }
 
 .memory-process-environment {
   margin-top: 8px;
-  font-size: 11.5px;
+  font-size: 12px;
 }
 .memory-process-environment > summary {
   width: fit-content;
@@ -584,13 +584,13 @@ button.memory-dependency:hover {
 .memory-environment header {
   margin-bottom: 2px;
   color: var(--text-strong);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
 }
 .memory-environment p,
 .memory-environment small {
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
@@ -653,14 +653,14 @@ button.memory-dependency:hover {
 }
 .artifact-dialog-version {
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 .artifact-dialog-head h2 {
   margin-top: 8px;
   color: var(--text-strong);
   font-family: var(--font-display);
-  font-size: 18px;
+  font-size: 14px;
   font-weight: 700;
   line-height: 1.4;
   letter-spacing: -.01em;
@@ -669,7 +669,7 @@ button.memory-dependency:hover {
 .artifact-dialog-source {
   margin-top: 2px;
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
@@ -734,7 +734,7 @@ button.memory-dependency:hover {
   .memory-dialog-body,
   .memory-dialog-footer,
   .memory-dialog-tabs { padding-left: 18px; padding-right: 18px; }
-  .memory-dialog-head h2 { font-size: 16px; }
+  .memory-dialog-head h2 { font-size: 14px; }
   .artifact-dialog,
   .artifact-dialog.is-split {
     width: calc(100vw - 24px);
@@ -745,7 +745,7 @@ button.memory-dependency:hover {
   .artifact-dialog-tabs { padding-left: 18px; padding-right: 18px; }
   .artifact-dialog-head { flex-direction: column; gap: 10px; }
   .artifact-dialog-controls { flex-wrap: wrap; padding-top: 0; }
-  .artifact-dialog-head h2 { font-size: 16px; }
+  .artifact-dialog-head h2 { font-size: 14px; }
   .memory-fact-grid { grid-template-columns: minmax(0, 1fr); }
   /* Narrow, the state moves under the switch rather than squeezing the row:
      the words are the point, and dropping them would leave only a dot. */

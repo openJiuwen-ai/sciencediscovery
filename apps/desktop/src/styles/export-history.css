@@ -5,7 +5,7 @@
  * and in 设置 › 导出记录. Uses the shared design tokens only. */
 
 .export-history-head { margin-bottom: 12px; }
-.export-history-head h3 { font-size: 16px; font-weight: 650; margin: 0 0 4px; }
+.export-history-head h3 { font-size: 14px; font-weight: 650; margin: 0 0 4px; }
 .export-history-description { color: var(--ink-2, #6b7280); font-size: 12px; line-height: 1.6; margin: 0; max-width: 62ch; }
 .export-history-filters { align-items: center; display: flex; gap: 8px; justify-content: space-between; margin-bottom: 10px; }
 .export-history-filters input { flex: 0 1 240px; }
@@ -46,7 +46,7 @@
 }
 
 .export-history-name {
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -114,7 +114,7 @@
   border: 1px solid var(--border, rgba(127, 127, 127, 0.28));
   border-radius: var(--radius, 10px);
   color: inherit;
-  font-size: 13px;
+  font-size: 14px;
   padding: 6px 10px;
 }
 
