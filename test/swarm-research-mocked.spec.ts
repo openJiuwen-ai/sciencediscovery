@@ -5,6 +5,7 @@
 
 import { expect } from "@playwright/test";
 import { test } from "./helpers/e2e.ts";
+import { summarizeFixtureHistory } from "./helpers/model-compaction.ts";
 import { artifactTree, cleanupJourney, createProjectAndSession, openProjectSession,
   readRunActivity, scriptedModel, sendUserMessage, waitForRunTerminal } from "./helpers/journeys.ts";
 
@@ -42,7 +43,7 @@ test("Swarm child tool failure recovers and parent delivers report", { tag: ["@m
     { tool: "run_shell", arguments: { command: "printf '# Fixture source notes\n\nRecovery succeeded. Synthetic bird-navigation source.\n' > fixture-sources.md" } },
     { tool: "declare_artifact", arguments: { path: "fixture-sources.md" } },
     { text: "Recovered from the failed command and declared fixture-sources.md." },
-  ]);
+  ], { summary: summarizeFixtureHistory, captureContext: true });
   let fixture: Awaited<ReturnType<typeof createProjectAndSession>> | undefined;
   try {
     fixture = await createProjectAndSession(page, { approvalMode: "always_allow",
@@ -86,6 +87,7 @@ test("Swarm child tool failure recovers and parent delivers report", { tag: ["@m
     expect((await waitForRunTerminal(page, fixture.session.id, followup.id, 60_000)).status).toBe("completed");
     await expect(page.locator(".message.assistant").last()).toContainText("Follow-up complete");
   } finally {
+    await testInfo.attach("scripted-model-calls", { body: JSON.stringify(stub.calls), contentType: "application/json" });
     try { if (fixture) await cleanupJourney(page, fixture); } finally { await stub.stop(); }
   }
 });

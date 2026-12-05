@@ -230,7 +230,8 @@ test("调整审批后继续阅读完整响应，刷新和工具间隔保持一�
       await expect(answers()).toHaveCount(2);
       await expect(answers().nth(0)).toContainText("查询前的说明。");
       await expect(answers().nth(1)).toContainText("查询后的结论。");
-      await expect(timeline().locator(".tool")).toHaveCount(0);
+      // query_graph stays hidden; its schema-discovery call remains visible.
+      await expect(timeline().locator(".tool > summary .timeline-label > small")).toHaveText(["tool_search"]);
       const events = await records(page, fixture!.session.id, runId);
       expect(events.some(({ event }) => event.type === "tool.completed" && event.trace?.name === "query_graph" && event.trace.status === "completed")).toBe(true);
       expect(new Set(events.filter(({ event }) => event.type === "assistant.delta").map(({ event }) => event.responseId)).size).toBe(2);

@@ -4,6 +4,7 @@ import { createServer, type Server } from "node:http";
 import { randomUUID } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { discoveryCall, scenarioMessages } from "./tool-discovery.mjs";
+import { isCompactionRequest } from "./model-compaction.ts";
 
 export interface ScriptedToolStep {
   text?: string;
@@ -99,7 +100,7 @@ function userText(content: unknown): unknown {
 export function scriptedModel(
   mainSteps: ScriptedTurns,
   subagentSteps?: ScriptedTurns,
-  options: { captureContext?: boolean; waitForShellCompletion?: boolean; namingTitles?: string[]; identity?: { model: string; apiToken: string } } = {},
+  options: { summary?: (messages: ChatMessage[]) => string; captureContext?: boolean; waitForShellCompletion?: boolean; namingTitles?: string[]; identity?: { model: string; apiToken: string } } = {},
 ): Promise<ScriptedModel> {
   const calls: ScriptedModelCall[] = [];
   const model = options.identity?.model ?? "journey-scripted-model";
@@ -134,6 +135,17 @@ export function scriptedModel(
             choices: [{ finish_reason: "stop", message: { content: title } }],
             usage: { completion_tokens: 5, prompt_tokens: 10, total_tokens: 15 },
           }));
+          return;
+        }
+        if (isCompactionRequest(messages)) {
+          if (!options.summary) throw new Error("Unexpected compression request without a summary fixture");
+          const id = `chatcmpl-journey-summary-${++sequence}`;
+          response.writeHead(200, { "content-type": "text/event-stream" });
+          response.write(`data: ${JSON.stringify(completionChunk(id, model, {
+            role: "assistant", content: options.summary(messages),
+          }, null))}\n\n`);
+          response.write(`data: ${JSON.stringify(completionChunk(id, model, {}, "stop"))}\n\n`);
+          response.end("data: [DONE]\n\n");
           return;
         }
         if (!body.tools?.length) {

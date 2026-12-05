@@ -3,6 +3,7 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { discoveryCall, scenarioMessages } from "./tool-discovery.mjs";
+import { isCompactionRequest } from "./model-compaction.ts";
 
 type Message = { role?: string; content?: unknown; tool_calls?: Array<{ id?: string }> };
 export type ResearchStep = {
@@ -57,10 +58,7 @@ export async function researchModel(scripts: Record<string, ResearchScriptStep[]
       const user = messages.filter(m => m.role === "user").map(m => String(m.content)).join("\n");
       // Swarm's forked compressor intentionally keeps the main tool schemas
       // for prefix reuse. Identify its final instruction, not tools.length.
-      const last = messages.at(-1);
-      const isSummary = last?.role === "user" && typeof last.content === "string"
-        && last.content.includes("Do NOT call any tools.")
-        && last.content.includes("<coverage_check>") && last.content.includes("<state_snapshot>");
+      const isSummary = isCompactionRequest(messages);
       const route = isSummary ? "summary" : !offered.length ? "title" : isChild ? /LR_CHILD_([a-z]+)/.exec(user)?.[1] : "main";
       if (!route) throw new Error("Child request has no delegated identity marker");
       const prefix = `lr_${route}_`;

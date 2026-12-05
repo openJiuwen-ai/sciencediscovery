@@ -158,8 +158,17 @@ test("查看多 Agent 轨迹、精确上下文并导出", { tag: "@mocked" }, as
       expect(headings.length).toBe(2);
       expect(new Set(headings).size).toBe(headings.length);
       const invocationGroup = viewer.locator(".trajectory-event-group").filter({ has: page.locator('[data-event-type="context.captured"]') }).first();
-      await expect(invocationGroup.locator('[data-event-type="context.captured"]')).toHaveCount(2);
-      await expect(invocationGroup.locator('[data-event-type="tool.started"]')).toHaveCount(1);
+      // Discover task, delegate, then synthesize: all three requests are audited.
+      const contexts = invocationGroup.locator('[data-event-type="context.captured"]');
+      await expect(contexts).toHaveCount(3);
+      await expect(invocationGroup.locator('[data-event-type="tool.started"]')).toHaveCount(2);
+      await contexts.nth(0).click();
+      await viewer.locator(".trajectory-tools > button").click();
+      await expect(viewer.locator(".trajectory-tool-list > details > summary").filter({ hasText: /^task$/ })).toHaveCount(0);
+      await expect(viewer.locator(".trajectory-tool-list > details > summary").filter({ hasText: /^tool_search$/ })).toHaveCount(1);
+      await viewer.locator(".trajectory-tools > button").click();
+      // Inspect the actual post-discovery input when checking the task schema.
+      await contexts.nth(1).click();
       for (const type of ["session.updated", "run.queued", "run.status", "model_usage"]) await expect(viewer.locator(`[data-event-type="${type}"]`)).toHaveCount(0);
       await expect(viewer.locator(".trajectory-context section").first()).toBeVisible();
       expect(await viewer.locator(".trajectory-mark").count()).toBeGreaterThan(5);

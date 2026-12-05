@@ -71,13 +71,14 @@ test("missing tools fail the fixture instead of fabricating tool execution", asy
   } finally { await stub.stop(); }
 });
 
-test("Swarm compression with inherited tool schemas uses the summary fixture, not main task steps", async () => {
+for (const instruction of ["Do NOT call any tools.", "Do not call tools."]) {
+test(`Swarm compression with inherited tools uses the summary fixture (${instruction})`, async () => {
   const stub = await researchModel({ main: [{ tools: [{ name: "run_shell", arguments: {} }] }] }, {
     summary: () => "<coverage_check>covered</coverage_check><state_snapshot>CHECKPOINT</state_snapshot>",
   });
   try {
     const response = await fetch(`${stub.baseUrl}/chat/completions`, { method: "POST", body: JSON.stringify({
-      messages: [{ role: "user", content: "Do NOT call any tools. Return <coverage_check> and <state_snapshot>." }],
+      messages: [{ role: "user", content: `${instruction} Return <coverage_check> and <state_snapshot>.` }],
       tools: [{ function: { name: "run_shell" } }],
     }) });
     const wire = await response.text();
@@ -87,3 +88,5 @@ test("Swarm compression with inherited tool schemas uses the summary fixture, no
     assert.deepEqual(stub.errors, []);
   } finally { await stub.stop(); }
 });
+
+}
