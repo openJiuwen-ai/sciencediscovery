@@ -186,6 +186,15 @@ describe("the settings dialog", () => {
       />,
     );
 
+  it("gives only the proxy page the borderless rows class (#1637)", () => {
+    assert.match(renderDialog("proxies"), /class="settings-group-detail settings-plain"/,
+      "the proxy page does not carry settings-plain, so its rows would keep the card frame");
+    for (const other of ["general", "memory", "timeouts", "quotas"] as const) {
+      assert.doesNotMatch(renderDialog(other), /settings-plain/,
+        `${other} must keep its cards: settings-plain leaked past the proxy page`);
+    }
+  });
+
   it("carries the whole directory and marks the group being shown", () => {
     const markup = renderDialog("models");
 

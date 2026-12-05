@@ -354,8 +354,12 @@ export function SystemSettingsDialog({
               <SidebarToggle onClick={() => setNavOpen(true)} open={false} />
             </div>
           )}
+          {/* The proxy page is a list of settings, not a stack of cards: its rows
+            * lose the frame and get a hairline between them (#1637). The class is
+            * on this page's container only, so the shared Group/Row and every
+            * other system page keep their cards. */}
           {group === "skills" || group === "mcp" ? pane : (
-            <div className="settings-group-detail" key={group}>
+            <div className={`settings-group-detail${group === "proxies" ? " settings-plain" : ""}`} key={group}>
               <header className="settings-detail-header">
                 <div>
                   <h3>{meta.label}</h3>
