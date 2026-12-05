@@ -1,6 +1,9 @@
 // Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
 // Licensed under the Apache License, Version 2.0 (the "License");
-import { test } from "node:test";
+import { createTest } from "../../../test/support/tagged/compat.mjs";
+const { test } = createTest(import.meta.url, {
+  tags: ["category:ut", "os:linux", "os:macos", "os:windows", "arch:amd64", "arch:arm64"],
+});
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import React from "react";
@@ -101,8 +104,14 @@ test("the panel header shows the whole objective the transcript card shortened",
   let panel!: ReactTestRenderer;
   await act(async () => { panel = create(React.createElement(IdeaResearchPanel, { client: api, sessionId: "s1", researchId: "research-1" })); });
   await act(async () => { await flush(); });
-  const headings = panel.root.findAll((node) => node.type === "h2");
-  assert.equal(String(headings[0]!.children.join("")), objective);
+  // The description is a paragraph now, not the bold heading it used to be; the
+  // point of this case is unchanged: the panel shows the text in full, not the
+  // shortened title the transcript card folds it into.
+  const blocks = panel.root.findAll((node) =>
+    typeof node.type === "string"
+    && String(node.props?.className ?? "").split(" ").includes("idea-panel-objective"));
+  assert.equal(blocks.length, 1, "one description block");
+  assert.equal(String(blocks[0]!.props.children), objective);
   panel.unmount();
 });
 
@@ -483,4 +492,181 @@ test("a long objective scrolls the panel instead of collapsing the drawing", () 
   const floor = /min-height:\s*([0-9.]+)px/u.exec(body);
   assert.ok(floor, "the drawing's column declares a floor");
   assert.ok(Number(floor![1]) >= 200, `the floor is at least 200px, saw ${floor![1]}px`);
+});
+
+function objectiveParagraphs(panel: ReactTestRenderer): Array<{ props: Record<string, unknown> }> {
+  return panel.root.findAll((node) =>
+    typeof node.type === "string"
+    && String(node.props?.className ?? "").split(" ").includes("idea-panel-objective")) as never;
+}
+
+test("the objective reads as body text and keeps the lines its author wrote", async () => {
+  const objective = [
+    "目标：提升薄膜通量并保持选择性",
+    "约束：入口压力 ≤ 3 bar，清洗周期 ≥ 7 天",
+    "1. 给出三组候选方向并说明取舍",
+    "超长标记：" + "unbreakabletoken".repeat(8),
+  ].join("\n");
+  const api = fakeClient({ objective });
+  let panel!: ReactTestRenderer;
+  await act(async () => { panel = create(React.createElement(IdeaResearchPanel, { client: api, sessionId: "s1", researchId: "research-1" })); });
+  await act(async () => { await flush(); });
+
+  const blocks = objectiveParagraphs(panel);
+  assert.equal(blocks.length, 1, "the description is drawn as a paragraph, not a heading");
+  assert.equal(String(blocks[0]!.props.children), objective, "every line break survives");
+  assert.equal(panel.root.findAll((node) => node.type === "h2" && String(node.props.children) === objective).length, 0,
+    "and it is not the bold heading block");
+  panel.unmount();
+});
+
+/** `react-test-renderer` has no layout, so the paragraph is given the two
+ *  numbers a browser would report. It also gets the one method the component
+ *  calls on a host node, so the collapse hand-off can be asserted instead of
+ *  throwing on a layout-only stand-in (#1657 review, F7). */
+function withBox(
+  scrollHeight: number,
+  clientHeight: number,
+  expanded: { scrollHeight: number; clientHeight: number } = { scrollHeight: clientHeight, clientHeight },
+) {
+  const focused: string[] = [];
+  return {
+    focused,
+    createNodeMock: (element: { type?: unknown; props?: Record<string, unknown> }) => {
+      if (element.type === "p") {
+        // Expanded, the block scrolls inside its ceiling; by default a text that
+        // fits there, which is the case where collapsing removes the control.
+        const open = String(element.props?.["className"] ?? "").split(" ").includes("is-expanded");
+        const box = open ? expanded : { scrollHeight, clientHeight };
+        return { ...box, focus: () => focused.push("paragraph") };
+      }
+      if (element.type === "button") return { focus: () => focused.push("button") };
+      return null;
+    },
+  };
+}
+
+async function mountPanel(objective: string, box: { createNodeMock: (element: { type?: unknown }) => unknown }) {
+  const api = fakeClient({ objective });
+  let panel!: ReactTestRenderer;
+  await act(async () => {
+    panel = create(
+      React.createElement(IdeaResearchPanel, { client: api, sessionId: "s1", researchId: "research-1" }),
+      box as never,
+    );
+  });
+  await act(async () => { await flush(); });
+  return panel;
+}
+
+function toggleOf(panel: ReactTestRenderer) {
+  return panel.root.findAll((node) => node.type === "button" && node.props["aria-expanded"] !== undefined)[0];
+}
+
+test("a clamped objective gets the control, and it shows the rest", async () => {
+  // Four authored lines of ~60 CJK characters: neither "more than six lines" nor
+  // "longer than 280 characters" would have caught this one, yet at the default
+  // panel width it wraps past the six-line clamp.
+  const objective = Array.from({ length: 4 }, () => "评估不同预处理工艺对膜通量衰减的影响并给出参数组合与运行条件，同时说明取舍理由").join("\n");
+  const box = withBox(300, 143);
+  const panel = await mountPanel(objective, box);
+
+  const toggle = toggleOf(panel)!;
+  assert.ok(toggle, "clipped text gets a way to the rest");
+  assert.equal(toggle.props["aria-expanded"], false, "it starts clamped");
+  assert.equal(objectiveParagraphs(panel)[0]!.props["tabIndex"], -1, "the collapsed text is not a tab stop");
+  await act(async () => { toggle.props.onClick(); });
+  const toggled = toggleOf(panel)!;
+  assert.equal(toggled.props["aria-expanded"], true, "the control opens the full text");
+  assert.equal(String(objectiveParagraphs(panel)[0]!.props.children), objective, "the full text is always in the document");
+  assert.equal(objectiveParagraphs(panel)[0]!.props["tabIndex"], 0, "expanded, the block's own scroller is reachable by Tab");
+
+  await act(async () => { toggled.props.onClick(); });
+  const collapsed = toggleOf(panel)!;
+  assert.ok(collapsed, "the control stays mounted: collapsing no longer flashes it out and back");
+  assert.equal(collapsed.props["aria-expanded"], false, "and closes it again");
+  assert.equal(objectiveParagraphs(panel)[0]!.props["tabIndex"], -1, "collapsed, the block is not a tab stop");
+  assert.deepEqual(box.focused, ["button"], "collapsing keeps the keyboard on the control it was pressed from");
+  panel.unmount();
+});
+
+test("a resize between expanding and collapsing hands the keyboard to the paragraph", async () => {
+  // F9: the collapse commit focuses the control, then its own measurement can
+  // find that a resize made the text fit and remove the control again. The
+  // keyboard must move to the paragraph instead of falling to the page.
+  const objective = Array.from({ length: 4 }, () => "评估不同预处理工艺对膜通量衰减的影响并给出参数组合与运行条件，同时说明取舍理由").join("\n");
+  const collapsed = { scrollHeight: 300, clientHeight: 143 };
+  const focused: string[] = [];
+  const paragraphBox = () => {
+    // The renderer builds one host node per element and reuses it, so the box
+    // reads the live numbers: changing `collapsed` must be visible to the next
+    // measurement, the way a real resize is.
+    const node: { focus: () => void } = { focus: () => focused.push("paragraph") };
+    Object.defineProperty(node, "scrollHeight", { get: () => collapsed.scrollHeight });
+    Object.defineProperty(node, "clientHeight", { get: () => collapsed.clientHeight });
+    return node;
+  };
+  const box = {
+    createNodeMock: (element: { type?: unknown; props?: Record<string, unknown> }) => {
+      if (element.type === "p") {
+        const open = String(element.props?.["className"] ?? "").split(" ").includes("is-expanded");
+        return open ? { scrollHeight: 143, clientHeight: 143, focus: () => focused.push("paragraph") } : paragraphBox();
+      }
+      if (element.type === "button") return { focus: () => focused.push("button") };
+      return null;
+    },
+  };
+  const panel = await mountPanel(objective, box);
+  assert.ok(toggleOf(panel), "the tall text starts clamped");
+
+  await act(async () => { toggleOf(panel)!.props.onClick(); });
+  assert.equal(toggleOf(panel)!.props["aria-expanded"], true, "the control opened the text");
+  focused.length = 0;
+
+  // The reader widens the panel between the two clicks: the text now fits in the
+  // six lines, so the collapse render's own measurement removes the control.
+  collapsed.clientHeight = 300;
+  await act(async () => { toggleOf(panel)!.props.onClick(); });
+
+  assert.equal(toggleOf(panel), undefined, "the control is gone: nothing is hidden any more");
+  assert.deepEqual(focused, ["button", "paragraph"], "the keyboard went from the removed control to the paragraph");
+  panel.unmount();
+});
+
+test("text that fits the clamp gets no control, however many lines were authored", async () => {
+  // Nine authored lines, but the box says nothing is hidden: the control follows
+  // the rendered box, not the text.
+  const objective = Array.from({ length: 9 }, (_, index) => `第 ${index + 1} 行`).join("\n");
+  const panel = await mountPanel(objective, withBox(143, 143));
+  assert.equal(toggleOf(panel), undefined, "nothing is clipped, so there is nothing to expand");
+  panel.unmount();
+});
+
+test("the description's stylesheet contract is body text that wraps and clamps", () => {
+  const css = readFileSync(new URL("../src/styles/idea-tree.css", import.meta.url), "utf8")
+    .replace(/\/\*[\s\S]*?\*\//g, "");
+  const bodies: string[] = [];
+  for (const match of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    if (match[1].split(",").map((part) => part.trim()).includes(".idea-panel-objective")) bodies.push(match[2]);
+  }
+  const block = bodies.join("\n");
+  assert.match(block, /font-weight:\s*(400|500)/u, "not the heading's default bold");
+  assert.match(block, /white-space:\s*pre-wrap/u, "the author's line breaks are kept");
+  assert.match(block, /overflow-wrap:\s*anywhere/u, "an unbroken token wraps inside the column");
+  assert.match(block, /-webkit-line-clamp:\s*6/u, "six lines before the control");
+});
+
+test("an expanded description is bounded, so the header cannot hide the way back", () => {
+  // #1657 review: the clamp was lifted on expand with nothing bounding the
+  // header; the panel scrolls, but an unbounded header still pushes the drawing
+  // and the close control off the screen.
+  const css = readFileSync(new URL("../src/styles/idea-tree.css", import.meta.url), "utf8")
+    .replace(/\/\*[\s\S]*?\*\//g, "");
+  const expanded: string[] = [];
+  for (const match of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    if (match[1].split(",").map((part) => part.trim()).includes(".idea-panel-objective.is-expanded")) expanded.push(match[2]);
+  }
+  const block = expanded.join("\n");
+  assert.match(block, /max-height:/u, "the expanded block has a ceiling");
+  assert.match(block, /overflow-y:\s*auto/u, "and scrolls inside itself past it");
 });

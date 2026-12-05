@@ -86,6 +86,46 @@
   color: var(--text-heading);
 }
 
+/* The task description reads as body text, not as a headline: it keeps the
+ * author's own line breaks and numbering, wraps an unbroken token inside this
+ * narrow column, and is clamped so a long one cannot own the panel — the rest
+ * is one click away. The legacy tree keeps its own h2 heading. */
+.idea-panel-objective {
+  margin: 2px 0 0;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 21px;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 6;
+}
+
+/* Expanded, the description is bounded: the panel scrolls (see .idea-panel),
+ * but a header that can grow without limit would still push the drawing and
+ * the way back off the screen. Past this the text scrolls inside itself. */
+.idea-panel-objective.is-expanded {
+  display: block;
+  -webkit-line-clamp: unset;
+  max-height: min(50vh, 420px);
+  overflow-y: auto;
+}
+
+.idea-panel-objective-toggle {
+  margin-top: 4px;
+  font-size: 11px;
+}
+
+/* Collapsing can take the control away (the text fits again); the paragraph
+ * then holds the keyboard instead of the focus falling to the page. */
+.idea-panel-objective:focus-visible {
+  outline: 2px solid var(--primary-strong);
+  outline-offset: 2px;
+}
+
 .idea-panel-header .eyebrow {
   font-size: 11px;
   letter-spacing: 0.08em;
