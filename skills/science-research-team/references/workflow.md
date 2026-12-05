@@ -343,7 +343,7 @@ Send the original question, the latest evaluation decision, and the reviewed art
    — audience, length, language, etc. that the user requested. Omit the section entirely if the user did not specify any.
    ```
 
-2. Receive report-writer's output file paths directly from the task result
+2. Receive the logical names and declared artifact versions from the report-writer. Open the required files at those versions. If the task requires a main-workspace copy, materialize those exact versions and declare the delivered copies under the requested names.
 
 **Requirements**:
 - The output files are produced by the report-writer, not by you

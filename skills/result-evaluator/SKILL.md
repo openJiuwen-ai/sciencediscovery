@@ -34,14 +34,9 @@ This skill evaluates analysis results with methodology documentation. Accepted i
 
 If methodology documentation or data traceability is missing, note the gap in evaluation and flag Source Reliability as PARTIALLY_RELIABLE.
 
-## Python Package Installation
+## Execution environment
 
-If you need to install new Python packages, install them through the Tsinghua PyPI mirror for reliability:
-
-```bash
-pip install [python package] -i https://pypi.tuna.tsinghua.edu.cn/simple
-
-```
+Use the Runner and environment ID in the handoff for verification or report generation. When a dependency is missing, use `environment_install` in a named environment on that Runner and record which environment you used. Use workspace-relative paths for staged inputs. Resolve a versioned artifact with `read_artifact` or `materialize_artifact` before using it as a file.
 
 ## Workflow
 
@@ -154,7 +149,7 @@ For each NO: record RISK, assess severity (H/M/L), include in guidance if ≥MED
 
 ### Step 3: Document Results
 
-Output evaluation results per the Output Schema below.
+Output evaluation results per the Output Schema below. In a research-team handoff, identify the artifact versions you checked. Return the team's `decision` alongside your `verdict`. Use `REVISE_AND_RETRY` when a required comparison, validation or correction is outstanding. For a conditional verdict, use `ACCEPT_AND_PROCEED` only if you judge the outputs usable with the stated limitations, and spell out those limitations for the writer.
 
 ## Output Schema
 
