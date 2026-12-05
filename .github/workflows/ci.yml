@@ -1321,6 +1321,14 @@ jobs:
           name: package-macos-arm64-${{ github.sha }}
           path: |
             application/release/ScienceDiscovery-*-mac-arm64.dmg
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload the macOS updater files
+        uses: actions/upload-artifact@v4
+        with:
+          name: package-macos-updater-${{ github.sha }}
+          path: |
             application/release/ScienceDiscovery-*-mac-arm64.zip
             application/release/latest-mac.yml
             application/release/ScienceDiscovery-*-mac-arm64.zip.blockmap
