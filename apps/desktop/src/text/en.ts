@@ -2878,6 +2878,9 @@ export const EN: Text = {
     pause: "Pause",
     resume: "Continue",
     end: "End",
+    /** The full-screen toggle, worded as the Evolve detail words its own. */
+    fullscreen: "Full screen",
+    exitFullscreen: "Exit full screen",
     open: "Open the task panel",
     create: {
       title: "Start an Idea Tree research",

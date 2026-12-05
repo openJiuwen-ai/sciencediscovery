@@ -7,7 +7,7 @@ import React from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 
 import { ApiRequestError, type ApiClient } from "../src/api/client.js";
-import type { IdeaResearchView } from "@sciencediscovery/schema";
+import type { IdeaResearchView, IdeaTreeNode } from "@sciencediscovery/schema";
 import { IdeaResearchPanel } from "../src/views/idea/IdeaResearchPanel.js";
 import { TEXT } from "../src/text.js";
 
@@ -104,6 +104,230 @@ test("the panel header shows the whole objective the transcript card shortened",
   const headings = panel.root.findAll((node) => node.type === "h2");
   assert.equal(String(headings[0]!.children.join("")), objective);
   panel.unmount();
+});
+
+
+/** The part of a keydown the panel reads, plus what a claiming sheet does to it. */
+interface KeydownLike { defaultPrevented: boolean; key: string; preventDefault: () => void }
+
+/** A document that records the panel's keydown listener. The renderer needs no
+ *  DOM, and the panel only asks for one listener, and only while it is full
+ *  screen, so this is the whole surface the Escape rule uses. */
+function fakeDocument() {
+  const listeners = new Set<(event: KeydownLike) => void>();
+  const previous = (globalThis as { document?: unknown }).document;
+  (globalThis as { document?: unknown }).document = {
+    addEventListener: (_type: string, listener: (event: KeydownLike) => void) => { listeners.add(listener); },
+    removeEventListener: (_type: string, listener: (event: KeydownLike) => void) => { listeners.delete(listener); },
+  };
+  return {
+    listeners,
+    press(key: string): KeydownLike {
+      const event: KeydownLike = {
+        defaultPrevented: false,
+        key,
+        preventDefault: () => { event.defaultPrevented = true; },
+      };
+      for (const listener of listeners) listener(event);
+      return event;
+    },
+    restore(): void { (globalThis as { document?: unknown }).document = previous; },
+  };
+}
+
+function rootSection(panel: ReactTestRenderer) {
+  return panel.root.findAll((node) => node.type === "section" && node.props["aria-label"] === t.heading)[0]!;
+}
+
+function headerActions(panel: ReactTestRenderer) {
+  return panel.root.findAll((node) => node.type === "div" && node.props.className === "idea-panel-header-actions")[0];
+}
+
+function hasClass(node: { props: { className?: unknown } }, name: string): boolean {
+  return String(node.props.className ?? "").split(" ").includes(name);
+}
+
+/** Found by its own class rather than by its words, so the baseline failure says
+ *  the control is missing instead of matching some other button. */
+function fullscreenToggle(panel: ReactTestRenderer) {
+  return panel.root.findAll((node) => node.type === "button" && hasClass(node, "idea-task-fullscreen"))[0];
+}
+
+test("the header offers full screen beside the close button, in one actions wrapper", async () => {
+  const api = fakeClient();
+  let panel!: ReactTestRenderer;
+  await act(async () => {
+    panel = create(React.createElement(IdeaResearchPanel, {
+      client: api,
+      onClose: () => undefined,
+      researchId: "research-1",
+      sessionId: "s1",
+    }));
+  });
+  await act(async () => { await flush(); });
+
+  const actions = headerActions(panel);
+  assert.ok(actions, "the header groups its controls in an actions wrapper");
+  const toggle = fullscreenToggle(panel);
+  assert.ok(toggle, "the panel offers full screen");
+  assert.equal(toggle.props["aria-pressed"], false, "a column is not pressed");
+  assert.equal(String(toggle.props.children), t.fullscreen);
+  assert.equal(toggle.props.title, t.fullscreen, "the title repeats the action");
+  const buttons = actions.findAllByType("button");
+  assert.equal(buttons.length, 2, "the toggle and the close button share the wrapper");
+  assert.ok(buttons.some((button) => hasClass(button, "idea-task-fullscreen")));
+  assert.ok(buttons.some((button) => button.props["aria-label"] === TEXT.settings.close));
+  panel.unmount();
+});
+
+test("full screen is offered even when the panel cannot be closed", async () => {
+  // Every other test in this file mounts the panel without onClose; the toggle
+  // must not be a passenger of it.
+  const panel = await renderPanel(fakeClient());
+  const actions = headerActions(panel);
+  assert.ok(actions, "the actions wrapper is there without a close button");
+  const buttons = actions.findAllByType("button");
+  assert.equal(buttons.length, 1, "the wrapper holds the toggle and nothing else");
+  assert.ok(hasClass(buttons[0]!, "idea-task-fullscreen"));
+  assert.ok(fullscreenToggle(panel), "the toggle is on screen");
+  panel.unmount();
+});
+
+test("the toggle fills the window and comes back, changing its own label", async () => {
+  const doc = fakeDocument();
+  try {
+    const panel = await renderPanel(fakeClient());
+    assert.equal(rootSection(panel).props.className, "idea-panel");
+
+    await act(async () => { fullscreenToggle(panel).props.onClick(); });
+    assert.equal(rootSection(panel).props.className, "idea-panel is-fullscreen", "the root carries the mode");
+    const open = fullscreenToggle(panel);
+    assert.equal(open.props["aria-pressed"], true);
+    assert.equal(String(open.props.children), t.exitFullscreen);
+    assert.equal(open.props.title, t.exitFullscreen, "the way back is named, not only drawn");
+
+    await act(async () => { fullscreenToggle(panel).props.onClick(); });
+    assert.equal(rootSection(panel).props.className, "idea-panel", "the second press returns to the column");
+    const closed = fullscreenToggle(panel);
+    assert.equal(closed.props["aria-pressed"], false);
+    assert.equal(String(closed.props.children), t.fullscreen);
+    panel.unmount();
+  } finally {
+    doc.restore();
+  }
+});
+
+test("Escape leaves full screen, and a column never takes the key", async () => {
+  const doc = fakeDocument();
+  try {
+    const panel = await renderPanel(fakeClient());
+    assert.equal(doc.listeners.size, 0, "a column registers no Escape listener");
+    const idle = doc.press("Escape");
+    assert.equal(idle.defaultPrevented, false, "an Escape beside the column is left to the shell");
+    assert.equal(rootSection(panel).props.className, "idea-panel");
+
+    await act(async () => { fullscreenToggle(panel).props.onClick(); });
+    assert.equal(doc.listeners.size, 1, "full screen takes the key while it is open");
+    let claimed!: KeydownLike;
+    await act(async () => { claimed = doc.press("Escape"); });
+    assert.equal(claimed.defaultPrevented, true, "the sheet claims the Escape it acts on");
+    assert.equal(rootSection(panel).props.className, "idea-panel", "Escape is the second way back");
+    assert.equal(doc.listeners.size, 0, "leaving full screen gives the key back");
+    panel.unmount();
+  } finally {
+    doc.restore();
+  }
+});
+
+test("a service that fails while full screen keeps the notice, 重试 and the way back", async () => {
+  // The stream is held open until the panel is already full screen, so the
+  // failure lands in that mode. A 503 is a prerequisite the reader can retry,
+  // not a reason to leave them on a full-window surface with no controls.
+  let failStream!: (reason: unknown) => void;
+  const stream = new Promise<Response>((_resolve, reject) => { failStream = reject; });
+  const api = {
+    request: async () => view("running"),
+    fetchStream: async () => stream,
+  } as unknown as ApiClient;
+  const doc = fakeDocument();
+  try {
+    const panel = await renderPanel(api);
+    await act(async () => { fullscreenToggle(panel).props.onClick(); });
+    assert.equal(rootSection(panel).props.className, "idea-panel is-fullscreen");
+
+    await act(async () => {
+      failStream(new ApiRequestError("Evolve is not initialized or unavailable", 503));
+      await flush();
+    });
+
+    assert.equal(panel.root.findAll((node) => node.type === "section" && node.props["aria-label"] === t.heading).length, 1, "the notice stays on the panel's own section");
+    assert.equal(rootSection(panel).props.className, "idea-panel is-fullscreen", "the mode is the panel's, not the view's");
+    assert.match(JSON.stringify(panel.toJSON()), /尚未就绪/);
+    assert.ok(buttonWith(panel, t.retry), "重试 is still reachable in full screen");
+    const toggle = fullscreenToggle(panel);
+    assert.ok(toggle, "the way back is still on screen");
+    assert.equal(toggle.props["aria-pressed"], true);
+    assert.equal(String(toggle.props.children), t.exitFullscreen);
+
+    await act(async () => { doc.press("Escape"); });
+    assert.equal(rootSection(panel).props.className, "idea-panel", "Escape still leaves the mode");
+    panel.unmount();
+  } finally {
+    doc.restore();
+  }
+});
+
+test("leaving full screen keeps the tree, the selected node and the view it showed", async () => {
+  const selected: IdeaTreeNode = {
+    activeExecutionId: null,
+    artifactRefs: [],
+    attemptCount: 0,
+    childrenIds: [],
+    completedResultHandle: null,
+    createdAt: "2026-11-18T00:00:00Z",
+    depth: 0,
+    hypothesis: "缓释膜的孔径分布决定通量",
+    id: "node-1",
+    insight: null,
+    lastExecutionId: null,
+    parentId: null,
+    priority: 0,
+    pruneReason: null,
+    result: null,
+    score: null,
+    searchStatus: "active",
+    status: "pending",
+    updatedAt: "2026-11-18T00:00:00Z",
+  };
+  const base = view();
+  const withNode = { ...base, graph: { ...base.graph, nodes: [selected] } };
+  const api = {
+    reads: 0,
+    request: async () => { api.reads += 1; return withNode; },
+    fetchStream: async () => new Response("", { status: 200, headers: { "content-type": "text/event-stream" } }),
+  } as unknown as ApiClient & { reads: number };
+
+  const doc = fakeDocument();
+  try {
+    const panel = await renderPanel(api);
+    const nodeButton = panel.root.findAll((node) => node.type === "button" && String(node.props.className).includes("idea-tree-node-button"))[0]!;
+    await act(async () => { nodeButton.props.onClick(); });
+    assert.equal(panel.root.findAll((node) => node.type === "section" && node.props["aria-label"] === t.detail.title).length, 1, "the node was selected");
+    const readsBefore = api.reads;
+
+    await act(async () => { fullscreenToggle(panel).props.onClick(); });
+    await act(async () => { fullscreenToggle(panel).props.onClick(); });
+
+    const detail = panel.root.findAll((node) => node.type === "section" && node.props["aria-label"] === t.detail.title)[0];
+    assert.ok(detail, "the selected node's detail survived the round trip");
+    const hypothesis = detail.findAll((node) => node.type === "p" && node.props.className === "idea-node-hypothesis")[0];
+    assert.equal(String(hypothesis?.props.children), "缓释膜的孔径分布决定通量");
+    assert.equal(panel.root.findAll((node) => node.type === "button" && node.props["aria-pressed"] === true && String(node.props.className).includes("idea-tree-node-button")).length, 1, "the node is still selected");
+    assert.equal(api.reads, readsBefore, "the panel was not rebuilt: nothing was read again");
+    panel.unmount();
+  } finally {
+    doc.restore();
+  }
 });
 
 test("a 503 is a prerequisite, not an empty tree", async () => {
