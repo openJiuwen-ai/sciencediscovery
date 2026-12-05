@@ -121,6 +121,15 @@ export function readyForDelivery(snapshot, main) {
     && snapshot.activity.timers.every(x => x.state !== 'fired' || x.dueAt <= finished);
 }
 
+// Allow time for final artifact publication once the entire run chain is idle.
+// Missing declared files cannot be substituted with files from the seeded workspace.
+export function settledDeliveryOutcome(status, missing, quietMs, errors) {
+  if (status === 'passed' && !missing.length && quietMs >= 5_000) return 'delivered';
+  const readFailure = errors.some(message => message !== 'No declared Artifact from this Run chain');
+  if (missing.length && !readFailure && quietMs >= 30_000) return 'missing';
+  return 'waiting';
+}
+
 export function selectedProcesses(rows) {
   const selected = new Set(rows.filter(r => r.matches).map(r => r.pid));
   let changed = true;

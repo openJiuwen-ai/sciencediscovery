@@ -5,7 +5,7 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createTest } from "../../support/tagged/compat.mjs";
-import { readyForDelivery } from "./metrics.mjs";
+import { readyForDelivery, settledDeliveryOutcome } from "./metrics.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import { analysisPrompt, loadAnalysisPrompt, researchTeamParameters, researchTeamReference, selectedCases, cases, manifest, L5_EXCLUDED_CASE_IDS } from "./cases.ts";
 
@@ -100,4 +100,12 @@ test("completed child bookkeeping can follow the main handoff while active work 
   assert.equal(readyForDelivery({ ...snapshot, activity: {
     ...activity, executions: [{ state: "completed", finishedAt: child.finishedAt }],
   } }, main), false);
+});
+
+test("an idle delivery reports missing files and preserves retries for unreadable versions", () => {
+  assert.equal(settledDeliveryOutcome("failed", ["answer.txt"], 5_000, []), "waiting");
+  assert.equal(settledDeliveryOutcome("failed", ["answer.txt"], 30_000, []), "missing");
+  assert.equal(settledDeliveryOutcome("failed", ["answer.txt"], 30_000, ["No declared Artifact from this Run chain"]), "missing");
+  assert.equal(settledDeliveryOutcome("partial", ["answer.txt"], 30_000, ["version: read error"]), "waiting");
+  assert.equal(settledDeliveryOutcome("passed", [], 5_000, []), "delivered");
 });
