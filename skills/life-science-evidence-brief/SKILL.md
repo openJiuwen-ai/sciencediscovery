@@ -1,11 +1,17 @@
 ---
 name: life-science-evidence-brief
-description: Research scientific questions with enabled literature and database connectors, distinguish curated annotations from paper evidence, and produce a cautious claim-to-source brief. Use for gene/protein function summaries, literature scans, evidence tables, paper abstract reading, or cited scientific reports.
+description: Research scientific questions with enabled literature and database connectors, distinguish curated annotations from paper evidence, and produce a cautious claim-to-source brief. Use for gene/protein function summaries, literature scans, evidence tables, paper abstract reading, or short cited scientific briefs; not systematic full-text reviews, independent analysis/evaluation loops, or multi-agent research orchestration.
 ---
 
 # Life Science Evidence Brief
 
 Create an auditable evidence brief from brokered public database records. Keep every factual claim within the scope of the retrieved records.
+
+## Scope and routing
+
+Use a single-agent brief for ordinary scientific questions that need retrieved evidence. A question about biology, a request for citations, or the word "research" alone does not require a team. Source scope is database records, metadata and abstracts unless separately supplied full text is available.
+
+Use `science-research-team` only when the user explicitly requests a coordinated research workflow or iterative analysis with independent evaluation. For an isolated search, extraction or computational task, use that individual skill instead.
 
 ## Workflow
 

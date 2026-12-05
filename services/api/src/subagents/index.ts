@@ -257,6 +257,7 @@ export function formatSubagentExecutionPrompt(input: SubagentInput, handoff: Non
   const brief = input.brief;
   return [
     ...(brief ? [
+      "The structured brief defines acceptance criteria and takes precedence over conflicting task instructions below.",
       `Brief version: ${brief.version ?? 1}`,
       `Task: ${input.description}`,
       `Goal:\n${brief.goal}`,

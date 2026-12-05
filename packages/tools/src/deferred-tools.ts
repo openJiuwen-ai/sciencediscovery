@@ -26,6 +26,7 @@
 import { createHash } from "node:crypto";
 
 import type { AgentTool } from "./types.js";
+import type { ToolSpec } from "./registry.js";
 
 export const TOOL_SEARCH_NAME = "tool_search";
 const MAX_RESULTS = 5;
@@ -53,11 +54,11 @@ function countMatches(pattern: string, haystack: string): number {
   }
 }
 
-function openAiFunctionSchema(tool: AgentTool): Record<string, unknown> {
+function openAiFunctionSchema(tool: ToolSpec): Record<string, unknown> {
   return {
     name: tool.name,
     description: tool.description,
-    parameters: tool.parameters as unknown as Record<string, unknown>,
+    parameters: tool.parameters,
   };
 }
 
@@ -65,7 +66,7 @@ export class DeferredToolCatalog {
   readonly names: ReadonlySet<string>;
   readonly hash: string;
 
-  constructor(readonly tools: readonly AgentTool[]) {
+  constructor(readonly tools: readonly ToolSpec[]) {
     this.names = new Set(tools.map((tool) => tool.name));
     const canonical = [...tools]
       .sort((a, b) => a.name.localeCompare(b.name))
@@ -73,7 +74,7 @@ export class DeferredToolCatalog {
     this.hash = createHash("sha256").update(JSON.stringify(canonical)).digest("hex").slice(0, 16);
   }
 
-  search(rawQuery: string): AgentTool[] {
+  search(rawQuery: string): ToolSpec[] {
     const query = rawQuery.trim();
     if (!query) return [];
 
@@ -97,7 +98,7 @@ export class DeferredToolCatalog {
     }
 
     const regex = compileQueryRegex(query);
-    const scored: Array<{ score: number; tool: AgentTool }> = [];
+    const scored: Array<{ score: number; tool: ToolSpec }> = [];
     for (const tool of this.tools) {
       if (regex.test(`${tool.name} ${tool.description}`)) {
         scored.push({ score: regex.test(tool.name) ? 2 : 1, tool });

@@ -13,6 +13,8 @@ import { settingsConfirmationInstruction } from "../configuration/settings-confi
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import { capabilityObservationEvent } from "../agent-run/capability-observations.js";
+
 import { setTimeout as runtimeDelay } from "node:timers/promises";
 import { ApiStatusError } from "../http/api-status-error.js";
 export { ApiStatusError };
@@ -20,7 +22,7 @@ import { routeSpecialistPermissions } from "../specialist-runtime/permissions.js
 import { createNativeAgent } from "../native-agent/index.js";
 import { mainRuntimeConfigTool } from "../specialist-runtime/main-config.js";
 import { codexAgentFactory } from "../specialist-runtime/agent.js";
-import { createSessionTitleTool, sessionTitleInstructions } from "./session-title-tool.js";
+import { createSessionTitleTool } from "./session-title-tool.js";
 import { materializeArtifact } from "../artifacts/materialize.js";
 import { CONFIGURATION_PENDING_STATES, configurationDecisionReady, getConfigurationInteraction, listConfigurationInteractions } from "../configuration/interaction-wait.js";
 import { persistNativeConfigurationWait } from "../configuration/runtime-bridge.js";
@@ -969,7 +971,6 @@ async function executeAgentRun(
   const workflowInstructions = [
     CONFIGURATION_CONNECTOR_DISCOVERY_INSTRUCTIONS,
     ideaTreeLeadInstructions(settingsSnapshot.ideaTreeSettings),
-    sessionTitleInstructions(session.title),
   ].filter(Boolean).join("\n\n");
   let leaseHeartbeatQueue = Promise.resolve();
   let leaseHeartbeatTimer: ReturnType<typeof setInterval> | undefined;
@@ -2288,10 +2289,15 @@ async function executeAgentRun(
               name: subagentConfig.name,
             },
             skills: subagentSkills,
+            inheritGlobalSdkSkills: settingsSnapshot.skillSelectionMode === "all" && pluginEnabled(settingsSnapshot.plugins, "skill")
+              && (!sessionSpecialist || specialistCapabilityAccess(sessionSpecialist) !== "specific")
+              && (!specialist || specialistCapabilityAccess(specialist) !== "specific"),
             ...(specialist ? { specialist: { description: specialist.description, instructions: specialist.instructions, name: specialist.name } } : {}),
             workspaceRoot: subagentWorkspaceRoot,
           };
           const observeSubagentEvent = (event: Parameters<NonNullable<import("../agent-run/create-agent-run.js").AgentRunBindings["observer"]>>[0]) => {
+            const observation = capabilityObservationEvent(event, `subagent:${subagent.id}`);
+            if (observation) void emit(observation);
             if (event.type === "turn_start") {
               activeMessageStep = undefined;
               const nextTurn = subagent.turnCount + 1;
@@ -2592,6 +2598,8 @@ async function executeAgentRun(
     history: promptHistory,
     ...(skillPackagesRoot ? { skillPackagesRoot } : {}),
     skills: runtimeSkills,
+    inheritGlobalSdkSkills: settingsSnapshot.skillSelectionMode === "all" && pluginEnabled(settingsSnapshot.plugins, "skill")
+      && (!sessionSpecialist || specialistCapabilityAccess(sessionSpecialist) !== "specific"),
     specialists: store.listSpecialists()
       .filter((specialist) => specialist.enabled !== false)
       .map((specialist) => ({
@@ -2650,6 +2658,8 @@ async function executeAgentRun(
   });
   const observeMainEvent: NonNullable<import("../agent-run/create-agent-run.js").AgentRunBindings["observer"]> = (event) => {
     const publish = (value: RunStreamEvent) => emit({ ...value, ...(event.evidence ? { evidence: event.evidence } : {}) });
+    const observation = capabilityObservationEvent(event, "main");
+    if (observation) void publish(observation);
     const active = activeSessions.get(sessionId);
     if (active) active.lastActivityAt = new Date().toISOString();
     if (event.type === "model_usage") {
@@ -3551,6 +3561,7 @@ export function computeSettingsSnapshot(store: SessionStore, sessionId: string):
     enabledConnectorIds: capabilities.connectorIds,
     enabledSkillIds: capabilities.skillIds,
   };
+
   // A specific Specialist's skill set is its own list. Pinned libraries are a
   // separate Session-level way to recall skills, so they cannot remain in the
   // snapshot or an empty specific selection would still receive their skills.

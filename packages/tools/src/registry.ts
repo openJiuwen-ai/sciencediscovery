@@ -17,6 +17,7 @@ import {
   autoPromoteFromRouting,
   blockedDeferredToolResult,
   buildDeferredToolState,
+  DeferredToolCatalog,
   deferredToolsPromptSection,
   hiddenDeferredNames,
   routingHintsPromptSection,
@@ -351,7 +352,7 @@ export function sanitizeToolDetails(details: unknown): unknown {
 export class ToolRegistry<TMessage extends RuntimeMessage> implements ToolDispatcher<TMessage> {
   private readonly tools: ReadonlyMap<string, AgentTool>;
   private readonly orderedTools: readonly AgentTool[];
-  private readonly deferredState: DeferredToolState | undefined;
+  private deferredState: DeferredToolState | undefined;
   private readonly loopGuard: ToolLoopGuard;
   private nextExecutionSequence = 0;
   private readonly failureStreaks = new Map<string, number>();
@@ -370,8 +371,27 @@ export class ToolRegistry<TMessage extends RuntimeMessage> implements ToolDispat
     this.loopGuard = options.loopGuard ?? new ToolLoopGuard();
   }
 
+  private readonly externalDiscovery = new Map<string, ToolSpec>();
+
+  /** Discover executor-owned tools without registering handlers or granting execution permission. */
+  discoverExternalTools(specs: readonly ToolSpec[]): void {
+    for (const spec of specs) {
+      if (!this.tools.has(spec.name)) this.externalDiscovery.set(spec.name, spec);
+    }
+    const tools = [...this.orderedTools.filter((tool) => tool.deferred), ...this.externalDiscovery.values()];
+    if (tools.length) this.deferredState = {
+      catalog: new DeferredToolCatalog(tools), promoted: this.deferredState?.promoted ?? new Set(),
+    };
+  }
+
   promoteForRequest(text: string): string[] {
     return autoPromoteFromRouting(this.availableDeferredState(), this.availableTools(), text);
+  }
+
+  /** Expose known, currently allowed tools after a trusted runtime dependency appears. */
+  promoteTools(names: readonly string[]): void {
+    const state = this.availableDeferredState();
+    for (const name of names) if (state?.catalog.names.has(name)) state.promoted.add(name);
   }
 
   deferredNames(): ReadonlySet<string> {
@@ -397,6 +417,9 @@ export class ToolRegistry<TMessage extends RuntimeMessage> implements ToolDispat
     const specs = this.availableTools()
       .filter((tool) => !hidden.has(tool.name))
       .map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.parameters as unknown }));
+    for (const spec of this.externalDiscovery.values()) {
+      if (deferredState?.promoted.has(spec.name)) specs.push(spec);
+    }
     if (deferredState) specs.push({ ...TOOL_SEARCH_SPEC });
     return specs;
   }
@@ -520,6 +543,7 @@ export class ToolRegistry<TMessage extends RuntimeMessage> implements ToolDispat
       const guarded = await this.options.outputGuard.applyDetailed(call.name, content, selfBounded, retainedContent);
       content = guarded.content;
       outputRecord = guarded.record;
+      if (outputRecord) this.promoteTools(["read_tool_output"]);
     } else if (retainedContent !== undefined) {
       content = retainedOutputNotice(content);
     }
@@ -557,11 +581,9 @@ export class ToolRegistry<TMessage extends RuntimeMessage> implements ToolDispat
   private availableDeferredState(): DeferredToolState | undefined {
     if (!this.deferredState) return undefined;
     const available = this.availableTools().filter((tool) => this.deferredState!.catalog.names.has(tool.name));
-    if (!available.length) return undefined;
-    const state = buildDeferredToolState(available);
-    if (!state) return undefined;
-    state.promoted = this.deferredState.promoted;
-    return state;
+    const specs = [...available, ...this.externalDiscovery.values()];
+    if (!specs.length) return undefined;
+    return { catalog: new DeferredToolCatalog(specs), promoted: this.deferredState.promoted };
   }
 
   private async executeRegistered(

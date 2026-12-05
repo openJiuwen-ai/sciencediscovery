@@ -1,6 +1,6 @@
 ---
 name: evolve-design
-description: Use when the user wants to improve something by repeated search rather than one edit — a program, a prompt, a document, a pipeline, a configuration, an experimental protocol. Triggers on `/evolve-design`, "把这个做得更好", "搜索一个更好的方案", or any request to optimise against a measurable target. Runs a short checkpointed design conversation, verifies the scoring can rank candidates, then calls `create_evolve_run`. Not for a single fix, a refactor, or a question about existing code.
+description: Design iterative searches over programs, prompts, documents or other candidates against a measurable target. Use for /evolve-design or requested repeated optimization; not one-off fixes, refactors or code questions.
 metadata:
   version: 1.3.0
 ---

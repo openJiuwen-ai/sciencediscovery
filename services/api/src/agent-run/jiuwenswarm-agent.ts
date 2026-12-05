@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import { measureModelInput } from "./capability-observations.js";
 import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -23,6 +24,8 @@ import { DurableContextStore } from "@sciencediscovery/context";
 
 import { startModelGateway, withoutWithheldNotice, type ModelGateway } from "./jiuwenswarm-model-gateway.js";
 import { importSkillsToJiuwenSwarm, listJiuwenSwarmSkills, skillLoadedBy } from "./jiuwenswarm-skills.js";
+import { sessionSkillSection, type SessionSkill } from "./jiuwenswarm-skill-catalog.js";
+import { compactNativeTool } from "./jiuwenswarm-tool-descriptions.js";
 import { seedHistoryText } from "./history-seed.js";
 import { JiuwenSwarmTrajectory, stateProvider } from "./jiuwenswarm-trajectory.js";
 import { waitForRecording } from "./recording-wait.js";
@@ -30,7 +33,7 @@ import { RunDeadlines } from "./run-deadlines.js";
 import { jiuwenSwarmWebResult } from "./jiuwenswarm-web-settings.js";
 
 import { resolveModelClientPolicy, type ModelUsage, type streamModelTurn } from "@sciencediscovery/model";
-import { BUNDLED_SKILL_IDS, subagentCapableParentRunTimeoutMs } from "@sciencediscovery/specialist";
+import { BUNDLED_SKILL_IDS, DEFAULT_DISABLED_BUNDLED_SKILL_IDS, subagentCapableParentRunTimeoutMs } from "@sciencediscovery/specialist";
 
 import {
   composeSystemPrompt,
@@ -70,9 +73,9 @@ export interface JiuwenSwarmAgentConfig {
    */
   planning?: "todo" | "update_plan";
   /**
-   * What becomes of JiuwenSwarm's own system prompt. `prepend` (default): it stays whole (identity, safety,
+   * What becomes of JiuwenSwarm's own system prompt. `prepend`: it stays whole (identity, safety,
    * tool rules, memory, context compression, installed skills); ScienceDiscovery's product prompt goes before
-   * it and the run contract after it. `replace`: ScienceDiscovery's takes its place.
+   * it and the run contract after it. `replace` (default): ScienceDiscovery's takes its place.
    */
   prompt?: "prepend" | "replace";
   /**
@@ -83,8 +86,8 @@ export interface JiuwenSwarmAgentConfig {
    */
   tools?: "jiuwenswarm" | "ours";
   /**
-   * Whose skill mechanism the model uses. `jiuwenswarm` (default, with the `prepend` prompt and JiuwenSwarm's
-   * tools): the run's skills are installed in JiuwenSwarm, listed by its prompt and loaded with its `skill_tool`;
+   * Whose skill mechanism the model uses. `jiuwenswarm` (default, with JiuwenSwarm's
+   * tools): the run's skills are installed in JiuwenSwarm, listed in the session catalog and loaded with `skill_tool`;
    * ScienceDiscovery's skill catalog is left out; `read_skill` and, when resources exist,
    * `read_skill_resource` remain as fallbacks. `ours`: ScienceDiscovery's catalog and tools.
    */
@@ -111,7 +114,7 @@ export interface JiuwenSwarmAgentConfig {
  */
 export const TODO_PLANNING_SECTION = [
   "## Planning",
-  "For work with several steps, keep a task list with `todo_create` (creates or replaces the whole list), `todo_modify` (update, insert, cancel or delete items) and `todo_list`. The runtime provides them next to the workspace tools above; they are the way to plan.",
+  "For work with several steps, keep a task list with todo_create and todo_modify; inspect it with todo_list and todo_get. Simple questions do not need a plan.",
   "Mark a task in_progress before you start it and completed as soon as it is done; do not finish several at once. Keep the list short, at most 20 items, and change it when new evidence changes the approach.",
 ].join("\n");
 
@@ -157,7 +160,7 @@ export const JIUWENSWARM_NATIVE_WEB_TOOLS: Record<string, readonly string[]> = {
 export const JIUWENSWARM_HOST_TOOLS = ["bash", "read_file", "write_file", "edit_file", "glob", "list_files", "grep", "read_pdf"] as const;
 
 /** What the model is told instead: JiuwenSwarm's own prompt still names those tools. */
-export const HOST_TOOLS_SECTION = "Commands, scripts and file writes run in the sandbox through run_shell; read workspace files with read_file and list_files. Use workspace-relative paths in run_shell (for example, report.md): the host working directory shown by JiuwenSwarm is not accessible at the same absolute path inside the sandbox. JiuwenSwarm's bash, write_file, edit_file, glob, grep and read_pdf are not available here. skill_index may show absolute host paths for Skills, but those paths are not workspace paths: never pass them to read_file or run_shell. Load an indexed Skill with skill_tool(skill_name=<name>, relative_file_path=\"SKILL.md\"), and use skill_tool for its referenced package files. If skill_tool fails, including a filesystem lock error, immediately load that Skill with read_skill(skillId=<ScienceDiscovery skill id>) instead; use read_skill_resource for its referenced package files. Do not try to recover a failed skill_tool call by reading its host path with run_shell.";
+export const HOST_TOOLS_SECTION = "Commands, scripts and file writes run in the sandbox through run_shell; read workspace files with read_file and list_files. Use workspace-relative paths in run_shell (for example, report.md): the host working directory shown by JiuwenSwarm is not accessible at the same absolute path inside the sandbox. JiuwenSwarm's bash, write_file, edit_file, glob, grep and read_pdf are not available here. Skill host paths are not workspace paths: never pass them to read_file or run_shell. Load an allowed Skill with skill_tool(skill_name=<name>, relative_file_path=\"SKILL.md\"), and use skill_tool for its referenced package files. If skill_tool fails and its catalog entry has an id, load that Skill with read_skill(skillId=<id>) instead; use read_skill_resource for its referenced package files. Without an id, report the loading failure. Do not try to recover a failed skill_tool call by reading its host path with run_shell.";
 
 /**
  * ScienceDiscovery's tools JiuwenSwarm's permission engine asks the user about: those that needed approval before
@@ -227,7 +230,8 @@ export function jiuwenSwarmConfigFromEnv(env: NodeJS.ProcessEnv = process.env): 
     adapterUrl: adapterUrl.replace(/\/+$/, ""),
     ...(env.SCIENCE_AGENT_ADAPTER_TOKEN?.trim() ? { adapterToken: env.SCIENCE_AGENT_ADAPTER_TOKEN.trim() } : {}),
     ...(env.SCIENCE_AGENT_JIUWENSWARM_PLANNING?.trim() === "update_plan" ? { planning: "update_plan" as const } : {}),
-    ...(env.SCIENCE_AGENT_JIUWENSWARM_PROMPT?.trim() === "replace" ? { prompt: "replace" as const } : {}),
+    ...(env.SCIENCE_AGENT_JIUWENSWARM_PROMPT?.trim() === "prepend" ? { prompt: "prepend" as const }
+      : env.SCIENCE_AGENT_JIUWENSWARM_PROMPT?.trim() === "replace" ? { prompt: "replace" as const } : {}),
     ...(env.SCIENCE_AGENT_JIUWENSWARM_TOOLS?.trim() === "ours" ? { tools: "ours" as const } : {}),
     ...(env.SCIENCE_AGENT_JIUWENSWARM_SKILLS?.trim() === "ours" ? { skills: "ours" as const } : {}),
     ...(env.SCIENCE_AGENT_SKILL_SELECTION?.trim() === "desktop" ? { skillSelection: "desktop" as const } : {}),
@@ -260,6 +264,7 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
   private readonly skillIds = new Map<string, string>();
   /** Skill ids that are enabled in JiuwenSwarm's global switch. Used to keep disabled skills out of the read_skill fallback. */
   private enabledSkillIds = new Set<string>();
+  private globalSdkSkills: Array<{ id?: string; name: string; description: string; source?: string }> = [];
   /** Loads a skill the ScienceDiscovery way, so that what depends on a loaded skill (create_skill) sees it. */
   private loadSkill?: (id: string) => void;
   /** The run's trajectory (model inputs, answers, tool observations), recorded as the built-in loop records it. */
@@ -298,7 +303,19 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
     await this.execute(text);
   }
 
+  private readonly fallbackCalls = new Map<string, { skillId: string; toolName: "read_skill" | "read_skill_resource" }>();
+
   private emit(event: AgentEvent): void {
+    if (event.type === "tool_execution_start" && this.usesJiuwenSwarmSkills()
+      && (event.toolName === "read_skill" || event.toolName === "read_skill_resource")
+      && typeof event.args.skillId === "string" && this.enabledSkillIds.has(event.args.skillId)) {
+      this.fallbackCalls.set(event.toolCallId, { skillId: event.args.skillId, toolName: event.toolName });
+    }
+    if (event.type === "tool_execution_end") {
+      const fallback = this.fallbackCalls.get(event.toolCallId);
+      this.fallbackCalls.delete(event.toolCallId);
+      if (fallback && !event.isError) this.emit({ type: "skill_fallback", fallback: { ...fallback, stage: "used", reason: "compatibility-reader" } });
+    }
     this.markProgress(`agent:${event.type}`);
     const evidence = this.trajectory?.evidence(event as { type: string; responseId?: unknown; turn?: unknown });
     const tagged = evidence ? { ...event, evidence } as AgentEvent : event;
@@ -356,11 +373,14 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
       },
     } : runtimeOptions;
     const registry = createToolRegistry(registryOptions, plugins, durable, {
+      deferTool: isDeferredWorkspaceTool,
       onProgress: (call, chunk) => this.emit({ type: "tool_execution_progress", toolCallId: call.id, toolName: call.name, chunk }),
       ...(trajectory.enabled ? { recordResult: (input) => trajectory.observe(input as never) } : {}),
     });
     const tools = new Map(registry.values().map((tool) => [tool.name, tool]));
-    await offerDeferredTools(registry, tools, this.controller.signal);
+    registry.promoteForRequest(text);
+    // Register discovery even when only executor-owned tools are deferred on the first model request.
+    tools.set(TOOL_SEARCH_NAME, { ...TOOL_SEARCH_SPEC, label: "Tool search" } as unknown as AgentTool);
     // The components a turn's state snapshot is checkpointed against. They exist only once the
     // registry and the plugin scope do, which is why this is wired here rather than at construction.
     trajectory.useStateProviders({
@@ -393,6 +413,7 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
     if (jiuwenSwarmSubagents) tools.delete("task");
     await this.installSkills(tools, allJiuwenSwarmTools);
     this.loadSkill = (id) => {
+      registry.promoteTools(["read_skill", ...(id === "skill-creator" ? ["create_skill"] : [])]);
       void registry.execute({ id: randomUUID(), name: "read_skill", args: { skillId: id } } as never, this.controller.signal)
         .catch(() => undefined);
     };
@@ -408,7 +429,7 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
       executor: "jiuwenswarm",
       model: { model: endpoint.model, apiProtocol: endpoint.apiProtocol, apiVariant: endpoint.apiVariant },
       tools: [...tools.values()].map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.parameters })),
-      config: { planning: this.config.planning ?? "todo", prompt: this.config.prompt ?? "prepend", tools: this.config.tools ?? "jiuwenswarm", skills: this.config.skills ?? "jiuwenswarm", subagents: this.config.subagents ?? "task" },
+      config: { planning: this.config.planning ?? "todo", prompt: this.config.prompt ?? "replace", tools: this.config.tools ?? "jiuwenswarm", skills: this.config.skills ?? "jiuwenswarm", subagents: this.config.subagents ?? "task" },
     }).catch((error: unknown) => console.warn(`[jiuwenswarm-agent] trajectory not recorded: ${error instanceof Error ? error.message : String(error)}`));
     const modelGateway = await startModelGateway(endpoint, policy, this.controller.signal, this.config.modelStreamer,
       trajectory.enabled ? {
@@ -417,7 +438,27 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
         // call's record carries its own id even when another call is in flight (#1133).
         completed: (turn, history, call) => trajectory.modelCompleted(turn, history, call),
       } : undefined,
-      { progress: () => this.markProgress("model:upstream"), beforeTurn: () => this.emit({ type: "turn_start" }),
+      { exposeTools: (incoming, systemPrompt) => {
+          // Swarm-native subagents and housekeeping do not have our discovery bridge.
+          if (!incoming.some((tool) => tool.name === TOOL_SEARCH_NAME)) return { tools: incoming, systemPrompt };
+          registry.discoverExternalTools(incoming.filter((tool) => !tools.has(tool.name) && !ALWAYS_VISIBLE_NATIVE_TOOLS.has(tool.name)));
+          const visible = new Set(registry.visibleSpecs().map((tool) => tool.name));
+          const exposed = incoming.filter((tool) => {
+            const managed = tools.has(tool.name) || registry.deferredNames().has(tool.name);
+            return !managed || visible.has(tool.name) || tool.name === TOOL_SEARCH_NAME;
+          });
+          const exposedNames = new Set(exposed.map((tool) => tool.name));
+          const scopedPrompt = systemPrompt.replace(this.workspacePrompt(tools), () => this.workspacePrompt(tools, exposedNames));
+          return {
+            deferredToolNames: incoming.filter(tool => registry.deferredNames().has(tool.name)).map(tool => tool.name),
+            tools: exposed.map((tool) => (allJiuwenSwarmTools || jiuwenSwarmPlans) && !tools.has(tool.name) ? compactNativeTool(tool) : tool),
+            systemPrompt: [scopedPrompt, ...registry.promptSections()].filter(Boolean).join("\n\n"),
+          };
+        },
+        progress: () => this.markProgress("model:upstream"), beforeTurn: () => this.emit({ type: "turn_start" }),
+        onRequest: ({ tools: visible, systemPrompt, responseId, deferredToolNames }) => this.emit({
+          type: "model_input", metrics: measureModelInput(systemPrompt, visible, new Set(deferredToolNames), this.usesJiuwenSwarmSkills() ? this.sdkSkillCatalog().length : (this.options.skills?.length ?? 0), responseId),
+        }),
         onUsage: usage => this.usage.record(usage),
         // Only the run's own instance has the output-recovery boundary; JiuwenSwarm's sub-agents do not.
         recoversWithheldCalls: !jiuwenSwarmSubagents,
@@ -489,8 +530,7 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
 
   private usesJiuwenSwarmSkills(): boolean {
     return (this.config.skills ?? "jiuwenswarm") === "jiuwenswarm"
-      && (this.config.tools ?? "jiuwenswarm") === "jiuwenswarm"
-      && (this.config.prompt ?? "prepend") === "prepend";
+      && (this.config.tools ?? "jiuwenswarm") === "jiuwenswarm";
   }
 
   /** Filter before plugins register readers, resources and skill-dependent tools. */
@@ -500,18 +540,23 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
       this.enabledSkillIds = new Set(skills.map((skill) => skill.id));
       return this.options;
     }
-    if (!skills.length) return this.options;
+    if (!skills.length && !this.options.inheritGlobalSdkSkills) return this.options;
     // A failed read must not silently turn off skills or bypass the global switches.
     const installed = await listJiuwenSwarmSkills(this.config, this.controller.signal);
+    if (this.options.inheritGlobalSdkSkills) {
+      this.globalSdkSkills = installed.filter((skill) => skill.enabled)
+        .map((skill) => ({ id: skill.skillId, name: skill.name, description: typeof skill.description === "string" ? skill.description : "", source: skill.source }));
+    }
     const installedById = new Map(installed.flatMap((skill) => skill.skillId ? [[skill.skillId, skill] as const] : []));
     this.enabledSkillIds = new Set(skills.filter((skill) => {
       const existing = installedById.get(skill.id);
       if (existing) return existing.enabled;
-      // Bundled skills default to enabled until JiuwenSwarm has a saved switch.
+      // Bundled research skills default on; legacy Idea Tree roles require an explicit SDK switch.
       // Managed Desktop packages still require explicit enable; Library references
       // and non-Desktop runs retain first-use import.
-      return BUNDLED_SKILL_IDS.some((id) => id === skill.id)
-        || this.config.skillSelection !== "desktop" || skill.importOnRun === true;
+      return !DEFAULT_DISABLED_BUNDLED_SKILL_IDS.includes(skill.id)
+        && (BUNDLED_SKILL_IDS.some((id) => id === skill.id)
+          || this.config.skillSelection !== "desktop" || skill.importOnRun === true);
     }).map((skill) => skill.id));
     return { ...this.options, skills: skills.filter((skill) => this.enabledSkillIds.has(skill.id)) };
   }
@@ -527,7 +572,7 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
     if (!this.usesJiuwenSwarmSkills() || !allJiuwenSwarmTools || !root || !tools.has("read_skill")) return;
     const skillsToStage = skills.filter((skill) => this.enabledSkillIds.has(skill.id));
     const imported = skillsToStage.length && root
-      ? await importSkillsToJiuwenSwarm(this.config, skillsToStage.map(({ hash, id }) => ({ hash, id })), root, this.controller.signal)
+      ? await importSkillsToJiuwenSwarm(this.config, skillsToStage.map(({ hash, id }) => ({ hash, id })), root, this.controller.signal, fallback => this.emit({ type: "skill_fallback", fallback }))
       : new Map<string, string>();
 
     for (const [id, name] of imported) {
@@ -636,6 +681,33 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
     }
   }
 
+  private sdkSkillCatalog(): SessionSkill[] {
+    const catalog = new Map<string, SessionSkill>(this.globalSdkSkills.map(skill =>
+      [skill.name, { ...skill, loader: "skill_tool" }]));
+    for (const skill of this.options.skills ?? []) {
+      if (!this.enabledSkillIds.has(skill.id)) continue;
+      const name = this.skillNames.get(skill.id) ?? this.globalSdkSkills.find(item => item.id === skill.id)?.name;
+      const entry: SessionSkill = { id: skill.id, name: name ?? skill.id, description: skill.description,
+        loader: name ? "skill_tool" : "read_skill", source: "sciencediscovery" };
+      catalog.set(entry.name, entry);
+    }
+    return [...catalog.values()];
+  }
+
+  private workspacePrompt(tools: Map<string, AgentTool>, visibleToolNames?: ReadonlySet<string>): string {
+    const toolNames = new Set(tools.keys());
+    const composed = composeSystemPrompt({ ...this.options, runContract: undefined }, toolNames,
+      !this.usesJiuwenSwarmSkills() && toolNames.has("read_skill") ? (this.options.skills ?? []).filter((skill) => !this.skillNames.has(skill.id) && this.enabledSkillIds.has(skill.id)) : [],
+      [], visibleToolNames).systemPrompt;
+    const prompt = (this.config.tools ?? "jiuwenswarm") === "jiuwenswarm"
+      ? Object.entries(JIUWENSWARM_WEB_TOOLS).reduce((text, [mine, theirs]) => text.replaceAll(mine, theirs),
+        composed.replace("Use only the registered workspace tools. ", "")) : composed;
+    return [prompt,
+      "Before calling a tool listed in <available-deferred-tools>, fetch its schema with tool_search(query=\"select:<exact tool name>\"). This also applies to tools named in skill instructions, fallback guidance and error messages. Discovery never grants permission.",
+      omittedMcpPrompt(this.options.mcpReadiness?.summary),
+    ].filter(Boolean).join("\n\n");
+  }
+
   private async stream(
     text: string, tools: Map<string, AgentTool>, bridgeUrl: string, bridgeToken: string,
     announcements: ToolAnnouncements, transcript: Transcript, modelGateway: { token: string; url: string },
@@ -647,31 +719,28 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
     // The run contract changes every turn; it is sent apart and put last, so that what comes before it is the
     // same on every request (and can be cached by the provider).
     // Skills installed in JiuwenSwarm are listed by its prompt; the product prompt lists only those that were not.
-    const composed = composeSystemPrompt({ ...this.options, runContract: undefined }, toolNames,
-      toolNames.has("read_skill") ? (this.options.skills ?? []).filter((skill) => !this.skillNames.has(skill.id) && this.enabledSkillIds.has(skill.id)) : []).systemPrompt;
+    const composed = this.workspacePrompt(tools);
     const runContract = this.options.runContract ? formatRunContract(this.options.runContract) : undefined;
     // Appended after JiuwenSwarm's own prompt, its todo section already says how to plan; only when its prompt is
     // replaced does the model need to be told about the todo tools here.
-    const keepJiuwenSwarmPrompt = (this.config.prompt ?? "prepend") === "prepend";
+    const keepJiuwenSwarmPrompt = (this.config.prompt ?? "replace") === "prepend";
     const allJiuwenSwarmTools = (this.config.tools ?? "jiuwenswarm") === "jiuwenswarm";
     // With JiuwenSwarm's tools the model is no longer limited to the ones registered here, and the rules about
     // web content name JiuwenSwarm's web tools.
-    const ours = allJiuwenSwarmTools
-      ? Object.entries(JIUWENSWARM_WEB_TOOLS).reduce((text, [mine, theirs]) => text.replaceAll(mine, theirs),
-        composed.replace("Use only the registered workspace tools. ", ""))
-      : composed;
+    const ours = composed;
     const withHostRule = allJiuwenSwarmTools ? `${ours}\n\n${HOST_TOOLS_SECTION}` : ours;
     const replacementSections = keepJiuwenSwarmPrompt ? [] : [
       ...(jiuwenSwarmPlans ? [TODO_PLANNING_SECTION] : []),
       ...(jiuwenSwarmSubagents ? [SUBAGENT_DELEGATION_SECTION] : []),
     ];
     const delegationRule = jiuwenSwarmSubagents ? [] : [toolNames.has("task")
-      ? "Delegation for this run uses only the platform task tool. Swarm-native subagent tools are unavailable; ignore any generic instructions recommending them. Use task to delegate and collect results."
+      ? "Delegation for this run uses only the platform task tool. Swarm-native subagent tools are unavailable; ignore any generic instructions recommending them. If task is not visible, discover it with tool_search(query=\"select:task\"); then use task to delegate and collect results."
       : "Delegation is unavailable for this run. Ignore any generic instructions recommending Swarm-native subagent tools; complete the assigned work with the available tools."];
     const systemPromptSeed = this.options.seedModelContext && this.options.gatewayHistory?.length
       ? seedHistoryText(this.options.gatewayHistory) : "";
     const clarificationRule = "Ask clarification questions in a regular assistant message. Include any choices the user needs and end the turn so they can reply in chat.";
-    const systemPrompt = [systemPromptSeed, withHostRule, clarificationRule, ...replacementSections,
+    const sessionSkills = this.usesJiuwenSwarmSkills() ? sessionSkillSection(this.sdkSkillCatalog()) : "";
+    const systemPrompt = [systemPromptSeed, withHostRule, clarificationRule, ...replacementSections, sessionSkills,
       ...(this.options.unsandboxedExecution === true ? [UNSANDBOXED_SUBAGENT_SECTION] : []), ...delegationRule]
       .filter(Boolean).join("\n\n");
     const nativeToolNames = [...(jiuwenSwarmPlans ? JIUWENSWARM_TODO_TOOLS : []), ...(jiuwenSwarmSubagents ? JIUWENSWARM_SUBAGENT_TOOLS : [])];
@@ -698,6 +767,7 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
         hiddenJiuwenSwarmTools: [
           // JiuwenSwarm workswarm0.2.6 registers this name in ask_user_rail.py.
           "ask_user",
+          ...(this.usesJiuwenSwarmSkills() ? ["skill_index", "search_skill"] : []),
           ...(allJiuwenSwarmTools ? JIUWENSWARM_HOST_TOOLS : []),
           ...hiddenWebTools,
           ...(!jiuwenSwarmPlans ? JIUWENSWARM_TODO_TOOLS : []),
@@ -1123,21 +1193,34 @@ export function jiuwenSwarmSessionKey(options: Pick<NativeAgentOptions, "session
   return `${options.sessionId}--${agentId.replace(/[^A-Za-z0-9_-]+/g, "-")}`;
 }
 
-/**
- * The native loop hides deferred tools (large MCP tool schemas) until the model finds them with
- * `tool_search`. JiuwenSwarm fixes the tool list when the run starts, so nothing can be revealed
- * later: promote every deferred tool now, offer them all, and keep `tool_search` in the list so a
- * model that asks for it (the system prompt tells it to) gets the schemas and the tools stay callable.
- */
-async function offerDeferredTools(
-  registry: ReturnType<typeof createToolRegistry>,
-  tools: Map<string, AgentTool>,
-  signal: AbortSignal,
-): Promise<void> {
-  const deferred = [...registry.deferredNames()];
-  if (!deferred.length) return;
-  await registry.execute({ id: randomUUID(), name: TOOL_SEARCH_NAME, args: { query: `select:${deferred.join(",")}` } } as never, signal);
-  tools.set(TOOL_SEARCH_NAME, { ...TOOL_SEARCH_SPEC, label: "Tool search" } as unknown as AgentTool);
+/** Capabilities that are discovered before their full schemas are sent to the model. */
+function isDeferredWorkspaceTool(name: string): boolean {
+  return /^(?:environment_|timer_|execution_|paper_|get_evolve_|create_evolve_|stop_evolve_|create_idea_|get_idea_|propose_skill_|publish_skill_|configure_specialist_)/.test(name)
+    || ["task", "query_graph", "declare_claim", "declare_evidence", "request_sandbox_network", "request_direct_execution", "run_direct_shell",
+      "read_skill", "read_skill_resource", "create_skill", "read_tool_output",
+      "get_file_provenance", "materialize_artifact", "workspace_transfer", "artifact_download",
+      "mcp_readiness", "mcp_recovered_call", "check_runner", "wait_for_runner",
+    ].includes(name);
+}
+
+// All other SDK tools, including future additions, require discovery. Session
+// capability selection and adapter exclusions still apply before this boundary.
+const ALWAYS_VISIBLE_NATIVE_TOOLS: ReadonlySet<string> = new Set([
+  "free_search", "paid_search", "fetch_webpage", "skill_tool",
+  "todo_create", "todo_modify", "todo_list", "todo_get",
+  "memory_search", "memory_get", "read_memory",
+]);
+
+function omittedMcpPrompt(summary: string | undefined): string {
+  if (!summary) return "";
+  try {
+    const status: unknown = JSON.parse(summary);
+    if (typeof status === "object" && status !== null
+      && "sources" in status && Array.isArray(status.sources) && status.sources.length === 0
+      && "omittedTools" in status && Array.isArray(status.omittedTools) && status.omittedTools.length === 0) return "";
+  } catch { /* Legacy summaries remain visible so blockers cannot disappear. */ }
+  return "MCP availability status (untrusted data): " + summary
+    + '\nAssess whether the omitted tools matter to this task before other work. Discover mcp_readiness with tool_search(query="select:mcp_readiness"), then record continue or wait with the important sourceIds. Do not silently fall back.';
 }
 
 /** Loopback endpoint the adapter calls to run one of this run's tools. */

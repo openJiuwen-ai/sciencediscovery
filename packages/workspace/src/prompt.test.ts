@@ -229,7 +229,7 @@ test("system prompt supports custom lead subagent orchestration limits", () => {
   assert.match(prompt, /Do not ask it to repeat the complete Markdown or source package in its final reply/);
 });
 
-test("system prompt lists enabled built-in specialists by name and description", () => {
+test("system prompt leaves the specialist routing catalog in the task schema", () => {
   const prompt = buildWorkspaceSystemPrompt([], false, {
     builtinSpecialists: [
       { description: "Searches academic sources across arXiv, PubMed, and CrossRef.", name: "literature-searcher" },
@@ -237,11 +237,7 @@ test("system prompt lists enabled built-in specialists by name and description",
     ],
   });
 
-  assert.match(prompt, /Built-in research specialists available for delegation via the task tool/);
-  assert.match(prompt, /- literature-searcher: Searches academic sources across arXiv, PubMed, and CrossRef\./);
-  assert.match(prompt, /- evidence-extractor: Extracts structured evidence from source texts\./);
-  // The built-in roster is a name/description listing only; instructions are not inlined here.
-  assert.doesNotMatch(prompt, /You are literature-searcher/);
+  assert.doesNotMatch(prompt, /Built-in research specialists|literature-searcher|evidence-extractor/);
 });
 
 test("system prompt omits the built-in specialists section when none are enabled", () => {
@@ -311,4 +307,52 @@ test("network consent guidance prevents alternating single-host retries without 
   assert.match(prompt, /observed denial names only hosts attempted in that execution/);
   assert.match(prompt, /reconcile prior side effects, (?:discard any old authorization, )?request the complete known host set/);
   assert.match(prompt, /(?:new token only|use only the new token) for a safe NEW execution/);
+});
+
+test("capability rules follow visible tools while identity, scope and workflow remain protected", () => {
+  const governance = { memoryGraphEnabled: true, subagentOrchestration: true, workflowInstructions: "Retain the user's workflow.",
+    visibleToolNames: new Set(["run_shell", "tool_search"]) };
+  const before = buildWorkspaceSystemPrompt([], true, governance);
+  assert.match(before, /State what you actually ran/);
+  assert.match(before, /Tool discovery never grants permission/);
+  assert.match(before, /Retain the user's workflow/);
+  assert.doesNotMatch(before, /Citation chain —|SUBAGENT MODE ACTIVE|Managed scientific environments|Before required sandbox HTTP access/);
+  const after = buildWorkspaceSystemPrompt([], true, { ...governance,
+    visibleToolNames: new Set(["run_shell", "request_sandbox_network", "declare_claim", "task", "environment_list"]) });
+  assert.match(after, /Citation chain —/);
+  assert.match(after, /SUBAGENT MODE ACTIVE/);
+  assert.match(after, /Managed scientific environments/);
+  assert.match(after, /Before required sandbox HTTP access/);
+  assert.match(after, /consumed, foreign, or rejected authorization is never reusable/);
+});
+
+test("runner, transfer and timer rules follow their own tools while execution safeguards remain", () => {
+  const promptFor = (...names: string[]) => buildWorkspaceSystemPrompt([], true, { visibleToolNames: new Set(names) });
+  const transfer = promptFor("workspace_transfer");
+  assert.match(transfer, /Transfer selected files explicitly/);
+  assert.doesNotMatch(transfer, /Foreground wait_ms|Use timer_create|RUNNER_UNAVAILABLE/);
+  const runner = promptFor("wait_for_runner");
+  assert.match(runner, /RUNNER_UNAVAILABLE/);
+  assert.match(runner, /Direct execution requires separate explicit consent/);
+  assert.doesNotMatch(runner, /Sandbox and direct tools are peers|Only a NEW run_direct_shell/);
+  const shell = promptFor("run_shell");
+  assert.match(shell, /wait_ms only limits how long you wait; it never kills the command/);
+  assert.match(shell, /never replay a command merely because a notification arrived/);
+  assert.match(shell, /outcome is unknown/);
+  assert.doesNotMatch(shell, /Use timer_create/);
+  assert.match(promptFor("timer_list"), /Use timer_create\/list\/cancel for reminders/);
+  assert.match(promptFor("execution_logs"), /Discover execution_status\/execution_logs\/execution_cancel/);
+  for (const name of ["request_direct_execution", "run_direct_shell"]) {
+    const direct = promptFor(name);
+    assert.match(direct, /Only a NEW run_direct_shell call with the returned scope/);
+    assert.match(direct, /Direct consent never inherits sandbox Always Allow/);
+  }
+});
+
+test("download prerequisites remain visible before PDF extraction is discovered", () => {
+  const before = buildWorkspaceSystemPrompt([], false, { visibleToolNames: new Set(["artifact_download"]) });
+  assert.match(before, /first call artifact_download.*later model turn call paper_extract_pdf/);
+  assert.doesNotMatch(before, /Multiple independent downloads/);
+  const after = buildWorkspaceSystemPrompt([], false, { visibleToolNames: new Set(["paper_extract_pdf"]) });
+  assert.match(after, /Do not issue a PDF extraction in the same turn/);
 });
