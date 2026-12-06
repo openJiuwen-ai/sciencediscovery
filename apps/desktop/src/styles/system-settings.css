@@ -320,6 +320,26 @@
 
 .settings-group-detail .settings-card .settings-row .row-control { align-items: center; }
 
+/* The proxy page is a list, not a stack of cards (#1637): the frame, radius and
+ * white fill come off its rows, a hairline separates them, and the modules are
+ * spaced instead of boxed. Scoped to the page's own class — the shared
+ * `.settings-row` rules above still draw cards on every other system page. */
+/* Scoped to the page's own list rows: `ProxyForm`'s add/edit card is a
+ * `SettingsModal` rendered in place, so it is a DOM descendant of this container
+ * and must keep the shared row rule (it is a form, not part of the list). */
+.settings-plain .settings-section { margin: 0 0 28px; }
+
+.settings-plain .settings-section > .settings-row {
+  margin: 0;
+  padding: 12px 0;
+  border: 0;
+  border-bottom: 1px solid #f0f0f0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.settings-plain .settings-section > .settings-row:last-of-type { border-bottom: 0; }
+
 .settings-group-detail .settings-actions { display: flex; gap: 8px; margin-bottom: 10px; }
 .settings-group-detail .settings-actions.is-end { justify-content: flex-end; }
 
