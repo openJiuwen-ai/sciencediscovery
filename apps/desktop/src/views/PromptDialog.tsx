@@ -86,7 +86,7 @@ export function PromptDialog({
       >
         <header className="modal-header">
           <h2 id="prompt-title">{title}</h2>
-          <button aria-label={TEXT.menu.cancel} className="modal-close" onClick={onCancel} type="button">
+          <button aria-label={TEXT.dialog.close} className="modal-close" onClick={onCancel} type="button">
             ×
           </button>
         </header>
