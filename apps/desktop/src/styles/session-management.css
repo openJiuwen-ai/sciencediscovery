@@ -45,7 +45,7 @@
 /* A Session title is user-set and unbounded: it ellipses instead of widening
  * the pane past the dialog. */
 .session-management-name {
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;

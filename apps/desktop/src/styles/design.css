@@ -113,7 +113,7 @@ body.is-resizing {
   padding: 0;
   border-radius: 8px;
   color: #191919;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   line-height: 1.1;
   letter-spacing: 0.02em;
@@ -161,7 +161,7 @@ body.is-resizing {
   border-radius: 50%;
   background: #e3e3e3;
   color: #191919;
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 700;
 }
 
@@ -200,7 +200,7 @@ body.is-resizing {
 }
 
 .side-title {
-  font-size: 16px;
+  font-size: 14px;
   font-weight: 600;
   letter-spacing: 0.01em;
 }
@@ -578,7 +578,7 @@ body.is-resizing {
 .side-empty {
   padding: 8px 12px;
   color: #a6a6a6;
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .side-more {
@@ -589,7 +589,7 @@ body.is-resizing {
   padding: 0 12px 0 32px;
   border-radius: 12px;
   color: #777;
-  font-size: 13px;
+  font-size: 14px;
   /* The count is the point of this row: keep it on one line rather than
      wrapping a second line out of a 34px row. */
   white-space: nowrap;
@@ -666,7 +666,7 @@ body.is-resizing {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 600;
   letter-spacing: 0.005em;
 }
@@ -780,7 +780,7 @@ body.is-resizing {
   border-radius: 16px;
   background: #f2f2f2;
   color: #191919;
-  font-size: 15px;
+  font-size: 14px;
   line-height: 23px;
   white-space: pre-wrap;
   word-break: break-word;
@@ -918,7 +918,7 @@ body.is-resizing {
   padding: 0;
   border-radius: 0;
   background: transparent;
-  font-size: 15px;
+  font-size: 14px;
   line-height: 23px;
 }
 
@@ -949,7 +949,7 @@ body.is-resizing {
 .assistant-head .role {
   margin: 0;
   color: #191919;
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 600;
   letter-spacing: normal;
   line-height: 20px;
@@ -999,7 +999,7 @@ body.is-resizing {
   gap: 8px;
   margin: 8px 0 8px;
   color: #191919;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 500;
 }
 
@@ -1017,7 +1017,7 @@ body.is-resizing {
 /* The transcript's prose is a step larger than a document preview's: it is
  *  read at arm's length, in a column, rather than scanned in a panel. */
 .message .text {
-  font-size: 15px;
+  font-size: 14px;
   line-height: 24px;
 }
 
@@ -1051,15 +1051,15 @@ body.is-resizing {
 }
 
 .text h1 {
-  font-size: 22px;
+  font-size: 20px;
 }
 
 .text h2 {
-  font-size: 18px;
+  font-size: 14px;
 }
 
 .text h3 {
-  font-size: 15px;
+  font-size: 14px;
 }
 
 .text a {
@@ -1076,7 +1076,7 @@ body.is-resizing {
   border-radius: 4px;
   background: #f3f3f3;
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: 12px;
 }
 
 .text pre {
@@ -1099,7 +1099,7 @@ body.is-resizing {
   border-radius: 0;
   background: transparent;
   color: #4d4d4d;
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.7;
 }
 
@@ -1112,7 +1112,7 @@ body.is-resizing {
   width: 100%;
   margin: 12px 0;
   border-collapse: collapse;
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .text th,
@@ -1153,7 +1153,7 @@ body.is-resizing {
   min-height: 24px;
   padding: 0;
   color: #9a9a9a;
-  font-size: 14.5px;
+  font-size: 14px;
   line-height: 22px;
   cursor: pointer;
   list-style: none;
@@ -1244,7 +1244,7 @@ body.is-resizing {
 
 .msg-collapse .collapse-chev {
   color: #b3b3b3;
-  font-size: 15px;
+  font-size: 14px;
   line-height: 1;
   transition: transform 0.15s ease;
 }
@@ -1325,12 +1325,12 @@ body.is-resizing {
   /* Work is a note beside the answer, so its rows are a step smaller than the
      prose. The line-height and min-height are left alone: the size changes,
      the rhythm between modules does not. */
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .msg-collapse.tool-card > summary .collapse-title {
   color: #8c8c8c;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 400;
 }
 
@@ -1343,7 +1343,7 @@ body.is-resizing {
 .run-fold .msg-collapse.tool-card > summary .collapse-icon {
   color: #b3b3b3;
   background: transparent;
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .run-fold .msg-collapse.tool-card.is-failed > summary .collapse-icon,
@@ -1396,14 +1396,14 @@ body.is-resizing {
 
 .tool-io-label {
   color: #8c8c8c;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.02em;
 }
 
 .tool-io-hint {
   color: #b3b3b3;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .tool-io-code {
@@ -1475,7 +1475,7 @@ body.is-resizing {
 }
 
 .tool-detail .tool-io-code-text {
-  font-size: 12.5px;
+  font-size: 12px;
 }
 
 .panel-body.is-tool {
@@ -1493,14 +1493,14 @@ body.is-resizing {
 .thinking-block .text {
   margin-top: 6px;
   color: #777;
-  font-size: 13px;
+  font-size: 14px;
 }
 
 /* A thought is an aside in the run, so it steps back with the tool lines:
  *  the glyph and the steps use the same gray and the same size — the keep of
  *  the 22px line-height and 24px min-height is what holds the spacing. */
 .run-fold .msg-collapse.thinking > summary {
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .run-fold .msg-collapse.thinking .collapse-icon {
@@ -1526,7 +1526,7 @@ body.is-resizing {
   border-bottom: 0;
   background: transparent;
   color: #8c8c8c;
-  font-size: 13px;
+  font-size: 14px;
   line-height: 20px;
 }
 
@@ -1584,7 +1584,7 @@ body.is-resizing {
   gap: 8px;
   min-height: 24px;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: 14px;
   line-height: 20px;
 }
 
@@ -1684,7 +1684,7 @@ body.is-resizing {
 
 .answer-tools .turn-usage-trigger { display: flex; width: auto; gap: 6px; padding: 0 8px; margin-left: 4px; font-size: 12px; font-variant-numeric: tabular-nums; }
 .turn-usage-trigger[aria-expanded="true"] { background: var(--surface-soft); color: var(--text-strong); }
-.turn-usage-panel { position: fixed; z-index: 1200; width: 360px; max-width: calc(100vw - 24px); max-height: calc(100vh - 24px); overflow: auto; padding: 18px; box-sizing: border-box; border: 1px solid var(--border); border-radius: 14px; background: var(--surface); color: var(--text-secondary); box-shadow: 0 8px 32px #00000014; font-size: 13px; line-height: 1.6; }
+.turn-usage-panel { position: fixed; z-index: 1200; width: 360px; max-width: calc(100vw - 24px); max-height: calc(100vh - 24px); overflow: auto; padding: 18px; box-sizing: border-box; border: 1px solid var(--border); border-radius: 14px; background: var(--surface); color: var(--text-secondary); box-shadow: 0 8px 32px #00000014; font-size: 14px; line-height: 1.6; }
 .turn-usage-heading { display: flex; justify-content: space-between; gap: 16px; padding-bottom: 12px; margin-bottom: 12px; border-bottom: 1px solid var(--border); color: var(--text-strong); }
 .turn-usage-models { display: flex; justify-content: space-between; align-items: baseline; gap: 18px; margin-bottom: 10px; }
 .turn-usage-models > span:last-child { min-width: 0; text-align: right; overflow-wrap: anywhere; }
@@ -1823,7 +1823,7 @@ body.is-resizing {
 
 .permission-card h4 {
   margin: 6px 0 0;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 400;
   line-height: 20px;
   color: #4d4d4d;
@@ -1981,7 +1981,7 @@ body.is-resizing {
   border-radius: 12px;
   background: transparent;
   color: #4d4d4d;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 400;
 }
 
@@ -2192,7 +2192,7 @@ body.is-resizing {
   margin: 0;
   overflow-wrap: anywhere;
   color: var(--text);
-  font-size: 13px;
+  font-size: 14px;
   line-height: 22px;
   word-break: break-word;
 }
@@ -2310,7 +2310,7 @@ body.is-resizing {
   padding: 0 16px;
   border-radius: 12px;
   color: #191919;
-  font-size: 15px;
+  font-size: 14px;
   text-align: left;
   transition: background 0.12s ease;
 }
@@ -2688,7 +2688,7 @@ body.is-resizing {
   outline: 0;
   background: transparent;
   color: #191919;
-  font-size: 13px;
+  font-size: 14px;
   line-height: 20px;
 }
 
@@ -2809,7 +2809,7 @@ body.is-resizing {
 .expert-name {
   overflow: hidden;
   color: #191919;
-  font-size: 13px;
+  font-size: 14px;
   line-height: 18px;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2858,7 +2858,7 @@ body.is-resizing {
   border-radius: 8px;
   background: #191919;
   color: #fff;
-  font-size: 12.5px;
+  font-size: 12px;
   line-height: 1.35;
   width: max-content;
   max-width: min(320px, calc(100vw - 96px));
@@ -3026,7 +3026,7 @@ body.is-resizing {
   padding: 0 13px;
   border-radius: 8px;
   color: #4d4d4d;
-  font-size: 13px;
+  font-size: 14px;
   white-space: nowrap;
 }
 
@@ -3185,7 +3185,7 @@ body.is-resizing {
   flex: 0 0 auto;
   padding: 0 8px 12px;
   color: #191919;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 500;
 }
 
@@ -3243,7 +3243,7 @@ body.is-resizing {
   padding: 0 9px;
   border-radius: 7px;
   color: #4d4d4d;
-  font-size: 13px;
+  font-size: 14px;
   text-align: left;
 }
 
@@ -3271,7 +3271,7 @@ body.is-resizing {
   max-width: 50%;
   overflow: hidden;
   color: #a6a6a6;
-  font-size: 11px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -3293,7 +3293,7 @@ body.is-resizing {
 .panel-list-row .tree-chev {
   width: 10px;
   color: #a6a6a6;
-  font-size: 9px;
+  font-size: 12px;
   transition: transform 0.15s ease;
 }
 
@@ -3335,7 +3335,7 @@ body.is-resizing {
   padding: 0 9px;
   border-radius: 7px;
   color: #191919;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
   text-align: left;
 }
@@ -3357,7 +3357,7 @@ body.is-resizing {
   width: 15px;
   flex: 0 0 15px;
   color: #a6a6a6;
-  font-size: 9px;
+  font-size: 12px;
   text-align: center;
   transition: transform 0.15s ease;
 }
@@ -3370,7 +3370,7 @@ body.is-resizing {
   flex: 0 0 auto;
   margin-left: auto;
   color: #a6a6a6;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 400;
 }
 
@@ -3378,7 +3378,7 @@ body.is-resizing {
 .panel-empty {
   padding: 40px 16px;
   color: #a6a6a6;
-  font-size: 13px;
+  font-size: 14px;
   line-height: 20px;
   text-align: center;
 }
@@ -3436,7 +3436,7 @@ body.is-resizing {
   max-width: 220px;
   padding: 0;
   color: #8c8c8c;
-  font-size: 13px;
+  font-size: 14px;
   white-space: nowrap;
 }
 
@@ -3486,7 +3486,7 @@ body.is-resizing {
   max-width: 50%;
   overflow: hidden;
   color: var(--text-hint);
-  font-size: 11px;
+  font-size: 12px;
   text-overflow: ellipsis;
 }
 
@@ -3617,7 +3617,7 @@ body.is-resizing {
   margin-left: auto;
   overflow: hidden;
   color: #8c8c8c;
-  font-size: 11px;
+  font-size: 12px;
   text-align: right;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3641,13 +3641,13 @@ body.is-resizing {
 }
 
 .doc-body .text {
-  font-size: 15px;
+  font-size: 14px;
   line-height: 26px;
 }
 
 .doc-body .text h1 {
   margin: 18px 0 16px;
-  font-size: 30px;
+  font-size: 20px;
   line-height: 40px;
   letter-spacing: -0.01em;
 }
@@ -3660,17 +3660,17 @@ body.is-resizing {
 
 .doc-body .text h3 {
   margin: 20px 0 8px;
-  font-size: 16px;
+  font-size: 14px;
 }
 
 .doc-body .text p,
 .doc-body .text li {
-  font-size: 15px;
+  font-size: 14px;
   line-height: 26px;
 }
 
 .doc-body .text table {
-  font-size: 13px;
+  font-size: 14px;
 }
 
 /* A generated page is sandboxed in a frame, so it scrolls inside the document
@@ -3728,7 +3728,7 @@ body.is-resizing {
   justify-content: center;
   gap: 10px;
   color: #a6a6a6;
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .doc-placeholder .mark {
@@ -3756,7 +3756,7 @@ body.is-resizing {
 
 .progress-title {
   margin: 0 0 16px;
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 500;
 }
 
@@ -3777,7 +3777,7 @@ body.is-resizing {
 .progress-stats strong {
   margin-left: 4px;
   color: #191919;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
 }
 
@@ -3814,7 +3814,7 @@ body.is-resizing {
   align-items: flex-start;
   gap: 12px;
   color: #4d4d4d;
-  font-size: 13px;
+  font-size: 14px;
   line-height: 20px;
 }
 
@@ -3827,7 +3827,7 @@ body.is-resizing {
   border-radius: 50%;
   color: #fff;
   background: #22a06b;
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .progress-step.is-running .step-icon {
@@ -3870,7 +3870,7 @@ body.is-resizing {
 
 .set-head h1 {
   margin: 0;
-  font-size: 24px;
+  font-size: 20px;
   font-weight: 600;
   letter-spacing: -0.01em;
 }
@@ -3878,7 +3878,7 @@ body.is-resizing {
 .set-head .sub {
   margin-top: 4px;
   color: #777;
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .set-eyebrow {
@@ -3947,7 +3947,7 @@ body.is-resizing {
 .settings-section > h2 {
   margin: 0 0 12px;
   color: #4d4d4d;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 500;
 }
 
@@ -3986,7 +3986,7 @@ body.is-resizing {
   align-items: center;
   gap: 8px;
   color: #191919;
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 500;
 }
 
@@ -3994,7 +3994,7 @@ body.is-resizing {
   display: block;
   margin-top: 2px;
   color: #777;
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .settings-card-actions {
@@ -4009,7 +4009,7 @@ body.is-resizing {
   border-radius: 4px;
   background: #f5f5f5;
   color: #4d4d4d;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 400;
 }
 
@@ -4037,7 +4037,7 @@ body.is-resizing {
 .settings-link {
   padding: 4px 8px;
   color: #1476ff;
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .settings-link:hover {
@@ -4115,7 +4115,7 @@ body.is-resizing {
   border: 1px dashed #e0e0e0;
   border-radius: 12px;
   color: #a6a6a6;
-  font-size: 13px;
+  font-size: 14px;
   text-align: center;
 }
 
@@ -4145,7 +4145,7 @@ body.is-resizing {
   border-radius: 8px;
   outline: 0;
   background: #fff;
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .field-input:focus,
@@ -4228,7 +4228,7 @@ body.is-resizing {
   border-radius: var(--radius-s);
   background: var(--surface);
   color: var(--text-secondary);
-  font-size: 12.5px;
+  font-size: 12px;
   white-space: nowrap;
   transition: background .15s ease, border-color .15s ease, color .15s ease;
 }
@@ -4377,7 +4377,7 @@ body.is-resizing {
 .field-combo-option-id {
   overflow: hidden;
   color: var(--text-strong);
-  font-size: 13px;
+  font-size: 14px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -4389,7 +4389,7 @@ body.is-resizing {
 .field-combo-option-name {
   overflow: hidden;
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -4446,7 +4446,7 @@ body.is-resizing {
 
 .settings-modal .model-form .field-label {
   color: var(--text-secondary);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
 }
 
@@ -4531,7 +4531,7 @@ body.is-resizing {
   display: block;
   margin-top: 2px;
   color: var(--text-hint);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .settings-modal .model-form .form-actions {
@@ -4549,7 +4549,7 @@ body.is-resizing {
 .settings-modal .model-form .form-actions .secondary-button {
   height: 34px;
   padding: 0 16px;
-  font-size: 12.5px;
+  font-size: 12px;
 }
 
 /* 服务商类型 / 接口协议 are drawn by `ListSelect`, not by a native <select>:
@@ -4566,7 +4566,7 @@ body.is-resizing {
   height: 36px;
   border-color: var(--border-strong);
   border-radius: 9px;
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .settings-modal .model-form .list-select-trigger:hover:not(:disabled) {
@@ -4669,7 +4669,7 @@ body.is-resizing {
 }
 
 .settings-modal-head h2 {
-  font-size: 17px;
+  font-size: 14px;
   font-weight: 600;
   line-height: 1.3;
 }
@@ -4690,7 +4690,7 @@ body.is-resizing {
   margin-top: -2px;
   border-radius: 8px;
   color: #777;
-  font-size: 18px;
+  font-size: 14px;
 }
 
 .settings-modal-close:disabled {
@@ -4730,7 +4730,7 @@ body.is-resizing {
    the weight and the heading colour, the hint steps back. */
 .settings-field-label {
   color: #191919;
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 600;
 }
 
@@ -4747,7 +4747,7 @@ body.is-resizing {
 
 .settings-field-hint {
   color: var(--text-hint);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 400;
   line-height: 1.5;
 }
@@ -4842,7 +4842,7 @@ body.is-resizing {
 
 .settings-ability-option-title {
   color: #191919;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
 }
 
@@ -4851,7 +4851,7 @@ body.is-resizing {
   border-radius: var(--radius-pill);
   background: var(--success-soft);
   color: var(--success);
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 650;
   line-height: 1.6;
 }
@@ -4900,7 +4900,7 @@ body.is-resizing {
   border-radius: 8px;
   background: transparent;
   color: #777;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 550;
 }
 
@@ -4921,7 +4921,7 @@ body.is-resizing {
   border-radius: var(--radius-pill);
   background: var(--surface-soft);
   color: #777;
-  font-size: 11px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   text-align: center;
 }
@@ -4941,7 +4941,7 @@ body.is-resizing {
   border-radius: 8px;
   background: #fff;
   color: #4d4d4d;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 550;
 }
 
@@ -4961,7 +4961,7 @@ body.is-resizing {
   border: 1px solid var(--border-soft);
   border-radius: 8px;
   color: #a6a6a6;
-  font-size: 12.5px;
+  font-size: 12px;
   text-align: center;
 }
 
@@ -4982,7 +4982,7 @@ body.is-resizing {
   padding: 9px 12px;
   border: 1px solid var(--border);
   border-radius: 8px;
-  font-size: 12.5px;
+  font-size: 12px;
 }
 
 .settings-ability-item-name {
@@ -4999,7 +4999,7 @@ body.is-resizing {
   place-items: center;
   border-radius: 5px;
   color: #a6a6a6;
-  font-size: 15px;
+  font-size: 14px;
   line-height: 1;
 }
 
@@ -5017,7 +5017,7 @@ body.is-resizing {
   border-radius: 8px;
   background: var(--surface-subtle);
   color: #777;
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.55;
 }
 
@@ -5031,7 +5031,7 @@ body.is-resizing {
   border: 1px solid #b3b3b3;
   border-radius: 50%;
   color: #8c8c8c;
-  font-size: 9px;
+  font-size: 12px;
   font-weight: 700;
   line-height: 1;
 }
@@ -5093,13 +5093,13 @@ body.is-resizing {
 
 .settings-picker-option-name {
   color: #191919;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 550;
 }
 
 .settings-picker-option-detail {
   color: #8c8c8c;
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
@@ -5110,7 +5110,7 @@ body.is-resizing {
   border: 1px dashed var(--border-strong);
   border-radius: 10px;
   color: #a6a6a6;
-  font-size: 12.5px;
+  font-size: 12px;
   text-align: center;
 }
 
@@ -5154,7 +5154,7 @@ body.is-resizing {
 .settings-note {
   margin: 0 0 12px;
   color: #777;
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.7;
 }
 
@@ -5169,7 +5169,7 @@ body.is-resizing {
   border-color: #191919;
   background: #191919;
   color: #fff;
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .pill-button.is-dark:hover {
@@ -5201,7 +5201,7 @@ body.is-resizing {
   place-items: center;
   border-radius: 9px;
   color: #fff;
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 600;
 }
 
@@ -5255,7 +5255,7 @@ body.is-resizing {
   row-gap: 2px;
   margin-top: 3px;
   color: #777;
-  font-size: 12.5px;
+  font-size: 12px;
 }
 
 .model-row-name {
@@ -5356,7 +5356,7 @@ body.is-resizing {
 
 .model-field > span {
   color: var(--text-strong);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
 }
 
@@ -5393,7 +5393,7 @@ body.is-resizing {
 
 .list-select-caption {
   color: var(--text-strong);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
 }
 
@@ -5414,7 +5414,7 @@ body.is-resizing {
   border-radius: 8px;
   background: #fff;
   color: #191919;
-  font-size: 13px;
+  font-size: 14px;
   text-align: left;
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
@@ -5497,7 +5497,7 @@ body.is-resizing {
   padding: 7px 10px;
   border-radius: var(--radius-xs);
   color: var(--text-strong);
-  font-size: 13px;
+  font-size: 14px;
   cursor: pointer;
 }
 
@@ -5528,7 +5528,7 @@ body.is-resizing {
   border-radius: 999px;
   background: #f2f2f2;
   color: #999;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 16px;
 }
 
@@ -5551,7 +5551,7 @@ body.is-resizing {
   border-radius: 8px;
   background: #fff;
   color: #6b6b6b;
-  font-size: 12.5px;
+  font-size: 12px;
   white-space: nowrap;
   transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
 }
@@ -5578,7 +5578,7 @@ body.is-resizing {
 .link-button {
   padding: 4px 2px;
   color: #1476ff;
-  font-size: 12.5px;
+  font-size: 12px;
 }
 
 .link-button:hover {
@@ -5636,7 +5636,7 @@ body.is-resizing {
      stream is one size, and only the answer is prose. The 22px line-height
      and 28px min-height are what hold the row's height, so the rhythm between
      modules does not move. */
-  font-size: 13px;
+  font-size: 14px;
   line-height: 22px;
   text-align: left;
   cursor: pointer;
@@ -5706,7 +5706,7 @@ body.is-resizing {
 
 .subagent-line-chev {
   color: #b3b3b3;
-  font-size: 15px;
+  font-size: 14px;
   line-height: 1;
 }
 
@@ -5734,7 +5734,7 @@ body.is-resizing {
 .panel-subagent-label {
   flex: 0 0 auto;
   color: #191919;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
 }
 
@@ -5742,7 +5742,7 @@ body.is-resizing {
   min-width: 0;
   overflow: hidden;
   color: #8a8a8a;
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 400;
   text-overflow: ellipsis;
 }
@@ -5766,7 +5766,7 @@ body.is-resizing {
   padding: 8px 0 14px;
   border-bottom: 1px solid #ececec;
   color: #4d4d4d;
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .subagent-status-icon {
@@ -5797,7 +5797,7 @@ body.is-resizing {
   border-radius: 8px;
   background: rgba(216, 74, 58, 0.06);
   color: #a3301f;
-  font-size: 13px;
+  font-size: 14px;
   line-height: 20px;
 }
 
@@ -5834,7 +5834,7 @@ body.is-resizing {
   padding: 2px 6px;
   border-radius: 6px;
   color: #4d4d4d;
-  font-size: 13px;
+  font-size: 14px;
   list-style: none;
   cursor: pointer;
   user-select: none;
@@ -5909,7 +5909,7 @@ body.is-resizing {
   border: 1px solid #e6e6e6;
   border-radius: 8px;
   background: #fbfbfb;
-  font-size: 13px;
+  font-size: 14px;
   line-height: 22px;
 }
 
@@ -5943,7 +5943,7 @@ body.is-resizing {
 .subagent-output-label {
   margin: 8px 0 2px;
   color: #9a9a9a;
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 16px;
 }
 
@@ -6104,7 +6104,7 @@ body.is-resizing {
   background: #fff;
   color: #4d4d4d;
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 18px;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -6124,7 +6124,7 @@ body.is-resizing {
 
 /* An archived Session says so where the reader is about to type, not only on the
    会话管理 page they may have left. */
-.session-archived-banner { display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin:0; padding:8px 16px; border-top:1px solid var(--border); background:rgba(127,127,127,0.08); color:var(--muted); font-size:12px; line-height:18px; }
+.session-archived-banner { display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin:0; padding:8px 16px; border-top:1px solid var(--border); background:rgba(127,127,127,0.08); color:var(--muted); font-size: 12px; line-height:18px; }
 /* The sentence keeps the row and the two actions sit together at its end; on a
    narrow window the actions wrap under the sentence rather than squeezing it. */
 .session-archived-banner > [role="status"] { flex:1 1 auto; min-width:0; }
@@ -6191,7 +6191,7 @@ body.is-resizing {
   border-radius: 8px;
   background: none;
   color: var(--muted);
-  font-size: 16px;
+  font-size: 14px;
   line-height: 1;
   cursor: pointer;
 }
@@ -6204,7 +6204,7 @@ body.is-resizing {
   display: block;
   padding: 6px 8px 2px;
   color: var(--muted);
-  font-size: 13px;
+  font-size: 14px;
   line-height: 18px;
 }
 .search-panel-note { margin: 8px; color: var(--muted); font-size: 12px; line-height: 18px; }
@@ -6233,11 +6233,11 @@ body.is-resizing {
   cursor: pointer;
 }
 .search-hit:hover, .search-hit.is-active { background: rgba(127, 127, 127, 0.14); }
-.search-hit-label { display: block; font-size: 13px; line-height: 18px; }
-.search-hit-detail { display: block; color: var(--muted); font-size: 11px; line-height: 16px; }
+.search-hit-label { display: block; font-size: 14px; line-height: 18px; }
+.search-hit-detail { display: block; color: var(--muted); font-size: 12px; line-height: 16px; }
 /* Why a Session is in the list, on its own row: a long Project name above it
    must not be able to hide the matching line. */
-.search-hit-snippet { display: block; color: var(--text); font-size: 11px; line-height: 16px; }
+.search-hit-snippet { display: block; color: var(--text); font-size: 12px; line-height: 16px; }
 /* The footer is the dialog's only filter: 全部 groups the hits, a kind shows
    only itself. */
 .search-panel-foot { display: flex; gap: 4px; padding: 8px 10px; border-top: 1px solid var(--border); }

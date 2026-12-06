@@ -26,7 +26,7 @@
   background: none;
   color: var(--text-secondary);
   font: inherit;
-  font-size: 12.5px;
+  font-size: 12px;
   cursor: pointer;
 }
 
@@ -58,7 +58,7 @@
   border-radius: 50%;
   background: var(--surface-sunk);
   color: var(--text-secondary);
-  font-size: 22px;
+  font-size: 20px;
   font-weight: 700;
 }
 
@@ -88,7 +88,7 @@
   max-width: 420px;
   margin: 0;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: 14px;
   line-height: 20px;
 }
 
@@ -156,7 +156,7 @@
   background: transparent;
   box-shadow: none;
   color: var(--text-strong);
-  font-size: 25px;
+  font-size: 20px;
   font-weight: 700;
   letter-spacing: -.015em;
 }
@@ -188,7 +188,7 @@
 .account-eyebrow {
   margin: 0 0 4px;
   color: var(--primary);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 650;
   letter-spacing: .08em;
   text-transform: uppercase;
@@ -197,7 +197,7 @@
 .account-hero h1 {
   margin: 0;
   color: var(--text-strong);
-  font-size: 25px;
+  font-size: 20px;
   font-weight: 700;
   letter-spacing: -.015em;
 }
@@ -240,16 +240,16 @@
   background: var(--surface);
 }
 
-.account-metric > span { color: var(--muted); font-size: 11.5px; }
+.account-metric > span { color: var(--muted); font-size: 12px; }
 
 .account-metric strong {
   color: var(--text-strong);
-  font-size: 22px;
+  font-size: 20px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
 
-.account-metric small { color: var(--text-faint); font-size: 11px; }
+.account-metric small { color: var(--text-faint); font-size: 12px; }
 .account-metric.is-primary strong { color: var(--primary-strong); }
 
 .account-section {
@@ -266,7 +266,7 @@
   margin-bottom: 14px;
 }
 
-.account-section-head h2 { margin: 0; color: var(--text-strong); font-size: 15px; font-weight: 650; }
+.account-section-head h2 { margin: 0; color: var(--text-strong); font-size: 14px; font-weight: 650; }
 .account-section-head > span { color: var(--muted); font-size: 12px; }
 
 .account-reward-days {
@@ -285,7 +285,7 @@
   background: var(--surface-subtle);
 }
 
-.account-reward-day span { color: var(--muted); font-size: 11px; }
+.account-reward-day span { color: var(--muted); font-size: 12px; }
 .account-reward-day strong { color: var(--text-secondary); font-size: 14px; font-variant-numeric: tabular-nums; }
 .account-reward-day.is-done { border-color: var(--primary-border-soft); background: var(--primary-softer); }
 .account-reward-day.is-today { border-color: var(--primary); box-shadow: 0 0 0 1px var(--primary) inset; }
@@ -306,7 +306,7 @@
   border-radius: var(--radius-xs);
   background: none;
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: 12px;
   cursor: pointer;
 }
 
@@ -337,11 +337,11 @@
 .account-ledger-row:hover:not(:disabled) { background: var(--surface-subtle); }
 .account-ledger-row:disabled { cursor: default; }
 
-.account-ledger-type { display: grid; color: var(--text-strong); font-size: 12.5px; }
-.account-ledger-type small { color: var(--text-faint); font-size: 11px; }
-.account-ledger-delta { color: var(--text-secondary); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.account-ledger-type { display: grid; color: var(--text-strong); font-size: 12px; }
+.account-ledger-type small { color: var(--text-faint); font-size: 12px; }
+.account-ledger-delta { color: var(--text-secondary); font-size: 12px; font-variant-numeric: tabular-nums; }
 .account-ledger-delta.is-plus { color: var(--success); }
-.account-ledger-balance { color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.account-ledger-balance { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 
 .account-ledger-detail {
   display: grid;
@@ -351,7 +351,7 @@
   border-top: 1px solid var(--border-soft);
   background: var(--surface-subtle);
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .account-ledger-detail strong { color: var(--text-secondary); font-weight: 600; }
@@ -443,12 +443,12 @@
 }
 
 .account-bar-track > span.is-empty { background: var(--border-strong); opacity: .6; }
-.account-bar small { color: var(--text-faint); font-size: 10px; text-align: center; }
+.account-bar small { color: var(--text-faint); font-size: 12px; text-align: center; }
 
 .account-devices { display: grid; gap: 0; overflow: hidden; border: 1px solid var(--border-soft); border-radius: var(--radius-m); }
 .account-device { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 12px 16px; }
 .account-device + .account-device { border-top: 1px solid var(--border-soft); }
-.account-device-name { display: flex; align-items: center; gap: 8px; color: var(--text-strong); font-size: 12.5px; }
+.account-device-name { display: flex; align-items: center; gap: 8px; color: var(--text-strong); font-size: 12px; }
 
 .account-device-name em,
 .account-device-current {
@@ -456,12 +456,12 @@
   border-radius: var(--radius-pill);
   background: var(--primary-soft);
   color: var(--primary-strong);
-  font-size: 10.5px;
+  font-size: 12px;
   font-style: normal;
   font-weight: 600;
 }
 
-.account-device-meta { flex: 1; min-width: 200px; color: var(--muted); font-size: 11.5px; }
+.account-device-meta { flex: 1; min-width: 200px; color: var(--muted); font-size: 12px; }
 
 .account-secondary {
   padding: 4px 10px;
@@ -469,20 +469,20 @@
   border-radius: var(--radius-s);
   background: var(--surface);
   color: var(--text-secondary);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .account-secondary:hover:not(:disabled) { background: var(--surface-subtle); color: var(--text-strong); }
 .account-secondary:disabled { opacity: .5; cursor: not-allowed; }
 
 .account-profile { display: grid; grid-template-columns: 1fr 1fr auto; align-items: start; gap: 16px; }
-.account-field-hint { color: var(--text-faint); font-size: 11px; }
-.account-field-error { color: var(--danger); font-size: 11px; }
+.account-field-hint { color: var(--text-faint); font-size: 12px; }
+.account-field-error { color: var(--danger); font-size: 12px; }
 .account-profile-actions { display: flex; align-items: center; min-height: 62px; }
 
 .account-rules { margin-top: 18px; padding: 10px 12px; border: 1px solid var(--border-soft); border-radius: var(--radius-s); background: var(--surface-subtle); }
 .account-rules summary { color: var(--text-secondary); cursor: pointer; font-size: 12px; }
-.account-rules p { margin: 8px 0 0; color: var(--muted); font-size: 11.5px; line-height: 1.75; }
+.account-rules p { margin: 8px 0 0; color: var(--muted); font-size: 12px; line-height: 1.75; }
 
 .account-footer { display: flex; justify-content: flex-start; margin-top: 32px; padding-top: 20px; border-top: 1px solid var(--border-soft); }
 

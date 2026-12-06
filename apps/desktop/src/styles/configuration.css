@@ -9,7 +9,7 @@
   width: 100%;
   container-type: inline-size;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.55;
 }
 
@@ -46,7 +46,7 @@
 
 .desktop-configuration .eyebrow {
   color: var(--text-faint);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
 }
 
@@ -55,7 +55,7 @@
   border-radius: var(--radius-pill);
   background: var(--surface-soft);
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 18px;
 }
 
@@ -128,7 +128,7 @@
   background: var(--surface);
   color: var(--text);
   font: inherit;
-  font-size: 13px;
+  font-size: 14px;
   line-height: 20px;
 }
 
@@ -229,7 +229,7 @@
   border: 0;
   background: transparent;
   color: var(--muted);
-  font-size: 18px;
+  font-size: 14px;
 }
 
 .desktop-configuration button.configuration-close:hover:not(:disabled) { background: var(--surface-soft); color: var(--text); }

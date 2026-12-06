@@ -34,7 +34,7 @@
   padding: 8px 14px;
   border-bottom: 2px solid transparent;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
 }
 .feedback-tabs button:hover { color: var(--text-strong); }
@@ -65,7 +65,7 @@
 .feedback-field { display: flex; flex-direction: column; gap: 6px; }
 .feedback-field > span {
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 650;
 }
 
@@ -87,10 +87,10 @@
 .feedback-counter {
   align-self: flex-end;
   color: var(--text-faint);
-  font-size: 11px;
+  font-size: 12px;
 }
 
-.feedback-hint { color: var(--muted); font-size: 11px; }
+.feedback-hint { color: var(--muted); font-size: 12px; }
 .feedback-inline-error { color: var(--danger); font-size: 12px; }
 
 /* One row while there is room, fewer columns as the window narrows. */
@@ -113,7 +113,7 @@
   align-items: center;
   gap: 8px;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: 14px;
 }
 .feedback-diagnostics-preview summary { cursor: pointer; color: var(--primary-strong); font-size: 12px; }
 .feedback-diagnostics-preview pre {
@@ -124,7 +124,7 @@
   background: var(--surface-subtle);
   color: var(--text-secondary);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12px;
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -138,7 +138,7 @@
   border-radius: var(--radius-s);
   background: var(--danger-soft);
 }
-.feedback-pii p { color: var(--danger); font-size: 13px; }
+.feedback-pii p { color: var(--danger); font-size: 14px; }
 .feedback-pii--none { display: none; }
 
 .feedback-actions {
@@ -161,12 +161,12 @@
 .feedback-images { display: flex; flex-direction: column; gap: 8px; }
 .feedback-images-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 8px 12px; }
 .feedback-images-title { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.feedback-images-title > span { color: var(--text-secondary); font-size: 13px; font-weight: 650; }
-.feedback-images-title > small { color: var(--muted); font-size: 11px; line-height: 1.45; }
+.feedback-images-title > span { color: var(--text-secondary); font-size: 14px; font-weight: 650; }
+.feedback-images-title > small { color: var(--muted); font-size: 12px; line-height: 1.45; }
 .feedback-image-list { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 0; list-style: none; }
 .feedback-image-item { position: relative; width: 96px; height: 72px; overflow: hidden; border: 1px solid var(--border); border-radius: var(--radius-s); background: var(--surface-subtle); }
 .feedback-image-item img { display: block; width: 100%; height: 100%; object-fit: cover; }
-.feedback-image-remove { position: absolute; top: 4px; right: 4px; display: grid; place-items: center; width: 22px; height: 22px; border: 0; border-radius: 50%; background: rgb(0 0 0 / 55%); color: #fff; font-size: 13px; line-height: 1; cursor: pointer; }
+.feedback-image-remove { position: absolute; top: 4px; right: 4px; display: grid; place-items: center; width: 22px; height: 22px; border: 0; border-radius: 50%; background: rgb(0 0 0 / 55%); color: #fff; font-size: 14px; line-height: 1; cursor: pointer; }
 .feedback-image-remove:hover { background: rgb(0 0 0 / 75%); }
 .feedback-field-errors { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border: 1px solid var(--danger-soft); border-radius: var(--radius-s); background: var(--danger-soft); }
 .feedback-field-errors p { color: var(--danger); font-size: 12px; font-weight: 650; }
@@ -176,11 +176,11 @@
 .feedback-result { display: flex; flex-direction: column; gap: 10px; }
 .feedback-result h3 {
   font-family: var(--font-display);
-  font-size: 18px;
+  font-size: 14px;
   font-weight: 700;
   color: var(--text-strong);
 }
-.feedback-result p { color: var(--text-secondary); font-size: 13px; line-height: 1.55; }
+.feedback-result p { color: var(--text-secondary); font-size: 14px; line-height: 1.55; }
 .feedback-failure h3 { color: var(--danger); }
 
 .feedback-receipt-banner {
@@ -189,14 +189,14 @@
   border-radius: var(--radius-s);
   background: var(--surface-subtle);
   font-family: var(--font-mono);
-  font-size: 15px;
+  font-size: 14px;
   letter-spacing: .02em;
   color: var(--text-strong);
   word-break: break-all;
 }
 
 .feedback-history { display: flex; flex-direction: column; gap: 8px; }
-.feedback-history .muted { color: var(--muted); font-size: 13px; }
+.feedback-history .muted { color: var(--muted); font-size: 14px; }
 .feedback-history-item {
   display: flex;
   align-items: center;
@@ -208,8 +208,8 @@
   background: var(--surface);
 }
 .feedback-history-copy { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.feedback-receipt { font-family: var(--font-mono); font-size: 13px; color: var(--text-strong); }
-.feedback-history-copy small { color: var(--muted); font-size: 11px; }
+.feedback-receipt { font-family: var(--font-mono); font-size: 14px; color: var(--text-strong); }
+.feedback-history-copy small { color: var(--muted); font-size: 12px; }
 /* Scoped: shell.css owns the shared .icon-button, and redefining it here
    resized every icon button in the app. */
 .feedback-delete {

@@ -110,14 +110,14 @@
   background: none;
   color: #191919;
   font: inherit;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
   letter-spacing: 0;
   cursor: pointer;
 }
 
 .settings-tree-heading > button:hover { color: #000; }
-.settings-tree-heading > button > span { color: #8c8c8c; font-size: 9px; }
+.settings-tree-heading > button > span { color: #8c8c8c; font-size: 12px; }
 
 .settings-tree-add {
   width: 24px;
@@ -128,7 +128,7 @@
   border-radius: 6px;
   background: none;
   color: #999;
-  font-size: 16px;
+  font-size: 14px;
   line-height: 1;
   cursor: pointer;
 }
@@ -213,7 +213,7 @@
 
 .settings-detail-header h3 {
   color: #191919;
-  font-size: 26px;
+  font-size: 20px;
   font-weight: 600;
   letter-spacing: -.01em;
   line-height: 1.25;
@@ -237,19 +237,20 @@
   background: var(--primary-strong);
 }
 
-/* Shared form pieces: a pane is a stack of cards on white, as in the handoff's
-   settings frame. */
+/* Space separates settings groups; quiet rules separate their rows. */
 .settings-group-detail .settings-section {
-  margin: 0 0 24px;
+  margin: 0 0 36px;
   padding: 0;
   border: 0;
 }
 
 .settings-group-detail .settings-section > h3 {
   display: block;
-  margin: 0 0 12px;
+  margin: 0 0 4px;
+  padding: 0 0 14px;
+  border-bottom: 1px solid #ededed;
   color: #191919;
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 600;
   letter-spacing: 0;
 }
@@ -259,18 +260,26 @@
   align-items: center;
   justify-content: space-between;
   gap: 24px;
-  margin: 0 0 8px;
-  padding: 14px 18px;
-  border: 1px solid #e6e6e6;
-  border-radius: 12px;
+  margin: 0;
+  padding: 14px 0;
+  border: 0;
+  border-bottom: 1px solid #ededed;
+  border-radius: 0;
   background: #fff;
+}
+.settings-group-detail .settings-section > .settings-row:last-child { border-bottom: 0; }
+.settings-group-detail .settings-card {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
 }
 
 .settings-group-detail .settings-row .row-title { flex: 1; min-width: 0; }
 
 .settings-group-detail .settings-row .row-title strong {
   color: #191919;
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 500;
 }
 
@@ -278,7 +287,7 @@
   display: block;
   margin-top: 2px;
   color: #808080;
-  font-size: 12.5px;
+  font-size: 12px;
   line-height: 1.5;
 }
 
@@ -330,7 +339,7 @@
   gap: 10px;
 }
 
-.row-inline-control > small { color: var(--text-faint); font-size: 11.5px; }
+.row-inline-control > small { color: var(--text-faint); font-size: 12px; }
 
 .settings-toggle-line {
   display: inline-flex;
@@ -356,7 +365,7 @@
 .settings-choice > strong {
   flex: 0 0 100%;
   color: var(--text-heading);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 650;
 }
 
@@ -365,7 +374,7 @@
   align-items: center;
   gap: 6px;
   color: var(--text-secondary);
-  font-size: 12.5px;
+  font-size: 12px;
 }
 
 .runtime-stats {
@@ -384,10 +393,10 @@
   background: var(--surface-subtle);
 }
 
-.runtime-stats small { color: var(--text-faint); font-size: 11px; }
+.runtime-stats small { color: var(--text-faint); font-size: 12px; }
 .runtime-stats strong {
   color: var(--text-strong);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 650;
   overflow-wrap: anywhere;
 }
@@ -488,13 +497,13 @@
   align-items: baseline;
   gap: 4px 8px;
   color: var(--text-secondary);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .settings-builtin-tools code {
   color: var(--text-strong);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 /* An environment proxy's resolved slots, shown under its card heading. */
@@ -518,13 +527,13 @@
   align-items: baseline;
   gap: 4px 10px;
   color: var(--text-secondary);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .proxy-environment code {
   color: var(--text-strong);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .proxy-environment .proxy-effective-value {
@@ -571,7 +580,7 @@
    configuration forms use, so it reads as invalid before the note is read. */
 .settings-section .settings-row input[aria-invalid="true"] { border-color: var(--danger); }
 .environment-setup-progress,
-.proxy-diagnostics { display: grid; gap: 12px; font-size: 13px; color: var(--text-secondary); }
+.proxy-diagnostics { display: grid; gap: 12px; font-size: 14px; color: var(--text-secondary); }
 .environment-setup-progress > div,
 .proxy-diagnostics > div { display: grid; gap: 4px; }
 .environment-setup-progress > button { justify-self: start; }
@@ -581,13 +590,13 @@
 .proxy-default-controls > .row-inline-control { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; width: 100%; }
 .proxy-default-controls select { width: 100%; min-width: 0; max-width: 100%; }
 .proxy-default-controls .secondary-button,
-.proxy-bypass-editor .secondary-button { height: 34px; border-radius: 12px; font-size: 13px; white-space: nowrap; }
+.proxy-bypass-editor .secondary-button { height: 34px; border-radius: 12px; font-size: 14px; white-space: nowrap; }
 .proxy-bypass-editor { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
 .proxy-bypass-editor .field-input { flex: 1 1 240px; min-width: 0; }
 .proxy-bypass-editor .secondary-button { flex: 0 0 auto; }
 .proxy-default-controls > .settings-note { margin: 0; max-width: 32rem; overflow-wrap: anywhere; }
 .environment-details-header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
-.environment-version { display: flex; flex: 1; align-items: center; gap: 10px; min-width: 0; min-height: 38px; padding: 8px 12px; box-sizing: border-box; border: 1px solid var(--border); border-radius: 8px; font-size: 13px; }
+.environment-version { display: flex; flex: 1; align-items: center; gap: 10px; min-width: 0; min-height: 38px; padding: 8px 12px; box-sizing: border-box; border: 1px solid var(--border); border-radius: 8px; font-size: 14px; }
 .environment-version strong { flex-shrink: 0; font-weight: 500; }
 .environment-version code { min-width: 0; }
 .environment-details-header > button { flex-shrink: 0; }
@@ -616,9 +625,9 @@
   gap: 16px;
   margin-bottom: 24px;
 }
-.runner-detail-heading h3 { margin: 0; min-width: 0; overflow-wrap: anywhere; font-size: 17px; }
-.runner-open-indicator { color: var(--text-faint); font-size: 24px; }
-.machine-details > h4 { margin: 0 0 12px; color: var(--text-secondary); font-size: 13px; font-weight: 500; }
+.runner-detail-heading h3 { margin: 0; min-width: 0; overflow-wrap: anywhere; font-size: 14px; }
+.runner-open-indicator { color: var(--text-faint); font-size: 20px; }
+.machine-details > h4 { margin: 0 0 12px; color: var(--text-secondary); font-size: 14px; font-weight: 500; }
 
 /* Model usage keeps the same quiet surface and spacing as other settings pages. */
 .model-usage-settings { container-type: inline-size; }
@@ -627,9 +636,9 @@
 .usage-settings-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 0; }
 .usage-settings-metric { min-width: 0; padding: 18px; border: 1px solid #e6e6e6; border-radius: 12px; }
 .usage-settings-metric dt { color: var(--text-secondary); font-size: 12px; }
-.usage-settings-metric dd { margin: 8px 0 0; color: var(--text-strong); font-size: 25px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.usage-settings-metric dd { margin: 8px 0 0; color: var(--text-strong); font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .usage-settings-table-scroll { max-width: 100%; overflow-x: auto; border: 1px solid #e6e6e6; border-radius: 12px; }
-.usage-settings-table { width: 100%; min-width: 480px; border-collapse: collapse; font-size: 13px; }
+.usage-settings-table { width: 100%; min-width: 480px; border-collapse: collapse; font-size: 14px; }
 .usage-settings-table th, .usage-settings-table td { padding: 12px 16px; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .usage-settings-table thead th { background: var(--surface-subtle); color: var(--text-secondary); font-weight: 500; }
 .usage-settings-table tbody tr + tr { border-top: 1px solid #ededed; }
