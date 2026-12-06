@@ -12,7 +12,13 @@ The adapter bridges runs to JiuwenSwarm and proxies remaining HTTP routes to the
 
 ## Use the Hyperbot backend
 
-ScienceDiscovery serves the same Web UI and owns sessions, approvals, Runner, research workflows, and artifacts. A separate Hyperbot headless service runs the model and tool loop using a dedicated Bot. Both the source stack and Hyperbot packages can start without installing JiuwenSwarm.
+### macOS ARM64 installer
+
+Install the Hyperbot DMG and open ScienceDiscovery from Applications. It starts the bundled Hyperbot headless service and Python Worker automatically. On first launch, it provisions a dedicated Bot and stores its binding under `hyperbot/` in the selected data directory. Later launches reuse that state. Quitting ScienceDiscovery stops the services it started. Configure your model in **System settings → Model registry**.
+
+### Source, Linux, and Windows
+
+These deployments connect to a separately installed Hyperbot headless service. ScienceDiscovery owns sessions, approvals, Runner, research workflows, and artifacts. Hyperbot runs the model and tool loop.
 
 ### 1. Install and provision Hyperbot
 
@@ -60,16 +66,16 @@ In GitHub Actions, dispatch **Package** with `package-backend: hyperbot` and sel
 # Linux (aarch64, x86_64, or all)
 bash scripts/package-binary-release.sh --backend hyperbot --arch aarch64 --keep-payload
 
-# macOS
+# macOS ARM64 (bundled Hyperbot runtime)
 SD_PACKAGE_BACKEND=hyperbot bash application/scripts/build-mac-from-scratch.sh
 
 # Windows (Git Bash)
 SD_PACKAGE_BACKEND=hyperbot bash scripts/package-sd-windows.sh all
 ```
 
-The Hyperbot package defaults to the Hyperbot executor and includes the ScienceDiscovery profile, UI, API, Runner, and shared research services. It connects to the separately installed Hyperbot headless service. The package excludes the JiuwenSwarm runtime, its Python adapter, and its patches. Regular packages continue to default to JiuwenSwarm.
+The Hyperbot package defaults to the Hyperbot executor and excludes the JiuwenSwarm runtime, its Python adapter, and its patches. The macOS ARM64 build prepares the Hyperbot runtime and Worker dependencies at build time and ships them with the DMG. Regular packages continue to default to JiuwenSwarm.
 
-On Linux, use `./ScienceDiscovery-…-hyperbot-linux-aarch64 extract --to ./sd-payload` and point `HYPERBOT_PROFILE` to `app/config/hyperbot/profile.json` in the extracted payload. Serve the app with `./ScienceDiscovery-…-hyperbot-linux-aarch64 serve --env-file /path/to/sd-hyperbot.env`. Desktop installers put the profile at `backend/config/hyperbot/profile.json` in the application resources directory. Start Hyperbot first, then run the installed application executable from the terminal with the SD environment variables. On macOS, the default executable path is `/Applications/ScienceDiscovery.app/Contents/MacOS/ScienceDiscovery`. You can also copy the entire `config/hyperbot/` directory from the matching ScienceDiscovery checkout to the Hyperbot host.
+On Linux, use `./ScienceDiscovery-…-hyperbot-linux-aarch64 extract --to ./sd-payload` and point `HYPERBOT_PROFILE` to `app/config/hyperbot/profile.json` in the extracted payload. Serve the app with `./ScienceDiscovery-…-hyperbot-linux-aarch64 serve --env-file /path/to/sd-hyperbot.env`. The Windows installer puts the profile at `backend/config/hyperbot/profile.json` in the application resources directory. Start the separate Hyperbot service first, then run the installed application from the terminal with the SD environment variables. You can also copy the entire `config/hyperbot/` directory from the matching ScienceDiscovery checkout to the Hyperbot host.
 
 ### Other configuration and tests
 

@@ -45,6 +45,8 @@ import { payloadCompileEnv, pycBudgetVerdict, regionsBelowRatio, PYC_MIN_RATIO }
 import { stagedPatchTag, patchVerifyCommand, patchVerifyFailureDetail } from "./lib/patch-consistency.mjs";
 import { parseAssemblePlatform, assembleDialect, finderAnchorLevel, sitePackagesDepth } from "./lib/assemble-platform.mjs";
 
+import { bundleMacHyperbot } from "./lib/bundle-hyperbot.mjs";
+
 const shellRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 function arg(name, fallback) {
@@ -81,6 +83,7 @@ if (agentBackend !== "jiuwenswarm" && agentBackend !== "hyperbot") {
   fail("SD_PACKAGE_BACKEND must be jiuwenswarm or hyperbot");
 }
 const includeSwarm = agentBackend === "jiuwenswarm";
+const includeHyperbot = agentBackend === "hyperbot" && dialect.family === "darwin";
 const sidecars = ["gateway", "memory-graph", "evolve", ...(includeSwarm ? ["adapter"] : [])];
 
 // SIZEOPT W2: the five Python sidecars share one venv (uv workspace,
@@ -485,6 +488,9 @@ const copySet = [
   ] : [
     { src: join(repo, "config", "hyperbot"), dest: join(backendOut, "config", "hyperbot") },
   ]),
+  ...(includeHyperbot ? ["hyperbot-desktop.mjs", "hyperbot-identity.mjs"].map((name) => ({
+    src: join(repo, "scripts", "lib", name), dest: join(backendOut, "scripts", "lib", name),
+  })) : []),
   { src: join(repo, "scripts", "lib", "stack-platform.mjs"), dest: join(backendOut, "scripts", "lib", "stack-platform.mjs") },
   { src: join(repo, "services", "api", "dist"), dest: join(backendOut, "services", "api", "dist") },
   { src: join(repo, "services", "api", "package.json"), dest: join(backendOut, "services", "api", "package.json") },
@@ -641,7 +647,11 @@ async function sweepPycache(dir) {
   try { entries = await readdir(dir, { withFileTypes: true }); } catch { return; }
   for (const e of entries) {
     if (e.name === "__pycache__") { await rmIfPresent(join(dir, e.name)); continue; }
-    if (e.isDirectory()) if (includeSwarm) {
+    if (e.isDirectory()) await sweepPycache(join(dir, e.name));
+  }
+}
+
+if (includeSwarm) {
   // The filter-rule lessons live with the rules themselves:
   // scripts/lib/jw-src-filter.mjs (unit-tested in test/jw-src-filter.test.ts).
   // Field incident: frontend/node_modules (329.5 MB) shipped — the filter now
@@ -663,9 +673,6 @@ async function sweepPycache(dir) {
   // the filter, not the history of this build directory.
   for (const junk of ["htmlcov", "coverage.xml", ".coverage", ".pytest_cache"]) {
     await rmIfPresent(join(jwSrcOut, junk));
-  }
-  await sweepPycache(join(dir, e.name));
-    }
   }
   await sweepPycache(join(jwSrcOut, "tests"));
 
@@ -1028,10 +1035,20 @@ const compileAll = (pythonExe, target, exclude) =>
   execFileSync(pythonExe, ["-m", "compileall", "-q", "--invalidation-mode", "checked-hash",
     ...(exclude ? ["-x", exclude] : []), target], { env: compileEnv, windowsHide: true, stdio: "pipe", maxBuffer: 64 * 1024 * 1024 });
 const basePythonExe = join(out, "python", ...dialect.bundledBasePythonPath.split("/"));
+if (includeHyperbot) {
+  say("bundling the Hyperbot headless service and Python Worker");
+  await bundleMacHyperbot({
+    destination: join(backendOut, "hyperbot"),
+    cache: join(shellRoot, "build", ".hyperbot-cache"),
+    python: basePythonExe,
+  });
+}
 const jwVenvPython = join(jwPayload, ".venv", dialect.venvBin, dialect.venvPythonName);
 const compileTargets = [
   { label: "python stdlib", python: basePythonExe, path: join(out, "python", ...dialect.stdlibCompileTarget(PYTHON_MINOR)) },
   ...VENV_NAMES.map(name => ({ label: `venv ${name}`, python: basePythonExe, path: join(out, "envs-template", name, ...dialect.sitePackages(PYTHON_MINOR).split("/")) })),
+  ...(includeHyperbot ? [{ label: "Hyperbot Worker", python: basePythonExe,
+    path: join(backendOut, "hyperbot", "worker") }] : []),
   ...(includeSwarm ? [
     // jw's venv compiles with ITS OWN interpreter (site-packages + the editable
     // src mount both resolve through it; the base python failed on this pair).
@@ -1213,6 +1230,12 @@ const requiredFiles = [
     join(jwPayload, ".sciencediscovery-patches.json"),
     join(jwPayload, ".venv", dialect.venvBin, dialect.family === "darwin" ? "jiuwenswarm-start" : "jiuwenswarm-start.exe"),
   ] : [join(backendOut, "config", "hyperbot", "profile.json")]),
+  ...(includeHyperbot ? [
+    join(backendOut, "hyperbot", "bin", "node"),
+    join(backendOut, "hyperbot", "server", "dist", "headless.js"),
+    join(backendOut, "hyperbot", "worker", "worker.py"),
+    join(backendOut, "hyperbot", "worker", "site-packages", "openjiuwen"),
+  ] : []),
   join(out, "backend", "services", "api", "dist", "server.js"),
   join(out, "backend", "services", "runner", "dist", "server.js"),
   join(out, "envs-template", "sd-services", ...dialect.sitePackages(PYTHON_MINOR).split("/"), "_editable_impl_sciencediscovery_gateway.pth"),

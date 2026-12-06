@@ -8,3 +8,4 @@ release/
 build/release*/
 build/resources/
 build/.deploy-tmp/
+build/.hyperbot-cache/

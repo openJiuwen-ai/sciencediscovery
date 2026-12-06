@@ -12,7 +12,13 @@ adapter 把运行请求转给 JiuwenSwarm，其余 HTTP 路由代理到 API。Pr
 
 ## 使用 Hyperbot 后端
 
-ScienceDiscovery 仍提供原来的 Web UI、会话、审批、Runner、科研工作流和产物。Hyperbot headless 独立运行，负责模型和工具调用循环。部署使用专用 Bot 和绑定身份。源码栈和 Hyperbot 发行包启动时都无需安装或启动 JiuwenSwarm。
+### macOS ARM64 安装包
+
+安装 Hyperbot 版 DMG 后，从「应用程序」打开 ScienceDiscovery。应用会自动启动随包提供的 Hyperbot headless 和 Python Worker，首次启动会在所选数据目录的 `hyperbot/` 下创建专用 Bot 及绑定。之后启动会复用该数据。退出 ScienceDiscovery 会关闭本次启动的服务。模型在「系统设置 → 模型注册表」配置，正常使用无需设置 Hyperbot 环境变量。
+
+### 源码、Linux 和 Windows
+
+这些方式连接独立部署的 Hyperbot headless 服务。ScienceDiscovery 提供会话、审批、Runner 和科研工作流，Hyperbot 负责模型和工具调用循环。
 
 ### 1. 安装并初始化 Hyperbot
 
@@ -60,16 +66,16 @@ node "$HYPERBOT_HOME/server/dist/headless.js" serve
 # Linux（可将 aarch64 换成 x86_64 或 all）
 bash scripts/package-binary-release.sh --backend hyperbot --arch aarch64 --keep-payload
 
-# macOS
+# macOS ARM64（包含 Hyperbot 运行时）
 SD_PACKAGE_BACKEND=hyperbot bash application/scripts/build-mac-from-scratch.sh
 
 # Windows（Git Bash）
 SD_PACKAGE_BACKEND=hyperbot bash scripts/package-sd-windows.sh all
 ```
 
-Hyperbot 版默认选择 Hyperbot 执行器，包含 SD 的 Hyperbot profile、Web UI、API、Runner 和通用科研服务。运行时连接独立部署的 Hyperbot headless 服务。分发包移除了 JiuwenSwarm 的运行时、专用 Python adapter 和补丁。常规打包仍默认选 JiuwenSwarm。
+Hyperbot 版使用 Hyperbot 执行器，移除了 JiuwenSwarm 的运行时、专用 Python adapter 和补丁。macOS ARM64 构建时会准备 Hyperbot 运行时和 Worker 依赖，随 DMG 一起分发。常规打包仍默认选 JiuwenSwarm。
 
-Linux 包可先用 `./ScienceDiscovery-…-hyperbot-linux-aarch64 extract --to ./sd-payload` 解包，再把 Hyperbot 的 `HYPERBOT_PROFILE` 指向解包目录下 `app/config/hyperbot/profile.json`，并用 `./ScienceDiscovery-…-hyperbot-linux-aarch64 serve --env-file /path/to/sd-hyperbot.env` 启动。桌面安装包中配置位于应用资源目录的 `backend/config/hyperbot/profile.json`。先配置并启动 Hyperbot，再从带 SD 环境变量的终端运行应用可执行文件。macOS 可直接运行 `/Applications/ScienceDiscovery.app/Contents/MacOS/ScienceDiscovery`。也可把兼容版本源码树中的 `config/hyperbot/` 整目录复制到 Hyperbot 主机。
+Linux 包可先用 `./ScienceDiscovery-…-hyperbot-linux-aarch64 extract --to ./sd-payload` 解包，再把 Hyperbot 的 `HYPERBOT_PROFILE` 指向解包目录下 `app/config/hyperbot/profile.json`，并用 `./ScienceDiscovery-…-hyperbot-linux-aarch64 serve --env-file /path/to/sd-hyperbot.env` 启动。Windows 安装包的 profile 位于应用资源目录下的 `backend/config/hyperbot/profile.json`。先启动独立 Hyperbot，再从带 SD 环境变量的终端运行应用。也可把兼容版本源码树中的 `config/hyperbot/` 整目录复制到 Hyperbot 主机。
 
 ### 其他配置和测试
 

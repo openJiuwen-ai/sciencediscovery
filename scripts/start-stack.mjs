@@ -106,7 +106,7 @@ function usage(stream = process.stdout) {
   --jiuwenswarm         run agent turns on JiuwenSwarm (default); needs
                         \`node scripts/jiuwenswarm.mjs setup\` once
   --no-jiuwenswarm      run agent turns on the native loop
-  --hyperbot            connect to an external Hyperbot headless service
+  --hyperbot            use Hyperbot (embedded in the macOS Hyperbot package)
 
 Environment mirrors start-stack.sh, notably:
   SCIENCE_DISCOVERY_DATA_DIR / SCIENCE_AGENT_EXECUTOR / SCIENCE_AGENT_PORT /
@@ -632,6 +632,21 @@ const memoryGraphTimeoutSeconds = Math.max(healthTimeoutSeconds, 60);
 const runnerUrl = process.env.SCIENCE_AGENT_RUNNER_URL ?? `http://${runnerHost}:${runnerPort}`;
 
 try {
+  let hyperbot;
+  if (packaged && isMac && backend === "hyperbot") {
+    say("Starting the bundled Hyperbot service...");
+    const { startBundledHyperbot } = await import("./lib/hyperbot-desktop.mjs");
+    hyperbot = await startBundledHyperbot({
+      home: join(repositoryRoot, "hyperbot"),
+      directory: join(dataDir, "hyperbot"),
+      repositoryRoot,
+      python: process.env.SCIENCE_AGENT_PYTHON_PATH,
+      publicPort,
+    });
+    children.push(hyperbot.child);
+    Object.assign(process.env, await hyperbot.ready);
+  }
+
   say("Starting the sandbox runner daemon...");
   perf("runner-spawn");
   children.push(spawnService(process.execPath, [join("services", "runner", "dist", "server.js")], { env: runnerEnv }));
@@ -866,6 +881,9 @@ try {
   const apiExitCode = await Promise.race([
     apiExited,
     Promise.all(sidecarPromises).then(() => apiExited),
+    ...(hyperbot ? [hyperbot.exited.then((status) => {
+      throw new Error(`Bundled Hyperbot exited (${status})`);
+    })] : []),
   ]);
   await shutdown(apiExitCode);
 } catch (error) {
