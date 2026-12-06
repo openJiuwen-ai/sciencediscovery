@@ -1953,6 +1953,7 @@ export const EN: Text = {
       title: "Settings",
       eyebrow: "Settings",
       navLabel: "Settings directory",
+      helpAbout: (label: string) => `About ${label}`,
       save: "Save",
       saving: "Saving…",
       categories: {

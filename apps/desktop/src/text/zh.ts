@@ -1989,6 +1989,7 @@ export const ZH = {
         connection: "连接",
         workspace: "工作区",
       },
+      helpAbout: (label: string) => `关于${label}`,
       groups: {
         general: { label: "通用", description: "界面语言与这台设备上的偏好" },
         about: { label: "关于", description: "应用版本、构建提交与构建时间" },
