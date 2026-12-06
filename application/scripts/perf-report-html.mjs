@@ -309,6 +309,12 @@ function sparklineSvg(series, opts = {}) {
 // would move points across day boundaries and lie about both. A runId
 // (GitHub's numeric run id) is traceability data, not an axis label; it
 // stays in trend.json for forensics.
+//
+// Because neither form is re-zoned, the TWO forms must never share one axis:
+// an ISO/UTC point next to a stamp/local point would sit hours apart while
+// claiming to be the same clock. `historyRuns` therefore picks ONE source per
+// chain (see `labelSource` below) and labels the current run the same way, so
+// every tick on the axis comes from the same clock.
 function stampDateLabel(s) {
   const m = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})/.exec(String(s ?? ""));
   return m ? `${m[2]}-${m[3]} ${m[4]}:${m[5]}` : "";
@@ -337,9 +343,15 @@ function bigChartSvg(series, opts = {}) {
   // (the CSS `overflow: hidden` on the card then hid the evidence). Widen
   // the bottom gutter AND grow the box by the same amount, so the plot area
   // keeps its height instead of shrinking to pay for the labels.
+  //
+  // F68: 58 fit, but only just — measured in headless Chromium the projected
+  // label is 43px, not the 38.9px the old test's 0.55 × font-size estimate
+  // assumed, leaving ~1px of slack. Any font whose digits are a shade wider
+  // clips again. 64 keeps ~6px of headroom at the same font size, and the
+  // test now asserts against the measured width instead of that factor.
   const rotated = series.length > 6;
   const W = opts.width ?? 640;
-  const padBottom = rotated ? 58 : 30;
+  const padBottom = rotated ? 64 : 30;
   const H = (opts.height ?? 190) + (padBottom - 30);
   const P = { l: 56, r: 14, t: 18, b: padBottom }; // room for y ticks + value labels + run labels
   const unit = opts.unit ?? "ms";
@@ -478,8 +490,19 @@ const historyRuns = (() => {
       return [];
     }
   })();
+  // Which clock this chain's ticks are on. A trend.json chain labels every
+  // entry from its ISO `generatedAt` (UTC in CI); a sibling-stamp chain labels
+  // every point from the directory name (machine-local time). Both forms are
+  // sliced literally — see `stampDateLabel` — so the current run has to be
+  // labelled from the SAME source as the chain it joins, or one tick sits
+  // hours off its neighbours while claiming the same clock. This is the case
+  // that used to slip through: a `perf-local/20261201-110000` directory that
+  // also carries a `trend.json` (the two-strike chain re-chained into it) drew
+  // its history in UTC and its own point in local time.
+  let labelSource = "none"; // "iso" | "stamp" | "none" — the clock the axis is on
   if (trendHistory.length > 0) {
     runs.push(...trendHistory);
+    labelSource = "iso";
   } else {
     // local chain: sibling stamp dirs (the current dir excluded, appended below)
     const parent = dirname(jsonDir);
@@ -496,6 +519,7 @@ const historyRuns = (() => {
         // time — "20261201-110000" -> "12-01 11:00"); the raw stamp stays
         // as the hover title for traceability.
         runs.push({ label: stampDateLabel(s) || s, title: s, rows: g.rows, machine: g.machine });
+        labelSource = "stamp";
       }
     }
   }
@@ -514,19 +538,31 @@ const historyRuns = (() => {
     const signature = (rows) => rows.map((r) => `${r.component}|${r.sessionKind ?? ""}|${r.durationMs}`).sort().join(";");
     const duplicate = last && signature(last.rows) === signature(current.rows);
     // the current run's own label: its DATE, not the word 当前 (the user
-    // reads the axis to see WHEN — "当前" answers neither). The current
-    // dir's stamp IS the machine-local measurement time; the docs'
-    // generatedAt (ISO, UTC in CI) is the fallback; 当前 survives only as
-    // the last resort when neither parses. The freshest tick is bolded so
-    // the newest point still stands out on the axis.
-    const currentLabel = stampDateLabel(basename(jsonDir)) || isoDateLabel(current.generatedAt) || "当前";
+    // reads the axis to see WHEN — "当前" answers neither). Which field that
+    // DATE comes from follows `labelSource`, so this tick is on the same clock
+    // as the chain it joins: a trend.json chain is ISO/UTC end to end, so the
+    // current point reads `generatedAt` too even when its directory happens to
+    // be stamp-named (the perf-local dir that also carries a trend.json); a
+    // sibling-stamp chain is machine-local end to end. 当前 survives only as
+    // the last resort when nothing parses. The freshest tick is bolded so the
+    // newest point still stands out on the axis.
+    const stampName = stampDateLabel(basename(jsonDir)) ? basename(jsonDir) : "";
+    const currentLabel = (labelSource === "iso"
+      ? isoDateLabel(current.generatedAt) || stampDateLabel(basename(jsonDir))
+      : stampDateLabel(basename(jsonDir)) || isoDateLabel(current.generatedAt)) || "当前";
+    // The hover title names whichever raw value produced the label, so the
+    // axis reading can always be traced back to the file or directory it came
+    // from — and it follows the same choice as the label.
+    const currentTitle = labelSource === "iso"
+      ? (current.generatedAt || stampName || null)
+      : (stampName || current.generatedAt || null);
     if (duplicate) {
       last.label = currentLabel; // relabel, never draw twice
-      if (!last.title) last.title = stampDateLabel(basename(jsonDir)) ? basename(jsonDir) : (current.generatedAt || null);
+      if (!last.title) last.title = currentTitle;
     } else {
       runs.push({
         label: currentLabel,
-        title: stampDateLabel(basename(jsonDir)) ? basename(jsonDir) : (current.generatedAt || null),
+        title: currentTitle,
         rows: current.rows,
         machine: current.machine,
       });
@@ -841,7 +877,6 @@ function trendSectionHtml() {
     if (c.id === "uninstall") continue; // ⑥ pass/fail — no duration curve
     const body = [];
     const detailRows = [];
-    const detailIdxByRow = new Set(); // row indexes that own an expander
     // F65 (direction corrected): ① and ② hold exactly one row, so the card-top
     // metric curve IS that row's series — the same line was drawn twice.
     // The duplicate to drop is the FOLDED one, not the visible one: 组件明细
@@ -897,7 +932,6 @@ function trendSectionHtml() {
         runTitles: historyRuns.map((h) => h.title || h.label),
         label: `${c.title} · ${r.component} 跨 ${historyRuns.length} 个 run 的趋势（虚线为预算）`,
       });
-      if (big) detailIdxByRow.add(ri);
       const val = c.unit === "MB" ? fmtMB(latest?.row.durationMs) : fmtMs(latest?.row.durationMs);
       const prev = latest ? prevMeasured(series, latest.idx) : null;
       let delta = "";
@@ -936,19 +970,29 @@ function trendSectionHtml() {
       const measuredModelCall = c.id === "first-chat" && isModelCall && latest
         ? ` <span class="model-tag">模型调用 ${esc(val)}</span>`
         : "";
-      // F64: the expander was mouse-only. The row carried aria-expanded but
-      // no tabindex/role, so it was not focusable and Space/Enter did
-      // nothing — a keyboard user could see the ▸ and never open the chart.
-      // tabindex makes it focusable, role="button" tells assistive tech what
-      // it does, and the keydown handler below mirrors the click.
+      // F64: the expander was mouse-only — the row carried aria-expanded but
+      // no focusable control, so a keyboard user could see the ▸ and never
+      // open the chart.
+      //
+      // F67: the first repair put `role="button"` on the <tr> itself. That is
+      // not a permitted role for a table row (ARIA in HTML: `tr` allows
+      // row/heading/cell/gridcell/none), and Chromium acts on it — measured on
+      // a rendered report, the two expandable rows are exposed as `button`
+      // nodes instead of `row` (19 rows for 21 <tr>s) and their cells degrade
+      // to generic containers, so a screen-reader user loses both the rows and
+      // their column association. The row keeps `role="row"` now and the
+      // control lives inside it: a real <button> in the chevron cell, which
+      // brings native Enter/Space activation and focus management instead of
+      // the hand-rolled keydown handler this used to need.
+      //
       // F65: data-t is only meaningful when `big` exists — it is the key the
-      // toggle script uses to find id="d-<data-t>". A row whose chart was
-      // dropped (single-row ① ② cards) must not carry a data-t, or the report
-      // ships a hover cursor and an expander key that open nothing (the click
-      // handler finds tr[data-t], then getElementById misses).
-      body.push(`<tr class="trend-row"${big ? ` data-t="${seq}-${ri}" tabindex="0" role="button" aria-expanded="false"` : ""}>
+      // toggle script uses to find id="d-<data-t>", and it now also names the
+      // button's aria-controls target. A row whose chart was dropped
+      // (single-row ① ② cards) must not carry a data-t, or the report ships a
+      // hover cursor and an expander that opens nothing.
+      body.push(`<tr class="trend-row"${big ? ` data-t="${seq}-${ri}"` : ""}>
   <td>${esc(r.component)}${measuredModelCall}</td>
-  <td>${svg || "—"}${big ? '<span class="chev row-chev" aria-hidden="true">▸</span>' : ""}</td>
+  <td>${svg || "—"}${big ? `<button type="button" class="chev row-chev" aria-expanded="false" aria-controls="d-${seq}-${ri}" aria-label="展开 ${esc(r.component)} 曲线">▸</button>` : ""}</td>
   <td class="num">${esc(val)}</td>
   <td class="num">${delta || "—"}</td>
 </tr>`);
@@ -1075,7 +1119,7 @@ function trendSectionHtml() {
     </table>
   </details>`
       : "";
-    parts.push(`<details class="card trend" open data-c="${seq}">
+    parts.push(`<details class="card trend" open>
   <summary><span class="title">${esc(c.title)} · ${headerLabel}</span>${verdictBadge(c.worst)}<span class="chev" aria-hidden="true">▾</span></summary>
   ${chatExemptHtml}
   ${metricCurveHtml}
@@ -1213,15 +1257,25 @@ const html = `<!DOCTYPE html>
   tr.trend-row[data-t] { cursor: pointer; }
   tr.trend-row[data-t]:hover { background: #f1f5f9; }
   tr.trend-row[data-t] td svg.spark { cursor: pointer; }
-  tr.trend-row[aria-expanded="true"] { background: #f1f5f9; }
-  /* F64: focus must be visible now that the expander is reachable by Tab —
-     a keyboard user tabbing through rows cannot otherwise tell which one
-     Space would open. outline-offset keeps it from being clipped by the
-     table's own border. */
-  tr.trend-row:focus-visible { outline: 2px solid #2563eb; outline-offset: -2px; }
-  tr.trend-row[role="button"] { cursor: pointer; }
+  /* F67: the expanded state lives on the button now, so the row tint follows
+     the button's aria-expanded instead of the row's own (a <tr> cannot
+     express expanded/collapsed). :has is supported by every engine this
+     offline report is opened in; the button itself keeps its own state
+     visible through the chevron rotation below, so a browser without :has
+     loses the tint but not the affordance. */
+  tr.trend-row:has(button.row-chev[aria-expanded="true"]) { background: #f1f5f9; }
+  /* F67: focus ring belongs to the button — the row is no longer a focus
+     stop, so it must not draw a ring it can never receive. The button sits
+     inside a cell, so outline-offset is positive to keep the ring off the
+     chevron glyph. */
+  button.row-chev:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; border-radius: 3px; }
+  button.row-chev {
+    background: none; border: 0; padding: 0 2px; line-height: 1; cursor: pointer;
+    font: inherit; color: #64748b; font-size: 11px; margin-left: 4px;
+    display: inline-block; transition: transform 0.15s ease;
+  }
+  button.row-chev[aria-expanded="true"] { transform: rotate(90deg); }
   .chev.row-chev { color: #64748b; font-size: 11px; margin-left: 4px; display: inline-block; transition: transform 0.15s ease; }
-  tr.trend-row[aria-expanded="true"] .chev.row-chev { transform: rotate(90deg); }
   tr.trend-detail > td { padding: 10px 12px 14px; background: #f8fafc; border-bottom: 1px solid #e2e8f0; }
   svg.bigchart { display: block; width: 100%; max-width: 640px; height: auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 6px; }
   svg.bigchart text.tick { font-size: 10px; fill: #64748b; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
@@ -1277,37 +1331,31 @@ ${ciOverview}
   // trend rows: click to toggle the row's big-chart detail row. Event
   // delegation on the container — one listener, no per-row wiring. The
   // detail row's id mirrors the body row's data-t (d-<seq>-<ri>).
-  function toggleRow(tr) {
+  //
+  // F67: the expander is a real <button>, so Enter and Space arrive as a
+  // click (no keydown handler needed any more) and focus rings are the
+  // browser's own. aria-expanded lives on the button, not the row — a row
+  // cannot express expanded/collapsed.
+  function toggleRow(tr, btn) {
     var id = "d-" + tr.getAttribute("data-t");
     var detail = document.getElementById(id);
     if (!detail) return; // row has no expandable chart
     var open = detail.hasAttribute("hidden");
     if (open) {
       detail.removeAttribute("hidden");
-      tr.setAttribute("aria-expanded", "true");
+      if (btn) btn.setAttribute("aria-expanded", "true");
     } else {
       detail.setAttribute("hidden", "");
-      tr.setAttribute("aria-expanded", "false");
+      if (btn) btn.setAttribute("aria-expanded", "false");
     }
   }
   document.addEventListener("click", function (ev) {
+    // A click anywhere on the row still toggles (the whole row reads as the
+    // affordance); a click on the button is the keyboard- and screen-reader-
+    // reachable path and toggles exactly once, since it is the same event.
     var tr = ev.target.closest ? ev.target.closest("tr.trend-row[data-t]") : null;
     if (!tr) return;
-    toggleRow(tr);
-  });
-  // F64: the same toggle from the keyboard. Only rows that own a chart get
-  // tabindex (see the row template), so this never traps focus on a row
-  // that cannot open anything. Space and Enter both activate — the two keys
-  // a button is expected to answer to — and preventDefault stops Space from
-  // scrolling the page out from under the reader.
-  document.addEventListener("keydown", function (ev) {
-    if (ev.key !== "Enter" && ev.key !== " " && ev.key !== "Spacebar") return;
-    var el = ev.target;
-    var tr = el && el.closest ? el.closest("tr.trend-row[data-t]") : null;
-    if (!tr) return;
-    if (!document.getElementById("d-" + tr.getAttribute("data-t"))) return;
-    ev.preventDefault();
-    toggleRow(tr);
+    toggleRow(tr, tr.querySelector("button.row-chev"));
   });
 })();
 </script>

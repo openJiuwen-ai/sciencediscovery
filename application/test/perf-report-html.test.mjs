@@ -632,6 +632,59 @@ test("trend: trend.json (CI chain) is authoritative when present — sibling sta
   }
 });
 
+// The two label forms are sliced literally, never re-zoned: a stamp dir is
+// machine-local time and a trend entry's ISO `generatedAt` is UTC. Put both on
+// one axis and the points disagree by the UTC offset while claiming the same
+// clock. The fixture below is exactly that shape — a stamp-named directory
+// ("20261201-120000") that also carries a trend.json, which is what
+// `perf-local-metrics.sh` produces once a CI chain is re-chained into it.
+// Every tick must then come from the chain's clock (ISO/UTC), including the
+// current run's, even though its directory could supply a local stamp.
+test("trend: one axis never mixes the ISO/UTC chain clock with a local stamp clock", () => {
+  const { parent, dir } = trendFixture(); // dir basename is "20261201-120000"
+  try {
+    // The current run's docs carry an ISO generatedAt that is NOT the same
+    // instant as its directory name, so the two clocks are distinguishable in
+    // the output: 2026-12-01T04:00Z vs the dir's 12:00 local reading.
+    const currentDoc = { ...INSTALL_OK, generatedAt: "2026-12-01T04:00:00.000Z" };
+    writeFileSync(join(dir, "install.json"), JSON.stringify(currentDoc));
+    writeFileSync(join(dir, "trend.json"), JSON.stringify({
+      history: [
+        {
+          runId: 4440000002, sha: "bbb", branch: "main", generatedAt: "2026-11-30T02:00:00Z",
+          gates: [{ gate: "install", machine: "ci", rows: [{ component: "install-dit", sessionKind: "install", durationMs: 40000, verdict: "ok" }] }],
+          regressions: [], summary: { ok: 1, regression: 0, hang: 0, skipped: 0 },
+        },
+      ],
+    }));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "report.html"), "utf8");
+    const trendHeader = html.split("历史趋势曲线")[1].split("CI 体系总览")[0];
+
+    // The history point is on the chain clock (UTC as written).
+    assert.ok(trendHeader.includes("11-30 02:00"), "the trend entry is labelled from its ISO generatedAt (UTC as written)");
+    // The current point must also be on that clock: 04:00 (generatedAt),
+    // NOT 12:00 (the directory's local stamp).
+    assert.ok(
+      trendHeader.includes("12-01 04:00"),
+      `the current run is labelled from the same clock as the chain it joins: ${trendHeader}`,
+    );
+    assert.ok(
+      !trendHeader.includes("12-01 12:00"),
+      `the local stamp of the current directory must not appear on an ISO/UTC axis: ${trendHeader}`,
+    );
+    // And the hover title follows the same choice, so the reading stays
+    // traceable to the value it came from.
+    assert.ok(
+      !/title="20261201-120000"/.test(trendHeader),
+      "the current point's title names the ISO generatedAt, not the local stamp",
+    );
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
 test("trend: skipped rows leave gaps — an exemption is never a curve point", () => {
   const { parent, dir } = trendFixture();
   try {
@@ -1758,31 +1811,54 @@ test("F64: the row expander is focusable, labelled as a button, and answers the 
     assert.equal(runReport(dir).status, 0);
     const html = readFileSync(join(dir, "report.html"), "utf8");
 
-    // every row that owns a chart must be reachable: tabindex + role + state
-    const expandable = html.match(/<tr class="trend-row"[^>]*aria-expanded="false"[^>]*>/g) || [];
-    assert.ok(expandable.length > 0, "the fixture renders an expandable row");
-    for (const tag of expandable) {
-      assert.ok(/tabindex="0"/.test(tag), `F64: expandable row is not focusable: ${tag}`);
-      assert.ok(/role="button"/.test(tag), `F64: expandable row does not announce itself as a control: ${tag}`);
+    // F67: the expandable rows must stay ROWS. `role="button"` on a <tr> is
+    // not a permitted role (ARIA in HTML allows row/heading/cell/gridcell/
+    // none), and Chromium acts on it: the rows are exposed as button nodes
+    // and their cells degrade to generic containers, so a screen reader loses
+    // both the rows and their column association. The control moved inside.
+    const expandableRows = html.match(/<tr class="trend-row"[^>]*data-t="[^"]*"[^>]*>/g) || [];
+    assert.ok(expandableRows.length > 0, "the fixture renders an expandable row");
+    for (const tag of expandableRows) {
+      assert.ok(!/role="button"/.test(tag), `F67: a <tr> must not carry role="button": ${tag}`);
+      assert.ok(!/tabindex="0"/.test(tag), `F67: the row is no longer the focus stop: ${tag}`);
+      assert.ok(!/aria-expanded=/.test(tag), `F67: expanded state belongs on the control, not the row: ${tag}`);
     }
 
-    // a row WITHOUT a chart must not become a focus stop (that would add a
-    // tab stop that does nothing) — pinned via the inverted check: any
-    // trend-row lacking aria-expanded must lack tabindex too
+    // the control that DOES carry the state: a real button in the chevron cell,
+    // named, with its target wired
+    const expanderButtons = html.match(/<button[^>]*class="chev row-chev"[^>]*>/g) || [];
+    assert.ok(expanderButtons.length > 0, "F67: the fixture renders an expander button");
+    for (const tag of expanderButtons) {
+      assert.ok(/aria-expanded="false"/.test(tag), `F67: the button must expose its state: ${tag}`);
+      assert.ok(/aria-controls="d-[^"]+"/.test(tag), `F67: the button must name its target: ${tag}`);
+      assert.ok(/aria-label="[^"]+"/.test(tag), `F67: the button needs an accessible name: ${tag}`);
+      assert.ok(/type="button"/.test(tag), `F67: type=button keeps it out of any enclosing form: ${tag}`);
+    }
+    assert.equal(
+      expanderButtons.length,
+      expandableRows.length,
+      "F67: every expandable row owns exactly one button",
+    );
+
+    // a row WITHOUT a chart must not become a focus stop, and must not offer
+    // an expander that opens nothing
     for (const tag of html.match(/<tr class="trend-row"[^>]*>/g) || []) {
-      if (!/aria-expanded=/.test(tag)) {
-        assert.ok(!/tabindex="0"/.test(tag), `F64: a row with no chart must not be focusable: ${tag}`);
+      if (!/data-t=/.test(tag)) {
+        assert.ok(!/tabindex="0"/.test(tag), `F67: a row with no chart must not be focusable: ${tag}`);
       }
     }
 
-    // the keyboard path exists and mirrors the click path
-    assert.ok(/addEventListener\("keydown"/.test(html), "F64: no keydown handler in the report");
-    assert.ok(/ev\.key !== "Enter"/.test(html), "F64: Enter is handled");
-    assert.ok(/\bkey === " "\b|" " \|\|/.test(html) || /ev\.key !== " "/.test(html), "F64: Space is handled");
-    assert.ok(/preventDefault/.test(html), "F64: Space must not scroll the page while activating a row");
+    // F67: Enter/Space reach the control natively now, so the hand-rolled
+    // keydown handler is gone — a regression would put it back (and would
+    // also mean the report is activating twice per key press).
+    assert.ok(!/addEventListener\("keydown"/.test(html), "F67: a real <button> needs no keydown shim");
+    assert.ok(!/ev\.key !== "Enter"/.test(html), "F67: the Enter shim must be gone");
+    // the click path still toggles, and it drives the button's state
+    assert.ok(/addEventListener\("click"/.test(html), "F67: the click path must survive");
+    assert.ok(/setAttribute\("aria-expanded"/.test(html), "F67: the toggle must move the button's state");
     // focus visibility: a focusable control with no visible focus ring is
     // only half reachable
-    assert.ok(/:focus-visible/.test(html), "F64: focus must be visible");
+    assert.ok(/:focus-visible/.test(html), "F67: focus must be visible");
   } finally {
     rmSync(parent, { recursive: true, force: true });
   }
@@ -1825,8 +1901,12 @@ test("F65: a single-row card curves its series once, in the always-visible slot"
     assert.ok(beforeFold.includes("指标曲线 ·"), "F65: the card-top curve keeps its header");
     const afterFold = card.split('class="trend-rows"')[1] || "";
     assert.ok(!afterFold.includes("<svg class=\"bigchart\""), "F65: the fold holds no duplicate of that same line");
-    // and the row no longer advertises an expander it cannot open
-    assert.ok(!/<tr class="trend-row" data-t="[^"]*" tabindex="0"/.test(card), "F65: a row with no chart in the fold is not a focus stop");
+    // and the row no longer advertises an expander it cannot open. F67 moved
+    // the affordance from a tabindex on the row to a button in the cell, so
+    // the check follows it there — asserting on tabindex would now pass
+    // vacuously, which is worse than no assertion.
+    assert.ok(!/<tr class="trend-row" data-t="[^"]*"/.test(card), "F65: a row with no chart in the fold carries no data-t");
+    assert.ok(!/class="chev row-chev"/.test(afterFold), "F65: a row whose chart was dropped offers no expander");
   } finally {
     rmSync(parent, { recursive: true, force: true });
   }
@@ -1885,14 +1965,28 @@ test("F66: with more than six runs the x labels get room to rotate", () => {
     assert.ok(boxH > 190, `F66: the box must grow to hold rotated labels (got ${boxH})`);
 
     // the geometry that actually matters: the label's rotated vertical
-    // projection has to fit in the space below its baseline
+    // projection has to fit in the space below its baseline.
+    //
+    // F68: the old check used 0.55 × font-size per character (38.9px). That
+    // is an analytic guess, and a real render in headless Chromium measured
+    // 43px for the same string — so the test passed while ~1px of slack
+    // remained, and a font with marginally wider digits would clip again.
+    // Assert against a deliberately GENEROUS width estimate instead
+    // (0.62 × font-size, ≈47px for "12-01 11:00") and require real headroom
+    // beyond it. If a future font overflows even this bound, the fix is the
+    // gutter, not the constant.
+    const CHARS = 11; // "12-01 11:00"
+    const FONT = 10;
+    const projected = CHARS * FONT * 0.62 * Math.sin((40 * Math.PI) / 180);
+    const HEADROOM = 4;
     for (const m of rotated) {
       const [, , by] = m.match(/rotate\(-40 ([\d.]+) ([\d.]+)\)/);
       const baseline = Number(by);
       const avail = boxH - baseline;
-      // "12-01 11:00": 11 chars at the 10px tick size
-      const projected = 11 * 10 * 0.55 * Math.sin((40 * Math.PI) / 180);
-      assert.ok(avail >= projected, `F66: label needs ${projected.toFixed(1)}px below baseline, only ${avail.toFixed(1)}px available`);
+      assert.ok(
+        avail >= projected + HEADROOM,
+        `F68: label needs ${projected.toFixed(1)}px + ${HEADROOM}px headroom below baseline, only ${avail.toFixed(1)}px available`,
+      );
     }
   } finally {
     rmSync(parent, { recursive: true, force: true });
