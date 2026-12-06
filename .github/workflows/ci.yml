@@ -321,6 +321,29 @@ jobs:
           CI_RUNTIME_DIR: ${{ runner.temp }}/ci-runtime
         run: pnpm ci:ut -- --profile ${{ needs.policy.outputs.profile }} ${{ !inputs['skip-coverage'] && '--coverage' || '' }}
 
+      # The desktop shell is not a workspace package: it carries its own
+      # lockfile and its own test runner, so the tagged UT plan above cannot
+      # reach it — `nodeSources` states workspace layout and nothing else.
+      # Until this step existed the only thing that ran `application/test` was
+      # the `windows-desktop` packaging job, which no pull request triggers, so
+      # roughly 500 assertions (the perf report, the budget parser, the
+      # terminal predicates, the Windows .ps1 static guard) were pinned in a
+      # file no PR gate ever executed. They are pure Node — no Electron binary,
+      # no GUI, no Windows — which is why they run here on the plain runner and
+      # not in the packaging job.
+      - name: Install the desktop shell under test
+        env:
+          # The tests import `electron-updater` and read `electron-builder.yml`;
+          # none of them starts Electron, so the ~100 MB binary is not needed
+          # to judge anything this step asserts.
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+        run: pnpm --dir application install --frozen-lockfile
+
+      # Same script the packaging job runs, so the two cannot drift into
+      # different sets of cases.
+      - name: Test the desktop shell on this runner
+        run: pnpm --dir application test
+
       - name: Verify release plan stability
         if: ${{ success() && needs.policy.outputs.profile == 'release' }}
         env:
