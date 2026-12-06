@@ -18,22 +18,63 @@ import { StubClient } from "./api-stub.js";
  * Escape listener on `document`. The stub goes in for one case and comes out
  * again, so the collector's global is not changed for later sources.
  */
-function installDocument(): () => void {
+interface Keydown {
+  key: string;
+  defaultPrevented: boolean;
+  preventDefault(): void;
+  stopPropagation(): void;
+}
+
+/**
+ * `apps/desktop` has no DOM in the unit layer, and dialogs register their
+ * Escape listener on `document`. This stub records those listeners instead of
+ * swallowing them, so a case can press Escape the way the browser would: the
+ * capture-phase listeners first, then the bubble-phase ones, stopping where a
+ * dialog stops the propagation.
+ */
+function installDocument(): { restore: () => void; press: (key: string) => boolean } {
   const descriptor = Object.getOwnPropertyDescriptor(globalThis, "document");
+  type Listener = { capture: boolean; fn: (event: Keydown) => void };
+  const listeners: Listener[] = [];
+  const flag = (options?: boolean | { capture?: boolean }) =>
+    options === true || (typeof options === "object" && options?.capture === true);
   const stub = {
     activeElement: null,
-    addEventListener() {},
+    addEventListener(type: string, fn: Listener["fn"], options?: boolean | { capture?: boolean }) {
+      if (type === "keydown") listeners.push({ capture: flag(options), fn });
+    },
     body: {},
     createElement: () => ({}),
     querySelector: () => null,
     querySelectorAll: () => [],
-    removeEventListener() {},
+    removeEventListener(type: string, fn: Listener["fn"], options?: boolean | { capture?: boolean }) {
+      if (type !== "keydown") return;
+      const at = listeners.findIndex((l) => l.fn === fn && l.capture === flag(options));
+      if (at >= 0) listeners.splice(at, 1);
+    },
   };
   Object.defineProperty(globalThis, "document", { configurable: true, value: stub });
   Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, writable: true, value: true });
-  return () => {
-    if (descriptor === undefined) delete (globalThis as Record<string, unknown>)["document"];
-    else Object.defineProperty(globalThis, "document", descriptor);
+  return {
+    press(key: string) {
+      let stopped = false;
+      const event: Keydown = {
+        key,
+        defaultPrevented: false,
+        preventDefault() { this.defaultPrevented = true; },
+        stopPropagation() { stopped = true; },
+      };
+      const ordered = [...listeners.filter((l) => l.capture), ...listeners.filter((l) => !l.capture)];
+      for (const listener of ordered) {
+        listener.fn(event);
+        if (stopped) break;
+      }
+      return event.defaultPrevented;
+    },
+    restore() {
+      if (descriptor === undefined) delete (globalThis as Record<string, unknown>)["document"];
+      else Object.defineProperty(globalThis, "document", descriptor);
+    },
   };
 }
 
@@ -57,7 +98,7 @@ function secretField(view: ReactTestRenderer): ReactTestInstance {
 }
 
 test("an untouched form reports nothing to lose, and typing reports an edit", async () => {
-  const restore = installDocument();
+  const { restore } = installDocument();
   const seen: boolean[] = [];
   let view!: ReactTestRenderer;
   await act(async () => {
@@ -113,7 +154,7 @@ const discardQuestion = (view: ReactTestRenderer) =>
   view.root.findAll((node) => node.props["id"] === "confirm-title")[0];
 
 test("closing an untouched form does not ask anything", async () => {
-  const restore = installDocument();
+  const { restore } = installDocument();
   const closed: boolean[] = [];
   const view = await mountSettings((next) => closed.push(next));
   try {
@@ -129,7 +170,7 @@ test("closing an untouched form does not ask anything", async () => {
 });
 
 test("closing an edited form asks first, and 继续编辑 keeps every field", async () => {
-  const restore = installDocument();
+  const { restore } = installDocument();
   const closed: boolean[] = [];
   const view = await mountSettings((next) => closed.push(next));
   try {
@@ -173,7 +214,7 @@ test("closing an edited form asks first, and 继续编辑 keeps every field", as
 });
 
 test("放弃 closes the form and the next open starts empty", async () => {
-  const restore = installDocument();
+  const { restore } = installDocument();
   const closed: boolean[] = [];
   const view = await mountSettings((next) => closed.push(next));
   try {
@@ -193,7 +234,7 @@ test("the × on the modal asks too: Escape and the backdrop leave by the same do
   // All three non-button ways out — Escape, the backdrop and the modal's × — go
   // through the modal's onClose, which is the same guard 取消 uses. The × is the
   // one a test can press, so it stands in for the three.
-  const restore = installDocument();
+  const { restore } = installDocument();
   const closed: boolean[] = [];
   const view = await mountSettings((next) => closed.push(next));
   try {
@@ -203,6 +244,33 @@ test("the × on the modal asks too: Escape and the backdrop leave by the same do
     await act(async () => close!.props.onClick());
     assert.ok(discardQuestion(view), "the × asks before it throws the edit away");
     assert.deepEqual(closed, [], "and nothing has closed");
+  } finally {
+    await act(async () => view.unmount());
+    restore();
+  }
+});
+
+test("Escape answers the question, not the form behind it", async () => {
+  // The settings modal registered its own document listener first, so bubble
+  // order alone would hand it the key: it would preventDefault, "close" the
+  // form, and the question would stay up with nothing left to dismiss it
+  // (#1839 review). The press goes through the recorded listeners in browser
+  // order, so this case fails if the question stops owning Escape.
+  const { restore, press } = installDocument();
+  const closed: boolean[] = [];
+  const view = await mountSettings((next) => closed.push(next));
+  try {
+    await act(async () => secretField(view).props["onChange"]({ target: { value: "sk-live-123" } }));
+    await act(async () => cancelButton(view)!.props.onClick());
+    assert.ok(discardQuestion(view), "the question is on screen");
+
+    let claimed = false;
+    await act(async () => { claimed = press("Escape"); });
+
+    assert.equal(discardQuestion(view), undefined, "Escape dismisses the question");
+    assert.equal(secretField(view).props["value"], "sk-live-123", "the draft is kept");
+    assert.deepEqual(closed, [], "and the form is still open");
+    assert.equal(claimed, true, "the question claimed the key");
   } finally {
     await act(async () => view.unmount());
     restore();
