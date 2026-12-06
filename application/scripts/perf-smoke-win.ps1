@@ -248,11 +248,20 @@ try {
 
   # --- chat fixture helpers (the ⑤ measurement) ------------------------------------
   function Read-HealthOrigin {
-    # the API origin from the run's own HEALTH-200 evidence line
+    # the API origin from the run's own HEALTH-200 evidence line.
+    #
+    # Take the LAST match, not the first. A relaunched or reconnecting app
+    # emits a second HEALTH line on a new port, and the first one is then a
+    # dead address — addressing it would send the fixture's first chat to a
+    # socket nobody is listening on and read as a hang rather than the wiring
+    # bug it is. The macOS twin has always taken the last match (`tail -1`);
+    # this is the same choice, so the two predicates cannot disagree.
     $delta = Get-LogDelta $LogPath $LogOffset
-    $m = [regex]::Match($delta, "url=http://127\.0\.0\.1:\d+/api/health")
-    if (-not $m.Success) { return $null }
-    $u = $m.Value.Substring(4)          # strip 'url='
+    # NOT `$matches`: PowerShell owns that name for the automatic match
+    # variable, and assigning to it is a silent global side effect.
+    $hits = [regex]::Matches($delta, "url=http://127\.0\.0\.1:\d+/api/health")
+    if ($hits.Count -eq 0) { return $null }
+    $u = $hits[$hits.Count - 1].Value.Substring(4)   # strip 'url='
     $u.Substring(0, $u.Length - "/api/health".Length)
   }
 
