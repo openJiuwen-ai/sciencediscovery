@@ -156,6 +156,10 @@ same single correction a malformed answer gets: the model is asked again, and th
 call's reported usage is accounted like any other. A second empty or truncated
 answer still fails the stage, with the role named in the reason.
 
+The evolve sidecar follows the same one-correction rule for its own stream calls:
+a `model_stream_truncated` 422 is retried once, and if the retry is truncated too
+the call fails with the second response's own body.
+
 ## Basic limits and setup
 
 The Responses-only basic probe uses16 output tokens because the

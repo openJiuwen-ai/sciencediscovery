@@ -35,6 +35,18 @@ export class InvalidModelResponseError extends Error {
 }
 
 /**
+ * The reply was cut off mid-stream: the provider stopped before sending its
+ * completion marker. It is an invalid response, but unlike a malformed envelope
+ * the same request may well work on a second try — the same goal produced valid
+ * candidates before and after it (#1669). Callers that own retries key on this
+ * type instead of on the status code, which also carries deterministic
+ * rejections that must never be re-sent.
+ */
+export class ModelStreamTruncatedError extends InvalidModelResponseError {
+  override name = "ModelStreamTruncatedError";
+}
+
+/**
  * Non-streaming compatibility at the existing model boundary.
  *
  * The boundary stays dumb on purpose, and that is the rule every caller
@@ -85,7 +97,7 @@ export async function completeChatRequest(
         maxRetries: 0, requestTimeoutMs: 20 * 60_000, maxResponseBytes, fetchImpl, acceptJsonResponse: true,
         temperature: body.temperature, topP: body.top_p, thinking: body.thinking,
       }, signal);
-      if (!turn.completionObserved) throw new InvalidModelResponseError("Model stream ended without a completion marker");
+      if (!turn.completionObserved) throw new ModelStreamTruncatedError("Model stream ended without a completion marker");
       const usage = turn.usage;
       return Response.json({ choices: [{ message: turn.assistantMessage,
         finish_reason: turn.truncated ? "length" : turn.toolCalls.length ? "tool_calls" : "stop" }],
@@ -98,15 +110,16 @@ export async function completeChatRequest(
         const status = modelWireDiagnosticsOf(error)?.httpStatus;
         if (!signal.aborted && status !== undefined && status >= 200 && status < 300) {
           // Once headers have been accepted, a socket/timeout failure must stay
-          // retriable. A clean stream that simply omits its completion marker
-          // still reaches the InvalidModelResponseError below; only transport
-          // failures are converted to the sidecar's retryable 502 here.
+          // retriable. A clean stream that omits its completion marker becomes a
+          // ModelStreamTruncatedError, which extends InvalidModelResponseError so
+          // callers branching on the parent keep working; only transport failures
+          // are converted to the sidecar's retryable 502 here.
           const classification = modelWireDiagnosticsOf(error)?.error?.classification ?? classifyModelWireError(error);
           if (classification === "network" || classification === "timeout") {
             const detail = error instanceof Error ? error.message : String(error);
             throw new ModelRequestError(`Model stream failed after response headers: ${detail}`, 502, detail);
           }
-          throw new InvalidModelResponseError("Model stream did not produce a valid completed response");
+          throw new ModelStreamTruncatedError("Model stream did not produce a valid completed response");
         }
         throw error;
       }

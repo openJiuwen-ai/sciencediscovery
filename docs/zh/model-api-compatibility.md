@@ -56,6 +56,9 @@ HTTP 200 的 Responses 失败响应若显式报告 `server_error`（code 或 typ
 纠正：会再问一次模型，这一次的已报告用量同样入账；第二次仍空白或截断时该阶段才失败，
 并在原因里写明阶段名。
 
+进化侧对流式调用沿用同一条「只纠正一次」规则：`model_stream_truncated` 的 422 重试一次，
+若第二次仍截断，则按**第二次响应自己的正文**判定失败。
+
 供应商行默认只检查已选协议，发送一次基础请求；可主动选择三协议矩阵，再次同意费用后
 最多发送 12 次请求。切换范围或保存配置不会自动调用。Responses 基础检查采用 16 token，
 依据[OpenAI 官方 Responses 创建文档](https://developers.openai.com/api/reference/resources/responses/methods/create)

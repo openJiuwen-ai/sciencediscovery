@@ -2552,8 +2552,11 @@ export const EN: Text = {
    *
    *  The run card and the full panel share this block; the wording is written
    *  for the panel and shortened for the card, so a run is called the same
-   *  thing in both places. */
-  evolve: {
+   *  thing in both places. */  evolve: {
+    /** A provider failure cost the run expansions; the score came from fewer
+     *  attempts than planned (#1669). */
+    droppedExpansions: (count: number) => `${count} expansion${count === 1 ? "" : "s"} lost to a provider error (HTTP 422) — this score comes from fewer attempts.`,
+    droppedExpansionsFailed: (count: number) => `${count} expansion${count === 1 ? "" : "s"} lost to a provider error (HTTP 422).`,
     title: "Program evolution",
     open: "Program evolution",
     moreRuns: (count: number) => `${count} more`,
