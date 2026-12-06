@@ -343,6 +343,7 @@ import {
   workspaceFileProvenance,
 } from "../artifacts/index.js";
 import { sessionExecutionRuns } from "../execution-lines.js";
+import { runFileDiff } from "../run-file-diff.js";
 import {
   advanceResolvedPermissionRequests,
   startApprovedRemoteJob,
@@ -5191,6 +5192,17 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         if (!store.getSession(executionRunsMatch[1]!)) return sendError(response, 404, "Session not found");
         const runs = await store.listExecutionRuns(executionRunsMatch[1]!);
         sendJson(response, 200, await sessionExecutionRuns(store, provenanceRecorder, runs));
+        return;
+      }
+
+      const runFileDiffMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/runs\/([^/]+)\/file-diff$/);
+      if (runFileDiffMatch && request.method === "GET") {
+        if (!store.getSession(runFileDiffMatch[1]!)) return sendError(response, 404, "Session not found");
+        const path = url.searchParams.get("path") ?? "";
+        if (path === "") return sendError(response, 400, "path is required");
+        const diff = await runFileDiff(store, provenanceRecorder, runFileDiffMatch[1]!, runFileDiffMatch[2]!, path);
+        if (diff === undefined) return sendError(response, 404, "File change not found");
+        sendJson(response, 200, diff);
         return;
       }
 

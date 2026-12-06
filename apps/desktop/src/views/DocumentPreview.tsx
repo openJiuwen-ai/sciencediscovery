@@ -24,6 +24,7 @@ import { numericColumns, parseDelimited, type Table } from "../app/table-data.js
 import { readWorkbook } from "../app/xlsx.js";
 import { Markdown } from "../Markdown.js";
 import { TEXT } from "../text.js";
+import { FileDiffView } from "./FileDiffView.js";
 
 /** Loaded on the first structure that is opened. Mol* is an order of magnitude
  *  larger than the rest of the app together, and most sessions never show one. */
@@ -247,6 +248,11 @@ export function DocumentPreview({ expanded, onExpand, onReferenceClick, slot }: 
   if (slot.error !== undefined) return <div className="panel-empty">{slot.error}</div>;
 
   if (slot.tooLarge === true) return <div className="doc-placeholder">{TEXT.workspace.tooLarge}</div>;
+  if (slot.diffMode === true) {
+    return slot.diff === undefined
+      ? <div className="doc-placeholder">{TEXT.workspace.unsupported}</div>
+      : <FileDiffView diff={slot.diff} />;
+  }
   const kind = documentKind(name, slot.mediaType);
   // A container or a legacy office file this build cannot draw is not shown as
   // its bytes: the tab says there is no renderer and leaves the download.

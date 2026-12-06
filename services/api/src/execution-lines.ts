@@ -42,7 +42,7 @@ const BINARY_SNIFF_BYTES = 8_000;
  *  growing without one. */
 const CACHE_LIMIT = 4_096;
 
-function isBinary(bytes: Buffer): boolean {
+export function isBinary(bytes: Buffer): boolean {
   return bytes.subarray(0, BINARY_SNIFF_BYTES).includes(0);
 }
 

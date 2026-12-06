@@ -25,7 +25,7 @@ const client = new Proxy({} as ApiClient, {
 const LINEAGE = turnLineage(["run-1"], []);
 
 function file(path: string, change: "created" | "modified" = "created", size?: number): TurnFile {
-  return { change, path, ...(size === undefined ? {} : { size }) };
+  return { change, path, runId: "run-1", ...(size === undefined ? {} : { size }) };
 }
 
 /** One finished turn, with the files it wrote and the artifacts it declared. */
@@ -52,7 +52,7 @@ const rowCount = (html: string): number => (html.match(/class="turn-file-row"/gu
 const DONE = { status: "completed", terminal: true } as const;
 
 /** The card on its own, mounted so its expander and rows can be pressed. */
-async function mount(files: readonly TurnFile[], onOpenFile?: (path: string) => void): Promise<ReactTestRenderer> {
+async function mount(files: readonly TurnFile[], onOpenFile?: (file: TurnFile) => void): Promise<ReactTestRenderer> {
   let card!: ReactTestRenderer;
   await act(async () => {
     card = create(<TurnFilesCard files={files} onOpenFile={onOpenFile} />);
@@ -103,8 +103,8 @@ describe("the file list under a turn (#1797)", () => {
   it("shows the lines each file added and removed, and sums the heading", async () => {
     const html = renderToStaticMarkup(<TurnFilesCard
       files={[
-        { change: "created", path: "gen_pillars.py", added: 120, deleted: 0, size: 2_048 },
-        { change: "modified", path: "data/metrics.json", added: 4, deleted: 1 },
+        { change: "created", path: "gen_pillars.py", runId: "run-1", added: 120, deleted: 0, size: 2_048 },
+        { change: "modified", path: "data/metrics.json", runId: "run-1", added: 4, deleted: 1 },
       ]}
       onOpenFile={() => undefined}
     />);
@@ -117,7 +117,7 @@ describe("the file list under a turn (#1797)", () => {
 
   it("shows no counts for a binary file", () => {
     const html = renderToStaticMarkup(<TurnFilesCard files={[
-      { change: "created", path: "figures/pillars.png", binary: true, size: 434_176 },
+      { change: "created", path: "figures/pillars.png", runId: "run-1", binary: true, size: 434_176 },
     ]} />);
     assert.doesNotMatch(html, /turn-file-added|turn-file-deleted/u);
   });
@@ -137,10 +137,10 @@ describe("the file list under a turn (#1797)", () => {
 
   it("opens the file of its row in the panel, by its path", async () => {
     const opened: string[] = [];
-    const several = await mount([file("a.py"), file("b.py")], (path) => opened.push(path));
+    const several = await mount([file("a.py"), file("b.py")], (clicked) => opened.push(clicked.path));
     await act(async () => { buttons(several, "turn-file-row")[1]!.props.onClick(); });
     several.unmount();
-    const single = await mount([file("figures/pillars.png")], (path) => opened.push(path));
+    const single = await mount([file("figures/pillars.png")], (clicked) => opened.push(clicked.path));
     await act(async () => { buttons(single, "turn-file-head")[0]!.props.onClick(); });
     single.unmount();
     assert.deepEqual(opened, ["b.py", "figures/pillars.png"]);
