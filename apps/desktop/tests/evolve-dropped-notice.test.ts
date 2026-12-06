@@ -50,10 +50,16 @@ test("a run where every expansion was lost says why, and claims no score", () =>
 });
 
 
-test("stopped and budget-exhausted runs without a score make no score claim", () => {
-  for (const status of ["stopped", "budget_exhausted"] as const) {
-    const run = { droppedExpansions: 2, status };
-    assert.equal(evolveDroppedNotice(run), t.droppedExpansionsFailed(2));
+test("the terminal status is irrelevant without a winner: no score is claimed", () => {
+  // `bestNodeIndex` is the record's "a winner was named" flag — PUCT ties the
+  // two — so the sentence follows it rather than `status`. Every terminal status
+  // is tried here, so the choice cannot quietly go back to reading the status.
+  for (const status of ["succeeded", "failed", "stopped", "budget_exhausted"] as const) {
+    assert.equal(
+      evolveDroppedNotice({ droppedExpansions: 2, status }),
+      t.droppedExpansionsFailed(2),
+      `${status} without a winner must not promise a score`,
+    );
   }
   assert.equal(evolveDroppedNotice({ droppedExpansions: 2, bestNodeIndex: 0 }), t.droppedExpansions(2));
 });
