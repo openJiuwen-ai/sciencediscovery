@@ -24,8 +24,8 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import type { TestContext } from "node:test";
 import { createApiServer, closeApiServer } from "./index.js";
-import { RESEARCH_PACKAGE_INVALID_CODE, RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE, RESEARCH_PACKAGE_TRUNCATED_CODE, researchPackageRefusal } from "./research-package-refusal.js";
-import { RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE as WRITER_METADATA_TOO_LARGE_CODE } from "@sciencediscovery/research-package";
+import { RESEARCH_PACKAGE_INVALID_CODE, RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE, RESEARCH_PACKAGE_SCHEMA_UNSUPPORTED_CODE, RESEARCH_PACKAGE_TRUNCATED_CODE, researchPackageRefusal } from "./research-package-refusal.js";
+import { RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE as WRITER_METADATA_TOO_LARGE_CODE, RESEARCH_PACKAGE_SCHEMA_UNSUPPORTED_CODE as WRITER_SCHEMA_UNSUPPORTED_CODE } from "@sciencediscovery/research-package";
 import { offlineMcpTransport } from "../mcp/offline-transport.fixture.js";
 import type { ServerConfig } from "../bootstrap/config.js";
 
@@ -82,6 +82,23 @@ test("a package the parser refused answers 400 with the parser's own reason", ()
   // The writer raises this code too; both spellings must stay one value.
   assert.equal(RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE, WRITER_METADATA_TOO_LARGE_CODE);
   assert.match(metadata?.message ?? "", /metadata/u);
+});
+
+test("a package from a newer schema keeps its own code at the HTTP boundary", () => {
+  // #1539 review: the library named the condition, but the mapper classified by
+  // sentence only and answered RESEARCH_PACKAGE_INVALID, so a client could not
+  // tell a newer build's package from a corrupt one.
+  const byCode = refusalOf("Unsupported research package schema version: 3", RESEARCH_PACKAGE_SCHEMA_UNSUPPORTED_CODE);
+  assert.equal(byCode?.status, 400);
+  assert.equal(byCode?.code, RESEARCH_PACKAGE_SCHEMA_UNSUPPORTED_CODE);
+  assert.match(byCode?.message ?? "", /newer version/u);
+
+  // A wrapper that dropped the code still gets the stable answer from the
+  // sentence the library raises.
+  const bySentence = refusalOf("Unsupported research package schema version: 3");
+  assert.equal(bySentence?.code, RESEARCH_PACKAGE_SCHEMA_UNSUPPORTED_CODE);
+  // One value, re-exported rather than spelled twice.
+  assert.equal(RESEARCH_PACKAGE_SCHEMA_UNSUPPORTED_CODE, WRITER_SCHEMA_UNSUPPORTED_CODE);
 });
 
 test("failures that are not the caller's file keep their 500", () => {
