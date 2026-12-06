@@ -52,7 +52,9 @@ export function ConfirmDialog({
   // The confirmation is the topmost dialog whenever it is up: it is the one
   // the reader opened last, and the surface behind it — settings on `window`,
   // a card on `document` — stays open until the question is answered.
-  useTopmostEscape(onDismiss);
+  // Capture phase: the settings modal behind this one registered its own
+  // document listener first, so bubble order would give it Escape (#1839).
+  useTopmostEscape(onDismiss, true, true, true);
 
   // A confirmation that names its own context wears an eyebrow chip; one that
   // passes "" is a plain decision and shows no chip at all. A chip that repeats
