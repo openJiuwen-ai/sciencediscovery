@@ -192,9 +192,9 @@ export function EvolveDetail({ client, onError, onRunChanged, run }: EvolveDetai
   const elapsed = elapsedSeconds(run);
   const title = evolveShortTitle(run.goal.statement);
   // Every failed run gets the translated category here, including records
-  // written before the structured field existed. The producer's sentence is
-  // kept only in English, where it is the diagnostic detail rather than an
-  // untranslated line in a Chinese panel.
+  // written before the structured field existed. The producer's own sentence is
+  // shown beside it in both locales now: it is the diagnostic detail, and the
+  // panel no longer treats it as an English-only line.
   const failure = evolveFailureLabel(run);
   const failureDetail = run.status === "failed" ? run.failure?.message ?? run.error : undefined;
   const truncated = title !== run.goal.statement.trim();

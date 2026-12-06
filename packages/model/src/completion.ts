@@ -110,9 +110,10 @@ export async function completeChatRequest(
         const status = modelWireDiagnosticsOf(error)?.httpStatus;
         if (!signal.aborted && status !== undefined && status >= 200 && status < 300) {
           // Once headers have been accepted, a socket/timeout failure must stay
-          // retriable. A clean stream that simply omits its completion marker
-          // still reaches the InvalidModelResponseError below; only transport
-          // failures are converted to the sidecar's retryable 502 here.
+          // retriable. A clean stream that omits its completion marker becomes a
+          // ModelStreamTruncatedError, which extends InvalidModelResponseError so
+          // callers branching on the parent keep working; only transport failures
+          // are converted to the sidecar's retryable 502 here.
           const classification = modelWireDiagnosticsOf(error)?.error?.classification ?? classifyModelWireError(error);
           if (classification === "network" || classification === "timeout") {
             const detail = error instanceof Error ? error.message : String(error);
