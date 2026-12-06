@@ -267,6 +267,8 @@ export async function smokeBinary(options) {
       ?? "payload manifest extracted";
     process.stdout.write(`PASS extract exit=0: ${extractLine}\n`);
 
+    if (!options.keepWork) await rm(extractDirectory, { recursive: true, force: true });
+
     // run --help: USAGE 现在带 run 选项段
     const runHelp = await runCommand(options.binary, ["run", "--help"], context);
     const runHelpLine = firstMatchingLine(runHelp.stdout, /^Usage: ScienceDiscovery/);
