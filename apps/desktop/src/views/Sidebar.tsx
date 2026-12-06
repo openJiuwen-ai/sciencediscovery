@@ -43,6 +43,10 @@ interface Props {
    *  only when this is given: a column rendered without a workspace has nothing
    *  to search. */
   onSearch?: (query: string) => void;
+  /** Ask for the next page of the current query. */
+  onSearchMore?: () => void;
+  /** The next page is in flight. */
+  searchMoreBusy?: boolean;
   /** A result was chosen: a Session opens, a Project switches, an artifact opens. */
   onSearchOpen?: (result: WorkbenchSearchResult) => void;
   /** Whether the palette is open. It floats over the workspace below the
@@ -188,6 +192,8 @@ export function Sidebar({
   searchQuery = "",
   searchResults,
   onSearch,
+  onSearchMore,
+  searchMoreBusy,
   onSearchOpen,
   onSearchPanelChange,
   sessionsByProject,
@@ -639,6 +645,8 @@ export function Sidebar({
           kind={searchKind}
           onClose={closeSearch}
           onKind={setSearchKind}
+          onMore={() => onSearchMore?.()}
+          moreBusy={searchMoreBusy ?? false}
           onPick={(result) => {
             setSearchOpen(false);
             setSearchKind("all");

@@ -33,6 +33,10 @@ interface Props {
   kind: SearchKindFilter;
   onClose: () => void;
   onKind: (kind: SearchKindFilter) => void;
+  /** Ask for the next page; only drawn when the route reported more. */
+  onMore: () => void;
+  /** The next page is on its way. */
+  moreBusy: boolean;
   onPick: (result: WorkbenchSearchResult) => void;
   onQuery: (query: string) => void;
   onRetry: () => void;
@@ -54,6 +58,8 @@ export function SearchDialog({
   kind,
   onClose,
   onKind,
+  onMore,
+  moreBusy,
   onPick,
   onQuery,
   onRetry,
@@ -145,7 +151,11 @@ export function SearchDialog({
           ) : query.trim() === "" ? (
             <p className="search-panel-note">{TEXT.sidebar.searchHint}</p>
           ) : results === undefined ? null : hits.length === 0 ? (
-            <p className="search-panel-note">{TEXT.sidebar.searchEmpty(query.trim())}</p>
+            <p className="search-panel-note">
+              {/* With pages left, "nothing matches" is a claim about the whole
+                  query: this kind simply has no hit inside what was loaded. */}
+              {results.hasMore ? TEXT.sidebar.searchMoreAny : TEXT.sidebar.searchEmpty(query.trim())}
+            </p>
           ) : (
             groups.map((group) => (
               <div className="search-panel-group" key={group.kind}>
@@ -177,6 +187,25 @@ export function SearchDialog({
               </div>
             ))
           )}
+          {results !== undefined && results.hasMore ? (
+            <div className="search-panel-more">
+              {/* The route counts past the page it sent; say so rather than
+                  letting the list look complete at the first 20 hits. Under a
+                  kind filter the totals describe every kind, so the row stops
+                  at saying that more exist. */}
+              <span className="search-panel-more-count">
+                {kind === "all" ? TEXT.sidebar.searchShown(results.results.length, results.total) : TEXT.sidebar.searchMoreAny}
+              </span>
+              <button
+                className="search-panel-more-button"
+                disabled={moreBusy}
+                onClick={onMore}
+                type="button"
+              >
+                {TEXT.sidebar.searchMore}
+              </button>
+            </div>
+          ) : null}
         </div>
 
         <div className="search-panel-foot" role="group" aria-label={TEXT.sidebar.searchKinds}>

@@ -364,6 +364,14 @@ export const ZH = {
     searchArtifacts: "产物",
     searchEmpty: (query: string) => `没有匹配「${query}」的会话、项目或产物。搜索会匹配名称、标题和会话中的消息正文。`,
     searchFailed: "搜索失败，请重试。",
+    /** The results footer when the route reported more than one page: how much
+     *  is on screen out of the total it counted. */
+    searchShown: (shown: number, total: number) => `已显示 ${shown} 条，共 ${total} 条`,
+    /** The button that asks the route for the next page. */
+    searchMore: "加载更多",
+    /** Under a kind filter the numbers would describe the whole match set while
+     *  only that kind is listed, so the row says only that more exist. */
+    searchMoreAny: "还有更多结果",
     collapseSidebar: "收起侧栏",
     expandSidebar: "显示侧栏",
     /** Shown as the tooltip on a session name, for the gesture nothing else

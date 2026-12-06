@@ -271,6 +271,10 @@ export interface WorkspaceActions {
   restoreSession: (session: Pick<Session, "id">) => Promise<void>;
   /** The sidebar's search field: debounced `GET /api/search`. */
   search: (query: string) => void;
+  /** Ask the route for the page after the hits already on screen. */
+  searchMore: () => void;
+  /** That page is in flight. */
+  searchMoreBusy: boolean;
   /** Open what a result names. */
   openSearchResult: (result: WorkbenchSearchResult) => void;
   /** The same gate for a Project: accepting removes it with every Session it
@@ -437,6 +441,23 @@ function modelStorage(): ReadableStorage | undefined {
  *    a run, which is why leaving a session mid-run is refused rather than
  *    silently abandoned.
  */
+/** Append a page of hits, keeping the first occurrence of an id: the route
+ *  pages over a list that is re-sorted per request, so a row updated between
+ *  two calls can arrive twice. */
+function mergeSearchHits(
+  existing: WorkbenchSearchResult[],
+  incoming: WorkbenchSearchResult[],
+): WorkbenchSearchResult[] {
+  const seen = new Set(existing.map((hit) => hit.id));
+  const merged = [...existing];
+  for (const hit of incoming) {
+    if (seen.has(hit.id)) continue;
+    seen.add(hit.id);
+    merged.push(hit);
+  }
+  return merged;
+}
+
 export function useWorkspace(client: ApiClient, onAuthRejected: () => void): WorkspaceHandle {
   const [boot, setBoot] = useState<BootState>("loading");
   const [attempt, setAttempt] = useState(0);
@@ -453,11 +474,17 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   const [searchQuery, setSearchQuery] = useState("");
   const [searchAnswer, setSearchResults] = useState<WorkbenchSearchResponse>();
   const [searchError, setSearchError] = useState<string>();
+  /** The next page of the same query is on its way. */
+  const [searchMoreBusy, setSearchMoreBusy] = useState(false);
   /** Ids of the Sessions the last listing read as archived, for the search
    *  rules. Kept as state rather than a ref: a listing that lands after the
    *  answer has to re-run the filter, not leave archived hits on screen. */
   const [archivedIds, setArchivedIds] = useState<ReadonlySet<string>>(new Set());
   const searchTicket = useRef(0);
+  /** The query `searchAnswer` belongs to, so an append cannot mix two answers. */
+  const searchAnswerQuery = useRef("");
+  /** The route's own cursor: offset + rows it returned, which a dedupe does not move. */
+  const searchCursor = useRef(0);
   const searchTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   /** A search hit for an artifact, waiting for the panel to list it. */
   const pendingArtifact = useRef<PendingArtifact | undefined>(undefined);
@@ -1035,6 +1062,8 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   const search = useCallback((query: string) => {
     setSearchQuery(query);
     setSearchError(undefined);
+    // A new query supersedes any page in flight; its own flag must not stay on.
+    setSearchMoreBusy(false);
     searchTicket.current += 1;
     const ticket = searchTicket.current;
     if (searchTimer.current !== undefined) clearTimeout(searchTimer.current);
@@ -1047,6 +1076,8 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         .then((response) => {
           if (ticket !== searchTicket.current) return;
           setSearchResults(response);
+          searchAnswerQuery.current = query.trim();
+          searchCursor.current = response.offset + response.results.length;
         })
         .catch((reason: unknown) => {
           if (ticket !== searchTicket.current) return;
@@ -1055,6 +1086,42 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         });
     }, SEARCH_DEBOUNCE_MS);
   }, [client]);
+
+  /**
+   * The next page of the query on screen.
+   *
+   * The route already counts the whole match set (`total`) and says whether it
+   * sent everything (`hasMore`); this adds one page after what is already
+   * listed, keeping the total the route reported. The ticket is shared with
+   * `search`, so a keystroke during an append wins and the append is dropped.
+   */
+  const searchMore = useCallback(() => {
+    const current = searchAnswer;
+    if (current === undefined || !current.hasMore || searchMoreBusy) return;
+    const query = searchQuery.trim();
+    // The answer on screen must belong to the query still in the field: during
+    // the debounce the offset would be the old answer's and its first page lost.
+    if (!isSearchable(query) || searchAnswerQuery.current !== query) return;
+    // Not a ticket bump: a pending search has to stay able to win.
+    const ticket = searchTicket.current;
+    setSearchMoreBusy(true);
+    void searchWorkbench(client, query, { offset: searchCursor.current })
+      .then((response) => {
+        if (ticket !== searchTicket.current) return;
+        searchCursor.current = response.offset + response.results.length;
+        setSearchResults({
+          ...response,
+          results: mergeSearchHits(current.results, response.results),
+        });
+      })
+      .catch((reason: unknown) => {
+        if (ticket !== searchTicket.current) return;
+        setSearchError(reason instanceof Error ? reason.message : TEXT.sidebar.searchFailed);
+      })
+      .finally(() => {
+        if (ticket === searchTicket.current) setSearchMoreBusy(false);
+      });
+  }, [client, searchAnswer, searchMoreBusy, searchQuery]);
 
 
   /**
@@ -3076,6 +3143,8 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       closeTab,
       confirmAction,
       search,
+      searchMore,
+      searchMoreBusy,
       openSearchResult,
       createProject: createProjectAndOpen,
       deleteProject: (project) =>
@@ -3246,6 +3315,12 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       runReview,
       retryAttachment,
       retryBoot,
+      // The search handlers read their own state; without these the object
+      // the view holds keeps the closure from the render that built it, and
+      // 加载更多 returns at its first guard (F1 on #1729).
+      search,
+      searchMore,
+      searchMoreBusy,
       selectArtifactVersion,
       selectModel,
       selectPanelTab,

@@ -45,6 +45,8 @@ function render(
   over: {
     error?: string;
     kind?: SearchKindFilter;
+    moreBusy?: boolean;
+    onMore?: () => void;
     query?: string;
     results?: ReturnType<typeof answer>;
   } = {},
@@ -53,8 +55,10 @@ function render(
     <SearchDialog
       error={over.error}
       kind={over.kind ?? "all"}
+      moreBusy={over.moreBusy ?? false}
       onClose={noop}
       onKind={noop}
+      onMore={over.onMore ?? noop}
       onPick={noop}
       onQuery={noop}
       onRetry={noop}
@@ -201,4 +205,53 @@ test("the hint and empty state say message text is searched, in both languages",
     setLanguage("zh-CN");
   }
   assert.equal(getLanguage(), "zh-CN");
+});
+
+test("a truncated result set says so and offers the next page", () => {
+  // #1729: the route already counts the whole match set; the dialog used to
+  // drop those fields and let the first page look complete.
+  const list = [hit("session", "会话一", "2026-01-01T00:00:00.000Z")];
+  const html = render({ results: answer(list, { hasMore: true, total: 300 }) });
+  assert.match(html, /search-panel-more/, "the footer row is drawn");
+  assert.match(html, /已显示 1 条，共 300 条/);
+  assert.match(html, /加载更多/);
+});
+
+test("a complete result set has no footer row", () => {
+  const html = render({ results: answer([hit("session", "会话一", "2026-01-01T00:00:00.000Z")]) });
+  assert.doesNotMatch(html, /search-panel-more/);
+  assert.doesNotMatch(html, /加载更多/);
+});
+
+test("the next-page button is disabled while a page is on its way", () => {
+  const list = [hit("session", "会话一", "2026-01-01T00:00:00.000Z")];
+  const html = render({ moreBusy: true, results: answer(list, { hasMore: true, total: 300 }) });
+  assert.match(html, /class="search-panel-more-button" disabled=""/);
+});
+
+test("under a kind filter the row says only that more exist", () => {
+  // The totals describe every kind, so printing them under 项目 would contradict
+  // the rows on screen (#1729's acceptance asks the two to agree).
+  const list = [hit("project", "膜分离项目", "2026-01-01T00:00:00.000Z")];
+  const html = render({ kind: "project", results: answer(list, { hasMore: true, total: 300 }) });
+  assert.match(html, /还有更多结果/);
+  assert.doesNotMatch(html, /已显示 1 条/);
+});
+
+test("a kind with no hit on the loaded page keeps the way to the next one", () => {
+  // #1729's F9: while pages remain, "nothing matches" would be a claim about the
+  // whole query — this kind simply has no hit inside what was loaded.
+  const list = [hit("project", "膜分离项目", "2026-01-01T00:00:00.000Z")];
+  const html = render({ kind: "session", results: answer(list, { hasMore: true, total: 300 }) });
+  assert.match(html, /还有更多结果/);
+  assert.doesNotMatch(html, /没有匹配/);
+  assert.match(html, /search-panel-more/);
+  assert.match(html, /加载更多/);
+});
+
+test("a kind with no hit and nothing left does show the empty state", () => {
+  const list = [hit("project", "膜分离项目", "2026-01-01T00:00:00.000Z")];
+  const html = render({ kind: "session", results: answer(list) });
+  assert.match(html, /没有匹配/);
+  assert.doesNotMatch(html, /search-panel-more/);
 });
