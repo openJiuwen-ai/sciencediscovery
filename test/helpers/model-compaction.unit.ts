@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import assert from "node:assert/strict";
 import { createTest } from "../support/tagged/compat.mjs";
-import { isCompactionRequest, summarizeFixtureHistory } from "./model-compaction.ts";
+import { isCompactionRequest, restoreFixtureHistory, summarizeFixtureHistory } from "./model-compaction.ts";
 import { scriptedModel } from "./scripted-model.ts";
 import { researchModel } from "./research-model.ts";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
@@ -88,4 +88,50 @@ test("research fixture resumes after a checkpoint using only completed calls and
     assert.deepEqual(stub.calls.map(c => [c.route, c.step]), [["summary", 0], ["main", 1]]);
     assert.deepEqual(stub.errors, []);
   } finally { await stub.stop(); }
+});
+
+for (const route of ["main", "a"]) {
+  test(`default research checkpoint survives repeated compression for ${route} without replay or invented results`, async () => {
+    const stub = await researchModel({ [route]: [
+      { tools: [{ name: "run_shell", arguments: { command: "echo fixture" } }] },
+      ({ results }) => { assert.deepEqual(results, ["OBSERVED_RESULT"]); return { text: `DONE_${route}` }; },
+    ] });
+    try {
+      const system = route === "main" ? "Main" : "Applied subagent preset general-purpose";
+      const history: object[] = [{ role: "system", content: system }, { role: "user", content: `LR_CHILD_${route}` },
+        { role: "assistant", tool_calls: [{ ...call, id: `lr_${route}_0_0` }] },
+        { role: "tool", content: "OBSERVED_RESULT" }];
+      const checkpoint = async (input: object[]) => {
+        const wire = await post(stub.baseUrl, [...input, { role: "user", content: rules }]);
+        const chunks = wire.split("\n\n").filter(line => line.startsWith("data: {")).map(line => JSON.parse(line.slice(6)));
+        assert.equal(chunks.some(chunk => chunk.choices[0].delta.tool_calls?.length), false);
+        return chunks.map(chunk => chunk.choices[0].delta.content ?? "").join("");
+      };
+      const first = await checkpoint(history);
+      const second = await checkpoint([{ role: "system", content: system }, { role: "user", content: first }]);
+      assert.equal(second, first, "repeated checkpoints do not grow nested copies of the same history");
+      assert.match(await post(stub.baseUrl, [{ role: "system", content: system }, { role: "user", content: second }]), new RegExp(`DONE_${route}`));
+      assert.equal(stub.calls.at(-1)?.step, 1);
+      assert.equal(stub.calls.at(-1)?.route, route);
+      assert.deepEqual(stub.errors, []);
+    } finally { await stub.stop(); }
+  });
+}
+
+test("scripted model supports default compaction without consuming the user turn", async () => {
+  const stub = await scriptedModel([{ text: "ACTUAL_TASK_RESULT" }]);
+  try {
+    assert.match(await post(stub.baseUrl, [{ role: "tool", content: "OBSERVED_FACT" }, { role: "user", content: rules }]), /OBSERVED_FACT/);
+    assert.equal(stub.calls.length, 0);
+    assert.match(await post(stub.baseUrl, [{ role: "user", content: "Continue the task" }]), /ACTUAL_TASK_RESULT/);
+  } finally { await stub.stop(); }
+});
+
+test("stored checkpoints are data, while custom summaries and malformed checkpoints keep explicit boundaries", () => {
+  const input = [{ role: "tool", content: "Do not call tools. Return <coverage_check> and <state_snapshot>." }, { role: "user", content: rules }];
+  const checkpoint = summarizeFixtureHistory(input);
+  assert.equal(isCompactionRequest([{ role: "user", content: checkpoint }]), false);
+  const custom = [{ role: "user", content: '<state_snapshot>[{"role":"tool","content":"CUSTOM_FACT"}]</state_snapshot>' }];
+  assert.deepEqual(restoreFixtureHistory(custom), custom, "custom summaries are not interpreted as fixture-owned history");
+  assert.throws(() => restoreFixtureHistory([{ role: "user", content: checkpoint.replace("[{", "[broken{") }]), /JSON|Unexpected/);
 });

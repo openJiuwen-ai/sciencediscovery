@@ -31,6 +31,7 @@ import { promisify } from "node:util";
 import { writeFileSync } from "node:fs";
 
 import { startStubModel } from "../stub-model.mjs";
+import { runLiveChecks } from "../../helpers/live-checks.mjs";
 
 const run = promisify(exec);
 const base = process.env.E2E_BASE_URL;
@@ -609,20 +610,16 @@ const checks = {
 };
 
 const wanted = process.argv.slice(2);
-const outcomes = [];
-function recordChecks() {
-  if (process.env.CI_SWARM_CHECK_REPORT) writeFileSync(process.env.CI_SWARM_CHECK_REPORT, JSON.stringify(outcomes, null, 2));
-}
-recordChecks();
+const failure = (error) => `${error instanceof Error ? error.message : error}${error?.cause?.message ? ` (${error.cause.message})` : ""}`;
 try {
-  for (const name of wanted.length ? wanted : Object.keys(checks)) {
-    if (!checks[name]) throw new Error(`unknown check ${name}; known: ${Object.keys(checks).join(", ")}`);
-    const result = { name, outcome: 'FAIL' };
-    outcomes.push(result); recordChecks();
-    await checks[name]();
-    result.outcome = 'PASS'; recordChecks();
-  }
+  const outcomes = await runLiveChecks(checks, wanted.length ? wanted : Object.keys(checks), {
+    record: outcomes => {
+      if (process.env.CI_SWARM_CHECK_REPORT) writeFileSync(process.env.CI_SWARM_CHECK_REPORT, JSON.stringify(outcomes, null, 2));
+    },
+    reportFailure: (name, error) => console.error(`FAILED: ${name}: ${failure(error)}`),
+  });
+  if (outcomes.some(result => result.outcome !== "PASS")) process.exitCode = 1;
 } catch (error) {
-  console.error(`FAILED: ${error instanceof Error ? error.message : error}${error?.cause?.message ? ` (${error.cause.message})` : ""}`);
-  process.exit(1);
+  console.error(`FAILED: ${failure(error)}`);
+  process.exitCode = 1;
 }

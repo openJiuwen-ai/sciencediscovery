@@ -3,7 +3,7 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { discoveryCall, scenarioMessages } from "./tool-discovery.mjs";
-import { isCompactionRequest } from "./model-compaction.ts";
+import { isCompactionRequest, restoreFixtureHistory, summarizeFixtureHistory } from "./model-compaction.ts";
 
 type Message = { role?: string; content?: unknown; tool_calls?: Array<{ id?: string }> };
 export type ResearchStep = {
@@ -21,8 +21,9 @@ export type ResearchRequest = { messages: Message[]; results: string[]; route: s
 export type ResearchScriptStep = ResearchStep | ((request: ResearchRequest) => ResearchStep);
 
 /** Each child is identified by LR_CHILD_<name> in its actual delegated prompt.
- * Progress is derived from tool-call IDs in actual model history, not a shared
- * mutable child counter. Provider retries replay the same response.
+ * Progress is derived from tool-call IDs in actual model history and fixture
+ * checkpoints, not a shared mutable child counter. Provider retries replay the
+ * same response.
  */
 export async function researchModel(scripts: Record<string, ResearchScriptStep[]>, options: {
   summary?: (messages: Message[]) => string;
@@ -62,13 +63,13 @@ export async function researchModel(scripts: Record<string, ResearchScriptStep[]
       const route = isSummary ? "summary" : !offered.length ? "title" : isChild ? /LR_CHILD_([a-z]+)/.exec(user)?.[1] : "main";
       if (!route) throw new Error("Child request has no delegated identity marker");
       const prefix = `lr_${route}_`;
-      const prior = messages.filter(m => m.role === "assistant").flatMap(m => m.tool_calls ?? [])
+      const history = restoreFixtureHistory(messages);
+      const prior = history.filter(m => m.role === "assistant").flatMap(m => m.tool_calls ?? [])
         .map(t => t.id ?? "").filter(id => id.startsWith(prefix)).map(id => Number(id.slice(prefix.length).split("_")[0]));
       let index = prior.length ? Math.max(...prior) + 1 : 0;
-      const results = messages.filter(m => m.role === "tool").map(m => typeof m.content === "string" ? m.content : JSON.stringify(m.content));
+      const results = history.filter(m => m.role === "tool").map(m => typeof m.content === "string" ? m.content : JSON.stringify(m.content));
       if (route !== "title" && route !== "summary" && options.stepIndex) index = options.stepIndex({ messages, results, route, index });
-      if (route === "summary" && !options.summary) throw new Error("Unexpected compression request without a summary fixture");
-      const selected = route === "summary" ? { text: options.summary!(messages) }
+      const selected = route === "summary" ? { text: (options.summary ?? summarizeFixtureHistory)(messages) }
         : route === "title" ? { text: options.summary?.(messages) ?? "Local research fixture" } : scripts[route]?.[index];
       let step = typeof selected === "function" ? selected({ messages, results, route, index }) : selected;
       if (!step) throw new Error(`Unexpected model step ${route}:${index}`);

@@ -47,7 +47,8 @@ test("LR-16 upstream 503 cancellation leaves the same session and shared MCP usa
   let fixture: JourneyFixture | undefined;
   let runId: string | undefined;
   try {
-    fixture = await createProjectAndSession(page, { approvalMode: "always_allow", model: {
+    fixture = await createProjectAndSession(page, { approvalMode: "always_allow",
+      projectName: "LR recovery fixture", sessionTitle: "Recover from an upstream failure", model: {
       name: "LR recovery", baseUrl: stub.baseUrl, model: stub.model, apiToken: stub.apiToken,
     } });
     await openProjectSession(page, fixture);

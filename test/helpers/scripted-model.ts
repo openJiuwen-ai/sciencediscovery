@@ -4,7 +4,7 @@ import { createServer, type Server } from "node:http";
 import { randomUUID } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { discoveryCall, scenarioMessages } from "./tool-discovery.mjs";
-import { isCompactionRequest } from "./model-compaction.ts";
+import { isCompactionRequest, summarizeFixtureHistory } from "./model-compaction.ts";
 
 export interface ScriptedToolStep {
   text?: string;
@@ -138,11 +138,10 @@ export function scriptedModel(
           return;
         }
         if (isCompactionRequest(messages)) {
-          if (!options.summary) throw new Error("Unexpected compression request without a summary fixture");
           const id = `chatcmpl-journey-summary-${++sequence}`;
           response.writeHead(200, { "content-type": "text/event-stream" });
           response.write(`data: ${JSON.stringify(completionChunk(id, model, {
-            role: "assistant", content: options.summary(messages),
+            role: "assistant", content: (options.summary ?? summarizeFixtureHistory)(messages),
           }, null))}\n\n`);
           response.write(`data: ${JSON.stringify(completionChunk(id, model, {}, "stop"))}\n\n`);
           response.end("data: [DONE]\n\n");
