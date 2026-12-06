@@ -2836,6 +2836,8 @@ export const EN: Text = {
   },
 
   ideaTree: {
+    fullscreen: "Full screen",
+    exitFullscreen: "Exit full screen",
     heading: "Idea Tree research",
     empty: "This session has no Idea Tree research yet.",
     unavailable: "The Idea Tree service is not ready: start the Evolve service and come back.",
