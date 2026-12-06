@@ -32,7 +32,7 @@ import { CONFIGURATION_CONNECTOR_DISCOVERY_INSTRUCTIONS } from "../configuration
 import { randomUUID } from "node:crypto";
 import { Type } from "typebox";
 import type { AgentTool } from "@sciencediscovery/tools";
-import { isEvidenceSessionReadOnly, isProvisionalSessionTitle, specialistCapabilityAccess } from "@sciencediscovery/schema";
+import { isEvidenceSessionReadOnly, isProvisionalSessionTitle, PermissionWaitExpiredError, specialistCapabilityAccess } from "@sciencediscovery/schema";
 import { pluginEnabled } from "@sciencediscovery/plugin-sdk";
 import { filterEnabledMcpSources } from "@sciencediscovery/mcp-sources";
 import { versioningAuthorities } from "../agent-run/versioning-authorities.js";
@@ -108,6 +108,7 @@ import type {
   SendMessageRequest,
   Session,
   SessionRun,
+  SessionRunEndedOn,
   SessionRunEvent,
   SessionRunStatus,
   SessionListState,
@@ -2931,6 +2932,23 @@ async function executeAgentRun(
     return listConfigurationInteractions(store, sessionId).some((request) =>
       request.runId === runId && CONFIGURATION_PENDING_STATES.has(request.state)) ? "interrupted" : "completed";
   } catch (error) {
+    // An authorization nobody answered is the one failure that must name what it
+    // was waiting on (#1765). Written here, in the branch that actually ends the
+    // run: this exit *returns* "failed" rather than throwing, so the caller's
+    // catch never sees the reason. Recording it there — which is where this
+    // first went — meant the field was never written at all, and the transcript
+    // fell back to a failure sentence that names the timeout but not the
+    // question.
+    const endedOn: SessionRunEndedOn | undefined = error instanceof PermissionWaitExpiredError
+      ? {
+          action: error.request.action as SessionRunEndedOn["action"],
+          kind: "permission",
+          outcome: "expired",
+          requestId: error.request.id,
+          resource: error.request.resource,
+          waitTimeoutMs: error.timeoutMs,
+        }
+      : undefined;
     if (cancelledRuns.has(runId)) {
       if (!promptManifest && taskInvocationAttempted) {
         try {
@@ -3034,6 +3052,7 @@ async function executeAgentRun(
     try {
       await store.updateSessionRunStatus(sessionId, runId, "failed", {
         error: runFailureMessage(error),
+        ...(endedOn ? { endedOn } : {}),
       });
     } catch {
       // The emitted event remains authoritative if the record write fails.

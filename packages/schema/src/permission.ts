@@ -175,3 +175,34 @@ export interface PermissionDecisionResult {
 export interface RotatePermissionEpochRequest {
   reason: string;
 }
+
+/**
+ * Thrown by a permission wait that ran out with nobody answering, so the run
+ * has to stop rather than carry on (#1765).
+ *
+ * Why this needs to be a separate channel at all: a tool that throws is turned
+ * into an error tool result and handed back to the model, which then keeps
+ * working. That is the right default — one failed tool should not kill a turn.
+ * An unanswered authorization is the exception: the action was never taken, so
+ * letting the model reason around it produces a turn that looks finished while
+ * the thing it was asked to do silently did not happen.
+ *
+ * Marked as `fatal` rather than matched by message text: the registry that
+ * absorbs tool errors has no other way to tell "this tool failed" from "this
+ * run cannot continue", and sniffing the sentence would bind the decision to
+ * user-facing copy.
+ */
+export class PermissionWaitExpiredError extends Error {
+  /** Read by the tool registry to rethrow instead of absorbing. */
+  readonly fatal = true;
+  readonly code = "PERMISSION_WAIT_EXPIRED";
+  /** The request nobody answered, kept so the run's terminal record can name
+   *  it: "the run stopped" is not useful without "on what". */
+  constructor(
+    readonly request: { action: string; id: string; resource: string; summary: string },
+    readonly timeoutMs: number,
+  ) {
+    super(`Permission wait timed out after ${timeoutMs} ms: ${request.action} ${request.resource} (request ${request.id}). ${request.summary}`);
+    this.name = "PermissionWaitExpiredError";
+  }
+}
