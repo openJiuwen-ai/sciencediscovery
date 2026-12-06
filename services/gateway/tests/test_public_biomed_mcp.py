@@ -1210,20 +1210,27 @@ class PublicBiomedMcpTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("FIRST_PDATE:[2020-01-02 TO 2020-03-04]", epmc[0]["query"])
 
     async def test_a_bare_cutoff_needs_only_the_end_of_the_window(self) -> None:
-        epmc: list = []
+        calls: list = []
 
-        async def europe_json(url, **kwargs):
-            epmc.append(dict(kwargs.get("params") or {}))
+        async def stub(url, **kwargs):
+            calls.append((url, dict(kwargs.get("params") or {})))
             return {"resultList": {"result": []}}
 
         with patch(
             "sciencediscovery_gateway.public_biomed_mcp._get_json",
-            new=AsyncMock(side_effect=europe_json),
+            new=AsyncMock(side_effect=stub),
         ):
             await _europe_pmc_search("open", 5, None, "2020-03-04")
-        self.assertIn("FIRST_PDATE:[1800-01-01 TO 2020-03-04]", epmc[0]["query"])
+            await _pubmed_search("p53", 5, None, "2020-03-04")
 
-    async def test_a_window_that_is_not_a_date_or_is_inverted_is_refused(self) -> None:
+        self.assertIn("FIRST_PDATE:[1800-01-01 TO 2020-03-04]", calls[0][1]["query"])
+        # E-utilities drops a lone bound from the query translation, so the open
+        # end has to be filled for the cutoff to reach the provider at all.
+        self.assertEqual(calls[1][1]["mindate"], "1800/01/01")
+        self.assertEqual(calls[1][1]["maxdate"], "2020/03/04")
+        self.assertEqual(calls[1][1]["datetype"], "pdat")
+
+    def test_a_window_that_is_not_a_date_or_is_inverted_is_refused(self) -> None:
         with self.assertRaises(ValueError):
             await _pubmed_search("p53", 5, "2020-13-01", None)
         with self.assertRaises(ValueError):

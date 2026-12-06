@@ -383,10 +383,13 @@ async def _pubmed_search(query: str, limit: int,
         # E-utilities filters by publication date with its own parameters and a
         # YYYY/MM/DD spelling.
         start, end = window
-        if start is not None:
-            search_params["mindate"] = start.replace("-", "/")
-        if end is not None:
-            search_params["maxdate"] = end.replace("-", "/")
+        # E-utilities translates a publication-date range only when both bounds are
+        # present: a lone `maxdate` (or a lone `mindate`) is dropped from the query
+        # translation and the provider returns the unfiltered set, which reads as
+        # "no such literature". Fill the open end, as arXiv and Europe PMC already
+        # do, so a bare cutoff still reaches the provider (#1892 review).
+        search_params["mindate"] = (start or "1800-01-01").replace("-", "/")
+        search_params["maxdate"] = (end or "2100-12-31").replace("-", "/")
         search_params["datetype"] = "pdat"
     search = await _get_json(
         external_url("data_sources.ncbi.eutils_esearch"),
