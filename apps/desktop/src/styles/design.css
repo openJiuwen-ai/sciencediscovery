@@ -2313,7 +2313,7 @@ body.is-resizing {
   width: 340px;
   max-height: none;
   padding: 10px;
-  border-radius: 16px;
+  border-radius: var(--radius-m);
   overflow: visible;
 }
 
@@ -4180,7 +4180,7 @@ body.is-resizing {
   height: 34px;
   padding: 0 10px;
   border: 1px solid #e0e0e0;
-  border-radius: 8px;
+  border-radius: var(--radius-m);
   outline: 0;
   background: #fff;
   font-size: 13px;
@@ -4263,7 +4263,7 @@ body.is-resizing {
   min-width: 106px;
   padding: 0 12px;
   border: 1px solid var(--border-strong);
-  border-radius: var(--radius-s);
+  border-radius: var(--radius-m);
   background: var(--surface);
   color: var(--text-secondary);
   font-size: 12.5px;
@@ -4342,7 +4342,7 @@ body.is-resizing {
   max-height: inherit;
   overflow: hidden;
   border: 1px solid var(--border-strong);
-  border-radius: 10px;
+  border-radius: var(--radius-m);
   background: var(--surface);
   box-shadow: 0 14px 36px rgba(15, 23, 42, .18);
 }
@@ -4388,7 +4388,7 @@ body.is-resizing {
   gap: 8px;
   min-height: 36px;
   padding: 6px 9px;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-m);
   cursor: pointer;
 }
 
@@ -4495,7 +4495,7 @@ body.is-resizing {
 .settings-modal .model-form .field-input {
   height: 36px;
   border-color: var(--border-strong);
-  border-radius: 9px;
+  border-radius: var(--radius-m);
   color: var(--text-strong);
   transition: border-color .15s ease, background-color .15s ease, box-shadow .15s ease;
 }
@@ -4603,7 +4603,7 @@ body.is-resizing {
 .settings-modal .model-form .list-select-trigger {
   height: 36px;
   border-color: var(--border-strong);
-  border-radius: 9px;
+  border-radius: var(--radius-m);
   font-size: 13px;
 }
 
@@ -4614,7 +4614,7 @@ body.is-resizing {
 .wizard-page .model-form .list-select-trigger {
   height: 32px;
   border-color: var(--wizard-line);
-  border-radius: 6px;
+  border-radius: var(--radius-m);
   font-size: 14px;
 }
 
@@ -4634,7 +4634,7 @@ body.is-resizing {
 .wizard-page .field-row .field-refresh {
   height: 32px;
   border-color: var(--wizard-line);
-  border-radius: 6px;
+  border-radius: var(--radius-m);
   font-size: 14px;
 }
 
@@ -5449,7 +5449,7 @@ body.is-resizing {
   height: 34px;
   padding: 0 10px;
   border: 1px solid #e2e2e2;
-  border-radius: 8px;
+  border-radius: var(--radius-m);
   background: #fff;
   color: #191919;
   font-size: 13px;
@@ -5510,7 +5510,7 @@ body.is-resizing {
   overscroll-behavior: contain;
   padding: 5px;
   border: 1px solid var(--border-strong);
-  border-radius: 10px;
+  border-radius: var(--radius-m);
   background: var(--surface);
   box-shadow: 0 14px 36px rgba(15, 23, 42, .18);
   outline: none;
@@ -5533,7 +5533,7 @@ body.is-resizing {
   gap: 8px;
   min-height: 36px;
   padding: 7px 10px;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-m);
   color: var(--text-strong);
   font-size: 13px;
   cursor: pointer;

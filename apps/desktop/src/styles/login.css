@@ -218,7 +218,7 @@
   min-height: 32px;
   padding: 0 12px;
   border: 1px solid var(--login-line);
-  border-radius: 6px;
+  border-radius: var(--radius-m);
   background: #fff;
   color: var(--login-ink);
   font: inherit;
