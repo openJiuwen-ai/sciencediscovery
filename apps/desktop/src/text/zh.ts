@@ -486,6 +486,8 @@ export const ZH = {
      *  than a design goal. */
     ideaTreePlaceholder: "请描述要研究的问题和判断依据",
     send: "发送",
+    sendNoModel: "请先选择一个模型再发送",
+    sendBusy: "正在发送，请稍候",
     stop: "停止",
     /** 一轮回答进行中时的发送键：消息不等待本轮结束，而是排到它后面的队列里。
      *  停止按钮仍在旁边，取消和排队都只需一次点击。 */
