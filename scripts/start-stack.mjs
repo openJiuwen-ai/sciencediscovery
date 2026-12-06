@@ -846,6 +846,10 @@ try {
       : { SCIENCE_AGENT_PORT: String(publicPort) },
   });
   children.push(apiChild);
+  const apiExited = new Promise((resolveExit, rejectExit) => {
+    apiChild.once("error", rejectExit);
+    apiChild.once("exit", (code) => resolveExit(code ?? 1));
+  });
   // [SD-PERF instrumentation] API 的 stdout("ScienceDiscovery listening on…")
   // 走 inherit 直通本进程 stderr 无法拦截，改用健康口首次 200 时刻代替
   // listen 时刻 —— 由 shell 侧的 health-200 打点承担（shell.log 可见）。
@@ -858,13 +862,12 @@ try {
     Promise.all(sidecarPromises).then(() => startAdapter()).catch(() => {});
   }
 
-  // Wait for all sidecars (fail-fast if any required sidecar failed).
-  await Promise.all(sidecarPromises);
-
-  // Foreground wait for the API to exit (Ctrl-C goes through the SIGINT
-  // handler → shutdown tears down the whole stack)
-  const apiExitCode = await new Promise(resolveExit => apiChild.once("exit", resolveExit));
-  await shutdown(apiExitCode ?? 0);
+  // Observe an early control API exit while the sidecars are still becoming ready.
+  const apiExitCode = await Promise.race([
+    apiExited,
+    Promise.all(sidecarPromises).then(() => apiExited),
+  ]);
+  await shutdown(apiExitCode);
 } catch (error) {
   cleanupSync();
   fail(error instanceof Error ? error.message : String(error));
