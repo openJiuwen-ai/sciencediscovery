@@ -166,8 +166,11 @@ async function runServe(binary, context, timeoutMs, verifyPersisted = false, age
       throw new Error(`serve did not become ready within ${timeoutMs} ms.\n${output}`);
     }
     if (agentBackend === "hyperbot") {
-      const response = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(2_000) });
-      if ((await response.json()).agentExecutor !== "hyperbot") {
+      const response = await fetch(`http://127.0.0.1:${port}/api/health`, {
+        headers: { authorization: `Bearer ${context.env.SCIENCE_AGENT_AUTH_TOKEN}` },
+        signal: AbortSignal.timeout(5_000),
+      });
+      if (!response.ok || (await response.json()).agentExecutor !== "hyperbot") {
         throw new Error("Hyperbot binary did not start with the packaged executor.");
       }
     }
@@ -255,6 +258,7 @@ export async function smokeBinary(options) {
       // The binary smoke checks local services. Hyperbot model/tool requests
       // are exercised separately by the Hyperbot journey.
       Object.assign(context.env, {
+        SCIENCE_AGENT_AUTH_TOKEN: randomBytes(32).toString("hex"),
         SCIENCE_AGENT_HYPERBOT_URL: "http://127.0.0.1:1",
         SCIENCE_AGENT_HYPERBOT_TOKEN: randomBytes(32).toString("hex"),
         SCIENCE_AGENT_HYPERBOT_GATEWAY_TOKEN: randomBytes(32).toString("hex"),
