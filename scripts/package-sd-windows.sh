@@ -226,8 +226,9 @@ do_data() {
   if stage_done data "$fp" && [[ -f "$DATA/envs/sd-services/pyvenv.cfg" \
       && -f "$DATA/jiuwenswarm/src/.venv/pyvenv.cfg" \
       && -f "$DATA/jiuwenswarm/src/.sciencediscovery-patches.json" \
-      && -f "$DATA/scientific-envs/bin/micromamba.exe" ]]; then
-    log "== data: 跳过（uv.lock/jw 补丁未变且产物齐全） =="; return 0
+      && -f "$DATA/scientific-envs/bin/micromamba.exe" ]] \
+      && "$DATA/envs/sd-services/Scripts/python.exe" -c "import PyInstaller" >/dev/null 2>&1; then
+    log "== data: 跳过（uv.lock/jw 补丁未变且产物齐全，PyInstaller 在位） =="; return 0
   fi
   log "== data: sd-services venv（uv sync --locked --extra candidates，Python 按 .python-version=3.12） =="
   mkdir -p "$DATA/envs"
@@ -236,14 +237,41 @@ do_data() {
   # 安装包内的演进功能整块不可用
   UV_PROJECT_ENVIRONMENT="$(cygpath -w "$DATA/envs/sd-services")" \
     uv sync --project "$REPO" --locked --extra candidates
+  # [W39] assemble §5.5b 的冻结构建从 STAGED services venv 跑 `python -m
+  # PyInstaller`（build contract 同 jw 侧），但 root 是 virtual workspace
+  # （无 [project]），uv.lock 里根本没有 PyInstaller——`uv sync --locked` 不会装
+  # 它。r22 fresh tree 首踩：assemble 死在 "No module named PyInstaller"
+  # （pre-r22 的旧 data 目录 venv 是 SIZEOPT 拆分前手工装过才碰巧能跑）。
+  # 与 08017bca（jw 侧同构修复）对齐：sync 之后显式装这一件构建工具。
+  # 版本对齐 jw 侧 uv.lock 的 pin（6.20.0 + 2026.4），assemble 对 services
+  # venv 无 lock 预检，但保持同版本可避免 jw/services 两侧 PyInstaller
+  # 行为漂移；无版本 pin 的话新 release 会改变冻出产物的字节布局。
+  uv pip install --python "$(cygpath -w "$DATA/envs/sd-services")" \
+    "pyinstaller==6.20.0" "pyinstaller-hooks-contrib==2026.4"
 
   log "== data: JiuwenSwarm（clone pinned tag + venv + patches，约 5 分钟） =="
   bash "$REPO/scripts/jiuwenswarm.sh" setup
 
   log "== data: micromamba.exe（固定版本 + SHA256 校验） =="
-  node "$REPO/scripts/fetch-managed-micromamba.mjs" \
-    --arch x86_64 --platform win32 \
-    --output "$(cygpath -w "$DATA/scientific-envs/bin/micromamba.exe")"
+  # [W39] 网络重试 6 连败是常见现场（ECONNRESET/timeout）；output 已在且
+  # sha256 与 manifest 一致时跳过下载（fetch 脚本的 --source 同样走 sha
+  # 校验，此处直接以已验证件为准）。sha 不匹配则照常重新下载。
+  local mm_out mm_want mm_have
+  mm_out="$DATA/scientific-envs/bin/micromamba.exe"
+  # require() 里不能用 MSYS 的 /d/... POSIX 路径（Windows node 解析不了，
+  # 2>/dev/null 吞错后 mm_want 为空 → 静默退回下载分支）；cygpath -m 给
+  # D:/... 正斜杠形态，JS 字符串与 require 都吃得下。
+  local mm_repo_m; mm_repo_m="$(cygpath -m "$REPO")"
+  mm_want="$(node -e "const m=require('$mm_repo_m/services/runner/src/micromamba-releases.json'); process.stdout.write((m.win32Releases&&m.win32Releases.x64&&m.win32Releases.x64.sha256)||'')" 2>/dev/null || true)"
+  mm_have=""
+  [[ -f "$mm_out" ]] && mm_have="$(sha256sum "$mm_out" | awk '{print $1}')"
+  if [[ -n "$mm_want" && "$mm_have" == "$mm_want" ]]; then
+    log "== data: micromamba.exe 已在且 sha256 匹配（$mm_want 前 16 ${mm_want:0:16}）——跳过下载 =="
+  else
+    node "$REPO/scripts/fetch-managed-micromamba.mjs" \
+      --arch x86_64 --platform win32 \
+      --output "$(cygpath -w "$DATA/scientific-envs/bin/micromamba.exe")"
+  fi
 
   # 一致性自检（assemble 的硬要求：venv 同版本）
   local v1 v2

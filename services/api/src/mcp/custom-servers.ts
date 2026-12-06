@@ -27,7 +27,7 @@ import type { McpSourceRegistry } from "@sciencediscovery/mcp-sources";
 import { shortErrorMessage } from "@sciencediscovery/operational-logging";
 
 import { apiLog } from "../logging.js";
-import { decryptSecretValue, encryptSecretValue, loadOrCreateModelSecretKey } from "../store/secrets.js";
+import { decryptSecretValue, encryptSecretValue, modelSecretKey } from "../store/secrets.js";
 import { canonicalMcpEnvironmentName, mcpEnvironmentRemovalEffect } from "./runtime-environment.js";
 import { isMcpCredentialHeader, isMcpHeaderCredentialValue } from "./header-credential-policy.js";
 import { customMcpAdapter } from "./custom-adapter.js";
@@ -140,6 +140,8 @@ export class CustomMcpServers {
   private deletionJournal = false;
   private readonly checks = new Map<string, { checkedAt: string; tools: McpCatalogTool[]; error?: string; durationMs?: number }>();
   private key?: Buffer;
+  /** [W33-1 regression fix] Set once the OAuth vault key has been resolved; guards the lazy path below. */
+  private oauthReady = false;
   private queue: Promise<unknown> = Promise.resolve();
   private readonly path: string;
   private backgroundRefresh: Promise<void> = Promise.resolve();
@@ -159,9 +161,22 @@ export class CustomMcpServers {
 
   async load(): Promise<void> {
     await mkdir(this.dataDir, { recursive: true });
-    this.key = await loadOrCreateModelSecretKey(resolve(this.dataDir, "model-secrets.key"));
+    // [W33-1] Lazy key resolution: only users who actually have a saved
+    // encrypted configuration pay the DPAPI unwrap (a powershell.exe child
+    // measured ~5s under the startup CPU-contention window — the 13th
+    // package's per-boot dark segment). A fresh install has no
+    // custom-mcp-servers.enc, so load() skips the key entirely; the write
+    // path resolves it on first use. The [W31-①] process-wide memo still
+    // dedupes the spawn when the key IS needed.
+    let encrypted: string | undefined;
     try {
-      const encrypted = await readFile(this.path, "utf8");
+      encrypted = await readFile(this.path, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    if (encrypted === undefined) return;
+    this.key = await modelSecretKey(resolve(this.dataDir, "model-secrets.key"));
+    try {
       const saved: unknown = JSON.parse(decryptSecretValue(this.key, "custom-mcp-servers", encrypted));
       if (!object(saved)) throw new Error("Invalid saved MCP configuration");
       const envelope = ["sciencediscovery-custom-mcp-v2", "sciencediscovery-custom-mcp-v3"].includes(String(saved.format)) ? saved : undefined;
@@ -191,8 +206,11 @@ export class CustomMcpServers {
       }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      // [W33-1] Unreachable in practice (encrypted was read above); kept as
+      // belt-and-braces for the decrypt path's own ENOENT-class failures.
     }
     await this.oauth.load(this.key);
+    this.oauthReady = true;
     this.sync();
     for (const operationId of Object.keys(this.pendingConfigurationDeletions)) { await this.finishConfigurationDeletion(operationId); }
   }
@@ -272,8 +290,28 @@ export class CustomMcpServers {
     });
   }
 
+  /**
+   * [W33-1 regression fix] The lazy-key load() returns early on a fresh data
+   * dir (no custom-mcp-servers.enc) without ever calling oauth.load(), so the
+   * OAuth vault had no key and its first persist() threw "MCP OAuth storage is
+   * not initialized". Every OAuth mutation in practice follows a server
+   * mutation (save/remove/import/delete all serialize through mutate()), so
+   * resolving the key here on first write — the same "first use" moment the
+   * comment above already pays for — initializes the vault with zero extra
+   * boot cost (the W31-① memo dedupes the unwrap).
+   */
+  private async ensureOauthReady(): Promise<void> {
+    if (this.oauthReady) return;
+    if (!this.key) this.key = await modelSecretKey(resolve(this.dataDir, "model-secrets.key"));
+    await this.oauth.load(this.key);
+    this.oauthReady = true;
+  }
+
   private mutate<T>(operation: () => Promise<T>): Promise<T> {
-    const result = this.queue.then(operation);
+    const result = this.queue.then(async () => {
+      await this.ensureOauthReady();
+      return operation();
+    });
     this.queue = result.catch(() => undefined);
     return result;
   }
@@ -322,7 +360,10 @@ export class CustomMcpServers {
   }
 
   private async persist(next: Record<string, CustomMcpServerConfig>, operations = this.configurationOperations, invalidateChecks: readonly string[] = [], pendingDeletions = this.pendingConfigurationDeletions): Promise<void> {
-    if (!this.key) throw new Error("MCP storage is not initialized");
+    // [W33-1] Lazy key: load() skipped it when no encrypted config existed;
+    // the first write resolves it here (the process-wide memo dedupes the
+    // DPAPI spawn when load() already resolved it).
+    if (!this.key) this.key = await modelSecretKey(resolve(this.dataDir, "model-secrets.key"));
     const temporary = `${this.path}.tmp`;
     const deletionJournal = this.deletionJournal || Object.keys(pendingDeletions).length > 0;
     const payload = Object.keys(operations).length ? { format: deletionJournal ? "sciencediscovery-custom-mcp-v3" : "sciencediscovery-custom-mcp-v2", servers: next, operations, ...(deletionJournal ? { pendingDeletions } : {}) } : next;

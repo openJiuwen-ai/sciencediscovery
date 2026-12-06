@@ -138,6 +138,39 @@ async function fixture(context: TestContext, decision: "apply" | "dismiss", auto
   let origin: string;
   if (choiceOptions.crashBeforeActivation) origin = await startChild(true);
   else { api = createApiServer(config, { mcpTransport, webProvider }); origin = await listen(api); }
+  // [W37-② regression] The initial MCP catalog refresh now waits for `ready`
+  // plus a settle delay in http/index.ts, so a server that just started
+  // listening briefly reports the fixture's pubmed connector as not ready —
+  // the first run's discovery would see NO_READY_CONFIGURABLE_CONNECTOR and
+  // complete without ever blocking. The suite was born against an awaited
+  // boot-window refresh and still assumes "listening ⇒ catalog ready"; wait
+  // for the same observable milestones the shell's own startup flow waits
+  // for (health green, then the fixture connector actually ready) before any
+  // run starts. The child (crash fixture) path needs no wait: `ready` is
+  // only reported after the child's server exists, and its runs go through
+  // the same polling below via waitRun.
+  async function awaitBoot(target: string) {
+    const deadline = Date.now() + 30_000;
+    while (Date.now() < deadline) {
+      try {
+        const health = await fetch(`${target}/api/health`, { signal: AbortSignal.timeout(2_000) });
+        if (health.status === 200) {
+          const sources = await fetch(`${target}/api/mcp/sources`, { headers: { authorization: "Bearer configuration-agent-token" }, signal: AbortSignal.timeout(2_000) });
+          const listed = sources.status === 200 ? await sources.json() as Array<{ manifest: { id: string }; status: { status: string } }> : [];
+          // Only the fixture's pubmed connector can ever be ready here — the
+          // builtin registry also lists arxiv/europe-pmc/biorxiv/medrxiv/pdb/
+          // uniprot/llm-wiki, none of which the offline catalog serves, so an
+          // "every source ready" gate would never open. The run's discovery
+          // needs exactly one ready configurable connector: pubmed.
+          const pubmed = listed.find(source => source.manifest.id === "pubmed");
+          if (pubmed?.status.status === "ready") return;
+        }
+      } catch { /* boot still settling; keep polling */ }
+      await new Promise(done => setTimeout(done, 100));
+    }
+    throw new Error(`Fixture API did not reach ready+catalog within 30s: ${childOutput}`);
+  }
+  await awaitBoot(origin);
   async function call<T>(path: string, input?: unknown, method = input === undefined ? "GET" : "POST") {
     let response: Response;
     try { response = await fetch(origin + path, { method, headers: { authorization: "Bearer configuration-agent-token", "content-type": "application/json", "Idempotency-Key": randomUUID() },
@@ -198,6 +231,9 @@ async function fixture(context: TestContext, decision: "apply" | "dismiss", auto
   const restart = async () => {
     if (choiceOptions.crashBeforeActivation) { await killChild(); origin = await startChild(false); }
     else { await closeApiServer(api!); api = createApiServer(config, { mcpTransport, webProvider }); origin = await listen(api); }
+    // Same [W37-② regression] wait as the initial boot: the restarted server
+    // must have its catalog refreshed before the next run's discovery.
+    await awaitBoot(origin);
   };
   return { root, path, session, origin, modelRequests, issued, ok, call, start, select, decide, waitRun, restart,
     activationCommitted, invocations: () => invocations, webInvocations: () => webInvocations };

@@ -29,7 +29,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import {
   absoluteFromRepository, apiHeapBudgetMb, findHostPython, findOnPath, isMac, isWindows,
-  loadDotEnv, portAvailability, portOccupant, spawnService, killTree, venvPython, waitHealthy,
+  loadDotEnv, portAvailability, portOccupant, probeTcp, spawnService, killTree, venvPython, waitHealthy,
 } from "./lib/stack-platform.mjs";
 import { cmdStart as jwStart, isUp as jwIsUp, jwConfig, jwEnv, readInstancePorts, stopDetachedSync as jwStopSync } from "./jiuwenswarm.mjs";
 
@@ -266,6 +266,66 @@ const envsDir = process.env.SCIENCE_AGENT_ENVS_DIR
 // and in the payload (envs-template\sd-services, staged by assemble-backend).
 const SHARED_ENV = join(envsDir, "sd-services");
 
+// [D3 P2-2] Frozen rail for the shared-venv sidecars: when a sd-services
+// onedir exists (payload <dataDir>/frozen/sd-services layout from assemble
+// stage 5.5b; explicit env override; dev sandbox .tmp-freeze-dist), the
+// evolve/memory-graph sidecars spawn as `<exe> <entry>` / `<exe> -m <module>`
+// (the dispatcher carries both channels) and the venv machinery below
+// (uv sync, gateway venv probes) is bypassed. SD_SD_SERVICES_FREEZE=0
+// forces the venv rail for the P4 verification window.
+const FROZEN_SERVICES_EXE = (() => {
+  // [D3 P3-4 early retirement] packaged mode REQUIRES the frozen rail: the
+  // venv trees no longer ship, so a missing onedir is a broken install, not
+  // a rail choice. Dev mode keeps SD_SD_SERVICES_FREEZE=0 as an escape hatch
+  // for probing the old rail against a locally provisioned venv.
+  if (packaged) {
+    // The shell injects SCIENCE_AGENT_SD_SERVICES_EXE (packagedEnv, pointing
+    // into the payload's resources tree) — trust it first. The fallbacks
+    // cover a shell version predating that injection: the payload layout
+    // (resources\envs-template\frozen\...) resolved off the repository root
+    // this script runs from, then the historical dataDir copy.
+    const explicit = process.env.SCIENCE_AGENT_SD_SERVICES_EXE?.trim();
+    // [PR #1806 review] the onedir launcher is platform-spelled (win32
+    // `<name>.exe`, darwin bare Mach-O name — build-mac.sh's 3d gate
+    // asserts that shape), so probe both spellings per root. A host of
+    // one family can stage a payload of the other (cross-build trees).
+    const launcherSpellings = ["sd-services.exe", "sd-services"];
+    const candidates = [
+      ...(explicit ? [resolve(explicit)] : []),
+    ];
+    for (const root of [join(repositoryRoot, "resources", "envs-template"), dataDir]) {
+      for (const spelling of launcherSpellings) {
+        candidates.push(join(root, "frozen", "sd-services", "sd-services", spelling));
+      }
+    }
+    const found = candidates.find((cand) => existsSync(cand));
+    if (!found) {
+      fail("packaged mode requires the frozen sd-services onedir — the venv rail no longer ships; reinstall ScienceDiscovery. (looked in: " + candidates.join("; ") + ")");
+    }
+    return found;
+  }
+  if (process.env.SD_SD_SERVICES_FREEZE === "0") return "";
+  const explicit = process.env.SCIENCE_AGENT_SD_SERVICES_EXE?.trim();
+  if (explicit && existsSync(resolve(explicit))) return resolve(explicit);
+  // Same dual-spelling probe on the dev rail. (The first cut of this change
+  // declared launcherSpellings inside the packaged branch above and
+  // referenced it here — a block-scoped ReferenceError that killed the
+  // dev launcher at module load on non-packaged hosts; CI caught it as a
+  // 60s double-timeout on the start-stack fixture tests, local os:linux
+  // skips hid it. Declared at the IIFE's top scope now.)
+  const devSpellings = [
+    ...["sd-services.exe", "sd-services"].map((s) => join(dataDir, "frozen", "sd-services", "sd-services", s)),
+    resolve(repositoryRoot, ".tmp-freeze-dist", "sd-services", "sd-services.exe"),
+  ];
+  for (const cand of devSpellings) {
+    if (existsSync(cand)) return cand;
+  }
+  return "";
+})();
+if (FROZEN_SERVICES_EXE) {
+  say(`frozen sd-services exe: ${FROZEN_SERVICES_EXE} (spawn rail ${packaged ? "REQUIRED" : "ON"})`);
+}
+
 // Build (--no-build skips it). Registry overrides apply to this process only
 // and never touch user/global configuration.
 const runOpts = { cwd: repositoryRoot };
@@ -450,39 +510,56 @@ if (!options.noBuild) {
 
 // Gateway interpreter discovery: two known locations, in the same order as
 // resolveMcpPython; venvPython() handles bin/python vs Scripts/python.exe
-// internally.
+// internally. [D3 P2-2] frozen rail: the exe IS the interpreter for every
+// bundled MCP server; resolveMcpPython in the API resolves the same file
+// (node-client.ts), so the env passthrough below just points there.
 let gatewayPython = process.env.SCIENCE_AGENT_GATEWAY_PYTHON_PATH;
 if (!gatewayPython || !existsSync(gatewayPython)) {
-  const candidates = [venvPython(SHARED_ENV), venvPython(join(repositoryRoot, "services", "gateway", ".venv"))];
+  // [D3 P3-4 early retirement] packaged: the frozen exe is the only bundled
+  // interpreter (FROZEN_SERVICES_EXE resolution above already failed hard
+  // when it is missing, so this list cannot be empty in packaged mode).
+  const candidates = packaged
+    ? [FROZEN_SERVICES_EXE]
+    : [
+      ...(FROZEN_SERVICES_EXE ? [FROZEN_SERVICES_EXE] : []),
+      venvPython(SHARED_ENV),
+      venvPython(join(repositoryRoot, "services", "gateway", ".venv")),
+    ];
   gatewayPython = candidates.find(existsSync);
 }
 if (!gatewayPython) {
   fail(packaged
-    ? `${SHARED_ENV} is missing; the packaged installation is incomplete — reinstall ScienceDiscovery.`
+    ? `the frozen sd-services exe is missing; the packaged installation is incomplete — reinstall ScienceDiscovery.`
     : `${SHARED_ENV} is missing (needed for the bundled Python MCP servers). Run without --no-build once to provision it.`);
 }
 
 // memory-graph: provision unconditionally (the feature toggle lives in
 // System Settings; the environment must be ready)
-let memoryGraphPython = venvPython(SHARED_ENV);
-if (!existsSync(memoryGraphPython)) {
-  if (packaged) fail(`${SHARED_ENV} is missing; the packaged installation is incomplete — reinstall ScienceDiscovery.`);
+// [D3 P2-2] frozen rail: the exe spawns it via the -m channel.
+let memoryGraphPython = packaged
+  ? FROZEN_SERVICES_EXE  // [P3-4] packaged: frozen exe only, resolver failed hard otherwise
+  : (FROZEN_SERVICES_EXE || venvPython(SHARED_ENV));
+if (!packaged && !FROZEN_SERVICES_EXE && !existsSync(memoryGraphPython)) {
   say("Provisioning the shared Python environment (workspace)...");
   await uvSyncProject(repositoryRoot, SHARED_ENV, { locked: true, extraArgs: ["--extra", "candidates"] });
 }
 if (!existsSync(memoryGraphPython)) memoryGraphPython = "";
 
 // evolve: the candidate runtime lives in the shared venv via the workspace's
-// candidates extra (synced above).
-let evolvePython = venvPython(SHARED_ENV);
+// candidates extra (synced above). [D3 P2-2] frozen rail: the exe carries
+// the candidates four (collect_all in the P2-1 spec).
+let evolvePython = packaged
+  ? FROZEN_SERVICES_EXE  // [P3-4] packaged: frozen exe only
+  : (FROZEN_SERVICES_EXE || venvPython(SHARED_ENV));
 if (!existsSync(evolvePython)) evolvePython = "";
 
 // adapter: the JiuwenSwarm front door (on by default)
 let adapterPython = "";
 if (process.env.SCIENCE_AGENT_ADAPTER === "1") {
-  adapterPython = venvPython(SHARED_ENV);
-  if (!existsSync(adapterPython)) {
-    if (packaged) fail(`${SHARED_ENV} is missing; the packaged installation is incomplete — reinstall ScienceDiscovery.`);
+  adapterPython = packaged
+    ? FROZEN_SERVICES_EXE  // [P3-4] packaged: frozen exe only
+    : (FROZEN_SERVICES_EXE || venvPython(SHARED_ENV));
+  if (!packaged && !FROZEN_SERVICES_EXE && !existsSync(adapterPython)) {
     say("Provisioning the shared Python environment (workspace)...");
     await uvSyncProject(repositoryRoot, SHARED_ENV, { locked: true });
   }
@@ -669,6 +746,41 @@ try {
     process.env.SCIENCE_AGENT_ADAPTER_URL ??= `http://127.0.0.1:${publicPort}`;
   }
 
+  // [W39-L2] Peer-stagger gate: on a fresh first launch the jw app cold-start
+  // (frozen Python + Defender first-scan) and the memory-graph/evolve
+  // cold-starts all compete with the control API's own boot for CPU/IO —
+  // the r21 field account had the api's entry0→listen stretch to 5.6s where
+  // an idle machine does it in 0.26s (W36: pure sibling competition; the api's
+  // own code is sub-second). The gate defers those spawns until the API has
+  // actually bound its port, keeping the boot window exclusive to the api.
+  // The port is the api's bind surface (probeTcp, not an HTTP health gate):
+  // the point is "the api's own boot is done", not "everything is healthy".
+  // Bounded at 60s and fail-open: a gate that never passes must not cost
+  // functionality, only the stagger (the pre-W39 behavior is what we return
+  // to). Uses legacyPort (the port the api child binds — 4410 with jw,
+  // publicPort without).
+  const apiBindPort = useJiuwenswarm ? legacyPort : publicPort;
+  let apiBindGatePromise = null;
+  function waitApiBoundGate() {
+    apiBindGatePromise ??= (async () => {
+      const gateStart = Date.now();
+      const deadline = gateStart + 60_000;
+      for (;;) {
+        if (await probeTcp("127.0.0.1", apiBindPort, 1000)) {
+          perf("peer-stagger-gate-pass", `wait=${Date.now() - gateStart}ms`);
+          return;
+        }
+        if (Date.now() >= deadline) {
+          say("WARNING: [W39-L2] the api port did not answer within 60s; starting the deferred peers anyway (fail-open).");
+          perf("peer-stagger-gate-failopen", `wait=${Date.now() - gateStart}ms`);
+          return;
+        }
+        await delay(500);
+      }
+    })();
+    return apiBindGatePromise;
+  }
+
   // Sidecars: memory-graph and evolve run in the background. The control API
   // does not need them to answer /api/health, so don't block the API on them.
   // A sidecar this stack is NOT starting emits an explicit *-skipped perf
@@ -678,7 +790,11 @@ try {
   const sidecarPromises = [];
   if (startsMemoryGraph) {
     sidecarPromises.push((async () => {
+      // [W39-L2] Defer the spawn until the api has bound its port: the
+      // memory-graph cold-start (frozen exe + Defender) is exactly one of
+      // the r21 fresh-boot competitors of the api's own boot window.
       say("Starting the memory-graph service...");
+      await waitApiBoundGate();
       perf("memory-graph-spawn");
       const memoryGraphChild = spawnService(memoryGraphPython, ["-m", "sciencediscovery_memory_graph.server"], {
         env: {
@@ -718,7 +834,9 @@ try {
   }
   if (evolvePython) {
     sidecarPromises.push((async () => {
+      // [W39-L2] Same peer-stagger gate as memory-graph above.
       say("Starting the evolve service...");
+      await waitApiBoundGate();
       perf("evolve-spawn");
       children.push(spawnService(evolvePython, ["-m", "sciencediscovery_evolve.server"], {
         env: {
@@ -726,7 +844,11 @@ try {
           SCIENCE_AGENT_EVOLVE_INTERNAL_TOKEN: process.env.SCIENCE_AGENT_EVOLVE_INTERNAL_TOKEN ?? "sciencediscovery-evolve-local",
         },
       }));
-      if (!await waitHealthy("evolve", `http://127.0.0.1:${evolvePort}/health`, { timeoutSeconds: healthTimeoutSeconds })) {
+      // [D3 P3-4] the frozen dispatcher's first cold start pays a one-time
+      // cost (AV scans the onedir's DLLs on first load — measured minutes on
+      // locked-down machines), same class as memory-graph's 60s floor.
+      const evolveTimeout = Math.max(healthTimeoutSeconds, 60);
+      if (!await waitHealthy("evolve", `http://127.0.0.1:${evolvePort}/health`, { timeoutSeconds: evolveTimeout })) {
         throw new Error("evolve sidecar failed to start; stopping the stack.");
       }
       perf("evolve-healthy");
@@ -768,7 +890,13 @@ try {
           if (!await jwIsUp(cfg)) {
             say("JiuwenSwarm is not running; starting it in the background (node scripts/jiuwenswarm.mjs start)...");
             perf("jw-bg-start-enter");
-            await jwStart(cfg);
+            // [W39-L2] waitBeforeAppSpawn: the jw pre-phase (init + ports +
+            // verify) still runs immediately — the adapter deferred-start
+            // poll below needs the .env ports it writes — but the app spawn
+            // (frozen Python cold-start, the heaviest fresh-boot competitor)
+            // parks behind the api-bind gate. The IS-UP probe loop resumes
+            // after the gate exactly as before.
+            await jwStart(cfg, { waitBeforeAppSpawn: waitApiBoundGate });
             jwRunning = true; // W20: cleanup() must stop the detached group
             perf("jw-bg-start-settled");
           }
@@ -814,9 +942,19 @@ try {
         const gatewayPort = Number(new URL(process.env.JIUWENSWARM_GATEWAY_URL ?? "ws://127.0.0.1:0/").port || 0);
         if (!gatewayPort || !await jwIsUp(cfg)) {
           say("JiuwenSwarm is not running; starting it (node scripts/jiuwenswarm.mjs start)...");
-          await jwStart(cfg);
+          // [W39-L2] same api-bind gate as the lazy branch above.
+          await jwStart(cfg, { waitBeforeAppSpawn: waitApiBoundGate });
           jwRunning = true; // W20: cleanup() must stop the detached group
-          Object.assign(process.env, await jwEnv(cfg));
+          // PAB-6: a bare await here let one flaky jwEnv() read (half-written
+          // instance file right after start, transient fs error) reject the
+          // whole sidecar promise with no fallback — the process env would
+          // miss the jw URLs and every later spawn derailed. Degrade to a
+          // warning + keep whatever the pre-start probe above established.
+          const startedEnv = await jwEnv(cfg).catch(error => {
+            say(`WARNING: JiuwenSwarm env read-back failed after start (${error instanceof Error ? error.message : String(error)}); keeping previously detected URLs`);
+            return null;
+          });
+          if (startedEnv) Object.assign(process.env, startedEnv);
         }
       })());
     }

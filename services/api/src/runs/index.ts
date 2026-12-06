@@ -983,6 +983,12 @@ async function executeAgentRun(
   if (!initialPermissionEpoch) {
     throw new ApiStatusError(500, "The session Permission Epoch is not available");
   }
+  // [F5] The synchronous getModelApiToken read below throws "Model credential
+  // storage is not initialized" when the key has not resolved yet (fresh
+  // store after a restart, first run before any secret-surface route touched
+  // the store). POST /api/sessions/:id/messages matches no secret-surface
+  // prefix, so resolve where the read happens.
+  await store.ensureSecretKey();
   const apiToken = store.getModelApiToken(selectedModel.id);
   if (!apiToken && !store.modelAllowsMissingToken(selectedModel)) {
     throw new ApiStatusError(400, "The selected model does not have a saved API token", "model-credential-missing");
@@ -2424,6 +2430,14 @@ async function executeAgentRun(
                 },
                 maxTurns: subagentConfig.maxTurns,
                 credential: async (runtimeSignal, needInput) => {
+                  // [W34-① blind spot] runtimeApiKey is a synchronous
+                  // ciphertext read; under the fully-lazy key design the
+                  // key may still be unresolved when a run starts right
+                  // after boot. An unresolved key reads as "no credential",
+                  // which would falsely trigger the need-input prompt —
+                  // resolve first, then read. The memo makes this free
+                  // after the first call.
+                  await store.ensureSecretKey().catch(() => undefined);
                   let key = store.runtimeApiKey(sessionId, codexRuntime.kind);
                   if (!key) {
                     await needInput();

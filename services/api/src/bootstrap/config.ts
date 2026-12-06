@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -63,6 +64,13 @@ export interface ServerConfig {
   modelCatalogPath: string;
   paperPythonPath: string;
   paperWorkerPath: string;
+  /**
+   * [D3 P2-2] Frozen rail: when a sd-services onedir exists, the paper
+   * worker spawns as `<exe> paper <pdf> <out>` (the dispatcher's paper
+   * entry runs the loose-file worker). Undefined keeps the venv rail
+   * (`pythonPath + workerPath`), which P3-3 retires after P4's window.
+   */
+  paperFrozenCommand?: { exe: string; args: string[] };
   port: number;
   /**
    * The port users open when another process owns the public one (the JiuwenSwarm adapter sits in front of
@@ -272,6 +280,42 @@ export function loadServerConfig(env: NodeJS.ProcessEnv = process.env): ServerCo
       ? resolve(repositoryRoot, env.SCIENCE_AGENT_PAPER_PYTHON_PATH.trim())
       : resolve(dataDir, "envs/paper/bin/python"),
     paperWorkerPath: resolve(repositoryRoot, env.SCIENCE_AGENT_PAPER_WORKER_PATH?.trim() || "services/paper/paper_worker.py"),
+    // [D3 P2-2] frozen rail: an explicit env override wins when the file is
+    // actually runnable, else a sd-services onedir under the data dir (the
+    // P2-5 assemble layout) is used when present. SD_SD_SERVICES_FREEZE=0
+    // forces the venv rail (verification window). [PR #1806 review] the
+    // explicit override is now existence-checked: the shell's env values are
+    // platform-spelled (win32 `.exe`, darwin bare Mach-O), and a mismatched
+    // value used to reach PaperService as a spawn target that does not
+    // exist — a first-use failure, not a config choice. resolveMcpPython
+    // applies the same runnableFile guard to the same env var.
+    ...(() => {
+      // [PR #1806 review] runnableFile — not bare existsSync — so a payload
+      // file that lost its execute bit degrades to the next rail instead
+      // of reaching PaperService as a spawn target that will fail. The
+      // probe spelling is per-platform: the launcher is `.exe` on win32,
+      // the bare Mach-O name on darwin (frozenExeName in bootstrap.ts).
+      const runnableFile = (file: string): boolean => {
+        try {
+          const stat = statSync(file);
+          if (!stat.isFile()) return false;
+          return process.platform === "win32" || (stat.mode & 0o111) !== 0;
+        } catch {
+          return false;
+        }
+      };
+      const explicit = env.SCIENCE_AGENT_SD_SERVICES_EXE?.trim();
+      if (explicit) {
+        const exe = resolve(repositoryRoot, explicit);
+        if (runnableFile(exe)) return { paperFrozenCommand: { exe, args: ["paper"] } };
+        // Unrunnable explicit value: fall through to the data-dir rail so
+        // a stale env (e.g. a pre-fix shell) degrades instead of failing
+        // the first paper dispatch.
+      }
+      if (env.SD_SD_SERVICES_FREEZE === "0") return {};
+      const frozenExe = resolve(dataDir, "frozen", "sd-services", "sd-services", process.platform === "win32" ? "sd-services.exe" : "sd-services");
+      return runnableFile(frozenExe) ? { paperFrozenCommand: { exe: frozenExe, args: ["paper"] } } : {};
+    })(),
     port,
     ...(publicPort !== undefined ? { publicPort } : {}),
     permissionWaitTimeoutMs,
