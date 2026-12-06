@@ -349,11 +349,27 @@ function bigChartSvg(series, opts = {}) {
   // assumed, leaving ~1px of slack. Any font whose digits are a shade wider
   // clips again. 64 keeps ~6px of headroom at the same font size, and the
   // test now asserts against the measured width instead of that factor.
+  //
+  // F69: the rotated label overflows the LEFT edge too, not just the bottom.
+  // `text-anchor="end"` pins the text's right edge to the tick's x, and the
+  // −40° rotation then swings the rest up AND left, so the box reaches
+  // x − (w·cos40° + h·sin40°). Measured in headless Chromium (getBBox ×
+  // getCTM, not estimated): "12-01 10:00" at font-size 10 is 66.18 × 11.03,
+  // so it reaches 56.54px left of its anchor. The first tick sits ON the
+  // y-axis gutter, so at the old 56px that put its bounding box at x = −0.49
+  // and the viewBox silently dropped the leading digit. Widening the left
+  // gutter to 72 under the same condition as the bottom one moves that box
+  // to x = +15.46 and keeps the y ticks (drawn at P.l − 6, right-aligned,
+  // so they end at 66) inside as well. It costs 16px of plot width, which is
+  // the honest price: this gutter has to clear a label whose width is set by
+  // the font, and the plot is what gives way. A font whose advances grew 20%
+  // would reach 70.4px and still fit, with 1.6px left.
   const rotated = series.length > 6;
   const W = opts.width ?? 640;
   const padBottom = rotated ? 64 : 30;
+  const padLeft = rotated ? 72 : 56;
   const H = (opts.height ?? 190) + (padBottom - 30);
-  const P = { l: 56, r: 14, t: 18, b: padBottom }; // room for y ticks + value labels + run labels
+  const P = { l: padLeft, r: 14, t: 18, b: padBottom }; // room for y ticks + value labels + run labels
   const unit = opts.unit ?? "ms";
   const measured = series.filter((r) => r && typeof r.durationMs === "number");
   if (measured.length === 0) return "";
@@ -477,13 +493,23 @@ const historyRuns = (() => {
         if (rows.length === 0) continue;
         // label: the DATE the run was measured (generatedAt), not the runId —
         // a GitHub run id is an opaque number on an axis; the id itself stays
-        // as the hover title (and in trend.json) for forensics. Legacy
-        // entries without a parseable generatedAt fall back to the runId.
+        // as the hover title (and in trend.json) for forensics.
+        //
+        // F70: a legacy entry without a parseable generatedAt used to render
+        // its bare runId HERE, in the same slot where every other tick shows
+        // "MM-DD HH:MM" — "999888777" sitting between "11-29 01:00" and
+        // "12-01 04:00" reads as a reading of the same kind and is not one.
+        // The axis is a timeline; a point with no time is labelled as a point
+        // with no time ("无时间戳"), and the title carries the run id so it
+        // stays traceable.
         const dateLbl = isoDateLabel(e.generatedAt);
-        const label = dateLbl || (e.runId != null ? String(e.runId) : "?");
-        const title = [dateLbl && e.runId != null ? `run ${e.runId}` : null, e.sha && `sha ${String(e.sha).slice(0, 10)}`, e.branch && `branch ${e.branch}`]
+        const label = dateLbl || "无时间戳";
+        // F70: the run id used to ride the title only when a date existed, so
+        // the one entry that had nothing BUT an id lost its only identifier
+        // along with its label. It belongs in the title on its own terms.
+        const title = [e.runId != null ? `run ${e.runId}` : null, e.sha && `sha ${String(e.sha).slice(0, 10)}`, e.branch && `branch ${e.branch}`]
           .filter(Boolean).join(" · ") || label;
-        out.push({ label, title, rows });
+        out.push({ label, title, rows, dated: Boolean(dateLbl) });
       }
       return out;
     } catch {
@@ -502,7 +528,14 @@ const historyRuns = (() => {
   let labelSource = "none"; // "iso" | "stamp" | "none" — the clock the axis is on
   if (trendHistory.length > 0) {
     runs.push(...trendHistory);
-    labelSource = "iso";
+    // F70: a chain is only ON the ISO clock if it actually states one. Legacy
+    // chains carry runIds and no parseable `generatedAt` at all, and their
+    // ticks now read 无时间戳 — an axis with no clock cannot be mixed with
+    // another one, so it must not force the current point to claim a reading
+    // it does not have. Only a chain with at least one real ISO timestamp
+    // pins the axis to UTC; a clockless chain stays "none" and the current
+    // run keeps its own preference order.
+    labelSource = trendHistory.some((r) => r.dated) ? "iso" : "none";
   } else {
     // local chain: sibling stamp dirs (the current dir excluded, appended below)
     const parent = dirname(jsonDir);
@@ -547,9 +580,24 @@ const historyRuns = (() => {
     // the last resort when nothing parses. The freshest tick is bolded so the
     // newest point still stands out on the axis.
     const stampName = stampDateLabel(basename(jsonDir)) ? basename(jsonDir) : "";
-    const currentLabel = (labelSource === "iso"
-      ? isoDateLabel(current.generatedAt) || stampDateLabel(basename(jsonDir))
-      : stampDateLabel(basename(jsonDir)) || isoDateLabel(current.generatedAt)) || "当前";
+    // F70: the `||` chains here crossed clocks. On an ISO axis the current run
+    // fell back to its directory stamp — a machine-local hour — whenever its
+    // own `generatedAt` did not parse, which is the exact lie `labelSource`
+    // exists to prevent: a tick reading 12:00 local sitting next to a
+    // neighbour reading 02:00 UTC, ten hours apart while claiming one clock.
+    // Which clock a tick is on is not negotiable, so on an ISO axis an
+    // unparseable `generatedAt` degrades to 当前 — a point that claims no
+    // clock — instead of borrowing a reading from the other clock. The raw
+    // stamp still rides the title, so the tick stays traceable to the
+    // directory it came from. `none` (no chain at all, so no axis to agree
+    // with) keeps the old preference order.
+    const isoLbl = isoDateLabel(current.generatedAt);
+    const stampLbl = stampDateLabel(basename(jsonDir));
+    const currentLabel = labelSource === "iso"
+      ? (isoLbl || "当前")
+      : labelSource === "stamp"
+        ? (stampLbl || "当前")
+        : (stampLbl || isoLbl || "当前");
     // The hover title names whichever raw value produced the label, so the
     // axis reading can always be traced back to the file or directory it came
     // from — and it follows the same choice as the label.
