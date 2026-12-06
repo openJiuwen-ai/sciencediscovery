@@ -177,7 +177,7 @@ test('workflows publish after staging, upload through existing results, and show
   const nightly = readFileSync(join(repository, '.github/workflows/nightly.yml'), 'utf8');
   assert.match(nightly, /name: case-execution-details.md\n\s+path: case-execution/);
   assert.match(nightly, /cat case-execution\/case-execution-details.md/);
-  assert.match(nightly, /\[\[ "\$\{RESULT\}" == "success" \]\]/);
+  assert.match(nightly, /\[\[ "\$\{RESULT\}" == "success" && "\$\{EXTERNAL_ST_RESULT\}" == "success" \]\]/);
 });
 
 const reported = (input, output, total = input + output) => ({ usageStatus: 'reported', inputTokens: input, outputTokens: output, totalTokens: total });

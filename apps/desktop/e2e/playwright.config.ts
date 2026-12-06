@@ -37,6 +37,9 @@ const here = dirname(fileURLToPath(import.meta.url));
 export default defineConfig({
   testDir: here,
   testMatch: "*.spec.ts",
+  // These suites own real API processes and OS-specific Electron boundaries;
+  // their dedicated configs provide the required lifecycle and serialization.
+  testIgnore: ["system-*.spec.ts", "native-*.spec.ts", "macos-*.spec.ts"],
   // The mock is per page, so specs are independent; two at a time keeps the
   // Vite server from becoming the bottleneck without hiding races.
   fullyParallel: true,
@@ -62,7 +65,10 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: "./node_modules/.bin/vite --port 4175 --strictPort",
+    // Use the package-manager entrypoint so the same config works from the
+    // Windows shell as well as Linux CI; invoking `./node_modules/.bin/vite`
+    // directly is not a valid command for PowerShell's child process shell.
+    command: "pnpm exec vite --host 127.0.0.1 --port 4175 --strictPort",
     cwd: resolve(here, ".."),
     // The desktop config defaults sign-in to the production account service.
     // Pin this run to a same-origin base with a path prefix instead: the sign-in

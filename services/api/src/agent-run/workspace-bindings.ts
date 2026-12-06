@@ -391,6 +391,13 @@ export function createWorkspaceExecutionBindings(
    */
   const delivered = <T extends Pick<AgentShellExecution, "id" | "state">>(record: T): T => {
     if (!pending(record)) options.store.notifications.markRead(executionOwner, "execution", record.id);
+    const result = (record as Partial<AgentShellExecution>).result;
+    const authorizationId = result?.networkPermission?.authorizationId;
+    if (authorizationId && !networkConsent.isAuthorizationActive(authorizationId)) {
+      const view = structuredClone(record);
+      delete (view as Partial<AgentShellExecution>).result!.networkPermission!.authorizationId;
+      return view;
+    }
     return record;
   };
   const readSessionNpuJob = async (jobId: string) => {

@@ -1,16 +1,18 @@
 #!/usr/bin/env node
 import { existsSync, readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { desktopReportTests, summarizePlaywrightReport } from "./desktop-result.mjs";
+import { startSwarm, verifySwarmRuntime } from "../test/support/tagged/swarm.mjs";
 
 const [mode] = process.argv.slice(2);
 const startedAt = new Date().toISOString();
 
 async function run() {
-  if (!["mocked", "ui-st", "real"].includes(mode)) {
-    console.error("Usage: node .ci/run-desktop-e2e.mjs mocked|ui-st|real");
+  if (!["mocked", "ui-st", "real", "round2-system", "round2-native", "round2-macos", "round2-store-ui"].includes(mode)) {
+    console.error("Usage: node .ci/run-desktop-e2e.mjs mocked|ui-st|real|round2-system|round2-native|round2-macos|round2-store-ui");
     return 2;
   }
   const root = resolve(process.env.CI_RESULTS_DIR || ".ci-results");
@@ -27,8 +29,9 @@ async function run() {
     }, null, 2)}\n`);
     return exitCode;
   };
-  const block = (reason) => {
+  const block = (reason, collectedPlan) => {
     console.error(`BLOCKED: desktop ${mode}: ${reason}`);
+    if (collectedPlan) return finish({ ...summarizePlaywrightReport(collectedPlan), result: "BLOCKED", reason }, 2);
     return finish({ result: "BLOCKED", reason, planned: 0, collected: 0, executed: 0, passed: 0, failed: 0, skipped: 0, blocked: 0, capability_not_present: 0, not_run: 0 }, 2);
   };
   if (mode === "real") {
@@ -37,32 +40,60 @@ async function run() {
     if (process.env.CI_ALLOW_REAL !== "1") missing.unshift("CI_ALLOW_REAL=1");
     if (missing.length) return block(`requires ${missing.join(", ")}`);
   }
+  // Cross-branch Store evidence has an explicit production-backend dependency;
+  // it is not part of the 141-case client/Electron gate or default selection.
+  if (mode === "round2-store-ui") {
+    const backendRoot = process.env.ROUND2_API_ROOT?.trim();
+    if (!backendRoot) return block("requires ROUND2_API_ROOT pointing to the compiled data-ci production backend");
+    if (!existsSync(resolve(backendRoot, "services/api/dist/server.js"))) return block("ROUND2_API_ROOT has no compiled services/api/dist/server.js");
+  }
+  if (mode === "round2-macos" && process.platform !== "darwin") return block("requires a real macOS host, native Electron and a signed-in graphical desktop; no Windows platform substitution");
   const cli = resolve(".e2e/node_modules/playwright/cli.js");
   if (!existsSync(cli)) return block("Playwright is not installed in .e2e");
-  const config = resolve(`apps/desktop/e2e${mode === "real" ? "-real" : ""}/playwright.config.ts`);
+  const config = resolve(mode.startsWith("round2-")
+    ? `apps/desktop/e2e/${mode.slice("round2-".length)}.config.ts`
+    : `apps/desktop/e2e${mode === "real" ? "-real" : ""}/playwright.config.ts`);
   const args = [cli, "test", "--config", config, "--output", resolve(resultDir, "test-results")];
   if (mode === "ui-st") args.push("--grep", "@ui-st");
+  let swarm;
+  let executionEnv = process.env;
   const playwright = (output, extra = []) => spawnSync(process.execPath, [...args, ...extra], {
     stdio: "inherit",
-    env: { ...process.env, CI: "1", CI_RESULT_FILE: output, PLAYWRIGHT_GREP: "" },
+    env: { ...executionEnv, CI: "1", CI_RESULT_FILE: output, ROUND2_EVIDENCE_DIR: process.env.ROUND2_EVIDENCE_DIR || resultDir, PLAYWRIGHT_GREP: "" },
   });
   const read = (path) => JSON.parse(readFileSync(path, "utf8"));
   let plan = { suites: [] };
   try {
     const selection = process.env.CI_DESKTOP_SPECS || "all";
-    if (mode === "mocked" && selection !== "all") {
-      const specs = JSON.parse(selection);
-      if (!Array.isArray(specs) || !specs.length || specs.some(file => !/^apps\/desktop\/e2e\/[\w-]+\.spec\.ts$/u.test(file))) {
+    let specs;
+    if (["mocked", "round2-system"].includes(mode) && selection !== "all") {
+      specs = JSON.parse(selection);
+      if (!Array.isArray(specs) || !specs.length || specs.some(file => !/^apps\/desktop\/e2e\/[\w-]+\.spec\.ts$/u.test(file) || !existsSync(resolve(file)))) {
         throw new Error("Invalid Desktop changed-path selection");
       }
-      if (specs.every(file => existsSync(resolve(file)))) {
-        args.push(...specs.map(file => `${file.replaceAll(".", "\\.")}$`));
-      }
+      args.push(...specs.map(file => `${file.replaceAll(".", "\\.")}$`));
     }
     const collection = playwright(planPath, ["--list"]);
     if (collection.status !== 0) throw new Error("Playwright collection failed");
     plan = read(planPath);
     if (!desktopReportTests(plan).size || plan.errors?.length) throw new Error("Playwright collection produced no valid Desktop plan");
+    if (specs) {
+      const collected = new Set(plan.suites.map(suite => suite.file?.replaceAll("\\", "/").split("/").at(-1)));
+      const missing = specs.filter(file => !collected.has(file.split("/").at(-1)));
+      if (missing.length) throw new Error(`Desktop selected specs were not collected: ${missing.join(", ")}`);
+    }
+    if (mode.startsWith("round2-")) {
+      try {
+        if (!process.env.SCIENCE_AGENT_ADAPTER_URL && process.platform !== "win32") {
+          swarm = startSwarm({ root: process.cwd(), env: { ...process.env, CI_RUNTIME_DIR: resultDir,
+            JIUWENSWARM_INSTANCE: `st-desktop-${randomUUID()}` }, log: resolve(resultDir, "swarm.log") });
+          executionEnv = { ...process.env, ...await swarm.ready };
+        }
+        await verifySwarmRuntime(executionEnv);
+      } catch (error) {
+        return await block(error.message, plan);
+      }
+    }
     const execution = playwright(reportPath);
     const report = existsSync(reportPath) ? read(reportPath) : undefined;
     const accounting = summarizePlaywrightReport(plan, report);
@@ -74,6 +105,8 @@ async function run() {
     try { accounting = summarizePlaywrightReport(plan); }
     catch { accounting = summarizePlaywrightReport({ suites: [] }); }
     return finish({ ...accounting, problems: [...accounting.problems, error.message], result: "FAIL" }, 1);
+  } finally {
+    await swarm?.stop();
   }
 }
 

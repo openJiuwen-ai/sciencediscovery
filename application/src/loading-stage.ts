@@ -37,6 +37,13 @@ export const STAGE_SEQUENCE = ["connect", "stack", "runner", "memory-graph", "ev
  * key for the fallback path but no longer occupies a numbered step.
  */
 export const FIRST_RUN_STAGES = ["unpack"] as const;
+const firstRunSequence = [STAGE_SEQUENCE[0], ...FIRST_RUN_STAGES, ...STAGE_SEQUENCE.slice(1)];
+const progressOrder: readonly string[] = [...firstRunSequence.slice(0, 2), "precompile", ...firstRunSequence.slice(2)];
+
+/** Logical order includes provisioning updates even when they have no numbered step. */
+export function startupStageOrder(stage: string): number {
+  return progressOrder.indexOf(stage);
+}
 
 /**
  * Rough per-stage seconds (SSD-class) for the "≈Xs left" hint. Estimates:
@@ -63,7 +70,7 @@ export const STAGE_ESTIMATE_SEC: Record<string, number> = {
 
 /** 1-based step number, total steps, and remaining-seconds estimate. */
 export function stageProgress(stage: string, firstRun: boolean): { current: number; total: number; estimateSec: number } {
-  const seq: string[] = firstRun ? [...FIRST_RUN_STAGES, ...STAGE_SEQUENCE] : [...STAGE_SEQUENCE];
+  const seq: readonly string[] = firstRun ? firstRunSequence : STAGE_SEQUENCE;
   const idx = seq.indexOf(stage);
   if (idx < 0) return { current: 0, total: seq.length, estimateSec: 0 };
   const estimateSec = seq.slice(idx).reduce((sum, s) => sum + (STAGE_ESTIMATE_SEC[s] ?? 0), 0);

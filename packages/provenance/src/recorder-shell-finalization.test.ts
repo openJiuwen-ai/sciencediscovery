@@ -285,6 +285,7 @@ test("remote shell output references stay in the Runner namespace without local 
   assert.equal(f.derivations.size, 0);
   assert.equal(f.outputs.size, 0);
   assert.equal(f.runs.get(f.context.executionId)!.runnerId, "runner-1");
+  assert.equal(f.runs.get(f.context.executionId)!.workspaceSnapshot, undefined);
 });
 
 test("normal shell completion uses the finalizer and managed observation loss records uncertainty", async (t) => {

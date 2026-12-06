@@ -93,10 +93,11 @@ test("shutdown drains an in-flight array write before the data directory goes aw
   const session = await store.createSession(project.id, "One", {}, {}, { allowUnconfiguredModel: true });
   // Gate the window that actually races teardown - inside the write, between
   // writing the temp file and renaming it - and drive it through a DIRECT
-  // writeArray caller (`appendMessage`), not a mutateArray one: the direct
-  // callers are the majority of array writers and a queue keyed on the mutating
-  // caller would miss every one of them.
+  // writeArray caller, not a mutateArray one. appendMessage now serializes its
+  // complete mutation, so call the direct writer explicitly to keep this drain
+  // test exercising writers outside the mutating-caller queue.
   const store$ = store as unknown as {
+    writeArray(path: string, values: unknown[]): Promise<void>;
     writeArrayFile(path: string, values: unknown[]): Promise<void>;
     whenWritesSettle(timeoutMs?: number): Promise<boolean>;
     arrayMutationQueues: Map<string, Promise<void>>;
@@ -107,7 +108,7 @@ test("shutdown drains an in-flight array write before the data directory goes aw
   let release!: () => void;
   const gate = new Promise<void>((resolveGate) => { release = resolveGate; });
   store$.writeArrayFile = async (path, values) => { entered(); await gate; return writeArrayFile(path, values); };
-  const pending = store.appendMessage(session.id, "user", "hello");
+  const pending = store$.writeArray(resolve(tempRoot, "messages", `${session.id}.json`), []);
   await inWrite;
   assert.equal(store$.arrayMutationQueues.size, 0, "a direct caller registers nothing in the mutating-caller queue");
   let settled = false;

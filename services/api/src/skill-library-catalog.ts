@@ -77,6 +77,19 @@ function validationError(message: string): SkillLibraryCatalogError {
   return new SkillLibraryCatalogError("SKILL_LIBRARY_VALIDATION", message);
 }
 
+/** The public reviewed-draft confirmation uses this durable publication identity. */
+function reviewedDraftIdentity(evaluation: SkillLibraryVersion["evaluation"]): { draftId: string; source: string; sessionId?: string; sourceVersionId?: string } | undefined {
+  const review = evaluation?.review;
+  if (!review || typeof review !== "object" || Array.isArray(review)) return undefined;
+  const value = review as Record<string, unknown>;
+  if (typeof value.draftId !== "string" || !value.draftId.trim() || typeof value.source !== "string"
+    || (value.sessionId !== undefined && typeof value.sessionId !== "string")
+    || (value.sourceVersionId !== undefined && typeof value.sourceVersionId !== "string")) return undefined;
+  return { draftId: value.draftId, source: value.source,
+    ...(typeof value.sessionId === "string" ? { sessionId: value.sessionId } : {}),
+    ...(typeof value.sourceVersionId === "string" ? { sourceVersionId: value.sourceVersionId } : {}) };
+}
+
 /** A readable file over the response cap is a stored-size limit, not bad input. */
 export class SkillLibraryFileTooLargeError extends Error {
   readonly code = "PAYLOAD_TOO_LARGE";
@@ -649,6 +662,27 @@ export class SkillLibraryCatalog {
           ...(request.dryRun ? { version: built.version } : {}),
         };
       }
+      const identity = reviewedDraftIdentity(request.evaluation);
+      if (identity && request.operations.length === 1 && request.operations[0]?.type === "upsert") {
+        const reviewed = built.version.skills.find(skill => built.packages.has(skill.hash));
+        const library = this.index.libraries[libraryId]!;
+        const head = library.headVersionId ? await this.getVersion(libraryId, library.headVersionId) : undefined;
+        const visited = new Set<string>();
+        let prior = head;
+        while (reviewed && prior && !visited.has(prior.id)) {
+          visited.add(prior.id);
+          const published = reviewedDraftIdentity(prior.evaluation);
+          if (published && published.draftId === identity.draftId && published.source === identity.source
+            && published.sessionId === identity.sessionId && published.sourceVersionId === identity.sourceVersionId
+            && prior.skills.some(skill => skill.id === reviewed.id && skill.hash === reviewed.hash)) {
+            // The Library archive committed before managed installation failed.
+            // Reuse its receipt without moving a head advanced by other work.
+            await this.readStoredPackage(reviewed.hash);
+            return { conflicts: [], diagnostics: built.diagnostics, diff: diffSkills(head?.skills ?? [], head?.skills ?? []), dryRun: false, version: structuredClone(prior) };
+          }
+          prior = prior.parentVersionId ? await this.getVersion(libraryId, prior.parentVersionId) : undefined;
+        }
+      }
       await this.publishVersion(libraryId, built.version, built.packages);
       return {
         conflicts: [],
@@ -737,7 +771,6 @@ export class SkillLibraryCatalog {
         if (proposal.status === "rejected") throw validationError(`Skill library update proposal ${proposalId} is ${proposal.status}`);
         return proposal;
       });
-      const pending = proposals.filter((proposal) => proposal.status === "pending");
       const [first] = proposals;
       const libraryId = first!.libraryId;
       if (libraryId === BUILT_IN_SKILL_LIBRARY_ID) {
@@ -748,7 +781,34 @@ export class SkillLibraryCatalog {
       }
       const library = this.index.libraries[libraryId];
       if (!library) throw new SkillLibraryCatalogError("SKILL_LIBRARY_NOT_FOUND", `Skill library not found: ${libraryId}`);
+      // Version/head publication precedes the proposal receipt. Reconcile only
+      // committed ancestry: a version file alone may be an interrupted orphan.
+      const unresolved = new Map(proposals.filter(proposal => proposal.status === "pending").map(proposal => [proposal.id, proposal]));
+      const visited = new Set<string>();
+      let versionId = library.headVersionId;
+      let reconciled = false;
+      while (versionId && unresolved.size && !visited.has(versionId)) {
+        visited.add(versionId);
+        const version = await this.getVersion(libraryId, versionId);
+        const ids = version.evaluation?.proposalIds;
+        if (Array.isArray(ids)) for (const id of ids) {
+          if (typeof id !== "string") continue;
+          const proposal = unresolved.get(id);
+          if (!proposal) continue;
+          proposal.status = "published";
+          proposal.publishedVersionId = version.id;
+          proposal.updatedAt = version.createdAt;
+          unresolved.delete(id);
+          reconciled = true;
+        }
+        versionId = version.parentVersionId;
+      }
+      if (reconciled) await this.saveIndex();
+      const pending = proposals.filter((proposal) => proposal.status === "pending");
       if (!pending.length) {
+        // A prior failed receipt write can also leave this process's in-memory
+        // proposal published. A successful retry must make that receipt durable.
+        if (!reconciled) await this.saveIndex();
         // Nothing to publish: answer with the versions that already hold these
         // proposals and create no version. A lost response can be retried.
         return {
@@ -1017,6 +1077,9 @@ export class SkillLibraryCatalog {
       } else if (entry.isFile()) {
         files.set(childPath, await readFile(absolute));
       }
+    }
+    if (!prefix && validateSkillPackage(files).detail.hash !== hash) {
+      throw validationError("Stored skill package hash does not match its published identity");
     }
     return files;
   }

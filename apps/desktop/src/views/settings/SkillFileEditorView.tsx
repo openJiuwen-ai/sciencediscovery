@@ -129,7 +129,13 @@ export function SkillFileEditorView({ client, onCancel, onSaved, skillId }: Prop
   const [raw, setRaw] = useState<{ content: string; revision: number }>();
   const [loadError, setLoadError] = useState<string>();
   const [selected, setSelected] = useState(SKILL_MD);
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [drafts, setDraftState] = useState<Record<string, string>>({});
+  const draftsRef = useRef(drafts);
+  const setDrafts = (update: Record<string, string> | ((current: Record<string, string>) => Record<string, string>)) => {
+    const next = typeof update === "function" ? update(draftsRef.current) : update;
+    draftsRef.current = next;
+    setDraftState(next);
+  };
   const [contents, setContents] = useState<Record<string, string>>({});
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
   const [localFolders, setLocalFolders] = useState<string[]>([]);
@@ -201,47 +207,53 @@ export function SkillFileEditorView({ client, onCancel, onSaved, skillId }: Prop
     setConfirm({ kind: "leave" });
   };
 
-  const save = async () => {
+  const save = async (onlyPath?: string) => {
     if (detail === undefined || !dirty || saving) return;
+    const snapshot = Object.fromEntries(Object.entries(draftsRef.current)
+      .filter(([path]) => onlyPath === undefined || path === onlyPath));
+    if (Object.keys(snapshot).length === 0) return;
     setSaving(true);
     setFailure(undefined);
     let next = detail;
-    const remaining = { ...drafts };
     const loadedContents = { ...contents };
+    const clearSavedDraft = (path: string, content: string) => setDrafts(current => {
+      // Typing is allowed during a save. Clear only the snapshot that landed,
+      // keeping any newer text and any other files edited while it was pending.
+      if (current[path] !== content) return current;
+      const remaining = { ...current };
+      delete remaining[path];
+      return remaining;
+    });
     try {
-      if (drafts[SKILL_MD] !== undefined) {
+      if (snapshot[SKILL_MD] !== undefined) {
         next = await updateSkillMarkdown(client, skillId, {
-          content: drafts[SKILL_MD],
+          content: snapshot[SKILL_MD],
           expectedRevision: next.currentRevision,
         });
         // Each answer lands as it arrives: a later failure must not leave the
         // editor holding the revision it read before the writes that already
         // committed, or its retry would be a conflict every time.
-        setRaw({ content: drafts[SKILL_MD], revision: next.currentRevision });
-        delete remaining[SKILL_MD];
+        setRaw({ content: snapshot[SKILL_MD], revision: next.currentRevision });
+        clearSavedDraft(SKILL_MD, snapshot[SKILL_MD]);
         applyDetail(next);
-        setDrafts({ ...remaining });
       }
-      for (const [path, content] of Object.entries(drafts)) {
-        if (path === SKILL_MD || remaining[path] === undefined) continue;
+      for (const [path, content] of Object.entries(snapshot)) {
+        if (path === SKILL_MD) continue;
         next = await updateSkillFile(client, skillId, path, {
           content,
           expectedRevision: next.currentRevision,
         });
         loadedContents[path] = content;
-        delete remaining[path];
+        clearSavedDraft(path, content);
         applyDetail(next);
         setContents({ ...loadedContents });
-        setDrafts({ ...remaining });
       }
-      setDrafts(remaining);
       setContents(loadedContents);
-      onSaved(next);
+      if (Object.keys(draftsRef.current).length === 0) onSaved(next);
     } catch (reason) {
       // Keep what landed: the next 保存 starts from the revision the server
       // already holds and resends only the drafts that failed.
       applyDetail(next);
-      setDrafts({ ...remaining });
       setContents({ ...loadedContents });
       setFailure(messageOf(reason));
     } finally {
@@ -637,7 +649,7 @@ export function SkillFileEditorView({ client, onCancel, onSaved, skillId }: Prop
                 onKeyDown={(event) => {
                   if (event.key === "s" && (event.metaKey || event.ctrlKey)) {
                     event.preventDefault();
-                    void save();
+                    void save(selected);
                   }
                 }}
                 spellCheck={false}

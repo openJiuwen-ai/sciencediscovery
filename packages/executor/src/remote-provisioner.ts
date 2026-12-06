@@ -150,7 +150,9 @@ export async function seedRemoteProvisioner(options: SeedRemoteProvisionerOption
   } finally {
     // Only this transfer's staging file goes; an existing provisioner and every
     // remote workspace stay untouched, including when the transfer was aborted.
-    await connection.run(`rm -f -- ${shellQuote(stage)}`, 5_000).catch(() => undefined);
+    const cleanup = `rm -f -- ${shellQuote(stage)}`;
+    const cleaned = await connection.run(cleanup, 5_000).then(result => result.exitCode === 0, () => false);
+    if (!cleaned) await options.transport.run(options.access, cleanup, 5_000).catch(() => undefined);
     connection.close();
   }
 }

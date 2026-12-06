@@ -21,8 +21,8 @@ import { gzipSync } from "node:zlib";
 /**
  * The runner the product deploys to an SSH host is the runner it ships with:
  * its built JavaScript plus the built JavaScript of the workspace packages it
- * imports. None of those packages has a third-party dependency, so the whole
- * deployable tree is a few hundred kilobytes of `dist/` and can be shipped over
+ * imports, including the source-loaded network transport and its HTTP client.
+ * The deployable tree can be shipped over
  * the same SSH session that starts it — no package manager runs on the target.
  */
 const RUNNER_PACKAGE = "@sciencediscovery/runner";
@@ -37,7 +37,8 @@ const WORKSPACE_SCOPE = "@sciencediscovery/";
 const RUNNER_BUNDLE_PREFIX = "services/runner";
 
 /** Directories of a package that a running runner actually reads. */
-const PACKAGE_DIRECTORIES = new Map([[RUNNER_PACKAGE, ["dist", "workloads"]]]);
+const PACKAGE_DIRECTORIES = new Map([[RUNNER_PACKAGE, ["dist", "workloads"]],
+  ["@sciencediscovery/network", ["src"]], ["undici", ["lib"]]]);
 const DEFAULT_PACKAGE_DIRECTORIES = ["dist"];
 
 /** The runner entry point, relative to the deploy root. */
@@ -140,7 +141,7 @@ async function collectFiles(root: string, subdirectory: string, prefix: string):
     if (relative(join(root, subdirectory), absolute).split(sep)[0] === "sea") continue;
     // Types, source maps and the runner's own test files are never loaded by a
     // running runner; leaving them out keeps the SSH transfer small.
-    if (/\.(?:d\.ts|map)$/.test(entry.name) || /\.test\.js$/.test(entry.name)) continue;
+    if (/\.(?:d\.[cm]?ts|map)$/.test(entry.name) || /\.test\.[cm]?js$/.test(entry.name)) continue;
     files.push({
       content: await readFile(absolute),
       path: posix.join(prefix, subdirectory, relative(join(root, subdirectory), absolute).split(sep).join("/")),
@@ -172,7 +173,8 @@ export async function packRunnerBundle(from = import.meta.url): Promise<RunnerBu
     // Package-root JSON beside the manifest is data the built code imports
     // (the external URL configuration is one), so it travels with the package.
     for (const entry of await readdir(root, { withFileTypes: true })) {
-      if (!entry.isFile() || !entry.name.endsWith(".json") || entry.name === "package.json") continue;
+      if (!entry.isFile() || entry.name === "package.json"
+        || !(/\.(?:json|[cm]?js)$/.test(entry.name) || /^LICENSE(?:\.|$)/i.test(entry.name))) continue;
       files.push({ content: await readFile(join(root, entry.name)), path: `${prefix}/${entry.name}` });
     }
     for (const directory of PACKAGE_DIRECTORIES.get(name) ?? DEFAULT_PACKAGE_DIRECTORIES) {
@@ -180,7 +182,7 @@ export async function packRunnerBundle(from = import.meta.url): Promise<RunnerBu
     }
     const manifest = JSON.parse(manifestSource) as { dependencies?: Record<string, string> };
     for (const dependency of Object.keys(manifest.dependencies ?? {})) {
-      if (dependency.startsWith(WORKSPACE_SCOPE)) {
+      if (dependency.startsWith(WORKSPACE_SCOPE) || PACKAGE_DIRECTORIES.has(dependency)) {
         pending.push({ name: dependency, resolveFrom: join(root, "package.json") });
       }
     }

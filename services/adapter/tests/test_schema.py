@@ -91,6 +91,26 @@ def test_argument_names_matching_open_keywords_survive():
     assert set(open_schema(schema)["properties"]) == {"enum", "const", "required"}
 
 
+def test_named_arguments_keep_their_names_when_they_match_schema_keywords():
+    schema = {
+        "type": "object", "required": ["format"],
+        "properties": {
+            "format": {"type": "string", "enum": ["fasta"]},
+            "required": {
+                "type": "object", "properties": {"minimum": {"type": "integer", "minimum": 1}},
+            },
+        },
+    }
+    assert relax_schema(schema)["properties"]["format"] == {"type": "string", "enum": ["fasta"]}
+    assert open_schema(schema) == {
+        "type": "object",
+        "properties": {
+            "format": {"type": "string"},
+            "required": {"type": "object", "properties": {"minimum": {"type": "integer"}}},
+        },
+    }
+
+
 def test_the_model_gets_the_original_schema_and_description_back():
     route = LlmRoute(base_url="u", api_key="k", model="m", tool_prefix="mcp_sci_", tool_names=frozenset({"task"}),
                      tool_specs={"task": {"description": "Run a subagent.", "parameters": TASK}})

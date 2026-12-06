@@ -289,7 +289,7 @@ function parseRecord(line: string, warn?: EvolveSidecarWarning): EvolveEventReco
     warn?.(`skipped a malformed NDJSON line (${line.slice(0, 120)})`);
     return undefined;
   }
-  if (typeof parsed.sequence !== "number" || typeof parsed.createdAt !== "string" || !parsed.event?.type) {
+  if (!parsed || typeof parsed !== "object" || typeof parsed.sequence !== "number" || typeof parsed.createdAt !== "string" || !parsed.event?.type) {
     warn?.("skipped a record that is not an event");
     return undefined;
   }

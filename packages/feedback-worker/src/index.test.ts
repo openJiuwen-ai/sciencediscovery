@@ -17,7 +17,8 @@ const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux",
 import assert from "node:assert/strict";
 
 import { FEEDBACK_MAX_BYTES, RECEIPT_PATTERN } from "@sciencediscovery/operational-logging/feedback";
-import { handleRequest, type KVNamespaceLike, type WorkerEnv, type FeedbackDeps } from "./index.js";
+import { handleRequest as productionHandleRequest, type KVNamespaceLike, type WorkerEnv, type FeedbackDeps } from "./index.js";
+import { FeedbackCoordinator, type AtomicStore, type CoordinationStorage } from "./coordinator.js";
 
 const NOW = new Date("2026-11-03T10:00:00Z");
 
@@ -33,11 +34,31 @@ class MemoryKV implements KVNamespaceLike {
 
 /** The Worker treats the binding as optional (a missing one is a 503); tests
  *  always supply it, so they use a narrower type and can call it directly. */
-type TestEnv = WorkerEnv & { FEEDBACK_KV: MemoryKV };
+class UnitStorage implements CoordinationStorage {
+  readonly values = new Map<string, unknown>();
+  alarmAt: number | null = null;
+  async get<T>(key: string): Promise<T | undefined> { return this.values.get(key) as T | undefined; }
+  async put<T>(key: string, value: T): Promise<void> { this.values.set(key, structuredClone(value)); }
+  async delete(key: string) { return this.values.delete(key); }
+  async list<T>(options: { startAfter?: string; limit: number }): Promise<Map<string, T>> {
+    return new Map([...this.values].sort(([left], [right]) => left.localeCompare(right)).filter(([key]) => !options.startAfter || key > options.startAfter).slice(0, options.limit) as Array<[string, T]>);
+  }
+  async getAlarm() { return this.alarmAt; }
+  async setAlarm(time: number) { this.alarmAt = time; }
+  async transaction<T>(callback: (storage: AtomicStore) => Promise<T>): Promise<T> { return callback(this); }
+}
+type TestEnv = WorkerEnv & { FEEDBACK_KV: MemoryKV; coordinatorStorage: UnitStorage };
+const unitDependencies = new WeakMap<object, { env: WorkerEnv; dependencies: FeedbackDeps }>();
+function handleRequest(request: Request, env: WorkerEnv, dependencies: FeedbackDeps = {}): Promise<Response> {
+  if (env.FEEDBACK_COORDINATOR) unitDependencies.set(env.FEEDBACK_COORDINATOR, { env, dependencies });
+  return productionHandleRequest(request, env, dependencies);
+}
 
 function makeEnv(): TestEnv {
-  return {
+  const env: TestEnv = {
     FEEDBACK_KV: new MemoryKV(),
+    coordinatorStorage: new UnitStorage(),
+    FEEDBACK_LEGACY_DRAINED_BEFORE: "2026-11-03",
     GITHUB_TOKEN: "secret-token",
     REPO_OWNER: "owner",
     REPO_NAME: "repo",
@@ -46,6 +67,12 @@ function makeEnv(): TestEnv {
     DAILY_ISSUE_LIMIT: "200",
     DEDUP_TTL_SECONDS: String(7 * 24 * 60 * 60),
   };
+  const namespace = { idFromName: (name: string) => name, get: () => ({ fetch: (input: string, init: RequestInit) => {
+    const selected = unitDependencies.get(namespace)!;
+    return new FeedbackCoordinator({ storage: env.coordinatorStorage }, selected.env, selected.dependencies).fetch(new Request(input, init));
+  } }) };
+  env.FEEDBACK_COORDINATOR = namespace;
+  return env;
 }
 
 function makeFetch(status = 201): { fetchImpl: typeof fetch; calls: { url: string; init: RequestInit }[] } {
@@ -179,7 +206,7 @@ test("a duplicate retry is rejected before it spends the install quota", async (
     const retry = await handleRequest(post(validSubmission), env, { fetchImpl, now: () => NOW });
     assert.equal(retry.status, 409);
   }
-  assert.equal(await env.FEEDBACK_KV.get("rl:install:2026-11-03:inst-1"), "1");
+  assert.equal((await env.coordinatorStorage.get<{ count: number }>("rl:install:2026-11-03:inst-1"))!.count, 1);
 
   // The allowance is intact, so a genuinely different report still goes through.
   const different = await handleRequest(
@@ -332,7 +359,7 @@ test("a failed screenshot upload still creates the issue and marks the image", a
   assert.ok(!issueBodyText.includes("![shot.png]"));
 });
 
-test("an issue that cannot be created removes the screenshots it uploaded", async () => {
+test("a definitively rejected issue removes the screenshots it uploaded", async () => {
   const calls: { url: string; init: RequestInit }[] = [];
   const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input);
@@ -344,7 +371,7 @@ test("an issue that cannot be created removes the screenshots it uploaded", asyn
     }
     if (init?.method === "DELETE") return new Response(null, { status: 200 });
     if (url.includes("/contents/")) return new Response(JSON.stringify({ sha: "blob-sha" }), { status: 200 });
-    return new Response(JSON.stringify({ message: "boom" }), { status: 500 });
+    return new Response(JSON.stringify({ message: "unauthorized" }), { status: 401 });
   }) as typeof fetch;
 
   const res = await handleRequest(

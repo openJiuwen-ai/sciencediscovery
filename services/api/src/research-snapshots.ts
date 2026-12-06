@@ -547,6 +547,23 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
       for (const agent of [`main:${session.id}`, ...store.listSubagents(session.id).map((child) => `subagent:${child.id}`)])
         await inspect(resolve(store.dataDir, "trajectories", Buffer.from(agent).toString("base64url")));
     }
+    // Evolve can progress after the chat completed, with Science Memory off and
+    // no new model usage or Artifact. Its own run/event/candidate files are
+    // evidence in the exported package and must invalidate cached previews too.
+    try {
+      const wanted = new Set(sessions.map(session => session.id));
+      const runs = (await evolutionStore.listRuns()).filter(run => wanted.has(run.sessionId))
+        .sort((left, right) => left.createdAt.localeCompare(right.createdAt)).slice(-MAX_RUNS);
+      for (const run of runs) {
+        await inspect(evolutionStore.runDirectory(run.id));
+        const candidates = evolveCandidates.directory(run.id);
+        if (candidates) await inspect(candidates);
+      }
+    } catch {
+      // The exporter already reports unavailable Evolve evidence as an omission.
+      // Preserve that degradation and invalidate again when the store recovers.
+      files.push(["evolution", "unavailable"]);
+    }
     files.sort((a, b) => a[0].localeCompare(b[0]));
     const refs = await RefStore.open(new VersionStore(store.dataDir));
     let heads;

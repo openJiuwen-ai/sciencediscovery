@@ -473,7 +473,16 @@ export class ProvenanceRecorder {
       ? settledExecutionRun(recordedRuns, executionId) ?? recordedRuns.find((item) => item.id === executionId)
       : undefined;
     const code = run ? (await this.cas.read(run.code.hash)).toString("utf8") : "";
-    const inputs = this.inferredArtifactInputs(options.sessionId, options.name, code, run?.id);
+    // Older remote runs may carry a Runner-owned digest in this field. Only
+    // local snapshots can establish which catalog version the execution used.
+    const remoteExecution = Boolean(run?.remoteHostAlias) || (run?.runnerId ?? "local") !== "local";
+    const snapshot = run?.workspaceSnapshot && !remoteExecution
+      ? await workspaceSnapshotManifest(this.versions, run.workspaceSnapshot)
+      : undefined;
+    const inputHashes = snapshot && new Map(snapshot.files.map(file => [file.path, file.content.digest.slice(7)]));
+    const inputs = remoteExecution
+      ? { versionIds: [], compositeKeys: [] }
+      : this.inferredArtifactInputs(options.sessionId, options.name, code, run?.id, inputHashes);
     const sourceFileInputs = this.inferredSourceFileInputs(options.sessionId, options.name, code);
     const kind = this.artifactKind(options.path);
     const isReportKind = kind === "markdown" || kind === "latex" || kind === "report";
@@ -608,9 +617,9 @@ export class ProvenanceRecorder {
    * for other artifacts' logical names. Returns BOTH the SessionStore UUIDs
    * (for ``inputArtifactVersionIds``, the persisted provenance contract) and
    * the graph composite-key pairs ``{artifactId, version}`` (for the ``input``
-   * edge payload) in one pass — the version object is already in hand from
-   * ``listArtifactVersions(...).at(-1)``, so deriving the composite key adds
-   * zero store reads (docs/memory-graph-derived-from-impl.md §10.2). The
+   * edge payload) in one pass. The execution tree pins the matching bytes;
+   * historical runs with no tree retain the latest-version fallback. The
+   * selected version supplies both identities without extra store reads. The
    * composite-key form never touches the ``inputArtifactVersionIds`` field,
    * keeping the UUID contract intact for the legacy endpoint fallback,
    * reviewer-specialist, and annotation paths. */
@@ -619,12 +628,19 @@ export class ProvenanceRecorder {
     outputPath: string,
     code: string,
     producingExecutionId?: string,
+    inputHashes?: ReadonlyMap<string, string>,
   ): { versionIds: string[]; compositeKeys: Array<{ artifactId: string; version: number }> } {
     const versionIds: string[] = [];
     const compositeKeys: Array<{ artifactId: string; version: number }> = [];
     for (const artifact of this.store.listArtifacts(sessionId)) {
       if (artifact.logicalName === outputPath || !code.includes(artifact.logicalName)) continue;
-      const version = this.store.listArtifactVersions(sessionId, artifact.id).at(-1);
+      const versions = this.store.listArtifactVersions(sessionId, artifact.id);
+      // A materialized old revision can be the file the execution actually
+      // read even when the catalog already has a newer version. Match the
+      // immutable execution tree instead of silently drifting to latest.
+      const version = inputHashes
+        ? versions.findLast(item => item.content.hash === inputHashes.get(artifact.logicalName))
+        : versions.at(-1);
       if (!version) continue;
       // Multiple declared files can come from one execution. A sibling output
       // is not an input merely because the write path appears in the code.
@@ -1114,6 +1130,7 @@ export class ProvenanceRecorder {
         ...(options.remoteHostAlias ? { remoteHostAlias: options.remoteHostAlias } : {}),
         ...(options.runnerId ? { runnerId: options.runnerId } : {}),
         resultDigest,
+        ...(result.workspaceSnapshot && !options.runnerWorkspaceKey ? { workspaceSnapshot: result.workspaceSnapshot } : {}),
         runnerVersion: result.runnerVersion,
         sandbox: result.sandbox,
         ...(options.directAuthorization ? { directAuthorization: options.directAuthorization } : {}),
@@ -1371,6 +1388,7 @@ export class ProvenanceRecorder {
     }
     await this.store.appendExecutionRun({
       cgroupMode: result.cgroupMode,
+      ...(result.workspaceSnapshot && !options.runnerWorkspaceKey ? { workspaceSnapshot: result.workspaceSnapshot } : {}),
       code,
       createdFiles: options.explicitHandoff ? [] : result.createdFiles,
       environmentRevisionId: result.environmentRevisionId,

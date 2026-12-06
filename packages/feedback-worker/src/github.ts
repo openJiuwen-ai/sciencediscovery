@@ -46,6 +46,10 @@ export interface IssueResult {
   htmlUrl: string;
 }
 
+export class GitHubIssueError extends Error {
+  constructor(readonly status: number) { super(`GitHub issue create failed: ${status}`); }
+}
+
 const GITHUB_API = "https://api.github.com";
 
 /** Title prefix carries the receipt so P2 status lookup can find the issue by code. */
@@ -210,7 +214,7 @@ export async function createIssue(
     // report; triage can label it afterwards.
     response = await send(undefined);
   }
-  if (!response.ok) throw new Error(`GitHub issue create failed: ${response.status}`);
+  if (!response.ok) throw new GitHubIssueError(response.status);
   const data = (await response.json()) as { number: number; html_url: string };
   return { number: data.number, htmlUrl: data.html_url };
 }

@@ -911,7 +911,7 @@ test("stopping a stuck run ends the stream as cancelled and frees the Session", 
 
   const cancelBeforeRun = await cancelRun(api, sessionId);
   assert.equal(cancelBeforeRun.status, 200, "Stop closes automatic wakeups even without a foreground run");
-  assert.deepEqual(await cancelBeforeRun.json(), { cancelled: true, sessionId });
+  assert.deepEqual(await cancelBeforeRun.json(), { cancelled: false, sessionId });
   assert.equal(wakeStopped(api, sessionId), true);
 
   const run = await startRun(api, sessionId, "Analyze the dataset");
@@ -937,11 +937,14 @@ test("stopping a stuck run ends the stream as cancelled and frees the Session", 
   assert.ok(types.includes("run.cancelled"), `expected a cancel terminal event, saw ${types.join(",")}`);
   assert.ok(!types.includes("run.failed"), "a user stop is not reported as a run failure");
 
-  await waitForGatewayTurn(api, 1);
+  await waitForGatewayTurn(api, 2);
   const queuedCancel = await cancelRun(api, sessionId);
   assert.equal(queuedCancel.status, 200, "the queued follow-up becomes the current run and can be stopped");
+  assert.equal((await queuedCancel.json() as CancelRunResult).cancelled, true);
   assert.ok((await queuedStream).includes("run.cancelled"));
-  assert.equal((await cancelRun(api, sessionId)).status, 200, "a repeated Stop after the queue drains is a safe no-op");
+  const cancelAfterRun = await cancelRun(api, sessionId);
+  assert.equal(cancelAfterRun.status, 200, "a repeated Stop after the queue drains is a safe no-op");
+  assert.deepEqual(await cancelAfterRun.json(), { cancelled: false, sessionId });
 });
 
 test("a cancelled run reports the workspace files it left behind", { tags: ["swarm:required"] }, async (context) => {

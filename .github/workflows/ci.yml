@@ -36,7 +36,7 @@ on:
     inputs:
       profile:
         type: choice
-        options: [pr, merge, daily, release]
+        options: [pr, merge]
         default: pr
       backend:
         type: choice
@@ -106,6 +106,10 @@ jobs:
       mocked: ${{ steps.policy.outputs.mocked }}
       web_ui_st_specs: ${{ steps.policy.outputs.web_ui_st_specs }}
       desktop_specs: ${{ steps.policy.outputs.desktop_specs }}
+      desktop_ui_st: ${{ steps.policy.outputs.desktop_ui_st }}
+      desktop_system: ${{ steps.policy.outputs.desktop_system }}
+      st_paths: ${{ steps.policy.outputs.st_paths }}
+      st_suites: ${{ steps.policy.outputs.st_suites }}
       real: ${{ steps.policy.outputs.real }}
       test_layers: ${{ steps.policy.outputs.test_layers }}
       binary: ${{ steps.policy.outputs.binary }}
@@ -253,6 +257,39 @@ jobs:
       profile: ${{ needs.policy.outputs.profile }}
       backend: ${{ needs.policy.outputs.backend }}
       max-parallel: ${{ fromJSON(format('{0}', inputs.max-parallel || 2)) }}
+
+  st-real:
+    name: Real model ST
+    needs: [policy, l1]
+    if: ${{ success() && needs.policy.outputs.docs_only != 'true' && github.event_name != 'pull_request' && (needs.policy.outputs.profile == 'daily' || needs.policy.outputs.profile == 'release') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment: nightly-research
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.19.0
+          cache: pnpm
+      - name: Run the real-model agent loop and workspace tool
+        env:
+          CI_ALLOW_REAL: "1"
+          CI_RESULTS_DIR: ${{ github.workspace }}/.ci-results
+          CI_RUNTIME_DIR: ${{ runner.temp }}/real-st
+          SCIENCE_AGENT_LLM_BASE_URL: ${{ vars.E2E_LLM_BASE_URL }}
+          SCIENCE_AGENT_LLM_MODEL: ${{ vars.E2E_LLM_MODEL }}
+          SCIENCE_AGENT_LLM_API_TOKEN: ${{ secrets.E2E_LLM_TOKEN }}
+        run: pnpm ci:st:real
+      - name: Upload real-model ST evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: st-real-results
+          path: .ci-results/st-real
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 7
 
   ut:
     needs: [policy, l1]
@@ -480,7 +517,8 @@ jobs:
     if: ${{ success() && needs.policy.outputs.test_layers == 'true' && needs.policy.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     # Same pool as UT: self-hosted only for opted-in merge_group runs.
     runs-on: ${{ fromJSON(needs.policy.outputs.ut_runner) }}
-    timeout-minutes: 30
+    # Scheduled and manual full plans still run the serial Swarm ST suite.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 
@@ -538,6 +576,7 @@ jobs:
       # the loop executes, exactly as it does for UT.
       - name: Run ST
         env:
+          CI_ST_PATHS: ${{ needs.policy.outputs.st_paths }}
           CI_RESULTS_DIR: ${{ github.workspace }}/.ci-results
           CI_RUNTIME_DIR: ${{ runner.temp }}/ci-runtime
           # Where the cache step above restores the verified archive, and where
@@ -711,10 +750,90 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  st-legacy:
+    name: ${{ matrix.name }}
+    needs: [policy, l1]
+    if: ${{ success() && needs.policy.outputs.st_suites != '[]' && needs.policy.outputs.test_layers == 'true' && needs.policy.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.policy.outputs.st_suites) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.19.0
+          cache: pnpm
+      - uses: astral-sh/setup-uv@v6
+        if: matrix.suite == 'api-reviewer'
+        with:
+          enable-cache: true
+      - run: pnpm install --frozen-lockfile
+      - name: Provision Bubblewrap for the Runner suite
+        if: matrix.suite == 'agent-runner'
+        run: |
+          if ! bwrap --unshare-user --ro-bind / / --dev /dev true 2>/dev/null; then
+            sudo apt-get update
+            sudo apt-get install --yes --no-install-recommends bubblewrap
+            sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0 || true
+          fi
+          bwrap --ro-bind / / --dev /dev true
+      - name: Build Linux workspace dependencies
+        if: matrix.suite != 'data-ci'
+        run: pnpm build
+      - name: Run the ST suite
+        env:
+          ST_SUITE: ${{ matrix.suite }}
+          CI_ST_CASE_IDS: ${{ matrix.ids }}
+          ST_RESULTS: ${{ github.workspace }}/.ci-results/st-legacy
+        run: |
+          mkdir -p "$ST_RESULTS"
+          export ST_RESULT_FILE="$ST_RESULTS/report.json"
+          case "$ST_SUITE" in
+            api-reviewer) node test/api/run_st_api_reviewer.mjs --report-dir "$ST_RESULTS" ;;
+            agent-runner) node --import tsx --test services/runner/test/agent-runner-st.legacy.ts ;;
+            research-mcp) node --import tsx --test .ci/st-research-mcp.legacy.mjs ;;
+            data-ci) node --import tsx --test .ci/st-data-ci.legacy.mjs ;;
+            *) echo "Unknown ST suite: $ST_SUITE" >&2; exit 1 ;;
+          esac | tee "$ST_RESULTS/run.log"
+      - name: Verify the suite results
+        env:
+          ST_SUITE: ${{ matrix.suite }}
+          CI_ST_CASE_IDS: ${{ matrix.ids }}
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+          import { filterStIds } from './.ci/st-selection.mjs';
+          const assignments = JSON.parse(readFileSync('test/st-case-registry/st-branch-map.json', 'utf8'));
+          const report = JSON.parse(readFileSync('.ci-results/st-legacy/report.json', 'utf8'));
+          const expected = filterStIds(Object.keys(assignments).filter(id => assignments[id] === process.env.ST_SUITE)).sort();
+          assert.ok(expected.length > 0, 'the suite must have registered identities');
+          assert.deepEqual(report.results.map(row => row.id).sort(), expected);
+          const failed = report.results.filter(row => row.status !== 'PASS');
+          assert.deepEqual(failed.map(({ id, status }) => ({ id, status })), []);
+          console.log(`${process.env.ST_SUITE}: ${expected.length}/${expected.length} registered case IDs passed`);
+          NODE
+      - name: Upload ST evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: st-${{ matrix.suite }}-results
+          path: |
+            .ci-results/st-legacy/run.log
+            .ci-results/st-legacy/report.json
+            .ci-results/st-legacy/report.md
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 14
+
   desktop-mocked:
     name: Desktop UI-ST and mocked E2E
     needs: [policy, l1]
-    if: ${{ success() && needs.policy.outputs.docs_only != 'true' && needs.policy.outputs.desktop_specs != 'none' }}
+    if: ${{ success() && needs.policy.outputs.docs_only != 'true' && (needs.policy.outputs.desktop_ui_st == 'true' || needs.policy.outputs.desktop_specs != 'none') }}
     # Same pool as UT: self-hosted only for opted-in merge_group runs.
     runs-on: ${{ fromJSON(needs.policy.outputs.ut_runner) }}
     timeout-minutes: 60
@@ -746,11 +865,12 @@ jobs:
             .e2e/node_modules/.bin/playwright install --with-deps chromium
           fi
       - name: Run deterministic UI-ST
-        if: ${{ needs.policy.outputs.profile != 'pr' }}
+        if: ${{ needs.policy.outputs.desktop_ui_st == 'true' }}
         env:
           CI: "1"
         run: node .ci/run-desktop-e2e.mjs ui-st
       - name: Run selected Desktop mocked specs
+        if: ${{ needs.policy.outputs.desktop_specs != 'none' }}
         env:
           CI: "1"
           CI_DESKTOP_SPECS: ${{ needs.policy.outputs.desktop_specs }}
@@ -766,6 +886,64 @@ jobs:
           include-hidden-files: true
           if-no-files-found: warn
           retention-days: 14
+  desktop-system:
+    name: Desktop System Chromium ST (${{ matrix.slice }})
+    needs: [policy, l1]
+    if: ${{ success() && needs.policy.outputs.desktop_system != '[]' && needs.policy.outputs.test_layers == 'true' && needs.policy.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.policy.outputs.desktop_system) }}
+    env:
+      CI_RESULTS_DIR: ${{ github.workspace }}/.ci-results
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.19.0
+          cache: pnpm
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: node test/sync-e2e.mjs --write
+      - run: npm ci --prefix .e2e
+      - run: ln -s ../../../.e2e/node_modules apps/desktop/e2e/node_modules
+      - name: Provision the Desktop Evolve runtime
+        if: matrix.slice == 'main'
+        env:
+          UV_PROJECT_ENVIRONMENT: ${{ github.workspace }}/services/evolve/.venv
+        run: uv sync --project services/evolve --locked --extra candidates
+      - name: Provision Desktop browser and Runner fixtures
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends bubblewrap xvfb xauth openbox
+          if ! bwrap --ro-bind / / --dev /dev true; then
+            sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0
+            bwrap --ro-bind / / --dev /dev true
+          fi
+          .e2e/node_modules/.bin/playwright install --with-deps chromium
+          node scripts/fetch-managed-micromamba.mjs --arch x64 --output "$RUNNER_TEMP/st-micromamba"
+      - name: Run Desktop System Chromium ST
+        env:
+          ROUND2_MICROMAMBA: ${{ runner.temp }}/st-micromamba
+          CI_DESKTOP_SYSTEM_SLICE: ${{ matrix.slice }}
+          CI_DESKTOP_SPECS: ${{ matrix.specs }}
+        run: node .ci/run-desktop-e2e.mjs round2-system
+      - name: Upload Desktop System Chromium evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-system-results-${{ matrix.slice }}
+          path: .ci-results
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 14
+
   # The single-file release binaries, each built on its own architecture.
   #
   # The script can cross build, but the four-entry smoke gate can only boot an
@@ -1353,7 +1531,7 @@ jobs:
     # Keep the required check name for PR and queue events. Manual package
     # runs report a distinct check even if the policy fails to resolve inputs.
     name: ${{ inputs.profile == 'package' && github.event_name != 'pull_request' && github.event_name != 'merge_group' && 'package-gate' || 'merge-gate' }}
-    needs: [policy, l1, ut, st, e2e-plan, e2e, desktop-mocked, real-merge, real-scheduled, binary, docker, windows-desktop, macos-desktop]
+    needs: [policy, l1, ut, st, st-legacy, st-real, e2e-plan, e2e, desktop-mocked, desktop-system, real-merge, real-scheduled, binary, docker, windows-desktop, macos-desktop]
     if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: ${{ fromJSON(needs.policy.outputs.self_hosted_merge_queue == 'true' && '["self-hosted","Linux","X64","sciencediscovery-light"]' || '"ubuntu-latest"') }}
     timeout-minutes: 5
@@ -1373,7 +1551,7 @@ jobs:
           pattern: mocked-e2e-results-*
           path: .ci-mocked-results
       - uses: actions/download-artifact@v4
-        if: ${{ always() && needs.policy.outputs.docs_only != 'true' && needs.policy.outputs.desktop_specs != 'none' }}
+        if: ${{ always() && needs.policy.outputs.docs_only != 'true' && (needs.policy.outputs.desktop_ui_st == 'true' || needs.policy.outputs.desktop_specs != 'none') }}
         with:
           name: desktop-mocked-results
           path: .ci-results/desktop-evidence
@@ -1386,12 +1564,14 @@ jobs:
           mkdir -p .ci-results
           node .ci/combination-browser-evidence.mjs .ci-mocked-plan/plan.json .ci-results/e2e/tagged/summary.json > .ci-results/combination-browser-evidence.json
       - name: Reconcile Desktop UI-ST and mocked results
-        if: ${{ always() && needs.policy.outputs.docs_only != 'true' && needs.policy.outputs.desktop_specs != 'none' }}
+        if: ${{ always() && needs.policy.outputs.docs_only != 'true' && (needs.policy.outputs.desktop_ui_st == 'true' || needs.policy.outputs.desktop_specs != 'none') }}
         env:
-          CI_PROFILE: ${{ needs.policy.outputs.profile }}
+          CI_DESKTOP_UI_ST: ${{ needs.policy.outputs.desktop_ui_st }}
+          CI_DESKTOP_SPECS: ${{ needs.policy.outputs.desktop_specs }}
         run: |
-          modes=(mocked)
-          if [[ "$CI_PROFILE" != pr ]]; then modes+=(ui-st); fi
+          modes=()
+          if [[ "$CI_DESKTOP_SPECS" != none ]]; then modes+=(mocked); fi
+          if [[ "$CI_DESKTOP_UI_ST" == true ]]; then modes+=(ui-st); fi
           node .ci/desktop-report.mjs .ci-results/desktop-evidence "${modes[@]}"
       - name: Upload combined E2E results
         if: ${{ always() && needs.policy.outputs.docs_only != 'true' && needs.policy.outputs.mocked == 'true' }}
