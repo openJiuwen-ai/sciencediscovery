@@ -24,18 +24,18 @@ import { claimsEscape, enterDialog, isTopDialog, leaveDialog } from "./dialog-es
  * `true`, and the constant dependency makes the effect run once, as a mount
  * effect would.
  */
-function useDialogToken(active: boolean): RefObject<symbol | null> {
+function useDialogToken(active: boolean, blocksSearch: boolean): RefObject<symbol | null> {
   const token = useRef<symbol | null>(null);
 
   useEffect(() => {
     if (!active) return;
-    const entered = enterDialog();
+    const entered = enterDialog(blocksSearch);
     token.current = entered;
     return () => {
       leaveDialog(entered);
       if (token.current === entered) token.current = null;
     };
-  }, [active]);
+  }, [active, blocksSearch]);
 
   return token;
 }
@@ -70,8 +70,8 @@ function useEscapeHandler(token: RefObject<symbol | null>, enabled: boolean, onE
  * open. `enabled` is for a dialog standing back on purpose — an artifact whose
  * full-screen viewer is above it leaves the key to the viewer.
  */
-export function useTopmostEscape(onEscape: () => void, enabled = true): void {
-  const token = useDialogToken(true);
+export function useTopmostEscape(onEscape: () => void, enabled = true, blocksSearch = true): void {
+  const token = useDialogToken(true, blocksSearch);
   useEscapeHandler(token, enabled, onEscape);
 }
 
@@ -84,7 +84,7 @@ export function useTopmostEscape(onEscape: () => void, enabled = true): void {
  * menu opened over the workspace panel's full screen answers Escape before the
  * panel does — one key closes one layer — and stops answering once it closes.
  */
-export function useTopmostEscapeWhileOpen(onEscape: () => void, open: boolean): void {
-  const token = useDialogToken(open);
+export function useTopmostEscapeWhileOpen(onEscape: () => void, open: boolean, blocksSearch = true): void {
+  const token = useDialogToken(open, blocksSearch);
   useEscapeHandler(token, open, onEscape);
 }
