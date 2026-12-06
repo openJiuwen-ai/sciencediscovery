@@ -556,7 +556,7 @@ test("notices draw all three kinds, close, and retry where offered", async () =>
     await act(async () => { retry.props.onClick(); });
     assert.deepEqual(calls, ["retry"]);
     const closes = view.root.findAllByType("button")
-      .filter((node) => node.props["aria-label"] === TEXT.settings.skills.toastClose);
+      .filter((node) => node.props["aria-label"] === TEXT.toast.dismiss);
     assert.equal(closes.length, 3);
     await act(async () => { closes[0]!.props.onClick(); });
     assert.deepEqual(calls, ["retry", "close-ok"]);

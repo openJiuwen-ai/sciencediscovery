@@ -79,7 +79,7 @@ export function EvolveRuntimeDialog({
         {/* No chip: 程序演进 is the feature's own name and the title already
           * says what this dialog is about (#1712). */}
         <h2 id="evolve-runtime-title">{TEXT.evolve.setup.title}</h2>
-        <button aria-label={TEXT.evolve.setup.close} className="modal-close" onClick={onClose} type="button">
+        <button aria-label={TEXT.dialog.close} className="modal-close" onClick={onClose} type="button">
           ×
         </button>
       </header>
@@ -118,7 +118,12 @@ export function EvolveRuntimeDialog({
       </div>
 
       <footer className="modal-footer">
-        <button className="secondary-button" onClick={onClose} type="button">
+        <button
+          aria-label={TEXT.evolve.setup.closeSheet}
+          className="secondary-button"
+          onClick={onClose}
+          type="button"
+        >
           {TEXT.evolve.setup.close}
         </button>
         {/* Disabled rather than absent when the deployment does not install:

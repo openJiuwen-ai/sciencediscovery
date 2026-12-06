@@ -306,7 +306,7 @@ export function IdeaTreeOverrideDialog({
       >
         <header className="modal-header">
           <h2 id="idea-tree-override-title">{t.title}</h2>
-          <button aria-label={t.cancel} className="modal-close" onClick={close} type="button">
+          <button aria-label={TEXT.dialog.close} className="modal-close" onClick={close} type="button">
             ×
           </button>
         </header>

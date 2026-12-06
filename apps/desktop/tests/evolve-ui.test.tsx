@@ -1287,6 +1287,45 @@ test("a cancelled candidate reads as not evaluated in the node list", () => {
   assert.doesNotMatch(list, /<h3>失败原因<\/h3>|<h3>评估失败<\/h3>/);
 });
 
+test("the create dialog leaves the tree while the unisolated gate is up", async () => {
+  // Both dialogs stay mounted, so two 关闭 controls with different actions used
+  // to be reachable at once; the covered panel is now inert and hidden from the
+  // accessibility tree instead (#1792).
+  let dialog: ReturnType<typeof create> | undefined;
+  await act(async () => {
+    dialog = create(
+      <EvolveCreateDialog
+        archived={false}
+        initialGoal="让压缩比更高"
+        initializing={false}
+        onClose={() => {}}
+        onInitialize={() => {}}
+        onSend={() => {}}
+        running={false}
+        status={{ canInitialize: true, sandbox: "direct", state: "ready" }}
+      />,
+    );
+  });
+  try {
+    const byClass = (name: string) => dialog!.root.findAll(
+      (node) => typeof node.props.className === "string" && node.props.className === name,
+    )[0]!;
+    const form = byClass("evolve-create-body");
+    assert.equal(byClass("modal-panel evolve-create").props["aria-hidden"], undefined,
+      "alone, the dialog is in the tree");
+
+    await act(async () => { form.props.onSubmit({ preventDefault: () => {} }); });
+
+    assert.equal(byClass("modal-panel evolve-unisolated-confirm").props.role, "alertdialog");
+    assert.equal(byClass("modal-panel evolve-create").props["aria-hidden"], true,
+      "the covered dialog is out of the tree");
+    assert.equal(byClass("modal-panel evolve-create").props.inert, true,
+      "and out of the tab order and pointer reach");
+  } finally {
+    await act(async () => { dialog!.unmount(); });
+  }
+});
+
 test("the create dialog collects the task, the search and the pace on one form", () => {
   const status: EvolveStatus = { canInitialize: true, state: "ready" };
   const html = renderToStaticMarkup(

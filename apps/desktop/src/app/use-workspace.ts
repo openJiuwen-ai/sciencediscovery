@@ -36,6 +36,7 @@ import {
 } from "./session-search.js";
 
 import { sessionTitle } from "./session-title.js";
+import { pushToast } from "./toast-stack.js";
 import { formatByteLimit, splitBySize } from "./upload.js";
 import {
   closeTab as closeTabIn,
@@ -132,6 +133,8 @@ export interface Toast {
   /** One command the notice can run — 打开所在位置 after a save. It lives on
    *  the notice itself, so it is gone when the row is. */
   action?: { label: string; onSelect: () => void };
+  /** How many identical consecutive messages this row stands for (#1828). */
+  count: number;
 }
 
 /** Names the consequence rather than asking "are you sure?". */
@@ -652,13 +655,12 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
 
   const toast = useCallback((message: string, tone: Toast["tone"] = "error", action?: Toast["action"]) => {
     const id = (toastSeq.current += 1);
-    setToasts((current) => [...current, { id, message, tone, ...(action ? { action } : {}) }]);
-    // A notice with a command on it waits longer: the pointer has to travel to
-    // the button before the row takes the button away.
-    window.setTimeout(
-      () => setToasts((current) => current.filter((entry) => entry.id !== id)),
-      tone === "error" ? 8000 : action ? 10_000 : 4000,
-    );
+    // The row owns the countdown: it is the part that knows whether a pointer
+    // or the focus ring is holding the message open, which a timer started
+    // here could not (#1803). How long it waits, an action's longer life
+    // included, travels with the row too. A repeat of the row above only raises
+    // its count, so a burst of identical failures is one readable row (#1828).
+    setToasts((current) => pushToast(current, { id, message, tone, count: 1, ...(action ? { action } : {}) }));
   }, []);
 
   const dismissToast = useCallback((id: number) => {
