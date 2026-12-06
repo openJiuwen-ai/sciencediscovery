@@ -41,9 +41,13 @@ test("Hyperbot uses its enabled native webpage reader in place of the host reade
   try {
     for (const nativeReader of [false, true]) {
       const grants = new Set(nativeReader ? ["web_search", "fetch_webpage"] : ["web_search"]);
-      const tools = await prepareHyperbotTools(options, "Look up a public source", new AbortController().signal,
+      const tools = await prepareHyperbotTools(options, new AbortController().signal,
         () => {}, undefined, grants);
       try {
+        assert.ok(tools.catalog.length > 0);
+        assert.ok(tools.catalog.every(tool => tool.discover === true));
+        assert.equal(tools.catalog.some(tool => tool.name === "tool_search"), false);
+        assert.match(tools.systemPrompt, /Hyperbot's tool_search/);
         assert.equal(tools.catalog.some(tool => tool.name === "web_fetch"), !nativeReader);
         assert.equal(tools.catalog.some(tool => tool.name === "web_search"), false);
         assert.match(tools.systemPrompt, /A routine lookup belongs in the main conversation/);
@@ -74,7 +78,7 @@ test("Hyperbot reads the mounted skill revision and its referenced document thro
           return { ...resource, content, revision: 2, skillId: "labels" };
         },
       }],
-    }, "Convert labels", new AbortController().signal, () => {});
+    }, new AbortController().signal, () => {});
     try {
       assert.ok(!tools.catalog.some(tool => tool.name === "task"));
       assert.doesNotMatch(tools.systemPrompt, /load each .* before starting/i);

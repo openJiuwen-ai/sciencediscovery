@@ -23,6 +23,19 @@ test("rejects duplicate tool names when freezing the run registry", () => {
   assert.throws(() => new ToolRegistry([tool, tool], { createResultMessage: resultMessage }), /Duplicate tool name/);
 });
 
+test("executor discovery receives the entire tool catalog", () => {
+  const tools = Array.from({ length: 64 }, (_, index) => ({
+    name: `tool_${index}`, label: "Fixture tool", description: "Fixture tool", parameters: Type.Object({}),
+    deferred: index % 2 === 0, async execute() { return { content: [], details: {} }; },
+  }));
+  const registry = new ToolRegistry(tools, { createResultMessage: resultMessage });
+  registry.promoteDiscovered(tools[0]!.name);
+  assert.deepEqual(registry.catalogSpecs().map(({ name, discover }) => [name, discover]),
+    tools.map(({ name }) => [name, true]));
+  assert.equal(registry.promptSections("executor").length, 0);
+  assert.ok(registry.visibleSpecs().some(tool => tool.name === "tool_search"));
+});
+
 test("state commits are awaited and fail closed while observers remain isolated", async () => {
   let committed = false;
   const make = (fail: boolean) => new ToolRegistry([{

@@ -278,7 +278,7 @@ class HyperbotAgent implements NativeAgentHandle {
       ? await hyperbotWebTools(this.config)
       : undefined;
     const tools = this.config.toolCatalog ? await prepareHyperbotTools(
-      this.options, text, signal, (event) => this.emit(event), this.trajectory, nativeWebTools,
+      this.options, signal, (event) => this.emit(event), this.trajectory, nativeWebTools,
     ) : undefined;
     try { return await this.executeRun(text, identities, tools); }
     finally {

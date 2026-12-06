@@ -403,8 +403,11 @@ export class ToolRegistry<TMessage extends RuntimeMessage> implements ToolDispat
     return this.availableDeferredState()?.catalog.names ?? new Set();
   }
 
-  promptSections(): string[] {
+  promptSections(discovery: "registry" | "executor" = "registry"): string[] {
     const tools = this.availableTools();
+    if (discovery === "executor") {
+      return [routingHintsPromptSection(tools, new Set(tools.map(tool => tool.name)))].filter(Boolean);
+    }
     const deferredState = this.availableDeferredState();
     return [
       deferredToolsPromptSection(deferredState),
@@ -426,10 +429,10 @@ export class ToolRegistry<TMessage extends RuntimeMessage> implements ToolDispat
     return specs;
   }
 
-  catalogSpecs(): Array<ToolSpec & { discover?: true }> {
-    const hidden = hiddenDeferredNames(this.availableDeferredState());
+  /** A trusted executor discovers the complete available catalog itself. */
+  catalogSpecs(): Array<ToolSpec & { discover: true }> {
     return this.availableTools().map(({ name, description, parameters }) => ({
-      name, description, parameters, ...(hidden.has(name) ? { discover: true } : {}),
+      name, description, parameters, discover: true,
     }));
   }
 

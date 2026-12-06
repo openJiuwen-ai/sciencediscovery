@@ -9,7 +9,7 @@ import { stateProvider, type ExternalAgentTrajectory } from "./external-agent-tr
 import { waitForRecording } from "./recording-wait.js";
 
 export async function prepareHyperbotTools(
-  options: NativeAgentOptions, prompt: string, signal: AbortSignal, emit: (event: AgentEvent) => void,
+  options: NativeAgentOptions, signal: AbortSignal, emit: (event: AgentEvent) => void,
   trajectory?: ExternalAgentTrajectory,
   nativeWebTools?: ReadonlySet<string>,
 ) {
@@ -24,24 +24,26 @@ export async function prepareHyperbotTools(
     }, plugins, durable, {
       onProgress: (call, chunk) => emit({ type: "tool_execution_progress", toolCallId: call.id, toolName: call.name, chunk }),
     });
-    registry.promoteForRequest(prompt);
+    const catalog = registry.catalogSpecs();
+    const promptSections = registry.promptSections("executor");
     trajectory?.useStateProviders({
       providers: [
         stateProvider("context.durable", () => durable.snapshot()),
-        stateProvider("tools", () => ({ snapshot: registry.snapshot(), promptSections: registry.promptSections(), specs: registry.visibleSpecs() })),
+        stateProvider("tools", () => ({ snapshot: registry.snapshot(), promptSections, specs: catalog })),
         ...plugins.contributions.flatMap((item) => item.stateProviders),
       ], scope: options.sessionId, signal,
     });
-    const catalog = registry.catalogSpecs();
     const names = new Set(catalog.map(({ name }) => name));
     const { systemPrompt: workspacePrompt } = composeSystemPrompt({ ...options, runContract: undefined }, names, names.has("read_skill") ? options.skills ?? [] : [],
-      registry.promptSections());
+      promptSections);
     const systemPrompt = [
       nativePageReader ? workspacePrompt.replace(/\bweb_fetch\b/g, "fetch_webpage") : workspacePrompt,
+      "When the request requires file access, code execution, or checking a live source, use the matching tool before reporting the result. If it is absent from the current tool list, use Hyperbot's tool_search with a short English action and object, or select:tool_name for an exact name. Retry an empty or irrelevant search with a narrower query. Call the matching tool by its original name.",
       nativeSearch && "Use Hyperbot's web_search for public web searches. A routine lookup belongs in the main conversation. Delegate only when the request actually needs independent research or parallel work. If results could refer to different people or entities, summarize the ambiguity or ask for a distinguishing detail.",
       nativePageReader && "Use fetch_webpage for public page text. When a page is unavailable, try another public source or report the gap.",
       names.has("read_skill") && "Use read_skill(skillId) to load a selected ScienceDiscovery skill's frozen instructions.",
-      names.has("read_skill_resource") && "Use read_skill_resource for files referenced by the skill. For a partial Hyperbot result, use read_tool_result with its result_id and next_offset to continue reading.",
+      names.has("read_skill_resource") && "Use read_skill_resource for files referenced by the skill.",
+      "Use read_tool_result only when a response explicitly supplies a result_id and a non-null next_offset. Copy the result_id and pass next_offset as offset.",
       names.has("task")
         ? "Use the platform task tool to delegate and collect results."
         : "Delegation is unavailable in this run.",
