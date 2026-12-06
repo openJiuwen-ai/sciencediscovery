@@ -93,7 +93,7 @@ test("Hyperbot reads the mounted skill revision and its referenced document thro
   }
 });
 
-test("projects a Hyperbot run into ScienceDiscovery and resumes the execution cursor after stream rotation", async () => {
+test("projects native tool activity into ScienceDiscovery across stream rotation", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "sd-hyperbot-agent-test-"));
   const cursors: string[] = [];
   const observed: AgentEvent[] = [];
@@ -121,12 +121,16 @@ test("projects a Hyperbot run into ScienceDiscovery and resumes the execution cu
       response.setHeader("content-type", "text/event-stream; charset=utf-8");
       if (cursor === "0") {
         state = "running";
-        response.end(event(1, modelCall));
+        response.end(event(1, modelCall)
+          + event(2, { type: "tool.state_changed", name: "web_search", callId: "native-tool", modelToolCallId: "model-tool", status: "executing" }));
       } else {
         state = "succeeded";
         response.end(event(1, modelCall)
-          + event(2, { type: "model.usage_reported", purpose: "agent", usage: { status: "known", inputTokens: 7, outputTokens: 4 } })
-          + event(3, { type: "run.state_changed", state }));
+          + event(2, { type: "tool.state_changed", name: "web_search", callId: "native-tool", modelToolCallId: "model-tool", status: "executing" })
+          + event(3, { type: "tool.state_changed", name: "web_search", callId: "native-tool", modelToolCallId: "model-tool", status: "complete" })
+          + event(4, { type: "tool.state_changed", name: "list_files", callId: "host-tool", modelToolCallId: "host-model-tool", status: "complete" })
+          + event(5, { type: "model.usage_reported", purpose: "agent", usage: { status: "known", inputTokens: 7, outputTokens: 4 } })
+          + event(6, { type: "run.state_changed", state }));
       }
     } else {
       response.setHeader("content-type", "application/json");
@@ -138,6 +142,7 @@ test("projects a Hyperbot run into ScienceDiscovery and resumes the execution cu
   try {
     const config = hyperbotConfigFromEnv({
       SCIENCE_AGENT_EXECUTOR: "hyperbot", SCIENCE_AGENT_HYPERBOT_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+      SCIENCE_AGENT_HYPERBOT_TOOL_CATALOG: "science-tools",
       SCIENCE_AGENT_HYPERBOT_TOKEN: token, SCIENCE_AGENT_HYPERBOT_MODEL_ROUTE: "science-text", SCIENCE_AGENT_HYPERBOT_MODEL: "fixture",
     })!;
     const profile = createMainAgentProfile({
@@ -156,7 +161,7 @@ test("projects a Hyperbot run into ScienceDiscovery and resumes the execution cu
     }, { agentRunId: "run-1", requestExecutionId: "execution-1", purpose: "initial",
       history, prompt: "Report the sample.", runContract: "Use the supplied sample name." });
     const result = await handle.execute();
-    assert.deepEqual(cursors, ["0", "1"]);
+    assert.deepEqual(cursors, ["0", "2"]);
     assert.equal(submitted?.modelRoute, "science-text");
     const context = submitted?.context as { history: unknown; protectedInstructions: string; revision: string };
     assert.match(context.revision, /^[a-f0-9]{64}$/);
@@ -165,8 +170,11 @@ test("projects a Hyperbot run into ScienceDiscovery and resumes the execution cu
     assert.deepEqual(result.finalMessages, [...history,
       { role: "user", content: "Report the sample." }, { role: "assistant", content: "The experiment was recorded." }]);
     assert.deepEqual(observed.map(({ type }) => type),
-      ["turn_start", "response_start", "model_usage", "message_update", "response_settled"]);
-    assert.deepEqual(observed[2], { type: "model_usage", usageReported: true,
+      ["turn_start", "response_start", "tool_execution_start", "tool_execution_end", "model_usage", "message_update", "response_settled"]);
+    assert.deepEqual(observed[2], { type: "tool_execution_start", toolCallId: "native-tool", toolName: "web_search", args: {} });
+    assert.deepEqual(observed[3], { type: "tool_execution_end", toolCallId: "native-tool", toolName: "web_search",
+      isError: false, result: { content: [], details: { hyperbotStatus: "complete" } } });
+    assert.deepEqual(observed[4], { type: "model_usage", usageReported: true,
       usage: { inputTokens: 7, outputTokens: 4, totalTokens: 11 } });
   } finally {
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));

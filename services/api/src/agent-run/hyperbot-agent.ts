@@ -291,6 +291,26 @@ class HyperbotAgent implements NativeAgentHandle {
 
   private async executeRun(text: string, identities: NonNullable<NativeAgentOptions["versioning"]>, tools?: ToolScope) {
     const signal = this.controller.signal;
+    const hostedTools = new Set(tools?.catalog.map(tool => tool.name));
+    const nativeCalls = new Map<string, Record<string, unknown>>();
+    const projectedTools = new Map<string, "running" | "settled">();
+    const publishNativeTool = (event: JsonObject) => {
+      const { name, callId, modelToolCallId, status } = event;
+      if (typeof name !== "string" || typeof callId !== "string" || typeof status !== "string" || hostedTools.has(name)) return;
+      const terminal = ["complete", "failed", "denied", "unknown"].includes(status);
+      if (status !== "executing" && !terminal || projectedTools.get(callId) === "settled") return;
+      if (!projectedTools.has(callId)) {
+        const args = typeof modelToolCallId === "string" ? nativeCalls.get(modelToolCallId) : undefined;
+        this.emit({ type: "tool_execution_start", toolCallId: callId, toolName: name, args: args ?? {} });
+        projectedTools.set(callId, "running");
+      }
+      if (terminal) {
+        this.emit({ type: "tool_execution_end", toolCallId: callId, toolName: name, isError: status !== "complete",
+          result: { content: [], details: { hyperbotStatus: status } } });
+        projectedTools.set(callId, "settled");
+        if (typeof modelToolCallId === "string") nativeCalls.delete(modelToolCallId);
+      }
+    };
     const priorHistory = this.options.gatewayHistory ?? [];
     const history = this.config.mode === "fixed" ? readHistory(priorHistory) : [];
     const historyPrefix = this.config.mode === "gateway" ? priorHistory.filter((message) =>
@@ -368,6 +388,12 @@ class HyperbotAgent implements NativeAgentHandle {
               }
             },
             completed: async (turn, history, call, thinking) => {
+              nativeCalls.clear();
+              if (!turn.truncated) {
+                for (const tool of turn.toolCalls) {
+                  if (!hostedTools.has(tool.name)) nativeCalls.set(tool.id, tool.args);
+                }
+              }
               // A length finish is a valid provider response. Hyperbot may fail the
               // execution after reading it, without a gateway exception to report.
               if (turn.truncated) {
@@ -426,8 +452,9 @@ class HyperbotAgent implements NativeAgentHandle {
               });
               activeTools.add(running);
               void running.finally(() => activeTools.delete(running));
-            } else if (event.type === "tool.state_changed" && !tools) {
-              throw new Error("The Hyperbot text pilot requires a dedicated execution profile with tools disabled");
+            } else if (event.type === "tool.state_changed") {
+              if (!tools) throw new Error("The Hyperbot text pilot requires a dedicated execution profile with tools disabled");
+              publishNativeTool(event);
             } else {
               this.projectEvent(event);
             }

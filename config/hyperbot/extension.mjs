@@ -5,6 +5,7 @@ import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { singlePageReader } from "./single-page-reader.mjs";
 
 function setting(name) {
   const value = process.env[name]?.trim();
@@ -14,6 +15,7 @@ function setting(name) {
 
 const requireHyperbot = createRequire(resolve(setting("HYPERBOT_HOME"), "server/package.json"));
 const { trustedHostExecutionPlugin } = await import(pathToFileURL(requireHyperbot.resolve("@hyperbot/execution")).href);
+const { toolServices } = await import(pathToFileURL(requireHyperbot.resolve("@hyperbot/core")).href);
 const { deepSeekSearchPlugin, webSearchToolPlugin } = await import(pathToFileURL(requireHyperbot.resolve("@hyperbot/web-search")).href);
 const { appId, userId, botId } = JSON.parse(await readFile(setting("SCIENCE_HYPERBOT_BINDING_FILE"), "utf8"));
 const toolCatalogId = process.env.SCIENCE_AGENT_HYPERBOT_TOOL_CATALOG?.trim();
@@ -67,5 +69,5 @@ export default {
     botId,
     modelRoutes: [modelRoute],
     ...(toolCatalogId && { submittedToolCatalogs: [{ id: toolCatalogId, version: process.env.SCIENCE_AGENT_HYPERBOT_TOOL_CATALOG_VERSION?.trim() || "1" }] }),
-  }]), webSearch, webSearchToolPlugin({ nativeReader: true })],
+  }]), webSearch, singlePageReader(webSearchToolPlugin({ nativeReader: true }), toolServices.registered)],
 };
