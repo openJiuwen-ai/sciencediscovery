@@ -140,6 +140,15 @@ export class ReviewerAuditCoordinator {
   }
 
   async resume(): Promise<void> {
+    // [F5] The deep-audit execution reads getModelApiToken synchronously
+    // (reviewer credentials reuse the session's main-Agent model), but the
+    // drain this method schedules runs OUTSIDE any HTTP request, so the
+    // dispatcher's secret-surface guard never runs for it. On a restart with
+    // a queued deep audit and an unresolved key, the drain would fail before
+    // the first session request could resolve the key — resolve it here, at
+    // the scheduling boundary, where a failure surfaces as a resume error
+    // instead of a mid-drain 500-shaped task failure.
+    await this.store.ensureSecretKey();
     for (const project of this.store.listProjects()) {
       for (const session of this.store.listSessions(project.id, "all")) {
         if (isEvidenceSessionReadOnly(session)) continue;
