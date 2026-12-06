@@ -49,15 +49,22 @@ test("Workspace projects main and Subagent Plans independently", { tag: "@mocked
   test.setTimeout(180_000);
   // Planning is JiuwenSwarm's own todo list, which the run shows as its Plan: todo_create starts the first item,
   // todo_modify moves statuses, and deleting every item clears the Plan. Delegation stays ScienceDiscovery's `task`.
+  const productPlan = process.env.CI_E2E_BACKEND === "hyperbot";
   const longSource = `https://example.test/research/${"a".repeat(140)}`;
   const mainTodos = [
     { id: "scope", content: `Define the review scope using ${longSource}`, activeForm: "Defining the review scope", description: "Fix what the review covers." },
     { id: "delegate", content: "Delegate evidence checks", activeForm: "Delegating evidence checks", description: "Hand each source to its own worker." },
     { id: "synthesize", content: "Synthesize findings", activeForm: "Synthesizing findings", description: "Combine both checks into one answer." },
   ];
+  const plan = (steps: Array<{ step: string; status: "pending" | "in_progress" | "completed" }>, delayMs?: number) => ({
+    tool: "update_plan", arguments: { plan: steps }, delayMs,
+  });
+  const mainSteps = mainTodos.map(({ content }) => content);
+  const delegatedTodo = { id: "inspect", content: "Inspect delegated evidence", activeForm: "Inspecting delegated evidence", description: "Read the assigned source." };
   const stub = await scriptedModel([
-    { arguments: { call_goal: "Coordinate two independent evidence checks", tasks: mainTodos }, tool: "todo_create" },
-    {
+    productPlan ? plan(mainSteps.map((step, index) => ({ step, status: index === 0 ? "in_progress" : "pending" })))
+      : { arguments: { call_goal: "Coordinate two independent evidence checks", tasks: mainTodos }, tool: "todo_create" },
+    productPlan ? plan(mainSteps.map((step, index) => ({ step, status: index === 0 ? "completed" : index === 1 ? "in_progress" : "pending" }))) : {
       arguments: { action: "update", todos: [{ id: "scope", status: "completed" }, { id: "delegate", status: "in_progress" }] },
       tool: "todo_modify",
     },
@@ -79,17 +86,18 @@ test("Workspace projects main and Subagent Plans independently", { tag: "@mocked
       },
       tool: "task",
     },
-    { arguments: { action: "delete", ids: mainTodos.map((todo) => todo.id) }, delayMs: 12_000, tool: "todo_modify" },
+    productPlan ? plan([], 12_000) : { arguments: { action: "delete", ids: mainTodos.map((todo) => todo.id) }, delayMs: 12_000, tool: "todo_modify" },
     { text: "Both delegated evidence checks are complete." },
   ], [
-    {
+    productPlan ? plan([{ step: delegatedTodo.content, status: "in_progress" }]) : {
       arguments: {
         call_goal: "Inspect the delegated evidence source",
-        tasks: [{ id: "inspect", content: "Inspect delegated evidence", activeForm: "Inspecting delegated evidence", description: "Read the assigned source." }],
+        tasks: [delegatedTodo],
       },
       tool: "todo_create",
     },
-    { arguments: { action: "update", todos: [{ id: "inspect", status: "completed" }] }, tool: "todo_modify" },
+    productPlan ? plan([{ step: delegatedTodo.content, status: "completed" }])
+      : { arguments: { action: "update", todos: [{ id: delegatedTodo.id, status: "completed" }] }, tool: "todo_modify" },
     { text: "The delegated evidence check is complete." },
   ]);
   const fixture = await createProjectAndSession(page, {

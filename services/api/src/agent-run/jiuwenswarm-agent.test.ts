@@ -2373,7 +2373,7 @@ test("an approval question names run_shell's stable resource, so a standing gran
     assert.equal(asked.resource, "workspace-code");
     assert.equal(asked.summary, "run_shell: rm -rf out");
     // The approved resource says nothing about the command, so the description carries it.
-    assert.deepEqual(asked.description, { detail: "rm -rf out", kind: "tool-call", toolName: "run_shell" });
+    assert.deepEqual(asked.description, { command: "rm -rf out", kind: "shell" });
   } finally {
     await adapter.close();
   }
@@ -2463,11 +2463,11 @@ test("an id minted for a call stays with that call when a later one is already i
   const { mkdtemp, rm: remove } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
-  const { JiuwenSwarmTrajectory } = await import("./jiuwenswarm-trajectory.js");
+  const { ExternalAgentTrajectory } = await import("./external-agent-trajectory.js");
   const dataDir = await mkdtemp(join(tmpdir(), "jw-call-ids-"));
   const workspaceRoot = await mkdtemp(join(tmpdir(), "jw-call-ids-ws-"));
   const records: any[] = [];
-  const trajectory = new JiuwenSwarmTrajectory(options({
+  const trajectory = new ExternalAgentTrajectory(options({
     config: { dataDir },
     workspaceRoot,
     versioning: { agentId: "main:session-1", trajectoryId: "run-1", requestExecutionId: "run-1",
@@ -2500,12 +2500,12 @@ test("a stale adapter's announcement is reported against the id its record carri
   const { mkdtemp, rm: remove } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
-  const { JiuwenSwarmTrajectory } = await import("./jiuwenswarm-trajectory.js");
+  const { ExternalAgentTrajectory } = await import("./external-agent-trajectory.js");
   const dataDir = await mkdtemp(join(tmpdir(), "jw-stale-adapter-"));
   const workspaceRoot = await mkdtemp(join(tmpdir(), "jw-stale-adapter-ws-"));
   const warnings: string[] = [];
   t.mock.method(console, "warn", (line: string) => { warnings.push(line); });
-  const trajectory = new JiuwenSwarmTrajectory(options({
+  const trajectory = new ExternalAgentTrajectory(options({
     config: { dataDir }, workspaceRoot,
     versioning: { agentId: "main:session-1", trajectoryId: "run-1", requestExecutionId: "run-1", recordEvent: async () => undefined },
   } as never));
@@ -2529,12 +2529,12 @@ test("completions that land before their announcements do not raise a false mism
   const { mkdtemp, rm: remove } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
-  const { JiuwenSwarmTrajectory } = await import("./jiuwenswarm-trajectory.js");
+  const { ExternalAgentTrajectory } = await import("./external-agent-trajectory.js");
   const dataDir = await mkdtemp(join(tmpdir(), "jw-overlap-adapter-"));
   const workspaceRoot = await mkdtemp(join(tmpdir(), "jw-overlap-adapter-ws-"));
   const warnings: string[] = [];
   t.mock.method(console, "warn", (line: string) => { warnings.push(line); });
-  const trajectory = new JiuwenSwarmTrajectory(options({
+  const trajectory = new ExternalAgentTrajectory(options({
     config: { dataDir }, workspaceRoot,
     versioning: { agentId: "main:session-1", trajectoryId: "run-1", requestExecutionId: "run-1", recordEvent: async () => undefined },
   } as never));
@@ -2561,10 +2561,10 @@ test("completions that land before their announcements do not raise a false mism
 
 
 test("idle cancellation does not wait for the trajectory finish queue", { timeout: 3000 }, async (t) => {
-  const { JiuwenSwarmTrajectory } = await import("./jiuwenswarm-trajectory.js");
+  const { ExternalAgentTrajectory } = await import("./external-agent-trajectory.js");
   let release!: () => void;
   const blocked = new Promise<void>(resolve => { release = resolve; });
-  const finish = t.mock.method(JiuwenSwarmTrajectory.prototype, "finish", () => blocked);
+  const finish = t.mock.method(ExternalAgentTrajectory.prototype, "finish", () => blocked);
   const adapter = await fakeAdapter((_request, response) => { response.writeHead(200); response.write(""); });
   try {
     const agent = createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url })(options({ runIdleTimeoutMs: 60 }));

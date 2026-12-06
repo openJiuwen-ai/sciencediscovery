@@ -41,15 +41,12 @@ if [[ "$prepare_only" -eq 1 && "$prepared" -eq 1 ]]; then
   exit 2
 fi
 
-# Agent turns run on JiuwenSwarm, behind the adapter (issue 84): that is the
-# backend the product ships. CI_E2E_BACKEND=legacy runs the same journeys on the
-# built-in loop while it still exists, so a diff between the two reports is a
-# diff between the two backends.
+# Every E2E backend uses the same selector, and each owns its process lifecycle.
 backend="${CI_E2E_BACKEND:-jiuwenswarm}"
 case "$backend" in
-  legacy|jiuwenswarm) ;;
+  legacy|jiuwenswarm|hyperbot) ;;
   *)
-    printf 'BLOCKED: CI_E2E_BACKEND must be legacy or jiuwenswarm, got %s.\n' "$backend" >&2
+    printf 'BLOCKED: CI_E2E_BACKEND must be legacy, jiuwenswarm or hyperbot, got %s.\n' "$backend" >&2
     exit 2
     ;;
 esac
@@ -76,8 +73,11 @@ stack_log="$results_root/stack.log"
 test_log="$results_root/run.log"
 summary="$results_root/summary.txt"
 stack_pid=""
+stack_isolated_group=0
 jiuwenswarm_started=0
 fixture_pid=""
+hyperbot_pid=""
+hyperbot_root=""
 fixture="${CI_E2E_FIXTURE:-standard}"
 case "$fixture" in standard|research|literature|governed) ;; *) echo 'Unknown E2E fixture' >&2; exit 2;; esac
 # Research and literature replace a JiuwenSwarm instance's own tool contracts,
@@ -110,11 +110,29 @@ finish() {
   if [[ -n "$fixture_pid" ]]; then kill -TERM "$fixture_pid" 2>/dev/null || true; wait "$fixture_pid" 2>/dev/null || true; fi
   if [[ -n "$stack_pid" ]]; then
     # start-stack runs several children and keeps the API in the foreground.
-    # Terminate the dedicated session as a group so its shell cannot remain
-    # blocked waiting for pnpm while report collection waits behind it.
-    kill -TERM -- "-$stack_pid" 2>/dev/null || true
+    # On Linux, terminate its dedicated session as a group so its shell cannot
+    # remain blocked waiting for pnpm. macOS has no built-in setsid; there the
+    # owned start-stack process handles TERM by stopping and reaping its children.
+    if [[ "$stack_isolated_group" -eq 1 ]]; then
+      kill -TERM -- "-$stack_pid" 2>/dev/null || true
+    else
+      kill -TERM "$stack_pid" 2>/dev/null || true
+      # On platforms without setsid, start-stack's TERM trap stops its children.
+      # It may remain blocked in a foreground wait after that trap, so bound the
+      # wait and reap the owned launcher if it does not exit on its own.
+      for _ in 1 2 3 4 5; do
+        kill -0 "$stack_pid" 2>/dev/null || break
+        sleep 1
+      done
+      if kill -0 "$stack_pid" 2>/dev/null; then kill -KILL "$stack_pid" 2>/dev/null || true; fi
+    fi
     wait "$stack_pid" 2>/dev/null || true
   fi
+  if [[ -n "$hyperbot_pid" ]]; then
+    kill -TERM "$hyperbot_pid" 2>/dev/null || true
+    wait "$hyperbot_pid" 2>/dev/null || true
+  fi
+  if [[ -n "$hyperbot_root" ]]; then rm -rf -- "$hyperbot_root"; fi
   # The JiuwenSwarm instance this layer started goes with its stack; one that was
   # already running (a developer's) is left alone.
   if [[ "$jiuwenswarm_started" -eq 1 ]]; then
@@ -148,7 +166,20 @@ finish() {
   } > "$summary"
   exit "$status"
 }
-trap finish EXIT INT TERM
+trap finish EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+if [[ "$backend" == "hyperbot" && "$prepare_only" -eq 0 ]]; then
+  if [[ -z "${SCIENCE_E2E_HYPERBOT_HOME:-}" ]]; then
+    printf 'BLOCKED: set SCIENCE_E2E_HYPERBOT_HOME to a compatible unpacked Hyperbot deployment.\n' | tee -a "$test_log" >&2
+    exit 2
+  fi
+  if [[ "$swarm_offline_fixture" == 1 ]]; then
+    printf 'BLOCKED: %s currently requires the JiuwenSwarm fixture.\n' "$fixture" | tee -a "$test_log" >&2
+    exit 2
+  fi
+fi
 
 if [[ "$group" == "real" ]]; then
   if [[ "${CI_ALLOW_REAL:-}" != "1" ]]; then
@@ -217,6 +248,42 @@ if [[ "$group" == real ]]; then export E2E_BIOMNI_FIXTURE_ROOT="$SCIENCE_DISCOVE
 # with that instance for the port and puts its own address in front of whoever the
 # suite then talks to, so the layer keeps a block of its own. An explicit override
 # still wins, which is how two runs share one machine.
+# Linux release shards can share the host network across private /tmp mounts.
+# Lease the API, runner, memory graph and Desktop preview together.
+if [[ "${CI_E2E_LEASE_PORTS:-${SCIENCE_TAG_PLAN:+1}}" == 1 && "$backend" == hyperbot && "$(uname -s)" == Linux ]]; then
+  lease_dir="${XDG_CACHE_HOME:-$HOME/.cache}/sciencediscovery/e2e-ports"
+  mkdir -p -- "$lease_dir" || exit 2
+  read -r ephemeral_low ephemeral_high < /proc/sys/net/ipv4/ip_local_port_range
+  leased=0
+  start_slot=$((RANDOM % 1024))
+  for ((offset=0; offset<1024; offset++)); do
+    base=$((18000 + ((start_slot + offset) % 1024) * 4))
+    if ((base <= ephemeral_high && base + 3 >= ephemeral_low)); then continue; fi
+    exec 8>"$lease_dir/$base.lock" || exit 2
+    flock -n 8 || continue
+    if python3 - "$base" <<'PYPORT'
+import socket, sys
+from contextlib import ExitStack
+try:
+    with ExitStack() as stack:
+        for port in range(int(sys.argv[1]), int(sys.argv[1]) + 4):
+            listener = stack.enter_context(socket.socket())
+            listener.bind(("127.0.0.1", port))
+except OSError:
+    sys.exit(1)
+PYPORT
+    then
+      SCIENCE_AGENT_PORT=$base
+      SCIENCE_AGENT_RUNNER_PORT=$((base + 1))
+      SCIENCE_AGENT_MEMORY_GRAPH_PORT=$((base + 2))
+      export E2E_DESKTOP_PORT=$((base + 3))
+      export E2E_DESKTOP_VITE_CACHE_DIR="$runtime_root/desktop-vite-cache"
+      leased=1
+      break
+    fi
+  done
+  if (( ! leased )); then echo 'No free Hyperbot E2E port block' >&2; exit 2; fi
+fi
 export SCIENCE_AGENT_PORT="${SCIENCE_AGENT_PORT:-4410}"
 export SCIENCE_AGENT_RUNNER_PORT="${SCIENCE_AGENT_RUNNER_PORT:-4411}"
 export SCIENCE_AGENT_MEMORY_GRAPH_PORT="${SCIENCE_AGENT_MEMORY_GRAPH_PORT:-17774}"
@@ -272,6 +339,7 @@ if [[ "$backend" == "jiuwenswarm" ]]; then
   # docs/en/reference/jiuwenswarm-migration-status.md).
   export SCIENCE_AGENT_JIUWENSWARM_SUBAGENTS=task
   export E2E_SWARM_TASK=1
+  export E2E_TASK_DELEGATION=1
   if [[ "$swarm_offline_fixture" == 1 ]]; then
     # Research mocks script platform tool contracts; standard/real use product defaults.
     export SCIENCE_AGENT_JIUWENSWARM_PLANNING=update_plan
@@ -364,11 +432,11 @@ if [[ "$fixture" == governed ]]; then
 fi
 
 stack_arguments=(--mode local)
-if [[ "$backend" == "jiuwenswarm" ]]; then
-  stack_arguments+=(--jiuwenswarm)
-else
-  stack_arguments+=(--no-jiuwenswarm)
-fi
+case "$backend" in
+  jiuwenswarm) stack_arguments+=(--jiuwenswarm) ;;
+  legacy) stack_arguments+=(--no-jiuwenswarm) ;;
+  hyperbot) stack_arguments+=(--hyperbot) ;;
+esac
 # A prepared workspace already carries the installed dependencies and the
 # build. Letting the stack redo them inside a guest makes pnpm try to purge a
 # modules directory that came from another store, which it refuses to do
@@ -390,6 +458,38 @@ for busy_port in "${busy_ports[@]}"; do
   fi
 done
 
+if [[ "$backend" == "hyperbot" ]]; then
+  unset E2E_SWARM_TASK
+  export E2E_TASK_DELEGATION=1
+  if [[ "$group" == "real" && -n "${E2E_LLM_TOKEN:-}" ]]; then
+    # Real Hyperbot journeys use Hyperbot's native DeepSeek web-search plugin.
+    # Reuse the configured DeepSeek model credential; never print it.
+    export HYPERBOT_WORKER_CONTROL_TIMEOUT_SECONDS="${HYPERBOT_WORKER_CONTROL_TIMEOUT_SECONDS:-240}"
+    export SCIENCE_E2E_HYPERBOT_WEB_SEARCH=1
+    export DEEPSEEK_API_KEY="${DEEPSEEK_API_KEY:-$E2E_LLM_TOKEN}"
+  fi
+  hyperbot_root="$(mktemp -d "$runtime_root/hyperbot.XXXXXX")" || exit 2
+  node .ci/hyperbot-e2e.mjs "$hyperbot_root" "$E2E_BASE_URL" > "$results_root/hyperbot.log" 2>&1 &
+  hyperbot_pid=$!
+  for _ in $(seq 1 155); do
+    if [[ -f "$hyperbot_root/startup.env" ]] || ! kill -0 "$hyperbot_pid" 2>/dev/null; then break; fi
+    sleep 1
+  done
+  if [[ ! -f "$hyperbot_root/startup.env" ]] || ! kill -0 "$hyperbot_pid" 2>/dev/null; then
+    printf 'BLOCKED: Hyperbot did not pass startup checks. See hyperbot.log.\n' | tee -a "$test_log" >&2
+    exit 2
+  fi
+  while IFS='=' read -r key value; do
+    case "$key" in
+      SCIENCE_AGENT_EXECUTOR|SCIENCE_AGENT_HYPERBOT_URL|SCIENCE_AGENT_HYPERBOT_TOKEN|SCIENCE_AGENT_HYPERBOT_GATEWAY_TOKEN|SCIENCE_AGENT_HYPERBOT_MODEL_ROUTE|SCIENCE_AGENT_HYPERBOT_BOT_ID|SCIENCE_AGENT_HYPERBOT_TOOL_CATALOG|SCIENCE_AGENT_HYPERBOT_TOOL_CATALOG_VERSION)
+        export "$key=$value" ;;
+      *) printf 'BLOCKED: unexpected Hyperbot startup setting.\n' >&2; exit 2 ;;
+    esac
+  done < "$hyperbot_root/startup.env"
+  rm -- "$hyperbot_root/startup.env"
+  export SCIENCE_DISCOVERY_IGNORE_DOTENV=1
+fi
+
 # Give journey provenance checks the exact invocation used by this launcher.
 if [[ "$group" == real ]]; then
   # Isolated real-test API only. Other Node children and normal product startup
@@ -397,14 +497,27 @@ if [[ "$group" == real ]]; then
   export SD_CI_DIAGNOSTICS_DIR="$results_root/api-diagnostics"
   export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--import=\"$repository_root/.ci/api-diagnostics.mjs\""
 fi
+# Real release shards start several Python services on the same host. Cold
+# imports can exceed the interactive launcher's ten-second readiness budget.
+if [[ "$group" == real ]]; then
+  export SCIENCE_DISCOVERY_HEALTH_TIMEOUT_SECONDS="${SCIENCE_DISCOVERY_HEALTH_TIMEOUT_SECONDS:-120}"
+fi
 printf -v E2E_STARTUP_COMMAND '%q ' ./scripts/start-stack.sh "${stack_arguments[@]}"
 export E2E_STARTUP_COMMAND="${E2E_STARTUP_COMMAND% }"
-setsid ./scripts/start-stack.sh "${stack_arguments[@]}" > "$stack_log" 2>&1 &
+if command -v setsid >/dev/null 2>&1; then
+  stack_isolated_group=1
+  setsid ./scripts/start-stack.sh "${stack_arguments[@]}" > "$stack_log" 2>&1 &
+else
+  # There is no system setsid on macOS. start-stack owns its children and has a
+  # TERM cleanup trap, so retain its PID and reap it directly below.
+  ./scripts/start-stack.sh "${stack_arguments[@]}" > "$stack_log" 2>&1 &
+fi
 stack_pid=$!
 
 # Under software emulation the services take far longer to provision their
 # Python environments and listen, so the wait is a knob rather than a constant.
 health_timeout="${CI_E2E_STACK_TIMEOUT_SECONDS:-180}"
+if [[ "$group" == real ]]; then health_timeout="${CI_E2E_STACK_TIMEOUT_SECONDS:-600}"; fi
 healthy=0
 for _ in $(seq 1 "$health_timeout"); do
   if curl --silent --fail "$E2E_BASE_URL/health" >/dev/null; then
@@ -436,7 +549,15 @@ if [[ -n "${CI_E2E_REPEAT_EACH:-}" ]]; then
 fi
 if [[ -n "${CI_E2E_SPEC:-}" ]]; then playwright_args+=("$CI_E2E_SPEC"); fi
 if [[ -n "${CI_E2E_GREP:-}" ]]; then playwright_args+=(--grep "$CI_E2E_GREP"); fi
-npm --prefix .e2e run "test:$group" -- "${playwright_args[@]}" 2>&1 | tee -a "$test_log"
+if [[ -n "${CI_E2E_GREP_INVERT:-}" ]]; then playwright_args+=(--grep-invert "$CI_E2E_GREP_INVERT"); fi
+# Pass Playwright options directly to the binary. Forwarding them through the
+# package script with `npm run ... --` inserts a literal `--` on some npm
+# versions, so Playwright silently ignores filters and runs the entire suite.
+node "$repository_root/test/sync-e2e.mjs" --check 2>&1 | tee -a "$test_log"
+sync_status=${PIPESTATUS[0]}
+if [[ "$sync_status" -ne 0 ]]; then exit "$sync_status"; fi
+if [[ "$group" == real ]]; then export E2E_REAL=1; fi
+(cd "$repository_root/.e2e" && ./node_modules/.bin/playwright test --project="$group" ${playwright_args[@]+"${playwright_args[@]}"}) 2>&1 | tee -a "$test_log"
 journeys_status=${PIPESTATUS[0]}
 
 # What only the JiuwenSwarm backend does, checked against the same stack: the
@@ -456,4 +577,8 @@ if [[ "$backend" == "jiuwenswarm" && "$group" == "mocked" && "$fixture" == stand
   printf 'jiuwenswarm_checks=%s\n' "$([[ "$live_status" -eq 0 ]] && echo passed || echo failed)" >> "$results_root/jiuwenswarm-checks.log"
 fi
 if [[ "$journeys_status" -ne 0 ]]; then exit "$journeys_status"; fi
+if [[ -n "$hyperbot_pid" ]] && ! kill -0 "$hyperbot_pid" 2>/dev/null; then
+  printf 'FAILED: Hyperbot exited during E2E. See hyperbot.log.\n' | tee -a "$test_log" >&2
+  exit 1
+fi
 exit "$live_status"

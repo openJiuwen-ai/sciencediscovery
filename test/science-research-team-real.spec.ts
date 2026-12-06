@@ -16,7 +16,8 @@ import { drbApi, positiveNumber } from "./helpers/deepresearchbench.ts";
 import { deliverableHeadingRule, startDeliverableChecker } from "./fixtures/deliverable-check.mjs";
 
 import { mainRunChain } from "./helpers/run-chain.ts";
-import { RunChainTimeoutError } from "./helpers/journeys.ts";
+import { waitForEnvironmentSetup } from "./helpers/environment-setup.ts";
+import { environmentSetup, RunChainTimeoutError } from "./helpers/journeys.ts";
 
 const prompt = "综述 2020—2025 年 BRCA1 致病性或可能致病性胚系变异与女性乳腺癌风险的证据。提取可追溯的风险比或效应量，按指标类型及可比研究条件分组，进行小规模描述性统计，不进行合并效应估计；提供输入数据、可复现代码和结果。输出证据简报：Methods、Results、References 三节都必须使用代码块之外的 Markdown ATX 标题，无编号的 `## Methods` 和带章节号的 `## 3. Methods` 都算，Results、References 同样。只允许去掉标题开头的一个数字章节号（例如 `3.`、`3.1`、`3.1.`、`4)`），章节号后必须有空白；剥掉行末标题标记 `#` 后，剩余文字忽略大小写必须正好是上述一个单词。`## Methods and materials`、`## 3. Methodology`、段落中的同名文字和代码块里的标题都不算。完成团队配置的交付审核。证据不足时明确说明，不得补造数据。";
 const roles = ["literature-searcher", "evidence-extractor", "code-engineer", "result-evaluator", "report-writer"];
@@ -42,9 +43,9 @@ The reviewer must not rewrite the report. Explicitly name evidence_brief.md in t
  * Purpose: TC-E2E-01 validates built-in research-team reuse with a managed extension, custom Specialist and HTTP MCP signoff.
  * Steps:
  *   1. Register a local HTTP MCP checker, a custom reviewer and a managed team extension; select the extension in a Session.
- *   2. Run the BRCA1 knowledge/data task using real LLMs and Swarm, recording children and immutable artifacts.
+ *   2. Run the BRCA1 knowledge/data task using real LLMs and delegated subagents, recording children and immutable artifacts.
  *   3. Assert terminal completion and nonempty final artifacts; independently score frozen evidence with tc-research-quality-v1.
- * Environment: Opt-in isolated Swarm stack, Python Runner, enabled built-in specialists/skills, live literature access.
+ * Environment: Opt-in isolated backend with task delegation, Python Runner, enabled built-in specialists/skills, live literature access.
  * Type: real
  * LLM: Configured real generator for main and children, plus independent read-only rubric Judge.
  * WebSearch: Live configured providers if selected by the Agent.
@@ -55,12 +56,14 @@ The reviewer must not rewrite the report. Explicitly name evidence_brief.md in t
  * JudgeCredentials: TEAM_JUDGE_BASE_URL, TEAM_JUDGE_API_KEY, TEAM_JUDGE_MODEL (OPENAI_BASE_URL/API_KEY and RACE_MODEL fallbacks).
  * CostSideEffects: Billable LLM calls; isolated temporary project, model, Specialist, skill and MCP server; private traces retained.
  */
-test("TC-E2E-01 research team with custom Specialist and MCP signoff", { tag: ["@real","@category:e2e","@os:linux","@arch:amd64","@model:real", "@tier:l4","@sandbox:bubblewrap","@judge:llm"] , annotation: { type: "capability", description: "swarm-task" } }, async ({ page, journey }, info) => {
+test("TC-E2E-01 research team with custom Specialist and MCP signoff", { tag: ["@real","@category:e2e","@os:linux","@arch:amd64","@arch:arm64","@model:real", "@tier:l4","@sandbox:bubblewrap","@judge:llm"] , annotation: { type: "capability", description: "task-delegation" } }, async ({ page, journey }, info) => {
   const budget = positiveNumber("E2E_TEAM_RUN_TIMEOUT_MS", 4_500_000);
   const judgeBudget = positiveNumber("E2E_TEAM_EVAL_TIMEOUT_MS", 900_000);
   test.setTimeout(budget + judgeBudget + 240_000);
-  expect(process.env.E2E_SWARM_TASK !== "1", "Requires isolated Swarm platform-task stack").toBe(false);
+  expect(process.env.E2E_TASK_DELEGATION, "BLOCKED: backend task-delegation capability required").toBe("1");
   await requireRealStack(info);
+  const environment = await waitForEnvironmentSetup(timeout => environmentSetup(page, timeout));
+  expect(environment.state, `Scientific runner before team submission: ${environment.message}`).toBe("ready");
   const modelId = process.env.E2E_LLM_MODEL_ID;
   if (modelId) allowRealEnvException(info, "Use the existing isolated real model; credentials remain server-side.");
   const real = modelId ? undefined : requireRealEnv(info, "E2E_LLM_BASE_URL", "E2E_LLM_MODEL", "E2E_LLM_TOKEN");
@@ -76,7 +79,7 @@ test("TC-E2E-01 research team with custom Specialist and MCP signoff", { tag: ["
   let children: any[] = [];
   const artifacts: Record<string, { text: string; id: string; version: string }> = {};
   journey.scenario({ goal: "Complete dual-domain research through the built-in team plus a custom delivery reviewer",
-    preconditions: ["Real LLM and Swarm", "Five built-in roles", "Live literature MCP", "Local HTTP signoff tool"] });
+    preconditions: ["Real LLM and isolated task-delegating backend", "Five built-in roles", "Live literature MCP", "Local HTTP signoff tool"] });
   try {
     const builtins = await api<any[]>("/api/specialists");
     for (const role of roles) expect(builtins.some(s => s.id === `builtin-${role}` && s.enabled !== false), role).toBe(true);

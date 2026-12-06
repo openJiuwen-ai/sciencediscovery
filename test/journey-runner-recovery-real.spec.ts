@@ -43,7 +43,7 @@ for (const wait of [true, false]) {
    * CostSideEffects: Billable short model interaction, bounded test deadline, no automatic retries. Usage and failure traces retained; owned records removed in finally.
    */
   test(`L3-runner-${wait ? 'wait' : 'finish'}: real model ${wait ? 'requests user help and resumes after cancellation' : 'honors the request to explain failure without waiting'}`,
-    {tag:['@real','@category:e2e','@os:linux','@arch:amd64','@model:real','@tier:l3','@sandbox:bubblewrap']}, async ({page, journey}, info) => {
+    {tag:['@real','@category:e2e','@os:linux','@arch:amd64','@arch:arm64','@model:real','@tier:l3','@sandbox:bubblewrap']}, async ({page, journey}, info) => {
     test.setTimeout(240_000);
     const real = requireRealEnv(info, 'E2E_LLM_BASE_URL', 'E2E_LLM_MODEL', 'E2E_LLM_TOKEN');
     await requireRealStack(info);

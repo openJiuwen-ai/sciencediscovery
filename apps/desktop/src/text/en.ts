@@ -40,7 +40,7 @@ function permissionWhere(remoteHostAlias: string | undefined, subagentId: string
  * locale, so the client is the only place that knows the reader's language.
  */
 const PERMISSION_DESCRIPTIONS: PermissionDescriptionRenderers = {
-  shell: ({ remoteHostAlias, subagentId }) => `Run a shell script ${permissionWhere(remoteHostAlias, subagentId)}`,
+  shell: ({ command, remoteHostAlias, subagentId }) => `Run a shell script ${permissionWhere(remoteHostAlias, subagentId)}${command ? `\nCommand:\n${command}` : ""}`,
   python: ({ remoteHostAlias, subagentId }) => `Run Python code ${permissionWhere(remoteHostAlias, subagentId)}`,
   language: ({ language, remoteHostAlias, subagentId }) => `Run ${language} code ${permissionWhere(remoteHostAlias, subagentId)}`,
   "file-copy": ({ fileCount }) => `Copy ${fileCount} selected files between authorized Workspaces`,
@@ -1973,7 +1973,7 @@ export const EN: Text = {
         "sandbox-network": { label: "Sandbox network", description: "Network access for run_shell" },
         remote: { label: "Runtime environments", description: "Runner connections, resources, scientific environments and global package sources" },
         quotas: { label: "Run quotas", description: "Concurrency, output, workspace and upload limits" },
-        web: { label: "Web search", description: "JiuwenSwarm search services and webpage reading" },
+        web: { label: "Web search", description: "Search services and webpage reading" },
         proxies: { label: "Network proxies", description: "Default proxy, servers and module policies" },
         timeouts: { label: "Timeouts", description: "Wall-clock limits and unlimited mode" },
         "session-management": { label: "Session management", description: "Archived sessions, to restore or delete for good" },
@@ -2365,6 +2365,12 @@ export const EN: Text = {
         web: {
           help: "Configure search and webpage reading for JiuwenSwarm.",
           unsupported: "This page currently supports only the JiuwenSwarm backend.",
+          hyperbotHeading: "Hyperbot search",
+          hyperbotHelp: "Hyperbot uses the DeepSeek key saved here first, then the server key.",
+          hyperbotGatewayRequired: "The Hyperbot search gateway is disabled. Saved settings take effect when the gateway is enabled.",
+          hyperbotFreeHint: "When no DeepSeek key is configured, Hyperbot tries the enabled free search engines in order.",
+          hyperbotRemoveBody: "After you remove the saved key, Hyperbot uses the server key or the enabled free engines.",
+          hyperbotKeyHint: "Save a DeepSeek search key for Hyperbot. Leave it blank to keep your current settings.",
           free: "Free search",
           freeHint: "No key required. Keep an engine enabled to search without paid credentials.",
           paid: "Paid search services",

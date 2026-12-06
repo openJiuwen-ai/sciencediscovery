@@ -4,7 +4,7 @@
 // [windows-desktop] Cross-platform Node equivalent of start-stack.sh for
 // local (host-process) mode.
 // Usage: node scripts/start-stack.mjs --mode local [--no-build] [--no-node-build]
-//           [--jiuwenswarm | --no-jiuwenswarm]
+//           [--jiuwenswarm | --no-jiuwenswarm | --hyperbot]
 // The original bash script stays untouched (Linux/macOS and Docker users are
 // unaffected). Every platform fork lives in scripts/lib/stack-platform.mjs.
 //
@@ -31,7 +31,6 @@ import {
   absoluteFromRepository, apiHeapBudgetMb, findHostPython, findOnPath, isMac, isWindows,
   loadDotEnv, portAvailability, portOccupant, spawnService, killTree, venvPython, waitHealthy,
 } from "./lib/stack-platform.mjs";
-import { cmdStart as jwStart, isUp as jwIsUp, jwConfig, jwEnv, readInstancePorts, stopDetachedSync as jwStopSync } from "./jiuwenswarm.mjs";
 
 const scriptDir = fileURLToPath(new URL(".", import.meta.url));
 const repositoryRoot = resolve(scriptDir, "..");
@@ -86,6 +85,7 @@ function parseArgs(argv) {
     else if (arg === "--no-node-build") options.noNodeBuild = true;
     else if (arg === "--jiuwenswarm") options.backend = "jiuwenswarm";
     else if (arg === "--no-jiuwenswarm") options.backend = "native";
+    else if (arg === "--hyperbot") options.backend = "hyperbot";
     else if (["-h", "--help"].includes(arg)) { usage(); process.exit(0); }
     else { usage(process.stderr); fail(`Unknown option: ${arg}`); }
   }
@@ -106,6 +106,7 @@ function usage(stream = process.stdout) {
   --jiuwenswarm         run agent turns on JiuwenSwarm (default); needs
                         \`node scripts/jiuwenswarm.mjs setup\` once
   --no-jiuwenswarm      run agent turns on the native loop
+  --hyperbot            use Hyperbot (embedded in the macOS Hyperbot package)
 
 Environment mirrors start-stack.sh, notably:
   SCIENCE_DISCOVERY_DATA_DIR / SCIENCE_AGENT_EXECUTOR / SCIENCE_AGENT_PORT /
@@ -140,13 +141,16 @@ if (backend === "jiuwenswarm") {
   useJiuwenswarm = true;
   process.env.SCIENCE_AGENT_ADAPTER = "1";
   process.env.SCIENCE_AGENT_EXECUTOR = "jiuwenswarm";
-} else if (backend === "native") {
+} else if (backend === "native" || backend === "hyperbot") {
   useJiuwenswarm = false;
   delete process.env.SCIENCE_AGENT_ADAPTER;
-  delete process.env.SCIENCE_AGENT_EXECUTOR;
+  if (backend === "hyperbot") process.env.SCIENCE_AGENT_EXECUTOR = backend;
+  else delete process.env.SCIENCE_AGENT_EXECUTOR;
 } else {
-  fail(`SCIENCE_AGENT_EXECUTOR must be jiuwenswarm or native, got ${backend}.`);
+  fail(`SCIENCE_AGENT_EXECUTOR must be jiuwenswarm, native, or hyperbot, got ${backend}.`);
 }
+
+const swarm = useJiuwenswarm ? await import("./jiuwenswarm.mjs") : undefined;
 
 // Data-directory variable compatibility
 if (process.env.SCIENCE_DISCOVERY_DATA_DIR) {
@@ -413,7 +417,7 @@ async function stopChildren() {
 function cleanupSync() {
   for (const child of children.splice(0)) killTree(child);
   restoreActiveLockfile();
-  if (jwRunning) jwStopSync(jwConfig());
+  if (jwRunning) swarm.stopDetachedSync(swarm.jwConfig());
 }
 
 async function shutdown(code) {
@@ -423,7 +427,7 @@ async function shutdown(code) {
   restoreActiveLockfile();
   // W20: the detached jw group is off the children[] roster — stop it via
   // jw's official --stop path after the registered children have settled.
-  if (jwRunning) jwStopSync(jwConfig());
+  if (jwRunning) swarm.stopDetachedSync(swarm.jwConfig());
   process.exit(code);
 }
 
@@ -503,7 +507,7 @@ const runnerEnv = {
   SCIENTIFIC_ENVS: "1",
 };
 for (const name of [
-  "SCIENCE_AGENT_PROVISIONER_PATH", "SCIENCE_AGENT_PACKAGE_CACHE_DIR",
+  "SCIENCE_AGENT_PROVISIONER_PATH", "SCIENCE_AGENT_PACKAGE_CACHE_DIR", "SCIENCE_AGENT_PYPI_INDEX",
   "SCIENCE_AGENT_SCIENTIFIC_CHANNELS", "SCIENCE_AGENT_KERNEL_IDLE_MS",
   "SCIENCE_AGENT_EXEC_TIMEOUT_MS", "SCIENCE_AGENT_NPU_BROKER",
   "SCIENCE_AGENT_NPU_WORKLOAD_CONFIG", "SCIENCE_AGENT_NPU_PYTHON",
@@ -628,6 +632,21 @@ const memoryGraphTimeoutSeconds = Math.max(healthTimeoutSeconds, 60);
 const runnerUrl = process.env.SCIENCE_AGENT_RUNNER_URL ?? `http://${runnerHost}:${runnerPort}`;
 
 try {
+  let hyperbot;
+  if (packaged && isMac && backend === "hyperbot") {
+    say("Starting the bundled Hyperbot service...");
+    const { startBundledHyperbot } = await import("./lib/hyperbot-desktop.mjs");
+    hyperbot = await startBundledHyperbot({
+      home: join(repositoryRoot, "hyperbot"),
+      directory: join(dataDir, "hyperbot"),
+      repositoryRoot,
+      python: process.env.SCIENCE_AGENT_PYTHON_PATH,
+      publicPort,
+    });
+    children.push(hyperbot.child);
+    Object.assign(process.env, await hyperbot.ready);
+  }
+
   say("Starting the sandbox runner daemon...");
   perf("runner-spawn");
   children.push(spawnService(process.execPath, [join("services", "runner", "dist", "server.js")], { env: runnerEnv }));
@@ -740,7 +759,7 @@ try {
   // booting. Use the instance's existing .env ports (or defaults) so the adapter
   // starts immediately with the correct URLs.
   if (useJiuwenswarm) {
-    const cfg = jwConfig();
+    const cfg = swarm.jwConfig();
     if (lazyJiuwen) {
       const urlsFromPorts = p => ({
         JIUWENSWARM_GATEWAY_URL: `ws://127.0.0.1:${p.gateway}/tui`,
@@ -752,7 +771,7 @@ try {
         process.env.JIUWENSWARM_MGMT_URL = urls.JIUWENSWARM_MGMT_URL;
         if (adapterPython) startAdapter({ ...urls });
       };
-      const ports = await readInstancePorts(cfg);
+      const ports = await swarm.readInstancePorts(cfg);
       // A brand-new instance's port group is decided by the init conflict
       // scan (defaults 19000/19001 shift up when occupied, e.g. 20000/20001)
       // and is unknowable before init writes the bootstrap .env. Starting
@@ -765,14 +784,14 @@ try {
       let jwSideSettled = false;
       (async () => {
         try {
-          if (!await jwIsUp(cfg)) {
+          if (!await swarm.isUp(cfg)) {
             say("JiuwenSwarm is not running; starting it in the background (node scripts/jiuwenswarm.mjs start)...");
             perf("jw-bg-start-enter");
-            await jwStart(cfg);
+            await swarm.cmdStart(cfg);
             jwRunning = true; // W20: cleanup() must stop the detached group
             perf("jw-bg-start-settled");
           }
-          const env = await jwEnv(cfg).catch(() => null);
+          const env = await swarm.jwEnv(cfg).catch(() => null);
           if (env) Object.assign(process.env, env);
         } catch (error) {
           say(`JiuwenSwarm background start failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -786,14 +805,14 @@ try {
         (async () => {
           const deadline = Date.now() + 300_000;
           for (;;) {
-            const fresh = await readInstancePorts(cfg);
+            const fresh = await swarm.readInstancePorts(cfg);
             if (fresh) { bootAdapter(urlsFromPorts(fresh)); break; }
             // JiuwenSwarm already settled (running / started / failed) but the
             // .env is still missing: stop waiting, use the ports from python
             // status, and finally fall back to the default group (no worse
             // than the old behavior).
             if (jwSideSettled || Date.now() >= deadline) {
-              const env = await jwEnv(cfg).catch(() => null);
+              const env = await swarm.jwEnv(cfg).catch(() => null);
               bootAdapter(env ?? DEFAULT_JW_URLS);
               if (!env) say("WARNING: JiuwenSwarm instance .env not found; the adapter is starting on default ports (web 19000, gateway 19001).");
               break;
@@ -808,15 +827,15 @@ try {
     } else {
       sidecarPromises.push((async () => {
         if (!process.env.JIUWENSWARM_GATEWAY_URL || !process.env.JIUWENSWARM_MGMT_URL) {
-          const env = await jwEnv(cfg).catch(() => null);
+          const env = await swarm.jwEnv(cfg).catch(() => null);
           if (env) Object.assign(process.env, env);
         }
         const gatewayPort = Number(new URL(process.env.JIUWENSWARM_GATEWAY_URL ?? "ws://127.0.0.1:0/").port || 0);
-        if (!gatewayPort || !await jwIsUp(cfg)) {
+        if (!gatewayPort || !await swarm.isUp(cfg)) {
           say("JiuwenSwarm is not running; starting it (node scripts/jiuwenswarm.mjs start)...");
-          await jwStart(cfg);
+          await swarm.cmdStart(cfg);
           jwRunning = true; // W20: cleanup() must stop the detached group
-          Object.assign(process.env, await jwEnv(cfg));
+          Object.assign(process.env, await swarm.jwEnv(cfg));
         }
       })());
     }
@@ -842,6 +861,10 @@ try {
       : { SCIENCE_AGENT_PORT: String(publicPort) },
   });
   children.push(apiChild);
+  const apiExited = new Promise((resolveExit, rejectExit) => {
+    apiChild.once("error", rejectExit);
+    apiChild.once("exit", (code) => resolveExit(code ?? 1));
+  });
   // [SD-PERF instrumentation] API 的 stdout("ScienceDiscovery listening on…")
   // 走 inherit 直通本进程 stderr 无法拦截，改用健康口首次 200 时刻代替
   // listen 时刻 —— 由 shell 侧的 health-200 打点承担（shell.log 可见）。
@@ -854,13 +877,15 @@ try {
     Promise.all(sidecarPromises).then(() => startAdapter()).catch(() => {});
   }
 
-  // Wait for all sidecars (fail-fast if any required sidecar failed).
-  await Promise.all(sidecarPromises);
-
-  // Foreground wait for the API to exit (Ctrl-C goes through the SIGINT
-  // handler → shutdown tears down the whole stack)
-  const apiExitCode = await new Promise(resolveExit => apiChild.once("exit", resolveExit));
-  await shutdown(apiExitCode ?? 0);
+  // Observe an early control API exit while the sidecars are still becoming ready.
+  const apiExitCode = await Promise.race([
+    apiExited,
+    Promise.all(sidecarPromises).then(() => apiExited),
+    ...(hyperbot ? [hyperbot.exited.then((status) => {
+      throw new Error(`Bundled Hyperbot exited (${status})`);
+    })] : []),
+  ]);
+  await shutdown(apiExitCode);
 } catch (error) {
   cleanupSync();
   fail(error instanceof Error ? error.message : String(error));

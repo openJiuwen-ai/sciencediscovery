@@ -4,7 +4,7 @@
 // Execution settings are independent of the case selector. In particular a
 // backend cannot filter out cases that it does not implement.
 export function backendName(value = 'jiuwenswarm') {
-  if (!['jiuwenswarm', 'legacy'].includes(value)) throw new Error(`Unknown E2E backend: ${value}; use jiuwenswarm or legacy (native)`);
+  if (!['jiuwenswarm', 'legacy', 'hyperbot'].includes(value)) throw new Error(`Unknown E2E backend: ${value}; use jiuwenswarm, legacy (native), or hyperbot`);
   return value;
 }
 

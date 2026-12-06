@@ -27,7 +27,7 @@ import { persistNativeConfigurationWait } from "../configuration/runtime-bridge.
 import { nativeToolFingerprint, verifyNativeConfigurationToolAssembly } from "../configuration/native-activation.js";
 import { nativeApprovedRunConnectorIds, nativeConfigurationChoiceRecord, nativeRunOverlay, recordNativeChoiceCheckpoint, recordNativeRunChoiceContext } from "../configuration/native-choices.js";
 import { configurationFramework } from "../configuration/framework.js";
-import { activateJiuwenConnector } from "../configuration/jiuwen-activation.js";
+import { activateLiveConnector } from "../configuration/live-connector-activation.js";
 import { CONFIGURATION_CONNECTOR_DISCOVERY_INSTRUCTIONS } from "../configuration/connector-directory.js";
 import { randomUUID } from "node:crypto";
 import { Type } from "typebox";
@@ -204,6 +204,7 @@ import { RemoteComputeClient } from "@sciencediscovery/executor";
 import { effectiveModelTurns } from "@sciencediscovery/runtime-core";
 import { classifySubagentFailure } from "@sciencediscovery/specialist";
 import { jiuwenSwarmConfigFromEnv } from "../agent-run/jiuwenswarm-agent.js";
+import { hyperbotConfigFromEnv, hyperbotWebSearchAvailable } from "../agent-run/hyperbot-agent.js";
 import { createConfigurationAgentTools } from "../configuration/agent-tools.js";
 import { runMainRequestExecution, runSubagentTask } from "../agent-run/orchestrators.js";
 import { createAgentPermissionRuntime } from "@sciencediscovery/governance";
@@ -967,11 +968,6 @@ async function executeAgentRun(
         sessionId,
       }, ideaTreeExecutor)
     : [];
-  const workflowInstructions = [
-    CONFIGURATION_CONNECTOR_DISCOVERY_INSTRUCTIONS,
-    ideaTreeLeadInstructions(settingsSnapshot.ideaTreeSettings),
-    sessionTitleInstructions(session.title),
-  ].filter(Boolean).join("\n\n");
   let leaseHeartbeatQueue = Promise.resolve();
   let leaseHeartbeatTimer: ReturnType<typeof setInterval> | undefined;
   const sessionSpecialist = store.getSpecialist(session.specialistId);
@@ -1066,6 +1062,11 @@ async function executeAgentRun(
     scientificEnvironments = store.listEnvironments();
   }
   const maxConcurrentSubagents = (checkpointExecutionSettings?.quotas ?? store.getQuotaSettings()).maxConcurrentSubagents ?? DEFAULT_MAX_CONCURRENT_SUBAGENTS;
+  const workflowInstructions = [
+    CONFIGURATION_CONNECTOR_DISCOVERY_INSTRUCTIONS,
+    ideaTreeLeadInstructions(settingsSnapshot.ideaTreeSettings),
+    sessionTitleInstructions(session.title),
+  ].filter(Boolean).join("\n\n");
   const systemPrompt = buildWorkspaceSystemPrompt(
     runtimeSkills,
     Boolean(scientificEnvironments),
@@ -1533,7 +1534,7 @@ async function executeAgentRun(
     : undefined;
   const activatedConfigurationTools = new Map<string, Parameters<typeof nativeToolFingerprint>[0][number]>();
   const mainMcpTools = createMcpWorkspaceTools({
-      configurationActivation: approvalsByJiuwenSwarm && pluginEnabled(settingsSnapshot.plugins, "mcp"),
+      configurationActivation: configurationFramework(store).options.liveToolWait === true && pluginEnabled(settingsSnapshot.plugins, "mcp"),
       artifactManager,
       broker: mcpBroker,
       catalog: mcpCatalog,
@@ -2131,6 +2132,7 @@ async function executeAgentRun(
               },
               agentId: `subagent:${subagent.id}`,
               executionId: childExecution.identity.executionId,
+              ownerSignal: childSignal,
               executionTimeoutMs: timeoutSettings.runnerExecTimeoutMs,
               kernelIdleTimeoutMs: timeoutSettings.kernelIdleTimeoutMs,
               maxOutputBytes: quotaSettings.runnerMaxOutputBytes,
@@ -2526,6 +2528,8 @@ async function executeAgentRun(
             maxTurnsExceeded: maxTurnsExceeded || ceilingStop,
             parentAborted: parentSignal.aborted || childController.signal.aborted,
           });
+          // The model runtime can hit its own turn or time budget before the wall timer.
+          if (failure.status === "timed_out" && !childSignal.aborted) childController.abort(failureError);
           subagent = {
             ...subagent,
             ...(codexRuntime ? { runtimeDiagnostics: { ...subagent.runtimeDiagnostics, fallbackCount: subagent.runtimeDiagnostics?.fallbackCount ?? 0,
@@ -2627,7 +2631,7 @@ async function executeAgentRun(
         if (current && ["running", "blocked"].includes(current.status))
           await emit({ type: "run.status", status: current.status, run: current, reason: "Waiting for configuration decision" });
       },
-      activateConnector: async (record, receipt) => activateJiuwenConnector({ store, sessionId, runId, record, receipt,
+      activateConnector: async (record, receipt) => activateLiveConnector({ store, sessionId, runId, record, receipt,
         plugins: settingsSnapshot.plugins, initialTools: agentOptions.mcpTools ?? [], activatedTools: activatedConfigurationTools,
         activateSource: connectorId => mainMcpTools.activateConfigurationSource(connectorId) }),
     }),
@@ -2639,14 +2643,19 @@ async function executeAgentRun(
   if (configurationResume) verifyNativeConfigurationToolAssembly({ store, sessionId, runId,
     requestId: configurationResume.requestId, enabledConnectorIds: settingsSnapshot.enabledConnectorIds,
     tools: agentOptions.mcpTools ?? [], webSearchAvailable: typeof agentOptions.webSearch === "function" });
-  const choiceWebSettings = store.getWebSettings();
-  const choiceWebReady = Object.values(choiceWebSettings.freeSearchEngines).some(Boolean)
-    || choiceWebSettings.paidSearchProviders.some(provider => choiceWebSettings.providers.some(item => item.provider === provider && item.hasApiKey));
+  const hyperbotConfig = hyperbotConfigFromEnv();
+  const choiceWebReady = hyperbotConfig
+    ? await hyperbotWebSearchAvailable(hyperbotConfig)
+    : typeof agentOptions.webSearch === "function" && (() => {
+      const settings = store.getWebSettings();
+      return Object.values(settings.freeSearchEngines).some(Boolean)
+        || settings.paidSearchProviders.some(provider => settings.providers.some(item => item.provider === provider && item.hasApiKey));
+    })();
   recordNativeRunChoiceContext({ store, sessionId, runId, enabledConnectorIds: [...new Set([
     ...(agentOptions.mcpTools ?? []).map(tool => tool.sourceId).filter((id): id is string => typeof id === "string"),
-    ...(typeof agentOptions.webSearch === "function" && choiceWebReady ? ["web"] : []),
+    ...(choiceWebReady ? ["web"] : []),
   ])],
-    webSearchAvailable: typeof agentOptions.webSearch === "function" && choiceWebReady,
+    webSearchAvailable: choiceWebReady,
     toolCatalogFingerprint: nativeToolFingerprint(agentOptions.mcpTools ?? []), plugins: settingsSnapshot.plugins });
   const mainProfile = createMainAgentProfile({
     connectorIds: settingsSnapshot.enabledConnectorIds,

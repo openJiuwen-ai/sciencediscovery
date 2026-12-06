@@ -73,13 +73,8 @@ export interface ServeSettings {
   runnerPort: number;
   scientificEnvironments: boolean;
   skipSandboxCheck: boolean;
-  /**
-   * Run agent turns on the embedded JiuwenSwarm instead of the native loop:
-   * the adapter takes the public port and proxies everything it has not
-   * migrated to the API, which moves to port + 100. Requires a payload built
-   * with JiuwenSwarm embedded (manifest.jiuwenswarm) — see jiuwenswarm.ts.
-   */
-  jiuwenswarm: boolean;
+  /** Explicit CLI or environment choice. Otherwise use the packaged backend. */
+  executor?: "jiuwenswarm" | "hyperbot" | "native";
 }
 
 export interface ServeContext {
@@ -112,6 +107,7 @@ const FORWARDED_RUNNER_SETTINGS = [
   "SCIENCE_AGENT_EXEC_TIMEOUT_MS",
   "SCIENCE_AGENT_KERNEL_IDLE_MS",
   "SCIENCE_AGENT_PACKAGE_CACHE_DIR",
+  "SCIENCE_AGENT_PYPI_INDEX",
   "SCIENCE_AGENT_SCIENTIFIC_CHANNELS",
 ] as const;
 
@@ -127,6 +123,10 @@ function forwarded(baseEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 export function runnerUrl(settings: ServeSettings, baseEnv: NodeJS.ProcessEnv = {}): string {
   return baseEnv.SCIENCE_AGENT_RUNNER_URL?.trim().replace(/\/$/, "")
     || `http://${settings.runnerHost}:${settings.runnerPort}`;
+}
+
+function selectedExecutor(settings: ServeSettings, manifest: PayloadManifest) {
+  return settings.executor ?? manifest.agentBackend ?? "jiuwenswarm";
 }
 
 /** Absolute path of a payload-relative entry recorded in the manifest. */
@@ -167,7 +167,8 @@ export function planServices(context: ServicePlanContext): ServiceDefinition[] {
   // has not migrated to the API, which moves here (see jiuwenswarm.ts for the
   // adapter's own ServiceDefinition, started separately once its JiuwenSwarm
   // dependency reports the ports it chose).
-  const apiPort = settings.jiuwenswarm ? settings.port + 100 : settings.port;
+  const executor = selectedExecutor(settings, manifest);
+  const apiPort = executor === "jiuwenswarm" ? settings.port + 100 : settings.port;
 
   const runnerBase = runnerUrl(settings, baseEnv);
   const memory = planMemoryGraph(context);
@@ -201,9 +202,9 @@ export function planServices(context: ServicePlanContext): ServiceDefinition[] {
     SCIENCE_AGENT_PORT: String(apiPort),
     SCIENCE_AGENT_RUNNER_TOKEN: runnerEnvironment.SCIENCE_AGENT_RUNNER_TOKEN,
     SCIENCE_AGENT_RUNNER_URL: runnerBase,
-    ...(settings.jiuwenswarm
+    SCIENCE_AGENT_EXECUTOR: executor,
+    ...(executor === "jiuwenswarm"
       ? {
-        SCIENCE_AGENT_EXECUTOR: "jiuwenswarm",
         // Loopback regardless of settings.host: the adapter always accepts this on 127.0.0.1.
         SCIENCE_AGENT_ADAPTER_URL: `http://127.0.0.1:${settings.port}`,
       }
@@ -346,7 +347,7 @@ export async function serve(context: ServeContext, log: (message: string) => voi
     // Between the runner and the API, matching scripts/start-stack.sh's
     // --jiuwenswarm order: JiuwenSwarm itself, then the adapter that fronts
     // it (health-gated), only once JiuwenSwarm reports the ports it chose.
-    if (settings.jiuwenswarm) {
+    if (selectedExecutor(settings, manifest) === "jiuwenswarm") {
       const paths = await ensureInstance({
         manifest,
         payloadRoot: context.payloadRoot,

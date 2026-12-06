@@ -596,7 +596,7 @@ export async function waitForRunChainTerminal(
   const prefix = `/api/sessions/${encodeURIComponent(sessionId)}`;
   while (Date.now() < deadline) {
     try {
-      const requestTimeout = Math.max(1_000, Math.min(5_000, deadline - Date.now()));
+      const requestTimeout = Math.max(1, Math.min(30_000, deadline - Date.now()));
       const runs = await apiJson<JourneyRun[]>(page, `${prefix}/runs`, { timeoutMs: requestTimeout });
       const activity = await apiJson<{ executions?: Array<{ agentId?: string; id?: string; state?: string }>;
         timers?: Array<{ agentId?: string; id?: string; state?: string }> }>(

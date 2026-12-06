@@ -27,6 +27,17 @@ class SourceReaderTests(unittest.TestCase):
         self.assertEqual(diagnostic, {"attempts": 1, "cache_hit": False, "errors": []})
         response.close.assert_called_once()
 
+    def test_deepseek_reads_the_native_fetch_response(self):
+        response = self.response()
+        response.json.return_value = {"title": "Title", "content": "evidence"}
+        url = "https://example.org"
+        with patch("requests.post", return_value=response) as post, patch("requests.get") as get:
+            self.assertEqual(read_source(url, "fixture", provider="deepseek-fetch"), "Title\n\nevidence")
+            get.assert_not_called()
+        self.assertEqual(post.call_args.args, ("https://api.deepseek.com/v1/tools/fetch",))
+        self.assertEqual(post.call_args.kwargs["headers"]["Authorization"], "Bearer fixture")
+        self.assertEqual(post.call_args.kwargs["json"], {"url": url})
+
     def test_transient_timeout_or_gateway_error_retries_only_once(self):
         for first in [requests.ReadTimeout(), self.response(502), self.response(429)]:
             diagnostic = {}

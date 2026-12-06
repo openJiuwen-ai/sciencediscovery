@@ -58,6 +58,8 @@ export interface RemoteExecutionTarget {
 }
 
 export interface WorkspaceExecutionBindingOptions {
+  /** Lifetime of a child agent, independent of individual tool waits. */
+  ownerSignal?: AbortSignal;
   explicitHandoff?: boolean;
   beginExternalWait?: () => (() => void);
   agentId: string;
@@ -330,6 +332,7 @@ export function createWorkspaceExecutionBindings(
           ...(toolCallId ? { toolCallId } : {}),
           summary: `Run a shell script ${target.remoteHostAlias ? `on ${target.remoteHostAlias} ` : ""}${options.permissionScopeLabel}`,
           description: {
+            command: code,
             kind: "shell",
             ...(target.remoteHostAlias ? { remoteHostAlias: target.remoteHostAlias } : {}),
             ...permissionScope(),
@@ -491,6 +494,7 @@ export function createWorkspaceExecutionBindings(
         signal?.throwIfAborted();
         const directAuthorization = { authorizationId: input.authorizationId, ...scope, runId: options.executionId, agentId: options.agentId };
         return delivered(await options.store.shellExecutions.start(executionOwner, {
+          ownerSignal: options.ownerSignal,
           runnerId: ticket.runnerId, turnId: options.executionId, workspaceId: options.store.workspaceIdentity(options.sessionId, options.agentId, ticket.runnerId).id,
         }, () => resolveExecutionTarget(ticket.runnerId).runnerClient,
         (id, dispatch, completionStatus) => options.provenanceRecorder.executeShell({
@@ -738,6 +742,7 @@ export function createWorkspaceExecutionBindings(
         const { prepared, shellApprovalSource } = await prepareShell(code, "ephemeral", signal, toolCallId, runnerId, environment);
         const workspaceId = options.store.workspaceIdentity(options.sessionId, options.agentId, prepared.runnerId).id;
         return delivered(await options.store.shellExecutions.start(executionOwner, {
+          ownerSignal: options.ownerSignal,
           runnerId: prepared.runnerId!, turnId: options.executionId,
           workspaceId,
         }, () => resolveExecutionTarget(runnerId).runnerClient,

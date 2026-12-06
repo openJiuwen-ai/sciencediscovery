@@ -4,14 +4,15 @@ import { filterEnabledMcpSources } from "@sciencediscovery/mcp-sources";
 import type { RuntimeSettingsOverrides } from "@sciencediscovery/schema";
 import type { SessionStore } from "../store.js";
 import { nativeToolFingerprint } from "./native-activation.js";
-import { nativeRuntimeConnectorIds, recordNativeRunChoiceContext } from "./native-choices.js";
+import { nativeRunOverlay, nativeRuntimeConnectorIds, recordNativeRunChoiceContext } from "./native-choices.js";
 import type { ConfigurationApplyReceipt, ConfigurationRecord } from "./types.js";
 import type { ConfigurationActivationEvidence } from "./runtime-bridge.js";
+import { digest } from "./validation.js";
 
 type Descriptor = Parameters<typeof nativeToolFingerprint>[0][number];
 
 /** Admit exactly the approved connector to the existing governed recovery dispatcher. */
-export function activateJiuwenConnector(input: {
+export function activateLiveConnector(input: {
   store: SessionStore; sessionId: string; runId: string; record: ConfigurationRecord; receipt: ConfigurationApplyReceipt;
   plugins?: RuntimeSettingsOverrides["plugins"]; initialTools: readonly Descriptor[]; activatedTools: Map<string, Descriptor>;
   activateSource(sourceId: string): readonly Descriptor[];
@@ -23,10 +24,18 @@ export function activateJiuwenConnector(input: {
   if (!receipt.result.resourceRevision) throw new Error("Configuration receipt has no resource revision");
   const connectorId = String(record.input.connectorId);
   const current = store.getSessionSettings(sessionId).effective;
-  if (!current.enabledConnectorIds.includes(connectorId)
-    || !filterEnabledMcpSources([connectorId], current.plugins).includes(connectorId)
+  if (!filterEnabledMcpSources([connectorId], current.plugins).includes(connectorId)
     || !filterEnabledMcpSources([connectorId], input.plugins).includes(connectorId))
     throw new Error("Connector policy no longer permits this activation");
+  if (record.view.choiceReceipt?.kind === "run_overlay") {
+    const overlay = nativeRunOverlay(store, sessionId, runId, record.view.id);
+    if (!overlay?.liveWait || overlay.connectorId !== connectorId || overlay.revision !== receipt.revision
+      || overlay.optionId !== record.view.selectedOptionId || overlay.previewDigest !== receipt.previewDigest
+      || digest(overlay) !== receipt.result.resourceRevision)
+      throw new Error("The approved connector overlay does not match the live task");
+  } else if (!current.enabledConnectorIds.includes(connectorId)) {
+    throw new Error("The approved connector is no longer enabled");
+  }
   // Frozen settings can contain unavailable sources. Preserve the actual live set,
   // not that wishlist; otherwise the post-activation dependency comparison changes.
   const runtimeSources = nativeRuntimeConnectorIds(store, sessionId, runId);

@@ -14,7 +14,7 @@ import { profiles } from '../test/support/tagged/profiles.mjs';
 import { biomniCase, realShards } from '../test/support/tagged/execution.mjs';
 import { PROVIDER_FAULT } from '../test/support/tagged/provider-fault.mjs';
 import { dataset, l5Tasks, manifestHash, evaluateSuite, projectMetrics, validateMetrics, renderSuite } from './biomni-gate.mjs';
-import { generationTokens, judgeTokens, toolMetrics, settled, selectedProcesses, MEASUREMENT_VERSION } from '../test/benchmarks/biomnibench-da/metrics.mjs';
+import { generationTokens, judgeTokens, teamWorkflowEvidence, toolMetrics, orphanedChildExecutions, settled, selectedProcesses, MEASUREMENT_VERSION } from '../test/benchmarks/biomnibench-da/metrics.mjs';
 const { test } = createTest(import.meta.url, { tags: ['category:ut', 'os:linux', 'arch:amd64', 'arch:arm64'] });
 const catalog = l5Tasks.map(t => ({ id: `playwright:test/biomnibench-da-swarm.spec.ts::BiomniBench-${t.id}%20analysis`,
   source: 'test/biomnibench-da-swarm.spec.ts', sourceHash: 'a'.repeat(64), runner: 'playwright',
@@ -57,6 +57,30 @@ test('complete evidence creates an unapproved candidate, including a valid zero 
   assert.equal(result.status, 'baseline_candidate');
   assert.equal(result.non_regression_certified, false);
   assert.equal(result.measured, 45); assert.equal(result.summary.min_score, 0);
+});
+
+test('a scored delivery without engineering or review receipts remains eligible for the suite', () => {
+  const docs = documents();
+  const workflow = teamWorkflowEvidence([], [], 'hyperbot', 'science-research-team');
+  assert.deepEqual(workflow, { engineer_completed: false, independent_review_recorded: false,
+    writer_completed_after_review: false, team_skill_read: false, team_workflow_read: false });
+  docs[0].team_workflow = workflow;
+  assert.equal(evaluateSuite(plan, docs, policy).status, 'baseline_candidate');
+  assert.deepEqual(projectMetrics(docs[0]).team_workflow, workflow);
+  assert.equal(projectMetrics(docs[0]).evaluation.score, 80);
+});
+
+test('team evidence records ordered, completed specialist work separately from the grade', () => {
+  const children = [
+    { id: 'a', specialistId: 'builtin-code-engineer', status: 'completed', turnCount: 1, finishedAt: '01' },
+    { id: 'b', specialistId: 'builtin-result-evaluator', status: 'completed', turnCount: 1,
+      createdAt: '02', finishedAt: '03', structuredResult: 'ACCEPT_AND_PROCEED' },
+    { id: 'c', specialistId: 'builtin-report-writer', status: 'completed', turnCount: 1, createdAt: '04' },
+  ];
+  assert.deepEqual(teamWorkflowEvidence(children, [], 'jiuwenswarm', 'team'), {
+    engineer_completed: true, independent_review_recorded: true, writer_completed_after_review: true });
+  children[1].status = 'timed_out';
+  assert.equal(teamWorkflowEvidence(children, [], 'jiuwenswarm', 'team').writer_completed_after_review, false);
 });
 
 test('missing, duplicate, foreign, incomplete and non-finite metrics fail closed', () => {
@@ -146,6 +170,11 @@ test('tool rounds deduplicate lifecycle events, group parallel calls and include
 
 test('background executions, timers, children and queued wakes prevent early completion', () => {
   const done = {runs:[{status:'completed'}],children:[],activity:{executions:[],transfers:[],timers:[]}};
+  const expired = { ...done, children: [{ id: 'expired', status: 'timed_out' }], activity: { ...done.activity,
+    executions: [{ id: 'job', agentId: 'subagent:expired', state: 'running' }] } };
+  assert.deepEqual(orphanedChildExecutions(expired), ['job']);
+  assert.deepEqual(orphanedChildExecutions({ ...expired, activity: { ...expired.activity, timers: [{ state: 'scheduled' }] } }), []);
+  assert.deepEqual(orphanedChildExecutions({ ...expired, children: [{ id: 'expired', status: 'running' }] }), []);
   assert.equal(settled(done),true);
   for (const kind of ['executions','transfers','timers']) assert.equal(settled({...done,activity:{...done.activity,[kind]:[{state:'pending'}]}}),false);
   assert.equal(settled({...done,children:[{status:'running'}]}),false);

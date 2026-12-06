@@ -109,6 +109,12 @@ for arg in "$@"; do
   esac
 done
 
+SD_PACKAGE_BACKEND="${SD_PACKAGE_BACKEND:-jiuwenswarm}"
+case "$SD_PACKAGE_BACKEND" in
+  jiuwenswarm|hyperbot) export SD_PACKAGE_BACKEND ;;
+  *) die "SD_PACKAGE_BACKEND must be jiuwenswarm or hyperbot" ;;
+esac
+
 # stamp 工具：stage_done <stage> <fingerprint>
 stage_done() {
   local stage="$1" fp="$2" f="$STAMPS/$1"
@@ -222,12 +228,15 @@ do_code() {
 # --------------------------------------------------------------------------
 # data —— 全新数据目录三件套
 do_data() {
-  local fp; fp="$(data_fp)"
-  if stage_done data "$fp" && [[ -f "$DATA/envs/sd-services/pyvenv.cfg" \
-      && -f "$DATA/jiuwenswarm/src/.venv/pyvenv.cfg" \
-      && -f "$DATA/jiuwenswarm/src/.sciencediscovery-patches.json" \
+  local fp; fp="$(data_fp)-$SD_PACKAGE_BACKEND"
+  local swarm_ready=1
+  if [[ "$SD_PACKAGE_BACKEND" == jiuwenswarm ]] && [[ ! -f "$DATA/jiuwenswarm/src/.venv/pyvenv.cfg" \
+      || ! -f "$DATA/jiuwenswarm/src/.sciencediscovery-patches.json" ]]; then
+    swarm_ready=0
+  fi
+  if stage_done data "$fp" && [[ "$swarm_ready" -eq 1 && -f "$DATA/envs/sd-services/pyvenv.cfg" \
       && -f "$DATA/scientific-envs/bin/micromamba.exe" ]]; then
-    log "== data: 跳过（uv.lock/jw 补丁未变且产物齐全） =="; return 0
+    log "== data: 跳过（产物齐全） =="; return 0
   fi
   log "== data: sd-services venv（uv sync --locked --extra candidates，Python 按 .python-version=3.12） =="
   mkdir -p "$DATA/envs"
@@ -237,20 +246,24 @@ do_data() {
   UV_PROJECT_ENVIRONMENT="$(cygpath -w "$DATA/envs/sd-services")" \
     uv sync --project "$REPO" --locked --extra candidates
 
-  log "== data: JiuwenSwarm（clone pinned tag + venv + patches，约 5 分钟） =="
-  bash "$REPO/scripts/jiuwenswarm.sh" setup
+  if [[ "$SD_PACKAGE_BACKEND" == jiuwenswarm ]]; then
+    log "== data: JiuwenSwarm（clone pinned tag + venv + patches，约 5 分钟） =="
+    bash "$REPO/scripts/jiuwenswarm.sh" setup
+  fi
 
   log "== data: micromamba.exe（固定版本 + SHA256 校验） =="
   node "$REPO/scripts/fetch-managed-micromamba.mjs" \
     --arch x86_64 --platform win32 \
     --output "$(cygpath -w "$DATA/scientific-envs/bin/micromamba.exe")"
 
-  # 一致性自检（assemble 的硬要求：venv 同版本）
-  local v1 v2
-  v1=$(grep version_info "$DATA/envs/sd-services/pyvenv.cfg" | awk '{print $3}')
-  v2=$(grep version_info "$DATA/jiuwenswarm/src/.venv/pyvenv.cfg" | awk '{print $3}')
-  [[ "$v1" == "$v2" ]] || die "venv Python 版本不一致: sd-services=$v1 jw=$v2"
-  [[ -f "$DATA/jiuwenswarm/src/.sciencediscovery-patches.json" ]] || die "jw patches 回执缺失"
+  if [[ "$SD_PACKAGE_BACKEND" == jiuwenswarm ]]; then
+    # 一致性自检（assemble 的硬要求：venv 同版本）
+    local v1 v2
+    v1=$(grep version_info "$DATA/envs/sd-services/pyvenv.cfg" | awk '{print $3}')
+    v2=$(grep version_info "$DATA/jiuwenswarm/src/.venv/pyvenv.cfg" | awk '{print $3}')
+    [[ "$v1" == "$v2" ]] || die "venv Python 版本不一致: sd-services=$v1 jw=$v2"
+    [[ -f "$DATA/jiuwenswarm/src/.sciencediscovery-patches.json" ]] || die "jw patches 回执缺失"
+  fi
   mark_done data "$fp"
 }
 
@@ -352,6 +365,7 @@ detach_build() {
 @echo off
 cd /d $repo_win
 set SD_REPO=$repo_win
+set SD_PACKAGE_BACKEND=$SD_PACKAGE_BACKEND
 "$bash_win" "$script_win" $START_AT $extra > "$log_win" 2>&1
 echo PKG_EXIT=%ERRORLEVEL% >> "$log_win"
 EOF
@@ -367,7 +381,7 @@ EOF
 # --------------------------------------------------------------------------
 # dist —— shell 打包 + payload 组装 + NSIS 安装包
 do_dist() {
-  local fp; fp="$(head_fp)"
+  local fp; fp="$(head_fp)-$SD_PACKAGE_BACKEND"
   # 首次出包 release/ 为空时 ls 返回 2，set -e 会在赋值处直接终止 —— 必须吞掉退出码
   local exe=""
   exe=$(ls -1 "$WIN_DESKTOP"/release/ScienceDiscovery-*-win-x64-setup.exe 2>/dev/null | head -1) || true

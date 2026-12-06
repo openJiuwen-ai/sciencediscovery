@@ -426,6 +426,19 @@ export class ToolRegistry<TMessage extends RuntimeMessage> implements ToolDispat
     return specs;
   }
 
+  catalogSpecs(): Array<ToolSpec & { discover?: true }> {
+    const hidden = hiddenDeferredNames(this.availableDeferredState());
+    return this.availableTools().map(({ name, description, parameters }) => ({
+      name, description, parameters, ...(hidden.has(name) ? { discover: true } : {}),
+    }));
+  }
+
+  /** A trusted executor exposed this catalog entry before requesting execution. */
+  promoteDiscovered(name: string): void {
+    const state = this.availableDeferredState();
+    if (state?.catalog.names.has(name)) state.promoted.add(name);
+  }
+
   executionMode(call: RuntimeToolCall): ToolExecutionMode {
     if (call.name === TOOL_SEARCH_NAME) return "parallel";
     const tool = this.tools.get(call.name);

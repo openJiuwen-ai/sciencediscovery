@@ -32,7 +32,7 @@ export type PermissionEnvironmentOperation = "create" | "delete" | "install" | "
  * API has no Session locale to translate with.
  */
 export type PermissionDescription =
-  | { kind: "shell"; remoteHostAlias?: string; subagentId?: string }
+  | { command?: string; kind: "shell"; remoteHostAlias?: string; subagentId?: string }
   | { kind: "python"; remoteHostAlias?: string; subagentId?: string }
   | { kind: "language"; language: string; remoteHostAlias?: string; subagentId?: string }
   | { kind: "file-copy"; fileCount: number }
@@ -131,7 +131,8 @@ export function normalizePermissionDescription(value: unknown): PermissionDescri
     case "python": {
       const remoteHostAlias = text(raw.remoteHostAlias);
       const subagentId = text(raw.subagentId);
-      return { kind: raw.kind, ...(remoteHostAlias ? { remoteHostAlias } : {}), ...(subagentId ? { subagentId } : {}) };
+      const command = raw.kind === "shell" ? text(raw.command, MAX_COMMAND) : undefined;
+      return { kind: raw.kind, ...(command ? { command } : {}), ...(remoteHostAlias ? { remoteHostAlias } : {}), ...(subagentId ? { subagentId } : {}) };
     }
     case "language": {
       const language = text(raw.language);

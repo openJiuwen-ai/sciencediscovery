@@ -65,15 +65,19 @@ for (const runtimeKind of ["relative", "absolute"]) {
     await mkdir(testRoot, { recursive: true });
     const root = await mkdtemp(join(testRoot, "e2e runtime "));
     t.after(() => rm(root, { force: true, recursive: true }));
-    for (const directory of [".ci", ".e2e/node_modules", "scripts", "test", "bin"]) {
+    for (const directory of [".ci", ".e2e/node_modules/.bin", "scripts", "test", "bin"]) {
       await mkdir(join(root, directory), { recursive: true });
     }
     await writeFile(join(root, ".ci/run-e2e.sh"), await readFile(join(defaultRepositoryRoot, ".ci/run-e2e.sh")));
-    await writeFile(join(root, ".e2e/package.json"), "{}");
+    for (const name of ["e2e.package.json", "e2e.package-lock.json", "playwright.config.ts", "sync-e2e.mjs"]) {
+      await writeFile(join(root, "test", name), await readFile(join(defaultRepositoryRoot, "test", name)));
+    }
+    const sync = spawnSync(process.execPath, ["test/sync-e2e.mjs", "--write"], { cwd: root, encoding: "utf8" });
+    assert.equal(sync.status, 0, sync.stderr);
     await writeFile(join(root, "test/check-e2e-meta.mjs"), "// No browser or metadata collection in this fixture.\n");
     const executable = (file, body) => writeFile(join(root, file), `#!/usr/bin/env bash\nset -eu\n${body}\n`, { mode: 0o755 });
     // Exercise the real entry script, replacing only services and external tools.
-    // The stack writes a marker before npm changes cwd, just as the shell fixture does.
+    // The stack writes a marker before the launcher changes to the Playwright workspace.
     await executable("scripts/start-stack.sh", `
 mkdir -p "$SCIENCE_DISCOVERY_DATA_DIR"
 printf started > "$SCIENCE_DISCOVERY_DATA_DIR/started.txt"
@@ -81,9 +85,9 @@ printf '%s' "$SCIENCE_DISCOVERY_DATA_DIR" > "$PROBE_STACK"
 exec sleep 30`);
     await executable("bin/curl", 'test -f "$PROBE_STACK"');
     await executable("bin/ss", "exit 0");
-    await executable("bin/npm", `
-test "$1" = --prefix
-cd "$2"
+    await executable(".e2e/node_modules/.bin/playwright", `
+test "$1" = test
+test "$2" = --project=mocked
 node -e 'const fs = require("node:fs"), path = require("node:path");
 fs.writeFileSync(process.env.PROBE_BROWSER, JSON.stringify({
   startup: process.env.E2E_STARTUP_COMMAND,

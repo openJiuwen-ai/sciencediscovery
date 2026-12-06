@@ -2023,7 +2023,7 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
           description: "Conda channels only; every channel must be allowed by system policy. Omit for pip.",
           maxItems: 16,
         })),
-        environmentId: Type.String({ minLength: 1 }),
+        environmentId: Type.String({ minLength: 1, description: "Writable task environment ID returned by environment_create. To use a starter, pass its ID to environment_create as baseEnvironmentId first." }),
         indexUrl: Type.Optional(Type.String({
           description: "HTTPS pip index URL for this installation (equivalent to pip --index-url). Valid only with manager=pip and overrides the global pip source.",
           maxLength: 2_048,

@@ -2718,7 +2718,7 @@ test("foreground Shell forwards incremental logs before completion without losin
     shellExecutions: {
       start: async () => job,
       wait: async (_id, ms) => {
-        assert.ok(ms <= 250);
+        assert.ok(typeof ms === "number" && ms <= 250);
         waits++;
         if (waits === 2) {
           assert.deepEqual(chunks, ["Searching PubMed\nError: source unavailable\n"]);
@@ -2779,7 +2779,11 @@ test("run_shell foreground wait preserves the full wait_ms budget across a clock
     executeShell: async () => { throw new Error("unused"); },
     shellExecutions: {
       start: async () => job,
-      wait: async (_id, ms) => { waits.push(ms); return waitResult; },
+      wait: async (_id, ms) => {
+        assert.ok(typeof ms === "number");
+        waits.push(ms);
+        return waitResult;
+      },
       logs: async () => ({ chunks: [], nextCursor: 0, retentionTruncated: false, truncated: false }),
       get: async () => waitResult, list: () => [waitResult], cancel: async () => waitResult,
     },
@@ -2820,6 +2824,7 @@ test("run_shell foreground progress polling clamps waits to 250 ms and decrement
     shellExecutions: {
       start: async () => job,
       wait: async (_id, ms) => {
+        assert.ok(typeof ms === "number");
         waits.push(ms);
         now += ms;
         return job;

@@ -47,24 +47,17 @@ set -euo pipefail
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 repository_root="$(cd -- "$script_dir/../.." && pwd)"
 
-# Keep in step with scripts/jiuwenswarm.sh, which installs the same pinned tag
-# for source-mode development (there, by cloning; the git tag and the PyPI
-# release below are the same publish, just reached two different ways).
-jiuwenswarm_tag="${JIUWENSWARM_TAG:-workswarm0.2.6}"
-case "$jiuwenswarm_tag" in
-  workswarm*) jiuwenswarm_pypi_version="${jiuwenswarm_tag#workswarm}" ;;
-  *) echo "JIUWENSWARM_TAG must look like workswarm<version> (its PyPI package+version) to embed from PyPI; got: $jiuwenswarm_tag" >&2; exit 1 ;;
-esac
-
 architecture=""
 output=""
 version=""
 shared_dir=""
+backend="jiuwenswarm"
 
 usage() {
   cat <<'EOF'
-Usage: scripts/binary-release/build-payload.sh --arch <x86_64|aarch64> --output <dir> --version <version> [--shared <dir>]
+Usage: scripts/binary-release/build-payload.sh --arch <x86_64|aarch64> --output <dir> --version <version> [--shared <dir>] [--backend <jiuwenswarm|hyperbot>]
 
+  --backend <name>  Agent backend to package (default: jiuwenswarm).
   --shared <dir>  Reuse architecture-independent stages (workspace deploy, Web
                   assets, Python wheels) prepared by a previous invocation.
 EOF
@@ -72,6 +65,7 @@ EOF
 
 while (($#)); do
   case "$1" in
+    --backend) backend="${2:?--backend requires a value}"; shift 2 ;;
     --arch) architecture="${2:?--arch requires a value}"; shift 2 ;;
     --output) output="${2:?--output requires a value}"; shift 2 ;;
     --shared) shared_dir="${2:?--shared requires a value}"; shift 2 ;;
@@ -88,6 +82,21 @@ case "$architecture" in
 esac
 [[ -n "$output" ]] || { echo "--output is required" >&2; exit 2; }
 [[ -n "$version" ]] || { echo "--version is required" >&2; exit 2; }
+
+case "$backend" in
+  jiuwenswarm)
+    # Keep in step with scripts/jiuwenswarm.sh, which installs the same pinned tag
+    # for source-mode development (there, by cloning; the git tag and the PyPI
+    # release below are the same publish, just reached two different ways).
+    jiuwenswarm_tag="${JIUWENSWARM_TAG:-workswarm0.2.6}"
+    case "$jiuwenswarm_tag" in
+      workswarm*) jiuwenswarm_pypi_version="${jiuwenswarm_tag#workswarm}" ;;
+      *) echo "JIUWENSWARM_TAG must look like workswarm<version> (its PyPI package+version) to embed from PyPI; got: $jiuwenswarm_tag" >&2; exit 1 ;;
+    esac
+    ;;
+  hyperbot) ;;
+  *) echo "--backend must be jiuwenswarm or hyperbot" >&2; exit 2 ;;
+esac
 
 for tool in node pnpm uv tar; do
   command -v "$tool" >/dev/null || { echo "$tool is required to build a release payload." >&2; exit 1; }
@@ -207,7 +216,7 @@ prune_pnpm_build_metadata() { # <deployed app root>
 }
 
 prepare_shared() {
-  if [[ -f "$shared_dir/.complete" ]]; then
+  if [[ -f "$shared_dir/.complete" && "$(cat "$shared_dir/.complete")" == "$backend" ]]; then
     echo "Reusing the architecture-independent stage in $shared_dir" >&2
     return
   fi
@@ -272,14 +281,16 @@ prepare_shared() {
   (cd services/gateway && uv export --frozen --no-dev --no-emit-project --no-header \
     --format requirements.txt -o "$shared_dir/requirements-gateway.txt")
 
-  # The adapter is our own code too, same treatment as the gateway: a prebuilt
-  # wheel plus a locked third-party requirements export, installed per
-  # architecture below (its deps include compiled extensions, e.g. uvloop,
-  # httptools, pydantic-core).
-  echo "Building the adapter wheel..." >&2
-  uv build --wheel --out-dir "$shared_dir/wheels" services/adapter
-  (cd services/adapter && uv export --frozen --no-dev --no-emit-project --no-header \
-    --format requirements.txt -o "$shared_dir/requirements-adapter.txt")
+  if [[ "$backend" == jiuwenswarm ]]; then
+    # The adapter is our own code too, same treatment as the gateway: a prebuilt
+    # wheel plus a locked third-party requirements export, installed per
+    # architecture below (its deps include compiled extensions, e.g. uvloop,
+    # httptools, pydantic-core).
+    echo "Building the adapter wheel..." >&2
+    uv build --wheel --out-dir "$shared_dir/wheels" services/adapter
+    (cd services/adapter && uv export --frozen --no-dev --no-emit-project --no-header \
+      --format requirements.txt -o "$shared_dir/requirements-adapter.txt")
+  fi
 
   uv build --wheel --out-dir "$shared_dir/wheels" services/memory-graph
   (cd services/memory-graph && uv export --frozen --no-dev --no-emit-project --no-header \
@@ -293,7 +304,7 @@ prepare_shared() {
   # resolves cleanly with plain version pins, including its own transitive
   # dependency that upstream's lockfile pins from git.
 
-  touch "$shared_dir/.complete"
+  printf '%s\n' "$backend" > "$shared_dir/.complete"
 }
 
 # --------------------------------------------------------------------------
@@ -330,7 +341,9 @@ verify_extension_architecture() { # <python prefix> <expected `file` fragment>
 
 prepare_shared
 assert_requirements_clean "$shared_dir/requirements-gateway.txt"
-assert_requirements_clean "$shared_dir/requirements-adapter.txt"
+if [[ "$backend" == jiuwenswarm ]]; then
+  assert_requirements_clean "$shared_dir/requirements-adapter.txt"
+fi
 assert_requirements_clean "$shared_dir/requirements-memory-graph.txt"
 
 echo "Assembling the $architecture payload in $output" >&2
@@ -353,6 +366,9 @@ chmod 0755 "$output/provisioner/micromamba"
 
 # -a keeps the executable bits and the pnpm store symlinks intact.
 cp -a "$shared_dir/app" "$output/app"
+if [[ "$backend" == hyperbot ]]; then
+  cp -a config/hyperbot "$output/app/config/"
+fi
 prune_escaping_symlinks "$output/app"
 prune_pnpm_build_metadata "$output/app"
 
@@ -420,33 +436,35 @@ install_flat_python() { # <target dir> <requirements file> <own-wheel glob> [mor
   find "$target" -name '__pycache__' -type d -exec rm -rf -- {} + 2>/dev/null || true
 }
 
-echo "Installing the adapter (target: $python_platform)..." >&2
-install_flat_python "$output/adapter/site-packages" "$shared_dir/requirements-adapter.txt" \
-  "$shared_dir"'/wheels/sciencediscovery_adapter-*.whl'
-
 echo "Installing memory-graph (target: $python_platform)..." >&2
 install_flat_python "$output/memory-graph/site-packages" "$shared_dir/requirements-memory-graph.txt" \
   "$shared_dir"'/wheels/sciencediscovery_memory_graph-*.whl'
 
-echo "Installing JiuwenSwarm $jiuwenswarm_tag from PyPI (target: $python_platform)..." >&2
-mkdir -p "$output/jiuwenswarm/site-packages"
-uv pip install --target "$output/jiuwenswarm/site-packages" \
-  --python-platform "$python_platform" --python 3.12 \
-  "workswarm==$jiuwenswarm_pypi_version"
-swarm_wheels="$(mktemp -d)"
-bash "$repository_root/scripts/build-swarm-wheel.sh" "$swarm_wheels" "$jiuwenswarm_tag"
-uv pip install --target "$output/jiuwenswarm/site-packages" --no-deps --reinstall \
-  --python-platform "$python_platform" --python 3.12 "$swarm_wheels"/*.whl
-# The wheel is already fully patched; drop its apply receipt (exported by
-# build-swarm-wheel.sh next to the wheel) into site-packages so the apply
-# below recognizes the patched state via the digest short-circuit instead
-# of dying in per-patch reverse checks (later patches rewrite earlier hunks).
-cp "$swarm_wheels/jiuwenswarm-patches-manifest.json" \
-  "$output/jiuwenswarm/site-packages/.sciencediscovery-patches.json"
-python3 "$repository_root/scripts/swarm-patches.py" apply "$output/jiuwenswarm/site-packages" "$jiuwenswarm_tag"
-python3 "$repository_root/scripts/swarm-patches.py" verify "$output/jiuwenswarm/site-packages" "$jiuwenswarm_tag"
-find "$output/jiuwenswarm/site-packages" -maxdepth 1 -name bin -type d -exec rm -rf -- {} +
-find "$output/jiuwenswarm/site-packages" -name '__pycache__' -type d -exec rm -rf -- {} + 2>/dev/null || true
+if [[ "$backend" == jiuwenswarm ]]; then
+  echo "Installing the adapter (target: $python_platform)..." >&2
+  install_flat_python "$output/adapter/site-packages" "$shared_dir/requirements-adapter.txt" \
+    "$shared_dir"'/wheels/sciencediscovery_adapter-*.whl'
+
+  echo "Installing JiuwenSwarm $jiuwenswarm_tag from PyPI (target: $python_platform)..." >&2
+  mkdir -p "$output/jiuwenswarm/site-packages"
+  uv pip install --target "$output/jiuwenswarm/site-packages" \
+    --python-platform "$python_platform" --python 3.12 \
+    "workswarm==$jiuwenswarm_pypi_version"
+  swarm_wheels="$(mktemp -d)"
+  bash "$repository_root/scripts/build-swarm-wheel.sh" "$swarm_wheels" "$jiuwenswarm_tag"
+  uv pip install --target "$output/jiuwenswarm/site-packages" --no-deps --reinstall \
+    --python-platform "$python_platform" --python 3.12 "$swarm_wheels"/*.whl
+  # The wheel is already fully patched; drop its apply receipt (exported by
+  # build-swarm-wheel.sh next to the wheel) into site-packages so the apply
+  # below recognizes the patched state via the digest short-circuit instead
+  # of dying in per-patch reverse checks (later patches rewrite earlier hunks).
+  cp "$swarm_wheels/jiuwenswarm-patches-manifest.json" \
+    "$output/jiuwenswarm/site-packages/.sciencediscovery-patches.json"
+  python3 "$repository_root/scripts/swarm-patches.py" apply "$output/jiuwenswarm/site-packages" "$jiuwenswarm_tag"
+  python3 "$repository_root/scripts/swarm-patches.py" verify "$output/jiuwenswarm/site-packages" "$jiuwenswarm_tag"
+  find "$output/jiuwenswarm/site-packages" -maxdepth 1 -name bin -type d -exec rm -rf -- {} +
+  find "$output/jiuwenswarm/site-packages" -name '__pycache__' -type d -exec rm -rf -- {} + 2>/dev/null || true
+fi
 
 micromamba_version="$(node "$repository_root/scripts/fetch-managed-micromamba.mjs" \
   --arch "$architecture" --print-tsv | cut -f1)"
@@ -470,6 +488,7 @@ cat >"$output/manifest.json" <<EOF
   "formatVersion": 2,
   "product": "sciencediscovery",
   "version": "$version",
+  "agentBackend": "$backend",
   "architecture": "$architecture",
   "runtimeArchitecture": "$runtime_architecture",
   "node": { "version": "$node_version", "path": "node/bin/node" },
@@ -495,12 +514,18 @@ cat >"$output/manifest.json" <<EOF
     "requirementsPath": "bootstrap/requirements-gateway.txt",
     "gatewayWheelPath": "bootstrap/wheels/$gateway_wheel_name"
   },
-  "memoryGraph": { "sitePackages": "memory-graph/site-packages" },
+EOF
+if [[ "$backend" == jiuwenswarm ]]; then
+  cat >>"$output/manifest.json" <<EOF
   "jiuwenswarm": {
     "tag": "$jiuwenswarm_tag",
     "sitePackages": "jiuwenswarm/site-packages",
     "adapterSitePackages": "adapter/site-packages"
-  }
+  },
+EOF
+fi
+cat >>"$output/manifest.json" <<'EOF'
+  "memoryGraph": { "sitePackages": "memory-graph/site-packages" }
 }
 EOF
 

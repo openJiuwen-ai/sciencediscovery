@@ -33,6 +33,7 @@ script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 repository_root="$(cd -- "$script_dir/.." && pwd)"
 
 architecture="all"
+backend="jiuwenswarm"
 output_dir=""
 version=""
 keep_payload=0
@@ -44,6 +45,7 @@ Usage: scripts/package-binary-release.sh [options]
 
 Options:
   --arch <all|x86_64|aarch64>  Architectures to build (default: all)
+  --backend <jiuwenswarm|hyperbot>  Agent backend to package (default: jiuwenswarm)
   --output <directory>         Output directory (default: dist/binary-release-<version>)
   --version <version>          Release version label (default: git describe)
   --keep-payload               Keep the uncompressed payload trees for inspection
@@ -62,6 +64,7 @@ EOF
 
 while (($#)); do
   case "$1" in
+    --backend) backend="${2:?--backend requires a value}"; shift 2 ;;
     --arch) architecture="${2:?--arch requires a value}"; shift 2 ;;
     --keep-payload) keep_payload=1; shift ;;
     --output) output_dir="${2:?--output requires a value}"; shift 2 ;;
@@ -79,6 +82,12 @@ case "$architecture" in
   *) echo "Unsupported architecture: $architecture" >&2; exit 2 ;;
 esac
 
+case "$backend" in
+  jiuwenswarm) suffix="" ;;
+  hyperbot) suffix="-hyperbot" ;;
+  *) echo "--backend must be jiuwenswarm or hyperbot" >&2; exit 2 ;;
+esac
+
 for tool in node pnpm uv tar zstd sha256sum; do
   command -v "$tool" >/dev/null || { echo "$tool is required to build the release." >&2; exit 1; }
 done
@@ -87,7 +96,7 @@ cd "$repository_root"
 if [[ -z "$version" ]]; then
   version="$(git describe --tags --always --dirty 2>/dev/null || echo 0.0.0)"
 fi
-output_dir="${output_dir:-$repository_root/dist/binary-release-$version}"
+output_dir="${output_dir:-$repository_root/dist/binary-release-$version$suffix}"
 mkdir -p "$output_dir"
 output_dir="$(cd -- "$output_dir" && pwd)"
 
@@ -147,9 +156,9 @@ case "$(uname -m)" in
 esac
 for target in "${architectures[@]}"; do
   payload_dir="$output_dir/.payload-$target"
-  artifact="ScienceDiscovery-$version-linux-$target"
+  artifact="ScienceDiscovery-$version$suffix-linux-$target"
   bash "$script_dir/binary-release/build-payload.sh" \
-    --arch "$target" --output "$payload_dir" --version "$version" \
+    --arch "$target" --output "$payload_dir" --version "$version" --backend "$backend" \
     --shared "$output_dir/.shared"
   node "$script_dir/binary-release/build-binary.mjs" \
     --arch "$target" --payload "$payload_dir" --output "$output_dir/$artifact"
@@ -168,7 +177,15 @@ rm -rf -- "$output_dir"/.work-* "$output_dir/.shared" "$output_dir/.downloads"
 {
   echo "sciencediscovery=$version"
   echo "format=sciencediscovery-single-binary-v1"
-  echo "contents=web+api+gateway+runner+node+cpython+micromamba+jiuwenswarm+adapter"
+  echo "agent-backend=$backend"
+  contents=web+api+gateway+runner+node+cpython+micromamba+memory-graph
+  if [[ "$backend" == jiuwenswarm ]]; then
+    contents+=+jiuwenswarm+adapter
+  else
+    contents+=+hyperbot-profile
+    echo "external-agent-service=hyperbot-headless"
+  fi
+  echo "contents=$contents"
   echo "excluded=neo4j,uv,gateway-python-deps"
   echo "first-launch-installs=uv,gateway-python-deps"
   echo "host-requirements=bubblewrap"

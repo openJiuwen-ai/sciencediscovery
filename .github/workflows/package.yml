@@ -22,6 +22,11 @@ on:
         type: choice
         options: [linux-windows, macos, macos-signed, all]
         default: linux-windows
+      package-backend:
+        description: Agent backend for the generated packages
+        type: choice
+        options: [jiuwenswarm, hyperbot]
+        default: jiuwenswarm
 
 permissions:
   contents: read
@@ -40,3 +45,4 @@ jobs:
     with:
       profile: package
       package-platform: ${{ inputs['package-platform'] }}
+      package-backend: ${{ inputs['package-backend'] }}

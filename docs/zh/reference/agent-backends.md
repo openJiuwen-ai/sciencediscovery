@@ -10,6 +10,79 @@ ScienceDiscovery 的本地源码、Docker 和发行包启动器**默认使用 Ji
 
 adapter 把运行请求转给 JiuwenSwarm，其余 HTTP 路由代理到 API。Project、Session、权限、工作区工具、Runner 执行、Artifact、溯源和运行事件仍由 API 管理。JiuwenSwarm 保存自己的模型对话与上下文；在 API 可见历史里编辑或回退消息，不会重写它的对话。模型调用经 adapter 和 API 模型网关转发。JiuwenSwarm 模式下可用带访问令牌的 `GET /agent/info` 检查对外入口。
 
+## 使用 Hyperbot 后端
+
+### macOS ARM64 安装包
+
+安装 Hyperbot 版 DMG 后，从「应用程序」打开 ScienceDiscovery。应用会自动启动随包提供的 Hyperbot headless 和 Python Worker，首次启动会在所选数据目录的 `hyperbot/` 下创建专用 Bot 及绑定。之后启动会复用该数据。退出 ScienceDiscovery 会关闭本次启动的服务。模型在「系统设置 → 模型注册表」配置，正常使用无需设置 Hyperbot 环境变量。
+
+### 源码、Linux 和 Windows
+
+这些方式连接独立部署的 Hyperbot headless 服务。ScienceDiscovery 提供会话、审批、Runner 和科研工作流，Hyperbot 负责模型和工具调用循环。
+
+### 1. 安装并初始化 Hyperbot
+
+准备支持执行级模型网关、host-submitted tool catalog 和原生网页读取的 Hyperbot headless 构建。可从 [Hyperbot 提交 `ef7886c`](https://github.com/Birfy/hyperbot/tree/ef7886c332fc2a592c3b99ed866758110b2854a1) 构建，部署中须包含 `@hyperbot/web-search`。按照 [headless 安装指南](https://github.com/Birfy/hyperbot/blob/ef7886c332fc2a592c3b99ed866758110b2854a1/docs/operations.md#installed-headless-server) 配置 Node 24、Python 3.12、Worker 依赖、`HYPERBOT_HOME`、管理员令牌、数据库路径和默认模型。
+
+首次启动使用 `HYPERBOT_PROFILE=minimal`。按照 [trusted-host provisioning 示例](https://github.com/Birfy/hyperbot/tree/ef7886c332fc2a592c3b99ed866758110b2854a1/examples/trusted-host) 创建应用、服务主体及专用 Bot。示例会生成 `binding.json`（含 `appId`、`userId` 和 `botId`）以及应用令牌文件 `token`。需要原生搜索和网页读取时，将 `web_search` 和 `fetch_webpage` 加到这个 Bot 的工具列表。停止临时实例，再用同一数据库和下文配置启动。
+
+### 2. 配置两个服务
+
+下面用同机部署举例。Hyperbot 使用 `8701`，ScienceDiscovery API 使用 `4310`。把变量放入各自的服务环境，服务间令牌可用 `openssl rand -hex 32` 生成一份，两端填同一个值。应用令牌、服务间令牌和 Hyperbot 管理员令牌分别使用独立值。
+
+| 变量 | 放在哪里 | 值 |
+| --- | --- | --- |
+| `HYPERBOT_PROFILE` | Hyperbot | SD 的 `config/hyperbot/profile.json` 绝对路径 |
+| `SCIENCE_HYPERBOT_BINDING_FILE` | Hyperbot | provisioning 生成的 `binding.json` 的绝对路径 |
+| `SCIENCE_HYPERBOT_MODEL_GATEWAY_URL` | Hyperbot | `http://127.0.0.1:4310/internal/hyperbot-model` |
+| `SCIENCE_HYPERBOT_MODEL_ROUTE_VERSION` | Hyperbot | `1` |
+| `SCIENCE_AGENT_HYPERBOT_URL` | SD | `http://127.0.0.1:8701`。远程地址需用 HTTPS |
+| `SCIENCE_AGENT_HYPERBOT_TOKEN` | SD | provisioning 生成的应用令牌 |
+| `SCIENCE_AGENT_HYPERBOT_BOT_ID` | SD | `binding.json` 中的 `botId`，用于检查 Bot 已授权的原生工具 |
+| `SCIENCE_AGENT_HYPERBOT_MODEL_ROUTE` | 两边 | `science-gateway` |
+| `SCIENCE_AGENT_HYPERBOT_GATEWAY_TOKEN` | 两边 | 同一个独立的服务间令牌 |
+| `SCIENCE_AGENT_HYPERBOT_TOOL_CATALOG` | 两边 | `science-tools`，启用 SD 工作区工具、Skill 读取、任务委派和 MCP |
+| `SCIENCE_AGENT_HYPERBOT_TOOL_CATALOG_VERSION` | 两边 | `1` |
+
+### 3. 启动和验证
+
+在各自配置好的终端启动服务。源码构建及首次启动的通用要求见[部署文档](../getting-started/deployment.md)。
+
+```bash
+# Hyperbot 终端
+node "$HYPERBOT_HOME/server/dist/headless.js" serve
+
+# ScienceDiscovery 终端（在 SD 仓库根目录）
+./scripts/start-stack.sh --mode local --hyperbot
+```
+
+按终端提示登录 ScienceDiscovery。在「系统设置 → 模型注册表」配置并选择模型，然后发起一轮对话。带 SD 登录令牌请求 `GET /api/health`，应看到 `"agentExecutor":"hyperbot"`。已启用原生联网工具时，可开启「设置 → 联网搜索」中的免费引擎，或保存 DeepSeek 搜索密钥，再发起一次联网测试。使用模型网关时，模型选择、上下文压缩和记忆提取都使用本轮的 SD 模型配置。
+
+### 打包 Hyperbot 版本
+
+在 GitHub Actions 的 **Package** 选择 `package-backend: hyperbot` 和所需平台。也可在相应系统上构建：
+
+```bash
+# Linux（可将 aarch64 换成 x86_64 或 all）
+bash scripts/package-binary-release.sh --backend hyperbot --arch aarch64 --keep-payload
+
+# macOS ARM64（包含 Hyperbot 运行时）
+SD_PACKAGE_BACKEND=hyperbot bash application/scripts/build-mac-from-scratch.sh
+
+# Windows（Git Bash）
+SD_PACKAGE_BACKEND=hyperbot bash scripts/package-sd-windows.sh all
+```
+
+Hyperbot 版使用 Hyperbot 执行器，移除了 JiuwenSwarm 的运行时、专用 Python adapter 和补丁。macOS ARM64 构建时会准备 Hyperbot 运行时和 Worker 依赖，随 DMG 一起分发。常规打包仍默认选 JiuwenSwarm。
+
+Linux 包可先用 `./ScienceDiscovery-…-hyperbot-linux-aarch64 extract --to ./sd-payload` 解包，再把 Hyperbot 的 `HYPERBOT_PROFILE` 指向解包目录下 `app/config/hyperbot/profile.json`，并用 `./ScienceDiscovery-…-hyperbot-linux-aarch64 serve --env-file /path/to/sd-hyperbot.env` 启动。Windows 安装包的 profile 位于应用资源目录下的 `backend/config/hyperbot/profile.json`。先启动独立 Hyperbot，再从带 SD 环境变量的终端运行应用。也可把兼容版本源码树中的 `config/hyperbot/` 整目录复制到 Hyperbot 主机。
+
+### 其他配置和测试
+
+固定模型部署可用 OpenAI Chat Completions 端点。将上表的模型网关地址和服务间令牌替换为 Hyperbot 端的 `SCIENCE_HYPERBOT_MODEL_URL`、`SCIENCE_HYPERBOT_MODEL_KEY`，并在两边填相同的 `SCIENCE_AGENT_HYPERBOT_MODEL`。如需联网搜索，在 Hyperbot 服务端设 `HYPERBOT_WEB_SEARCH_API_KEY` 或 `DEEPSEEK_API_KEY`。
+
+设置 `SCIENCE_E2E_HYPERBOT_HOME` 指向 headless 部署目录，使用已有 Worker 环境时再设置 `SCIENCE_E2E_HYPERBOT_PYTHON`。构建 SD 后可运行 `node --import tsx test/api/model-protocol-journey.mjs --hyperbot` 和 `node test/api/direct-execution-journey.mjs --hyperbot`。工具调用和恢复的本地测试可在 macOS 加 `--local-only`，远程 Runner 场景使用 Linux。
+
 ## JiuwenSwarm 行为与开关
 
 以下设置只在 `SCIENCE_AGENT_EXECUTOR=jiuwenswarm` 时生效，修改后需重启。

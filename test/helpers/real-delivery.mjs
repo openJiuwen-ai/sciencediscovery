@@ -83,7 +83,10 @@ export function requiredArtifacts(artifacts, names) {
     const candidates = main.length ? main : matches;
     const lastOrder = candidates.reduce((order, a) => Math.max(order, a.producerRunOrder ?? -1), -1);
     const latest = candidates.filter(a => (a.producerRunOrder ?? -1) === lastOrder);
-    if (latest.length === 1) found.set(name, latest[0]);
+    // At the same producer order, an exact logical path resolves a nested namesake.
+    const exact = latest.filter(a => a.logicalName === name);
+    const resolved = exact.length ? exact : latest;
+    if (resolved.length === 1) found.set(name, resolved[0]);
     else missing.push(name);
   }
   return { found, missing };

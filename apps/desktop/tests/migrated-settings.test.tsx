@@ -187,6 +187,30 @@ test("Swarm search hides native fields and patches only the selected engine", as
   } finally { await close(view); }
 });
 
+test("Hyperbot settings save and remove a DeepSeek key and configure free engines", async () => {
+  const settings: WebSettingsDetails = { ...web(), backend: "hyperbot", webBackend: "hyperbot", hyperbotSearchGateway: true };
+  const client = editableWebClient(settings); let confirmation: ConfirmRequest | undefined;
+  const view = await mount(<WebSearchSettings client={client} onConfirm={request => { confirmation = request; }} />);
+  const text = TEXT.settings.system.migrated.web;
+  const common = TEXT.settings.system.migrated.common;
+  try {
+    assert.ok(markup(view).includes(text.hyperbotHeading));
+    assert.ok(!markup(view).includes(text.fetchHeading));
+    await act(async () => { handler(button(view, text.configure), "onClick"); });
+    const credential = randomUUID();
+    await act(async () => { handler(view.root.findByProps({ "aria-label": text.key }), "onChange", { target: { value: credential } }); });
+    await act(async () => { await handler(view.root.findByType("form"), "onSubmit", { preventDefault() {} }); });
+    assert.deepEqual(writes(client)[0]?.body, { providerApiKeys: { deepseek: credential } });
+    assert.ok(!markup(view).includes(credential));
+    await act(async () => { handler(button(view, common.remove), "onClick"); });
+    const pending = confirmation; assert.ok(pending);
+    await act(async () => { await pending.onAccept(); });
+    assert.deepEqual(writes(client)[1]?.body, { providerApiKeys: { deepseek: null } });
+    await act(async () => { handler(view.root.findByProps({ "aria-label": "Bing", role: "switch" }), "onClick"); });
+    assert.deepEqual(writes(client)[2]?.body, { freeSearchEngines: { ...settings.freeSearchEngines, bing: false } });
+  } finally { await close(view); }
+});
+
 test("a product-owned Web backend shows the native notice instead of the Swarm controls", async () => {
   const settings = { ...web(), webBackend: "native" as const };
   const client = new Client(() => settings);

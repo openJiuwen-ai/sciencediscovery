@@ -41,7 +41,7 @@ function permissionWhere(remoteHostAlias: string | undefined, subagentId: string
  * created in. The canonical English sentence stays on the request itself.
  */
 const PERMISSION_DESCRIPTIONS: PermissionDescriptionRenderers = {
-  shell: ({ remoteHostAlias, subagentId }) => `${permissionWhere(remoteHostAlias, subagentId)}运行 Shell 脚本`,
+  shell: ({ command, remoteHostAlias, subagentId }) => `${permissionWhere(remoteHostAlias, subagentId)}运行 Shell 脚本${command ? `\n命令：\n${command}` : ""}`,
   python: ({ remoteHostAlias, subagentId }) => `${permissionWhere(remoteHostAlias, subagentId)}运行 Python 代码`,
   language: ({ language, remoteHostAlias, subagentId }) => `${permissionWhere(remoteHostAlias, subagentId)}运行 ${language} 代码`,
   "file-copy": ({ fileCount }) => `在已授权的工作区之间复制 ${fileCount} 个选中的文件`,
@@ -2001,7 +2001,7 @@ export const ZH = {
         "sandbox-network": { label: "沙箱网络", description: "run_shell 的网络访问" },
         remote: { label: "运行环境", description: "Runner 连接、资源、科学环境与全局软件包源" },
         quotas: { label: "运行配额", description: "并发、输出、工作区与上传上限" },
-        web: { label: "联网搜索", description: "JiuwenSwarm 搜索服务与网页读取" },
+        web: { label: "联网搜索", description: "搜索服务与网页读取" },
         proxies: { label: "网络代理", description: "默认代理、服务器与模块策略" },
         timeouts: { label: "超时", description: "墙钟限制与不限模式" },
         "session-management": { label: "会话管理", description: "已归档的会话，可恢复或彻底删除" },
@@ -2390,6 +2390,12 @@ export const ZH = {
         web: {
           help: "配置 JiuwenSwarm 使用的搜索与网页读取服务。",
           unsupported: "当前后端不是 JiuwenSwarm，此页面暂不支持配置。",
+          hyperbotHeading: "Hyperbot 搜索",
+          hyperbotHelp: "优先使用这里保存的 DeepSeek 密钥，其次使用服务端密钥。",
+          hyperbotGatewayRequired: "当前部署尚未启用 Hyperbot 搜索网关。这里保存的设置会在网关启用后生效。",
+          hyperbotFreeHint: "未配置 DeepSeek 密钥时，按顺序尝试已启用的免费搜索引擎。",
+          hyperbotRemoveBody: "移除页面保存的密钥后，Hyperbot 会使用服务端密钥或已启用的免费引擎。",
+          hyperbotKeyHint: "保存 DeepSeek 搜索密钥供 Hyperbot 使用。留空保留现有设置。",
           free: "免费搜索",
           freeHint: "无需密钥。保留至少一个引擎可在没有付费凭据时搜索。",
           paid: "付费搜索服务",

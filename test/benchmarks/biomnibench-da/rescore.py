@@ -57,6 +57,10 @@ def rescore(evidence_dir, rubric, output, python=sys.executable, prior_evaluatio
         if directory == output:
             continue  # Current usage is already counted separately below.
         path = directory / 'quality-scorecard.attempts/attempts.json'
+        # A run that stopped before its first judge call incurred no judge usage.
+        if (directory == evidence_dir and metrics.get('evaluation', {}).get('status') == 'not_run'
+                and not path.parent.exists() and not (directory / 'quality-scorecard.json').exists()):
+            continue
         prior.append(usage_summary(json.loads(path.read_text())) if path.exists() else usage_summary([]))
     usage_keys = ('input', 'output', 'total', 'reported_attempts', 'unknown_attempts',
                   'transport_unknown_attempts', 'blocking_unknown_attempts')

@@ -8,6 +8,10 @@ Evolve distribution journey honor `SCIENCE_AGENT_PYPI_INDEX`; the distribution
 journey also honors `BINARY_CACHE_DIR` for checksum-verified runtime archives
 and `evolve-<pinned-commit>.tar.gz` release sources; the installer verifies the
 source's pinned size and hash before using cached bytes.
+To use package mirrors in disposable real E2E stacks, set `CI_E2E_PIP_SOURCE`
+and/or `CI_E2E_CONDA_SOURCE` to an environment source preset (for example,
+`tsinghua`). The fixture saves and reads back the application settings before
+starting journeys. Omit a setting to keep that package manager's preset.
 Here the `e2e` layer is the mocked browser subset, not the definition of all
 E2E: public API, CLI and local-stack user journeys also qualify when they use
 the real product entry path and assert user outcomes. Their separate driver
@@ -78,8 +82,8 @@ configuration uses one worker and zero retries. Real runs require
 `E2E_LLM_TOKEN` credentials, and every repetition incurs model usage.
 Omitting `CI_E2E_REPEAT_EACH` leaves normal gate execution unchanged.
 
-Use `--backend jiuwenswarm|legacy`, `CI_E2E_BACKEND`, or the workflow's `backend`
-input. `legacy` means the native loop; JiuwenSwarm is the default. The backend
+Use `--backend jiuwenswarm|legacy|hyperbot`, `CI_E2E_BACKEND`, or the workflow's `backend`
+input. `legacy` selects the native loop. JiuwenSwarm is the default. The backend
 changes execution identity, not selection. Run each backend explicitly if both
 must gate; one backend's pass never certifies another. An explicit CLI backend
 wins over the environment. No automatic second backend or fallback is added.
@@ -90,6 +94,23 @@ Capabilities such as `swarm-task` are execution requirements, not selector tags.
 An unsupported required capability fails preflight without dropping the case.
 Mock fixtures (`standard`, `research`, `literature`) still own separate stacks;
 no fake research fixture is injected into real tests.
+
+For Hyperbot, set `SCIENCE_E2E_HYPERBOT_HOME` to an unpacked, compatible
+deployment on the test host. Set `SCIENCE_E2E_HYPERBOT_PYTHON` when using a
+separate Worker environment. The E2E launcher checks the Worker, model-route,
+catalog and claim contracts and uses an isolated Hyperbot database for each
+batch. Playwright checks the authenticated API's configured executor before
+reporting Hyperbot results. Plans retain cases that require the Swarm-specific
+research and literature fixtures, and preflight reports those requirements.
+
+```bash
+pnpm test:list --profile pr --slice e2e --backend hyperbot
+pnpm ci:e2e -- --backend hyperbot --shard standard-journeys
+```
+
+Use **Full Hyperbot E2E** in Actions to dispatch the full platform journeys.
+Hyperbot's DeepResearchBench citation reader uses `DEEPSEEK_API_KEY`; the
+Hyperbot CI launcher reuses `E2E_LLM_TOKEN` when a separate key is omitted.
 
 The real matrix is generated from the frozen catalog: one serialized worker holds
 all L3 cases; each research case gets a separate job, with at most two workers

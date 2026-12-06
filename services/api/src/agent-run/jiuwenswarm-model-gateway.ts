@@ -237,8 +237,8 @@ export interface ModelCallIdentity {
  * its exact input before it is made, the answer after. The run's trajectory is recorded from these.
  */
 export interface ModelCallObserver {
-  request(input: { history: unknown[]; systemPrompt: string; tools: WireToolSpec[]; call?: ModelCallIdentity }): Promise<void>;
-  completed(turn: ModelTurn, history: unknown[], call?: ModelCallIdentity): Promise<void>;
+  request(input: { history: HistoryMessage[]; systemPrompt: string; tools: WireToolSpec[]; call?: ModelCallIdentity }): Promise<void>;
+  completed(turn: ModelTurn, history: HistoryMessage[], call?: ModelCallIdentity, thinking?: string): Promise<void>;
 }
 
 /** Header carrying the call's response id back to the adapter that proxies the request (#1133). */
@@ -247,6 +247,12 @@ export const MODEL_RESPONSE_ID_HEADER = "x-sciencediscovery-response-id";
 /** Run control is independent of optional, best-effort trajectory logging. */
 export interface ModelGatewayLifecycle {
   progress(): void;
+  onTextDelta?(delta: string): void;
+  onThinkingDelta?(delta: string): void;
+  /** Preserve a bounded, credential-redacted provider error when an external Worker only returns a generic failure code. */
+  onFailure?(message: string): void;
+  /** Previous conversation owned by the host, supplied separately from the active Worker conversation. */
+  historyPrefix?: readonly HistoryMessage[];
   /** Original provider usage, before Swarm can replace unreported fields with zero. Task calls only. */
   onUsage?(usage: ModelUsage | undefined): void;
   /** Synchronous admission, before sending a task model request upstream. */
@@ -280,18 +286,17 @@ export function isSwarmCompaction(body: ChatRequest): boolean {
     && content.includes("<coverage_check>") && content.includes("<state_snapshot>");
 }
 
-export async function startModelGateway(
+export function prepareModelGateway(
   endpoint: ModelEndpoint,
   policy: ModelClientPolicy,
   signal: AbortSignal,
   streamer: Streamer = streamModelTurn,
   observer?: ModelCallObserver,
   lifecycle?: ModelGatewayLifecycle,
-  /** The token for the next upstream request. Read per request so a run
-   *  follows a credential rotated while it is running. */
+  token: string = randomUUID(),
+  // Resolve the bearer credential for each provider request so rotation reaches in-flight runs.
   resolveToken?: () => string | undefined,
-): Promise<ModelGateway> {
-  const token = randomUUID();
+) {
   const produced = new Map<string, Record<string, unknown>>();
   let last: ReturnType<ModelGateway["lastTurn"]>;
   let lastFailure: ReturnType<ModelGateway["lastFailure"]>;
@@ -310,7 +315,7 @@ export async function startModelGateway(
     const own = message.role === "assistant" ? produced.get(turnKey(message)) : undefined;
     return (own ?? message) as typeof message;
   };
-  const server: Server = createServer(async (request: IncomingMessage, response: ServerResponse) => {
+  const handle = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     const fail = (status: number, message: string, code?: string) => {
       if (!response.headersSent) response.writeHead(status, { "content-type": "application/json" });
       response.end(JSON.stringify({ error: { message, type: "model_gateway_error", ...(code ? { code } : {}) } }));
@@ -381,7 +386,8 @@ export async function startModelGateway(
         error instanceof GatewayRejection ? error.code : undefined);
       return;
     }
-    const { history, systemPrompt, tools } = translated;
+    const { history: requestHistory, systemPrompt, tools } = translated;
+    const history = lifecycle?.historyPrefix?.length ? [...lifecycle.historyPrefix, ...requestHistory] : requestHistory;
     const housekeeping = request.headers["x-sciencediscovery-model-purpose"] === "housekeeping";
     const auxiliary = housekeeping || isSwarmCompaction(body);
     // The legacy default-model route selects the latest active endpoint, not
@@ -518,8 +524,9 @@ export async function startModelGateway(
     };
     const record = async (turn: ModelTurn) => {
       if (!auxiliary) lifecycle?.onUsage?.(turn.usage);
-      if (observed) await observe("completion", () => observed.completed(turn, history, call));
+      if (observed) await observe("completion", () => observed.completed(turn, history, call, completedThinking || undefined));
     };
+    let completedThinking = "";
     const streamTurn = async (
       callbacks: ModelStreamRetryCallbacks,
       state: { text: boolean },
@@ -536,7 +543,16 @@ export async function startModelGateway(
       });
       for (let attempt = 0; ; attempt += 1) {
         try {
-          return await streamer(requestEndpoint, systemPrompt, history, tools, requestPolicy, controller.signal, replay.callbacksFor(attempt, callbacks));
+          let thinking = "";
+          const turn = await streamer(requestEndpoint, systemPrompt, history, tools, requestPolicy, controller.signal, replay.callbacksFor(attempt, {
+            ...callbacks,
+            onThinkingDelta: (delta) => {
+              if (observed) thinking += delta;
+              callbacks.onThinkingDelta?.(delta);
+            },
+          }));
+          completedThinking = thinking;
+          return turn;
         } catch (error) {
           // A model stream can fail after sending hidden reasoning or partial
           // tool arguments. Tool calls are withheld until the stream reaches a
@@ -588,8 +604,15 @@ export async function startModelGateway(
         const visible = { text: false };
         const turn = await streamTurn({
           onProgress: () => { upstream(); trace("receive"); },
-          onTextDelta: (delta) => { if (delta.length > 0) visible.text = true; writeDelta({ content: delta }); },
-          onThinkingDelta: (delta) => writeDelta({ reasoning_content: delta }),
+          onTextDelta: (delta) => {
+            if (delta.length > 0) visible.text = true;
+            if (!auxiliary && delta.length > 0) lifecycle?.onTextDelta?.(delta);
+            writeDelta({ content: delta });
+          },
+          onThinkingDelta: (delta) => {
+            if (!auxiliary && delta.length > 0) lifecycle?.onThinkingDelta?.(delta);
+            writeDelta({ reasoning_content: delta });
+          },
           onToolCallDelta: (delta) => {
             // Keep tool arguments behind the finish boundary: even valid JSON
             // can be semantically incomplete when the response hits its cap.
@@ -640,6 +663,10 @@ export async function startModelGateway(
       await recordInvalidArguments(turn, id);
       const invalid = invalidCalls(turn);
       if (!auxiliary) remember(turn, body);
+      if (!auxiliary) {
+        const content = textOf(turn.assistantMessage.content);
+        if (content) lifecycle?.onTextDelta?.(content);
+      }
       await record(turn);
       const content = typeof turn.assistantMessage.content === "string" ? turn.assistantMessage.content : textOf(turn.assistantMessage.content);
       const withheld = turn.truncated && turn.toolCalls.length ? WITHHELD_TOOLS : invalid.length ? withheldNotice(turn, invalid) : "";
@@ -666,7 +693,10 @@ export async function startModelGateway(
       trace(controller.signal.aborted ? "cancelled" : "error", true);
       const status = failure instanceof ModelRequestError && failure.statusCode >= 400 && failure.statusCode < 600 ? failure.statusCode : 502;
       const original = failure instanceof Error ? failure.message : String(failure);
-      const message = endpoint.apiToken ? original.split(endpoint.apiToken).join("[redacted]") : original;
+      const message = [requestEndpoint.apiToken, endpoint.apiToken].reduce<string>(
+        (text, token) => token ? text.split(token).join("[redacted]") : text, original,
+      );
+      if (!auxiliary && !controller.signal.aborted) lifecycle?.onFailure?.(message);
       if (response.headersSent) {
         // Mid-stream: tell the client the way OpenAI does, then stop.
         response.write(`data: ${JSON.stringify({ error: { message, type: "model_gateway_error" } })}\n\n`);
@@ -678,16 +708,36 @@ export async function startModelGateway(
       active.delete(id);
       signal.removeEventListener("abort", abort);
     }
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const { port } = server.address() as AddressInfo;
+  };
   return {
-    url: `http://127.0.0.1:${port}/v1`,
+    handle,
     token,
     restore,
     lastTurn: () => last,
     lastFailure: () => lastFailure,
     diagnostics: () => [...active.values()].map(snapshot => snapshot()),
+  };
+}
+
+export async function startModelGateway(
+  endpoint: ModelEndpoint,
+  policy: ModelClientPolicy,
+  signal: AbortSignal,
+  streamer: Streamer = streamModelTurn,
+  observer?: ModelCallObserver,
+  lifecycle?: ModelGatewayLifecycle,
+  resolveToken?: () => string | undefined,
+): Promise<ModelGateway> {
+  const { handle, ...gateway } = prepareModelGateway(endpoint, policy, signal, streamer, observer, lifecycle, undefined, resolveToken);
+  const server: Server = createServer(handle);
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => { server.off("error", reject); resolve(); });
+  });
+  const { port } = server.address() as AddressInfo;
+  return {
+    ...gateway,
+    url: `http://127.0.0.1:${port}/v1`,
     close: () => new Promise<void>((resolve) => { server.close(() => resolve()); server.closeAllConnections(); }),
   };
 }

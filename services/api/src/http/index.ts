@@ -38,6 +38,11 @@ import { tmpdir } from "node:os";
 import { CasStore, VersionStore, withWorkspaceMutation } from "@sciencediscovery/cas";
 import { sessionTrajectory, trajectoryMaxEvents } from "../trajectory.js";
 import { jiuwenSwarmConfigFromEnv, jiuwenSwarmWebBackend, webSettingsBackends, type JiuwenSwarmAgentConfig } from "../agent-run/jiuwenswarm-agent.js";
+import { configuredAgentExecutor } from "../agent-run/create-agent-run.js";
+import { hyperbotConfigFromEnv } from "../agent-run/hyperbot-agent.js";
+import { recoverHyperbotRuns } from "../agent-run/hyperbot-run-recovery.js";
+import { handleHyperbotModelGateway } from "../agent-run/hyperbot-model-gateway.js";
+import { handleHyperbotSearchGateway } from "./hyperbot-search.js";
 import { importSkillsToJiuwenSwarm, listJiuwenSwarmSkills, setJiuwenSwarmLanguage, setJiuwenSwarmSkillEnabled, setJiuwenSwarmSkillsEnabled } from "../agent-run/jiuwenswarm-skills.js";
 import { syncWebSettingsToJiuwenSwarm } from "../agent-run/jiuwenswarm-web-settings.js";
 import { dirname, join, resolve } from "node:path";
@@ -669,6 +674,8 @@ class StartupUnavailableError extends Error {
 }
 
 export function createApiServer(config = loadServerConfig(), dependencies: ApiServerDependencies = {}): Server {
+  const agentExecutor = configuredAgentExecutor().name;
+  const hyperbot = agentExecutor === "hyperbot" ? hyperbotConfigFromEnv() : undefined;
   // The bundled Skill packages are read once from this root. Tests point it at
   // a temporary tree so a malformed built-in can be reproduced without editing
   // the checkout; production keeps the checkout it is running from.
@@ -762,10 +769,10 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         tools: server.tools.filter(tool => selectedTools.get(server.id)?.has(tool.name)).sort((a, b) => a.name.localeCompare(b.name)) })).sort((a, b) => a.id.localeCompare(b.id)) ?? [],
     });
     });
-    const swarmConfig = jiuwenSwarmConfigFromEnv();
+    const swarmConfig = agentExecutor === "jiuwenswarm" ? jiuwenSwarmConfigFromEnv() : undefined;
     return configurationFramework(store, {
-    nativeExecutor: !swarmConfig,
-    // The product's Web tools answer search and fetch whenever ScienceDiscovery runs them, including under JiuwenSwarm.
+    executor: agentExecutor,
+    nativeExecutor: agentExecutor === "native",
     webBackend: jiuwenSwarmWebBackend(swarmConfig),
     mcpMetadata: platform.customMcpServers,
     mcpTimeout: platform.customMcpServers,
@@ -774,7 +781,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
     mcpHeaderCredential: platform.customMcpServers,
     mcpAvailability: platform.customMcpServers,
     mcpDeletion: platform.customMcpServers,
-    jiuwenLiveWait: Boolean(swarmConfig),
+    liveToolWait: agentExecutor === "jiuwenswarm" || Boolean(hyperbot?.toolCatalog),
     connectors: () => mcpRegistry.listManifests().map(manifest => {
       const status = mcpCatalog.getStatus(manifest.id);
       return { id: manifest.id, name: mcpConnectorManifest(manifest).displayName ?? manifest.id,
@@ -791,7 +798,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
     },
     activate: (record, receipt) => prepareNativeConnectorActivation({ store, record, receipt, registry: mcpRegistry, catalog: mcpCatalog }),
     resume: async (sessionId, requestId) => {
-      if (jiuwenSwarmConfigFromEnv()) throw new Error("Jiuwen configuration resumes only its live tool call");
+      if (agentExecutor !== "native") throw new Error("This executor resumes configuration through its live tool call");
       const continuation = await ensureConfigurationContinuation(store, sessionId, requestId);
       if (continuation?.status === "queued") scheduleSessionRuns(
         store, runnerClient, provenanceRecorder, mcpBroker, webBroker, mcpRegistry, mcpCatalog,
@@ -1204,7 +1211,9 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
   store.setSkillSelectionAvailable(!jiuwenSwarm || jiuwenSwarm.skillSelection === "desktop");
   // The Web implementation can be the product's own even when JiuwenSwarm runs the loop. The Web pages read
   // `webBackend`; `backend` stays the executor signal that skills, specialists and the UI language follow.
-  const webBackends = webSettingsBackends(jiuwenSwarm);
+  const webBackends = hyperbot
+    ? { backend: "hyperbot" as const, webBackend: "hyperbot" as const, hyperbotSearchGateway: hyperbot.mode === "gateway" }
+    : webSettingsBackends(jiuwenSwarm);
   // The UI's language as JiuwenSwarm's; remembered so that each page load does not rewrite JiuwenSwarm's config.
   let jiuwenSwarmLanguage: "en" | "zh" | undefined;
   const syncJiuwenSwarmWeb = async () => jiuwenSwarm
@@ -1453,6 +1462,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         };
         const sandboxNetworkSettings = store.getSandboxNetworkSettings();
         sendJson(response, 200, {
+          agentExecutor,
           // [About] The packaged shell's build identity, when it injected one.
           // Omitted entirely otherwise — a browser-started stack has no
           // payload to describe, and an empty object would claim otherwise.
@@ -1477,6 +1487,8 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         return;
       }
       await ready;
+      if (await handleHyperbotModelGateway(request, response, url)) return;
+      if (hyperbot?.mode === "gateway" && await handleHyperbotSearchGateway(request, response, url, hyperbot.gatewayToken, store)) return;
       // Authenticated by a run-scoped token rather than the user's, so it sits
       // ahead of the `/api/` gate. It is not open: an invalid or expired run
       // token is a 401, and the token grants this endpoint and nothing else.
@@ -5670,6 +5682,13 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
     void processConfigurationTimers().catch((error) => apiLog.warn("configuration_timer_failed", { errorMessage: shortErrorMessage(error) }));
   }).catch(() => undefined);
   server.once("close", () => { configurationClosed = true; clearInterval(configurationTimer); });
+  if (hyperbot) {
+    const recovery = new AbortController();
+    server.once("close", () => recovery.abort());
+    void ready.then(() => {
+      if (!recovery.signal.aborted) return recoverHyperbotRuns(config.dataDir, hyperbot, recovery.signal);
+    }).catch(() => apiLog.warn("hyperbot_run_recovery_failed", {}));
+  }
   server.on("close", () => {
     store.close();
   });
