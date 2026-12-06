@@ -17,7 +17,6 @@ const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux",
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
-import { mock } from "node:test";
 
 import type { ProxyDefaultPolicy, ProxyServerKind } from "@sciencediscovery/schema";
 
@@ -63,11 +62,11 @@ test("resolveProxyPolicy handles inherit, none, custom, environment, and system"
   }
 });
 
-test("system proxy policy reads Windows manual proxy settings and caches the result", () => {
+test("system proxy policy reads Windows manual proxy settings and caches the result", (t) => {
   const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
   Object.defineProperty(process, "platform", { value: "win32" });
   let output = "";
-  const read = mock.method(childProcess, "execFileSync", (command: unknown, args: unknown) => {
+  const read = t.mock.method(childProcess, "execFileSync", (command: unknown, args: unknown) => {
     assert.equal(command, "reg.exe");
     assert.deepEqual(args, ["query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"]);
     return output;
