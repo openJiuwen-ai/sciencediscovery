@@ -115,6 +115,18 @@
       ]
     },
     {
+      "source": "services/api/src/execution-lines.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/execution-lines.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "services/api/src/http/index.ts",
       "risk": "P0",
       "owner": "api",
@@ -1558,6 +1570,18 @@
       ]
     },
     {
+      "source": "services/api/src/http/platform-completion.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/http/platform-completion.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "services/api/src/http/bootstrap-tokens.ts",
       "risk": "P1",
       "owner": "api",
@@ -2227,6 +2251,40 @@
           "source": "apps/desktop/tests/trajectory-export.test.ts",
           "layer": "ut",
           "complexity": "C1"
+        },
+        {
+          "source": "apps/desktop/tests/api-trajectory.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/app/trajectory-ledger.ts",
+      "risk": "P2",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/trajectory-ledger.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/views/Trajectory.tsx",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/trajectory-view.test.tsx",
+          "layer": "ut",
+          "complexity": "C3"
+        },
+        {
+          "source": "apps/desktop/e2e/trajectory.spec.ts",
+          "layer": "ui-st",
+          "complexity": "C3"
         }
       ]
     },
@@ -3408,6 +3466,18 @@
       ]
     },
     {
+      "source": "services/api/src/research-package-members.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/research-package-members.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "services/api/src/runner-management.ts",
       "risk": "P1",
       "owner": "api",
@@ -4424,6 +4494,18 @@
       ]
     },
     {
+      "source": "apps/desktop/src/views/use-dialog-focus-trap.ts",
+      "risk": "P2",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/use-dialog-focus-trap.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "apps/desktop/src/views/settings/McpModal.tsx",
       "risk": "P2",
       "owner": "desktop",
@@ -4635,6 +4717,42 @@
           "source": "apps/desktop/tests/run-failure-retry.test.tsx",
           "layer": "ut",
           "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/app/build-identity.ts",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/build-identity.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/app/use-build-identity.ts",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/about-settings.test.tsx",
+          "layer": "ut",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/views/settings/AboutSettings.tsx",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/about-settings.test.tsx",
+          "layer": "ut",
+          "complexity": "C3"
         }
       ]
     },

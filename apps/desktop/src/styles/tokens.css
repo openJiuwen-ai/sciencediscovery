@@ -124,4 +124,14 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 ::selection { background: var(--primary-tint); color: #172554; }
 h1, h2, h3, h4, p { margin: 0; }
 
-
+/* The settings surface's type scale: three sizes, declared once (#1642).
+ * Deeper levels are weight and colour, never a fourth size. Line heights are
+ * set with each size so text does not get denser as the sizes converge. */
+:root {
+  --settings-font-heading: 15px;
+  --settings-font-body: 13px;
+  --settings-font-meta: 11px;
+  --settings-line-heading: 20px;
+  --settings-line-body: 18px;
+  --settings-line-meta: 16px;
+}

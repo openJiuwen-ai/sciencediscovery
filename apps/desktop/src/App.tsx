@@ -117,6 +117,7 @@ import { MemoryCardDialog } from "./views/MemoryCardDialog.js";
 import { OfflineScreen } from "./views/OfflineScreen.js";
 import { Rail } from "./views/Rail.js";
 import { SessionBar } from "./views/SessionBar.js";
+import { Trajectory } from "./views/Trajectory.js";
 import { IdeaResearchCards } from "./views/idea/IdeaResearchCard.js";
 import { IdeaResearchPanel } from "./views/idea/IdeaResearchPanel.js";
 import { LegacyIdeaCard, LegacyIdeaTreePanel, useLegacyIdeaTree } from "./views/idea/LegacyIdeaTree.js";
@@ -169,6 +170,11 @@ export function App({ initialToken }: Props) {
    *  window reloads. Another page's close does not re-read it. */
   const [skillsEpoch, setSkillsEpoch] = useState(0);
   const skillsVisited = useRef(false);
+  /** The same signal for 专家: a role disabled, renamed or edited in 设置 must
+   *  reach the composer's 会话设置 row without a window reload, because that row
+   *  is what says whether the open Session's binding is usable. */
+  const [specialistsEpoch, setSpecialistsEpoch] = useState(0);
+  const specialistsVisited = useRef(false);
   /** The citation whose memory card is open. It is a dialog over whichever
    *  document cites it, not a surface: closing it leaves the reader exactly
    *  where the chip was pressed. */
@@ -214,6 +220,9 @@ export function App({ initialToken }: Props) {
    *  mode of the panel rather than a fourth tab: the transcript's line opens
    *  it, and the panel's own back arrow closes it. */
   const [openSubagentId, setOpenSubagentId] = useState<string | undefined>();
+  /** Which view fills the session area. The trajectory board reads the
+   *  Session it was opened for, so switching Sessions returns to the chat. */
+  const [sessionView, setSessionView] = useState<"conversation" | "trajectory">("conversation");
   /** One input or result block of a tool call, shown in the panel. Like the
    *  subagent, it is a mode of the panel rather than a tab, and the two are
    *  mutually exclusive: one panel can only show one record. */
@@ -251,6 +260,9 @@ export function App({ initialToken }: Props) {
   // a mutable header through every call site.
   const client = useMemo(() => new ApiClient(token, onAuthRejected), [onAuthRejected, token]);
   const { actions, boot, state } = useWorkspace(client, onAuthRejected);
+  useEffect(() => {
+    setSessionView("conversation");
+  }, [state.sessionId]);
   // A Git Skill import keeps running in the API across a reload, but switching
   // its new packages on is the client's work. Pick the job back up once the
   // backend has answered, before the reader opens 设置 again; an extra request
@@ -1374,8 +1386,8 @@ export function App({ initialToken }: Props) {
     // that carries the failure's diagnostics, so it must have a listener.
     return (
       <>
-        <OfflineScreen onRetry={actions.retryBoot} reason="unreachable" />
-        <FeedbackDialog />
+        <OfflineScreen client={client} onRetry={actions.retryBoot} reason="unreachable" />
+        <FeedbackDialog client={client} />
       </>
     );
   }
@@ -1505,6 +1517,7 @@ export function App({ initialToken }: Props) {
     // so the user page is never buried under the settings surface.
     setAccountOpen(false);
     if (group === "skills") skillsVisited.current = true;
+    if (group === "specialists") specialistsVisited.current = true;
     setSettingsOpen(true);
   };
 
@@ -1515,6 +1528,12 @@ export function App({ initialToken }: Props) {
     if (skillsVisited.current) {
       skillsVisited.current = false;
       setSkillsEpoch((epoch) => epoch + 1);
+    }
+    // The same reasoning for 专家: a disable or an edit there is the reason the
+    // open Session's 专家 row can be stale.
+    if (specialistsVisited.current) {
+      specialistsVisited.current = false;
+      setSpecialistsEpoch((epoch) => epoch + 1);
     }
   };
 
@@ -1897,6 +1916,7 @@ export function App({ initialToken }: Props) {
     // page and the conversation are named the way `Landing` is keyed.
     surfaceKey: landingKey(state),
     skillsEpoch,
+    specialistsEpoch,
     unavailableModel: creditsModelSignedOut
       || Boolean(state.detail?.settingsOverrides?.modelId && !state.models.some(model => model.id === state.detail?.settingsOverrides.modelId)),
     unavailableModelText: creditsModelSignedOut ? TEXT.errors.modelSignInRequired : undefined,
@@ -2011,8 +2031,17 @@ export function App({ initialToken }: Props) {
             sidebarCollapsed={showExpand}
             workspaceOpen={panelOpen}
             workspaceToggleAvailable={panelCanShow(resize.viewport)}
+            view={sessionView}
+            onViewChange={state.sessionId ? setSessionView : undefined}
           />
-          {landing ? (
+          {sessionView === "trajectory" && state.sessionId !== undefined ? (
+            <Trajectory
+              client={client}
+              onClose={() => setSessionView("conversation")}
+              sessionId={state.sessionId}
+              title={state.detail ? sessionTitle(state.detail.title) : undefined}
+            />
+          ) : landing ? (
             /* The page's category and its open topic row belong to one
                session; the key is what ends them when the session does. */
             <Landing
@@ -2216,6 +2245,7 @@ export function App({ initialToken }: Props) {
           onClose={closeSettings}
           onGroupChange={(next) => {
             if (next === "skills") skillsVisited.current = true;
+            if (next === "specialists") specialistsVisited.current = true;
             setSettingsGroup(next);
           }}
           // 设置 is where a user looks when the interface is what they cannot
@@ -2349,7 +2379,7 @@ export function App({ initialToken }: Props) {
         <ConfirmDialog onDismiss={actions.dismissConfirm} request={state.confirm} />
       ) : null}
 
-      <FeedbackDialog />
+      <FeedbackDialog client={client} />
     </CheckpointReplyProvider>
   );
 }

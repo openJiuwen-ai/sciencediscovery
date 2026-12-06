@@ -23,6 +23,7 @@ set -a && source .env && set +a
 | `SCIENCE_AGENT_EXECUTOR` | `jiuwenswarm` with the stack launcher | Selects `jiuwenswarm` or `native`; direct API startup without the launcher defaults to native. See [Agent backends](agent-backends.md). |
 | `SCIENCE_AGENT_JIUWENSWARM_PROMPT` | `prepend` | JiuwenSwarm prompt handling; `replace` selects the product prompt instead. |
 | `SCIENCE_AGENT_JIUWENSWARM_TOOLS` | `jiuwenswarm` | JiuwenSwarm tools plus product tools; `ours` selects the product tool list. |
+| `SCIENCE_AGENT_JIUWENSWARM_WEB_TOOLS` | `jiuwenswarm` | Whose Web tools the model gets under Swarm; `ours` keeps the product `web_search`/`web_fetch` and hides Swarm's. |
 | `SCIENCE_AGENT_JIUWENSWARM_PLANNING` | `todo` | JiuwenSwarm todo tools; `update_plan` selects the product planning tool. |
 | `SCIENCE_AGENT_JIUWENSWARM_SUBAGENTS` | `task` | Platform task bridge (children still use Swarm); `jiuwenswarm` selects native Swarm subagents. |
 | `SCIENCE_AGENT_JIUWENSWARM_SKILLS` | `jiuwenswarm` | Install selected Skills into Swarm when default prompt/tools are used; `ours` uses product loading. |
@@ -114,7 +115,7 @@ Compose reads the root `.env` (template: `.env.docker.example`) and interpolates
 | `SCIENCE_AGENT_LOG_MAX_BYTES` | `10485760` | Maximum bytes per log category before rotation |
 | `SCIENCE_AGENT_LOG_BACKUP_COUNT` | `5` | Rotated files kept per category |
 | `SCIENCE_AGENT_EXECUTOR` | `jiuwenswarm` | Backend selected by the stack launcher; `native` opts out. |
-| `SCIENCE_AGENT_JIUWENSWARM_PROMPT` / `SCIENCE_AGENT_JIUWENSWARM_TOOLS` / `SCIENCE_AGENT_JIUWENSWARM_PLANNING` / `SCIENCE_AGENT_JIUWENSWARM_SUBAGENTS` / `SCIENCE_AGENT_JIUWENSWARM_SKILLS` | `prepend` / `jiuwenswarm` / `todo` / `task` / `jiuwenswarm` | JiuwenSwarm-specific behavior; see [Agent backends](agent-backends.md). Compose forwards these keys from `.env`. |
+| `SCIENCE_AGENT_JIUWENSWARM_PROMPT` / `SCIENCE_AGENT_JIUWENSWARM_TOOLS` / `SCIENCE_AGENT_JIUWENSWARM_WEB_TOOLS` / `SCIENCE_AGENT_JIUWENSWARM_PLANNING` / `SCIENCE_AGENT_JIUWENSWARM_SUBAGENTS` / `SCIENCE_AGENT_JIUWENSWARM_SKILLS` | `prepend` / `jiuwenswarm` / `jiuwenswarm` / `todo` / `task` / `jiuwenswarm` | JiuwenSwarm-specific behavior; see [Agent backends](agent-backends.md). Compose forwards these keys from `.env`. |
 | `SCIENCE_AGENT_CONTEXT_MODE` | `dynamic` | Native-loop context-assembly mode; `legacy` and `shadow` exist for debugging and regression comparison. JiuwenSwarm owns its own model context. |
 | `SCIENCE_AGENT_CONTEXT_PROMPT_BUDGET_CHARS`, `…_SECTION_MAX_CHARS`, `…_DATA_BUDGET_CHARS`, `…_ATTACHMENT_MAX_CHARS`, `…_CONTRIBUTED_MESSAGE_BUDGET_CHARS`, `…_MAX_CONTRIBUTED_MESSAGES`, `…_WINDOW_MESSAGES`, `…_WINDOW_ROUNDS`, `…_WINDOW_TOKENS` | see `.env.docker.example` | Native-loop context-assembly budgets and windows; see [Context assembly](../developer-docs/context-assembly.md) |
 | `SCIENCE_AGENT_CONTEXT_TRACE` / `SCIENCE_AGENT_CONTEXT_TRACE_DIR` | `0` / `/app/data/context-traces` | Context-assembly tracing switch and output directory |

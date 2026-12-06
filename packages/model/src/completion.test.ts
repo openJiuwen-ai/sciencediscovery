@@ -442,7 +442,8 @@ test("stream framing and the assembled answer have independent byte limits", asy
     return completeChatRequest(endpoint, body, AbortSignal.timeout(1000),
       async () => new Response(stream, { headers: { "content-type": "text/event-stream" } }), 256, true, wireLimit);
   };
-  assert.equal((await (await invoke("short answer", 2048)).json()).choices[0].message.content, "short answer");
+  const result = await (await invoke("short answer", 2048)).json() as ContentCompletionPayload;
+  assert.equal(result.choices[0]!.message.content, "short answer");
   await assert.rejects(invoke("short answer", 512), /byte limit \(512 bytes\)/);
   await assert.rejects(invoke("x".repeat(300), 2048), /completion exceeds the byte limit \(256 bytes\)/);
   await assert.rejects(completeChatRequest(endpoint, body, AbortSignal.timeout(1000),

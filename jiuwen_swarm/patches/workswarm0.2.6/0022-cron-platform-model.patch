@@ -1,0 +1,120 @@
+diff --git a/jiuwenswarm/agents/harness/common/tools/cron/cron_runtime.py b/jiuwenswarm/agents/harness/common/tools/cron/cron_runtime.py
+index f32c833..40c5d5c 100644
+--- a/jiuwenswarm/agents/harness/common/tools/cron/cron_runtime.py
++++ b/jiuwenswarm/agents/harness/common/tools/cron/cron_runtime.py
+@@ -137,9 +137,24 @@ class _CronToolsCronBackend(CronToolBackend):
+             inherited = str(meta.get("model") or "").strip()
+             if not inherited:
+                 return payload
+-            from jiuwenswarm.gateway.cron.models import validate_cron_model
++            from jiuwenswarm.gateway.cron.models import (
++                PLATFORM_DEFAULT_ALIAS,
++                validate_cron_model,
++            )
+ 
+-            canonical = validate_cron_model(inherited)
++            try:
++                canonical = validate_cron_model(inherited)
++            except ValueError:
++                # The session runs a ScienceDiscovery model whose real name is
++                # only in the run's private connection, never the global catalog.
++                # Store the platform's default alias so the job survives, and let
++                # the adapter's default route serve it when it fires.
++                canonical = PLATFORM_DEFAULT_ALIAS
++                logger.info(
++                    "[CronRuntimeBridge] cron job model %r is run-private; using %s",
++                    inherited,
++                    canonical,
++                )
+             if canonical:
+                 out = dict(payload)
+                 out["model_name"] = canonical
+diff --git a/jiuwenswarm/agents/harness/common/tools/cron/cron_tools.py b/jiuwenswarm/agents/harness/common/tools/cron/cron_tools.py
+index aea10f2..079a435 100644
+--- a/jiuwenswarm/agents/harness/common/tools/cron/cron_tools.py
++++ b/jiuwenswarm/agents/harness/common/tools/cron/cron_tools.py
+@@ -15,6 +15,7 @@ from jiuwenswarm.gateway.cron.cron_expr import normalize_cron_expr
+ from jiuwenswarm.gateway.cron.store import CronJobStore, _PROACTIVE_TICK_MODE
+ from jiuwenswarm.gateway.cron.scheduler import _cron_next_push_dt, CronSchedulerService
+ from jiuwenswarm.gateway.cron.models import (
++    PLATFORM_DEFAULT_ALIAS,
+     CronJob,
+     CronTargetChannel,
+     cron_job_modes_for_tools,
+@@ -519,7 +520,22 @@ class CronTools:
+                 normalized["model_name"] = inherited_model
+         model_name_raw = normalized.get("model_name")
+         if model_name_raw is not None and str(model_name_raw).strip():
+-            model_kw["model_name"] = validate_cron_model(model_name_raw)
++            try:
++                model_kw["model_name"] = validate_cron_model(model_name_raw)
++            except ValueError:
++                inherited = str(self._route().model_name or "").strip()
++                if inherited and str(model_name_raw).strip() == inherited:
++                    # A ScienceDiscovery run-private model name is not in the
++                    # global catalog by design. Keep the job with the platform
++                    # alias instead of refusing to create it.
++                    model_kw["model_name"] = PLATFORM_DEFAULT_ALIAS
++                    logger.info(
++                        "[CronTools] model %r is run-private; storing %s",
++                        model_name_raw,
++                        PLATFORM_DEFAULT_ALIAS,
++                    )
++                else:
++                    raise
+         # project_dir -> project_id follows the same rules as the gateway controller.
+         # 用 key presence 区分「未传」和「显式空串」：显式传 "" 归默认项目，
+         # 未传时从 route 上下文取 project_dir（设计文档 §5.1）。
+@@ -602,7 +618,15 @@ class CronTools:
+         if "mode" in normalized_patch:
+             normalized_patch["mode"] = normalize_cron_job_mode(normalized_patch.get("mode"))
+         if "model_name" in normalized_patch:
+-            normalized_patch["model_name"] = validate_cron_model(normalized_patch.get("model_name"))
++            model_name_raw = normalized_patch.get("model_name")
++            try:
++                normalized_patch["model_name"] = validate_cron_model(model_name_raw)
++            except ValueError:
++                inherited = str(self._route().model_name or "").strip()
++                if inherited and str(model_name_raw).strip() == inherited:
++                    normalized_patch["model_name"] = PLATFORM_DEFAULT_ALIAS
++                else:
++                    raise
+
+         # work_mode / project_id / project_dir 重解析(共享 helper):
+         # 与 CronController.update_job 共用同一 ``resolve_cron_job_patch``,
+
+diff --git a/jiuwenswarm/gateway/cron/models.py b/jiuwenswarm/gateway/cron/models.py
+index 43a5587..ec678e5 100644
+--- a/jiuwenswarm/gateway/cron/models.py
++++ b/jiuwenswarm/gateway/cron/models.py
+@@ -229,6 +229,20 @@ def normalize_cron_job_timeout_seconds(raw: Any) -> int | None:
+     return value
+ 
+ 
++# The alias ScienceDiscovery gives JiuwenSwarm's default-model entry. A run's real
++# model name is deliberately NOT in the global catalog (the run carries a private
++# connection), so a scheduled task that inherits that name cannot resolve here.
++# Falling back to this alias keeps the job storable and runnable: the alias points
++# at the adapter's `/llm/default/v1`, which resolves the current global
++# platform model (see `services/adapter/.../llm_proxy.py`, LlmRoutes
++# .set_platform_default).
++PLATFORM_DEFAULT_ALIAS = "sciencediscovery-default"
++
++
++def is_platform_default_alias(value: str) -> bool:
++    return value.strip() == PLATFORM_DEFAULT_ALIAS
++
++
+ def validate_cron_model(raw: Any) -> str | None:
+     """Validate model name/alias against configured models. Returns canonical model_name or raises.
+ 
+@@ -247,6 +261,9 @@ def validate_cron_model(raw: Any) -> str | None:
+     value = str(raw).strip()
+     if not value:
+         return None
++    if is_platform_default_alias(value):
++        # The adapter owns this entry; do not require it to be in config.yaml.
++        return PLATFORM_DEFAULT_ALIAS
+     from jiuwenswarm.common.config import get_model_config, get_model_names
+ 
+     entry = get_model_config(value)

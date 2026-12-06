@@ -34,7 +34,8 @@ import { ApiRequestError } from "../../api/client.js";
 import { getIdeaTreeSettings, updateIdeaTreeSettings } from "../../api/settings.js";
 import { useLoaded } from "../../app/use-loaded.js";
 import { TEXT } from "../../text.js";
-import { Group, LoadGate, Row, Select } from "./rows.js";
+import { ListSelect } from "./ListSelect.js";
+import { Group, LoadGate, Row } from "./rows.js";
 
 const t = TEXT.settings.system.ideaTree;
 
@@ -206,26 +207,29 @@ export function IdeaTreeSettings({ client }: { client: ApiClient }) {
         <>
           <Group heading={t.scopeHeading}>
             <Row hint={t.templateHint} title={t.template}>
-              <Select
+              <ListSelect
+                caption={false}
                 label={t.template}
                 onChange={(value) => editField({ templateId: value as IdeaTreeSettingsDetails["templateId"] })}
-                options={TEMPLATES}
+                choices={TEMPLATES}
                 value={draft.templateId}
               />
             </Row>
             <Row hint={t.intensityHint} title={t.intensity}>
-              <Select
+              <ListSelect
+                caption={false}
                 label={t.intensity}
                 onChange={(value) => editField({ explorationIntensity: value as IdeaTreeSettingsDetails["explorationIntensity"] })}
-                options={INTENSITIES}
+                choices={INTENSITIES}
                 value={draft.explorationIntensity}
               />
             </Row>
             <Row hint={t.directionHint} title={t.direction}>
-              <Select
+              <ListSelect
+                caption={false}
                 label={t.direction}
                 onChange={(value) => editField({ scoreDirection: value as IdeaTreeSettingsDetails["scoreDirection"] })}
-                options={DIRECTIONS}
+                choices={DIRECTIONS}
                 value={draft.scoreDirection}
               />
             </Row>

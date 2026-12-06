@@ -30,6 +30,9 @@ implements ModelClient<TMessage, ModelInput<TMessage>, ModelUsage> {
     private readonly endpoint: ModelEndpoint,
     private readonly policy: ModelClientPolicy,
     private readonly transport: ModelTurnTransport = streamModelTurn,
+    /** The endpoint for the next request; defaults to the constructor's. Read
+     *  per invoke so a run follows a credential rotated while it is running. */
+    private readonly resolveEndpoint?: () => ModelEndpoint,
   ) {}
 
   isInputTooLargeError(error: unknown): boolean {
@@ -48,7 +51,8 @@ implements ModelClient<TMessage, ModelInput<TMessage>, ModelUsage> {
     const replay = new EmptyTurnReplay(signal);
     for (let attempt = 0; ; attempt += 1) {
       try {
-        const turn = await this.transport(this.endpoint, input.systemPrompt, input.history, input.tools, this.policy, signal,
+        const endpoint = this.resolveEndpoint?.() ?? this.endpoint;
+        const turn = await this.transport(endpoint, input.systemPrompt, input.history, input.tools, this.policy, signal,
           replay.callbacksFor(attempt, {
             ...observer,
             // The rule below is this client's, so the transport must classify the one

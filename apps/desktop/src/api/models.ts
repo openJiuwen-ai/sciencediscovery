@@ -26,12 +26,26 @@ import type {
   TestModelConnectionRequest,
 } from "./types.js";
 
+/** The packaged build's identity, as `resources/version.json` records it.
+ *  Every field is optional because a payload assembled without git metadata
+ *  (or an older payload) legitimately carries fewer of them; an absent field
+ *  is "unknown", never a made-up value. */
+export interface BuildIdentity {
+  appVersion?: string;
+  repoCommit?: string;
+  builtAt?: string;
+  platform?: string;
+}
+
 /** `GET /health` and `GET /api/health` share one handler ahead of the `/api/`
  *  token gate. An unauthenticated 200 is liveness only (`service`/`liveness`);
- *  deployment details (including `runner` and `status`) are present only when
- *  the request carries a valid bearer token. A 200 never means "you are
- *  authenticated". */
+ *  deployment details (including `runner`, `status` and `build`) are present
+ *  only when the request carries a valid bearer token. A 200 never means "you
+ *  are authenticated". */
 export interface HealthReport {
+  /** Present only for an authenticated caller whose stack was started by the
+   *  desktop shell with `SD_BUILD_*` set. A browser-only stack omits it. */
+  build?: BuildIdentity;
   liveness?: string;
   memoryGraph?: string;
   // Present only for authenticated callers. The runner's own health body

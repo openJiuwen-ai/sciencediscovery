@@ -45,6 +45,12 @@ const CANDIDATE_KEYS = new Set(["id", "logicalName", "kind", "format", "mimeType
 // sources shed the duplicate payload first. Structured sources keep the generic
 // order because there structuredData is the result itself.
 const LITERATURE_SOURCE_IDS = new Set(["arxiv", "pubmed", "europe-pmc", "biorxiv", "medrxiv"]);
+// A view can be truncated because records were dropped, because a payload was
+// cut, or because fields *inside* records were shortened. Only the first two
+// can be recovered by asking for less; the third cannot, and telling the model
+// to refine the query for it is advice that recovers nothing (#1891).
+const FIELD_ONLY_INSTRUCTION = "No record was omitted; long fields (author lists, abstracts) were shortened to fit the model-view budget.";
+const FIELD_ONLY_RECOVERY = " The complete result is in _retainedOutput; read it with read_tool_output.";
 
 type JsonObject = Record<string, unknown>;
 
@@ -224,12 +230,21 @@ function fitEvidenceView(view: JsonObject, recordsKey: "papers" | "records", sta
   if (recordsTruncated || payloadTruncated) view.truncated = true;
   if (view.truncated === true) {
     const detail = view.sourceId === "arxiv" ? " Use get_paper with an arXiv identifier when a full abstract is needed." : "";
-    view.instruction = view.hasMore === true
-      ? `Use nextOffset to request the next result page.${detail}`
-      : `Refine the query or lower the result limit.${detail}`;
     if (payloadTruncated) {
       view.instruction = "Some evidence was omitted to fit the model-view budget. See _retainedOutput for recovery availability and instructions."
         + (view.hasMore === true ? " Use nextOffset to request the next result page." : "");
+    } else if (omitted) {
+      view.instruction = view.hasMore === true
+        ? `Use nextOffset to request the next result page.${detail}`
+        : `Refine the query or lower the result limit.${detail}`;
+    } else {
+      // Every record is still here and only fields inside them were shortened.
+      // Record-level advice ("refine the query or lower the limit") cannot
+      // recover a shortened author list, so this case names what actually
+      // happened; the recovery path is appended once the retained copy is known
+      // (#1891).
+      view.instruction = FIELD_ONLY_INSTRUCTION;
+      if (view.hasMore === true) view.instruction += " Use nextOffset to request the next result page.";
     }
   }
   if (utf8Bytes(view) <= MCP_VIEW_BUDGET) return view;
@@ -304,6 +319,14 @@ export function mcpModelResultView(result: unknown, sourceId: string, toolId: st
   // Serialize only when real business information was omitted. A depth/cycle
   // marker is not a complete result and must never receive a recovery ref.
   const retention = state.lossy && !safety.incomplete ? mcpRetainedContent(safe) : {};
+  // Field-level reduction is the one truncated shape whose full content is
+  // recoverable from the retained copy, so name that path here — but only when
+  // a copy was actually stored, rather than promising a ref that is not there.
+  if (typeof view.instruction === "string"
+    && view.instruction.startsWith(FIELD_ONLY_INSTRUCTION)
+    && retention.content !== undefined) {
+    view.instruction = view.instruction.replace(FIELD_ONLY_INSTRUCTION, FIELD_ONLY_INSTRUCTION + FIELD_ONLY_RECOVERY);
+  }
   if (state.lossy && retention.content === undefined) {
     view._retainedOutput = { instruction: retention.tooLarge
       ? `Content was omitted; the full result could not be stored for re-reading because it is larger than the ${MCP_RETENTION_MAX_BYTES / (1024 * 1024)} MiB retention budget. Re-run with a narrower request or explicit pagination.`

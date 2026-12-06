@@ -352,6 +352,10 @@ export const EN: Text = {
     searchRetry: "Retry",
     searchPlaceholder: "Search",
     searchLabel: "Search",
+    /** The search button's tooltip with the key it answers to. The aria
+     *  label stays the bare word: a screen reader is told the key through
+     *  `aria-keyshortcuts`, and hearing it twice reads as noise (#1864). */
+    searchLabelWithShortcut: (keys: string) => `Search (${keys})`,
     searchAll: "All",
     searchClose: "Close",
     searchKinds: "What to search",
@@ -395,6 +399,82 @@ export const EN: Text = {
     failed: "Could not export the trajectory",
   },
 
+  trajectoryView: {
+    viewConversation: "Chat",
+    viewTrajectory: "Trajectory",
+    title: "Trajectory",
+    summary: (turns: number, entries: number, agents: number) => `${turns} turns · ${entries} records · ${agents} agents`,
+    refresh: "Refresh",
+    back: "Back to chat",
+    loading: "Reading the trajectory…",
+    loadError: "Could not read the trajectory",
+    retry: "Retry",
+    empty: "This session has no trajectory yet. Run a task and come back.",
+    untimed: "These records have no reliable time; they are listed in record order.",
+    integrity: (count: number) => `Recording completeness (${count})`,
+    loadEarlier: "Load earlier records",
+    loadingEarlier: "Loading earlier records…",
+    turn: (turn: number) => `Turn ${turn}`,
+    noTimeGroup: "No recorded time",
+    kind: {
+      system: "System",
+      context: "Context",
+      user: "User",
+      assistant: "Assistant",
+      tool: "Tool",
+      toolResult: "Tool result",
+      mcp: "MCP",
+      request: (number: number) => `Request ${number}`,
+      compacted: "Compacted",
+      trimmed: "History trimmed",
+      uncompared: "Not compared",
+      update: "Update",
+    },
+    requestMeta: (messages: number, tools: number) => `${messages} messages · ${tools} tools`,
+    retryBadge: "Retry",
+    firstBadge: "First request",
+    systemPromptRow: "System prompt",
+    toolsRow: (count: number) => `${count} tool definitions`,
+    compactedRow: (messages: number | undefined, pruned: number | undefined) =>
+      ["Context compacted", messages === undefined ? "" : `${messages} messages merged`, pruned === undefined ? "" : `${pruned} tool results pruned`].filter(Boolean).join(" · "),
+    trimmedRow: (messages: number | undefined, pruned: number | undefined) =>
+      ["Older history changed", messages === undefined ? "" : `${messages} messages dropped`, pruned === undefined ? "" : `${pruned} tool results pruned`].filter(Boolean).join(" · "),
+    uncomparedRow: "The previous request's input could not be read, so this request was not compared.",
+    timeUnknown: "—",
+    inspector: {
+      overview: "Overview",
+      raw: "Raw JSON",
+      close: "Close inspector",
+      showAll: "Show all",
+      showLess: "Show less",
+      type: "Type",
+      agent: "Agent",
+      turn: "Turn",
+      status: "Status",
+      started: "Started",
+      ended: "Ended",
+      duration: "Duration",
+      request: "Request",
+      messages: "Messages",
+      tools: "Tool definitions",
+      rows: "New content",
+      snapshot: "This request's complete snapshot",
+      unavailable: "Nothing raw is available.",
+      requestRows: (count: number) => `${count} new rows`,
+    },
+    contextSource: {
+      durable: (channel: string) => `Durable state · ${channel}`,
+      attachment: (source: string) => `Attachment · ${source}`,
+      runtime: "Runtime context",
+      other: (source: string) => source,
+    },
+    errors: {
+      index: "Could not read the trajectory index",
+      detail: "Could not read the record detail",
+      inputs: "Could not read the new input rows",
+    },
+  },
+
   composer: {
     placeholder: "What can I help you with? Type “/” to reference a skill or instruction",
     /** After a design command is seeded the composer is no longer waiting for
@@ -426,6 +506,8 @@ export const EN: Text = {
     expertsBindingHint: "Binding applies this role's instructions to the main agent; the external runtime starts only when work is delegated explicitly with the Specialist's ID.",
     expertsDisabled: "Disabled",
     boundExpertDisabledHint: "Disabled for new selections; this session keeps its binding. Choose None to stop using it in subsequent turns.",
+    expertsBoundUnavailable: "Expert bound (unavailable)",
+    boundExpertUnavailableHint: "This session still holds an expert binding, but its name or availability cannot be read right now. Check or clear it in Settings → Experts; this is not treated as unbound.",
     expertsSearch: "Search by name",
     expertsEmpty: "No matching experts.",
     expertsLoading: "Loading experts…",
@@ -1229,6 +1311,32 @@ export const EN: Text = {
         action: "Replay",
       },
     },
+    /** 设置 › 关于. Read-only: the values come from the installation's own
+     *  version.json (through the shell) or, without a shell, from `/health`.
+     *  Every row can be copied, and the summary line is the text to paste into
+     *  an Issue. Missing fields say Unknown — never 0.0.0 or an empty row. */
+    about: {
+      heading: "Build identity",
+      appVersion: "Version",
+      appVersionHint: "The application version the installer declares, matching the release note.",
+      repoCommit: "Build commit",
+      repoCommitHint: "The Git commit this payload was built from; the full SHA opens on GitHub.",
+      builtAt: "Build time",
+      builtAtHint: "The UTC time written into version.json by the build machine, also shown in this device's time zone.",
+      platform: "Platform",
+      platformHint: "The system platform this payload targets.",
+      copy: "Copy",
+      copyRow: (label: string) => `Copy ${label}`,
+      copied: "Copied",
+      copyFailed: "Copy failed",
+      copySummary: "Copy version information",
+      unknown: "Unknown",
+      noShell: "Unknown (this page is not running inside the desktop shell)",
+      healthSource: "This page is not running inside the desktop shell; the build information below comes from the local /health service.",
+      shellSource: "From the desktop package's resources/version.json.",
+      loading: "Reading build information…",
+      builtAtValue: (local: string, utc: string) => `${local} (local time) · ${utc} (UTC)`,
+    },
     loading: "Loading…",
     retry: "Retry",
     edit: "Edit",
@@ -1855,6 +1963,7 @@ export const EN: Text = {
       },
       groups: {
         general: { label: "General", description: "Interface language and preferences for this device" },
+        about: { label: "About", description: "App version, build commit and build time" },
         memory: { label: "Scientific memory", description: "The memory service behind evidence and artifacts" },
         models: { label: "Models", description: "Profiles and provider credentials" },
         usage: { label: "Model usage", description: "Model tokens recorded by the connected service" },
@@ -2473,6 +2582,7 @@ export const EN: Text = {
     /* The checkpoint card's own chrome. The title and body are the model's
        words and arrive in the conversation's language already. */
     checkpoint: {
+      cancel: "Cancel",
       eyebrow: (step: number, total?: number) => (total === undefined ? `Checkpoint ${step}` : `Checkpoint ${step}/${total}`),
       /* A card nobody is asked to approve is not a checkpoint: it records a step
          that is already done, so it is not called one and carries no badge. */

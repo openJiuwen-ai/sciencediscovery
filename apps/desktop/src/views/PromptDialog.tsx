@@ -22,7 +22,6 @@ import { useTopmostEscape } from "./use-dialog-escape.js";
 interface Props {
   accept: string;
   fieldLabel: string;
-  eyebrow: string;
   onCancel: () => void;
   onSubmit: (value: string) => void;
   placeholder?: string;
@@ -51,7 +50,6 @@ interface Props {
  */
 export function PromptDialog({
   accept,
-  eyebrow,
   fieldLabel,
   onCancel,
   onSubmit,
@@ -87,7 +85,6 @@ export function PromptDialog({
         role="dialog"
       >
         <header className="modal-header">
-          <span className="modal-eyebrow">{eyebrow}</span>
           <h2 id="prompt-title">{title}</h2>
           <button aria-label={TEXT.menu.cancel} className="modal-close" onClick={onCancel} type="button">
             ×

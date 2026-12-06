@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import { handlePlatformCompletion } from "./platform-completion.js";
 import { diagnosticIds, diagnosticLogPaths, errorDiagnosticSnapshot } from "./error-diagnostics.js";
 import { decodePathParam } from "./path-params.js";
 import { isLoopbackHost, verifyAccountAccessToken } from "./account-verification.js";
@@ -36,7 +37,7 @@ import { mkdir, mkdtemp, open, readFile, rm, stat, writeFile } from "node:fs/pro
 import { tmpdir } from "node:os";
 import { CasStore, VersionStore, withWorkspaceMutation } from "@sciencediscovery/cas";
 import { sessionTrajectory, trajectoryMaxEvents } from "../trajectory.js";
-import { jiuwenSwarmConfigFromEnv, type JiuwenSwarmAgentConfig } from "../agent-run/jiuwenswarm-agent.js";
+import { jiuwenSwarmConfigFromEnv, jiuwenSwarmWebBackend, webSettingsBackends, type JiuwenSwarmAgentConfig } from "../agent-run/jiuwenswarm-agent.js";
 import { configuredAgentExecutor } from "../agent-run/create-agent-run.js";
 import { hyperbotConfigFromEnv } from "../agent-run/hyperbot-agent.js";
 import { recoverHyperbotRuns } from "../agent-run/hyperbot-run-recovery.js";
@@ -120,7 +121,7 @@ function cacheInspectedResearchPackage(projectId: string, checksum: string,
 
 import {
   buildWorkspaceSystemPrompt,
-  type WorkspaceAgentOptions,
+  type CreditBackedWorkspaceOptions,
   WORKSPACE_SYSTEM_PROMPT_VERSION,
 } from "@sciencediscovery/workspace";
 import type { AgentConfig } from "@sciencediscovery/model";
@@ -345,6 +346,7 @@ import {
   toolSummary,
   workspaceFileProvenance,
 } from "../artifacts/index.js";
+import { sessionExecutionRuns } from "../execution-lines.js";
 import {
   advanceResolvedPermissionRequests,
   startApprovedRemoteJob,
@@ -766,9 +768,11 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         tools: server.tools.filter(tool => selectedTools.get(server.id)?.has(tool.name)).sort((a, b) => a.name.localeCompare(b.name)) })).sort((a, b) => a.id.localeCompare(b.id)) ?? [],
     });
     });
+    const swarmConfig = agentExecutor === "jiuwenswarm" ? jiuwenSwarmConfigFromEnv() : undefined;
     return configurationFramework(store, {
     executor: agentExecutor,
     nativeExecutor: agentExecutor === "native",
+    webBackend: jiuwenSwarmWebBackend(swarmConfig),
     mcpMetadata: platform.customMcpServers,
     mcpTimeout: platform.customMcpServers,
     mcpHeaderRemoval: platform.customMcpServers,
@@ -970,7 +974,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         };
         const reviewerSkills = runtimeSettings.plugins?.skill?.enabled === false ? [] : skillCatalog.resolve(["citation-reviewer", "computation-reviewer", "literature-searcher"]);
         const reviewerConnectorIds = filterEnabledMcpSources(runtimeSettings.enabledConnectorIds, runtimeSettings.plugins);
-        const reviewerWorkspace: WorkspaceAgentOptions = {
+        const reviewerWorkspace: CreditBackedWorkspaceOptions = {
           pluginSettings: structuredClone(runtimeSettings.plugins),
           config: {
             apiToken,
@@ -985,6 +989,10 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
             ...(roleThinking(selectedModel, store.listProviders(), runtimeSettings.reviewThinkingEffort)
               ?? { thinkingEffort: selectedModel.thinkingEffort, thinkingMode: selectedModel.thinkingMode }),
           },
+          // The credits model authenticates with the account access token, which
+          // the desktop rotates on a timer. Read it when each review subagent
+          // starts so a long deep review does not fail on its first token.
+          resolveModelToken: () => store.getModelApiToken(selectedModel.id),
           enabledConnectorIds: reviewerConnectorIds,
           executePython: async () => { throw new Error("Reviewer Specialist cannot execute code"); },
           executeShell: async () => { throw new Error("Reviewer Specialist cannot execute code"); },
@@ -1200,7 +1208,9 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
   // loaded (a few tries, the adapter may still be starting) and again on every change.
   const jiuwenSwarm = jiuwenSwarmConfigFromEnv();
   store.setSkillSelectionAvailable(!jiuwenSwarm || jiuwenSwarm.skillSelection === "desktop");
-  const webBackend = jiuwenSwarm ? "jiuwenswarm" as const : "native" as const;
+  // The Web implementation can be the product's own even when JiuwenSwarm runs the loop. The Web pages read
+  // `webBackend`; `backend` stays the executor signal that skills, specialists and the UI language follow.
+  const webBackends = webSettingsBackends(jiuwenSwarm);
   // The UI's language as JiuwenSwarm's; remembered so that each page load does not rewrite JiuwenSwarm's config.
   let jiuwenSwarmLanguage: "en" | "zh" | undefined;
   const syncJiuwenSwarmWeb = async () => jiuwenSwarm
@@ -1450,6 +1460,10 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         const sandboxNetworkSettings = store.getSandboxNetworkSettings();
         sendJson(response, 200, {
           agentExecutor,
+          // [About] The packaged shell's build identity, when it injected one.
+          // Omitted entirely otherwise — a browser-started stack has no
+          // payload to describe, and an empty object would claim otherwise.
+          ...(config.build !== undefined ? { build: config.build } : {}),
           memoryGraph,
           milestone: "M4",
           sandboxNetwork: {
@@ -1494,6 +1508,10 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       if (await handleMcpOAuthCallback(request, response, url, platform.customMcpServers)) return;
       if (url.pathname.startsWith("/api/") && !isAuthorized(request, config.authToken)) {
         sendError(response, 401, "Unauthorized");
+        return;
+      }
+      if (request.method === "POST" && url.pathname === "/api/internal/llm/default/v1/chat/completions") {
+        await handlePlatformCompletion(request, response, store);
         return;
       }
       if (request.method === "GET" && url.pathname === "/api/error-diagnostics") {
@@ -1791,6 +1809,15 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           }
           const input = await buildResearchPackageInput(projectId, sessionId, level, selectedFiles, undefined, undefined,
             includeFullTrajectory, includeFullMemoryGraph, undefined, { streamObjects: true });
+          // The members only exist once the records are split, and one detail that cannot
+          // be split can make a member the importer refuses. Nothing is committed yet, so
+          // answer 413 here instead of writing a 200 and then truncating the body (#1539).
+          const oversizedMember = (input.trajectoryMembers ?? []).find((member) => member.byteLength > RESEARCH_PACKAGE_MAX_METADATA_BYTES);
+          if (oversizedMember) {
+            return sendError(response, 413,
+              `The full trajectory has one detail of ${Math.ceil(oversizedMember.byteLength / (1024 * 1024))} MiB, larger than the ${Math.ceil(RESEARCH_PACKAGE_MAX_METADATA_BYTES / (1024 * 1024))} MiB a package member may hold, so this export cannot complete. Export again with the full trajectory turned off, or choose the necessary export level.`,
+              RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE);
+          }
           const packageFileName = ((sessionId ? store.getSession(sessionId)?.title : undefined) || input.source.title || projectId).trim().replace(/[\\/:*?"<>|]/g, "_").replace(/\s+/g, " ").slice(0, 120) || "科研会话";
           response.writeHead(200, {
             "cache-control": "no-store",
@@ -2197,13 +2224,13 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         return;
       }
       if (url.pathname === "/api/web/settings" && request.method === "GET") {
-        sendJson(response, 200, { ...store.getWebSettings(), backend: webBackend });
+        sendJson(response, 200, { ...store.getWebSettings(), ...webBackends });
         return;
       }
       if (url.pathname === "/api/web/settings" && request.method === "PUT") {
         const updated = await store.updateWebSettings(await readJson<UpdateWebSettingsRequest>(request));
         await syncJiuwenSwarmWeb();
-        sendJson(response, 200, { ...updated, backend: webBackend });
+        sendJson(response, 200, { ...updated, ...webBackends });
         return;
       }
       if (url.pathname === "/api/jiuwenswarm/language" && request.method === "PUT") {
@@ -5170,7 +5197,8 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       const executionRunsMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/execution-runs$/);
       if (executionRunsMatch && request.method === "GET") {
         if (!store.getSession(executionRunsMatch[1]!)) return sendError(response, 404, "Session not found");
-        sendJson(response, 200, await store.listExecutionRuns(executionRunsMatch[1]!));
+        const runs = await store.listExecutionRuns(executionRunsMatch[1]!);
+        sendJson(response, 200, await sessionExecutionRuns(store, provenanceRecorder, runs));
         return;
       }
 

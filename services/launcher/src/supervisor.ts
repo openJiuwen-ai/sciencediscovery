@@ -31,6 +31,8 @@ export interface ServiceDefinition {
   env: NodeJS.ProcessEnv;
   /** Endpoint polled until it answers before the next service starts. */
   healthUrl?: string;
+  /** Headers sent with the readiness request; used when the endpoint requires a bearer token. */
+  healthHeaders?: Record<string, string>;
 }
 
 export interface SupervisorOptions {
@@ -49,9 +51,9 @@ const DEFAULT_SHUTDOWN_GRACE_MS = 10_000;
 const sleep = (milliseconds: number): Promise<void> =>
   new Promise((resolveSleep) => setTimeout(resolveSleep, milliseconds));
 
-async function probeHealth(url: string): Promise<boolean> {
+async function probeHealth(url: string, headers: Record<string, string> = {}): Promise<boolean> {
   try {
-    const response = await fetch(url, { signal: AbortSignal.timeout(2_000) });
+    const response = await fetch(url, { headers, signal: AbortSignal.timeout(2_000) });
     return response.ok;
   } catch {
     return false;
@@ -106,11 +108,11 @@ export class Supervisor {
         }),
       };
       this.running.push(service);
-      if (definition.healthUrl) await this.waitHealthy(service, definition.healthUrl);
+      if (definition.healthUrl) await this.waitHealthy(service, definition.healthUrl, definition.healthHeaders ?? {});
     }
   }
 
-  private async waitHealthy(service: RunningService, url: string): Promise<void> {
+  private async waitHealthy(service: RunningService, url: string, headers: Record<string, string>): Promise<void> {
     for (let attempt = 0; attempt < this.options.healthAttempts; attempt += 1) {
       if (service.settled) {
         const { code, signal } = await service.exited;
@@ -119,7 +121,7 @@ export class Supervisor {
           + `(${signal ? `signal ${signal}` : `status ${String(code)}`}). See the output above.`,
         );
       }
-      if (await probeHealth(url)) return;
+      if (await probeHealth(url, headers)) return;
       await sleep(this.options.healthIntervalMs);
     }
     throw new Error(`${service.definition.name} did not become healthy at ${url}.`);

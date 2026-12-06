@@ -376,7 +376,7 @@ class HyperbotAgent implements NativeAgentHandle {
               }
               await trajectory.modelCompleted(turn, history, call);
             },
-          });
+          }, this.options.resolveModelToken);
       }
       // Let the submission settle before cancellation. The external ID is available
       // even when a transport error hides an accepted receipt.

@@ -204,7 +204,7 @@ function ProxyModules({ client, settings }: { client: ApiClient; settings: Proxy
   const write = useSettingsWrite();
   const text = TEXT.settings.system.migrated.proxy;
   return <LoadGate loaded={loaded}>{page => <Group heading={text.modules}>
-    {page.web.backend === "jiuwenswarm" ? <p className="settings-note">{text.swarmNote}</p> : <Row title={text.web}>
+    {(page.web.webBackend ?? page.web.backend) === "jiuwenswarm" ? <p className="settings-note">{text.swarmNote}</p> : <Row title={text.web}>
       <PolicySelect label={text.web} settings={settings} disabled={write.busy || loaded.loading} value={page.web.proxyPolicy}
         onChange={proxyPolicy => void write.run(async () => { await updateWebSettings(client, { proxyPolicy }); loaded.reload(); })} />
     </Row>}

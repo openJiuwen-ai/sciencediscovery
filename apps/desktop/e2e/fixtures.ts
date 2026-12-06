@@ -348,6 +348,41 @@ export const INBOX_PROJECT: ProjectRecord = {
   updatedAt: UPDATED_AT,
 };
 
+/**
+ * The trajectory board's read side for one Session: one request, its prompt,
+ * an assistant reply, a tool call and its result. Deterministic so a spec can
+ * name the rows it expects.
+ */
+export function trajectoryFixture(sessionId: string) {
+  const agentId = `main:${sessionId}`;
+  const base = { agentId, contextId: "context:one", timestamp: CREATED_AT, turn: 1 };
+  const answer = { id: "entry-1", kind: "output", eventType: "model.completed", label: "model.completed", ...base };
+  const call = { id: "entry-2", kind: "tool", eventType: "tool.started", label: "run_shell", ...base };
+  const result = { id: "entry-3", kind: "tool", eventType: "tool.completed", label: "run_shell", endTime: UPDATED_AT, ...base };
+  return {
+    index: {
+      schemaVersion: 1, sessionId, capturedAt: UPDATED_AT,
+      agents: [{ id: agentId, label: "Main Agent" }],
+      entries: [answer, call, result], warnings: [],
+    },
+    requests: [{
+      id: "context:one", agentId, turn: 1, first: true,
+      systemPrompt: "你是科研助手。", toolCount: 1, messageCount: 3,
+      rows: [{ kind: "user", text: "读取结构文件", position: 0 }],
+    }],
+    details: {
+      "entry-1": {
+        entry: answer,
+        value: { result: "已读取" },
+        context: {
+          input: { systemPrompt: "你是科研助手。", history: [{ role: "user", content: "读取结构文件" }], tools: [] },
+          blocks: [], assembly: {}, state: {},
+        },
+      },
+    } as Record<string, unknown>,
+  };
+}
+
 export function makeSession(over: Partial<SessionRecord> = {}): SessionRecord {
   return {
     approvalMode: "ask",
@@ -943,6 +978,30 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
             "content-type": "application/x-ndjson",
           },
           status: 200,
+        });
+      }
+
+      const trajectoryIndex = /^\/api\/sessions\/([^/]+)\/trajectory$/.exec(path);
+      if (trajectoryIndex && method === "GET") {
+        const session = state.sessions.find((entry) => entry.id === trajectoryIndex[1]);
+        if (!session) return json(route, 404, { error: "Session not found" });
+        return json(route, 200, trajectoryFixture(session.id).index);
+      }
+      const trajectoryDetail = /^\/api\/sessions\/([^/]+)\/trajectory\/detail$/.exec(path);
+      if (trajectoryDetail && method === "GET") {
+        const id = new URL(route.request().url()).searchParams.get("id") ?? "";
+        const detail = trajectoryFixture(trajectoryDetail[1]!).details[id];
+        return detail === undefined
+          ? json(route, 404, { error: "Trajectory entry not found" })
+          : json(route, 200, detail);
+      }
+      const trajectoryInputs = /^\/api\/sessions\/([^/]+)\/trajectory\/input-rows$/.exec(path);
+      if (trajectoryInputs && method === "GET") {
+        const ids = new Set(new URL(route.request().url()).searchParams.getAll("ids").flatMap((value) => value.split(",")));
+        const fixture = trajectoryFixture(trajectoryInputs[1]!);
+        return json(route, 200, {
+          schemaVersion: 1, sessionId: trajectoryInputs[1],
+          requests: fixture.requests.filter((request) => ids.has(request.id)),
         });
       }
 

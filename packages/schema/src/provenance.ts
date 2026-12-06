@@ -489,3 +489,20 @@ export interface EvidenceLink {
   evidenceType?: EvidenceIdentifierType;
   id: string;
 }
+
+/** How one file's lines changed in one execution. Computed when asked for, from
+ *  the content the execution's workspace revision and its predecessor hold. */
+export interface ExecutionFileLines {
+  /** Lines in the later content that the earlier one did not have. */
+  added: number;
+  /** Lines in the earlier content that the later one does not have. */
+  deleted: number;
+  /** One side is not text; no line count describes the change. */
+  binary?: true;
+}
+
+/** One execution record as the read route answers it: the stored record plus
+ *  the line counts of the files it wrote, keyed by each file's workspace path. */
+export interface SessionExecutionRun extends ExecutionRun {
+  lineChanges?: Record<string, ExecutionFileLines>;
+}

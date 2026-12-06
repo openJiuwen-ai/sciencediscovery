@@ -1,0 +1,433 @@
+/* Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+/* The trajectory board: a two-column session view with the ledger on the left
+   and the selected record's details on the right. Every row is 30px so the
+   list can window by scroll position. */
+
+.trajectory {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+}
+
+.trajectory-toolbar {
+  flex: 0 0 44px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 18px;
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.trajectory-title {
+  margin: 0;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-strong);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.trajectory-summary {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.trajectory-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.trajectory-button {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px 10px;
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.trajectory-button:hover {
+  background: var(--surface-hover);
+}
+
+.trajectory-button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.trajectory-back {
+  border-color: var(--primary-border-soft);
+  color: var(--primary-strong);
+}
+
+.trajectory-warnings {
+  padding: 6px 18px;
+  border-bottom: 1px solid var(--border-soft);
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.trajectory-warnings summary {
+  cursor: pointer;
+}
+
+.trajectory-warnings ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+
+.trajectory-notice {
+  margin: 0;
+  padding: 6px 18px;
+  border-bottom: 1px solid var(--border-soft);
+  background: var(--insight-soft);
+  color: var(--warning-strong);
+  font-size: 12px;
+}
+
+.trajectory-split {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+}
+
+.trajectory-list {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: auto;
+}
+
+.trajectory-state {
+  padding: 24px 18px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.trajectory-state p {
+  margin: 0 0 10px;
+}
+
+.trajectory-inner {
+  min-width: 0;
+}
+
+.trajectory-row {
+  height: 30px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 88px;
+  align-items: center;
+  gap: 12px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--border-soft);
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: default;
+}
+
+.trajectory-row:hover {
+  background: var(--surface-subtle);
+}
+
+.trajectory-row[data-selected="true"] {
+  background: var(--primary-soft);
+  box-shadow: inset 2px 0 0 var(--primary);
+}
+
+.trajectory-row[data-kind="request"] {
+  background: var(--surface-subtle);
+  color: var(--text-strong);
+  font-weight: 600;
+}
+
+.trajectory-row[data-indent="true"] .trajectory-event {
+  padding-left: 24px;
+}
+
+.trajectory-event {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.trajectory-kind {
+  flex: 0 0 auto;
+  border-radius: 4px;
+  padding: 1px 6px;
+  background: var(--surface-sunk);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.trajectory-kind[data-kind="system"] {
+  background: var(--surface-hover);
+  color: var(--text-strong);
+}
+
+.trajectory-kind[data-kind="user"] {
+  background: var(--primary-softer);
+  color: var(--primary-strong);
+}
+
+.trajectory-kind[data-kind="assistant"] {
+  background: var(--primary-soft);
+  color: var(--primary-strong);
+}
+
+.trajectory-kind[data-kind="context"] {
+  background: var(--discovery-soft);
+  color: var(--discovery-strong);
+}
+
+.trajectory-kind[data-kind="tool"],
+.trajectory-kind[data-kind="tool-result"] {
+  background: var(--insight-soft);
+  color: var(--insight-strong);
+}
+
+.trajectory-kind[data-kind="mcp"] {
+  background: var(--discovery-soft);
+  color: var(--discovery-strong);
+}
+
+.trajectory-kind[data-kind="compacted"],
+.trajectory-kind[data-kind="trimmed"],
+.trajectory-kind[data-kind="uncompared"] {
+  background: var(--insight-soft);
+  color: var(--warning-strong);
+}
+
+.trajectory-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  font-weight: 400;
+}
+
+.trajectory-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.trajectory-badge {
+  border-radius: 4px;
+  padding: 0 5px;
+  background: var(--primary-softer);
+  color: var(--primary-strong);
+  font-size: 10px;
+}
+
+.trajectory-badge-retry {
+  background: var(--insight-soft);
+  color: var(--warning-strong);
+}
+
+.trajectory-time {
+  color: var(--muted);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.trajectory-turn {
+  height: 30px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--border-soft);
+  background: var(--surface-soft);
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.trajectory-turn-label {
+  font-weight: 600;
+}
+
+.trajectory-turn-count {
+  color: var(--muted);
+}
+
+.trajectory-turn-caret {
+  margin-left: auto;
+  color: var(--muted);
+}
+
+.trajectory-inspector {
+  flex: 0 0 360px;
+  min-width: 280px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--border-soft);
+  background: var(--surface);
+}
+
+.trajectory-inspector-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.trajectory-inspector-time {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.trajectory-inspector-close {
+  border: 0;
+  padding: 0 4px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.trajectory-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 8px 14px 0;
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.trajectory-tab {
+  border: 0;
+  border-bottom: 2px solid transparent;
+  padding: 6px 8px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.trajectory-tab.active {
+  border-bottom-color: var(--primary);
+  color: var(--primary-strong);
+}
+
+.trajectory-inspector-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px 14px;
+}
+
+.trajectory-overview {
+  margin: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.trajectory-overview div {
+  display: grid;
+  grid-template-columns: 84px minmax(0, 1fr);
+  gap: 8px;
+}
+
+.trajectory-overview dt {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.trajectory-overview dd {
+  margin: 0;
+  color: var(--text);
+  font-size: 12px;
+  word-break: break-word;
+}
+
+.trajectory-raw {
+  margin: 0 0 8px;
+  padding: 10px;
+  border-radius: 6px;
+  background: var(--surface-soft);
+  color: var(--text-secondary);
+  font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.trajectory-hint {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* The 对话 / 轨迹 switch in the session header. */
+.view-toggle {
+  display: inline-flex;
+  margin-right: 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.view-toggle button {
+  border: 0;
+  padding: 4px 10px;
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.view-toggle button[aria-pressed="true"] {
+  background: var(--primary-soft);
+  color: var(--primary-strong);
+  font-weight: 600;
+}
+
+.view-toggle button + button {
+  border-left: 1px solid var(--border);
+}
+
+@media (max-width: 760px) {
+  .trajectory-split {
+    position: relative;
+  }
+
+  .trajectory-inspector {
+    position: absolute;
+    inset: 0 0 0 auto;
+    width: min(360px, 100%);
+    z-index: 2;
+    box-shadow: -12px 0 30px rgba(0, 0, 0, 0.12);
+  }
+}

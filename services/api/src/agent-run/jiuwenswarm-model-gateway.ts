@@ -297,6 +297,8 @@ export function prepareModelGateway(
   observer?: ModelCallObserver,
   lifecycle?: ModelGatewayLifecycle,
   token: string = randomUUID(),
+  // Resolve the bearer credential for each provider request so rotation reaches in-flight runs.
+  resolveToken?: () => string | undefined,
 ) {
   const produced = new Map<string, Record<string, unknown>>();
   let last: ReturnType<ModelGateway["lastTurn"]>;
@@ -372,7 +374,15 @@ export function prepareModelGateway(
         : endpoint.thinkingMode === undefined || endpoint.thinkingMode === "auto"
           ? (typeof body.reasoning_split === "boolean" ? (body.reasoning_split ? "enabled" : "disabled") : undefined)
           : undefined;
-      requestEndpoint = { ...endpoint, ...(thinkingMode ? { thinkingMode } : {}) };
+      // The access token can be rotated while the run is still going: read the
+      // current one for every request instead of reusing the endpoint's
+      // snapshot. A missing value keeps that snapshot (a local model has none).
+      const currentToken = resolveToken?.();
+      requestEndpoint = {
+        ...endpoint,
+        ...(currentToken ? { apiToken: currentToken } : {}),
+        ...(thinkingMode ? { thinkingMode } : {}),
+      };
       translated = toModelRequest(body, restore);
     } catch (error) {
       fail(400, error instanceof Error ? error.message : "Invalid gateway request",
@@ -690,7 +700,9 @@ export function prepareModelGateway(
       trace(controller.signal.aborted ? "cancelled" : "error", true);
       const status = failure instanceof ModelRequestError && failure.statusCode >= 400 && failure.statusCode < 600 ? failure.statusCode : 502;
       const original = failure instanceof Error ? failure.message : String(failure);
-      const message = endpoint.apiToken ? original.split(endpoint.apiToken).join("[redacted]") : original;
+      const message = [requestEndpoint.apiToken, endpoint.apiToken].reduce<string>(
+        (text, token) => token ? text.split(token).join("[redacted]") : text, original,
+      );
       if (!auxiliary && !controller.signal.aborted) lifecycle?.onFailure?.(message);
       if (response.headersSent) {
         // Mid-stream: tell the client the way OpenAI does, then stop.
@@ -721,8 +733,9 @@ export async function startModelGateway(
   streamer: Streamer = streamModelTurn,
   observer?: ModelCallObserver,
   lifecycle?: ModelGatewayLifecycle,
+  resolveToken?: () => string | undefined,
 ): Promise<ModelGateway> {
-  const { handle, ...gateway } = prepareModelGateway(endpoint, policy, signal, streamer, observer, lifecycle);
+  const { handle, ...gateway } = prepareModelGateway(endpoint, policy, signal, streamer, observer, lifecycle, undefined, resolveToken);
   const server: Server = createServer(handle);
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);

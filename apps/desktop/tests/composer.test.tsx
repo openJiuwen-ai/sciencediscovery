@@ -434,6 +434,29 @@ test("a disabled bound expert stays named with a truthful session hint", () => {
   assert.ok(flyout.includes(`literature-searcher · ${TEXT.composer.expertsDisabled}`));
 });
 
+test("a binding whose row the catalog cannot show is never drawn as 无", () => {
+  // The catalog is still loading, or the row was just disabled and the read has
+  // not landed: the Session holds an id, so the row must say it is bound (and
+  // unavailable), not that it is unbound. This is the shape the Windows run
+  // reported after a reload (#binding-visibility).
+  const markup = renderToStaticMarkup(
+    <SessionSettingsMenu experts={[]} onClose={() => {}} selectedSpecialistId="e2" />,
+  );
+  assert.doesNotMatch(markup, />无</);
+  assert.ok(markup.includes(TEXT.composer.expertsBoundUnavailable));
+  assert.ok(markup.includes(TEXT.composer.boundExpertUnavailableHint));
+  // No hint is attached to the unbound case: the row is not claiming a binding
+  // was lost, it is saying the existing one cannot be read.
+  assert.doesNotMatch(markup, /为此对话绑定一位个人专家。/);
+});
+
+test("an unbound session still says 无 with the invitation hint", () => {
+  const markup = renderToStaticMarkup(<SessionSettingsMenu experts={EXPERTS} onClose={() => {}} />);
+  assert.match(markup, />无</);
+  assert.ok(markup.includes(TEXT.composer.expertsHint));
+  assert.ok(!markup.includes(TEXT.composer.expertsBoundUnavailable));
+});
+
 test("the search matches names, not words inside a description", () => {
   const experts = [
     { description: "Screens candidates", id: "a", name: "assessment-screener" },

@@ -101,7 +101,7 @@ import type {
   WorkspaceFileProvenance,
   WorkspaceUploadResult,
 } from "@sciencediscovery/schema";
-import { createLocalSessionTitle, DEFAULT_SYSTEM_TIMEOUT_SETTINGS, UNTITLED_SESSION_TITLE } from "@sciencediscovery/schema";
+import { createLocalSessionTitle, DEFAULT_SYSTEM_TIMEOUT_SETTINGS, fallbackSessionTitle, UNTITLED_SESSION_TITLE } from "@sciencediscovery/schema";
 import {
   createWorkspaceTools,
   DEFAULT_MAX_CONCURRENT_SUBAGENTS,
@@ -826,12 +826,40 @@ test("API health exposes details only with a valid token on both routes", async 
     }
     const response = await fetch(`${origin}${path}`, { headers: authorization });
     assert.equal(response.status, 200);
-    const health = await response.json() as { runner: RunnerHealth; workspace: unknown; sandboxNetwork: unknown; memoryGraph: string };
+    const health = await response.json() as { build?: unknown; runner: RunnerHealth; workspace: unknown; sandboxNetwork: unknown; memoryGraph: string };
     assert.equal(health.runner.platform, process.platform);
     assert.equal(health.runner.executionTimeoutMs, 60_000);
     assert.ok(health.workspace);
     assert.ok(health.sandboxNetwork);
     assert.equal(typeof health.memoryGraph, "string");
+    // This stack was not started by the packaged shell, so it has no build
+    // identity to report — and the response must not invent one.
+    assert.equal(health.build, undefined);
+  }
+});
+
+test("API health adds the packaged build identity only to the authenticated detail", async (context) => {
+  const root = resolve(process.cwd(), ".tmp", `api-health-build-${Date.now()}-${process.pid}`);
+  await mkdir(root, { recursive: true });
+  context.after(() => removeTestRoot(root));
+  const build = {
+    appVersion: "0.4.0",
+    repoCommit: "44d09cd6a1f69f3f0a5c0f70f0a3e6b5c2d1e0f9",
+    builtAt: "2026-11-30T18:26:01.000Z",
+    platform: "win32",
+  };
+  const { origin } = await startTestApi(context, root, undefined, { build });
+  for (const path of ["/health", "/api/health"]) {
+    // The liveness body is exactly what it was before this field existed:
+    // no build, no version, nothing an unauthenticated caller can fingerprint.
+    const anonymous = await fetch(`${origin}${path}`);
+    assert.equal(anonymous.status, 200);
+    assert.deepEqual(await anonymous.json(), { service: "sciencediscovery-api", liveness: "ok" });
+
+    const authenticated = await fetch(`${origin}${path}`, { headers: authorization });
+    assert.equal(authenticated.status, 200);
+    const health = await authenticated.json() as { build?: unknown };
+    assert.deepEqual(health.build, build);
   }
 });
 
@@ -1141,12 +1169,16 @@ test("a first start seeds the sample Session, and a later one does not repeat it
     headers: authorization,
   });
   assert.equal(runs.body.length, 1);
-  const files = await jsonRequest<{ path: string }[]>(`${origin}/api/sessions/${sessions.body[0]!.id}/files`, {
+  const files = await jsonRequest<{ path: string; provenance?: { origin?: string } }[]>(`${origin}/api/sessions/${sessions.body[0]!.id}/files`, {
     headers: authorization,
   });
   assert.ok(files.body.some((file) => file.path === "work/sensitivity_summary.md"));
   // The analysis's input travels with it, so the trace's steps can be followed.
   assert.ok(files.body.some((file) => file.path === "subspace_score_table.csv"));
+  // The listing reconciles the workspace against the provenance catalog; the
+  // input's uploaded origin has to survive that pass, or the transcript's
+  // first question opens without the attachment it was sent with.
+  assert.equal(files.body.find((file) => file.path === "subspace_score_table.csv")?.provenance?.origin, "upload");
   // 产物 is served from the catalog, so the seed has to publish the artifacts
   // too — the workspace files alone leave that tab empty.
   const outputs = await jsonRequest<{ artifact: { name: string }; version: { version: number } }[]>(
@@ -2427,6 +2459,59 @@ test("creating a Project opens an implicit Session and refines its first-message
   });
   assert.equal(secondRun.status, 200);
   await secondRun.text();
+  assert.equal(namingModel.namingRequests.length, 1);
+});
+
+test("a Session named before its first run still gets the automatic title on that run", { tags: ["swarm:required"] }, async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `session-pre-run-name-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => removeTestRoot(tempRoot));
+  const namingModel = await startAutoNamingModel(context);
+  const { origin } = await startTestApi(context, tempRoot);
+  await createTestModel(origin, {
+    baseUrl: namingModel.baseUrl,
+    model: "auto-name-model",
+    name: "Auto name model",
+  });
+
+  const created = await jsonRequest<CreateProjectResponse>(`${origin}/api/projects`, {
+    body: JSON.stringify({ name: "Pre-run naming" }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  assert.equal(created.response.status, 201);
+  const sessionId = created.body.firstSession.id;
+  // The message-first path (an Idea Tree research started from the composer)
+  // stores this same placeholder before any run exists. Reaching the state
+  // through the API is equivalent: the first run must still refine it.
+  const placeholder = fallbackSessionTitle(created.body.firstSession.createdAt);
+  const renamed = await jsonRequest<Session>(`${origin}/api/sessions/${sessionId}`, {
+    body: JSON.stringify({ title: placeholder }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "PATCH",
+  });
+  assert.equal(renamed.response.status, 200);
+  assert.equal(renamed.body.title, placeholder);
+
+  const firstMessage = "Analyze TP53 expression across the uploaded single-cell cohorts and compare conditions";
+  const run = await fetch(`${origin}/api/sessions/${sessionId}/messages`, {
+    body: JSON.stringify({ content: firstMessage }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  assert.equal(run.status, 200);
+  await run.text();
+
+  let named: Session | undefined;
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const current = await jsonRequest<Session>(`${origin}/api/sessions/${sessionId}`, { headers: authorization });
+    if (current.body.title === AUTO_NAMING_STORED_TITLE) {
+      named = current.body;
+      break;
+    }
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 25));
+  }
+  assert.equal(named?.title, AUTO_NAMING_STORED_TITLE);
   assert.equal(namingModel.namingRequests.length, 1);
 });
 

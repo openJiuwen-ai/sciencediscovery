@@ -20,7 +20,9 @@ import type { Specialist } from "../api/types.js";
 import type { WorkspaceActions, WorkspaceState } from "../app/use-workspace.js";
 import { TEXT } from "../text.js";
 import { claimsEscape } from "./dialog-escape.js";
+import { useDialogFocusTrap } from "./use-dialog-focus-trap.js";
 import { SidebarToggle } from "./SidebarToggle.js";
+import { AboutSettings } from "./settings/AboutSettings.js";
 import { GeneralSettings } from "./settings/GeneralSettings.js";
 import { ModelSettings } from "./settings/ModelSettings.js";
 import { ModelUsageSettings } from "./settings/ModelUsageSettings.js";
@@ -41,6 +43,7 @@ import { IdeaTreeSettings } from "./settings/IdeaTreeSettings.js";
 /** The original desktop nav, extended with MCP, 专家, 科学记忆 and 超时. */
 export type SettingsGroup =
   | "general"
+  | "about"
   | "memory"
   | "models"
   | "usage"
@@ -60,7 +63,7 @@ export type SettingsGroup =
 type CategoryId = "system" | "intelligence" | "connection" | "workspace";
 
 const CATEGORIES: { groups: SettingsGroup[]; id: CategoryId }[] = [
-  { groups: ["general"], id: "system" },
+  { groups: ["general", "about"], id: "system" },
   // 科学记忆 is how the agent remembers what it read and made, so it sits with
   // the intelligence settings and after 专家, the last thing that is given to
   // the agent rather than the environment it runs in.
@@ -159,40 +162,10 @@ export function SystemSettingsDialog({
   // the panel takes the focus on open, Tab wraps at its two ends, and closing
   // gives the focus back to the control that opened it — so a reader who opens
   // 设置 with the keyboard stays inside it until Escape.
-  useEffect(() => {
-    const node = panel.current;
-    if (!node) return;
-    const previous = document.activeElement as HTMLElement | null;
-    node.focus();
-    const trap = (event: KeyboardEvent) => {
-      if (event.key !== "Tab" || event.defaultPrevented) return;
-      // 添加模型 and the two skill dialogs draw inside this panel and trap nothing;
-      // 新增专家 and 编辑专家 are pages of it (`specialist-subpage`), not dialogs.
-      // So this trap stays the one holding the boundary while any of them is open.
-      // The surfaces that do trap Tab — `McpModal`, and the capability drawer in
-      // the specialist form, whose listener sits on its own surface — handle the
-      // key before it reaches this listener and call `preventDefault()`, which the
-      // check above honours.
-      const items = Array.from(node.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]):not([hidden]), textarea:not([disabled]), select:not([disabled]), a[href], summary, [tabindex="0"]'))
-        .filter((item) => !item.matches(":disabled") && item.getClientRects().length > 0);
-      const first = items[0], last = items.at(-1);
-      if (!first || !last) { event.preventDefault(); node.focus(); return; }
-      if (event.shiftKey && (document.activeElement === first || document.activeElement === node)) {
-        event.preventDefault(); last.focus();
-      } else if (!event.shiftKey && (document.activeElement === last || document.activeElement === node)) {
-        event.preventDefault(); first.focus();
-      }
-    };
-    node.addEventListener("keydown", trap);
-    return () => {
-      node.removeEventListener("keydown", trap);
-      // The opener is the rail's 设置 button. 技能's 导入 and MCP's 试用 navigate
-      // away while this surface closes, and the rail stays mounted for both, so
-      // the focus does come back there — to a control that is still on screen,
-      // which is what this guard tests.
-      if (previous?.isConnected) previous.focus();
-    };
-  }, []);
+  // The panel holds the keyboard while it is open, and the shared trap hands the
+  // focus back to whatever opened it (#1745). Its listener sits on the panel so a
+  // drawer that traps first can call preventDefault and this one stands down.
+  useDialogFocusTrap(panel, { initial: "panel" });
 
   const meta = TEXT.settings.system.groups[group];
 
@@ -200,6 +173,8 @@ export function SystemSettingsDialog({
     switch (group) {
       case "general":
         return <GeneralSettings onShowGuide={onShowGuide} />;
+      case "about":
+        return <AboutSettings client={client} />;
       case "memory":
         return <MemorySettings client={client} />;
       case "models":

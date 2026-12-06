@@ -18,6 +18,7 @@ import assert from "node:assert/strict";
 // Classic JSX runtime under tsx, so React has to be in scope here.
 import React from "react";
 
+import { ListSelect } from "../src/views/settings/ListSelect.js";
 import { IdeaTreeOverrideDialog } from "../src/views/idea/IdeaTreeOverrideDialog.js";
 import { act, create } from "./support/dom-renderer.js";
 
@@ -130,11 +131,21 @@ test("the card offers exactly 确认, 取消 and 覆盖全局设置", async () =
   const { client } = stubClient();
   const { markup, view } = await mount(client, "s1");
   try {
-    const labels = view.root.findAllByType("button").map((node) => String(node.props.children));
-    // 跟随全局设置 is gone on purpose: an override is released by putting every
-    // field back to the deployment value and confirming, which the empty-diff
-    // path writes as `{}`.
-    assert.deepEqual(labels.filter((label) => label !== "×"), ["确认", "取消", "覆盖全局设置"]);
+    // The card's own three actions, read from the footer's buttons rather than
+    // from every button in the dialog: the three scope triggers are buttons too,
+    // and their labels are elements — `String(children)` prints `[object Object]`
+    // and would silently drop a future button that renders an element (#1651
+    // review). `childrenText` walks the children instead.
+    const actions = view.root
+      .findAll((node) => node.type === "button" && /evolve-create-(submit|cancel)/u.test(String(node.props.className ?? "")))
+      .map((node) => childrenText(node.props.children));
+    assert.deepEqual(actions, ["确认", "取消", "覆盖全局设置"], "the card still offers exactly its own three actions");
+    // The three scope fields draw the app's own list, so they add one trigger
+    // each and leave no native select in the card.
+    const selects = view.root.findAllByType(ListSelect);
+    assert.equal(selects.length, 3, "three app-drawn selects");
+    assert.equal(selects.every((node) => node.props.caption === false), true, "the row already shows the label");
+    assert.equal(view.root.findAllByType("select").length, 0, "no native select remains");
     assert.doesNotMatch(markup(), /跟随全局设置/);
     // The top hint says what each of the two writes means for the defaults.
     assert.match(markup(), /单次修改只用于当前会话，不影响全局默认/);
@@ -607,3 +618,14 @@ test("a failed write keeps the Session action pressable, so the reader can retry
     await act(async () => { view.unmount(); });
   }
 });
+
+/** The text a button renders, walking element children rather than printing
+ *  `[object Object]`: the app-drawn select's trigger carries elements. */
+function childrenText(value: unknown): string {
+  if (typeof value === "string" || typeof value === "number") return String(value);
+  if (Array.isArray(value)) return value.map(childrenText).join("");
+  if (value !== null && typeof value === "object" && "props" in value) {
+    return childrenText((value as { props?: { children?: unknown } }).props?.children);
+  }
+  return "";
+}

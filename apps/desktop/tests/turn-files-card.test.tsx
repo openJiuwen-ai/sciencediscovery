@@ -100,6 +100,28 @@ describe("the file list under a turn (#1797)", () => {
     assert.ok(html.includes("turn-artifact-icon is-script"), "a list of several files has the script tile");
   });
 
+  it("shows the lines each file added and removed, and sums the heading", async () => {
+    const html = renderToStaticMarkup(<TurnFilesCard
+      files={[
+        { change: "created", path: "gen_pillars.py", added: 120, deleted: 0, size: 2_048 },
+        { change: "modified", path: "data/metrics.json", added: 4, deleted: 1 },
+      ]}
+      onOpenFile={() => undefined}
+    />);
+    assert.ok(html.includes("turn-file-added") && html.includes("+120"), "the row counts what it added");
+    assert.ok(html.includes("turn-file-deleted") && html.includes("−1"), "and what it removed");
+    // The heading sums what the server could count.
+    assert.ok(html.includes("+124"));
+    assert.ok(html.includes("−1"));
+  });
+
+  it("shows no counts for a binary file", () => {
+    const html = renderToStaticMarkup(<TurnFilesCard files={[
+      { change: "created", path: "figures/pillars.png", binary: true, size: 434_176 },
+    ]} />);
+    assert.doesNotMatch(html, /turn-file-added|turn-file-deleted/u);
+  });
+
   it("shows four rows and folds the rest behind an expander", async () => {
     const files = ["a.py", "b.py", "c.py", "d.py", "e.py", "f.py"].map((path) => file(path));
     const card = await mount(files);

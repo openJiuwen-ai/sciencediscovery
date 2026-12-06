@@ -1,0 +1,198 @@
+// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+import { createTest } from "../../../test/support/tagged/compat.mjs";
+const { describe, it } = createTest(import.meta.url, {
+  tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"],
+});
+import assert from "node:assert/strict";
+
+import React from "react";
+
+import { TEXT } from "../src/text.js";
+import { Trajectory } from "../src/views/Trajectory.js";
+import { StubClient, split } from "./api-stub.js";
+import { act, create, type ReactTestRenderer } from "./support/dom-renderer.js";
+
+const entry = {
+  id: "entry-a1", agentId: "main:s", kind: "output", eventType: "model.completed",
+  label: "model.completed", timestamp: "2026-12-04T10:00:02.000Z", turn: 1, contextId: "context:one",
+};
+
+const index = {
+  schemaVersion: 1, sessionId: "s", capturedAt: "2026-12-04T10:05:00.000Z",
+  agents: [{ id: "main:s", label: "Main" }],
+  entries: [
+    entry,
+    { id: "entry-t1", agentId: "main:s", kind: "tool", eventType: "tool.started", label: "bash", timestamp: "2026-12-04T10:00:03.000Z", turn: 1, contextId: "context:one" },
+    { id: "entry-t2", agentId: "main:s", kind: "tool", eventType: "tool.completed", label: "bash", timestamp: "2026-12-04T10:00:04.000Z", endTime: "2026-12-04T10:00:05.000Z", turn: 1, contextId: "context:one" },
+  ],
+  warnings: [],
+};
+
+const inputs = {
+  schemaVersion: 1, sessionId: "s",
+  requests: [{
+    id: "context:one", agentId: "main:s", turn: 1, first: true,
+    systemPrompt: "You are a careful scientist.", toolCount: 2, messageCount: 4,
+    rows: [
+      { kind: "user", text: "question one", position: 0 },
+      { kind: "context", source: "durable:active_skills", text: "skills", position: 3 },
+    ],
+  }],
+};
+
+const detail = {
+  entry,
+  value: { result: "answer" },
+  context: {
+    input: { systemPrompt: "You are a careful scientist.", history: [{ role: "user", content: "question one" }], tools: [] },
+    blocks: [], assembly: {}, state: {},
+  },
+};
+
+function client(): StubClient {
+  return new StubClient()
+    .reply(index)
+    .reply(inputs)
+    .reply(detail);
+}
+
+function markup(renderer: ReactTestRenderer): string {
+  return JSON.stringify(renderer.toJSON());
+}
+
+function rows(renderer: ReactTestRenderer, kind: string) {
+  return renderer.root.findAll((node) => node.props?.className === "trajectory-row" && node.props?.["data-kind"] === kind);
+}
+
+function buttonWith(renderer: ReactTestRenderer, label: string) {
+  return renderer.root.findAll((node) => node.type === "button" && JSON.stringify(node.children).includes(label));
+}
+
+async function settle(): Promise<void> {
+  await act(async () => {});
+  await act(async () => {});
+}
+
+/** The component listens for Esc on `window`; this suite has no DOM, so the
+ *  listener is captured here and pressed directly. */
+function keyboardHost(): { press(key: string): Promise<void>; restore(): void } {
+  const listeners = new Set<(event: { key: string; preventDefault: () => void }) => void>();
+  const globals = globalThis as { window?: unknown };
+  const previous = globals.window;
+  globals.window = {
+    addEventListener: (type: string, handler: never) => {
+      if (type === "keydown") listeners.add(handler);
+    },
+    removeEventListener: (type: string, handler: never) => {
+      if (type === "keydown") listeners.delete(handler);
+    },
+  };
+  return {
+    press: async (key) => {
+      await act(async () => {
+        for (const handler of [...listeners]) handler({ key, preventDefault: () => undefined });
+      });
+    },
+    restore: () => { globals.window = previous; },
+  };
+}
+
+describe("trajectory board", () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+  it("draws the request rows, the recorded entries and the first prompt", async () => {
+    const stub = client();
+    const host = keyboardHost();
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" title="Demo" />);
+    });
+    try {
+      await settle();
+      assert.equal(stub.calls.length, 2, "one index read and one batch of rows");
+      assert.equal(split(stub.calls[0]!).pathname, "/api/sessions/s/trajectory");
+      assert.equal(split(stub.calls[1]!).pathname, "/api/sessions/s/trajectory/input-rows");
+      const painted = markup(view);
+      assert.match(painted, /Demo/);
+      assert.match(painted, new RegExp(TEXT.trajectoryView.turn(1)));
+      assert.match(painted, /question one/);
+      assert.match(painted, /skills/);
+      assert.match(painted, /bash/);
+      assert.match(painted, new RegExp(TEXT.trajectoryView.requestMeta(4, 2)));
+      assert.match(painted, new RegExp(TEXT.trajectoryView.toolsRow(2)));
+      assert.match(painted, new RegExp(TEXT.trajectoryView.firstBadge));
+      assert.ok(rows(view, "request").length === 1);
+      assert.ok(rows(view, "tool").length === 1);
+      assert.ok(rows(view, "tool-result").length === 1);
+      assert.equal(rows(view, "tool-result")[0]!.props["data-indent"], true);
+    } finally {
+      await act(async () => { view.unmount(); });
+      host.restore();
+    }
+  });
+
+  it("opens the request's snapshot, closes the inspector with Esc, then leaves the board", async () => {
+    const stub = client();
+    const host = keyboardHost();
+    let closed = 0;
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<Trajectory client={stub.asClient()} onClose={() => { closed += 1; }} sessionId="s" title="Demo" />);
+    });
+    try {
+      await settle();
+      await act(async () => { rows(view, "request")[0]!.props.onClick(); });
+      await settle();
+      assert.equal(stub.calls.length, 3, "selecting a request reads its recorded detail");
+      assert.equal(split(stub.calls[2]!).pathname, "/api/sessions/s/trajectory/detail");
+      assert.equal(split(stub.calls[2]!).query.get("id"), "entry-a1");
+      assert.match(markup(view), new RegExp(TEXT.trajectoryView.inspector.overview));
+      assert.match(markup(view), new RegExp(TEXT.trajectoryView.inspector.messages));
+
+      await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.raw)[0]!.props.onClick(); });
+      assert.match(markup(view), /careful scientist/);
+
+      await host.press("Escape");
+      assert.equal(markup(view).includes(TEXT.trajectoryView.inspector.overview), false, "the inspector stays open");
+      assert.equal(closed, 0, "the first Esc closes the inspector only");
+
+      await host.press("Escape");
+      assert.equal(closed, 1, "the second Esc returns to the conversation");
+    } finally {
+      await act(async () => { view.unmount(); });
+      host.restore();
+    }
+  });
+
+  it("explains an empty session instead of drawing a blank board", async () => {
+    const stub = new StubClient().reply({
+      schemaVersion: 1, sessionId: "s", capturedAt: "2026-12-04T10:05:00.000Z", agents: [], entries: [], warnings: [],
+    });
+    const host = keyboardHost();
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" />);
+    });
+    try {
+      await settle();
+      assert.match(markup(view), new RegExp(TEXT.trajectoryView.empty));
+      assert.equal(stub.calls.length, 1, "an empty index asks for no rows");
+    } finally {
+      await act(async () => { view.unmount(); });
+      host.restore();
+    }
+  });
+});

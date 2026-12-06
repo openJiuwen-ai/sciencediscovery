@@ -1,7 +1,7 @@
 // Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
 // Licensed under the Apache License, Version 2.0 (the "License");
 import type { ConfigurationSettingsConfirmationInput, ConfigurationCredentialInput, ConfigurationDecisionInput, ConfigurationPreviewInput,
-  ConfigurationRequestView, SessionRun } from "@sciencediscovery/schema";
+  ConfigurationRequestView, SessionRun, WebBackend } from "@sciencediscovery/schema";
 import type { ConfigurationWaitOwner } from "@sciencediscovery/governance";
 import type { SessionStore } from "../store.js";
 import { isAutoApplicableConnector } from "../store.js";
@@ -59,6 +59,12 @@ export interface ConfigurationFrameworkOptions {
   connector(sessionId: string, connectorId: string): { name: string; ready: boolean } | undefined;
   nativeExecutor: boolean;
   executor?: "native" | "jiuwenswarm" | "hyperbot";
+  /**
+   * Which implementation answers Web search and fetch. Unset follows the executor: `native` when ScienceDiscovery
+   * runs the agent loop, `jiuwenswarm` otherwise. A JiuwenSwarm run whose Web tools are ScienceDiscovery's own
+   * reports `native`, because the Web settings then take effect exactly as they do for the native executor.
+   */
+  webBackend?: WebBackend;
   /** App-owned, live tool wait; not a durable core interrupt capability. */
   liveToolWait?: boolean;
   activate?(record: ConfigurationRecord, receipt: ConfigurationApplyReceipt): Promise<ConfigurationActivationEvidence>;
@@ -81,7 +87,9 @@ export class ConversationalConfigurationFramework {
   readonly credentials: ConfigurationCredentialBridge;
   readonly destinations: ModelDestinationAuthorizer;
   get executor() { return this.options.executor ?? (this.options.nativeExecutor ? "native" : "jiuwenswarm"); }
-  get webBackend() { return this.executor === "jiuwenswarm" ? "jiuwenswarm" : "native"; }
+  get webBackend(): WebBackend {
+    return this.options.webBackend ?? (this.executor === "jiuwenswarm" ? "jiuwenswarm" : "native");
+  }
   private get connectorChoiceBinding(): RunOverlayBinding | undefined {
     if (this.options.nativeExecutor) return "checkpoint";
     if (this.executor === "hyperbot" && this.options.liveToolWait) return "live_tool_wait";
