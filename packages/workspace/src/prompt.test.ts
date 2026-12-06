@@ -47,6 +47,13 @@ test("system prompt steers Python/R through run_shell, not retired run_python/ru
   assert.match(prompt, /Prefer run_shell/);
 });
 
+test("system prompt shows produced images by path and links produced files", () => {
+  const prompt = buildWorkspaceSystemPrompt([], true);
+  assert.match(prompt, /!\[description\]\(figures\/result\.png\)/);
+  assert.match(prompt, /\[results\.csv\]\(results\/results\.csv\)/);
+  assert.match(prompt, /fill description with one sentence/);
+});
+
 test("managed environment prompt directs mutations through governed tools", () => {
   const prompt = buildWorkspaceSystemPrompt([], true);
   assert.match(prompt, /environment_list\/environment_create\/environment_delete\/environment_install\/environment_uninstall/);
