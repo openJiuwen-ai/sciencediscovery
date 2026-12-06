@@ -33,6 +33,13 @@ export async function handlePlatformCompletion(
   store: SessionStore,
   streamer?: typeof streamModelTurn,
 ): Promise<void> {
+  // [F5] getModelApiToken below reads synchronously and throws "Model
+  // credential storage is not initialized" when the DPAPI key has not
+  // resolved yet (fresh store after a restart, before any secret-surface
+  // route touched it). The scheduled-work path has no other entry point
+  // that would resolve the key, so resolve it here — memoized, zero cost
+  // after the first call, and a genuine unwrap failure still surfaces.
+  await store.ensureSecretKey();
   const model = store.getModel(store.getGlobalSettings().effective.modelId);
   const apiToken = model && store.getModelApiToken(model.id);
   if (!model || (!apiToken && !store.modelAllowsMissingToken(model))) {

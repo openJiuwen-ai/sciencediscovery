@@ -888,6 +888,14 @@ export class SessionStore {
         });
         return key;
       });
+      // [F6] A rejected resolution must not stay memoized: the underlying
+      // process-wide memo (modelSecretKey) deliberately does not cache
+      // rejections so a transient failure (a killed powershell child, a
+      // locked key file) retries on the next call — this layer used to
+      // re-cache it anyway, turning one failure into a permanently dead
+      // credential surface until restart. Clear the slot on rejection and
+      // let the next ensureSecretKey() start a fresh resolution.
+      this.secretKeyResolution.catch(() => { this.secretKeyResolution = undefined; });
     }
     this.secretKey = await this.secretKeyResolution;
   }
@@ -4956,6 +4964,13 @@ export class SessionStore {
       restorationSessionId?: string;
     } = {},
   ): Promise<Session> {
+    // [F5] createSession reads getModelApiToken synchronously below (the
+    // "task model must have a saved API token" check) — on a data dir with
+    // ciphertext whose key has not resolved yet (fresh store, no prior
+    // secret-surface touch) that read throws "Model credential storage is
+    // not initialized" instead of answering. POST /api/projects/:id/sessions
+    // matches no secret-surface prefix, so resolve where the read happens.
+    await this.ensureSecretKey();
     const project = this.getProject(projectId);
     if (!project) throw new Error("Project not found");
     const settingsOverrides = this.normalizeSettings(typeof input === "string"
