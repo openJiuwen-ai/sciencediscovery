@@ -113,7 +113,7 @@ function historyText(content: unknown): string {
   return content.map((part) => {
     const record = object(part);
     if (record.type === "text" && typeof record.text === "string") return record.text;
-    throw new Error("The Hyperbot pilot requires text-only conversation history");
+    throw new Error("Hyperbot currently supports text-only conversation history in ScienceDiscovery");
   }).join("\n").trim();
 }
 
@@ -264,10 +264,10 @@ class HyperbotAgent implements NativeAgentHandle {
     const signal = this.controller.signal;
     signal.throwIfAborted();
     if (this.config.mode === "fixed" && this.options.config.model !== this.config.model) {
-      throw new Error("Select the ScienceDiscovery model configured for the Hyperbot pilot");
+      throw new Error("Select the ScienceDiscovery model configured for the Hyperbot fixed route");
     }
     if (this.config.mode === "fixed" && this.options.config.apiProtocol && this.options.config.apiProtocol !== "openai-chat-completions") {
-      throw new Error("The Hyperbot pilot requires an OpenAI Chat Completions model");
+      throw new Error("A Hyperbot fixed route requires an OpenAI Chat Completions model");
     }
     const identities = this.options.versioning;
     if (!identities) throw new Error("Hyperbot requires a ScienceDiscovery request and trajectory ID");
@@ -453,7 +453,7 @@ class HyperbotAgent implements NativeAgentHandle {
               activeTools.add(running);
               void running.finally(() => activeTools.delete(running));
             } else if (event.type === "tool.state_changed") {
-              if (!tools) throw new Error("The Hyperbot text pilot requires a dedicated execution profile with tools disabled");
+              if (!tools) throw new Error("Enable the ScienceDiscovery Hyperbot tool catalog to handle host tool requests");
               publishNativeTool(event);
             } else {
               this.projectEvent(event);
@@ -472,7 +472,7 @@ class HyperbotAgent implements NativeAgentHandle {
         if (settled.id !== submitted.id || settled.attempt !== submitted.attempt) throw new Error("Hyperbot returned a different execution attempt");
         if (sawTerminal && terminalStates.has(settled.state)) { terminal = true; break; }
         if (["waiting_user", "waiting_child", "waiting_computer"].includes(settled.state)) {
-          throw new Error("Hyperbot paused for a capability outside the ScienceDiscovery text pilot");
+          throw new Error("Hyperbot paused for a capability ScienceDiscovery cannot handle");
         }
         await delay(120, undefined, { signal });
       }

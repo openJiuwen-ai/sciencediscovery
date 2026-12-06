@@ -94,6 +94,13 @@ class EvaluationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "OPENROUTER_API_KEY, JINA_API_KEY"):
                 preflight(Path("unused"), "full")
 
+    def test_hyperbot_full_preflight_uses_deepseek_credentials(self):
+        from evaluate import UPSTREAM_COMMIT
+        with patch.dict("os.environ", {"CI_E2E_BACKEND": "hyperbot", "OPENROUTER_API_KEY": "fixture"}, clear=True), \
+                patch("subprocess.check_output", side_effect=[UPSTREAM_COMMIT, ""]):
+            with self.assertRaisesRegex(ValueError, "Missing evaluation credentials: DEEPSEEK_API_KEY"):
+                preflight(Path("unused"), "full")
+
     def test_upstream_changes_block_preflight(self):
         with patch("subprocess.check_output", return_value="wrong"):
             with self.assertRaisesRegex(ValueError, "revision"):
@@ -123,7 +130,7 @@ class UpstreamPipelineTests(unittest.TestCase):
                 "finish_reason": "stop"}], "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}})
         response = SimpleNamespace(close=lambda: None, raise_for_status=lambda: None, json=lambda: {"data": {"title": "source", "content": "Magnetic cues guide direction."}})
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"LLM_BACKEND": "openai", "OPENAI_API_KEY": "fixture",
-                "JINA_API_KEY": "fixture", "RACE_MODEL": "fixture", "CLEAN_MODEL": "fixture", "FACT_MODEL": "fixture"}), \
+                "CI_E2E_BACKEND": "jiuwenswarm", "JINA_API_KEY": "fixture", "RACE_MODEL": "fixture", "CLEAN_MODEL": "fixture", "FACT_MODEL": "fixture"}), \
                 patch("requests.post", side_effect=post), patch("requests.get", return_value=response):
             root = Path(tmp)
             source = root/'input.json'

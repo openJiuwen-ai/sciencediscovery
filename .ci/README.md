@@ -108,6 +108,10 @@ pnpm test:list --profile pr --slice e2e --backend hyperbot
 pnpm ci:e2e -- --backend hyperbot --shard standard-journeys
 ```
 
+Use **Full Hyperbot E2E** in Actions to dispatch the full platform journeys.
+Hyperbot's DeepResearchBench citation reader uses `DEEPSEEK_API_KEY`; the
+Hyperbot CI launcher reuses `E2E_LLM_TOKEN` when a separate key is omitted.
+
 The real matrix is generated from the frozen catalog: one serialized worker holds
 all L3 cases; each research case gets a separate job, with at most two workers
 running concurrently by default. Manual runs can explicitly select 1, 2 or 4

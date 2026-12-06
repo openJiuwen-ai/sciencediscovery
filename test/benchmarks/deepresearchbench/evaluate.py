@@ -71,7 +71,12 @@ def gate(result, thresholds):
     return "passed"
 
 
-def preflight(upstream, mode):
+def fact_source_reader():
+    return "deepseek-fetch" if os.environ.get("CI_E2E_BACKEND") == "hyperbot" else "jina"
+
+
+def preflight(upstream, mode, *, source_reader=None):
+    source_reader = source_reader or fact_source_reader()
     commit = subprocess.check_output(["git", "-C", str(upstream), "rev-parse", "HEAD"], text=True).strip()
     if commit != UPSTREAM_COMMIT:
         raise ValueError("Unexpected upstream revision; review evaluator changes before updating the pin")
@@ -83,16 +88,14 @@ def preflight(upstream, mode):
     if backend not in ("openai", "openrouter"):
         raise ValueError("LLM_BACKEND must be openai or openrouter")
     if mode == "full":
-        # Hyperbot's research path uses DeepSeek's native web tools. Its FACT
-        # checker reads cited pages through the same provider's Fetch API.
-        required.append("DEEPSEEK_API_KEY")
+        required.append("DEEPSEEK_API_KEY" if source_reader == "deepseek-fetch" else "JINA_API_KEY")
     missing = [k for k in required if not os.environ.get(k)]
     if missing:
         raise ValueError("Missing evaluation credentials: " + ", ".join(missing))
     sys.path.insert(0, str(upstream))
     import requests, tqdm  # noqa: F401 — fail before the costly agent run
     from utils import api
-    if mode == "full":
+    if mode == "full" and source_reader == "deepseek-fetch":
         api.READ_API_KEY = os.environ["DEEPSEEK_API_KEY"]
     return api
 
@@ -101,7 +104,8 @@ def evaluate(args, result):
     result["race"] = {"status": "running"}
     result["fact"] = {"status": "pending"} if args.mode == "full" else {"status": "skipped", "reason": "FACT disabled by race-only configuration"}
     result["scoring_contract"] = CONTRACT_VERSION
-    api = preflight(args.upstream, args.mode)
+    source_reader = fact_source_reader()
+    api = preflight(args.upstream, args.mode, source_reader=source_reader)
     from utils.clean_article import ArticleCleaner
     from utils.json_extractor import extract_json_from_markdown
     from deepresearch_bench_race import process_single_item
@@ -120,7 +124,7 @@ def evaluate(args, result):
                   judge_backend=api.LLM_BACKEND, upstream_commit=UPSTREAM_COMMIT,
                   reference_sha256=hashlib.sha256(reference["article"].encode()).hexdigest())
     if args.mode == "full":
-        result["fact_source_reader"] = "deepseek-fetch"
+        result["fact_source_reader"] = source_reader
     # These details are needed to compare runs. Do not persist endpoints or credentials.
     write(args.output / "criteria.json", criteria)
     write(args.output / "reference.json", reference)
@@ -180,7 +184,7 @@ def evaluate(args, result):
             if not url.startswith(("https://", "http://")):
                 raise ValueError("Invalid citation URL")
             group["source_read"] = {}
-            group["url_content"] = read_source(url, api.READ_API_KEY, deadline=getattr(args, "deadline", None),
+            group["url_content"] = read_source(url, api.READ_API_KEY, provider=source_reader, deadline=getattr(args, "deadline", None),
                                                cache=source_cache, diagnostic=group["source_read"])
             group["article_id"] = task["id"]
             verdict = validate.validate((url, group), lang)
