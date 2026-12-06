@@ -285,11 +285,19 @@ const FROZEN_SERVICES_EXE = (() => {
     // (resources\envs-template\frozen\...) resolved off the repository root
     // this script runs from, then the historical dataDir copy.
     const explicit = process.env.SCIENCE_AGENT_SD_SERVICES_EXE?.trim();
+    // [PR #1806 review] the onedir launcher is platform-spelled (win32
+    // `<name>.exe`, darwin bare Mach-O name — build-mac.sh's 3d gate
+    // asserts that shape), so probe both spellings per root. A host of
+    // one family can stage a payload of the other (cross-build trees).
+    const launcherSpellings = ["sd-services.exe", "sd-services"];
     const candidates = [
       ...(explicit ? [resolve(explicit)] : []),
-      join(repositoryRoot, "resources", "envs-template", "frozen", "sd-services", "sd-services", "sd-services.exe"),
-      join(dataDir, "frozen", "sd-services", "sd-services", "sd-services.exe"),
     ];
+    for (const root of [join(repositoryRoot, "resources", "envs-template"), dataDir]) {
+      for (const spelling of launcherSpellings) {
+        candidates.push(join(root, "frozen", "sd-services", "sd-services", spelling));
+      }
+    }
     const found = candidates.find((cand) => existsSync(cand));
     if (!found) {
       fail("packaged mode requires the frozen sd-services onedir — the venv rail no longer ships; reinstall ScienceDiscovery. (looked in: " + candidates.join("; ") + ")");
@@ -299,10 +307,11 @@ const FROZEN_SERVICES_EXE = (() => {
   if (process.env.SD_SD_SERVICES_FREEZE === "0") return "";
   const explicit = process.env.SCIENCE_AGENT_SD_SERVICES_EXE?.trim();
   if (explicit && existsSync(resolve(explicit))) return resolve(explicit);
-  for (const cand of [
-    join(dataDir, "frozen", "sd-services", "sd-services", "sd-services.exe"),
+  const devSpellings = [
+    ...launcherSpellings.map((s) => join(dataDir, "frozen", "sd-services", "sd-services", s)),
     resolve(repositoryRoot, ".tmp-freeze-dist", "sd-services", "sd-services.exe"),
-  ]) {
+  ];
+  for (const cand of devSpellings) {
     if (existsSync(cand)) return cand;
   }
   return "";

@@ -76,6 +76,17 @@ if (platformError) fail(platformError);
 const dialect = assembleDialect(assemblePlatform);
 say(`platform = ${assemblePlatform} (${dialect.family})`);
 
+/** [PR #1806 review] The frozen onedir launcher is platform-spelled: a
+ *  win32 PyInstaller run produces `<name>.exe`, a darwin run the bare
+ *  Mach-O name (the freeze specs name the onedir without an extension,
+ *  and build-mac.sh's 3d gate asserts exactly that shape). Every spot
+ *  that references a frozen launcher — the 5.5/5.5b existence gates, the
+ *  venv-retirement checks, the A2 requiredFiles manifest, the A6 face —
+ *  must derive the name from the dialect, never hardcode `.exe`, or the
+ *  darwin assemble dies inside §5.5 before the build can produce a
+ *  payload. Mirrors frozenExeName() in application/src/bootstrap.ts. */
+const frozenLauncher = (name) => join(name, name, dialect.family === "win32" ? `${name}.exe` : name);
+
 // SIZEOPT W2: the five Python sidecars share one venv (uv workspace,
 // "sd-services"); assemble stages that single venv instead of five.
 const VENV_NAMES = ["sd-services"];
@@ -824,7 +835,7 @@ if (!existsSync(sdFreezeSpec)) {
     const detail = (error.stdout?.toString?.() ?? "") + (error.stderr?.toString?.() ?? error.message);
     fail(`frozen sd-jw build FAILED:\n${detail.slice(0, 4000)}`);
   }
-  const frozenExe = join(frozenOut, "sd-jw", "sd-jw.exe");
+  const frozenExe = join(frozenOut, frozenLauncher("sd-jw"));
   if (!existsSync(frozenExe)) {
     fail(`frozen build produced no exe: ${relative(out, frozenExe)}`);
   }
@@ -908,7 +919,7 @@ for (const name of VENV_NAMES) {
     const detail = (error.stdout?.toString?.() ?? "") + (error.stderr?.toString?.() ?? error.message);
     fail(`frozen sd-services build FAILED:\n${detail.slice(0, 4000)}`);
   }
-  const frozenServicesExe = join(frozenOut, "sd-services", "sd-services.exe");
+  const frozenServicesExe = join(frozenOut, frozenLauncher("sd-services"));
   if (!existsSync(frozenServicesExe)) {
     fail(`frozen services build produced no exe: ${relative(out, frozenServicesExe)}`);
   }
@@ -1485,13 +1496,19 @@ runProbeCollection("sd-services venv", sdServicesVenvPython, "services");
 // onedir is missing, so a venv rail cannot be silently dropped while
 // its frozen replacement is absent.
 {
-  const jwFrozenExe = join(jwPayload, "frozen", "sd-jw", "sd-jw", "sd-jw.exe");
-  const servicesFrozenExe = join(out, "envs-template", "frozen", "sd-services", "sd-services", "sd-services.exe");
-  if (dialect.family === "win32" && !existsSync(jwFrozenExe)) {
-    fail(`venv retirement refused: jw frozen exe missing (${relative(out, jwFrozenExe)}) — 5.5 must run first`);
+  const jwFrozenExe = join(jwPayload, "frozen", frozenLauncher("sd-jw"));
+  const servicesFrozenExe = join(out, "envs-template", "frozen", frozenLauncher("sd-services"));
+  // [PR #1806 review] the existence checks used to be win32-only, which
+  // made the retirement unconditional on darwin: a darwin assemble with
+  // no frozen onedir would still delete the venv rail and ship a payload
+  // with no Python runtime at all. The launcher name is platform-spelled
+  // now (frozenLauncher), so the gate covers every family the assemble
+  // supports — a missing onedir fails LOUDLY instead of silently.
+  if (!existsSync(jwFrozenExe)) {
+    fail(`venv retirement refused: jw frozen launcher missing (${relative(out, jwFrozenExe)}) — 5.5 must run first`);
   }
-  if (dialect.family === "win32" && !existsSync(servicesFrozenExe)) {
-    fail(`venv retirement refused: sd-services frozen exe missing (${relative(out, servicesFrozenExe)}) — 5.5b must run first`);
+  if (!existsSync(servicesFrozenExe)) {
+    fail(`venv retirement refused: sd-services frozen launcher missing (${relative(out, servicesFrozenExe)}) — 5.5b must run first`);
   }
   const retired = [
     join(out, "envs-template", "sd-services"),
@@ -1523,10 +1540,10 @@ const requiredFiles = [
   // [D3 P1-5] the frozen exe the P1-3 spawn rail resolves; required because
   // the manifest is what the INSTALLER verifies — a missing onedir must
   // fail the build here, not the first spawn on a user machine.
-  join(jwPayload, "frozen", "sd-jw", "sd-jw", "sd-jw.exe"),
+  join(jwPayload, "frozen", frozenLauncher("sd-jw")),
   // [D3 P2-2] same contract for the services onedir (MCP/evolve/memory-graph
   // spawn rail after 6b retired the sd-services venv from the payload).
-  join(out, "envs-template", "frozen", "sd-services", "sd-services", "sd-services.exe"),
+  join(out, "envs-template", "frozen", frozenLauncher("sd-services")),
   join(out, "backend", "services", "api", "dist", "server.js"),
   join(out, "backend", "services", "runner", "dist", "server.js"),
   join(out, "micromamba", dialect.micromambaName),
@@ -1815,7 +1832,7 @@ const PYC_FACE_REGIONS = ["python"];
 // 5.5c self-check (the same file, asserted from the gate's side so a
 // 5.5c regression cannot ship an onedir without its manifest).
 {
-  const frozenJwExe = join(jwPayload, "frozen", "sd-jw", "sd-jw", "sd-jw.exe");
+  const frozenJwExe = join(jwPayload, "frozen", frozenLauncher("sd-jw"));
   const manifestPath = join(out, "frozen-manifest.json");
   if (existsSync(frozenJwExe)) {
     if (!existsSync(manifestPath)) {

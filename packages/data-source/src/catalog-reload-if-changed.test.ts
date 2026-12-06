@@ -15,7 +15,9 @@ function snapshot(revision: string): McpCatalog {
 
 /** Minimal registry: one source, never inspected by these tests. */
 function registryLike(): never {
-  return { list: () => [], listManifests: () => [], get: () => { manifest: { tools: {} } } } as never;
+  // Expression-bodied get (codecheck: the block body read as an empty
+  // nested block; the arrow returns the manifest object directly).
+  return { list: () => [], listManifests: () => [], get: () => ({ manifest: { tools: {} } }) } as never;
 }
 
 function gatewayLike(catalogImpl: () => Promise<McpCatalog>, reloadImpl: () => Promise<McpCatalog>): never {

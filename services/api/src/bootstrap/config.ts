@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -290,17 +290,31 @@ export function loadServerConfig(env: NodeJS.ProcessEnv = process.env): ServerCo
     // exist — a first-use failure, not a config choice. resolveMcpPython
     // applies the same runnableFile guard to the same env var.
     ...(() => {
+      // [PR #1806 review] runnableFile — not bare existsSync — so a payload
+      // file that lost its execute bit degrades to the next rail instead
+      // of reaching PaperService as a spawn target that will fail. The
+      // probe spelling is per-platform: the launcher is `.exe` on win32,
+      // the bare Mach-O name on darwin (frozenExeName in bootstrap.ts).
+      const runnableFile = (file: string): boolean => {
+        try {
+          const stat = statSync(file);
+          if (!stat.isFile()) return false;
+          return process.platform === "win32" || (stat.mode & 0o111) !== 0;
+        } catch {
+          return false;
+        }
+      };
       const explicit = env.SCIENCE_AGENT_SD_SERVICES_EXE?.trim();
       if (explicit) {
         const exe = resolve(repositoryRoot, explicit);
-        if (existsSync(exe)) return { paperFrozenCommand: { exe, args: ["paper"] } };
+        if (runnableFile(exe)) return { paperFrozenCommand: { exe, args: ["paper"] } };
         // Unrunnable explicit value: fall through to the data-dir rail so
         // a stale env (e.g. a pre-fix shell) degrades instead of failing
         // the first paper dispatch.
       }
       if (env.SD_SD_SERVICES_FREEZE === "0") return {};
-      const frozenExe = resolve(dataDir, "frozen", "sd-services", "sd-services", "sd-services.exe");
-      return existsSync(frozenExe) ? { paperFrozenCommand: { exe: frozenExe, args: ["paper"] } } : {};
+      const frozenExe = resolve(dataDir, "frozen", "sd-services", "sd-services", process.platform === "win32" ? "sd-services.exe" : "sd-services");
+      return runnableFile(frozenExe) ? { paperFrozenCommand: { exe: frozenExe, args: ["paper"] } } : {};
     })(),
     port,
     ...(publicPort !== undefined ? { publicPort } : {}),

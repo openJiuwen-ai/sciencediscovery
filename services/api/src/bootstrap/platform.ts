@@ -814,30 +814,38 @@ export async function initializePlatformServices(
         );
       });
   }
-  // [W34-① blind spot] getMemoryGraphNeo4jPassword is a synchronous
-  // ciphertext read; under the fully-lazy key design the key is not
-  // resolved yet at this point in the boot chain. This is the one
-  // secret-reading call that runs inside initialize_platform_services
-  // (outside the http dispatcher's secretSurfaceRoute guard), so it must
-  // resolve the key itself — non-fatal by design: a failed resolution
-  // degrades to "no stored password", same observable shape as the
-  // pushNeo4jPassword failures below.
-  const storedNeo4jPassword = await store
-    .ensureSecretKey()
-    .then(() => store.getMemoryGraphNeo4jPassword())
-    .catch(() => undefined);
-  if (startupSettings.backend === "neo4j" && storedNeo4jPassword) {
-    mgLog.info("startup: pushing stored Neo4j credential to memory-graph");
-    const connection = store.getMemoryGraphSettings();
-    await memoryGraphClient
-      .pushNeo4jPassword(storedNeo4jPassword, { httpUri: connection.neo4jHttp, user: connection.neo4jUser })
-      .then(() => mgLog.info("startup: credential push complete"))
-      .catch((error) => {
-        mgLog.warn(
-          "startup: credential push failed (non-fatal): %s",
-          error instanceof Error ? error.message : String(error),
-        );
-      });
+  // [W34-① blind spot → PR #1806 F9] getMemoryGraphNeo4jPassword is a
+  // synchronous ciphertext read; under the fully-lazy key design the key
+  // is not resolved yet at this point in the boot chain. The first guard
+  // here (142239b0) resolved the key unconditionally, which reintroduced
+  // the DPAPI spawn into initialize_platform_services — the exact tax
+  // W33/W34/W37 removed, serialized into the very step this PR measures
+  // (r23's 109ms field reading predates that guard). Only the Neo4j
+  // push below consumes the password, so the whole read — key resolution
+  // included — gates on the backend choice. The lazy key design stays
+  // intact: the http dispatcher's secretSurfaceRoute guard resolves the
+  // key for /api/memory/* on first interactive use, and the ready+10s
+  // background prewarm wins the race in practice.
+  if (startupSettings.backend === "neo4j") {
+    const storedNeo4jPassword = await store
+      .ensureSecretKey()
+      .then(() => store.getMemoryGraphNeo4jPassword())
+      .catch(() => undefined);
+    if (storedNeo4jPassword) {
+      mgLog.info("startup: pushing stored Neo4j credential to memory-graph");
+      const connection = store.getMemoryGraphSettings();
+      await memoryGraphClient
+        .pushNeo4jPassword(storedNeo4jPassword, { httpUri: connection.neo4jHttp, user: connection.neo4jUser })
+        .then(() => mgLog.info("startup: credential push complete"))
+        .catch((error) => {
+          mgLog.warn(
+            "startup: credential push failed (non-fatal): %s",
+            error instanceof Error ? error.message : String(error),
+          );
+        });
+    } else {
+      mgLog.info("startup: neo4j backend with no stored password, nothing to push");
+    }
   } else {
     mgLog.info("startup: memory graph backend is %s, no Neo4j credential to push", startupSettings.backend);
   }
