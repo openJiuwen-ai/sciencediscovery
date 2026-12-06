@@ -27,6 +27,8 @@ import { RunDeadlines } from "./run-deadlines.js";
 type JsonObject = Record<string, unknown>;
 type HistoryTurn = { id: string; input: string; output: string };
 type ToolScope = Awaited<ReturnType<typeof prepareHyperbotTools>>;
+type NativeToolCompletion = { callId: string; name: string; status: string };
+type NativeToolCall = { args: JsonObject; output?: string; completion?: NativeToolCompletion };
 const terminalStates = new Set(["succeeded", "failed", "interrupted", "cancelled"]);
 const runStates = new Set(["queued", "running", "waiting_user", "waiting_child", "waiting_computer", ...terminalStates]);
 const transientStatuses = new Set([408, 429, 502, 503, 504]);
@@ -292,23 +294,33 @@ class HyperbotAgent implements NativeAgentHandle {
   private async executeRun(text: string, identities: NonNullable<NativeAgentOptions["versioning"]>, tools?: ToolScope) {
     const signal = this.controller.signal;
     const hostedTools = new Set(tools?.catalog.map(tool => tool.name));
-    const nativeCalls = new Map<string, Record<string, unknown>>();
-    const projectedTools = new Map<string, "running" | "settled">();
+    const nativeCalls = new Map<string, NativeToolCall>();
+    const projectedTools = new Map<string, "running" | "terminal">();
+    const finishNativeTool = ({ callId, name, status }: NativeToolCompletion, output?: string) => {
+      this.emit({ type: "tool_execution_end", toolCallId: callId, toolName: name, isError: status !== "complete",
+        result: { content: output ? [{ type: "text", text: output }] : [], details: { hyperbotStatus: status } } });
+    };
     const publishNativeTool = (event: JsonObject) => {
       const { name, callId, modelToolCallId, status } = event;
       if (typeof name !== "string" || typeof callId !== "string" || typeof status !== "string" || hostedTools.has(name)) return;
       const terminal = ["complete", "failed", "denied", "unknown"].includes(status);
-      if (status !== "executing" && !terminal || projectedTools.get(callId) === "settled") return;
+      if (status !== "executing" && !terminal || projectedTools.get(callId) === "terminal") return;
+      const call = typeof modelToolCallId === "string" ? nativeCalls.get(modelToolCallId) : undefined;
       if (!projectedTools.has(callId)) {
-        const args = typeof modelToolCallId === "string" ? nativeCalls.get(modelToolCallId) : undefined;
-        this.emit({ type: "tool_execution_start", toolCallId: callId, toolName: name, args: args ?? {} });
+        this.emit({ type: "tool_execution_start", toolCallId: callId, toolName: name, args: call?.args ?? {} });
         projectedTools.set(callId, "running");
       }
       if (terminal) {
-        this.emit({ type: "tool_execution_end", toolCallId: callId, toolName: name, isError: status !== "complete",
-          result: { content: [], details: { hyperbotStatus: status } } });
-        projectedTools.set(callId, "settled");
-        if (typeof modelToolCallId === "string") nativeCalls.delete(modelToolCallId);
+        projectedTools.set(callId, "terminal");
+        const completion = { callId, name, status };
+        // Hyperbot's SSE carries status only. The Worker sends the actual tool
+        // reply in its next model request, which can arrive before or after SSE.
+        if (call && call.output === undefined) {
+          call.completion = completion;
+        } else {
+          finishNativeTool(completion, call?.output);
+          if (typeof modelToolCallId === "string") nativeCalls.delete(modelToolCallId);
+        }
       }
     };
     const priorHistory = this.options.gatewayHistory ?? [];
@@ -376,6 +388,16 @@ class HyperbotAgent implements NativeAgentHandle {
             onUsage: (usage) => this.emit(usage ? { type: "model_usage", usage, usageReported: true } : { type: "model_usage", usageReported: false }),
           }, {
             request: async (request) => {
+              for (const message of request.history.slice(historyPrefix.length)) {
+                if (message.role !== "tool" || typeof message.tool_call_id !== "string" || typeof message.content !== "string") continue;
+                const call = nativeCalls.get(message.tool_call_id);
+                if (!call || call.output !== undefined) continue;
+                call.output = message.content;
+                if (call.completion) {
+                  finishNativeTool(call.completion, call.output);
+                  nativeCalls.delete(message.tool_call_id);
+                }
+              }
               this.settleResponse();
               this.lastModelMessages = undefined;
               try { await trajectory.modelRequest(request); }
@@ -388,10 +410,9 @@ class HyperbotAgent implements NativeAgentHandle {
               }
             },
             completed: async (turn, history, call, thinking) => {
-              nativeCalls.clear();
               if (!turn.truncated) {
                 for (const tool of turn.toolCalls) {
-                  if (!hostedTools.has(tool.name)) nativeCalls.set(tool.id, tool.args);
+                  if (!hostedTools.has(tool.name)) nativeCalls.set(tool.id, { args: tool.args });
                 }
               }
               // A length finish is a valid provider response. Hyperbot may fail the
@@ -500,6 +521,10 @@ class HyperbotAgent implements NativeAgentHandle {
     } finally {
       unregisterGateway?.();
       this.deadlines.stop();
+      // Cancellation or failure can prevent the next model request entirely.
+      for (const { completion, output } of nativeCalls.values()) {
+        if (completion) finishNativeTool(completion, output);
+      }
       this.settleResponse();
       await releaseOwnership?.(terminal).catch(() => console.warn("[hyperbot-agent] could not retire execution recovery marker"));
     }

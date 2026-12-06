@@ -182,6 +182,107 @@ test("projects native tool activity into ScienceDiscovery across stream rotation
   }
 });
 
+test("projects native tool replies when the model gateway and tool status arrive in either order", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "sd-hyperbot-native-output-"));
+  const workspaceRoot = join(dataDir, "workspace");
+  await mkdir(workspaceRoot);
+  const gatewayToken = "science-hyperbot-model-fixture-token";
+  const observed: AgentEvent[] = [];
+  const secondToolStarted = Promise.withResolvers<void>();
+  const calls = [
+    { id: "model-page", args: { result_id: "retained-result", offset: 6000 }, output: JSON.stringify({
+      result_id: "retained-result", text: "Text from the third page.", next_offset: 9000,
+    }) },
+    { id: "model-error", args: { result_id: "expired-result", offset: 0 }, output: "The result is no longer available." },
+  ];
+  const toolCalls = calls.map(({ id, args }) => ({ id, type: "function",
+    function: { name: "read_tool_result", arguments: JSON.stringify(args) } }));
+  let base: URL;
+  let externalId: string;
+  let state = "queued";
+  const execution = () => ({ externalId, run: { id: "host-run", state, output: state === "succeeded" ? "Done." : null } });
+  const userMessage = { role: "user", content: "Check the retained result." };
+  const requestModel = async (messages: unknown[]) => {
+    const result = await fetch(new URL(`/internal/hyperbot-model/${externalId}/v1/chat/completions`, base), {
+      method: "POST", headers: { authorization: `Bearer ${gatewayToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ model: "fixture", messages, stream: true }), signal: AbortSignal.timeout(6000),
+    });
+    assert.equal(result.status, 200);
+    assert.match(await result.text(), /data: \[DONE\]/);
+  };
+  const server = createServer((request, response) => {
+    void (async () => {
+      const url = new URL(request.url ?? "/", base);
+      if (await handleHyperbotModelGateway(request, response, url)) return;
+      if (url.pathname === "/provider/chat/completions") {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(chunk);
+        const { messages } = JSON.parse(Buffer.concat(chunks).toString());
+        const followUp = messages.some((message: { role: string }) => message.role === "tool");
+        const delta = followUp ? { content: "Done." } : { tool_calls: toolCalls.map((call, index) => ({ index, ...call })) };
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        for (const payload of [
+          { choices: [{ delta }] }, { choices: [{ delta: {}, finish_reason: followUp ? "stop" : "tool_calls" }] },
+        ]) response.write(`data: ${JSON.stringify(payload)}\n\n`);
+        response.end("data: [DONE]\n\n");
+      } else if (url.pathname === "/v1/host-executions") {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(chunk);
+        ({ externalId } = JSON.parse(Buffer.concat(chunks).toString()));
+        await requestModel([userMessage]);
+        response.writeHead(202).end(JSON.stringify(execution()));
+      } else if (url.pathname.endsWith("/events")) {
+        const event = (id: number, entry: Record<string, unknown>) =>
+          `id: ${id}\ndata: ${JSON.stringify({ id, runId: "host-run", attempt: 0, ...entry })}\n\n`;
+        const toolState = (id: number, index: number, status: string) => event(id, {
+          type: "tool.state_changed", callId: `native-${index}`, modelToolCallId: calls[index]!.id, name: "read_tool_result", status,
+        });
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.write(toolState(1, 0, "complete") + toolState(2, 1, "executing"));
+        await secondToolStarted.promise;
+        await requestModel([userMessage, { role: "assistant", content: "", tool_calls: toolCalls }, ...calls.map(call => ({
+          role: "tool", tool_call_id: call.id, content: call.output,
+        }))]);
+        state = "succeeded";
+        response.end(toolState(3, 0, "complete") + toolState(4, 1, "failed") + event(5, { type: "run.state_changed", state }));
+      } else {
+        response.end(JSON.stringify(execution()));
+      }
+    })().catch((error: unknown) => {
+      if (!response.headersSent) response.writeHead(500);
+      response.end(String(error));
+    });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  base = new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`);
+  try {
+    const unused = async () => { throw new Error("local tools were invoked"); };
+    const handle = createHyperbotAgentFactory({ url: base, token, modelRoute: "science-gateway", mode: "gateway", gatewayToken,
+      toolCatalog: { id: "science-tools", version: "1" } })({
+      config: { baseUrl: new URL("provider", base).href, model: "fixture", dataDir },
+      enabledConnectorIds: [], sessionId: "session", workspaceRoot, runTimeoutMs: 8000,
+      versioning: { agentId: "main", trajectoryId: "trajectory", requestExecutionId: "execution" },
+      executePython: unused, executeShell: unused,
+    });
+    handle.subscribe(event => {
+      observed.push(event);
+      if (event.type === "tool_execution_start" && event.toolCallId === "native-1") secondToolStarted.resolve();
+    });
+    await handle.execute(userMessage.content);
+    const starts = observed.filter(event => event.type === "tool_execution_start");
+    assert.deepEqual(starts.map(event => event.args), calls.map(call => call.args));
+    const ends = observed.filter(event => event.type === "tool_execution_end");
+    assert.deepEqual(ends.map(({ toolCallId, isError, result }) => ({ toolCallId, isError, content: result.content })),
+      calls.map((call, index) => ({ toolCallId: `native-${index}`, isError: index === 1,
+        content: [{ type: "text", text: call.output }] })));
+  } finally {
+    secondToolStarted.resolve();
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
 test("Hyperbot reports the final model output limit even when the worker only returns execution_failed", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "sd-hyperbot-output-limit-"));
   const workspaceRoot = join(dataDir, "workspace");
