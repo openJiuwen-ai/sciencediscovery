@@ -23,7 +23,16 @@ import {
   referencesByUrl,
   remarkGraphChips,
 } from "./app/memory-chips.js";
+import { fileKind } from "./app/turn-files.js";
+import {
+  resolveWorkspaceFileLink,
+  resolveWorkspaceImageSource,
+  type WorkspaceMedia,
+} from "./app/workspace-media.js";
 import { TEXT } from "./text.js";
+import { CodeBlock } from "./views/CodeBlock.js";
+import { KindIcon } from "./views/TurnArtifactStrip.js";
+import { WorkspaceImage } from "./views/WorkspaceImage.js";
 
 interface Props {
   children: string;
@@ -44,6 +53,43 @@ interface Props {
    * in the app renders without this and is unchanged.
    */
   references?: ComposerReference[];
+  /**
+   * The Session workspace the prose can read: an image written as a relative
+   * path is displayed from its bytes, and a link to a file there opens it in
+   * the right panel instead of navigating. Absent where the prose has no
+   * workspace — a Skill's own instructions keep their links as links.
+   */
+  workspaceMedia?: WorkspaceMedia;
+}
+
+/** Text content of one hast node: a fenced block's source, for its copy
+ *  button. */
+function textOf(node: HastNode | undefined): string {
+  if (node === undefined) return "";
+  if (node.type === "text") return node.value ?? "";
+  return (node.children ?? []).map(textOf).join("");
+}
+
+interface HastNode {
+  children?: HastNode[];
+  properties?: { className?: unknown };
+  tagName?: string;
+  type?: string;
+  value?: string;
+}
+
+/** The fence's info string, from the `language-…` class react-markdown puts on
+ *  its `<code>`. */
+function languageOf(node: HastNode | undefined): string | undefined {
+  const code = (node?.children ?? []).find((child) => child.tagName === "code");
+  const className = code?.properties?.className;
+  const names = Array.isArray(className)
+    ? className
+    : typeof className === "string" ? className.split(/\s+/u) : [];
+  for (const name of names) {
+    if (typeof name === "string" && name.startsWith("language-")) return name.slice("language-".length);
+  }
+  return undefined;
 }
 
 /** Let graph:// chip URLs through unchanged (the custom `a` renderer turns
@@ -84,7 +130,7 @@ function preserveGraphChipUrls(url: string): string {
  * evidence or an artifact from the word itself. It is a button rather than a
  * link because it opens a dialog, not a document.
  */
-export const MarkdownProse = memo(function MarkdownProse({ children, onFileLink, onReferenceClick, references }: Props) {
+export const MarkdownProse = memo(function MarkdownProse({ children, onFileLink, onReferenceClick, references, workspaceMedia }: Props) {
   const chipIndex = useMemo(() => buildChipIndex(references), [references]);
   const byUrl = useMemo(() => referencesByUrl(references), [references]);
   const chipReady = onReferenceClick !== undefined;
@@ -111,6 +157,26 @@ export const MarkdownProse = memo(function MarkdownProse({ children, onFileLink,
               </button>
             );
           }
+          // A link that names a file of the Session workspace opens it in the
+          // right panel, where files are read, and is drawn as a file link: the
+          // destination is a path, not a page, and navigating would land on a
+          // 404. Everything else keeps the ordinary link.
+          const filePath = workspaceMedia === undefined || href === undefined
+            ? undefined
+            : resolveWorkspaceFileLink(href, workspaceMedia.has);
+          if (filePath !== undefined && workspaceMedia !== undefined) {
+            return (
+              <button
+                className="md-file-link"
+                onClick={() => workspaceMedia.open(filePath)}
+                title={TEXT.markdown.fileOpen(filePath)}
+                type="button"
+              >
+                <KindIcon kind={fileKind(filePath)} />
+                <span>{label}</span>
+              </button>
+            );
+          }
           // A link to a file beside this one opens that file in the reading
           // surface instead of putting a 404 on a new tab. The caller decides
           // what is a package file; everything else stays an ordinary link.
@@ -129,6 +195,32 @@ export const MarkdownProse = memo(function MarkdownProse({ children, onFileLink,
             </a>
           );
         },
+        img: ({ alt, src }) => {
+          const resolved = resolveWorkspaceImageSource(src ?? "");
+          if (resolved.kind === "workspace") {
+            // A surface with no workspace (a Skill's instructions, a tool
+            // result) cannot read the path, but it is not a missing image: the
+            // alt text stands in, as it does for any destination this renderer
+            // cannot draw.
+            if (workspaceMedia === undefined) {
+              return alt === undefined || alt === "" ? null : <span className="md-image-state">{alt}</span>;
+            }
+            return workspaceMedia.has(resolved.path)
+              ? <WorkspaceImage alt={alt} media={workspaceMedia} path={resolved.path} />
+              : <span className="md-image-state is-error">{TEXT.markdown.imageMissing(resolved.path)}</span>;
+          }
+          if (resolved.kind === "direct") {
+            return <img alt={alt ?? ""} className="md-image" decoding="async" loading="lazy" src={resolved.src} />;
+          }
+          // A destination this surface cannot draw keeps its alt text rather
+          // than leaving a broken image behind.
+          return alt === undefined || alt === "" ? null : <span className="md-image-state">{alt}</span>;
+        },
+        pre: ({ children, node }) => (
+          <CodeBlock code={textOf(node).replace(/\n$/u, "")} language={languageOf(node)}>
+            {children}
+          </CodeBlock>
+        ),
         table: ({ children: rows }) => (
           <div className="md-scroll">
             <table>{rows}</table>

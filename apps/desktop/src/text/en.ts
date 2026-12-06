@@ -918,6 +918,21 @@ export const EN: Text = {
     collapse: "Show less",
     open: "Open in the panel",
   },
+  /** The prose's own reading of the workspace: a relative image, a link to a
+   *  file, and a fenced block long enough to fold (#1797). */
+  markdown: {
+    imageLoading: (label: string) => `Loading image: ${label}`,
+    imageMissing: (label: string) => `Image not found: ${label}`,
+    imageFailed: (label: string) => `This image cannot be shown: ${label}`,
+    imageOpen: "Open the image in the panel",
+    fileOpen: (path: string) => `Open ${path} in the panel`,
+    /** A fenced block with no info string. */
+    codeBlock: "Code",
+    codeCopied: "Copied",
+    codeCopy: "Copy code",
+    codeUnwrap: "Keep source columns",
+    codeWrap: "Wrap lines",
+  },
   subagent: {
     lineLabel: "Subagent",
     status: {
