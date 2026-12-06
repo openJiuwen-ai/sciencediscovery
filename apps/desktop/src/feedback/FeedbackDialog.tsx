@@ -32,6 +32,7 @@ import {
 import { errorIssueUrl } from "@sciencediscovery/operational-logging/diagnostics";
 
 import { buildVersionLabel } from "../app/build-identity.js";
+import { delegateExternalToShell } from "../app/shell-bridge.js";
 import { useBuildIdentity } from "../app/use-build-identity.js";
 import { useLanguage } from "../app/use-language.js";
 import { TEXT } from "../text.js";
@@ -82,6 +83,21 @@ async function copyToClipboard(text: string): Promise<boolean> {
       return false;
     }
   }
+}
+
+/**
+ * Open a prefilled issue draft. Under the shell it becomes a system-browser
+ * URL and no window is created; in a plain browser it is the existing blank
+ * tab with the referrer meta. Exported so the branch is testable without
+ * rendering the whole dialog.
+ */
+export function openIssueDraft(url: string): void {
+  if (delegateExternalToShell(url)) return;
+  const tabWindow = window.open("about:blank", "_blank");
+  if (!tabWindow) return;
+  tabWindow.opener = null;
+  tabWindow.document.write('<meta name="referrer" content="no-referrer">');
+  tabWindow.location.replace(url);
 }
 
 export function FeedbackDialog({ client }: { client?: Pick<ApiClient, "request"> } = {}) {
@@ -332,11 +348,7 @@ export function FeedbackDialog({ client }: { client?: Pick<ApiClient, "request">
   }
 
   function openIssueFromFailure(): void {
-    const tabWindow = window.open("about:blank", "_blank");
-    if (!tabWindow) return;
-    tabWindow.opener = null;
-    tabWindow.document.write('<meta name="referrer" content="no-referrer">');
-    tabWindow.location.replace(errorIssueUrl(titleForPayload(), fullText()));
+    openIssueDraft(errorIssueUrl(titleForPayload(), fullText()));
   }
 
   if (!open) return null;
