@@ -26,6 +26,7 @@
  */
 
 import { exec } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 import { writeFileSync } from "node:fs";
 
@@ -266,13 +267,26 @@ const checks = {
    * the check loads them by name rather than looking for them in the prompt.
    */
   async skills() {
+    let resourceSkill;
+    const resourcePath = "references/fallback.txt";
+    const resourceMarker = `FALLBACK-RESOURCE-${randomUUID()}`;
     const stub = await startStubModel({ main: [
       { tool: "skill_tool", arguments: { skill_name: "evolve-design" } },
       { tool: "skill_tool", arguments: { skill_name: "sciencediscovery-skill-creator" } },
+      { tool: "tool_search", arguments: { query: "select:read_skill_resource" } },
+      { tool: "read_skill", arguments: () => ({ skillId: resourceSkill.id }) },
+      { tool: "read_skill_resource", arguments: () => ({ skillId: resourceSkill.id, path: resourcePath }) },
       { text: "Loaded." },
     ] });
     const { sessionId, cleanup, modelId } = await setup(stub);
     try {
+      // Own a resource-bearing package: availability must not depend on skills
+      // another UI journey happens to import or remove in the same stack.
+      resourceSkill = await api("POST", "/api/skills", {
+        name: `live-fallback-${randomUUID().slice(0, 8)}`, description: "Local fallback reader fixture",
+        instructions: `Read ${resourcePath} when checking fallback resources.`,
+        resources: [{ path: resourcePath, content: resourceMarker }],
+      });
       // A new project starts with no skills; this session gets all of them. The PUT replaces every override, the model too.
       await api("PUT", `/api/sessions/${sessionId}/settings`, { skillSelectionMode: "all", modelId });
       const run = await runAndWait(sessionId, "Load the evolve-design and skill-creator skills.");
@@ -283,17 +297,23 @@ const checks = {
       const events = await runEvents(sessionId, run.id);
       const loads = events.filter((event) => event.type === "tool.completed" && event.trace?.name === "skill_tool");
       // A long output is kept in its own stream rather than in the event.
-      const outputs = await Promise.all(loads.map(async (event) => JSON.stringify(event.trace) + JSON.stringify(event.trace.outputStream
-        ? await api("GET", `/api/sessions/${sessionId}/runs/${run.id}/streams/${event.trace.outputStream}/events?after=0`) : "")));
+      const output = async (event) => JSON.stringify(event.trace) + JSON.stringify(event.trace.outputStream
+        ? await api("GET", `/api/sessions/${sessionId}/runs/${run.id}/streams/${event.trace.outputStream}/events?after=0`) : "");
+      const outputs = await Promise.all(loads.map(output));
       if (!outputs.some((output) => /create_evolve_run/.test(output))) throw new Error(`skill_tool did not return evolve-design's SKILL.md: ${outputs.join(" ").slice(0, 300)}`);
       if (!outputs.some((output) => /create_skill|reviewable reusable Agent Skill/.test(output))) throw new Error(`skill_tool did not return our skill-creator: ${outputs.join(" ").slice(0, 300)}`);
       const names = new Set(stub.requests.flatMap((request) => request.toolNames ?? []));
       for (const reader of ["read_skill", "read_skill_resource"]) {
         if (!names.has(reader)) throw new Error(`${reader} fallback is missing`);
       }
-      console.log(`skills: ok (evolve-design and sciencediscovery-skill-creator loaded with skill_tool; fallback readers offered without a duplicate catalog; JiuwenSwarm prompt ${system.includes("newly_installed_skills") ? "in search mode" : "lists the skills"})`);
+      const resourceReads = events.filter((event) => event.type === "tool.completed" && event.trace?.name === "read_skill_resource");
+      if (!resourceReads.length || !(await Promise.all(resourceReads.map(output))).some(value => value.includes(resourceMarker))) {
+        throw new Error("read_skill_resource did not return the owned fixture resource after discovery");
+      }
+      console.log(`skills: ok (evolve-design and sciencediscovery-skill-creator loaded with skill_tool; fallback readers discovered and owned resource read without a duplicate catalog; JiuwenSwarm prompt ${system.includes("newly_installed_skills") ? "in search mode" : "lists the skills"})`);
     } finally {
-      await cleanup();
+      try { await cleanup(); }
+      finally { if (resourceSkill) await api("DELETE", `/api/skills/${encodeURIComponent(resourceSkill.id)}`); }
     }
   },
 

@@ -17,7 +17,7 @@ async function toolReply(baseUrl: string, body: object) {
   assert.equal(response.status, 200);
   const wire = await response.text();
   const chunks = wire.split("\n\n").filter(line => line.startsWith("data: {")).map(line => JSON.parse(line.slice(6)));
-  return { wire, call: chunks.flatMap(chunk => chunk.choices[0]?.delta.tool_calls ?? [])[0] };
+  return { wire, usage: chunks.find(chunk => chunk.usage)?.usage, call: chunks.flatMap(chunk => chunk.choices[0]?.delta.tool_calls ?? [])[0] };
 }
 
 test("fixture discovery uses only advertised deferred tools and preserves request history", () => {
@@ -70,6 +70,8 @@ test("journey fixture discovery leaves the task cursor and later tool results in
   try {
     const discovery = await toolReply(stub.baseUrl, { messages: history, tools: tools("tool_search") });
     assert.equal(discovery.call.function.name, "tool_search");
+    assert.deepEqual(discovery.usage, { completion_tokens: 8, prompt_tokens: 20, total_tokens: 28 },
+      "discovery is a real model round and must retain fixture usage in the trajectory");
     history.push({ role: "assistant", tool_calls: [discovery.call] },
       { role: "tool", tool_call_id: discovery.call.id, content: "Discovered task" });
     const execution = await toolReply(stub.baseUrl, { messages: history, tools: tools("tool_search", "task") });

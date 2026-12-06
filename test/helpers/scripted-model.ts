@@ -231,7 +231,10 @@ export function scriptedModel(
             offeredTools: body.tools?.map(tool => tool.function?.name ?? "") });
           response.writeHead(200, { "content-type": "text/event-stream" });
           response.write(`data: ${JSON.stringify(completionChunk(id, model, { role: "assistant", tool_calls: [{ index: 0, ...discovery }] }, null))}\n\n`);
-          response.write(`data: ${JSON.stringify(completionChunk(id, model, {}, "tool_calls"))}\n\n`);
+          response.write(`data: ${JSON.stringify({
+            ...completionChunk(id, model, {}, "tool_calls"),
+            usage: { completion_tokens: 8, prompt_tokens: 20, total_tokens: 28 },
+          })}\n\n`);
           response.end("data: [DONE]\n\n");
           return;
         }
