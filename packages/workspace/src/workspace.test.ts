@@ -2479,7 +2479,7 @@ test("Shell background mode and management tools do not start additional Shells"
   await assert.rejects(async () => inspect.execute("missing", { wait_until_finished: true }), /execution_id/);
   job.id = "shell:" + "a".repeat(64);
   const pending = await shell.execute("pending", { command: "sleep 1", background: true });
-  const ref = JSON.parse((pending.content[0] as { text: string }).text).executionRef;
+  const ref = JSON.parse((pending.content[0] as { text: string }).text.split("\n")[0]!).executionRef;
   assert.equal(ref, "ref:aaaaaaaaaaaa");
   await inspect.execute("short", { execution_id: ref, wait_until_finished: true });
   assert.equal(calls.at(-1), "wait:" + job.id + ":completion");
