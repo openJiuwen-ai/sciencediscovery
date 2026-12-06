@@ -44,13 +44,15 @@ export function WebSearchSettings({ client, onConfirm }: {
   });
   return <LoadGate loaded={loaded}>{settings => {
     // Which Web implementation answers decides this matrix; `backend` is the executor. The native view is #1596.
-    if ((settings.webBackend ?? settings.backend) !== "jiuwenswarm") return <Group><p className="settings-note">{text.unsupported}</p></Group>;
+    const backend = settings.webBackend ?? settings.backend;
+    const hyperbot = backend === "hyperbot";
+    if (!hyperbot && backend !== "jiuwenswarm") return <Group><p className="settings-note">{text.unsupported}</p></Group>;
     const disabled = write.busy || loaded.loading;
     const hasDeepseekKey = settings.providers.some(item => item.provider === "deepseek" && item.hasApiKey);
     const fetchProvider = settings.deepseekEnabled && settings.fetchProvider === "deepseek" ? "deepseek" : "jina";
     const credentialPatch = (provider: WebKeyProvider, value: string | null | undefined): UpdateWebSettingsRequest => {
       const keys = value === undefined ? {} : { providerApiKeys: { [provider]: value } };
-      if (provider !== "deepseek") return keys;
+      if (hyperbot || provider !== "deepseek") return keys;
       const enabled = value !== null;
       return {
         ...keys,
@@ -64,7 +66,7 @@ export function WebSearchSettings({ client, onConfirm }: {
     };
     const providerRow = (provider: { id: WebKeyProvider; name: string }) => {
       const saved = settings.providers.some(item => item.provider === provider.id && item.hasApiKey);
-      const inactive = provider.id === "deepseek" && saved
+      const inactive = !hyperbot && provider.id === "deepseek" && saved
         && (!settings.deepseekEnabled || !settings.paidSearchProviders.includes("deepseek"));
       return <Row key={provider.id} title={provider.name} hint={inactive ? text.reconfigureToEnable : undefined}>
         <div className="row-inline-control"><Tag>{inactive ? text.searchInactive : saved ? text.configured : text.missing}</Tag>
@@ -73,7 +75,8 @@ export function WebSearchSettings({ client, onConfirm }: {
           {saved ? <button className="danger-button" type="button" disabled={disabled}
             aria-label={`${provider.name} · ${common.remove}`} onClick={() => onConfirm({
               title: text.removeTitle,
-              body: provider.id === "deepseek" && settings.fetchProvider === "deepseek" ? text.deepseekRemoveBody : text.removeBody,
+              body: hyperbot ? text.hyperbotRemoveBody :
+                provider.id === "deepseek" && settings.fetchProvider === "deepseek" ? text.deepseekRemoveBody : text.removeBody,
               eyebrow: provider.name, accept: common.remove,
               onAccept: async () => { await save(credentialPatch(provider.id, null)); },
             })}>{common.remove}</button> : null}
@@ -81,14 +84,19 @@ export function WebSearchSettings({ client, onConfirm }: {
       </Row>;
     };
     return <>
+      {hyperbot && <Group heading={text.hyperbotHeading}>
+        <p className="settings-note">{settings.hyperbotSearchGateway ? text.hyperbotHelp : text.hyperbotGatewayRequired}</p>
+        {providerRow({ id: "deepseek", name: "DeepSeek" })}
+      </Group>}
       <Group heading={text.free}>
-        <p className="settings-note">{text.freeHint}</p>
+        <p className="settings-note">{hyperbot ? text.hyperbotFreeHint : text.freeHint}</p>
         {([{ id: "duckduckgo", name: "DuckDuckGo" }, { id: "bing", name: "Bing" }] as const).map(engine =>
           <Row key={engine.id} title={engine.name}><Switch disabled={disabled} label={engine.name}
             value={settings.freeSearchEngines[engine.id]} onChange={enabled => void save({
               freeSearchEngines: { ...settings.freeSearchEngines, [engine.id]: enabled },
             })} /></Row>)}
       </Group>
+      {!hyperbot && <>
       <Group heading={text.paid}><p className="settings-note">{text.paidHint}</p>{PROVIDERS.map(provider => providerRow(provider))}</Group>
       <Group heading={text.fetchHeading}>
         <Row hintVisible={!hasDeepseekKey} title={text.fetchProvider} hint={!hasDeepseekKey ? text.keyRequired : undefined}>
@@ -107,15 +115,16 @@ export function WebSearchSettings({ client, onConfirm }: {
         </Row>
         {fetchProvider === "deepseek" ? <p className="settings-note">{text.fetchCost}</p> : null}
       </Group>
-      <WriteStatus state={write} />
       <p className="settings-note">{text.activation}</p>
+      </>}
+      <WriteStatus state={write} />
       {editing ? <SettingsModal label={`${editing.name} · ${text.key}`} onClose={() => { setEditing(undefined); setKey(""); }}>
         <form className="settings-card-form" onSubmit={async event => {
           event.preventDefault();
-          if (!key.trim() && !(editing.id === "deepseek" && hasDeepseekKey)) { setEditing(undefined); return; }
+          if (!key.trim() && (hyperbot || !(editing.id === "deepseek" && hasDeepseekKey))) { setEditing(undefined); return; }
           if (await save(credentialPatch(editing.id, key.trim() || undefined))) { setKey(""); setEditing(undefined); }
         }}>
-          <p className="settings-note">{editing.id === "deepseek" ? text.deepseekKeyHint : text.keyHint}</p>
+          <p className="settings-note">{hyperbot ? text.hyperbotKeyHint : editing.id === "deepseek" ? text.deepseekKeyHint : text.keyHint}</p>
           <Row title={text.key} tone="stack"><input aria-label={text.key} className="field-input" type="password"
             autoComplete="new-password" value={key} disabled={write.busy} onChange={event => setKey(event.target.value)} /></Row>
           <WriteStatus state={write} />

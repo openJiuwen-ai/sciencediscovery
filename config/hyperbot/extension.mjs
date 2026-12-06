@@ -31,9 +31,28 @@ const modelRoute = {
     apiKey: setting("SCIENCE_HYPERBOT_MODEL_KEY"),
   }),
 };
+const environmentSearchKey = () => process.env.HYPERBOT_WEB_SEARCH_API_KEY?.trim() || process.env.DEEPSEEK_API_KEY?.trim();
+const searchGatewayUrl = gatewayUrl ? new URL("/internal/hyperbot-search/v1/tools/search", gatewayUrl) : undefined;
 const webSearch = deepSeekSearchPlugin({
-  apiKey: () => process.env.HYPERBOT_WEB_SEARCH_API_KEY?.trim() || process.env.DEEPSEEK_API_KEY?.trim(),
+  // The token authenticates the private relay. The saved DeepSeek key stays in ScienceDiscovery.
+  apiKey: () => searchGatewayUrl ? modelRoute.apiKey : environmentSearchKey(),
   baseURL: process.env.HYPERBOT_WEB_SEARCH_URL?.trim() || undefined,
+  ...(searchGatewayUrl && { fetch: async (target, options) => {
+    const environmentKey = environmentSearchKey();
+    const relay = await fetch(searchGatewayUrl, {
+      method: "POST",
+      headers: { authorization: `Bearer ${modelRoute.apiKey}`, "content-type": "application/json" },
+      redirect: "error",
+      body: JSON.stringify({ ...JSON.parse(options.body), environmentKey: Boolean(environmentKey) }),
+      signal: options.signal,
+    });
+    if (environmentKey && (relay.status === 404 ||
+        (relay.status === 409 && relay.headers.get("x-sd-search-route") === "environment"))) {
+      await relay.body?.cancel();
+      return fetch(target, { ...options, headers: { ...options.headers, authorization: `Bearer ${environmentKey}` } });
+    }
+    return relay;
+  } }),
 });
 
 export default {

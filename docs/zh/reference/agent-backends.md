@@ -26,7 +26,7 @@ Hyperbot 模式下，ScienceDiscovery 仍是 Session、分支、消息历史、�
 
 当前 headless profile 开启 Hyperbot 的 `local-tools`、Bot Memory 和 context history，仅关闭 `bot-handoff`、`run-steering`（它们的交接及控制语义尚未映射为 ScienceDiscovery 产品能力）。Hyperbot 原生 Bot Memory 提供偏好召回/保存；ScienceMemory Graph 继续由 ScienceDiscovery 保存科研实体、证据和出处，两者用途不同。这个部署按一个 ScienceDiscovery 身份绑定专用 Hyperbot Bot 运行，不支持多个产品用户共用该 Bot。
 
-正式 profile 加载 Hyperbot `@hyperbot/web-search` 插件。按实际使用的 provider 配置 `HYPERBOT_WEB_SEARCH_API_KEY`（或 `DEEPSEEK_API_KEY`）和可选的 `HYPERBOT_WEB_SEARCH_URL`，并给 Bot 启用 `web_search`。工具调用由 Hyperbot 原生插件/provider 执行；ScienceDiscovery 的工具目录仍按 run 经现有工具注册表执行，产品审批和权限不变。发行部署必须把 `@hyperbot/web-search` 包包含在 Hyperbot server 部署中。
+正式 profile 加载 Hyperbot `@hyperbot/web-search` 插件。给 Bot 启用 `web_search`。使用执行级模型网关时，可在 ScienceDiscovery 的「设置 → 联网搜索」保存 DeepSeek 密钥，并设置 DuckDuckGo 和 Bing 的开关。Hyperbot 优先使用页面密钥，其次复用服务端 `HYPERBOT_WEB_SEARCH_API_KEY` 或 `DEEPSEEK_API_KEY`。均未配置时，通过 ScienceDiscovery 尝试已启用的免费引擎。服务端密钥仍可配合可选的 `HYPERBOT_WEB_SEARCH_URL` 使用。工具调用由 Hyperbot 原生插件/provider 执行；ScienceDiscovery 的工具目录仍按 run 经现有工具注册表执行，产品审批和权限不变。发行部署必须把 `@hyperbot/web-search` 包包含在 Hyperbot server 部署中。
 
 使用支持 host 提交工具目录的 Hyperbot 构建时，在两个服务设置相同的 `SCIENCE_AGENT_HYPERBOT_TOOL_CATALOG=science-tools` 和 `SCIENCE_AGENT_HYPERBOT_TOOL_CATALOG_VERSION=1`。ScienceDiscovery 按 run 提交工具目录，并通过现有工具注册表执行调用和处理产品审批。图像输入仍待接入。JiuwenSwarm 继续作为默认后端；此处记录的是已实现的试点能力，不代表 18 项全量迁移验收完成。
 

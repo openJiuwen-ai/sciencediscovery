@@ -42,6 +42,7 @@ import { configuredAgentExecutor } from "../agent-run/create-agent-run.js";
 import { hyperbotConfigFromEnv } from "../agent-run/hyperbot-agent.js";
 import { recoverHyperbotRuns } from "../agent-run/hyperbot-run-recovery.js";
 import { handleHyperbotModelGateway } from "../agent-run/hyperbot-model-gateway.js";
+import { handleHyperbotSearchGateway } from "./hyperbot-search.js";
 import { importSkillsToJiuwenSwarm, listJiuwenSwarmSkills, setJiuwenSwarmLanguage, setJiuwenSwarmSkillEnabled, setJiuwenSwarmSkillsEnabled } from "../agent-run/jiuwenswarm-skills.js";
 import { syncWebSettingsToJiuwenSwarm } from "../agent-run/jiuwenswarm-web-settings.js";
 import { dirname, join, resolve } from "node:path";
@@ -1210,7 +1211,9 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
   store.setSkillSelectionAvailable(!jiuwenSwarm || jiuwenSwarm.skillSelection === "desktop");
   // The Web implementation can be the product's own even when JiuwenSwarm runs the loop. The Web pages read
   // `webBackend`; `backend` stays the executor signal that skills, specialists and the UI language follow.
-  const webBackends = webSettingsBackends(jiuwenSwarm);
+  const webBackends = hyperbot
+    ? { backend: "hyperbot" as const, webBackend: "hyperbot" as const, hyperbotSearchGateway: hyperbot.mode === "gateway" }
+    : webSettingsBackends(jiuwenSwarm);
   // The UI's language as JiuwenSwarm's; remembered so that each page load does not rewrite JiuwenSwarm's config.
   let jiuwenSwarmLanguage: "en" | "zh" | undefined;
   const syncJiuwenSwarmWeb = async () => jiuwenSwarm
@@ -1485,6 +1488,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       }
       await ready;
       if (await handleHyperbotModelGateway(request, response, url)) return;
+      if (hyperbot?.mode === "gateway" && await handleHyperbotSearchGateway(request, response, url, hyperbot.gatewayToken, store)) return;
       // Authenticated by a run-scoped token rather than the user's, so it sits
       // ahead of the `/api/` gate. It is not open: an invalid or expired run
       // token is a 401, and the token grants this endpoint and nothing else.
