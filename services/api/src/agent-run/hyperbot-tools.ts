@@ -11,12 +11,17 @@ import { waitForRecording } from "./recording-wait.js";
 export async function prepareHyperbotTools(
   options: NativeAgentOptions, prompt: string, signal: AbortSignal, emit: (event: AgentEvent) => void,
   trajectory?: ExternalAgentTrajectory,
+  nativeWebTools?: ReadonlySet<string>,
 ) {
   const durable = new DurableContextStore({ history: options.gatewayHistory,
     ...(options.runContract ? { runContract: options.runContract } : {}) });
   const plugins = await startPluginScope(options, durable, signal);
   try {
-    const registry = createToolRegistry({ ...options, webSearch: undefined }, plugins, durable, {
+    const nativePageReader = Boolean(options.webFetch && nativeWebTools?.has("fetch_webpage"));
+    const nativeSearch = nativeWebTools?.has("web_search");
+    const registry = createToolRegistry({
+      ...options, webSearch: undefined, ...(nativePageReader && { webFetch: undefined }),
+    }, plugins, durable, {
       onProgress: (call, chunk) => emit({ type: "tool_execution_progress", toolCallId: call.id, toolName: call.name, chunk }),
     });
     registry.promoteForRequest(prompt);
@@ -32,7 +37,9 @@ export async function prepareHyperbotTools(
     const { systemPrompt: workspacePrompt } = composeSystemPrompt({ ...options, runContract: undefined }, names, names.has("read_skill") ? options.skills ?? [] : [],
       registry.promptSections());
     const systemPrompt = [
-      workspacePrompt,
+      nativePageReader ? workspacePrompt.replace(/\bweb_fetch\b/g, "fetch_webpage") : workspacePrompt,
+      nativeSearch && "Use Hyperbot's web_search for public web searches. A routine lookup belongs in the main conversation. Delegate only when the request actually needs independent research or parallel work. If results could refer to different people or entities, summarize the ambiguity or ask for a distinguishing detail.",
+      nativePageReader && "Use fetch_webpage for public page text. When a page is unavailable, try another public source or report the gap.",
       names.has("read_skill") && "Use read_skill(skillId) to load a selected ScienceDiscovery skill's frozen instructions.",
       names.has("read_skill_resource") && "Use read_skill_resource for files referenced by the skill. For a partial Hyperbot result, use read_tool_result with its result_id and next_offset to continue reading.",
       names.has("task")

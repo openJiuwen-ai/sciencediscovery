@@ -77,18 +77,25 @@ export function hyperbotConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Hyp
   return gatewayToken ? { ...shared, mode: "gateway", gatewayToken } : { ...shared, mode: "fixed", model: model! };
 }
 
-/** Use the tool granted to this Hyperbot Bot, never ScienceDiscovery's Web provider. */
-export async function hyperbotWebSearchAvailable(config: HyperbotAgentConfig, fetcher: typeof fetch = fetch): Promise<boolean> {
-  if (!config.botId) return false;
+/** Discover native capabilities already granted to this application's Bot. */
+async function hyperbotWebTools(config: HyperbotAgentConfig, fetcher: typeof fetch = fetch): Promise<Set<string>> {
+  if (!config.botId) return new Set();
   try {
     const response = await fetcher(new URL(`v1/bots/${encodeURIComponent(config.botId)}/tools`, config.url), {
       headers: { authorization: `Bearer ${config.token}` }, signal: AbortSignal.timeout(3_000), redirect: "error",
     });
-    if (!response.ok) return false;
+    if (!response.ok) return new Set();
     const tools: unknown = await response.json();
-    return Array.isArray(tools) && tools.some((tool) => tool && typeof tool === "object"
-      && Reflect.get(tool, "name") === "web_search" && Reflect.get(tool, "enabled") === true);
-  } catch { return false; }
+    if (!Array.isArray(tools)) return new Set();
+    return new Set(tools.flatMap(tool => {
+      const row = object(tool);
+      return row?.enabled === true && typeof row.name === "string" ? [row.name] : [];
+    }));
+  } catch { return new Set(); }
+}
+
+export async function hyperbotWebSearchAvailable(config: HyperbotAgentConfig, fetcher: typeof fetch = fetch): Promise<boolean> {
+  return (await hyperbotWebTools(config, fetcher)).has("web_search");
 }
 
 export function createHyperbotAgentFactory(config: HyperbotAgentConfig) {
@@ -265,7 +272,12 @@ class HyperbotAgent implements NativeAgentHandle {
     const identities = this.options.versioning;
     if (!identities) throw new Error("Hyperbot requires a ScienceDiscovery request and trajectory ID");
     if (this.enforcedMaxModelTurns !== undefined && (!Number.isSafeInteger(this.enforcedMaxModelTurns) || this.enforcedMaxModelTurns < 0)) throw new Error("Invalid Hyperbot model budget");
-    const tools = this.config.toolCatalog ? await prepareHyperbotTools(this.options, text, signal, (event) => this.emit(event), this.trajectory) : undefined;
+    const nativeWebTools = this.config.toolCatalog && (this.options.webFetch || this.options.webSearch)
+      ? await hyperbotWebTools(this.config)
+      : undefined;
+    const tools = this.config.toolCatalog ? await prepareHyperbotTools(
+      this.options, text, signal, (event) => this.emit(event), this.trajectory, nativeWebTools,
+    ) : undefined;
     try { return await this.executeRun(text, identities, tools); }
     finally {
       try {

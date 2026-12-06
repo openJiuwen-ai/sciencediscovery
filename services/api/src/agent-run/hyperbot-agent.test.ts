@@ -30,6 +30,32 @@ import { prepareHyperbotTools } from "./hyperbot-tools.js";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "arch:amd64", "arch:arm64"] });
 const token = "science-hyperbot-fixture-token";
 
+test("Hyperbot uses its enabled native webpage reader in place of the host reader", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "sd-web-tools-"));
+  const unused = async () => { throw new Error("this test only assembles tools"); };
+  const options = {
+    config: { baseUrl: "https://model.example/v1", model: "fixture", dataDir },
+    enabledConnectorIds: ["web"], sessionId: "web", workspaceRoot: dataDir,
+    executeShell: unused, executePython: unused, webFetch: unused, webSearch: unused,
+  };
+  try {
+    for (const nativeReader of [false, true]) {
+      const grants = new Set(nativeReader ? ["web_search", "fetch_webpage"] : ["web_search"]);
+      const tools = await prepareHyperbotTools(options, "Look up a public source", new AbortController().signal,
+        () => {}, undefined, grants);
+      try {
+        assert.equal(tools.catalog.some(tool => tool.name === "web_fetch"), !nativeReader);
+        assert.equal(tools.catalog.some(tool => tool.name === "web_search"), false);
+        assert.match(tools.systemPrompt, /A routine lookup belongs in the main conversation/);
+        if (nativeReader) {
+          assert.doesNotMatch(tools.systemPrompt, /\bweb_fetch\b/);
+          assert.match(tools.systemPrompt, /Use fetch_webpage for public page text/);
+        }
+      } finally { await tools.dispose(); }
+    }
+  } finally { await rm(dataDir, { recursive: true, force: true }); }
+});
+
 test("Hyperbot reads the mounted skill revision and its referenced document through the execution catalog", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "sd-skill-read-"));
   const content = "A label field is UTF-8. ".repeat(450) + "End of format.";

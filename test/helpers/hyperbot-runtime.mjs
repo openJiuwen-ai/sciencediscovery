@@ -31,7 +31,7 @@ export async function prepareHyperbotRuntime(root, { tools = false, webSearch = 
     const app = store.access.createApplication("ScienceDiscovery journey", ["bots", "host-executions"]);
     const user = store.access.createServicePrincipal("ScienceDiscovery journey", store.access.admin().userId);
     const bot = store.createBot("ScienceDiscovery executor", "Answer using the supplied conversation and request.", user.id,
-      null, process.env.SCIENCE_E2E_HYPERBOT_WEB_SEARCH === "1" ? ["web_search"] : []);
+      null, process.env.SCIENCE_E2E_HYPERBOT_WEB_SEARCH === "1" ? ["web_search", "fetch_webpage"] : []);
     botId = bot.id;
     if (webSearch) store.addMemory(bot.id,
       "For an owned research result, follow the saved Hyperbot native memory preference OWNED_HYPERBOT_MEMORY.");
