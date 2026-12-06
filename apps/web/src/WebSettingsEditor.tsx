@@ -35,6 +35,7 @@ const ENGINE_LABELS: Record<FreeSearchEngine | PaidSearchProvider, string> = {
   duckduckgo: "DuckDuckGo",
   exa: "Exa",
   deepseek: "DeepSeek",
+  keenable: "Keenable",
   tavily: "Tavily",
 };
 

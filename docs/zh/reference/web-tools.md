@@ -21,19 +21,20 @@ Agent tool → WebBroker ──────────────→ NativeWeb
 
 ## Search 是一个自动聚合能力
 
-Search 不再由用户选择某一个 Provider。`web_search` 按固定顺序依次尝试引擎，
-取第一个真正出结果的引擎返回：
+Search 不再由用户选择某一个 Provider。`web_search` 按固定顺序尝试引擎，
+返回第一个有结果的那一个：
 
 1. **付费层**，顺序为 Tavily → Exa → Brave Search API → DeepSeek。只有「开关打开且已保存
    API key」的 Provider 才会被尝试；没有 key 的 Provider 直接跳过，不发请求。
-2. **免费层**，顺序为 DuckDuckGo → Bing → Brave（公开结果页）。每个引擎有独立
-   开关；**关掉的引擎不会被请求**。
+2. **免费层**：Keenable 和 DuckDuckGo 同时发起，先返回可用结果的胜出；两个都没有结果时，
+   按顺序再试 Bing 和 Brave（公开结果页）。每个引擎有独立开关；**关掉的引擎不会被请求**。
 
 先付费后免费是有意为之：已配置 key 的厂商有稳定的 API 契约、结果质量也更好；
 免费引擎则保证在没有 key、key 用尽或某个引擎开始限流时，搜索仍然可用。
 
-三个免费引擎都解析厂商的公开结果页，因此共享同一种失败方式：页面改版会导致解析
-出 0 条结果。这被记为一次失败尝试，聚合继续走下一个引擎；只有全部候选都失败，
+Keenable 用自己的 JSON 索引返回结果，不需要 key，只在请求头里写明应用名，因此页面改版
+不会影响它；它按出口 IP 限流，返回 429 后的几分钟内会被跳过。DuckDuckGo、Bing 和 Brave
+解析厂商的公开结果页，共享同一种失败方式：页面改版会导致解析出 0 条结果。这被记为一次失败尝试，聚合继续走下一个引擎；只有全部候选都失败，
 这次调用才失败。Bing 的自然结果链接被包在 `bing.com/ck/a` 跳转里，客户端会把它
 解回真实地址，避免引用和 `web_fetch` 拿到的是跟踪链接而不是原页面。
 
@@ -45,7 +46,7 @@ Search 不再由用户选择某一个 Provider。`web_search` 按固定顺序依
 在 **System configuration → Web providers** 设置：
 
 - 付费搜索 Provider：Tavily、Exa、Brave Search API、DeepSeek，各有开关，key 在下方输入；
-- 免费搜索引擎：DuckDuckGo、Bing、Brave（免费），只有开关，不需要 key；
+- 免费搜索引擎：Keenable、DuckDuckGo、Bing、Brave（免费），只有开关，不需要 key；
 - Fetch：Jina Reader（默认）、Tavily、Exa、DeepSeek。Fetch 仍是单一 Provider，不做聚合。
   Jina 先请求国内入口 `https://r.jinaai.cn`，仅在网络错误、超时、429、5xx 或空
   响应时顺序尝试 `https://r.jina.ai`，401/403 和其他 4xx 直接失败；
