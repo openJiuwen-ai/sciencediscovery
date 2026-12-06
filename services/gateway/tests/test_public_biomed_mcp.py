@@ -1230,7 +1230,7 @@ class PublicBiomedMcpTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls[1][1]["maxdate"], "2020/03/04")
         self.assertEqual(calls[1][1]["datetype"], "pdat")
 
-    def test_a_window_that_is_not_a_date_or_is_inverted_is_refused(self) -> None:
+    async def test_a_window_that_is_not_a_date_or_is_inverted_is_refused(self) -> None:
         with self.assertRaises(ValueError):
             await _pubmed_search("p53", 5, "2020-13-01", None)
         with self.assertRaises(ValueError):
