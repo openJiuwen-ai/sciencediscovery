@@ -32,6 +32,7 @@ import { writeFileSync } from "node:fs";
 
 import { startStubModel } from "../stub-model.mjs";
 import { runLiveChecks } from "../../helpers/live-checks.mjs";
+import { preferredResponseLanguage } from "../../helpers/response-language.mjs";
 
 const run = promisify(exec);
 const base = process.env.E2E_BASE_URL;
@@ -469,38 +470,46 @@ const checks = {
     }
   },
 
-  /** The UI's language is JiuwenSwarm's: after switching, a new session gets JiuwenSwarm's own prompt in it. */
+  /** A new Session's actual user envelope carries the selected response
+   * language in both replacement and prepended SDK prompt modes.
+   */
   async language() {
     const promptIn = async (language) => {
-      await api("PUT", "/api/jiuwenswarm/language", { language });
+      const configured = await api("PUT", "/api/jiuwenswarm/language", { language });
+      const expected = language === "en" ? "en" : "zh";
+      if (!configured.applied || configured.language !== expected) throw new Error(`Language ${language} was not applied`);
       const stub = await startStubModel({ main: [{ text: "Hi." }] });
       const { sessionId, cleanup } = await setup(stub);
       try {
-        await runAndWait(sessionId, "Hello.");
-        return JSON.stringify((stub.lastMessages?.() ?? []).filter((message) => message.role === "system"));
+        const run = await runAndWait(sessionId, "Hello.");
+        if (run.status !== "completed") throw new Error(`run ${run.status}: ${run.error}`);
+        return preferredResponseLanguage(stub.lastMessages?.() ?? [], "Hello.");
       } finally {
         await cleanup();
       }
     };
     try {
       const english = await promptIn("en");
-      if (!english.includes("# Identity")) throw new Error(`with en, JiuwenSwarm's prompt is not English: ${english.slice(0, 200)}`);
+      if (english !== "en") throw new Error(`with en, the model's user turn has response language ${english ?? "missing"}`);
       const chinese = await promptIn("zh-CN");
-      if (!chinese.includes("# 身份")) throw new Error(`with zh-CN, JiuwenSwarm's prompt is not Chinese: ${chinese.slice(0, 200)}`);
-      // Switching in the middle of a session: its next run.
+      if (chinese !== "zh") throw new Error(`with zh-CN, the model's user turn has response language ${chinese ?? "missing"}`);
       const stub = await startStubModel({ main: [{ text: "One." }, { text: "Two." }] });
       const { sessionId, cleanup } = await setup(stub);
       let midSession;
       try {
-        await runAndWait(sessionId, "First.");
+        const first = await runAndWait(sessionId, "First.");
+        if (first.status !== "completed") throw new Error(`first run ${first.status}: ${first.error}`);
+        if (preferredResponseLanguage(stub.lastMessages?.() ?? [], "First.") !== "zh") throw new Error("Initial Session response language was not zh");
         await api("PUT", "/api/jiuwenswarm/language", { language: "en" });
-        await runAndWait(sessionId, "Second.");
-        const system = JSON.stringify((stub.lastMessages?.() ?? []).filter((message) => message.role === "system"));
-        midSession = system.includes("# Identity") ? "switches at the session's next run" : "keeps the language it started with";
+        const second = await runAndWait(sessionId, "Second.");
+        if (second.status !== "completed") throw new Error(`second run ${second.status}: ${second.error}`);
+        const language = preferredResponseLanguage(stub.lastMessages?.() ?? [], "Second.");
+        if (language !== "en" && language !== "zh") throw new Error("Resumed Session has no valid response language");
+        midSession = language === "en" ? "switches at the session's next run" : "keeps the language it started with";
       } finally {
         await cleanup();
       }
-      console.log(`language: ok (en gives JiuwenSwarm's prompt in English, zh-CN in Chinese; a running session ${midSession})`);
+      console.log(`language: ok (new Sessions send en/zh in the actual user envelope; a running session ${midSession})`);
     } finally {
       await api("PUT", "/api/jiuwenswarm/language", { language: process.env.LIVE_LANGUAGE || "zh-CN" }).catch(() => undefined);
     }
