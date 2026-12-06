@@ -89,7 +89,7 @@ test("the http dispatcher resolves the key before secret-surface routes", async 
     guardBody.includes("await store.ensureSecretKey()"),
     "the guard must call store.ensureSecretKey()",
   );
-  for (const prefix of ["/api/models", "/api/providers", "/api/proxy", "/api/web", "/api/memory", "/api/remote-hosts"]) {
+  for (const prefix of ["/api/sessions", "/api/models", "/api/providers", "/api/proxy", "/api/web", "/api/memory", "/api/remote-hosts"]) {
     assert.ok(
       source.includes(`"${prefix}"`),
       `the secret-surface prefix list must include ${prefix}`,

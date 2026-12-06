@@ -453,8 +453,20 @@ function closeHttpServer(server: Server): Promise<void> {
  * handler touches `getModelApiToken`/`remoteHostSecret`-style reads — an
  * extra route here costs nothing (the key resolution is memoized), a
  * missing one costs a 500.
+ *
+ * [F5] `/api/sessions` joins the list: the session-scoped synchronous
+ * credential readers — configuration-requests' `model.select` verify and
+ * `prepareNativeConnectorActivation` (`configuration/domain-adapters.ts`,
+ * `configuration/native-activation.ts`), idea-tree research start
+ * (`idea-tree/research.ts`), evolve draft, run start — all read
+ * `getModelApiToken` and none matched a prefix. One prefix covers them
+ * all; the per-reader `ensureSecretKey()` calls stay as belt-and-braces.
+ * Consequence, stated rather than discovered: with an unreadable key,
+ * session-scoped requests answer the forwarded `MODEL_SECRET_KEY_UNREADABLE`
+ * diagnosis instead of a generic 500 — that is what the guard is for.
  */
 const SECRET_SURFACE_PATH_PREFIXES = [
+  "/api/sessions",
   "/api/models",
   "/api/providers",
   "/api/settings",
