@@ -54,10 +54,13 @@ import { documentPayload } from "../app/document-payload.js";
 import type { PreviewSlot } from "../app/preview-tabs.js";
 import { formatStamp, TEXT } from "../text.js";
 import { useTopmostEscape } from "./use-dialog-escape.js";
+import { useRestoreFocus } from "./use-restore-focus.js";
 import { DocumentPreview } from "./DocumentPreview.js";
 import { ReviewArtifactBody } from "./reviewer/ReviewCard.js";
 
 interface Props {
+  /** Where the focus goes when what opened this is gone. */
+  restoreFocus?: () => HTMLElement | null | undefined;
   client: ApiClient;
   onClose: () => void;
   /**
@@ -135,6 +138,7 @@ function downloadDocument(name: string, bytes: DocumentBytes): void {
 }
 
 export function ArtifactDialog({
+  restoreFocus,
   client,
   onClose,
   onOpenArtifact,
@@ -182,6 +186,7 @@ export function ArtifactDialog({
   // this dialog is above it too, and takes the key first for the same reason:
   // the reader goes back one surface at a time.
   useTopmostEscape(onClose, !expanded);
+  useRestoreFocus(restoreFocus);
 
   // The artifact and every version it has. A citation may pin a version
   // number (the one the report cited); that pin wins over the newest version,
