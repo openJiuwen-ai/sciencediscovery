@@ -119,10 +119,15 @@ shell.log ──parse-perf-timeline.mjs──▶ 事件流（按 module-load 切
   本地（对现成 DMG，无需先构建），产 `report.html` 单文件离线报告
   （六指标卡片 + 证据日志）；真机全链验证过（本分支自出包，arm64 DMG，
   六指标六项全部实测）；且首跑即在残留检查中抓到真实孤儿进程（app 侧
-  退出清理缺口，单独跟踪）。macOS 与 Windows 双平台均已就绪：
-  `perf-local-metrics.sh` / `perf-local-metrics-win.ps1` 同构，
-  `perf-smoke-mac.sh` / `perf-smoke-win.ps1` 同构，win 侧另有
-  `ps1-static-guard.mjs` 静态守卫。
+  退出清理缺口，单独跟踪）。**macOS 侧已真机跑通全链；Windows 侧是结构
+  镜像，尚未在真机或 CI 上执行过**：`perf-local-metrics.sh` /
+  `perf-local-metrics-win.ps1` 同构，`perf-smoke-mac.sh` /
+  `perf-smoke-win.ps1` 同构，win 侧另有 `ps1-static-guard.mjs` 静态守卫
+  ——但静态守卫只证明脚本**结构**合规（无 `Get-Content -Raw` 裸匹配、无
+  未定义变量等），不证明 win smoke 的判定逻辑在真实 Windows 环境正确。
+  win smoke 从未在 CI 中跑过（`tier-policy.mjs` 的 `desktopProfiles` 不含
+  `pr`/`merge`），也没有真机运行日志。在拿到一份 win 真机全链日志之前，
+  不要把它当作已验证。
   `perf-report-html.mjs` 也可单独对任一 `SD_PERF_JSON_DIR` 输出目录使用。
 - **已就绪**（本 PR 增补）：`--hang-only` 模式（CI 机器无本机基线时
   只判挂死层）+ `perf-smoke-mac.sh` 冒烟脚本（出包后真启动 App：
