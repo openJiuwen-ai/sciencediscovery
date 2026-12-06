@@ -99,4 +99,3 @@ export function useTopmostEscapeWhileOpen(onEscape: () => void, open: boolean): 
   const token = useDialogToken(open);
   useEscapeHandler(token, open, onEscape);
 }
-}
