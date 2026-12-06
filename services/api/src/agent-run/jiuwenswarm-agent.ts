@@ -18,7 +18,7 @@ import type { AddressInfo } from "node:net";
 
 import type { AgentEvent } from "@sciencediscovery/orchestration";
 import type { WebBackend } from "@sciencediscovery/schema";
-import { RUN_FAILURE_CODES, type RunFailureCode } from "@sciencediscovery/schema";
+import { isFatalToolError, RUN_FAILURE_CODES, type RunFailureCode } from "@sciencediscovery/schema";
 import { TOOL_SEARCH_NAME, TOOL_SEARCH_SPEC, requiredArgumentsOf, type AgentTool } from "@sciencediscovery/tools";
 
 import { DurableContextStore } from "@sciencediscovery/context";
@@ -317,6 +317,20 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
   private readonly usage = new UsageReporter(event => this.emit(event));
   private readonly controller = new AbortController();
   private approvalDeliveryError?: Error;
+  /**
+   * The failure this run has to die of, when it came from a wait rather than
+   * from the model (#1765).
+   *
+   * Everything in this adapter that is not the model treats a rejection as data
+   * to hand back: the approval answer becomes "deny", a dispatch failure becomes
+   * a `TOOL_DISPATCH_FAILED` result. Both are right for a tool that failed and
+   * wrong for an authorization nobody answered, because the action never ran
+   * and the turn then finishes reporting work it did not do. Rather than teach
+   * each of those two sites a third outcome, they hand the error here and stop
+   * the run; `execute` prefers it over any conclusion it could draw from an
+   * abort.
+   */
+  private fatalToolError?: Error;
   private executed = false;
   /** The run's skills installed in JiuwenSwarm: JiuwenSwarm's name for each, and back. */
   private readonly skillNames = new Map<string, string>();
@@ -469,7 +483,15 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
     const announcements = new ToolAnnouncements();
     const transcript = new Transcript();
     const bridge = await startBridge(registry, tools, bridgeToken, this.controller.signal, (event) => this.emit(event), announcements, transcript,
-      this.config.toolAnnouncementTimeoutMs);
+      this.config.toolAnnouncementTimeoutMs, (error) => {
+        // A tool said the run cannot continue. It arrived on the bridge's HTTP
+        // handler, a different task from the one awaiting the model, so nothing
+        // there can throw into this run: record it and stop the stream, and
+        // `execute` reports it. Without this the bridge turned it into a tool
+        // result and the model carried on (#1765).
+        this.fatalToolError ??= error;
+        this.controller.abort();
+      });
     // JiuwenSwarm only speaks OpenAI chat completions; the model itself may not (see the gateway).
     const policy = resolveModelClientPolicy();
     const endpoint = modelEndpointFor(this.options);
@@ -522,6 +544,9 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
     } catch (error) {
       // Keep "timeout" in these errors: classifySubagentFailure matches /timeout/i for a sub-agent's timed_out status.
       if (deadlines.expired) throw deadlines.error();
+      // Before the generic exits: this run stopped on an unanswered question,
+      // and "cancelled" would lose what it stopped on.
+      if (this.fatalToolError) throw this.fatalToolError;
       if (this.approvalDeliveryError) throw this.approvalDeliveryError;
       if (this.controller.signal.aborted) throw new Error("Agent run cancelled");
       const modelFailure = modelGateway.lastFailure();
@@ -649,7 +674,25 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
         resource, summary: question.summary ?? question.resource ?? "tool call",
         ...(question.toolCallId ? { toolCallId: question.toolCallId } : {}) }, this.controller.signal)
       : Promise.resolve("deny" as const));
-    void decided.catch(() => "deny" as const).then(async (decision) => {
+    void decided.catch((error: unknown) => {
+      // The wait itself decided the run cannot continue — nobody answered. This
+      // used to fall through to "deny", which is a *decision*: JiuwenSwarm
+      // resumed, the tool was skipped, and the run could still reach
+      // `completed` with no attribution. Answering the question is exactly what
+      // must not happen here, so the error is carried to `execute` and the run
+      // stops instead. Checked before the delivery path below, which reports a
+      // failed *answer* — that is a different thing from a wait that expired.
+      if (isFatalToolError(error)) {
+        this.fatalToolError ??= error;
+        // Abort as well: the adapter is now waiting on an answer that will
+        // never come, and the stream has to be torn down before `execute` can
+        // report the failure. The delivery handler below sees the abort and
+        // leaves `approvalDeliveryError` alone.
+        this.controller.abort();
+        throw error;
+      }
+      return "deny" as const;
+    }).then(async (decision) => {
       for (let attempt = 0; ; attempt += 1) {
         this.controller.signal.throwIfAborted();
         let response: Response;
@@ -1257,6 +1300,8 @@ async function startBridge(
   announcements: ToolAnnouncements,
   transcript: Transcript,
   announcementTimeoutMs?: number,
+  /** A dispatch failure that ends the run rather than becoming a tool result. */
+  onFatal: (error: Error) => void = () => {},
 ): Promise<{ url: string; close(): Promise<void> }> {
   const scheduler = new ToolScheduler(registry, announcements, announcementTimeoutMs);
   const server: Server = createServer(async (request, response) => {
@@ -1308,6 +1353,22 @@ async function startBridge(
       dispatched = await scheduler.run({ id: toolCallId, name: tool.name, args }, callSignal, () =>
         emit({ type: "tool_execution_start", toolCallId, toolName: tool.name, args }));
     } catch (error) {
+      // A failure that ends the run is not a tool result. Handing it to the
+      // model as `TOOL_DISPATCH_FAILED` is how an expired authorization came
+      // back as something to work around: the model reads the error, retries or
+      // finishes, and the turn reports work that never happened (#1765). The
+      // run is already over, so the caller is told and the handler stops; the
+      // abort tears the request down rather than answering a caller whose
+      // result would be a lie.
+      if (isFatalToolError(error)) {
+        // Answer first, then stop the run. Aborting before replying would take
+        // the caller's own signal down mid-handler and turn this into a
+        // disconnect, which is a different outcome — the caller would see a
+        // transport failure instead of being told the run is over.
+        if (!response.destroyed) reply(499, { error: "the run cannot continue" });
+        onFatal(error);
+        return;
+      }
       // Tool handlers are normalized by the registry, but result persistence
       // can still fail after the action has executed. Never let an async HTTP
       // handler rejection terminate the API, or invite a blind replay.
