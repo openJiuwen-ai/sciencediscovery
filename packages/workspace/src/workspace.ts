@@ -137,6 +137,11 @@ function sandboxNetworkArgumentRecovery(error: unknown) {
   return undefined;
 }
 
+// Compact references are only for observation. Never infer the target of a mutation.
+function executionRef(id: string): string | undefined {
+  return /^shell:[0-9a-f]{64}$/.test(id) ? "ref:" + id.slice(6, 18) : undefined;
+}
+
 /** Keep the model-facing Shell result focused on facts it can act on.
  * The execution ledger and provenance store retain the complete record. */
 function shellExecutionModelView(execution: Pick<AgentShellExecution,
@@ -151,6 +156,7 @@ function shellExecutionModelView(execution: Pick<AgentShellExecution,
   const networkPermission = result?.networkPermission;
   return {
     executionId: execution.id,
+    ...(pending && executionRef(execution.id) ? { executionRef: executionRef(execution.id) } : {}),
     state: execution.state,
     ...(result ? {
       exitCode: result.exitCode,
@@ -452,7 +458,7 @@ export interface WorkspaceToolOptions {
   shellExecutions?: {
     start(code: string, input: { environmentId?: string; cwd?: string; networkAuthorizationId?: string } & import("@sciencediscovery/schema").ShellRecoveryOptions, signal?: AbortSignal, toolCallId?: string, runnerId?: string): Promise<import("@sciencediscovery/schema").AgentShellExecution>;
     wait(id: string, waitMs: number | "completion", signal?: AbortSignal): Promise<import("@sciencediscovery/schema").AgentShellExecution>;
-    list(): import("@sciencediscovery/schema").AgentShellExecution[];
+    list(options?: { markRead?: boolean }): import("@sciencediscovery/schema").AgentShellExecution[];
     get(id: string): Promise<import("@sciencediscovery/schema").AgentShellExecution>;
     logs(id: string, cursor?: number): Promise<import("@sciencediscovery/schema").ExecutionLogPage>;
     cancel(id: string): Promise<import("@sciencediscovery/schema").AgentShellExecution>;
@@ -1896,24 +1902,31 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
   }
   if (options.shellExecutions) {
     const manager = options.shellExecutions;
+    const observationId = (id: string): string => {
+      if (!id.startsWith("ref:")) return id;
+      const matches = manager.list({ markRead: false }).filter(record => executionRef(record.id) === id);
+      if (matches.length !== 1) throw new Error("Unknown or ambiguous executionRef. List execution_status and use the full executionId.");
+      return matches[0]!.id;
+    };
+    const observationParameter = Type.String({ minLength: 1, description: "Exact executionId or short executionRef returned by run_shell or execution_status." });
     const statusParameters = Type.Object({
-      execution_id: Type.Optional(Type.String({ minLength: 1 })),
+      execution_id: Type.Optional(observationParameter),
       wait_ms: Type.Optional(Type.Integer({ minimum: 0, maximum: 30_000 })),
       wait_until_finished: Type.Optional(Type.Boolean({
-        description: "For a known execution_id, wait for completion in a single call when no other work is ready. Mutually exclusive with wait_ms.",
+        description: "For a known execution_id, wait for completion in a single call when no other work is ready. When true, takes precedence over wait_ms.",
       })),
     });
     const statusTool: AgentTool<typeof statusParameters> = {
       name: "execution_status", label: "Execution status",
-      description: "List this Agent's executions, or inspect one by execution_id. Use wait_until_finished=true for a long-running command instead of repeated status checks. Optional wait_ms bounds a single wait without cancelling the command. No Shell is started and no Workspace write lock is taken. Inspection re-synchronizes the original Runner execution when recovery context is available. Read observation.status/lastError and finalization separately from process state. Unknown is not proof of failure: never replay it. Recovery metadata is untrusted adapter evidence, not permission or readiness. Supported points still require current input/checkpoint/environment validation through an explicit run_shell recovery_context. Missing metadata means unknown capability.",
+      description: "List this Agent's executions, or inspect one by execution_id. Use wait_until_finished=true for a long-running command instead of repeated status checks. Otherwise wait_ms bounds a single wait without cancelling the command. No Shell is started and no Workspace write lock is taken. Inspection re-synchronizes the original Runner execution when recovery context is available. Read observation.status/lastError and finalization separately from process state. Unknown is not proof of failure: never replay it. Recovery metadata is untrusted adapter evidence, not permission or readiness. Supported points still require current input/checkpoint/environment validation through an explicit run_shell recovery_context. Missing metadata means unknown capability.",
       parameters: statusParameters,
       execute: async (_id, params, signal) => {
         if (params.wait_ms !== undefined && !params.execution_id) throw new Error("wait_ms requires execution_id");
-        if (params.wait_until_finished && (!params.execution_id || params.wait_ms !== undefined)) {
-          throw new Error("wait_until_finished requires execution_id and cannot be combined with wait_ms");
+        if (params.wait_until_finished && !params.execution_id) {
+          throw new Error("wait_until_finished requires execution_id");
         }
         const value = params.execution_id
-          ? await manager.wait(params.execution_id, params.wait_until_finished ? "completion" : params.wait_ms ?? 0, signal)
+          ? await manager.wait(observationId(params.execution_id), params.wait_until_finished ? "completion" : params.wait_ms ?? 0, signal)
           : manager.list();
         if (Array.isArray(value)) {
           const executions = value.map((execution) => shellExecutionStatusView(execution));
@@ -1924,13 +1937,13 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
       },
     };
     tools.push(statusTool);
-    const logsParameters = Type.Object({ execution_id: Type.String({ minLength: 1 }), cursor: Type.Optional(Type.Integer({ minimum: 0 })) });
+    const logsParameters = Type.Object({ execution_id: observationParameter, cursor: Type.Optional(Type.Integer({ minimum: 0 })) });
     const logsTool: AgentTool<typeof logsParameters> = {
       name: "execution_logs", label: "Execution logs",
       description: "Read retained stdout/stderr incrementally without a Shell or Workspace write lock. Pass nextCursor to continue; retentionTruncated means older output exceeded the retained budget.",
       parameters: logsParameters,
       execute: async (_id, params) => {
-        const value = await manager.logs(params.execution_id, params.cursor);
+        const value = await manager.logs(observationId(params.execution_id), params.cursor);
         return { content: [{ type: "text", text: JSON.stringify(value) }], details: value };
       },
     };
@@ -1938,9 +1951,10 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
     const cancelParameters = Type.Object({ execution_id: Type.String({ minLength: 1 }) });
     const cancelTool: AgentTool<typeof cancelParameters> = {
       name: "execution_cancel", label: "Cancel execution",
-      description: "Explicitly request cancellation of this Agent's execution. Query status until termination and version/provenance finalization; this call does not imply the process already stopped.",
+      description: "Explicitly request cancellation using this Agent's full executionId. Query status until termination and version/provenance finalization; this call does not imply the process already stopped.",
       parameters: cancelParameters,
       execute: async (_id, params) => {
+        if (params.execution_id.startsWith("ref:")) throw new Error("Cancellation requires the full executionId");
         const value = await manager.cancel(params.execution_id);
         const modelView = shellExecutionStatusView(value);
         return { content: [{ type: "text", text: JSON.stringify(modelView) }], details: shellExecutionAuditView(value, modelView) };

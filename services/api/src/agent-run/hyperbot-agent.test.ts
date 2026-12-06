@@ -29,7 +29,36 @@ import { prepareHyperbotTools } from "./hyperbot-tools.js";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "arch:amd64", "arch:arm64"] });
 const token = "science-hyperbot-fixture-token";
 
-test("Hyperbot reads the mounted skill revision and its referenced document through the execution catalog", async () => {
+test("Hyperbot restores only owned, still active execution handles after compaction", async () => {
+  const unused = async () => { throw new Error("unused"); };
+  const job = { id: "shell:" + "1".repeat(64), state: "running" as const, accepted: true, agentId: "agent",
+    sessionId: "current", queuedAt: new Date().toISOString(), runnerId: "local", turnId: "turn",
+    workspaceId: "workspace", provenance: "committed" as const };
+  let active = true;
+  const tools = await prepareHyperbotTools({
+    config: { baseUrl: "https://model.example/v1", model: "fixture", dataDir: tmpdir() },
+    sessionId: "current", workspaceRoot: tmpdir(), enabledConnectorIds: [],
+    executeShell: unused, executePython: unused,
+    shellExecutions: { start: async () => job, wait: unused, get: unused, cancel: unused, logs: unused,
+      list: opts => {
+        assert.equal(opts?.markRead, false);
+        return [{ ...job, state: active ? "running" : "completed" }, { ...job, id: "unrelated" }];
+      } },
+  }, "run", new AbortController().signal, () => {});
+  try {
+    const started = await tools.execute({ callId: "host", modelToolCallId: "model", name: "run_shell",
+      parameters: { command: "echo private-argument", background: true } });
+    assert.ok(started.ok);
+    assert.equal(tools.taskHistory([{ role: "tool", tool_call_id: "model", content: started.content }]).length, 1);
+    const restored = JSON.stringify(tools.taskHistory([]));
+    assert.match(restored, /ref:111111111111/);
+    assert.doesNotMatch(restored, /unrelated|private-argument/);
+    active = false;
+    assert.deepEqual(tools.taskHistory([]), []);
+  } finally { await tools.dispose(); }
+});
+
+for (const expand of [false, true]) test(`Hyperbot reads mounted skill resources with result expansion ${expand}`, async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "sd-skill-read-"));
   const content = "A label field is UTF-8. ".repeat(450) + "End of format.";
   const resource = { path: "format.md", kind: "reference" as const, size: Buffer.byteLength(content), hash: "b".repeat(64) };
@@ -47,7 +76,7 @@ test("Hyperbot reads the mounted skill revision and its referenced document thro
           return { ...resource, content, revision: 2, skillId: "labels" };
         },
       }],
-    }, "Convert labels", new AbortController().signal, () => {});
+    }, "Convert labels", new AbortController().signal, () => {}, undefined, expand);
     try {
       assert.ok(!tools.catalog.some(tool => tool.name === "task"));
       assert.doesNotMatch(tools.systemPrompt, /load each .* before starting/i);
@@ -61,7 +90,7 @@ test("Hyperbot reads the mounted skill revision and its referenced document thro
       const partial = { role: "tool", tool_call_id: "read2", content: JSON.stringify({
         status: "partial", result_id: "read2", text: content.slice(0, 3000), next_offset: 3000,
       }) };
-      assert.equal(tools.taskHistory([partial])[0]?.content, content);
+      assert.equal(tools.taskHistory([partial])[0]?.content, expand ? content : partial.content);
       assert.equal(tools.taskHistory([{ ...partial, tool_call_id: "other" }])[0]?.content, partial.content);
       assert.equal(tools.taskHistory([{ ...partial, role: "user" }])[0]?.content, partial.content);
     } finally {
@@ -188,6 +217,11 @@ test("projects a Hyperbot run into ScienceDiscovery and resumes the execution cu
 });
 
 test("Hyperbot is opt-in and protects the application token from cleartext non-loopback endpoints", () => {
+  const env = { SCIENCE_AGENT_EXECUTOR: "hyperbot", SCIENCE_AGENT_HYPERBOT_URL: "http://127.0.0.1",
+    SCIENCE_AGENT_HYPERBOT_TOKEN: token, SCIENCE_AGENT_HYPERBOT_MODEL_ROUTE: "science-text", SCIENCE_AGENT_HYPERBOT_MODEL: "fixture" };
+  assert.ok(!hyperbotConfigFromEnv(env)?.expandToolResults);
+  assert.equal(hyperbotConfigFromEnv({ ...env, SCIENCE_AGENT_HYPERBOT_EXPAND_TOOL_RESULTS: "1" })?.expandToolResults, true);
+  assert.throws(() => hyperbotConfigFromEnv({ ...env, SCIENCE_AGENT_HYPERBOT_EXPAND_TOOL_RESULTS: "bad" }), /EXPAND_TOOL_RESULTS/);
   assert.equal(configuredAgentExecutor({}).name, "native");
   assert.equal(configuredAgentExecutor({ SCIENCE_AGENT_EXECUTOR: "jiuwenswarm", SCIENCE_AGENT_ADAPTER_URL: "http://127.0.0.1" }).name, "jiuwenswarm");
   assert.throws(() => configuredAgentExecutor({ SCIENCE_AGENT_EXECUTOR: "hyperbot-typo" }), /SCIENCE_AGENT_EXECUTOR/);

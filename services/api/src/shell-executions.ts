@@ -660,7 +660,7 @@ export class ShellExecutions {
   private record(id: string, owner: ExecutionOwner): Record {
     const row = this.db.prepare("SELECT record FROM shell_executions WHERE id = ? AND session = ? AND agent = ?")
       .get(id, owner.sessionId, owner.agentId);
-    if (!row) throw new Error("Execution not found for this Agent");
+    if (!row) throw new Error("Execution not found for this Agent. Call execution_status without arguments to list valid IDs before retrying.");
     return readRecord(String(row.record));
   }
 

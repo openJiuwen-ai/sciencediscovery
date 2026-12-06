@@ -30,6 +30,8 @@ Hyperbot 模式下，ScienceDiscovery 仍是 Session、分支、消息历史、�
 
 使用支持 host 提交工具目录的 Hyperbot 构建时，在两个服务设置相同的 `SCIENCE_AGENT_HYPERBOT_TOOL_CATALOG=science-tools` 和 `SCIENCE_AGENT_HYPERBOT_TOOL_CATALOG_VERSION=1`。ScienceDiscovery 按 run 提交工具目录，并通过现有工具注册表执行调用和处理产品审批。图像输入仍待接入。JiuwenSwarm 继续作为默认后端；此处记录的是已实现的试点能力，不代表 18 项全量迁移验收完成。
 
+Hyperbot 默认保留工具结果分页。在 API 服务设置 `SCIENCE_AGENT_HYPERBOT_EXPAND_TOOL_RESULTS=1` 后，任务请求会将通过校验的首页还原为宿主已限长的结果，每次请求最多还原 50 KiB。
+
 Hyperbot 连接在工具审批期间中断时，ScienceDiscovery 可重连并补送已产生的结果。如果 ScienceDiscovery API 进程退出，重启后的恢复流程将该产品运行标为中断，并在 Hyperbot 恢复连接后取消遗留的执行。可以基于产品保存的上下文发起后续运行。
 
 启用工具目录时，会话可在任务中通过配置卡请求启用已安装的 MCP 连接器。原任务等待用户决定。批准配置后，调用连接器仍需通过独立的执行权限检查。关闭配置卡后，原任务使用已有连接器继续。停止任务会取消待处理的决定。构建 API 后，运行 `node test/api/jiuwen-configuration-on-demand.mjs --isolated-hyperbot` 可在本地通过 Agent Core Worker 验证这些路径。

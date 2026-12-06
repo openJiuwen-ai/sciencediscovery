@@ -769,9 +769,9 @@ export function createWorkspaceExecutionBindings(
         await reconcileExecution(id, signal);
         return delivered(await options.store.shellExecutions.wait(id, executionOwner, waitMs, signal));
       },
-      list: () => options.store.shellExecutions.list(executionOwner).filter((record) => {
+      list: (read) => options.store.shellExecutions.list(executionOwner).filter((record) => {
         try { if (record.runnerId !== "local") options.store.assertSessionAllowsRemoteRunner(options.sessionId, record.runnerId); return true; } catch { return false; }
-      }).map(delivered),
+      }).map(record => read?.markRead === false ? record : delivered(record)),
       get: async (id) => {
         const record = await options.store.shellExecutions.get(id, executionOwner);
         if (record.runnerId !== "local") options.store.assertSessionAllowsRemoteRunner(options.sessionId, record.runnerId);

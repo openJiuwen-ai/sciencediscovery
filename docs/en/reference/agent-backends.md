@@ -30,6 +30,8 @@ The production profile loads Hyperbot's `@hyperbot/web-search` plugin. Configure
 
 With a build that supports host-submitted catalogs, set the same `SCIENCE_AGENT_HYPERBOT_TOOL_CATALOG=science-tools` and `SCIENCE_AGENT_HYPERBOT_TOOL_CATALOG_VERSION=1` on both services. ScienceDiscovery submits a run-scoped catalog and uses its existing tool registry for execution and product approvals. Image input remains pending. JiuwenSwarm remains the default; these pilot capabilities do not mean the 18-item migration has passed full acceptance.
 
+Hyperbot keeps tool results paginated by default. Set `SCIENCE_AGENT_HYPERBOT_EXPAND_TOOL_RESULTS=1` on the API to restore verified first pages to the bounded host result on task requests, up to 50 KiB in total per request.
+
 ScienceDiscovery can reconnect across a Hyperbot outage during an approval and deliver the existing tool result. After a ScienceDiscovery API restart, recovery marks the product run interrupted and cancels its orphaned execution when Hyperbot becomes reachable. A follow-up run can use the conversation context saved by ScienceDiscovery.
 
 With the tool catalog enabled, the conversation can show a configuration card to enable an installed MCP connector during a task. The original task waits for the decision. After approval, an independent execution permission still governs the connector call. Dismissing the card lets the task continue with the available connectors. Stopping the task cancels the pending decision. After building the API, run `node test/api/jiuwen-configuration-on-demand.mjs --isolated-hyperbot` to verify these paths locally with the Agent Core Worker.

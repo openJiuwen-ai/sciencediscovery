@@ -41,6 +41,7 @@ export type HyperbotAgentConfig = {
   modelRoute: string;
   botId?: string;
   unlimitedModelTurns?: boolean;
+  expandToolResults?: boolean;
   toolCatalog?: { id: string; version: string };
 } & ({ mode: "fixed"; model: string } | { mode: "gateway"; gatewayToken: string });
 
@@ -54,6 +55,8 @@ export function hyperbotConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Hyp
   const gatewayToken = env.SCIENCE_AGENT_HYPERBOT_GATEWAY_TOKEN?.trim();
   const toolCatalogId = env.SCIENCE_AGENT_HYPERBOT_TOOL_CATALOG?.trim();
   const catalogVersion = env.SCIENCE_AGENT_HYPERBOT_TOOL_CATALOG_VERSION?.trim() || "1";
+  const expand = env.SCIENCE_AGENT_HYPERBOT_EXPAND_TOOL_RESULTS?.trim() || "0";
+  if (!["0", "1"].includes(expand)) throw new Error("SCIENCE_AGENT_HYPERBOT_EXPAND_TOOL_RESULTS must be 0 or 1");
   const unlimitedModelTurns = env.SCIENCE_AGENT_HYPERBOT_UNLIMITED_MODEL_TURNS?.trim() || "0";
   if (!["0", "1"].includes(unlimitedModelTurns)) throw new Error("SCIENCE_AGENT_HYPERBOT_UNLIMITED_MODEL_TURNS must be 0 or 1");
   if (!configuredUrl || !token || !modelRoute || (!model && !gatewayToken)) {
@@ -73,7 +76,7 @@ export function hyperbotConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Hyp
     throw new Error("Invalid Hyperbot tool catalog reference");
   }
   if (botId && !reference.test(botId)) throw new Error("Invalid Hyperbot bot ID");
-  const shared = { url, token, modelRoute, ...(botId && { botId }), ...(unlimitedModelTurns === "1" && { unlimitedModelTurns: true }), ...(toolCatalogId && { toolCatalog: { id: toolCatalogId, version: catalogVersion } }) };
+  const shared = { url, token, modelRoute, ...(expand === "1" && { expandToolResults: true }), ...(botId && { botId }), ...(unlimitedModelTurns === "1" && { unlimitedModelTurns: true }), ...(toolCatalogId && { toolCatalog: { id: toolCatalogId, version: catalogVersion } }) };
   return gatewayToken ? { ...shared, mode: "gateway", gatewayToken } : { ...shared, mode: "fixed", model: model! };
 }
 
@@ -265,7 +268,7 @@ class HyperbotAgent implements NativeAgentHandle {
     const identities = this.options.versioning;
     if (!identities) throw new Error("Hyperbot requires a ScienceDiscovery request and trajectory ID");
     if (this.enforcedMaxModelTurns !== undefined && (!Number.isSafeInteger(this.enforcedMaxModelTurns) || this.enforcedMaxModelTurns < 0)) throw new Error("Invalid Hyperbot model budget");
-    const tools = this.config.toolCatalog ? await prepareHyperbotTools(this.options, text, signal, (event) => this.emit(event), this.trajectory) : undefined;
+    const tools = this.config.toolCatalog ? await prepareHyperbotTools(this.options, text, signal, (event) => this.emit(event), this.trajectory, this.config.expandToolResults) : undefined;
     try { return await this.executeRun(text, identities, tools); }
     finally {
       try {

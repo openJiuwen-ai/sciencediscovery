@@ -12,7 +12,7 @@ import { waitForRecording } from "./recording-wait.js";
 
 export async function prepareHyperbotTools(
   options: NativeAgentOptions, prompt: string, signal: AbortSignal, emit: (event: AgentEvent) => void,
-  trajectory?: ExternalAgentTrajectory,
+  trajectory?: ExternalAgentTrajectory, expandToolResults = false,
 ) {
   const durable = new DurableContextStore({ history: options.gatewayHistory,
     ...(options.runContract ? { runContract: options.runContract } : {}) });
@@ -45,6 +45,7 @@ export async function prepareHyperbotTools(
     ].filter(Boolean).join("\n\n");
     const transcript: AgentHistoryMessage[] = [];
     const pages = new Map<string, { modelId: string; content: string }>();
+    const pending = new Map<string, { modelId: string; executionRef?: string }>();
     const modelIds = new Map<string, string>();
     // Match host IDs to model order while retaining the host identities for permissions and replay.
     const announced = new Map<string, ScheduledToolCall>();
@@ -53,7 +54,7 @@ export async function prepareHyperbotTools(
     return {
       catalog, transcript, systemPrompt,
       taskHistory(history: AgentHistoryMessage[]) {
-        if (!pages.size && !modelIds.size) return history;
+        if (!pages.size && !modelIds.size && !pending.size) return history;
         // The host has already applied SD's retention, redaction and output bounds.
         // Resolve only authentic first-page envelopes from this execution.
         const visible = new Set<string>();
@@ -75,6 +76,14 @@ export async function prepareHyperbotTools(
           restored[i] = { ...message, content: source.content };
         }
         // After compaction retain stable handles, without replaying file bodies or tool arguments.
+        if (pending.size && options.shellExecutions && [...pending.values()].some(item => !visible.has(item.modelId))) {
+          const handles = options.shellExecutions.list({ markRead: false }).flatMap(({ id, state }) => {
+            const item = pending.get(id);
+            if (!item || visible.has(item.modelId) || (state !== "running" && state !== "queued")) return [];
+            return [{ executionId: id, executionRef: item.executionRef, state }];
+          });
+          if (handles.length) restored.unshift(hiddenDataMessage<AgentHistoryMessage>("pending-executions", handles));
+        }
         if (!modelIds.size) return restored;
         const { artifacts, memory } = durable.snapshot();
         const receipts = [...artifacts, ...memory].flatMap(record => {
@@ -109,11 +118,19 @@ export async function prepareHyperbotTools(
         const result = await scheduler.run({ id: call.callId, name: call.name, args: call.parameters }, signal, () => {
           emit({ type: "tool_execution_start", toolCallId: call.callId, toolName: call.name, args: call.parameters });
         });
+        if (["run_shell", "execution_status", "execution_cancel"].includes(call.name) && result.details && typeof result.details === "object") {
+          const { executionId, executionRef, state } = result.details as Record<string, unknown>;
+          if (typeof executionId === "string") {
+            if (state === "running" || state === "queued") {
+              pending.set(executionId, { modelId: call.modelToolCallId, ...(typeof executionRef === "string" && { executionRef }) });
+            } else if (typeof state === "string") pending.delete(executionId);
+          }
+        }
         if (!result.isError) {
           if (call.name === "declare_artifact" || call.name === "declare_claim" || call.name === "materialize_artifact") {
             modelIds.set(call.callId, call.modelToolCallId);
           }
-          if (result.content.length > 8_192 && Buffer.byteLength(result.content) <= DEFAULT_TOOL_OUTPUT_MAX_BYTES) pages.set(call.callId, { modelId: call.modelToolCallId, content: result.content });
+          if (expandToolResults && result.content.length > 8_192 && Buffer.byteLength(result.content) <= DEFAULT_TOOL_OUTPUT_MAX_BYTES) pages.set(call.callId, { modelId: call.modelToolCallId, content: result.content });
         }
         if (trajectory) {
           const recorded = trajectory.observe({ call: { id: call.modelToolCallId, name: call.name, args: call.parameters },
