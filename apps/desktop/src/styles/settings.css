@@ -2442,3 +2442,68 @@ a.secondary-button {
 }
 .back-action:hover:not(:disabled) { color: var(--text-heading); }
 .back-action:disabled { opacity: 0.5; cursor: default; }
+
+/* The directory's own search box (#1814): 16 pages in four categories is a tree
+ * a reader should not have to walk when they know the page's name. */
+.settings-nav-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px 6px;
+}
+
+.settings-nav-search input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-s, 6px);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.settings-nav-search input:focus-visible {
+  outline: 2px solid var(--primary-strong);
+  outline-offset: 1px;
+}
+
+/* The box is `type="search"` on purpose — the field is a search field — and
+ * Chromium then paints its own cancel ✕ inside it, next to the app's clear
+ * button. Two ways to do one thing, and the UA one has no accessible name, so
+ * the UA affordance is hidden and the app's button stays the only one (#1817
+ * review). The desktop shell is Chromium, so the prefixed rule is enough. */
+.settings-nav-search input[type="search"]::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.settings-nav-search-clear {
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  line-height: 1;
+}
+
+.settings-nav-search-clear:hover {
+  color: var(--text);
+}
+
+.settings-nav-empty {
+  margin: 4px 12px 8px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+/* The page the arrow keys are on, while the query is being typed. */
+.settings-group-nav button.is-nav-active {
+  background: var(--surface-hover);
+  color: var(--text-heading);
+}
+

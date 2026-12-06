@@ -13,7 +13,7 @@
 // limitations under the License.
 
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-const { describe, it } = createTest(import.meta.url, {
+const { after, before, describe, it } = createTest(import.meta.url, {
   tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"],
 });
 import assert from "node:assert/strict";
@@ -21,6 +21,8 @@ import assert from "node:assert/strict";
 // scope even though the app itself uses the automatic one.
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { act, create } from "./support/dom-renderer.js";
+import type { ReactTestRenderer } from "./support/dom-renderer.js";
 
 import type { ModelProfile, ModelProvider } from "../src/api/types.js";
 import type { WorkspaceActions, WorkspaceState } from "../src/app/use-workspace.js";
@@ -32,6 +34,8 @@ import { McpServers } from "../src/views/settings/system/McpServers.js";
 import { SpecialistsSettings } from "../src/views/settings/system/Specialists.js";
 import { TimeoutSettings } from "../src/views/settings/system/Timeouts.js";
 import { StubClient } from "./api-stub.js";
+
+Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, writable: true, value: true });
 
 const noop = () => {};
 const client = new StubClient().asClient();
@@ -262,5 +266,227 @@ describe("the server-backed settings panes", () => {
 
     assert.ok(markup.includes("settings-section"));
     assert.ok(markup.includes(TEXT.settings.loading));
+  });
+});
+
+describe("the directory's search box", () => {
+  // `SystemSettingsDialog` binds Escape and `/` on `window`; the unit layer has
+  // no DOM, so the surface gets a stub for as long as these cases are mounted
+  // (#1814). The two earlier suites render statically, which never runs an
+  // effect, so they never needed it.
+  const previousWindow = (globalThis as { window?: unknown }).window;
+  // The dialog binds Escape (and `/`) on `window`; recording the listeners lets
+  // a case model what the browser does with a key instead of only asserting
+  // that a handler asked for it (#1814 review F5).
+  const windowListeners = new Map<string, Set<(event: never) => void>>();
+  before(() => {
+    (globalThis as { window?: unknown }).window = {
+      addEventListener(type: string, fn: (event: never) => void) {
+        const set = windowListeners.get(type) ?? new Set();
+        set.add(fn);
+        windowListeners.set(type, set);
+      },
+      removeEventListener(type: string, fn: (event: never) => void) {
+        windowListeners.get(type)?.delete(fn);
+      },
+    };
+  });
+  after(() => {
+    windowListeners.clear();
+    (globalThis as { window?: unknown }).window = previousWindow;
+  });
+
+  const mountDialog = async (onGroupChange: (group: string) => void = noop, onClose: () => void = noop) => {
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(
+        <SystemSettingsDialog
+          actions={actions}
+          client={client}
+          group="models"
+          onClose={onClose}
+          onGroupChange={onGroupChange as never}
+          onShowGuide={noop}
+          signedIn
+          state={state()}
+        />,
+      );
+    });
+    return view;
+  };
+  const box = (view: ReactTestRenderer) => view.root.findByProps({ className: "settings-nav-search" }).findByType("input");
+  const pageButtons = (view: ReactTestRenderer) =>
+    view.root.findAll((node) => node.type === "button" && String(node.props["title"] ?? "") !== "")
+      .filter((node) => node.parent?.type === "li");
+  const type = async (view: ReactTestRenderer, value: string) => {
+    await act(async () => box(view).props.onChange({ target: { value } }));
+  };
+
+  it("keeps the pages a query matches, and opens their category", async () => {
+    const view = await mountDialog();
+    try {
+      assert.equal(pageButtons(view).length, Object.keys(TEXT.settings.system.groups).length,
+        "the whole directory is drawn before anything is typed");
+
+      await type(view, "超时");
+      const kept = pageButtons(view);
+      assert.equal(kept.length, 1, "only 超时 survives");
+      assert.ok(JSON.stringify(view.toJSON()).includes(TEXT.settings.system.groups.timeouts.label));
+
+      await type(view, "");
+      assert.equal(pageButtons(view).length, Object.keys(TEXT.settings.system.groups).length,
+        "clearing the box brings the directory back");
+    } finally {
+      await act(async () => view.unmount());
+    }
+  });
+
+  it("says so when nothing matches, and Escape empties the box before it closes the surface", async () => {
+    const view = await mountDialog();
+    try {
+      await type(view, "没有这一页");
+      assert.equal(pageButtons(view).length, 0, "no page is left");
+      assert.ok(JSON.stringify(view.toJSON()).includes(TEXT.settings.system.navSearchEmpty("没有这一页")));
+
+      let stopped = false;
+      await act(async () => {
+        box(view).props.onKeyDown({ key: "Escape", preventDefault() {}, stopPropagation() { stopped = true; } });
+      });
+      assert.equal(box(view).props.value, "", "Escape empties the box");
+      assert.equal(stopped, true, "and keeps the key from the surface's own Escape");
+      assert.equal(pageButtons(view).length, Object.keys(TEXT.settings.system.groups).length,
+        "the directory is back");
+    } finally {
+      await act(async () => view.unmount());
+    }
+  });
+
+  it("walks the matches with the arrow keys and opens one with Enter", async () => {
+    const opened: string[] = [];
+    const view = await mountDialog((group) => opened.push(group));
+    try {
+      await type(view, "网络");
+      const matches = pageButtons(view).length;
+      assert.ok(matches >= 2, "网络 matches more than one page");
+      await act(async () => box(view).props.onKeyDown({ key: "ArrowDown", preventDefault() {} }));
+      await act(async () => box(view).props.onKeyDown({ key: "Enter", preventDefault() {} }));
+      assert.equal(opened.length, 1, "Enter opens the page the arrows are on");
+      await act(async () => box(view).props.onKeyDown({ key: "ArrowDown", preventDefault() {} }));
+      await act(async () => box(view).props.onKeyDown({ key: "Enter", preventDefault() {} }));
+      assert.equal(opened.length, 2);
+      assert.notEqual(opened[0], opened[1], "the second press opens the next page");
+    } finally {
+      await act(async () => view.unmount());
+    }
+  });
+  it("starts the reverse walk at the last match, and announces the selection", async () => {
+    const view = await mountDialog();
+    try {
+      await type(view, "网络");
+      const optionIds = pageButtons(view).map((node) => String(node.props["id"]));
+      assert.ok(optionIds.length >= 2, "网络 matches more than one page");
+      const active = () => box(view).props["aria-activedescendant"];
+
+      assert.equal(box(view).props["role"], "combobox", "the box is announced as a combobox");
+      assert.equal(box(view).props["aria-controls"], "settings-nav-results");
+      assert.equal(box(view).props["aria-expanded"], true, "and says its list is open");
+      assert.equal(active(), undefined, "nothing is selected before the first key");
+
+      await act(async () => box(view).props.onKeyDown({ key: "ArrowUp", preventDefault() {} }));
+      assert.equal(active(), optionIds[optionIds.length - 1], "the first ArrowUp selects the last match");
+
+      await type(view, "");
+      await type(view, "网络");
+      assert.equal(active(), undefined, "clearing the box drops the selection");
+      await act(async () => box(view).props.onKeyDown({ key: "ArrowDown", preventDefault() {} }));
+      assert.equal(active(), optionIds[0], "the first ArrowDown selects the first match");
+
+      const announced = JSON.stringify(view.toJSON());
+      assert.ok(announced.includes(TEXT.settings.system.navSearchCount(optionIds.length)), "the match count is announced");
+    } finally {
+      await act(async () => view.unmount());
+    }
+  });
+
+  it("keeps composition keys and the unfiltered directory out of the combobox", async () => {
+    const opened: string[] = [];
+    const view = await mountDialog((group) => opened.push(group));
+    try {
+      assert.equal(box(view).props.role, undefined);
+      assert.equal(box(view).props["aria-controls"], undefined);
+      await act(async () => box(view).props.onKeyDown({ key: "ArrowDown", preventDefault() { throw new Error("unfiltered arrow was taken"); } }));
+      assert.equal(box(view).props["aria-activedescendant"], undefined);
+
+      await type(view, "网络");
+      await act(async () => box(view).props.onKeyDown({ key: "ArrowDown", preventDefault() {} }));
+      await act(async () => box(view).props.onKeyDown({ key: "Enter", nativeEvent: { isComposing: true }, preventDefault() {} }));
+      await act(async () => box(view).props.onKeyDown({ key: "Enter", keyCode: 229, preventDefault() {} }));
+      await act(async () => box(view).props.onKeyDown({ key: "ArrowDown", nativeEvent: { isComposing: true }, preventDefault() { throw new Error("IME arrow was taken"); } }));
+      assert.deepEqual(opened, [], "candidate selection does not open a settings page");
+    } finally {
+      await act(async () => view.unmount());
+    }
+  });
+
+  it("reopens the folded directory with the slash shortcut", async () => {
+    const view = await mountDialog();
+    try {
+      const toggle = view.root.findByProps({ className: "settings-nav-head" }).findByType("button");
+      await act(async () => toggle.props.onClick());
+      assert.ok(JSON.stringify(view.toJSON()).includes("is-nav-collapsed"));
+      await act(async () => {
+        for (const fn of windowListeners.get("keydown") ?? []) {
+          fn({ key: "/", target: null, defaultPrevented: false, metaKey: false, ctrlKey: false, altKey: false, preventDefault() {} } as never);
+        }
+      });
+      assert.ok(!JSON.stringify(view.toJSON()).includes("is-nav-collapsed"));
+    } finally {
+      await act(async () => view.unmount());
+    }
+  });
+
+  it("does not fold a category whose heading is clicked while a query is active", async () => {
+    const view = await mountDialog();
+    try {
+      await type(view, "网络");
+      const heading = view.root
+        .findAll((node) => node.type === "button" && String(node.props["aria-controls"] ?? "").startsWith("settings-category-"))[0]!;
+      const categoryId = String(heading.props["aria-controls"]).replace("settings-category-", "");
+      await act(async () => heading.props.onClick());
+      await type(view, "");
+      const list = view.root.findAll((node) => node.type === "ul" && node.props["id"] === `settings-category-${categoryId}`)[0]!;
+      assert.equal(list.props["hidden"], false, "the category is still expanded once the query is gone");
+    } finally {
+      await act(async () => view.unmount());
+    }
+  });
+
+  it("keeps Escape from the surface while there is a query, and lets it through when the box is empty", async () => {
+    let closes = 0;
+    const view = await mountDialog(noop, () => { closes += 1; });
+    try {
+      const listeners = [...(windowListeners.get("keydown") ?? [])];
+      // The surface binds Escape and the `/` shortcut on window; both are
+      // delivered, and only the first one acts on Escape.
+      assert.ok(listeners.length >= 1, "the surface binds its keys on window");
+
+      // The browser never delivers a key whose handler stopped it, so the model
+      // calls the window listeners only when nothing called stopPropagation.
+      const press = async (event: { key: string; defaultPrevented: boolean; stopPropagation: () => void; preventDefault: () => void }) => {
+        await act(async () => {
+          box(view).props.onKeyDown(event);
+          if (!(event as unknown as { stopped?: boolean }).stopped) for (const fn of listeners) fn(event as never);
+        });
+      };
+      await type(view, "网络");
+      await press({ key: "Escape", defaultPrevented: false, stopPropagation() { (this as unknown as { stopped?: boolean }).stopped = true; }, preventDefault() {} });
+      assert.equal(closes, 0, "the surface stays open while the box had something to clear");
+      assert.equal(box(view).props.value, "", "and the box is empty now");
+
+      await press({ key: "Escape", defaultPrevented: false, stopPropagation() {}, preventDefault() {} });
+      assert.equal(closes, 1, "with nothing to clear the surface closes");
+    } finally {
+      await act(async () => view.unmount());
+    }
   });
 });
