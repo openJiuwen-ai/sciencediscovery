@@ -685,6 +685,90 @@ test("trend: one axis never mixes the ISO/UTC chain clock with a local stamp clo
   }
 });
 
+// F70 (first fallback): the rule above said "one clock per axis", but its own
+// fallback broke it. When the current run had no parseable `generatedAt`, the
+// label chain fell through to `stampDateLabel(dirname)` — a machine-local
+// hour — and drew it on an axis whose other ticks came from UTC. That is the
+// same lie in a new place: the tick claims a clock it is not on. A run with no
+// reading must say so (当前) instead of borrowing the OTHER clock's.
+test("trend: an ISO axis never borrows the local stamp when the current run has no generatedAt", () => {
+  const { parent, dir } = trendFixture(); // dir basename is "20261201-120000"
+  try {
+    // no generatedAt at all — the unstamped local run
+    const { generatedAt, ...noStamp } = INSTALL_OK;
+    writeFileSync(join(dir, "install.json"), JSON.stringify(noStamp));
+    writeFileSync(join(dir, "trend.json"), JSON.stringify({
+      history: [{
+        runId: 4440000003, sha: "ddd", branch: "main", generatedAt: "2026-11-30T02:00:00Z",
+        gates: [{ gate: "install", machine: "ci-test", rows: [{ component: "install-dit", sessionKind: "install", durationMs: 40000, verdict: "ok" }] }],
+      }],
+    }));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "report.html"), "utf8");
+    const trendHeader = html.split("历史趋势曲线")[1].split("CI 体系总览")[0];
+
+    assert.ok(trendHeader.includes("11-30 02:00"), "the chain point is on the ISO clock");
+    // The local stamp "12-01 12:00" must NOT appear: that reading is on the
+    // other clock, and putting it here is exactly the bug.
+    assert.ok(
+      !trendHeader.includes("12-01 12:00"),
+      `F70: a run without generatedAt must not be dated from its local directory stamp on an ISO axis: ${trendHeader}`,
+    );
+    // It degrades to the clockless placeholder instead — and the raw stamp
+    // still rides the title, so the tick stays traceable to its directory.
+    assert.ok(trendHeader.includes("当前"), "the current run falls back to 当前 (a point claiming no clock)");
+    assert.ok(
+      /<title>20261201-120000<\/title>/.test(trendHeader),
+      "the directory stamp survives as the hover title — 当前 is not information loss",
+    );
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+// F70 (second fallback): a legacy chain entry with no parseable timestamp used
+// to render its bare runId in the slot every other tick fills with
+// "MM-DD HH:MM". "999888777" sitting between two dates reads as a reading of
+// the same kind, and on an axis whose whole point is "when" it is noise.
+test("trend: a chain entry with no timestamp is not labelled with its run id", () => {
+  const { parent, dir } = trendFixture();
+  try {
+    writeFileSync(join(dir, "install.json"), JSON.stringify({ ...INSTALL_OK, generatedAt: "2026-12-01T04:00:00.000Z" }));
+    writeFileSync(join(dir, "trend.json"), JSON.stringify({
+      history: [
+        {
+          runId: 4440000004, sha: "eee", generatedAt: "2026-11-29T01:00:00Z",
+          gates: [{ gate: "install", machine: "ci-test", rows: [{ component: "install-dit", sessionKind: "install", durationMs: 38000, verdict: "ok" }] }],
+        },
+        {
+          // legacy shape: an id, no generatedAt
+          runId: 999888777, sha: "fff",
+          gates: [{ gate: "install", machine: "ci-test", rows: [{ component: "install-dit", sessionKind: "install", durationMs: 41000, verdict: "ok" }] }],
+        },
+      ],
+    }));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "report.html"), "utf8");
+    const trendHeader = html.split("历史趋势曲线")[1].split("CI 体系总览")[0];
+
+    assert.ok(trendHeader.includes("11-29 01:00"), "the dated entry keeps its date");
+    assert.ok(
+      !/>999888777</.test(trendHeader),
+      `F70: a run id must never be rendered where the axis shows dates: ${trendHeader}`,
+    );
+    assert.ok(trendHeader.includes("无时间戳"), "the timestamp-less entry says so on the axis");
+    // ...and the id it DOES have stays available, just not as an axis reading.
+    assert.ok(
+      /<title>run 999888777[^<]*<\/title>/.test(trendHeader),
+      "the run id survives in the hover title (traceability without polluting the axis)",
+    );
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
 test("trend: skipped rows leave gaps — an exemption is never a curve point", () => {
   const { parent, dir } = trendFixture();
   try {
@@ -1997,6 +2081,25 @@ test("F66: with more than six runs the x labels get room to rotate", () => {
     const FONT = 10;
     const projected = CHARS * FONT * 0.62 * Math.sin((40 * Math.PI) / 180);
     const HEADROOM = 4;
+    // F69: and the label has to fit HORIZONTALLY too. `text-anchor="end"`
+    // puts the text's right edge on the tick's x and the −40° rotation swings
+    // the rest up AND left, so the first tick — which sits on the y-axis
+    // gutter — reaches left of the viewBox and loses its leading glyphs. The
+    // old check only looked down, so that had never been measured; rendering
+    // the eight-run fixture in headless Chromium put the first tick's box at
+    // x = −0.49 (a 66.18 × 11.03 label anchored at x = 56).
+    //
+    // Same discipline as F68: estimate generously rather than exactly, and
+    // require headroom. A tick's reach is w·cos40° + h·sin40°; with the
+    // measured 66.18 × 11.03 that is 57.8px, so the first tick needs an
+    // anchor of at least 57.8 + headroom for its box to stay inside.
+    const reach = CHARS * FONT * 0.62 * Math.cos((40 * Math.PI) / 180) + FONT * 1.2 * Math.sin((40 * Math.PI) / 180);
+    const xs = rotated.map((m) => Number(m.match(/rotate\(-40 ([\d.]+) ([\d.]+)\)/)[1]));
+    const minX = Math.min(...xs);
+    assert.ok(
+      minX >= reach + HEADROOM,
+      `F69: the leftmost rotated tick sits at x=${minX.toFixed(1)} but its label reaches ${reach.toFixed(1)}px left, plus ${HEADROOM}px headroom — the viewBox clips it`,
+    );
     for (const m of rotated) {
       const [, , by] = m.match(/rotate\(-40 ([\d.]+) ([\d.]+)\)/);
       const baseline = Number(by);
@@ -2005,6 +2108,17 @@ test("F66: with more than six runs the x labels get room to rotate", () => {
         avail >= projected + HEADROOM,
         `F68: label needs ${projected.toFixed(1)}px + ${HEADROOM}px headroom below baseline, only ${avail.toFixed(1)}px available`,
       );
+    }
+    // The widened left gutter must not squeeze the y-axis ticks out of the
+    // box. They are drawn at P.l − 6, right-aligned, so a four-digit reading
+    // like "201.6s" (6 chars) starts `padLeft − 6 − 6·font·0.62` from the
+    // left edge; the assertion reads the real `text-anchor="end"` y ticks out
+    // of the SVG so it cannot drift from the constant.
+    const yTicks = [...html.matchAll(/<text x="([\d.]+)" y="[\d.]+" text-anchor="end" class="tick">([\d.]+s|[\d.]+ms)<\/text>/g)];
+    assert.ok(yTicks.length >= 4, "the y-axis ticks render (right-aligned, so their left edge is the risk)");
+    for (const [, tx, lbl] of yTicks) {
+      const start = Number(tx) - String(lbl).length * FONT * 0.62;
+      assert.ok(start >= HEADROOM, `F69: y tick "${lbl}" would start at ${start.toFixed(1)}px — the left gutter must hold it (needs ≥ ${HEADROOM}px)`);
     }
   } finally {
     rmSync(parent, { recursive: true, force: true });
