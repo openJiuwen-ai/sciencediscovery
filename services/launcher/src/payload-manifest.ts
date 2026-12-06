@@ -62,6 +62,8 @@ export interface PayloadManifest {
   };
   /** Present from format version 2 on; absent in embedded-dependency payloads. */
   bootstrap?: PayloadBootstrap;
+  /** Omitted by older payloads, which default to JiuwenSwarm. */
+  agentBackend?: "jiuwenswarm" | "hyperbot";
   /**
    * Present when the packaging script embedded JiuwenSwarm and its adapter
    * (see scripts/binary-release/build-payload.sh). Both are flat, PYTHONPATH
@@ -103,6 +105,13 @@ export function parsePayloadManifest(raw: string, source: string): PayloadManife
     if (!bootstrap.requirementsPath || !bootstrap.gatewayWheelPath) {
       throw new Error(`${source} is missing a bootstrap artifact path entry.`);
     }
+  }
+  if (manifest.agentBackend !== undefined && manifest.agentBackend !== "hyperbot"
+    && manifest.agentBackend !== "jiuwenswarm") {
+    throw new Error(`${source} has an unsupported agent backend.`);
+  }
+  if (manifest.agentBackend === "hyperbot" && manifest.jiuwenswarm) {
+    throw new Error(`${source} includes JiuwenSwarm in a Hyperbot payload.`);
   }
   if (manifest.memoryGraph && (typeof manifest.memoryGraph.sitePackages !== "string" || !manifest.memoryGraph.sitePackages)) {
     throw new Error(`${source} is missing the memoryGraph sitePackages path.`);

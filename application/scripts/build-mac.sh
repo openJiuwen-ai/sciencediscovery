@@ -149,17 +149,21 @@ if find "$OUT_DIR/python" -name "*.dll" -print -quit | grep -q .; then
 fi
 echo "3a. darwin path markers OK (bin/python3, lib/, no python.exe/.dll)"
 
-# 3b. patch manifest: the jw tree carries the patch-state json assemble's
-# required-files gate just verified; restate it here for the log.
-[ -f "$OUT_DIR/backend/jw/.sciencediscovery-patches.json" ] \
-  || die "3b: missing payload patch manifest (.sciencediscovery-patches.json)"
-echo "3b. patch manifest present"
+VENVS=("$OUT_DIR/envs-template/sd-services")
+if [ "${SD_PACKAGE_BACKEND:-jiuwenswarm}" = "jiuwenswarm" ]; then
+  # 3b. patch manifest: the jw tree carries the patch-state json assemble's
+  # required-files gate just verified; restate it here for the log.
+  [ -f "$OUT_DIR/backend/jw/.sciencediscovery-patches.json" ] \
+    || die "3b: missing payload patch manifest (.sciencediscovery-patches.json)"
+  echo "3b. patch manifest present"
 
-# 3c. jw deep file + venv python symlink targets rewritten to the RELATIVE
-# bundled hop (W10: shipped venv symlinks must not point at build paths).
-JW_DEEP="$OUT_DIR/backend/jw/jiuwenswarm/common/config.py"
-[ -f "$JW_DEEP" ] || die "3c: missing deep jw file: $JW_DEEP"
-for venv in "$OUT_DIR/backend/jw/.venv" "$OUT_DIR/envs-template/sd-services"; do
+  # 3c. jw deep file + venv python symlink targets rewritten to the RELATIVE
+  # bundled hop (W10: shipped venv symlinks must not point at build paths).
+  JW_DEEP="$OUT_DIR/backend/jw/jiuwenswarm/common/config.py"
+  [ -f "$JW_DEEP" ] || die "3c: missing deep jw file: $JW_DEEP"
+  VENVS+=("$OUT_DIR/backend/jw/.venv")
+fi
+for venv in "${VENVS[@]}"; do
   [ -e "$venv/bin/python" ] || die "3c: missing $venv/bin/python"
   target="$(readlink "$venv/bin/python" 2>/dev/null || true)"
   [ -n "$target" ] || die "3c: $venv/bin/python is not a symlink — venv shape changed"
@@ -168,21 +172,23 @@ for venv in "$OUT_DIR/backend/jw/.venv" "$OUT_DIR/envs-template/sd-services"; do
     *) die "3c: $venv/bin/python -> $target (not a relative bundled hop — W10 regression?)";;
   esac
 done
-echo "3c. jw deep file + venv python symlinks OK (relative bundled hops)"
+echo "3c. venv python symlinks OK (relative bundled hops)"
 
-# --- 4. swarm-patches verify (f25 lesson: apply/verify double exit 0) --------
-step "4. swarm-patches verify (payload patch chain)"
-# Direct swarm-patches.py invocation (same as scripts/jiuwenswarm.mjs does):
-# verify <target> <tag> over the PAYLOAD's jw tree with the payload's own
-# venv python — proves the shipped tree matches the patch manifest.
-JW_VENV_PY="$OUT_DIR/backend/jw/.venv/bin/python"
-JW_TAG="${JIUWENSWARM_TAG:-workswarm0.2.6}"
-if [ -e "$JW_VENV_PY" ]; then
-  "$JW_VENV_PY" "$REPO_ROOT/scripts/swarm-patches.py" verify "$OUT_DIR/backend/jw" "$JW_TAG" \
-    || die "swarm-patches verify failed on the payload jw tree"
-  echo "patch chain verify OK (tag=$JW_TAG)"
-else
-  die "payload jw venv python missing at $JW_VENV_PY (assemble step should have failed first)"
+if [ "${SD_PACKAGE_BACKEND:-jiuwenswarm}" = "jiuwenswarm" ]; then
+  # --- 4. swarm-patches verify (f25 lesson: apply/verify double exit 0) --------
+  step "4. swarm-patches verify (payload patch chain)"
+  # Direct swarm-patches.py invocation (same as scripts/jiuwenswarm.mjs does):
+  # verify <target> <tag> over the PAYLOAD's jw tree with the payload's own
+  # venv python — proves the shipped tree matches the patch manifest.
+  JW_VENV_PY="$OUT_DIR/backend/jw/.venv/bin/python"
+  JW_TAG="${JIUWENSWARM_TAG:-workswarm0.2.6}"
+  if [ -e "$JW_VENV_PY" ]; then
+    "$JW_VENV_PY" "$REPO_ROOT/scripts/swarm-patches.py" verify "$OUT_DIR/backend/jw" "$JW_TAG" \
+      || die "swarm-patches verify failed on the payload jw tree"
+    echo "patch chain verify OK (tag=$JW_TAG)"
+  else
+    die "payload jw venv python missing at $JW_VENV_PY (assemble step should have failed first)"
+  fi
 fi
 
 # --- 5. electron-builder packaging (B3-3 smoke / B4-1 sign+notarize) --------

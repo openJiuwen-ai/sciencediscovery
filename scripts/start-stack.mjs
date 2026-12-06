@@ -31,7 +31,6 @@ import {
   absoluteFromRepository, apiHeapBudgetMb, findHostPython, findOnPath, isMac, isWindows,
   loadDotEnv, portAvailability, portOccupant, spawnService, killTree, venvPython, waitHealthy,
 } from "./lib/stack-platform.mjs";
-import { cmdStart as jwStart, isUp as jwIsUp, jwConfig, jwEnv, readInstancePorts, stopDetachedSync as jwStopSync } from "./jiuwenswarm.mjs";
 
 const scriptDir = fileURLToPath(new URL(".", import.meta.url));
 const repositoryRoot = resolve(scriptDir, "..");
@@ -150,6 +149,8 @@ if (backend === "jiuwenswarm") {
 } else {
   fail(`SCIENCE_AGENT_EXECUTOR must be jiuwenswarm, native, or hyperbot, got ${backend}.`);
 }
+
+const swarm = useJiuwenswarm ? await import("./jiuwenswarm.mjs") : undefined;
 
 // Data-directory variable compatibility
 if (process.env.SCIENCE_DISCOVERY_DATA_DIR) {
@@ -416,7 +417,7 @@ async function stopChildren() {
 function cleanupSync() {
   for (const child of children.splice(0)) killTree(child);
   restoreActiveLockfile();
-  if (jwRunning) jwStopSync(jwConfig());
+  if (jwRunning) swarm.stopDetachedSync(swarm.jwConfig());
 }
 
 async function shutdown(code) {
@@ -426,7 +427,7 @@ async function shutdown(code) {
   restoreActiveLockfile();
   // W20: the detached jw group is off the children[] roster — stop it via
   // jw's official --stop path after the registered children have settled.
-  if (jwRunning) jwStopSync(jwConfig());
+  if (jwRunning) swarm.stopDetachedSync(swarm.jwConfig());
   process.exit(code);
 }
 
@@ -743,7 +744,7 @@ try {
   // booting. Use the instance's existing .env ports (or defaults) so the adapter
   // starts immediately with the correct URLs.
   if (useJiuwenswarm) {
-    const cfg = jwConfig();
+    const cfg = swarm.jwConfig();
     if (lazyJiuwen) {
       const urlsFromPorts = p => ({
         JIUWENSWARM_GATEWAY_URL: `ws://127.0.0.1:${p.gateway}/tui`,
@@ -755,7 +756,7 @@ try {
         process.env.JIUWENSWARM_MGMT_URL = urls.JIUWENSWARM_MGMT_URL;
         if (adapterPython) startAdapter({ ...urls });
       };
-      const ports = await readInstancePorts(cfg);
+      const ports = await swarm.readInstancePorts(cfg);
       // A brand-new instance's port group is decided by the init conflict
       // scan (defaults 19000/19001 shift up when occupied, e.g. 20000/20001)
       // and is unknowable before init writes the bootstrap .env. Starting
@@ -768,14 +769,14 @@ try {
       let jwSideSettled = false;
       (async () => {
         try {
-          if (!await jwIsUp(cfg)) {
+          if (!await swarm.isUp(cfg)) {
             say("JiuwenSwarm is not running; starting it in the background (node scripts/jiuwenswarm.mjs start)...");
             perf("jw-bg-start-enter");
-            await jwStart(cfg);
+            await swarm.cmdStart(cfg);
             jwRunning = true; // W20: cleanup() must stop the detached group
             perf("jw-bg-start-settled");
           }
-          const env = await jwEnv(cfg).catch(() => null);
+          const env = await swarm.jwEnv(cfg).catch(() => null);
           if (env) Object.assign(process.env, env);
         } catch (error) {
           say(`JiuwenSwarm background start failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -789,14 +790,14 @@ try {
         (async () => {
           const deadline = Date.now() + 300_000;
           for (;;) {
-            const fresh = await readInstancePorts(cfg);
+            const fresh = await swarm.readInstancePorts(cfg);
             if (fresh) { bootAdapter(urlsFromPorts(fresh)); break; }
             // JiuwenSwarm already settled (running / started / failed) but the
             // .env is still missing: stop waiting, use the ports from python
             // status, and finally fall back to the default group (no worse
             // than the old behavior).
             if (jwSideSettled || Date.now() >= deadline) {
-              const env = await jwEnv(cfg).catch(() => null);
+              const env = await swarm.jwEnv(cfg).catch(() => null);
               bootAdapter(env ?? DEFAULT_JW_URLS);
               if (!env) say("WARNING: JiuwenSwarm instance .env not found; the adapter is starting on default ports (web 19000, gateway 19001).");
               break;
@@ -811,15 +812,15 @@ try {
     } else {
       sidecarPromises.push((async () => {
         if (!process.env.JIUWENSWARM_GATEWAY_URL || !process.env.JIUWENSWARM_MGMT_URL) {
-          const env = await jwEnv(cfg).catch(() => null);
+          const env = await swarm.jwEnv(cfg).catch(() => null);
           if (env) Object.assign(process.env, env);
         }
         const gatewayPort = Number(new URL(process.env.JIUWENSWARM_GATEWAY_URL ?? "ws://127.0.0.1:0/").port || 0);
-        if (!gatewayPort || !await jwIsUp(cfg)) {
+        if (!gatewayPort || !await swarm.isUp(cfg)) {
           say("JiuwenSwarm is not running; starting it (node scripts/jiuwenswarm.mjs start)...");
-          await jwStart(cfg);
+          await swarm.cmdStart(cfg);
           jwRunning = true; // W20: cleanup() must stop the detached group
-          Object.assign(process.env, await jwEnv(cfg));
+          Object.assign(process.env, await swarm.jwEnv(cfg));
         }
       })());
     }

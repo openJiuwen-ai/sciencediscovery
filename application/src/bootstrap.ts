@@ -115,6 +115,7 @@ export function packagedEnv(paths: PackagedPaths, dataDir: string, platform: She
     // deployment modes put the dot-dirs under the same subdirectory.
     JIUWENSWARM_HOME: join(dataDir, "jiuwenswarm-home"),
     JIUWENSWARM_SRC: paths.jwSrc,
+    ...(readBuildManifest(paths.resourcesPath)?.agentBackend === "hyperbot" ? { SCIENCE_AGENT_EXECUTOR: "hyperbot" } : {}),
     // The api defaults paper's interpreter to a POSIX-style venv path that
     // never exists on Windows; point it at the shared sidecar venv
     // (SIZEOPT W2: one "sd-services" venv for all five Python sidecars).
@@ -377,6 +378,7 @@ export interface BuildIdentity {
   repoCommit?: string;
   builtAt?: string;
   platform?: string;
+  agentBackend?: "jiuwenswarm" | "hyperbot";
 }
 
 function manifestText(value: unknown): string | undefined {
@@ -405,6 +407,7 @@ export function readBuildManifest(resourcesPath: string): BuildIdentity | null {
       ...(manifestCommit(v.repoCommit) !== undefined ? { repoCommit: manifestCommit(v.repoCommit) } : {}),
       ...(manifestText(v.builtAt) !== undefined ? { builtAt: manifestText(v.builtAt) } : {}),
       ...(manifestText(v.platform) !== undefined ? { platform: manifestText(v.platform) } : {}),
+      ...(v.agentBackend === "hyperbot" || v.agentBackend === "jiuwenswarm" ? { agentBackend: v.agentBackend } : {}),
     };
     return Object.keys(identity).length > 0 ? identity : null;
   } catch {

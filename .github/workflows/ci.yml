@@ -71,6 +71,10 @@ on:
         description: "Package targets: linux-windows, macos, macos-signed (Developer ID sign + notarize, needs repo secrets) or all (includes macos-signed)"
         type: string
         default: linux-windows
+      package-backend:
+        description: "Agent backend for distribution packages: jiuwenswarm or hyperbot"
+        type: string
+        default: jiuwenswarm
       backend:
         description: "E2E backend: jiuwenswarm, legacy (native), or hyperbot (requires prepared deployment)"
         type: string
@@ -84,7 +88,7 @@ on:
 # same branch. The release profile has its own group per event so manual L5
 # runs stay separate from other CI profiles and tag-triggered release gates.
 concurrency:
-  group: ci-${{ inputs.profile == 'release' && format('release-{0}-', github.event_name) || '' }}${{ github.workflow }}-${{ github.ref }}${{ inputs.profile == 'package' && format('-package-{0}', inputs['package-platform'] || 'linux-windows') || '' }}
+  group: ci-${{ inputs.profile == 'release' && format('release-{0}-', github.event_name) || '' }}${{ github.workflow }}-${{ github.ref }}${{ inputs.profile == 'package' && format('-package-{0}-{1}', inputs['package-platform'] || 'linux-windows', inputs['package-backend']) || '' }}
   cancel-in-progress: ${{ inputs.profile != 'release' }}
 
 permissions:
@@ -830,8 +834,9 @@ jobs:
       - name: Build the native Linux binary
         env:
           RELEASE_VERSION: ${{ inputs.release-version }}
+          SD_PACKAGE_BACKEND: ${{ inputs['package-backend'] || 'jiuwenswarm' }}
         run: |
-          arguments=(--arch "${{ matrix.arch }}" --output dist/binary-release)
+          arguments=(--backend "$SD_PACKAGE_BACKEND" --arch "${{ matrix.arch }}" --output dist/binary-release)
           if [[ -n "${RELEASE_VERSION}" ]]; then
             arguments+=(--version "${RELEASE_VERSION}")
           fi
@@ -853,7 +858,7 @@ jobs:
         if: ${{ always() && (needs.policy.outputs.profile != 'package' || success()) }}
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ needs.policy.outputs.profile == 'package' && format('package-linux-{0}-{1}', matrix.arch, github.sha) || format('binary-release-{0}', matrix.arch) }}
+          name: ${{ needs.policy.outputs.profile == 'package' && format('package-linux-{0}-{1}-{2}', inputs['package-backend'], matrix.arch, github.sha) || format('binary-release-{0}', matrix.arch) }}
           path: dist/binary-release
           if-no-files-found: ${{ needs.policy.outputs.profile == 'package' && 'error' || 'warn' }}
           retention-days: 7
@@ -1177,6 +1182,7 @@ jobs:
         # Linux-built SEA assets, and uses the same entry point as local builds.
         env:
           SD_LOG: ${{ runner.temp }}/windows-package.log
+          SD_PACKAGE_BACKEND: ${{ inputs['package-backend'] || 'jiuwenswarm' }}
         shell: bash
         run: bash scripts/package-sd-windows.sh dist --force
 
@@ -1202,7 +1208,7 @@ jobs:
       - name: Upload the Windows installer
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ needs.policy.outputs.profile == 'package' && format('package-windows-x64-{0}', github.sha) || 'windows-desktop-installer' }}
+          name: ${{ needs.policy.outputs.profile == 'package' && format('package-windows-{0}-x64-{1}', inputs['package-backend'], github.sha) || 'windows-desktop-installer' }}
           path: application/release/ScienceDiscovery-*-win-x64-setup.exe
           if-no-files-found: error
           retention-days: 7
@@ -1308,6 +1314,8 @@ jobs:
         # staple + spctl on DMG and .app), plus its step-0 material preflight,
         # so a blank identity/notary secret dies in the first minute, not
         # after the provisioning spend (F2).
+        env:
+          SD_PACKAGE_BACKEND: ${{ inputs['package-backend'] || 'jiuwenswarm' }}
         run: |
           if [ "${SD_MAC_SIGN:-0}" = "1" ]; then
             bash application/scripts/build-mac-signed-from-scratch.sh
@@ -1318,7 +1326,7 @@ jobs:
       - name: Upload the macOS installer
         uses: actions/upload-artifact@v4
         with:
-          name: package-macos-arm64-${{ github.sha }}
+          name: package-macos-${{ inputs['package-backend'] }}-arm64-${{ github.sha }}
           path: |
             application/release/ScienceDiscovery-*-mac-arm64.dmg
             application/release/ScienceDiscovery-*-mac-arm64.zip

@@ -77,6 +77,14 @@ test("packagedEnv injects the packaged-mode contract (win32)", () => {
   assert.equal(env.SCIENCE_AGENT_EVOLVE_UNISOLATED, "1");
 });
 
+test("the packaged Hyperbot backend is forwarded to the stack", async (t) => {
+  const resources = await mkdtemp(join(tmpdir(), "sd-shell-hyperbot-"));
+  t.after(() => rm(resources, { recursive: true, force: true }));
+  await writeFile(join(resources, "version.json"), JSON.stringify({ agentBackend: "hyperbot" }), "utf8");
+  const env = packagedEnv(packagedPaths(resources), join(resources, "data"));
+  assert.equal(env.SCIENCE_AGENT_EXECUTOR, "hyperbot");
+});
+
 test("packagedEnv: darwin uses POSIX venv paths and NEVER opts into unisolated", () => {
   const p = packagedPaths("/res", "darwin");
   const env = packagedEnv(p, "/data", "darwin");

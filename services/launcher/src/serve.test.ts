@@ -60,7 +60,7 @@ function contextFor(overrides: Partial<ServicePlanContext> = {}): ServicePlanCon
     // The release binary now defaults to JiuwenSwarm; most tests below are
     // about the native-mode topology, so this fixture opts back out and the
     // "jiuwenswarm mode" tests turn it on explicitly where they mean to.
-    settings: { ...defaultSettings({}, "/opt/sciencediscovery"), jiuwenswarm: false },
+    settings: { ...defaultSettings({}, "/opt/sciencediscovery"), executor: "native" },
     ...overrides,
   };
 }
@@ -271,18 +271,28 @@ describe("serve topology", () => {
 });
 
 describe("jiuwenswarm mode", () => {
-  test("native mode plans no executor override and the API keeps the public port", () => {
+  test("native mode sets the native executor and the API keeps the public port", () => {
     const [, api] = planServices(contextFor());
     assert.equal(api?.env.SCIENCE_AGENT_PORT, "4310");
-    assert.equal(api?.env.SCIENCE_AGENT_EXECUTOR, undefined);
+    assert.equal(api?.env.SCIENCE_AGENT_EXECUTOR, "native");
     assert.equal(api?.env.SCIENCE_AGENT_ADAPTER_URL, undefined);
     assert.equal(api?.env.SCIENCE_AGENT_MEMORY_GRAPH_AVAILABLE, "0");
     assert.equal(api?.healthUrl, "http://127.0.0.1:4310/health");
   });
 
+  test("a Hyperbot payload starts the API with Hyperbot on the public port", () => {
+    const context = contextFor();
+    delete context.settings.executor;
+    context.manifest.agentBackend = "hyperbot";
+    const [, api] = planServices(context);
+    assert.equal(api?.env.SCIENCE_AGENT_EXECUTOR, "hyperbot");
+    assert.equal(api?.env.SCIENCE_AGENT_ADAPTER_URL, undefined);
+    assert.equal(api?.healthUrl, "http://127.0.0.1:4310/health");
+  });
+
   test("moves the API to port + 100 and points it at the adapter on the public port", () => {
     const context = contextFor();
-    context.settings.jiuwenswarm = true;
+    context.settings.executor = "jiuwenswarm";
     const [, api] = planServices(context);
     assert.equal(api?.env.SCIENCE_AGENT_PORT, "4410");
     assert.equal(api?.env.SCIENCE_AGENT_EXECUTOR, "jiuwenswarm");
@@ -292,7 +302,7 @@ describe("jiuwenswarm mode", () => {
 
   test("only planServices' two services are the API and runner; the adapter and JiuwenSwarm are started separately by serve() once ports are known", () => {
     const context = contextFor();
-    context.settings.jiuwenswarm = true;
+    context.settings.executor = "jiuwenswarm";
     assert.deepEqual(planServices(context).map((service) => service.name), [
       "sandbox runner",
       "control API and Web UI",
@@ -301,7 +311,7 @@ describe("jiuwenswarm mode", () => {
 
   test("respects a custom port for the shift", () => {
     const context = contextFor();
-    context.settings.jiuwenswarm = true;
+    context.settings.executor = "jiuwenswarm";
     context.settings.port = 8080;
     const [, api] = planServices(context);
     assert.equal(api?.env.SCIENCE_AGENT_PORT, "8180");
@@ -383,7 +393,7 @@ http.createServer((req,res)=>{res.setHeader('content-type','application/json');r
     }
     const context = contextFor({ payloadRoot: root,
       baseEnv: { SCIENCE_AGENT_AUTH_TOKEN: "synthetic-launcher-access", ...(mode === "operator" ? { SCIENCE_AGENT_EVOLVE_URL: "http://explicit-operator.invalid", SCIENCE_AGENT_EVOLVE_INTERNAL_TOKEN: "synthetic-operator" } : {}) },
-      settings: { ...defaultSettings({}, root), dataDir: join(root, "data"), scientificEnvironments: false, jiuwenswarm: false,
+      settings: { ...defaultSettings({}, root), dataDir: join(root, "data"), scientificEnvironments: false, executor: "native",
         bwrapPath: mode === "runner-unavailable" ? "/bin/true" : "/nonexistent/bwrap-fixture", port: ports[0]!, runnerPort: ports[1]! } });
     let ready: () => void; const becameReady = new Promise<void>(done => { ready = done; });
     const logs: string[] = [];

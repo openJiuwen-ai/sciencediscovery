@@ -76,6 +76,8 @@ ScienceDiscovery 本地完成：智能体阅读文献、编写并运行代码、
 
 当前支持 Windows 和 Linux 两个版本，可以从 [Releases 页面](https://github.com/openJiuwen-ai/sciencediscovery/releases) 下载 Windows 安装包 `ScienceDiscovery-<version>-win-x64-setup.exe`，以及 Linux 执行程序 `ScienceDiscovery-<version>-linux-x86_64`（x86_64）或 `ScienceDiscovery-<version>-linux-aarch64`（arm64）二进制；详细的安装与启动步骤见[官网安装指导](https://sciencediscovery-ai.com/zh/docs/getting-started/deployment.html)。
 
+Hyperbot 部署、启动及独立打包请参阅[使用 Hyperbot 后端](docs/zh/reference/agent-backends.md#使用-hyperbot-后端)。
+
 ### 连接模型
 
 ScienceDiscovery 不内置模型，需要接入你自己的 API。在 Linux 下，打开 **系统设置 → 模型注册表**，选择预置服务商或手动添加，填写服务信息和 API Key。等待模型列表加载后勾选要注册的模型；列表中没有对应模型时可直接输入准确的模型 ID。然后点击 **添加服务商**。第一个注册的模型同时会成为默认任务模型，之后可在 **全局默认值 → 任务模型** 中修改。协议支持范围与连接测试的费用说明见 [模型 API 兼容性](docs/zh/model-api-compatibility.md)。

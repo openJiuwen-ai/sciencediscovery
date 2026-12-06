@@ -103,7 +103,7 @@ async function stopProcess(child, outcomePromise) {
   return await outcomePromise;
 }
 
-async function runServe(binary, context, timeoutMs, verifyPersisted = false) {
+async function runServe(binary, context, timeoutMs, verifyPersisted = false, agentBackend) {
   const [port, runnerPort, gatewayPort, memoryPort] = await availablePorts(4);
   const memoryToken = randomBytes(32).toString("hex");
   const args = [
@@ -164,6 +164,12 @@ async function runServe(binary, context, timeoutMs, verifyPersisted = false) {
     }
     if (healthStatus === undefined || healthStatus < 200 || healthStatus >= 300) {
       throw new Error(`serve did not become ready within ${timeoutMs} ms.\n${output}`);
+    }
+    if (agentBackend === "hyperbot") {
+      const response = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(2_000) });
+      if ((await response.json()).agentExecutor !== "hyperbot") {
+        throw new Error("Hyperbot binary did not start with the packaged executor.");
+      }
     }
     const memoryUrl = `http://127.0.0.1:${memoryPort}`;
     const headers = { authorization: `Bearer ${memoryToken}`, "content-type": "application/json" };
@@ -235,7 +241,28 @@ export async function smokeBinary(options) {
 
     const extractDirectory = join(smokeRoot, "extract");
     const extract = await runCommand(options.binary, ["extract", "--to", extractDirectory], context);
-    await access(join(extractDirectory, "manifest.json"));
+    const manifest = JSON.parse(await readFile(join(extractDirectory, "manifest.json"), "utf8"));
+    if (manifest.agentBackend === "hyperbot") {
+      if (manifest.jiuwenswarm) throw new Error("Hyperbot payload advertises embedded JiuwenSwarm.");
+      for (const name of ["jiuwenswarm", "adapter"]) {
+        const exists = await access(join(extractDirectory, name)).then(() => true, (error) => {
+          if (error.code !== "ENOENT") throw error;
+          return false;
+        });
+        if (exists) throw new Error(`Hyperbot payload contains ${name}.`);
+      }
+      await access(join(extractDirectory, "app", "config", "hyperbot", "profile.json"));
+      // The binary smoke checks local services. Hyperbot model/tool requests
+      // are exercised separately by the Hyperbot journey.
+      Object.assign(context.env, {
+        SCIENCE_AGENT_HYPERBOT_URL: "http://127.0.0.1:1",
+        SCIENCE_AGENT_HYPERBOT_TOKEN: randomBytes(32).toString("hex"),
+        SCIENCE_AGENT_HYPERBOT_GATEWAY_TOKEN: randomBytes(32).toString("hex"),
+        SCIENCE_AGENT_HYPERBOT_MODEL_ROUTE: "science-smoke",
+      });
+      delete context.env.SCIENCE_AGENT_EXECUTOR;
+      process.stdout.write("PASS Hyperbot payload: profile included, JiuwenSwarm and adapter absent\n");
+    }
     const extractLine = firstMatchingLine(extract.output, /Unpacked the runtime payload into/)
       ?? "payload manifest extracted";
     process.stdout.write(`PASS extract exit=0: ${extractLine}\n`);
@@ -260,8 +287,8 @@ export async function smokeBinary(options) {
       process.stdout.write(`PASS run no-serve: reported ECONNREFUSED\n`);
     }
 
-    const serve = await runServe(options.binary, context, options.timeoutMs);
-    await runServe(options.binary, context, options.timeoutMs, true);
+    const serve = await runServe(options.binary, context, options.timeoutMs, false, manifest.agentBackend);
+    await runServe(options.binary, context, options.timeoutMs, true, manifest.agentBackend);
     process.stdout.write("PASS memory graph: bundled service, authentication, write/query, restart persistence and shutdown cleanup\n");
     process.stdout.write(
       `PASS serve exit=0 after SIGTERM, health=${serve.healthStatus}: ${serve.readyLine}\n`,

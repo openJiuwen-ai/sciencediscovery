@@ -96,22 +96,15 @@ describe("launcher option parsing", () => {
     assert.deepEqual(messages, []);
   });
 
-  test("defaults to JiuwenSwarm, opt-out via SCIENCE_AGENT_EXECUTOR=native or --no-jiuwenswarm", () => {
-    assert.equal(defaultSettings({}, cwd).jiuwenswarm, true);
-    assert.equal(defaultSettings({ SCIENCE_AGENT_EXECUTOR: "jiuwenswarm" }, cwd).jiuwenswarm, true);
-    assert.equal(defaultSettings({ SCIENCE_AGENT_EXECUTOR: "native" }, cwd).jiuwenswarm, false);
-    assert.equal(parseInvocation(["serve"], {}, cwd).settings.jiuwenswarm, true);
-    assert.equal(parseInvocation(["serve", "--no-jiuwenswarm"], {}, cwd).settings.jiuwenswarm, false);
-    assert.equal(
-      parseInvocation(["serve", "--no-jiuwenswarm", "--jiuwenswarm"], {}, cwd).settings.jiuwenswarm,
-      true,
-      "the last flag wins",
-    );
-    assert.equal(
-      parseInvocation(["serve", "--no-jiuwenswarm"], { SCIENCE_AGENT_EXECUTOR: "jiuwenswarm" }, cwd).settings.jiuwenswarm,
-      false,
-      "a CLI flag overrides the environment",
-    );
+  test("uses the packaged executor unless an environment variable or CLI flag overrides it", () => {
+    assert.equal(defaultSettings({}, cwd).executor, undefined);
+    assert.equal(defaultSettings({ SCIENCE_AGENT_EXECUTOR: "jiuwenswarm" }, cwd).executor, "jiuwenswarm");
+    assert.equal(defaultSettings({ SCIENCE_AGENT_EXECUTOR: "native" }, cwd).executor, "native");
+    assert.equal(defaultSettings({ SCIENCE_AGENT_EXECUTOR: "hyperbot" }, cwd).executor, "hyperbot");
+    assert.equal(parseInvocation(["serve"], {}, cwd).settings.executor, undefined);
+    assert.equal(parseInvocation(["serve", "--no-jiuwenswarm"], {}, cwd).settings.executor, "native");
+    assert.equal(parseInvocation(["serve", "--no-jiuwenswarm", "--jiuwenswarm"], {}, cwd).settings.executor, "jiuwenswarm");
+    assert.equal(parseInvocation(["serve", "--hyperbot"], { SCIENCE_AGENT_EXECUTOR: "jiuwenswarm" }, cwd).settings.executor, "hyperbot");
   });
 
   test("accepts an explicit macOS Seatbelt launcher", () => {

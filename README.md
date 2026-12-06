@@ -76,6 +76,8 @@ The chart and scores come from the [published report](https://mp.weixin.qq.com/s
 
 ScienceDiscovery is available for Windows and Linux. Download the Windows installer `ScienceDiscovery-<version>-win-x64-setup.exe`, or the Linux executable `ScienceDiscovery-<version>-linux-x86_64` (x86_64) / `ScienceDiscovery-<version>-linux-aarch64` (arm64), from the [Releases page](https://github.com/openJiuwen-ai/sciencediscovery/releases). See the [official installation guide](https://sciencediscovery-ai.com/docs/getting-started/deployment.html) for detailed installation and startup steps.
 
+For the optional Hyperbot backend, see [Use the Hyperbot backend](docs/en/reference/agent-backends.md#use-the-hyperbot-backend) for setup and packaging.
+
 ### Connect a model
 
 ScienceDiscovery does not bundle a model; you connect your own model API. On Linux, open **System settings → Model registry**, select a preset provider or add one manually, and enter its details and API key. Wait for the model listing, then tick the models to register — or type an exact model ID when the listing does not include it — and click **Add provider**. The first registered model also becomes the default task model; change it later under **Global defaults → Task model**. Protocol support and connection-check costs are documented in [Model API compatibility](docs/en/model-api-compatibility.md).

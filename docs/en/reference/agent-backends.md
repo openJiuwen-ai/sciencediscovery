@@ -10,31 +10,72 @@ ScienceDiscovery's launchers use **JiuwenSwarm by default** in local source, Doc
 
 The adapter bridges runs to JiuwenSwarm and proxies remaining HTTP routes to the API. The API still owns Projects, Sessions, permissions, workspace tools, Runner execution, Artifacts, provenance, and run events. JiuwenSwarm holds its own model conversation and context; editing or rolling back the API's visible history does not rewrite that conversation. Model calls pass through the adapter and API model gateway. Check the active public front door with authenticated `GET /agent/info` in JiuwenSwarm mode.
 
-## Hyperbot text pilot
+## Use the Hyperbot backend
 
-Run the source stack with `./scripts/start-stack.sh --mode local --hyperbot`, or set `SCIENCE_AGENT_EXECUTOR=hyperbot` when starting the API directly. Both connect to a separately installed Hyperbot headless service. ScienceDiscovery serves the public API. Authenticated `GET /api/health` reports the selected `agentExecutor`. The adapter sends the prompt, run contract, and model-call budget. It maps model usage and the final reply to ScienceDiscovery run events, and reopens the execution stream at the last cursor after a disconnect. Fixed model routes can include the latest eight text turns in the submission.
+ScienceDiscovery serves the same Web UI and owns sessions, approvals, Runner, research workflows, and artifacts. A separate Hyperbot headless service runs the model and tool loop using a dedicated Bot. Both the source stack and Hyperbot packages can start without installing JiuwenSwarm.
 
-Use a Hyperbot archive containing PR #78. Provision a dedicated application with the `bots` scope, service principal, and Bot. Hyperbot's bundled trusted-host example can provision these identities. Run the ScienceDiscovery profile against the same Hyperbot database.
+### 1. Install and provision Hyperbot
 
-1. In the Hyperbot environment, set `HYPERBOT_HOME` to the archive path and `HYPERBOT_PROFILE` to the absolute path of this checkout's `config/hyperbot/profile.json`. Set `SCIENCE_HYPERBOT_BINDING_FILE` to the JSON file containing `appId`, `userId`, and `botId`. Configure the Hyperbot API token and Worker model as described in its installation guide.
-2. Set `SCIENCE_HYPERBOT_MODEL_URL` and `SCIENCE_HYPERBOT_MODEL_KEY` in the Hyperbot environment for an OpenAI Chat Completions endpoint. Set `SCIENCE_HYPERBOT_MODEL_ROUTE_VERSION=1`. Set `SCIENCE_AGENT_HYPERBOT_MODEL_ROUTE=science-text` and the same `SCIENCE_AGENT_HYPERBOT_MODEL` in both environments.
-3. Start Hyperbot with `headless serve`. Set `SCIENCE_AGENT_HYPERBOT_URL` and `SCIENCE_AGENT_HYPERBOT_TOKEN` in the ScienceDiscovery environment, using the application token. Start the source stack with `SCIENCE_AGENT_EXECUTOR=hyperbot` and select the configured model in ScienceDiscovery.
+Use a headless build that supports execution-scoped model routes, host-submitted tool catalogs, and native web reading. You can build from [Hyperbot commit `ef7886c`](https://github.com/Birfy/hyperbot/tree/ef7886c332fc2a592c3b99ed866758110b2854a1). The deployment must include `@hyperbot/web-search`. Follow the [headless installation guide](https://github.com/Birfy/hyperbot/blob/ef7886c332fc2a592c3b99ed866758110b2854a1/docs/operations.md#installed-headless-server) to set up Node 24, Python 3.12, Worker dependencies, `HYPERBOT_HOME`, an administrator token, the database path, and the default model.
 
-ScienceDiscovery remains the authority for Sessions, branches, message history, approvals, Runner, research workflows, and artifacts. The adapter maps a product run, context revision, and authorized history to a Hyperbot execution. Hyperbot stores execution runs and context snapshots; it does not take over the product Session. The adapter no longer silently truncates history to eight turns. A host execution accepts up to 256 turns and 2 MiB per submission; requests beyond those limits are rejected explicitly.
+Start Hyperbot with `HYPERBOT_PROFILE=minimal` for initial provisioning. Follow the [trusted-host provisioning example](https://github.com/Birfy/hyperbot/tree/ef7886c332fc2a592c3b99ed866758110b2854a1/examples/trusted-host) to create the application, service principal, and Bot. The example writes a `binding.json` containing `appId`, `userId`, and `botId`, plus a `token` file with the application credential. Enable `web_search` and `fetch_webpage` on that Bot for native web search and reading. Stop the provisioning instance and restart it against the same database with the settings below.
 
-With a Hyperbot build that supports execution-scoped model routes, set `SCIENCE_HYPERBOT_MODEL_GATEWAY_URL` on Hyperbot to the ScienceDiscovery API's `/internal/hyperbot-model` URL and set a distinct `SCIENCE_AGENT_HYPERBOT_GATEWAY_TOKEN` on both services. Main model calls, Agent Core context compaction, and memory extraction must use this run's ScienceDiscovery gateway and its selected model and credentials. OpenAI Chat Completions, OpenAI Responses, and Anthropic Messages are supported for text. The Session trajectory records the inputs, outputs, and usage of main and child model calls.
+### 2. Configure both services
 
-The current headless profile enables Hyperbot `local-tools`, Bot Memory, and context history. It disables only `bot-handoff` and `run-steering`, whose handoff and control semantics are not yet mapped to ScienceDiscovery product capabilities. Hyperbot Bot Memory provides native preference recall and capture; ScienceMemory Graph remains owned by ScienceDiscovery for research entities, evidence, and provenance. This deployment binds one ScienceDiscovery identity to a dedicated Hyperbot Bot; it does not support multiple product users sharing that Bot.
+This example uses one host with Hyperbot on port `8701` and the ScienceDiscovery API on port `4310`. Set the variables in each service's environment. Generate a shared gateway token with `openssl rand -hex 32`. Use a separate value for each of the gateway token, application token, and Hyperbot administrator token.
 
-The production profile loads Hyperbot's `@hyperbot/web-search` plugin. Enable `web_search` and `fetch_webpage` for the Bot. With the native reader enabled, the adapter removes its duplicate `web_fetch` from the execution catalog. The profile reads one URL per call and returns inline text so ScienceDiscovery can keep the result in the conversation. With the execution model gateway, configure a DeepSeek key and the DuckDuckGo and Bing switches in ScienceDiscovery under Settings → Web search. Hyperbot first uses the saved key, then the server's `HYPERBOT_WEB_SEARCH_API_KEY` or `DEEPSEEK_API_KEY`. With neither key, it tries the enabled free engines through ScienceDiscovery. The optional `HYPERBOT_WEB_SEARCH_URL` applies to the server key. The Hyperbot plugin/provider executes native web search; run-scoped ScienceDiscovery tools still execute through its existing registry, with product approvals and permissions unchanged. Include `@hyperbot/web-search` in the deployed Hyperbot server package.
+| Variable | Service | Example value |
+| --- | --- | --- |
+| `HYPERBOT_PROFILE` | Hyperbot | Absolute path to ScienceDiscovery's `config/hyperbot/profile.json` |
+| `SCIENCE_HYPERBOT_BINDING_FILE` | Hyperbot | Absolute path to the provisioned `binding.json` |
+| `SCIENCE_HYPERBOT_MODEL_GATEWAY_URL` | Hyperbot | `http://127.0.0.1:4310/internal/hyperbot-model` |
+| `SCIENCE_HYPERBOT_MODEL_ROUTE_VERSION` | Hyperbot | `1` |
+| `SCIENCE_AGENT_HYPERBOT_URL` | ScienceDiscovery | `http://127.0.0.1:8701`. Remote URLs must use HTTPS. |
+| `SCIENCE_AGENT_HYPERBOT_TOKEN` | ScienceDiscovery | Provisioned application token |
+| `SCIENCE_AGENT_HYPERBOT_BOT_ID` | ScienceDiscovery | `botId` from the binding file, used to check the Bot's native tool grants |
+| `SCIENCE_AGENT_HYPERBOT_MODEL_ROUTE` | Both | `science-gateway` |
+| `SCIENCE_AGENT_HYPERBOT_GATEWAY_TOKEN` | Both | Same dedicated gateway token |
+| `SCIENCE_AGENT_HYPERBOT_TOOL_CATALOG` | Both | `science-tools`, for SD workspace tools, Skill reads, delegation, and MCP |
+| `SCIENCE_AGENT_HYPERBOT_TOOL_CATALOG_VERSION` | Both | `1` |
 
-With a build that supports host-submitted catalogs, set the same `SCIENCE_AGENT_HYPERBOT_TOOL_CATALOG=science-tools` and `SCIENCE_AGENT_HYPERBOT_TOOL_CATALOG_VERSION=1` on both services. ScienceDiscovery submits a run-scoped catalog and uses its existing tool registry for execution and product approvals. Image input remains pending. JiuwenSwarm remains the default; these pilot capabilities do not mean the 18-item migration has passed full acceptance.
+### 3. Start and verify
 
-ScienceDiscovery can reconnect across a Hyperbot outage during an approval and deliver the existing tool result. After a ScienceDiscovery API restart, recovery marks the product run interrupted and cancels its orphaned execution when Hyperbot becomes reachable. A follow-up run can use the conversation context saved by ScienceDiscovery.
+Start each service in its configured terminal. See [Deployment](../getting-started/deployment.md) for the general source build and first-run prerequisites.
 
-With the tool catalog enabled, the conversation can show a configuration card to enable an installed MCP connector during a task. The original task waits for the decision. After approval, an independent execution permission still governs the connector call. Dismissing the card lets the task continue with the available connectors. Stopping the task cancels the pending decision. After building the API, run `node test/api/jiuwen-configuration-on-demand.mjs --isolated-hyperbot` to verify these paths locally with the Agent Core Worker.
+```bash
+# In the Hyperbot terminal
+node "$HYPERBOT_HOME/server/dist/headless.js" serve
 
-Point `SCIENCE_E2E_HYPERBOT_HOME` to the unpacked build and set `SCIENCE_E2E_HYPERBOT_PYTHON` for an existing Worker environment. Run `node --import tsx test/api/model-protocol-journey.mjs --hyperbot` for model protocols. After building the API and Runner, run `node test/api/direct-execution-journey.mjs --hyperbot` for tool callbacks and Runner approvals. Add `--hyperbot-recovery` to test transport loss, cancellation, and process restarts. Remote Runner scenarios require Linux. Use `--local-only` on macOS to validate the local path. Add `--ready` to test with a working sandbox, using bubblewrap on Linux or Seatbelt on macOS.
+# In the ScienceDiscovery terminal, at the checkout root
+./scripts/start-stack.sh --mode local --hyperbot
+```
+
+Sign in using the terminal instructions, configure a model in **System settings → Model registry**, and run a test conversation. An authenticated `GET /api/health` should report `"agentExecutor":"hyperbot"`. For a web smoke test, grant the native web tools and enable a free engine or save a DeepSeek search key under **Settings → Web Search**. With the gateway enabled, the model selected for the SD run also serves context compaction and memory extraction.
+
+### Build a Hyperbot package
+
+In GitHub Actions, dispatch **Package** with `package-backend: hyperbot` and select the target platform. To build locally on the target operating system:
+
+```bash
+# Linux (aarch64, x86_64, or all)
+bash scripts/package-binary-release.sh --backend hyperbot --arch aarch64 --keep-payload
+
+# macOS
+SD_PACKAGE_BACKEND=hyperbot bash application/scripts/build-mac-from-scratch.sh
+
+# Windows (Git Bash)
+SD_PACKAGE_BACKEND=hyperbot bash scripts/package-sd-windows.sh all
+```
+
+The Hyperbot package defaults to the Hyperbot executor and includes the ScienceDiscovery profile, UI, API, Runner, and shared research services. It connects to the separately installed Hyperbot headless service. The package excludes the JiuwenSwarm runtime, its Python adapter, and its patches. Regular packages continue to default to JiuwenSwarm.
+
+On Linux, use `./ScienceDiscovery-…-hyperbot-linux-aarch64 extract --to ./sd-payload` and point `HYPERBOT_PROFILE` to `app/config/hyperbot/profile.json` in the extracted payload. Serve the app with `./ScienceDiscovery-…-hyperbot-linux-aarch64 serve --env-file /path/to/sd-hyperbot.env`. Desktop installers put the profile at `backend/config/hyperbot/profile.json` in the application resources directory. Start Hyperbot first, then run the installed application executable from the terminal with the SD environment variables. On macOS, the default executable path is `/Applications/ScienceDiscovery.app/Contents/MacOS/ScienceDiscovery`. You can also copy the entire `config/hyperbot/` directory from the matching ScienceDiscovery checkout to the Hyperbot host.
+
+### Other configuration and tests
+
+For a fixed OpenAI Chat Completions route, replace the gateway URL and token above with `SCIENCE_HYPERBOT_MODEL_URL` and `SCIENCE_HYPERBOT_MODEL_KEY` on Hyperbot. Set the same `SCIENCE_AGENT_HYPERBOT_MODEL` on both services. Configure `HYPERBOT_WEB_SEARCH_API_KEY` or `DEEPSEEK_API_KEY` on Hyperbot for web search with this route.
+
+Set `SCIENCE_E2E_HYPERBOT_HOME` to the headless deployment and, if using an existing Worker environment, set `SCIENCE_E2E_HYPERBOT_PYTHON`. After building SD, run `node --import tsx test/api/model-protocol-journey.mjs --hyperbot` and `node test/api/direct-execution-journey.mjs --hyperbot`. Use `--local-only` for the local tool and recovery paths on macOS. Remote Runner scenarios require Linux.
 
 ## JiuwenSwarm behavior and switches
 
