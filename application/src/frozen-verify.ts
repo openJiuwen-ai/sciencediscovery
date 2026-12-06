@@ -32,7 +32,7 @@
 // open.
 
 import { createHash } from "node:crypto";
-import { createReadStream, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { createReadStream, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { Worker } from "node:worker_threads";
 import { availableParallelism, tmpdir } from "node:os";
@@ -198,7 +198,7 @@ async function verifyFull(
   if (poolSize <= 1 || tasks.length < 64) {
     return verifyFullSerial(resourcesPath, manifest);
   }
-  const workerFile = writeVerifyWorker();
+  const workerFile = process.env.SD_FROZEN_VERIFY_WORKER_OVERRIDE ?? writeVerifyWorker();
   if (workerFile === null) {
     return verifyFullSerial(resourcesPath, manifest);
   }
@@ -214,68 +214,137 @@ async function verifyFull(
   };
   try {
     await new Promise<void>(resolvePass => {
+      // [PR #1806 F1] Per-worker bookkeeping: each worker's message/error/
+      // exit listeners are registered ONCE, and the task it is currently
+      // hashing lives in a per-worker slot. The old shape registered a
+      // fresh `once("error")` per task inside feed() and never removed
+      // it, so a worker that died mid-pass fired every stale listener —
+      // each incremented `settled` and re-verified an already-finished
+      // file — and the pass resolved {ok, checked: all} while most
+      // entries were never dispatched (the reviewer's measured repro:
+      // 100-file manifest, one worker death, 52 tasks dispatched, pass
+      // green). A worker that could not start at all left the promise
+      // forever unsettled — the "falls back to the serial path" promise
+      // in the docstring never engaged. The slot design fixes both: on
+      // error/exit the SLOT's task — and only that task — falls back to
+      // inline verification, the dead worker is deregistered so feed()
+      // reroutes to survivors, and when every worker is gone the
+      // remainder drains inline so the pass always settles.
+      const inFlight = new Map<Worker, { entry: FrozenManifestEntry; full: string } | null>();
+
+      const finishOne = (problem: FrozenVerifyProblem | null, size: number): void => {
+        if (problem) problems.push(problem);
+        bytes += size;
+        settled += 1;
+        if (settled === tasks.length) {
+          terminatePool();
+          resolvePass();
+        }
+      };
+
       const feed = (worker: Worker): void => {
+        if (!inFlight.has(worker)) return; // dead worker: reroute handled at death
         const i = next++;
         if (i >= tasks.length) {
           // No more work: a live worker keeps the event loop alive (its
           // message port never closes on its own) and would hang the
           // caller after the last task settles — terminate it.
+          inFlight.delete(worker);
           try { void worker.terminate(); } catch { /* already gone */ }
           if (settled === tasks.length) resolvePass();
           return;
         }
         const { entry, full } = tasks[i];
-        worker.once("message", (m: {
+        inFlight.set(worker, { entry, full });
+        worker.postMessage({ path: full, size: entry.size, sha256: entry.sha256 });
+      };
+
+      const onWorkerGone = (worker: Worker): void => {
+        if (!inFlight.has(worker)) return; // error + exit both fire: first one wins
+        const slot = inFlight.get(worker);
+        inFlight.delete(worker);
+        if (slot) {
+          // The dead worker's ONE in-flight task falls back to inline
+          // verification on the main thread; everything already settled
+          // stays settled (no stale listeners to double-count it).
+          void verifyOneSerial(slot.full, slot.entry).then(({ problem, size }) => {
+            finishOne(problem, size);
+          });
+        }
+        // Survivors keep streaming via their own feed() calls. But if
+        // every worker is gone, the remaining tasks must drain inline or
+        // the pass hangs — the (c) failure shape: locked-down tmpdir/AV
+        // killing the worker script at startup.
+        if (inFlight.size === 0 && settled < tasks.length) {
+          const drain = (): void => {
+            if (settled === tasks.length) { resolvePass(); return; }
+            const i = next++;
+            if (i >= tasks.length) {
+              if (settled === tasks.length) resolvePass();
+              return; // everything in flight will settle and resolve
+            }
+            const { entry, full } = tasks[i];
+            void verifyOneSerial(full, entry).then(({ problem, size }) => {
+              finishOne(problem, size);
+              drain();
+            });
+          };
+          drain();
+        }
+      };
+
+      for (let i = 0; i < poolSize && i < tasks.length; i++) {
+        const w = new Worker(workerFile);
+        pool.push(w);
+        inFlight.set(w, null); // register BEFORE any event can fire
+        // NOTE: "on", not "once" — one durable listener per worker for its
+        // whole life; the inFlight slot tells it which task the message
+        // answers. A once() listener would stop hearing after the first
+        // message and starve the pool (this bit in the F1 rewrite: the
+        // tests hung with every worker idle after task one).
+        w.on("message", (m: {
           kind: "ok" | "missing" | "not-a-file" | "size" | "hash";
           expected?: number | string;
           actual?: number | string;
           bytes?: number;
         }) => {
-          settled += 1;
+          const slot = inFlight.get(w);
+          if (slot === undefined) return; // dead worker's late message: ignore
+          if (slot === null) return; // no task in flight (worker idle/dead)
+          const { entry } = slot;
+          inFlight.set(w, null);
+          let problem: FrozenVerifyProblem | null = null;
           switch (m.kind) {
             case "ok":
               bytes += m.bytes ?? 0;
+              settled += 1;
               break;
             case "missing":
-              problems.push({ path: entry.path, kind: "missing" });
+              problem = { path: entry.path, kind: "missing" };
               break;
             case "not-a-file":
-              problems.push({ path: entry.path, kind: "not-a-file" });
+              problem = { path: entry.path, kind: "not-a-file" };
               break;
             case "size":
-              problems.push({ path: entry.path, kind: "size", expected: m.expected, actual: m.actual });
+              problem = { path: entry.path, kind: "size", expected: m.expected, actual: m.actual };
               break;
             case "hash":
-              problems.push({ path: entry.path, kind: "hash", expected: m.expected, actual: m.actual });
+              problem = { path: entry.path, kind: "hash", expected: m.expected, actual: m.actual };
               break;
+          }
+          if (problem) {
+            problems.push(problem);
+            settled += 1;
           }
           if (settled === tasks.length) {
             terminatePool();
             resolvePass();
           } else {
-            feed(worker);
+            feed(w);
           }
         });
-        worker.once("error", () => {
-          // A crashed worker must not stall the pass: its task falls back
-          // to inline verification on the main thread.
-          settled += 1;
-          void verifyOneSerial(full, entry).then(({ problem, size }) => {
-            if (problem) problems.push(problem);
-            bytes += size;
-            if (settled === tasks.length) {
-              terminatePool();
-              resolvePass();
-            }
-          });
-          // The pool shrank; remaining tasks still stream through the
-          // other workers (feed() keeps being called by their messages).
-        });
-        worker.postMessage({ path: full, size: entry.size, sha256: entry.sha256 });
-      };
-      for (let i = 0; i < poolSize && i < tasks.length; i++) {
-        const w = new Worker(workerFile);
-        pool.push(w);
+        w.once("error", () => onWorkerGone(w));
+        w.once("exit", () => onWorkerGone(w));
         feed(w);
       }
     });
@@ -303,15 +372,12 @@ function availableParallelismSafe(): number {
   }
 }
 
-/** [W29] Best-effort rm without importing rm (keep the import surface of
- *  this module tight; bootstrap pays for every module). */
+/** [W29] Best-effort rm (keep the failure non-fatal; bootstrap must not
+ *  die cleaning up a scratch worker file). rmSync rides the module's
+ *  existing node:fs import — the codecheck flagged the old require() +
+ *  `as typeof import` cast as a redundant assertion. */
 function rmSyncQuiet(file: string): void {
-  try { unlinkSyncWorkerSafe(file); } catch { /* ignore */ }
-}
-function unlinkSyncWorkerSafe(file: string): void {
-  // eslint-disable-next-line @typescript-eslint/no-var-requires
-  const fs = require("node:fs") as typeof import("node:fs");
-  fs.rmSync(file, { force: true });
+  try { rmSync(file, { force: true }); } catch { /* ignore */ }
 }
 
 /** [W29] The worker script (plain JS, CommonJS — worker_threads runs it

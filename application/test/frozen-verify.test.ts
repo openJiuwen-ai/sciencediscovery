@@ -188,3 +188,84 @@ test("W39: probe stamp spelling equals frozenVerifyStampPath's win32 branch", as
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+// ---------------------------------------------------------------------------
+// [PR #1806 F1] Worker-death bookkeeping: the pool must survive a worker
+// dying mid-pass (the slot falls back inline, no double counting, no
+// phantom-green), and must never hang when workers cannot start at all
+// (inline drain — the "falls back to the serial path" docstring promise).
+
+test("F1: a worker dying mid-pass still verifies every file exactly once", async () => {
+  const root = mkdtempSync(join(tmpdir(), "frozen-verify-f1a-"));
+  const scratch = mkdtempSync(join(tmpdir(), "frozen-verify-f1a-w-"));
+  try {
+    const { resDir } = buildPayload(root, 100); // >=64 → worker pool path
+    // A worker script that answers its FIRST task correctly, then exits
+    // hard on the second: every pool worker dies after one success. The
+    // old code fired one stale once("error") listener PER registered
+    // task here — settled raced to tasks.length and the pass reported
+    // green with ~half the files never dispatched. The new per-worker
+    // slot design must land every task exactly once (inline fallback).
+    const dyingWorker = join(scratch, "dying-worker.cjs");
+    writeFileSync(dyingWorker, [
+      "const { parentPort } = require('node:worker_threads');",
+      "let answered = false;",
+      "parentPort.on('message', (msg) => {",
+      "  if (answered) process.exit(1);",
+      "  answered = true;",
+      "  const { createHash } = require('node:crypto');",
+      "  const { createReadStream, statSync } = require('node:fs');",
+      "  let st; try { st = statSync(msg.path); } catch { process.exit(2); }",
+      "  const h = createHash('sha256');",
+      "  const s = createReadStream(msg.path);",
+      "  s.on('data', c => h.update(c));",
+      "  s.on('end', () => {",
+      "    if (h.digest('hex') === msg.sha256) parentPort.postMessage({ kind: 'ok', bytes: st.size });",
+      "    else parentPort.postMessage({ kind: 'hash', expected: msg.sha256, actual: h.digest('hex') });",
+      "  });",
+      "});",
+    ].join("\n"), "utf8");
+    process.env.SD_FROZEN_VERIFY_WORKER_OVERRIDE = dyingWorker;
+    try {
+      const verdict = await verifyFrozenPayload(resDir, () => {}, {});
+      assert.equal(verdict.mode, "full");
+      assert.equal(verdict.checked, 100, "every manifest entry counted exactly once");
+      assert.equal(verdict.problems.length, 0, "inline fallback verifies the dead workers' slots — no phantom corruption");
+      assert.equal(verdict.ok, true);
+    } finally {
+      delete process.env.SD_FROZEN_VERIFY_WORKER_OVERRIDE;
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test("F1: workers that never start drain inline and never hang", async () => {
+  const root = mkdtempSync(join(tmpdir(), "frozen-verify-f1b-"));
+  const scratch = mkdtempSync(join(tmpdir(), "frozen-verify-f1b-w-"));
+  try {
+    const { resDir } = buildPayload(root, 100);
+    // A worker script that dies on load: every pool worker exits before
+    // answering anything. The old code's outer promise never settled
+    // (reviewer measured an 8s watchdog timeout). The drain must finish
+    // the whole manifest inline, correctly.
+    const deadWorker = join(scratch, "dead-worker.cjs");
+    writeFileSync(deadWorker, "process.exit(3);", "utf8");
+    process.env.SD_FROZEN_VERIFY_WORKER_OVERRIDE = deadWorker;
+    try {
+      const watchdog = new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error("verifyFrozenPayload hung: workers never started and no inline drain engaged")), 30_000));
+      const verdict = await Promise.race([verifyFrozenPayload(resDir, () => {}, {}), watchdog]);
+      assert.equal(verdict.mode, "full");
+      assert.equal(verdict.checked, 100, "the inline drain covered the whole manifest");
+      assert.equal(verdict.problems.length, 0);
+      assert.equal(verdict.ok, true);
+    } finally {
+      delete process.env.SD_FROZEN_VERIFY_WORKER_OVERRIDE;
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
