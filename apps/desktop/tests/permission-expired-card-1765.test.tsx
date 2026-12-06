@@ -195,6 +195,9 @@ test("a turn hides the card of a request that was answered", () => {
 // ── the status line that names the question ─────────────────────────────────
 
 test("a run that ended on an expired wait names the question it never got an answer to", () => {
+  // The status is not decoration: the server writes this field at the terminal
+  // transition, so a run that carries it is a finished run. Feeding the field
+  // without one would describe a shape the server never publishes.
   const html = turn({ endedOn: {
     action: "code",
     kind: "permission",
@@ -202,7 +205,7 @@ test("a run that ended on an expired wait names the question it never got an ans
     requestId: "permission-1",
     resource: "workspace-code",
     waitTimeoutMs: 1500,
-  } });
+  }, status: "failed" });
   // The action and the resource, which the failure sentence alone does not name.
   assert.match(html, /本轮因授权等待超时结束，未执行：code · workspace-code/);
   // And the limit the wait actually had.
@@ -216,7 +219,7 @@ test("a run stopped while waiting reads as stopped, not as an expiry", () => {
     outcome: "cancelled",
     requestId: "permission-2",
     resource: "pubmed",
-  } });
+  }, status: "cancelled" });
   assert.match(html, /本轮在等待授权时被中止，未执行：connector · pubmed/);
   assert.doesNotMatch(html, /授权等待超时结束/);
   // No limit was recorded for that wait, so none is claimed.
@@ -232,7 +235,7 @@ test("an unlimited wait says so rather than printing zero seconds", () => {
     requestId: "permission-3",
     resource: "workspace-code",
     waitTimeoutMs: 0,
-  } });
+  }, status: "failed" });
   assert.match(html, /授权等待不限时/);
   assert.doesNotMatch(html, /最多等待/);
 });
@@ -257,13 +260,14 @@ test("endedOn reaches the finished turn, unlike blockedReason", () => {
     resource: "workspace-code",
     waitTimeoutMs: 1500,
   };
-  // The terminal event carries the run record the server wrote, which still
-  // holds the attribution because `updateSessionRun` merges rather than
-  // replaces. The fold has to carry it through to the finished turn
+  // The shape here is the one the server publishes, in order: the run parks on
+  // the question, goes back to work bare when the wait is given up on, and then
+  // reaches its terminal status carrying the attribution written in the same
+  // `finally`. The fold has to carry that through to the finished turn
   // (#1765, acceptance 3), while `blockedReason` — the live field — is gone.
   const state = [
-    { run: { id: "run-1", status: "blocked" }, status: "blocked", type: "run.status" },
-    { run: { endedOn, id: "run-1", status: "running" }, status: "running", type: "run.status" },
+    { run: { blockedReason: { kind: "permission", requestId: "permission-1" }, id: "run-1", status: "blocked" }, status: "blocked", type: "run.status" },
+    { run: { blockedReason: undefined, id: "run-1", status: "running" }, status: "running", type: "run.status" },
     { run: { endedOn, id: "run-1", status: "failed" }, status: "failed", type: "run.status" },
   ].reduce<RunStreamState>(
     (current, event) => reduceRunStream(current, event as RunStreamEvent),
@@ -272,19 +276,69 @@ test("endedOn reaches the finished turn, unlike blockedReason", () => {
   assert.deepEqual(state.endedOn, endedOn);
   assert.equal(state.blockedReason, undefined);
   assert.equal(state.terminal, true);
+  // And the finished turn says which question went unanswered.
+  assert.match(turn(state), /本轮因授权等待超时结束，未执行：code · workspace-code/);
+});
+
+test("the view refuses to claim an ending on a run that is still going", () => {
+  // This shape is deliberately not one the server publishes today: the field is
+  // written at the terminal transition, so `endedOn` on a live run would mean
+  // the server had gone back to writing it early — the regression this whole
+  // change is about. The guard exists so that if it ever does, the transcript
+  // stays silent rather than announcing an ending above a turn that is still
+  // working. Asserted directly on the view because the fold cannot produce it.
+  const html = turn({
+    endedOn: { action: "code", kind: "permission", outcome: "expired", requestId: "p1", resource: "workspace-code" },
+    status: "running",
+  });
+  assert.doesNotMatch(html, /本轮因授权等待超时结束/);
+  assert.doesNotMatch(html, /本轮在等待授权时被中止/);
 });
 
 test("a resumed run drops a stale attribution instead of repeating it", () => {
-  const state = [
-    { run: { endedOn: {
-      action: "code", kind: "permission", outcome: "cancelled", requestId: "p1", resource: "workspace-code",
-    }, id: "run-1", status: "running" }, status: "running", type: "run.status" },
-    // The run came back and moved on: the old wait is history, and a fold line
-    // that kept it would claim the run is still stopped on it.
+  // The shape below is what the server publishes, and that is the point of this
+  // test (#1765, review). The attribution is written in the `finally` that
+  // gives the run its terminal status, so a run that waited, was answered and
+  // carried on never carries one — its in-flight snapshots are bare. Feeding a
+  // `running` snapshot *with* the field, as an earlier version of this test
+  // did, asserts nothing: that shape does not occur, so the fold could have
+  // latched the field forever and this would still have passed.
+  const resumed = [
+    { run: { id: "run-1", status: "blocked" }, status: "blocked", type: "run.status" },
+    // Answered, so the run goes back to work without an attribution.
+    { run: { blockedReason: undefined, id: "run-1", status: "running" }, status: "running", type: "run.status" },
     { run: { id: "run-1", status: "completed" }, status: "completed", type: "run.status" },
   ].reduce<RunStreamState>(
     (current, event) => reduceRunStream(current, event as RunStreamEvent),
     emptyRunStream(),
   );
-  assert.equal(state.endedOn, undefined);
+  assert.equal(resumed.endedOn, undefined);
+  // And the transcript therefore says nothing about an ending: a run that
+  // finished did not end on a question.
+  assert.doesNotMatch(turn(resumed), /本轮因授权等待超时结束|本轮在等待授权时被中止/);
+});
+
+test("the attribution survives only the terminal snapshot that carries it", () => {
+  // The other half of the same shape: the run really does end on the wait, so
+  // the terminal snapshot carries the field. Both directions are asserted in
+  // one place because either alone is satisfied by a fold that always drops it
+  // or always keeps it.
+  const endedOn = {
+    action: "code" as const,
+    kind: "permission" as const,
+    outcome: "expired" as const,
+    requestId: "permission-1",
+    resource: "workspace-code",
+    waitTimeoutMs: 1500,
+  };
+  const ended = [
+    { run: { id: "run-1", status: "blocked" }, status: "blocked", type: "run.status" },
+    { run: { id: "run-1", status: "running" }, status: "running", type: "run.status" },
+    { run: { endedOn, error: "Permission wait timed out after 1500 ms", id: "run-1", status: "failed" }, status: "failed", type: "run.status" },
+  ].reduce<RunStreamState>(
+    (current, event) => reduceRunStream(current, event as RunStreamEvent),
+    emptyRunStream(),
+  );
+  assert.deepEqual(ended.endedOn, endedOn);
+  assert.equal(ended.terminal, true);
 });

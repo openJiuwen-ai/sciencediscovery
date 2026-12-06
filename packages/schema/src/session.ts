@@ -479,8 +479,9 @@ export type SessionRunBlockedReason =
  * that wait, separate from the live `blocked` state so the two never disagree
  * about whether the run is still waiting.
  *
- * Only written when a wait is what ended the run. Absent everywhere else, and
- * absent on records written before it existed.
+ * Only written when a wait is what ended the run, at the moment the run reaches
+ * a terminal status. Absent everywhere else, and absent on records written
+ * before it existed.
  */
 export interface SessionRunEndedOn {
   kind: "permission";
@@ -489,8 +490,11 @@ export interface SessionRunEndedOn {
   action: PermissionAction;
   resource: string;
   /** How the wait ended. `expired` is a question nobody answered; `cancelled`
-   *  is a wait the run's own teardown cut short. A run only records this for
-   *  waits that were not answered — an answered wait lets the run continue. */
+   *  is a wait the run's own teardown cut short. Only `expired` is written
+   *  today: an aborted wait leaves the request `cancelled` and the run ends
+   *  through its ordinary cancellation exit, which is already legible from the
+   *  run's own status. The `cancelled` member stays for records written by
+   *  versions that did attribute it, so an old record still reads correctly. */
   outcome: "cancelled" | "expired";
   /** The wait limit in force, in ms; 0 was unbounded. Absent when the request
    *  predates the field. */
@@ -526,9 +530,13 @@ export interface SessionRun {
   /** Set at each transition into `blocked`, cleared when the run resumes or
    *  reaches a terminal status. Absent on records written before it existed. */
   blockedReason?: SessionRunBlockedReason;
-  /** The authorization wait that ended this run, when one did (#1765). Set at
-   *  the same moment `blockedReason` is cleared: the run has stopped waiting,
-   *  but what it was waiting on is still the reason it ended. */
+  /** The authorization wait that ended this run, when one did (#1765).
+   *
+   *  Written at the same moment the run reaches a terminal status, and only
+   *  when an unanswered authorization is what stopped it. A run that waited on
+   *  a question and then carried on — because the question was answered, or
+   *  because something else stopped it later — does not carry this: the field
+   *  states why the run ended, not that a wait happened somewhere inside it. */
   endedOn?: SessionRunEndedOn;
   annotationIds: string[];
   assistantMessageId?: string;

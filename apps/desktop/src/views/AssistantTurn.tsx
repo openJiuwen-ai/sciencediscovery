@@ -22,6 +22,7 @@ import { isRetryableRunFailure } from "../run-failure.js";
 import { RunFailureCard } from "./RunFailureCard.js";
 import { waitSeconds } from "../permission-summary.js";
 import { TEXT } from "../text.js";
+import { isTerminalRunStatus } from "../run-stream/model.js";
 import type { AssistantTurn as Turn, PermissionEntry, RunStreamState } from "../run-stream/model.js";
 import { permissionMatchingKey, visiblePermissions } from "../run-stream/permission.js";
 import { subagentTask } from "../run-stream/subagent.js";
@@ -528,10 +529,12 @@ function RunStatusLine({
           timeout={run.error.timeout}
         />
       )}
-      {/* What the run was waiting on when it ended (#1765). A run that stopped
-          because nobody answered an authorization has to say which question —
-          the failure sentence alone names the timeout, not the decision. */}
-      {run.endedOn === undefined ? null : (
+      {/* What ended this run, when an unanswered authorization did (#1765).
+          Rendered only for a terminal run: the field is written at the terminal
+          transition, and a live run that still carries one would be a record
+          from an earlier attempt — showing it above a turn that later finished
+          would claim an ending that did not happen. */}
+      {run.endedOn === undefined || !isTerminalRunStatus(run.status) ? null : (
         <div className="status-strip" key="ended-on">{endedOnLabel(run.endedOn)}</div>
       )}
       {stop === undefined ? null : (

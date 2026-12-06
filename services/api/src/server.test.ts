@@ -27,11 +27,12 @@ import type { TestContext } from "node:test";
 
 import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
+import { setTimeout as delay } from "node:timers/promises";
 
 import { createRunnerServer, type RunnerConfig } from "@sciencediscovery/runner";
 import { RemoteComputeClient, type RemoteSshAccess, type RemoteTransport, type RunnerClient } from "@sciencediscovery/executor";
 import { ModelCatalogFetchError } from "@sciencediscovery/model";
-import { resolveModelFacts } from "@sciencediscovery/schema";
+import { PermissionWaitExpiredError, resolveModelFacts } from "@sciencediscovery/schema";
 import type {
   ApiError,
   ArtifactDerivation,
@@ -3026,21 +3027,19 @@ test("permission wait timeout expires only the abandoned request, aborts cancel 
   assert.equal(timedOut?.state, "expired");
   assert.ok(timedOut?.decidedAt);
   assert.equal(events.filter((event) => event.type === "permission.resolved").length, 1);
-  // The run record has to name the wait, not only the failure (#1765,
-  // acceptance 3). `blockedReason` is cleared as the run resumes, so without
-  // `endedOn` this record would say a run stopped and not what it stopped on.
+  // The run record must not name a wait that has not ended anything yet
+  // (#1765, acceptance 3). The expiry does not resume the run: it is about to
+  // throw, and the record is written by `executeAgentRun`'s `finally` when the
+  // run reaches its terminal status. Writing it here — at the moment the wait
+  // was given up on, while the run was still going — is what let a turn claim
+  // an ending it had not had, so this asserts the absence as deliberately as
+  // the old version asserted the presence.
   const blockedRun = await store.getSessionRun(session.id, run.id);
-  assert.equal(blockedRun?.status, "running");
-  assert.deepEqual(blockedRun?.endedOn, {
-    action: "connector",
-    kind: "permission",
-    outcome: "expired",
-    requestId: pending.request.id,
-    resource: "pubmed",
-  });
-  // The two fields point in opposite directions and must not be confused:
-  // the live wait is gone, the accounting of it is not.
-  assert.equal(blockedRun?.blockedReason, undefined);
+  assert.equal(blockedRun?.status, "blocked");
+  assert.equal(blockedRun?.endedOn, undefined);
+  // `blockedReason` is still the live field and still names the question; it is
+  // cleared when the run resumes, not when the wait times out.
+  assert.deepEqual(blockedRun?.blockedReason, { kind: "permission", requestId: pending.request.id });
   await assert.rejects(
     store.decidePermissionRequest(pending.request.id, "allow_once"),
     /expired/,
@@ -3068,14 +3067,73 @@ test("permission wait timeout expires only the abandoned request, aborts cancel 
   assert.equal(abortedRequest?.state, "cancelled");
   assert.ok(abortedRequest?.decidedAt);
   assert.equal(events.filter((event) => event.type === "permission.resolved").length, 2);
-  const resumed = await store.getSessionRun(session.id, run.id);
-  assert.equal(resumed?.status, "running");
-  // Attribution follows the outcome rather than being a fixed label: the same
-  // field records a stop as a cancellation here and as an expiry above, which
-  // is what lets the transcript say which of the two happened (#1765).
-  assert.equal(resumed?.endedOn?.outcome, "cancelled");
-  assert.equal(resumed?.endedOn?.requestId, aborted.request.id);
-  assert.equal(resumed?.endedOn?.resource, "arxiv");
+  // The abort does not resume the run either: the caller rethrows, and the
+  // status it ends in is written by the run loop, not by the wait. Neither exit
+  // writes an attribution, because neither of them ends the run here — that is
+  // the run loop's job, and only it knows the status the run actually reached.
+  const abortedRun = await store.getSessionRun(session.id, run.id);
+  assert.equal(abortedRun?.status, "blocked");
+  assert.equal(abortedRun?.endedOn, undefined);
+});
+
+/**
+ * A second path reaches the same outcome and needs the same guarantee: a
+ * request retired as `expired` by something else while this wait is still
+ * polling. Returning it instead of failing would let the caller read "deny" and
+ * carry on — the bug this whole change is about, one layer down (#1765).
+ */
+test("a request expired underneath a live wait ends the wait as a failure, not as a refusal", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `api-permission-expired-underneath-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => removeTestRoot(tempRoot));
+  const store = new SessionStore(tempRoot);
+  await store.load();
+  const model = await store.createModel({
+    apiToken: "test-token",
+    baseUrl: "https://models.example.test/v1",
+    model: "test-model",
+    name: "Test model",
+  });
+  await store.replaceGlobalSettings({ modelId: model.id });
+  const project = await store.createProject("Permission expired underneath");
+  const session = await store.createSession(project.id, "Permission expired underneath");
+  const run = await store.createSessionRun({
+    prompt: "Wait for permission",
+    sessionId: session.id,
+    settingsSnapshot: store.resolveRuntimeSettings(session.id).effective,
+  });
+  await store.updateSessionRunStatus(session.id, run.id, "running", { startedAt: new Date().toISOString() });
+  const pending = await store.requestPermission(session.id, "code", "workspace-code", "Run Python", {
+    executionId: run.id,
+    waitTimeoutMs: 30_000,
+  });
+  if (pending.allowed) throw new Error("Expected a pending permission request");
+  const events: RunStreamEvent[] = [];
+  // Retire it from outside while the wait below is polling. An unlimited wait
+  // would never reach its own deadline, so only this other exit can end it —
+  // which is exactly the path under test.
+  const retiring = (async () => {
+    await delay(250);
+    await store.expirePendingPermissionRequest(pending.request.id);
+  })();
+  // The failure, not the record: `PermissionWaitExpiredError` is the class the
+  // run loop keys its attribution on, and the request it carries is what the
+  // terminal record names.
+  const failure = await waitForPermissionDecision(store, pending.request, 0, undefined, {
+    emit: (event) => { events.push(event); },
+    runId: run.id,
+    sessionId: session.id,
+  }).then(
+    (decided) => { throw new Error(`the wait resolved with ${decided.state} instead of failing`); },
+    (error: unknown) => error,
+  );
+  await retiring;
+  assert.ok(failure instanceof PermissionWaitExpiredError, `expected the expired failure, got ${String(failure)}`);
+  assert.equal(failure.request.id, pending.request.id);
+  assert.equal(failure.request.resource, "workspace-code");
+  // No resume was announced: the run is about to fail, and a `running` frame
+  // would be withdrawn one frame later.
+  assert.equal(events.filter((event) => event.type === "run.status" && event.status === "running").length, 0);
 });
 
 test("runtime-status Kernel teardown is authenticated and proxied to the Runner", async (context) => {
@@ -6886,6 +6944,122 @@ test("switching to always-allow during a run stops asking for the tool calls tha
     idleSwitch?.type === "session.approval_mode.changed" ? idleSwitch.approvalMode : undefined,
     "ask_for_dangerous",
   );
+});
+
+test("a run whose authorization wait expires fails with the question named instead of finishing", async (context) => {
+  // The acceptance criterion for #1765, end to end: nobody answers, so the run
+  // must stop and say what it stopped on.
+  //
+  // The loop this pins closed is worth stating, because every part of it was
+  // individually reasonable: the wait throws, `ToolRegistry.executeRegistered`
+  // turns any thrown tool into an `isError` result, the model reads "denied"
+  // and keeps working, and the run reaches `completed` — a finished turn that
+  // reports work it never did, under a transcript claiming it ended on an
+  // unanswered question. The error is marked fatal so it escapes that absorber;
+  // this asserts the consequence rather than the mechanism.
+  const tempRoot = resolve(process.cwd(), ".tmp", `api-permission-wait-expiry-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => removeTestRoot(tempRoot));
+  // Short enough to keep the case quick, long enough that the request is still
+  // pending when the wait starts polling.
+  const { origin } = await startTestApi(context, tempRoot, undefined, { permissionWaitTimeoutMs: 400 });
+  const fixture = await startTwoPythonCallModel(context);
+  const model = await createTestModel(origin, {
+    baseUrl: fixture.baseUrl,
+    model: "approval-toggle-model",
+    name: "Approval toggle model",
+  });
+  const project = await jsonRequest<Project>(`${origin}/api/projects`, {
+    body: JSON.stringify({ name: "Permission wait expiry" }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  const session = await jsonRequest<Session>(`${origin}/api/projects/${project.body.id}/sessions`, {
+    body: JSON.stringify({ approvalMode: "ask_for_dangerous", modelId: model.id, title: "Wait expiry" }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  const run = await fetch(`${origin}/api/sessions/${session.body.id}/messages`, {
+    body: JSON.stringify({ content: "Run two Python steps." }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  assert.ok(run.body);
+  // Nothing decides the request: the whole point is that nobody answers.
+  const reader = run.body.getReader();
+  const decoder = new TextDecoder();
+  let stream = "";
+  for (;;) {
+    const chunk = await reader.read();
+    if (chunk.done) break;
+    stream += decoder.decode(chunk.value, { stream: true });
+  }
+  stream += decoder.decode();
+  const events = parseSseEvents(stream);
+  const diagnostics = sseDiagnostics(events);
+
+  // The run ends. `run.completed` here would be the bug: the Python step never
+  // ran, so a completed turn would report work that did not happen.
+  assert.ok(
+    events.some((event) => event.type === "run.failed"),
+    `the run must fail rather than finish — ${diagnostics}`,
+  );
+  assert.ok(
+    !events.some((event) => event.type === "run.completed"),
+    `an unanswered authorization must not end in run.completed — ${diagnostics}`,
+  );
+  // The failure is attributed to the wait rather than to a generic failure, so
+  // the sentence the reader gets names the limit and the way out.
+  const failed = events.find((event) => event.type === "run.failed");
+  assert.equal(failed?.errorCode, "timeout", `failure code — ${diagnostics}`);
+  assert.match(String(failed?.error), /permission wait timed out after \d+ ms/i);
+
+  // The tool began and then stopped at the authorization, so it must never
+  // complete: `tool.started` is expected — the request is raised from inside the
+  // tool — while `tool.completed` and `tool.output` are the two records that
+  // would mean the command actually ran. The distinction is the whole point:
+  // the run stopped at the question rather than working around it.
+  assert.equal(
+    events.filter((event) => event.type === "tool.completed" || event.type === "tool.output").length,
+    0,
+    `the tool may not run past the authorization it never got — ${diagnostics}`,
+  );
+  assert.equal(
+    events.filter((event) => event.type === "permission.required").length,
+    1,
+    `exactly one question was asked — ${diagnostics}`,
+  );
+
+  // The persisted record carries the attribution, and carries it only now —
+  // the terminal transition — which is what makes the transcript's sentence
+  // true rather than a claim written while the run was still going.
+  const runId = events.find((event) => event.type === "run.started")?.runId as string | undefined;
+  assert.ok(runId, `the run must name itself — ${diagnostics}`);
+  const runs = await jsonRequest<Array<{ endedOn?: Record<string, unknown>; error?: string; id: string; status: string }>>(
+    `${origin}/api/sessions/${session.body.id}/runs`,
+    { headers: authorization },
+  );
+  const stored = runs.body.find((candidate) => candidate.id === runId);
+  assert.ok(stored, `the run must be persisted — ${diagnostics}`);
+  assert.equal(stored.status, "failed", `persisted run status — ${diagnostics}`);
+  assert.deepEqual(stored.endedOn, {
+    action: "code",
+    kind: "permission",
+    outcome: "expired",
+    requestId: stored.endedOn?.requestId,
+    resource: "workspace-code",
+    waitTimeoutMs: 400,
+  });
+  assert.equal(typeof stored.endedOn?.requestId, "string");
+
+  // And the question itself is retired rather than withdrawn: the card stays in
+  // the transcript as the record of what was asked, and refuses late answers.
+  const requests = await jsonRequest<Array<{ state: string }>>(
+    `${origin}/api/permission-requests?sessionId=${session.body.id}`,
+    { headers: authorization },
+  );
+  assert.equal(requests.body.length, 1, `one authorization was asked — ${diagnostics}`);
+  assert.equal(requests.body[0]?.state, "expired");
 });
 
 test("switching to ask during a run stops the tool calls that follow for approval", { tags: ["swarm:required"] }, async (context) => {
