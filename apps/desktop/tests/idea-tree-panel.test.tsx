@@ -101,8 +101,15 @@ test("the panel header shows the whole objective the transcript card shortened",
   let panel!: ReactTestRenderer;
   await act(async () => { panel = create(React.createElement(IdeaResearchPanel, { client: api, sessionId: "s1", researchId: "research-1" })); });
   await act(async () => { await flush(); });
-  const headings = panel.root.findAll((node) => node.type === "h2");
-  assert.equal(String(headings[0]!.children.join("")), objective);
+  // Body text, not a headline (#1644): the objective keeps its own line
+  // structure and the whole string stays on the element.
+  const blocks = panel.root.findAll(
+    (node) => String((node.props as { className?: string })?.className ?? "").split(" ").includes("idea-objective"),
+  );
+  assert.equal(blocks.length, 1, "the panel header no longer renders the objective");
+  assert.equal(String(blocks[0]!.children.join("")), objective);
+  assert.equal((blocks[0]!.props as { title?: string }).title, objective,
+    "a clamped objective must keep the whole text reachable through its title");
   panel.unmount();
 });
 
