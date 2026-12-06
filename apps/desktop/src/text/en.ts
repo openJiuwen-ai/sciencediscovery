@@ -2843,6 +2843,8 @@ export const EN: Text = {
     legacyCard: "Legacy hypothesis tree",
     legacyHint: "This session's tree comes from an earlier version. It is readable here; the desktop cannot advance it.",
     legacyCount: (nodes: number) => `${nodes} nodes`,
+    objectiveExpand: "Show all",
+    objectiveCollapse: "Show less",
     retry: "Retry",
     endConfirm: "Ending cannot be undone; the nodes it already grew stay.",
     status: {

@@ -2894,6 +2894,8 @@ export const ZH = {
     legacyCard: "旧版假设树",
     legacyHint: "这条会话的树来自旧版本，只提供查看，不能在桌面端继续推进。",
     legacyCount: (nodes: number) => `${nodes} 个节点`,
+    objectiveExpand: "展开全文",
+    objectiveCollapse: "收起",
     retry: "重试",
     endConfirm: "结束后不可恢复；树里已有的节点会保留。",
     status: {
