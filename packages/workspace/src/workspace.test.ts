@@ -2468,6 +2468,11 @@ test("Shell background mode and management tools do not start additional Shells"
   await tools.find((tool) => tool.name === "execution_logs")!.execute("logs", { execution_id: "job", cursor: 3 });
   await tools.find((tool) => tool.name === "execution_cancel")!.execute("cancel", { execution_id: "job" });
   assert.deepEqual(calls.slice(-3), ["wait:job:0", "logs:job:3", "cancel:job"]);
+  const inspect = tools.find(tool => tool.name === "execution_status")!;
+  await inspect.execute("join", { execution_id: "job", wait_until_finished: true });
+  assert.equal(calls.at(-1), "wait:job:completion");
+  await assert.rejects(async () => inspect.execute("both", { execution_id: "job", wait_until_finished: true, wait_ms: 0 }), /wait_ms/);
+  await assert.rejects(async () => inspect.execute("missing", { wait_until_finished: true }), /execution_id/);
 });
 
 test("run_shell exposes a compact model result without execution internals or environment secrets", async () => {

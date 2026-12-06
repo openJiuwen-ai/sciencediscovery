@@ -58,10 +58,50 @@ test("Hyperbot reads the mounted skill revision and its referenced document thro
       const file = await tools.execute({ callId: "read2", modelToolCallId: "read2", name: "read_skill_resource", parameters: { skillId: "labels", path: resource.path } });
       assert.equal(file.ok, true);
       assert.equal(file.content, content);
+      const partial = { role: "tool", tool_call_id: "read2", content: JSON.stringify({
+        status: "partial", result_id: "read2", text: content.slice(0, 3000), next_offset: 3000,
+      }) };
+      assert.equal(tools.taskHistory([partial])[0]?.content, content);
+      assert.equal(tools.taskHistory([{ ...partial, tool_call_id: "other" }])[0]?.content, partial.content);
+      assert.equal(tools.taskHistory([{ ...partial, role: "user" }])[0]?.content, partial.content);
     } finally {
       await tools.dispose();
     }
   } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("Hyperbot orders dependent writes and recovers only missing artifact handles", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "sd-hyperbot-delivery-"));
+  const writes: string[] = [];
+  const unused = async () => { throw new Error("unused"); };
+  const tools = await prepareHyperbotTools({
+    config: { baseUrl: "https://model.example/v1", model: "fixture", dataDir },
+    enabledConnectorIds: [], sessionId: "delivery", workspaceRoot: dataDir,
+    executeShell: unused, executePython: unused,
+    declareArtifact: async ({ path }) => {
+      writes.push(path);
+      return { artifact: { id: path, name: path }, version: { version: 1, id: "locked-" + path, content: "body" } } as never;
+    },
+  }, "Publish documents", new AbortController().signal, () => {});
+  try {
+    const calls = ["first", "second"].map(id => ({ id, name: "declare_artifact", args: { path: id + ".txt" } }));
+    tools.beginBatch(calls);
+    for (const call of calls) tools.observeTool("host-" + call.id, call.id, call.name, "pending");
+    const results = await Promise.all(calls.slice().reverse().map(call => tools.execute({
+      name: call.name, parameters: call.args, callId: "host-" + call.id, modelToolCallId: call.id,
+    })));
+    for (const result of results) assert.ok(result.ok, result.content);
+    assert.deepEqual(writes, ["first.txt", "second.txt"]);
+    const remaining = { role: "tool", tool_call_id: "second", content: "retained" };
+    const history = tools.taskHistory([remaining]);
+    assert.equal(history.length, 2);
+    assert.match(String(history[0]?.content), /locked-first.txt/);
+    assert.doesNotMatch(String(history[0]?.content), /locked-second|body/);
+    assert.equal(history[1], remaining);
+  } finally {
+    await tools.dispose();
     await rm(dataDir, { recursive: true, force: true });
   }
 });

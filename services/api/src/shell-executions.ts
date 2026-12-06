@@ -1041,9 +1041,9 @@ export class ShellExecutions {
    * A wait deadline never reaches the process controller. With a Runner
    * resolver, an unconfirmed execution is first reconciled with its Runner.
    */
-  async wait(id: string, owner: ExecutionOwner, waitMs: number, signal?: AbortSignal, runner?: RunnerResolver): Promise<AgentShellExecution> {
+  async wait(id: string, owner: ExecutionOwner, waitMs: number | "completion", signal?: AbortSignal, runner?: RunnerResolver): Promise<AgentShellExecution> {
     const execution = this.record(id, owner);
-    if (!Number.isSafeInteger(waitMs) || waitMs < 0 || waitMs > 30_000) throw new Error("wait_ms must be between 0 and 30000");
+    if (waitMs !== "completion" && (!Number.isSafeInteger(waitMs) || waitMs < 0 || waitMs > 30_000)) throw new Error("wait_ms must be between 0 and 30000");
     if (runner && reconcilable(execution)) {
       let reconciliation = this.reconciling.get(id);
       if (!reconciliation && !this.active.has(id)) {
@@ -1054,12 +1054,12 @@ export class ShellExecutions {
       await reconciliation;
     }
     const work = this.active.get(id);
-    if (work && waitMs > 0 && !signal?.aborted) {
+    if (work && (waitMs === "completion" || waitMs > 0) && !signal?.aborted) {
       await new Promise<void>((resolve) => {
         const done = () => { clearTimeout(timer); signal?.removeEventListener("abort", done); resolve(); };
-        const timer = setTimeout(done, waitMs);
+        const timer = waitMs === "completion" ? undefined : setTimeout(done, waitMs);
         signal?.addEventListener("abort", done, { once: true });
-        void work.then(done);
+        void work.then(done, done);
       });
     }
     return this.get(id, owner);

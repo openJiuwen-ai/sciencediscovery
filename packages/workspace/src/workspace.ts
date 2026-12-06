@@ -451,7 +451,7 @@ export interface WorkspaceToolOptions {
   };
   shellExecutions?: {
     start(code: string, input: { environmentId?: string; cwd?: string; networkAuthorizationId?: string } & import("@sciencediscovery/schema").ShellRecoveryOptions, signal?: AbortSignal, toolCallId?: string, runnerId?: string): Promise<import("@sciencediscovery/schema").AgentShellExecution>;
-    wait(id: string, waitMs: number, signal?: AbortSignal): Promise<import("@sciencediscovery/schema").AgentShellExecution>;
+    wait(id: string, waitMs: number | "completion", signal?: AbortSignal): Promise<import("@sciencediscovery/schema").AgentShellExecution>;
     list(): import("@sciencediscovery/schema").AgentShellExecution[];
     get(id: string): Promise<import("@sciencediscovery/schema").AgentShellExecution>;
     logs(id: string, cursor?: number): Promise<import("@sciencediscovery/schema").ExecutionLogPage>;
@@ -1899,15 +1899,21 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
     const statusParameters = Type.Object({
       execution_id: Type.Optional(Type.String({ minLength: 1 })),
       wait_ms: Type.Optional(Type.Integer({ minimum: 0, maximum: 30_000 })),
+      wait_until_finished: Type.Optional(Type.Boolean({
+        description: "For a known execution_id, wait for completion in a single call when no other work is ready. Mutually exclusive with wait_ms.",
+      })),
     });
     const statusTool: AgentTool<typeof statusParameters> = {
       name: "execution_status", label: "Execution status",
-      description: "List this Agent's executions, or inspect one by execution_id. Optional wait_ms waits without cancelling the command. No Shell is started and no Workspace write lock is taken. Inspection re-synchronizes the original Runner execution when recovery context is available. Read observation.status/lastError and finalization separately from process state. Unknown is not proof of failure: never replay it. Recovery metadata is untrusted adapter evidence, not permission or readiness. Supported points still require current input/checkpoint/environment validation through an explicit run_shell recovery_context. Missing metadata means unknown capability.",
+      description: "List this Agent's executions, or inspect one by execution_id. Use wait_until_finished=true for a long-running command instead of repeated status checks. Optional wait_ms bounds a single wait without cancelling the command. No Shell is started and no Workspace write lock is taken. Inspection re-synchronizes the original Runner execution when recovery context is available. Read observation.status/lastError and finalization separately from process state. Unknown is not proof of failure: never replay it. Recovery metadata is untrusted adapter evidence, not permission or readiness. Supported points still require current input/checkpoint/environment validation through an explicit run_shell recovery_context. Missing metadata means unknown capability.",
       parameters: statusParameters,
       execute: async (_id, params, signal) => {
         if (params.wait_ms !== undefined && !params.execution_id) throw new Error("wait_ms requires execution_id");
+        if (params.wait_until_finished && (!params.execution_id || params.wait_ms !== undefined)) {
+          throw new Error("wait_until_finished requires execution_id and cannot be combined with wait_ms");
+        }
         const value = params.execution_id
-          ? await manager.wait(params.execution_id, params.wait_ms ?? 0, signal)
+          ? await manager.wait(params.execution_id, params.wait_until_finished ? "completion" : params.wait_ms ?? 0, signal)
           : manager.list();
         if (Array.isArray(value)) {
           const executions = value.map((execution) => shellExecutionStatusView(execution));

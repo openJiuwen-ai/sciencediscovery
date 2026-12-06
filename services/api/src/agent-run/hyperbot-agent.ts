@@ -323,6 +323,8 @@ class HyperbotAgent implements NativeAgentHandle {
           .catch(() => console.warn("[hyperbot-agent] could not initialize the trajectory"));
         unregisterGateway = registerHyperbotModelGateway(externalId, this.config.gatewayToken, endpoint,
           signal, { progress: () => this.deadlines.progress(), historyPrefix, recoversWithheldCalls: false,
+            taskHistory: tools?.taskHistory,
+            systemPromptTail: this.options.runContract ? formatRunContract(this.options.runContract) : undefined,
             beforeTurn: () => { taskModelTurns += 1; },
             onTextDelta: (delta) => {
               if (!this.response) return;
@@ -353,6 +355,7 @@ class HyperbotAgent implements NativeAgentHandle {
               }
             },
             completed: async (turn, history, call, thinking) => {
+              tools?.beginBatch(turn.truncated ? [] : turn.toolCalls);
               if (thinking && call) this.emit({ type: "message_update",
                 assistantMessageEvent: { type: "thinking_delta", responseId: call.responseId, delta: thinking } });
               if (!turn.truncated && !turn.toolCalls.length && history.slice(historyPrefix.length)
@@ -405,8 +408,12 @@ class HyperbotAgent implements NativeAgentHandle {
               });
               activeTools.add(running);
               void running.finally(() => activeTools.delete(running));
-            } else if (event.type === "tool.state_changed" && !tools) {
-              throw new Error("The Hyperbot text pilot requires a dedicated execution profile with tools disabled");
+            } else if (event.type === "tool.state_changed") {
+              if (!tools) throw new Error("The Hyperbot text pilot requires a dedicated execution profile with tools disabled");
+              if (typeof event.callId === "string" && typeof event.modelToolCallId === "string"
+                && typeof event.name === "string" && typeof event.status === "string") {
+                tools.observeTool(event.callId, event.modelToolCallId, event.name, event.status);
+              }
             } else {
               this.projectEvent(event);
             }
