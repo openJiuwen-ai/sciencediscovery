@@ -6,6 +6,7 @@
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
 import { resolve } from "node:path";
 
@@ -730,4 +731,90 @@ test("automatic review records a visible skipped checkpoint when globally disabl
   assert.equal(await coordinator.enqueueArtifactVersion({
     artifactVersionId: report.version.id, contentHash: report.version.content.hash, mediaType: report.version.mediaType, sessionId: session.id,
   }), undefined, "an explicit session opt-out does not schedule a review");
+});
+
+// [F5] Restart shape for the scheduled deep audit. The drain that `resume()`
+// schedules runs OUTSIDE any HTTP request, so the dispatcher's secret-surface
+// guard never covers it; the coordinator must resolve the key itself before
+// the drain's synchronous getModelApiToken read. This test pins that on the
+// exact restart shape: a data dir with ciphertext, a fresh store whose key is
+// lazy again, and a queued deep audit waiting to drain.
+test("resume resolves the model-secret key before a queued deep audit drains after a restart", async (context) => {
+  const dataDir = resolve(process.cwd(), ".tmp", `reviewer-resume-secret-${Date.now()}-${process.pid}`);
+  await mkdir(dataDir, { recursive: true });
+  context.after(() => removeDataDir(dataDir));
+  const store = new SessionStore(dataDir);
+  await store.load();
+  // A model with a token persists ciphertext — the returning-user data-dir
+  // shape the lazy key design targets.
+  const apiToken = `sk-resume-${randomUUID()}`;
+  const model = await store.createModel({
+    name: "Deep model", model: "deep-model", baseUrl: "https://deep.example/v1",
+    apiToken,
+  });
+  const project = await store.createProject("Reviewer resume");
+  const session = await store.createSession(project.id, "Audit", { modelId: model.id }, {}, { allowUnconfiguredModel: true });
+  await store.updateReviewerSpecialistSettings({ enabled: true });
+  await store.updateSessionReviewerSpecialistSettings(session.id, { automaticReviewEnabled: true, level: "deep" });
+  const report = await store.createArtifactVersion({
+    content: { hash: "f".repeat(64), size: 1 }, kind: "markdown", logicalName: "report.md", mediaType: "text/markdown",
+    origin: "llm_declared", sessionId: session.id, sourcePath: "report.md",
+  });
+  // Enqueue but never let it drain: a busy main agent keeps the deep audit
+  // queued, exactly the state a restart can find persisted on disk.
+  const coordinator = new ReviewerAuditCoordinator(store, { run: async () => { throw new Error("must not run before resume"); } }, {
+    deepBatchQuietMs: 0,
+    isMainAgentBusy: () => true,
+    mainAgentBusyRetryMs: 60_000,
+    quickBatchQuietMs: 0,
+  });
+  const task = await coordinator.enqueueArtifactVersion({
+    artifactVersionId: report.version.id, contentHash: report.version.content.hash, mediaType: report.version.mediaType, sessionId: session.id,
+  });
+  assert.ok(task);
+  assert.equal(task.reviewLevel, "deep");
+  await new Promise((resolveWait) => setTimeout(resolveWait, 30));
+  assert.equal((await store.listReviewerAuditTasks(session.id)).find((item) => item.id === task.id)?.status, "queued");
+  await store.whenWritesSettle();
+  store.close();
+  // Restart: a fresh store over the same data dir has NO resolved key (lazy).
+  const reopened = new SessionStore(dataDir);
+  await reopened.load();
+  let executions = 0;
+  let tokenAtRun: string | undefined;
+  const restarted = new ReviewerAuditCoordinator(reopened, {
+    run: async (running: ReviewerAuditTask): Promise<ArtifactReviewRun[]> => {
+      executions += 1;
+      tokenAtRun = reopened.getModelApiToken(model.id);
+      return [{
+        artifactContentHash: report.version.content.hash,
+        artifactId: report.artifact.id,
+        artifactLogicalName: report.artifact.logicalName,
+        artifactVersionId: report.version.id,
+        checkpointId: running.id,
+        createdAt: new Date().toISOString(),
+        decision: "ACCEPT_AND_PROCEED",
+        finishedAt: new Date().toISOString(),
+        findings: [],
+        id: `review-${running.id}`,
+        reviewerSpecialistVersion: "test",
+        reviewLevel: "deep",
+        sessionId: running.sessionId,
+        status: "completed",
+        toolCallId: running.toolCallId,
+      }];
+    },
+  }, {
+    deepBatchQuietMs: 0,
+    quickBatchQuietMs: 0,
+  });
+  // Resume re-queues the persisted task and schedules the drain. Without the
+  // ensureSecretKey() in resume(), the drain's synchronous token read throws
+  // "Model credential storage is not initialized" and the task fails.
+  await restarted.resume();
+  await waitFor(async () => (await reopened.listReviewerAuditTasks(session.id))
+    .find((item) => item.id === task.id)?.status === "completed");
+  assert.equal(executions, 1);
+  assert.equal(tokenAtRun, apiToken, "token is readable at drain time — the key was resolved");
+  reopened.close();
 });

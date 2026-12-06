@@ -43,6 +43,21 @@ import { cleanLabel } from "@sciencediscovery/governance";
 const MODEL_SECRET_KEY_BYTES = 32;
 const MODEL_SECRET_VERSION = "v1";
 
+/**
+ * [F5] The stored model-secret key cannot be unwrapped (typically copied from
+ * another Windows account or machine). Carves a stable `code` so the http
+ * dispatcher matches the diagnosis structurally instead of by prose — a
+ * wording change must never silently downgrade the forwarded
+ * MODEL_SECRET_KEY_UNREADABLE response to a generic 500.
+ */
+export class ModelSecretKeyError extends Error {
+  readonly code = "MODEL_SECRET_KEY_UNREADABLE";
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = "ModelSecretKeyError";
+  }
+}
+
 /** A token count the user typed. Rejected rather than clamped: silently
  *  turning 1.5 or -1 into something else would store a number the user never
  *  stated and then show it back as fact. */
@@ -220,7 +235,7 @@ export async function loadOrCreateModelSecretKey(
       try {
         key = await protector.unwrap(bytes);
       } catch (error) {
-        throw new Error(
+        throw new ModelSecretKeyError(
           "The stored model credential key cannot be decrypted; it may belong to a different Windows account or be corrupted",
           { cause: error },
         );
