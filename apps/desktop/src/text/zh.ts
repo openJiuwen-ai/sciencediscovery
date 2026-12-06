@@ -2935,6 +2935,9 @@ export const ZH = {
     pause: "暂停",
     resume: "继续",
     end: "结束",
+    /** 全屏按钮：与 Evolve 详情同名同义，但这是思路树自己的键。 */
+    fullscreen: "全屏",
+    exitFullscreen: "退出全屏",
     open: "打开任务面板",
     create: {
       title: "启动研究思路树",
