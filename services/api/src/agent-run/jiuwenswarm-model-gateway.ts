@@ -253,9 +253,6 @@ export interface ModelGatewayLifecycle {
   onFailure?(message: string): void;
   /** Previous conversation owned by the host, supplied separately from the active Worker conversation. */
   historyPrefix?: readonly HistoryMessage[];
-  /** Restore host-owned context only on task calls, never on a compressor request. */
-  taskHistory?(messages: HistoryMessage[]): HistoryMessage[];
-  systemPromptTail?: string;
   /** Original provider usage, before Swarm can replace unreported fields with zero. Task calls only. */
   onUsage?(usage: ModelUsage | undefined): void;
   /** Synchronous admission, before sending a task model request upstream. */
@@ -389,14 +386,10 @@ export function prepareModelGateway(
         error instanceof GatewayRejection ? error.code : undefined);
       return;
     }
-    const { tools } = translated;
+    const { history: requestHistory, systemPrompt, tools } = translated;
+    const history = lifecycle?.historyPrefix?.length ? [...lifecycle.historyPrefix, ...requestHistory] : requestHistory;
     const housekeeping = request.headers["x-sciencediscovery-model-purpose"] === "housekeeping";
     const auxiliary = housekeeping || isSwarmCompaction(body);
-    const requestHistory = !auxiliary && lifecycle?.taskHistory ? lifecycle.taskHistory(translated.history) : translated.history;
-    const history = !auxiliary && lifecycle?.historyPrefix?.length ? [...lifecycle.historyPrefix, ...requestHistory] : requestHistory;
-    const tail = !auxiliary && lifecycle?.systemPromptTail;
-    const systemPrompt = tail && !translated.systemPrompt.includes(tail)
-      ? [translated.systemPrompt, tail].filter(Boolean).join("\n\n") : translated.systemPrompt;
     // The legacy default-model route selects the latest active endpoint, not
     // necessarily the owner of its housekeeping work. It cannot renew a run.
     const progress = () => { if (!housekeeping) lifecycle?.progress(); };

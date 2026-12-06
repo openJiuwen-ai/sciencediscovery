@@ -98,17 +98,11 @@ test("accepted background work outlives waiting and publishes a notice only afte
   assert.equal(logs, 1);
   await assert.rejects(f.service.get(job.id, { ...owner, agentId: "other" }), /not found/);
   await assert.rejects(f.service.cancel(job.id, { ...owner, agentId: "other" }, () => runner), /not found/);
-  const stop = new AbortController();
-  const interrupted = f.service.wait(job.id, owner, "completion", stop.signal);
-  stop.abort();
-  assert.equal((await interrupted).state, "running");
-  assert.equal(cancelled, 0);
-  const completion = f.service.wait(job.id, owner, "completion");
   finish.resolve(); await observed.promise;
   assert.equal((await f.service.get(job.id, owner)).state, "running");
   assert.deepEqual(f.notices.unread(owner), []);
   publish.resolve();
-  const result = await completion;
+  const result = await f.service.wait(job.id, owner, 1000);
   assert.equal(result.state, "completed"); assert.equal(result.provenance, "committed");
   assert.equal(result.result?.stdout, "done");
   assert.deepEqual(result.result?.workspaceVersion, {

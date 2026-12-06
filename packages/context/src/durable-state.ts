@@ -118,7 +118,7 @@ function renderRecord(record: DurableToolRecord): Record<string, unknown> {
   };
 }
 
-export function hiddenDataMessage<TMessage extends RuntimeMessage>(channel: string, value: unknown): TMessage {
+function hiddenDataMessage<TMessage extends RuntimeMessage>(channel: string, value: unknown): TMessage {
   return {
     role: "user",
     content: [

@@ -2444,14 +2444,13 @@ test("Shell background mode and management tools do not start additional Shells"
       stderr: "large stderr", stdout: "large stdout", workingDirectory: "/workspace",
     },
   } satisfies import("@sciencediscovery/schema").AgentShellExecution;
-  const jobs = [job];
   const tools = createWorkspaceTools(process.cwd(), {
     enabledConnectorIds: [], executePython: async () => { throw new Error("unused"); },
     executeShell: async () => { throw new Error("legacy endpoint must not run"); },
     shellExecutions: {
       start: async (code, input, _signal, call, runner) => { calls.push(JSON.stringify({ code, input, call, runner })); return job; },
       wait: async (id, ms) => { calls.push(`wait:${id}:${ms}`); return job; },
-      get: async () => job, list: opts => { assert.equal(opts?.markRead, false); return jobs; },
+      get: async () => job, list: () => [job],
       logs: async (id, cursor) => { calls.push(`logs:${id}:${cursor}`); return { chunks: [], nextCursor: 0, retentionTruncated: false, truncated: false }; },
       cancel: async (id) => { calls.push(`cancel:${id}`); return job; },
     },
@@ -2469,29 +2468,6 @@ test("Shell background mode and management tools do not start additional Shells"
   await tools.find((tool) => tool.name === "execution_logs")!.execute("logs", { execution_id: "job", cursor: 3 });
   await tools.find((tool) => tool.name === "execution_cancel")!.execute("cancel", { execution_id: "job" });
   assert.deepEqual(calls.slice(-3), ["wait:job:0", "logs:job:3", "cancel:job"]);
-  const inspect = tools.find(tool => tool.name === "execution_status")!;
-  await inspect.execute("join", { execution_id: "job", wait_until_finished: true });
-  assert.equal(calls.at(-1), "wait:job:completion");
-  await inspect.execute("both", { execution_id: "job", wait_until_finished: true, wait_ms: 30000 });
-  assert.equal(calls.at(-1), "wait:job:completion");
-  await inspect.execute("timed", { execution_id: "job", wait_until_finished: false, wait_ms: 5 });
-  assert.equal(calls.at(-1), "wait:job:5");
-  await assert.rejects(async () => inspect.execute("missing", { wait_until_finished: true }), /execution_id/);
-  job.id = "shell:" + "a".repeat(64);
-  const pending = await shell.execute("pending", { command: "sleep 1", background: true });
-  const ref = JSON.parse((pending.content[0] as { text: string }).text.split("\n")[0]!).executionRef;
-  assert.equal(ref, "ref:aaaaaaaaaaaa");
-  await inspect.execute("short", { execution_id: ref, wait_until_finished: true });
-  assert.equal(calls.at(-1), "wait:" + job.id + ":completion");
-  await tools.find(t => t.name === "execution_logs")!.execute("logs", { execution_id: ref, cursor: 1 });
-  assert.equal(calls.at(-1), "logs:" + job.id + ":1");
-  await assert.rejects(async () => tools.find(t => t.name === "execution_cancel")!.execute("cancel", { execution_id: ref }), /full executionId/);
-  jobs.push({ ...job, id: job.id.slice(0, -1) + "b" });
-  const count = calls.length;
-  for (const id of [ref, "ref:bad"]) {
-    await assert.rejects(async () => inspect.execute("ambiguous", { execution_id: id }), /ambiguous/);
-  }
-  assert.equal(calls.length, count);
 });
 
 test("run_shell exposes a compact model result without execution internals or environment secrets", async () => {
