@@ -28,7 +28,7 @@ import {
 import { ToolLoopGuard } from "./loop-guard.js";
 import { isRemoteContentTool, neutralizeUntrustedTags } from "./sanitize.js";
 import { retiredToolGuidance } from "./retired-tools.js";
-import type { McpError } from "@sciencediscovery/schema";
+import { isFatalToolError, type McpError } from "@sciencediscovery/schema";
 import type { AgentTool } from "./types.js";
 
 export interface ToolSpec {
@@ -621,10 +621,8 @@ export class ToolRegistry<TMessage extends RuntimeMessage> implements ToolDispat
       // A failure that says the run cannot continue is rethrown rather than
       // absorbed. Everything else is a tool failure the model may work around;
       // an unanswered authorization is not, because the action never ran and a
-      // turn that continues anyway reports work it did not do (#1765). The
-      // marker is a property, not the message: binding this to prose would make
-      // user-facing copy part of the control flow.
-      if (error && typeof error === "object" && "fatal" in error && error.fatal === true) throw error;
+      // turn that continues anyway reports work it did not do (#1765).
+      if (isFatalToolError(error)) throw error;
       const message = error instanceof Error ? error.message : String(error);
       // The model gets only the bounded sentence below; whoever debugs the turn
       // gets the name and the stack here. Without this line an unexpected

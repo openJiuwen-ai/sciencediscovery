@@ -206,3 +206,20 @@ export class PermissionWaitExpiredError extends Error {
     this.name = "PermissionWaitExpiredError";
   }
 }
+
+/**
+ * Whether a thrown value says the run cannot continue.
+ *
+ * Every layer that turns a thrown tool failure into data the model can read
+ * back has to ask this question, and they all have to answer it the same way:
+ * the registry that absorbs tool errors, and the JiuwenSwarm bridge that turns
+ * a dispatch failure into a `TOOL_DISPATCH_FAILED` result. Asking it twice,
+ * inline, in two files is how the second one ends up not asking at all
+ * (#1765): the native loop was fixed and the default backend kept converting
+ * an expired wait into a refusal, so the run finished anyway.
+ *
+ * A property, not the message: binding this to prose would make user-facing
+ * copy part of the control flow.
+ */
+export const isFatalToolError = (error: unknown): error is Error & { fatal: true } =>
+  error !== null && typeof error === "object" && "fatal" in error && error.fatal === true;

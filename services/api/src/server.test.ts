@@ -7062,6 +7062,124 @@ test("a run whose authorization wait expires fails with the question named inste
   assert.equal(requests.body[0]?.state, "expired");
 });
 
+test("the JiuwenSwarm backend ends the run on an expired authorization too", { tags: ["swarm:required"] }, async (context) => {
+  // The case above proves the native loop. This one proves the *default*
+  // backend, and it exists because proving only the first was wrong (#1765).
+  //
+  // The native loop absorbs a tool failure in the tool registry, so marking the
+  // error fatal was enough there. JiuwenSwarm has two more absorbers of its
+  // own, both of which turn a failure into data the model continues from:
+  // `answerApproval` answered an expired wait with "deny" — a *decision*, so the
+  // adapter resumed and the run could still complete — and the bridge's
+  // dispatch catch rewrote any rejection into a TOOL_DISPATCH_FAILED result.
+  // Neither reads the registry's marker. A fix verified on the native loop alone
+  // therefore left the shipped configuration behaving exactly as the bug
+  // described, which is what this pins.
+  //
+  // Declaring `swarm:required` is what puts this case on that backend: the
+  // shared runner exports SCIENCE_AGENT_EXECUTOR for the group that declares it.
+  const tempRoot = resolve(process.cwd(), ".tmp", `api-swarm-permission-wait-expiry-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => removeTestRoot(tempRoot));
+  // Short enough to keep the case quick; the request is raised from inside the
+  // tool, so it is already pending when the wait begins polling.
+  const { origin } = await startTestApi(context, tempRoot, undefined, { permissionWaitTimeoutMs: 400 });
+  const fixture = await startTwoPythonCallModel(context);
+  const model = await createTestModel(origin, {
+    baseUrl: fixture.baseUrl,
+    model: "approval-toggle-model",
+    name: "Approval toggle model",
+  });
+  const project = await jsonRequest<Project>(`${origin}/api/projects`, {
+    body: JSON.stringify({ name: "Swarm permission wait expiry" }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  const session = await jsonRequest<Session>(`${origin}/api/projects/${project.body.id}/sessions`, {
+    body: JSON.stringify({ approvalMode: "ask_for_dangerous", modelId: model.id, title: "Swarm wait expiry" }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  const run = await fetch(`${origin}/api/sessions/${session.body.id}/messages`, {
+    body: JSON.stringify({ content: "Run two Python steps." }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  assert.ok(run.body);
+  // Nobody answers: that is the condition under test, not an oversight.
+  const reader = run.body.getReader();
+  const decoder = new TextDecoder();
+  let stream = "";
+  for (;;) {
+    const chunk = await reader.read();
+    if (chunk.done) break;
+    stream += decoder.decode(chunk.value, { stream: true });
+  }
+  stream += decoder.decode();
+  const events = parseSseEvents(stream);
+  const diagnostics = sseDiagnostics(events);
+
+  // `run.completed` is the bug this whole change is about: the Python step never
+  // ran, so a completed turn is a report of work that did not happen.
+  assert.ok(
+    events.some((event) => event.type === "run.failed"),
+    `the run must fail rather than finish on JiuwenSwarm — ${diagnostics}`,
+  );
+  assert.ok(
+    !events.some((event) => event.type === "run.completed"),
+    `an unanswered authorization must not end in run.completed — ${diagnostics}`,
+  );
+  // Same attribution as the native loop, from the same thrown error: the answer
+  // is not "cancelled" (the run was not torn down) and not a tool result.
+  const failed = events.find((event) => event.type === "run.failed");
+  assert.equal(failed?.errorCode, "timeout", `failure code — ${diagnostics}`);
+  assert.match(String(failed?.error), /permission wait timed out after \d+ ms/i);
+
+  // The tool stopped at the question. `tool.started` is expected — the request
+  // is raised from inside the call — while `tool.completed` and `tool.output`
+  // are the records that would mean the command actually ran.
+  assert.equal(
+    events.filter((event) => event.type === "tool.completed" || event.type === "tool.output").length,
+    0,
+    `the tool may not run past the authorization it never got — ${diagnostics}`,
+  );
+  assert.equal(
+    events.filter((event) => event.type === "permission.required").length,
+    1,
+    `exactly one question was asked — ${diagnostics}`,
+  );
+
+  // Persisted at the terminal transition, and naming what it stopped on. This
+  // is the half that `answerApproval` answering "deny" used to erase: with a
+  // decision recorded, the run reached its own ending and never wrote this.
+  const runId = events.find((event) => event.type === "run.started")?.runId as string | undefined;
+  assert.ok(runId, `the run must name itself — ${diagnostics}`);
+  const runs = await jsonRequest<Array<{ endedOn?: Record<string, unknown>; error?: string; id: string; status: string }>>(
+    `${origin}/api/sessions/${session.body.id}/runs`,
+    { headers: authorization },
+  );
+  const stored = runs.body.find((candidate) => candidate.id === runId);
+  assert.ok(stored, `the run must be persisted — ${diagnostics}`);
+  assert.equal(stored.status, "failed", `persisted run status — ${diagnostics}`);
+  assert.deepEqual(stored.endedOn, {
+    action: "code",
+    kind: "permission",
+    outcome: "expired",
+    requestId: stored.endedOn?.requestId,
+    resource: "workspace-code",
+    waitTimeoutMs: 400,
+  });
+  assert.equal(typeof stored.endedOn?.requestId, "string");
+
+  // Retired, not withdrawn: the card stays as the record of what was asked.
+  const requests = await jsonRequest<Array<{ state: string }>>(
+    `${origin}/api/permission-requests?sessionId=${session.body.id}`,
+    { headers: authorization },
+  );
+  assert.equal(requests.body.length, 1, `one authorization was asked — ${diagnostics}`);
+  assert.equal(requests.body[0]?.state, "expired");
+});
+
 test("switching to ask during a run stops the tool calls that follow for approval", { tags: ["swarm:required"] }, async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `api-toggle-to-ask-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });

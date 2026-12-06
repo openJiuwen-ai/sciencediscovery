@@ -25,6 +25,7 @@ import { Type } from "typebox";
 
 import { DurableContextStore } from "@sciencediscovery/context";
 import { subagentCapableParentRunTimeoutMs } from "@sciencediscovery/specialist";
+import { PermissionWaitExpiredError } from "@sciencediscovery/schema";
 
 import { createToolRegistry, startPluginScope, type NativeAgentOptions } from "../native-agent/index.js";
 import {
@@ -499,6 +500,67 @@ test("a call JiuwenSwarm turned away before it reached the bridge (denied) is st
     assert.equal(end.result.content[0].text, "Denied by the user.");
     assert.ok(result.finalMessages.some((message: any) => message.role === "tool" && message.tool_call_id === "call-denied"),
       "the model-facing transcript keeps the denied call's result");
+  } finally {
+    await adapter.close();
+  }
+});
+
+test("a fatal tool failure ends the run instead of becoming a result the model reads", async () => {
+  // #1765, the JiuwenSwarm half. The bridge is an HTTP handler, a task apart
+  // from the one awaiting the model, so nothing thrown here can propagate into
+  // the run. It used to answer with a `TOOL_DISPATCH_FAILED` result, which is
+  // right for a tool that failed and wrong for an unanswered authorization: the
+  // model reads the error, keeps going, and the turn finishes having done
+  // nothing. The failure has to stop the run instead.
+  let bridgeStatus = 0;
+  let bridgeReply: any;
+  // The reply lands on the adapter's own task, which the run aborts as it ends:
+  // wait for it rather than reading the variable whenever `execute` happens to
+  // reject, or the assertion below races the very request it is about.
+  let bridged!: () => void;
+  const bridgeAnswered = new Promise<void>((resolve) => { bridged = resolve; });
+  const adapter = await fakeAdapter(async ({ body }, response) => {
+    response.writeHead(200);
+    response.write(line({ event: { type: "tool.started", trace: { id: "call-expired", name: "echo", args: { word: "x" }, status: "running" } } }));
+    const call = await fetch(body.bridge.url, {
+      method: "POST",
+      headers: { authorization: `Bearer ${body.bridge.token}`, "content-type": "application/json" },
+      body: JSON.stringify({ name: "echo", arguments: { word: "x" } }),
+    }).catch((error) => { bridged(); throw error; });
+    bridgeStatus = call.status;
+    bridgeReply = await call.json().catch(() => undefined);
+    bridged();
+    // The adapter ends its stream as it would after any tool call; the run has
+    // to fail because of the error, not because the stream stopped.
+    response.end(line({ done: { finalText: "finished anyway" } }));
+  });
+  try {
+    const fatal = new PermissionWaitExpiredError(
+      { action: "code", id: "request-1", resource: "workspace-code", summary: "Run Python." }, 10);
+    const base = options();
+    // Same tool the adapter announces, so the bridge routes to it; only its
+    // execution is replaced, with the failure this case is about.
+    const agent = createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url })({
+      ...base,
+      extraTools: (base.extraTools as any[]).map((tool) => ({
+        ...tool, execute: async () => { throw fatal; },
+      })),
+    });
+    const events = collect(agent);
+    await assert.rejects(() => agent.execute("go"), (error: unknown) => {
+      assert.equal(error, fatal, "the run dies of the wait, not of the abort that followed it");
+      return true;
+    });
+    await bridgeAnswered;
+    // No tool result was handed back: that is the whole point. A 499 tells the
+    // caller its answer would never have been a result, rather than inventing
+    // one after the run has already ended.
+    assert.equal(bridgeStatus, 499, `bridge reply: ${JSON.stringify(bridgeReply)}`);
+    assert.equal(
+      events.filter((event) => event.type === "tool_execution_end").length,
+      0,
+      `events: ${events.map((event) => event.type).join(", ")}`,
+    );
   } finally {
     await adapter.close();
   }
@@ -2531,6 +2593,49 @@ test("a JiuwenSwarm approval question is put to the user as ours and the answer 
       resource: "run_shell: rm -rf out", summary: "run_shell: rm -rf out", toolCallId: "q1" }]);
     assert.deepEqual(answered, { decision: "allow_matching" });
     assert.equal(adapter.requests.at(-1).body.decision, "allow_matching");
+  } finally {
+    await adapter.close();
+  }
+});
+
+test("an approval question whose wait expires fails the run instead of being answered 'deny'", async () => {
+  // #1765, the `answerApproval` half — and the reason this case exists at all:
+  // the bridge case above passes with or without this fix, because it exercises
+  // a tool that throws, not a *question* that expires. Reverting the fix and
+  // watching that case stay green is what proved the gap.
+  //
+  // "deny" is a decision. Answering an expired question with it makes JiuwenSwarm
+  // resume, skip the tool, and let the run finish normally — no failure, no
+  // attribution, and a turn that reports work it never did.
+  const decisions: unknown[] = [];
+  const adapter = await fakeAdapter(async ({ body }, response) => {
+    if (body.decision) {
+      decisions.push(body.decision);
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end("{}");
+      return;
+    }
+    response.writeHead(200);
+    response.write(line({ event: { type: "permission.required", request: { id: "q-expired", resource: "run_shell: rm -rf out", summary: "run_shell: rm -rf out", toolCallId: "q-expired" } } }));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    response.end(line({ done: { finalText: "finished anyway" } }));
+  });
+  try {
+    const fatal = new PermissionWaitExpiredError(
+      { action: "code", id: "q-expired", resource: "run_shell: rm -rf out", summary: "run_shell: rm -rf out" }, 25);
+    await assert.rejects(
+      () => createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url })(
+        options({ requestApproval: async () => { throw fatal; } } as never),
+      ).execute("go"),
+      (error: unknown) => {
+        assert.equal(error, fatal, "the run dies of the wait, not of a refusal it invented");
+        return true;
+      },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    // Nothing was answered. Sending "deny" is the bug: it turns an unanswered
+    // question into a decision the user never made.
+    assert.deepEqual(decisions, [], "no decision may be delivered for an expired question");
   } finally {
     await adapter.close();
   }
