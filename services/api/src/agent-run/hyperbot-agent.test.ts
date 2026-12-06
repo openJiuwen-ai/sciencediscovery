@@ -13,7 +13,7 @@
 
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -24,6 +24,7 @@ import { createMainAgentProfile, type AgentEvent } from "@sciencediscovery/orche
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 import { configuredAgentExecutor, createAgentRun } from "./create-agent-run.js";
 import { createHyperbotAgentFactory, hyperbotConfigFromEnv } from "./hyperbot-agent.js";
+import { handleHyperbotModelGateway } from "./hyperbot-model-gateway.js";
 import { prepareHyperbotTools } from "./hyperbot-tools.js";
 
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "arch:amd64", "arch:arm64"] });
@@ -212,6 +213,100 @@ test("projects a Hyperbot run into ScienceDiscovery and resumes the execution cu
       usage: { inputTokens: 7, outputTokens: 4, totalTokens: 11 } });
   } finally {
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("Hyperbot reports the final model output limit even when the worker only returns execution_failed", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "sd-hyperbot-output-limit-"));
+  const workspaceRoot = join(dataDir, "workspace");
+  await mkdir(workspaceRoot);
+  const gatewayToken = "science-hyperbot-model-fixture-token";
+  let base: URL;
+  let externalId: string;
+  let outputLimit = true;
+  let recover = false;
+  let terminal = false;
+  const execution = () => ({ externalId, run: { id: "host-run", state: terminal ? "failed" : "queued",
+    error: terminal ? "execution_failed" : undefined } });
+  const server = createServer((request, response) => {
+    void (async () => {
+      const url = new URL(request.url ?? "/", base);
+      if (await handleHyperbotModelGateway(request, response, url)) return;
+      if (url.pathname === "/provider/chat/completions") {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(chunk);
+        const body = JSON.parse(Buffer.concat(chunks).toString());
+        if (body.messages.some((message: { content?: unknown }) => message.content === "Housekeeping fixture")) {
+          response.writeHead(400, { "content-type": "application/json" })
+            .end(JSON.stringify({ error: { message: "unsupported housekeeping request" } }));
+          return;
+        }
+        const end = outputLimit ? "length" : "stop";
+        const answer = outputLimit ? { reasoning_content: "private reasoning" } : { content: "ok" };
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        for (const payload of [
+          { choices: [{ delta: answer }] },
+          { choices: [{ delta: {}, finish_reason: end }], usage: { prompt_tokens: 40, completion_tokens: 16_384, total_tokens: 16_424 } },
+        ]) response.write(`data: ${JSON.stringify(payload)}\n\n`);
+        response.end("data: [DONE]\n\n");
+        return;
+      }
+      if (url.pathname === "/v1/host-executions") {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(chunk);
+        const body = JSON.parse(Buffer.concat(chunks).toString());
+        externalId = body.externalId;
+        const modelCall = async (housekeeping = false) => {
+          const result = await fetch(new URL(`/internal/hyperbot-model/${externalId}/v1/chat/completions`, base), {
+            method: "POST", headers: { authorization: `Bearer ${gatewayToken}`, "content-type": "application/json",
+              ...(housekeeping ? { "x-sciencediscovery-model-purpose": "housekeeping" } : {}) },
+            body: JSON.stringify({ model: "fixture",
+              messages: [{ role: "user", content: housekeeping ? "Housekeeping fixture" : body.input }], stream: true }),
+          });
+          if (housekeeping) return assert.equal(result.status, 400);
+          assert.equal(result.status, 200);
+          assert.match(await result.text(), new RegExp(`"finish_reason":"${outputLimit ? "length" : "stop"}"`));
+        };
+        await modelCall();
+        await modelCall(true);
+        if (recover) { outputLimit = false; await modelCall(); }
+        response.writeHead(202).end(JSON.stringify(execution()));
+        return;
+      }
+      if (url.pathname.endsWith("/events")) {
+        terminal = true;
+        response.writeHead(200, { "content-type": "text/event-stream" }).end(
+          'id: 1\ndata: {"id":1,"runId":"host-run","attempt":0,"type":"run.state_changed","state":"failed"}\n\n',
+        );
+        return;
+      }
+      response.writeHead(200).end(JSON.stringify(execution()));
+    })().catch((error: unknown) => {
+      if (!response.headersSent) response.writeHead(500);
+      response.end(String(error));
+    });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  base = new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+  const unused = async () => { throw new Error("local tools were invoked"); };
+  const factory = createHyperbotAgentFactory({ url: base, token, modelRoute: "science-text", mode: "gateway", gatewayToken });
+  const run = (id: string) => factory({
+    config: { baseUrl: new URL("/provider", base).href, model: "fixture", dataDir },
+    enabledConnectorIds: [], sessionId: id, workspaceRoot,
+    versioning: { agentId: "main", trajectoryId: id, requestExecutionId: id },
+    executePython: unused, executeShell: unused,
+  }).execute("Report the sample.");
+  try {
+    await assert.rejects(run("cut"), {
+      message: "The model reached its output limit before completing the response (finish_reason=length, output_tokens=16384).",
+    });
+    recover = true;
+    terminal = false;
+    await assert.rejects(run("recovered"), { message: "Hyperbot execution ended with execution_failed" });
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     await rm(dataDir, { recursive: true, force: true });
   }
 });

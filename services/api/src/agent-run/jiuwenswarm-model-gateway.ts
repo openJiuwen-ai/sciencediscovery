@@ -691,7 +691,7 @@ export function prepareModelGateway(
       const status = failure instanceof ModelRequestError && failure.statusCode >= 400 && failure.statusCode < 600 ? failure.statusCode : 502;
       const original = failure instanceof Error ? failure.message : String(failure);
       const message = endpoint.apiToken ? original.split(endpoint.apiToken).join("[redacted]") : original;
-      if (!controller.signal.aborted) lifecycle?.onFailure?.(message);
+      if (!auxiliary && !controller.signal.aborted) lifecycle?.onFailure?.(message);
       if (response.headersSent) {
         // Mid-stream: tell the client the way OpenAI does, then stop.
         response.write(`data: ${JSON.stringify({ error: { message, type: "model_gateway_error" } })}\n\n`);

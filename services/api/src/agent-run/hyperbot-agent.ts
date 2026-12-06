@@ -328,7 +328,10 @@ class HyperbotAgent implements NativeAgentHandle {
           signal, { progress: () => this.deadlines.progress(), historyPrefix, recoversWithheldCalls: false,
             taskHistory: tools?.taskHistory,
             systemPromptTail: this.options.runContract ? formatRunContract(this.options.runContract) : undefined,
-            beforeTurn: () => { taskModelTurns += 1; },
+            beforeTurn: () => {
+              taskModelTurns += 1;
+              modelGatewayFailure = undefined;
+            },
             onTextDelta: (delta) => {
               if (!this.response) return;
               streamedResponseId = this.response.id;
@@ -358,6 +361,12 @@ class HyperbotAgent implements NativeAgentHandle {
               }
             },
             completed: async (turn, history, call, thinking) => {
+              // A length finish is a valid provider response. Hyperbot may fail the
+              // execution after reading it, without a gateway exception to report.
+              if (turn.truncated) {
+                const output = turn.usage ? `, output_tokens=${turn.usage.outputTokens}` : "";
+                modelGatewayFailure = `The model reached its output limit before completing the response (finish_reason=length${output}).`;
+              }
               tools?.beginBatch(turn.truncated ? [] : turn.toolCalls);
               if (thinking && call) this.emit({ type: "message_update",
                 assistantMessageEvent: { type: "thinking_delta", responseId: call.responseId, delta: thinking } });
