@@ -4,7 +4,7 @@
 import { timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
-import { resolveModelClientPolicy, type ModelEndpoint } from "@sciencediscovery/model";
+import type { ModelClientPolicy, ModelEndpoint } from "@sciencediscovery/model";
 
 import { prepareModelGateway, type ModelCallObserver, type ModelGatewayLifecycle } from "./jiuwenswarm-model-gateway.js";
 
@@ -18,6 +18,7 @@ export function registerHyperbotModelGateway(
   externalId: string,
   token: string,
   endpoint: ModelEndpoint,
+  policy: ModelClientPolicy,
   signal: AbortSignal,
   lifecycle: ModelGatewayLifecycle,
   observer?: ModelCallObserver,
@@ -25,7 +26,7 @@ export function registerHyperbotModelGateway(
 ): () => void {
   signal.throwIfAborted();
   if (registrations.has(externalId)) throw new Error("The Hyperbot model gateway already has this execution");
-  const gateway = prepareModelGateway(endpoint, resolveModelClientPolicy(), signal, undefined, observer, lifecycle, token, resolveToken);
+  const gateway = prepareModelGateway(endpoint, policy, signal, undefined, observer, lifecycle, token, resolveToken);
   const registration = { authorization: Buffer.from(`Bearer ${token}`), gateway };
   registrations.set(externalId, registration);
   const release = () => {

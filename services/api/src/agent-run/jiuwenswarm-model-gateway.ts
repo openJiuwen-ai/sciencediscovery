@@ -253,6 +253,7 @@ export interface ModelGatewayLifecycle {
   onFailure?(message: string): void;
   /** Previous conversation owned by the host, supplied separately from the active Worker conversation. */
   historyPrefix?: readonly HistoryMessage[];
+  agentCoreCompaction?: boolean;
   /** Original provider usage, before Swarm can replace unreported fields with zero. Task calls only. */
   onUsage?(usage: ModelUsage | undefined): void;
   /** Synchronous admission, before sending a task model request upstream. */
@@ -389,7 +390,8 @@ export function prepareModelGateway(
     const { history: requestHistory, systemPrompt, tools } = translated;
     const history = lifecycle?.historyPrefix?.length ? [...lifecycle.historyPrefix, ...requestHistory] : requestHistory;
     const housekeeping = request.headers["x-sciencediscovery-model-purpose"] === "housekeeping";
-    const auxiliary = housekeeping || isSwarmCompaction(body);
+    const auxiliary = housekeeping || isSwarmCompaction(body) ||
+      (lifecycle?.agentCoreCompaction && request.headers["x-hyperbot-model-purpose"] === "context-compaction");
     // The legacy default-model route selects the latest active endpoint, not
     // necessarily the owner of its housekeeping work. It cannot renew a run.
     const progress = () => { if (!housekeeping) lifecycle?.progress(); };

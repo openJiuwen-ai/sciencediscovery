@@ -14,6 +14,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 
+import { resolveModelClientPolicy } from "@sciencediscovery/model";
 import type { AgentEvent, AgentHistoryMessage } from "@sciencediscovery/orchestration";
 
 import { formatRunContract, modelEndpointFor, type NativeAgentHandle, type NativeAgentOptions } from "../native-agent/index.js";
@@ -140,6 +141,20 @@ function readHistory(history: readonly AgentHistoryMessage[]): HistoryTurn[] {
   }
   finish();
   return turns;
+}
+
+/** Bound the hosted snapshot to the transport. Agent Core budgets what reaches the model. */
+function hostedHistory(history: HistoryTurn[]): HistoryTurn[] {
+  let remaining = 1024 * 1024;
+  const turns: HistoryTurn[] = [];
+  for (const turn of history.slice(-256).reverse()) {
+    const entry = { id: turn.id, input: turn.input.slice(0, 12_000).toWellFormed(),
+      output: turn.output.slice(0, 64_000).toWellFormed() };
+    remaining -= Buffer.byteLength(JSON.stringify(entry)) + 1;
+    if (remaining < 0) break;
+    turns.push(entry);
+  }
+  return turns.reverse();
 }
 
 class HyperbotHttpError extends Error {
@@ -324,12 +339,14 @@ class HyperbotAgent implements NativeAgentHandle {
       }
     };
     const priorHistory = this.options.gatewayHistory ?? [];
-    const history = this.config.mode === "fixed" ? readHistory(priorHistory) : [];
-    const historyPrefix = this.config.mode === "gateway" ? priorHistory.filter((message) =>
-      message.role === "user" || message.role === "assistant" || message.role === "tool") : [];
-    for (const message of historyPrefix) {
-      if (Array.isArray(message.content)) historyText(message.content);
+    const replay = readHistory(priorHistory);
+    const history = this.config.mode === "gateway" ? hostedHistory(replay) : replay;
+    const modelPolicy = resolveModelClientPolicy();
+    const contextWindow = this.options.config.contextWindow ?? 131_072;
+    if (this.config.mode === "gateway") {
+      modelPolicy.maxTokens = Math.min(modelPolicy.maxTokens, Math.max(1, Math.floor(contextWindow / 4)));
     }
+    const windowTokens = this.config.mode === "gateway" ? Math.max(1, contextWindow - modelPolicy.maxTokens) : undefined;
     const protectedInstructions = tools?.systemPrompt ?? [this.options.workflowInstructions,
       this.options.runContract ? formatRunContract(this.options.runContract) : undefined].filter(Boolean).join("\n\n");
     if (!text.trim() || text.length > 64_000 || protectedInstructions.length > 96_000
@@ -337,16 +354,16 @@ class HyperbotAgent implements NativeAgentHandle {
       throw new Error("This run exceeds Hyperbot's text or history limits");
     }
     const externalId = `sd-${sha256([this.options.sessionId, identities.trajectoryId, identities.requestExecutionId])}`;
-    const revision = sha256([this.config.mode === "fixed" ? history : historyPrefix, protectedInstructions]);
+    const revision = sha256([history, protectedInstructions, windowTokens]);
     const input = {
       version: 1, externalId, input: text, modelRoute: this.config.modelRoute,
       ...(this.config.mode === "gateway" && { model: { id: this.options.config.model, acceptsImages: false } }),
       ...(tools && { toolCatalog: this.config.toolCatalog }),
-      context: { revision, history, ...(protectedInstructions && { protectedInstructions }) },
+      context: { revision, history, ...(protectedInstructions && { protectedInstructions }), ...(windowTokens && { windowTokens }) },
       ...(this.enforcedMaxModelTurns !== undefined ? { budget: { maxModelCalls: this.enforcedMaxModelTurns } } : {}),
     };
     const execution = JSON.stringify(input);
-    if (Buffer.byteLength(execution) > 192 * 1024) throw new Error("This run exceeds Hyperbot's context size limit");
+    if (Buffer.byteLength(execution) > (windowTokens ? 2 * 1024 * 1024 : 192 * 1024)) throw new Error("This run exceeds Hyperbot's context size limit");
     const body = tools ? JSON.stringify({ ...input, tools: tools.catalog }) : execution;
     if (tools && Buffer.byteLength(body) > 2 * 1024 * 1024) throw new Error("This run exceeds Hyperbot's submission size limit");
     this.deadlines.start();
@@ -365,8 +382,8 @@ class HyperbotAgent implements NativeAgentHandle {
         await trajectory.start({ executor: "hyperbot", model: { model: endpoint.model, apiProtocol: endpoint.apiProtocol,
           apiVariant: endpoint.apiVariant }, tools: tools?.catalog ?? [] })
           .catch(() => console.warn("[hyperbot-agent] could not initialize the trajectory"));
-        unregisterGateway = registerHyperbotModelGateway(externalId, this.config.gatewayToken, endpoint,
-          signal, { progress: () => this.deadlines.progress(), historyPrefix, recoversWithheldCalls: false,
+        unregisterGateway = registerHyperbotModelGateway(externalId, this.config.gatewayToken, endpoint, modelPolicy,
+          signal, { progress: () => this.deadlines.progress(), agentCoreCompaction: true, recoversWithheldCalls: false,
             beforeTurn: () => {
               taskModelTurns += 1;
               modelGatewayFailure = undefined;
@@ -388,7 +405,7 @@ class HyperbotAgent implements NativeAgentHandle {
             onUsage: (usage) => this.emit(usage ? { type: "model_usage", usage, usageReported: true } : { type: "model_usage", usageReported: false }),
           }, {
             request: async (request) => {
-              for (const message of request.history.slice(historyPrefix.length)) {
+              for (const message of request.history) {
                 if (message.role !== "tool" || typeof message.tool_call_id !== "string" || typeof message.content !== "string") continue;
                 const call = nativeCalls.get(message.tool_call_id);
                 if (!call || call.output !== undefined) continue;
@@ -423,9 +440,9 @@ class HyperbotAgent implements NativeAgentHandle {
               }
               if (thinking && call) this.emit({ type: "message_update",
                 assistantMessageEvent: { type: "thinking_delta", responseId: call.responseId, delta: thinking } });
-              if (!turn.truncated && !turn.toolCalls.length && history.slice(historyPrefix.length)
-                .some((message) => message.role === "user" && message.content === text)) {
-                this.lastModelMessages = [...history, turn.assistantMessage];
+              const current = history.findLastIndex((message) => message.role === "user" && message.content === text);
+              if (!turn.truncated && !turn.toolCalls.length && current >= 0) {
+                this.lastModelMessages = [...priorHistory, ...history.slice(current), turn.assistantMessage];
               }
               await trajectory.modelCompleted(turn, history, call);
             },

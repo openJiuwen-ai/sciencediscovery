@@ -205,6 +205,8 @@ test("projects native tool replies when the model gateway and tool status arrive
   let externalId: string;
   let state = "queued";
   const execution = () => ({ externalId, run: { id: "host-run", state, output: state === "succeeded" ? "Done." : null } });
+  const priorHistory = [{ role: "user", content: "Remember the report code." },
+    { role: "assistant", content: "The report code is R7." }];
   const userMessage = { role: "user", content: "Check the retained result." };
   const requestModel = async (messages: unknown[]) => {
     const result = await fetch(new URL(`/internal/hyperbot-model/${externalId}/v1/chat/completions`, base), {
@@ -222,6 +224,7 @@ test("projects native tool replies when the model gateway and tool status arrive
         const chunks: Buffer[] = [];
         for await (const chunk of request) chunks.push(chunk);
         const { messages } = JSON.parse(Buffer.concat(chunks).toString());
+        assert.equal(messages.filter((message: { content?: string }) => message.content === priorHistory[0]!.content).length, 1);
         const followUp = messages.some((message: { role: string }) => message.role === "tool");
         const delta = followUp ? { content: "Done." } : { tool_calls: toolCalls.map((call, index) => ({ index, ...call })) };
         response.writeHead(200, { "content-type": "text/event-stream" });
@@ -232,8 +235,11 @@ test("projects native tool replies when the model gateway and tool status arrive
       } else if (url.pathname === "/v1/host-executions") {
         const chunks: Buffer[] = [];
         for await (const chunk of request) chunks.push(chunk);
-        ({ externalId } = JSON.parse(Buffer.concat(chunks).toString()));
-        await requestModel([userMessage]);
+        const submission = JSON.parse(Buffer.concat(chunks).toString());
+        ({ externalId } = submission);
+        assert.equal(submission.context.windowTokens, 24_576);
+        assert.deepEqual(submission.context.history, [{ id: "turn-1", input: priorHistory[0]!.content, output: priorHistory[1]!.content }]);
+        await requestModel([...priorHistory, userMessage]);
         response.writeHead(202).end(JSON.stringify(execution()));
       } else if (url.pathname.endsWith("/events")) {
         const event = (id: number, entry: Record<string, unknown>) =>
@@ -244,7 +250,7 @@ test("projects native tool replies when the model gateway and tool status arrive
         response.writeHead(200, { "content-type": "text/event-stream" });
         response.write(toolState(1, 0, "complete") + toolState(2, 1, "executing"));
         await secondToolStarted.promise;
-        await requestModel([userMessage, { role: "assistant", content: "", tool_calls: toolCalls }, ...calls.map(call => ({
+        await requestModel([...priorHistory, userMessage, { role: "assistant", content: "", tool_calls: toolCalls }, ...calls.map(call => ({
           role: "tool", tool_call_id: call.id, content: call.output,
         }))]);
         state = "succeeded";
@@ -264,8 +270,8 @@ test("projects native tool replies when the model gateway and tool status arrive
     const unused = async () => { throw new Error("local tools were invoked"); };
     const handle = createHyperbotAgentFactory({ url: base, token, modelRoute: "science-gateway", mode: "gateway", gatewayToken,
       toolCatalog: { id: "science-tools", version: "1" } })({
-      config: { baseUrl: new URL("provider", base).href, model: "fixture", dataDir },
-      enabledConnectorIds: [], sessionId: "session", workspaceRoot, runTimeoutMs: 8000,
+      config: { baseUrl: new URL("provider", base).href, model: "fixture", dataDir, contextWindow: 32_768 },
+      enabledConnectorIds: [], gatewayHistory: priorHistory, sessionId: "session", workspaceRoot, runTimeoutMs: 8000,
       versioning: { agentId: "main", trajectoryId: "trajectory", requestExecutionId: "execution" },
       executePython: unused, executeShell: unused,
     });
@@ -273,7 +279,10 @@ test("projects native tool replies when the model gateway and tool status arrive
       observed.push(event);
       if (event.type === "tool_execution_start" && event.toolCallId === "native-1") secondToolStarted.resolve();
     });
-    await handle.execute(userMessage.content);
+    const result = await handle.execute(userMessage.content);
+    assert.deepEqual(result.finalMessages.slice(0, 3), [...priorHistory, userMessage]);
+    assert.deepEqual(result.finalMessages.filter(message => message.role === "tool").map(message => message.content),
+      calls.map(call => call.output));
     const starts = observed.filter(event => event.type === "tool_execution_start");
     assert.deepEqual(starts.map(event => event.args), calls.map(call => call.args));
     const ends = observed.filter(event => event.type === "tool_execution_end");

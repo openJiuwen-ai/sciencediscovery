@@ -22,9 +22,9 @@ These deployments connect to a separately installed Hyperbot headless service. S
 
 ### 1. Install and provision Hyperbot
 
-Use a headless build that supports execution-scoped model routes, host-submitted tool catalogs, and native web reading. You can build from [Hyperbot commit `ef7886c`](https://github.com/Birfy/hyperbot/tree/ef7886c332fc2a592c3b99ed866758110b2854a1). The deployment must include `@hyperbot/web-search`. Follow the [headless installation guide](https://github.com/Birfy/hyperbot/blob/ef7886c332fc2a592c3b99ed866758110b2854a1/docs/operations.md#installed-headless-server) to set up Node 24, Python 3.12, Worker dependencies, `HYPERBOT_HOME`, an administrator token, the database path, and the default model.
+Use a headless build that supports execution-scoped model routes, host-submitted tool catalogs, native web reading, and hosted context windows. You can build from [Hyperbot commit `01a9c4d`](https://github.com/Birfy/hyperbot/tree/01a9c4debf9c460a1c2fa02565452a7d6f39f44c). The deployment must include `@hyperbot/web-search`. Follow the [headless installation guide](https://github.com/Birfy/hyperbot/blob/01a9c4debf9c460a1c2fa02565452a7d6f39f44c/docs/operations.md#installed-headless-server) to set up Node 24, Python 3.12, Worker dependencies, `HYPERBOT_HOME`, an administrator token, the database path, and the default model.
 
-Start Hyperbot with `HYPERBOT_PROFILE=minimal` for initial provisioning. Follow the [trusted-host provisioning example](https://github.com/Birfy/hyperbot/tree/ef7886c332fc2a592c3b99ed866758110b2854a1/examples/trusted-host) to create the application, service principal, and Bot. The example writes a `binding.json` containing `appId`, `userId`, and `botId`, plus a `token` file with the application credential. Enable `web_search` and `fetch_webpage` on that Bot for native web search and reading. Stop the provisioning instance and restart it against the same database with the settings below.
+Start Hyperbot with `HYPERBOT_PROFILE=minimal` for initial provisioning. Follow the [trusted-host provisioning example](https://github.com/Birfy/hyperbot/tree/01a9c4debf9c460a1c2fa02565452a7d6f39f44c/examples/trusted-host) to create the application, service principal, and Bot. The example writes a `binding.json` containing `appId`, `userId`, and `botId`, plus a `token` file with the application credential. Enable `web_search` and `fetch_webpage` on that Bot for native web search and reading. Stop the provisioning instance and restart it against the same database with the settings below.
 
 ### 2. Configure both services
 
@@ -56,7 +56,7 @@ node "$HYPERBOT_HOME/server/dist/headless.js" serve
 ./scripts/start-stack.sh --mode local --hyperbot
 ```
 
-Sign in using the terminal instructions, configure a model in **System settings → Model registry**, and run a test conversation. An authenticated `GET /api/health` should report `"agentExecutor":"hyperbot"`. For a web smoke test, grant the native web tools and enable a free engine or save a DeepSeek search key under **Settings → Web Search**. With the gateway enabled, the model selected for the SD run also serves context compaction and memory extraction.
+Sign in using the terminal instructions, configure a model in **System settings → Model registry**, and run a test conversation. An authenticated `GET /api/health` should report `"agentExecutor":"hyperbot"`. For a web smoke test, grant the native web tools and enable a free engine or save a DeepSeek search key under **Settings → Web Search**. With the gateway enabled, the selected model also handles Hyperbot's context compaction. Hyperbot counts prior SD turns, the active task, and its tool results in the same model window. It compacts older context as needed while SD retains the full conversation transcript.
 
 ### Build a Hyperbot package
 
