@@ -1279,6 +1279,24 @@ test("win smoke: perf-smoke-win.ps1 keeps the mac smoke's rails and chat chain (
   // the chat chain (⑤'s own measurement): every mac step, win spelling
   // chat 1: the HEALTH-200 regex as written in the ps1 (dots escaped PS-style)
   assert.ok(/url=http:\/\/127\\\.0\\\.0\\\.1:\\d\+\/api\/health/.test(ps1), "chat 1: API origin from the run's HEALTH-200 evidence line");
+  // chat 1, which match: a relaunched or reconnecting app emits a SECOND
+  // HEALTH line on a new port, so the first match is a dead address. Both
+  // platforms must therefore take the LAST one — the mac smoke always has
+  // (`tail -1`), and the win twin used `[regex]::Match` (first match) until
+  // this assertion existed. Pin the choice on both sides, and pin that the
+  // win code does not silently fall back to the single-match form.
+  assert.ok(
+    /grep -o 'url=http:\/\/127\.0\.0\.1:\[0-9\]\*\/api\/health' \| tail -1/.test(mac),
+    "chat 1 (mac): the API origin is the LAST HEALTH line in the delta",
+  );
+  assert.ok(
+    /\[regex\]::Matches\(\$delta/.test(ps1) && /\$hits\[\$hits\.Count - 1\]/.test(ps1),
+    "chat 1 (win): the API origin is the LAST HEALTH line in the delta, not the first match",
+  );
+  assert.ok(
+    !/\[regex\]::Match\(\$delta/.test(ps1),
+    "chat 1 (win): the single-match form is gone — it took the first, possibly dead, origin",
+  );
   assert.ok(/secrets\\auth-token/.test(ps1), "chat 2: Bearer token from <dataDir>\\secrets\\auth-token");
   assert.ok(/sd-mock-model\.mjs/.test(ps1) && /listening on 127\\\.0\\\.0\\\.1/.test(ps1), "chat 3: the mock prints its kernel-bound port; smoke waits for the line");
   assert.ok(/openai-chat-completions/.test(ps1), "chat 4: the wire family the API requires (variant names rejected)");
