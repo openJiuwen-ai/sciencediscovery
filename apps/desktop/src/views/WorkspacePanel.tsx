@@ -687,7 +687,11 @@ export function WorkspacePanel({
 
   // Leaving full screen by Escape leaves it the way the button does, unless a
   // surface above the panel — one that keeps its own listener — is open.
-  useTopmostEscape(toggleFullscreen, fullscreen && !expanded && !escapeStandDown);
+  // The token is taken only while full screen is on, and it does not block the
+  // search shortcut: this panel is mounted on every page and the reader is *in*
+  // the reading mode, not under a dialog — the palette is meant to stand it down
+  // (#1732 queue review).
+  useTopmostEscapeWhileOpen(toggleFullscreen, fullscreen && !expanded && !escapeStandDown, false);
 
   // The document has its new width by now, so the reader's place can be put
   // back before anything is painted.
