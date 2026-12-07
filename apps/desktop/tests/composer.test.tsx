@@ -527,51 +527,6 @@ test("a design's command is a token in front of the sentence, not text", () => {
   assert.equal(render(false).includes("请描述你想要优化的对象和评估标准"), false);
 });
 
-test("a seeded design says in the composer that sending starts it", () => {
-  const seeded = { command: "/evolve-design --algorithm puct", nonce: 1, owner: "s1", surfaceKey: "s1", text: "让压缩比更高" };
-  // Both mounts of the composer show it: the conversation's, and the landing
-  // one that is all there is before a Session exists. The hand-off must not be
-  // silent in either.
-  for (const landing of [false, true]) {
-    const markup = render(false, { landing, projects: [], seededCommand: seeded, surfaceKey: "s1" });
-    assert.match(markup, /class="composer-seeded-hint" role="status">已填入输入框，按发送开始设计<\/p>/u);
-  }
-  // It belongs to the token: once the token is gone, so is the instruction.
-  assert.equal(render(false).includes("已填入输入框，按发送开始设计"), false);
-});
-
-test("the hand-off line has a live region before anything is seeded", () => {
-  // A live region only announces if it existed before its content arrived, so
-  // the paragraph is always mounted and simply empty until a seed can send.
-  const empty = render(false);
-  assert.match(empty, /<p class="composer-seeded-hint" role="status"><\/p>/u,
-    "the status region is not mounted until the seed arrives, so some readers never hear it");
-});
-
-test("a seed on a composer that cannot send promises nothing", () => {
-  // Testing a model before making it the default is ordinary; a read-only or
-  // model-less composer is the other case. "Press send" there would be the
-  // same no-op #1612 is about, so the region stays empty.
-  const seeded = { command: "/evolve-design --algorithm puct", nonce: 1, owner: "s1", surfaceKey: "s1", text: "让压缩比更高" };
-  const markup = render(false, { landing: true, projects: [], seededCommand: seeded, selectedModelId: null, surfaceKey: "s1" });
-  assert.match(markup, /class="composer-seeded-hint" role="status">已填入输入框，尚未可发送<\/p>/u,
-    "a composer that cannot send still has to say the hand-off happened, but not promise a send");
-  assert.equal(markup.includes("已填入输入框，按发送开始设计"), false);
-});
-
-test("an idea-tree token keeps its command and task without the design hint", () => {
-  // Idea Tree uses the same composer token, but its command has its own
-  // promise. Only the evolve command may claim that sending starts a design.
-  const markup = render(false, {
-    landing: true,
-    seededCommand: { command: "/idea-tree-team", nonce: 1, owner: "s1", surfaceKey: "s1", text: "研究钙钛矿带隙" },
-    surfaceKey: "s1",
-  });
-  assert.match(markup, /composer-command-text">\/idea-tree-team</u);
-  assert.match(markup, /<textarea[^>]*>研究钙钛矿带隙<\/textarea>/u);
-  assert.equal(markup.includes("已填入输入框，按发送开始设计"), false);
-});
-
 test("sending a seeded design joins the token to the sentence once", async () => {
   const sent: { command?: string; content: string }[] = [];
   let view;

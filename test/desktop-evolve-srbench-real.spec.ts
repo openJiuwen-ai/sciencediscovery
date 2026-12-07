@@ -327,10 +327,6 @@ test("desktop /evolve-design reaches three PUCT expansions on an LLM-SRBench pro
       await expect(area).toBeVisible({ timeout: 30_000 });
       await expect(area).toHaveValue(PROBLEM);
       await expect(page.locator(".composer-command")).toContainText("/evolve-design");
-      // The dialog only filled the input: say so, and put the caret at the end
-      // so Enter is the next thing a reader would naturally press.
-      await expect(page.locator(".composer-seeded-hint")).toHaveText("已填入输入框，按发送开始设计");
-      await expect(area).toBeFocused();
       const before = new Set((await api<DesktopRun[]>(page, sessionRuns())).map((run) => run.id));
       await area.press("Enter");
       // The setup dialog replaced the second "确认演进设置" card: the composer's

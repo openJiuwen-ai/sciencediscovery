@@ -121,10 +121,6 @@ async function startDesign(page: Page, options: { unisolated?: boolean } = {}): 
   }
   await expect(dialog).toBeHidden();
   // The dialog places the command in the composer; sending is the user's.
-  // The composer must say so, and the caret must be where the next sentence
-  // starts, rather than leaving a filled field that looks already sent.
-  await expect(page.locator(".composer-seeded-hint")).toHaveText(/已填入输入框/);
-  await expect(page.locator("#composer-textarea")).toBeFocused();
   await page.getByRole("button", { name: "发送", exact: true }).click();
 }
 
@@ -392,19 +388,8 @@ test("the settings row still opens the create dialog while a search runs, and sa
 });
 
 test("the create dialog collects the task and hands the whole command to the composer", async ({ page }) => {
-  const mock = await installMockApi(page, {
-    sessions: [makeSession({
-      messages: [
-        { content: "先看看这个压缩任务", createdAt: CREATED_AT, id: "message-context", role: "user" },
-      ],
-    })],
-  });
+  const mock = await installMockApi(page, { sessions: [makeSession()] });
   await page.goto("/");
-  // A transcript is what makes this the conversation mount; without one the
-  // same composer is the landing surface and the screenshot would not show
-  // where the hand-off lands after a real turn.
-  await page.locator(".side-session-name", { hasText: "晶体结构分析" }).click();
-  await expect(page.locator(".composer")).not.toHaveClass(/is-landing/);
 
   await openEvolve(page);
   const dialog = page.getByRole("dialog", { name: "新建程序演进实验" });
@@ -455,13 +440,6 @@ test("the create dialog collects the task and hands the whole command to the com
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.locator(".composer-command")).toHaveText("/evolve-design --algorithm openevolve --no-confirm");
   await expect(page.locator("#composer-textarea")).toHaveValue("让压缩比更高，且完全无损");
-  // A closed dialog is not a started design: the composer names the next step
-  // and holds the caret at the end of the task, with the token intact.
-  // The hand-off is announced in both wordings: the full one when the composer
-  // can send, the neutral one when it cannot yet. What must not happen is
-  // silence, and what must not be promised is a send that will not happen.
-  await expect(page.locator(".composer-seeded-hint")).toHaveText(/已填入输入框/);
-  await expect(page.locator("#composer-textarea")).toBeFocused();
   expect(posts(mock)).toHaveLength(0);
 
   await page.getByRole("button", { name: "发送", exact: true }).click();
@@ -477,32 +455,6 @@ test("the create dialog collects the task and hands the whole command to the com
   ).toBe(true);
   // The token belonged to that message, not to the composer.
   await expect(page.locator(".composer-command")).toHaveCount(0);
-  // The region is always mounted (a live region cannot appear with its text),
-  // so "nothing promised" is an empty line, not a missing one.
-  await expect(page.locator(".composer-seeded-hint")).toHaveText("");
-});
-
-test("a hand-off with no Session still tells the reader how to start it", async ({ page }) => {
-  // The landing composer is the whole surface before a Session exists. The
-  // dialog used to close here too, so an empty hand-off looked like nothing
-  // had happened at all.
-  const mock = await installMockApi(page, { sessions: [] });
-  await page.goto("/");
-  await page.waitForLoadState("networkidle");
-
-  await openEvolve(page);
-  const dialog = page.getByRole("dialog", { name: "新建程序演进实验" });
-  await dialog.getByLabel("任务描述").fill("让压缩比更高");
-  await dialog.getByRole("button", { name: "填入输入框" }).click();
-
-  await expect(dialog).toBeHidden();
-  await expect(page.locator(".composer")).toHaveClass(/is-landing/);
-  await expect(page.locator(".composer-command")).toHaveText("/evolve-design --algorithm puct");
-  await expect(page.locator("#composer-textarea")).toHaveValue("让压缩比更高");
-  await expect(page.locator(".composer-seeded-hint")).toHaveText(/已填入输入框/);
-  await expect(page.locator("#composer-textarea")).toBeFocused();
-  // Filling is not sending: no Session was created and no message left.
-  expect(posts(mock)).toHaveLength(0);
 });
 
 test("a short window scrolls the fields and keeps the start reachable", async ({ page }) => {

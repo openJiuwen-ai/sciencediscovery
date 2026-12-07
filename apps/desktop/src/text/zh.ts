@@ -397,9 +397,6 @@ export const ZH = {
     stop: "停止",
     /** 设计命令上的 ✕：对话框给的是建议，改主意的人要能把它去掉再说话。 */
     clearCommand: "移除指令",
-    /** 对话框填入命令后，composer 里说清下一步：发送才会真正开始设计。 */
-    seededHint: "已填入输入框，按发送开始设计",
-      seededHintBlocked: "已填入输入框，尚未可发送",
     modelSelect: "选择模型",
     addCustomModel: "添加自定义模型",
     pillLocked: "这一轮跑完才能切换模型",
