@@ -611,12 +611,22 @@ test("② install duration is 缺失, never the automation's ditto number", (t) 
   assert.doesNotMatch(card[0], /28\.0s|28000/, "the ditto number must not appear as the measured value");
 });
 
-test("⑥ on macOS reads 无需看护, not a fabricated clean sweep", (t) => {
+test("⑥ reads the platform's own verdict, never a fabricated clean sweep", (t) => {
+  // The card must report what THIS platform can know. On macOS nothing is
+  // swept (not-applicable); elsewhere no uninstall ran (missing). Matching the
+  // prose instead of the verdict is what let a hard-coded "macOS" hint stay
+  // green on Linux CI, so the assertion is on the verdict cell itself.
   const { html } = renderHtmlFor(t);
-  assert.match(html, /无需看护/, "macOS has nothing to sweep");
-  const card = html.split("⑥ 卸载残留").slice(-1)[0];
+  const isMac = process.platform === "darwin";
+  const card = html.split("⑥ 卸载残留").slice(-1)[0].slice(0, 900);
+  if (isMac) {
+    assert.match(card, /无需看护/, "macOS has nothing to sweep");
+  } else {
+    assert.match(card, /缺失/, "a platform that never uninstalled must say 缺失");
+    assert.doesNotMatch(card, /无需看护/, "do not claim macOS semantics on another platform");
+  }
   // "0 residue, passed" would be reporting a test nobody ran.
-  assert.doesNotMatch(card.slice(0, 900), />通过</, "⑥ must not wear a 通过 badge on a mac");
+  assert.doesNotMatch(card, />通过</, "⑥ must not wear a 通过 badge when no sweep happened");
 });
 
 function escRe(s) {
