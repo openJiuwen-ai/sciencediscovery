@@ -5,6 +5,7 @@
 
 import { expect } from "@playwright/test";
 import { test } from "./helpers/e2e.ts";
+import { requireTaskDelegation } from "./helpers/task-delegation.ts";
 import { artifactTree, cleanupJourney, createProjectAndSession, openProjectSession,
   readRunActivity, scriptedModel, sendUserMessage, waitForRunTerminal } from "./helpers/journeys.ts";
 
@@ -26,7 +27,7 @@ import { artifactTree, cleanupJourney, createProjectAndSession, openProjectSessi
  * CostSideEffects: No billable API calls; temporary project and model removed in finally.
  */
 test("Swarm child tool failure recovers and parent delivers report", { tag: ["@mocked","@category:e2e","@os:linux","@arch:amd64","@model:mock","@sandbox:bubblewrap","@fixture:research"] }, async ({ page, journey }, testInfo) => {
-  expect(process.env.E2E_SWARM_TASK !== "1", "BLOCKED: requires Swarm backend with platform task delegation (E2E_SWARM_TASK=1)").toBe(false);
+  requireTaskDelegation("BLOCKED: requires backend task delegation (E2E_SWARM_TASK=1 or Hyperbot E2E_TASK_DELEGATION=1)");
   test.setTimeout(240_000);
   journey.scenario({ goal: "Recover from a child tool error without losing the parent research run",
     preconditions: ["Swarm-backed isolated stack", "platform task delegation", "local sandbox"] });

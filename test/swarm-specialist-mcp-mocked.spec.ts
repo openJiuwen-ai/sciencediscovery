@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { expect } from "@playwright/test";
 import type { TrajectoryDetail, TrajectoryIndex } from "../packages/trajectory/src/index.js";
 import { test } from "./helpers/e2e.ts";
+import { requireTaskDelegation } from "./helpers/task-delegation.ts";
 import { apiBaseUrl, authorizationHeader } from "./e2e-auth.js";
 import { cleanupJourney, createProjectAndSession, openProjectSession,
   sendUserMessage, waitForMcpTool, waitForRunTerminal } from "./helpers/journeys.ts";
@@ -32,7 +33,7 @@ import { researchModel } from "./helpers/research-model.ts";
  * CostSideEffects: Temporary MCP server, Specialist, model and project; cleaned up in finally.
  */
 test("Custom Specialist receives dedicated MCP and returns results through Swarm", { tag: ["@mocked","@category:e2e","@os:linux","@arch:amd64","@model:mock","@sandbox:bubblewrap","@fixture:research"] }, async ({ page, journey }, testInfo) => {
-  expect(process.env.E2E_SWARM_TASK !== "1", "BLOCKED: requires Swarm with platform task delegation").toBe(false);
+  requireTaskDelegation("BLOCKED: requires backend task delegation");
   test.setTimeout(240_000);
   const headers = authorizationHeader();
   const marker = `specialist-mcp-${Date.now()}`;

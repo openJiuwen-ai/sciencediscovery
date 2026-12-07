@@ -459,8 +459,16 @@ for busy_port in "${busy_ports[@]}"; do
 done
 
 if [[ "$backend" == "hyperbot" ]]; then
+  # Hyperbot owns task delegation through ScienceDiscovery's `task` tool; do not
+  # pretend it is Jiuwen Swarm (E2E_SWARM_TASK stays unset).
   unset E2E_SWARM_TASK
   export E2E_TASK_DELEGATION=1
+  # Offline literature fixture only swaps the API entrypoint and works on any
+  # backend. Research exclusive/MCP-proxy setup stays Jiuwen-specific above.
+  if [[ "$fixture" == literature ]]; then
+    export E2E_LITERATURE_FIXTURE=1
+    export SCIENCE_AGENT_API_ENTRYPOINT="$repository_root/test/fixtures/literature-api.mjs"
+  fi
   if [[ "$group" == "real" && -n "${E2E_LLM_TOKEN:-}" ]]; then
     # Real Hyperbot journeys use Hyperbot's native DeepSeek web-search plugin.
     # Reuse the configured DeepSeek model credential; never print it.

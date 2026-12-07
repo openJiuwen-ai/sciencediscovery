@@ -86,7 +86,7 @@ test('Hyperbot preserves the plan cases and accounts only for its observed backe
   const checked = await preflight(selected, { platform: 'linux', arch: 'x64', env: {} });
   assert.deepEqual(checked.problems.filter(({ code }) => code === 'MISSING_ENVIRONMENT').map(({ requirement }) => requirement),
     ['SCIENCE_E2E_HYPERBOT_HOME', 'SCIENCE_E2E_HYPERBOT_HOME']);
-  assert(checked.problems.some(({ code, key }) => code === 'UNSUPPORTED_BACKEND_FIXTURE' && key.startsWith('research@')));
+  assert(!checked.problems.some(({ code }) => code === 'UNSUPPORTED_BACKEND_FIXTURE'));
   const results = selected.entries.map(pass);
   assert.equal(verifyResults(selected, results).exitCode, 1);
   assert.equal(verifyResults(selected, results.map(result => ({ ...result, actualBackend: 'legacy' }))).exitCode, 1);
