@@ -1011,6 +1011,7 @@ export const ZH = {
     imageLoading: (label: string) => `正在加载图片：${label}`,
     imageMissing: (label: string) => `图片未找到：${label}`,
     imageFailed: (label: string) => `图片无法显示：${label}`,
+    imageUnreadable: (label: string) => `图片读取失败：${label}`,
     imageOpen: "在右侧面板打开图片",
     fileOpen: (path: string) => `在右侧面板打开 ${path}`,
     /** 没有语言标注的代码块。 */

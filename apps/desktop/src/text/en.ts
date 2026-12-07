@@ -995,6 +995,7 @@ export const EN: Text = {
     imageLoading: (label: string) => `Loading image: ${label}`,
     imageMissing: (label: string) => `Image not found: ${label}`,
     imageFailed: (label: string) => `This image cannot be shown: ${label}`,
+    imageUnreadable: (label: string) => `Could not read this image: ${label}`,
     imageOpen: "Open the image in the panel",
     fileOpen: (path: string) => `Open ${path} in the panel`,
     /** A fenced block with no info string. */
