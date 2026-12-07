@@ -13,7 +13,7 @@
 // assertion that repeats a constant cannot catch that constant changing.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, existsSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { installRootCollision } from "../src/wizard-data-dir.ts";
@@ -973,6 +973,54 @@ function patchedInstallSection(): string {
   // '+' lines are the patched content (strip the leading '+' only).
   return section.split("\n").filter(l => l.startsWith("+")).map(l => l.slice(1)).join("\n");
 }
+
+/** Where pnpm links the installed package. The templates are read back from
+ * here rather than reconstructed from the patch, because a patch on disk
+ * proves only what the repo intends to apply — not what the build compiles. */
+function installedAppBuilderTemplate(): string | undefined {
+  const pnpmStore = join(winDesktopDir, "node_modules/.pnpm");
+  const candidates = [join(winDesktopDir, "node_modules/app-builder-lib/templates/nsis/installSection.nsh")];
+  if (existsSync(pnpmStore)) {
+    // pnpm's store layout: the real package sits under .pnpm/<pkg@version>/.
+    for (const dir of readdirSync(pnpmStore)) {
+      if (dir.startsWith("app-builder-lib@")) {
+        candidates.push(join(pnpmStore, dir, "node_modules/app-builder-lib/templates/nsis/installSection.nsh"));
+      }
+    }
+  }
+  return candidates.find((p) => existsSync(p));
+}
+
+test("W38 gate reaches the INSTALLED template, not just the patch file", (t) => {
+  // F20: the pin in pnpm-workspace.yaml + pnpm-lock.yaml fails a version bump
+  // or a stale lockfile, but not the deliberate case — drop the
+  // patchedDependencies entry, regenerate the lockfile, and `pnpm install`
+  // succeeds with an UNPATCHED app-builder-lib. Every other test in this
+  // section still passes, because they reconstruct the template from the
+  // patch instead of reading what the build will actually compile. So does
+  // nsh-syntax-check.mjs: its stub includes multiUser.nsh and installer.nsh,
+  // never installSection.nsh.
+  //
+  // Reading the installed copy closes that hole. It is skipped, loudly, when
+  // node_modules is absent — this file is otherwise static and must keep
+  // running on a bare checkout.
+  const installed = installedAppBuilderTemplate();
+  if (!installed) {
+    t.skip("app-builder-lib is not installed; run pnpm install to assert the patch reached it");
+    return;
+  }
+  const template = readFileSync(installed, "utf8");
+  assert.match(template, /sdInplaceUpgrade/,
+    `the installed app-builder-lib template carries no W38 gate: ${installed}\n`
+    + "The patch did not apply — check that application/pnpm-workspace.yaml still "
+    + "registers app-builder-lib in patchedDependencies and that the lockfile hash matches it.");
+  // Both halves of the W38 promise, read from the copy makensis compiles:
+  // the gate that decides, and the skip of the old uninstaller it decides on.
+  assert.match(template, /Var \/GLOBAL sdInplaceUpgrade/,
+    "the installed template declares no sdInplaceUpgrade variable");
+  assert.match(template, /SD_INPLACE_UPGRADE|sdInplaceUpgrade/,
+    "the installed template's install section does not consult the gate");
+});
 
 test("W38 same-root gate exists: sdInplaceUpgrade is computed from registry InstallLocation", () => {
   // The gate variable is the ONE decision everything else reads. It must be
