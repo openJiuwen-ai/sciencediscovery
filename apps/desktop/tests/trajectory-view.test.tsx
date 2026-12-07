@@ -199,11 +199,11 @@ describe("trajectory board", () => {
   it("a delegation row expands the sub-agent's own ledger and shows its summary", async () => {
   const call = {
     id: "task-call", agentId: "main:s", kind: "tool", eventType: "tool.started", label: "task",
-    timestamp: "2026-12-04T10:00:01.000Z", turn: 1, contextId: "context:one", runId: "run-1",
+    timestamp: "2026-12-04T10:00:01.000Z", turn: 1, contextId: "context:one", runId: "agent-run-1", requestExecutionId: "run-1",
   };
   const result = {
     id: "task-result", agentId: "main:s", kind: "tool", eventType: "tool.completed", label: "task",
-    timestamp: "2026-12-04T10:00:06.000Z", turn: 1, contextId: "context:one", runId: "run-1",
+    timestamp: "2026-12-04T10:00:06.000Z", turn: 1, contextId: "context:one", runId: "agent-run-1", requestExecutionId: "run-1",
   };
   const subAgent = { id: "subagent:child", label: "核查结构", parentId: "main:s", parentRunId: "run-1" };
   const childOut = {
@@ -270,6 +270,7 @@ describe("trajectory board", () => {
     await settle();
     const painted = markup(view);
     assert.match(painted, /核查结构/);
+    assert.match(painted, /general/);
     assert.match(painted, /completed/);
     assert.match(painted, /核对完成/);
   } finally {

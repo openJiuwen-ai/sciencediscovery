@@ -44,7 +44,7 @@ type DetailTab = "overview" | "raw";
 
 interface FlatItem {
   key: string;
-  type: "header" | "turn" | "row" | "subagent-title" | "sub-row" | "sub-state";
+  type: "header" | "turn" | "row" | "subagent-title" | "sub-row" | "sub-state" | "sub-earlier";
   row?: LedgerRow;
   turn?: LedgerTurn;
   subagentId?: string;
@@ -84,7 +84,7 @@ function rowText(row: LedgerRow): string {
   if (row.kind === "compacted") return TEXT.trajectoryView.compactedRow(row.messages, row.pruned);
   if (row.kind === "trimmed") return TEXT.trajectoryView.trimmedRow(row.messages, row.pruned);
   if (row.kind === "uncompared") return TEXT.trajectoryView.uncomparedRow;
-if (row.kind === "subagent-group") return TEXT.trajectoryView.subagentTitle(row.text);
+  if (row.kind === "subagent-group") return TEXT.trajectoryView.subagentTitle(row.text);
   if (row.kind === "context" && row.source === undefined && row.toolCount !== undefined) return TEXT.trajectoryView.toolsRow(row.toolCount);
   if (row.kind === "context" && row.source !== undefined) return sourceLabel(row.source);
   if (row.kind === "assistant" && (row.text === "model.completed" || row.text === "Model result")) return "";
@@ -172,7 +172,7 @@ export function Trajectory({ client, sessionId, title, onClose }: Props) {
   const [scrollTop, setScrollTop] = useState(0);
   const [viewport, setViewport] = useState(600);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
-  const [subLedgers, setSubLedgers] = useState<ReadonlyMap<string, { ledger?: Ledger; loading?: boolean; error?: string }>>(new Map());
+  const [subLedgers, setSubLedgers] = useState<ReadonlyMap<string, { inputs?: TrajectoryInputRows; ledger?: Ledger; loading?: boolean; error?: string }>>(new Map());
   const [taskDetail, setTaskDetail] = useState<TrajectoryDetail>();
   const scroller = useRef<HTMLDivElement>(null);
 
@@ -254,9 +254,35 @@ export function Trajectory({ client, sessionId, title, onClose }: Props) {
         ? { schemaVersion: 1 as const, sessionId, requests: [] }
         : await fetchTrajectoryInputRows(client, sessionId, window);
       const loaded = buildLedger(index, rows, { agentId: id, includeHeader: false });
-      setSubLedgers((current) => new Map(current).set(id, { ledger: loaded }));
+      setSubLedgers((current) => new Map(current).set(id, { inputs: rows, ledger: loaded }));
     } catch (reason) {
       setSubLedgers((current) => new Map(current).set(id, { error: messageOf(reason) }));
+    }
+  }, [client, index, sessionId, subLedgers]);
+
+  const loadEarlierSubagent = useCallback(async (id: string) => {
+    const state = subLedgers.get(id);
+    if (state?.ledger === undefined || state.loading === true || index === undefined) return;
+    const loaded = new Set((state.inputs?.requests ?? [])
+      .filter((request) => request.missing !== true)
+      .map((request) => request.id));
+    const earlier = earlierRequestWindow(state.ledger.requestIds, loaded);
+    if (earlier === undefined) return;
+    setSubLedgers((current) => new Map(current).set(id, { ...state, loading: true }));
+    try {
+      const next = await fetchTrajectoryInputRows(client, sessionId, earlier);
+      const previous = state.inputs;
+      const merged = previous === undefined ? next : {
+        ...previous,
+        requests: [
+          ...next.requests.filter((request) => !previous.requests.some((existing) => existing.id === request.id)),
+          ...previous.requests,
+        ],
+      };
+      const rebuilt = buildLedger(index, merged, { agentId: id, includeHeader: false });
+      setSubLedgers((current) => new Map(current).set(id, { inputs: merged, ledger: rebuilt }));
+    } catch (reason) {
+      setSubLedgers((current) => new Map(current).set(id, { ...state, error: messageOf(reason) }));
     }
   }, [client, index, sessionId, subLedgers]);
 
@@ -351,6 +377,12 @@ export function Trajectory({ client, sessionId, title, onClose }: Props) {
               requestNumber: numbers.get(subRow.requestId ?? ""),
             });
           }
+        }
+        const subLoaded = new Set((state.inputs?.requests ?? [])
+          .filter((request) => request.missing !== true)
+          .map((request) => request.id));
+        if (earlierRequestWindow(state.ledger.requestIds, subLoaded) !== undefined) {
+          flat.push({ key: `sub-earlier:${subagentId}`, type: "sub-earlier", subagentId });
         }
       }
     }
@@ -480,6 +512,24 @@ export function Trajectory({ client, sessionId, title, onClose }: Props) {
                     </div>
                   );
                 }
+                if (item.type === "sub-earlier") {
+                  const sub = subLedgers.get(item.subagentId ?? "");
+                  return (
+                    <div className="trajectory-row trajectory-sub-row" data-subagent={item.subagentId} key={item.key}>
+                      <span className="trajectory-event">
+                        <button
+                          className="trajectory-button"
+                          disabled={sub?.loading === true}
+                          onClick={() => { void loadEarlierSubagent(item.subagentId ?? ""); }}
+                          type="button"
+                        >
+                          {sub?.loading === true ? TEXT.trajectoryView.loadingEarlier : TEXT.trajectoryView.loadEarlier}
+                        </button>
+                      </span>
+                      <span className="trajectory-time" />
+                    </div>
+                  );
+                }
                 if (item.type === "sub-state") {
                   return (
                     <div className="trajectory-row trajectory-sub-row" data-subagent={item.subagentId} key={item.key}>
@@ -487,7 +537,7 @@ export function Trajectory({ client, sessionId, title, onClose }: Props) {
                         <span className="trajectory-kind" data-kind="context">{TEXT.trajectoryView.inspector.subagent}</span>
                         <span className="trajectory-text">
                           {item.loading === true ? TEXT.trajectoryView.subagentLoading
-                            : `${TEXT.trajectoryView.subagentError}：${item.error ?? ""}`}
+                            : `${TEXT.trajectoryView.subagentError} ${item.error ?? ""}`}
                         </span>
                       </span>
                       <span className="trajectory-time" />
@@ -588,8 +638,8 @@ export function Trajectory({ client, sessionId, title, onClose }: Props) {
                       <div><dt>{TEXT.trajectoryView.inspector.records}</dt><dd>{selected.subagentCount ?? 0}</dd></div>
                       {taskDetail !== undefined ? (
                         <>
-                          <div><dt>{TEXT.trajectoryView.inspector.task}</dt><dd>{String(taskArgs(taskDetail).description ?? "—")}</dd></div>
-                          <div><dt>{TEXT.trajectoryView.inspector.subagentType}</dt><dd>{String(taskArgs(taskDetail).subagent_type ?? taskArgs(taskDetail).specialistId ?? "—")}</dd></div>
+                          <div><dt>{TEXT.trajectoryView.inspector.task}</dt><dd>{String(taskArgs(detail).description ?? "—")}</dd></div>
+                          <div><dt>{TEXT.trajectoryView.inspector.subagentType}</dt><dd>{String(taskArgs(detail).subagent_type ?? taskArgs(detail).specialistId ?? "—")}</dd></div>
                           <div><dt>{TEXT.trajectoryView.inspector.status}</dt><dd>{String(taskSummary(taskDetail).status ?? taskSummary(taskDetail).subagent_status ?? "—")}</dd></div>
                           <div><dt>{TEXT.trajectoryView.inspector.result}</dt><dd>{String(taskSummary(taskDetail).finalText ?? taskSummary(taskDetail).error ?? taskSummary(taskDetail).subagent_error ?? "—")}</dd></div>
                         </>

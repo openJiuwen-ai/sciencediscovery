@@ -191,8 +191,8 @@ describe("trajectory ledger", () => {
 
   it("pairs a task call with the sub-agent delegated from its run", () => {
     const ledger = buildLedger(index([
-      entry("call", { kind: "tool", eventType: "tool.started", label: "task", runId: "r1", turn: 1, timestamp: at(1) }),
-      entry("result", { kind: "tool", eventType: "tool.completed", label: "task", runId: "r1", turn: 1, timestamp: at(3) }),
+      entry("call", { kind: "tool", eventType: "tool.started", label: "task", runId: "agent-run-1", requestExecutionId: "r1", turn: 1, timestamp: at(1) }),
+      entry("result", { kind: "tool", eventType: "tool.completed", label: "task", runId: "agent-run-1", requestExecutionId: "r1", turn: 1, timestamp: at(3) }),
       entry("sub-out", { agentId: "subagent:child", kind: "output", eventType: "model.completed", contextId: "context:sub", turn: 1, timestamp: at(2) }),
       entry("sub-tool", { agentId: "subagent:child", kind: "tool", eventType: "tool.completed", label: "bash", turn: 1, timestamp: at(2) }),
     ], [
@@ -213,7 +213,7 @@ describe("trajectory ledger", () => {
   it("keeps a sub-agent with no delegation row as its own group at the end of the turn", () => {
     const ledger = buildLedger(index([
       entry("out", { kind: "output", eventType: "model.completed", contextId: "context:one", turn: 1, timestamp: at(1) }),
-      entry("sub-out", { agentId: "subagent:orphan", kind: "output", eventType: "model.completed", contextId: "context:sub", turn: 1, timestamp: at(2) }),
+      entry("sub-out", { agentId: "subagent:orphan", kind: "output", eventType: "model.completed", contextId: "context:sub", turn: 0, timestamp: at(2) }),
     ], [
       main,
       { id: "subagent:orphan", label: "独立核查", parentId: "main:s", parentRunId: "run-absent" },
@@ -222,6 +222,8 @@ describe("trajectory ledger", () => {
     const group = ledger.turns[0]!.rows.find((row) => row.kind === "subagent-group");
     assert.equal(group?.subagentId, "subagent:orphan");
     assert.equal(group?.text, "独立核查");
+    assert.equal(group?.turn, 1, "the group follows the parent's turn, not the child's own turn 0");
+    assert.equal(ledger.turns.some((turn) => turn.turn === 0), false);
     assert.equal(ledger.subagents[0]!.matched, false);
   });
 

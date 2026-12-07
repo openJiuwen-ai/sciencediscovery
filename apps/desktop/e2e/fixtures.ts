@@ -359,8 +359,8 @@ export function trajectoryFixture(sessionId: string) {
   const answer = { id: "entry-1", kind: "output", eventType: "model.completed", label: "model.completed", ...base };
   const call = { id: "entry-2", kind: "tool", eventType: "tool.started", label: "run_shell", ...base };
   const result = { id: "entry-3", kind: "tool", eventType: "tool.completed", label: "run_shell", endTime: UPDATED_AT, ...base };
-  const taskCall = { id: "entry-4", kind: "tool", eventType: "tool.started", label: "task", ...base };
-  const taskResult = { id: "entry-5", kind: "tool", eventType: "tool.completed", label: "task", endTime: UPDATED_AT, ...base };
+  const taskCall = { id: "entry-4", kind: "tool", eventType: "tool.started", label: "task", ...base, runId: "agent-run-1", requestExecutionId: "run-1" };
+  const taskResult = { id: "entry-5", kind: "tool", eventType: "tool.completed", label: "task", endTime: UPDATED_AT, ...base, runId: "agent-run-1", requestExecutionId: "run-1" };
   const childBase = { agentId: childId, contextId: "context:sub", timestamp: CREATED_AT, turn: 1, runId: "run-1" };
   const childAnswer = { id: "entry-6", kind: "output", eventType: "model.completed", label: "model.completed", ...childBase };
   const childTool = { id: "entry-7", kind: "tool", eventType: "tool.started", label: "read_file", ...childBase };
