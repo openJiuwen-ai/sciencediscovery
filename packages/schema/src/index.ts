@@ -34,6 +34,7 @@ export * from "./permission-description.js";
 export * from "./sandbox-network.js";
 export * from "./environment.js";
 export * from "./execution.js";
+export * from "./research-run.js";
 export * from "./recovery.js";
 export * from "./workspace-transfer.js";
 export * from "./model-usage.js";
@@ -56,8 +57,8 @@ export * from "./scientific-artifact.js";
 export * from "./web.js";
 export * from "./proxy.js";
 export * from "./tool-graph-registry.js";
+export * from "./scienceflow.js";
+export * from "./scienceflow-input-bundle.js";
 export * from "@sciencediscovery/external-urls";
-
-export * from "./research-run.js";
 
 export * from "./research-input-bundle.js";

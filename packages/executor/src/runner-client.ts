@@ -28,6 +28,8 @@ import {
   type ResearchInputBundlePublication,
   type ResearchInputBundleRequest,
   type ResearchInputBundleStatusDto,
+  type ScienceFlowInputBundlePublication,
+  type ScienceFlowInputBundleRequest,
 } from "@sciencediscovery/schema";
 import type {
   CreateEnvironmentRequest,
@@ -57,6 +59,8 @@ import type {
   ExecutionOwner,
   ExecutionLogPage,
   ManagedExecution,
+  ScienceFlowRuntimeProbeRequest,
+  ScienceFlowRuntimeProbeResult,
   UninstallEnvironmentRequest,
 } from "@sciencediscovery/schema";
 
@@ -79,6 +83,11 @@ const RUNNER_ERROR_CODE_MESSAGES: Readonly<Record<string, string>> = {
   RESEARCH_INPUT_BUNDLE_UNAVAILABLE: "Research input bundle storage on the Runner is unavailable",
   RESEARCH_WORKLOAD_UNKNOWN: "Research workload is not registered on the Runner",
   RESEARCH_RUN_NOT_CONFIGURED: "Research execution is not configured on the Runner",
+  SCIENCEFLOW_RUNTIME_CHECK_DISABLED: "ScienceFlow runtime identity checks are not configured on the Runner",
+  SCIENCEFLOW_RUNTIME_BINDING_UNKNOWN: "ScienceFlow runtime binding is not configured on the Runner",
+  SCIENCEFLOW_INPUT_BUNDLE_INVALID: "ScienceFlow input bundle was refused by the Runner",
+  SCIENCEFLOW_INPUT_BUNDLE_CORRUPT: "Stored ScienceFlow input bundle on the Runner is corrupt",
+  SCIENCEFLOW_INPUT_BUNDLE_UNAVAILABLE: "ScienceFlow input bundle storage on the Runner is unavailable",
 };
 
 export class RunnerHttpError extends Error {
@@ -301,6 +310,9 @@ export class RunnerClient {
     return answer;
   }
 
+  async prepareScienceFlowInputBundle(request: ScienceFlowInputBundleRequest, signal?: AbortSignal): Promise<ScienceFlowInputBundlePublication> {
+    return this.prepareInputBundle(request, "/scienceflow/input-bundles", signal, "ScienceFlow");
+  }
 
   async health(): Promise<RunnerHealth> {
     // The health check is the first thing a connection does, so this is where
@@ -689,4 +701,26 @@ export class RunnerClient {
     return this.request(`/shell-executions/${encodeURIComponent(id)}/cancel?${new URLSearchParams({ ...owner })}`, { method: "POST", signal });
   }
 
+  /**
+   * Ask the Runner to establish which ScienceFlow source the selected
+   * environment resolves, and whether it is the administrator-declared
+   * checkout. Signed like the other execution routes; the request carries only
+   * identities, never a path or command.
+   */
+  async scienceFlowRuntimeCheck(
+    request: ScienceFlowRuntimeProbeRequest,
+    signal?: AbortSignal,
+  ): Promise<ScienceFlowRuntimeProbeResult> {
+    const body = JSON.stringify(request);
+    const timestamp = this.signingTimestamp();
+    return await this.request<ScienceFlowRuntimeProbeResult>("/scienceflow/runtime-check", {
+      method: "POST",
+      body,
+      signal,
+      headers: {
+        [EXECUTION_SIGNATURE_HEADER]: createExecutionSignature(this.token, timestamp, body),
+        [EXECUTION_TIMESTAMP_HEADER]: timestamp,
+      },
+    });
+  }
 }
