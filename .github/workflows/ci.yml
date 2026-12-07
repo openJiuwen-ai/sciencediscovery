@@ -1336,9 +1336,13 @@ jobs:
           # latest.yml first, and without it checkForUpdates() rejects before
           # any version is compared — the client shows nothing at all (#1873).
           # The .blockmap is what makes the download differential instead of a
-          # full 524 MiB pull. package-sd-windows.sh gates their presence
-          # before this step runs; listing them here is what actually puts
-          # them in the release (#1873).
+          # full 524 MiB pull.
+          #
+          # What this step does NOT do: an artifact is not a release asset, and
+          # release.yml only pulls binary-release-* (Linux) — desktop assets are
+          # still uploaded by hand. Keeping the three files together here keeps
+          # CI honest and hands whoever uploads them a complete set; the gate in
+          # package-sd-windows.sh is what protects the real release path.
           path: |
             application/release/ScienceDiscovery-*-win-x64-setup.exe
             application/release/ScienceDiscovery-*-win-x64-setup.exe.blockmap
