@@ -913,6 +913,15 @@ export const EN: Text = {
     queuedReorderHint: "Drag to reorder",
     /** The pencil key: bring the queued prompt back to the composer. */
     queuedEdit: "Back to the composer",
+    /** The upward-arrow key: put this queued prompt into the conversation
+     *  now. The system picks the moment; the reader never has to judge it. */
+    queuedSendNow: "Send now",
+    /** The line under a just-sent bubble while it waits for the system to
+     *  pick a moment to hand it to the model. "Withdraw" is the way back. */
+    queuedSendNowWaiting: "Waiting for the right moment — you can withdraw",
+    /** The small key on that waiting line: put the message back in the queue
+     *  at its original position. Not a delete — that is the bin's job. */
+    queuedSendNowWithdraw: "Withdraw",
     queuedCancel: "Remove from queue",
     /** The queued run left the queue before it started. */
     queuedCancelToastCancelled: "Removed from the queue.",

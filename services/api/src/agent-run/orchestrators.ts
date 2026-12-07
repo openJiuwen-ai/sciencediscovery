@@ -37,6 +37,11 @@ export interface RequestExecutionRunInput {
 export interface MainRequestExecutionScope {
   beginExternalWait(): () => void;
   executeAgentRun(input: RequestExecutionRunInput): Promise<AgentRunResult>;
+  /** The transcript the run in flight had built when it stopped. Read after
+   *  `executeAgentRun` rejects, which is the only moment a caller has a reason
+   *  to ask: a stop throws away the result that would have carried it. Empty
+   *  between runs. */
+  partialHistory(): AgentHistoryMessage[];
 }
 
 export function runMainRequestExecution(options: {
@@ -45,6 +50,7 @@ export function runMainRequestExecution(options: {
   requestExecutionId: string;
 }): MainRequestExecutionScope {
   let activeRun: AgentRunHandle | undefined;
+  let lastRun: AgentRunHandle | undefined;
   let originalUserPrompt: string | undefined;
   return {
     beginExternalWait() {
@@ -65,9 +71,13 @@ export function runMainRequestExecution(options: {
       try {
         return await activeRun.execute();
       } finally {
+        // Not cleared: `execute` has already rejected by the time the caller
+        // asks, and this finally block runs before that rejection reaches it.
+        lastRun = activeRun;
         activeRun = undefined;
       }
     },
+    partialHistory: () => lastRun?.partialHistory() ?? [],
   };
 }
 

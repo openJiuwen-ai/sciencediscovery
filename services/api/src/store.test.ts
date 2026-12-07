@@ -6632,3 +6632,146 @@ test("reorderSessionRunQueue rewrites the queue's order and refuses lists that l
     "queueOrder stayed unique through every rewrite",
   );
 });
+
+/** A queued run in a fresh store, which is what every delivery case starts from. */
+async function queuedDeliveryFixture(context: import("node:test").TestContext, label: string) {
+  const root = resolve(process.cwd(), ".tmp", `delivery-${label}-${randomUUID()}`);
+  // The cleanup is best-effort: it runs after the assertions, and a sandbox that
+  // refuses the delete must not turn a passing case into a hook failure.
+  context.after(() => rm(root, { force: true, recursive: true }).catch(() => undefined));
+  const store = new SessionStore(root); await store.load();
+  const project = await store.createProject("Delivery");
+  const session = await store.createSession(project.id, "Task", {}, {}, { allowUnconfiguredModel: true });
+  const run = await store.createSessionRun({
+    sessionId: session.id,
+    prompt: "send me now",
+    settingsSnapshot: store.resolveRuntimeSettings(session.id).effective,
+  });
+  return { root, run, session, store };
+}
+
+test("a delivery request marks a queued run and never moves it", async (context) => {
+  const { run, session, store } = await queuedDeliveryFixture(context, "mark");
+
+  const asked = await store.requestSessionRunDelivery(session.id, run.id);
+  assert.ok(asked.sendNowRequestedAt, "the press is recorded");
+  assert.equal(asked.status, "queued", "the run is still queued: the press asks, it does not move");
+  assert.equal(asked.queueOrder, run.queueOrder, "and its place is untouched");
+
+  // The second press keeps the first timestamp: the order the reader pressed in
+  // is what the runtime delivers by, and a repeat must not reorder the queue.
+  const again = await store.requestSessionRunDelivery(session.id, run.id);
+  assert.equal(again.sendNowRequestedAt, asked.sendNowRequestedAt, "a second press is idempotent");
+});
+
+test("a delivery request on an unknown run or session is a 404", async (context) => {
+  const { run, session, store } = await queuedDeliveryFixture(context, "not-found");
+
+  await assert.rejects(
+    () => store.requestSessionRunDelivery(session.id, "no-such-run"),
+    (error: unknown) => error instanceof SessionStoreHttpError && error.statusCode === 404,
+    "an unknown run is not found",
+  );
+  await assert.rejects(
+    () => store.requestSessionRunDelivery("no-such-session", run.id),
+    (error: unknown) => error instanceof SessionStoreHttpError && error.statusCode === 404,
+    "an unknown session is not found",
+  );
+});
+
+test("a delivery request on a run that already left the queue answers with the run as it is", async (context) => {
+  // Not a 409: the reader can do nothing about it, because the press was
+  // already answered — the message either went in or the turn is already
+  // running. Reporting the current state is what lets the client stop waiting.
+  const { run, session, store } = await queuedDeliveryFixture(context, "already-running");
+  await store.updateSessionRunStatus(session.id, run.id, "running");
+
+  const answered = await store.requestSessionRunDelivery(session.id, run.id);
+  assert.equal(answered.status, "running", "the answer is the run's real state");
+  assert.equal(answered.sendNowRequestedAt, undefined, "and nothing was written onto it");
+});
+
+test("a run that left the queue after being marked keeps its mark until it is delivered", async (context) => {
+  // The scheduler can take a marked run before the boundary that would consume
+  // the mark. Nothing clears it at that point: `queued` is half the waiting
+  // list's condition, so a running run is never delivered twice, and the mark
+  // only goes when `markSessionRunDelivered` spends it. Racing the scheduler
+  // therefore cannot produce a second delivery.
+  const { run, session, store } = await queuedDeliveryFixture(context, "mark-then-running");
+  await store.requestSessionRunDelivery(session.id, run.id);
+  await store.updateSessionRunStatus(session.id, run.id, "running");
+
+  assert.deepEqual(await store.listSessionRunsAwaitingDelivery(session.id), [], "a running run is not waiting");
+  await store.markSessionRunDelivered(session.id, run.id, "message-2");
+  assert.equal((await store.listSessionRuns(session.id)).find((entry) => entry.id === run.id)?.sendNowRequestedAt, undefined);
+});
+
+test("a withdrawal clears the request and leaves the run in place", async (context) => {
+  const { run, session, store } = await queuedDeliveryFixture(context, "withdraw");
+  await store.requestSessionRunDelivery(session.id, run.id);
+
+  const back = await store.withdrawSessionRunDelivery(session.id, run.id);
+  assert.equal(back.sendNowRequestedAt, undefined, "the request is gone");
+  assert.equal(back.status, "queued", "the run never left the queue, so there is nothing to re-add");
+  assert.equal(back.queueOrder, run.queueOrder, "and its place is still its own");
+  assert.deepEqual(await store.listSessionRunsAwaitingDelivery(session.id), [], "nothing is waiting to be delivered");
+});
+
+test("a withdrawal on an unknown run is a 404", async (context) => {
+  const { session, store } = await queuedDeliveryFixture(context, "withdraw-not-found");
+  await assert.rejects(
+    () => store.withdrawSessionRunDelivery(session.id, "no-such-run"),
+    (error: unknown) => error instanceof SessionStoreHttpError && error.statusCode === 404,
+  );
+});
+
+test("withdrawing a run that was already delivered changes nothing", async (context) => {
+  // The 撤回 raced the hand-off and lost. There is nothing to take back, and the
+  // answer is the run as it stands — the client uses exactly that to decide the
+  // bubble goes without the row coming back.
+  const { run, session, store } = await queuedDeliveryFixture(context, "withdraw-too-late");
+  await store.requestSessionRunDelivery(session.id, run.id);
+  await store.markSessionRunDelivered(session.id, run.id, "message-1");
+  await store.updateSessionRunStatus(session.id, run.id, "running");
+
+  const late = await store.withdrawSessionRunDelivery(session.id, run.id);
+  assert.equal(late.status, "running", "still running");
+  assert.equal(late.userMessageId, "message-1", "and the message it became is still named");
+});
+
+test("the waiting list is queued runs only, oldest press first", async (context) => {
+  const { run: first, session, store } = await queuedDeliveryFixture(context, "order");
+  const second = await store.createSessionRun({
+    sessionId: session.id, prompt: "and me", settingsSnapshot: store.resolveRuntimeSettings(session.id).effective,
+  });
+  // Pressed in the opposite order to the queue, so the answer cannot be the
+  // queue order by accident.
+  await store.requestSessionRunDelivery(session.id, second.id);
+  await new Promise((resolveDelay) => setTimeout(resolveDelay, 5));
+  await store.requestSessionRunDelivery(session.id, first.id);
+
+  assert.deepEqual(
+    (await store.listSessionRunsAwaitingDelivery(session.id)).map((run) => run.id),
+    [second.id, first.id],
+    "delivered in the order the presses were made, not the order the rows were added",
+  );
+
+  // A run the scheduler already took is not waiting any more, even if the mark
+  // was never cleared: `queued` is half the condition.
+  await store.updateSessionRunStatus(session.id, second.id, "running");
+  assert.deepEqual(
+    (await store.listSessionRunsAwaitingDelivery(session.id)).map((run) => run.id),
+    [first.id],
+  );
+});
+
+test("a delivered run keeps its queue order and names the message it became", async (context) => {
+  const { run, session, store } = await queuedDeliveryFixture(context, "mark-delivered");
+  await store.requestSessionRunDelivery(session.id, run.id);
+
+  const delivered = await store.markSessionRunDelivered(session.id, run.id, "message-7");
+  assert.equal(delivered.sendNowRequestedAt, undefined, "the request is spent");
+  assert.equal(delivered.userMessageId, "message-7", "the message the bubble became is named");
+  assert.equal(delivered.queueOrder, run.queueOrder, "and the row's order is exactly as it was");
+  assert.deepEqual(await store.listSessionRunsAwaitingDelivery(session.id), [], "nothing is left waiting");
+});

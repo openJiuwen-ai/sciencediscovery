@@ -373,6 +373,17 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
     };
   }
 
+  /** No transcript to hand back: this backend runs the whole task inside an
+   *  external Swarm process, so the messages a turn built exist only over there
+   *  and never reach this one. An empty answer is the truth — the alternative,
+   *  inventing a history from the event stream, would put fabricated tool
+   *  results in front of the next turn. A stopped answer therefore keeps its
+   *  written text but not the tools it ran, which is what this backend can
+   *  honestly offer. */
+  partialHistory(): [] {
+    return [];
+  }
+
   async prompt(text: string): Promise<void> {
     await this.execute(text);
   }
@@ -410,6 +421,20 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
     sdPerfApi("agent-build", "enter", 0);
     let agentBuildClosed = false;
     try {
+    // `this.options.pendingUserMessages` is deliberately NOT consumed here.
+    //
+    // The native loop owns its own turn boundaries, so it can take a message in
+    // between two turns. This backend hands the whole run to JiuwenSwarm's loop
+    // over a gateway bridge, and that loop offers no mid-run injection point —
+    // there is no moment in this process where "between two turns" can be
+    // observed, let alone written to.
+    //
+    // Leaving the messages in the queue is the correct outcome, not a silent
+    // failure: they stay `queued` with their press still recorded, so the next
+    // run of this session — which this backend does start — takes them in at
+    // its first boundary. The reader's bubble keeps its waiting line for the
+    // length of the current answer, which is exactly what "waiting for the
+    // right moment" says it will do.
     const durable = new DurableContextStore({
       history: this.options.gatewayHistory,
       ...(this.options.runContract ? { runContract: this.options.runContract } : {}),

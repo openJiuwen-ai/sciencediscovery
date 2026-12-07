@@ -4860,6 +4860,30 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         return;
       }
 
+      // The queue row's ↑ key and the waiting line's 撤回 key, on one path.
+      //
+      // POST asks for the message to enter the conversation at the running
+      // answer's next turn boundary. Nothing is aborted and nothing is
+      // reordered: the run keeps its status and its queueOrder until it is
+      // actually handed over, so a withdrawal is just the DELETE below and the
+      // row is exactly where it was. Both answer with the run as it now
+      // stands, which is what the press needs to know — `status` still
+      // `queued` means the message is waiting, anything else means it went in.
+      const sessionRunDeliverMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/runs\/([^/]+)\/deliver$/);
+      if (sessionRunDeliverMatch && (request.method === "POST" || request.method === "DELETE")) {
+        const sessionId = decodePathParam(sessionRunDeliverMatch[1]!, "sessionId");
+        const runId = decodePathParam(sessionRunDeliverMatch[2]!, "runId");
+        store.assertSessionWritable(sessionId);
+        sendJson(
+          response,
+          200,
+          request.method === "POST"
+            ? await store.requestSessionRunDelivery(sessionId, runId)
+            : await store.withdrawSessionRunDelivery(sessionId, runId),
+        );
+        return;
+      }
+
       const sessionRunCancelMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/runs\/([^/]+)\/cancel$/);
       if (sessionRunCancelMatch && request.method === "POST") {
         const sessionId = sessionRunCancelMatch[1]!;

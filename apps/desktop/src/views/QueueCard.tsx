@@ -21,11 +21,12 @@ import { TEXT } from "../text.js";
  *  the server refuses the list — snaps the card back to the queue's truth;
  *  `onReorder` reports the refusal and re-reads, so this component only ever
  *  draws what it is handed. */
-export function QueueCard({ queuedRuns, onCancel, onEdit, onReorder }: {
+export function QueueCard({ queuedRuns, onCancel, onEdit, onReorder, onSendNow }: {
   queuedRuns: readonly SessionRun[];
   onCancel?: (runId: string) => void;
   onEdit?: (runId: string) => void;
   onReorder?: (orderedRunIds: string[]) => void;
+  onSendNow?: (runId: string) => void;
 }) {
   // The store subscription that redraws the card on a language change; the
   // strings themselves are the global proxy every other surface reads.
@@ -149,6 +150,16 @@ export function QueueCard({ queuedRuns, onCancel, onEdit, onReorder }: {
               ) : null}
               <p className="queued-run-prompt" title={run.prompt}>{run.prompt}</p>
               <span className="queued-run-actions">
+                {onSendNow ? (
+                  <button
+                    aria-label={TEXT.conversation.queuedSendNow}
+                    onClick={() => onSendNow(run.id)}
+                    title={TEXT.conversation.queuedSendNow}
+                    type="button"
+                  >
+                    <SendNowGlyph />
+                  </button>
+                ) : null}
                 {onEdit ? (
                   <button
                     aria-label={TEXT.conversation.queuedEdit}
@@ -192,6 +203,18 @@ function GripGlyph() {
       <circle cx="8" cy="7" r="1.4" />
       <circle cx="2" cy="12" r="1.4" />
       <circle cx="8" cy="12" r="1.4" />
+    </svg>
+  );
+}
+
+/** The send-now key on a queued row — an upward arrow, the "put this into the
+ *  conversation right now" shape. Drawn at the same 20px seat and stroke as
+ *  the pencil and the bin beside it, so the three keys read as one set. */
+function SendNowGlyph() {
+  return (
+    <svg aria-hidden="true" fill="none" height="20" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" viewBox="0 0 24 24" width="20">
+      <path d="M12 19V5" />
+      <path d="m5 12 7-7 7 7" />
     </svg>
   );
 }

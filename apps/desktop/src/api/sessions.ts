@@ -183,6 +183,33 @@ export function reorderSessionRunQueue(
 }
 
 /**
+ * Put a queued run into the conversation now, instead of waiting for it to
+ * reach the head of the queue.
+ *
+ * The press is the whole instruction: the server marks the run as sent and the
+ * running answer picks it up at its next turn boundary. Nothing is aborted —
+ * the answer that is streaming keeps streaming, and the message joins it.
+ * The run stays queued server-side until it is actually delivered, so undoing
+ * is just a delete on the same path.
+ */
+export function deliverQueuedRun(client: ApiClient, sessionId: string, runId: string): Promise<SessionRun> {
+  return client.request<SessionRun>(
+    `/api/sessions/${encodeURIComponent(sessionId)}/runs/${encodeURIComponent(runId)}/deliver`,
+    { method: "POST" },
+  );
+}
+
+/** Take a sent-but-not-yet-delivered run back. The run returns to its place in
+ *  the queue — the same `queueOrder` it always had — so a withdrawal is not a
+ *  delete and the bin stays the only way to remove a row. */
+export function withdrawQueuedRunDelivery(client: ApiClient, sessionId: string, runId: string): Promise<SessionRun> {
+  return client.request<SessionRun>(
+    `/api/sessions/${encodeURIComponent(sessionId)}/runs/${encodeURIComponent(runId)}/deliver`,
+    { method: "DELETE" },
+  );
+}
+
+/**
  * Stop whichever run is active. Cancelling is not optional UI: a browser that
  * disconnects does not cancel its run, so closing the tab or reloading leaves
  * the model working and the account paying. Only this call stops it.

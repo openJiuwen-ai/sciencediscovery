@@ -238,6 +238,16 @@ export interface ChatMessage {
   content: string;
   createdAt: string;
   id: string;
+  /** The answer was cut short by the reader pressing Stop, and what reached the
+   *  transcript is the part that had been written.
+   *
+   *  It is a state, not a category, which is why it is a field beside `kind`
+   *  rather than another `kind`: the message is still an ordinary assistant
+   *  message, it simply did not get to finish. The model reads it as history —
+   *  that is the whole point, so the next turn continues from where this one
+   *  stopped instead of starting over — and the transcript marks it so a reader
+   *  can tell a finished answer from a stopped one. */
+  interrupted?: boolean;
   kind?: "message" | "review_notice" | "reviewer_checkpoint" | "timeout_notice" | "wake_notice" | "configuration_notice";
   modelId?: string;
   modelName?: string;
@@ -568,6 +578,19 @@ export interface SessionRun {
   /** Version-pinned skill libraries declared as prompt sources for this run. */
   skillLibraryRefs?: PromptSkillLibraryRef[];
   startedAt?: string;
+  /** Set when the reader pressed ↑ on this queued run: the message is meant to
+   *  enter the conversation at the running answer's next turn boundary rather
+   *  than wait for the head of the queue.
+   *
+   *  It is a request, not a status: the run stays `queued` until it is actually
+   *  handed over, so withdrawing is only clearing this field and the run is
+   *  exactly where it was — `queueOrder` is never touched by either move. The
+   *  timestamp is what tells an in-flight hand-off apart from a request that
+   *  arrived after the delivery already happened.
+   *
+   *  Persisted rather than kept in memory so a restart between the press and
+   *  the boundary does not silently drop the request. */
+  sendNowRequestedAt?: string;
   status: SessionRunStatus;
   userMessageId?: string;
   webForceRefresh?: boolean;

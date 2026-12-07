@@ -53,7 +53,7 @@ import { TEXT } from "../text.js";
 import { coalesceTimeoutNotices } from "../run-failure.js";
 import { RunFailureCard } from "./RunFailureCard.js";
 import { retryAnchorContent } from "./retry-prompt.js";
-import { AnswerBlock, AssistantAvatar, AssistantTurns } from "./AssistantTurn.js";
+import { AnswerBlock, AssistantAvatar, AssistantTurns, StopDivider } from "./AssistantTurn.js";
 import { CopyButton } from "./CopyButton.js";
 import { UploadCards } from "./UploadCards.js";
 import { useTurnUsage } from "../app/use-turn-usage.js";
@@ -94,6 +94,10 @@ interface Props {
   /** Why a retry cannot start right now — a run in flight, a read-only
    *  transcript, no model. The control carries it as its explanation. */
   retryBlockedReason?: string;
+  /** The waiting line's 撤回 key on a message pressed ↑ on and not yet handed
+   *  to the model. Absent in a read-only transcript, where there is nothing to
+   *  take back. */
+  onWithdrawDelivery?: (runId: string) => void;
   /** Publish one file a stopped run's notice listed. The run id is the notice's
    *  turn, not a claim of authorship: the service records the producer it
    *  already has. Absent in a read-only transcript, where the notice lists
@@ -219,7 +223,19 @@ function InterruptionNotice({ notice, runId }: { notice: RuntimeNotice; runId: s
  * reflows the prompt it copies. Every turn owns the same column whether or not
  * it carries files, so the bare prompt is wrapped too.
  */
-export function UserRow({ content, files }: { content: string; files?: readonly UploadedFile[] }) {
+export function UserRow({ content, files, waiting, onWithdraw }: {
+  content: string;
+  files?: readonly UploadedFile[];
+  /** Drawn only for a message pressed ↑ on and not yet handed to the model:
+   *  the line under the bubble saying the moment has not come. The bubble
+   *  itself is unchanged — this line is the whole of the difference between
+   *  waiting and delivered. */
+  waiting?: boolean;
+  /** The waiting line's 撤回 key. Leaves the message in place while the
+   *  request is in flight; the line disappears with the bubble when the
+   *  withdrawal lands. */
+  onWithdraw?: () => void;
+}) {
   // A `/evolve-design` message carries the flags the setup dialog collected.
   // They are the agent's input, not the reader's words: the row prints the
   // command with the flags that describe the design, minus the acceptance
@@ -232,6 +248,15 @@ export function UserRow({ content, files }: { content: string; files?: readonly 
         <div className="body">
           <div className="text">{shown}</div>
         </div>
+        {waiting ? (
+          <div className="user-waiting">
+            <span className="user-waiting-spinner" aria-hidden="true" />
+            <span>{TEXT.conversation.queuedSendNowWaiting}</span>
+            {onWithdraw ? (
+              <button onClick={onWithdraw} type="button">{TEXT.conversation.queuedSendNowWithdraw}</button>
+            ) : null}
+          </div>
+        ) : null}
         <div className="answer-tools user-answer-tools">
           <CopyButton content={shown} label={TEXT.conversation.copyPrompt} />
         </div>
@@ -279,33 +304,43 @@ function MessageRow({
   if (message.kind && message.kind !== "message") return <NoticeRow message={message} />;
   if (message.role === "user") return <UserRow content={message.content} files={uploads} />;
   return (
-    <div className="message assistant">
-      {/* The handoff puts the mark and the name on their own line, with the
-          answer starting below them at the column's left edge. Keeping the
-          header out of the body is what lets the two line up: content that
-          started after the avatar would be indented by a column the answer
-          text has no reason to lose. */}
-      <div className="assistant-head">
-        <AssistantAvatar />
-        <div className="role">
-          <span>{TEXT.appName}</span>
+    <>
+      <div className="message assistant">
+        {/* The handoff puts the mark and the name on their own line, with the
+            answer starting below them at the column's left edge. Keeping the
+            header out of the body is what lets the two line up: content that
+            started after the avatar would be indented by a column the answer
+            text has no reason to lose. */}
+        <div className="assistant-head">
+          <AssistantAvatar />
+          <div className="role">
+            <span>{TEXT.appName}</span>
+          </div>
+        </div>
+        <div className="body">
+          {/* The same element a replayed run renders its answer with, so a stored
+              answer and a reconstructed one cannot drift apart. */}
+          <AnswerBlock
+            actions
+            answered={answered}
+            content={message.content}
+            usage={usage}
+            onBranch={onBranch}
+            onReferenceClick={onReferenceClick}
+            references={message.references}
+            workspaceMedia={workspaceMedia}
+          />
         </div>
       </div>
-      <div className="body">
-        {/* The same element a replayed run renders its answer with, so a stored
-            answer and a reconstructed one cannot drift apart. */}
-        <AnswerBlock
-          actions
-          answered={answered}
-          content={message.content}
-          usage={usage}
-          onBranch={onBranch}
-          onReferenceClick={onReferenceClick}
-          references={message.references}
-          workspaceMedia={workspaceMedia}
-        />
-      </div>
-    </div>
+      {/* A run the reader stopped after the model had already written part of
+          its answer leaves that text in the transcript (the server saves it
+          before the run settles). Without a mark the next run's answer reads as
+          a continuation of a sentence the model never finished — the same
+          hairline a live stop draws says where the text ends. No retry button:
+          a stored message has no run to re-send, and the composer is one
+          keypress away. */}
+      {message.interrupted === true ? <StopDivider word={TEXT.conversation.interrupted} /> : null}
+    </>
   );
 }
 
@@ -433,6 +468,7 @@ export function Conversation({
   onPublishArtifact,
   onRetryMessage,
   retryBlockedReason,
+  onWithdrawDelivery,
   onReferenceClick,
   outputs,
   executionRuns,
@@ -929,7 +965,16 @@ export function Conversation({
             sessionId={detail?.id}
           />
         ))}
-        {pending ? <UserRow content={pending.content} files={uploads.trailing} /> : null}
+        {pending ? (
+          <UserRow
+            content={pending.content}
+            files={uploads.trailing}
+            onWithdraw={pending.delivery === undefined || onWithdrawDelivery === undefined
+              ? undefined
+              : () => onWithdrawDelivery(pending.delivery!.runId)}
+            waiting={pending.delivery?.waiting === true}
+          />
+        ) : null}
         {/* A queued turn begins before its question is a message: the hand-off
             replays the run's own `run.queued` snapshot, which carries the
             sentence as it was sent, and the answer that follows starts

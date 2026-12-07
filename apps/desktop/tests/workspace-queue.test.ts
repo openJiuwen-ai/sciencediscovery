@@ -150,6 +150,17 @@ function queueBackend(options: { runs?: unknown[]; streams?: Array<(server: { re
         runs = runs.filter((entry) => (entry as { id: string }).id !== (run as { id: string } | undefined)?.id);
         return Promise.resolve({ ...(run as object), status: "cancelled" });
       }
+      if (path.endsWith("/deliver") && (init?.method === "POST" || init?.method === "DELETE")) {
+        // The press ↑ marks the run (POST) and the withdraw clears the mark
+        // (DELETE). The run stays in the queue either way: delivery changes
+        // when it is read, never whether it is there.
+        const run = runs.find((entry) => path.includes(`/runs/${(entry as { id: string }).id}/deliver`)) as
+          { id: string; [key: string]: unknown } | undefined;
+        if (!run) return Promise.reject(new Error(`deliver for an unknown run: ${path}`));
+        if (init.method === "POST") run.sendNowRequestedAt = "2026-01-01T00:00:00.000Z";
+        else delete run.sendNowRequestedAt;
+        return Promise.resolve({ ...run, status: "queued" });
+      }
       if (path.endsWith("/queue-order") && init?.method === "PUT") {
         // The reorder answer rewrites the queue the way the server does: the
         // named runs come back in the order they were named, renumbered.
@@ -962,5 +973,148 @@ test("the pencil seeds the composer only on the cancel's own answer (F22)", asyn
   });
   assert.equal(answer, "completed", "the action returned the server's answer");
 
+  close();
+});
+
+test("sendQueuedRunNow draws the bubble and empties the row in the same frame", async () => {
+  // One press must read as one move: the message leaves the queue and appears
+  // in the conversation. A frame where it is in neither place looks like the
+  // press was ignored; a frame where it is in both looks like it was sent
+  // twice. Both writes therefore happen before the request goes out.
+  const queued = queuedRun("q1", "send this one now", 1);
+  const backend = queueBackend({ runs: [queued] });
+  const harness = mount(backend.client);
+  const close = await harness.open();
+  assert.equal(harness.workspace.state.queuedRuns.length, 1, "the row is waiting");
+
+  await act(async () => {
+    await harness.workspace.actions.sendQueuedRunNow("q1");
+  });
+
+  assert.deepEqual(
+    harness.workspace.state.pendingMessage,
+    { content: "send this one now", delivery: { runId: "q1", waiting: true } },
+    "the bubble stands for the message, in its waiting state",
+  );
+  assert.deepEqual(harness.workspace.state.queuedRuns, [], "and the row is gone from the queue");
+  assert.ok(backend.seen.some((entry) => entry === "POST /api/sessions/s/runs/q1/deliver"), "the press went out");
+  close();
+});
+
+test("a delivery the server already acted on hands the message over without a waiting line", async () => {
+  // Anything but `queued` means the scheduler picked the run up: the message is
+  // in the conversation for real, drawn by the run's own stream, so the bubble
+  // that stood in for it goes rather than lingering beside it as a duplicate.
+  // There is nothing left to withdraw either — that is the same fact.
+  const queued = queuedRun("q1", "already moving", 1);
+  const backend = queueBackend({ runs: [queued] });
+  steerRequest(backend, (path) => path.endsWith("/runs/q1/deliver")
+    ? Promise.resolve({ ...(queued as object), status: "running" })
+    : undefined);
+  const harness = mount(backend.client);
+  const close = await harness.open();
+
+  await act(async () => {
+    await harness.workspace.actions.sendQueuedRunNow("q1");
+  });
+
+  assert.equal(harness.workspace.state.pendingMessage, undefined, "the run's own stream now draws the message");
+  assert.deepEqual(harness.workspace.state.queuedRuns, [], "and the row does not come back");
+  close();
+});
+
+test("a refused delivery takes the bubble back and restores the row", async () => {
+  // The optimistic writes are a promise; a refusal means the promise was not
+  // kept. The row returns where the queue says it is — not where the client
+  // guessed — so the panel matches the server after a press that never landed.
+  const queued = queuedRun("q1", "never left", 1);
+  const backend = queueBackend({ runs: [queued] });
+  steerRequest(backend, (path) => path.endsWith("/runs/q1/deliver")
+    ? Promise.reject(new Error("RUN_NOT_QUEUED"))
+    : undefined);
+  const harness = mount(backend.client);
+  const close = await harness.open();
+
+  await act(async () => {
+    await harness.workspace.actions.sendQueuedRunNow("q1");
+    await tick();
+  });
+
+  assert.equal(harness.workspace.state.pendingMessage, undefined, "the bubble is withdrawn");
+  assert.deepEqual(harness.workspace.state.queuedRuns.map((run) => run.id), ["q1"], "and the row is back");
+  close();
+});
+
+test("withdrawQueuedRunNow returns the message to the queue and says nothing", async () => {
+  // Withdrawing is not a delete: the run never left the queue on the server, so
+  // the only change is that the bubble stops claiming it was sent. No toast —
+  // nothing failed, and the reader's own press needs no announcement.
+  const queued = queuedRun("q1", "take it back", 1);
+  const backend = queueBackend({ runs: [queued] });
+  const harness = mount(backend.client);
+  const close = await harness.open();
+
+  await act(async () => {
+    await harness.workspace.actions.sendQueuedRunNow("q1");
+  });
+  assert.equal(harness.workspace.state.pendingMessage?.delivery?.waiting, true, "waiting");
+  assert.deepEqual(harness.workspace.state.queuedRuns, [], "out of the queue while waiting");
+
+  await act(async () => {
+    await harness.workspace.actions.withdrawQueuedRunNow("q1");
+  });
+
+  assert.equal(harness.workspace.state.pendingMessage, undefined, "the bubble goes, with no notice");
+  assert.deepEqual(harness.workspace.state.queuedRuns.map((run) => run.id), ["q1"], "and the row is back in the queue");
+  assert.ok(backend.seen.some((entry) => entry === "DELETE /api/sessions/s/runs/q1/deliver"), "the withdrawal went out");
+  close();
+});
+
+test("a withdrawal the server refuses only drops the waiting line", async () => {
+  // The message was handed over between the press and the 撤回. There is nothing
+  // to take back, so the bubble goes — it was standing for a delivery that is no
+  // longer pending — and the row must not reappear, which is exactly why the
+  // server refused.
+  const queued = queuedRun("q1", "too late", 1);
+  const backend = queueBackend({ runs: [queued] });
+  const harness = mount(backend.client);
+  const close = await harness.open();
+
+  await act(async () => {
+    await harness.workspace.actions.sendQueuedRunNow("q1");
+  });
+  assert.equal(harness.workspace.state.pendingMessage?.delivery?.waiting, true, "waiting");
+
+  // Only the withdrawal is refused now — the press above went through the real
+  // backend, which is what put the message in its waiting state.
+  steerRequest(backend, (path) => (path.endsWith("/runs/q1/deliver")
+    ? Promise.reject(new Error("already delivered"))
+    : undefined));
+  await act(async () => {
+    await harness.workspace.actions.withdrawQueuedRunNow("q1");
+  });
+
+  assert.equal(harness.workspace.state.pendingMessage, undefined, "the waiting line is gone");
+  assert.deepEqual(harness.workspace.state.queuedRuns, [], "and the row does not reappear");
+  close();
+});
+
+test("a second press of the same row does nothing while the first is waiting", async () => {
+  // The row leaves the queue on the first press, so a second press has no row to
+  // act on. This is the guard that keeps a double click from writing the same
+  // delivery twice, or from drawing the message twice.
+  const queued = queuedRun("q1", "only once", 1);
+  const backend = queueBackend({ runs: [queued] });
+  const harness = mount(backend.client);
+  const close = await harness.open();
+
+  await act(async () => {
+    await harness.workspace.actions.sendQueuedRunNow("q1");
+    await harness.workspace.actions.sendQueuedRunNow("q1");
+  });
+
+  const presses = backend.seen.filter((entry) => entry === "POST /api/sessions/s/runs/q1/deliver");
+  assert.equal(presses.length, 1, "one press, one write");
+  assert.deepEqual(harness.workspace.state.queuedRuns, [], "the row is gone once");
   close();
 });

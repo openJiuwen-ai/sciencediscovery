@@ -42,6 +42,11 @@ export interface AgentRunBindings {
   runIdleTimeoutMs?: number;
   readVersioningAuthorities?: () => Promise<unknown>;
   suspendAfterTurn?: () => boolean | Promise<boolean>;
+  /** Messages the reader pressed ↑ on while this run was working, pulled by the
+   *  loop at each turn boundary. Returns them in the order the presses were
+   *  made and returns nothing once the queue is empty — the caller is
+   *  responsible for both, because only it knows what "pressed" means. */
+  pendingUserMessages?: () => AgentHistoryMessage[];
   workspace: WorkspaceAgentOptions;
 }
 
@@ -49,6 +54,12 @@ export interface AgentRunHandle {
   abort(): void;
   beginExternalWait(): () => void;
   execute(): Promise<AgentRunResult>;
+  /** The transcript a rejected run reached before it stopped.
+   *
+   *  `execute` rejects on a stop, so the caller never receives `finalMessages`
+   *  even though tools may already have run. Empty when the run reached no
+   *  messages, and on a backend that cannot report a partial transcript. */
+  partialHistory(): AgentHistoryMessage[];
   /** The turn bound the executor actually enforced, when it can name one. A
    *  native loop reports its composed bound; an external runtime cannot, so the
    *  caller keeps the configured value there (#1113 review). */
@@ -102,6 +113,7 @@ export function createAgentRun(
     runTimeoutMs: profile.budget.runTimeoutMs,
     ...(input.runContract ? { runContract: input.runContract } : {}),
     ...(bindings.suspendAfterTurn ? { suspendAfterTurn: bindings.suspendAfterTurn } : {}),
+    ...(bindings.pendingUserMessages ? { pendingUserMessages: bindings.pendingUserMessages } : {}),
     sessionId: profile.gatewayThreadId,
     toolPolicy: {
       ...(profile.toolPolicy.allowedToolNames
@@ -132,6 +144,10 @@ export function createAgentRun(
   return {
     abort,
     beginExternalWait: () => agent.beginExternalWait(),
+    // Unwrapped from the native handle rather than added to `Agent`: an external
+    // backend (JiuwenSwarm) has no local loop to read and answers `[]`, which is
+    // the honest answer for a run that settled inside another process.
+    partialHistory: () => (agent as NativeAgentHandle).partialHistory?.() ?? [],
     // Read the bound from the executor every time instead of snapshotting it
     // here: a specialist whose external runtime reports itself unavailable only
     // builds its native fallback inside `execute()`, so a value captured at this

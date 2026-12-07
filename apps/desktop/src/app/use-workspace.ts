@@ -79,6 +79,8 @@ import {
   renameProject as renameProjectRequest,
   updateSession,
   uploadWorkspaceFiles,
+  deliverQueuedRun,
+  withdrawQueuedRunDelivery,
 } from "../api/sessions.js";
 import { decidePermissionRequest, listPermissionRequests } from "../api/permissions.js";
 import {
@@ -166,6 +168,16 @@ export interface ConfirmRequest {
  *  the question while it is still streaming. */
 export interface PendingMessage {
   content: string;
+  /** A queued run the reader pressed "send now" on. It is drawn like any other
+   *  question but carries the line underneath saying the moment has not come
+   *  yet; clearing `delivery.runId` drops that line, which is the only thing
+   *  that changes when the message finally reaches the model. */
+  delivery?: {
+    /** The queued run this echo stands for: what a withdrawal names. */
+    runId: string;
+    /** True while the system is still looking for a moment to hand it over. */
+    waiting: boolean;
+  };
 }
 
 export type { PreviewSlot, TabState } from "./preview-tabs.js";
@@ -374,6 +386,15 @@ export interface WorkspaceActions {
    *  scheduler); on refusal the queue is re-read so the card snaps back to the
    *  server's truth instead of keeping an order that was never written. */
   reorderQueue: (orderedRunIds: string[]) => Promise<void>;
+  /** The queue row's ↑ key: put this message into the conversation now. The
+   *  reader's words go up as an ordinary bubble in the same frame, the row
+   *  leaves the queue, and the system picks the moment to hand it over. A
+   *  refused press takes the bubble back and restores the row. */
+  sendQueuedRunNow: (runId: string) => Promise<void>;
+  /** The waiting line's 撤回 key: stop treating a not-yet-delivered message as
+   *  sent. The run returns to its own place in the queue; nothing is deleted
+   *  and nothing is announced. */
+  withdrawQueuedRunNow: (runId: string) => Promise<void>;
   /** Set how the open session handles approvals. The server accepts this on its
    *  own, so the composer's permission picker does not have to resend anything
    *  else about the session. */
@@ -1815,6 +1836,99 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       }
     },
     [client, commitQueuedRuns, report, toast],
+  );
+
+  /**
+   * The queue row's ↑ key: put this message into the conversation right now.
+   *
+   * The press is the whole instruction. The reader's words go up as an ordinary
+   * bubble in the same frame — waiting for the server would leave the click
+   * unanswered for as long as the round trip takes, and the one thing the press
+   * promises is that the message exists in the conversation now. The row leaves
+   * the queue at the same time, because a message that is both in the queue and
+   * in the conversation reads as two.
+   *
+   * Under the bubble sits the waiting line. It is the whole of what the reader
+   * has to know: the moment has not come yet, and the press can be taken back.
+   * When the server reports the run delivered, the line goes and the bubble does
+   * not change — the same bubble was always the promise, and only the sentence
+   * about waiting was ever provisional.
+   *
+   * A refused press (the scheduler started the run between the read and the
+   * click) puts the row back and says so: the alternative is a bubble that
+   * stands for nothing.
+   */
+  const sendQueuedRunNow = useCallback(
+    async (runId: string) => {
+      const target = sessionRef.current;
+      if (!target) return;
+      const run = queuedRunsRef.current.find((entry) => entry.id === runId);
+      if (!run || run.status !== "queued") return;
+      // The bubble is drawn from this, and the row leaves the queue with it:
+      // the two writes are one fact — this message moved from the queue into
+      // the conversation — and splitting them would show it in both places.
+      setPendingMessage({ content: run.prompt, delivery: { runId, waiting: true } });
+      commitQueuedRuns((current) => current.filter((entry) => entry.id !== runId));
+      try {
+        const sent = await deliverQueuedRun(client, target, runId);
+        if (sessionRef.current !== target) return;
+        // Anything but `queued` means the scheduler owns it now: the message is
+        // in the conversation for real, so the waiting line has nothing left to
+        // explain and the bubble simply stays.
+        if (sent.status !== "queued") {
+          setPendingMessage((current) => (current?.delivery?.runId === runId ? undefined : current));
+        }
+      } catch (reason) {
+        report(reason);
+        if (sessionRef.current !== target) return;
+        // The press did not land: the bubble was standing for a message the
+        // server never took, so it goes, and the row comes back where it was.
+        setPendingMessage((current) => (current?.delivery?.runId === runId ? undefined : current));
+        try {
+          const runs = await listRuns(client, target);
+          if (sessionRef.current === target) {
+            commitQueuedRuns(() => runs.filter((entry) => entry.status === "queued"));
+          }
+        } catch (refreshReason) {
+          report(refreshReason);
+        }
+      }
+    },
+    [client, commitQueuedRuns, report],
+  );
+
+  /**
+   * The waiting line's 撤回 key: take back a message that has not been handed
+   * over yet.
+   *
+   * Not a delete — the run never left its place in the queue server-side, so
+   * withdrawing only stops treating it as sent, and the row is exactly where it
+   * was. The bubble goes and nothing else is said: no toast, no confirmation.
+   * A press that has already been answered is not an event the reader needs
+   * narrated, and the bin remains the one way to remove a row for good.
+   */
+  const withdrawQueuedRunNow = useCallback(
+    async (runId: string) => {
+      const target = sessionRef.current;
+      if (!target) return;
+      try {
+        const back = await withdrawQueuedRunDelivery(client, target, runId);
+        if (sessionRef.current !== target) return;
+        setPendingMessage((current) => (current?.delivery?.runId === runId ? undefined : current));
+        if (back.status === "queued") {
+          commitQueuedRuns((current) => (
+            current.some((entry) => entry.id === runId) ? current : [...current, back]
+          ));
+        }
+      } catch (reason) {
+        report(reason);
+        // The withdrawal was refused because the message already reached the
+        // model: there is nothing left to take back, so the waiting line goes
+        // and the bubble stays as a delivered message.
+        setPendingMessage((current) => (current?.delivery?.runId === runId ? undefined : current));
+      }
+    },
+    [client, commitQueuedRuns, report],
   );
 
   /** The queue card's drag handoff: write the new order, take the server's
@@ -3303,6 +3417,8 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       cancelQueuedRun,
       recallQueuedMessage,
       reorderQueue,
+      sendQueuedRunNow,
+      withdrawQueuedRunNow,
       closeTab,
       confirmAction,
       search,
@@ -3461,6 +3577,8 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       cancelQueuedRun,
       recallQueuedMessage,
       reorderQueue,
+      sendQueuedRunNow,
+      withdrawQueuedRunNow,
       clearAttachments,
       closeTab,
       confirmAction,
