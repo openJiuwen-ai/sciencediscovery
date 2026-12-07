@@ -31,8 +31,8 @@ jobs:
       - name: Check out merged Hyperbot backend
         uses: actions/checkout@v4
         with:
-          repository: Birfy/hyperbot
-          ref: a83d50ac9520f631097a3ee0c3b1c0687ba57393
+          repository: ThinkFlowLab/hyperbot
+          ref: e04410f2980b20f3b8a4d4190bf48ba8125cad8b
           path: hyperbot
 
       - name: Set up pnpm
@@ -204,8 +204,8 @@ jobs:
       - name: Check out merged Hyperbot backend
         uses: actions/checkout@v4
         with:
-          repository: Birfy/hyperbot
-          ref: a83d50ac9520f631097a3ee0c3b1c0687ba57393
+          repository: ThinkFlowLab/hyperbot
+          ref: e04410f2980b20f3b8a4d4190bf48ba8125cad8b
           path: hyperbot
       - name: Set up pnpm
         uses: pnpm/action-setup@v4

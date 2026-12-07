@@ -22,9 +22,9 @@ adapter 把运行请求转给 JiuwenSwarm，其余 HTTP 路由代理到 API。Pr
 
 ### 1. 安装并初始化 Hyperbot
 
-准备支持执行级模型网关、host-submitted tool catalog 和原生网页读取的 Hyperbot headless 构建。可从 [Hyperbot 提交 `ef7886c`](https://github.com/Birfy/hyperbot/tree/ef7886c332fc2a592c3b99ed866758110b2854a1) 构建，部署中须包含 `@hyperbot/web-search`。按照 [headless 安装指南](https://github.com/Birfy/hyperbot/blob/ef7886c332fc2a592c3b99ed866758110b2854a1/docs/operations.md#installed-headless-server) 配置 Node 24、Python 3.12、Worker 依赖、`HYPERBOT_HOME`、管理员令牌、数据库路径和默认模型。
+准备支持执行级模型网关、host-submitted tool catalog 和原生网页读取的 Hyperbot headless 构建。可从 [Hyperbot 提交 `e04410f`](https://github.com/ThinkFlowLab/hyperbot/tree/e04410f2980b20f3b8a4d4190bf48ba8125cad8b) 构建，部署中须包含 `@hyperbot/web-search`。按照 [headless 安装指南](https://github.com/ThinkFlowLab/hyperbot/blob/e04410f2980b20f3b8a4d4190bf48ba8125cad8b/docs/operations.md#installed-headless-server) 配置 Node 24、Python 3.12、Worker 依赖、`HYPERBOT_HOME`、管理员令牌、数据库路径和默认模型。
 
-首次启动使用 `HYPERBOT_PROFILE=minimal`。按照 [trusted-host provisioning 示例](https://github.com/Birfy/hyperbot/tree/ef7886c332fc2a592c3b99ed866758110b2854a1/examples/trusted-host) 创建应用、服务主体及专用 Bot。示例会生成 `binding.json`（含 `appId`、`userId` 和 `botId`）以及应用令牌文件 `token`。需要原生搜索和网页读取时，将 `web_search` 和 `fetch_webpage` 加到这个 Bot 的工具列表。停止临时实例，再用同一数据库和下文配置启动。
+首次启动使用 `HYPERBOT_PROFILE=minimal`。按照 [trusted-host provisioning 示例](https://github.com/ThinkFlowLab/hyperbot/tree/e04410f2980b20f3b8a4d4190bf48ba8125cad8b/examples/trusted-host) 创建应用、服务主体及专用 Bot。示例会生成 `binding.json`（含 `appId`、`userId` 和 `botId`）以及应用令牌文件 `token`。需要原生搜索和网页读取时，将 `web_search` 和 `fetch_webpage` 加到这个 Bot 的工具列表。停止临时实例，再用同一数据库和下文配置启动。
 
 ### 2. 配置两个服务
 

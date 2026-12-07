@@ -7,7 +7,7 @@ import { existsSync } from "node:fs";
 import { copyFile, cp, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { delimiter, join } from "node:path";
 
-const HYPERBOT_REVISION = "f4eadb8c66bcb9856679db9d6e0e8aba3792688c";
+const HYPERBOT_REVISION = "e04410f2980b20f3b8a4d4190bf48ba8125cad8b";
 const NODE_VERSION = "24.22.0";
 const NODE_ARM64_SHA256 = "75ddfb875bbd868ebe57536f4442225f54dd10f6d2178dd439de869a5c648dc3";
 
@@ -35,7 +35,7 @@ async function prepareRuntime(stage, python) {
   await mkdir(source);
   run("git", ["init", "--quiet", source]);
   run("git", ["-C", source, "fetch", "--quiet", "--depth", "1",
-    "https://github.com/Birfy/hyperbot.git", HYPERBOT_REVISION]);
+    "https://github.com/ThinkFlowLab/hyperbot.git", HYPERBOT_REVISION]);
   run("git", ["-C", source, "checkout", "--quiet", "--detach", HYPERBOT_REVISION]);
   const env = { ...process.env, CI: "true", PATH: `${bin}${delimiter}${process.env.PATH ?? ""}` };
   run("pnpm", ["install", "--frozen-lockfile", "--ignore-scripts"], { cwd: source, env });
