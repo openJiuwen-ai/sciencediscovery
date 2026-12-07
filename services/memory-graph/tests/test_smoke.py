@@ -1165,8 +1165,7 @@ def test_temporal_chain_only_links_orphans(live_client: TestClient) -> None:
     assert (next_edges[0].get("extra") or {}).get("method") == "temporal_chain"
 
 
-@needs_neo4j
-def test_artifact_versions_keep_both_nodes_and_supersedes(live_client: TestClient) -> None:
+def test_artifact_versions_keep_both_nodes_and_supersedes(local_client: TestClient) -> None:
     """Two versions of one artifact coexist as separate Artifact nodes linked
     by a ``supersedes`` edge (new→old); logical_name is mirrored."""
     headers = {"authorization": "Bearer test-token"}
@@ -1174,7 +1173,7 @@ def test_artifact_versions_keep_both_nodes_and_supersedes(live_client: TestClien
     _wipe_session(sid)
     # v1, then v2 of the same artifact_id (a re-run that overwrites the file).
     for v in (1, 2):
-        live_client.post(
+        local_client.post(
             "/observe/execution",
             json={
                 "execution_id": f"exec-ver-{v}",
@@ -1197,7 +1196,7 @@ def test_artifact_versions_keep_both_nodes_and_supersedes(live_client: TestClien
             },
             headers=headers,
         )
-    sub = live_client.get("/subgraph", params={"session_id": sid}, headers=headers).json()
+    sub = local_client.get("/subgraph", params={"session_id": sid}, headers=headers).json()
     arts = [n for n in sub["nodes"] if n["label"] == "Artifact"]
     # Both versions survive as separate nodes (composite key); v1 is NOT
     # clobbered by v2.
@@ -1219,8 +1218,7 @@ def test_artifact_versions_keep_both_nodes_and_supersedes(live_client: TestClien
     assert sup[0]["target"] == by_ver[1]["id"]
 
 
-@needs_neo4j
-def test_cites_and_states_pin_to_specific_version(live_client: TestClient) -> None:
+def test_cites_and_states_pin_to_specific_version(local_client: TestClient) -> None:
     """supports and stated_in edges land on the exact version declared, not
     the latest (which would drift as the product is regenerated)."""
     headers = {"authorization": "Bearer test-token"}
@@ -1228,7 +1226,7 @@ def test_cites_and_states_pin_to_specific_version(live_client: TestClient) -> No
     _wipe_session(sid)
     # Two versions of a figure artifact, cited as v1.
     for v in (1, 2):
-        live_client.post(
+        local_client.post(
             "/observe/execution",
             json={
                 "execution_id": f"exec-cite-{v}",
@@ -1253,7 +1251,7 @@ def test_cites_and_states_pin_to_specific_version(live_client: TestClient) -> No
         )
     # Declare a claim citing fig v1 (explicit version), stated in a report
     # artifact v2 (stated_in target = report v2).
-    claim = live_client.post("/persist/claim", json={
+    claim = local_client.post("/persist/claim", json={
         "content": "curve peaks at 50 µM",
         "claim_type": "STATISTICAL",
         "confidence": "HIGH",
@@ -1266,7 +1264,7 @@ def test_cites_and_states_pin_to_specific_version(live_client: TestClient) -> No
     }, headers=headers).json()
     assert claim["status"] == "ok"
     # The report artifact version must be mirrored first for stated_in to attach.
-    live_client.post("/observe/execution", json={
+    local_client.post("/observe/execution", json={
         "execution_id": "exec-report",
         "session_id": sid,
         "turn_id": "turn-report",
@@ -1285,13 +1283,13 @@ def test_cites_and_states_pin_to_specific_version(live_client: TestClient) -> No
             "media_type": "text/markdown",
         }],
     }, headers=headers)
-    live_client.post("/persist/stated_in", json={
+    local_client.post("/persist/stated_in", json={
         "artifact_id": "art-report",
         "artifact_version": 2,
         "claim_ids": [claim["claim_id"]],
         "session_id": sid,
     }, headers=headers)
-    sub = live_client.get("/subgraph", params={"session_id": sid}, headers=headers).json()
+    sub = local_client.get("/subgraph", params={"session_id": sid}, headers=headers).json()
     arts = {n["extra"]["artifact_id"]: n for n in sub["nodes"] if n["label"] == "Artifact"}
     fig_v1 = next(n for n in sub["nodes"] if n["label"] == "Artifact"
                   and n["extra"]["artifact_id"] == "art-fig" and n["extra"]["version"] == 1)
@@ -1307,15 +1305,14 @@ def test_cites_and_states_pin_to_specific_version(live_client: TestClient) -> No
     assert len(stated) == 1, "stated_in must be anchored to report v2"
 
 
-@needs_neo4j
-def test_get_chain_pins_artifact_version(live_client: TestClient) -> None:
+def test_get_chain_pins_artifact_version(local_client: TestClient) -> None:
     """get_chain resolves an Artifact source by (artifact_id, version): an
     explicit version hits that node; no version defaults to the latest."""
     headers = {"authorization": "Bearer test-token"}
     sid = "sess-chain"
     _wipe_session(sid)
     for v in (1, 2):
-        live_client.post("/observe/execution", json={
+        local_client.post("/observe/execution", json={
             "execution_id": f"exec-chain-{v}",
             "session_id": sid,
             "turn_id": f"turn-chain-{v}",
@@ -1337,14 +1334,14 @@ def test_get_chain_pins_artifact_version(live_client: TestClient) -> None:
     # Explicit v1: chain source is the v1 node. ``kind`` is a button-level
     # chain key (viewProducingCode walks Artifact←produces←Code, so the source
     # Artifact appears in the result regardless of version).
-    chain_v1 = live_client.post("/query/chain", json={
+    chain_v1 = local_client.post("/query/chain", json={
         "node_id": "art-chain", "session_id": sid, "version": 1,
         "kind": "viewProducingCode",
     }, headers=headers).json()
     src_v1 = next(n for n in chain_v1["nodes"] if n["label"] == "Artifact")
     assert src_v1["extra"]["version"] == 1
     # No version: defaults to latest (v2).
-    chain_latest = live_client.post("/query/chain", json={
+    chain_latest = local_client.post("/query/chain", json={
         "node_id": "art-chain", "session_id": sid,
         "kind": "viewProducingCode",
     }, headers=headers).json()
