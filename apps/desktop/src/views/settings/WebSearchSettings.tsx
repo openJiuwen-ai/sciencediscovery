@@ -87,6 +87,7 @@ export function WebSearchSettings({ client, onConfirm }: {
       {hyperbot && <Group heading={text.hyperbotHeading}>
         <p className="settings-note">{settings.hyperbotSearchGateway ? text.hyperbotHelp : text.hyperbotGatewayRequired}</p>
         {providerRow({ id: "deepseek", name: "DeepSeek" })}
+        {providerRow({ id: "jina", name: "Jina" })}
       </Group>}
       <Group heading={text.free}>
         <p className="settings-note">{hyperbot ? text.hyperbotFreeHint : text.freeHint}</p>

@@ -140,3 +140,44 @@ export async function searchBraveApi(query: string, options: ProviderCallOptions
   }
   return normalizeBraveResults(response.body, options.maxResults);
 }
+
+/** Jina Search `data[]` reduced to the shared row shape. */
+export function normalizeJinaResults(body: string, maxResults: number): SearchRow[] {
+  const payload = JSON.parse(body) as { data?: unknown[] };
+  const raw = Array.isArray(payload.data) ? payload.data : [];
+  return raw.slice(0, maxResults).map((item) => {
+    const record = (item ?? {}) as Record<string, unknown>;
+    const description = typeof record.description === "string" ? record.description : "";
+    const content = typeof record.content === "string" ? record.content : "";
+    return {
+      content: textOf(description || content),
+      title: typeof record.title === "string" ? textOf(record.title) : "",
+      url: typeof record.url === "string" ? record.url : "",
+    };
+  }).filter((row) => row.url);
+}
+
+/**
+ * Jina Search (`s.jina.ai`). Requires a key. `X-Respond-With: no-content` keeps
+ * the reply to SERP fields so Hyperbot aggregation stays cheap and bounded.
+ */
+export async function searchJina(query: string, options: ProviderCallOptions): Promise<SearchRow[]> {
+  const response = await providerRequest({
+    body: JSON.stringify({ num: options.maxResults, q: query }),
+    headers: {
+      accept: "application/json",
+      authorization: `Bearer ${options.apiKey ?? ""}`,
+      "content-type": "application/json",
+      "x-respond-with": "no-content",
+    },
+    method: "POST",
+    ...(options.proxy ? { proxy: options.proxy } : {}),
+    ...(options.signal ? { signal: options.signal } : {}),
+    timeoutMs: options.timeoutMs,
+    url: externalUrl("web.jina_search_endpoint"),
+  });
+  if (response.statusCode !== 200) {
+    throw new ProviderRequestError(`Jina Search returned HTTP ${response.statusCode}`, statusErrorCode(response.statusCode));
+  }
+  return normalizeJinaResults(response.body, options.maxResults);
+}

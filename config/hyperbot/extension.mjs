@@ -36,7 +36,7 @@ const modelRoute = {
 const environmentSearchKey = () => process.env.HYPERBOT_WEB_SEARCH_API_KEY?.trim() || process.env.DEEPSEEK_API_KEY?.trim();
 const searchGatewayUrl = gatewayUrl ? new URL("/internal/hyperbot-search/v1/tools/search", gatewayUrl) : undefined;
 const webSearch = deepSeekSearchPlugin({
-  // The token authenticates the private relay. The saved DeepSeek key stays in ScienceDiscovery.
+  // The token authenticates the private relay. Saved DeepSeek/Jina keys stay in ScienceDiscovery.
   apiKey: () => searchGatewayUrl ? modelRoute.apiKey : environmentSearchKey(),
   baseURL: process.env.HYPERBOT_WEB_SEARCH_URL?.trim() || undefined,
   ...(searchGatewayUrl && { fetch: async (target, options) => {

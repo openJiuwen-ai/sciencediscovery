@@ -6,26 +6,27 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 
-import { DEFAULT_WEB_SETTINGS, type WebSearchProvider } from "@sciencediscovery/schema";
+import { DEFAULT_WEB_SETTINGS, type WebKeyProvider } from "@sciencediscovery/schema";
 
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 import { handleHyperbotSearchGateway } from "./hyperbot-search.js";
 
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "arch:amd64", "arch:arm64"] });
 
-test("Hyperbot search chooses the saved key, deployment key, or enabled free providers", async () => {
+test("Hyperbot search chooses DeepSeek, Jina, the deployment key, or enabled free providers", async () => {
   const token = "test-hyperbot-search-gateway";
-  const calls: Array<{ provider: WebSearchProvider; keyed: boolean }> = [];
-  let key: string | undefined;
+  const calls: Array<{ provider: string; keyed: boolean }> = [];
+  const keys: Partial<Record<WebKeyProvider, string>> = {};
+  let failDeepseek = false;
   const settings = { ...DEFAULT_WEB_SETTINGS, providers: [], freeSearchEngines: { bing: true, duckduckgo: true, "brave-html": true, keenable: false } };
   const server = createServer((request, response) => {
     void handleHyperbotSearchGateway(request, response, new URL(request.url!, "http://localhost"), token, {
       getWebSettings: () => settings,
-      getWebProviderApiKey: () => key,
+      getWebProviderApiKey: (provider) => keys[provider],
       resolveProxy: () => ({ mode: "direct" }),
     }, async (provider, _query, options) => {
       calls.push({ provider, keyed: Boolean(options.apiKey) });
-      if (provider === "duckduckgo") throw new Error("offline");
+      if (provider === "duckduckgo" || (provider === "deepseek" && failDeepseek)) throw new Error("offline");
       return [{ url: "https://example.com/result", title: provider, content: "Search excerpt" }];
     }).catch(() => { response.writeHead(500).end(); });
   });
@@ -52,14 +53,32 @@ test("Hyperbot search chooses the saved key, deployment key, or enabled free pro
     await r.body?.cancel();
     assert.deepEqual(calls, []);
 
-    key = "test-saved-key";
+    keys.deepseek = "test-saved-key";
     r = await request(token, true);
     const body = await r.text();
     assert.match(body, /deepseek/);
-    assert.ok(!body.includes(key));
+    assert.ok(!body.includes(keys.deepseek));
     assert.deepEqual(calls.splice(0), [{ provider: "deepseek", keyed: true }]);
 
-    key = undefined;
+    failDeepseek = true;
+    keys.jina = "test-jina-key";
+    r = await request(token, true);
+    const withJina = await r.json() as { results: Array<{ title: string }> };
+    assert.equal(withJina.results[0]?.title, "jina");
+    assert.ok(!JSON.stringify(withJina).includes("test-jina-key"));
+    assert.deepEqual(calls.splice(0), [
+      { provider: "deepseek", keyed: true },
+      { provider: "jina", keyed: true },
+    ]);
+
+    delete keys.deepseek;
+    failDeepseek = false;
+    r = await request();
+    const jinaOnly = await r.json() as { results: Array<{ title: string }> };
+    assert.equal(jinaOnly.results[0]?.title, "jina");
+    assert.deepEqual(calls.splice(0), [{ provider: "jina", keyed: true }]);
+
+    delete keys.jina;
     settings.freeSearchEngines.bing = false;
     settings.freeSearchEngines.duckduckgo = false;
     r = await request();
