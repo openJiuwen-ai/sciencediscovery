@@ -493,6 +493,13 @@ do_dist() {
   local exe=""
   exe=$(ls -1 "$WIN_DESKTOP"/release/ScienceDiscovery-*-win-x64-setup.exe 2>/dev/null | head -1) || true
   if stage_done dist "$fp" && [[ -n "$exe" ]]; then
+    # The stamp says this HEAD already produced an installer. It does not say
+    # the release is still shippable: release/ is a plain directory, so the
+    # feed files can be deleted, renamed, or left behind by a hand-run
+    # electron-builder between two invocations. Gate the short-circuit too —
+    # otherwise the fast path (the one local releases actually take, since
+    # --force is not passed) is the one path with no check at all (#1873).
+    gate_update_feed "$exe"
     log "== dist: 跳过（HEAD $fp 已出包: $(basename "$exe")） =="; return 0
   fi
   clean_orphans

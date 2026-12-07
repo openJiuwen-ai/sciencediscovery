@@ -511,6 +511,14 @@ test("Windows distribution gate builds the native Electron installer", async () 
     "a stale yml must fail the packaging run");
   assert.match(packagingScript, /grep -q "url: \$name" "\$yml"/,
     "a yml that does not name this build's carrier must fail the packaging run");
+  // The stamp short-circuit returns before the post-build gate, and it is the
+  // path a local release actually takes (nobody passes --force for a routine
+  // build). Gating only the build branch would leave the common path unchecked,
+  // so the skip branch must gate too (#1873).
+  assert.match(packagingScript, /if stage_done dist "\$fp" && \[\[ -n "\$exe" \]\]; then\n[\s\S]{0,700}?gate_update_feed "\$exe"/,
+    "the stamp short-circuit must gate the feed it is about to hand back");
+  assert.match(packagingScript, /gate_update_feed "\$exe"\n\s+log "== dist: 跳过/,
+    "the gate must run before the skip message, not after it");
 
   // ?. because an upload step may carry no `name:` — `archive: false` takes a
   // single file and names the artifact after it.
