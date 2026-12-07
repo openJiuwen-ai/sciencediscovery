@@ -1,9 +1,9 @@
-# perf-install-gate-win.ps1 — Windows installer-duration proxy measurement
-# (D5, six-metric CI guard, metric 2 — the Windows twin of
+﻿# perf-install-gate-win.ps1 - Windows installer-duration proxy measurement
+# (D5, six-metric CI guard, metric 2 - the Windows twin of
 # perf-install-gate-mac.sh).
 #
 # WHAT THIS MEASURES (S2.1): the user's install step on Windows is running
-# setup.exe. The CI proxy runs it silently (NSIS /S — the standard silent
+# setup.exe. The CI proxy runs it silently (NSIS /S - the standard silent
 # flag for electron-builder NSIS installers) and measures the wall clock
 # until the process exits. The signed-installer first-run experience (UAC,
 # wizard clicks) is GUI time this proxy deliberately excludes: the
@@ -11,13 +11,13 @@
 # S2.2 (first launch) is the timing gate's first-session budgets (S3.x).
 #
 # OUTPUT: a [perf] timeline line (the ISO wall-clock contract) plus the D3
-# JSON row shape, both on stdout — CI concatenates the JSON into the
+# JSON row shape, both on stdout - CI concatenates the JSON into the
 # perf-metrics artifact and the timeline line into the judged log:
 #   <ISO8601> [perf] install-nsis elapsed=<N>ms
 #
 # VERDICT LAYERS (L-C3): hang over the absolute line (measured 1m30s on the
 # reference win machine, issue #1165; hang 300s absorbs runner variance);
-# regression over baseline x 1.4 — warn / two-strike in CI.
+# regression over baseline x 1.4 - warn / two-strike in CI.
 #
 # Exit codes: 0 pass, 1 hang, 2 usage/environment error.
 #
@@ -59,9 +59,9 @@ Write-Host "perf-install-gate-win: target $InstallDir"
 
 # --- run the silent install, timed to COMPLETION under a deadline ----------------
 # electron-builder NSIS installers accept /S (silent) and /D=<dir> (target
-# directory, must be LAST, unquoted even with spaces — NSIS syntax).
+# directory, must be LAST, unquoted even with spaces - NSIS syntax).
 # Two traps the poll loop must handle:
-#  (1) Start-Process -Wait has no deadline — a hung installer would block
+#  (1) Start-Process -Wait has no deadline - a hung installer would block
 #      the job until timeout-minutes kills it and the hang verdict could
 #      never fire.
 #  (2) NSIS relaunches itself: the parent exits while a CHILD still copies
@@ -70,14 +70,14 @@ Write-Host "perf-install-gate-win: target $InstallDir"
 #      measure seconds, not the install. Completion is therefore defined
 #      as a STABLE payload: the target's (fileCount, totalBytes) pair
 #      unchanged across two consecutive polls AND no installer process
-#      still running — only then is $elapsedMs the install duration.
+#      still running - only then is $elapsedMs the install duration.
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
 $swStartUtc = [DateTime]::UtcNow   # anchor for the timeout tree-kill filter
 $procArgs = "/S /D=$InstallDir"
 $proc = Start-Process -FilePath $Installer -ArgumentList $procArgs -PassThru
 $timedOut = $false
 function PayloadStamp([string]$dir) {
-  # (fileCount, totalBytes) — cheap enough for a poll: two dir walks per
+  # (fileCount, totalBytes) - cheap enough for a poll: two dir walks per
   # second over a few-thousand-file install is negligible next to the copy.
   try {
     $files = Get-ChildItem -LiteralPath $dir -Recurse -File -Force -ErrorAction SilentlyContinue
@@ -100,13 +100,13 @@ while ($sw.ElapsedMilliseconds -lt $hangMs) {
   Start-Sleep -Milliseconds 1000
 }
 if (-not $completed -and $sw.ElapsedMilliseconds -ge $hangMs) {
-  # deadline: kill the whole TREE, not just the NSIS parent — the child
+  # deadline: kill the whole TREE, not just the NSIS parent - the child
   # doing the copy survives a parent-only kill and races the D7 residue
   # step (files re-appearing inside the dir being swept). Filter by
   # installer exe name + created after our launch so unrelated same-named
   # processes are untouched.
   $timedOut = $true
-  Write-Host "perf-install-gate-win: install not complete within ${hangMs}ms — killing the process tree and judging hang"
+  Write-Host "perf-install-gate-win: install not complete within ${hangMs}ms - killing the process tree and judging hang"
   try { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue } catch { }
   Get-CimInstance Win32_Process -Filter "Name = '$([System.IO.Path]::GetFileName($Installer))'" -ErrorAction SilentlyContinue |
     Where-Object { $_.CreationDate -and ($_.CreationDate.ToUniversalTime()) -gt $swStartUtc } |
@@ -117,7 +117,7 @@ $elapsedMs = [int]$sw.ElapsedMilliseconds
 
 # --- verify the payload landed ---------------------------------------------------
 # An installer that "finished" but wrote NOTHING into the target measured
-# nothing — a small elapsedMs must not read as green (the F1 shape: a gate
+# nothing - a small elapsedMs must not read as green (the F1 shape: a gate
 # that measured nothing must not report ok). NSIS one-click puts the exe at
 # the install root; accept the dir when it holds any file at all.
 $payloadOk = $false
@@ -128,21 +128,21 @@ if (Test-Path -LiteralPath $InstallDir) {
 if ($timedOut) {
   $verdict = "hang"; $code = 1
 } elseif (-not $payloadOk) {
-  Write-Host "perf-install-gate-win: install dir holds no payload ($InstallDir) — the install did nothing; judging as hang"
+  Write-Host "perf-install-gate-win: install dir holds no payload ($InstallDir) - the install did nothing; judging as hang"
   $verdict = "hang"
   $code = 1
 } else {
   # the install FAILED check: a nonzero exit that still left a (partial)
   # payload is a failed install, not a duration sample. $proc.ExitCode
-  # may throw once the handle is gone (NSIS relaunch) — best-effort read.
+  # may throw once the handle is gone (NSIS relaunch) - best-effort read.
   $exitCode = $null
   try { $exitCode = $proc.ExitCode } catch { }
   if ($exitCode -ne $null -and $exitCode -ne 0) {
-    Write-Host "perf-install-gate-win: installer exited $exitCode — judging as hang (the install FAILED)"
+    Write-Host "perf-install-gate-win: installer exited $exitCode - judging as hang (the install FAILED)"
     $verdict = "hang"
     $code = 1
   } elseif ($sw.ElapsedMilliseconds -ge $hangMs) {
-    # payload only appeared AT/after the budget — over the line is over the line
+    # payload only appeared AT/after the budget - over the line is over the line
     $verdict = "hang"; $code = 1
   } elseif ($elapsedMs -gt [int]($baselineMs * $tolerance)) {
     $verdict = "regression"; $code = 0
@@ -175,13 +175,13 @@ $doc = [ordered]@{
 $doc | ConvertTo-Json -Depth 5
 
 # SD_PERF_JSON_DIR: file the same D3 JSON for CI artifact collection.
-# Best-effort — never fails the gate (stdout above is the evidence of record).
+# Best-effort - never fails the gate (stdout above is the evidence of record).
 if ($env:SD_PERF_JSON_DIR) {
   try {
     New-Item -ItemType Directory -Force -Path $env:SD_PERF_JSON_DIR | Out-Null
     # PS 5.1: Set-Content -Encoding utf8 writes a BOM; the node consumers
     # (perf-two-strike / perf-report-html) use bare JSON.parse, which
-    # THROWS on a BOM — the win job's install.json rows silently never
+    # THROWS on a BOM - the win job's install.json rows silently never
     # entered the strike chain. WriteAllText + UTF8Encoding($false).
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     [System.IO.File]::WriteAllText(
