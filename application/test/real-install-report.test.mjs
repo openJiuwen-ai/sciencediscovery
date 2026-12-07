@@ -20,10 +20,16 @@
 //                    duration under the mock line is not, which is the whole
 //                    reason a separate real table exists
 //   6. json        — --json emits machine-readable data and writes no file
+//   7. launches    — a launch is judged against ITS OWN kind's table, so a
+//                    boot regression is reported instead of being dropped on
+//                    the floor while the report only talks about chats
+//   8. reload      — a second window load inside one module-load session is
+//                    cut off and named, never averaged in as a 20-minute
+//                    startup
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -31,8 +37,20 @@ import { fileURLToPath } from "node:url";
 const here = dirname(dirname(fileURLToPath(import.meta.url))); // test/ -> application/
 const SCRIPT = join(here, "scripts", "real-install-report.mjs");
 
-function run(args) {
-  return spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8" });
+/**
+ * Run the script with an ISOLATED history tree.
+ *
+ * The report reads its automation reference line from <history-root>/
+ * perf-local/ and writes its own snapshot to <history-root>/real-install/.
+ * Without a redirect every test run would write a real snapshot into the
+ * repository's release dir — polluting the chain that the next real report
+ * reads, so a green suite would silently move the numbers in the next report.
+ * `historyRoot` defaults to a throwaway temp dir: no chain means every test
+ * asserts the CURRENT run's behaviour and nothing else.
+ */
+function run(args, historyRoot) {
+  const root = historyRoot ?? mkdtempSync(join(tmpdir(), "sd-real-hist-"));
+  return spawnSync(process.execPath, [SCRIPT, "--history-root", root, ...args], { encoding: "utf8" });
 }
 
 /** A temp dir holding <root>/app/logs/api.log and <root>/logs/shell.log. */
@@ -96,21 +114,83 @@ function chatLog({ firstByteMs = 3000, skillsImportMs = 1400, tailMs = 2000, inc
  * sessionKind() reads `bootstrapPackaged-enter ... provisioning=<bool>`, so the
  * fixture MUST carry that line for a kind to exist at all — the log shape is
  * the contract, not an incidental detail.
+ *
+ * It must also carry the WHOLE chain, not just the four lines a glance
+ * suggests: a launch is judged on ten components, and a component whose pair
+ * is missing reads as `hang` (that is the point — a ready event that never
+ * arrives IS the hang signal). A fixture with only unpack + AGENT-READY would
+ * therefore report eight hangs on a perfectly healthy launch, and the test
+ * would be asserting the fixture's gaps rather than the code.
+ *
+ * Offsets are the elapsed values the shell writes (all measured from module
+ * load), so component durations are differences of those offsets. The two
+ * cross-domain pairs (api-ready, warmup-done) are wall-clock differences, so
+ * their ISO timestamps are what encode the intended duration.
  */
-function launchLog({ unpackMs = null, agentReadyMs = 8000, provisioning = unpackMs !== null } = {}) {
+function launchLog({
+  unpackMs = null,
+  agentReadyMs = 8000,
+  provisioning = unpackMs !== null,
+  shellBootMs = null,
+  runnerReadyMs = 210,
+  memoryGraphMs = 420,
+  evolveMs = 613,
+  apiReadyMs = 900,
+  jwReadyMs = 2500,
+  shellUiMs = 40,
+  warmupMs = 280,
+  startAt = "2026-12-07T11:59:00.000Z",
+} = {}) {
+  const base = Date.parse(startAt);
+  const at = (ms) => new Date(base + ms).toISOString();
+  // stack-spawned closes shell-boot (module-load -> stack-spawned), so it has
+  // to land after the bootstrap block. 500ms of slack is enough for any
+  // unpackMs a test passes and keeps the value out of the other pairs' way.
+  const spawnAt = shellBootMs ?? 400 + (unpackMs ?? 5) + 500;
+  const unpackDone = unpackMs === null ? null : 4 + unpackMs;
   const lines = [
-    `2026-12-07T11:59:00.000Z [perf] module-load elapsed=0ms`,
-    `2026-12-07T11:59:00.500Z [perf] bootstrapPackaged-enter elapsed=400ms provisioning=${provisioning}`,
+    `${at(0)} [perf] module-load elapsed=0ms`,
+    `${at(400)} [perf] bootstrapPackaged-enter elapsed=400ms provisioning=${provisioning}`,
   ];
   if (unpackMs !== null) {
-    lines.push(`2026-12-07T11:59:01.000Z [perf] bootstrap unpack-enter +4ms`);
-    lines.push(`2026-12-07T11:59:01.000Z [perf] bootstrap unpack-done +${unpackMs}ms self=${unpackMs}ms`);
+    lines.push(`${at(404)} [perf] bootstrap unpack-enter +4ms`);
+    // unpack is the PAIR (enter +4ms -> done +unpackMs), so the measured value
+    // is unpackMs - 4. Callers pass the done line's offset, matching how the
+    // real log reads.
+    lines.push(`${at(404 + unpackMs)} [perf] bootstrap unpack-done +${unpackMs}ms self=${unpackMs}ms`);
   } else {
-    lines.push(`2026-12-07T11:59:01.000Z [perf] bootstrap short-circuit +5ms unpackNeeded=false`);
+    lines.push(`${at(404)} [perf] bootstrap short-circuit +5ms unpackNeeded=false`);
   }
-  lines.push(`2026-12-07T11:59:02.000Z [perf] bootstrapPackaged-done elapsed=${400 + (unpackMs ?? 5)}ms`);
-  lines.push(`2026-12-07T11:59:0${Math.min(9, Math.max(3, Math.floor(agentReadyMs / 1000)))}.000Z [perf] HEALTH-200 elapsed=${agentReadyMs - 100}ms url=http://127.0.0.1:4410/api/health`);
-  lines.push(`2026-12-07T11:59:09.000Z [perf] AGENT-READY elapsed=${agentReadyMs}ms watchAttempts=10`);
+  lines.push(`${at(spawnAt)} [perf] bootstrapPackaged-done elapsed=${spawnAt}ms`);
+  lines.push(`${at(spawnAt)} [perf] stack-spawned elapsed=${spawnAt}ms pid=46233`);
+
+  // stack-domain pairs: same process, so the +Nms offsets are the operands.
+  lines.push(`${at(spawnAt + 20)} [SD-PERF] stack runner-spawn +20ms`);
+  lines.push(`${at(spawnAt + 20 + runnerReadyMs)} [SD-PERF] stack runner-healthy +${20 + runnerReadyMs}ms`);
+  lines.push(`${at(spawnAt + 30)} [SD-PERF] stack memory-graph-spawn +30ms`);
+  lines.push(`${at(spawnAt + 30 + memoryGraphMs)} [SD-PERF] stack memory-graph-healthy +${30 + memoryGraphMs}ms`);
+  lines.push(`${at(spawnAt + 40)} [SD-PERF] stack evolve-spawn +40ms`);
+  lines.push(`${at(spawnAt + 40 + evolveMs)} [SD-PERF] stack evolve-healthy +${40 + evolveMs}ms`);
+
+  // jw-domain pair (its own process, own clock).
+  lines.push(`${at(spawnAt + 50)} [SD-PERF] jw spawn-jw-app +5ms`);
+  lines.push(`${at(spawnAt + 50 + jwReadyMs)} [SD-PERF] jw IS-UP +${5 + jwReadyMs}ms`);
+
+  // api-ready is cross-domain (stack api-spawn -> shell HEALTH-200): the wall
+  // clock is the only legal arithmetic, so the two ISO stamps carry it.
+  const apiSpawnAt = spawnAt + 60;
+  lines.push(`${at(apiSpawnAt)} [SD-PERF] stack api-spawn +60ms`);
+  lines.push(`${at(apiSpawnAt + apiReadyMs)} [perf] HEALTH-200 elapsed=${apiSpawnAt + apiReadyMs}ms url=http://127.0.0.1:4410/api/health`);
+
+  // shell-ui pairs AGENT-READY -> loadUi-loadURL. The real log emits
+  // loadUi-loadURL ~2ms BEFORE AGENT-READY (concurrent emitters, F13); the
+  // fixture puts it after so the value is positive and the test reads as the
+  // duration it means.
+  lines.push(`${at(agentReadyMs)} [perf] loadUi elapsed=${agentReadyMs}ms`);
+  lines.push(`${at(agentReadyMs + 2)} [perf] loadUi-loadURL elapsed=${agentReadyMs + shellUiMs}ms ui=http://127.0.0.1:4310`);
+  lines.push(`${at(agentReadyMs + 3)} [perf] AGENT-READY elapsed=${agentReadyMs}ms watchAttempts=10`);
+  // warmup-done is cross-domain (shell AGENT-READY -> the renderer's warmup).
+  lines.push(`${at(agentReadyMs + warmupMs)} [warmup] first-chat /api/mcp/sources/reload -> 200 elapsed=${warmupMs}ms`);
   return lines.join("\n") + "\n";
 }
 
@@ -183,6 +263,75 @@ test("launch sessions are labelled from evidence: unpacked=first, short-circuit=
   // 720ms cumulative offset on the done line. Asserting the difference pins
   // that the pair semantics are honoured rather than the raw elapsed copied.
   assert.equal(data.launches[1].durations.unpack, 716);
+});
+
+// --- 7. launch judgement --------------------------------------------------
+
+test("each launch is judged against its own kind's table, not the chat scenario", (t) => {
+  // agent-ready 30000ms: the first table's line is 18780 x 1.4 = 26292, so this
+  // is a regression; the warm table's line is 8317 x 1.4 = 11644, so the same
+  // value is a far bigger regression there. What matters is that BOTH are
+  // reported: a launch that regressed must not exit 0 just because the chat
+  // ledger was clean, which is exactly the hole the report had when it only
+  // rendered chats.
+  const f = fixture({ api: chatLog(), shell: launchLog({ unpackMs: 720, agentReadyMs: 30000 }) });
+  t.after(() => cleanup(t));
+  const r = run(["--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--json"]);
+  const data = JSON.parse(r.stdout);
+  const row = data.launches[0].rows.find((x) => x.component === "agent-ready");
+  assert.equal(row.verdict, "regression", "agent-ready 30000ms is over the first table's 26292ms line");
+  assert.equal(r.status, 1, "a boot regression must fail the run, not just the chat column");
+  assert.ok(data.failures.launches >= 1, "the failure count must attribute it to launches");
+});
+
+test("a launch's api-domain rows are left to the chat sections, not printed as skipped", (t) => {
+  const f = fixture({ api: chatLog(), shell: launchLog({ unpackMs: 720 }) });
+  t.after(() => cleanup(t));
+  const r = run(["--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--json"]);
+  const data = JSON.parse(r.stdout);
+  const names = data.launches[0].rows.map((x) => x.component);
+  assert.equal(names.includes("first-byte"), false, "first-byte cannot exist in a shell slog slice");
+  assert.equal(names.includes("agent-ready"), true, "the shell rows must survive the filter");
+});
+
+// --- 8. reload tails ------------------------------------------------------
+
+test("a second window load in one module-load session is cut off and named", (t) => {
+  // The real shape: one module-load, a healthy launch (watchAttempts=10), then
+  // the window re-shown 21 minutes later on the SAME process. loadUi's elapsed
+  // still counts from the first launch, so without a cut shell-ui pairs a
+  // healthy AGENT-READY with a line 21 minutes in its future and reports
+  // 1246569ms -- a number that belongs to no launch.
+  const shell = [
+    `2026-12-07T12:11:07.752Z [perf] module-load elapsed=0ms`,
+    `2026-12-07T12:11:09.149Z [perf] bootstrapPackaged-enter elapsed=1398ms provisioning=false`,
+    `2026-12-07T12:11:09.155Z [perf] bootstrap short-circuit +5ms unpackNeeded=false`,
+    `2026-12-07T12:11:09.200Z [perf] bootstrapPackaged-done elapsed=1404ms`,
+    `2026-12-07T12:11:09.300Z [perf] HEALTH-200 elapsed=1500ms url=http://127.0.0.1:4410/api/health`,
+    `2026-12-07T12:11:12.794Z [perf] loadUi elapsed=5041ms`,
+    `2026-12-07T12:11:12.794Z [perf] loadUi-loadURL elapsed=5043ms ui=http://127.0.0.1:4310`,
+    `2026-12-07T12:11:12.852Z [perf] AGENT-READY elapsed=5101ms watchAttempts=10`,
+    // --- the re-show, 21 minutes later, no module-load in between ---
+    `2026-12-07T12:31:59.421Z [perf] loadUi elapsed=1251668ms`,
+    `2026-12-07T12:31:59.421Z [perf] loadUi-loadURL elapsed=1251670ms ui=http://127.0.0.1:4310`,
+    `2026-12-07T12:31:59.426Z [perf] AGENT-READY elapsed=1251675ms watchAttempts=0`,
+    ``,
+  ].join("\n");
+  const f = fixture({ api: chatLog(), shell });
+  t.after(() => cleanup(t));
+  const r = run(["--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--json"]);
+  const data = JSON.parse(r.stdout);
+
+  assert.equal(data.launches.length, 1, "the re-show is not a second launch");
+  assert.equal(data.reloadTails.length, 1, "and it must be reported, not silently dropped");
+  // shell-ui on the kept launch is the real 4ms (5043 - 5101 would be negative
+  // but the pair is out of order here; what must NOT appear is 1251669).
+  assert.notEqual(data.launches[0].durations["shell-ui"], 1251669);
+  assert.equal(data.reloadTails[0].agentReadyElapsed[0], 1251675, "the evidence must be carried");
+  assert.match(data.reloadTails[0].reason, /second loadUi/);
+  // And the absurd value must not be judged as a hang.
+  const ui = data.launches[0].rows.find((x) => x.component === "shell-ui");
+  assert.notEqual(ui?.verdict, "hang", "a re-show must never hang the launch it was cut from");
 });
 
 // --- 3. chat ledger -------------------------------------------------------
@@ -280,6 +429,176 @@ test("--out writes the HTML where asked, and it names the scenario", (t) => {
   assert.match(html, /真实安装实测报告/);
   assert.match(html, /real 场景/);
   assert.match(html, new RegExp(escRe(f.dataDir)), "the report must name which log it read");
+});
+
+
+// --- 9. the report's shape: trend + six cards -----------------------------
+//
+// The deliverable is report 1's SHAPE filled with this machine's numbers:
+// a 历史趋势曲线 section with six cards, an 六指标卡片 section with six cards,
+// and — the part that is easy to lose — the same number of cards in both. A
+// reader counts them, and one short means they cannot tell whether a metric
+// is missing from the product or from the picture.
+
+/** Render into a throwaway history root and return the HTML. */
+function renderHtmlFor(t, { api = chatLog(), shell = launchLog(), historyRoot } = {}) {
+  const f = fixture({ api, shell });
+  t.after(() => cleanup(t));
+  const hist = historyRoot ?? mkdtempSync(join(tmpdir(), "sd-real-hist-"));
+  const out = join(f.root, "real_report.html");
+  const r = run(["--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--out", out], hist);
+  assert.equal(r.status, 0, r.stderr);
+  const html = readFileSync(out, "utf8");
+  t.after(() => rmSync(hist, { recursive: true, force: true }));
+  return { html, dataDir: f.dataDir, hist, out };
+}
+
+test("six trend cards and six metric cards, in report 1's two sections", (t) => {
+  const { html } = renderHtmlFor(t);
+  assert.match(html, /历史趋势曲线/, "the trend section must exist by that name");
+  assert.match(html, /六指标卡片/, "and the metric section by its name");
+
+  const trend = html.match(/<details class="card trend"/g) ?? [];
+  const cards = html.match(/<section class="card">/g) ?? [];
+  assert.equal(trend.length, 6, "one trend card per metric");
+  assert.equal(cards.length, 6, "one metric card per metric — counting them must not come up short");
+
+  for (const n of ["①", "②", "③", "④", "⑤", "⑥"]) {
+    assert.ok(html.includes(`${n} `), `metric ${n} must be present`);
+  }
+});
+
+test("every metric card carries a 预算 column next to 实测值", (t) => {
+  const { html } = renderHtmlFor(t);
+  const heads = html.match(/<thead><tr><th>组件<\/th><th class="num">实测值<\/th><th class="num">预算<\/th>/g) ?? [];
+  assert.equal(heads.length, 6, "all six tables need 组件 / 实测值 / 预算");
+});
+
+test("the trend plots the real and the automation series on ONE time axis", (t) => {
+  // A real snapshot in the history root must surface as a point on the real
+  // line, and the automation chain next to it as the grey line. Both carry
+  // time labels — the axis is time, not a run index, because the two chains
+  // have different lengths and no shared index.
+  const hist = mkdtempSync(join(tmpdir(), "sd-real-hist-"));
+  t.after(() => rmSync(hist, { recursive: true, force: true }));
+
+  // one automation run
+  const autoDir = join(hist, "perf-local", "20261201-110000");
+  mkdirSync(autoDir, { recursive: true });
+  writeFileSync(join(autoDir, "size.json"), JSON.stringify({
+    machine: "local-macos-ref", generatedAt: "2026-12-01T03:00:00.000Z", kind: "size",
+    rows: [{ component: "installer", durationMs: 555.4, verdict: "ok", budget: 830, sessionKind: "size" }],
+  }));
+  // two real snapshots -> a real LINE, not a lone dot
+  for (const [stamp, iso, mb] of [["20261202-100000", "2026-12-02T02:00:00.000Z", 550], ["20261203-100000", "2026-12-03T02:00:00.000Z", 551]]) {
+    const d = join(hist, "real-install", stamp);
+    mkdirSync(d, { recursive: true });
+    writeFileSync(join(d, "real.json"), JSON.stringify({
+      generatedAt: iso, metrics: { size: { v: mb, unit: "MB", budget: 830, verdict: "ok" } },
+    }));
+  }
+
+  const { html } = renderHtmlFor(t, { historyRoot: hist });
+  assert.match(html, /实测/, "the real series must be named");
+  assert.match(html, /自动化/, "and the automation series too");
+  const titles = html.match(/<title>(自动化|实测) · [^<]+<\/title>/g) ?? [];
+  assert.ok(titles.length >= 3, `expected points from both chains, saw ${titles.length}`);
+  assert.ok(titles.some((x) => x.includes("实测")), "the real chain must contribute a point");
+  assert.ok(titles.some((x) => x.includes("自动化")), "the automation chain must contribute a point");
+});
+
+test("the run writes its own snapshot, and the next run reads it back", (t) => {
+  const hist = mkdtempSync(join(tmpdir(), "sd-real-hist-"));
+  t.after(() => rmSync(hist, { recursive: true, force: true }));
+
+  const f = fixture({ api: chatLog(), shell: launchLog() });
+  t.after(() => cleanup(t));
+
+  const r1 = run(["--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--out", join(f.root, "a.html")], hist);
+  assert.equal(r1.status, 0, r1.stderr);
+  assert.match(r1.stdout, /snapshot written/, "a real run must persist its numbers");
+
+  const dirs = readdirSync(join(hist, "real-install"));
+  assert.equal(dirs.length, 1);
+  const snap = JSON.parse(readFileSync(join(hist, "real-install", dirs[0], "real.json"), "utf8"));
+  assert.ok(snap.metrics, "the snapshot carries the six metrics");
+  for (const id of ["size", "install", "session-first", "session-warm", "first-chat", "uninstall"]) {
+    assert.ok(id in snap.metrics, `metric ${id} must be in the snapshot`);
+  }
+  assert.equal(snap.metrics.install.verdict, "missing", "② stays missing in the snapshot too");
+
+  // second run: the first snapshot is now history, so the trend has a real past
+  const r2 = run(["--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--out", join(f.root, "b.html")], hist);
+  assert.equal(r2.status, 0, r2.stderr);
+  const html2 = readFileSync(join(f.root, "b.html"), "utf8");
+  assert.match(html2, /真机历史 1 次/, "the second run sees the first as history");
+});
+
+test("two runs in the same second do not overwrite each other's snapshot", (t) => {
+  // The stamp is second-resolution, so `a && b` (or this very test) collides on
+  // one directory. Both runs are separate measurements; letting the second
+  // overwrite the first means the curve loses a run, which reads as "only one
+  // real run ever happened". Measured before the fix: this test's second run
+  // reported 真机历史 0 次.
+  const hist = mkdtempSync(join(tmpdir(), "sd-real-hist-"));
+  t.after(() => rmSync(hist, { recursive: true, force: true }));
+  const f = fixture({ api: chatLog(), shell: launchLog() });
+  t.after(() => cleanup(t));
+
+  for (const name of ["a.html", "b.html", "c.html"]) {
+    const r = run(["--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--out", join(f.root, name)], hist);
+    assert.equal(r.status, 0, r.stderr);
+  }
+  const dirs = readdirSync(join(hist, "real-install")).sort();
+  assert.equal(dirs.length, 3, `three runs need three dirs, saw ${dirs.join(", ")}`);
+  assert.equal(new Set(dirs).size, 3, "the stamp must differ per run");
+
+  // and the latest report counts the other two as history
+  const html = readFileSync(join(f.root, "c.html"), "utf8");
+  assert.match(html, /真机历史 2 次/, "both earlier runs must be on the curve");
+});
+
+test("the default output is real_report.html, the automation's is perf_report.html", (t) => {
+  const hist = mkdtempSync(join(tmpdir(), "sd-real-hist-"));
+  t.after(() => rmSync(hist, { recursive: true, force: true }));
+  const f = fixture({ api: chatLog(), shell: launchLog() });
+  t.after(() => cleanup(t));
+  const r = run(["--data-dir", f.dataDir, "--logs-dir", f.logsDir], hist);
+  assert.equal(r.status, 0, r.stderr);
+  const dirs = readdirSync(join(hist, "real-install"));
+  const files = readdirSync(join(hist, "real-install", dirs[0])).sort();
+  assert.deepEqual(files, ["real.json", "real_report.html"],
+    "the two reports must not share a filename — a directory holding both would make report 1 and report 2 indistinguishable");
+});
+
+test("② install duration is 缺失, never the automation's ditto number", (t) => {
+  // install-dit 28000ms is `ditto` into a temp dir. Printing it under 实测
+  // would be the exact lie this report exists to prevent: a number that is
+  // real, measured by someone else, for a different operation.
+  const hist = mkdtempSync(join(tmpdir(), "sd-real-hist-"));
+  t.after(() => rmSync(hist, { recursive: true, force: true }));
+  const autoDir = join(hist, "perf-local", "20261201-110000");
+  mkdirSync(autoDir, { recursive: true });
+  writeFileSync(join(autoDir, "install.json"), JSON.stringify({
+    machine: "local-macos-ref", generatedAt: "2026-12-01T03:00:00.000Z", kind: "install",
+    rows: [{ component: "install-dit", durationMs: 28000, verdict: "ok", budget: 180000, sessionKind: "install" }],
+  }));
+
+  const { html } = renderHtmlFor(t, { historyRoot: hist });
+  // the METRIC card (a <section>, not the trend card above it — the title
+  // appears in both, and slicing on the bare title picks whichever comes first)
+  const card = html.match(/<section class="card">\s*<header><span class="title">② 安装时长<\/span>.*?<\/section>/s);
+  assert.ok(card, "② metric card must exist");
+  assert.match(card[0], /缺失/, "② must read 缺失");
+  assert.doesNotMatch(card[0], /28\.0s|28000/, "the ditto number must not appear as the measured value");
+});
+
+test("⑥ on macOS reads 无需看护, not a fabricated clean sweep", (t) => {
+  const { html } = renderHtmlFor(t);
+  assert.match(html, /无需看护/, "macOS has nothing to sweep");
+  const card = html.split("⑥ 卸载残留").slice(-1)[0];
+  // "0 residue, passed" would be reporting a test nobody ran.
+  assert.doesNotMatch(card.slice(0, 900), />通过</, "⑥ must not wear a 通过 badge on a mac");
 });
 
 function escRe(s) {
