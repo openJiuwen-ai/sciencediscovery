@@ -25,9 +25,8 @@ const { test } = createTest(import.meta.url, {
   tags: ["category:st", "os:linux", "arch:amd64", "arch:arm64", "sandbox:bubblewrap", "model:mock"],
 });
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -35,25 +34,21 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
-// The sidecar's virtualenv is per checkout, but the shared runner may be
-// driving a worktree whose environment was synced elsewhere. Resolve the
-// repository-relative default first and let an operator point at the one they
-// actually built.
 const pythonOverride = process.env.SCIENCEDISCOVERY_EVOLVE_PYTHON?.trim();
-const python = pythonOverride || resolve(repoRoot, "services/evolve/.venv/bin/python");
 
 /**
- * The UT slice provisions the service venv beside its source; the ST slice
- * only builds the repository. Prepare it when it is missing, unless an
- * operator points at an environment of their own. Runs inside the test, so
- * collection stays static.
+ * The UT slice provisions the service venv; the ST slice only builds the
+ * repository. `uv run` creates or reuses the project environment in either
+ * case, and an operator can point at an interpreter of their own. Runs inside
+ * the test, so collection stays static.
  */
-function ensurePython(): string {
-  if (!pythonOverride && !existsSync(python)) {
-    execFileSync("uv", ["sync", "--project", "services/evolve", "--locked", "--extra", "test", "--extra", "candidates"],
-      { cwd: repoRoot, stdio: "ignore" });
-  }
-  return python;
+function sidecarCommand(): { command: string; args: string[] } {
+  const args = ["-m", "uvicorn", "sciencediscovery_evolve.server:app", "--host", "127.0.0.1", "--port", "0"];
+  if (pythonOverride) return { command: pythonOverride, args };
+  return {
+    command: "uv",
+    args: ["run", "--frozen", "--project", "services/evolve", "--extra", "test", "--extra", "candidates", "python", ...args],
+  };
 }
 
 const baselinePath = "baseline.py";
@@ -231,8 +226,8 @@ test("evolve run lifecycle: SSE, stop, resume and retry", { timeout: 300000 }, a
 
   try {
     // 1. Built API and the real sidecar, plus a loopback model.
-    const sidecar = await start(ensurePython(),
-      ["-m", "uvicorn", "sciencediscovery_evolve.server:app", "--host", "127.0.0.1", "--port", "0"],
+    const sidecarRun = sidecarCommand();
+    const sidecar = await start(sidecarRun.command, sidecarRun.args,
       {
         PYTHONPATH: resolve(repoRoot, "services/evolve/src"),
         SCIENCE_AGENT_DATA_DIR: data,
