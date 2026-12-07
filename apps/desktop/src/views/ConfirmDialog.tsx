@@ -78,8 +78,7 @@ export function ConfirmDialog({
         <header className="modal-header">
           {eyebrow === "" ? null : <span className="modal-eyebrow">{eyebrow}</span>}
           <h2 id="confirm-title">{request.title}</h2>
-          <button aria-label={request.dismiss ?? TEXT.dialog.close} className="modal-close" onClick={onDismiss} type="button">
-
+          <button aria-label={TEXT.dialog.close} className="modal-close" onClick={onDismiss} type="button">
             ×
           </button>
         </header>
