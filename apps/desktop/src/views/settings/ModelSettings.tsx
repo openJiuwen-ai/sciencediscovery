@@ -77,9 +77,11 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
   const [renameFailure, setRenameFailure] = useState<string>();
   /** The probe limit being typed on the open row, in seconds. */
   const [timeoutDraft, setTimeoutDraft] = useState("");
-  /** What the box held when the row opened. Leaving an untouched box must not
-   *  re-save (or refuse) a value the reader never edited. */
-  const [timeoutOriginal, setTimeoutOriginal] = useState("");
+  /** Whether the reader has edited that box since the row opened or the last
+   *  save. An untouched box that loses focus is not a request to store
+   *  anything: for a model without a value of its own it holds the inherited
+   *  limit. An edited one is, even when the typed number equals what was shown. */
+  const [timeoutEdited, setTimeoutEdited] = useState(false);
   const [savingTimeout, setSavingTimeout] = useState(false);
   const [timeoutFailure, setTimeoutFailure] = useState<string>();
   /** A failed delete, kept on the row it belongs to: once the dialog closes the
@@ -122,7 +124,7 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
     // the model's own value or one inherited from the deployment.
     const displayedTimeout = next ? modelTimeoutSeconds(effectiveModelTimeoutMs(profile)) : "";
     setTimeoutDraft(displayedTimeout);
-    setTimeoutOriginal(displayedTimeout);
+    setTimeoutEdited(false);
     setTimeoutFailure(undefined);
   };
 
@@ -150,12 +152,16 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
    * Seconds are what the reader types; milliseconds are what the service
    * stores. A non-integer or out-of-range entry stays in the box with the
    * reason beside it, so a typo is never written as a clamped value the reader
-   * did not ask for. A typed number is saved whenever it differs from what the
-   * model already stores, even for a model that stores nothing and currently
-   * inherits the deployment's limit.
+   * did not ask for. An edited box is saved whenever its number differs from
+   * what the model stores. That includes a model which stores nothing and
+   * currently inherits the deployment's limit: typing the inherited number
+   * makes it the model's own, so the model stops following the deployment.
    */
   const saveTimeout = async (profile: ModelProfile) => {
-    if (timeoutDraft.trim() === timeoutOriginal) return;
+    // A save already on its way carries this box's number: the box cannot be
+    // edited while it is disabled, and losing focus when it is disabled is not
+    // a second request.
+    if (!timeoutEdited || savingTimeout) return;
     const milliseconds = parseModelTimeoutSeconds(timeoutDraft);
     if (milliseconds === undefined) {
       setTimeoutFailure(TEXT.settings.model.timeoutInvalid);
@@ -163,7 +169,11 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
     }
     setTimeoutFailure(undefined);
     const change = modelTimeoutChange(profile, milliseconds);
-    if (change === undefined) return;
+    if (change === undefined) {
+      // The model already holds this number.
+      setTimeoutEdited(false);
+      return;
+    }
     setSavingTimeout(true);
     try {
       await updateModel(client, profile, {
@@ -171,7 +181,10 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
         model: profile.model,
         name: profile.name,
       });
-      setTimeoutOriginal(timeoutDraft);
+      // The edit ends only once the number is stored. Until then the box shows
+      // a limit the service may not hold yet, which a test started from this
+      // row has to know.
+      setTimeoutEdited(false);
       await actions.refreshCatalog();
     } catch (reason) {
       setTimeoutFailure(reason instanceof Error ? reason.message : TEXT.settings.model.timeoutSaveFailed);
@@ -180,10 +193,28 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
     }
   };
 
+  /**
+   * Test the model from its row.
+   *
+   * A test started while the row's limit box is edited runs under the number
+   * in that box, not under whatever the service stored before: the save that
+   * follows an edit may still be on its way, or may have been refused. A box
+   * that is edited but is not a valid limit stops the test instead of quietly
+   * measuring another value. An untouched box adds nothing, and the service
+   * resolves the limit itself.
+   */
   const probeModel = async (profile: ModelProfile) => {
+    let editedLimitMs: number | undefined;
+    if (openId === profile.id && timeoutEdited) {
+      editedLimitMs = parseModelTimeoutSeconds(timeoutDraft);
+      if (editedLimitMs === undefined) {
+        setTimeoutFailure(TEXT.settings.model.timeoutInvalid);
+        return;
+      }
+    }
     setProbing(profile.id);
     try {
-      const result = await testModel(client, profile.id);
+      const result = await testModel(client, profile.id, false, editedLimitMs);
       setProbe((current) => ({
         ...current,
         [profile.id]: result.ok
@@ -380,6 +411,7 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
                         onBlur={() => void saveTimeout(profile)}
                         onChange={(event) => {
                           setTimeoutDraft(event.target.value);
+                          setTimeoutEdited(true);
                           setTimeoutFailure(undefined);
                         }}
                         onKeyDown={(event) => {
