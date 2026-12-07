@@ -465,6 +465,17 @@ function closeHttpServer(server: Server): Promise<void> {
  * Consequence, stated rather than discovered: with an unreadable key,
  * session-scoped requests answer the forwarded `MODEL_SECRET_KEY_UNREADABLE`
  * diagnosis instead of a generic 500 — that is what the guard is for.
+ *
+ * The breadth carries a first-request cost, stated because it is a
+ * boot-latency trade, not only a routing detail: the first request under
+ * this prefix pays the one-time key resolution (the DPAPI unwrap, ~0.4s
+ * bare / 2-5s inside the startup contention window on Windows) even when
+ * the request itself reads no credential — a plain session list right
+ * after boot can be the payer. It is memoized for the process lifetime,
+ * and the ready+10s background prewarm usually wins the race, so the
+ * interactive price is paid at most once; the alternative — enumerating
+ * per-reader subroutes — is exactly the shape that let five readers drift
+ * outside the list before F5.
  */
 const SECRET_SURFACE_PATH_PREFIXES = [
   "/api/sessions",
