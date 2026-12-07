@@ -577,7 +577,8 @@ test("a real sandbox under the research-gateway filter reaches no live host IPC 
     socket.on("data", () => log.events.push({ event: "tcp", service: "host" }));
   });
   await new Promise<void>((ready) => hostTcp.listen(0, "127.0.0.1", () => ready()));
-  const hostPort = (hostTcp.address() as net.AddressInfo).port;
+  const hostAddress = hostTcp.address();
+  const hostPort = hostAddress && typeof hostAddress === "object" ? hostAddress.port : 0;
 
   let lateServer: net.Server | undefined;
   let lateAccepted = 0;
