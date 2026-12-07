@@ -14,16 +14,16 @@
 
 import { useEffect, useState } from "react";
 
-import { ApiRequestError } from "../api/client.js";
 import { documentPayload } from "../app/document-payload.js";
-import type { WorkspaceMedia } from "../app/workspace-media.js";
+import { workspaceImageFailure, type WorkspaceMedia } from "../app/workspace-media.js";
 import { TEXT } from "../text.js";
 
 type ImageState =
   | { kind: "loading" }
   | { kind: "loaded"; src: string }
   | { kind: "missing" }
-  | { kind: "failed" };
+  | { kind: "failed" }
+  | { kind: "unreadable" };
 
 /**
  * One workspace image inside prose.
@@ -52,10 +52,9 @@ export function WorkspaceImage({ alt, media, path }: {
       },
       (reason) => {
         if (!active) return;
-        // A file that exists but is too large to hold is not a missing one.
-        setState({
-          kind: reason instanceof ApiRequestError && reason.code === "FILE_TOO_LARGE" ? "failed" : "missing",
-        });
+        // A file that exists but is too large to hold is not a missing one, and
+        // a failed read is not the absence of the file.
+        setState({ kind: workspaceImageFailure(reason) });
       },
     );
     return () => {
@@ -65,6 +64,7 @@ export function WorkspaceImage({ alt, media, path }: {
   if (state.kind === "loading") return <span className="md-image-state">{TEXT.markdown.imageLoading(path)}</span>;
   if (state.kind === "missing") return <span className="md-image-state is-error">{TEXT.markdown.imageMissing(path)}</span>;
   if (state.kind === "failed") return <span className="md-image-state is-error">{TEXT.markdown.imageFailed(path)}</span>;
+  if (state.kind === "unreadable") return <span className="md-image-state is-error">{TEXT.markdown.imageUnreadable(path)}</span>;
   return (
     <button
       className="md-image-button"
