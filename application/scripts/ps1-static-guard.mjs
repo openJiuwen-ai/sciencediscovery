@@ -73,8 +73,21 @@ for (const f of files) {
   // 5. node -p with console.log (undefined pollution)
   rawLines.forEach((l, idx) => {
     const code = stripComment(l);
-    if (/node\s+-p\b/.test(code) && /console\.log/.test(code)) {
+    if (/node\s+-(e|p)\b/.test(code) && /console\.log/.test(code)) {
       fails.push(`${f} L${idx + 1}: node -p + console.log double-print`);
+    }
+  });
+
+  // 6. non-ASCII anywhere in a .ps1: Windows PowerShell 5.1 reads a
+  //    BOM-less file as ANSI, and multi-byte chars mojibake into invalid
+  //    tokens (run 47810158837: an em dash in a comment broke the
+  //    parser). .ps1 sources must stay pure ASCII: any byte 0x80+ fails.
+  rawLines.forEach((l, idx) => {
+    for (const ch of l) {
+      if (ch.charCodeAt(0) > 127) {
+        fails.push(`${f} L${idx + 1}: non-ASCII char U+${ch.charCodeAt(0).toString(16).padStart(4, "0")} (${l.trim().slice(0, 50)})`);
+        break;
+      }
     }
   });
 }
