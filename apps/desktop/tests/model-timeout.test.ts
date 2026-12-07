@@ -17,6 +17,8 @@ import assert from "node:assert/strict";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 import {
   MODEL_TIMEOUT_DEFAULT_SECONDS,
+  effectiveModelTimeoutMs,
+  modelTimeoutChange,
   modelTimeoutSeconds,
   parseModelTimeoutSeconds,
 } from "../src/views/model-timeout.js";
@@ -24,11 +26,25 @@ import {
 const { describe, it } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 
 describe("the model probe limit", () => {
-  it("shows the stored value, or the product default", () => {
+  it("prints a limit in seconds", () => {
     assert.equal(MODEL_TIMEOUT_DEFAULT_SECONDS, 30);
-    assert.equal(modelTimeoutSeconds(undefined), "30");
+    assert.equal(modelTimeoutSeconds(30_000), "30");
     assert.equal(modelTimeoutSeconds(12_000), "12");
     assert.equal(modelTimeoutSeconds(1_500), "1.5");
+  });
+
+  it("shows the limit the service resolved, then the stored value, then the default", () => {
+    // A deployment may lower or raise the limit for every model without one of
+    // its own; the row has to show that number, not the product default.
+    assert.equal(effectiveModelTimeoutMs({ effectiveConnectivityTimeoutMs: 10_000 }), 10_000);
+    assert.equal(effectiveModelTimeoutMs({ connectivityTimeoutMs: 12_000 }), 12_000);
+    assert.equal(effectiveModelTimeoutMs({}), 30_000);
+  });
+
+  it("saves a typed value for a model that stores none, even when it equals the limit in effect", () => {
+    assert.equal(modelTimeoutChange({}, 30_000), 30_000);
+    assert.equal(modelTimeoutChange({ connectivityTimeoutMs: 30_000 }, 30_000), undefined);
+    assert.equal(modelTimeoutChange({ connectivityTimeoutMs: 30_000 }, 45_000), 45_000);
   });
 
   it("accepts whole seconds inside the bounds only", () => {

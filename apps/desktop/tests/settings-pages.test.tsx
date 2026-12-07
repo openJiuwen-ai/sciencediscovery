@@ -220,6 +220,55 @@ describe("a configured model row", () => {
     assert.ok(markup.includes("deepseek-chat"), "the model id is gone");
     assert.ok(markup.includes(TEXT.settings.model.default), "the primary tag is gone");
   });
+
+  // #1750: a model without a limit of its own runs under the deployment's. The
+  // row has to show that number rather than the product default, and a typed
+  // value has to be saved even though the model stores nothing yet.
+  it("[#1750] shows the limit in effect and saves a typed one for a model that stores none", async () => {
+    const inherited = { ...profile, effectiveConnectivityTimeoutMs: 10_000 } as unknown as ModelProfile;
+    const stub = new StubClient().reply(inherited);
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(
+        <ModelSettings
+          actions={actions}
+          adding={false}
+          client={stub.asClient()}
+          onAddingChange={noConfirm}
+          signedIn
+          state={{ ...state, models: [inherited] } as unknown as WorkspaceState}
+        />,
+      );
+    });
+    try {
+      const row = renderer.root.findAll(
+        (node) => String((node.props as { className?: string })?.className ?? "").split(" ").includes("model-row-main"),
+      );
+      assert.equal(row.length, 1, "the row has no expand control");
+      await act(async () => {
+        (row[0]!.props as { onClick: () => void }).onClick();
+      });
+      const field = () => renderer.root.findAll(
+        (node) => node.type === "input" && (node.props as { inputMode?: string })?.inputMode === "numeric",
+      );
+      assert.equal(field().length, 1, "the open row has no test-limit field");
+      assert.equal((field()[0]!.props as { value?: string }).value, "10",
+        "the field shows a limit other than the one in effect");
+      await act(async () => {
+        (field()[0]!.props as { onChange: (event: { target: { value: string } }) => void }).onChange({ target: { value: "30" } });
+      });
+      await act(async () => {
+        (field()[0]!.props as { onBlur: () => void }).onBlur();
+      });
+      assert.equal(stub.calls.length, 1, "leaving an edited field did not save exactly once");
+      assert.equal(stub.calls[0]!.path, "/api/models/model-1");
+      assert.equal(stub.calls[0]!.init.method, "PUT");
+      assert.equal((JSON.parse(String(stub.calls[0]!.init.body)) as { connectivityTimeoutMs?: number }).connectivityTimeoutMs, 30_000,
+        "a typed limit was not stored for a model that had none");
+    } finally {
+      await act(async () => renderer.unmount());
+    }
+  });
 });
 
 describe("the settings directory", () => {

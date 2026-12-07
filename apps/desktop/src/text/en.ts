@@ -1383,7 +1383,7 @@ export const EN: Text = {
       testOkNotice: "Basic check only: it does not verify the full session run path, thinking, or tool use.",
       testOkShort: "Basic check only",
       timeout: "Test timeout (seconds)",
-      timeoutHint: "How long one test may wait: a whole number of seconds from 1 to 60. Raise it when the gateway or model answers slowly.",
+      timeoutHint: "How long one test may wait: a whole number of seconds from 1 to 60. It applies to this model only; without a value of its own, a model uses the default.",
       timeoutInvalid: "The test timeout must be a whole number of seconds from 1 to 60.",
       timeoutSaveFailed: "Could not save the test timeout. Try again.",
       requiresSignIn: "Sign-in required",

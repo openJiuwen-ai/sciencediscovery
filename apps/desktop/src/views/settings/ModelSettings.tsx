@@ -27,7 +27,7 @@ import { useLoaded } from "../../app/use-loaded.js";
 import type { WorkspaceActions, WorkspaceState } from "../../app/use-workspace.js";
 import { formatStamp, TEXT } from "../../text.js";
 import { ModelForm } from "../ModelForm.js";
-import { MODEL_TIMEOUT_DEFAULT_SECONDS, modelTimeoutSeconds, parseModelTimeoutSeconds } from "../model-timeout.js";
+import { effectiveModelTimeoutMs, modelTimeoutChange, modelTimeoutSeconds, parseModelTimeoutSeconds } from "../model-timeout.js";
 import { modelTestFailure, modelTestFailureLine } from "../model-test-failure.js";
 import { providerName } from "../provider-name.js";
 import { ListSelect, type ListChoice } from "./ListSelect.js";
@@ -118,7 +118,9 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
     // field should start from the words on screen.
     setDraft(next ? providerName(profile.name) : "");
     setRenameFailure(undefined);
-    const displayedTimeout = next ? modelTimeoutSeconds(profile.connectivityTimeoutMs) : "";
+    // The box shows the limit a test of this model waits for now, which may be
+    // the model's own value or one inherited from the deployment.
+    const displayedTimeout = next ? modelTimeoutSeconds(effectiveModelTimeoutMs(profile)) : "";
     setTimeoutDraft(displayedTimeout);
     setTimeoutOriginal(displayedTimeout);
     setTimeoutFailure(undefined);
@@ -148,7 +150,9 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
    * Seconds are what the reader types; milliseconds are what the service
    * stores. A non-integer or out-of-range entry stays in the box with the
    * reason beside it, so a typo is never written as a clamped value the reader
-   * did not ask for.
+   * did not ask for. A typed number is saved whenever it differs from what the
+   * model already stores, even for a model that stores nothing and currently
+   * inherits the deployment's limit.
    */
   const saveTimeout = async (profile: ModelProfile) => {
     if (timeoutDraft.trim() === timeoutOriginal) return;
@@ -158,11 +162,12 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
       return;
     }
     setTimeoutFailure(undefined);
-    if (milliseconds === (profile.connectivityTimeoutMs ?? MODEL_TIMEOUT_DEFAULT_SECONDS * 1000)) return;
+    const change = modelTimeoutChange(profile, milliseconds);
+    if (change === undefined) return;
     setSavingTimeout(true);
     try {
       await updateModel(client, profile, {
-        connectivityTimeoutMs: milliseconds,
+        connectivityTimeoutMs: change,
         model: profile.model,
         name: profile.name,
       });
