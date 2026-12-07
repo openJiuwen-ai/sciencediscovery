@@ -13,7 +13,7 @@
 bash scripts/perf-local-metrics.sh --dmg <path-to-DMG>
 #   DMG 缺省依次找 application/release/*-mac*.dmg、$SD_PERF_DMG_DIR
 #   --skip-smoke        只跑安装时长+包大小+报告（快速模式）
-#   输出 release/perf-local/<时间戳>/（D3 JSON + 各门禁日志 + report.html）
+#   输出 release/perf-local/<时间戳>/（D3 JSON + 各门禁日志 + perf_report.html）
 #   冒烟需 App 未在运行（Electron 单实例锁）；单门禁失败不中断链
 
 # 判定一份 shell.log（出包冒烟后跑；退出码 0=过 / 1=挂死 / 2=用法错 / 3=零判定行）
@@ -173,10 +173,29 @@ node scripts/reconcile-report.mjs <参考日志> <用户日志>
 node scripts/real-install-report.mjs
 #   自动探测 ~/Library/Application Support/{ScienceDiscovery,sd-shell}/logs/api.log
 #   与 ~/Library/Logs/{ScienceDiscovery,sd-shell}/shell.log（两个名字都探，取在长的）
-#   输出 release/real-install/<时间戳>/report.html
+#   输出 release/real-install/<时间戳>/real_report.html + real.json
 #   --json 给机器读 / --no-html 只要终端 / --budget real|first|warm
+#   --history-root <dir> 指定历史树（默认 release/，读写都去这里）
 #   退出码 0=全部在判定线内 / 1=有项越线 / 2=找不到日志
 ```
+
+**报告形态与自动化报告同构**：`历史趋势曲线` + `六指标卡片` 两段，各六张卡。
+趋势卡里画**两条线**——灰的是自动化历史（读 `release/perf-local/*/` 的四个
+JSON），蓝的是本机实测（读 `release/real-install/*/real.json`）；横轴是**时间**，
+不是 run 序号。两条链长度不同、没有共同序号，按序号画会把唯一一个实测点放到
+最老那个自动化点旁边，凭空造出一段两天的环比。
+
+**实测历史靠自己累积**：每跑一次就把六个值写进 `release/real-install/<时间戳>/real.json`，
+下一次跑读回来。所以第一次只有点，第二次才连成线。
+
+**测不出来的就记缺失，不拿别人的数顶上**：
+
+- ② 安装时长：真机安装是一次 Finder 拖拽，那一刻产品还没运行，没人给它计时。
+  自动化那行 `install-dit 28000ms` 是 `ditto` 拷进临时目录，不是同一件事，印在
+  实测列就是个谎。
+- ⑥ 卸载残留：macOS 上没有安装器式卸载（拖进废纸篓就是卸载），也没有注册表和
+  共享目录可扫。这里写「无需看护」，不是「0 残留，通过」——后者是在报一次没
+  发生过的测试。
 
 **①②③ 都是造一个世界再测，④ 是读已经发生的世界**：前三个脚本挂 DMG 到临时目录、
 铺全新 dataDir、用 curl 驱动对话——它们回答“这个 build 行不行”，回答得很好。
@@ -229,7 +248,7 @@ dataDir（重启后短路跳过解包）、有首次解包 1.0G、有人在 UI �
 
 - **已就绪**（本 PR）：机制件 + CLI + 单测，纯函数零行为变化。
 - **本地一键**（本 PR）：`perf-local-metrics.sh` 把 CI 跑的门禁链原样搬到
-  本地（对现成 DMG，无需先构建），产 `report.html` 单文件离线报告
+  本地（对现成 DMG，无需先构建），产 `perf_report.html` 单文件离线报告
   （六指标卡片 + 证据日志）；真机全链验证过（本分支自出包，arm64 DMG，
   六指标六项全部实测）；且首跑即在残留检查中抓到真实孤儿进程（app 侧
   退出清理缺口，单独跟踪）。**macOS 侧已真机跑通全链；Windows 侧是结构
