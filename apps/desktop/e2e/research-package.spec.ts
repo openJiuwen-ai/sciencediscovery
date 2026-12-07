@@ -375,7 +375,7 @@ test("the import action defaults to no project and allows an existing project", 
       await expect(page.locator(".task-head-title")).toHaveText("恢复的研究");
       await expect(page.locator(".side-sub.is-active .side-session-name")).toHaveText("恢复的研究");
       await expect(page.locator("#composer-textarea")).toHaveCount(0);
-      await expect(page.locator(".research-package-notice")).toContainText("只读");
+      await expect(page.locator(".research-package-notice").first()).toContainText("只读");
       // The explicit continue action creates and opens the writable research copy.
       await page.getByRole("button", { name: "继续聊天", exact: true }).click();
       await expect(page.locator(".task-head-title")).toHaveText("可继续的研究");
@@ -556,16 +556,33 @@ test("a conversation exported, downloaded, imported and continued survives a rel
     await dialog.getByRole("button", { name: "导入", exact: true }).click();
     // The imported copy opens read-only, with the conversation it carried.
     await expect(page.locator(".task-head-title")).toHaveText("恢复的研究");
-    await expect(page.locator(".research-package-notice")).toContainText("只读");
+    await expect(page.locator(".research-package-notice").first()).toContainText("只读");
     await expect(page.locator(".conversation")).toContainText("下文结论");
   });
 
-  await test.step("3. The imported copy is still there after a reload", async () => {
-    await page.reload();
-    await expect(page.locator(".side-session-name", { hasText: "恢复的研究" })).toBeVisible();
-    await page.locator(".side-session-name", { hasText: "恢复的研究" }).click();
+  await test.step("2b. Import the same package into a new project", async () => {
+    await page.getByRole("button", { name: "导入会话", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "导入会话" });
+    await expect(dialog).toBeVisible();
+    // No project chosen: the default target, so the two copies land in two
+    // projects and neither replaces the other.
+    await expect(dialog.locator(".research-import-select")).toHaveValue("");
+    const chooser = page.waitForEvent("filechooser");
+    await dialog.locator(".research-package-upload").click();
+    await (await chooser).setFiles({ name: "conversation.sdresearch", mimeType: "application/octet-stream", buffer: Buffer.from("package bytes") });
+    await expect(dialog.locator(".research-file-card")).toContainText("conversation.sdresearch");
+    await dialog.getByRole("button", { name: "导入", exact: true }).click();
     await expect(page.locator(".task-head-title")).toHaveText("恢复的研究");
-    await expect(page.locator(".research-package-notice")).toContainText("只读");
+    await expect(page.locator(".research-package-notice").first()).toContainText("只读");
+    await expect(page.locator(".side-session-name", { hasText: "恢复的研究" })).toHaveCount(2);
+  });
+
+  await test.step("3. Both imported copies are still there after a reload", async () => {
+    await page.reload();
+    await expect(page.locator(".side-session-name", { hasText: "恢复的研究" }).first()).toBeVisible();
+    await page.locator(".side-session-name", { hasText: "恢复的研究" }).first().click();
+    await expect(page.locator(".task-head-title")).toHaveText("恢复的研究");
+    await expect(page.locator(".research-package-notice").first()).toContainText("只读");
     await expect(page.locator(".conversation")).toContainText("下文结论");
   });
 
