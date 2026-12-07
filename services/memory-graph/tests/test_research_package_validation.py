@@ -44,9 +44,8 @@ def test_a_valid_snapshot_groups_nodes_and_edges() -> None:
     assert len(grouped_edges["next"]) == 1
 
 
-@pytest.mark.parametrize(
-    "mutate, message",
-    [
+def test_malformed_nodes_are_rejected() -> None:
+    cases = [
         (lambda nodes, edges: nodes[0].update(labels=["Nope"]), "Invalid graph node or session scope"),
         (lambda nodes, edges: nodes[1].update(id="node-1"), "Invalid graph node or session scope"),
         (lambda nodes, edges: nodes[0]["properties"].update(session_id="other"),
@@ -57,13 +56,12 @@ def test_a_valid_snapshot_groups_nodes_and_edges() -> None:
          "Invalid graph properties"),
         (lambda nodes, edges: nodes[0]["properties"].update(_package_token="x"),
          "Invalid graph properties"),
-    ],
-)
-def test_malformed_nodes_are_rejected(mutate, message) -> None:
-    nodes, edges = _nodes(), _edges()
-    mutate(nodes, edges)
-    with pytest.raises(ValueError, match=message):
-        validate_snapshot(SCOPES, nodes, edges)
+    ]
+    for mutate, message in cases:
+        nodes, edges = _nodes(), _edges()
+        mutate(nodes, edges)
+        with pytest.raises(ValueError, match=message):
+            validate_snapshot(SCOPES, nodes, edges)
 
 
 def test_duplicate_node_identity_is_rejected() -> None:
@@ -73,16 +71,13 @@ def test_duplicate_node_identity_is_rejected() -> None:
         validate_snapshot(SCOPES, nodes, _edges())
 
 
-@pytest.mark.parametrize(
-    "mutate",
-    [
+def test_malformed_edges_are_rejected() -> None:
+    for mutate in (
         lambda edges: edges[0].update(type="weird"),
         lambda edges: edges[0].update(source="missing"),
         lambda edges: edges[0].update(target="missing"),
-    ],
-)
-def test_malformed_edges_are_rejected(mutate) -> None:
-    edges = _edges()
-    mutate(edges)
-    with pytest.raises(ValueError, match="Invalid graph edge"):
-        validate_snapshot(SCOPES, _nodes(), edges)
+    ):
+        edges = _edges()
+        mutate(edges)
+        with pytest.raises(ValueError, match="Invalid graph edge"):
+            validate_snapshot(SCOPES, _nodes(), edges)
