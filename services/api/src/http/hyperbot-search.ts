@@ -13,12 +13,20 @@ type SearchSettings = Pick<SessionStore, "getWebSettings" | "getWebProviderApiKe
 type PaidProvider = "deepseek" | "jina";
 type SearchProvider = PaidProvider | Extract<FreeSearchEngine, "duckduckgo" | "bing">;
 
-/** Hyperbot paid search: DeepSeek first (existing preference), then Jina. */
+/** Prefer a saved Jina key; otherwise use the deployment `JINA_API_KEY` when present. */
+function jinaApiKey(store: SearchSettings): string | undefined {
+  return store.getWebProviderApiKey("jina") || process.env.JINA_API_KEY?.trim() || undefined;
+}
+
+/**
+ * Hyperbot paid search order: saved DeepSeek → saved Jina → env `JINA_API_KEY`.
+ * DeepSeek's process env key stays behind the 409 `use_environment_key` relay.
+ */
 function paidProviders(store: SearchSettings): Array<{ apiKey: string; provider: PaidProvider }> {
   const providers: Array<{ apiKey: string; provider: PaidProvider }> = [];
   const deepseek = store.getWebProviderApiKey("deepseek");
   if (deepseek) providers.push({ apiKey: deepseek, provider: "deepseek" });
-  const jina = store.getWebProviderApiKey("jina");
+  const jina = jinaApiKey(store);
   if (jina) providers.push({ apiKey: jina, provider: "jina" });
   return providers;
 }
@@ -91,7 +99,10 @@ export async function handleHyperbotSearchGateway(
       }
     }
     if (answered) sendJson(response, 200, { results: [] });
-    else sendError(response, 502, "Search provider unavailable");
+    else if (paid.length && environmentKey === true) {
+      // Paid providers (including env Jina) all failed; hand DeepSeek's process key to Hyperbot.
+      sendJson(response, 409, { status: "use_environment_key" }, { "x-sd-search-route": "environment" });
+    } else sendError(response, 502, "Search provider unavailable");
     return true;
   } finally {
     response.off("close", cancel);

@@ -470,8 +470,9 @@ if [[ "$backend" == "hyperbot" ]]; then
     export SCIENCE_AGENT_API_ENTRYPOINT="$repository_root/test/fixtures/literature-api.mjs"
   fi
   if [[ "$group" == "real" && -n "${E2E_LLM_TOKEN:-}" ]]; then
-    # Real Hyperbot journeys use Hyperbot's native DeepSeek web-search plugin.
-    # Reuse the configured DeepSeek model credential; never print it.
+    # Real Hyperbot search prefers env JINA_API_KEY in the SD gateway, then
+    # DeepSeek's process key via the 409 relay. Keep DEEPSEEK_API_KEY for that
+    # fallback and the DeepResearchBench citation reader; never print it.
     export HYPERBOT_WORKER_CONTROL_TIMEOUT_SECONDS="${HYPERBOT_WORKER_CONTROL_TIMEOUT_SECONDS:-240}"
     export SCIENCE_E2E_HYPERBOT_WEB_SEARCH=1
     export DEEPSEEK_API_KEY="${DEEPSEEK_API_KEY:-$E2E_LLM_TOKEN}"

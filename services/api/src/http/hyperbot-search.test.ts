@@ -18,7 +18,10 @@ test("Hyperbot search chooses DeepSeek, Jina, the deployment key, or enabled fre
   const calls: Array<{ provider: string; keyed: boolean }> = [];
   const keys: Partial<Record<WebKeyProvider, string>> = {};
   let failDeepseek = false;
+  let failJina = false;
   const settings = { ...DEFAULT_WEB_SETTINGS, providers: [], freeSearchEngines: { bing: true, duckduckgo: true, "brave-html": true, keenable: false } };
+  const previousJina = process.env.JINA_API_KEY;
+  delete process.env.JINA_API_KEY;
   const server = createServer((request, response) => {
     void handleHyperbotSearchGateway(request, response, new URL(request.url!, "http://localhost"), token, {
       getWebSettings: () => settings,
@@ -26,7 +29,9 @@ test("Hyperbot search chooses DeepSeek, Jina, the deployment key, or enabled fre
       resolveProxy: () => ({ mode: "direct" }),
     }, async (provider, _query, options) => {
       calls.push({ provider, keyed: Boolean(options.apiKey) });
-      if (provider === "duckduckgo" || (provider === "deepseek" && failDeepseek)) throw new Error("offline");
+      if (provider === "duckduckgo" || (provider === "deepseek" && failDeepseek) || (provider === "jina" && failJina)) {
+        throw new Error("offline");
+      }
       return [{ url: "https://example.com/result", title: provider, content: "Search excerpt" }];
     }).catch(() => { response.writeHead(500).end(); });
   });
@@ -49,6 +54,7 @@ test("Hyperbot search chooses DeepSeek, Jina, the deployment key, or enabled fre
     assert.deepEqual(calls.splice(0), [{ provider: "duckduckgo", keyed: false }, { provider: "bing", keyed: false }]);
 
     r = await request(token, true);
+    assert.equal(r.status, 409);
     assert.equal(r.headers.get("x-sd-search-route"), "environment");
     await r.body?.cancel();
     assert.deepEqual(calls, []);
@@ -79,11 +85,32 @@ test("Hyperbot search chooses DeepSeek, Jina, the deployment key, or enabled fre
     assert.deepEqual(calls.splice(0), [{ provider: "jina", keyed: true }]);
 
     delete keys.jina;
+    process.env.JINA_API_KEY = "test-env-jina-key";
+    r = await request(token, true);
+    const envJina = await r.json() as { results: Array<{ title: string }> };
+    assert.equal(envJina.results[0]?.title, "jina");
+    assert.ok(!JSON.stringify(envJina).includes("test-env-jina-key"));
+    assert.deepEqual(calls.splice(0), [{ provider: "jina", keyed: true }]);
+
+    // Env Jina stays ahead of DeepSeek's process-key relay even when Jina fails.
+    failJina = true;
+    r = await request(token, true);
+    assert.equal(r.status, 409);
+    assert.equal(r.headers.get("x-sd-search-route"), "environment");
+    await r.body?.cancel();
+    assert.deepEqual(calls.splice(0), [{ provider: "jina", keyed: true }]);
+    failJina = false;
+
+    delete process.env.JINA_API_KEY;
     settings.freeSearchEngines.bing = false;
     settings.freeSearchEngines.duckduckgo = false;
     r = await request();
     assert.equal(r.status, 503);
     await r.body?.cancel();
     assert.deepEqual(calls, []);
-  } finally { await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); }
+  } finally {
+    if (previousJina === undefined) delete process.env.JINA_API_KEY;
+    else process.env.JINA_API_KEY = previousJina;
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  }
 });
