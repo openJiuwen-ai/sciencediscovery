@@ -1354,7 +1354,11 @@ jobs:
     needs: [policy, l1]
     if: ${{ needs.policy.outputs.macos_desktop == 'true' }}
     runs-on: macos-15
-    timeout-minutes: 120
+    # 120 was measured too tight for the first signed chain (run 47790056039):
+    # ~17 min build/test + ~110 min deep codesign of the ~1.4 GB payload +
+    # notary submission/wait/staple + residue and upload steps. 240 leaves
+    # headroom for Apple notarization queue variance.
+    timeout-minutes: 240
     permissions:
       # T3.2 two-strike: gh run list/download of THIS workflow's previous
       # perf-metrics artifact (the trend chain carrier). Read-only.
