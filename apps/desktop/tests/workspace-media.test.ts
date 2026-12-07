@@ -15,10 +15,14 @@
 import assert from "node:assert/strict";
 
 import { createTest } from "../../../test/support/tagged/compat.mjs";
+import { ApiRequestError } from "../src/api/client.js";
 import {
+  MAX_WORKSPACE_READ_CACHE_BYTES,
   resolveWorkspaceFileLink,
   resolveWorkspaceImageSource,
+  trimWorkspaceReads,
   workspaceFileFingerprint,
+  workspaceImageFailure,
 } from "../src/app/workspace-media.js";
 
 const { describe, it } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
@@ -82,5 +86,35 @@ describe("the fingerprint that decides whether a file's bytes are re-read", () =
 
   it("stays the same when the listing reports the same file", () => {
     assert.equal(workspaceFileFingerprint(file), workspaceFileFingerprint({ ...file }));
+  });
+});
+
+describe("the sentence a failed image read earns", () => {
+  it("separates a missing file, a file too large and a failed read", () => {
+    assert.equal(workspaceImageFailure(new ApiRequestError("not found", 404)), "missing");
+    assert.equal(workspaceImageFailure(new ApiRequestError("too large", 413, "FILE_TOO_LARGE")), "failed");
+    assert.equal(workspaceImageFailure(new ApiRequestError("unauthorized", 401)), "unreadable");
+    assert.equal(workspaceImageFailure(new Error("connection reset")), "unreadable");
+  });
+});
+
+describe("the budget on the Session's decoded image reads", () => {
+  it("drops the oldest settled read until the cache fits", () => {
+    const reads = new Map<string, string>([["a", "a"], ["b", "b"], ["c", "c"]]);
+    const sizes = new Map([["a", 40], ["b", 40], ["c", 40]]);
+    const cache = { bytes: 120, reads, sizes };
+    trimWorkspaceReads(cache, 100);
+    assert.deepEqual([...reads.keys()], ["b", "c"]);
+    assert.equal(cache.bytes, 80);
+    assert.equal(sizes.has("a"), false);
+  });
+
+  it("leaves a read still in flight alone until it has a size", () => {
+    const reads = new Map<string, string>([["pending", "pending"], ["settled", "settled"]]);
+    const sizes = new Map([["settled", MAX_WORKSPACE_READ_CACHE_BYTES + 1]]);
+    const cache = { bytes: MAX_WORKSPACE_READ_CACHE_BYTES + 1, reads, sizes };
+    trimWorkspaceReads(cache);
+    assert.deepEqual([...reads.keys()], ["pending"]);
+    assert.equal(cache.bytes, 0);
   });
 });
