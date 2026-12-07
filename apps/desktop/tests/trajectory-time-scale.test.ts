@@ -73,6 +73,19 @@ describe("trajectory time scale", () => {
     assert.equal(point[0]!.width, 1, "a point record still has a visible width");
   });
 
+  it("drops records outside a zoomed domain and clips the rest", () => {
+    const zoomed: TimeDomain = { start: 400, end: 600 };
+    const placed = layoutLane([
+      block("before", 0, 100),
+      block("edge", 350, 450),
+      block("inside", 500, 700),
+      block("after", 700, 800),
+    ], 200, "time", zoomed);
+    assert.deepEqual(placed.map((item) => item.block.key), ["edge", "inside"]);
+    assert.deepEqual(placed.map((item) => [item.x, item.width]), [[0, 50], [100, 100]]);
+    assert.equal(layoutLane([block("off", 0, 100)], 200, "equal", zoomed).length, 1, "equal-width mode keeps every row");
+  });
+
   it("merges dense blocks per pixel bucket and keeps the first row", () => {
     const blocks = Array.from({ length: 40 }, (_, index) => block(`b${index}`, index * 10, index * 10 + 5));
     const merged = downsampleBlocks(blocks, (time) => time, 20);

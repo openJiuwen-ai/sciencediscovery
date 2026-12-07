@@ -101,11 +101,12 @@ export function TrajectoryTimeline({
 
   const laneViews = useMemo(() => lanes.map((lane) => {
     const laneBlocks = blocks.filter((block) => block.lane === lane.id);
-    if (domain === undefined) return { lane, placed: [] };
+    const current = domain;
+    if (current === undefined) return { lane, placed: [] };
     const prepared = actualDuration
-      ? downsampleBlocks(laneBlocks, xOf, 2)
+      ? downsampleBlocks(laneBlocks.filter((block) => block.end >= current.start && block.start <= current.end), xOf, 2)
       : laneBlocks;
-    return { lane, placed: layoutLane(prepared, trackWidth, actualDuration ? "time" : "equal", domain) };
+    return { lane, placed: layoutLane(prepared, trackWidth, actualDuration ? "time" : "equal", current) };
   }), [actualDuration, blocks, domain, lanes, trackWidth]);
 
   if (full === undefined || lanes.length === 0 || domain === undefined) return null;
@@ -121,20 +122,23 @@ export function TrajectoryTimeline({
   };
 
   return (
-    <section className="trajectory-timeline" aria-label={TEXT.trajectoryView.timelineAria} ref={container}>
+    <section className="trajectory-timeline" aria-label={TEXT.trajectoryView.timelineAria}>
       <div
         className="trajectory-timeline-lanes"
+        ref={container}
         onContextMenu={(event) => {
           event.preventDefault();
-          if (panStart.current === undefined && !moved.current) onSelectionChange(undefined);
+          // A right click that did not pan clears whatever selection the last
+          // drag left behind; `moved` is reset on every pointerdown.
+          if (!moved.current) onSelectionChange(undefined);
         }}
         onPointerDown={(event) => {
+          moved.current = false;
           if (event.button === 2) {
             if (domain !== undefined && isZoomed(domain, full)) panStart.current = { x: pixelOf(event.clientX), domain };
             return;
           }
           if (event.button !== 0) return;
-          moved.current = false;
           dragStart.current = { x: pixelOf(event.clientX), domain };
         }}
         onPointerMove={(event) => {
