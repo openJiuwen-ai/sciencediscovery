@@ -257,29 +257,31 @@ test("a finished turn names the files it wrote, in the session workspace", async
   await expect(diff).toContainText("@@ -1,3 +1,3 @@");
   await expect(diff.locator(".file-diff-added")).toHaveText("+2");
   await expect(diff.locator(".file-diff-deleted")).toHaveText("−2");
-  await expect(diff.locator(".file-diff-line.is-added")).toHaveCount(2);
-  await expect(diff.locator(".file-diff-line.is-deleted")).toHaveCount(2);
-  // A long line on the old side scrolls inside its column; both columns stay
-  // visible together at the start of the comparison.
+  await expect(diff.locator(".file-diff-cell.is-added")).toHaveCount(2);
+  await expect(diff.locator(".file-diff-cell.is-deleted")).toHaveCount(2);
+  // A long line on the old side wraps inside its half of the surface; both
+  // columns stay visible together and the paired rows stay aligned.
   const layout = await diff.evaluate((node) => {
     const panel = node.closest(".workspace-panel");
-    const columns = [...node.querySelectorAll(".file-diff-column")];
     const panelBox = panel === null ? null : panel.getBoundingClientRect();
+    const row = [...node.querySelectorAll(".file-diff-row")].find((node) => node.textContent?.includes("xxxx"));
+    const cells = row === undefined ? [] : [...row.querySelectorAll(".file-diff-cell")];
+    const text = cells[0]?.querySelector(".file-diff-text");
     return {
-      columns: columns.map((column) => ({
-        left: column.getBoundingClientRect().left,
-        scrollLeft: column.scrollLeft,
-        scrollWidth: column.scrollWidth,
-        width: column.getBoundingClientRect().width,
+      cells: cells.map((cell) => ({
+        left: cell.getBoundingClientRect().left,
+        height: cell.getBoundingClientRect().height,
+        width: cell.getBoundingClientRect().width,
       })),
       panelRight: panelBox?.right ?? 0,
+      whiteSpace: text === null || text === undefined ? "" : getComputedStyle(text).whiteSpace,
     };
   });
-  assert.equal(layout.columns.length, 2);
-  assert.ok(layout.columns.every((column) => column.width > 100), "both columns keep half the surface");
-  assert.ok(layout.columns.every((column) => column.left < layout.panelRight), "the right column is not pushed off the panel");
-  assert.ok(layout.columns.every((column) => column.scrollLeft === 0));
-  assert.ok(layout.columns.some((column) => column.scrollWidth > column.width), "the long line makes its column scroll");
+  assert.equal(layout.cells.length, 2);
+  assert.ok(layout.cells.every((cell) => cell.width > 50), "each side keeps half the surface");
+  assert.ok(layout.cells.every((cell) => cell.left < layout.panelRight), "the right side is not pushed off the panel");
+  assert.equal(layout.whiteSpace, "pre-wrap", "the long line wraps instead of overflowing");
+  assert.ok(layout.cells.some((cell) => cell.height > 22), "the wrapped line grows its row");
 
   // A binary change has no lines to compare, and says so.
   await page.locator(".turn-files button.turn-file-head").filter({ hasText: "pillars-v2.svg" }).click();

@@ -41,10 +41,10 @@ describe("the comparison a run's file row opens", () => {
   it("draws the old and new sides in two columns, and the heading's counts", () => {
     const html = renderToStaticMarkup(<FileDiffView diff={diff()} />);
     assert.ok(html.includes("file-diff-columns"));
-    assert.equal((html.match(/class="file-diff-column"/gu) ?? []).length, 2, "one column per side");
-    assert.ok(html.includes("file-diff-line is-added"), "the new side marks the added line");
-    assert.ok(html.includes("file-diff-line is-deleted"), "the old side marks the removed line");
-    assert.equal((html.match(/@@ -1,2 \+1,2 @@/gu) ?? []).length, 2, "each column carries the hunk header");
+    assert.equal((html.match(/class="file-diff-cell/gu) ?? []).length, 4, "two rows, one cell per side in each");
+    assert.ok(html.includes("file-diff-cell is-added"), "the new side marks the added line");
+    assert.ok(html.includes("file-diff-cell is-deleted"), "the old side marks the removed line");
+    assert.equal((html.match(/@@ -1,2 \+1,2 @@/gu) ?? []).length, 1, "one hunk header spans both sides");
     assert.ok(html.includes("+1") && html.includes("−1"), "the counts are shown");
     assert.equal(html.includes(TEXT.turnFiles.created), false, "a changed file is not called new");
   });

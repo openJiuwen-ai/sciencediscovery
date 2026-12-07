@@ -12,8 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { useRef, type UIEvent } from "react";
-
 import type { FileDiffHunk, SessionFileDiff } from "../api/types.js";
 import { TEXT } from "../text.js";
 
@@ -107,55 +105,41 @@ function hunkHeader(hunk: FileDiffHunk): string {
   return `@@ -${hunk.oldStart},${hunk.oldLines} +${hunk.newStart},${hunk.newLines} @@`;
 }
 
-/** A comparison with additions and deletions: two columns, old on the left and
- *  new on the right, with empty cells where one side has no line. */
+/** One cell of a side-by-side row: its line number and its text. */
+function SplitCell({ cell, side }: {
+  cell: SplitRow["left"] | SplitRow["right"] | undefined;
+  side: "left" | "right";
+}) {
+  const kind = cell === undefined ? "is-empty" : cell.kind === "del" ? "is-deleted" : cell.kind === "add" ? "is-added" : "";
+  return (
+    <div className={`file-diff-cell${kind === "" ? "" : ` ${kind}`}`} data-diff-line={cell?.kind ?? "empty"} data-diff-side={side}>
+      <span className="file-diff-number">{cell?.no ?? ""}</span>
+      <span className="file-diff-text">{cell?.text ?? ""}</span>
+    </div>
+  );
+}
+
+/**
+ * A comparison with additions and deletions: two columns, old on the left and
+ * new on the right, with empty cells where one side has no line.
+ *
+ * Each row is one grid row across both columns, so the sides stay aligned when
+ * a long line wraps. Wrapping, rather than a horizontal scroller, is what keeps
+ * both columns on screen at a narrow panel width.
+ */
 function SplitDiff({ hunks }: { hunks: readonly FileDiffHunk[] }) {
-  const paired = hunks.map((hunk) => ({ header: hunkHeader(hunk), rows: pairedLines(hunk) }));
-  // Each column scrolls its own long lines; keeping the offsets in step is
-  // what lets the reader move down or across without losing the other side.
-  const columns = useRef<Record<"left" | "right", HTMLDivElement | null>>({ left: null, right: null });
-  const moving = useRef(false);
-  const follow = (side: "left" | "right") => (event: UIEvent<HTMLDivElement>): void => {
-    if (moving.current) return;
-    const peer = columns.current[side === "left" ? "right" : "left"];
-    if (peer === null) return;
-    const { scrollLeft, scrollTop } = event.currentTarget;
-    if (peer.scrollLeft === scrollLeft && peer.scrollTop === scrollTop) return;
-    moving.current = true;
-    peer.scrollLeft = scrollLeft;
-    peer.scrollTop = scrollTop;
-    requestAnimationFrame(() => {
-      moving.current = false;
-    });
-  };
   return (
     <div className="file-diff-columns">
-      {(["left", "right"] as const).map((side) => (
-        <div
-          className="file-diff-column"
-          data-diff-side={side}
-          key={side}
-          onScroll={follow(side)}
-          ref={(element) => {
-            columns.current[side] = element;
-          }}
-        >
-          {paired.map((hunk, position) => (
-            <section className="file-diff-hunk" key={position}>
-              <div className="file-diff-head">{hunk.header}</div>
-              {hunk.rows.map((row, at) => {
-                const cell = row[side];
-                const kind = cell === undefined ? "is-empty" : cell.kind === "del" ? "is-deleted" : cell.kind === "add" ? "is-added" : "";
-                return (
-                  <div className={`file-diff-line${kind === "" ? "" : ` ${kind}`}`} data-diff-line={cell?.kind ?? "empty"} key={at}>
-                    <span className="file-diff-number">{cell?.no ?? ""}</span>
-                    <span className="file-diff-text">{cell?.text ?? ""}</span>
-                  </div>
-                );
-              })}
-            </section>
+      {hunks.map((hunk, position) => (
+        <section className="file-diff-hunk" key={position}>
+          <div className="file-diff-head">{hunkHeader(hunk)}</div>
+          {pairedLines(hunk).map((row, at) => (
+            <div className="file-diff-row" key={at}>
+              <SplitCell cell={row.left} side="left" />
+              <SplitCell cell={row.right} side="right" />
+            </div>
           ))}
-        </div>
+        </section>
       ))}
     </div>
   );
