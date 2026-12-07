@@ -5157,6 +5157,138 @@
           "complexity": "C3"
         }
       ]
+    },
+    {
+      "source": "packages/schema/src/scienceflow-input-bundle.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "packages/schema/src/scienceflow-input-bundle.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
+      "source": "packages/schema/src/scienceflow.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "packages/schema/src/scienceflow-input-bundle.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
+      "source": "packages/scienceflow-reader/src/index.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "packages/scienceflow-reader/src/index.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
+      "source": "packages/scienceflow-reader/src/source-revision.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "packages/scienceflow-reader/src/index.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
+      "source": "services/runner/src/scienceflow-engine-bridge.ts",
+      "risk": "P1",
+      "owner": "runner",
+      "tests": [
+        {
+          "source": "services/runner/src/scienceflow-engine-bridge.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
+      "source": "services/runner/src/scienceflow-input-bundles.ts",
+      "risk": "P1",
+      "owner": "runner",
+      "tests": [
+        {
+          "source": "services/runner/src/scienceflow-input-bundles.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
+      "source": "services/runner/src/scienceflow-research-layout.ts",
+      "risk": "P1",
+      "owner": "runner",
+      "tests": [
+        {
+          "source": "services/runner/src/scienceflow-research-layout.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
+      "source": "services/runner/src/scienceflow-runtime-check.ts",
+      "risk": "P1",
+      "owner": "runner",
+      "tests": [
+        {
+          "source": "services/runner/src/scienceflow-runtime-check.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
+      "source": "services/runner/src/scienceflow-runtime-config.ts",
+      "risk": "P1",
+      "owner": "runner",
+      "tests": [
+        {
+          "source": "services/runner/src/scienceflow-runtime-config.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
+      "source": "services/runner/src/scienceflow-runtime-probe.ts",
+      "risk": "P1",
+      "owner": "runner",
+      "tests": [
+        {
+          "source": "services/runner/src/scienceflow-runtime-probe.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
+      "source": "services/runner/src/scienceflow-workload.ts",
+      "risk": "P1",
+      "owner": "runner",
+      "tests": [
+        {
+          "source": "services/runner/src/scienceflow-engine-integration.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
+        }
+      ]
     }
   ]
 }
