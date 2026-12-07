@@ -354,21 +354,33 @@ export const INBOX_PROJECT: ProjectRecord = {
  * name the rows it expects.
  */
 export function trajectoryFixture(sessionId: string) {
-  const agentId = `main:${sessionId}`;
-  const base = { agentId, contextId: "context:one", timestamp: CREATED_AT, turn: 1 };
+  const agentId = `main:${sessionId}`, childId = "subagent:child";
+  const base = { agentId, contextId: "context:one", timestamp: CREATED_AT, turn: 1, runId: "run-1" };
   const answer = { id: "entry-1", kind: "output", eventType: "model.completed", label: "model.completed", ...base };
   const call = { id: "entry-2", kind: "tool", eventType: "tool.started", label: "run_shell", ...base };
   const result = { id: "entry-3", kind: "tool", eventType: "tool.completed", label: "run_shell", endTime: UPDATED_AT, ...base };
+  const taskCall = { id: "entry-4", kind: "tool", eventType: "tool.started", label: "task", ...base, runId: "agent-run-1", requestExecutionId: "run-1" };
+  const taskResult = { id: "entry-5", kind: "tool", eventType: "tool.completed", label: "task", endTime: UPDATED_AT, ...base, runId: "agent-run-1", requestExecutionId: "run-1" };
+  const childBase = { agentId: childId, contextId: "context:sub", timestamp: CREATED_AT, turn: 1, runId: "run-1" };
+  const childAnswer = { id: "entry-6", kind: "output", eventType: "model.completed", label: "model.completed", ...childBase };
+  const childTool = { id: "entry-7", kind: "tool", eventType: "tool.started", label: "read_file", ...childBase };
   return {
     index: {
       schemaVersion: 1, sessionId, capturedAt: UPDATED_AT,
-      agents: [{ id: agentId, label: "Main Agent" }],
-      entries: [answer, call, result], warnings: [],
+      agents: [
+        { id: agentId, label: "Main Agent" },
+        { id: childId, label: "核查结构", parentId: agentId, parentRunId: "run-1" },
+      ],
+      entries: [answer, call, result, taskCall, taskResult, childAnswer, childTool], warnings: [],
     },
     requests: [{
       id: "context:one", agentId, turn: 1, first: true,
       systemPrompt: "你是科研助手。", toolCount: 1, messageCount: 3,
       rows: [{ kind: "user", text: "读取结构文件", position: 0 }],
+    }, {
+      id: "context:sub", agentId: childId, turn: 1, first: true,
+      systemPrompt: "子 Agent 提示词。", toolCount: 1, messageCount: 2,
+      rows: [{ kind: "user", text: "检查结构", position: 0 }],
     }],
     details: {
       "entry-1": {
@@ -378,6 +390,16 @@ export function trajectoryFixture(sessionId: string) {
           input: { systemPrompt: "你是科研助手。", history: [{ role: "user", content: "读取结构文件" }], tools: [] },
           blocks: [], assembly: {}, state: {},
         },
+      },
+      "entry-4": {
+        entry: taskCall,
+        value: { trace: { args: { description: "核查结构", subagent_type: "general" } } },
+        context: { input: {}, blocks: [], assembly: {}, state: {} },
+      },
+      "entry-5": {
+        entry: taskResult,
+        value: { trace: { details: { summary: { id: childId, status: "completed", finalText: "核对完成" } } } },
+        context: { input: {}, blocks: [], assembly: {}, state: {} },
       },
     } as Record<string, unknown>,
   };

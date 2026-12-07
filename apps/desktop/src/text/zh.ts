@@ -442,6 +442,13 @@ export const ZH = {
     trimmedRow: (messages: number | undefined, pruned: number | undefined) =>
       ["较早的历史记录已变化", messages === undefined ? "" : `移出 ${messages} 条消息`, pruned === undefined ? "" : `裁剪 ${pruned} 条工具结果`].filter(Boolean).join(" · "),
     uncomparedRow: "上一条请求的输入无法读取，本请求未做比较。",
+    subCalls: "子调用",
+    expandSubagent: (count: number) => `▸ ${count} 条`,
+    collapseSubagent: "▾ 收起",
+    subagentTitle: (label: string) => `子 Agent · ${label}`,
+    subagentRecords: (count: number) => `${count} 条记录`,
+    subagentLoading: "正在读取子 Agent 的轨迹…",
+    subagentError: "读取子 Agent 的轨迹失败",
     timeUnknown: "—",
     inspector: {
       overview: "概述",
@@ -463,6 +470,11 @@ export const ZH = {
       snapshot: "本次请求的完整快照",
       unavailable: "没有可显示的原始内容。",
       requestRows: (count: number) => `${count} 行新增内容`,
+      subagent: "子 Agent",
+      subagentType: "子 Agent 类型",
+      task: "任务",
+      result: "结果",
+      records: "记录数",
     },
     contextSource: {
       durable: (channel: string) => `持久状态 · ${channel}`,
@@ -830,6 +842,12 @@ export const ZH = {
      *  to the generic `blocked` word above. */
     blockedPermission: "等待权限确认：请在下方授权卡中允许或拒绝",
     blockedConfiguration: "等待配置确认：请在下方配置卡中应用或放弃",
+    /** A finished run that stopped on an unanswered authorization (#1765).
+     *  The failure sentence names the timeout; this names the question. */
+    endedOnExpired: (action: string, resource: string) =>
+      `本轮因授权等待超时结束，未执行：${action} · ${resource}`,
+    endedOnCancelled: (action: string, resource: string) =>
+      `本轮在等待授权时被中止，未执行：${action} · ${resource}`,
     completed: "已完成",
     failed: "运行失败",
     cancelled: "已取消",
@@ -1190,6 +1208,16 @@ export const ZH = {
     decided: "决定时间",
     execution: "执行",
     toolCall: "工具调用",
+    /** Shown instead of `required` once the wait has run out (#1765). The
+     *  question is no longer answerable, so the eyebrow must not keep claiming
+     *  that a decision is awaited. */
+    expiredEyebrow: "授权已超时",
+    /** Why the card is still here and why its buttons do nothing. The run that
+     *  asked has ended; the card is the record that the question was asked. */
+    expiredNote: "等待超时，本次授权已失效，运行未执行该操作。这张卡片只作记录，按钮不再可用。",
+    /** The wait is unbounded — nothing will time this request out. */
+    waitUnlimited: "本次运行的授权等待不限时，直到你做出选择。",
+    waitLimited: (seconds: number) => `本次运行最多等待 ${seconds} 秒，超时后该操作不会执行。`,
     /** The action as a noun phrase, for a request whose producer sent no
      *  structured description (a request recorded before #1305, or one from a
      *  client that supplies only `summary`). */
@@ -2455,7 +2483,7 @@ export const ZH = {
         kernelIdle: "内核空闲超时",
         kernelIdleHint: "持久内核闲置多久后回收。",
         permissionWait: "授权等待超时",
-        permissionWaitHint: "等待用户批准的最长时间。",
+        permissionWaitHint: "等待用户批准的最长时间。超时后这次操作不会执行，授权卡片保留并标记为已超时。设为不限则一直等待，直到用户做出选择。",
         runnerExec: "执行超时",
         runnerExecHint: "沙箱里一次代码执行的最长时间。",
         seconds: "秒",
@@ -2900,6 +2928,8 @@ export const ZH = {
     legacyCard: "旧版假设树",
     legacyHint: "这条会话的树来自旧版本，只提供查看，不能在桌面端继续推进。",
     legacyCount: (nodes: number) => `${nodes} 个节点`,
+    objectiveExpand: "展开全文",
+    objectiveCollapse: "收起",
     retry: "重试",
     endConfirm: "结束后不可恢复；树里已有的节点会保留。",
     status: {
@@ -3001,6 +3031,8 @@ export const ZH = {
       "rate-limited": "模型请求受限",
       "semantic-error": "运行异常",
       "server-error": "模型服务异常",
+      "stream-dropped": "模型流未完成",
+      "stream-unreadable": "模型响应无法读取",
       "transport-error": "模型服务连接失败",
       unauthorized: "模型鉴权失败",
       "invalid-tool-call": "工具调用无效",
@@ -3027,6 +3059,8 @@ export const ZH = {
     // The backend uses semantic-error as a catch-all; do not assert a cause.
     "semantic-error": "运行中遇到了意外问题，任务未能完成。建议重试；若持续出现，请展开技术详情排查原因。",
     "server-error": "模型服务返回服务器错误，运行已停止。建议稍后重试；若持续出现，请检查服务状态或更换模型。",
+    "stream-dropped": "模型流在返回结果前停止，运行未能完成。建议重试；若持续出现，请展开技术详情并附上其中的请求编号反馈。",
+    "stream-unreadable": "模型返回的响应无法读取，运行未能完成。建议重试；若持续出现，可更换模型后重试。",
     "transport-error": "无法连接模型服务，运行已停止。建议检查网络、代理设置及模型服务地址后重试。",
     unauthorized: "模型服务拒绝了当前凭据，运行已停止。建议在系统设置的模型注册表中检查 API Key 及访问权限后重试。如果使用的是华为账号积分模型，请先在账号页重新登录。",
     "invalid-tool-call": "模型生成的工具调用参数无法解析，该调用未执行，运行已停止。建议重试；若反复出现，可更换模型。",
@@ -3036,6 +3070,13 @@ export const ZH = {
     retryBlockedRunning: "当前有运行正在进行，结束后再重试。",
     retryBlockedReadOnly: "只读会话不能重新发送消息。",
     retryBlockedNoModel: "当前没有可用模型，先在设置中添加模型再重试。",
+    /** 后端在固定串后追加的分类令牌（`model stream <class>`）在渲染时的中文说法。
+     *  与 `toolDiagnostics` 同一套做法：后端不知道界面语言，只写稳定令牌，
+     *  这一句按当前字典重新生成。只陈述网关记录到了什么，不断言具体根因。 */
+    streamCause: {
+      "stream-dropped": "网关记录到最近一次模型流中途停止。",
+      "stream-unreadable": "网关记录到最近一次模型响应无法读取。",
+    },
     technicalDetails: "技术详情",
   },
 

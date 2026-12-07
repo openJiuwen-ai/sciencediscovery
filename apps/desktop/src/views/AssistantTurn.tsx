@@ -20,15 +20,18 @@ import type { ApiClient } from "../api/client.js";
 import type { ToolDetail } from "../app/tool-io.js";
 import { isRetryableRunFailure } from "../run-failure.js";
 import { RunFailureCard } from "./RunFailureCard.js";
+import { waitSeconds } from "../permission-summary.js";
 import { TEXT } from "../text.js";
+import { isTerminalRunStatus } from "../run-stream/model.js";
 import type { AssistantTurn as Turn, PermissionEntry, RunStreamState } from "../run-stream/model.js";
-import { permissionMatchingKey, pendingPermissions } from "../run-stream/permission.js";
+import { permissionMatchingKey, visiblePermissions } from "../run-stream/permission.js";
 import { subagentTask } from "../run-stream/subagent.js";
 import type {
   ComposerReference,
   PermissionDecision,
   PermissionRequest,
   SessionRunBlockedReason,
+  SessionRunEndedOn,
   SessionRunStatus,
   Subagent,
   WorkspaceFile,
@@ -526,6 +529,14 @@ function RunStatusLine({
           timeout={run.error.timeout}
         />
       )}
+      {/* What ended this run, when an unanswered authorization did (#1765).
+          Rendered only for a terminal run: the field is written at the terminal
+          transition, and a live run that still carries one would be a record
+          from an earlier attempt — showing it above a turn that later finished
+          would claim an ending that did not happen. */}
+      {run.endedOn === undefined || !isTerminalRunStatus(run.status) ? null : (
+        <div className="status-strip" key="ended-on">{endedOnLabel(run.endedOn)}</div>
+      )}
       {stop === undefined ? null : (
         <StopDivider
           onRetry={run.status === "interrupted" ? onRetry : undefined}
@@ -587,6 +598,22 @@ function statusLabel(status: SessionRunStatus): string {
     case "queued": return text.queued;
     case "running": return text.running;
   }
+}
+
+/** The question the run was waiting on when it ended (#1765).
+ *
+ *  The failure sentence says a timeout was reached; this says what was never
+ *  answered — the action, the resource, and the wait limit the run had. Without
+ *  it the reader knows the turn died on a permission wait but not which one,
+ *  and the card is the only other place the question survives. */
+function endedOnLabel(ended: SessionRunEndedOn): string {
+  const wait = ended.waitTimeoutMs === undefined
+    ? undefined
+    : ended.waitTimeoutMs === 0 ? TEXT.permission.waitUnlimited : TEXT.permission.waitLimited(waitSeconds(ended.waitTimeoutMs));
+  const head = ended.outcome === "expired"
+    ? TEXT.conversation.endedOnExpired
+    : TEXT.conversation.endedOnCancelled;
+  return [head(ended.action, ended.resource), wait].filter((part) => part !== undefined).join(" ");
 }
 
 /** The specific wait a blocked run is in, when the record names one. Returns
@@ -909,7 +936,7 @@ export const AssistantTurns = memo(function AssistantTurns({
     runId: run.runId,
     sessionId,
   };
-  const pending = pendingPermissions(run.permissions);
+  const pending = visiblePermissions(run.permissions);
   // A continuation that actually happened is one visible line, deliberately
   // outside the fold: folding it with the tools would hide both the extra cost
   // and the fact that the first turn produced no result (#1583).

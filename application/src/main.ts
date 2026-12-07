@@ -27,6 +27,8 @@ import { parseRegDword, parseRegQueryValue, parseScutilProxy, proxyEnvFromSystem
 import { uninstallFootprints, type DataFootprint } from "./uninstall-data.ts";
 import { COLD_BACKEND_TIMEOUT_MS, killStackTree, spawnStack, startupBudgetMs, stopExternalStack, summarizeStackFailure, waitHealthy, waitHealthyOrExited, type StackHandle } from "./stack.ts";
 import { shouldRetryUiLoad, UI_LOAD_RETRY_LIMIT, uiLoadRetryDelayMs, waitForUiOrigin } from "./ui-retry.ts";
+import { installShellNavigation, openExternalUrl } from "./navigation-guard.ts";
+import { parseHttpUrl } from "./navigation-policy.ts";
 import { loadWindowState, saveWindowState } from "./window-state.ts";
 import { loadExportState, saveExportState } from "./export-state.ts";
 import { ExportSinks } from "./export-sink.ts";
@@ -1536,6 +1538,15 @@ function createWindow(): void {
       sandbox: true,
     },
   });
+  // Every http(s) link outside the app leaves for the system browser; the
+  // app's own origin and the shell pages keep navigating in this window.
+  // Installed before the first load so no entry point can be missed.
+  installShellNavigation(mainWindow.webContents, {
+    distDir,
+    uiUrl: () => currentEndpoints?.ui ?? null,
+    openExternal: (url) => electronShell.openExternal(url),
+    log: logToDisk,
+  });
   // Renderer console errors → shell.log. An e2e run caught a renderer crash
   // (null deref in enterStep2 froze the wizard) while every backend log
   // looked healthy — off the dev machine that failure mode is invisible in
@@ -1807,13 +1818,19 @@ async function beginSignInCallback(): Promise<{ callbackUrl: string }> {
   return { callbackUrl: server.callbackUrl };
 }
 
+/** The renderer bridge's only opener: parse, re-stringify, and hand the OS
+ *  http(s) only. Returns false when the URL is rejected or the OS refuses,
+ *  so the caller can keep its copyable-URL fallback. */
+function openExternalHttp(value: unknown): Promise<boolean> {
+  return openExternalUrl(value, (url) => electronShell.openExternal(url), log);
+}
+
+ipcMain.handle("sd-shell:open-external", (_event, url: unknown) => openExternalHttp(url));
+
 ipcMain.handle("sd-shell:account-signin-begin", () => beginSignInCallback());
 ipcMain.handle("sd-shell:account-signin-open", async (_event, url: unknown) => {
-  if (typeof url !== "string") throw new Error("account sign-in URL must be a string");
-  const target = new URL(url);
-  if (target.protocol !== "https:" && target.protocol !== "http:") {
-    throw new Error("account sign-in URL must be http or https");
-  }
+  const target = parseHttpUrl(url);
+  if (!target) throw new Error("account sign-in URL must be http or https");
   await electronShell.openExternal(target.toString());
 });
 ipcMain.handle("sd-shell:account-signin-cancel", () => { stopSignInCallback(); });

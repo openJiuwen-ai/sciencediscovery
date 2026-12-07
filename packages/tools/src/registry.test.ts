@@ -142,6 +142,44 @@ test("executes tools and creates the canonical result message", async () => {
   assert.deepEqual(result.message, { role: "tool", name: "echo", tool_call_id: "1", content: "ok" });
 });
 
+test("a failure marked fatal ends the turn instead of becoming a tool result", async () => {
+  // The registry is the only place that turns a thrown tool into a result the
+  // model reads, and that default is right: one broken tool should not kill the
+  // turn. An unanswered authorization is the exception (#1765) — the action
+  // never ran, so a model told "denied" keeps working and produces a turn that
+  // looks finished while the thing it was asked to do silently did not happen.
+  const observed: Array<{ isError: boolean }> = [];
+  const fatal = Object.assign(new Error("Permission wait timed out after 1500 ms"), { fatal: true as const });
+  const registry = new ToolRegistry([{
+    name: "run_shell", label: "Shell", description: "Shell", parameters: Type.Object({}),
+    async execute(): Promise<never> { throw fatal; },
+  }], {
+    createResultMessage: resultMessage,
+    onResult: (result) => { observed.push(result); },
+  });
+  // Propagated, and identical: the caller classifies it by class, so wrapping
+  // it here would lose the request the run record has to name.
+  await assert.rejects(
+    registry.execute({ id: "fatal-shell", name: "run_shell", args: {} }, new AbortController().signal),
+    (error: unknown) => error === fatal,
+  );
+  // And nothing was recorded as a result: an event saying this tool failed
+  // would be a second, contradictory account of why the turn stopped.
+  assert.deepEqual(observed, []);
+});
+
+test("an ordinary tool failure still becomes a result the model can work around", async () => {
+  // The guard above must not swallow the default. Same registry, same path,
+  // no marker — so the only difference is the marker itself.
+  const registry = new ToolRegistry([{
+    name: "run_shell", label: "Shell", description: "Shell", parameters: Type.Object({}),
+    async execute(): Promise<never> { throw new Error("exit code 1"); },
+  }], { createResultMessage: resultMessage });
+  const result = await registry.execute({ id: "ordinary-shell", name: "run_shell", args: {} }, new AbortController().signal);
+  assert.equal(result.isError, true);
+  assert.match(result.content, /exit code 1/);
+});
+
 test("tool scheduling is fail-closed and only exact true enables parallel execution", () => {
   const registry = new ToolRegistry([
     {

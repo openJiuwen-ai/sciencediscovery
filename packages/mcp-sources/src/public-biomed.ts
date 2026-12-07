@@ -70,6 +70,11 @@ const objectSchema = (properties: Record<string, unknown>, required: string[]) =
 const text = (maxLength = 500) => ({ maxLength, minLength: 1, type: "string" });
 const limit = { default: 5, maximum: 25, minimum: 1, type: "integer" };
 const accession = (pattern: string) => ({ maxLength: 80, minLength: 1, pattern, type: "string" });
+// A retrieval window is declared here or the model cannot send it at all; the
+// connectors forward it to the provider instead of filtering what came back
+// (#1892). Both ends are optional so a bare cutoff works.
+const isoDate = { maxLength: 10, minLength: 10, pattern: "^\\d{4}-\\d{2}-\\d{2}$", type: "string" };
+const retrievalWindow = { from_date: isoDate, to_date: isoDate };
 
 /**
  * bioRxiv and medRxiv moved their newly minted DOIs from `10.1101/` to
@@ -151,6 +156,7 @@ export const PUBLIC_BIOMED_SOURCE_DEFINITIONS: SourceDefinition[] = [
           limit,
           offset: { default: 0, maximum: 10_000, minimum: 0, type: "integer" },
           query: text(),
+          ...retrievalWindow,
         }, ["query"]),
         keywords: ["arXiv", "preprint", "e-print"],
         priority: 90,
@@ -179,7 +185,7 @@ export const PUBLIC_BIOMED_SOURCE_DEFINITIONS: SourceDefinition[] = [
       },
       search: {
         description: "Search PubMed metadata and abstracts.",
-        inputSchema: objectSchema({ limit, query: text() }, ["query"]),
+        inputSchema: objectSchema({ limit, query: text(), ...retrievalWindow }, ["query"]),
         keywords: ["PubMed", "PMID", "biomedical literature"],
         priority: 95,
       },
@@ -207,7 +213,7 @@ export const PUBLIC_BIOMED_SOURCE_DEFINITIONS: SourceDefinition[] = [
       },
       search: {
         description: "Search Europe PMC core metadata and abstracts.",
-        inputSchema: objectSchema({ limit, query: text() }, ["query"]),
+        inputSchema: objectSchema({ limit, query: text(), ...retrievalWindow }, ["query"]),
         keywords: ["Europe PMC", "PMCID", "open access literature"],
         priority: 93,
       },

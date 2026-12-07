@@ -36,7 +36,7 @@ import type {
 import { MAX_PROVIDER_RESPONSE_BYTES, ProviderRequestError, thrownErrorCode, type ProviderErrorCode } from "./http.js";
 import { fetchExa, fetchJina, fetchTavily } from "./fetch.js";
 import { fetchDeepSeek, searchDeepSeek } from "./deepseek.js";
-import { searchBing, searchBraveHtml, searchDuckDuckGo } from "./free-engines.js";
+import { searchBing, searchBraveHtml, searchDuckDuckGoWithRelay, searchKeenable } from "./free-engines.js";
 import { searchBraveApi, searchExa, searchTavily } from "./search.js";
 import { PublicUrlError, assertPublicUrl } from "./url-guard.js";
 import type { ProviderCallOptions, SearchRow } from "./types.js";
@@ -58,7 +58,8 @@ const PAID_RUNNERS: Record<PaidSearchProvider, SearchRunner> = {
 const FREE_RUNNERS: Record<FreeSearchEngine, SearchRunner> = {
   bing: searchBing,
   "brave-html": searchBraveHtml,
-  duckduckgo: searchDuckDuckGo,
+  duckduckgo: searchDuckDuckGoWithRelay,
+  keenable: searchKeenable,
 };
 
 export interface WebProviderInvocation {

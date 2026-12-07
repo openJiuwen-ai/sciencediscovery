@@ -24,7 +24,7 @@
  * ones the research's own status allows.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { IdeaResearchView, IdeaTreeNode } from "@sciencediscovery/schema";
 import { IDEA_RESEARCH_STOP_POLL_MS } from "@sciencediscovery/schema";
 import type { ApiClient } from "../../api/client.js";
@@ -76,12 +76,77 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
    *  carries, so holding the old object would show a node that no longer matches the
    *  tree. */
   const [selectedId, setSelectedId] = useState<string>();
+  /** Whether a clamped description shows in full. The text is the reader's own,
+   *  so the block is clamped to six rendered lines and this is the way to the
+   *  rest. */
+  const [objectiveExpanded, setObjectiveExpanded] = useState(false);
+  /** Whether the clamp is actually hiding text. A short text can wrap past six
+   *  lines and a long one can fit inside them, so the authored line count and
+   *  length cannot answer this: the rendered box has to. */
+  const [objectiveClipped, setObjectiveClipped] = useState(false);
+  const objectiveRef = useRef<HTMLParagraphElement>(null);
+  const objectiveToggle = useRef<HTMLButtonElement>(null);
+  /** The last measurement's answer, so the collapse hand-off can tell whether
+   *  the control it just focused is about to be removed. */
+  const objectiveClippedRef = useRef(false);
+  /** Set when a collapse may take the control away, so the keyboard is handed
+   *  to the paragraph rather than dropped on the page. */
+  const keepKeyboard = useRef(false);
   const live = useRef<AbortController | undefined>(undefined);
   /** Held in a ref so reporting a view cannot change the identity of the reads
    *  and effects below: a caller that passes an inline lambda must not make the
    *  panel refetch. */
   const changed = useRef(onResearchChanged);
   useEffect(() => { changed.current = onResearchChanged; }, [onResearchChanged]);
+  /** Whether the six-line clamp is hiding text, read from the rendered box.
+   *
+   *  `useLayoutEffect` because a passive one measures after the first paint: the
+   *  header would grow a line later, which is visible as a jump and leaves the
+   *  first frame without its control. The deps cover both ways the paragraph
+   *  mounts: another research (its objective) and a remount after 503 → 重试
+   *  (the view itself). */
+  useLayoutEffect(() => {
+    const node = objectiveRef.current;
+    if (!node) return undefined;
+    const measure = () => {
+      // Expanded, this paragraph is the scroller rather than the clamped box, so
+      // measuring it would report "nothing is hidden" and unmount the control the
+      // reader is about to press again. The collapsed measurement is kept until
+      // the text is clamped again (#1657 review, F3).
+      if (objectiveExpanded) return;
+      const clipped = node.scrollHeight - node.clientHeight > 1;
+      objectiveClippedRef.current = clipped;
+      setObjectiveClipped(clipped);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return undefined;
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [view, objectiveExpanded]);
+
+  /** Collapsing must not strand the keyboard. The control stays mounted while the
+   *  clamp hides text, so the focus normally stays on it; the paragraph is the
+   *  fallback if a render ever removes the control the click came from. */
+  useLayoutEffect(() => {
+    if (!keepKeyboard.current) return;
+    const target = objectiveToggle.current;
+    if (target !== null && typeof target.focus === "function") {
+      target.focus();
+      // A resize between the expand and the collapse can make the text fit: the
+      // measurement in the same commit then removes this control. Keep the flag
+      // for the commit that actually removes it; clear it only when the last
+      // measurement says the control survives (#1657 review, F9).
+      if (objectiveClippedRef.current) keepKeyboard.current = false;
+      return;
+    }
+    keepKeyboard.current = false;
+    const paragraph = objectiveRef.current;
+    // Both are host nodes in the renderer, but `?.` is not a guard: a node-like
+    // stand-in without `focus` would throw here instead of moving on.
+    if (paragraph !== null && typeof paragraph.focus === "function") paragraph.focus();
+  }, [objectiveClipped, objectiveExpanded]);
+
   /** A read or a control can answer after the panel is gone — the reader closed
    *  it, opened another research, or switched sessions — so its own state is only
    *  written while it is mounted. Reporting is different: the answer is still the
@@ -205,7 +270,30 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
       <header className="idea-panel-header">
         <div>
           <span className="eyebrow">{t.heading}</span>
-          <h2>{research.objective}</h2>
+          <p
+            className={objectiveExpanded ? "idea-panel-objective is-expanded" : "idea-panel-objective"}
+            ref={objectiveRef}
+            // Expanded, the block is its own scroll container, so it has to be
+            // reachable from the keyboard or the text past the ceiling can only
+            // be read with a pointer.
+            tabIndex={objectiveExpanded ? 0 : -1}
+          >
+            {research.objective}
+          </p>
+          {objectiveClipped || objectiveExpanded ? (
+            <button
+              aria-expanded={objectiveExpanded}
+              className="link-button idea-panel-objective-toggle"
+              onClick={() => {
+                if (objectiveExpanded) keepKeyboard.current = true;
+                setObjectiveExpanded((current) => !current);
+              }}
+              ref={objectiveToggle}
+              type="button"
+            >
+              {objectiveExpanded ? t.objectiveCollapse : t.objectiveExpand}
+            </button>
+          ) : null}
         </div>
         {onClose ? <button className="icon-button" aria-label={TEXT.settings.close} onClick={onClose} type="button">×</button> : null}
       </header>

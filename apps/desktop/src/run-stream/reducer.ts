@@ -254,6 +254,12 @@ export function reduceRunStream(
         // A terminal or running status has no wait to name. Only a blocked run
         // carries one, and the value is cleared as soon as it moves on.
         blockedReason: event.status === "blocked" ? event.run?.blockedReason : undefined,
+        // The opposite of the line above: the wait that ended the run survives
+        // it. Read from the snapshot every time rather than latched. The server
+        // writes it only at the terminal transition, so an in-flight snapshot
+        // that carries none means this run has nothing to report — keeping an
+        // earlier value would outlive the run it described (#1765).
+        endedOn: event.run?.endedOn,
         status: event.status,
         terminal: advanced.terminal || isTerminalRunStatus(event.status),
       };

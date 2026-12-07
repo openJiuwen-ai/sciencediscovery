@@ -24,7 +24,7 @@ import type { EvolveRun } from "./evolution.js";
 import type { ManagedExecution } from "./execution.js";
 import type { ModelRunInfo, ModelThinkingEffort, ModelThinkingMode } from "./model-usage.js";
 import type { IdeaTreePhase, IdeaTreeRunSettingsSnapshot } from "./idea-tree.js";
-import type { PermissionRequest } from "./permission.js";
+import type { PermissionAction, PermissionRequest } from "./permission.js";
 import type { ApprovalMode, PlanSnapshot } from "./plan.js";
 import type { ArtifactReviewRun, PromptSkillLibraryRef, ReviewerSkipReason } from "./provenance.js";
 import type { RemoteJob } from "./remote-job.js";
@@ -464,10 +464,42 @@ export type SessionRunStatus =
   | "interrupted";
 
 /** Why a run is parked in `blocked`, and which pending request resolves it.
- *  Older records predate the field and omit it. */
+ *  Older records predate the field and omit it. Cleared on every terminal
+ *  status: a finished run must not claim to still be waiting. */
 export type SessionRunBlockedReason =
   | { kind: "permission"; requestId: string }
   | { kind: "configuration"; requestId: string };
+
+/**
+ * What a run was last waiting on when it ended (#1765).
+ *
+ * `blockedReason` cannot answer this: it is cleared the moment the run stops
+ * being parked, so a turn that ended *because* an authorization went unanswered
+ * left no trace of which question it was. This field is the terminal record of
+ * that wait, separate from the live `blocked` state so the two never disagree
+ * about whether the run is still waiting.
+ *
+ * Only written when a wait is what ended the run, at the moment the run reaches
+ * a terminal status. Absent everywhere else, and absent on records written
+ * before it existed.
+ */
+export interface SessionRunEndedOn {
+  kind: "permission";
+  /** The request the run was waiting on. */
+  requestId: string;
+  action: PermissionAction;
+  resource: string;
+  /** How the wait ended. `expired` is a question nobody answered; `cancelled`
+   *  is a wait the run's own teardown cut short. Only `expired` is written
+   *  today: an aborted wait leaves the request `cancelled` and the run ends
+   *  through its ordinary cancellation exit, which is already legible from the
+   *  run's own status. The `cancelled` member stays for records written by
+   *  versions that did attribute it, so an old record still reads correctly. */
+  outcome: "cancelled" | "expired";
+  /** The wait limit in force, in ms; 0 was unbounded. Absent when the request
+   *  predates the field. */
+  waitTimeoutMs?: number;
+}
 
 export interface SessionRun {
   /** Trusted notification context, never accepted from SendMessageRequest. */
@@ -498,6 +530,14 @@ export interface SessionRun {
   /** Set at each transition into `blocked`, cleared when the run resumes or
    *  reaches a terminal status. Absent on records written before it existed. */
   blockedReason?: SessionRunBlockedReason;
+  /** The authorization wait that ended this run, when one did (#1765).
+   *
+   *  Written at the same moment the run reaches a terminal status, and only
+   *  when an unanswered authorization is what stopped it. A run that waited on
+   *  a question and then carried on — because the question was answered, or
+   *  because something else stopped it later — does not carry this: the field
+   *  states why the run ended, not that a wait happened somewhere inside it. */
+  endedOn?: SessionRunEndedOn;
   annotationIds: string[];
   assistantMessageId?: string;
   createdAt: string;
@@ -653,20 +693,34 @@ export type RunStreamEvent = { evidence?: AgentEventEvidence } & (
   | { error: string; errorCode: RunFailureCode; files?: WorkspaceFile[]; type: "run.failed" });
 
 /**
+ * Every stable failure class, as a value so a test can require that each one has
+ * a message in both locales. A new class reaches the UI only after its wording
+ * lands, which is what keeps a blank failure card from shipping.
+ */
+export const RUN_FAILURE_CODES = [
+  "SESSION_MODEL_UNAVAILABLE",
+  "invalid-tool-call",
+  "model-credential-missing",
+  "rate-limited",
+  "semantic-error",
+  "server-error",
+  // Named for the stream stopping, not for the run being "interrupted": a run
+  // status already uses that word for a run the reader or a restart stopped,
+  // and one surface cannot carry both meanings. Do not fold these back into
+  // `stream-interrupted`.
+  "stream-dropped",
+  "stream-unreadable",
+  "timeout",
+  "transport-error",
+  "unauthorized",
+] as const;
+
+/**
  * Stable failure classes for a run. The classification accompanies the original
  * error text rather than replacing it, so callers can branch on a code while
  * the user still sees what the provider actually said.
  */
-export type RunFailureCode =
-  | "SESSION_MODEL_UNAVAILABLE"
-  | "invalid-tool-call"
-  | "model-credential-missing"
-  | "rate-limited"
-  | "semantic-error"
-  | "server-error"
-  | "timeout"
-  | "transport-error"
-  | "unauthorized";
+export type RunFailureCode = (typeof RUN_FAILURE_CODES)[number];
 
 export interface SessionRunEvent {
   createdAt: string;

@@ -18,11 +18,13 @@ import type { AddressInfo } from "node:net";
 
 import type { AgentEvent } from "@sciencediscovery/orchestration";
 import type { WebBackend } from "@sciencediscovery/schema";
+import { isFatalToolError, RUN_FAILURE_CODES, type RunFailureCode } from "@sciencediscovery/schema";
 import { TOOL_SEARCH_NAME, TOOL_SEARCH_SPEC, requiredArgumentsOf, type AgentTool } from "@sciencediscovery/tools";
 
 import { DurableContextStore } from "@sciencediscovery/context";
 
 import { startModelGateway, withoutWithheldNotice, type ModelGateway } from "./jiuwenswarm-model-gateway.js";
+import { classifyRunFailure } from "../run-failure.js";
 import { importSkillsToJiuwenSwarm, listJiuwenSwarmSkills, skillLoadedBy } from "./jiuwenswarm-skills.js";
 import { seedHistoryText } from "./history-seed.js";
 import { ExternalAgentTrajectory, stateProvider } from "./external-agent-trajectory.js";
@@ -84,10 +86,10 @@ export interface JiuwenSwarmAgentConfig {
    */
   tools?: "jiuwenswarm" | "ours";
   /**
-   * Whose Web tools the model gets, independent of `tools`. `jiuwenswarm` (default): JiuwenSwarm's
-   * `free_search`/`paid_search` and `fetch_webpage` stand in for ScienceDiscovery's `web_search`/`web_fetch`, which
-   * are withheld. `ours`: ScienceDiscovery's Web tools stay and JiuwenSwarm's are hidden. Choose `ours` when
-   * ScienceDiscovery owns the search engines, their settings and their cache.
+   * Whose Web tools the model gets, independent of `tools`. `ours` (default): ScienceDiscovery's
+   * `web_search`/`web_fetch` answer, with its engines, settings, cache and audit, and JiuwenSwarm's Web tools are
+   * hidden. `jiuwenswarm`: JiuwenSwarm's `free_search`/`paid_search` and `fetch_webpage` stand in for ours, which
+   * are withheld.
    */
   webTools?: "jiuwenswarm" | "ours";
   /**
@@ -216,6 +218,32 @@ function approvalCallDetail(question: ApprovalQuestion): string | undefined {
   return detail || undefined;
 }
 
+/**
+ * Whether the reported failure already names a cause of its own.
+ *
+ * JiuwenSwarm replaces the exception it caught with one of a few fixed strings, and
+ * those strings are the ones the classifier cannot place. Anything the classifier
+ * *can* place — a timeout, a rejected credential, a rate limit — came from a path
+ * that already knows what happened, so the gateway's weaker inference must not
+ * overwrite it.
+ */
+function namesOwnCause(failure: string): boolean {
+  return classifyRunFailure(new Error(failure)) !== "semantic-error";
+}
+
+/**
+ * The class the adapter reported on a `run.failed`, if this build can render it.
+ *
+ * The adapter keeps its own small set of classes and the schema requires the field,
+ * so a value can arrive that this build has no wording for. Passing it on would give
+ * the card an empty title — worse than the catch-all — so anything outside
+ * `RUN_FAILURE_CODES` is treated as no evidence at all rather than as a new code.
+ */
+function reportedFailureCode(value: unknown): RunFailureCode | undefined {
+  return typeof value === "string" && (RUN_FAILURE_CODES as readonly string[]).includes(value)
+    ? value as RunFailureCode : undefined;
+}
+
 /** JiuwenSwarm's own todo tools, left visible to the model unless planning is `update_plan`. */
 export const JIUWENSWARM_TODO_TOOLS = ["todo_create", "todo_modify", "todo_list", "todo_get"] as const;
 
@@ -246,7 +274,8 @@ export function jiuwenSwarmConfigFromEnv(env: NodeJS.ProcessEnv = process.env): 
     ...(env.SCIENCE_AGENT_JIUWENSWARM_PLANNING?.trim() === "update_plan" ? { planning: "update_plan" as const } : {}),
     ...(env.SCIENCE_AGENT_JIUWENSWARM_PROMPT?.trim() === "replace" ? { prompt: "replace" as const } : {}),
     ...(env.SCIENCE_AGENT_JIUWENSWARM_TOOLS?.trim() === "ours" ? { tools: "ours" as const } : {}),
-    ...(env.SCIENCE_AGENT_JIUWENSWARM_WEB_TOOLS?.trim() === "ours" ? { webTools: "ours" as const } : {}),
+    // The product Web tools answer by default; `jiuwenswarm` restores JiuwenSwarm's own Web tools.
+    ...(env.SCIENCE_AGENT_JIUWENSWARM_WEB_TOOLS?.trim() === "jiuwenswarm" ? {} : { webTools: "ours" as const }),
     ...(env.SCIENCE_AGENT_JIUWENSWARM_SKILLS?.trim() === "ours" ? { skills: "ours" as const } : {}),
     ...(env.SCIENCE_AGENT_SKILL_SELECTION?.trim() === "desktop" ? { skillSelection: "desktop" as const } : {}),
     subagents,
@@ -255,11 +284,11 @@ export function jiuwenSwarmConfigFromEnv(env: NodeJS.ProcessEnv = process.env): 
 
 /**
  * Which implementation answers Web search and fetch for a run, and therefore which Web settings take effect. The
- * product's own tools answer whenever the run's tool list is ScienceDiscovery's (`TOOLS=ours`) or its Web tools are
- * (`WEB_TOOLS=ours`); every JiuwenSwarm run without those keeps JiuwenSwarm's Web tools.
+ * product's own tools answer unless the run asks for JiuwenSwarm's (`WEB_TOOLS=jiuwenswarm`) and, for the rest of
+ * its tools, actually uses them (`TOOLS` is not `ours`).
  */
 export function jiuwenSwarmWebBackend(config: JiuwenSwarmAgentConfig | undefined): WebBackend {
-  return !config || config.tools === "ours" || config.webTools === "ours" ? "native" : "jiuwenswarm";
+  return !config || config.tools === "ours" || config.webTools !== "jiuwenswarm" ? "native" : "jiuwenswarm";
 }
 
 /**
@@ -289,6 +318,20 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
   private readonly usage = new UsageReporter(event => this.emit(event));
   private readonly controller = new AbortController();
   private approvalDeliveryError?: Error;
+  /**
+   * The failure this run has to die of, when it came from a wait rather than
+   * from the model (#1765).
+   *
+   * Everything in this adapter that is not the model treats a rejection as data
+   * to hand back: the approval answer becomes "deny", a dispatch failure becomes
+   * a `TOOL_DISPATCH_FAILED` result. Both are right for a tool that failed and
+   * wrong for an authorization nobody answered, because the action never ran
+   * and the turn then finishes reporting work it did not do. Rather than teach
+   * each of those two sites a third outcome, they hand the error here and stop
+   * the run; `execute` prefers it over any conclusion it could draw from an
+   * abort.
+   */
+  private fatalToolError?: Error;
   private executed = false;
   /** The run's skills installed in JiuwenSwarm: JiuwenSwarm's name for each, and back. */
   private readonly skillNames = new Map<string, string>();
@@ -441,7 +484,15 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
     const announcements = new ToolAnnouncements();
     const transcript = new Transcript();
     const bridge = await startBridge(registry, tools, bridgeToken, this.controller.signal, (event) => this.emit(event), announcements, transcript,
-      this.config.toolAnnouncementTimeoutMs);
+      this.config.toolAnnouncementTimeoutMs, (error) => {
+        // A tool said the run cannot continue. It arrived on the bridge's HTTP
+        // handler, a different task from the one awaiting the model, so nothing
+        // there can throw into this run: record it and stop the stream, and
+        // `execute` reports it. Without this the bridge turned it into a tool
+        // result and the model carried on (#1765).
+        this.fatalToolError ??= error;
+        this.controller.abort();
+      });
     // JiuwenSwarm only speaks OpenAI chat completions; the model itself may not (see the gateway).
     const policy = resolveModelClientPolicy();
     const endpoint = modelEndpointFor(this.options);
@@ -494,6 +545,9 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
     } catch (error) {
       // Keep "timeout" in these errors: classifySubagentFailure matches /timeout/i for a sub-agent's timed_out status.
       if (deadlines.expired) throw deadlines.error();
+      // Before the generic exits: this run stopped on an unanswered question,
+      // and "cancelled" would lose what it stopped on.
+      if (this.fatalToolError) throw this.fatalToolError;
       if (this.approvalDeliveryError) throw this.approvalDeliveryError;
       if (this.controller.signal.aborted) throw new Error("Agent run cancelled");
       const modelFailure = modelGateway.lastFailure();
@@ -621,7 +675,25 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
         resource, summary: question.summary ?? question.resource ?? "tool call",
         ...(question.toolCallId ? { toolCallId: question.toolCallId } : {}) }, this.controller.signal)
       : Promise.resolve("deny" as const));
-    void decided.catch(() => "deny" as const).then(async (decision) => {
+    void decided.catch((error: unknown) => {
+      // The wait itself decided the run cannot continue — nobody answered. This
+      // used to fall through to "deny", which is a *decision*: JiuwenSwarm
+      // resumed, the tool was skipped, and the run could still reach
+      // `completed` with no attribution. Answering the question is exactly what
+      // must not happen here, so the error is carried to `execute` and the run
+      // stops instead. Checked before the delivery path below, which reports a
+      // failed *answer* — that is a different thing from a wait that expired.
+      if (isFatalToolError(error)) {
+        this.fatalToolError ??= error;
+        // Abort as well: the adapter is now waiting on an answer that will
+        // never come, and the stream has to be torn down before `execute` can
+        // report the failure. The delivery handler below sees the abort and
+        // leaves `approvalDeliveryError` alone.
+        this.controller.abort();
+        throw error;
+      }
+      return "deny" as const;
+    }).then(async (decision) => {
       for (let attempt = 0; ; attempt += 1) {
         this.controller.signal.throwIfAborted();
         let response: Response;
@@ -680,7 +752,7 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
 
   private async stream(
     text: string, tools: Map<string, AgentTool>, bridgeUrl: string, bridgeToken: string,
-    announcements: ToolAnnouncements, transcript: Transcript, modelGateway: { token: string; url: string },
+    announcements: ToolAnnouncements, transcript: Transcript, modelGateway: Pick<ModelGateway, "token" | "url" | "lastStreamFailure">,
     jiuwenSwarmPlans = false, jiuwenSwarmSubagents = false, hiddenWebTools: readonly string[] = [],
   ): Promise<string> {
     const { config: model } = this.options;
@@ -809,7 +881,39 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
           failure ??= "Swarm adapter returned an invalid terminal status";
         }
       }
-      else if (line.event.type === "run.failed") failure = String(line.event.error);
+      else if (line.event.type === "run.failed") {
+        failure = String(line.event.error);
+        // JiuwenSwarm catches the model exception and reports a fixed string, so the
+        // text alone says nothing about the cause. The gateway served that request and
+        // classified it: append the class and its request id, but only when the
+        // reported text carries no cause of its own — an error that already names a
+        // timeout or a credential must not be overwritten by a weaker inference.
+        // `aborted` is the gateway's own abort listener, so it means the reader
+        // stopped the run; attaching it would describe a cancellation as a fault and
+        // invite a retry of work that was deliberately cancelled.
+        const stream = modelGateway.lastStreamFailure();
+        if (stream && stream.classification !== "aborted" && !namesOwnCause(failure)) {
+          const hint = `model stream ${stream.classification}; gateway request ${stream.requestId}` +
+            (stream.httpStatus === undefined ? "" : `; http status ${stream.httpStatus}`);
+          failure = `${failure}: ${hint}`;
+        }
+        else if (!namesOwnCause(failure)) {
+          // The gateway had no record, so this run did not end on a model stream —
+          // a tool or sandbox step failed, or the adapter never reached the model.
+          // The adapter classified that failure itself and put the class on this
+          // event; carry it as a token the classifier reads back. Only a class this
+          // build has wording for is carried: an unknown one would reach the card as
+          // an empty title, which is worse than the catch-all it degrades to.
+          const reported = reportedFailureCode(line.event.errorCode);
+          // The catch-all is not evidence: it is the class the adapter falls back to
+          // when it recognised nothing either. Appending it would add a token that
+          // changes no code and only lengthens the diagnostic, so the text is left
+          // as the adapter reported it.
+          if (reported !== undefined && reported !== "semantic-error") {
+            failure = `${failure}; adapter failure ${reported}`;
+          }
+        }
+      }
       else translator.handle(line.event);
     }
     if (failure !== undefined) throw new Error(failure);
@@ -1197,6 +1301,8 @@ async function startBridge(
   announcements: ToolAnnouncements,
   transcript: Transcript,
   announcementTimeoutMs?: number,
+  /** A dispatch failure that ends the run rather than becoming a tool result. */
+  onFatal: (error: Error) => void = () => {},
 ): Promise<{ url: string; close(): Promise<void> }> {
   const scheduler = new ToolScheduler(registry, announcements, announcementTimeoutMs);
   const server: Server = createServer(async (request, response) => {
@@ -1248,6 +1354,22 @@ async function startBridge(
       dispatched = await scheduler.run({ id: toolCallId, name: tool.name, args }, callSignal, () =>
         emit({ type: "tool_execution_start", toolCallId, toolName: tool.name, args }));
     } catch (error) {
+      // A failure that ends the run is not a tool result. Handing it to the
+      // model as `TOOL_DISPATCH_FAILED` is how an expired authorization came
+      // back as something to work around: the model reads the error, retries or
+      // finishes, and the turn reports work that never happened (#1765). The
+      // run is already over, so the caller is told and the handler stops; the
+      // abort tears the request down rather than answering a caller whose
+      // result would be a lie.
+      if (isFatalToolError(error)) {
+        // Answer first, then stop the run. Aborting before replying would take
+        // the caller's own signal down mid-handler and turn this into a
+        // disconnect, which is a different outcome — the caller would see a
+        // transport failure instead of being told the run is over.
+        if (!response.destroyed) reply(499, { error: "the run cannot continue" });
+        onFatal(error);
+        return;
+      }
       // Tool handlers are normalized by the registry, but result persistence
       // can still fail after the action has executed. Never let an async HTTP
       // handler rejection terminate the API, or invite a blind replay.

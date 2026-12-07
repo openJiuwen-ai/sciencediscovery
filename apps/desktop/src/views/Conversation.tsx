@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { ConfigurationRequestCard, genericConfigurationPresentation, type ConfigurationProcessRecordProps } from "@sciencediscovery/configuration-ui";
 import type { ConfigurationRequestView, ConnectorConfigurationRequest } from "@sciencediscovery/schema";
@@ -358,6 +358,37 @@ function placeCheckpoints(messages: readonly ChatMessage[]): PlacedMessage[] {
   return placed;
 }
 
+/** Where each Session's transcript was left: the offset the reader put it at
+ *  and whether they were following the bottom, keyed by Session id. The
+ *  desktop draws one `<Conversation>` for every Session, without a key
+ *  (`App.tsx`), so without this A's offset and follow flag follow the reader
+ *  into B. It is written while the reader scrolls and at every pin rather than
+ *  read off the node on the way out: `openSession` clears the detail before it
+ *  sets the next one (`use-workspace.ts`), and by then the emptied transcript
+ *  has clamped `scrollTop` to 0.
+ *
+ *  It lives at module scope because the instance does not outlive the view:
+ *  `App` draws its welcome page instead of the transcript whenever the Session
+ *  has nothing to read (`landing`), which is what starting a new conversation
+ *  and opening an empty Session both do. One entry per Session visited in this
+ *  process; nothing is persisted across restarts. The cap keeps a long-lived
+ *  window from growing one entry per Session ever visited — a Session evicted
+ *  this way simply opens at its bottom again. */
+const scrollMemory = new Map<string, { offset: number; stick: boolean }>();
+const SCROLL_MEMORY_LIMIT = 32;
+
+function rememberScroll(id: string, offset: number, stick: boolean) {
+  // Re-inserting refreshes the entry's place in the insertion order, so the
+  // first key is the least recently written and is what the cap drops.
+  scrollMemory.delete(id);
+  scrollMemory.set(id, { offset, stick });
+  while (scrollMemory.size > SCROLL_MEMORY_LIMIT) {
+    const oldest = scrollMemory.keys().next().value;
+    if (oldest === undefined) break;
+    scrollMemory.delete(oldest);
+  }
+}
+
 /**
  * The transcript.
  *
@@ -477,6 +508,12 @@ export function Conversation({
    *  stop the transcript following the run, leaving the run's own line under
    *  the composer, out of sight. */
   const pinned = useRef({ height: 0 });
+  /** The Session the mounted node draws. Written only by the switch effect
+   *  below, never during render: a scroll report that arrives before it names
+   *  the Session carries the outgoing transcript being clamped to 0, and
+   *  taking that position would erase the record the restore is about to read. */
+  const shown = useRef<string | undefined>(undefined);
+  const sessionId = detail?.id;
 
   const messages = detail?.messages ?? [];
   const failures = coalesceTimeoutNotices(messages, replays, run);
@@ -621,6 +658,26 @@ export function Conversation({
    *  card is drawn as stored rather than guessed at. */
   const liveSince = liveRun ? visibleRun.startedAt : undefined;
 
+  // A switch replaces the transcript under this same <Conversation>, and a
+  // mount is the same question: the record outlives the instance, so coming
+  // back from the welcome page restores where the reader was. Put that Session
+  // back where they left it — or, for a Session opened for the first time in
+  // this process, at its bottom — and measure the new transcript from there.
+  // A layout effect so the reader never sees the old offset or the top painted
+  // first. The pin below then either lands on the same bottom (following) or
+  // leaves the restored offset alone (reading further up).
+  useLayoutEffect(() => {
+    const node = scroller.current;
+    shown.current = sessionId;
+    const record = sessionId === undefined ? undefined : scrollMemory.get(sessionId);
+    stick.current = record?.stick ?? true;
+    if (node === null) return;
+    node.scrollTop = record !== undefined && !record.stick
+      ? record.offset
+      : node.scrollHeight;
+    pinned.current = { height: node.scrollHeight };
+  }, [sessionId]);
+
   // `liveRun` pins too: the run line is drawn a beat after the press, and a
   // pin that skipped it would leave the one line saying the run exists below
   // the composer for as long as the model takes to say anything.
@@ -629,7 +686,10 @@ export function Conversation({
     if (!node || !stick.current) return;
     node.scrollTop = node.scrollHeight;
     pinned.current = { height: node.scrollHeight };
-  }, [liveRun, messages, pending, replays, run]);
+    if (sessionId !== undefined && shown.current === sessionId) {
+      rememberScroll(sessionId, node.scrollTop, true);
+    }
+  }, [liveRun, messages, pending, replays, run, sessionId]);
 
   // Content that arrives after the pin makes the transcript taller below the
   // reader instead of moving it, and nothing above re-pins for it: the search
@@ -646,6 +706,8 @@ export function Conversation({
       if (!stick.current) return;
       node.scrollTop = node.scrollHeight;
       pinned.current = { height: node.scrollHeight };
+      const id = shown.current;
+      if (id !== undefined) rememberScroll(id, node.scrollTop, true);
     });
     observer.observe(inner);
     return () => observer.disconnect();
@@ -654,12 +716,18 @@ export function Conversation({
   const onScroll = () => {
     const node = scroller.current;
     if (!node) return;
+    // A Session whose restore has not run yet has no position of its own in the
+    // node: what is reported there belongs to the emptied transcript on the way
+    // out. Writing it under the Session about to be restored would erase the
+    // record the restore is about to read.
+    if (sessionId === undefined || sessionId !== shown.current) return;
     // Follow only while the user is already at the bottom: pulling someone
     // back down while they read an earlier turn is worse than not following.
     // What counts is the distance the reader put there themselves, so the
     // text appended since the last pin is discounted.
     const grown = Math.max(0, node.scrollHeight - pinned.current.height);
     stick.current = node.scrollHeight - node.scrollTop - node.clientHeight <= 80 + grown;
+    rememberScroll(sessionId, node.scrollTop, stick.current);
   };
 
   return (

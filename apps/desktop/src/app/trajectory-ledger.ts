@@ -23,6 +23,8 @@ export interface LedgerAgent {
   id: string;
   label: string;
   parentId?: string;
+  /** The parent Run a sub-agent was delegated from. */
+  parentRunId?: string;
 }
 
 export interface LedgerEntry {
@@ -34,6 +36,8 @@ export interface LedgerEntry {
   endTime?: string;
   contextId?: string;
   runId?: string;
+  /** The Session run the event belongs to; this is the id a sub-agent records as parentRunId. */
+  requestExecutionId?: string;
   turn?: number;
   eventType?: string;
   status?: string;
@@ -85,7 +89,8 @@ export type LedgerRowKind =
   | "request"
   | "compacted"
   | "trimmed"
-  | "uncompared";
+  | "uncompared"
+  | "subagent-group";
 
 export interface LedgerRow {
   key: string;
@@ -97,12 +102,20 @@ export interface LedgerRow {
   /** Index entry this row opens, when it has one. */
   entryId?: string;
   requestId?: string;
+  /** Tool rows: the per-Agent run id the event carries. */
+  runId?: string;
+  /** Tool rows: the Session run id from the event's evidence. */
+  requestExecutionId?: string;
+  /** Delegation rows: the sub-agent and its recorded size. */
+  subagentId?: string;
+  subagentLabel?: string;
+  subagentCount?: number;
+  /** Delegation rows: the task result entry that carries the sub-agent summary. */
+  taskResultEntryId?: string;
   turn: number | null;
   time: string | null;
   endTime?: string;
   status?: string;
-  /** Tool results sit under their call. */
-  indent?: boolean;
   /** Input rows: position inside the recorded snapshot. */
   position?: number;
   messages?: number;
@@ -122,6 +135,17 @@ export interface LedgerTurn {
   end: string | null;
 }
 
+/** One sub-agent of the Agent this ledger was built for. */
+export interface LedgerSubagent {
+  id: string;
+  label: string;
+  parentRunId?: string;
+  /** Ledger rows recorded for the sub-agent. */
+  count: number;
+  /** A delegation row in this ledger owns it. */
+  matched: boolean;
+}
+
 export interface Ledger {
   headerRows: LedgerRow[];
   turns: LedgerTurn[];
@@ -133,6 +157,8 @@ export interface Ledger {
   /** Some visible records have no reliable time. */
   untimed: boolean;
   warnings: string[];
+  /** Sub-agents delegated by this ledger's Agent. */
+  subagents: LedgerSubagent[];
 }
 
 const REQUEST_ID_PREFIX = "context:";
@@ -191,8 +217,12 @@ function markerRow(requestId: string, turn: number | null, time: string | null, 
  * fetched or failed), the entry rows still render so the view can explain
  * itself instead of going blank.
  */
-export function buildLedger(index: LedgerIndex, inputs: LedgerInputs | undefined): Ledger {
-  const mainId = mainAgentId(index);
+export function buildLedger(
+  index: LedgerIndex,
+  inputs: LedgerInputs | undefined,
+  options: { agentId?: string; includeHeader?: boolean } = {},
+): Ledger {
+  const mainId = options.agentId ?? mainAgentId(index);
   const allEntries = [...index.entries, ...(index.untimedEntries ?? index.historicalEntries ?? [])];
   const visible = allEntries.filter((entry) => entry.agentId === mainId && isLedgerEntry(entry));
   const requestIds: string[] = [];
@@ -323,11 +353,13 @@ export function buildLedger(index: LedgerIndex, inputs: LedgerInputs | undefined
           text: entry.label,
           entryId: entry.id,
           requestId: request.id,
+          ...(entry.runId === undefined ? {} : { runId: entry.runId }),
+          ...(entry.requestExecutionId === undefined ? {} : { requestExecutionId: entry.requestExecutionId }),
           turn: entry.turn ?? turnOfRequest,
           time: entry.timestamp,
           ...(entry.endTime === undefined ? {} : { endTime: entry.endTime }),
           ...(entry.status === undefined ? {} : { status: entry.status }),
-          ...(kind === "tool-result" ? { indent: true } : {}),
+
         });
       }
     }
@@ -339,11 +371,13 @@ export function buildLedger(index: LedgerIndex, inputs: LedgerInputs | undefined
         kind,
         text: entry.label,
         entryId: entry.id,
+        ...(entry.runId === undefined ? {} : { runId: entry.runId }),
+        ...(entry.requestExecutionId === undefined ? {} : { requestExecutionId: entry.requestExecutionId }),
         turn: entry.turn ?? turn,
         time: entry.timestamp,
         ...(entry.endTime === undefined ? {} : { endTime: entry.endTime }),
         ...(entry.status === undefined ? {} : { status: entry.status }),
-        ...(kind === "tool-result" ? { indent: true } : {}),
+
       });
     }
     if (rows.length === 0) continue;
@@ -357,12 +391,100 @@ export function buildLedger(index: LedgerIndex, inputs: LedgerInputs | undefined
     });
   }
 
+  // Sub-agents delegated by this Agent. A delegation row is the `task` call.
+  // The child's parentRunId is the Session run that created it, and the call
+  // event records that id as requestExecutionId; the event's runId is a
+  // per-Agent id space and is only a fallback for records with no evidence.
+  const subagents: LedgerSubagent[] = [];
+  if (options.agentId === undefined) {
+    const rootId = mainAgentId(index);
+    const children = index.agents.filter((agent) => agent.parentId === rootId);
+    const taskName = (label: string): boolean => label === "task" || label.startsWith("task · ");
+    const taskRows: { row: LedgerRow; requestExecutionId?: string; runId?: string }[] = [];
+    for (const turn of turnsOut) {
+      for (const row of turn.rows) {
+        if (row.kind === "tool" && taskName(row.text)) {
+          taskRows.push({
+            row,
+            ...(row.requestExecutionId === undefined ? {} : { requestExecutionId: row.requestExecutionId }),
+            ...(row.runId === undefined ? {} : { runId: row.runId }),
+          });
+        }
+      }
+    }
+    // Legacy records may not carry the Session run id at all; only then does
+    // the per-Agent run id become the pairing key.
+    const usesSessionRun = taskRows.some((call) => call.requestExecutionId !== undefined);
+    const callMatches = (call: { requestExecutionId?: string; runId?: string }, parentRunId: string): boolean =>
+      usesSessionRun ? call.requestExecutionId === parentRunId : call.runId === parentRunId;
+    const byRun = new Map<string, LedgerSubagent[]>();
+    const unmatched: LedgerSubagent[] = [];
+    for (const child of children) {
+      const count = allEntries.filter((entry) => entry.agentId === child.id && isLedgerEntry(entry)).length;
+      const subagent: LedgerSubagent = {
+        id: child.id, label: child.label, count, matched: false,
+        ...(child.parentRunId === undefined ? {} : { parentRunId: child.parentRunId }),
+      };
+      subagents.push(subagent);
+      if (child.parentRunId === undefined) { unmatched.push(subagent); continue; }
+      const group = byRun.get(child.parentRunId) ?? [];
+      group.push(subagent);
+      byRun.set(child.parentRunId, group);
+    }
+    for (const [parentRunId, group] of byRun) {
+      const calls = taskRows.filter((call) => callMatches(call, parentRunId))
+        .sort((left, right) => (timestampNumber(left.row.time) ?? 0) - (timestampNumber(right.row.time) ?? 0));
+      group.forEach((subagent, position) => {
+        const call = calls[position];
+        if (call === undefined) { unmatched.push(subagent); return; }
+        subagent.matched = true;
+        call.row.subagentId = subagent.id;
+        call.row.subagentLabel = subagent.label;
+        call.row.subagentCount = subagent.count;
+        // The result event that follows the call carries the sub-agent summary.
+        const result = allEntries
+          .filter((entry) => entry.agentId === rootId && entry.kind === "tool" && taskName(entry.label)
+            && (entry.eventType === "tool.completed" || entry.eventType === "tool_execution_end")
+            && (usesSessionRun ? entry.requestExecutionId === parentRunId : entry.runId === parentRunId)
+            && entry.id !== call.row.entryId)
+          .sort((left, right) => (timestampNumber(left.timestamp) ?? 0) - (timestampNumber(right.timestamp) ?? 0))
+          .find((entry) => (timestampNumber(entry.timestamp) ?? 0) >= (timestampNumber(call.row.time) ?? 0));
+        if (result !== undefined) call.row.taskResultEntryId = result.id;
+      });
+    }
+    for (const subagent of unmatched) {
+      const childEntries = allEntries.filter((entry) => entry.agentId === subagent.id && isLedgerEntry(entry));
+      const firstTime = timestampNumber(childEntries[0]?.timestamp ?? null);
+      // The child numbers its own turns inside its run; place the group by the
+      // parent's recorded time range, never by the child's turn number.
+      const target = turnsOut.find((candidate) => {
+        const start = timestampNumber(candidate.start), end = timestampNumber(candidate.end);
+        return firstTime !== null && start !== null && end !== null && firstTime >= start && firstTime <= end;
+      }) ?? (firstTime === null ? undefined : turnsOut.find((candidate) => {
+        const start = timestampNumber(candidate.start);
+        return start !== null && start >= firstTime;
+      })) ?? turnsOut.at(-1);
+      const bucket = target ?? { turn: null, rows: [], start: null, end: null };
+      if (target === undefined) turnsOut.push(bucket);
+      bucket.rows.push({
+        key: `subagent-group:${subagent.id}`,
+        kind: "subagent-group",
+        text: subagent.label,
+        subagentId: subagent.id,
+        subagentLabel: subagent.label,
+        subagentCount: subagent.count,
+        turn: bucket.turn,
+        time: childEntries[0]?.timestamp ?? null,
+      });
+    }
+  }
+
   // The header shows the first request once, with the prompt and tool catalog
   // it was sent. It is loaded separately from the tail window.
   const first = [...loaded.values()].find((request) => request.first === true)
     ?? (inputs?.requests ?? []).find((request) => request.first === true);
   const headerRows: LedgerRow[] = [];
-  if (first !== undefined) {
+  if (options.includeHeader !== false && first !== undefined) {
     const time = requestTime.get(first.id) ?? null;
     headerRows.push({
       key: `system:${first.id}`,
@@ -392,6 +514,7 @@ export function buildLedger(index: LedgerIndex, inputs: LedgerInputs | undefined
     agentCount: index.agents.length,
     untimed: visible.some((entry) => entry.timestamp === null),
     warnings: [...(index.warnings ?? [])],
+    subagents,
   };
 }
 

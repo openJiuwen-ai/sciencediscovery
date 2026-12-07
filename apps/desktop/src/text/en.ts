@@ -440,6 +440,13 @@ export const EN: Text = {
     trimmedRow: (messages: number | undefined, pruned: number | undefined) =>
       ["Older history changed", messages === undefined ? "" : `${messages} messages dropped`, pruned === undefined ? "" : `${pruned} tool results pruned`].filter(Boolean).join(" · "),
     uncomparedRow: "The previous request's input could not be read, so this request was not compared.",
+    subCalls: "Subcalls",
+    expandSubagent: (count: number) => `▸ ${count} records`,
+    collapseSubagent: "▾ Collapse",
+    subagentTitle: (label: string) => `Sub-agent · ${label}`,
+    subagentRecords: (count: number) => `${count} records`,
+    subagentLoading: "Reading the sub-agent's trajectory…",
+    subagentError: "Could not read the sub-agent's trajectory",
     timeUnknown: "—",
     inspector: {
       overview: "Overview",
@@ -461,6 +468,11 @@ export const EN: Text = {
       snapshot: "This request's complete snapshot",
       unavailable: "Nothing raw is available.",
       requestRows: (count: number) => `${count} new rows`,
+      subagent: "Sub-agent",
+      subagentType: "Sub-agent type",
+      task: "Task",
+      result: "Result",
+      records: "Records",
     },
     contextSource: {
       durable: (channel: string) => `Durable state · ${channel}`,
@@ -814,6 +826,10 @@ export const EN: Text = {
      *  to the generic `blocked` word above. */
     blockedPermission: "Waiting for permission: approve or deny the request below",
     blockedConfiguration: "Waiting for configuration: apply or dismiss the change below",
+    endedOnExpired: (action: string, resource: string) =>
+      `This run ended on an unanswered authorization request and did not execute: ${action} · ${resource}`,
+    endedOnCancelled: (action: string, resource: string) =>
+      `This run was stopped while waiting for an authorization and did not execute: ${action} · ${resource}`,
     completed: "Completed",
     failed: "Failed",
     cancelled: "Cancelled",
@@ -1166,6 +1182,11 @@ export const EN: Text = {
     decided: "Decided",
     execution: "Execution",
     toolCall: "Tool call",
+    expiredEyebrow: "Permission expired",
+    expiredNote:
+      "The wait ran out, this request no longer grants anything, and the action did not run. The card stays as a record of what was asked.",
+    waitUnlimited: "This run waits for your answer with no time limit.",
+    waitLimited: (seconds: number) => `This run waits at most ${seconds} s; after that the action does not run.`,
     actions: {
       artifact_download: "Download an artifact",
       code: "Run local code",
@@ -2430,7 +2451,7 @@ export const EN: Text = {
         kernelIdle: "Kernel idle timeout",
         kernelIdleHint: "How long a persistent kernel may sit idle before it is reclaimed.",
         permissionWait: "Approval wait timeout",
-        permissionWaitHint: "The longest wait for a user's approval.",
+        permissionWaitHint: "The longest wait for a user's approval. After it runs out the action does not run and the card stays, marked as expired. Set it to unlimited to wait until the user answers.",
         runnerExec: "Execution timeout",
         runnerExecHint: "The longest one code execution in the sandbox may take.",
         seconds: "seconds",
@@ -2849,6 +2870,8 @@ export const EN: Text = {
     legacyCard: "Legacy hypothesis tree",
     legacyHint: "This session's tree comes from an earlier version. It is readable here; the desktop cannot advance it.",
     legacyCount: (nodes: number) => `${nodes} nodes`,
+    objectiveExpand: "Show all",
+    objectiveCollapse: "Show less",
     retry: "Retry",
     endConfirm: "Ending cannot be undone; the nodes it already grew stay.",
     status: {
@@ -2951,6 +2974,8 @@ export const EN: Text = {
       "rate-limited": "Model request limit reached",
       "semantic-error": "Unexpected run error",
       "server-error": "Model service error",
+      "stream-dropped": "Model stream stopped",
+      "stream-unreadable": "Model response unreadable",
       "transport-error": "Model connection failed",
       unauthorized: "Model authentication failed",
       "invalid-tool-call": "Invalid tool call",
@@ -2977,6 +3002,8 @@ export const EN: Text = {
     // The backend uses semantic-error as a catch-all; do not assert a cause.
     "semantic-error": "An unexpected issue prevented the task from completing. Retry; if this persists, open the technical details to investigate.",
     "server-error": "The model service returned a server error and the run has stopped. Retry later; if this persists, check the service status or switch models.",
+    "stream-dropped": "The model stream stopped before it produced a result, so the run did not finish. Retry; if this persists, open the technical details and include the request ID in your report.",
+    "stream-unreadable": "The model's response could not be read, so the run did not finish. Retry; if this persists, try another model.",
     "transport-error": "The model service could not be reached and the run has stopped. Check your network, proxy settings and model service URL, then retry.",
     unauthorized: "The model service rejected the credentials and the run has stopped. Check the API key and access permissions in System settings' model registry, then retry. If you use the HUAWEI ID credits model, sign in again from the account page first.",
     "invalid-tool-call": "The model's tool call arguments could not be parsed. That call was not executed and the run has stopped. Retry; if this persists, switch models.",
@@ -2986,6 +3013,14 @@ export const EN: Text = {
     retryBlockedRunning: "A run is in progress; retry when it ends.",
     retryBlockedReadOnly: "This transcript is read-only, so a message cannot be sent again.",
     retryBlockedNoModel: "No model is available; add one in Settings and retry.",
+    /** The English wording of the class token the backend appends to a fixed upstream
+     *  string (`model stream <class>`). Same arrangement as `toolDiagnostics`: the
+     *  producer writes a stable token, the renderer re-generates the sentence in the
+     *  active language. It states what the gateway recorded, not a root cause. */
+    streamCause: {
+      "stream-dropped": "The gateway recorded the most recent model stream stopping partway through.",
+      "stream-unreadable": "The gateway recorded the most recent unreadable model response.",
+    },
     technicalDetails: "Technical details",
   },
 

@@ -13,7 +13,7 @@
 // limitations under the License.
 
 import type { ChatMessage } from "../api/types.js";
-import { formatRunFailure, formatRunFailureTitle } from "../run-failure.js";
+import { formatRunFailure, formatRunFailureTitle, streamCauseFromDiagnostic } from "../run-failure.js";
 import { TEXT } from "../text.js";
 
 /** One failure, with recovery guidance first and the complete evidence on demand. */
@@ -30,6 +30,10 @@ export function RunFailureCard({ code, message, timeout, scope = "run", onRetry,
    *  transcript, no model. Shown as the button's own explanation. */
   retryBlockedReason?: string;
 }) {
+  // The producer writes a stable English token; this sentence is generated from the
+  // active dictionary, so a Chinese interface never shows the raw token to a reader.
+  // The original text stays below it for the record and for CI comparisons.
+  const streamCause = streamCauseFromDiagnostic(message);
   return (
     <div className="message assistant run-failure-row">
       <section className="run-failure" role="status">
@@ -45,6 +49,7 @@ export function RunFailureCard({ code, message, timeout, scope = "run", onRetry,
           <summary>{TEXT.runFailure.technicalDetails}</summary>
           <div className="run-failure-diagnostics">
             {code !== undefined && <p className="run-failure-code"><code>{code}</code></p>}
+            {streamCause !== undefined && <p className="run-failure-stream-cause">{streamCause}</p>}
             <pre>{message}</pre>
           </div>
         </details>
