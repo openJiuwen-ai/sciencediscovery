@@ -205,6 +205,18 @@
       ]
     },
     {
+      "source": "services/api/src/workbench/index.ts",
+      "risk": "P2",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/workbench/index.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "services/api/src/search/searchability.ts",
       "risk": "P2",
       "owner": "api",

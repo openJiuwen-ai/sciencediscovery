@@ -6276,6 +6276,9 @@ body.is-resizing {
 /* Why a Session is in the list, on its own row: a long Project name above it
    must not be able to hide the matching line. */
 .search-hit-snippet { display: block; color: var(--text); font-size: 11px; line-height: 16px; }
+/* A name hit whose body could not be searched: muted, because it explains an
+   absence rather than showing what matched. */
+.search-hit-note { display: block; color: var(--muted); font-size: 11px; line-height: 16px; }
 /* A truncated list says how much is on screen out of the total the route
    counted, and offers the page after it. */
 .search-panel-more {
@@ -6320,4 +6323,4 @@ body.is-resizing {
    column of results can be told apart before any of them is read. */
 .search-hit-icon { flex: none; color: var(--muted); }
 .search-hit-text { min-width: 0; }
-.search-hit-label, .search-hit-detail, .search-hit-snippet { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.search-hit-label, .search-hit-detail, .search-hit-snippet, .search-hit-note { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

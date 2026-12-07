@@ -363,6 +363,12 @@ export const ZH = {
     searchSessions: "会话",
     searchArtifacts: "产物",
     searchEmpty: (query: string) => `没有匹配「${query}」的会话、项目或产物。搜索会匹配名称、标题和会话中的消息正文。`,
+    /** 按名称命中的产物在正文读不了时为什么没有命中行：理由是 A 块的判定，
+     *  所以用词要和实际拒绝的原因一致，不能笼统写「不可检索」。 */
+    searchUnsearchable: (reason: "binary" | "not_text" | "too_large"): string =>
+      reason === "binary" ? "内容不可检索（二进制文件）"
+        : reason === "too_large" ? "内容不可检索（超过 2 MB）"
+          : "内容不可检索（非文本文件）",
     searchFailed: "搜索失败，请重试。",
     /** The results footer when the route reported more than one page: how much
      *  is on screen out of the total it counted. */

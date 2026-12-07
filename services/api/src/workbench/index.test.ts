@@ -701,3 +701,61 @@ test("a content hit follows its own Project's artifacts, not the whole name pass
   assert.ok(at("artifact:artifact-named") >= 0, "the name hit is first");
   assert.ok(at("artifact:artifact-body") > at("artifact:artifact-named"), "the body hit follows it");
 });
+
+test("a name hit carries the reason its body could not be searched", async () => {
+  // G (#1687): a row that matched by name reads no body, so the answer has to
+  // say which gate refused it — otherwise the client can only leave the reader
+  // wondering why a hit has no matching line.
+  const pdf = { ...artifact(0), id: "artifact-pdf", logicalName: "membrane-pressure.pdf", name: "membrane-pressure.pdf" };
+  const huge = { ...artifact(1), id: "artifact-huge", logicalName: "membrane-pressure.log", name: "membrane-pressure.log" };
+  const opaque = { ...artifact(2), id: "artifact-opaque", logicalName: "membrane-pressure.mystery", name: "membrane-pressure.mystery" };
+  const text = { ...artifact(3), id: "artifact-text", logicalName: "membrane-pressure.md", name: "membrane-pressure.md" };
+  const version = (id: string, mediaType: string, size: number) => [{
+    artifactId: id, content: { hash: `hash-${id}`, size }, id: `version-${id}`, mediaType, version: 1,
+  }];
+  const versions = new Map<string, unknown[]>([
+    ["artifact-pdf", version("artifact-pdf", "application/pdf", 10)],
+    ["artifact-huge", version("artifact-huge", "text/plain", 3 * 1024 * 1024)],
+    ["artifact-opaque", version("artifact-opaque", "application/octet-stream", 10)],
+    ["artifact-text", version("artifact-text", "text/markdown", 10)],
+  ]);
+  const store = {
+    listProjectArtifactVersions: (_projectId: string, id: string) => versions.get(id) ?? [],
+    listProjectArtifacts: () => [pdf, huge, opaque, text],
+    listProjects: () => [project],
+    listSessions: () => [session(0)],
+    readMessages: async () => [],
+  } as unknown as SessionStore;
+  const cas = { async *stream() { yield Buffer.from("nothing here\n", "utf8"); } };
+
+  const answer = await searchWorkbench(store, "membrane", { cas });
+  const byId = new Map(answer.results.map((result) => [result.id, result]));
+  assert.equal(byId.get("artifact:artifact-pdf")?.contentUnsearchable, "binary");
+  assert.equal(byId.get("artifact:artifact-huge")?.contentUnsearchable, "too_large");
+  assert.equal(byId.get("artifact:artifact-opaque")?.contentUnsearchable, "not_text");
+  assert.equal(byId.get("artifact:artifact-text")?.contentUnsearchable, undefined,
+    "searchable text says nothing: the name is simply what matched");
+  assert.equal(byId.get("artifact:artifact-pdf")?.snippet, undefined, "the body was never read");
+});
+
+test("without a body reader, or with an empty query, a name hit carries no reason", async () => {
+  // The field answers "why is there no matching line", and a query that reads no
+  // bodies has no such question to answer.
+  const pdf = { ...artifact(0), id: "artifact-pdf", logicalName: "membrane-pressure.pdf", name: "membrane-pressure.pdf" };
+  const store = {
+    listProjectArtifactVersions: () => [{
+      artifactId: "artifact-pdf", content: { hash: "h", size: 10 }, id: "v", mediaType: "application/pdf", version: 1,
+    }],
+    listProjectArtifacts: () => [pdf],
+    listProjects: () => [project],
+    listSessions: () => [session(0)],
+    readMessages: async () => [],
+  } as unknown as SessionStore;
+  const cas = { async *stream() { yield Buffer.from("x", "utf8"); } };
+
+  const noReader = await searchWorkbench(store, "membrane");
+  assert.equal(noReader.results[0]?.contentUnsearchable, undefined, "no reader, no question of why");
+  const empty = await searchWorkbench(store, "", { cas });
+  const row = empty.results.find((result) => result.id === "artifact:artifact-pdf");
+  assert.equal(row?.contentUnsearchable, undefined, "listing everything is not a content search");
+});

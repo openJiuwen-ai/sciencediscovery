@@ -256,3 +256,50 @@ test("a kind with no hit and nothing left does show the empty state", () => {
   assert.match(html, /没有匹配/);
   assert.doesNotMatch(html, /search-panel-more/);
 });
+
+test("an artifact found by its body shows the line, and a name hit says why it has none", () => {
+  // F/G (#1687): the line under an artifact is the same row a Session hit gets,
+  // and a hit whose body could not be searched explains the absence instead of
+  // leaving a name with nothing under it.
+  const content = render({
+    query: "membrane",
+    results: answer([hit("artifact", "notes.md", "2026-01-02T00:00:00.000Z", {
+      projectName: "材料",
+      sessionTitle: "本周实验",
+      snippet: "membrane pressure rose 8%",
+    })]),
+  });
+  assert.match(content, /class="search-hit-snippet">membrane pressure rose 8%/u, "the body's line rides under the name");
+
+  const binary = render({
+    query: "membrane",
+    results: answer([hit("artifact", "membrane-pressure.pdf", "2026-01-02T00:00:00.000Z", { contentUnsearchable: "binary" })]),
+  });
+  assert.match(binary, /class="search-hit-note">内容不可检索（二进制文件）/u, "the reason block A gave is the reason printed");
+  assert.doesNotMatch(binary, /search-hit-snippet/u, "a name hit has no matching line to show");
+
+  for (const [reason, words] of [["too_large", /内容不可检索（超过 2 MB）/u], ["not_text", /内容不可检索（非文本文件）/u]] as const) {
+    const markup = render({
+      query: "membrane",
+      results: answer([hit("artifact", "f", "2026-01-02T00:00:00.000Z", { contentUnsearchable: reason })]),
+    });
+    assert.match(markup, words, `${reason} has its own words`);
+  }
+
+  const searchable = render({
+    query: "membrane",
+    results: answer([hit("artifact", "notes.md", "2026-01-02T00:00:00.000Z", { projectName: "材料" })]),
+  });
+  assert.doesNotMatch(searchable, /search-hit-note/u, "a row that never said anything about its body stays quiet");
+
+  setLanguage("en");
+  try {
+    const english = render({
+      query: "membrane",
+      results: answer([hit("artifact", "f", "2026-01-02T00:00:00.000Z", { contentUnsearchable: "too_large" })]),
+    });
+    assert.match(english, /Content not searchable \(over 2 MB\)/u);
+  } finally {
+    setLanguage("zh-CN");
+  }
+});
