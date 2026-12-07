@@ -283,3 +283,25 @@ index 053772f55ca6ece52f0a34c4fa0f05c9a5f07bd2..8d7408b1171a5c9ab3acc6945ebf7ab0
  !insertmacro registryAddInstallInfo
  !insertmacro addStartMenuLink $keepShortcuts
  !insertmacro addDesktopLink $keepShortcuts
+diff --git a/out/targets/nsis/NsisTarget.js b/out/targets/nsis/NsisTarget.js
+index 92cac56..e572d5d 100644
+@@ -551,6 +551,19 @@
+             // fix for an issue caused by virus scanners, locking the file during write
+             // https://github.com/electron-userland/electron-builder/issues/5005
+             await ensureNotBusy(commands["OutFile"].replace(/"/g, ""));
++            // [local patch] the same scanner-lock window hits the *embedded* uninstaller:
++            // phase 1 WriteUninstaller -> signIf -> phase 2 `File "/oname=..."` reads it
++            // back within milliseconds. ensureNotBusy above only guards OutFile, and the
++            // macOS branch's exists() retry loop has no Windows counterpart, so a scanner
++            // touching the fresh uninstaller makes makensis fail with
++            //   File: failed opening file "...__uninstaller.exe"
++            // https://github.com/electron-userland/electron-builder/issues/5005
++            {
++                const uninstallerOut = defines.UNINSTALLER_OUT_FILE;
++                if (uninstallerOut != null) {
++                    await ensureNotBusy(String(uninstallerOut).replace(/"/g, ""));
++                }
++            }
+         }
+         const makensis = await (0, windows_1.getMakeNsisPath)((_a = this.packager.config.toolsets) === null || _a === void 0 ? void 0 : _a.nsis, this.options.customNsisBinary);
+         const { stdout, stderr } = await (0, builder_util_1.spawnAndWriteWithOutput)(makensis.path, args, script, {
