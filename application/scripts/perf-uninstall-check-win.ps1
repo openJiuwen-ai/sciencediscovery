@@ -1,17 +1,17 @@
-# perf-uninstall-check-win.ps1 — Windows uninstall-leftover check (D7 twin
+﻿# perf-uninstall-check-win.ps1 - Windows uninstall-leftover check (D7 twin
 # of perf-uninstall-check-mac.sh; six-metric CI guard, metric 6).
 #
 # S6.1 processes (Win32_Process command lines referencing the install dir
-#      OR the smoke's throwaway paths — shell, start-stack, packaged python
+#      OR the smoke's throwaway paths - shell, start-stack, packaged python
 #      workers, a leaked mock node)
 # S6.2 ports      (netstat -ano LISTENING whose owning PID is one of the
-#      S6.1 processes — owner evidence, never blind port numbers)
+#      S6.1 processes - owner evidence, never blind port numbers)
 # S6.3 data footprint (the install dir still exists after "uninstall" AND
 #      the real userData's wizard-state.json no longer pointing at the
-#      smoke's throwaway dataDir — the rail-1 restore re-proven, the same
+#      smoke's throwaway dataDir - the rail-1 restore re-proven, the same
 #      footprint shape the mac checker sweeps)
 #
-# Verdicts: ok (no residue) / hang (residue found — the hard fail). The
+# Verdicts: ok (no residue) / hang (residue found - the hard fail). The
 # check runs AFTER a silent uninstall (NSIS /S installed, then uninstalled
 # via the uninstaller exe or directory removal): anything still alive or
 # on disk is residue by definition.
@@ -22,7 +22,7 @@ param(
   [string]$PathsFrom = "",
   # SD_INSTALL_DIR_RESIDUE env is the preferred hand-off: passing the dir
   # via argv puts it in THIS script's own command line, and S6.1 sweeps
-  # command lines containing the path — the checker would match itself
+  # command lines containing the path - the checker would match itself
   # and report residue on every run (F16). The env var keeps the path out
   # of the swept command lines. -PathsFrom rides a FILE path (never the
   # swept paths themselves) for the same reason.
@@ -35,7 +35,7 @@ function Die([string]$Message) {
 }
 
 # --- the smoke's D7 hand-off: {appCopy, dataDir} (smoke-paths.json) --------------
-# The smoke's throwaway dirs are GONE by now (its cleanup wiped them) —
+# The smoke's throwaway dirs are GONE by now (its cleanup wiped them) -
 # that is fine and expected: residue is judged BY REFERENCE. A leaked
 # process keeps the deleted path in its command line; a failed wizard
 # restore keeps it inside wizard-state.json. The file path itself is
@@ -63,25 +63,25 @@ if (-not $InstallDir -and -not $AppCopy) { Die "missing -InstallDir <dir> (or th
 # A clean uninstall REMOVES the install dir: "dir already gone" is the
 # success shape for S6.3, not a usage error. What still must be swept in
 # that case: processes and listeners whose command lines still reference
-# the (now-deleted) path — residue by definition. Only an unresolvable
+# the (now-deleted) path - residue by definition. Only an unresolvable
 # NEVER-existed path is a usage error. The -PathsFrom flow (smoke's
 # throwaway paths, already wiped) skips the install-dir usage check
-# entirely — nothing of it needs to exist.
+# entirely - nothing of it needs to exist.
 $installReal = $null
 if ($InstallDir) {
   if (Test-Path -LiteralPath $InstallDir) {
     $installReal = (Resolve-Path -LiteralPath $InstallDir).Path
   } elseif ($InstallDir -match '^[A-Za-z]:\\' -or $InstallDir -match '^\\\\') {
     # a well-formed absolute Windows path that no longer exists: the
-    # uninstaller removed it — sweep with the literal spelling
+    # uninstaller removed it - sweep with the literal spelling
     $installReal = $InstallDir
   } else {
     Die "install dir not found and not an absolute path: $InstallDir"
   }
-  Write-Host "perf-uninstall-check-win: install dir ${installReal} $(if (Test-Path -LiteralPath $installReal) { 'still exists' } else { 'already removed — judging residue by reference' })"
+  Write-Host "perf-uninstall-check-win: install dir ${installReal} $(if (Test-Path -LiteralPath $installReal) { 'still exists' } else { 'already removed - judging residue by reference' })"
 }
 # the swept references: the install dir (classic flow) or the smoke's
-# throwaway pair (chain flow) — by-reference all the same
+# throwaway pair (chain flow) - by-reference all the same
 $sweepRefs = @()
 if ($installReal) { $sweepRefs += $installReal }
 if ($AppCopy)    { $sweepRefs += $AppCopy }
@@ -94,16 +94,16 @@ $code = 0
 # --- S6.1 process sweep ---------------------------------------------------------
 Write-Host "perf-uninstall-check-win: S6.1 process sweep ($($sweepRefs -join ' | '))"
 # Self-exclusion (F16): the checker's OWN process tree must never count as
-# residue — when the dir arrives via argv, this script's command line (and
+# residue - when the dir arrives via argv, this script's command line (and
 # its powershell host's) contains the path and would match the sweep.
 # F22: the walk must actually RUN. The previous shape was
-# `$myTree = @{}; { ... }` — PowerShell binds bare braces as a
+# `$myTree = @{}; { ... }` - PowerShell binds bare braces as a
 # script-block LITERAL that is emitted, never invoked, so $myTree stayed
 # empty and the filter excluded nothing (every argv-shaped invocation
 # matched itself). Inlined as plain statements: no block, no scope trap.
 # Additional self-guard: the -PathsFrom FILE path itself must never count
-# as a swept reference (it rides argv, and its content — not its own
-# path — is what gets swept).
+# as a swept reference (it rides argv, and its content - not its own
+# path - is what gets swept).
 $myTree = @{}
 $p = Get-CimInstance Win32_Process -Filter "ProcessId = $PID" -ErrorAction SilentlyContinue
 while ($p) {
@@ -140,7 +140,7 @@ if ($hitPids.Count -gt 0) {
     $parts = ($line.ToString() -split '\s+') | Where-Object { $_ }
     if ($parts.Count -ge 5) {
       # NOTE: $pid is PowerShell's read-only automatic variable (the host
-      # process id) — assigning it aborts under ErrorActionPreference=Stop
+      # process id) - assigning it aborts under ErrorActionPreference=Stop
       # exactly on the residue path. $ownerPid keeps the sweep alive.
       $ownerPid = $parts[-1]
       if ($hitPids.ContainsKey($ownerPid)) { $portHits += $line.ToString().Trim() }
@@ -159,9 +159,9 @@ if ($portHits.Count -gt 0) {
 # --- S6.3 data footprint ------------------------------------------------------------
 # Two shapes (the mac checker's S6.3, win spelling):
 #   (a) the classic flow: the install dir still exists after "uninstall"
-#       — the uninstaller left files behind. Dir already gone reads ok.
+#       - the uninstaller left files behind. Dir already gone reads ok.
 #   (b) the smoke flow (-PathsFrom): the REAL userData's wizard-state.json
-#       must no longer point at the throwaway dataDir — the smoke's rail-1
+#       must no longer point at the throwaway dataDir - the smoke's rail-1
 #       restore re-proven. A wizard-state still pointing there means the
 #       user's next real launch opens an empty workspace (the exact
 #       residue the mac checker guards).
@@ -213,8 +213,8 @@ Write-Output $doc
 
 # SD_PERF_JSON_DIR: file the same D3 JSON for CI artifact collection.
 # PS 5.1: Set-Content -Encoding utf8 writes a BOM the report's node
-# JSON.parse chokes on — WriteAllText + UTF8Encoding($false) is BOM-less.
-# Best-effort — never fails the check (stdout above is the evidence of record).
+# JSON.parse chokes on - WriteAllText + UTF8Encoding($false) is BOM-less.
+# Best-effort - never fails the check (stdout above is the evidence of record).
 if ($env:SD_PERF_JSON_DIR) {
   try {
     New-Item -ItemType Directory -Force -Path $env:SD_PERF_JSON_DIR | Out-Null
