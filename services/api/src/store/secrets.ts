@@ -25,6 +25,8 @@ import type {
   CreateModelProfileRequest,
   ModelApiProtocol,
   ModelApiVariant,
+  ModelConnectivityTestCategory,
+  ModelConnectivityTestRecord,
   ModelFactOverrides,
   ModelProfile,
   ModelThinkingEffort,
@@ -161,6 +163,57 @@ export function normalizeModelFactOverrides(value: unknown): ModelFactOverrides 
 export function normalizeModelConnectivityTimeoutMs(value: unknown): number | undefined {
   if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
   return Math.max(MIN_MODEL_CONNECTIVITY_TIMEOUT_MS, Math.min(MAX_MODEL_CONNECTIVITY_TIMEOUT_MS, Math.trunc(value)));
+}
+
+const MODEL_CONNECTIVITY_CATEGORIES = new Set<ModelConnectivityTestCategory>([
+  "ok",
+  "missing_token",
+  "authorization",
+  "not_found",
+  "rate_limited",
+  "timeout",
+  "network",
+  "provider_error",
+  "invalid_response",
+]);
+
+/**
+ * Validate a stored probe result when the catalog is read back.
+ *
+ * The record is written by this service, but a catalog is also what someone
+ * restores from a backup or edits by hand: a malformed diagnostic entry is
+ * dropped, never allowed to stop the profiles around it from loading.
+ */
+export function normalizeModelConnectivityTestRecord(value: unknown): ModelConnectivityTestRecord | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const record = value as Partial<ModelConnectivityTestRecord>;
+  const destination = record.destination;
+  if (!destination || typeof destination !== "object" || Array.isArray(destination)) return undefined;
+  const { apiProtocol, apiVariant, baseUrl } = destination as Partial<ModelConnectivityTestRecord["destination"]>;
+  if (typeof baseUrl !== "string" || typeof apiProtocol !== "string" || !Object.hasOwn(MODEL_API_VARIANTS, apiProtocol)) return undefined;
+  if (apiVariant !== undefined && (typeof apiVariant !== "string" || !MODEL_API_VARIANTS[apiProtocol].includes(apiVariant as ModelApiVariant))) return undefined;
+  if (typeof record.testedAt !== "string" || Number.isNaN(Date.parse(record.testedAt))) return undefined;
+  if (typeof record.ok !== "boolean" || typeof record.message !== "string" || typeof record.category !== "string") return undefined;
+  if (!MODEL_CONNECTIVITY_CATEGORIES.has(record.category as ModelConnectivityTestCategory)) return undefined;
+  if (typeof record.latencyMs !== "number" || !Number.isFinite(record.latencyMs) || record.latencyMs < 0) return undefined;
+  const timeoutMs = normalizeModelConnectivityTimeoutMs(record.timeoutMs);
+  if (timeoutMs === undefined) return undefined;
+  return {
+    category: record.category as ModelConnectivityTestCategory,
+    destination: {
+      apiProtocol: apiProtocol as ModelApiProtocol,
+      ...(apiVariant !== undefined ? { apiVariant: apiVariant as ModelApiVariant } : {}),
+      baseUrl,
+    },
+    ...(record.inconclusiveReason === "output_limit" ? { inconclusiveReason: "output_limit" as const } : {}),
+    latencyMs: record.latencyMs,
+    message: record.message,
+    ok: record.ok,
+    ...(typeof record.providerStatus === "number" && Number.isFinite(record.providerStatus) ? { providerStatus: record.providerStatus } : {}),
+    ...(Array.isArray(record.protocols) ? { protocols: record.protocols } : {}),
+    testedAt: record.testedAt,
+    timeoutMs,
+  };
 }
 
 export function validateLiveModel(

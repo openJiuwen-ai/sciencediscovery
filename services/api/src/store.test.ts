@@ -2531,6 +2531,48 @@ test("SessionStore keeps a model's probe limit across edits and reloads", async 
   assert.equal(reopened.getModel(model.id)?.connectivityTimeoutMs, 60_000);
 });
 
+test("SessionStore keeps the last probe result without moving the profile revision", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `catalog-model-probe-result-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => rm(tempRoot, { force: true, recursive: true }));
+
+  const store = new SessionStore(tempRoot);
+  await store.load();
+  const model = await store.createModel({
+    baseUrl: "https://models.example.test/v1",
+    model: "science-model",
+    name: "Science model",
+  });
+  const record = {
+    category: "timeout" as const,
+    destination: { apiProtocol: "openai-chat-completions" as const, apiVariant: "openai" as const, baseUrl: model.baseUrl },
+    latencyMs: 300,
+    message: "The probe timed out",
+    ok: false,
+    testedAt: "2026-12-07T00:00:00.000Z",
+    timeoutMs: 300,
+  };
+  await store.recordModelConnectivityTest(model.id, record);
+  assert.deepEqual(store.getModel(model.id)?.lastConnectivityTest, record);
+  // The settings page still holds this revision; bumping it would make the
+  // next click answer 409 "the destination changed".
+  assert.equal(store.getModel(model.id)?.updatedAt, model.updatedAt);
+
+  const reopened = new SessionStore(tempRoot);
+  await reopened.load();
+  assert.deepEqual(reopened.getModel(model.id)?.lastConnectivityTest, record);
+  await reopened.updateModel(model.id, {
+    baseUrl: model.baseUrl,
+    model: model.model,
+    name: "Renamed science model",
+    vision: false,
+  });
+  assert.deepEqual(reopened.getModel(model.id)?.lastConnectivityTest, record, "editing another field must keep the result");
+
+  await reopened.clearModelConnectivityTest(model.id);
+  assert.equal(reopened.getModel(model.id)?.lastConnectivityTest, undefined);
+});
+
 test("SessionStore persists model protocol settings and migrates legacy defaults", async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `catalog-model-protocol-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });
