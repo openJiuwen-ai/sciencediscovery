@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { DesktopConfigurationRequest } from "../api/configuration.js";
 
 import { artifactName } from "./artifact-labels.js";
@@ -24,6 +24,7 @@ import {
   takeWithinLimit,
   type Attachment,
 } from "./attachments.js";
+import { type ChatTiming, startChatTiming, timeRunEvent } from "./chat-timing.js";
 import { resolveCatalog, resolveConnection } from "./bootstrap.js";
 import { documentPayload } from "./document-payload.js";
 import { changedFiles } from "./file-changes.js";
@@ -367,7 +368,11 @@ export interface WorkspaceActions {
   /** Ask the coordinator to stop whatever it is running for this session. */
   stopReview: () => Promise<void>;
   selectModel: (modelId: string) => Promise<void>;
-  send: (content: string) => Promise<void>;
+  /** Send one message and stream the run it starts. `timing` is the turn's
+   *  timing when the caller started it at the press; a caller that passes none
+   *  gets its own, and the records then differ only in where the clock
+   *  begins. */
+  send: (content: string, timing?: ChatTiming) => Promise<void>;
   /** Cancel one queued run of the open session. The server refuses it once
    *  the run has started, so the answer's status decides the notice: a
    *  cancelled queue slot is quiet, anything else tells the reader to use
@@ -558,6 +563,13 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   const [selectedModelId, setSelectedModelId] = useState<string>();
   const [run, setRun] = useState<RunStreamState>(emptyRunStream);
   const [running, setRunning] = useState(false);
+  /** The turn being timed on screen — see `app/chat-timing.ts`. A phase that
+   *  is on screen only after a commit asks here, and the commit is what hands
+   *  it to the frame that paints it. */
+  const timingRef = useRef<ChatTiming | undefined>(undefined);
+  useLayoutEffect(() => {
+    timingRef.current?.committed();
+  }, [run]);
   const pendingConfigurationRefresh = useRef<DesktopConfigurationRequest | undefined>(undefined);
   const configurationRefreshEpoch = useRef(0);
   const configurationRetryTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -1569,9 +1581,12 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   /** The stream's write into the shared run state, bound to the Session the
    *  run belongs to. Leaving a Session aborts its wire, but events already
    *  decoded can still arrive; they belong to a run that is no longer on
-   *  screen and must not be folded into the one that is. */
+   *  screen and must not be folded into the one that is.
+   *
+   *  `timing` is the turn's timing when it has one; a followed run has none,
+   *  because nobody pressed send for it. */
   const applyEvent = useCallback(
-    (target: string, queuedWire = false): RunEventHandler =>
+    (target: string, queuedWire = false, timing?: ChatTiming): RunEventHandler =>
       (event, sequence) => {
         if (sessionRef.current !== target) return;
         // A queued run's snapshots travel on this stream as ordinary events,
@@ -1604,6 +1619,14 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         // carries only the session-scoped notices (the rename below) and the
         // queue signalling above.
         if (queuedWire && event !== null && event.type !== "session.updated") return;
+        // Before the fold, so the record is the event's arrival: the fold and
+        // the render it schedules are what the paint records then measure.
+        // After the queue-branch return above, so a queued run's own execution
+        // events — which render nowhere here — never reach the turn's clock.
+        if (timing !== undefined) {
+          timing.once("first_event");
+          timeRunEvent(timing, event);
+        }
         updateRun((current) => reduceRunStream(current, event, sequence));
         // The first message names its Session, and the name is what puts the
         // row in the sidebar. The service publishes that rename on this stream,
@@ -2074,7 +2097,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
 
   // ── sending ──────────────────────────────────────────────────────────────
   const send = useCallback(
-    async (content: string) => {
+    async (content: string, timing?: ChatTiming) => {
       const text = content.trim();
       if (text === "") return;
       // A run in flight does not swallow this message: the server queues it
@@ -2084,7 +2107,12 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       // queued run executes and the server persists it), no running flag, no
       // stream abort ownership.
       const queuedBehindActiveRun = runningRef.current;
+      // The clock starts at the press, and only for the message that starts
+      // the live run: a queued one executes later, on a wire that renders
+      // nothing here, so it is not a turn this module can time.
+      const turnTiming = queuedBehindActiveRun ? undefined : (timing ?? startChatTiming());
       if (!queuedBehindActiveRun) {
+        turnTiming?.mark("send");
         // Any settle still reading belongs to the turn before this message; it
         // must not write its snapshot — or clear this pending message — over it.
         sendEpoch.current += 1;
@@ -2114,6 +2142,9 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         return;
       }
       if (!queuedBehindActiveRun) {
+        turnTiming?.mark("session", { sessionId: session });
+        timingRef.current?.dispose();
+        timingRef.current = turnTiming;
         resetRun();
         // The tray was what this message carried. The files it managed to send
         // are in the session's workspace now, and the card has done its job; a
@@ -2132,12 +2163,15 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       // client disconnect — so this only reclaims the connection.
       if (queuedBehindActiveRun) queueWiresRef.current.add(controller);
       try {
-        await streamMessage(client, session, { content: text }, applyEvent(session, queuedBehindActiveRun), controller.signal, {
+        await streamMessage(client, session, { content: text }, applyEvent(session, queuedBehindActiveRun, turnTiming), controller.signal, {
           // One low-key notice for the whole stream, and only when something
           // was actually missing: the run went on, so this is not an error.
           onSkippedFrames: (count) => toast(TEXT.conversation.malformedFrames(count), "info"),
+          onWire: (phase) => turnTiming?.mark(phase),
         });
+        turnTiming?.mark("stream_end");
       } catch (reason) {
+        turnTiming?.mark(isAbortError(reason) ? "aborted" : "failed");
         if (isAuthFailure(reason)) {
           onAuthRejected();
         } else if (!isAbortError(reason)) {
@@ -2164,6 +2198,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
           setRunning(false);
           updateRun(closeRunStream);
           await settle(session);
+          turnTiming?.mark("settled");
         }
       }
     },

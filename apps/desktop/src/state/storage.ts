@@ -77,6 +77,10 @@ export const READER_FONT_STORAGE_KEY = `${CURRENT_PREFIX}-desktop:reader-font`;
 /** The model the user last picked, so a conversation created after a restart starts
  *  from it (#1205). Only an explicit pick writes it. */
 export const REMEMBERED_MODEL_STORAGE_KEY = `${CURRENT_PREFIX}-desktop:last-model`;
+/** A developer switch, not a preference: "1" turns on the front end's chat-turn
+ *  timing records (`app/chat-timing.ts`). Unset by default, like the service's
+ *  own `SCIENCE_AGENT_TRACE_CHAT_TIMING`. */
+export const CHAT_TIMING_STORAGE_KEY = `${CURRENT_PREFIX}-desktop:chat-timing`;
 
 function safeRead(storage: ReadableStorage, key: string): string | null {
   try {

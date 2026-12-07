@@ -5185,6 +5185,23 @@
     },
     {
       "owner": "desktop",
+      "risk": "P2",
+      "source": "apps/desktop/src/app/chat-timing.ts",
+      "tests": [
+        {
+          "complexity": "C1",
+          "layer": "ut",
+          "source": "apps/desktop/tests/chat-timing.test.ts"
+        },
+        {
+          "complexity": "C2",
+          "layer": "ut",
+          "source": "apps/desktop/tests/workspace-chat-timing.test.ts"
+        }
+      ]
+    },
+    {
+      "owner": "desktop",
       "risk": "P1",
       "source": "apps/desktop/src/views/SearchDialog.tsx",
       "tests": [

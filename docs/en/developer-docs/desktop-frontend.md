@@ -35,6 +35,7 @@
 | `src/app/tool-io.ts` | a tool's input and output split for display: one labelled section per value, by the shape the value has rather than the name it was given; kept pure |
 | `src/app/turn-files.ts` | the files a finished run wrote that none of its declared artifacts stands for, read off the run's execution records and grouped by run; kept pure |
 | `src/views/FileDiffView.tsx` | what one run did to one workspace file, drawn as a unified line comparison; opened from the turn's file list into the right panel |
+| `src/app/chat-timing.ts` | the front end's timing of one chat turn, from the press that sent it to the frame that shows its answer; off by default, and one console record per phase once on; pure, with no React import |
 | `src/run-stream/` | `model.ts` (state shape, text merging), `reducer.ts` (event fold), `permission.ts` (which requests are still open, and which a grant would cover) and `replay.ts` (a finished run rebuilt from its events, and where it goes in the transcript) |
 | `src/views/` | one file per surface: `Sidebar`, `SessionBar`, `Conversation`, `AssistantTurn`, `Composer`, `WorkspacePanel`, `StructureViewer`, `SettingsDialog`, `SetupWizard`, `ModelForm`, plus dialogs |
 | `src/views/settings/` | the settings dialog's five pages, one file each, plus `rows.tsx` carrying the shared row, switch and loading frame, `RemoteHosts.tsx` carrying the machine list and the Project allowlist, and `RunnerResources.tsx` the resource, NPU, `ssh_config` and key-browser panels |
@@ -238,6 +239,32 @@ Tests cover the transport (bearer header, 401 classification, SSE framing includ
 The artifact dialog's reading mode has its own browser journey (`artifact-reader.spec.ts`): Ctrl/Cmd+Shift+F toggles full screen in the panel and in the dialog, the chosen size survives a reload, one Escape leaves one layer in the dialog, and a full-screen table takes the height without offering the size group; the size arithmetic, the shortcut's recognition and its standing down inside a field have unit tests of their own.
 
 `pnpm build` emits a separate chunk of about 3.2 MB for the structure browser (about 880 kB gzipped) against a main bundle of about 500 kB; only the former is downloaded when a structure file is opened, so that large chunk in the build output is not a startup cost.
+
+### Front-end timing of a chat turn
+
+`src/app/chat-timing.ts` is the front end's half of the service's `chat.timing` probes (`SCIENCE_AGENT_TRACE_CHAT_TIMING=1`). The service's probes start when the message request enters the service and end at `run.completed`, so they cannot see how long the reader waited at either end: the Session creation before the request leaves, and the paint and the re-read after the answer arrives.
+
+It is off by default, and off it adds nothing to the send path. Run the line below in the developer console and reload to turn it on; delete the key or set it to `"0"` to turn it off again.
+
+```js
+localStorage.setItem("sciencediscovery-desktop:chat-timing", "1")
+```
+
+Once on, every message sent writes one `[chat.timing] {...}` line to the console per phase and leaves a `chat-timing <phase>` mark on the performance timeline, which a DevTools Performance recording shows beside the main-thread work around it. The fields carry the service's names and meanings: `ms` counts from the turn's previous line and `sincePressMs` from the press, so the `ms` values of a turn add up to the whole turn. `at` is the wall-clock time in milliseconds, for placing a line beside the service's own log. The `runId` is unknown until `run.queued`; the records before it are grouped by `seq`, the count of sends since the page loaded. Phase names, durations and ids are all that is recorded — never message text.
+
+| Phase | When |
+|---|---|
+| `send` | The workspace's send begins, in the same task as the press |
+| `session` | The Session is ready. With no conversation open, this includes the request that creates the Session |
+| `request`, `response` | `POST /messages` leaves, and its response headers arrive |
+| `first_event` | The stream's first frame arrives |
+| `run.queued`, `run.started`, `run.completed` | With the events of the same names; the matching final phase in the service's log is called `completed` |
+| `first_thinking`, `first_text` | The first thinking and the first body text arrive |
+| `first_text_paint`, `completed_paint` | The first frame after the commit that carries that text — the moment it first reaches the screen |
+| `stream_end` | The service closed the response |
+| `settled` | The re-read of the conversation, the run list and the panel after the turn has ended |
+
+A stream that ends in an error is recorded as `failed`, and the conversation is still re-read through to `settled`. A stream aborted by leaving the Session is recorded as `aborted`, with nothing after it. A hidden window paints nothing, so the two `*_paint` phases wait until it is visible again.
 
 ## 7. Conversational configuration cards
 

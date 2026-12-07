@@ -249,6 +249,11 @@ export interface StreamOptions {
    * whole stream is the point: not one per frame.
    */
   onSkippedFrames?: (count: number) => void;
+  /** Called as a send crosses two points of the wire, for latency tracing:
+   *  `request` just before it leaves, and `response` once its status and
+   *  headers have arrived. The body may still be pending at `response` — the
+   *  run has not necessarily produced anything yet. */
+  onWire?: (phase: "request" | "response") => void;
 }
 
 async function pump(
@@ -317,11 +322,13 @@ export async function streamMessage(
   signal?: AbortSignal,
   options?: StreamOptions,
 ): Promise<void> {
+  options?.onWire?.("request");
   const response = await client.fetchStream(`/api/sessions/${encodeURIComponent(sessionId)}/messages`, {
     body: JSON.stringify(body),
     method: "POST",
     ...(signal ? { signal } : {}),
   });
+  options?.onWire?.("response");
   await pump(response, onEvent, options?.onSkippedFrames);
 }
 
