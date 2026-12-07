@@ -62,7 +62,7 @@ test("a default model chosen in 设置 is still the default after a reload", asy
   await page.getByRole("button", { name: "设置", exact: true }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog).toBeVisible();
-  await dialog.getByTitle("模型档案与服务商凭据").click();
+  await dialog.locator("#settings-nav-option-models").click();
 
   const rows = dialog.locator(".model-row");
   await expect(rows).toHaveCount(2);
@@ -93,7 +93,7 @@ test("a default model chosen in 设置 is still the default after a reload", asy
 
   await page.getByRole("button", { name: "设置", exact: true }).click();
   const reopened = page.getByRole("dialog");
-  await reopened.getByTitle("模型档案与服务商凭据").click();
+  await reopened.locator("#settings-nav-option-models").click();
   await expect(reopened.locator(".model-row").filter({ hasText: "Qwen2.5" }).locator(".settings-tag")).toHaveText(
     "主模型",
   );

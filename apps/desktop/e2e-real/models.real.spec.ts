@@ -71,7 +71,7 @@ test("a model profile is tested against the real endpoint", { tag: [...REAL_TAGS
     await page.getByRole("button", { name: "设置", exact: true }).click();
     const dialog = page.getByRole("dialog");
     await expect(dialog).toBeVisible();
-    await dialog.getByTitle("模型档案与服务商凭据").click();
+    await dialog.locator("#settings-nav-option-models").click();
 
     const row = dialog.locator(".model-row").filter({ hasText: profile.name });
     await expect(row).toHaveCount(1);

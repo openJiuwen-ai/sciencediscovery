@@ -857,16 +857,39 @@ test.describe("a row's explanation opens where it can be read", () => {
   test("a mark at the bottom of the pane flips its text above the mark", async ({ page }) => {
     // #1646 review F1/F3: at 1280x720 the 超时 pane is not scrollable and its
     // last mark still has room below, so the flip branch was never executed.
-    // At 1280x520 it is: the lowest mark (执行超时) opens its text above itself.
+    // The window has to end just under the lowest mark (执行超时) or the branch
+    // never runs; #1914 took the description out of the heading (it now lives
+    // behind the ! mark), so the rows sit higher and the height is measured
+    // below rather than fixed here.
     await page.addInitScript(([key, value]) => localStorage.setItem(key, value), [LOCALE_STORAGE_KEY, "zh-CN"]);
     await installMockApi(page, { models: MODELS });
     await page.setViewportSize({ width: 1280, height: 520 });
     const dialog = await openSettings(page, "超时");
 
+    const pane = dialog.locator(".settings-group-detail");
     const marks = dialog.locator(".row-hint-affordance");
     const count = await marks.count();
     expect(count, "the page carries hinted rows").toBeGreaterThan(0);
     const last = marks.nth(count - 1);
+
+    // Size the window from the mark instead of trusting one height: the heading
+    // no longer carries a description (#1914 moved it behind the ! mark), so the
+    // rows sit higher and a fixed window can leave just enough room below the
+    // last mark for the flip branch to stop executing.
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const paneBox = await pane.boundingBox();
+      const box = await last.boundingBox();
+      if (paneBox === null || box === null) throw new Error("the mark has no box");
+      const roomBelow = paneBox.y + paneBox.height - (box.y + box.height);
+      if (roomBelow <= 30) break;
+      const viewport = page.viewportSize();
+      if (viewport === null) throw new Error("no viewport");
+      const height = Math.max(360, Math.round(viewport.height - (roomBelow - 20)));
+      if (height === viewport.height) break;
+      await page.setViewportSize({ width: viewport.width, height });
+      await expect(dialog).toBeVisible();
+    }
+
     const markBox = await last.boundingBox();
     if (markBox === null) throw new Error("the mark has no box");
 
@@ -878,7 +901,6 @@ test.describe("a row's explanation opens where it can be read", () => {
     if (tipBox === null) throw new Error("the tooltip has no box");
     expect(tipBox.y + tipBox.height, "the text ends above the mark").toBeLessThanOrEqual(markBox.y);
 
-    const pane = dialog.locator(".settings-group-detail");
     const paneBox = await pane.boundingBox();
     if (paneBox === null) throw new Error("the pane has no box");
     expect(tipBox.y, "and it starts inside the pane").toBeGreaterThanOrEqual(paneBox.y);

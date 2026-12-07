@@ -324,7 +324,7 @@ test("the built-in Review Specialist is always listed and carries no switch", as
   const openSpecialists = async () => {
     await page.getByRole("button", { name: "设置", exact: true }).click();
     const dialog = page.getByRole("dialog");
-    await dialog.getByTitle("可复用的指令与工具组合").click();
+    await dialog.locator("#settings-nav-option-specialists").click();
     return dialog;
   };
 
