@@ -182,7 +182,8 @@ test("a Session found by its message text shows the matching line on its own row
   assert.equal(searchDetail(hit("session", "a", "2026-01-01T00:00:00.000Z", { projectName: "材料", snippet: "…crystal…" })), "材料",
     "the Project line does not absorb the snippet");
   assert.equal(searchSnippet(hit("session", "a", "2026-01-01T00:00:00.000Z", { snippet: "…crystal…" })), "…crystal…");
-  assert.equal(searchSnippet(hit("artifact", "f", "2026-01-01T00:00:00.000Z", { projectName: "材料", snippet: "ignored" })), undefined);
+  assert.equal(searchSnippet(hit("artifact", "f", "2026-01-01T00:00:00.000Z", { projectName: "材料", snippet: "…crystal…" })), "…crystal…",
+    "an artifact found by its body carries its matching line, like a Session");
   const plain = render({ results: answer([hit("artifact", "figure.png", "2026-01-04T00:00:00.000Z", { projectName: "材料" })]) });
   assert.doesNotMatch(plain, /search-hit-snippet/u, "a hit without a snippet keeps the old two-line row");
 });
