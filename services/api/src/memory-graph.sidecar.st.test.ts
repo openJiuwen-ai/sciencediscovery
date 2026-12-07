@@ -10,9 +10,8 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:st", "os:linux", "arch:amd64", "arch:arm64"] });
 
 import assert from "node:assert/strict";
-import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,17 +22,18 @@ const pythonOverride = process.env.SCIENCE_AGENT_MEMORY_GRAPH_PYTHON;
 const python = pythonOverride ?? join(repoRoot, "services/memory-graph/.venv/bin/python");
 
 /**
- * The UT slice provisions the service venv beside its source; the ST slice
- * only builds the repository. Prepare it when it is missing, unless the
- * operator points at an environment of their own. Runs inside the test, so
- * collection stays static.
+ * The UT slice provisions the service venv; the ST slice only builds the
+ * repository. `uv run` creates or reuses the project environment in either
+ * case, and an operator can point at an interpreter of their own. Runs inside
+ * the test, so collection stays static.
  */
-function ensurePython(): string {
-  if (!pythonOverride && !existsSync(python)) {
-    execFileSync("uv", ["sync", "--project", "services/memory-graph", "--locked", "--extra", "test"],
-      { cwd: repoRoot, stdio: "ignore" });
-  }
-  return python;
+function sidecarCommand(): { command: string; args: string[] } {
+  const args = ["-m", "uvicorn", "sciencediscovery_memory_graph.server:app", "--host", "127.0.0.1", "--port", "0"];
+  if (pythonOverride) return { command: pythonOverride, args };
+  return {
+    command: "uv",
+    args: ["run", "--frozen", "--project", "services/memory-graph", "--extra", "test", "python", ...args],
+  };
 }
 
 type Sidecar = {
@@ -57,9 +57,9 @@ async function until<T>(check: () => T | undefined | null | false, timeout: numb
 }
 
 async function startSidecar(dataDir: string, token: string): Promise<Sidecar> {
-  const child = spawn(ensurePython(), ["-m", "uvicorn", "sciencediscovery_memory_graph.server:app",
-    "--host", "127.0.0.1", "--port", "0"], {
-    cwd: join(repoRoot, "services/memory-graph"),
+  const { command, args } = sidecarCommand();
+  const child = spawn(command, args, {
+    cwd: repoRoot,
     // Prefer this worktree's source over the editable install's checkout, so
     // the change under test is what the sidecar actually serves.
     env: {
