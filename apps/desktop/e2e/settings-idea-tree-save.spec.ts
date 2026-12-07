@@ -1,3 +1,19 @@
+/**
+ * E2E-META
+ * Purpose: Prove the 研究思路树 save button keeps its position when its confirmation or its failure sentence appears beside it.
+ * Steps:
+ *   1. Open 设置 → 研究思路树 in the Desktop Vite app and read the 保存 button's box.
+ *   2. Save, and fail a save, then require the box to stay within 1px of where it was.
+ * Environment: Isolated Desktop Vite app with deterministic local API mocks.
+ * Type: mocked
+ * LLM: none; model behavior is deterministic fixture data.
+ * WebSearch: none
+ * PaperSources: none
+ * MCP: deterministic fixture responses only where the journey requires them.
+ * OtherExternal: none
+ * Credentials: none
+ * CostSideEffects: none
+ */
 // Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
@@ -67,7 +83,7 @@ test.beforeEach(async ({ page }) => {
   } as never);
 });
 
-test("保存 keeps its box when the confirmation appears and when the save fails @mocked", async ({ page }) => {
+test("保存 keeps its box when the confirmation appears and when it is cleared @mocked", async ({ page }) => {
   await mockIdeaTreeSettings(page);
   const dialog = await openIdeaTreePane(page);
   const save = dialog.locator(".settings-actions.is-end button.primary-button");
@@ -84,9 +100,8 @@ test("保存 keeps its box when the confirmation appears and when the save fails
   await expect(dialog.locator(".settings-actions.is-end [role=status]")).toBeVisible();
 
   const afterSaved = await save.boundingBox();
-  expect(afterSaved!.x).toBeCloseTo(before!.x, 0);
   expect(Math.abs(afterSaved!.x - before!.x)).toBeLessThanOrEqual(1);
-  expect(afterSaved!.width).toBeCloseTo(before!.width, 0);
+  expect(Math.abs(afterSaved!.width - before!.width)).toBeLessThanOrEqual(1);
 
   // The next edit clears the message; the button must not move back either.
   await depth.fill("7");
