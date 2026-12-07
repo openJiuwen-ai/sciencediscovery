@@ -16,6 +16,30 @@ export interface TrajectoryRequestRef { id: string; agentId: string; turn?: numb
 /** The exact model input of one request, plus the compaction policy statistics it recorded. */
 export interface TrajectoryModelInput { input: unknown; compaction?: unknown }
 interface Assembly { capturedAt?: string; state: AgentStateRef; modelContext: AgentStateRef; turn: number; trace?: unknown }
+/** What the index shows inline for a payload: its first line and reported usage. */
+type EntryMeta = { preview?: string; usage?: TrajectoryEntry["usage"] };
+/**
+ * A CAS digest addresses its content, so what was computed from a payload never
+ * changes. The cache lives for the process because the index is rebuilt on every
+ * poll while a Session runs: a per-build cache would re-read every reply payload
+ * on every poll. It is bounded because one server serves many Sessions; an
+ * evicted entry costs only a re-read.
+ */
+const entryMetaCache = new Map<string, EntryMeta>();
+const ENTRY_META_CACHE_LIMIT = 4096;
+function entryMetaKey(dataDir: string, digest: string): string {
+  return `${dataDir}\u0000${digest}`;
+}
+function cachedEntryMeta(dataDir: string, digest: string): EntryMeta | undefined {
+  return entryMetaCache.get(entryMetaKey(dataDir, digest));
+}
+function cacheEntryMeta(dataDir: string, digest: string, meta: EntryMeta): void {
+  if (entryMetaCache.size >= ENTRY_META_CACHE_LIMIT) {
+    const oldest = entryMetaCache.keys().next().value;
+    if (oldest !== undefined) entryMetaCache.delete(oldest);
+  }
+  entryMetaCache.set(entryMetaKey(dataDir, digest), meta);
+}
 function timestamp(value: unknown): string | null {
   return typeof value === "string" && Number.isFinite(Date.parse(value)) ? new Date(value).toISOString() : null;
 }
@@ -64,20 +88,19 @@ export async function openSessionTrajectory(dataDir: string, source: SessionTraj
     else if (compareKey(key, previous.key) < 0) previous.key = key;
   };
   // The preview and usage live in record payloads the index does not otherwise
-  // read. Each distinct payload is read once per process: the index is rebuilt
-  // on every poll while a Session runs, and a long Session holds hundreds of
-  // model replies.
-  const metas = new Map<string, { preview?: string; usage?: TrajectoryEntry["usage"] }>();
+  // read. Each distinct payload is read once per process (see `entryMetaCache`):
+  // the index is rebuilt on every poll while a Session runs, and a long Session
+  // holds hundreds of model replies.
   /** Entry id to the digest of the payload its preview and usage come from. */
   const entryPayloads = new Map<string, string>();
   const rememberMeta = (ref: AgentStateRef, kind: string, eventType: string | undefined, value: unknown): void => {
-    if (metas.has(ref.digest)) return;
-    const meta: { preview?: string; usage?: TrajectoryEntry["usage"] } = {};
+    if (cachedEntryMeta(dataDir, ref.digest) !== undefined) return;
+    const meta: EntryMeta = {};
     const preview = previewOf(kind, eventType, value);
     if (preview !== undefined) meta.preview = preview;
     const usage = usageOf(value);
     if (usage !== undefined) meta.usage = usage;
-    metas.set(ref.digest, meta);
+    cacheEntryMeta(dataDir, ref.digest, meta);
   };
   const legacyLinks = new Map<string, { contextId: string; args?: unknown }>();
   const responses = new Map<string, string>(), calls = new Map<string, { contextId: string; agentId: string } | null>();
@@ -369,12 +392,15 @@ export async function openSessionTrajectory(dataDir: string, source: SessionTraj
     const payloadRef = event.type === "agent.record" ? event.payloadRef as AgentStateRef | undefined : undefined;
     // A model reply's usage is only in its payload. Read it for the index, once
     // per payload; a reply whose payload cannot be read simply carries none.
-    if (payloadRef !== undefined && eventType === "model.completed" && !metas.has(payloadRef.digest)) {
-      try {
-        const saved = await store.readRecord(payloadRef);
-        rememberMeta(payloadRef, "output", "model.completed", saved.kind === "ModelAction" ? object(saved.value).result : saved.value);
-        entryPayloads.set(`event:${item.id}`, payloadRef.digest);
-      } catch { signal.throwIfAborted(); metas.set(payloadRef.digest, {}); }
+    if (payloadRef !== undefined && eventType === "model.completed") {
+      // The association is per build; only the payload read is per process.
+      entryPayloads.set(`event:${item.id}`, payloadRef.digest);
+      if (cachedEntryMeta(dataDir, payloadRef.digest) === undefined) {
+        try {
+          const saved = await store.readRecord(payloadRef);
+          rememberMeta(payloadRef, "output", "model.completed", saved.kind === "ModelAction" ? object(saved.value).result : saved.value);
+        } catch { signal.throwIfAborted(); cacheEntryMeta(dataDir, payloadRef.digest, {}); }
+      }
     }
     add({ id, agentId: item.agentId, kind: eventKind({ ...event, type: eventType }),
       eventType, ...(typeof event.state === "string" ? { status: event.state } : {}),
@@ -431,7 +457,8 @@ export async function openSessionTrajectory(dataDir: string, source: SessionTraj
   // step actions carry no event timestamp and live with the untimed records.
   for (const entry of [...entries, ...historicalEntries]) {
     if (entry.kind !== "output" && entry.kind !== "tool" && entry.kind !== "mcp" && entry.kind !== "thinking") continue;
-    const meta = metas.get(entryPayloads.get(entry.id) ?? "");
+    const payloadDigest = entryPayloads.get(entry.id);
+    const meta = payloadDigest === undefined ? undefined : cachedEntryMeta(dataDir, payloadDigest);
     if (meta?.preview !== undefined) entry.preview = meta.preview;
     if (meta?.usage !== undefined && entry.eventType === "model.completed") entry.usage = meta.usage;
   }
