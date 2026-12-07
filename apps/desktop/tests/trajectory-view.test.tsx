@@ -134,6 +134,8 @@ describe("trajectory board", () => {
       assert.match(painted, new RegExp(TEXT.trajectoryView.requestMeta(4, 2)));
       assert.match(painted, new RegExp(TEXT.trajectoryView.toolsRow(2)));
       assert.match(painted, new RegExp(TEXT.trajectoryView.firstBadge));
+      assert.equal(view.root.findAll((node) => node.props?.className === "trajectory-timeline").length, 1);
+      assert.ok(view.root.findAll((node) => node.props?.className === "trajectory-timeline-block").length > 0);
       assert.ok(rows(view, "request").length === 1);
       assert.ok(rows(view, "tool").length === 1);
       assert.ok(rows(view, "tool-result").length === 1);

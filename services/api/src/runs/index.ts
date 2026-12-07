@@ -183,6 +183,7 @@ import {
 } from "../artifact-dashboard.js";
 import { inferDomain, MemoryGraphClient, MemoryGraphSink, mgLog } from "@sciencediscovery/memory";
 import { runLog } from "../logging.js";
+import { sdPerfApi } from "../agent-run/sd-perf.js";
 import { createPromptManifest } from "../prompt-manifest.js";
 import type { SkillLibraryCatalog } from "../skill-library-catalog.js";
 import { createBuiltinMcpSourceRegistry } from "@sciencediscovery/mcp-sources";
@@ -3707,6 +3708,28 @@ export async function createQueuedRun(
   body: SendMessageRequest,
   ideaTreeRepository: IdeaTreePersistence,
 ): Promise<SessionRun> {
+  // [SD-PERF] api run-enqueue: first-chat S5.1 (reference resolution +
+  // settings freeze + run row creation). Time, never behaviour.
+  // enter + done pair: the parser judges the pair's wall-clock gap, so
+  // a done without its enter reads as a missing pair (hang) instead.
+  sdPerfApi("run-enqueue", "enter", 0);
+  const sdPerfEnqueueStarted = Date.now();
+  try {
+    return await createQueuedRunInner(store, skillCatalog, skillLibraryCatalog, ideaTreeAuthorities, sessionId, body, ideaTreeRepository);
+  } finally {
+    sdPerfApi("run-enqueue", "done", Date.now() - sdPerfEnqueueStarted);
+  }
+}
+
+async function createQueuedRunInner(
+  store: SessionStore,
+  skillCatalog: SkillCatalog,
+  skillLibraryCatalog: SkillLibraryCatalog,
+  ideaTreeAuthorities: IdeaTreeAuthorityRegistry,
+  sessionId: string,
+  body: SendMessageRequest,
+  ideaTreeRepository: IdeaTreePersistence,
+): Promise<SessionRun> {
   const session = store.assertSessionWritable(sessionId);
   const wakeGeneration = store.notifications.generation(sessionId);
   if (session.archivedAt) throw new ApiStatusError(409, "Session is archived and read-only");
@@ -3953,6 +3976,23 @@ export function scheduleSessionRuns(
     let currentRun: SessionRun | undefined;
     let recovery: { run: SessionRun; error: string; finishedAt: string } | undefined;
     let failures = 0;
+    // [SD-PERF] api run-schedule: first-chat S5.2 measures scheduler pickup
+    // (queued run found) -> executeAgentRun entry, PER RUN. The enter fires
+    // on every queued run found; each drain-loop exit (the cancel branches
+    // and the !started guard) closes it with a done of its own, and the
+    // executeAgentRun entry below closes it as the run enters execution —
+    // no dangling enter survives any path, and a later run's done can never
+    // span the cancelled ones (each pair is one run's own pickup-to-exit).
+    let sdPerfScheduleStarted = 0;
+    // Closes the current run-schedule pair (enter -> now). Idempotent guard
+    // via sdPerfScheduleStarted so a path that never opened a pair cannot
+    // fabricate a done.
+    const sdPerfScheduleClose = (): void => {
+      if (sdPerfScheduleStarted !== 0) {
+        sdPerfApi("run-schedule", "done", Date.now() - sdPerfScheduleStarted);
+        sdPerfScheduleStarted = 0;
+      }
+    };
     const drain = async (): Promise<void> => {
       while (true) {
         if (isEvidenceSessionReadOnly(store.getSession(sessionId))) return;
@@ -3961,6 +4001,12 @@ export function scheduleSessionRuns(
         const next = runs.find((run) => run.status === "queued");
         if (!next) return;
         currentRun = next;
+        // [SD-PERF] api run-schedule enter (see the comment block above):
+        // fired on every queued run — closed by sdPerfScheduleClose() on
+        // every non-execution exit of this iteration, or by the done at the
+        // executeAgentRun entry.
+        sdPerfScheduleStarted = Date.now();
+        sdPerfApi("run-schedule", "enter", 0);
         if (next.configurationContinuation) {
           const request = store.getConnectorConfigurationRequest(sessionId, next.configurationContinuation.requestId);
           const source = await store.getSessionRun(sessionId, next.configurationContinuation.sourceRunId);
@@ -3972,6 +4018,7 @@ export function scheduleSessionRuns(
             || (request.connectorId !== "web" && mcpCatalog.getStatus(request.connectorId).status !== "ready")) {
             await cancelQueuedRunBeforeExecution(store, sessionId, next.id);
             currentRun = undefined;
+            sdPerfScheduleClose();
             continue;
           }
         }
@@ -3998,18 +4045,21 @@ export function scheduleSessionRuns(
               connectorReady: request ? request.connectorId === "web" || mcpCatalog.getStatus(request.connectorId).status === "ready" : false });
             await cancelQueuedRunBeforeExecution(store, sessionId, next.id);
             currentRun = undefined;
+            sdPerfScheduleClose();
             continue;
           }
         }
         if (next.automaticWake && (!next.notificationDelivery || !store.notifications.deliveryAllowed(next.notificationDelivery))) {
           await cancelQueuedRunBeforeExecution(store, sessionId, next.id);
           currentRun = undefined;
+          sdPerfScheduleClose();
           continue;
         }
         if (cancelledRuns.has(next.id)) {
           await cancelQueuedRunBeforeExecution(store, sessionId, next.id);
           cancelledRuns.delete(next.id);
           currentRun = undefined;
+          sdPerfScheduleClose();
           continue;
         }
         const startedAt = new Date().toISOString();
@@ -4022,6 +4072,7 @@ export function scheduleSessionRuns(
         if (!started) {
           activeRunAbortControllers.delete(next.id);
           currentRun = undefined;
+          sdPerfScheduleClose();
           continue;
         }
         currentRun = started;
@@ -4053,6 +4104,10 @@ export function scheduleSessionRuns(
               runId: next.id,
               type: "run.cancelled",
             });
+            // [SD-PERF] the run is cancelled before execution — close this
+            // run's run-schedule pair here; the done at the executeAgentRun
+            // entry below would otherwise never fire for it.
+            sdPerfScheduleClose();
             continue;
           }
           // Context was persisted with the queued run; Stop can still abort the active controller.
@@ -4060,6 +4115,12 @@ export function scheduleSessionRuns(
           const resume = next.automaticWake && next.wakeAfterRunId && next.wakeAttempt
             ? { attempt: next.wakeAttempt, runId: next.wakeAfterRunId }
             : undefined;
+          // [SD-PERF] api run-schedule done: S5.2 closes as the queued run
+          // enters executeAgentRun (validation/checkpoint/service binding).
+          // elapsed is wall-clock from the enter above (api-log lines carry
+          // no shared clock — the parser reads the pair gap, and the enter
+          // elapsed=0 gap convention is what duration() measures).
+          sdPerfScheduleClose();
           status = await executeAgentRun(
             store,
             runnerClient,

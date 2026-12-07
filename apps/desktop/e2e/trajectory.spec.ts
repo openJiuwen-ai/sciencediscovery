@@ -89,6 +89,29 @@ test("the trajectory board opens from the header, reads a request and returns to
   await expect(inspector).toContainText("completed");
   await expect(inspector).toContainText("核对完成");
 
+  // The overview strip draws the recorded records; a block selects its row.
+  await expect(board.locator(".trajectory-timeline")).toBeVisible();
+  await board.locator(".trajectory-timeline-block").first().click();
+  await expect(inspector).toBeVisible();
+
+  // A drag selects its range; a right click clears it. Blocks stay inside the
+  // measured track.
+  const track = board.locator(".trajectory-timeline-track").first();
+  const trackBox = await track.boundingBox();
+  if (trackBox === null) throw new Error("the timeline track has no box");
+  const lastBlock = await board.locator(".trajectory-timeline-block").last().boundingBox();
+  expect((lastBlock?.x ?? 0) + (lastBlock?.width ?? 0)).toBeLessThanOrEqual(trackBox.x + trackBox.width + 1);
+  await page.mouse.move(trackBox.x + 2, trackBox.y + 6);
+  await page.mouse.down();
+  await page.mouse.move(trackBox.x + trackBox.width - 2, trackBox.y + 6, { steps: 4 });
+  await page.mouse.up();
+  const selection = board.locator(".trajectory-timeline-selection");
+  await expect(selection).toHaveCount(1);
+  const selectionBox = await selection.boundingBox();
+  expect(Math.abs((selectionBox?.width ?? 0) - (trackBox.width - 4))).toBeLessThan(8);
+  await page.mouse.click(trackBox.x + 4, trackBox.y + 6, { button: "right" });
+  await expect(selection).toHaveCount(0);
+
   // The first Esc closes the inspector; the second returns to the chat.
   await page.keyboard.press("Escape");
   await expect(inspector).toHaveCount(0);

@@ -52,7 +52,12 @@ function durationRows(session) {
 // Shape-exact synthetic logs: real line shapes (timestamped relay lines,
 // bare pipe-flush lines, multi-word shell events, warmup 200) with the
 // 2026-11-24 measured timings, so judged rows land on the same numbers
-// the budget file was built from.
+// the budget file was built from. The api-domain lines at the tail are
+// the D1 contract shapes (services/api/src/agent-run/sd-perf.ts writes
+// them to dataDir/logs/api.log; the smoke collector concatenates that
+// file after the shell.log delta) — their timings carry the DESIGN
+// budget values (first) / plausible values under the warm table (warm),
+// not 2026-11-24 measurements: the instrumentation postdates that log.
 function syntheticFirstSession() {
   const lines = [
     "2026-11-24T12:07:34.353Z [perf] module-load elapsed=0ms",
@@ -82,6 +87,30 @@ function syntheticFirstSession() {
     "2026-11-24T12:07:53.255Z [perf] loadUi elapsed=18899ms",
     "2026-11-24T12:07:53.259Z [perf] loadUi-loadURL elapsed=18903ms ui=http://127.0.0.1:4310",
     "2026-11-24T12:07:54.389Z [warmup] first-chat /api/mcp/sources/reload -> 200",
+    // First-chat S5.1-S5.3c (api domain, concatenated from api.log). The
+    // wall-clock gaps are the first-table baselines exactly (100/200/1500/
+    // 500/800ms), so the tight baseline test pins them.
+    "2026-11-24T12:07:56.000Z INFO [api] event=sd-perf component=run-enqueue phase=enter elapsed=0ms",
+    "2026-11-24T12:07:56.100Z INFO [api] event=sd-perf component=run-enqueue phase=done elapsed=100ms",
+    "2026-11-24T12:07:56.200Z INFO [api] event=sd-perf component=run-schedule phase=enter elapsed=0ms",
+    "2026-11-24T12:07:56.400Z INFO [api] event=sd-perf component=run-schedule phase=done elapsed=200ms",
+    "2026-11-24T12:07:56.500Z INFO [api] event=sd-perf component=agent-build phase=enter elapsed=0ms",
+    "2026-11-24T12:07:56.500Z INFO [api] event=sd-perf component=skills-list phase=enter elapsed=0ms",
+    "2026-11-24T12:07:57.000Z INFO [api] event=sd-perf component=skills-list phase=done elapsed=500ms",
+    "2026-11-24T12:07:57.100Z INFO [api] event=sd-perf component=skills-import phase=enter elapsed=0ms",
+    "2026-11-24T12:07:57.900Z INFO [api] event=sd-perf component=skills-import phase=done elapsed=800ms",
+    "2026-11-24T12:07:58.000Z INFO [api] event=sd-perf component=agent-build phase=done elapsed=1500ms",
+    // First-chat S5.4/5.6/5.7 (D2, model-gateway): model-dispatch and
+    // first-byte pair the request-open enter with their phase done
+    // (wall-clock gaps 2000/3000ms, the baselines); recording-done is a
+    // phase-local pair (1000ms) — recording cost, independent of model
+    // latency.
+    "2026-11-24T12:07:58.100Z INFO [api] event=sd-perf component=model-dispatch phase=enter elapsed=0ms",
+    "2026-11-24T12:07:58.100Z INFO [api] event=sd-perf component=first-byte phase=enter elapsed=0ms",
+    "2026-11-24T12:08:00.100Z INFO [api] event=sd-perf component=model-dispatch phase=done elapsed=2000ms",
+    "2026-11-24T12:08:01.100Z INFO [api] event=sd-perf component=first-byte phase=done elapsed=3000ms",
+    "2026-11-24T12:08:01.200Z INFO [api] event=sd-perf component=recording-done phase=enter elapsed=0ms",
+    "2026-11-24T12:08:02.200Z INFO [api] event=sd-perf component=recording-done phase=done elapsed=1000ms",
   ];
   const events = parsePerfTimeline(lines.join("\n"));
   return splitSessions(events)[0];
@@ -111,6 +140,28 @@ function syntheticWarmSession() {
     "2026-11-24T12:10:36.854Z [perf] loadUi elapsed=8601ms",
     "2026-11-24T12:10:36.858Z [perf] loadUi-loadURL elapsed=8607ms ui=http://127.0.0.1:4310",
     "2026-11-24T12:10:37.236Z [warmup] first-chat /api/mcp/sources/reload -> 200",
+    // First-chat S5.1-S5.3c (api domain, concatenated from api.log after
+    // the shell.log delta). Warm-table baselines are identical to the
+    // first table for these five components.
+    "2026-11-24T12:10:38.000Z INFO [api] event=sd-perf component=run-enqueue phase=enter elapsed=0ms",
+    "2026-11-24T12:10:38.100Z INFO [api] event=sd-perf component=run-enqueue phase=done elapsed=100ms",
+    "2026-11-24T12:10:38.200Z INFO [api] event=sd-perf component=run-schedule phase=enter elapsed=0ms",
+    "2026-11-24T12:10:38.400Z INFO [api] event=sd-perf component=run-schedule phase=done elapsed=200ms",
+    "2026-11-24T12:10:38.500Z INFO [api] event=sd-perf component=agent-build phase=enter elapsed=0ms",
+    "2026-11-24T12:10:38.500Z INFO [api] event=sd-perf component=skills-list phase=enter elapsed=0ms",
+    "2026-11-24T12:10:39.000Z INFO [api] event=sd-perf component=skills-list phase=done elapsed=500ms",
+    "2026-11-24T12:10:39.100Z INFO [api] event=sd-perf component=skills-import phase=enter elapsed=0ms",
+    "2026-11-24T12:10:39.900Z INFO [api] event=sd-perf component=skills-import phase=done elapsed=800ms",
+    "2026-11-24T12:10:40.000Z INFO [api] event=sd-perf component=agent-build phase=done elapsed=1500ms",
+    // First-chat S5.4/5.6/5.7 (D2, model-gateway): request-open enters for
+    // model-dispatch/first-byte (gaps 2000/3000ms = warm baselines);
+    // recording-done phase-local pair (1000ms).
+    "2026-11-24T12:10:40.100Z INFO [api] event=sd-perf component=model-dispatch phase=enter elapsed=0ms",
+    "2026-11-24T12:10:40.100Z INFO [api] event=sd-perf component=first-byte phase=enter elapsed=0ms",
+    "2026-11-24T12:10:42.100Z INFO [api] event=sd-perf component=model-dispatch phase=done elapsed=2000ms",
+    "2026-11-24T12:10:43.100Z INFO [api] event=sd-perf component=first-byte phase=done elapsed=3000ms",
+    "2026-11-24T12:10:43.200Z INFO [api] event=sd-perf component=recording-done phase=enter elapsed=0ms",
+    "2026-11-24T12:10:44.200Z INFO [api] event=sd-perf component=recording-done phase=done elapsed=1000ms",
   ];
   const events = parsePerfTimeline(lines.join("\n"));
   return splitSessions(events)[0];
@@ -231,7 +282,7 @@ test("judgeSession judges first sessions with the first table", () => {
   assert.equal(judged.kind, "first");
   assert.equal(judged.summary.hang, 0);
   assert.equal(judged.summary.regression, 0);
-  assert.equal(judged.summary.ok, 10);
+  assert.equal(judged.summary.ok, 18);
 });
 
 test("judgeSession judges warm sessions with the warm table", () => {
@@ -239,7 +290,7 @@ test("judgeSession judges warm sessions with the warm table", () => {
   assert.equal(judged.kind, "warm");
   assert.equal(judged.summary.hang, 0);
   assert.equal(judged.summary.regression, 0);
-  assert.equal(judged.summary.ok, 9);
+  assert.equal(judged.summary.ok, 17);
 });
 
 // ---------------------------------------------------------------------------
@@ -540,6 +591,38 @@ test("an in-place first session (win32) does not hang on the missing unpack pair
 });
 
 // ---------------------------------------------------------------------------
+// verdict: pure launch smoke (D6 round 2) — no chat, no first-chat hangs
+
+test("a no-chat session skips first-chat segments instead of hanging (D6)", () => {
+  // Round 2 of the warm-start smoke relaunches the app but sends no chat:
+  // zero api-domain events. Judging the absent first-chat pairs as hang
+  // would false-red every healthy second launch (13 hang rows). The
+  // exemption is evidence-driven: NO api enter event at all = no chat
+  // happened; a session WITH an enter but a missing done still hangs.
+  const warm = syntheticWarmSession();
+  const noChat = warm.filter((e) => e.domain !== "api");
+  const judged = judgeSession(noChat);
+  assert.equal(judged.kind, "warm");
+  const apiRow = judged.rows.find((r) => r.component === "run-enqueue");
+  assert.equal(apiRow.verdict, "skipped");
+  assert.match(apiRow.note, /no chat/);
+  assert.equal(judged.summary.hang, 0, "a no-chat launch is healthy");
+  assert.equal(judged.summary.skipped, 8, "all 8 first-chat segments skipped");
+});
+
+test("a chat that started but never finished still hangs (exemption is not a loophole)", () => {
+  // The exemption keys on NO api enter at all. Keep the enters, drop the
+  // dones: that is the W25 shape (run stuck mid-first-chat) and must stay
+  // a hang — the exemption can never swallow a real stuck run.
+  const warm = syntheticWarmSession();
+  const startedUnfinished = warm.filter((e) => !(e.domain === "api" && e.event.endsWith("-done")));
+  const judged = judgeSession(startedUnfinished);
+  const apiRow = judged.rows.find((r) => r.component === "run-enqueue");
+  assert.equal(apiRow.verdict, "hang", "an entered-but-never-done pair is a hang, never skipped");
+  assert.equal(judged.summary.hang, 8);
+});
+
+// ---------------------------------------------------------------------------
 // parser: shell-ui pairs same-origin events (F5)
 
 test("shell-ui uses loadUi-loadURL (SD_PERF origin), never the legacy loadUi line", () => {
@@ -671,5 +754,49 @@ test("every budget component exists in the parser's pair table", () => {
         `${kind}/${component}: no parser pair produces this component — dead budget line`,
       );
     }
+  }
+});
+
+test("the budget header separates measured baselines from design placeholders", () => {
+  // The header used to say every baseline was measured on the 2026-11-24 log.
+  // Eight of the eighteen first-session components did not exist on that log:
+  // the api-domain instrumentation was added by this work, after it. A budget
+  // file that misstates its own provenance is worse than an uncalibrated one —
+  // a reader (or a reviewer) has no way to tell which numbers to trust, and
+  // #1770 finding 2 (real hardware measures agent-build 3x the design value)
+  // looks like a regression report instead of an expected placeholder.
+  const budget = JSON.parse(readFileSync(join(here, "..", "scripts", "perf-budget.json"), "utf8"));
+  const source: string = budget.source;
+
+  // it must name both provenances...
+  assert.match(source, /SHELL-domain/i, "the header names the measured shell-domain baselines");
+  assert.match(source, /API-domain/i, "the header names the api-domain baselines separately");
+  assert.match(source, /DESIGN budget values/i, "the api-domain values are declared as design values");
+  assert.match(source, /NOT measurements/i, "and explicitly not measurements from that log");
+  // ...and explain WHY they cannot be measurements (the instrumentation
+  // postdates the log). Without the reason the claim is unfalsifiable.
+  assert.match(source, /postdates/i, "the header gives the reason the api domain has no measured values");
+
+  // the split is not cosmetic: prove the api-domain components really are a
+  // distinct set, so a future edit that drops the caveat while leaving eight
+  // unmeasured baselines in place fails here.
+  const apiDomain = [
+    "run-enqueue", "run-schedule", "agent-build", "skills-list",
+    "skills-import", "model-dispatch", "first-byte", "recording-done",
+  ];
+  const first = budget.sessions.first;
+  for (const component of apiDomain) {
+    assert.ok(first[component], `${component}: api-domain baseline must stay in the first table`);
+  }
+  assert.equal(apiDomain.length, 8, "the api domain is eight components — the number the header refers to");
+  // the shell domain is the rest; together they cover the table exactly, so
+  // neither list can drift out of sync with the file without this failing.
+  const all = Object.keys(first);
+  assert.equal(all.length, 18, "18 first-session components: 10 measured + 8 design");
+  for (const component of all) {
+    assert.ok(
+      apiDomain.includes(component) || /^(shell-boot|unpack|runner-ready|memory-graph-ready|evolve-ready|api-ready|jw-ready|agent-ready|shell-ui|warmup-done)$/.test(component),
+      `${component}: not in either declared provenance group — the header's split no longer covers the table`,
+    );
   }
 });

@@ -31,7 +31,9 @@ import {
   type LedgerRow,
   type LedgerTurn,
 } from "../app/trajectory-ledger.js";
+import type { TimeBlock, TimeDomain } from "../app/trajectory-time-scale.js";
 import { TEXT } from "../text.js";
+import { TrajectoryTimeline } from "./TrajectoryTimeline.js";
 
 interface Props {
   client: ApiClient;
@@ -174,6 +176,8 @@ export function Trajectory({ client, sessionId, title, onClose }: Props) {
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const [subLedgers, setSubLedgers] = useState<ReadonlyMap<string, { inputs?: TrajectoryInputRows; ledger?: Ledger; loading?: boolean; error?: string }>>(new Map());
   const [taskDetail, setTaskDetail] = useState<TrajectoryDetail>();
+  const [actualDuration, setActualDuration] = useState(true);
+  const [timelineSelection, setTimelineSelection] = useState<TimeDomain>();
   const scroller = useRef<HTMLDivElement>(null);
 
   const reload = useCallback(async (signal: AbortSignal) => {
@@ -213,6 +217,47 @@ export function Trajectory({ client, sessionId, title, onClose }: Props) {
   }, [reload]);
 
   const ledger = useMemo(() => (index === undefined ? undefined : buildLedger(index, inputs)), [index, inputs]);
+  const timeline = useMemo(() => {
+    const blocks: TimeBlock[] = [];
+    const rowByKey = new Map<string, LedgerRow>();
+    const timed = new Set(["request", "assistant", "tool", "tool-result", "mcp"]);
+    const add = (rows: readonly LedgerRow[], lane: string): void => {
+      for (const row of rows) {
+        if (row.time === null || !timed.has(row.kind)) continue;
+        const start = Date.parse(row.time);
+        if (!Number.isFinite(start)) continue;
+        const end = row.endTime === undefined ? start : Date.parse(row.endTime);
+        blocks.push({
+          key: `${lane}:${row.key}`, lane, start,
+          end: Math.max(start, Number.isFinite(end) ? end : start),
+          rowKey: row.key, kind: row.kind, label: row.text || row.kind,
+        });
+        rowByKey.set(row.key, row);
+      }
+    };
+    for (const turn of ledger?.turns ?? []) add(turn.rows, "main");
+    const open = [...subLedgers].filter(([id]) => expanded.has(id));
+    for (const [id, state] of open) {
+      if (state.ledger === undefined) continue;
+      for (const turn of state.ledger.turns) add(turn.rows, id);
+    }
+    return {
+      blocks, rowByKey,
+      lanes: [
+        { id: "main", label: TEXT.trajectoryView.laneMain },
+        ...open.filter(([, state]) => state.ledger !== undefined)
+          .map(([id]) => ({ id, label: ledger?.subagents.find((subagent) => subagent.id === id)?.label ?? id })),
+      ],
+    };
+  }, [expanded, ledger, subLedgers]);
+  const focusOf = (row: LedgerRow): "inside" | "outside" | undefined => {
+    if (timelineSelection === undefined || row.time === null) return undefined;
+    const start = Date.parse(row.time);
+    if (!Number.isFinite(start)) return undefined;
+    const end = row.endTime === undefined ? start : Date.parse(row.endTime);
+    const finish = Number.isFinite(end) ? Math.max(start, end) : start;
+    return finish >= timelineSelection.start && start <= timelineSelection.end ? "inside" : "outside";
+  };
   const requestNumbers = useMemo(() => {
     const numbers = new Map<string, number>();
     (ledger?.requestIds ?? []).forEach((id, position) => numbers.set(id, position + 1));
@@ -416,6 +461,15 @@ export function Trajectory({ client, sessionId, title, onClose }: Props) {
           </span>
         ) : null}
         <div className="trajectory-actions">
+          <button
+            aria-pressed={actualDuration}
+            className="trajectory-button"
+            onClick={() => setActualDuration((value) => !value)}
+            title={actualDuration ? TEXT.trajectoryView.equalWidth : TEXT.trajectoryView.actualDuration}
+            type="button"
+          >
+            {TEXT.trajectoryView.duration}
+          </button>
           {subagentIds.length > 0 ? (
             <button
               className="trajectory-button"
@@ -451,6 +505,21 @@ export function Trajectory({ client, sessionId, title, onClose }: Props) {
         </p>
       ) : null}
       {ledger?.untimed === true ? <p className="trajectory-notice">{TEXT.trajectoryView.untimed}</p> : null}
+
+      {timeline.blocks.length > 0 ? (
+        <TrajectoryTimeline
+          actualDuration={actualDuration}
+          blocks={timeline.blocks}
+          lanes={timeline.lanes}
+          onSelect={(rowKey) => {
+            const row = timeline.rowByKey.get(rowKey);
+            if (row !== undefined) setSelected(row);
+          }}
+          onSelectionChange={setTimelineSelection}
+          selectedRowKey={selected?.key}
+          selection={timelineSelection}
+        />
+      ) : null}
 
       <div className="trajectory-split">
         <div
@@ -551,8 +620,9 @@ export function Trajectory({ client, sessionId, title, onClose }: Props) {
                     className={sub ? "trajectory-row trajectory-sub-row" : "trajectory-row"}
                     data-kind={row.kind}
                     data-row-key={item.key}
-                    data-selected={selected?.key === item.key || undefined}
+                    data-selected={selected?.key === row.key || undefined}
                     data-subagent={item.subagentId}
+                    data-timeline-focus={focusOf(row)}
                     key={item.key}
                     onClick={() => setSelected(row)}
                     role="button"

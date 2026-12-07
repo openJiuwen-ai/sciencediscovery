@@ -57,6 +57,19 @@ export function parsePerfLine(line, lastTsMs) {
       raw: line,
     };
   }
+  // [SD-PERF] api domain: operational-logging lines (services/api writes
+  // them to dataDir/logs/api.log — a SEPARATE file from shell.log). The
+  // smoke collector concatenates api.log after the shell.log delta, so the
+  // parser sees one combined text. Line shape (frozen contract, see
+  // services/api/src/agent-run/sd-perf.ts):
+  //   2026-12-01T03:00:00.000Z INFO [api] event=sd-perf component=run-enqueue phase=enter elapsed=0ms
+  // ISO wall clock is the only clock both sides share (api is its own
+  // process) — offsetMs carries the elapsed field for same-line visibility
+  // but PAIRS use atMs (wall) arithmetic, never offset subtraction.
+  const api = API_RE.exec(rest);
+  if (api) {
+    return { domain: "api", event: `${api[1]}-${api[2]}`, atMs, offsetMs: Number(api[3]), raw: line };
+  }
   const sh = SHELL_RE.exec(rest);
   if (sh) {
     return { domain: "shell", event: sh[1], atMs, offsetMs: Number(sh[2]), raw: line };
@@ -64,7 +77,15 @@ export function parsePerfLine(line, lastTsMs) {
   if (rest.includes("[warmup] first-chat") && rest.includes("-> 200")) {
     // Only a 200 counts as warmup-done: a 5xx/timeout leaves the pair
     // missing, so the H8 budget flags it instead of silently passing.
-    return { domain: "warmup", event: "warmup-first-chat", atMs, offsetMs: null, raw: line };
+    // The warmup callback appends elapsed=Nms (P2-2): prefer that exact
+    // figure when present — wall-clock vs the AGENT-READY anchor is the
+    // pair arithmetic anyway, and the field keeps the raw measurement
+    // visible even in text reports. (An older draft spelled the query
+    // string as "?<N>ms"; the shipped shape is elapsed=Nms only — the
+    // second alternative, review round 3 confirmed it is the live one.)
+    const el = /elapsed=(\d+)ms/.exec(rest);
+    const offset = el ? Number(el[1]) : null;
+    return { domain: "warmup", event: "warmup-first-chat", atMs, offsetMs: offset, raw: line };
   }
   return null;
 }
@@ -72,6 +93,10 @@ export function parsePerfLine(line, lastTsMs) {
 const TS_PREFIX = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z) /;
 const RELAY_PREFIX = /^\[[\w-]+:[\w.-]+\] /;
 const STACK_JW_RE = /\[SD-PERF\] (stack|jw) ([\w.-]+) \+(\d+)ms/;
+// api-domain operational lines: "INFO [api] event=sd-perf component=<seg>
+// phase=<enter|done> elapsed=<N>ms". Event name becomes "<seg>-<phase>" so
+// PAIRS read like every other domain ("run-enqueue" from/to).
+const API_RE = /\[api\] event=sd-perf component=([\w-]+) phase=(\w+) elapsed=(\d+)ms/;
 // Shell events can be multi-word ("bootstrap unpack-enter",
 // "start-stack pre-API") and carry +Nms / elapsed=Nms / total=Nms.
 const SHELL_RE = /\[perf\] (.+?) (?:\+|elapsed=|total=)(\d+)ms/;
@@ -179,10 +204,15 @@ function missing(pair, end) {
 
 // Same domain -> offset difference (domain-local, exact). Cross domain ->
 // wall-clock difference (both lines carry or inherit ISO timestamps).
+// api-domain pairs are the documented exception: their offsetMs is the
+// elapsed field carried on the line for visibility, NOT a clock origin —
+// enter/done elapsed values are absolute (both measured from the segment
+// start), so subtracting them is meaningless. api pairs always wall-clock.
 function duration(session, fromIdx, toIdx, pair) {
   const from = session[fromIdx];
   const to = session[toIdx];
-  if (pair.from[0] === pair.to[0] && from.offsetMs !== null && to.offsetMs !== null) {
+  if (pair.from[0] !== "api" && pair.to[0] !== "api"
+    && pair.from[0] === pair.to[0] && from.offsetMs !== null && to.offsetMs !== null) {
     return to.offsetMs - from.offsetMs;
   }
   return to.atMs - from.atMs;
@@ -214,6 +244,31 @@ const PAIRS = [
   // Cross-domain: warmup runs in the renderer/api process; only the ISO
   // timestamps line it up with the shell's AGENT-READY.
   { component: "warmup-done", from: ["shell", "AGENT-READY"], to: ["warmup", "warmup-first-chat"] },
+  // First-chat S5.1/5.2/5.3/5.3a/5.3c: api-domain pairs. api is its own
+  // process with its own clock — wall-clock (atMs) differences are the only
+  // legal arithmetic (offsetMs here is a same-line informational field,
+  // never a pair operand). The smoke collector appends api.log after the
+  // shell.log delta so these lines live in the same parsed text.
+  { component: "run-enqueue", from: ["api", "run-enqueue-enter"], to: ["api", "run-enqueue-done"] },
+  { component: "run-schedule", from: ["api", "run-schedule-enter"], to: ["api", "run-schedule-done"] },
+  { component: "agent-build", from: ["api", "agent-build-enter"], to: ["api", "agent-build-done"] },
+  { component: "skills-list", from: ["api", "skills-list-enter"], to: ["api", "skills-list-done"] },
+  { component: "skills-import", from: ["api", "skills-import-enter"], to: ["api", "skills-import-done"] },
+  // First-chat S5.4/5.6/5.7 (D2): the model-gateway emits one enter trio at
+  // request open and a per-phase done; multi-turn runs emit one trio per
+  // request. findIndex takes the FIRST pair, which is the first-chat turn —
+  // the segment the budgets exist to guard.
+  { component: "model-dispatch", from: ["api", "model-dispatch-enter"], to: ["api", "model-dispatch-done"] },
+  { component: "first-byte", from: ["api", "first-byte-enter"], to: ["api", "first-byte-done"] },
+  { component: "recording-done", from: ["api", "recording-done-enter"], to: ["api", "recording-done-done"] },
 ];
 
 export const COMPONENT_NAMES = PAIRS.map((p) => p.component);
+
+/** Components whose pair lives in the api domain (first-chat segments).
+ * A session with NO api-domain events (a pure launch smoke — no chat was
+ * sent) must not judge these: the pair cannot exist because the run never
+ * happened, not because anything hung. The verdict layer reads this. */
+export const API_DOMAIN_COMPONENTS = PAIRS
+  .filter((p) => p.from[0] === "api" && p.to[0] === "api")
+  .map((p) => p.component);

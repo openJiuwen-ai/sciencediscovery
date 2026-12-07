@@ -1930,6 +1930,47 @@
       ]
     },
     {
+      "source": "apps/desktop/src/MarkdownProse.tsx",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/markdown-media.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "apps/desktop/e2e/answer-media.spec.ts",
+          "layer": "ui-st",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/app/workspace-media.ts",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/workspace-media.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/views/WorkspaceImage.tsx",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/markdown-media.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "apps/desktop/src/views/AssistantTurn.tsx",
       "risk": "P1",
       "owner": "desktop",
@@ -1966,6 +2007,18 @@
         {
           "source": "apps/desktop/e2e/turn-files.spec.ts",
           "layer": "ui-st",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/views/CodeBlock.tsx",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/markdown-media.test.tsx",
+          "layer": "ut",
           "complexity": "C2"
         }
       ]
@@ -2289,6 +2342,35 @@
       ]
     },
     {
+      "source": "apps/desktop/src/app/trajectory-time-scale.ts",
+      "risk": "P2",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/trajectory-time-scale.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/views/TrajectoryTimeline.tsx",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/trajectory-timeline.test.tsx",
+          "layer": "ut",
+          "complexity": "C3"
+        },
+        {
+          "source": "apps/desktop/e2e/trajectory.spec.ts",
+          "layer": "ui-st",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
       "source": "apps/desktop/src/app/export-name.ts",
       "risk": "P2",
       "owner": "desktop",
@@ -2572,6 +2654,18 @@
           "source": "apps/desktop/tests/settings-pages.test.tsx",
           "layer": "ut",
           "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "owner": "desktop",
+      "risk": "P1",
+      "source": "apps/desktop/src/views/settings/nav-filter.ts",
+      "tests": [
+        {
+          "complexity": "C2",
+          "layer": "ut",
+          "source": "apps/desktop/tests/settings-nav-filter.test.ts"
         }
       ]
     },
@@ -4639,6 +4733,18 @@
       ]
     },
     {
+      "source": "services/api/src/agent-run/sd-perf.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/agent-run/sd-perf.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "apps/desktop/src/App.tsx",
       "risk": "P1",
       "owner": "desktop",
@@ -4697,6 +4803,18 @@
       ]
     },
     {
+      "source": "services/api/src/agent-run/jiuwenswarm-agent.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/agent-run/jiuwenswarm-agent.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
       "source": "apps/desktop/src/views/retry-prompt.ts",
       "risk": "P1",
       "owner": "desktop",
@@ -4705,6 +4823,18 @@
           "source": "apps/desktop/tests/run-failure-retry.test.tsx",
           "layer": "ut",
           "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/agent-run/jiuwenswarm-model-gateway.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/agent-run/jiuwenswarm-model-gateway.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
         }
       ]
     },
@@ -4866,6 +4996,18 @@
           "source": "apps/web/tests/Toasts.test.tsx",
           "layer": "ut",
           "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/runs/index.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/runs/index.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
         }
       ]
     }

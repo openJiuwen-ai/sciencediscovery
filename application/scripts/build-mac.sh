@@ -512,4 +512,40 @@ if [ "${SD_PERF_SMOKE:-0}" = "1" ]; then
   echo "perf smoke OK"
 fi
 
+# --- 7. six-metric gates (opt-in, same SD_PERF_SMOKE switch): size + install ---
+# D4 (size) + D5 (install duration). The smoke above already covers S3/S4
+# (first/warm sessions) and S6 (uninstall residue runs post-smoke, wired in
+# CI directly because it needs the smoke's throwaway paths). All gates emit
+# D3-unified JSON rows; CI concatenates them into the perf-metrics artifact.
+if [ "${SD_PERF_SMOKE:-0}" = "1" ]; then
+  step "7. size + install gates (D4/D5, six-metric guard)"
+
+  # S1: installer size + payload composition (perf-size-gate.mjs; DMG from
+  # step 5, version.json at the .app's Resources root — electron-builder
+  # maps build/resources to Contents/Resources root).
+  DMG_PATH="$(find "$SHELL_ROOT/release" -maxdepth 1 -name '*-mac-*.dmg' | head -1 || true)"
+  MANIFEST=""
+  if [ -n "$DMG_PATH" ] && [ -d "$APP" ]; then
+    MANIFEST="$APP/Contents/Resources/version.json"
+    [ -f "$MANIFEST" ] || MANIFEST=""
+  fi
+  if [ -n "$DMG_PATH" ] && [ -n "$MANIFEST" ]; then
+    SIZE_RC=0
+    # NOTE: no SD_PERF_SMOKE_ARGS here — that env belongs to the TIMING
+    # gate (perf-smoke → perf-gate: --hang-only et al); the size gate
+    # takes none of them and rejects unknown flags with exit 2, so a
+    # mis-forwarded flag cannot vanish silently.
+    node "$SCRIPT_DIR/perf-size-gate.mjs" "$DMG_PATH" "$MANIFEST" || SIZE_RC=$?
+    [ "$SIZE_RC" = "0" ] || die "size gate FAILED (rc=$SIZE_RC) — ballooned installer or payload piece above (component names in the report)"
+  else
+    die "size gate: DMG or version.json not found (DMG=${DMG_PATH:-none}) — a gate that measures nothing must not report green"
+  fi
+
+  # S2.1: install duration proxy (hdiutil attach + ditto the .app out).
+  INSTALL_RC=0
+  bash "$SCRIPT_DIR/perf-install-gate-mac.sh" "$DMG_PATH" || INSTALL_RC=$?
+  [ "$INSTALL_RC" = "0" ] || die "install gate FAILED (rc=$INSTALL_RC) — the ditto timed out or the DMG failed to mount"
+  echo "size + install gates OK"
+fi
+
 step "gate passed — payload at $OUT_DIR"

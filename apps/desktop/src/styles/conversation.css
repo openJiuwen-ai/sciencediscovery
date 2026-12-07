@@ -745,3 +745,149 @@
 }
 .turn-file-toggle:hover { background: var(--surface-subtle); }
 .turn-file-toggle:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+
+/* The prose's own files (#1797): an image read from the workspace and a link
+   that opens a file in the panel. The picture is capped so a tall figure does
+   not push the next answer off the screen; the panel is where it is read at
+   its own size. Code blocks render in full, inside a card. */
+.message .text .md-image-button {
+  display: block;
+  max-width: 100%;
+  margin: 10px 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: zoom-in;
+}
+.message .text .md-image {
+  display: block;
+  max-width: 100%;
+  max-height: 420px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+  background: var(--surface);
+  object-fit: contain;
+}
+.md-image-state {
+  display: inline-block;
+  padding: 2px 6px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-s);
+  color: var(--muted);
+  font-size: 12px;
+}
+.md-image-state.is-error {
+  border-color: var(--danger-border);
+  color: var(--danger);
+}
+.md-file-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 2px;
+  border: 0;
+  background: none;
+  color: var(--primary-strong);
+  font: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.md-file-link svg {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 auto;
+}
+
+/* A fenced block: a card whose header names the language and carries the
+   wrapping and copy actions. The body scrolls horizontally until wrapping is
+   asked for, so a long line is never silently cut. */
+.md-code-block {
+  position: relative;
+  margin: 16px 0;
+  border-radius: var(--radius-m);
+  background: var(--surface-subtle);
+}
+.md-code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 18px 8px 22px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 18px;
+}
+.md-code-heading {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  min-width: 0;
+}
+.md-code-lang {
+  flex: none;
+  overflow: hidden;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.md-code-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+}
+.md-code-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.md-code-button:hover {
+  background: var(--surface);
+  color: var(--text);
+}
+.md-code-button:focus-visible {
+  outline: 1px solid var(--primary);
+  outline-offset: 2px;
+}
+/* The card's rules have to beat the prose rules that come after them in the
+   cascade: `.text pre` and `.message .text code` in design.css. Both surfaces
+   that draw Markdown (the transcript and the panel's preview) put it in a
+   `.text`, and the transcript adds `.message`, so each gets its own selector. */
+.text .md-code-block pre,
+.message .text .md-code-block pre {
+  margin: 0;
+  padding: 6px 22px 20px;
+  border: 0;
+  border-radius: 0;
+  overflow-x: auto;
+  background: none;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.65;
+  white-space: pre;
+  word-break: normal;
+}
+.text .md-code-block pre code,
+.message .text .md-code-block pre code {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+}
+.text .md-code-block.is-wrapped pre,
+.message .text .md-code-block.is-wrapped pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

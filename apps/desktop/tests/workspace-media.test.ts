@@ -1,0 +1,86 @@
+// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+import assert from "node:assert/strict";
+
+import { createTest } from "../../../test/support/tagged/compat.mjs";
+import {
+  resolveWorkspaceFileLink,
+  resolveWorkspaceImageSource,
+  workspaceFileFingerprint,
+} from "../src/app/workspace-media.js";
+
+const { describe, it } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
+
+const has = (path: string): boolean =>
+  path === "gen_pillars.py" || path === "figures/pillars.svg" || path === "plot one.png";
+
+describe("an image destination in an answer (#1797)", () => {
+  it("reads a relative image path as a workspace image", () => {
+    assert.deepEqual(resolveWorkspaceImageSource("figures/pillars.svg"), { kind: "workspace", path: "figures/pillars.svg" });
+    assert.deepEqual(resolveWorkspaceImageSource("./figures/plot%20one.png"), { kind: "workspace", path: "figures/plot one.png" });
+    // react-markdown percent-encodes a non-ASCII name before the renderer sees it.
+    assert.deepEqual(resolveWorkspaceImageSource("figures/%E6%9E%B6%E6%9E%84%E5%9B%BE.svg"), {
+      kind: "workspace",
+      path: "figures/架构图.svg",
+    });
+    assert.deepEqual(resolveWorkspaceImageSource("plot.png?v=2#top"), { kind: "workspace", path: "plot.png" });
+  });
+
+  it("keeps an external image external", () => {
+    assert.deepEqual(resolveWorkspaceImageSource("https://example.com/plot.png"), {
+      kind: "direct",
+      src: "https://example.com/plot.png",
+    });
+  });
+
+  it("refuses a path that climbs out, a root path, another scheme and a non-image name", () => {
+    assert.equal(resolveWorkspaceImageSource("../outside.png").kind, "unsupported");
+    // Decoding happens before the climb check, so an encoded `..` is refused too.
+    assert.equal(resolveWorkspaceImageSource("figures/%2e%2e/outside.png").kind, "unsupported");
+    assert.equal(resolveWorkspaceImageSource("/etc/passwd.png").kind, "unsupported");
+    assert.equal(resolveWorkspaceImageSource("javascript:alert(1)").kind, "unsupported");
+    assert.equal(resolveWorkspaceImageSource("gen_pillars.py").kind, "unsupported");
+    assert.equal(resolveWorkspaceImageSource("data:image/png;base64,AAAA").kind, "unsupported");
+  });
+});
+
+describe("a link destination in an answer (#1797)", () => {
+  it("resolves a relative path to a file the workspace holds", () => {
+    assert.equal(resolveWorkspaceFileLink("gen_pillars.py", has), "gen_pillars.py");
+    assert.equal(resolveWorkspaceFileLink("./gen_pillars.py", has), "gen_pillars.py");
+    // The encoded destination resolves against the listing's real name.
+    assert.equal(resolveWorkspaceFileLink("plot%20one.png", has), "plot one.png");
+  });
+
+  it("leaves a path the workspace does not hold, a page, an anchor and a scheme alone", () => {
+    assert.equal(resolveWorkspaceFileLink("missing.py", has), undefined);
+    assert.equal(resolveWorkspaceFileLink("https://example.com/paper", has), undefined);
+    assert.equal(resolveWorkspaceFileLink("#section", has), undefined);
+    assert.equal(resolveWorkspaceFileLink("/abs/path", has), undefined);
+    assert.equal(resolveWorkspaceFileLink("../gen_pillars.py", has), undefined);
+  });
+});
+describe("the fingerprint that decides whether a file's bytes are re-read", () => {
+  const file = { modifiedAt: "2026-12-05T10:00:00.000Z", path: "figures/架构图.svg", size: 120 };
+
+  it("changes when the file is rewritten", () => {
+    assert.notEqual(workspaceFileFingerprint(file), workspaceFileFingerprint({ ...file, size: 121 }));
+    assert.notEqual(workspaceFileFingerprint(file), workspaceFileFingerprint({ ...file, modifiedAt: "2026-12-05T10:01:00.000Z" }));
+  });
+
+  it("stays the same when the listing reports the same file", () => {
+    assert.equal(workspaceFileFingerprint(file), workspaceFileFingerprint({ ...file }));
+  });
+});
