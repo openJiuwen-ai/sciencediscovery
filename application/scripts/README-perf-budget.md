@@ -30,7 +30,7 @@ node --experimental-strip-types --no-warnings --test test/perf-budget.test.ts
 
 ## 机制（四件怎么配合）
 
-```
+```text
 shell.log ──parse-perf-timeline.mjs──▶ 事件流（按 module-load 切会话，
                                         provisioning 标记分 first/warm 档）
               │
@@ -142,6 +142,45 @@ recording-done）**不是**端到端窗口的划分，直接相加是错的：
    对的死预算行）。
 4. **防呆测试已钉**：hang 线必须严格高于回归线；容差被锁在
    1.2-2.0 区间；verdict 内存表与 json 必须一致（单一真源）。
+
+## 真机实测三件套（首对话到底花在哪）
+
+CI 用 mock 模型，测得的是**应用侧**耗时；真实用户装完机器，等他的是
+应用侧 + 模型往返。两个数不是一回事，这一节的三件套就是拆它们用的。
+
+```bash
+# ① 拿真实模型跑一次首对话（需要 env.txt：BASE_URL / KEY / MODEL）
+bash scripts/perf-real-first-chat.sh
+#   输出 release/perf-real/<时间戳>/，含 shell.log / api.log / judge-shell.log /
+#   gate.log / model-summary.txt / first-chat-sse.log
+
+# ② 拆首对话窗口，逐段列出，残差必须为 0
+node scripts/first-chat-timeline.mjs <judge-shell.log 或 shell.log>
+#   marker 口径：日志里有 event=sd-perf（api.log 真的写出来了）
+#   http  口径：没有 sd-perf 时退回访问日志 + model-sse-summary
+#   --mode auto（默认）自动选并声明用了哪个；--json 给机器读
+#   退出码 0=账对得上 / 1=账对不上或时钟倒挂 / 2=用法错或压根没对话
+
+# ③ 两台机器的账本对比（只比恒等式，不比绝对毫秒）
+node scripts/reconcile-report.mjs <参考日志> <用户日志>
+#   绝对毫秒差异是机器差异，不是缺陷；residual 0 是否双方都成立才是判定
+```
+
+**两种口径为什么必须都支持**：`event=sd-perf` 由 api 的可操作日志写出，
+只有 API 端配置了日志器才有（CI 冒烟有）。打包版直接跑时 api.log 可能
+是空的，此时 marker 口径无米下锅——但这次运行并非不可测，访问日志
+（stack 的 stdout）永远在。只认 marker 口径，会把一次真实的 8 秒首对话
+读成“测不了”，或者退化成只报应用侧的那 3.4 秒。
+
+**模型占比是第三条轴**：marker 口径下它藏在 `first-byte` 段里，http 口径
+下它就是 dispatch→首字节。两种口径都把它**和窗口并排报**，绝不折进窗口
+——读者要的那句话是“8 秒里有 4.6 秒在等模型”，不是“应用侧 3.4 秒”。
+
+**dataDir 必须用 realpath**：macOS 上 `/var` 是 `/private/var` 的软链，
+`mktemp` 给的是前者、app 内部用后者。播种 `/var/...` 会让 venv 的相对
+软链解析成一跳之差，start-stack 直接失败；就算没失败，api 日志器写的是
+它自己那份 dataDir，播种错了就一条 `[api]` 行都收不到——一次看着健康的
+运行，sd-perf 标记全丢。`perf-real-first-chat.sh` 在播种前做 realpath。
 
 ## 已知边界（诚实清单）
 

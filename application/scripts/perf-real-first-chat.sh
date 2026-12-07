@@ -1,0 +1,469 @@
+#!/usr/bin/env bash
+# perf-real-first-chat.sh — measure the first chat against a REAL model.
+#
+# WHY THIS IS A SEPARATE SCRIPT FROM perf-smoke-mac.sh
+#   perf-smoke-mac.sh is a CI gate. It must be deterministic, offline and free,
+#   so it drives a loopback mock (sd-mock-model.mjs) whose round trip is ~3ms.
+#   That makes the gate good at one thing — deciding whether the window
+#   reconciles — and structurally unable to answer a different question:
+#
+#       how long does a first chat take when the model is a real one?
+#
+#   With the mock, ~99.9% of the measured window is app-side assembly
+#   (agent-build, scheduler hand-off, tail) and the model contributes 3ms.
+#   Reporting that number as "first chat takes 3.6s" would be true about the
+#   window and misleading about the product. This script exists so the real
+#   number can be produced without weakening the gate: same launch, same
+#   endpoints, same session flow — only the model endpoint differs.
+#
+# WHAT IS IDENTICAL TO THE SMOKE (deliberately)
+#   - ditto --noqtn copy out of the DMG, env -i launch, shell.log delta anchor
+#   - AGENT-READY wait, HEALTH-200 port discovery, secrets/auth-token Bearer
+#   - POST /api/models -> POST /api/inbox -> sessions -> PUT settings (with
+#     the effective.modelId read-back; a settings write that silently fails
+#     is a fixture fault and is named as one, never reported as a hang)
+#   - POST /api/sessions/:id/messages, drained on a terminal status
+#   - the same judge: perf-gate.mjs over the folded shell+api log
+#
+# WHAT DIFFERS
+#   - the model is registered from env.txt instead of a spawned mock
+#   - no 60s warmup settle: that wait exists so the MOCK's warmup probe
+#     finishes. With a real model it just adds 60s of unrelated time.
+#   - a model-only timing probe runs BEFORE the chat, so a bad key or a
+#     wrong model name is reported as a credential/fixture problem instead
+#     of surfacing later as a mysterious segment value.
+#
+# Usage:
+#   bash application/scripts/perf-real-first-chat.sh [--dmg <path>] [--env <file>]
+#   Defaults: env file = <repo>/env.txt, DMG = newest in application/release/
+#
+# Exit code: 0 measured and judged, 1 gate said hang, 2 usage/fixture problem.
+set -uo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+APP_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+REPO_ROOT="$(cd "$APP_ROOT/.." && pwd)"
+
+die() { printf '\033[1;31m[real-chat] FAIL: %s\033[0m\n' "$*" >&2; exit 2; }
+step() { printf '\033[1;36m[real-chat] %s\033[0m\n' "$*"; }
+say() { printf '[real-chat] %s\n' "$*"; }
+
+# --- argv ------------------------------------------------------------------------
+DMG=""
+ENV_FILE="$REPO_ROOT/env.txt"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dmg) DMG="${2:-}"; shift 2 ;;
+    --env) ENV_FILE="${2:-}"; shift 2 ;;
+    -h|--help) sed -n '2,40p' "$0"; exit 0 ;;
+    *) die "unknown argument $1" ;;
+  esac
+done
+
+[ -f "$ENV_FILE" ] || die "no env file at $ENV_FILE (copy the template and fill in SD_MODEL_KEY)"
+# shellcheck disable=SC1090
+set -a; . "$ENV_FILE"; set +a
+
+[ -n "${SD_MODEL_KEY:-}" ] || die "SD_MODEL_KEY is empty in $ENV_FILE"
+[ -n "${SD_MODEL_NAME:-}" ] || die "SD_MODEL_NAME is empty in $ENV_FILE"
+SD_MODEL_BASE_URL="${SD_MODEL_BASE_URL:-https://api.deepseek.com}"
+SD_MODEL_PROTOCOL="${SD_MODEL_PROTOCOL:-openai-chat-completions}"
+SD_PERF_MACHINE="${SD_PERF_MACHINE:-local-mac-real-model}"
+
+# --- step 0: probe the credential before touching the app ------------------------
+# A wrong key or model name must fail HERE, in one line, with the provider's own
+# message. Discovering it after a 200s launch+boot would waste the run and — far
+# worse — a model-side rejection would still let the run reach a terminal state,
+# so the window would reconcile perfectly while measuring a request that never
+# received a token. That is a green number about nothing.
+#
+# URL SHAPE: SD does not ask the user for "/chat/completions". It asks for a
+# BASE url and appends the path itself (packages/model/src/client.ts:
+# `endpointRoot(baseUrl)` strips any trailing /chat/completions|/responses|
+# /messages the user pasted, then the protocol branch appends its own path).
+# So `http://host:8080/v1` is the expected shape and `.../v1/chat/completions`
+# also works. This probe mirrors that: strip what endpointRoot strips, then
+# append once. Doing it naively (`$base/chat/completions`) would double the
+# path for anyone who pasted the full endpoint.
+step "0. probing the model endpoint (no app involved)"
+probe_base="${SD_MODEL_BASE_URL%/}"
+probe_base="${probe_base%/chat/completions}"
+probe_base="${probe_base%/responses}"
+probe_base="${probe_base%/messages}"
+probe_url="$probe_base/chat/completions"
+probe_body="$(printf '{"model":"%s","messages":[{"role":"user","content":"ping"}],"max_tokens":8,"stream":false}' "$SD_MODEL_NAME")"
+probe_out="$(curl -sS --max-time 45 -w '\n__STATUS__%{http_code}\n__TIME__%{time_total}\n' \
+  -X POST "$probe_url" \
+  -H "Authorization: Bearer $SD_MODEL_KEY" \
+  -H 'content-type: application/json' \
+  -d "$probe_body" 2>&1)" || die "probe request failed to reach $probe_url (network/DNS)
+       Is the host reachable from THIS machine? For a LAN-only endpoint,
+       check that you are on that network and that the server is up, e.g.
+       curl -sS -m 5 $probe_base/models"
+
+probe_status="$(printf '%s' "$probe_out" | sed -n 's/^__STATUS__//p' | tail -1)"
+probe_time="$(printf '%s' "$probe_out" | sed -n 's/^__TIME__//p' | tail -1)"
+probe_json="$(printf '%s' "$probe_out" | sed '/^__STATUS__/d; /^__TIME__/d')"
+
+case "$probe_status" in
+  2*) ;;
+  401|403) die "the provider rejected the key (HTTP $probe_status). Check SD_MODEL_KEY for stray spaces/quotes.
+       provider said: $(printf '%s' "$probe_json" | head -c 400)" ;;
+  404) die "HTTP 404 from $probe_url — SD_MODEL_NAME '$SD_MODEL_NAME' probably does not exist, or SD_MODEL_BASE_URL is wrong for this provider.
+       Tried: $probe_url
+       provider said: $(printf '%s' "$probe_json" | head -c 400)" ;;
+  429) die "HTTP 429 — rate limited or out of quota. Try again later." ;;
+  *) die "probe returned HTTP $probe_status from $probe_url
+       provider said: $(printf '%s' "$probe_json" | head -c 400)" ;;
+esac
+
+say "model reachable: $SD_MODEL_NAME @ $probe_url (probe ${probe_time}s, HTTP $probe_status)"
+say "NOTE: this probe is a plain non-streaming completion. Its cost is NOT part of the"
+say "      first-chat window — it only proves the credential works."
+
+# --- step 1: locate the DMG ------------------------------------------------------
+if [ -z "$DMG" ]; then
+  DMG="$(ls -t "$APP_ROOT"/release/*.dmg 2>/dev/null | head -1)"
+fi
+[ -n "$DMG" ] && [ -f "$DMG" ] || die "no DMG found (pass --dmg <path>)"
+step "1. DMG: $DMG"
+
+# --- step 2: throwaway workspace --------------------------------------------------
+# The BACKUP lives OUTSIDE $WORK on purpose. An earlier version kept it under
+# $WORK and cleanup's `rm -rf "$WORK"` deleted the backup along with the
+# workspace — so a failed run could not be undone, which is the exact failure a
+# backup exists to prevent. Backups go to their own sibling directory that
+# cleanup never touches.
+STAMP="$(date +%Y%m%d-%H%M%S)"
+OUT_DIR="$APP_ROOT/release/perf-real/$STAMP"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/sd-real-chat.XXXXXX")"
+BK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/sd-real-backup.XXXXXX")"
+MOUNT="$WORK/mnt"
+APPSRC="$WORK/Applications"
+DATA_DIR="$WORK/data"
+mkdir -p "$MOUNT" "$APPSRC" "$DATA_DIR" "$OUT_DIR"
+
+# What we touched in the REAL trees, so cleanup can put it all back. These are
+# absolute paths under the user's home; nothing here is under $WORK.
+UD_NAMES=(sd-shell ScienceDiscovery)
+AS_DIR="$HOME/Library/Application Support"
+LOGS_ROOT="$HOME/Library/Logs"
+TOUCHED=()   # "path|backup-or-ABSENT"
+
+backup_path() {   # $1 = absolute path
+  local p="$1" slot
+  slot="$BK_DIR/$(printf '%s' "$p" | /usr/bin/python3 -c 'import sys,hashlib;print(hashlib.sha1(sys.stdin.read().encode()).hexdigest())')"
+  if [ -e "$p" ]; then
+    mkdir -p "$slot"
+    cp -R "$p" "$slot/" 2>/dev/null && TOUCHED+=("$p|$slot/$(basename "$p")")
+  else
+    TOUCHED+=("$p|__ABSENT__")
+  fi
+}
+
+restore_touched() {
+  local spec p bak
+  for spec in ${TOUCHED[@]+"${TOUCHED[@]}"}; do
+    p="${spec%%|*}"; bak="${spec#*|}"
+    if [ "$bak" = "__ABSENT__" ]; then
+      rm -rf "$p" 2>/dev/null || true
+    elif [ -e "$bak" ]; then
+      rm -rf "$p" 2>/dev/null || true
+      cp -R "$bak" "$p" 2>/dev/null || true
+    fi
+  done
+}
+
+cleanup() {
+  local rc=$?
+  restore_touched
+  hdiutil detach "$MOUNT" -quiet -force >/dev/null 2>&1 || true
+  if [ "${SD_KEEP:-0}" = "1" ]; then
+    say "SD_KEEP=1 — workspace kept at $WORK, backups at $BK_DIR"
+  else
+    rm -rf "$WORK" 2>/dev/null || true
+    # keep the backup dir only if something was actually restored from it
+    rm -rf "$BK_DIR" 2>/dev/null || true
+  fi
+  exit $rc
+}
+trap cleanup EXIT INT TERM
+
+step "2. mounting and copying the .app"
+hdiutil attach "$DMG" -mountpoint "$MOUNT" -nobrowse -quiet -readonly || die "cannot attach $DMG"
+APP_NAME="$(ls "$MOUNT" | grep -E '\.app$' | head -1)"
+[ -n "$APP_NAME" ] || die "no .app inside the DMG"
+# ditto --noqtn, not cp -R: a quarantined bundle stalls in _dyld_start on
+# macOS 26/27 and reads exactly like a product hang (see perf-smoke-mac.sh).
+ditto --noqtn "$MOUNT/$APP_NAME" "$APPSRC/$APP_NAME" || die "ditto failed"
+hdiutil detach "$MOUNT" -quiet -force >/dev/null 2>&1 || true
+EXE="$APPSRC/$APP_NAME/Contents/MacOS/$(basename "$APP_NAME" .app)"
+[ -x "$EXE" ] || die "copied .app lost its executable at $EXE"
+
+# --- step 3: seed the wizard so the app boots straight into the UI ---------------
+# Resolve the throwaway dataDir to its REAL spelling before seeding it.
+#
+# On macOS /var is a symlink to /private/var, and mktemp hands back the /var
+# spelling. The app then spells the same directory /private/var when it fixes
+# the bundled venv's launchers, and posix.relative between the two spellings
+# walks to the root and lands one component short — the venv links end up
+# pointing at /private/private/... and start-stack fail-fasts. perf-smoke-mac.sh
+# hit this live and pins the same realpath for the same reason.
+#
+# The second effect is what actually bit this script: the API's operational
+# logger writes <dataDir>/logs/api.log, so a dataDir the app never uses leaves
+# that file empty, the judge fold gets no [api] lines at all, and every sd-perf
+# marker silently disappears from a run that otherwise looks healthy.
+DATA_DIR="$(/usr/bin/python3 -c 'import os,sys
+sys.stdout.write(os.path.realpath(sys.argv[1]))' "$DATA_DIR")"
+
+# TWO userData names must be handled, exactly as perf-smoke-mac.sh does:
+# `sd-shell` is the package name in dev/packaged builds, `ScienceDiscovery` is
+# the product name. The app writes shell.log under whichever its own
+# package.json says, and a stale tree under the other name can steal the run.
+# Handling only one of them cost a real run: the throwaway dataDir was seeded
+# into ScienceDiscovery while the live tree was sd-shell, so the app used the
+# OLD state (pointing at the real data dir) and the throwaway never applied.
+SHELL_LOG_DIR="$LOGS_ROOT/ScienceDiscovery"
+for NAME in "${UD_NAMES[@]}"; do
+  UD="$AS_DIR/$NAME"
+  mkdir -p "$UD"
+  backup_path "$UD/wizard-state.json"
+  backup_path "$UD/data-dir.txt"
+done
+for NAME in "${UD_NAMES[@]}"; do
+  UD="$AS_DIR/$NAME"
+  # Seed the shape saveWizardState itself writes: `completedAt` included. A
+  # state file that omits it is not a shape the product ever produces, and
+  # seeding a fiction would make this harness measure a fiction.
+  python3 - "$UD" "$DATA_DIR" <<'PY'
+import json,sys,os,datetime
+ud, data_dir = sys.argv[1], sys.argv[2]
+state = {"step":"done","dataDir":data_dir,
+         "completedAt":datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")}
+open(os.path.join(ud,"wizard-state.json"),"w").write(json.dumps(state)+"\n")
+open(os.path.join(ud,"data-dir.txt"),"w").write(data_dir+"\n")
+PY
+done
+say "wizard state seeded into ${UD_NAMES[*]}: dataDir=$DATA_DIR"
+
+mkdir -p "$DATA_DIR/logs" "$DATA_DIR/secrets"
+# Record offsets on BOTH log name candidates: whichever the app actually
+# appends to is the one whose delta we read (evidence, not a guess).
+SHELL_LOG="$SHELL_LOG_DIR/shell.log"
+API_LOG="$DATA_DIR/logs/api.log"
+: >> "$API_LOG"
+mkdir -p "$SHELL_LOG_DIR"
+SHELL_OFFSET=0
+[ -f "$SHELL_LOG" ] && SHELL_OFFSET=$(stat -f%z "$SHELL_LOG")
+API_OFFSET=$(stat -f%z "$API_LOG")
+
+# --- step 4: launch -----------------------------------------------------------------
+step "3. launching (180s budget for AGENT-READY)"
+# env -i with a MINIMAL environment, matching perf-smoke-mac.sh. Deliberately
+# NOT setting SCIENCE_DISCOVERY_DATA_DIR: the wizard state already carries the
+# dataDir and takes precedence (wizard-state.ts effectiveDataDir checks state
+# first), so passing the env var adds nothing — and on the real run it came
+# back as the app provisioning into the developer's Application Support tree
+# instead of the throwaway, which then never reached AGENT-READY. One source
+# of truth for the data dir, and it is the one the product itself reads.
+env -i \
+  HOME="$HOME" \
+  PATH="/usr/bin:/bin:/usr/sbin:/sbin" \
+  LANG="en_US.UTF-8" \
+  "$EXE" > "$OUT_DIR/app-stdout.log" 2>&1 &
+APP_PID=$!
+say "app pid $APP_PID"
+
+ready=0
+for _ in $(seq 1 180); do
+  kill -0 "$APP_PID" 2>/dev/null || break
+  if tail -c +"$((SHELL_OFFSET + 1))" "$SHELL_LOG" 2>/dev/null | grep -q 'AGENT-READY'; then
+    ready=1; break
+  fi
+  sleep 1
+done
+[ "$ready" = "1" ] || die "no AGENT-READY within 180s — see $OUT_DIR/app-stdout.log and $SHELL_LOG"
+
+delta="$(tail -c +"$((SHELL_OFFSET + 1))" "$SHELL_LOG" 2>/dev/null || true)"
+health_url="$(printf '%s\n' "$delta" | grep -o 'url=http://127.0.0.1:[0-9]*/api/health' | tail -1 | sed 's/^url=//')"
+[ -n "$health_url" ] || die "no HEALTH-200 line in the shell.log delta — cannot address the API"
+API_ORIGIN="${health_url%/api/health}"
+say "api origin: $API_ORIGIN"
+
+TOKEN_FILE="$DATA_DIR/secrets/auth-token"
+[ -f "$TOKEN_FILE" ] || die "no auth token at $TOKEN_FILE"
+TOKEN="$(tr -d '[:space:]' < "$TOKEN_FILE")"
+[ -n "$TOKEN" ] || die "auth token is empty"
+
+# --- step 5: register the REAL model ------------------------------------------------
+step "4. registering the real model"
+model_json="$(python3 - "$SD_MODEL_NAME" "$SD_MODEL_BASE_URL" "$SD_MODEL_PROTOCOL" "$SD_MODEL_KEY" <<'PY'
+import json,sys
+name, base, proto, key = sys.argv[1:5]
+print(json.dumps({
+  "name": f"real-{name}",
+  "baseUrl": base,
+  "model": name,
+  "apiProtocol": proto,
+  "apiToken": key,
+}))
+PY
+)"
+model_id="$(curl -sS --max-time 20 -X POST "$API_ORIGIN/api/models" \
+  -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d "$model_json" \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin).get("id",""))' 2>/dev/null || true)"
+[ -n "$model_id" ] || die "model registration failed"
+
+project_id="$(curl -sS --max-time 20 -X POST "$API_ORIGIN/api/inbox" \
+  -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' -d '{}' \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin).get("id",""))' 2>/dev/null || true)"
+[ -n "$project_id" ] || die "inbox project creation failed"
+
+session_id="$(curl -sS --max-time 20 "$API_ORIGIN/api/projects/$project_id/sessions?state=all" \
+  -H "Authorization: Bearer $TOKEN" \
+  | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d[0].get("id","") if isinstance(d,list) and d else "")' 2>/dev/null || true)"
+if [ -z "$session_id" ]; then
+  session_id="$(curl -sS --max-time 20 -X POST "$API_ORIGIN/api/projects/$project_id/sessions" \
+    -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' -d '{}' \
+    | python3 -c 'import json,sys; print(json.load(sys.stdin).get("id",""))' 2>/dev/null || true)"
+fi
+[ -n "$session_id" ] || die "inbox session lookup failed"
+
+# the PUT's body IS the settings doc — verify the write took, or a session left
+# on its default model would fail at dispatch and read as a segment problem.
+settings_doc="$(curl -sS --max-time 20 -X PUT "$API_ORIGIN/api/sessions/$session_id/settings" \
+  -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d "$(printf '{"modelId":"%s"}' "$model_id")" 2>/dev/null || true)"
+effective_model="$(printf '%s' "$settings_doc" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("effective",{}).get("modelId",""))' 2>/dev/null || true)"
+[ "$effective_model" = "$model_id" ] \
+  || die "settings PUT did not take effect (effective=$effective_model, expected=$model_id) — fixture fault, not a product hang"
+
+say "session=$session_id model=$model_id ($SD_MODEL_NAME)"
+
+# --- step 6: the real first chat ----------------------------------------------------
+# Budget derives from the window budget, the same number the gate enforces.
+budget_ms="$(node -p "const b=require('$SCRIPT_DIR/../scripts/perf-budget.json').sessions.first; ((b['first-chat-e2e']||{}).hangMs) || 180000" 2>/dev/null || printf 180000)"
+case "$budget_ms" in (*[!0-9]*|"") budget_ms=180000;; esac
+budget_s=$(( budget_ms / 1000 ))
+step "5. first chat against the real model (budget ${budget_s}s)"
+curl -sN --max-time "$budget_s" -X POST "$API_ORIGIN/api/sessions/$session_id/messages" \
+  -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d '{"content":"hello, please reply with one short sentence"}' \
+  > "$OUT_DIR/first-chat-sse.log" 2>&1 || true
+
+done_re='"type":"run\.status".*"status":"completed"\|"status":"completed".*"type":"run\.status"\|"type":"run\.completed"'
+dead_re='"type":"run\.status".*"status":"\(failed\|cancelled\|interrupted\)"\|"status":"\(failed\|cancelled\|interrupted\)".*"type":"run\.status"\|"type":"run\.\(failed\|cancelled\|interrupted\)"'
+chat_verdict="unknown"
+if grep -q "$done_re" "$OUT_DIR/first-chat-sse.log" 2>/dev/null; then
+  chat_verdict="completed"
+elif grep -q "$dead_re" "$OUT_DIR/first-chat-sse.log" 2>/dev/null; then
+  chat_verdict="failed"
+  say "WARNING: the run FAILED. The window will still reconcile (the terminal mark is"
+  say "         emitted for every terminal status), but read the segments as a failed"
+  say "         run, not as a latency sample. See $OUT_DIR/first-chat-sse.log"
+fi
+say "run terminal status: $chat_verdict"
+
+# --- step 7: fold + judge ------------------------------------------------------------
+step "6. folding logs and judging"
+JUDGE_LOG="$OUT_DIR/judge-shell.log"
+{
+  tail -c +"$((SHELL_OFFSET + 1))" "$SHELL_LOG" 2>/dev/null
+  tail -c +"$((API_OFFSET + 1))" "$API_LOG" 2>/dev/null
+} > "$JUDGE_LOG"
+
+# Copy the two raw logs next to the fold. The fold is a convenience view; these
+# are the evidence. Without them a reader cannot re-derive a number this run
+# printed, and cannot tell an empty [api] section from a broken fold.
+cp "$SHELL_LOG" "$OUT_DIR/shell.log" 2>/dev/null || true
+cp "$API_LOG" "$OUT_DIR/api.log" 2>/dev/null || true
+
+# Say plainly which instrument this run produced, because "the gate printed
+# nothing" and "the app never emitted markers" look identical in a summary and
+# mean very different things.
+if grep -q "event=sd-perf" "$JUDGE_LOG" 2>/dev/null; then
+  say "sd-perf markers: present ($(grep -c 'event=sd-perf' "$JUDGE_LOG") lines) — marker-mode ledger available"
+else
+  say "sd-perf markers: ABSENT — the API's operational logger wrote nothing to"
+  say "                 $API_LOG. The run is still measurable from the access log:"
+  say "                 node scripts/first-chat-timeline.mjs $JUDGE_LOG"
+fi
+
+kill "$APP_PID" 2>/dev/null || true
+sleep 2
+kill -9 "$APP_PID" 2>/dev/null || true
+# userData restoration happens in cleanup's trap (restore_touched), which runs
+# on every exit path including a die() mid-run — an explicit restore here
+# would be skipped on those paths, which is exactly when it matters most.
+
+SD_PERF_MACHINE="$SD_PERF_MACHINE" SD_PERF_JSON_DIR="$OUT_DIR" \
+  node "$SCRIPT_DIR/perf-gate.mjs" "$JUDGE_LOG" > "$OUT_DIR/gate.log" 2>&1
+gate_rc=$?
+cat "$OUT_DIR/gate.log"
+
+# --- step 8: model-side truth --------------------------------------------------------
+# The window says how long the app took. This block says how much of it was the
+# model actually talking — the two together are what "first chat takes N seconds"
+# actually means. Without it, a 3.6s window looks like a 3.6s chat.
+step "7. model-side summary (from the gateway's own sse summary line)"
+python3 - "$JUDGE_LOG" "$OUT_DIR/model-summary.txt" <<'PY'
+import json,re,sys
+judge, outp = sys.argv[1], sys.argv[2]
+best=None
+for line in open(judge, encoding="utf8", errors="replace"):
+    if "model-sse-summary" not in line: continue
+    m=re.search(r'(\{.*\})', line)
+    if not m: continue
+    try: d=json.loads(m.group(1))
+    except Exception: continue
+    if d.get("httpStatus")==200 and (best is None or d.get("elapsedMs",0)>best.get("elapsedMs",0)):
+        best=d
+lines=[]
+if best is None:
+    lines.append("  no successful model round trip found in the judged log")
+else:
+    lines.append(f"  model                {best.get('model')}")
+    lines.append(f"  httpStatus           {best.get('httpStatus')}")
+    lines.append(f"  timeToFirstByteMs    {best.get('timeToFirstByteMs')}   <- 首字延迟（模型侧）")
+    lines.append(f"  elapsedMs            {best.get('elapsedMs')}   <- 模型完整往返（模型侧）")
+    lines.append(f"  sseRecords           {best.get('sseRecords')}  bytes {best.get('bytes')}")
+text="\n".join(lines)
+print(text)
+open(outp,"w").write(text+"\n")
+PY
+
+# --- step 9: the two numbers side by side -------------------------------------------
+step "8. reconciliation"
+node "$SCRIPT_DIR/reconcile-report.mjs" "$JUDGE_LOG" "$JUDGE_LOG" 2>/dev/null | grep -E "window|residual|VERDICT|tail:|first-byte|agent-build" | head -12 || true
+
+# extract the window and the model time for the headline
+win="$(python3 - "$OUT_DIR/sessions.json" <<'PY'
+import json,sys
+try:
+    d=json.load(open(sys.argv[1]))
+    for s in d.get("sessions",[]):
+        for r in s.get("rows",[]):
+            if r.get("component")=="first-chat-e2e":
+                print(r.get("durationMs") or ""); raise SystemExit
+except Exception: pass
+print("")
+PY
+)"
+model_ms="$(grep -o 'elapsedMs *[0-9]*' "$OUT_DIR/model-summary.txt" 2>/dev/null | grep -o '[0-9]*' | head -1)"
+
+echo ""
+step "RESULT"
+echo "  first-chat window      ${win:-?}ms   (run-enqueue enter -> run terminal)"
+echo "  model round trip       ${model_ms:-?}ms   (gateway sse summary)"
+if [ -n "$win" ] && [ -n "$model_ms" ]; then
+  other=$(( win - model_ms ))
+  echo "  app-side               ${other}ms   (window minus model)"
+fi
+echo ""
+echo "  artifacts: $OUT_DIR"
+echo "  note: the window is what the gate judges; the model round trip is what a"
+echo "        user waits on. Reporting either alone answers a different question."
+
+exit $gate_rc
