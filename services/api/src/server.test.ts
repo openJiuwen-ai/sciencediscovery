@@ -8438,7 +8438,7 @@ test("model connectivity endpoint uses the encrypted saved credential", async (c
   assert.doesNotMatch(JSON.stringify(tested.body), /encrypted-connectivity-token/);
 });
 
-test("model connectivity test takes its limit from the profile and a request override", async (context) => {
+test("model connectivity test takes its limit from the profile and stores the last result", async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `model-connectivity-timeout-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });
   context.after(() => removeTestRoot(tempRoot));
@@ -8509,6 +8509,14 @@ test("model connectivity test takes its limit from the profile and a request ove
   });
   assert.equal(timedOut.response.status, 200);
   assert.equal(timedOut.body.category, "timeout");
+  // The failure is stored with the destination and limit it ran under, and the
+  // profile revision stays put so this page may test again.
+  const afterTimeout = await jsonRequest<ModelProfile[]>(`${origin}/api/models`, { headers: authorization });
+  const timedOutProfile = afterTimeout.body.find((profile) => profile.id === created.body.id)!;
+  assert.equal(timedOutProfile.lastConnectivityTest?.category, "timeout");
+  assert.equal(timedOutProfile.lastConnectivityTest?.timeoutMs, 300);
+  assert.equal(timedOutProfile.lastConnectivityTest?.destination.baseUrl, `${providerOrigin}/v1`);
+  assert.equal(timedOutProfile.updatedAt, created.body.updatedAt, "recording a result must not move the revision");
   // One retry may raise the limit without editing the saved profile.
   const retried = await jsonRequest<ModelConnectivityTestResult>(endpoint, {
     headers: authorization,
@@ -8517,6 +8525,16 @@ test("model connectivity test takes its limit from the profile and a request ove
   });
   assert.equal(retried.response.status, 200);
   assert.equal(retried.body.ok, true);
+  const afterRetry = await jsonRequest<ModelProfile[]>(`${origin}/api/models`, { headers: authorization });
+  const retriedProfile = afterRetry.body.find((profile) => profile.id === created.body.id)!;
+  assert.equal(retriedProfile.lastConnectivityTest?.ok, true);
+  assert.equal(retriedProfile.lastConnectivityTest?.timeoutMs, 5_000);
+  // 「忽略这次结果」 clears it without running another probe.
+  assert.equal((await fetch(`${origin}/api/models/missing/test-result`, { headers: authorization, method: "DELETE" })).status, 404);
+  const cleared = await fetch(`${origin}/api/models/${created.body.id}/test-result`, { headers: authorization, method: "DELETE" });
+  assert.equal(cleared.status, 200);
+  const afterClear = await jsonRequest<ModelProfile[]>(`${origin}/api/models`, { headers: authorization });
+  assert.equal(afterClear.body.find((profile) => profile.id === created.body.id)?.lastConnectivityTest, undefined);
 });
 
 test("provider REST discovers models, reports upstream failure, and keeps manual fallback honest", async (context) => {
