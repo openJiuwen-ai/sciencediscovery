@@ -4859,6 +4859,18 @@
       ]
     },
     {
+      "source": "apps/desktop/src/views/model-test-record.ts",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/model-test-record.test.ts",
+          "layer": "ut",
+          "complexity": "C1"
+        }
+      ]
+    },
+    {
       "source": "apps/desktop/src/auth/run-session.ts",
       "risk": "P1",
       "owner": "desktop",
