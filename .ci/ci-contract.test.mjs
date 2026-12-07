@@ -483,6 +483,52 @@ test("Windows distribution gate builds the native Electron installer", async () 
   ]);
 });
 
+test("Hyperbot E2E provision creates the Worker venv without requiring .venv first", async (t) => {
+  const scriptPath = join(defaultRepositoryRoot, ".ci", "provision-hyperbot-e2e.sh");
+  const script = await readFile(scriptPath, "utf8");
+  assert.doesNotMatch(
+    script,
+    /venv_dir="\$\(cd "\$\(dirname "\$python"\)\/\.\." && pwd\)"/,
+    "cd into dirname($python)/.. fails before uv venv creates .venv",
+  );
+  assert.match(script, /^\s*venv_dir="\$home\/\.venv"\s*$/m);
+  assert.match(script, /^\s*uv venv --python 3\.12 "\$venv_dir"\s*$/m);
+
+  await mkdir(testRoot, { recursive: true });
+  const root = await mkdtemp(join(testRoot, "hyperbot-provision-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const home = join(root, "hyperbot-home");
+  const checkout = join(root, "hyperbot");
+  await mkdir(join(checkout, "apps", "server"), { recursive: true });
+  await mkdir(join(checkout, "packages", "agent-core", "worker"), { recursive: true });
+  await writeFile(join(checkout, "package.json"), "{}\n");
+  await writeFile(join(checkout, "packages", "agent-core", "worker", "requirements.txt"), "\n");
+
+  const bin = join(root, "bin");
+  await mkdir(bin, { recursive: true });
+  const log = join(root, "commands.log");
+  const shellLog = log.replaceAll("'", "'\\''");
+  await writeFile(join(bin, "npx"), `#!/usr/bin/env bash\nprintf 'npx %s\\n' "$*" >>'${shellLog}'\nexit 0\n`, { mode: 0o755 });
+  await writeFile(join(bin, "uv"), `#!/usr/bin/env bash\nprintf 'uv %s\\n' "$*" >>'${shellLog}'\nexit 0\n`, { mode: 0o755 });
+
+  const python = join(home, ".venv", "bin", "python");
+  const result = spawnSync("bash", [scriptPath], {
+    cwd: defaultRepositoryRoot,
+    env: {
+      ...process.env,
+      PATH: `${bin}:${process.env.PATH || ""}`,
+      HYPERBOT_CHECKOUT: checkout,
+      SCIENCE_E2E_HYPERBOT_HOME: home,
+      SCIENCE_E2E_HYPERBOT_PYTHON: python,
+    },
+    encoding: "utf8",
+  });
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const commands = await readFile(log, "utf8");
+  assert.ok(commands.includes(`uv venv --python 3.12 ${home}/.venv`), commands);
+  assert.match(commands, /uv pip install --python /);
+});
+
 async function filesBelow(root, relative = "") {
   const files = [];
   for (const entry of await readdir(join(root, relative), { withFileTypes: true })) {

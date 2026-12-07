@@ -29,7 +29,7 @@ ln -s "$checkout/packages" "$home/packages"
   npx --yes pnpm@11.25.0 run build
 )
 
-venv_dir="$(cd "$(dirname "$python")/.." && pwd)"
+venv_dir="$home/.venv"
 uv venv --python 3.12 "$venv_dir"
 uv pip install --python "$python" -r "$checkout/packages/agent-core/worker/requirements.txt"
 printf 'Hyperbot E2E deployment ready at %s\n' "$home"
