@@ -18,6 +18,8 @@ import assert from "node:assert/strict";
 
 import { createIdeaResearchClient } from "./research.js";
 import { RunTokenRegistry } from "../evolution/llm-proxy.js";
+import { normalizeIdeaTreeSettings } from "../store/settings.js";
+import { DEFAULT_IDEA_TREE_SETTINGS } from "@sciencediscovery/schema";
 
 const GLOBAL = {
   templateId: "scientific-hypothesis-general/v1",
@@ -77,6 +79,59 @@ test("a research is created with the Session's Idea Tree parameters", async () =
 test("with no override a research gets the deployment parameters unchanged", async () => {
   const payload = await createdPayload(storeWith({}));
   assert.deepEqual(payload.settings, GLOBAL);
+});
+
+/**
+ * I02 on the server side: the same boundary table the settings panel enforces
+ * (`apps/desktop/tests/idea-tree-settings.test.tsx`), applied to the contract
+ * this command actually reads — the store's own bound check, and the settings
+ * that leave for the engine.
+ *
+ * The two ends of each range have to survive verbatim, and a value outside the
+ * range has to be refused by the write path. What must never happen is the
+ * third outcome: a refused or absent entry silently becoming `null` (which the
+ * engine reads as unlimited) or the previous value being replaced by a clamp.
+ */
+const IDEA_TREE_BOUNDS = [
+  { field: "maxDepth", min: 1, max: 20 },
+  { field: "maxNodes", min: 2, max: 10_000 },
+  { field: "maxTokens", min: 1, max: Number.MAX_SAFE_INTEGER },
+] as const;
+
+test("the Idea Tree bounds hold on the server: both ends reach the engine, the rest is refused", async () => {
+  for (const { field, min, max } of IDEA_TREE_BOUNDS) {
+    for (const value of [min, max]) {
+      const stored = normalizeIdeaTreeSettings({ [field]: value } as never, DEFAULT_IDEA_TREE_SETTINGS);
+      assert.equal(stored[field], value, `${field}=${value} is stored verbatim`);
+      const payload = await createdPayload(storeWith({ [field]: value }));
+      assert.equal(payload.settings[field], value, `${field}=${value} is what the engine gets`);
+    }
+
+    for (const bad of [min - 1, max + 1, min + 0.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      assert.throws(
+        () => normalizeIdeaTreeSettings({ [field]: bad } as never, DEFAULT_IDEA_TREE_SETTINGS),
+        new RegExp(field, "u"),
+        `${field}=${String(bad)} must be refused rather than stored`,
+      );
+    }
+
+    // Omitting the field keeps the stored value; it is neither clamped nor read
+    // as unlimited, and that is what the next research carries.
+    const omitted = normalizeIdeaTreeSettings({}, DEFAULT_IDEA_TREE_SETTINGS);
+    assert.equal(omitted[field], DEFAULT_IDEA_TREE_SETTINGS[field], `${field} keeps the stored value`);
+    const payload = await createdPayload(storeWith({ [field]: DEFAULT_IDEA_TREE_SETTINGS[field] }));
+    assert.equal(payload.settings[field], DEFAULT_IDEA_TREE_SETTINGS[field], `${field} reaches the engine unchanged`);
+  }
+
+  // A cleared box and a numeric string are not integers. Both are refused at the
+  // store, so neither can be read as 0 (a clamp) or as "unlimited".
+  // @ts-expect-error the empty string is the wrong type on purpose: this row asserts the store refuses it.
+  assert.throws(() => normalizeIdeaTreeSettings({ maxDepth: "" }, DEFAULT_IDEA_TREE_SETTINGS), /maxDepth/u);
+  // @ts-expect-error a numeric string is the wrong type on purpose: this row asserts the store refuses it.
+  assert.throws(() => normalizeIdeaTreeSettings({ maxNodes: "12" }, DEFAULT_IDEA_TREE_SETTINGS), /maxNodes/u);
+  // An explicit `null` token cap stays the one documented way to remove the cap;
+  // it is an intent, not an invalid number, and it is never produced by `""`.
+  assert.equal(normalizeIdeaTreeSettings({ maxTokens: null }, DEFAULT_IDEA_TREE_SETTINGS).maxTokens, null);
 });
 
 function researchView(status: string, id = "research-1") {
