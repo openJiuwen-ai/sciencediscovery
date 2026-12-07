@@ -455,3 +455,106 @@ test("reply menu branches at the selected reply without its later conversation",
   });
   await info.attach("journey-report", { body: "Selected reply and preceding context restored; later turns absent; original unchanged.", contentType: "text/plain" });
 });
+
+// #2090 P11: one package through the whole journey — exported from a
+// conversation, downloaded, imported into a project, reopened after a reload and
+// continued. Each step asserts what the reader sees, and the last one asserts the
+// continuation really carries the conversation rather than an empty copy.
+test("a conversation exported, downloaded, imported and continued survives a reload", async ({ page }, info) => {
+  const mock = await installMockApi(page, { sessions: [makeSession({ messages })] });
+  await page.route("**/research-package/**", async route => {
+    const url = new URL(route.request().url());
+    const method = route.request().method();
+    if (url.pathname.endsWith("/preview")) {
+      return route.fulfill({ json: { revision: "revision-1", estimatedBytes: 8192,
+        files: [{ path: "results.csv", size: 123, selected: true }], omissions: [] } });
+    }
+    if (url.pathname.endsWith("/exports")) {
+      return route.fulfill({ json: { id: "export-1", status: "completed", filename: "conversation.sdresearch" } });
+    }
+    if (url.pathname.endsWith("/inspect")) {
+      return route.fulfill({ json: { manifest: { source: { title: "恢复的研究" }, omissions: [] },
+        objectCount: 2, recordsBytes: 100, packageChecksum: "inspected-package" } });
+    }
+    if (method === "POST" && url.pathname.endsWith("/import")) {
+      const projectId = url.pathname.split("/")[3]!;
+      mock.state.sessions.push(Object.assign(makeSession({ id: `import-${projectId}`, projectId, title: "恢复的研究", messages }),
+        { researchSnapshot: { role: "imported_snapshot", state: "ready", continuationAvailable: true } }));
+      return route.fulfill({ json: { importedSessionIds: [`import-${projectId}`] } });
+    }
+    if (url.pathname.endsWith("/research-continuations")) {
+      const source = url.pathname.split("/")[3]!;
+      const record = mock.state.sessions.find(session => session.id === source)!;
+      const id = `continued-${source}`;
+      mock.state.sessions.push(Object.assign({ ...record, id, title: "可继续的研究" },
+        { researchSnapshot: { role: "research_copy", state: "ready" } }));
+      return route.fulfill({ json: { id: `op-${source}`, sourceSessionId: source, state: "ready", entrySessionId: id } });
+    }
+    if (url.pathname.endsWith(".sdresearch") || url.pathname.endsWith("/download")) {
+      return route.fulfill({ body: "package bytes", contentType: "application/octet-stream" });
+    }
+    return route.fulfill({ status: 404, json: { error: "not part of this journey" } });
+  });
+
+  // The continuation runs on its own route, outside the package prefix.
+  await page.route("**/research-continuations", async route => {
+    const source = new URL(route.request().url()).pathname.split("/")[3]!;
+    const record = mock.state.sessions.find(session => session.id === source)!;
+    const id = `continued-${source}`;
+    mock.state.sessions.push(Object.assign({ ...record, id, title: "可继续的研究" },
+      { researchSnapshot: { role: "research_copy", state: "ready" } }));
+    return route.fulfill({ json: { id: `op-${source}`, sourceSessionId: source, state: "ready", entrySessionId: id } });
+  });
+
+  await page.goto("/");
+  await expect(page.locator(".task-head-title")).toHaveText("晶体结构分析");
+
+  await test.step("1. Export and download the conversation", async () => {
+    await revealAndClick(page, page.getByRole("button", { name: "会话菜单", exact: true }));
+    await page.getByRole("menuitem", { name: "导出", exact: true }).hover();
+    await page.getByRole("menuitem", { name: "导出会话" }).click();
+    const dialog = page.getByRole("dialog", { name: "导出会话" });
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole("button", { name: /^完整导出/ }).click();
+    const downloaded = page.waitForEvent("download");
+    await dialog.getByRole("button", { name: "开始导出" }).click();
+    const file = (await downloaded).suggestedFilename();
+    expect(file).toBe("conversation.sdresearch");
+    await expect(page.locator(".research-toast.is-success")).toContainText("证据包已保存");
+  });
+
+  await test.step("2. Import the downloaded package into this project", async () => {
+    await page.getByRole("button", { name: "导入会话", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "导入会话" });
+    await expect(dialog).toBeVisible();
+    await dialog.locator(".research-import-select").selectOption("project-1");
+    const chooser = page.waitForEvent("filechooser");
+    await dialog.locator(".research-package-upload").click();
+    await (await chooser).setFiles({ name: "conversation.sdresearch", mimeType: "application/octet-stream", buffer: Buffer.from("package bytes") });
+    await expect(dialog.locator(".research-file-card")).toContainText("conversation.sdresearch");
+    await dialog.getByRole("button", { name: "导入", exact: true }).click();
+    // The imported copy opens read-only, with the conversation it carried.
+    await expect(page.locator(".task-head-title")).toHaveText("恢复的研究");
+    await expect(page.locator(".research-package-notice")).toContainText("只读");
+    await expect(page.locator(".conversation")).toContainText("下文结论");
+  });
+
+  await test.step("3. The imported copy is still there after a reload", async () => {
+    await page.reload();
+    await expect(page.locator(".side-session-name", { hasText: "恢复的研究" })).toBeVisible();
+    await page.locator(".side-session-name", { hasText: "恢复的研究" }).click();
+    await expect(page.locator(".task-head-title")).toHaveText("恢复的研究");
+    await expect(page.locator(".research-package-notice")).toContainText("只读");
+    await expect(page.locator(".conversation")).toContainText("下文结论");
+  });
+
+  await test.step("4. Continue it, and the writable copy carries the conversation", async () => {
+    await page.getByRole("button", { name: "继续聊天", exact: true }).click();
+    await expect(page.locator(".task-head-title")).toHaveText("可继续的研究");
+    await expect(page.locator("#composer-textarea")).toBeVisible();
+    await expect(page.locator(".conversation")).toContainText("下文结论");
+    await expect(page.locator(".research-package-notice")).toHaveCount(0);
+  });
+
+  await info.attach("journey-report", { body: "1. Exported and downloaded the conversation.\n2. Imported the downloaded package into a project; the read-only copy showed its conversation.\n3. Reloaded: the copy and its content were still there.\n4. Continued it: the writable copy carried the conversation and offered the composer.\n", contentType: "text/plain" });
+});
