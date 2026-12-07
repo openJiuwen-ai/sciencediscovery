@@ -1,36 +1,36 @@
-# perf-smoke-win.ps1 — packaged setup.exe install first-launch smoke run
+﻿# perf-smoke-win.ps1 - packaged setup.exe install first-launch smoke run
 # (the Windows twin of perf-smoke-mac.sh; timing-gate step 6 for the win
 # chain).
 #
 # WINDOWS FACTS this design is built on:
-#   - shell.log (packaged) lives at <install>\logs\shell.log — exe dirname
+#   - shell.log (packaged) lives at <install>\logs\shell.log - exe dirname
 #     + logs (platform/win32.ts shellLogDirPackagedWin32). NOT userData.
 #   - userData (wizard-state.json) lives at %APPDATA%\<name> (Electron
 #     standard; name candidates sd-shell / ScienceDiscovery, same as mac).
 #   - api.log (the [api] sd-perf first-chat segments) lives at
-#     <dataDir>\logs\api.log — same as mac, the payload writes it.
+#     <dataDir>\logs\api.log - same as mac, the payload writes it.
 #
 # RAILS (the mac smoke's three, translated):
-#   rail 1 — data dir: the real userData's wizard-state.json is backed up,
+#   rail 1 - data dir: the real userData's wizard-state.json is backed up,
 #     seeded with step=done + a throwaway dataDir, restored on exit.
-#   rail 2 — the log: byte offset of <install>\logs\shell.log recorded
+#   rail 2 - the log: byte offset of <install>\logs\shell.log recorded
 #     before launch; only the appended delta is judged (rotation-safe:
 #     shrank-past-offset = the whole file is the delta).
-#   rail 3 — single-instance lock: a running ScienceDiscovery would make
-#     the smoke instance exit instantly — detect up front, die with a
+#   rail 3 - single-instance lock: a running ScienceDiscovery would make
+#     the smoke instance exit instantly - detect up front, die with a
 #     message.
 #
-# THE CHAT (the ⑤ metric's own measurement, F33/F34/F39/F40 rails from
+# THE CHAT (the (5) metric's own measurement, F33/F34/F39/F40 rails from
 # the mac smoke all apply): mock model on 127.0.0.1 (port 0, kernel
 # atomic), register via POST /api/models, inbox project + session, PUT
 # settings with round-trip verification, POST messages, drain the SSE to
 # a terminal status. The wait is bounded by the SUM of the eight api hang
-# budgets (read from perf-budget.json — node one-liner, same as mac).
+# budgets (read from perf-budget.json - node one-liner, same as mac).
 #
 # ROUNDS: round 1 = first session (fresh copy + fresh dataDir + one real
 # chat). Round 2 relaunches the same exe on the same dataDir (warm
-# session, bootstrap short-circuits) with NO chat — the no-chat exemption
-# covers its ⑤ rows. SD_SMOKE_ROUNDS=1 keeps single-round behaviour.
+# session, bootstrap short-circuits) with NO chat - the no-chat exemption
+# covers its (5) rows. SD_SMOKE_ROUNDS=1 keeps single-round behaviour.
 #
 # Exit codes (gate codes pass through; smoke-specific ones beyond them):
 #   0  smoke ran AND the gate passed
@@ -38,12 +38,12 @@
 #   2  usage error (bad path / instance running)
 #   3  gate: sessions exist but none judged (F1)
 #   6  the app produced no judgable log delta at all
-#   7  the first-chat chain broke before the ⑤ pairs could be measured
+#   7  the first-chat chain broke before the (5) pairs could be measured
 #
 # Environment:
 #   SD_SMOKE_TIMEOUT_MS   AGENT-READY wait budget, default 300000
 #   SD_SMOKE_KEEP=1       keep the throwaway dirs (paths printed on exit)
-#   SD_SMOKE_NO_CHAT=1    skip the chat (launch-only; ⑤ = no-chat exemption)
+#   SD_SMOKE_NO_CHAT=1    skip the chat (launch-only; (5) = no-chat exemption)
 #   SD_SMOKE_SKIP_LOCK=1  bypass the single-instance preflight (mock runs)
 #   SD_SMOKE_LOG_OUT=path also copy the judged delta to <path>
 #
@@ -71,7 +71,7 @@ $Gate = Join-Path $ScriptDir "perf-gate.mjs"
 
 # --- resolve the exe --------------------------------------------------------------
 if (-not $ExePath) {
-  # the install gate's throwaway (newest %TEMP%\sd-install-gate.*) first —
+  # the install gate's throwaway (newest %TEMP%\sd-install-gate.*) first -
   # the one-click chain calls the smoke right after installing
   $gates = Get-ChildItem -Path $env:TEMP -Directory -Filter "sd-install-gate.*" -ErrorAction SilentlyContinue |
     Sort-Object LastWriteTime -Descending
@@ -86,7 +86,7 @@ if (-not $ExePath) {
     Sort-Object LastWriteTime -Descending | Select-Object -First 1
   if ($rel) { $ExePath = $rel.FullName }
 }
-if (-not $ExePath) { Die "no ScienceDiscovery.exe found — pass -ExePath (or run the install gate first)" 2 }
+if (-not $ExePath) { Die "no ScienceDiscovery.exe found - pass -ExePath (or run the install gate first)" 2 }
 if (-not (Test-Path $ExePath)) { Die "exe not found: $ExePath" 2 }
 Step "smoke target: $ExePath"
 
@@ -94,7 +94,7 @@ Step "smoke target: $ExePath"
 if ($env:SD_SMOKE_SKIP_LOCK -ne "1") {
   $running = Get-Process -Name "ScienceDiscovery" -ErrorAction SilentlyContinue
   if ($running) {
-    Die "a ScienceDiscovery instance is already running (pid $($running[0].Id)) — quit it first" 2
+    Die "a ScienceDiscovery instance is already running (pid $($running[0].Id)) - quit it first" 2
   }
 }
 
@@ -108,13 +108,13 @@ New-Item -ItemType Directory -Force -Path $DataDir, $AppDir | Out-Null
 # --- state the cleanup needs ------------------------------------------------------
 $script:AppProc = $null
 $script:MockProc = $null
-$script:Backups = @()   # @{ UserData; Backup } pairs — restore first, wipe second
+$script:Backups = @()   # @{ UserData; Backup } pairs - restore first, wipe second
 
 function Kill-AppTree {
   # taskkill /T walks the whole tree (the mac smoke's BFS descendant kill
   # translated): TERM-equivalent first, KILL after. Detached provisioners
   # (micromamba) whose argv still references the throwaway paths must not
-  # outlive the smoke — the residue check would report them (F22 shape).
+  # outlive the smoke - the residue check would report them (F22 shape).
   param([System.Diagnostics.Process]$Proc)
   if ($Proc -and -not $Proc.HasExited) {
     cmd /c "taskkill /PID $($Proc.Id) /T /F 2>nul" | Out-Null
@@ -146,20 +146,20 @@ function Cleanup {
   }
   Restore-Wizard
   if ($Keep -eq "1") {
-    Write-Host "[perf-smoke-win] KEEP=1 — kept for debugging: $SmokeDir"
+    Write-Host "[perf-smoke-win] KEEP=1 - kept for debugging: $SmokeDir"
   } else {
     Remove-Item -Recurse -Force $SmokeDir -ErrorAction SilentlyContinue
   }
 }
-# trap / try-finally: PowerShell has no bash-style EXIT trap — the try
+# trap / try-finally: PowerShell has no bash-style EXIT trap - the try
 # below opens BEFORE the wizard seeding (the first line that mutates real
 # user state) so every failure path restores it. Signal handling (Ctrl-C)
 # lands in the finally too (PS runs it on pipeline stop).
 
 try {
-  # --- rail 1: wizard state (real %APPDATA%\<name>) — backup, seed, restore-on-exit --
+  # --- rail 1: wizard state (real %APPDATA%\<name>) - backup, seed, restore-on-exit --
   # PS 5.1 compat: Set-Content -Encoding utf8 writes a BOM the app's Node
-  # JSON.parse chokes on — write the seed BOM-less via UTF8Encoding($false).
+  # JSON.parse chokes on - write the seed BOM-less via UTF8Encoding($false).
   $script:utf8NoBom = New-Object System.Text.UTF8Encoding($false)
   $names = @("sd-shell", "ScienceDiscovery")
   foreach ($name in $names) {
@@ -193,7 +193,7 @@ try {
   if (Test-Path $LogPath) { $LogOffset = (Get-Item $LogPath).Length }
   Step "log: $LogPath (offset $LogOffset; judging only the appended delta)"
 
-  # rail 2b: api.log offset — <dataDir>\logs\api.log
+  # rail 2b: api.log offset - <dataDir>\logs\api.log
   $ApiLog = Join-Path $DataDir "logs\api.log"
   $ApiLogOffset = 0
   if (Test-Path $ApiLog) { $ApiLogOffset = (Get-Item $ApiLog).Length }
@@ -246,13 +246,13 @@ try {
     Start-Sleep -Seconds 2
   }
 
-  # --- chat fixture helpers (the ⑤ measurement) ------------------------------------
+  # --- chat fixture helpers (the (5) measurement) ------------------------------------
   function Read-HealthOrigin {
     # the API origin from the run's own HEALTH-200 evidence line.
     #
     # Take the LAST match, not the first. A relaunched or reconnecting app
     # emits a second HEALTH line on a new port, and the first one is then a
-    # dead address — addressing it would send the fixture's first chat to a
+    # dead address - addressing it would send the fixture's first chat to a
     # socket nobody is listening on and read as a hang rather than the wiring
     # bug it is. The macOS twin has always taken the last match (`tail -1`);
     # this is the same choice, so the two predicates cannot disagree.
@@ -268,21 +268,21 @@ try {
   function Send-FirstChat {
     # 1. API origin (from evidence, not guesses)
     $origin = Read-HealthOrigin
-    if (-not $origin) { Write-Host "[perf-smoke-win] no HEALTH-200 in the delta — cannot address the API"; return $false }
+    if (-not $origin) { Write-Host "[perf-smoke-win] no HEALTH-200 in the delta - cannot address the API"; return $false }
     # 2. the Bearer token the app itself issued for this data dir
     $tokenFile = Join-Path $DataDir "secrets\auth-token"
     if (-not (Test-Path $tokenFile)) { Write-Host "[perf-smoke-win] no auth token at $tokenFile"; return $false }
     # PS 5.1: Get-Content -Raw on an EMPTY file returns $null, and $null.Trim()
-    # is a terminating error — guard before trimming.
+    # is a terminating error - guard before trimming.
     $token = ""
     if ((Get-Item $tokenFile).Length -gt 0) { $token = (Get-Content -Raw $tokenFile).Trim() }
     if (-not $token) { Write-Host "[perf-smoke-win] auth token is empty"; return $false }
-    # 3. the mock model — port 0 lets the kernel bind atomically (F34); the
+    # 3. the mock model - port 0 lets the kernel bind atomically (F34); the
     #    mock prints the port it actually bound; bounded wait for the line.
-    #    node on PATH may be a .cmd shim — Start-Process -RedirectStandardOutput
+    #    node on PATH may be a .cmd shim - Start-Process -RedirectStandardOutput
     #    (CreateProcess) cannot run .cmd shims; run through cmd /c so both
     #    node.exe and the nvm shim work, with the script path quoted. The
-    #    mock's CHILD node runs under that cmd — kill the whole cmd /T tree
+    #    mock's CHILD node runs under that cmd - kill the whole cmd /T tree
     #    (Stop-Process on the cmd pid would orphan the node listener, F22).
     $mockLog = Join-Path $SmokeDir "mock-model.log"
     $mockScript = Join-Path $ScriptDir "sd-mock-model.mjs"
@@ -294,7 +294,7 @@ try {
       if ($script:MockProc.HasExited) { break }
       if (Test-Path $mockLog) {
         # PS 5.1: Get-Content -Raw on an empty file returns $null and
-        # [regex]::Match($null, ...) throws ArgumentNullException — a mock
+        # [regex]::Match($null, ...) throws ArgumentNullException - a mock
         # that died before writing must reach the graceful failure below,
         # not crash the step (F56).
         $txt = Get-Content -Raw $mockLog -ErrorAction SilentlyContinue
@@ -335,46 +335,46 @@ try {
     try {
       $settings = Invoke-RestMethod -Method Put -Uri "$origin/api/sessions/$sessionId/settings" -Headers $headers -Body (@{ modelId = $model.id } | ConvertTo-Json -Compress) -TimeoutSec 10
       if ($settings.effective.modelId -ne $model.id) {
-        Write-Host "[perf-smoke-win] session settings PUT did not take effect (effective=$($settings.effective.modelId), expected $($model.id)) — a fixture fault, not a 5 hang"
+        Write-Host "[perf-smoke-win] session settings PUT did not take effect (effective=$($settings.effective.modelId), expected $($model.id)) - a fixture fault, not a 5 hang"
         return $false
       }
     } catch {
       Write-Host "[perf-smoke-win] session settings PUT failed: $($_.Exception.Message)"
       return $false
     }
-    # 5. open the SSE run and drain it — bounded by the SUM of the eight
+    # 5. open the SSE run and drain it - bounded by the SUM of the eight
     #    api hang budgets (F39: one number for the wait and the read).
-    # F55: the budget file path must ride ARGV, not the JS source — in
+    # F55: the budget file path must ride ARGV, not the JS source - in
     #    PowerShell "\\\\" is a TWO-character literal (the .Replace never
     #    matches Join-Path's single backslashes), so an embedded path
-    #    reaches node as `require("C:\Users\…")` where \U \p \t are escapes
+    #    reaches node as `require("C:\Users\...")` where \U \p \t are escapes
     #    and the require throws into the silent fallback.
     # F54: the one-liner prints MILLISECONDS; divide to seconds once and
     #    use the seconds everywhere (a raw ms value in FromSeconds() bounds
     #    a stalled stream at ~90 hours, not 325 s). A budget file that
-    #    cannot be read fails LOUDLY — a silent 325 fallback would silently
+    #    cannot be read fails LOUDLY - a silent 325 fallback would silently
     #    shorten the F14-class settle windows (the mac twin derives the
     #    same number from the same file).
     $budgetPath = Join-Path $ScriptDir "perf-budget.json"
     $budgetMs = & node -e ('const b=require(process.argv[1]).sessions.first; const api=["run-enqueue","run-schedule","agent-build","skills-list","skills-import","model-dispatch","first-byte","recording-done"]; console.log(api.reduce((s,c)=>s+((b[c]||{}).hangMs||0),0))') $budgetPath
     if ($LASTEXITCODE -ne 0 -or -not $budgetMs) {
-      Write-Host "[perf-smoke-win] FAIL: cannot read the budget file ($budgetPath) — the chat bound MUST come from perf-budget.json, refusing the fallback"
+      Write-Host "[perf-smoke-win] FAIL: cannot read the budget file ($budgetPath) - the chat bound MUST come from perf-budget.json, refusing the fallback"
       return $false
     }
     $budgetMsVal = 0
     if (-not ([int]::TryParse([string]$budgetMs, [ref]$budgetMsVal)) -or $budgetMsVal -lt 1) {
-      Write-Host "[perf-smoke-win] FAIL: budget file returned a non-numeric sum ('$budgetMs') — refusing the fallback"
+      Write-Host "[perf-smoke-win] FAIL: budget file returned a non-numeric sum ('$budgetMs') - refusing the fallback"
       return $false
     }
     $budgetS = [int]($budgetMsVal / 1000)
     Step "first chat: session=$sessionId model=$($model.id) mock=127.0.0.1:$mockPort (budget ${budgetS}s)"
     $sseLog = Join-Path $SmokeDir "first-chat-sse.log"
-    # SSE streaming: Invoke-WebRequest buffers by default — use a raw
+    # SSE streaming: Invoke-WebRequest buffers by default - use a raw
     # HttpClient with ReadAsStream + StreamReader to drain as it arrives
     # (the terminal status event is the done signal; the mock closes fast,
     # but a stalled stream must still hit the budget and fall through).
     # PS 5.1: HttpClient.Timeout does NOT cut a stalled ReadAsStream under
-    #    ResponseHeadersRead — a CancellationTokenSource is the real bound.
+    #    ResponseHeadersRead - a CancellationTokenSource is the real bound.
     Add-Type -AssemblyName System.Net.Http
     $client = New-Object System.Net.Http.HttpClient
     $cts = New-Object System.Threading.CancellationTokenSource
@@ -407,19 +407,19 @@ try {
       Start-Sleep -Seconds 1
       try { if (-not $script:MockProc.HasExited) { Stop-Process -Id $script:MockProc.Id -Force -ErrorAction SilentlyContinue } } catch {}
     }
-    # F34/F40: the drain's exit is NOT a verdict — consult the terminal status
+    # F34/F40: the drain's exit is NOT a verdict - consult the terminal status
     $sse = if (Test-Path $sseLog) { Get-Content -Raw $sseLog } else { "" }
     # F12 (win twin): the old test was a bare `-match '"status":"completed"'`
-    # over the WHOLE file, so any frame that merely carried that value — a
-    # tool's own completed status, a nested artefact — satisfied it. -Raw makes
+    # over the WHOLE file, so any frame that merely carried that value - a
+    # tool's own completed status, a nested artefact - satisfied it. -Raw makes
     # it worse: one string, so any two halves anywhere in the log would match
     # an ordered pattern too. Split into frames first (each SSE event is one
     # `data: {json}` line) and require each half on the SAME line. Key order is
     # not pinned by the schema, so both orders are accepted rather than
     # assuming one. `run.completed` is a real terminal EVENT TYPE here (not a
     # status value; see services/api/src/runs/index.ts), so it stays a valid
-    # signal on its own — but R-C19 anchored it to the serialised key
-    # `"type":"run…"`. The bare substring it used to be was satisfied by any
+    # signal on its own - but R-C19 anchored it to the serialised key
+    # `"type":"run..."`. The bare substring it used to be was satisfied by any
     # frame mentioning the name in its text, e.g. a tool trace quoting it,
     # which read a still-running chat as drained. JSON.stringify escapes a
     # nested copy as \"type\":\"run.completed\", so anchoring costs nothing and
@@ -433,11 +433,11 @@ try {
       $_ -match '"type":"run\.(failed|cancelled|interrupted)"'
     })
     if ($deadFrame.Count -gt 0) {
-      Write-Host "[perf-smoke-win] first chat run reached a FAILED/CANCELLED/INTERRUPTED terminal status (sse log: $sseLog) — the 5 chain broke mid-run, not a segment hang"
+      Write-Host "[perf-smoke-win] first chat run reached a FAILED/CANCELLED/INTERRUPTED terminal status (sse log: $sseLog) - the 5 chain broke mid-run, not a segment hang"
       return $false
     }
     if ($doneFrame.Count -eq 0) {
-      Write-Host "[perf-smoke-win] first chat run never reached a terminal status within the chat budget (${budgetS}s, sse log: $sseLog) — the run stalled"
+      Write-Host "[perf-smoke-win] first chat run never reached a terminal status within the chat budget (${budgetS}s, sse log: $sseLog) - the run stalled"
       return $false
     }
     Write-Host "[perf-smoke-win] first chat drained (budget ${budgetS}s, sse log: $sseLog)"
@@ -453,12 +453,12 @@ try {
   # off and the gate reads it missing. Round 1 had this (F14); round 2 did not,
   # which made the warm round's warmup-done a guaranteed HANG. A fast machine
   # sometimes wins the race (real warm runs measured 614-863ms); a cold catalog
-  # (~48s) never does — the bug therefore looked like "warmup never fires".
+  # (~48s) never does - the bug therefore looked like "warmup never fires".
   #
   # F55: the path rides argv (an embedded path loses to PowerShell's
   # two-character "\\" literal); a read that fails or yields nothing readable
   # falls to the floor LOUDLY (the floor exists for a broken number, not for a
-  # broken read — and the mac twin behaves the same way: it prints the 20 s
+  # broken read - and the mac twin behaves the same way: it prints the 20 s
   # floor and continues rather than failing the run, so both platforms judge
   # a missing budget identically).
   function Settle-Warmup {
@@ -468,7 +468,7 @@ try {
     $warmupBudget = -1
     $null = [int]::TryParse([string]$warmupRaw, [ref]$warmupBudget)
     if ($warmupBudget -lt 0) {
-      Write-Host "[perf-smoke-win] WARN: cannot read the warmup budget ($budgetPath) — settling by the 20s floor"
+      Write-Host "[perf-smoke-win] WARN: cannot read the warmup budget ($budgetPath) - settling by the 20s floor"
       $warmupBudget = 20000
     }
     if ($warmupBudget -lt 20000) { $warmupBudget = 20000 }
@@ -491,15 +491,15 @@ try {
       $noChat = $env:SD_SMOKE_NO_CHAT -eq "1"
       if (-not $noChat) {
         $ok = Send-FirstChat
-        if (-not $ok) { Die "first chat failed — the 5 api segments cannot be measured (fix the chain or set SD_SMOKE_NO_CHAT=1 for a launch-only smoke)" 7 }
+        if (-not $ok) { Die "first chat failed - the 5 api segments cannot be measured (fix the chain or set SD_SMOKE_NO_CHAT=1 for a launch-only smoke)" 7 }
       }
       Kill-AppTree $script:AppProc
     }
     "exited" {
-      Step "app exited during the smoke window — judging whatever it logged"
+      Step "app exited during the smoke window - judging whatever it logged"
     }
     default {
-      Step "no AGENT-READY within ${timeoutMs}ms — judging the log (a hang the gate should name)"
+      Step "no AGENT-READY within ${timeoutMs}ms - judging the log (a hang the gate should name)"
       Kill-AppTree $script:AppProc
     }
   }
@@ -519,7 +519,7 @@ try {
   if (-not $noChat2 -and $state -eq "ready") {
     $j = Get-Content -Raw $JudgeLog
     if ($j -notmatch "event=sd-perf component=run-enqueue phase=done") {
-      Die "first chat sent but no run-enqueue done pair reached the judged log — the 5 api segments were not collected" 7
+      Die "first chat sent but no run-enqueue done pair reached the judged log - the 5 api segments were not collected" 7
     }
   }
 
@@ -549,10 +549,10 @@ try {
         # killing here truncated the pair and made the warm round's
         # warmup-done a guaranteed HANG.
         $null = Settle-Warmup "round 2: AGENT-READY seen"
-        Step "round 2: AGENT-READY seen — terminating"
+        Step "round 2: AGENT-READY seen - terminating"
       }
-      "exited" { Step "round 2: app exited early — the delta still reaches the gate" }
-      default { Step "round 2: no AGENT-READY within ${timeoutMs}ms — judging the log" }
+      "exited" { Step "round 2: app exited early - the delta still reaches the gate" }
+      default { Step "round 2: no AGENT-READY within ${timeoutMs}ms - judging the log" }
     }
     Kill-AppTree $script:AppProc
     # fold round 2's delta into the judge log (both sessions judge together)
@@ -570,7 +570,7 @@ try {
   }
   if ($env:SD_PERF_JSON_DIR) {
     # PS 5.1: Set-Content -Encoding utf8 writes a BOM the report's node
-    # JSON.parse chokes on — WriteAllText + UTF8Encoding($false) is BOM-less.
+    # JSON.parse chokes on - WriteAllText + UTF8Encoding($false) is BOM-less.
     New-Item -ItemType Directory -Force -Path $env:SD_PERF_JSON_DIR -ErrorAction SilentlyContinue | Out-Null
     $pathsJson = @{ appCopy = $targetRoot; dataDir = $DataDir; smokeDir = $SmokeDir } | ConvertTo-Json -Compress
     [System.IO.File]::WriteAllText((Join-Path $env:SD_PERF_JSON_DIR "smoke-paths.json"), $pathsJson, $script:utf8NoBom)
@@ -578,7 +578,7 @@ try {
 
   # --- judge -----------------------------------------------------------------------------
   Step "judging $JudgeLog (gate args: $(if ($GateArgs) { $GateArgs -join ' ' } else { 'none' }))"
-  # direct invocation, array arguments — the gate's own exit code passes
+  # direct invocation, array arguments - the gate's own exit code passes
   # through untouched (0/1/3 are its verdicts). A cmd /c string would need
   # quote-escaping for paths with spaces; node + args array needs none.
   $gateLog = & node $Gate $JudgeLog @GateArgs 2>&1
