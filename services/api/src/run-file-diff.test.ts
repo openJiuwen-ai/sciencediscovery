@@ -113,6 +113,18 @@ describe("the line comparison behind a run's file diff", () => {
     assert.equal(diff.hunks?.[0]?.oldLines, 0);
   });
 
+  it("reads a trailing newline as a terminator, not as an extra empty line", () => {
+    // The line counts the row shows use the same definition.
+    const created = diffText("", "a\nb\n");
+    assert.equal(created.added, 2);
+    assert.deepEqual(created.hunks?.[0]?.lines, ["+a", "+b"], "no phantom empty added line");
+    const onlyTerminator = diffText("a\nb\n", "a\nb");
+    assert.deepEqual({ added: onlyTerminator.added, deleted: onlyTerminator.deleted }, { added: 0, deleted: 0 });
+    assert.deepEqual(onlyTerminator.hunks, []);
+    const appended = diffText("a\n", "a\nb\n");
+    assert.deepEqual({ added: appended.added, deleted: appended.deleted }, { added: 1, deleted: 0 });
+  });
+
   it("keeps the counts countLineChanges reports", () => {
     const before = "keep\nold one\nkeep two\nold two\nkeep three";
     const after = "keep\nnew one\nkeep two\nkeep three\nnew three";

@@ -35,6 +35,7 @@ import {
   isBinary,
   MAX_COUNTED_BYTES,
   MAX_COUNTED_LINES,
+  textLines,
 } from "./execution-lines.js";
 import type { SessionStore } from "./store.js";
 
@@ -46,10 +47,6 @@ export const DIFF_CONTEXT_LINES = 3;
 export const MAX_DIFF_CELLS = 1_000_000;
 
 type DiffOp = { kind: " " | "-" | "+"; text: string };
-
-function splitLines(text: string): string[] {
-  return text.length === 0 ? [] : text.split(/\r?\n/);
-}
 
 /**
  * Trim the equal start and end, so the comparison table is the changed window
@@ -165,8 +162,8 @@ function hunksOf(ops: readonly DiffOp[], context = DIFF_CONTEXT_LINES): FileDiff
  * which is what `countLineChanges` already reports at these sizes.
  */
 export function diffText(before: string, after: string): Pick<SessionFileDiff, "added" | "coarse" | "deleted" | "hunks"> {
-  const left = splitLines(before);
-  const right = splitLines(after);
+  const left = textLines(before);
+  const right = textLines(after);
   if (left.length > MAX_COUNTED_LINES || right.length > MAX_COUNTED_LINES) {
     return { ...countLineChanges(before, after), coarse: true, hunks: [] };
   }
