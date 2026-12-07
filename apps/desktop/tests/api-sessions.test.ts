@@ -32,6 +32,18 @@ function oneFile(body: string, headers: Record<string, string>): Parameters<type
   } as never;
 }
 
+/** A client whose file arrives in chunks, with no declared length. */
+function chunkedFile(chunks: readonly string[], headers: Record<string, string>): Parameters<typeof sessions.readWorkspaceFile>[0] {
+  return {
+    fetchStream: async () => new Response(new ReadableStream({
+      start(controller) {
+        for (const chunk of chunks) controller.enqueue(new TextEncoder().encode(chunk));
+        controller.close();
+      },
+    }), { headers }),
+  } as never;
+}
+
 describe("project and session reads", () => {
   it("lists projects and creates one with the name in the body", async () => {
     const stub = new StubClient().reply([]).reply({ firstSession: {}, project: {} });
@@ -186,6 +198,21 @@ describe("workspace files and artifacts", () => {
     const within = oneFile("12345", { "content-length": "5", "content-type": "image/png" });
     const file = await sessions.readWorkspaceFile(within, "s1", "small.png", 5);
     assert.equal(new TextDecoder().decode(file.bytes), "12345");
+  });
+
+  it("refuses a chunked file that crosses the bound while it streams", async () => {
+    const oversized = chunkedFile(["123", "456"], { "content-type": "image/png" });
+    await assert.rejects(
+      sessions.readWorkspaceFile(oversized, "s1", "big.png", 5),
+      (reason: unknown) => reason instanceof ApiRequestError && reason.code === "FILE_TOO_LARGE",
+    );
+  });
+
+  it("reads a chunked file that stays within the bound", async () => {
+    const within = chunkedFile(["12", "345"], { "content-type": "image/png" });
+    const file = await sessions.readWorkspaceFile(within, "s1", "small.png", 5);
+    assert.equal(new TextDecoder().decode(file.bytes), "12345");
+    assert.equal(file.mediaType, "image/png");
   });
 });
 
