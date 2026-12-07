@@ -31,9 +31,34 @@ test("executor discovery receives the entire tool catalog", () => {
   const registry = new ToolRegistry(tools, { createResultMessage: resultMessage });
   registry.promoteDiscovered(tools[0]!.name);
   assert.deepEqual(registry.catalogSpecs().map(({ name, discover }) => [name, discover]),
-    tools.map(({ name }) => [name, true]));
+    tools.map(({ name, deferred }) => [name, deferred ? true : undefined]));
   assert.equal(registry.promptSections("executor").length, 0);
   assert.ok(registry.visibleSpecs().some(tool => tool.name === "tool_search"));
+});
+
+test("Hyperbot catalogSpecs defers only deferred and rare tools", () => {
+  const tools = [
+    { name: "run_shell", label: "run", description: "run", parameters: Type.Object({}), async execute() { return { content: [], details: {} }; } },
+    { name: "wait_for_runner", label: "wait", description: "wait", parameters: Type.Object({}), async execute() { return { content: [], details: {} }; } },
+    { name: "read_file", label: "read", description: "read", parameters: Type.Object({}), async execute() { return { content: [], details: {} }; } },
+    { name: "task", label: "task", description: "task", parameters: Type.Object({}), async execute() { return { content: [], details: {} }; } },
+    { name: "update_plan", label: "plan", description: "plan", parameters: Type.Object({}), async execute() { return { content: [], details: {} }; } },
+    { name: "run_npu_job", label: "npu", description: "npu", parameters: Type.Object({}), async execute() { return { content: [], details: {} }; } },
+    { name: "timer_create", label: "timer", description: "timer", parameters: Type.Object({}), async execute() { return { content: [], details: {} }; } },
+    { name: "create_skill", label: "skill", description: "skill", parameters: Type.Object({}), deferred: true, async execute() { return { content: [], details: {} }; } },
+    { name: "mcp__biomed__search", label: "mcp", description: "mcp", parameters: Type.Object({}), deferred: true, async execute() { return { content: [], details: {} }; } },
+  ];
+  const registry = new ToolRegistry(tools, { createResultMessage: resultMessage });
+  const byName = Object.fromEntries(registry.catalogSpecs().map((spec) => [spec.name, spec.discover]));
+  assert.equal(byName.run_shell, undefined);
+  assert.equal(byName.wait_for_runner, undefined);
+  assert.equal(byName.read_file, undefined);
+  assert.equal(byName.task, undefined);
+  assert.equal(byName.update_plan, undefined);
+  assert.equal(byName.run_npu_job, true);
+  assert.equal(byName.timer_create, true);
+  assert.equal(byName.create_skill, true);
+  assert.equal(byName.mcp__biomed__search, true);
 });
 
 test("state commits are awaited and fail closed while observers remain isolated", async () => {

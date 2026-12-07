@@ -46,7 +46,14 @@ test("Hyperbot uses its enabled native webpage reader in place of the host reade
         () => {}, undefined, grants);
       try {
         assert.ok(tools.catalog.length > 0);
-        assert.ok(tools.catalog.every(tool => tool.discover === true));
+        const byName = Object.fromEntries(tools.catalog.map(tool => [tool.name, tool.discover]));
+        for (const name of ["run_shell", "check_runner", "wait_for_runner", "list_files", "read_file", "task"]) {
+          if (name in byName) assert.equal(byName[name], undefined, `${name} should be first-turn eager`);
+        }
+        for (const name of ["run_npu_job", "paper_extract_pdf", "timer_create", "create_skill"]) {
+          if (name in byName) assert.equal(byName[name], true, `${name} should stay behind tool_search`);
+        }
+        assert.ok(tools.catalog.some(tool => tool.discover !== true), "everyday tools omit discover");
         assert.equal(tools.catalog.some(tool => tool.name === "tool_search"), false);
         assert.match(tools.systemPrompt, /Hyperbot's tool_search/);
         assert.equal(tools.catalog.some(tool => tool.name === "web_fetch"), !nativeReader);

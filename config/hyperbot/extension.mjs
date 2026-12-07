@@ -69,5 +69,5 @@ export default {
     botId,
     modelRoutes: [modelRoute],
     ...(toolCatalogId && { submittedToolCatalogs: [{ id: toolCatalogId, version: process.env.SCIENCE_AGENT_HYPERBOT_TOOL_CATALOG_VERSION?.trim() || "1" }] }),
-  }]), webSearch, singlePageReader(webSearchToolPlugin({ nativeReader: true }), toolServices.registered)],
+  }]), webSearch, singlePageReader(webSearchToolPlugin({ nativeReader: true }), toolServices.registered, toolServices.scoped)],
 };
