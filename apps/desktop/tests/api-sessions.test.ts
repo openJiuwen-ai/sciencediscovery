@@ -144,6 +144,17 @@ describe("workspace files and artifacts", () => {
     assert.equal(stub.calls[2]!.path, "/api/sessions/session%2Fone/artifact-outputs");
   });
 
+  it("asks one run for its change to a file, encoding the run, the session and the path", async () => {
+    const stub = new StubClient().reply({ kind: "text", path: "data/a b.csv" });
+    const client = stub.asClient();
+
+    await sessions.readRunFileDiff(client, "session/one", "run/one", "data/a b.csv");
+
+    const call = split(stub.calls[0]!);
+    assert.equal(call.pathname, "/api/sessions/session%2Fone/runs/run%2Fone/file-diff");
+    assert.equal(call.query.get("path"), "data/a b.csv");
+  });
+
   it("reads file and artifact bytes with their type, and encodes both path and id", async () => {
     const stub = new StubClient().stream("file body").stream("artifact body");
     const client = stub.asClient();

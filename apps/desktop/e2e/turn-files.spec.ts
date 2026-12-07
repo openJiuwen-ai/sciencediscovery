@@ -6,7 +6,7 @@
  *   2. Assert a finished turn lists the files it wrote, before/after its artifact cards, without a heading.
  *   3. Assert the failed run's file is named between the failure and the workspace listing.
  *   4. Assert a child agent's file is not listed under the turn that delegated it.
- *   5. Assert a row opens the file in the right panel.
+ *   5. Assert a row opens the run's change to the file in the right panel, and a binary change says so.
  * Environment: Isolated Desktop Vite app with deterministic local API mocks.
  * Type: mocked
  * LLM: none; model behavior is deterministic fixture data.
@@ -183,6 +183,19 @@ test("a finished turn names the files it wrote, in the session workspace", async
   await page.route(`**/api/sessions/${SESSION}/file?*`, route => route.fulfill({
     body: SVG, contentType: "image/svg+xml", status: 200,
   }));
+  await page.route(`**/api/sessions/${SESSION}/runs/${DONE}/file-diff?*`, route => route.fulfill({
+    body: JSON.stringify({
+      added: 2, before: true, deleted: 1, kind: "text", path: "gen_pillars.py",
+      hunks: [{ lines: [" import x", "-print('old')", "+print('new')", "+print('more')"], newLines: 3, newStart: 1, oldLines: 2, oldStart: 1 }],
+    }),
+    contentType: "application/json",
+    status: 200,
+  }));
+  await page.route(`**/api/sessions/${SESSION}/runs/${FAILED}/file-diff?*`, route => route.fulfill({
+    body: JSON.stringify({ added: 0, before: true, deleted: 0, kind: "binary", path: "figures/pillars-v2.svg" }),
+    contentType: "application/json",
+    status: 200,
+  }));
 
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/");
@@ -233,8 +246,19 @@ test("a finished turn names the files it wrote, in the session workspace", async
   });
   expect(order.error).toBeLessThan(order.list);
   expect(order.list).toBeLessThan(order.workspace);
+  // A row opens what the run did to the file: the comparison, not the file.
+  await page.locator(".turn-files button.turn-file-row").filter({ hasText: "gen_pillars.py" }).click();
+  const diff = page.locator(".file-diff");
+  await expect(diff).toBeVisible();
+  await expect(diff).toContainText("@@ -1,2 +1,3 @@");
+  await expect(diff.locator(".file-diff-added")).toHaveText("+2");
+  await expect(diff.locator(".file-diff-deleted")).toHaveText("−1");
+  await expect(diff.locator(".file-diff-line.is-added")).toHaveCount(2);
+  await expect(diff.locator(".file-diff-line.is-deleted")).toHaveCount(1);
+
+  // A binary change has no lines to compare, and says so.
   await page.locator(".turn-files button.turn-file-head").filter({ hasText: "pillars-v2.svg" }).click();
-  await expect(page.locator(".image-view img").first()).toBeVisible();
+  await expect(page.locator(".doc-placeholder").filter({ hasText: "二进制文件有变动" })).toBeVisible();
 
   // The delegated turn lists its own file only.
   const delegated = page.locator(".turn-files").filter({ hasText: "已编辑 main-notes.md" });

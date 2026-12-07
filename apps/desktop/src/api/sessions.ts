@@ -24,6 +24,7 @@ import type {
   SessionArtifactOutput,
   SessionDetail,
   SessionExecutionRun,
+  SessionFileDiff,
   SessionListState,
   SessionRun,
   Subagent,
@@ -221,6 +222,25 @@ export function listArtifactOutputs(
 export function listExecutionRuns(client: ApiClient, sessionId: string): Promise<SessionExecutionRun[]> {
   return client.request<SessionExecutionRun[]>(
     `/api/sessions/${encodeURIComponent(sessionId)}/execution-runs`,
+  );
+}
+
+/**
+ * How one run changed one workspace file, as lines: the content before its
+ * first write against the content after its last.
+ *
+ * The run is the turn's run id, which is what the transcript's file list is
+ * keyed by; a file the run wrote more than once is compared as one change.
+ */
+export function readRunFileDiff(
+  client: ApiClient,
+  sessionId: string,
+  runId: string,
+  path: string,
+): Promise<SessionFileDiff> {
+  return client.request<SessionFileDiff>(
+    `/api/sessions/${encodeURIComponent(sessionId)}/runs/${encodeURIComponent(runId)}/file-diff`
+      + `?path=${encodeURIComponent(path)}`,
   );
 }
 
