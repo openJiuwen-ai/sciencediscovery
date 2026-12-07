@@ -23,9 +23,9 @@ export interface TurnFilesCardProps {
   /** The files this turn wrote that its artifact cards do not already show;
    *  absent or empty draws nothing. */
   files?: readonly TurnFile[];
-  /** Open one of the files in the right panel. Absent where the transcript is
+  /** Open what the run did to one of the files. Absent where the transcript is
    *  read-only: the rows then name the files and are not doors. */
-  onOpenFile?: (path: string) => void;
+  onOpenFile?: (file: TurnFile) => void;
 }
 
 /** What a row says about a file besides its name: whether the turn created it
@@ -91,9 +91,10 @@ function totals(files: readonly TurnFile[]): ReactNode {
  * these are the turn's supporting files, and a card each would read as more
  * deliverables than the turn has.
  *
- * A row opens the file in the right panel, where files are read. It is the file
- * as the workspace holds it now, not a fixed version; only a declared artifact
- * has one of those.
+ * A row opens what the run did to the file in the right panel: its lines before
+ * the run's first write against its lines after the last. A declared artifact
+ * still has a fixed version of its own; this comparison is the run's change to
+ * the file, and the file it reads is the one the workspace holds now.
  */
 export const TurnFilesCard = memo(function TurnFilesCard({ files, onOpenFile }: TurnFilesCardProps) {
   const [expanded, setExpanded] = useState(false);
@@ -119,7 +120,7 @@ export const TurnFilesCard = memo(function TurnFilesCard({ files, onOpenFile }: 
           aria-label={`${t.editedName(single.path)} · ${describe(single)}`}
           className="turn-file-head"
           disabled={!onOpenFile}
-          onClick={() => onOpenFile?.(single.path)}
+          onClick={() => onOpenFile?.(single)}
           title={t.open}
           type="button"
         >
@@ -140,7 +141,7 @@ export const TurnFilesCard = memo(function TurnFilesCard({ files, onOpenFile }: 
                 aria-label={`${file.path} · ${describe(file)}`}
                 className="turn-file-row"
                 disabled={!onOpenFile}
-                onClick={() => onOpenFile?.(file.path)}
+                onClick={() => onOpenFile?.(file)}
                 title={t.open}
                 type="button"
               >

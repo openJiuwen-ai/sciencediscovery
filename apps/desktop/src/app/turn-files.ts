@@ -33,6 +33,9 @@ export interface TurnFile {
   change: TurnFileChange;
   /** Workspace-relative, with `/` between the segments. */
   path: string;
+  /** The run whose change to the file the row opens. It is the turn's run id,
+   *  which the diff route reads the run's executions by. */
+  runId: string;
   /** How many bytes the file holds now; absent when the listing does not carry it. */
   size?: number;
   /** Lines the run's executions added and removed, summed over them. Absent
@@ -139,6 +142,15 @@ function withLines(file: TurnFile, line: ExecutionFileLines | undefined): TurnFi
   return { ...file, added: (file.added ?? 0) + line.added, deleted: (file.deleted ?? 0) + line.deleted };
 }
 
+/** The run's net counts replace whatever a single write reported, rather than
+ *  adding to it: the row and the comparison must state one change. */
+function withRunLine(file: TurnFile, line: ExecutionFileLines): TurnFile {
+  if (line.binary === true) return { ...file, binary: true, added: undefined, deleted: undefined };
+  const next: TurnFile = { ...file, added: line.added, deleted: line.deleted };
+  delete next.binary;
+  return next;
+}
+
 /**
  * The files each run wrote, ready for the transcript.
  *
@@ -200,15 +212,22 @@ export function turnFilesByRun(
       if (path === undefined || isToolingPath(path) || taken?.has(path) === true) return;
       // The counts travel under the path the execution reported, which is the
       // same spelling as its change list; the normalised spelling is a fallback
-      // for a leading `./`.
-      const line = execution.lineChanges?.[value] ?? execution.lineChanges?.[path];
+      // for a leading `./`. The run's net counts win when the server sent them:
+      // a file written twice is one change, not the sum of its writes, and the
+      // comparison tab opens that same span.
+      const runLine = execution.runLineChanges?.[value] ?? execution.runLineChanges?.[path];
+      const line = runLine ?? execution.lineChanges?.[value] ?? execution.lineChanges?.[path];
       const existing = files.get(path);
-      if (existing?.change === "created") {
-        files.set(path, withLines(existing, line));
+      if (existing !== undefined) {
+        files.set(path, runLine === undefined
+          ? (existing.change === "created"
+              ? withLines(existing, line)
+              : { ...existing, change: change === "created" ? "created" : existing.change, ...lineFields(line) })
+          : withRunLine(existing, runLine));
         return;
       }
       const size = sizeOf.get(path);
-      files.set(path, { change, path, ...(size === undefined ? {} : { size }), ...lineFields(line) });
+      files.set(path, { change, path, runId, ...(size === undefined ? {} : { size }), ...lineFields(line) });
     };
     for (const path of execution.createdFiles) record(path, "created");
     for (const path of execution.modifiedFiles) record(path, "modified");

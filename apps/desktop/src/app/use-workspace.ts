@@ -68,6 +68,7 @@ import {
   publishWorkspaceArtifact as publishWorkspaceArtifactRequest,
   reorderSessionRunQueue,
   readArtifactVersion,
+  readRunFileDiff,
   readWorkspaceFile,
   restoreSession as restoreSessionRequest,
   type DocumentBytes,
@@ -293,6 +294,8 @@ export interface WorkspaceActions {
   /** Open a workspace file by path. The listing's other fields are not needed:
    *  a turn's file list names a path and nothing else. */
   openFile: (file: Pick<WorkspaceFile, "path">) => Promise<void>;
+  /** Open what one run did to a file, as a line comparison. */
+  openFileDiff: (runId: string, file: Pick<WorkspaceFile, "path">) => Promise<void>;
   /** Put another version of the artifact an open tab is showing on screen. The
    *  tab itself stays where it is — see `selectArtifactVersion`. */
   selectArtifactVersion: (tabId: string, output: SessionArtifactOutput) => Promise<void>;
@@ -2779,6 +2782,42 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     [client, openPreview],
   );
 
+  /**
+   * Open what one run did to a file: its lines before the run's first write
+   * against its lines after the last.
+   *
+   * The tab is placed and read the way a document is, but the answer is a
+   * comparison rather than bytes, so `openPreview`'s read does not fit. The
+   * tab is keyed by the path and its diff marker, which keeps it apart from the
+   * file's own tab: asking for the file after the comparison opens the file.
+   */
+  const openFileDiff = useCallback(
+    async (runId: string, file: Pick<WorkspaceFile, "path">) => {
+      const target = sessionRef.current;
+      if (!target) return;
+      const placed = placeDocument(tabs.tabs, tabs.activeTabId, {
+        diff: true,
+        label: `${TEXT.turnFiles.diffTab} · ${fileName(file.path)}`,
+        path: file.path,
+        runId,
+        source: "file",
+      });
+      if (placed.reused) {
+        setTabs(placed);
+        return;
+      }
+      const openedId = placed.activeTabId;
+      setTabs(placed);
+      try {
+        const diff = await readRunFileDiff(client, target, runId, file.path);
+        settleTab(openedId, { diff, loading: false });
+      } catch (reason) {
+        settleTab(openedId, { error: errorMessage(reason), loading: false });
+      }
+    },
+    [client, settleTab, tabs.activeTabId, tabs.tabs],
+  );
+
   // A row is an artifact, not a version: it opens on the version it shows (the
   // newest), and the picker beside the document reaches the rest. The tab is
   // keyed by the artifact, so clicking the row again lands on the open tab
@@ -3163,6 +3202,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       newSession,
       openArtifact,
       openFile,
+      openFileDiff,
       openSession,
       publishWorkspaceArtifact,
       renameProject: async (project, name) => {
@@ -3235,6 +3275,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       newSession,
       openArtifact,
       openFile,
+      openFileDiff,
       openSession,
       publishWorkspaceArtifact,
       refreshCatalog,

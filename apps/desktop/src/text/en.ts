@@ -946,7 +946,13 @@ export const EN: Text = {
     },
     expand: (count: number) => `Show ${count} more`,
     collapse: "Show less",
-    open: "Open in the panel",
+    open: "Show the run's change",
+    diffTab: "Change",
+    diffBinary: "A binary file changed; its change cannot be shown as lines.",
+    diffCoarse: "The change is too large to line up line by line; only the added and removed counts are shown.",
+    diffEmpty: "No line changed.",
+    diffOversized: "The file is too large to compare here.",
+    diffUnavailable: "The content from before the run could not be read, so there is nothing to compare.",
   },
   /** The prose's own reading of the workspace: a relative image, a link to a
    *  file, and a fenced block long enough to fold (#1797). */

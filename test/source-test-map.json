@@ -127,6 +127,18 @@
       ]
     },
     {
+      "source": "services/api/src/run-file-diff.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/run-file-diff.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "services/api/src/http/index.ts",
       "risk": "P0",
       "owner": "api",
@@ -2018,6 +2030,18 @@
       "tests": [
         {
           "source": "apps/desktop/tests/markdown-media.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/views/FileDiffView.tsx",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/file-diff.test.tsx",
           "layer": "ut",
           "complexity": "C2"
         }

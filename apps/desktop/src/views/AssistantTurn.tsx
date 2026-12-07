@@ -837,6 +837,7 @@ export const AssistantTurns = memo(function AssistantTurns({
   onOpenSubagent,
   onOpenTool,
   onOpenWorkspaceFile,
+  onOpenWorkspaceFileDiff,
   onPreviewArtifact,
   onPublishArtifact,
   onReferenceClick,
@@ -877,6 +878,8 @@ export const AssistantTurns = memo(function AssistantTurns({
   /** Open one of those files in the right panel, where the workspace's files
    *  are read. Absent where the transcript is read-only. */
   onOpenWorkspaceFile?: (path: string) => void;
+  /** Open what the run did to one of those files, as a line comparison. */
+  onOpenWorkspaceFileDiff?: (runId: string, path: string) => void;
   /** Show one artifact in the right panel, at the version its card names. */
   onPreviewArtifact?: (row: TurnArtifact) => void;
   /** Publish one file a stopped run left behind. Absent where the transcript is
@@ -909,7 +912,14 @@ export const AssistantTurns = memo(function AssistantTurns({
   // names its files between the word that says it stopped and the listing of
   // the whole workspace.
   const written = run.terminal
-    ? <TurnFilesCard files={files} onOpenFile={onOpenWorkspaceFile} />
+    ? (
+        <TurnFilesCard
+          files={files}
+          onOpenFile={onOpenWorkspaceFileDiff !== undefined
+            ? (file) => onOpenWorkspaceFileDiff(file.runId, file.path)
+            : onOpenWorkspaceFile === undefined ? undefined : (file) => onOpenWorkspaceFile(file.path)}
+        />
+      )
     : undefined;
   // While a run is going, its line is the whole entry: nothing is drawn under
   // it until the run has ended, so a stage reply neither streams there nor is
