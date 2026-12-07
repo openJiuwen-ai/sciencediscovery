@@ -31,6 +31,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import assert from "node:assert/strict";
 import { expect, test } from "@playwright/test";
 
 import { CREATED_AT, installMockApi, makeSession, TOKEN, TOKEN_STORAGE_KEY } from "./fixtures.js";
@@ -185,8 +186,11 @@ test("a finished turn names the files it wrote, in the session workspace", async
   }));
   await page.route(`**/api/sessions/${SESSION}/runs/${DONE}/file-diff?*`, route => route.fulfill({
     body: JSON.stringify({
-      added: 2, before: true, deleted: 1, kind: "text", path: "gen_pillars.py",
-      hunks: [{ lines: [" import x", "-print('old')", "+print('new')", "+print('more')"], newLines: 3, newStart: 1, oldLines: 2, oldStart: 1 }],
+      added: 3, before: true, deleted: 1, kind: "text", path: "gen_pillars.py",
+      hunks: [{
+        lines: [" import x", "-print('old')", "+print('new')", "+print('more')", `+print('${"x".repeat(200)}')`],
+        newLines: 4, newStart: 1, oldLines: 2, oldStart: 1,
+      }],
     }),
     contentType: "application/json",
     status: 200,
@@ -250,11 +254,14 @@ test("a finished turn names the files it wrote, in the session workspace", async
   await page.locator(".turn-files button.turn-file-row").filter({ hasText: "gen_pillars.py" }).click();
   const diff = page.locator(".file-diff");
   await expect(diff).toBeVisible();
-  await expect(diff).toContainText("@@ -1,2 +1,3 @@");
-  await expect(diff.locator(".file-diff-added")).toHaveText("+2");
+  await expect(diff).toContainText("@@ -1,2 +1,4 @@");
+  await expect(diff.locator(".file-diff-added")).toHaveText("+3");
   await expect(diff.locator(".file-diff-deleted")).toHaveText("−1");
-  await expect(diff.locator(".file-diff-line.is-added")).toHaveCount(2);
+  await expect(diff.locator(".file-diff-line.is-added")).toHaveCount(3);
   await expect(diff.locator(".file-diff-line.is-deleted")).toHaveCount(1);
+  // A line wider than its column is reachable by scrolling, not clipped.
+  assert.ok(await diff.locator(".file-diff-columns").evaluate((node) => node.scrollWidth > node.clientWidth),
+    "the columns scroll horizontally for a long line");
 
   // A binary change has no lines to compare, and says so.
   await page.locator(".turn-files button.turn-file-head").filter({ hasText: "pillars-v2.svg" }).click();

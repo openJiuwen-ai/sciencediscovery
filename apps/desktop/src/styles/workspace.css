@@ -1185,8 +1185,10 @@ button.tree-filecount:hover { color: var(--primary-strong); }
   text-align: center;
 }
 
-/* One run's change to a file, opened from the turn's file list. The signs are
-   in the text itself; the colours only make the scan faster. */
+/* One run's change to a file, opened from the turn's file list. The unified
+   view keeps the sign in the text; the side-by-side view says it with the
+   column and the background, and each side's line numbers give the same
+   information without relying on colour. */
 .file-diff {
   display: flex;
   flex-direction: column;
@@ -1242,7 +1244,9 @@ button.tree-filecount:hover { color: var(--primary-strong); }
 .file-diff-columns {
   display: grid;
   flex: 1 1 auto;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  /* Each column is at least as wide as its longest line, and the two scroll
+     together as one surface: a long line is reachable rather than clipped. */
+  grid-template-columns: minmax(max-content, 1fr) minmax(max-content, 1fr);
   min-height: 0;
   overflow: auto;
 }
@@ -1252,7 +1256,9 @@ button.tree-filecount:hover { color: var(--primary-strong); }
 
 .file-diff-line {
   display: grid;
-  grid-template-columns: 3.5em minmax(0, 1fr);
+  grid-template-columns: 3.5em max-content;
+  width: max-content;
+  min-width: 100%;
   min-height: 22px;
   line-height: 22px;
   white-space: pre;
@@ -1265,10 +1271,7 @@ button.tree-filecount:hover { color: var(--primary-strong); }
   user-select: none;
 }
 
-.file-diff-text {
-  overflow: hidden;
-  padding-right: 16px;
-}
+.file-diff-text { padding-right: 16px; }
 
 .file-diff-line.is-added { background: var(--success-soft); }
 .file-diff-line.is-deleted { background: var(--danger-soft); }
@@ -1282,7 +1285,9 @@ button.tree-filecount:hover { color: var(--primary-strong); }
 
 .file-diff-unified-line {
   display: grid;
-  grid-template-columns: 3.5em 3.5em 1.2em minmax(0, 1fr);
+  grid-template-columns: 3.5em 3.5em 1.2em max-content;
+  width: max-content;
+  min-width: 100%;
   min-height: 22px;
   line-height: 22px;
   white-space: pre;
