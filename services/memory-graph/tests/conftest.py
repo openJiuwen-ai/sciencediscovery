@@ -20,7 +20,10 @@ The pre-existing suites exercise the Neo4j degrade contract, so they pin the
 
 from __future__ import annotations
 
+import importlib
+
 import pytest
+from fastapi.testclient import TestClient
 
 
 @pytest.fixture(autouse=True)
@@ -31,3 +34,25 @@ def _isolated_backend(tmp_path, monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setattr(backend, "_router", None)
     yield
+
+
+@pytest.fixture()
+def local_client(tmp_path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
+    """A client on the local JSONL backend, one disposable store per test.
+
+    Shared by the suites that assert the product's default storage rather than
+    the Neo4j degrade contract. ``test_smoke`` keeps its own copy for history;
+    this one lets new modules use the same backend without importing a fixture.
+    """
+    monkeypatch.setenv("SCIENCE_AGENT_MEMORY_GRAPH_BACKEND", "local")
+    monkeypatch.setenv("SCIENCE_AGENT_MEMORY_GRAPH_TEST_BACKEND", "local")
+    monkeypatch.setenv("SCIENCE_AGENT_MEMORY_GRAPH_ENABLED", "1")
+    monkeypatch.setenv("SCIENCE_AGENT_MEMORY_GRAPH_INTERNAL_TOKEN", "test-token")
+    monkeypatch.setenv("SCIENCE_AGENT_MEMORY_GRAPH_DATA_DIR", str(tmp_path / "graph"))
+    from sciencediscovery_memory_graph import backend, persistence, query, server
+
+    monkeypatch.setattr(backend, "_router", None)
+    importlib.reload(persistence)
+    importlib.reload(query)
+    importlib.reload(server)
+    return TestClient(server.app)
