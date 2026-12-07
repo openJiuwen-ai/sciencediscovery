@@ -87,13 +87,14 @@ export function listModels(client: ApiClient): Promise<ModelProfile[]> {
 export function updateModel(
   client: ApiClient,
   profile: ModelProfile,
-  change: { model: string; name: string },
+  change: { connectivityTimeoutMs?: number; model: string; name: string },
 ): Promise<ModelProfile> {
   return client.request<ModelProfile>(`/api/models/${encodeURIComponent(profile.id)}`, {
     body: JSON.stringify({
       apiProtocol: profile.apiProtocol,
       apiVariant: profile.apiVariant,
       baseUrl: profile.baseUrl,
+      ...(change.connectivityTimeoutMs !== undefined ? { connectivityTimeoutMs: change.connectivityTimeoutMs } : {}),
       model: change.model,
       name: change.name,
       thinkingEffort: profile.thinkingEffort,
@@ -155,7 +156,7 @@ export function previewProviderModels(
  */
 export function testDraftModelConnection(
   client: ApiClient,
-  body: CreateModelProviderRequest,
+  body: CreateModelProviderRequest & { connectivityTimeoutMs?: number },
   model: string,
 ): Promise<ModelConnectivityTestResult> {
   const request: TestModelConnectionRequest = { ...body, consent: true, model };
@@ -171,7 +172,7 @@ export function testDraftModelConnection(
 export function addProviderModel(
   client: ApiClient,
   providerId: string,
-  body: { label?: string; model: string; vision?: boolean },
+  body: { connectivityTimeoutMs?: number; label?: string; model: string; vision?: boolean },
 ): Promise<ModelProfile> {
   return client.request<ModelProfile>(`/api/providers/${encodeURIComponent(providerId)}/models`, {
     body: JSON.stringify(body),
@@ -214,10 +215,18 @@ export function testModel(
   client: ApiClient,
   modelId: string,
   compatibility = false,
+  connectivityTimeoutMs?: number,
 ): Promise<ModelConnectivityTestResult> {
   return client.request<ModelConnectivityTestResult>(
     `/api/models/${encodeURIComponent(modelId)}/test`,
-    { body: JSON.stringify({ compatibility, consent: true }), method: "POST" },
+    {
+      body: JSON.stringify({
+        compatibility,
+        ...(connectivityTimeoutMs !== undefined ? { connectivityTimeoutMs } : {}),
+        consent: true,
+      }),
+      method: "POST",
+    },
   );
 }
 

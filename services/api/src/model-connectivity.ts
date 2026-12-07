@@ -15,7 +15,7 @@
 import { completeChatRequest, normalizeUsage, carriedRequestFields, rejectedRequestFields, ModelRequestError, streamModelTurn, isAnthropicEndpoint, type ModelEndpoint, type ModelTurn } from "@sciencediscovery/model";
 import { request, type Dispatcher } from "undici";
 import { Readable } from "node:stream";
-import { lookupModelCatalog, MODEL_API_VARIANTS, DEFAULT_MODEL_API_VARIANT, type ModelApiProtocol, type ModelApiVariant, type ModelCompatibilityOutcome, type ModelConnectivityTestCategory, type ModelConnectivityTestResult, type ModelProfile, type ModelProviderPresetId, type ResolvedProxy } from "@sciencediscovery/schema";
+import { lookupModelCatalog, MODEL_API_VARIANTS, DEFAULT_MODEL_API_VARIANT, DEFAULT_MODEL_CONNECTIVITY_TIMEOUT_MS, MAX_MODEL_CONNECTIVITY_TIMEOUT_MS, type ModelApiProtocol, type ModelApiVariant, type ModelCompatibilityOutcome, type ModelConnectivityTestCategory, type ModelConnectivityTestResult, type ModelProfile, type ModelProviderPresetId, type ResolvedProxy } from "@sciencediscovery/schema";
 
 interface ModelConnectivityTestOptions {
   allowMissingToken?: boolean;
@@ -26,8 +26,9 @@ interface ModelConnectivityTestOptions {
   timeoutMs?: number;
   compatibility?: boolean;
 }
-export const DEFAULT_MODEL_CONNECTIVITY_TIMEOUT_MS = 10_000;
-const MAX_MODEL_CONNECTIVITY_TIMEOUT_MS = 60_000;
+// The bounds live in the schema so the desktop clamps the field the same way;
+// re-exported here because this module has always been their import site.
+export { DEFAULT_MODEL_CONNECTIVITY_TIMEOUT_MS, MAX_MODEL_CONNECTIVITY_TIMEOUT_MS };
 const MODEL_CONNECTIVITY_TIMEOUT_ENV = "SCIENCE_AGENT_MODEL_CONNECTIVITY_TIMEOUT_MS";
 
 export function modelConnectivityTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
@@ -36,6 +37,27 @@ export function modelConnectivityTimeoutMs(env: NodeJS.ProcessEnv = process.env)
   const configured = Number(raw);
   if (!Number.isFinite(configured)) return DEFAULT_MODEL_CONNECTIVITY_TIMEOUT_MS;
   return Math.max(1, Math.min(MAX_MODEL_CONNECTIVITY_TIMEOUT_MS, Math.trunc(configured)));
+}
+
+/**
+ * The limit one probe runs under: an explicit request wins, then the saved
+ * profile, then the deployment environment, then the product default. A value
+ * that is not a finite number is ignored rather than treated as zero, so a
+ * malformed entry cannot turn a probe into an instant abort.
+ */
+export function resolveModelConnectivityTimeoutMs(input: {
+  requestMs?: unknown;
+  profileMs?: unknown;
+  env?: NodeJS.ProcessEnv;
+}): number {
+  return clampConnectivityTimeout(input.requestMs)
+    ?? clampConnectivityTimeout(input.profileMs)
+    ?? modelConnectivityTimeoutMs(input.env);
+}
+
+function clampConnectivityTimeout(value: unknown): number | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
+  return Math.max(1, Math.min(MAX_MODEL_CONNECTIVITY_TIMEOUT_MS, Math.trunc(value)));
 }
 const PROTOCOLS: ModelApiProtocol[] = ["openai-chat-completions", "openai-responses", "anthropic-messages"];
 const SYSTEM = "This is a synthetic model compatibility check. Follow only these instructions.";

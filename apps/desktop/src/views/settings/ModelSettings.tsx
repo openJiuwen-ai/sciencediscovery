@@ -27,6 +27,7 @@ import { useLoaded } from "../../app/use-loaded.js";
 import type { WorkspaceActions, WorkspaceState } from "../../app/use-workspace.js";
 import { formatStamp, TEXT } from "../../text.js";
 import { ModelForm } from "../ModelForm.js";
+import { MODEL_TIMEOUT_DEFAULT_SECONDS, modelTimeoutSeconds, parseModelTimeoutSeconds } from "../model-timeout.js";
 import { modelTestFailure, modelTestFailureLine } from "../model-test-failure.js";
 import { providerName } from "../provider-name.js";
 import { ListSelect, type ListChoice } from "./ListSelect.js";
@@ -74,6 +75,13 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
   const [draft, setDraft] = useState("");
   const [saving, setSaving] = useState(false);
   const [renameFailure, setRenameFailure] = useState<string>();
+  /** The probe limit being typed on the open row, in seconds. */
+  const [timeoutDraft, setTimeoutDraft] = useState("");
+  /** What the box held when the row opened. Leaving an untouched box must not
+   *  re-save (or refuse) a value the reader never edited. */
+  const [timeoutOriginal, setTimeoutOriginal] = useState("");
+  const [savingTimeout, setSavingTimeout] = useState(false);
+  const [timeoutFailure, setTimeoutFailure] = useState<string>();
   /** A failed delete, kept on the row it belongs to: once the dialog closes the
    *  row is the only thing that still identifies the action. */
   const [rowFailure, setRowFailure] = useState<{ id: string; message: string }>();
@@ -110,6 +118,10 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
     // field should start from the words on screen.
     setDraft(next ? providerName(profile.name) : "");
     setRenameFailure(undefined);
+    const displayedTimeout = next ? modelTimeoutSeconds(profile.connectivityTimeoutMs) : "";
+    setTimeoutDraft(displayedTimeout);
+    setTimeoutOriginal(displayedTimeout);
+    setTimeoutFailure(undefined);
   };
 
   const saveName = async (profile: ModelProfile) => {
@@ -127,6 +139,39 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
       setRenameFailure(reason instanceof Error ? reason.message : TEXT.settings.model.nameFailed);
     } finally {
       setSaving(false);
+    }
+  };
+
+  /**
+   * Save the probe limit of the open row.
+   *
+   * Seconds are what the reader types; milliseconds are what the service
+   * stores. A non-integer or out-of-range entry stays in the box with the
+   * reason beside it, so a typo is never written as a clamped value the reader
+   * did not ask for.
+   */
+  const saveTimeout = async (profile: ModelProfile) => {
+    if (timeoutDraft.trim() === timeoutOriginal) return;
+    const milliseconds = parseModelTimeoutSeconds(timeoutDraft);
+    if (milliseconds === undefined) {
+      setTimeoutFailure(TEXT.settings.model.timeoutInvalid);
+      return;
+    }
+    setTimeoutFailure(undefined);
+    if (milliseconds === (profile.connectivityTimeoutMs ?? MODEL_TIMEOUT_DEFAULT_SECONDS * 1000)) return;
+    setSavingTimeout(true);
+    try {
+      await updateModel(client, profile, {
+        connectivityTimeoutMs: milliseconds,
+        model: profile.model,
+        name: profile.name,
+      });
+      setTimeoutOriginal(timeoutDraft);
+      await actions.refreshCatalog();
+    } catch (reason) {
+      setTimeoutFailure(reason instanceof Error ? reason.message : TEXT.settings.model.timeoutSaveFailed);
+    } finally {
+      setSavingTimeout(false);
     }
   };
 
@@ -321,6 +366,29 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
                         </div>
                       </>
                     )}
+                    <label className="model-field">
+                      <span>{TEXT.settings.model.timeout}</span>
+                      <input
+                        className="field-input"
+                        disabled={savingTimeout}
+                        inputMode="numeric"
+                        onBlur={() => void saveTimeout(profile)}
+                        onChange={(event) => {
+                          setTimeoutDraft(event.target.value);
+                          setTimeoutFailure(undefined);
+                        }}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter") {
+                            event.preventDefault();
+                            void saveTimeout(profile);
+                          }
+                        }}
+                        spellCheck={false}
+                        value={timeoutDraft}
+                      />
+                    </label>
+                    <small className="field-help">{TEXT.settings.model.timeoutHint}</small>
+                    {timeoutFailure ? <small className="row-note is-error">{timeoutFailure}</small> : null}
                   </div>
                 ) : null}
                 {rowFailure?.id === profile.id ? (

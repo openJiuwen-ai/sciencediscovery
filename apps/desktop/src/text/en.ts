@@ -1341,7 +1341,9 @@ export const EN: Text = {
       ok: "Connected.",
       provider_error: "The provider returned an error. Try again later.",
       rate_limited: "Rate limited; the key itself works.",
-      timeout: "The connection timed out.",
+      // A timeout says only that no response arrived in time: it does not mean
+      // the address or key is wrong (#1750).
+      timeout: "No response arrived within the test limit. This does not mean the address or key is wrong — the gateway or model may simply be slow to answer; raise the test timeout and retry.",
     },
     saveFailed: (message: string) => `Save failed: ${message}`,
   },
@@ -1413,6 +1415,10 @@ export const EN: Text = {
       testOk: (latency: number) => `✓ Basic check passed (${latency} ms)`,
       testOkNotice: "Basic check only: it does not verify the full session run path, thinking, or tool use.",
       testOkShort: "Basic check only",
+      timeout: "Test timeout (seconds)",
+      timeoutHint: "How long one test may wait: a whole number of seconds from 1 to 60. Raise it when the gateway or model answers slowly.",
+      timeoutInvalid: "The test timeout must be a whole number of seconds from 1 to 60.",
+      timeoutSaveFailed: "Could not save the test timeout. Try again.",
       requiresSignIn: "Sign-in required",
       delete: "Delete",
       deleteConfirm: (name: string) => `Delete the model "${name}"?`,
