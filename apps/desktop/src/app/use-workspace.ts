@@ -80,6 +80,7 @@ import {
   updateSession,
   uploadWorkspaceFiles,
   deliverQueuedRun,
+  isAwaitingQueueSlot,
   withdrawQueuedRunDelivery,
 } from "../api/sessions.js";
 import { decidePermissionRequest, listPermissionRequests } from "../api/permissions.js";
@@ -1592,7 +1593,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
             // remove it from the queue (the scheduler took the slot, or it was
             // cancelled); a queued snapshot puts it there.
             commitQueuedRuns((current) => current.filter((entry) => entry.id !== incoming.id)
-              .concat(incoming.status === "queued" ? [incoming] : [])
+              .concat(isAwaitingQueueSlot(incoming) ? [incoming] : [])
               .sort((left, right) => left.queueOrder - right.queueOrder));
             return;
           }
@@ -1785,7 +1786,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       try {
         const runs = await listRuns(client, target);
         if (sessionRef.current !== target) return;
-        commitQueuedRuns(() => runs.filter((run) => run.status === "queued"));
+        commitQueuedRuns(() => runs.filter(isAwaitingQueueSlot));
       } catch (reason) {
         if (!isAuthFailure(reason) && sessionRef.current === target) report(reason);
       }
@@ -1887,7 +1888,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         try {
           const runs = await listRuns(client, target);
           if (sessionRef.current === target) {
-            commitQueuedRuns(() => runs.filter((entry) => entry.status === "queued"));
+            commitQueuedRuns(() => runs.filter(isAwaitingQueueSlot));
           }
         } catch (refreshReason) {
           report(refreshReason);
@@ -1949,7 +1950,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       try {
         const queued = await reorderSessionRunQueue(client, target, orderedRunIds);
         if (sessionRef.current !== target) return;
-        commitQueuedRuns(() => queued.filter((run) => run.status === "queued"));
+        commitQueuedRuns(() => queued.filter(isAwaitingQueueSlot));
       } catch (reason) {
         report(reason);
         // Snap the card back to the server's queue before the user drags on a
@@ -1957,7 +1958,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         try {
           const runs = await listRuns(client, target);
           if (sessionRef.current === target) {
-            commitQueuedRuns(() => runs.filter((run) => run.status === "queued"));
+            commitQueuedRuns(() => runs.filter(isAwaitingQueueSlot));
           }
         } catch (refreshReason) {
           report(refreshReason);
@@ -2030,7 +2031,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
             // leaves the list: the turn that ended is the one that was holding
             // it back, and the scheduler picks the next slot the moment this
             // status lands.
-            commitQueuedRuns(() => runs.filter((run) => run.status === "queued"));
+            commitQueuedRuns(() => runs.filter(isAwaitingQueueSlot));
           }
         }
         // The hand-off: with the active run terminal, the next queued run (by
@@ -2132,7 +2133,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         resetRun();
         // A queued run is not followed here — it is not live yet, and the
         // queue is what the composer draws for it until the scheduler takes it.
-        commitQueuedRuns(() => runs.filter((entry) => entry.status === "queued"));
+        commitQueuedRuns(() => runs.filter(isAwaitingQueueSlot));
         const live = runs.filter(entry => entry.status === "running" || entry.status === "blocked").at(-1);
         if (live && !followedConfigurationRuns.current.has(live.id)) {
           followedConfigurationRuns.current.add(live.id);
@@ -2555,7 +2556,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         // scheduler takes the slot — the settle inside `followAndSettle` is
         // what hands it the slot from a re-open, the same way a send's own
         // settle does for the run it started.
-        commitQueuedRuns(() => runs.filter((entry) => entry.status === "queued"));
+        commitQueuedRuns(() => runs.filter(isAwaitingQueueSlot));
         const live = runs.filter((entry) => entry.status === "running" || entry.status === "blocked").at(-1);
         const rebuilt = buildReplays(id, runs).then((batch) => commitReplays(id, batch));
         if (live !== undefined) await followAndSettle(id, live.id, true);

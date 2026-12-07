@@ -907,8 +907,45 @@ test("the queued turn's own persisted row still hides its leading row", () => {
   assert.equal(markup.match(/NEW-SENTENCE/gu)?.length, 1, "the persisted question drew exactly once");
 });
 
-test("an evolve command's row keeps the design flags and drops only --allow-direct", () => {
-  const sent = evolveCommand("puct", "提升薄膜通量并保持选择性", "auto", true);
+test("a message waiting for the turn boundary is drawn below the answer it is waiting on", () => {
+  // The bubble belongs at the foot of the screen, not above the answer. A
+  // message pressed ↑ joins the answer that is streaming at that answer's next
+  // turn boundary — so while it waits it is the last thing in the transcript.
+  // Drawn above the answer it would read as the question that answer is
+  // replying to, and the reader's own sentence would jump down the screen the
+  // moment it was finally taken in.
+  const streaming: RunStreamState = {
+    ...emptyRunStream(),
+    modelName: "m",
+    prompt: "THE-EARLIER-QUESTION",
+    runId: "run-live",
+    startedAt: Date.parse("2026-02-01T00:00:00.000Z"),
+    status: "running",
+    turns: [{
+      responses: [{ content: "ANSWER-STREAMING", settled: false, truncated: false }],
+      subagents: [],
+      thinking: "THINKING-NOW",
+      thinkingTruncated: false,
+      tools: [],
+      turn: 1,
+    }],
+  };
+  const markup = render({
+    detail: detail([message("earlier", "user", "THE-EARLIER-QUESTION")]),
+    pending: { content: "WAITING-SENTENCE", delivery: { runId: "run-queued", waiting: true } },
+    run: streaming,
+  });
+  const positions = ["THE-EARLIER-QUESTION", "THINKING-NOW", "WAITING-SENTENCE"]
+    .map((needle) => {
+      const at = markup.indexOf(needle);
+      assert.notEqual(at, -1, `${needle} is missing from the transcript`);
+      return at;
+    });
+  assert.deepEqual([...positions].sort((left, right) => left - right), positions, "the waiting bubble is the last row");
+  assert.match(markup, /user-waiting/, "and it still carries its waiting line");
+});
+
+test("an evolve command's row keeps the design flags and drops only --allow-direct", () => {  const sent = evolveCommand("puct", "提升薄膜通量并保持选择性", "auto", true);
   const markup = render({ detail: detail([message("question-a", "user", sent)]) });
   assert.doesNotMatch(markup, /--allow-direct/u, "the acceptance switch is not repeated to the reader");
   assert.match(markup, /--algorithm puct/u, "the search the person chose still reads");

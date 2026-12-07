@@ -1149,3 +1149,40 @@ test("a second press of the same row does nothing while the first is waiting", a
   assert.deepEqual(harness.workspace.state.queuedRuns, [], "the row is gone once");
   close();
 });
+
+test("a waiting message does not come back into the queue when the list is re-read", async () => {
+  // The delivered-but-not-yet-taken run keeps `status: "queued"` server-side;
+  // only the request mark says it has asked to go in. A list read that asks
+  // about the status alone therefore put the row back under the bubble that
+  // stands for it — one message, drawn twice. The card draws what has not asked
+  // to be sent, so the re-read must leave the waiting run out.
+  //
+  // The re-read is reached through a refused reorder: the PUT rejects and the
+  // handler snaps the card back to the server's own list, which is the one read
+  // in this file that passes every run through the filter.
+  const backend = queueBackend({ runs: [queuedRun("q1", "pressed and waiting", 1), queuedRun("q2", "still behind", 2)] });
+  steerRequest(backend, (path) =>
+    path.endsWith("/queue-order") ? Promise.reject(new Error("Order list must name every queued run")) : undefined);
+  const harness = mount(backend.client);
+  const close = await harness.open();
+  assert.deepEqual(harness.workspace.state.queuedRuns.map((run) => run.id), ["q1", "q2"], "both rows open in the card");
+
+  await act(async () => {
+    await harness.workspace.actions.sendQueuedRunNow("q1");
+  });
+  assert.deepEqual(harness.workspace.state.queuedRuns.map((run) => run.id), ["q2"], "the pressed row leaves the card");
+  assert.equal(harness.workspace.state.pendingMessage?.delivery?.runId, "q1", "and its bubble stands in the conversation");
+
+  await act(async () => {
+    await harness.workspace.actions.reorderQueue(["q2"]);
+  });
+  assert.ok(backend.seen.some((entry) => entry === "GET /api/sessions/s/runs"), "the refusal re-read the queue");
+
+  assert.deepEqual(
+    harness.workspace.state.queuedRuns.map((run) => run.id),
+    ["q2"],
+    "the waiting run is still out of the card after the re-read",
+  );
+  assert.equal(harness.workspace.state.pendingMessage?.delivery?.runId, "q1", "while its bubble keeps waiting");
+  close();
+});

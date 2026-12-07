@@ -965,29 +965,6 @@ export function Conversation({
             sessionId={detail?.id}
           />
         ))}
-        {pending ? (
-          <UserRow
-            content={pending.content}
-            files={uploads.trailing}
-            onWithdraw={pending.delivery === undefined || onWithdrawDelivery === undefined
-              ? undefined
-              : () => onWithdrawDelivery(pending.delivery!.runId)}
-            waiting={pending.delivery?.waiting === true}
-          />
-        ) : null}
-        {/* A queued turn begins before its question is a message: the hand-off
-            replays the run's own `run.queued` snapshot, which carries the
-            sentence as it was sent, and the answer that follows starts
-            streaming under a transcript that does not show it (W4). The row
-            drawn here is that sentence — the reader's own words, up before the
-            agent has said anything. The server's persisted row takes over the
-            moment it exists (`userMessageId` names it): the leading row is
-            dropped rather than doubled, and a run whose message was already
-            written never draws one at all. */}
-        {liveRun && leadingQuestion !== undefined ? <UserRow content={leadingQuestion} /> : null}
-        {/* No persisted answer to stand in for yet — the run is still going,
-            or the session was created by sending into it. A replayed run is
-            never here: it is in `replays`, anchored to its own answer. */}
         {liveRun ? (
           <AssistantTurns
             usage={usageFor(visibleRun.runId)}
@@ -1010,6 +987,33 @@ export function Conversation({
             sessionId={detail?.id}
           />
         ) : null}
+        {/* The reader's own turn, drawn after the answer it is not yet part of.
+            A message pressed ↑ while an answer is streaming is waiting for that
+            answer's next turn boundary, so it belongs at the foot of what is on
+            screen: above the answer it would read as the question that answer
+            is replying to, and the reader would see their sentence jump down
+            the moment it is taken in. Below it, the hand-off is invisible —
+            only the waiting line under the bubble goes. */}
+        {pending ? (
+          <UserRow
+            content={pending.content}
+            files={uploads.trailing}
+            onWithdraw={pending.delivery === undefined || onWithdrawDelivery === undefined
+              ? undefined
+              : () => onWithdrawDelivery(pending.delivery!.runId)}
+            waiting={pending.delivery?.waiting === true}
+          />
+        ) : null}
+        {/* A queued turn begins before its question is a message: the hand-off
+            replays the run's own `run.queued` snapshot, which carries the
+            sentence as it was sent, and the answer that follows starts
+            streaming under a transcript that does not show it (W4). The row
+            drawn here is that sentence — the reader's own words, up before the
+            agent has said anything. The server's persisted row takes over the
+            moment it exists (`userMessageId` names it): the leading row is
+            dropped rather than doubled, and a run whose message was already
+            written never draws one at all. */}
+        {liveRun && leadingQuestion !== undefined ? <UserRow content={leadingQuestion} /> : null}
         {presentation.visibleRequests.map(renderConfiguration)}
         {legacyPresentation.visibleRequests.map(renderLegacyConfiguration)}
         {configuration.loading && !configuration.requests.length && !configuration.legacyRequests.length ? <div className="status-strip">{TEXT.boot.checking}</div> : null}

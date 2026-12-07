@@ -918,7 +918,7 @@ export const EN: Text = {
     queuedSendNow: "Send now",
     /** The line under a just-sent bubble while it waits for the system to
      *  pick a moment to hand it to the model. "Withdraw" is the way back. */
-    queuedSendNowWaiting: "Waiting for the right moment — you can withdraw",
+    queuedSendNowWaiting: "Waiting for the right moment",
     /** The small key on that waiting line: put the message back in the queue
      *  at its original position. Not a delete — that is the bin's job. */
     queuedSendNowWithdraw: "Withdraw",

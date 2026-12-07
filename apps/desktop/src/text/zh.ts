@@ -938,7 +938,7 @@ export const ZH = {
     /** ↑ 按钮：把这条排队消息立刻送进对话。时机由系统挑，用户不用判断。 */
     queuedSendNow: "立即发送",
     /** 已送出、还在等系统挑时机的气泡下方那行提示。 */
-    queuedSendNowWaiting: "等待对话时机，可撤回",
+    queuedSendNowWaiting: "等待对话时机",
     /** 那行提示右侧的小按钮：把消息退回队列原位置。不是删除，删除是 🗑 的事。 */
     queuedSendNowWithdraw: "撤回",
     queuedCancel: "移出队列",

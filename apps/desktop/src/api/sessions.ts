@@ -210,6 +210,24 @@ export function withdrawQueuedRunDelivery(client: ApiClient, sessionId: string, 
 }
 
 /**
+ * True for a run that belongs in the queue card: it is still waiting for its
+ * turn and has NOT been pressed ↑.
+ *
+ * `status === "queued"` is not the same question. A run pressed ↑ keeps its
+ * `queued` status until the running answer actually takes it in at its next
+ * turn boundary — the request is only recorded, the delivery has not happened.
+ * Asking about `status` alone therefore puts that run back in the card on every
+ * refresh, so the reader sees one message twice: the bubble standing in the
+ * conversation, and the row in the card it was just lifted out of. The card
+ * draws what has not asked to be sent, and nothing else; `sendNowRequestedAt`
+ * is exactly the difference, and it is the same field the server clears when
+ * the delivery lands or the request is withdrawn.
+ */
+export function isAwaitingQueueSlot(run: SessionRun): boolean {
+  return run.status === "queued" && run.sendNowRequestedAt === undefined;
+}
+
+/**
  * Stop whichever run is active. Cancelling is not optional UI: a browser that
  * disconnects does not cancel its run, so closing the tab or reloading leaves
  * the model working and the account paying. Only this call stops it.
