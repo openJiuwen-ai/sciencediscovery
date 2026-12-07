@@ -82,7 +82,10 @@ for (const f of files) {
   //    BOM-less file as ANSI, and multi-byte chars mojibake into invalid
   //    tokens (run 47810158837: an em dash in a comment broke the
   //    parser). .ps1 sources must stay pure ASCII: any byte 0x80+ fails.
-  rawLines.forEach((l, idx) => {
+  //    U+FEFF alone is exempt: a leading BOM is what makes PS 5.1
+  //    recognize the file as UTF-8 in the first place.
+  rawLines.forEach((l, idx, arr) => {
+    if (idx === 0 && l.charCodeAt(0) === 0xfeff) l = l.slice(1);
     for (const ch of l) {
       if (ch.charCodeAt(0) > 127) {
         fails.push(`${f} L${idx + 1}: non-ASCII char U+${ch.charCodeAt(0).toString(16).padStart(4, "0")} (${l.trim().slice(0, 50)})`);
