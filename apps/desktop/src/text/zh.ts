@@ -2673,6 +2673,10 @@ export const ZH = {
      *  conversation column, and the same control once it has. */
     fullscreen: "全屏阅读",
     exitFullscreen: "退出全屏",
+    /** The three type sizes offered in full screen for Markdown and plain
+     *  text; the number is the size in CSS pixels. */
+    readerFont: "正文字号",
+    readerFontSize: (size: number) => `正文字号 ${size} 像素`,
     /** The picker beside an open document that chooses which version of the
      *  artifact it shows. */
     version: "版本",

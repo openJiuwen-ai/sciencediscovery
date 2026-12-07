@@ -65,6 +65,11 @@ export const GUIDE_STORAGE_KEY = `${CURRENT_PREFIX}-desktop:guide`;
  *  when a conversation is created, including after a restart. */
 export const APPROVAL_MODE_STORAGE_KEY = `${CURRENT_PREFIX}-desktop:approval-mode`;
 
+/** The type size the full-screen reader uses for Markdown and plain text, in
+ *  CSS pixels. It is a preference of the person reading, not of a document, so
+ *  it is written once and read on every reader that opens afterwards. */
+export const READER_FONT_STORAGE_KEY = `${CURRENT_PREFIX}-desktop:reader-font`;
+
 /** The model the user last picked, so a conversation created after a restart starts
  *  from it (#1205). Only an explicit pick writes it. */
 export const REMEMBERED_MODEL_STORAGE_KEY = `${CURRENT_PREFIX}-desktop:last-model`;

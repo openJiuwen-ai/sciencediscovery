@@ -24,6 +24,7 @@ import { usePanelSplit } from "../app/use-panel-split.js";
 import { fileFolder, fileName } from "../app/paths.js";
 import { PANEL_MAX_WIDTH, PANEL_MIN_WIDTH, PANEL_NUDGE_STEP, PANEL_NUDGE_STRIDE } from "../app/panel-width.js";
 import { captureReadingAnchor, restoreReadingAnchor, type ReadingAnchor } from "../app/reading-anchor.js";
+import { documentKind } from "../app/preview-kind.js";
 import { sizeInUnit } from "../app/size-units.js";
 import type { ToolDetail as ToolDetailData } from "../app/tool-io.js";
 import { detectStructureFormat } from "../molecular.js";
@@ -38,9 +39,11 @@ import { subagentTask } from "../run-stream/subagent.js";
 import { TEXT } from "../text.js";
 import { tabsProps } from "./use-tabs.js";
 import { DocumentPreview } from "./DocumentPreview.js";
+import { FullscreenIcon } from "./FullscreenIcon.js";
+import { ReaderFontControls, readerFontStyle, useReaderFont } from "./ReaderFontControls.js";
 import { SubagentDetail } from "./SubagentDetail.js";
 import { ToolDetail } from "./ToolDetail.js";
-import { useTopmostEscape, useTopmostEscapeWhileOpen } from "./use-dialog-escape.js";
+import { useTopmostEscapeWhileOpen, useTopmostKeys } from "./use-dialog-escape.js";
 
 export type PanelGroup = "artifacts" | "files" | "task";
 
@@ -112,22 +115,6 @@ function GroupIcon({ group }: { group: PanelGroup }) {
   return (
     <svg aria-hidden="true" fill="none" height="16" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6" viewBox="0 0 24 24" width="16">
       <path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" />
-    </svg>
-  );
-}
-
-/** The full-screen control's two drawings: the panel stretching to the window's
- *  edges, and coming back to its column. */
-function FullscreenIcon({ fullscreen }: { fullscreen: boolean }) {
-  return (
-    <svg aria-hidden="true" fill="none" height="15" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.7" viewBox="0 0 24 24" width="15">
-      {fullscreen ? (
-        <>
-          <path d="M4 9h3.5A1.5 1.5 0 0 0 9 7.5V4M20 9h-3.5A1.5 1.5 0 0 1 15 7.5V4M4 15h3.5A1.5 1.5 0 0 1 9 16.5V20M20 15h-3.5a1.5 1.5 0 0 0-1.5 1.5V20" />
-        </>
-      ) : (
-        <path d="M9 4H5.5A1.5 1.5 0 0 0 4 5.5V9M15 4h3.5A1.5 1.5 0 0 1 20 5.5V9M9 20H5.5A1.5 1.5 0 0 1 4 18.5V15M15 20h3.5a1.5 1.5 0 0 0 1.5-1.5V15" />
-      )}
     </svg>
   );
 }
@@ -578,6 +565,8 @@ export function WorkspacePanel({
    *  keeps its place in the shell's row, so the column keeps its width under
    *  it and nothing in the document is mounted again. */
   const [fullscreen, setFullscreen] = useState(false);
+  /** The reader's type size, written down for the next document too. */
+  const [readerFont, setReaderFont] = useReaderFont();
   const [artifactQuery, setArtifactQuery] = useState("");
   const [fileQuery, setFileQuery] = useState("");
   const body = useRef<HTMLDivElement>(null);
@@ -686,13 +675,20 @@ export function WorkspacePanel({
     if (fullscreen && (!open || !documentsShown)) setFullscreen(false);
   }, [fullscreen, open, documentsShown]);
 
-  // Leaving full screen by Escape leaves it the way the button does, unless a
-  // surface above the panel — one that keeps its own listener — is open.
-  // The token is taken only while full screen is on, and it does not block the
-  // search shortcut: this panel is mounted on every page and the reader is *in*
-  // the reading mode, not under a dialog — the palette is meant to stand it down
-  // (#1732 queue review).
-  useTopmostEscapeWhileOpen(toggleFullscreen, fullscreen && !expanded && !escapeStandDown, false);
+// Escape leaves full screen the way the button does, and the reader's
+  // shortcut enters or leaves it. Both are claimed only while this panel is the
+  // surface a key press is meant for: a dialog opened over it holds the token,
+  // 设置 stands it down for the reason `escapeStandDown` states, and the token
+  // does not block the search shortcut, because the palette is meant to stand
+  // the mode down rather than be refused (#1732 queue review).
+  useTopmostKeys(
+    {
+      onEscape: fullscreen ? toggleFullscreen : undefined,
+      onShortcut: toggleFullscreen,
+    },
+    open && documentsShown && !expanded && !escapeStandDown,
+    false,
+  );
 
   // The document has its new width by now, so the reader's place can be put
   // back before anything is painted.
@@ -717,6 +713,11 @@ export function WorkspacePanel({
     active !== undefined
     && !active.loading
     && detectStructureFormat({ content: active.content ?? "", name: activeName }) !== undefined;
+  /** The two kinds the type-size control acts on: Markdown and plain text.
+   *  A table's, a PDF's or a code page's type is the document's own, so the
+   *  control is not offered there. */
+  const activeKind = active === undefined ? undefined : documentKind(activeName, active.mediaType);
+  const textual = activeKind === "markdown" || activeKind === "prose";
   // Two tabs can carry the same label — two artifacts that share a file name,
   // or a file and an artifact with the same name. Only then is there a second
   // fact worth showing; a unique label keeps the whole tab for itself.
@@ -831,6 +832,10 @@ export function WorkspacePanel({
                   versions={activeVersions}
                 />
               ) : null}
+              {/* The three sizes are offered only in the wider view: in the
+                  column the document is read at its own size, and the control
+                  would be a setting with nothing to show. */}
+              {fullscreen && textual ? <ReaderFontControls onChange={setReaderFont} size={readerFont} /> : null}
               {active !== undefined ? (
                 <button
                   aria-label={TEXT.workspace.download}
@@ -860,7 +865,7 @@ export function WorkspacePanel({
               ) : null}
             </div>
           </div>
-          <div
+<div
             {...tabsProps({
               idBase: "doc",
               onChange: actions.selectPanelTab,
@@ -870,6 +875,7 @@ export function WorkspacePanel({
             }).panelProps(tabs.activeTabId)}
             className="doc-body"
             ref={body}
+            style={textual ? readerFontStyle(readerFont) : undefined}
           >
             {active === undefined ? (
               <div className="doc-placeholder">{TEXT.workspace.open}</div>
