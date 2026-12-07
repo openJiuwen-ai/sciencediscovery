@@ -165,4 +165,3 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           # A skipped or cancelled gate is not a pass either; only success is.
           [[ "${RESULT}" == "success" ]]
-
