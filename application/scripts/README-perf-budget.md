@@ -149,10 +149,14 @@ CI 用 mock 模型，测得的是**应用侧**耗时；真实用户装完机器�
 应用侧 + 模型往返。两个数不是一回事，这一节的三件套就是拆它们用的。
 
 ```bash
-# ① 拿真实模型跑一次首对话（需要 env.txt：BASE_URL / KEY / MODEL）
+# ① 拿真实模型跑一次首对话（需要 scripts/model.config：BASE_URL / KEY / MODEL）
 bash scripts/perf-real-first-chat.sh
 #   输出 release/perf-real/<时间戳>/，含 shell.log / api.log / judge-shell.log /
 #   gate.log / model-summary.txt / first-chat-sse.log
+#
+#   model.config 是入库文件，三项密钥留空。填了就进 diff —— 真 key 请写
+#   同目录的 model.config.local（已 git-ignore，存在时优先于 model.config），
+#   或 --env <你的私密文件>。三项任一为空脚本会直接报缺哪一项，不会跑起来。
 
 # ② 拆首对话窗口，逐段列出，残差必须为 0
 node scripts/first-chat-timeline.mjs <judge-shell.log 或 shell.log>
