@@ -225,3 +225,46 @@ test("M04: a retired endpoint is a failure, not an empty success", async (contex
   assert.equal(record.resultCount, 0);
   assert.equal(record.cache.hit, false, "a failed call is not cached as an answer");
 });
+test("M05: a timed-out endpoint recovers once a probe answers again", async (context) => {
+  const f = await fixture(context);
+  const saved = await f.save({ name: "Slow then fine", transport: "http", url: `${f.faultOrigin}/mcp`, enabled: true, toolCallTimeoutSeconds: 1 }) as { id: string };
+  await f.ok(`/api/mcp/servers/${saved.id}/test`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+  await ready(f, saved.id);
+
+  f.fault.script(["delay"]);
+  const timedOut = await f.inspect(saved.id, f.project.firstSession.id);
+  f.fault.release();
+  const first = await f.ledger(f.project.firstSession.id, timedOut.body.invocationId);
+  assert.equal(first.status, "failed");
+  assert.equal(first.error.code, "TIMEOUT", "a read timeout is its own class");
+  assert.ok(first.attempts.some((attempt: any) => attempt.status === "timeout"), "and the attempt says timeout");
+  assert.equal(first.cache.hit, false, "a timeout is not cached as an answer");
+
+  // The recovery probe answers, which is what lets the next call through.
+  // (#2114 note: toolCallTimeoutSeconds does not take effect on this path, so the
+  // timed-out call above runs to the 60 s default — the case is slow by that bug.)
+  f.fault.script(["ok"]);
+  await ready(f, saved.id);
+  const recovered = await f.inspect(saved.id, f.project.firstSession.id);
+  assert.equal(recovered.body.ok, true, "the endpoint answers again after the probe");
+  const second = await f.ledger(f.project.firstSession.id, recovered.body.invocationId);
+  assert.equal(second.status, "succeeded");
+  assert.ok(f.fault.state.calls >= 2, "the server saw both calls, so the recovery was a real call");
+});
+
+test("M06 (pinned baseline, #2116): records are not counted, and the empty case is the same", async (context) => {
+  const f = await fixture(context);
+  const serverId = await registered(f);
+  for (const count of [0, 1, 3]) {
+    f.fault.setRecordCount(count);
+    const result = await f.inspect(serverId, f.project.firstSession.id);
+    assert.equal(result.body.ok, true, `${count}: the call succeeds`);
+    const record = await f.ledger(f.project.firstSession.id, result.body.invocationId);
+    assert.equal(record.status, "succeeded");
+    // #2116: today the ledger count stays 0 for every payload, so a non-empty
+    // answer is indistinguishable from an empty one.
+    assert.equal(record.resultCount, 0,
+      `${count}: pinned — the count stays 0 even when the server returned ${count} record(s)`);
+  }
+});
+
