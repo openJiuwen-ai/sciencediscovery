@@ -205,6 +205,13 @@ export interface MockOptions {
    *  with no `sessionSettings` entry reads the product default: automatic
    *  review on, Quick. */
   reviewer?: {
+    /** Keep a manual review outstanding after its `POST`. The real coordinator
+     *  answers 202 and finishes on its own; the default fixture writes the
+     *  finished task and checkpoint at once so a poll settles. A spec that has
+     *  to look at the in-flight card, or stop it, leaves this on: the task stays
+     *  `running`, the checkpoint keeps its progress, and the cancel route
+     *  settles both instead of only answering. */
+    keepRunning?: boolean;
     reviews?: JsonRecord[];
     settings?: JsonRecord;
     sessionSettings?: Record<string, JsonRecord>;
@@ -1417,8 +1424,15 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
         };
         // The queue answers 202 with the task still queued; the review it
         // produces arrives on a later read, so the next listing carries a
-        // finished record and the dialog's poll settles.
-        state.reviewer.tasks = [...state.reviewer.tasks, { ...task, finishedAt: UPDATED_AT, status: "completed" }];
+        // finished record and the dialog's poll settles. A spec that needs the
+        // in-flight state asks for it instead: the task stays running, and the
+        // checkpoint it writes keeps the coordinator's progress so a reopened
+        // session draws the same stage line.
+        const keepRunning = options.reviewer?.keepRunning === true;
+        state.reviewer.tasks = [
+          ...state.reviewer.tasks,
+          keepRunning ? task : { ...task, finishedAt: UPDATED_AT, status: "completed" },
+        ];
         // The coordinator writes the checkpoint message the request named, so
         // the transcript the app reads back carries a card under that id.
         const session = state.sessions.find((entry) => entry.id === requestReview[1]);
@@ -1428,7 +1442,22 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
             createdAt: UPDATED_AT,
             id: messageId,
             kind: "reviewer_checkpoint",
-            reviewerCheckpoint: { status: "completed", toolCallId: task.toolCallId },
+            reviewerCheckpoint: keepRunning
+              ? {
+                progress: {
+                  artifactCompleted: 0,
+                  artifactLogicalName: "report.md",
+                  artifactTotal: 1,
+                  completed: 0,
+                  failed: 0,
+                  phase: "preparing",
+                  queued: 2,
+                  total: 0,
+                },
+                status: "running",
+                toolCallId: task.toolCallId,
+              }
+              : { status: "completed", toolCallId: task.toolCallId },
             role: "assistant",
           }];
         }
@@ -1436,7 +1465,33 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
       }
 
       const cancelReview = /^\/api\/sessions\/([^/]+)\/reviewer-specialist\/cancel$/.exec(path);
-      if (cancelReview && method === "POST") return json(route, 200, { cancelled: true });
+      if (cancelReview && method === "POST") {
+        // The service settles what it stops: the task becomes cancelled and the
+        // checkpoint it was feeding becomes a failed card. Only a spec holding
+        // a review open needs that state, so the default keeps the route inert.
+        if (options.reviewer?.keepRunning === true) {
+          const sessionId = cancelReview[1]!;
+          state.reviewer.tasks = state.reviewer.tasks.map((entry) => (
+            entry.sessionId === sessionId && (entry.status === "queued" || entry.status === "running")
+              ? { ...entry, errorSummary: "Review cancelled by user", finishedAt: UPDATED_AT, status: "cancelled" }
+              : entry
+          ));
+          const session = state.sessions.find((entry) => entry.id === sessionId);
+          if (session !== undefined) {
+            session.messages = (session.messages ?? []).map((message) => {
+              const record = message as JsonRecord;
+              const checkpoint = record.reviewerCheckpoint as JsonRecord | undefined;
+              return record.kind === "reviewer_checkpoint" && checkpoint?.status === "running"
+                ? {
+                  ...record,
+                  reviewerCheckpoint: { ...checkpoint, error: "Review cancelled by user", status: "failed" },
+                }
+                : message;
+            });
+          }
+        }
+        return json(route, 200, { cancelled: true });
+      }
 
       /* -- 远程机器 -------------------------------------------------------- */
 
