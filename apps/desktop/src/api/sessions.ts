@@ -317,7 +317,8 @@ export async function readArtifactVersion(
  *
  * `maxBytes` is checked against the declared length before the body is read, so
  * a caller that only needs an image preview cannot be made to hold a very large
- * file in memory. A caller that omits it reads whatever the server sends.
+ * file in memory. A response that declares no length is bounded as it streams,
+ * so a chunked or proxied file cannot slip past the same limit.
  */
 export async function readWorkspaceFile(
   client: ApiClient,
@@ -328,12 +329,39 @@ export async function readWorkspaceFile(
   const response = await client.fetchStream(
     `/api/sessions/${encodeURIComponent(sessionId)}/file?path=${encodeURIComponent(path)}`,
   );
+  const mediaType = response.headers.get("content-type") ?? "";
   const declared = Number(response.headers.get("content-length"));
+  const tooLarge = () => new ApiRequestError(`File exceeds ${maxBytes} bytes`, 413, "FILE_TOO_LARGE");
   if (maxBytes !== undefined && Number.isFinite(declared) && declared > maxBytes) {
     await response.body?.cancel().catch(() => undefined);
-    throw new ApiRequestError(`File exceeds ${maxBytes} bytes`, 413, "FILE_TOO_LARGE");
+    throw tooLarge();
   }
-  return { bytes: new Uint8Array(await response.arrayBuffer()), mediaType: response.headers.get("content-type") ?? "" };
+  // A response may omit `content-length` (chunked or proxied). The bound is
+  // enforced on the bytes as they arrive, so such a file is never read whole
+  // into memory before the size is known.
+  if (maxBytes === undefined || response.body === null) {
+    return { bytes: new Uint8Array(await response.arrayBuffer()), mediaType };
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      throw tooLarge();
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { bytes, mediaType };
 }
 
 /** The server requires the id repeated back as confirmation, so a stray call
