@@ -1354,7 +1354,11 @@ jobs:
     needs: [policy, l1]
     if: ${{ needs.policy.outputs.macos_desktop == 'true' }}
     runs-on: macos-15
-    timeout-minutes: 120
+    # 120 was measured too tight for the signed chain (runs 47790056039 and
+    # 47843509654 died at exactly the cap during the ~110 min deep codesign
+    # of the ~1.4 GB payload): ~17 min build + ~110 codesign + 10-40 notary
+    # wait + staple/verify/residue/upload. 240 leaves real headroom.
+    timeout-minutes: 240
     permissions:
       # T3.2 two-strike: gh run list/download of THIS workflow's previous
       # perf-metrics artifact (the trend chain carrier). Read-only.
