@@ -393,8 +393,12 @@ class HyperbotAgent implements NativeAgentHandle {
         await trajectory.start({ executor: "hyperbot", model: { model: endpoint.model, apiProtocol: endpoint.apiProtocol,
           apiVariant: endpoint.apiVariant }, tools: tools?.catalog ?? [] })
           .catch(() => console.warn("[hyperbot-agent] could not initialize the trajectory"));
+        // Hyperbot has no Swarm output-recovery boundary, so recoversWithheldCalls
+        // stays false (a soft withhold would be taken as a final answer). Truncated
+        // tool-arg turns are retried inside the gateway via recoverTruncatedTurns.
         unregisterGateway = registerHyperbotModelGateway(externalId, this.config.gatewayToken, endpoint, modelPolicy,
           signal, { progress: () => this.deadlines.progress(), agentCoreCompaction: true, recoversWithheldCalls: false,
+            recoverTruncatedTurns: true,
             beforeTurn: () => {
               taskModelTurns += 1;
               modelGatewayFailure = undefined;
@@ -531,6 +535,10 @@ class HyperbotAgent implements NativeAgentHandle {
         }
         throw new Error(modelGatewayFailure ?? `Hyperbot execution ended with ${settled.error ?? settled.state}`);
       }
+      // Gateway-internal recovery may still leave a truncated final turn. Do not
+      // treat Hyperbot "succeeded" as delivered research when the last model
+      // response hit the output limit without executable tool calls.
+      if (modelGatewayFailure) throw new Error(modelGatewayFailure);
       if (!this.response && this.lastWorkerCall) this.beginResponse(this.lastWorkerCall);
       if (!this.response) throw new Error("Hyperbot completed without a matching model invocation");
       const finalDelta = this.response.id === streamedResponseId && settled.output.startsWith(streamedText)

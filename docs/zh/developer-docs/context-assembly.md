@@ -149,7 +149,7 @@ factory ID、Contributor ID、section ID 和 attachment ID 必须唯一。运行
 | `SCIENCE_AGENT_CONTEXT_CONTRIBUTED_MESSAGE_BUDGET_CHARS` | `100000` | contributed message 中字符串内容的总字符数 |
 | `SCIENCE_AGENT_CONTEXT_MAX_CONTRIBUTED_MESSAGES` | `50` | contributed message 的最大数量 |
 | `SCIENCE_AGENT_CONTEXT_MODEL_MAX_TOKENS` | 已解析模型上下文；回退为 `131072` | 模型上下文容量的可选覆盖值，包含预留输出 |
-| `SCIENCE_AGENT_CONTEXT_OUTPUT_RESERVE_TOKENS` | 模型策略 `maxTokens`，默认 `16384` | 为下一次模型响应保留的容量 |
+| `SCIENCE_AGENT_CONTEXT_OUTPUT_RESERVE_TOKENS` | 模型策略 `maxTokens`，默认 `65536` | 为下一次模型响应保留的容量 |
 | `SCIENCE_AGENT_CONTEXT_COMPACTION_PRESSURE_PERCENT` | `80` | 在有效模型输入上限达到该百分比时开始历史压力处理 |
 | `SCIENCE_AGENT_CONTEXT_COMPACTION_RETAIN_PERCENT` | `16` | 总结时原样保留的近期规范历史后缀，必须低于压力百分比 |
 | `SCIENCE_AGENT_CONTEXT_COMPACTION_TOOL_PREVIEW_BYTES` | `2048` | 压缩已存工具结果时保留的 head/tail 总字节数 |

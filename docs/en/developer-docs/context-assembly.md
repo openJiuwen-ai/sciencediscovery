@@ -167,7 +167,7 @@ All configured values are positive integers:
 | `SCIENCE_AGENT_CONTEXT_CONTRIBUTED_MESSAGE_BUDGET_CHARS` | `100000` | Total string content in contributed messages |
 | `SCIENCE_AGENT_CONTEXT_MAX_CONTRIBUTED_MESSAGES` | `50` | Maximum contributed messages |
 | `SCIENCE_AGENT_CONTEXT_MODEL_MAX_TOKENS` | resolved model context; `131072` fallback | Optional override for model context capacity, including reserved output |
-| `SCIENCE_AGENT_CONTEXT_OUTPUT_RESERVE_TOKENS` | model policy `maxTokens` (`16384` by default) | Capacity kept free for the next model response |
+| `SCIENCE_AGENT_CONTEXT_OUTPUT_RESERVE_TOKENS` | model policy `maxTokens` (`65536` by default) | Capacity kept free for the next model response |
 | `SCIENCE_AGENT_CONTEXT_COMPACTION_PRESSURE_PERCENT` | `80` | Start history pressure handling at this percentage of the effective model input limit |
 | `SCIENCE_AGENT_CONTEXT_COMPACTION_RETAIN_PERCENT` | `16` | Recent canonical-history suffix retained verbatim during summarization; must be below pressure percent |
 | `SCIENCE_AGENT_CONTEXT_COMPACTION_TOOL_PREVIEW_BYTES` | `2048` | Total head/tail bytes retained when a stored tool result is compacted |

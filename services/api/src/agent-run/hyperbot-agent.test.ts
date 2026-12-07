@@ -438,8 +438,8 @@ test("Hyperbot uses the installed catalog window when AgentConfig omits contextW
         for await (const chunk of request) chunks.push(chunk);
         const submission = JSON.parse(Buffer.concat(chunks).toString());
         ({ externalId } = submission);
-        // 1_000_000 - DEFAULT_MODEL_MAX_TOKENS(16_384)
-        assert.equal(submission.context.windowTokens, 983_616);
+        // 1_000_000 - DEFAULT_MODEL_MAX_TOKENS(65_536)
+        assert.equal(submission.context.windowTokens, 934_464);
         const modelRequest = await fetch(new URL(`/internal/hyperbot-model/${externalId}/v1/chat/completions`, base), {
           method: "POST",
           headers: { authorization: `Bearer ${gatewayToken}`, "content-type": "application/json" },

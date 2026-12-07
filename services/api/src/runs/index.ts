@@ -2879,7 +2879,7 @@ async function executeAgentRun(
       assistantText = turnTruncated
         ? "the model spent this turn's whole token allowance on thinking, was cut off by "
           + "max_tokens, and produced no answer. Raise SCIENCE_AGENT_LLM_MAX_TOKENS "
-          + "(16384 by default) and try again."
+          + "(65536 by default) and try again."
         : "The run completed without a text response.";
     }
     promptManifest = await createPromptManifest({

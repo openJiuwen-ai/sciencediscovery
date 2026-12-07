@@ -330,7 +330,7 @@ export function isModelInputTooLargeError(error: unknown): boolean {
   return CONTEXT_OVERFLOW_MARKERS.some((marker) => message.includes(marker));
 }
 
-export const DEFAULT_MODEL_MAX_TOKENS = 16_384;
+export const DEFAULT_MODEL_MAX_TOKENS = 65_536;
 
 export function resolveModelClientPolicy(env: NodeJS.ProcessEnv = process.env): ModelClientPolicy {
   // Mirrors the reserved minimal LLM config surface: request timeout and retry

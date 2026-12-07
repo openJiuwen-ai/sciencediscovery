@@ -594,6 +594,50 @@ test("truncated responses withhold ALL tools in streaming and unary modes, prese
   }
 });
 
+
+test("recoverTruncatedTurns retries a truncated tool-argument turn inside the gateway", async () => {
+  let calls = 0;
+  const g = await gatewayWithLifecycle(async (_endpoint, _system, history, _tools, _policy, _signal, callbacks) => {
+    calls += 1;
+    const recovering = history.some((message) => typeof message.content === "string"
+      && message.content.includes("Output limit recovery"));
+    if (!recovering) {
+      callbacks?.onToolCallDelta?.({ index: 0, id: "call_cut", name: "computer_shell", arguments: '{"command":"xxx' });
+      return answer({
+        truncated: true,
+        toolCalls: [{ id: "call_cut", name: "computer_shell", args: {}, argsParseError: "Unexpected end of JSON" }],
+        assistantMessage: { role: "assistant", content: "", tool_calls: [
+          { id: "call_cut", type: "function", function: { name: "computer_shell", arguments: '{"command":"xxx' } },
+        ] },
+      });
+    }
+    callbacks?.onToolCallDelta?.({ index: 0, id: "call_ok", name: "computer_shell", arguments: '{"command":"echo ok"}' });
+    return answer({
+      truncated: false,
+      toolCalls: [{ id: "call_ok", name: "computer_shell", args: { command: "echo ok" } }],
+      assistantMessage: { role: "assistant", content: "", tool_calls: [
+        { id: "call_ok", type: "function", function: { name: "computer_shell", arguments: '{"command":"echo ok"}' } },
+      ] },
+    });
+  }, { progress() {}, recoverTruncatedTurns: true, recoversWithheldCalls: false });
+  try {
+    const response = await post(g, {
+      stream: true,
+      messages: [{ role: "user", content: "run" }],
+      tools: [{ type: "function", function: { name: "computer_shell", parameters: { type: "object" } } }],
+    });
+    assert.equal(response.status, 200);
+    const wire = await response.text();
+    assert.equal(calls, 2);
+    assert.match(wire, /echo ok/);
+    assert.doesNotMatch(wire, /output_limit:tool_calls_withheld/);
+    assert.equal(g.lastTurn()?.truncated, false);
+    assert.equal(g.lastTurn()?.toolCalls, 1);
+  } finally {
+    await g.close();
+  }
+});
+
 test("a finished response with unparseable arguments withholds ALL its calls for recovery, in streaming and unary modes", async () => {
   for (const stream of [false, true]) {
     let calls = 0;

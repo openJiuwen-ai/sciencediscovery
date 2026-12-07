@@ -276,6 +276,13 @@ export interface ModelGatewayLifecycle {
    */
   recoversWithheldCalls?: boolean;
   /**
+   * When true, a truncated tool-argument turn is retried inside this gateway
+   * request (up to MAX_RECOVERY_ATTEMPTS) before the client sees a withheld
+   * finish. Hyperbot has no Swarm output-recovery boundary, so it uses this
+   * path instead of recoversWithheldCalls.
+   */
+  recoverTruncatedTurns?: boolean;
+  /**
    * The tools whose call must carry every one of these arguments, by tool name.
    *
    * A call that leaves one out can never run, so it is withheld whole and the
@@ -578,6 +585,7 @@ export function prepareModelGateway(
     const streamTurn = async (
       callbacks: ModelStreamRetryCallbacks,
       state: { text: boolean },
+      turnHistory: typeof history = history,
     ): Promise<ModelTurn> => {
       // The bounded replay of an empty terminal turn is shared with the native
       // model client; the gateway only adds its own request log and its own
@@ -592,7 +600,7 @@ export function prepareModelGateway(
       for (let attempt = 0; ; attempt += 1) {
         try {
           let thinking = "";
-          const turn = await streamer(requestEndpoint, systemPrompt, history, tools, requestPolicy, controller.signal, replay.callbacksFor(attempt, {
+          const turn = await streamer(requestEndpoint, systemPrompt, turnHistory, tools, requestPolicy, controller.signal, replay.callbacksFor(attempt, {
             ...callbacks,
             onThinkingDelta: (delta) => {
               if (observed) thinking += delta;
@@ -655,18 +663,18 @@ export function prepareModelGateway(
         await prepare();
         controller.signal.throwIfAborted();
         const visible = { text: false };
-        const turn = await streamTurn({
+        const streamCallbacks = {
           onProgress: () => { upstream(); trace("receive"); },
-          onTextDelta: (delta) => {
+          onTextDelta: (delta: string) => {
             if (delta.length > 0) visible.text = true;
             if (!auxiliary && delta.length > 0) lifecycle?.onTextDelta?.(delta);
             writeDelta({ content: delta });
           },
-          onThinkingDelta: (delta) => {
+          onThinkingDelta: (delta: string) => {
             if (!auxiliary && delta.length > 0) lifecycle?.onThinkingDelta?.(delta);
             writeDelta({ reasoning_content: delta });
           },
-          onToolCallDelta: (delta) => {
+          onToolCallDelta: (delta: { index: number; id?: string; name?: string; arguments: string }) => {
             // Keep tool arguments behind the finish boundary: even valid JSON
             // can be semantically incomplete when the response hits its cap.
             controller.signal.throwIfAborted();
@@ -680,12 +688,41 @@ export function prepareModelGateway(
           // the run, so the transport classifies its one record accordingly.
           rejectEmptyTerminalTurn: !auxiliary,
           onWireDiagnostics: logWire,
-        }, visible);
+        };
+        let turn = await streamTurn(streamCallbacks, visible);
+        let turnHistory = history;
+        let gatewayRecoveryAttempts = 0;
+        while (
+          lifecycle?.recoverTruncatedTurns
+          && !auxiliary
+          && turn.truncated
+          && turn.toolCalls.length
+          && gatewayRecoveryAttempts < MAX_RECOVERY_ATTEMPTS
+        ) {
+          gatewayRecoveryAttempts += 1;
+          console.warn(`[output-recovery] ${JSON.stringify({
+            event: "model.output_limit", kind: "tool_arguments", maxTokens: requestPolicy.maxTokens,
+            recoveryAttempts: gatewayRecoveryAttempts, withheldToolCount: turn.toolCalls.length,
+            usage: turn.usage, path: "gateway-internal",
+          })}`);
+          turnHistory = [
+            ...turnHistory,
+            { role: "assistant", content: `${textOf(turn.assistantMessage.content)}${turn.toolCalls.length ? `\n\n${WITHHELD_TOOLS}` : ""}`.trim() },
+            { role: "user", content: `[Output limit recovery ${gatewayRecoveryAttempts}/2; tool_arguments] Re-issue the complete tool call with shorter arguments. Do not repeat the truncated call.` },
+          ];
+          visible.text = false;
+          turn = await streamTurn(streamCallbacks, visible, turnHistory);
+        }
         controller.signal.throwIfAborted();
         await recordInvalidArguments(turn, id);
         const invalid = invalidCalls(turn);
         start();
-        if (!auxiliary) remember(turn, body);
+        if (!auxiliary) {
+          const recoveryBody = gatewayRecoveryAttempts
+            ? { ...body, messages: [...(body.messages ?? []), { role: "user", content: `[Output limit recovery ${gatewayRecoveryAttempts}/2; tool_arguments] Re-issue.` }] }
+            : body;
+          remember(turn, recoveryBody);
+        }
         if (turn.truncated) {
           if (turn.toolCalls.length) writeDelta({ content: WITHHELD_TOOLS });
         } else if (invalid.length) {
