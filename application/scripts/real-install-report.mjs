@@ -1276,7 +1276,12 @@ const COMPARABILITY = {
   "session-first": "同一口径：该次启动里各组件实测时长的合计（漂移信号，非墙钟）。",
   "session-warm": "同一口径：该次启动里各组件实测时长的合计（漂移信号，非墙钟）。",
   "first-chat": "同一口径：run-enqueue 到 run 终态的端到端窗口。",
-  uninstall: "不可比：真机是 macOS，没有安装器式卸载可扫。",
+  // The reason ⑥ is not comparable depends on the host. Hard-coding the macOS
+  // story makes the card state something false on Linux and Windows, where an
+  // installer-style uninstall does exist and simply did not run here.
+  uninstall: process.platform === "darwin"
+    ? "不可比：真机是 macOS，没有安装器式卸载可扫。"
+    : "不可比：本机没有执行卸载，没有残留扫描可比。",
 };
 
 function renderHtml(data, ctx = {}) {
@@ -1330,7 +1335,7 @@ function renderHtml(data, ctx = {}) {
   <div class="pf-strip">
     <div class="m-label">残留扫描（进程 / 端口 / 数据足迹）· 每次 run 的判定</div>
     <ul class="pf-list">${cells}</ul>
-    <p class="hint" style="margin:6px 0 0">这一项没有时长可画：扫描给的是「有残留」/「没残留」的二分结果，曲线会假装它有一个连续的量。真机是 macOS——拖进废纸篓就是卸载，没有残留可扫，所以这里是「无需看护」，不是「0 残留，通过」。${esc(COMPARABILITY.uninstall)}</p>
+    <p class="hint" style="margin:6px 0 0">这一项没有时长可画：扫描给的是「有残留」/「没残留」的二分结果，曲线会假装它有一个连续的量。${mine.verdict === "not-applicable" ? "真机是 macOS——拖进废纸篓就是卸载，没有残留可扫，所以这里是「无需看护」，不是「0 残留，通过」。" : "本机没有卸载动作，这一项没测，所以是「缺失」，不拿别人的数顶上。"}${esc(COMPARABILITY.uninstall)}</p>
   </div>
 </details>`;
     }
