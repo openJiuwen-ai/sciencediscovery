@@ -10,18 +10,24 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:st", "os:linux", "arch:amd64", "arch:arm64"] });
 
 import assert from "node:assert/strict";
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
-// The shared runner provisions the service venv beside its source. Another
-// checkout, or a host that installs it elsewhere, sets the override.
-const python = process.env.SCIENCE_AGENT_MEMORY_GRAPH_PYTHON
-  ?? join(repoRoot, "services/memory-graph/.venv/bin/python");
+// The UT slice provisions the service venv beside its source; the ST slice
+// only builds the repository. Prepare it here when it is missing, unless the
+// operator points at an environment of their own.
+const pythonOverride = process.env.SCIENCE_AGENT_MEMORY_GRAPH_PYTHON;
+const python = pythonOverride ?? join(repoRoot, "services/memory-graph/.venv/bin/python");
+if (!pythonOverride && !existsSync(python)) {
+  execFileSync("uv", ["sync", "--project", "services/memory-graph", "--locked", "--extra", "test"],
+    { cwd: repoRoot, stdio: "ignore" });
+}
 
 type Sidecar = {
   child: ChildProcess;
