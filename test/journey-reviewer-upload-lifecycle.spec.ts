@@ -28,7 +28,7 @@ test.describe("Jiuwen reviewer feedback attribution", { tag: ["@isolation:global
    * Credentials: E2E_API_TOKEN and synthetic local model token only.
    * CostSideEffects: Creates/deletes one owned Project/Session/model and four synthetic artifacts; restores global Reviewer setting; no paid calls.
    */
-  test("actual Jiuwen distinguishes MAIN consumption from skipped review", { tag: "@mocked" }, async ({ page, journey }, info) => {
+  test("actual Jiuwen distinguishes MAIN consumption from skipped review", { tag: "@mocked", annotation: { type: "capability", description: "swarm-task" } }, async ({ page, journey }, info) => {
     test.setTimeout(230_000);
     expect(process.env.E2E_SWARM_TASK, "Actual Jiuwen backend is required").toBe("1");
     journey.scenario({ goal: "Prove that MAIN consumes existing feedback, whereas skipping an audit creates no review and changes no feedback.", preconditions: ["Actual isolated Jiuwen stack", "Owned local deterministic model", "No shell execution"] });

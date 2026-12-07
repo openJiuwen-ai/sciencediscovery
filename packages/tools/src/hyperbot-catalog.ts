@@ -36,11 +36,17 @@ export const HYPERBOT_CATALOG_DEFERRED_TOOLS = new Set<string>([
   "timer_cancel",
   "workspace_transfer",
   "sync_remote_workspace",
-  // MCP recovery helpers (MCP tools themselves are deferred: true)
+  // MCP recovery helpers (mounted mcp__* tools stay eager; see isHyperbotCatalogDeferred)
   "mcp_readiness",
   "mcp_recovered_call",
 ]);
 
 export function isHyperbotCatalogDeferred(tool: { deferred?: boolean; name: string }): boolean {
-  return tool.deferred === true || HYPERBOT_CATALOG_DEFERRED_TOOLS.has(tool.name);
+  // Session-mounted MCP tools (mcp__*) stay first-turn visible: the user enabled
+  // them as capabilities, and governed download / connector journeys need them
+  // offered without a prior tool_search. create_skill and other deferred:true
+  // non-MCP tools still hide behind tool_search, as do HYPERBOT_CATALOG_DEFERRED_TOOLS.
+  if (HYPERBOT_CATALOG_DEFERRED_TOOLS.has(tool.name)) return true;
+  if (tool.name.startsWith("mcp__")) return false;
+  return tool.deferred === true;
 }

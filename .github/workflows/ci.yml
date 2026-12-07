@@ -1326,7 +1326,7 @@ jobs:
           $prevRunId = $null
           $prevRunJson = gh run list -R $env:GITHUB_REPOSITORY -b $branch --status completed --limit 15 --json databaseId 2>$null
           if ($prevRunJson) {
-            $runs = @($prevRunJson | ConvertFrom-Json | Where-Object { $_.databaseId -ne [int]$env:GITHUB_RUN_ID })
+            $runs = @($prevRunJson | ConvertFrom-Json | Where-Object { $_.databaseId -ne [int64]$env:GITHUB_RUN_ID })
             foreach ($r in $runs) {
               $artCount = gh api "repos/$($env:GITHUB_REPOSITORY)/actions/runs/$($r.databaseId)/artifacts?per_page=100" --jq 'any(.artifacts[]; .name | startswith("perf-metrics-windows"))' 2>$null
               if ("$artCount" -match 'true') { $prevRunId = $r.databaseId; break }

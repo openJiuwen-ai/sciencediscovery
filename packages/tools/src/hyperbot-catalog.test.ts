@@ -24,6 +24,7 @@ test("Hyperbot catalog policy defers rare tools and native deferred flags", () =
     assert.equal(isHyperbotCatalogDeferred({ name }), true, name);
   }
   assert.equal(isHyperbotCatalogDeferred({ name: "create_skill", deferred: true }), true);
-  assert.equal(isHyperbotCatalogDeferred({ name: "mcp__x__y", deferred: true }), true);
+  assert.equal(isHyperbotCatalogDeferred({ name: "mcp__x__y", deferred: true }), false);
+  assert.equal(isHyperbotCatalogDeferred({ name: "mcp__arxiv__prepare_paper_download" }), false);
   assert.equal(isHyperbotCatalogDeferred({ name: "brand_new_helper" }), false);
 });

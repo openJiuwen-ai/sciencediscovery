@@ -758,7 +758,13 @@ try {
   // adapter; the adapter can proxy /api/health while JiuwenSwarm is still
   // booting. Use the instance's existing .env ports (or defaults) so the adapter
   // starts immediately with the correct URLs.
-  if (useJiuwenswarm) {
+  if (!useJiuwenswarm) {
+    // Hyperbot/native stacks never spawn JiuwenSwarm. Emit the same evidence-
+    // based skip marker the gate already understands for memory-graph/evolve
+    // (F7), so jw-ready and the Jiuwen-only first-chat segments are skipped
+    // instead of hanging a Hyperbot package smoke.
+    perf("jw-skipped", "feature-off");
+  } else {
     const cfg = swarm.jwConfig();
     if (lazyJiuwen) {
       const urlsFromPorts = p => ({

@@ -58,7 +58,7 @@ test("Hyperbot catalogSpecs defers only deferred and rare tools", () => {
   assert.equal(byName.run_npu_job, true);
   assert.equal(byName.timer_create, true);
   assert.equal(byName.create_skill, true);
-  assert.equal(byName.mcp__biomed__search, true);
+  assert.equal(byName.mcp__biomed__search, undefined);
 });
 
 test("state commits are awaited and fail closed while observers remain isolated", async () => {

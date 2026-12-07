@@ -333,6 +333,22 @@ export async function main(args=process.argv.slice(2)) {
     ?(requestedOs??[profile.targets[0].os]).flatMap(os=>(requestedArch??[profile.targets[0].arch]).map(arch=>({os,arch})))
     :profile.targets.map(t=>targetArch?{...t,arch:targetArch}:t);
   let plan=createPlan(catalog,{revision,selector:selector||'',targets,execution,...(dimensions.length?{}:{profile:profileName})});
+  // Hyperbot does not implement Swarm research/literature fixtures or swarm-task
+  // capabilities. Drop those identities from the frozen plan so release CI does
+  // not schedule failing research/literature shards or Jiuwen-only journeys.
+  // Preflight still flags them if a caller builds such a plan by hand.
+  if (execution.backend === 'hyperbot') {
+    const kept = plan.entries.filter(entry => {
+      if (entry.tags.includes('fixture:research') || entry.tags.includes('fixture:literature')) return false;
+      if ((entry.requirements ?? []).includes('swarm-task')) return false;
+      return true;
+    });
+    if (kept.length !== plan.entries.length) {
+      const dropped = plan.entries.length - kept.length;
+      console.log(`Hyperbot plan: dropped ${dropped} unsupported fixture/capability identities`);
+      plan = subplan(plan, kept);
+    }
+  }
   if(needPW){
     // Pin the evaluator/input implementation independently of the candidate
     // product SHA so stored scores identify their judge/rubric version.

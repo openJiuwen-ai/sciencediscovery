@@ -592,7 +592,10 @@ export function reduceRunTimeline(
       const index = findAssistantByResponseId(finished, event.responseId);
       if (index >= 0) {
         return replaceEntry(finished, index, (entry) => entry.type === "assistant"
-          ? { ...entry, content: entry.content + event.delta, streaming: entry.streaming ?? true }
+          // More text on this response reopens the cursor even if tool.started
+          // closed streaming at a hand-off boundary (executors that omit
+          // assistant.response.settled).
+          ? { ...entry, content: entry.content + event.delta, streaming: true }
           : entry);
       }
       return [...finished, {
