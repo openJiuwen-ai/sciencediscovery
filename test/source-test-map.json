@@ -4817,6 +4817,18 @@
       ]
     },
     {
+      "source": "services/api/src/http/hyperbot-search.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/http/hyperbot-search.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "services/api/src/configuration/live-connector-activation.ts",
       "risk": "P1",
       "owner": "api",
