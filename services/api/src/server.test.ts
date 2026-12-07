@@ -102,7 +102,7 @@ import type {
   WorkspaceFileProvenance,
   WorkspaceUploadResult,
 } from "@sciencediscovery/schema";
-import { createLocalSessionTitle, DEFAULT_SYSTEM_TIMEOUT_SETTINGS, fallbackSessionTitle, UNTITLED_SESSION_TITLE } from "@sciencediscovery/schema";
+import { createLocalSessionTitle, DEFAULT_MODEL_CONNECTIVITY_TIMEOUT_MS, DEFAULT_SYSTEM_TIMEOUT_SETTINGS, fallbackSessionTitle, UNTITLED_SESSION_TITLE } from "@sciencediscovery/schema";
 import {
   createWorkspaceTools,
   DEFAULT_MAX_CONCURRENT_SUBAGENTS,
@@ -8413,6 +8413,38 @@ test("model connectivity test takes its limit from the profile and a request ove
   });
   assert.equal(created.response.status, 201);
   assert.equal(created.body.connectivityTimeoutMs, 300);
+  // The list reports the limit a test will wait for: the model's own value,
+  // else the deployment's, else the default. A client that assumed the default
+  // would show 30 s for a model that is tested at 10 s.
+  const inherited = await jsonRequest<ModelProfile>(`${origin}/api/models`, {
+    body: JSON.stringify({
+      apiToken: "slow-gateway-token",
+      baseUrl: `${providerOrigin}/v1`,
+      model: "inherited-model",
+      name: "Inherited model",
+      proxyPolicy: "none",
+    }),
+    headers: authorization,
+    method: "POST",
+  });
+  assert.equal(inherited.response.status, 201);
+  const limitOf = async (id: string) => {
+    const listed = await jsonRequest<ModelProfile[]>(`${origin}/api/models`, { headers: authorization });
+    return listed.body.find((candidate) => candidate.id === id)?.effectiveConnectivityTimeoutMs;
+  };
+  assert.equal(await limitOf(created.body.id), 300);
+  const previousLimit = process.env.SCIENCE_AGENT_MODEL_CONNECTIVITY_TIMEOUT_MS;
+  if (previousLimit === undefined) {
+    assert.equal(await limitOf(inherited.body.id), DEFAULT_MODEL_CONNECTIVITY_TIMEOUT_MS);
+  }
+  process.env.SCIENCE_AGENT_MODEL_CONNECTIVITY_TIMEOUT_MS = "10000";
+  try {
+    assert.equal(await limitOf(inherited.body.id), 10_000, "a deployment limit was not reported for a model without its own");
+    assert.equal(await limitOf(created.body.id), 300, "the model's own value must outrank the deployment's");
+  } finally {
+    if (previousLimit === undefined) delete process.env.SCIENCE_AGENT_MODEL_CONNECTIVITY_TIMEOUT_MS;
+    else process.env.SCIENCE_AGENT_MODEL_CONNECTIVITY_TIMEOUT_MS = previousLimit;
+  }
   const endpoint = `${origin}/api/models/${created.body.id}/test`;
   const timedOut = await jsonRequest<ModelConnectivityTestResult>(endpoint, {
     headers: authorization,

@@ -2524,7 +2524,14 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       }
 
       if (request.method === "GET" && url.pathname === "/api/models") {
-        sendJson(response, 200, store.listModels());
+        // The stored limit is the model's own value; what a test waits for also
+        // depends on the deployment. Report the resolved limit beside it, or a
+        // client can only assume the product default and show a number the next
+        // test will not use (#1750).
+        sendJson(response, 200, store.listModels().map((profile) => ({
+          ...profile,
+          effectiveConnectivityTimeoutMs: resolveModelConnectivityTimeoutMs({ profileMs: profile.connectivityTimeoutMs }),
+        })));
         return;
       }
       if (request.method === "GET" && url.pathname === "/api/runners") {

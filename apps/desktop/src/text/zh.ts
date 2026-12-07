@@ -1453,7 +1453,7 @@ export const ZH = {
       testOkNotice: "仅基础检查：不验证完整会话执行路径、思考或工具调用。",
       testOkShort: "仅基础检查",
       timeout: "测试时限（秒）",
-      timeoutHint: "一次「测试」最多等这么久，填 1–60 的整数秒。网关或模型首次响应较慢时可以调大。",
+      timeoutHint: "一次「测试」最多等这么久，填 1–60 的整数秒。只对这个模型生效；没有单独设置时沿用默认值。",
       timeoutInvalid: "测试时限必须是 1 到 60 之间的整数秒。",
       timeoutSaveFailed: "没能保存测试时限，请重试。",
       /** Shown on the credits model while no account is signed in. */

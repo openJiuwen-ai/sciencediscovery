@@ -91,10 +91,15 @@ export interface ModelProfile {
   apiProtocol?: ModelApiProtocol;
   apiVariant?: ModelApiVariant;
   baseUrl: string;
-  /** How long one 「测试」 may wait, in milliseconds. Absent keeps the
+  /** This model's own limit for one 「测试」, in milliseconds. Absent keeps the
    *  deployment environment's value, then the product default. */
   connectivityTimeoutMs?: number;
   createdAt: string;
+  /** The limit a test of this profile runs under right now: its own value, else
+   *  the deployment environment's, else the product default. The service adds it
+   *  when it lists profiles, so a client can show what the next test will wait
+   *  for instead of assuming the default. It is never stored or written. */
+  effectiveConnectivityTimeoutMs?: number;
   /** Facts the user stated for this model. Saved here rather than in the
    *  catalog snapshot, so refreshing the catalog cannot overwrite them. */
   facts?: ModelFactOverrides;
