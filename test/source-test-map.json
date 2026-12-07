@@ -2378,6 +2378,18 @@
       ]
     },
     {
+      "source": "apps/desktop/src/app/trajectory-search.ts",
+      "risk": "P2",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/trajectory-search.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "apps/desktop/src/views/Trajectory.tsx",
       "risk": "P1",
       "owner": "desktop",

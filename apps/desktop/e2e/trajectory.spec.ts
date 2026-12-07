@@ -18,7 +18,8 @@
  * Steps:
  *   1. Open a mocked session and press 轨迹 in the session header.
  *   2. Read the request, user and tool rows and open the request's inspector.
- *   3. Switch to 原始 JSON, press Esc twice, and check the chat is back.
+ *   3. Fold every turn, search a tool name back into view, then fold the calls.
+ *   4. Switch to 原始 JSON, press Esc twice, and check the chat is back.
  * Environment: Isolated Desktop Vite app with deterministic local API mocks.
  * Type: mocked
  * LLM: none
@@ -122,6 +123,29 @@ test("the trajectory board opens from the header, reads a request and returns to
   expect(Math.abs((selectionBox?.width ?? 0) - (trackBox.width - 4))).toBeLessThan(8);
   await page.mouse.click(trackBox.x + 4, trackBox.y + 6, { button: "right" });
   await expect(selection).toHaveCount(0);
+
+  // The toolbar folds every turn; a search re-opens the fold that hides its hit.
+  const turns = board.getByRole("button", { name: "轮次", exact: true });
+  await turns.click();
+  await expect(board.locator(".trajectory-row[data-kind='assistant']")).toHaveCount(0);
+  await expect(board).toContainText("第 1 轮");
+  const search = board.getByRole("searchbox");
+  await search.fill("run_shell");
+  await expect(board.locator(".trajectory-row[data-kind='tool']")).toHaveCount(1);
+  await expect(board.locator(".trajectory-row[data-kind='tool-result']")).toHaveCount(1);
+  await expect(board.locator(".trajectory-row[data-kind='assistant']")).toHaveCount(0);
+  await turns.click();
+  await search.fill("");
+
+  // The call fold hides calls and results but leaves the delegation row, whose
+  // expand control belongs to the sub-agent rather than to the call.
+  const calls = board.getByRole("button", { name: "调用", exact: true });
+  await calls.click();
+  await expect(board.locator(".trajectory-row[data-kind='tool']")).toHaveCount(1);
+  await expect(board.locator(".trajectory-row[data-kind='tool-result']")).toHaveCount(0);
+  await expect(board.locator(".trajectory-expand")).toHaveCount(1);
+  await calls.click();
+  await expect(board.locator(".trajectory-row[data-kind='tool-result']")).toHaveCount(2);
 
   // The first Esc closes the inspector; the second returns to the chat.
   await page.keyboard.press("Escape");
