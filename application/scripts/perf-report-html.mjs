@@ -31,7 +31,7 @@
 //   GAP (an exemption is not a measurement — it must not read as a dip
 //   to zero).
 //
-// OUTPUT: <dir>/report.html (plus --out <path> override). Self-contained:
+// OUTPUT: <dir>/perf_report.html (plus --out <path> override). Self-contained:
 // inline CSS only, no network, no JS dependencies. The verdict color
 // semantics are fixed project-wide:
 //   ok          green    #22c55e
@@ -184,6 +184,14 @@ const API_DOMAIN_COMPONENTS = [
   "run-enqueue", "run-schedule", "agent-build", "skills-list",
   "skills-import", "model-dispatch", "first-byte", "recording-done",
 ];
+// first-chat-e2e is the NINTH api-domain row and is not in the list above, so
+// it has to be named here. The ③④ cards filter their rows against
+// API_DOMAIN_COMPONENTS to keep the shell-domain launch components alone, and
+// an e2e row that slipped through that filter appeared in BOTH the launch cards
+// and ⑤ — measured on the 2026-12-07 run, a warm launch that ran no chat at all
+// carried "first-chat-e2e" with the first chat's window. One measurement, two
+// sections, and in ④ the wrong one.
+const CHAT_ONLY_COMPONENTS = [...API_DOMAIN_COMPONENTS, "first-chat-e2e"];
 
 function rowHtml(r, unit = "ms") {
   const val = unit === "MB" ? fmtMB(r.durationMs) : fmtMs(r.durationMs);
@@ -269,11 +277,19 @@ function sparklineSvg(series, opts = {}) {
   if (measured.length === 0) return "";
   const maxV = Math.max(...measured.map((r) => r.durationMs), 1);
   const budget = typeof opts.budget === "number" ? opts.budget : null;
-  const yMax = budget ? Math.max(maxV, budget) * 1.08 : maxV * 1.15;
+  // THE BUDGET ONLY SETS THE SCALE WHEN IT IS NEAR THE DATA.
+  //
+  // It used to always win: `yMax = max(maxV, budget) * 1.08`. On ③ the
+  // automation's per-component budgets SUM to 557s while the measured runs are
+  // 17.5s and 56.7s, so the plot spent 90% of its height on empty space and the
+  // data collapsed into a line lying on the axis. A reference line 10x away is
+  // not context, it is a rescale.
+  const budgetNearData = budget !== null && budget <= maxV * 2;
+  const yMax = budgetNearData ? Math.max(maxV, budget) * 1.08 : maxV * 1.15;
   const y = (v) => (H - 5 - (v / yMax) * (H - 12)).toFixed(1);
   const x = (i) => (series.length === 1 ? W - 6 : 4 + (i * (W - 10)) / (series.length - 1)).toFixed(1);
   const parts = [];
-  if (budget && budget <= yMax) {
+  if (budgetNearData) {
     parts.push(`<line x1="2" y1="${y(budget)}" x2="${W - 2}" y2="${y(budget)}" stroke="#f59e0b" stroke-width="1" stroke-dasharray="4 3" opacity="0.8"/>`);
   }
   // contiguous segments of measured points; a lone point renders its dot
@@ -375,7 +391,10 @@ function bigChartSvg(series, opts = {}) {
   if (measured.length === 0) return "";
   const maxV = Math.max(...measured.map((r) => r.durationMs), 1);
   const budget = typeof opts.budget === "number" ? opts.budget : null;
-  const yMax = budget ? Math.max(maxV, budget) * 1.12 : maxV * 1.18;
+  // Same rule as the sparkline, and here it is the difference between a chart
+  // and a flat line: see the note there.
+  const budgetNearData = budget !== null && budget <= maxV * 2;
+  const yMax = budgetNearData ? Math.max(maxV, budget) * 1.12 : maxV * 1.18;
   const iw = W - P.l - P.r;
   const ih = H - P.t - P.b;
   const x = (i) => (series.length === 1 ? P.l + iw / 2 : P.l + (i * iw) / (series.length - 1));
@@ -409,10 +428,18 @@ function bigChartSvg(series, opts = {}) {
     }
   });
   // budget line
-  if (budget && budget <= yMax) {
+  if (budgetNearData) {
     const by = y(budget).toFixed(1);
     parts.push(`<line x1="${P.l}" y1="${by}" x2="${W - P.r}" y2="${by}" stroke="#f59e0b" stroke-width="1.2" stroke-dasharray="6 4" opacity="0.85"/>`);
     parts.push(`<text x="${W - P.r}" y="${(Number(by) - 4).toFixed(1)}" text-anchor="end" class="tick" fill="#b45309">预算 ${fmt(budget)}</text>`);
+  } else if (budget !== null && opts.noteOffScaleBudget) {
+    // Stated once per CARD, on the card-level chart only: the same rule pushes
+    // the budget off-scale on all twenty folded per-row charts too, and
+    // repeating the sentence there buried them. The table's budget column still
+    // carries the figure, so nothing is lost by keeping the plot quiet. Not
+    // saying it at all would let a reader take a missing line for a budget that
+    // was met.
+    parts.push(`<text x="${W - P.r}" y="${P.t + 10}" text-anchor="end" class="tick" fill="#b45309">预算 ${fmt(budget)}，超出本图范围</text>`);
   }
   // line segments (gaps preserved — an exemption is not a measurement)
   let seg = [];
@@ -712,14 +739,18 @@ const apiRowsBySession = new Map(); // session kind -> api rows
 for (const spec of SESSION_GROUPS) {
   const s = judgedSessions.find((x) => x.kind === spec.kind);
   if (s) {
-    const sessionApiRows = (s.rows || []).filter((r) => API_DOMAIN_COMPONENTS.includes(r.component));
+    // CHAT_ONLY_COMPONENTS, not API_DOMAIN_COMPONENTS: the e2e window is the
+    // ninth api row and it belongs to ⑤. Filtering on the eight made it vanish
+    // from the chat card entirely, which left ⑤ unable to state how long the
+    // chat took.
+    const sessionApiRows = (s.rows || []).filter((r) => CHAT_ONLY_COMPONENTS.includes(r.component));
     apiRowsBySession.set(spec.kind, sessionApiRows);
     // F28: count each row ONCE — the session summary's hang/regression
     // covers the api rows too, and the ⑤ block below counts those again;
     // a single hanging api row used to render "hang 2". Derive this card's
     // counters from the rows it actually renders (the shell rows), and let
     // the ⑤ block own the api rows' counters.
-    const shellRows = (s.rows || []).filter((r) => !API_DOMAIN_COMPONENTS.includes(r.component));
+    const shellRows = (s.rows || []).filter((r) => !CHAT_ONLY_COMPONENTS.includes(r.component));
     const hang = shellRows.filter((r) => r.verdict === "hang").length;
     const reg = shellRows.filter((r) => r.verdict === "regression").length;
     const ok = shellRows.filter((r) => r.verdict === "ok").length;
@@ -961,7 +992,13 @@ function trendSectionHtml() {
   let seq = 0; // per-card sequence for the detail-row ids
   let chatExemptAnywhere = false; // ⑤ placeholder rendered — suppress the no-data hint
   for (const c of cards) {
-    if (c.id === "uninstall") continue; // ⑥ pass/fail — no duration curve
+    // ⑥ is NOT skipped. The old reasoning — "a residue sweep is pass/fail,
+    // there is no duration to curve" — is true of the CURVE and false of the
+    // CARD: a reader counting the cards in 历史趋势曲线 against the six in
+    // 六指标卡片 came up one short and could not tell whether the sixth metric
+    // was missing from the product or from the picture. ⑥ renders its sweep
+    // result per run instead of a curve: same information, same place, nothing
+    // invented to fill the plot.
     const body = [];
     const detailRows = [];
     // F65 (direction corrected): ① and ② hold exactly one row, so the card-top
@@ -979,7 +1016,7 @@ function trendSectionHtml() {
         // ⑤: one point per run — the same worse-verdict merge as the
         // current-run ⑤ block (both rounds' rows live in the run's rows)
         series = historyRuns.map((run) => {
-          const cands = run.rows.filter((x) => x.component === r.component && API_DOMAIN_COMPONENTS.includes(x.component));
+          const cands = run.rows.filter((x) => x.component === r.component && CHAT_ONLY_COMPONENTS.includes(x.component));
           if (cands.length === 0) return null;
           return mergeApiRow(cands);
         });
@@ -1102,7 +1139,7 @@ function trendSectionHtml() {
     let chatExemptHtml = "";
     if (c.id === "first-chat") {
       const noApiPointMeasuredAnywhere = historyRuns.every((run) => {
-        const apiRows = run.rows.filter((x) => API_DOMAIN_COMPONENTS.includes(x.component));
+        const apiRows = run.rows.filter((x) => CHAT_ONLY_COMPONENTS.includes(x.component));
         return apiRows.every((x) => x.verdict === "skipped" || typeof x.durationMs !== "number");
       });
       if (noApiPointMeasuredAnywhere) {
@@ -1113,7 +1150,23 @@ function trendSectionHtml() {
 </div>`;
       }
     }
-    if (body.length === 0 && !chatExemptHtml) continue; // nothing to render at all
+    // ⑥ has no duration in EITHER world, so its card carries the sweep verdict
+    // per run. Built BEFORE the empty-guard below, or the guard would drop it.
+    let passFailHtml = "";
+    if (c.id === "uninstall") {
+      const cells = historyRuns.map((run, i) => {
+        const rows = run.rows.filter((x) => (x.sessionKind ?? "") === "uninstall");
+        const worst = rows.length === 0 ? "not-judged" : worstRowVerdict(rows);
+        const lbl = rows.length === 0 ? "未跑" : worst === "ok" ? "通过" : "未通过";
+        return `<li><span class="tick-lbl">${esc(runLabelShort(run.label, i, historyRuns.length))}</span><span class="pf" style="color:${VERDICT_COLOR[worst] || "#94a3b8"}">${lbl}</span></li>`;
+      }).join("");
+      passFailHtml = `<div class="pf-strip">
+  <div class="m-label">残留扫描（进程 / 端口 / 数据足迹）· 每次 run 的判定</div>
+  <ul class="pf-list">${cells}</ul>
+  <p class="hint" style="margin:6px 0 0">这一项没有时长可画：扫描给的是「有残留」/「没残留」的二分结果，曲线会假装它有一个连续的量。判定色沿用全局语义。</p>
+</div>`;
+    }
+    if (body.length === 0 && !chatExemptHtml && !passFailHtml) continue; // nothing to render at all
     // 大指标曲线: the metric-level series, always visible at the card top —
     // the summary the eye lands on before diving into the component rows.
     // ① = the installer row (the DMG total; the pieces sum double-counts a
@@ -1131,7 +1184,7 @@ function trendSectionHtml() {
       if (c.id === "session-first" || c.id === "session-warm") {
         const kind = c.id === "session-first" ? "first" : "warm";
         return historyRuns.map((run) => {
-          const rows = run.rows.filter((x) => (x.sessionKind ?? "") === kind && !API_DOMAIN_COMPONENTS.includes(x.component));
+          const rows = run.rows.filter((x) => (x.sessionKind ?? "") === kind && !CHAT_ONLY_COMPONENTS.includes(x.component));
           const measured = rows.filter((x) => typeof x.durationMs === "number");
           if (measured.length === 0) return null;
           return {
@@ -1144,7 +1197,7 @@ function trendSectionHtml() {
       }
       if (c.id === "first-chat") {
         return historyRuns.map((run) => {
-          const apiRows = run.rows.filter((x) => API_DOMAIN_COMPONENTS.includes(x.component));
+          const apiRows = run.rows.filter((x) => CHAT_ONLY_COMPONENTS.includes(x.component));
           // The metric-level series for ⑤ is the END-TO-END WINDOW, never a
           // sum of the components. Summing was wrong twice over: the eight
           // segments are nested (agent-build wraps the skills segments,
@@ -1194,6 +1247,7 @@ function trendSectionHtml() {
             : "点 = 主组件行 · 点色 = 当次判定 · 虚线 = 预算 · 组件明细折叠在下方";
         const metricBig = bigChartSvg(metricSeries, {
           budget: latestM.row.budget,
+          noteOffScaleBudget: true,
           unit: c.unit,
           color: c.unit === "MB" ? "#8b5cf6" : "#0ea5e9",
           runLabels: historyRuns.map((h) => h.label),
@@ -1225,6 +1279,7 @@ function trendSectionHtml() {
     parts.push(`<details class="card trend" open>
   <summary><span class="title">${esc(c.title)} · ${headerLabel}</span>${verdictBadge(c.worst)}<span class="chev" aria-hidden="true">▾</span></summary>
   ${chatExemptHtml}
+  ${passFailHtml}
   ${metricCurveHtml}
   ${rowsFoldHtml}
 </details>`);
@@ -1393,6 +1448,13 @@ const html = `<!DOCTYPE html>
     background: #f8fafc; border-radius: 6px; padding: 10px; margin: 8px 0 0;
     white-space: pre-wrap; word-break: break-all;
   }
+  /* ⑥'s pass/fail strip: no duration exists, so the card shows verdicts */
+  .pf-strip { margin: 2px 18px 10px; padding: 10px 12px 12px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; }
+  .pf-strip .m-label { font-weight: 600; font-size: 13px; color: #0f172a; margin-bottom: 6px; }
+  .pf-list { list-style: none; display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 0; padding: 0; }
+  .pf-list li { display: flex; align-items: baseline; gap: 5px; font-size: 12px; }
+  .pf-list .tick-lbl { color: #64748b; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
+  .pf-list .pf { font-weight: 600; }
   .section-title { font-size: 15px; font-weight: 600; margin: 28px 0 10px; color: #0f172a; }
   .smoke-info { font-size: 12px; color: #64748b; margin: 8px 0 16px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-all; }
   footer { margin-top: 28px; color: #94a3b8; font-size: 11px; text-align: center; }
@@ -1467,7 +1529,7 @@ ${ciOverview}
 `;
 
 // --- write ---------------------------------------------------------------------------
-outPath = outPath || join(jsonDir, "report.html");
+outPath = outPath || join(jsonDir, "perf_report.html");
 try {
   writeFileSync(outPath, html);
 } catch (e) {
