@@ -452,6 +452,7 @@ export const EN: Text = {
     search: "Search the trajectory",
     searchPlaceholder: "Search titles, tools, agents, status or content",
     searchEmpty: "No matching records.",
+    searchEarlier: "The matching record may be on an earlier page; load earlier records.",
     timelineAria: "Trajectory timeline",
     laneMain: "Main Agent",
     subCalls: "Subcalls",

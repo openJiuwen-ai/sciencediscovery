@@ -77,6 +77,12 @@ function rows(renderer: ReactTestRenderer, kind: string) {
   return renderer.root.findAll((node) => node.props?.className === "trajectory-row" && node.props?.["data-kind"] === kind);
 }
 
+/** The rows drawn inside an expanded sub-agent carry a second class. */
+function subRows(renderer: ReactTestRenderer) {
+  return renderer.root.findAll((node) => typeof node.props?.className === "string"
+    && node.props.className.includes("trajectory-sub-row") && node.props["data-kind"] !== undefined);
+}
+
 function buttonWith(renderer: ReactTestRenderer, label: string) {
   return renderer.root.findAll((node) => node.type === "button" && JSON.stringify(node.children).includes(label));
 }
@@ -418,6 +424,65 @@ describe("trajectory board", () => {
       assert.equal(rows(view, "tool").length, 1, "the delegation row keeps its own control");
       assert.equal(rows(view, "tool-result").length, 0, "its result folds with the call");
       assert.equal(view.root.findAll((node) => node.props?.className === "trajectory-expand").length, 1);
+    } finally {
+      await act(async () => { view.unmount(); });
+      host.restore();
+    }
+  });
+
+  it("offers the earlier page when a sub-agent's hit is outside the loaded window", async () => {
+    const taskCall = {
+      id: "task-call", agentId: "main:s", kind: "tool", eventType: "tool.started", label: "task",
+      timestamp: "2026-12-04T10:00:01.000Z", turn: 1, contextId: "context:one", runId: "agent-run-1", requestExecutionId: "run-1",
+    };
+    const taskResult = {
+      id: "task-result", agentId: "main:s", kind: "tool", eventType: "tool.completed", label: "task",
+      timestamp: "2026-12-04T10:00:06.000Z", turn: 1, contextId: "context:one", runId: "agent-run-1", requestExecutionId: "run-1",
+    };
+    // More requests than one window (20 plus the pinned first), with the only
+    // hit in request 2, which the initial window does not load.
+    const childEntries = Array.from({ length: 23 }, (_, index) => ({
+      id: `child-${index}`, agentId: "subagent:child", kind: "tool", eventType: "tool.completed",
+      label: index === 1 ? "read_file" : "other_tool", turn: 1, contextId: `context:sub:${index}`, runId: "run-1",
+      timestamp: new Date(Date.UTC(2026, 11, 4, 11, 0, index)).toISOString(),
+    }));
+    const subIndex = {
+      schemaVersion: 1, sessionId: "s", capturedAt: "2026-12-04T11:30:00.000Z",
+      agents: [
+        { id: "main:s", label: "Main" },
+        { id: "subagent:child", label: "核查结构", parentId: "main:s", parentRunId: "run-1" },
+      ],
+      entries: [taskCall, taskResult, ...childEntries],
+      warnings: [],
+    };
+    const request = (index: number) => ({
+      id: `context:sub:${index}`, agentId: "subagent:child", turn: 1, rows: [],
+    });
+    const firstPage = [request(0), ...Array.from({ length: 20 }, (_, offset) => request(offset + 3))];
+    const earlierPage = [request(1), request(2)];
+    const stub = new StubClient()
+      .reply(subIndex)
+      .reply({ schemaVersion: 1, sessionId: "s", requests: [{ id: "context:one", agentId: "main:s", turn: 1, first: true, rows: [] }] })
+      .reply({ schemaVersion: 1, sessionId: "s", requests: firstPage })
+      .reply({ schemaVersion: 1, sessionId: "s", requests: earlierPage });
+    const host = keyboardHost();
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" title="Demo" />);
+    });
+    try {
+      await settle();
+      await type(view, "read_file");
+      assert.match(markup(view), new RegExp(TEXT.trajectoryView.searchEarlier));
+      assert.equal(subRows(view).length, 0, "the hit sits in a request the window did not load");
+      assert.equal(stub.calls.length, 3, "the sub-agent's first page was read");
+
+      const earlier = buttonWith(view, TEXT.trajectoryView.loadEarlier);
+      await act(async () => { earlier[0]!.props.onClick(); });
+      await settle();
+      assert.equal(stub.calls.length, 4, "the page holding the hit was read");
+      assert.equal(subRows(view).length, 1, "only the matching record is drawn");
+      assert.equal(markup(view).includes(TEXT.trajectoryView.searchEarlier), false, "the hit is on screen now");
     } finally {
       await act(async () => { view.unmount(); });
       host.restore();
