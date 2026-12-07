@@ -44,6 +44,7 @@ export async function prepareHyperbotTools(
       names.has("read_skill") && "Use read_skill(skillId) to load a selected ScienceDiscovery skill's frozen instructions.",
       names.has("read_skill_resource") && "Use read_skill_resource for files referenced by the skill.",
       "Use read_tool_result only when a response explicitly supplies a result_id and a non-null next_offset. Copy the result_id and pass next_offset as offset.",
+      "Keep later turns cache-friendly: prefer paged reads (offset/limit, read_tool_result, execution_logs cursor) over dumping whole files or full stdout into chat; write large working data to workspace files and return paths/summaries; do not re-read the same artifact or report for verification when a short excerpt or checksum already confirms it.",
       names.has("task")
         ? "Use the platform task tool to delegate and collect results."
         : "Delegation is unavailable in this run.",

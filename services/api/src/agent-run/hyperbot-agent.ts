@@ -611,8 +611,12 @@ class HyperbotAgent implements NativeAgentHandle {
       if (usage.status === "known" && typeof usage.inputTokens === "number" && typeof usage.outputTokens === "number"
         && Number.isSafeInteger(usage.inputTokens) && usage.inputTokens >= 0
         && Number.isSafeInteger(usage.outputTokens) && usage.outputTokens >= 0) {
+        const cacheRead = usage.cacheReadTokens ?? usage.cache_read_tokens ?? usage.cached_tokens;
+        const cacheWrite = usage.cacheWriteTokens ?? usage.cache_write_tokens;
         this.emit({ type: "model_usage", usageReported: true, usage: {
           inputTokens: usage.inputTokens, outputTokens: usage.outputTokens, totalTokens: usage.inputTokens + usage.outputTokens,
+          ...(typeof cacheRead === "number" && Number.isSafeInteger(cacheRead) && cacheRead >= 0 ? { cacheReadTokens: cacheRead } : {}),
+          ...(typeof cacheWrite === "number" && Number.isSafeInteger(cacheWrite) && cacheWrite >= 0 ? { cacheWriteTokens: cacheWrite } : {}),
         } });
       }
     }
