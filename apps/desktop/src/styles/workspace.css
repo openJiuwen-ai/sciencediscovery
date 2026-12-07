@@ -1242,31 +1242,28 @@ button.tree-filecount:hover { color: var(--primary-strong); }
 }
 
 .file-diff-columns {
-  display: grid;
   flex: 1 1 auto;
-  /* Both tracks stay half of the surface; a long line scrolls inside its own
-     column (the scroll positions are kept in step), so the two sides are
-     always visible together. */
-  grid-template-columns: repeat(2, minmax(0, 1fr));
   min-height: 0;
-}
-
-.file-diff-column {
-  min-width: 0;
   overflow: auto;
-  overscroll-behavior: none;
 }
-.file-diff-column + .file-diff-column { border-left: 1px solid var(--border-soft); }
 
-.file-diff-line {
+/* One row spans both columns, so a wrapped line on one side keeps its place
+   opposite the other side instead of pushing the rows apart. */
+.file-diff-hunk {
   display: grid;
-  grid-template-columns: 3.5em max-content;
-  width: max-content;
-  min-width: 100%;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.file-diff-head { grid-column: 1 / -1; }
+.file-diff-row { display: contents; }
+
+.file-diff-cell {
+  display: grid;
+  grid-template-columns: 3.5em minmax(0, 1fr);
+  min-width: 0;
   min-height: 22px;
   line-height: 22px;
-  white-space: pre;
 }
+.file-diff-row .file-diff-cell + .file-diff-cell { border-left: 1px solid var(--border-soft); }
 
 .file-diff-number {
   padding-right: 8px;
@@ -1275,11 +1272,16 @@ button.tree-filecount:hover { color: var(--primary-strong); }
   user-select: none;
 }
 
-.file-diff-text { padding-right: 16px; }
+.file-diff-text {
+  min-width: 0;
+  padding-right: 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 
-.file-diff-line.is-added { background: var(--success-soft); }
-.file-diff-line.is-deleted { background: var(--danger-soft); }
-.file-diff-line.is-empty { background: color-mix(in srgb, var(--surface-subtle) 60%, transparent); }
+.file-diff-cell.is-added { background: var(--success-soft); }
+.file-diff-cell.is-deleted { background: var(--danger-soft); }
+.file-diff-cell.is-empty { background: color-mix(in srgb, var(--surface-subtle) 60%, transparent); }
 
 .file-diff-unified {
   flex: 1 1 auto;
