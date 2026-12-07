@@ -58,11 +58,13 @@ export function searchDetail(result: WorkbenchSearchResult): string {
   return parts.join(" · ");
 }
 
-/** The matching message line of a Session found by what was said in it. It is
- *  drawn on its own row, so a long Project name cannot ellipsize the reason the
- *  row is there. Non-Session hits never carry one. */
+/** The matching line of a hit found by what its text says: a Session's message,
+ *  or an artifact's body. It is drawn on its own row, so a long Project name
+ *  cannot ellipsize the reason the row is there. Projects and artifact hits that
+ *  only matched by name carry none — the body was not what matched. */
 export function searchSnippet(result: WorkbenchSearchResult): string | undefined {
-  return result.kind === "session" && result.snippet ? result.snippet : undefined;
+  if (result.kind !== "session" && result.kind !== "artifact") return undefined;
+  return result.snippet ? result.snippet : undefined;
 }
 
 /** Whether a query is worth sending: the route searches on a term, and an
