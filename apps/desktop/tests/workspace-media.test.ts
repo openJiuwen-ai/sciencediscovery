@@ -18,6 +18,7 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 import {
   resolveWorkspaceFileLink,
   resolveWorkspaceImageSource,
+  workspaceFileFingerprint,
 } from "../src/app/workspace-media.js";
 
 const { describe, it } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
@@ -69,5 +70,17 @@ describe("a link destination in an answer (#1797)", () => {
     assert.equal(resolveWorkspaceFileLink("#section", has), undefined);
     assert.equal(resolveWorkspaceFileLink("/abs/path", has), undefined);
     assert.equal(resolveWorkspaceFileLink("../gen_pillars.py", has), undefined);
+  });
+});
+describe("the fingerprint that decides whether a file's bytes are re-read", () => {
+  const file = { modifiedAt: "2026-12-05T10:00:00.000Z", path: "figures/架构图.svg", size: 120 };
+
+  it("changes when the file is rewritten", () => {
+    assert.notEqual(workspaceFileFingerprint(file), workspaceFileFingerprint({ ...file, size: 121 }));
+    assert.notEqual(workspaceFileFingerprint(file), workspaceFileFingerprint({ ...file, modifiedAt: "2026-12-05T10:01:00.000Z" }));
+  });
+
+  it("stays the same when the listing reports the same file", () => {
+    assert.equal(workspaceFileFingerprint(file), workspaceFileFingerprint({ ...file }));
   });
 });

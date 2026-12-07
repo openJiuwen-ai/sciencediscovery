@@ -859,9 +859,16 @@
   outline: 1px solid var(--primary);
   outline-offset: 2px;
 }
-.md-code-block pre {
+/* The card's rules have to beat the prose rules that come after them in the
+   cascade: `.text pre` and `.message .text code` in design.css. Both surfaces
+   that draw Markdown (the transcript and the panel's preview) put it in a
+   `.text`, and the transcript adds `.message`, so each gets its own selector. */
+.text .md-code-block pre,
+.message .text .md-code-block pre {
   margin: 0;
   padding: 6px 22px 20px;
+  border: 0;
+  border-radius: 0;
   overflow-x: auto;
   background: none;
   font-family: var(--font-mono);
@@ -870,13 +877,17 @@
   white-space: pre;
   word-break: normal;
 }
-.md-code-block pre code {
+.text .md-code-block pre code,
+.message .text .md-code-block pre code {
   padding: 0;
+  border: 0;
+  border-radius: 0;
   background: none;
   color: inherit;
   font: inherit;
 }
-.md-code-block.is-wrapped pre {
+.text .md-code-block.is-wrapped pre,
+.message .text .md-code-block.is-wrapped pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }

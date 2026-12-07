@@ -26,6 +26,18 @@ import type { DocumentBytes } from "../api/sessions.js";
 import { documentKind } from "./preview-kind.js";
 import { normalizeWorkspacePath } from "./turn-files.js";
 
+/**
+ * What one workspace file's bytes were when the listing was read.
+ *
+ * The transcript caches a file's bytes so re-renders do not fetch it again. The
+ * listing is the only thing that says the bytes may have changed, and a run can
+ * rewrite a figure; keying the cache (and the reader's identity) by this
+ * fingerprint re-reads that file and leaves every other one alone.
+ */
+export function workspaceFileFingerprint(file: { modifiedAt: string; path: string; size: number }): string {
+  return `${file.path}\u0000${file.size}\u0000${file.modifiedAt}`;
+}
+
 /** Where one image destination points. */
 export type WorkspaceImageSource =
   | { kind: "direct"; src: string }
