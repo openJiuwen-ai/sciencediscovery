@@ -37,6 +37,7 @@ import { createApiServer, closeApiServer } from "../http/index.js";
 import type { ServerConfig } from "../bootstrap/config.js";
 
 type Mode = "ok" | "delay" | "close" | "typed" | "text" | "http429" | "http500" | "http404";
+  let recordCount = 1;
 
 /** A local MCP server over HTTP: initialize and tools/list always answer, and
  *  `tools/call` behaves as the current case asked. Every arrival is counted, so
@@ -102,9 +103,11 @@ function faultServer() {
     }
     response.writeHead(200, { "content-type": "application/json" });
     response.end(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: {
-      content: [{ type: "text", text: "done" }], structuredContent: { records: [{ id: 1 }] } } }));
+      content: [{ type: "text", text: "done" }],
+      structuredContent: { records: Array.from({ length: recordCount }, (_, index) => ({ id: index + 1 })) } } }));
   });
   return { state, server, setMode: (next: Mode) => { mode = next; },
+    setRecordCount: (count: number) => { recordCount = count; },
     script: (steps: Mode[]) => { script = [...steps]; },
     release: () => { for (const release of state.releases.splice(0)) release(); } };
 }
@@ -196,4 +199,29 @@ test("M04: a rate-limited upstream is a rate-limited attempt with a cooldown dec
   assert.equal(record.error.sourceHealth?.statusCode, 429);
   assert.ok((record.error.retryAfterMs ?? 0) > 0, "and it names when the probe may run again");
   assert.equal(record.resultCount, 0);
+});
+test("M04: a 5xx upstream is a server-error attempt", async (context) => {
+  const f = await fixture(context);
+  const serverId = await registered(f);
+  f.fault.script(["http500"]);
+  const result = await f.inspect(serverId, f.project.firstSession.id);
+  assert.equal(result.body.ok, false);
+  const record = await f.ledger(f.project.firstSession.id, result.body.invocationId);
+  assert.equal(record.attempts.length, 1, "a 5xx is an attempt, not a pre-check refusal");
+  assert.equal(record.attempts[0].status, "server-error");
+  assert.equal(record.attempts[0].errorCode, "SERVER_ERROR");
+  assert.equal(record.error.code, "UPSTREAM_UNAVAILABLE", "the invocation error stays upstream-unavailable");
+  assert.equal(record.resultCount, 0, "a 5xx records no results");
+});
+
+test("M04: a retired endpoint is a failure, not an empty success", async (context) => {
+  const f = await fixture(context);
+  const serverId = await registered(f);
+  f.fault.script(["http404"]);
+  const result = await f.inspect(serverId, f.project.firstSession.id);
+  assert.equal(result.body.ok, false);
+  const record = await f.ledger(f.project.firstSession.id, result.body.invocationId);
+  assert.equal(record.status, "failed");
+  assert.equal(record.resultCount, 0);
+  assert.equal(record.cache.hit, false, "a failed call is not cached as an answer");
 });
