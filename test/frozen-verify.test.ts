@@ -291,3 +291,35 @@ test("W17: unreadable/garbage stamp fails safe to the full pass", async () => {
   } finally { rmSync(base, { recursive: true, force: true }); }
 });
 
+
+// --- [F11] packaged-mode manifest requirement ------------------------------
+// Packaged installs have no legitimate payload without a manifest (the
+// frozen rail is the only Python runtime shipped; the assembler writes the
+// manifest with the onedirs). The caller passes requireManifest so that
+// shape fails with the "manifest" problem kind instead of silently passing
+// the gate; the shared default stays lenient (the case above pins it).
+
+test("[F11] requireManifest: manifest removed from a packaged-shaped payload → ok:false, manifest kind, nothing checked", async () => {
+  const { base, res } = makePayload();
+  try {
+    rmSync(join(res, "frozen-manifest.json"));
+    const v = await call(res, { requireManifest: true });
+    assert.equal(v.ok, false);
+    assert.equal(v.mode, "none");
+    assert.equal(v.checked, 0); // no files checked — the gate failed before them
+    assert.equal(v.problems.length, 1);
+    assert.equal(v.problems[0].kind, "manifest");
+    assert.equal(v.problems[0].path, "frozen-manifest.json");
+  } finally { rmSync(base, { recursive: true, force: true }); }
+});
+
+test("[F11] default lenient shape unchanged: no manifest and no requireManifest stays a mode:none OK", async () => {
+  const { base, res } = makePayload();
+  try {
+    rmSync(join(res, "frozen-manifest.json"));
+    const v = await call(res);
+    assert.ok(v.ok);
+    assert.equal(v.mode, "none");
+    assert.equal(v.checked, 0);
+  } finally { rmSync(base, { recursive: true, force: true }); }
+});

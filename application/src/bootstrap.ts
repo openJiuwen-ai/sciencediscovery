@@ -896,6 +896,13 @@ export async function bootstrapPackaged(
       // tax died with the data dir).
       stampPath,
       identity: payloadIdentity(paths.resourcesPath),
+      // [F11] Packaged mode has no legitimate payload without a manifest:
+      // the frozen rail is the only Python runtime shipped, and the
+      // assembler writes the manifest with the onedirs. An absent file is
+      // an assemble bug / partial extraction / deletion — refuse to spawn
+      // instead of passing the gate (the shared default stays lenient for
+      // the dev rail).
+      requireManifest: true,
     });
     if (!verdict.ok) {
       // Hard error: a broken frozen rail cannot be worked around.

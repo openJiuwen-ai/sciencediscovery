@@ -735,11 +735,12 @@ test("automatic review records a visible skipped checkpoint when globally disabl
 
 // [F5] Restart shape for the scheduled deep audit. The drain that `resume()`
 // schedules runs OUTSIDE any HTTP request, so the dispatcher's secret-surface
-// guard never covers it; the coordinator must resolve the key itself before
-// the drain's synchronous getModelApiToken read. This test pins that on the
-// exact restart shape: a data dir with ciphertext, a fresh store whose key is
-// lazy again, and a queued deep audit waiting to drain.
-test("resume resolves the model-secret key before a queued deep audit drains after a restart", async (context) => {
+// guard never covers it; the drain resolves the key itself, immediately
+// before execution and only for deep audits (quick is a local CAS check).
+// This test pins that on the exact restart shape: a data dir with ciphertext,
+// a fresh store whose key is lazy again, and a queued deep audit waiting to
+// drain.
+test("a restart-scheduled deep drain resolves the key inside the drain and completes after a reload", async (context) => {
   const dataDir = resolve(process.cwd(), ".tmp", `reviewer-resume-secret-${Date.now()}-${process.pid}`);
   await mkdir(dataDir, { recursive: true });
   context.after(() => removeDataDir(dataDir));
@@ -809,12 +810,117 @@ test("resume resolves the model-secret key before a queued deep audit drains aft
     quickBatchQuietMs: 0,
   });
   // Resume re-queues the persisted task and schedules the drain. Without the
-  // ensureSecretKey() in resume(), the drain's synchronous token read throws
-  // "Model credential storage is not initialized" and the task fails.
+  // ensureSecretKey() inside the drain's deep branch, the synchronous token
+  // read throws "Model credential storage is not initialized" and the task
+  // fails — with the resolution in the drain instead of resume(), the boot
+  // path stays key-free and only this task pays the resolution.
   await restarted.resume();
   await waitFor(async () => (await reopened.listReviewerAuditTasks(session.id))
     .find((item) => item.id === task.id)?.status === "completed");
   assert.equal(executions, 1);
   assert.equal(tokenAtRun, apiToken, "token is readable at drain time — the key was resolved");
+  reopened.close();
+});
+
+
+// [F5] The resolution must stay gated on the actual consumer. A restart with
+// NOTHING pending (the common boot: no queued or running audit) must leave
+// the key unresolved — no boot-time model_secret_key_resolved — so the
+// DPAPI unwrap stays out of the boot window that W33/W34/W37 took it out of.
+// The store exposes the resolved state through the synchronous token read:
+// an unresolved key throws "not initialized" instead of answering.
+test("resume with nothing pending leaves the model-secret key unresolved", async (context) => {
+  const dataDir = resolve(process.cwd(), ".tmp", `reviewer-resume-idle-${Date.now()}-${process.pid}`);
+  await mkdir(dataDir, { recursive: true });
+  context.after(() => removeDataDir(dataDir));
+  const store = new SessionStore(dataDir);
+  await store.load();
+  // Ciphertext exists (returning-user shape) but no session, no task.
+  const model = await store.createModel({
+    name: "Idle model", model: "idle-model", baseUrl: "https://idle.example/v1",
+    apiToken: `sk-idle-${randomUUID()}`,
+  });
+  await store.whenWritesSettle();
+  store.close();
+  const reopened = new SessionStore(dataDir);
+  await reopened.load();
+  const coordinator = new ReviewerAuditCoordinator(reopened, {
+    run: async () => { throw new Error("nothing may run when nothing is pending"); },
+  }, { quickBatchQuietMs: 0 });
+  await coordinator.resume();
+  // The key is still lazy: a synchronous token read throws instead of
+  // answering, proving resume() did not resolve it. (The laziness itself is
+  // the W33/W34 contract; this pins that resume adds no eager resolution.)
+  assert.throws(() => reopened.getModelApiToken(model.id), /not initialized/u,
+    "resume with no pending work must not resolve the key");
+  reopened.close();
+});
+
+// [F5] An unreadable key (copied from another account) must cost only the
+// deep audit that needs it: the task fails with the diagnosis, the drain
+// settles, and the coordinator — standing in for the API process — keeps
+// serving instead of throwing out of resume(). Before the gated placement,
+// an eager resume() resolution made the ready chain itself fail, answering
+// 503 on every route over a background feature.
+test("an unreadable key fails only the pending deep audit, not the resume", async (context) => {
+  const dataDir = resolve(process.cwd(), ".tmp", `reviewer-resume-corrupt-${Date.now()}-${process.pid}`);
+  await mkdir(dataDir, { recursive: true });
+  context.after(() => removeDataDir(dataDir));
+  const store = new SessionStore(dataDir);
+  await store.load();
+  const project = await store.createProject("Reviewer corrupt");
+  const session = await store.createSession(project.id, "Audit", {}, {}, { allowUnconfiguredModel: true });
+  await store.updateReviewerSpecialistSettings({ enabled: true });
+  await store.updateSessionReviewerSpecialistSettings(session.id, { automaticReviewEnabled: true, level: "deep" });
+  const report = await store.createArtifactVersion({
+    content: { hash: "e".repeat(64), size: 1 }, kind: "markdown", logicalName: "report.md", mediaType: "text/markdown",
+    origin: "llm_declared", sessionId: session.id, sourcePath: "report.md",
+  });
+  const coordinator = new ReviewerAuditCoordinator(store, { run: async () => [] }, {
+    deepBatchQuietMs: 0,
+    isMainAgentBusy: () => true,
+    mainAgentBusyRetryMs: 60_000,
+    quickBatchQuietMs: 0,
+  });
+  const task = await coordinator.enqueueArtifactVersion({
+    artifactVersionId: report.version.id, contentHash: report.version.content.hash, mediaType: report.version.mediaType, sessionId: session.id,
+  });
+  assert.ok(task);
+  assert.equal(task.reviewLevel, "deep");
+  await new Promise((resolveWait) => setTimeout(resolveWait, 30));
+  await store.whenWritesSettle();
+  store.close();
+  const reopened = new SessionStore(dataDir);
+  await reopened.load();
+  let executions = 0;
+  // [F5] A key that cannot be unwrapped (copied from another Windows
+  // account) is simulated by rejecting the resolution: an unreadable file
+  // cannot be staged inside one process (the process-wide memo of a
+  // successful earlier resolution would answer before the file is read),
+  // and the DPAPI failure this stands for only exists on Windows. The
+  // contract under test is the failure routing, not the failure origin.
+  const diagnosis = "The stored model credential key cannot be decrypted; it may belong to a different Windows account or be corrupted";
+  const realEnsure = reopened.ensureSecretKey.bind(reopened);
+  let keyTouched = 0;
+  reopened.ensureSecretKey = async () => {
+    keyTouched += 1;
+    throw new Error(diagnosis);
+  };
+  const restarted = new ReviewerAuditCoordinator(reopened, {
+    run: async () => { executions += 1; return []; },
+  }, { deepBatchQuietMs: 0, quickBatchQuietMs: 0 });
+  // The contract: resume itself resolves (and rejects) nothing. It returns
+  // cleanly; only the drain's deep branch touches the key, and only the
+  // task fails — the API process keeps serving.
+  await restarted.resume();
+  assert.equal(keyTouched, 0, "resume must not touch the key");
+  await waitFor(async () => (await reopened.listReviewerAuditTasks(session.id))
+    .find((item) => item.id === task.id)?.status === "failed");
+  assert.equal(executions, 0, "execution never ran: the credential read failed first");
+  assert.ok(keyTouched >= 1, "the drain's deep branch attempted the resolution");
+  const failed = (await reopened.listReviewerAuditTasks(session.id)).find((item) => item.id === task.id);
+  assert.equal(failed?.errorSummary, diagnosis,
+    "the task failure carries the key diagnosis verbatim");
+  reopened.ensureSecretKey = realEnsure;
   reopened.close();
 });
