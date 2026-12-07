@@ -55,11 +55,15 @@ interface FlatItem {
   requestNumber?: number;
   loading?: boolean;
   error?: string;
+  /** The earlier-page row says why it is offered while a query is active. */
+  reason?: "search";
 }
 
 const ROW_HEIGHT = 30;
 const OVERSCAN = 10;
 const RAW_PREVIEW_CHARACTERS = 20_000;
+/** How many matched sub-agents a query opens at once; the rest wait for a click. */
+const AUTO_OPEN_SUBAGENTS = 8;
 
 function messageOf(reason: unknown): string {
   return reason instanceof Error ? reason.message : String(reason);
@@ -299,6 +303,9 @@ export function Trajectory({ client, sessionId, title, onClose }: Props) {
     }
     return ids;
   }, [entriesByAgent, ledger, query, searching]);
+  // A one-letter query can match many sub-agents. Opening every one of them
+  // would start a read per match, so only the first few open themselves.
+  const autoOpened = useMemo(() => new Set([...matchedSubagents].slice(0, AUTO_OPEN_SUBAGENTS)), [matchedSubagents]);
   const loadedIds = useMemo(() => new Set((inputs?.requests ?? [])
     .filter((request) => request.missing !== true)
     .map((request) => request.id)), [inputs]);
@@ -391,10 +398,9 @@ export function Trajectory({ client, sessionId, title, onClose }: Props) {
     || [...subLedgers.values()].some((state) => state.ledger?.turns.some((turn) => turn.rows.some(foldsWithCall)) === true),
   [ledger, subLedgers]);
   // A hit that is only visible once a sub-agent's rows are loaded opens it.
-  const matchedKey = [...matchedSubagents].sort().join("\u0000");
   useEffect(() => {
-    for (const id of matchedSubagents) void loadSubagent(id);
-  }, [loadSubagent, matchedKey, matchedSubagents]);
+    for (const id of autoOpened) void loadSubagent(id);
+  }, [autoOpened, loadSubagent]);
 
   useEffect(() => {
     setDetail(undefined);
@@ -470,7 +476,7 @@ export function Trajectory({ client, sessionId, title, onClose }: Props) {
       for (const row of rows) {
         flat.push({ key: row.key, type: "row", row });
         const subagentId = row.subagentId;
-        if (subagentId === undefined || !(expanded.has(subagentId) || matchedSubagents.has(subagentId))) continue;
+        if (subagentId === undefined || !(expanded.has(subagentId) || autoOpened.has(subagentId))) continue;
         flat.push({ key: `sub-title:${row.key}`, type: "subagent-title", row, subagentId });
         const state = subLedgers.get(subagentId);
         if (state?.ledger === undefined) {
@@ -480,10 +486,12 @@ export function Trajectory({ client, sessionId, title, onClose }: Props) {
         const numbers = new Map<string, number>();
         state.ledger.requestIds.forEach((id, position) => numbers.set(id, position + 1));
         const subLabel = ledger.subagents.find((subagent) => subagent.id === subagentId)?.label;
+        let matchedRows = 0;
         for (const subTurn of state.ledger.turns) {
           for (const subRow of subTurn.rows) {
             if (folded && foldsWithCall(subRow)) continue;
             if (searching && !matchRow(subRow, subLabel)) continue;
+            matchedRows += 1;
             flat.push({
               key: `sub:${subRow.key}`, type: "sub-row", row: subRow, subagentId,
               requestNumber: numbers.get(subRow.requestId ?? ""),
@@ -493,13 +501,18 @@ export function Trajectory({ client, sessionId, title, onClose }: Props) {
         const subLoaded = new Set((state.inputs?.requests ?? [])
           .filter((request) => request.missing !== true)
           .map((request) => request.id));
-        if (!searching && earlierRequestWindow(state.ledger.requestIds, subLoaded) !== undefined) {
-          flat.push({ key: `sub-earlier:${subagentId}`, type: "sub-earlier", subagentId });
+        // While a query is active the loaded window may not hold the hit; the
+        // earlier page is the only way to reach it, so its control stays.
+        if (earlierRequestWindow(state.ledger.requestIds, subLoaded) !== undefined) {
+          flat.push({
+            key: `sub-earlier:${subagentId}`, type: "sub-earlier", subagentId,
+            ...(searching && matchedRows === 0 ? { reason: "search" as const } : {}),
+          });
         }
       }
     }
     return flat;
-  }, [callsCollapsed, collapsed, expanded, ledger, matchRow, matchedSubagents, searching, subLedgers]);
+  }, [autoOpened, callsCollapsed, collapsed, expanded, ledger, matchRow, searching, subLedgers]);
 
   // Filtering or folding shortens the list; keep the scroll position inside it.
   useEffect(() => {
@@ -548,7 +561,7 @@ export function Trajectory({ client, sessionId, title, onClose }: Props) {
           <button
             aria-pressed={allTurnsCollapsed}
             className="trajectory-button trajectory-fold"
-            disabled={turnKeys.length === 0}
+            disabled={searching || turnKeys.length === 0}
             onClick={toggleAllTurns}
             title={allTurnsCollapsed ? TEXT.trajectoryView.expandTurns : TEXT.trajectoryView.collapseTurns}
             type="button"
@@ -558,7 +571,7 @@ export function Trajectory({ client, sessionId, title, onClose }: Props) {
           <button
             aria-pressed={callsCollapsed}
             className="trajectory-button trajectory-fold"
-            disabled={!hasCalls}
+            disabled={searching || !hasCalls}
             onClick={() => setCallsCollapsed((value) => !value)}
             title={callsCollapsed ? TEXT.trajectoryView.expandCalls : TEXT.trajectoryView.collapseCalls}
             type="button"
@@ -702,6 +715,7 @@ export function Trajectory({ client, sessionId, title, onClose }: Props) {
                   return (
                     <div className="trajectory-row trajectory-sub-row trajectory-status-row" data-subagent={item.subagentId} key={item.key}>
                       <span className="trajectory-event">
+                        {item.reason === "search" ? <span className="trajectory-text">{TEXT.trajectoryView.searchEarlier}</span> : null}
                         <button
                           className="trajectory-button"
                           disabled={sub?.loading === true}

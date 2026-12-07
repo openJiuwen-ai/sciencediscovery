@@ -468,6 +468,7 @@ export const ZH = {
     search: "搜索轨迹",
     searchPlaceholder: "搜索标题、工具、Agent、状态或内容",
     searchEmpty: "没有匹配的记录。",
+    searchEarlier: "命中的记录可能在更早的页面里，请加载更早的记录。",
     timelineAria: "轨迹时间轴",
     laneMain: "主 Agent",
     subCalls: "子调用",

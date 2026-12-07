@@ -134,8 +134,12 @@ test("the trajectory board opens from the header, reads a request and returns to
   await expect(board.locator(".trajectory-row[data-kind='tool']")).toHaveCount(1);
   await expect(board.locator(".trajectory-row[data-kind='tool-result']")).toHaveCount(1);
   await expect(board.locator(".trajectory-row[data-kind='assistant']")).toHaveCount(0);
-  await turns.click();
+  // The fold those buttons control is suspended while a query is active.
+  await expect(turns).toBeDisabled();
   await search.fill("");
+  await expect(board.locator(".trajectory-row[data-kind='assistant']")).toHaveCount(0);
+  await turns.click();
+  await expect(board.locator(".trajectory-row[data-kind='assistant']")).toHaveCount(1);
 
   // The call fold hides calls and results but leaves the delegation row, whose
   // expand control belongs to the sub-agent rather than to the call.

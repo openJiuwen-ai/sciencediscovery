@@ -99,9 +99,16 @@
   font-size: 12px;
 }
 
-.trajectory-search:focus {
+.trajectory-search:focus-visible {
   border-color: var(--primary-border-soft);
   outline: none;
+  box-shadow: var(--shadow-glow);
+}
+
+.trajectory-search::-webkit-search-cancel-button,
+.trajectory-search::-webkit-search-decoration {
+  appearance: none;
+  -webkit-appearance: none;
 }
 
 @media (max-width: 1000px) {
