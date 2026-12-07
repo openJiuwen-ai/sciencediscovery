@@ -19,14 +19,21 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
-// The UT slice provisions the service venv beside its source; the ST slice
-// only builds the repository. Prepare it here when it is missing, unless the
-// operator points at an environment of their own.
 const pythonOverride = process.env.SCIENCE_AGENT_MEMORY_GRAPH_PYTHON;
 const python = pythonOverride ?? join(repoRoot, "services/memory-graph/.venv/bin/python");
-if (!pythonOverride && !existsSync(python)) {
-  execFileSync("uv", ["sync", "--project", "services/memory-graph", "--locked", "--extra", "test"],
-    { cwd: repoRoot, stdio: "ignore" });
+
+/**
+ * The UT slice provisions the service venv beside its source; the ST slice
+ * only builds the repository. Prepare it when it is missing, unless the
+ * operator points at an environment of their own. Runs inside the test, so
+ * collection stays static.
+ */
+function ensurePython(): string {
+  if (!pythonOverride && !existsSync(python)) {
+    execFileSync("uv", ["sync", "--project", "services/memory-graph", "--locked", "--extra", "test"],
+      { cwd: repoRoot, stdio: "ignore" });
+  }
+  return python;
 }
 
 type Sidecar = {
@@ -50,7 +57,7 @@ async function until<T>(check: () => T | undefined | null | false, timeout: numb
 }
 
 async function startSidecar(dataDir: string, token: string): Promise<Sidecar> {
-  const child = spawn(python, ["-m", "uvicorn", "sciencediscovery_memory_graph.server:app",
+  const child = spawn(ensurePython(), ["-m", "uvicorn", "sciencediscovery_memory_graph.server:app",
     "--host", "127.0.0.1", "--port", "0"], {
     cwd: join(repoRoot, "services/memory-graph"),
     // Prefer this worktree's source over the editable install's checkout, so
