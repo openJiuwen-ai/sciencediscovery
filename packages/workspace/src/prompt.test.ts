@@ -18,7 +18,9 @@ import assert from "node:assert/strict";
 
 
 import {
+  ARTIFACT_DESCRIPTION_GUIDANCE,
   BASE_WORKSPACE_SYSTEM_PROMPT,
+  MAIN_AGENT_FILE_REFERENCE_GUIDANCE,
   WORKSPACE_SYSTEM_PROMPT,
   buildSkillSystemSection,
   buildWorkspacePromptParts,
@@ -45,6 +47,33 @@ test("system prompt steers Python/R through run_shell, not retired run_python/ru
   assert.match(prompt, /There is no run_python or run_r tool/);
   assert.match(prompt, /exactly one of command or scriptPath/);
   assert.match(prompt, /Prefer run_shell/);
+});
+
+test("system prompt shows produced images by path and links produced files", () => {
+  const prompt = buildWorkspaceSystemPrompt([], true);
+  assert.match(prompt, /!\[description\]\(figures\/result\.png\)/);
+  assert.match(prompt, /\[results\.csv\]\(results\/results\.csv\)/);
+  assert.match(prompt, /fill description with one sentence/);
+  assert.ok(prompt.includes(MAIN_AGENT_FILE_REFERENCE_GUIDANCE));
+});
+
+test("the file-reference guidance reaches the main agent, not a subagent", () => {
+  const main = buildWorkspaceSystemPrompt();
+  const subagent = buildWorkspaceSystemPrompt([], false, {
+    subagent: { instructions: "Complete the delegated task autonomously.", name: "general-purpose" },
+  });
+  const specialist = buildWorkspaceSystemPrompt([], false, {
+    specialist: { description: "Checks supplied data.", instructions: "Check the data.", name: "Data quality reviewer" },
+  });
+  assert.ok(main.includes(MAIN_AGENT_FILE_REFERENCE_GUIDANCE));
+  assert.ok(specialist.includes(MAIN_AGENT_FILE_REFERENCE_GUIDANCE));
+  assert.equal(subagent.includes(MAIN_AGENT_FILE_REFERENCE_GUIDANCE), false,
+    "a subagent's answer is read without the Session workspace, so a relative path there opens nothing");
+  assert.ok(subagent.includes(BASE_WORKSPACE_SYSTEM_PROMPT), "the platform rules still apply");
+  // The declaration guidance is about what the subagent itself declares, and
+  // its artifacts are read in the parent, so it stays.
+  assert.ok(subagent.includes(ARTIFACT_DESCRIPTION_GUIDANCE));
+  assert.ok(main.includes(ARTIFACT_DESCRIPTION_GUIDANCE));
 });
 
 test("managed environment prompt directs mutations through governed tools", () => {
@@ -170,7 +199,8 @@ test("a selected Specialist replaces the default role while retaining platform r
   assert.match(prompt, /Citation chain/);
 
   const parts = buildWorkspacePromptParts([skill("data-checks", "Check supplied data")], true, governance);
-  assert.equal(parts.find((part) => part.id === "workspace.identity")?.content, BASE_WORKSPACE_SYSTEM_PROMPT);
+  assert.equal(parts.find((part) => part.id === "workspace.identity")?.content,
+    `${BASE_WORKSPACE_SYSTEM_PROMPT} ${MAIN_AGENT_FILE_REFERENCE_GUIDANCE}`);
   assert.equal(parts.find((part) => part.id === "workspace.identity")?.protected, true);
   assert.match(parts.find((part) => part.id === "specialist.identity")?.content ?? "",
     /Only check the supplied data and explain each anomaly/);
