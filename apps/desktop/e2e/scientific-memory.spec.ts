@@ -978,3 +978,268 @@ test("the memory state reads beside the switch, and only while the switch is on"
   await expect(page.getByRole("button", { name: "存储后端" })).toHaveCount(0);
   await expect(page.getByLabel("密码")).toHaveCount(0);
 });
+
+/** A report whose one citation pins an artifact at an older version, while the
+ *  catalog's newest version is a second one. */
+const HISTORY_BODY = "# 报告\n\n甲烷转化率提升 [artifact1]。\n";
+
+const HISTORY_REPORT = output("artifact-report", 1, {
+  name: "report.md",
+  references: [{ id: "artifact-data", kind: "artifact", label: "artifact1", version: 1 }],
+  versionId: "version-1",
+});
+
+const DATA_V1 = output("artifact-data", 1, {
+  kind: "table",
+  mediaType: "text/csv",
+  name: "data.csv",
+  versionId: "data-version-1",
+});
+
+const DATA_V2 = output("artifact-data", 2, {
+  kind: "table",
+  mediaType: "text/csv",
+  name: "data.csv",
+  versionId: "data-version-2",
+});
+
+/** The uploaded PDF an Evidence was extracted from. Uploads reach the card as
+ *  a SourceFile node whose id names the Session and the file, and whose bytes
+ *  are read back through the workspace file route because the upload never
+ *  registered a catalog artifact. */
+const PDF_SOURCE: JsonRecord = {
+  label: "SourceFile",
+  id: "source_file:session:session-1:uploaded-paper.pdf",
+  extra: { name: "uploaded-paper.pdf", path: "uploaded-paper.pdf" },
+};
+
+const PDF_MEMORY: NonNullable<MockOptions["memory"]> = {
+  hits: [EVIDENCE],
+  chains: {
+    "evidence-1|viewSourcePaper": chain([EVIDENCE, PDF_SOURCE]),
+  },
+};
+
+/**
+ * E2E-META
+ * Purpose: A refused 科学记忆 settings write keeps the switch where it was and names the reason.
+ * Steps:
+ *   1. Open 设置 › 科学记忆 with the switch on and make PUT /api/memory/settings fail.
+ *   2. Flip the switch off and let the write be refused.
+ *   3. Assert the switch is still on and the server's reason is shown.
+ * Environment: Isolated Desktop Vite app with deterministic local API mocks.
+ * Type: mocked
+ * LLM: none; model behavior is deterministic fixture data.
+ * WebSearch: none
+ * PaperSources: none
+ * MCP: none
+ * OtherExternal: none
+ * Credentials: fixture token only
+ * CostSideEffects: isolated browser records only
+ */
+test("a refused settings save leaves the switch on and shows the reason", async ({ page }) => {
+  const mock = await installMockApi(page, {
+    fail: {
+      message: "memory settings could not be saved",
+      method: "PUT",
+      path: "/api/memory/settings",
+      status: 500,
+    },
+    memorySettings: { enabled: true },
+    sessions: [makeSession()],
+  });
+  await page.goto("/");
+
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "设置" });
+  await dialog.getByRole("button", { name: "科学记忆" }).click();
+  await expect(dialog.locator(".settings-group-detail h3")).toHaveText("科学记忆");
+
+  const enabled = dialog.getByRole("switch", { name: "启用科学记忆" });
+  await expect(enabled).toHaveAttribute("aria-checked", "true");
+
+  await enabled.click();
+  await expect.poll(() => mock.calls.filter((call) => (
+    call.method === "PUT" && call.path === "/api/memory/settings"
+  )).length).toBe(1);
+
+  // The write is refused, so the switch falls back to the loaded value: the
+  // page cannot claim memory is off when the service still has it on.
+  await expect(dialog.locator(".row-note.is-error")).toHaveText("memory settings could not be saved");
+  await expect(enabled).toHaveAttribute("aria-checked", "true");
+  await expect(enabled).not.toBeDisabled();
+  expect(mock.state.memorySettings.enabled).toBe(true);
+
+  // The press sent exactly one write, and it named the value the reader meant.
+  const writes = mock.calls.filter((call) => call.method === "PUT" && call.path === "/api/memory/settings");
+  expect(writes).toHaveLength(1);
+  expect(JSON.parse(writes[0]!.body!)).toEqual({ enabled: false });
+});
+
+/**
+ * E2E-META
+ * Purpose: An uploaded PDF is an Evidence's provenance, and deleting the evidence leaves the citation not found.
+ * Steps:
+ *   1. Open the report citation whose source chain is an uploaded PDF.
+ *   2. Open 溯源 and read the PDF preview from the workspace file route.
+ *   3. Delete the evidence and reopen the same citation.
+ *   4. Assert the card says the memory was not found instead of rendering blank or an error.
+ * Environment: Isolated Desktop Vite app with deterministic local API mocks.
+ * Type: mocked
+ * LLM: none; model behavior is deterministic fixture data.
+ * WebSearch: none
+ * PaperSources: none
+ * MCP: none
+ * OtherExternal: none
+ * Credentials: fixture token only
+ * CostSideEffects: isolated browser records only
+ */
+test("an uploaded PDF is the provenance of evidence, and a deletion leaves the citation not found", async ({ page }) => {
+  await installMockApi(page, {
+    artifactContents: { "version-1": REPORT_BODY },
+    artifactsBySession: { [SESSION]: [REPORT_OUTPUT] },
+    fileContents: {
+      "uploaded-paper.pdf": {
+        body: "%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n",
+        contentType: "application/pdf",
+      },
+    },
+    memory: PDF_MEMORY,
+    sessions: [makeSession()],
+  });
+  await page.goto("/");
+  const panel = await openReport(page);
+
+  await panel.locator(".graph-chip").filter({ hasText: "evidence1" }).click();
+  const card = page.locator(".memory-dialog");
+  await expect(card).toBeVisible();
+
+  // 溯源 shows the uploaded file as its own source card, and the PDF is drawn
+  // in a frame rather than offered as a download link.
+  await card.getByRole("button", { name: "溯源" }).click();
+  await expect(card.locator(".evidence-source-paper-label")).toHaveText("上传文件");
+  await expect(card.locator(".evidence-source-paper-title")).toHaveText("uploaded-paper.pdf");
+  const frame = card.locator("iframe.evidence-source-frame");
+  await expect(frame).toHaveAttribute("title", "uploaded-paper.pdf");
+  await expect(card.locator(".memory-trace-empty")).toHaveCount(0);
+
+  // Deleting the evidence is a real write; the card closes on success.
+  await card.getByRole("button", { name: "删除这条记忆" }).click();
+  const confirmation = page.locator(".modal-panel").filter({ hasText: "删除这条记忆？" });
+  await confirmation.getByRole("button", { name: "删除", exact: true }).click();
+  await expect(card).toHaveCount(0);
+
+  // The same citation now resolves to nothing recorded: a not-found card, not
+  // a blank provenance tab and not a read failure.
+  await panel.locator(".graph-chip").filter({ hasText: "evidence1" }).click();
+  await expect(card).toContainText("没有找到这条记忆");
+  await expect(card.locator(".evidence-source-papers")).toHaveCount(0);
+  await expect(card.getByText("读取失败")).toHaveCount(0);
+  await expect(card.getByText("暂时读不到科学记忆")).toHaveCount(0);
+});
+
+/**
+ * E2E-META
+ * Purpose: A report chip pinned to an older artifact version opens that version, not the newest one.
+ * Steps:
+ *   1. Open a report whose citation fixes the artifact at version 1, with version 2 in the catalog.
+ *   2. Press the chip and read the version picker and the preview.
+ *   3. Assert the pinned version's id and bytes are shown, and the newest version's bytes are not.
+ * Environment: Isolated Desktop Vite app with deterministic local API mocks.
+ * Type: mocked
+ * LLM: none; model behavior is deterministic fixture data.
+ * WebSearch: none
+ * PaperSources: none
+ * MCP: none
+ * OtherExternal: none
+ * Credentials: fixture token only
+ * CostSideEffects: isolated browser records only
+ */
+test("a report chip pinned to an old artifact version opens that version, not the latest", async ({ page }) => {
+  await installMockApi(page, {
+    artifactContents: {
+      "data-version-1": "样品,值\nA,旧值\n",
+      "data-version-2": "样品,值\nA,新值\n",
+      "version-1": HISTORY_BODY,
+    },
+    artifactVersions: { [`${SESSION}|artifact-data`]: [DATA_V1.version, DATA_V2.version] },
+    artifactsBySession: { [SESSION]: [HISTORY_REPORT, DATA_V2] },
+    memory: MEMORY,
+    sessions: [makeSession()],
+  });
+  await page.goto("/");
+  const panel = await openReport(page);
+
+  await panel.locator(".graph-chip").filter({ hasText: "artifact1" }).click();
+  const dialog = page.locator(".artifact-dialog");
+  await expect(dialog.locator("h2")).toHaveText("data.csv");
+
+  // The pin travels with the chip, so the picker settles on v1 while v2 is
+  // the artifact's current version.
+  const picker = dialog.getByRole("combobox", { name: "产物版本" });
+  await expect(picker).toHaveValue("data-version-1");
+  await expect(picker.locator("option:checked")).toContainText("v1 ·");
+  // The header's version badge only appears from v2, which the pinned v1 is not.
+  await expect(dialog.locator(".artifact-dialog-version")).toHaveCount(0);
+
+  // The bytes are the pinned version's, not the newest one's.
+  const table = dialog.locator(".data-table tbody");
+  await expect(table).toContainText("旧值");
+  await expect(table).not.toContainText("新值");
+});
+
+/**
+ * E2E-META
+ * Purpose: Escape after switching the provenance tab closes only the top card and leaves the report dialog open.
+ * Steps:
+ *   1. Open summary.md, press its citation to open report.md in a dialog.
+ *   2. Press an evidence chip inside the dialog and switch the card to 溯源.
+ *   3. Press Escape once and assert only the card closed.
+ * Environment: Isolated Desktop Vite app with deterministic local API mocks.
+ * Type: mocked
+ * LLM: none; model behavior is deterministic fixture data.
+ * WebSearch: none
+ * PaperSources: none
+ * MCP: none
+ * OtherExternal: none
+ * Credentials: fixture token only
+ * CostSideEffects: isolated browser records only
+ */
+test("Escape after switching tabs closes only the card above the report dialog", async ({ page }) => {
+  await installMockApi(page, {
+    artifactContents: {
+      "input-version-1": "样品,强度\nA,12.5\n",
+      "summary-version-1": "本轮结论汇总见 [artifact1]。\n",
+      "version-1": REPORT_BODY,
+    },
+    artifactVersions: { [`${SESSION}|artifact-report`]: [REPORT_OUTPUT.version] },
+    artifactsBySession: { [SESSION]: [SUMMARY_OUTPUT, REPORT_OUTPUT, INPUT_OUTPUT] },
+    memory: MEMORY,
+    sessions: [makeSession()],
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "工作区面板" }).click();
+  const panel = page.locator(".workspace-panel");
+  await panel.getByRole("tab", { name: "产物" }).click();
+  await panel.getByRole("button", { name: "summary.md" }).click();
+  await expect(panel.locator(".doc-body")).toContainText("本轮结论汇总见");
+
+  // summary.md cites report.md, which opens with its own citations.
+  await panel.locator(".graph-chip").click();
+  const dialog = page.locator(".artifact-dialog");
+  await expect(dialog.locator("h2")).toHaveText("report.md");
+
+  // The evidence chip opens a card over the dialog, and the card's own tab is
+  // a page the reader can be on when they ask to go back.
+  await dialog.locator(".graph-chip").filter({ hasText: "evidence1" }).click();
+  const card = page.locator(".memory-dialog");
+  await expect(card).toBeVisible();
+  await card.getByRole("button", { name: "溯源" }).click();
+  await expect(card.locator(".evidence-source-paper")).toHaveCount(1);
+
+  await page.keyboard.press("Escape");
+  await expect(card).toHaveCount(0);
+  await expect(dialog).toBeVisible();
+  await expect(dialog.locator("h2")).toHaveText("report.md");
+  await expect(panel.locator(".doc-tab.is-active .doc-tab-name")).toHaveText("summary.md");
+});
