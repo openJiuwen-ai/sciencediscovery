@@ -29,7 +29,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -556,6 +556,24 @@ test("two runs in the same second do not overwrite each other's snapshot", (t) =
   // and the latest report counts the other two as history
   const html = readFileSync(join(f.root, "c.html"), "utf8");
   assert.match(html, /真机历史 2 次/, "both earlier runs must be on the curve");
+});
+
+test("--no-html writes no file, not even a snapshot", (t) => {
+  // The flag promises "text summary only, write no file". The snapshot used to
+  // be written outside the `opts.html` guard, so a look-but-do-not-record run
+  // still pinned a point on the trend — history fabricated by a preview, with
+  // no report behind it. Measured before the fix: running --no-html created
+  // release/real-install/<stamp>/real.json.
+  const hist = mkdtempSync(join(tmpdir(), "sd-real-hist-"));
+  t.after(() => rmSync(hist, { recursive: true, force: true }));
+  const f = fixture({ api: chatLog(), shell: launchLog() });
+  t.after(() => cleanup(t));
+
+  const r = run(["--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--no-html"], hist);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /verdict:/, "the text summary still prints");
+  assert.equal(existsSync(join(hist, "real-install")), false,
+    "--no-html must leave the history chain untouched");
 });
 
 test("the default output is real_report.html, the automation's is perf_report.html", (t) => {

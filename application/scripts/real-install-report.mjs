@@ -1681,28 +1681,37 @@ function main() {
   // (measured: the "next run reads it back" test saw 0 history, not 1). Bump
   // to the next free second instead.
   const stampFormat = (d) => d.toISOString().replace(/[-:]/g, "").replace(/\..*$/, "").replace("T", "-");
-  const now = new Date();
-  let stamp = stampFormat(now);
-  for (let k = 1; k <= 600 && existsSync(join(historyRoot, "real-install", stamp, "real.json")); k += 1) {
-    stamp = stampFormat(new Date(now.getTime() + k * 1000));
-  }
-  const snapshotDir = join(historyRoot, "real-install", stamp);
-  const snapshotPath = join(snapshotDir, "real.json");
+  let snapshotDir = null;
+  let snapshotPath = null;
   let snapshotWritten = false;
-  try {
-    mkdirSync(snapshotDir, { recursive: true });
-    writeFileSync(snapshotPath, JSON.stringify({
-      generatedAt: data.generatedAt,
-      budgetName: data.budgetName,
-      machine: "real-macos",
-      platform: process.platform,
-      metrics: realMetrics(data, automationHistory(historyRoot)),
-    }, null, 2) + "\n", "utf8");
-    snapshotWritten = true;
-  } catch (e) {
-    // A snapshot that cannot be written costs the next run one point on the
-    // curve; it must never cost this run its report.
-    console.error(`\x1b[1;33m[real-install] snapshot not written: ${e.message}\x1b[0m`);
+  // --no-html says "text summary only, write no file", and a snapshot is a
+  // file. Writing one anyway is worse than a stray file: the snapshot IS the
+  // trend's memory, so a look-but-do-not-record run would add a point that no
+  // report ever showed — history fabricated by a preview. A run that renders
+  // nothing records nothing.
+  if (opts.html) {
+    const now = new Date();
+    let stamp = stampFormat(now);
+    for (let k = 1; k <= 600 && existsSync(join(historyRoot, "real-install", stamp, "real.json")); k += 1) {
+      stamp = stampFormat(new Date(now.getTime() + k * 1000));
+    }
+    snapshotDir = join(historyRoot, "real-install", stamp);
+    snapshotPath = join(snapshotDir, "real.json");
+    try {
+      mkdirSync(snapshotDir, { recursive: true });
+      writeFileSync(snapshotPath, JSON.stringify({
+        generatedAt: data.generatedAt,
+        budgetName: data.budgetName,
+        machine: "real-macos",
+        platform: process.platform,
+        metrics: realMetrics(data, automationHistory(historyRoot)),
+      }, null, 2) + "\n", "utf8");
+      snapshotWritten = true;
+    } catch (e) {
+      // A snapshot that cannot be written costs the next run one point on the
+      // curve; it must never cost this run its report.
+      console.error(`\x1b[1;33m[real-install] snapshot not written: ${e.message}\x1b[0m`);
+    }
   }
 
   if (opts.html) {
