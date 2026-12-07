@@ -42,6 +42,10 @@ interface Props {
   sessionId: string;
   title?: string;
   onClose: () => void;
+  /** The Session is running; the board refreshes itself while it is. */
+  running?: boolean;
+  /** How often a running Session is re-read. Tests pass a shorter one. */
+  pollMs?: number;
 }
 
 type DetailTab = "overview" | "raw";
@@ -64,6 +68,16 @@ const OVERSCAN = 10;
 const RAW_PREVIEW_CHARACTERS = 20_000;
 /** How many matched sub-agents a query opens at once; the rest wait for a click. */
 const AUTO_OPEN_SUBAGENTS = 8;
+/** Where a reader still counts as at the bottom of the ledger. */
+const FOLLOW_BOTTOM_PX = 24;
+/** How often a running Session's trajectory is re-read. */
+const LIVE_POLL_MS = 4000;
+/** Requests a live read asks for: the newest page plus the session's first. */
+const LIVE_REQUEST_PAGE = 20;
+
+function atBottom(scrollTop: number, scrollHeight: number, clientHeight: number): boolean {
+  return scrollHeight - scrollTop - clientHeight <= FOLLOW_BOTTOM_PX;
+}
 
 function messageOf(reason: unknown): string {
   return reason instanceof Error ? reason.message : String(reason);
@@ -171,7 +185,7 @@ function rawValue(row: LedgerRow, detail: TrajectoryDetail | undefined): unknown
  * snapshots itself. The first request is loaded with the tail window so the
  * system prompt is on screen, and earlier pages load on demand.
  */
-export function Trajectory({ client, sessionId, title, onClose }: Props) {
+export function Trajectory({ client, sessionId, title, onClose, running = false, pollMs = LIVE_POLL_MS }: Props) {
   const [index, setIndex] = useState<TrajectoryIndex>();
   const [inputs, setInputs] = useState<TrajectoryInputRows>();
   const [loading, setLoading] = useState(true);
@@ -194,6 +208,12 @@ export function Trajectory({ client, sessionId, title, onClose }: Props) {
   const [query, setQuery] = useState("");
   const [callsCollapsed, setCallsCollapsed] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
+  /** Whether the reader is at the bottom, so new records should scroll into view. */
+  const following = useRef(true);
+  /** One live read at a time; a slow answer must not stack another on top. */
+  const polling = useRef(false);
+  const selectedRef = useRef<LedgerRow | undefined>(undefined);
+  const [liveTick, setLiveTick] = useState(0);
 
   const reload = useCallback(async (signal: AbortSignal) => {
     setLoading(true);
@@ -348,8 +368,65 @@ export function Trajectory({ client, sessionId, title, onClose }: Props) {
     }
   }, [client, index, sessionId, subLedgers]);
 
-  const loadEarlierSubagent = useCallback(async (id: string) => {
-    const state = subLedgers.get(id);
+  /**
+   * Re-read a running Session without disturbing the board: the index and the
+   * requests that are new since the last read are merged in, a selected record
+   * that has not ended yet has its detail refreshed, and the reader's fold and
+   * search state is left alone. A failed read is retried on the next tick.
+   */
+  const poll = useCallback(async (signal: AbortSignal) => {
+    if (index === undefined || inputs === undefined || polling.current) return;
+    polling.current = true;
+    try {
+      const next = await fetchTrajectoryIndex(client, sessionId, signal);
+      if (signal.aborted) return;
+      const requestIds = buildLedger(next, undefined).requestIds;
+      const loaded = new Set((inputs.requests ?? [])
+        .filter((request) => request.missing !== true)
+        .map((request) => request.id));
+      const wanted = initialRequestWindow(requestIds, LIVE_REQUEST_PAGE).filter((id) => !loaded.has(id));
+      const rows = wanted.length === 0 ? undefined : await fetchTrajectoryInputRows(client, sessionId, wanted, signal);
+      if (signal.aborted) return;
+      setIndex(next);
+      if (rows !== undefined) {
+        setInputs((current) => current === undefined ? rows : {
+          ...current,
+          requests: [
+            ...rows.requests.filter((request) => !current.requests.some((existing) => existing.id === request.id)),
+            ...current.requests,
+          ],
+        });
+      }
+      setLiveTick((tick) => tick + 1);
+      const current = selectedRef.current;
+      if (current?.entryId !== undefined && current.endTime === undefined) {
+        const refreshed = await fetchTrajectoryDetail(client, sessionId, current.entryId, signal).catch(() => undefined);
+        if (refreshed !== undefined && !signal.aborted && selectedRef.current?.entryId === current.entryId) setDetail(refreshed);
+      }
+    } catch {
+      // A failed read says nothing about the run; the next tick asks again.
+    } finally {
+      polling.current = false;
+    }
+  }, [client, index, inputs, sessionId]);
+
+  useEffect(() => {
+    if (!running) return;
+    const controller = new AbortController();
+    const timer = setInterval(() => { void poll(controller.signal); }, pollMs);
+    return () => { controller.abort(); clearInterval(timer); };
+  }, [poll, pollMs, running]);
+
+  useEffect(() => { selectedRef.current = selected; }, [selected]);
+  // A live read lands its records at the end; only a reader already there is
+  // carried along. Someone reading older rows keeps their place.
+  useEffect(() => {
+    if (liveTick === 0) return;
+    const element = scroller.current;
+    if (element !== null && following.current) element.scrollTop = element.scrollHeight;
+  }, [liveTick]);
+
+  const loadEarlierSubagent = useCallback(async (id: string) => {    const state = subLedgers.get(id);
     if (state?.ledger === undefined || state.loading === true || index === undefined) return;
     const loaded = new Set((state.inputs?.requests ?? [])
       .filter((request) => request.missing !== true)
@@ -652,10 +729,12 @@ export function Trajectory({ client, sessionId, title, onClose }: Props) {
         <div
           className="trajectory-list"
           onScroll={(event) => {
-            setScrollTop(event.currentTarget.scrollTop);
+            const element = event.currentTarget;
+            setScrollTop(element.scrollTop);
+            following.current = atBottom(element.scrollTop, element.scrollHeight, element.clientHeight);
             // Reaching the top asks for the page before it, once; the loader
             // ignores the repeated events while that page is in flight.
-            if (event.currentTarget.scrollTop <= 8) void loadEarlier();
+            if (element.scrollTop <= 8) void loadEarlier();
           }}
           ref={scroller}
         >

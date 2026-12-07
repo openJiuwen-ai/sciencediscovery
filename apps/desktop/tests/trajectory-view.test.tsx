@@ -101,6 +101,10 @@ async function settle(): Promise<void> {
   await act(async () => {});
 }
 
+async function wait(milliseconds: number): Promise<void> {
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, milliseconds)); });
+}
+
 /** The component listens for Esc on `window`; this suite has no DOM, so the
  *  listener is captured here and pressed directly. */
 function keyboardHost(): { press(key: string): Promise<void>; restore(): void } {
@@ -483,6 +487,91 @@ describe("trajectory board", () => {
       assert.equal(stub.calls.length, 4, "the page holding the hit was read");
       assert.equal(subRows(view).length, 1, "only the matching record is drawn");
       assert.equal(markup(view).includes(TEXT.trajectoryView.searchEarlier), false, "the hit is on screen now");
+    } finally {
+      await act(async () => { view.unmount(); });
+      host.restore();
+    }
+  });
+
+  it("re-reads a running session and appends the records that landed", async () => {
+    const landed = {
+      id: "entry-a2", agentId: "main:s", kind: "tool", eventType: "tool.started", label: "write_file",
+      timestamp: "2026-12-04T10:00:06.000Z", turn: 1, contextId: "context:one", preview: "write_file b.cif",
+    };
+    const nextIndex = { ...index, entries: [...index.entries, landed] };
+    const stub = client().reply(nextIndex);
+    const host = keyboardHost();
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={30} running sessionId="s" title="Demo" />);
+    });
+    try {
+      await settle();
+      assert.equal(markup(view).includes("write_file"), false);
+      await wait(90);
+      assert.match(markup(view), /write_file/);
+      assert.equal(rows(view, "tool").length, 2, "the new call is drawn beside the recorded one");
+      assert.ok(stub.calls.length >= 3, "the board asked again without a refresh click");
+    } finally {
+      await act(async () => { view.unmount(); });
+      host.restore();
+    }
+  });
+
+  it("stops reading once the session is no longer running", async () => {
+    const stub = client();
+    const host = keyboardHost();
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={20} running sessionId="s" title="Demo" />);
+    });
+    try {
+      await settle();
+      await wait(50);
+      let settled = 0;
+      await act(async () => {
+        view.update(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={20} running={false} sessionId="s" title="Demo" />);
+        settled = stub.calls.length;
+      });
+      await wait(80);
+      assert.equal(stub.calls.length, settled, "no read after the run ended");
+    } finally {
+      await act(async () => { view.unmount(); });
+      host.restore();
+    }
+  });
+
+  it("re-reads the detail of a selected record that has not ended", async () => {
+    const toolEntry = {
+      id: "entry-t1", agentId: "main:s", kind: "tool", eventType: "tool.started", label: "bash",
+      timestamp: "2026-12-04T10:00:03.000Z", turn: 1, contextId: "context:one",
+    };
+    const detail = (result: string) => ({
+      entry: toolEntry, value: { result }, context: { input: {}, blocks: [], assembly: {}, state: {} },
+    });
+    const liveIndex = { ...index, entries: index.entries.map((entry) => entry.id === "entry-t1" ? toolEntry : entry) };
+    const stub = new StubClient().reply(liveIndex).reply(inputs).reply(detail("partial")).reply(liveIndex).reply(detail("still running"));
+    const host = keyboardHost();
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={30} sessionId="s" title="Demo" />);
+    });
+    try {
+      await settle();
+      await act(async () => { rows(view, "tool")[0]!.props.onClick(); });
+      await settle();
+      await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.raw)[0]!.props.onClick(); });
+      assert.match(markup(view), /partial/);
+      // Only now does the run report itself: the board starts reading, and the
+      // selected record that has not ended gets its detail again.
+      await act(async () => {
+        view.update(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={30} running sessionId="s" title="Demo" />);
+      });
+      await wait(70);
+      const details = stub.calls.filter((call) => split(call).pathname.endsWith("/trajectory/detail"));
+      assert.ok(details.length >= 2, "the selected record was read again");
+      assert.equal(split(details[1]!).query.get("id"), "entry-t1");
+      assert.match(markup(view), /still running/);
     } finally {
       await act(async () => { view.unmount(); });
       host.restore();
