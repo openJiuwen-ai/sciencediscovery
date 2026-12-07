@@ -1341,7 +1341,8 @@ export const ZH = {
       ok: "连接成功。",
       provider_error: "服务商返回了错误，请稍后重试。",
       rate_limited: "被限流了，密钥本身可用。",
-      timeout: "连接超时。",
+      // 超时只说明时限内没拿到响应：网关或模型首包慢，与地址、密钥是否配错无关 (#1750)。
+      timeout: "在时限内没有拿到响应。这不代表地址或密钥有错：网关或模型的首包可能只是慢，可以调大测试时限后重试。",
     } as Record<string, string>,
     saveFailed: (message: string) => `保存失败：${message}`,
   },
@@ -1418,6 +1419,10 @@ export const ZH = {
       testOk: (latency: number) => `✓ 基础检查通过（${latency} ms）`,
       testOkNotice: "仅基础检查：不验证完整会话执行路径、思考或工具调用。",
       testOkShort: "仅基础检查",
+      timeout: "测试时限（秒）",
+      timeoutHint: "一次「测试」最多等这么久，填 1–60 的整数秒。网关或模型首次响应较慢时可以调大。",
+      timeoutInvalid: "测试时限必须是 1 到 60 之间的整数秒。",
+      timeoutSaveFailed: "没能保存测试时限，请重试。",
       /** Shown on the credits model while no account is signed in. */
       requiresSignIn: "登录后可用",
       delete: "删除",

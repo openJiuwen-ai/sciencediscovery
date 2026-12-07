@@ -398,7 +398,7 @@ import {
 import { syncScientificEnvironmentCatalog } from "../scientific-environment-catalog.js";
 import { NotificationDispatcher } from "../notification-dispatch.js";
 import { manageRunnerEnvironment, runnerWorkspaceBindings, runnerTarget } from "../runner-management.js";
-import { ModelConnectivityTestCoordinator, draftModelVariant, modelConnectivityTimeoutMs, testModelConnectivity } from "../model-connectivity.js";
+import { ModelConnectivityTestCoordinator, draftModelVariant, resolveModelConnectivityTimeoutMs, testModelConnectivity } from "../model-connectivity.js";
 import { modelDestination } from "../configuration/model-destination.js";
 import { configurationConnectorReadinessReason } from "../configuration/connector-directory.js";
 import { configurationFramework } from "../configuration/framework.js";
@@ -3296,7 +3296,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         // Store edits mutate the saved object. Keep the approved revision frozen
         // for every dispatch, including later compatibility-matrix requests.
         const profile = { ...savedProfile };
-        let consent: { consent?: boolean; compatibility?: boolean; expectedDestination?: unknown };
+        let consent: { consent?: boolean; compatibility?: boolean; connectivityTimeoutMs?: number; expectedDestination?: unknown };
         try {
           consent = await readJson<typeof consent>(request);
         } catch (error) {
@@ -3305,13 +3305,14 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         }
         if (!consent || typeof consent !== "object" || Array.isArray(consent)) return sendError(response, 400, "Model checks require JSON consent");
         if (consent.consent !== true) return sendError(response, 400, "Explicit consent is required: model checks may consume paid tokens");
+        if (consent.connectivityTimeoutMs !== undefined && (typeof consent.connectivityTimeoutMs !== "number" || !Number.isFinite(consent.connectivityTimeoutMs))) return sendError(response, 400, "The connectivity timeout must be a number of milliseconds");
         const frozenDestination = modelDestination(profile).endpointTarget;
         const destinationMatches = matchesManualModelDestination(profile, consent.expectedDestination);
         if (consent.expectedDestination !== undefined && !destinationMatches) return sendError(response, 409, "The model destination or revision changed. Reopen the model settings before testing again.");
         const tested = await modelConnectivityTests.run(`${modelId}:${profile.updatedAt}:${consent.compatibility === true}`, () => testModelConnectivity({
           compatibility: consent.compatibility === true,
           allowMissingToken: store.modelAllowsMissingToken(profile),
-          timeoutMs: modelConnectivityTimeoutMs(),
+          timeoutMs: resolveModelConnectivityTimeoutMs({ requestMs: consent.connectivityTimeoutMs, profileMs: profile.connectivityTimeoutMs }),
 
           apiToken: store.getModelApiToken(modelId),
           profile,
@@ -3386,6 +3387,9 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           || (body.tokenOptional !== undefined && typeof body.tokenOptional !== "boolean")) {
           throw new ApiStatusError(400, "The draft connection fields are malformed");
         }
+        if (body.connectivityTimeoutMs !== undefined && (typeof body.connectivityTimeoutMs !== "number" || !Number.isFinite(body.connectivityTimeoutMs))) {
+          throw new ApiStatusError(400, "The connectivity timeout must be a number of milliseconds");
+        }
         if (typeof body.model !== "string") throw new ApiStatusError(400, "The model ID must be a string");
         const model = body.model.trim();
         if (model === "") return sendError(response, 400, "Enter a model ID before testing the connection");
@@ -3428,7 +3432,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           allowMissingToken: body.tokenOptional === true,
           profile,
           resolveProxy: () => resolveProxyForUrl(store.resolveProxy(proxyPolicy), candidate.baseUrl),
-          timeoutMs: modelConnectivityTimeoutMs(),
+          timeoutMs: resolveModelConnectivityTimeoutMs({ requestMs: body.connectivityTimeoutMs }),
         }));
         return;
       }
@@ -3525,6 +3529,9 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         const provider = store.getProvider(providerId);
         if (!provider) throw new ApiStatusError(404, "Provider not found");
         const body = await readJson<Partial<CreateProviderModelRequest>>(request);
+        if (body.connectivityTimeoutMs !== undefined && (typeof body.connectivityTimeoutMs !== "number" || !Number.isFinite(body.connectivityTimeoutMs))) {
+          throw new ApiStatusError(400, "The connectivity timeout must be a number of milliseconds");
+        }
         const modelId = body.model?.trim() ?? "";
         // Seed the profile from the best facts available: explicit request,
         // then the live listing, then the curated catalog. A model typed by
@@ -3536,6 +3543,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         const vision = body.vision ?? remote?.vision ?? catalog?.vision;
         const label = body.label ?? remote?.displayName ?? catalog?.label;
         sendJson(response, 201, await store.materializeProviderModel(providerId, modelId, {
+          ...(body.connectivityTimeoutMs !== undefined ? { connectivityTimeoutMs: body.connectivityTimeoutMs } : {}),
           ...(body.facts !== undefined ? { facts: body.facts } : {}),
           ...(label !== undefined ? { label } : {}),
           ...(body.setGlobalDefault === false ? { setGlobalDefault: false } : {}),

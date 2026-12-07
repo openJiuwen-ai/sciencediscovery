@@ -8382,6 +8382,55 @@ test("model connectivity endpoint uses the encrypted saved credential", async (c
   assert.doesNotMatch(JSON.stringify(tested.body), /encrypted-connectivity-token/);
 });
 
+test("model connectivity test takes its limit from the profile and a request override", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `model-connectivity-timeout-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => removeTestRoot(tempRoot));
+  const provider = createHttpServer(async (request, response) => {
+    for await (const _chunk of request) {
+      // Drain the bounded probe body so the reply is the only variable.
+    }
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 1_200));
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ choices: [{ message: { content: "OK" } }] }));
+  });
+  await new Promise<void>((resolveListen) => provider.listen(0, "127.0.0.1", resolveListen));
+  context.after(() => new Promise<void>((resolveClose) => provider.close(() => resolveClose())));
+  const providerOrigin = `http://127.0.0.1:${(provider.address() as AddressInfo).port}`;
+  const { origin } = await startTestApi(context, tempRoot);
+
+  const created = await jsonRequest<ModelProfile>(`${origin}/api/models`, {
+    body: JSON.stringify({
+      apiToken: "slow-gateway-token",
+      baseUrl: `${providerOrigin}/v1`,
+      connectivityTimeoutMs: 300,
+      model: "slow-model",
+      name: "Slow model",
+      proxyPolicy: "none",
+    }),
+    headers: authorization,
+    method: "POST",
+  });
+  assert.equal(created.response.status, 201);
+  assert.equal(created.body.connectivityTimeoutMs, 300);
+  const endpoint = `${origin}/api/models/${created.body.id}/test`;
+  const timedOut = await jsonRequest<ModelConnectivityTestResult>(endpoint, {
+    headers: authorization,
+    body: JSON.stringify({ consent: true }),
+    method: "POST",
+  });
+  assert.equal(timedOut.response.status, 200);
+  assert.equal(timedOut.body.category, "timeout");
+  // One retry may raise the limit without editing the saved profile.
+  const retried = await jsonRequest<ModelConnectivityTestResult>(endpoint, {
+    headers: authorization,
+    body: JSON.stringify({ connectivityTimeoutMs: 5_000, consent: true }),
+    method: "POST",
+  });
+  assert.equal(retried.response.status, 200);
+  assert.equal(retried.body.ok, true);
+});
+
 test("provider REST discovers models, reports upstream failure, and keeps manual fallback honest", async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `provider-api-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });

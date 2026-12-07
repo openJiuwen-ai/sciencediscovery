@@ -253,6 +253,7 @@ import {
   encryptSecretValue,
   loadOrCreateModelSecretKey,
   normalizeApiToken,
+  normalizeModelConnectivityTimeoutMs,
   normalizeModelFactOverrides,
   validateLiveModel,
 } from "./store/secrets.js";
@@ -4464,6 +4465,7 @@ export class SessionStore {
     providerId: string,
     modelId: string,
     options: {
+      connectivityTimeoutMs?: number;
       facts?: ModelFactOverrides;
       label?: string;
       setGlobalDefault?: boolean;
@@ -4506,14 +4508,19 @@ export class SessionStore {
         ? existing.name
         : cleanLabel(`${provider.name} · ${options.label}`, model);
       const vision = options.vision ?? existing.vision;
+      const connectivityTimeoutMs = options.connectivityTimeoutMs === undefined
+        ? existing.connectivityTimeoutMs
+        : normalizeModelConnectivityTimeoutMs(options.connectivityTimeoutMs) ?? existing.connectivityTimeoutMs;
       if (existing.apiVariant !== apiVariant
         || existing.thinkingMode !== constrained.mode
         || existing.thinkingEffort !== constrained.effort
         || existing.name !== name
         || existing.vision !== vision
+        || existing.connectivityTimeoutMs !== connectivityTimeoutMs
         || JSON.stringify(existing.facts) !== JSON.stringify(facts)) {
         Object.assign(existing, {
           apiVariant,
+          ...(connectivityTimeoutMs !== undefined ? { connectivityTimeoutMs } : {}),
           ...(facts ? { facts } : {}),
           name,
           thinkingEffort: constrained.effort,
@@ -4527,10 +4534,12 @@ export class SessionStore {
     }
     const now = new Date().toISOString();
     const facts = requestedFacts;
+    const connectivityTimeoutMs = normalizeModelConnectivityTimeoutMs(options.connectivityTimeoutMs);
     const profile: ModelProfile = {
       apiProtocol: provider.apiProtocol,
       apiVariant,
       baseUrl: provider.baseUrl,
+      ...(connectivityTimeoutMs !== undefined ? { connectivityTimeoutMs } : {}),
       createdAt: now,
       ...(facts ? { facts } : {}),
       hasApiToken: provider.hasApiToken,

@@ -2484,6 +2484,46 @@ test("SessionStore encrypts model API tokens and preserves them across reloads",
   assert.equal(reopened.getModelApiToken(model.id), undefined);
 });
 
+test("SessionStore keeps a model's probe limit across edits and reloads", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `catalog-model-probe-limit-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => rm(tempRoot, { force: true, recursive: true }));
+
+  const store = new SessionStore(tempRoot);
+  await store.load();
+  const model = await store.createModel({
+    baseUrl: "https://models.example.test/v1",
+    connectivityTimeoutMs: 12_000,
+    model: "science-model",
+    name: "Science model",
+  });
+  assert.equal(model.connectivityTimeoutMs, 12_000);
+
+  const reopened = new SessionStore(tempRoot);
+  await reopened.load();
+  assert.equal(reopened.getModel(model.id)?.connectivityTimeoutMs, 12_000);
+  // The whole-record PUT omits the limit; that keeps the stored value rather
+  // than resetting it to the default.
+  await reopened.updateModel(model.id, {
+    baseUrl: model.baseUrl,
+    model: model.model,
+    name: "Renamed science model",
+    vision: false,
+  });
+  assert.equal(reopened.getModel(model.id)?.connectivityTimeoutMs, 12_000);
+  // A value outside the product bounds is clamped, not rejected: the clients
+  // refuse it first, and an older row must still load.
+  const clamped = await reopened.updateModel(model.id, {
+    baseUrl: model.baseUrl,
+    connectivityTimeoutMs: 120_000,
+    model: model.model,
+    name: model.name,
+    vision: false,
+  });
+  assert.equal(clamped.connectivityTimeoutMs, 60_000);
+  assert.equal(reopened.getModel(model.id)?.connectivityTimeoutMs, 60_000);
+});
+
 test("SessionStore persists model protocol settings and migrates legacy defaults", async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `catalog-model-protocol-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });

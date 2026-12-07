@@ -36,6 +36,8 @@ import {
   constrainCatalogThinking,
   DEFAULT_MODEL_API_VARIANT,
   lookupModelCatalog,
+  MAX_MODEL_CONNECTIVITY_TIMEOUT_MS,
+  MIN_MODEL_CONNECTIVITY_TIMEOUT_MS,
   MODEL_API_VARIANTS,
 } from "@sciencediscovery/schema";
 import { cleanLabel } from "@sciencediscovery/governance";
@@ -135,6 +137,17 @@ export function normalizeModelFactOverrides(value: unknown): ModelFactOverrides 
   return Object.keys(normalized).length ? normalized : undefined;
 }
 
+/**
+ * Clamp a stated probe limit into the product bounds. A non-number is treated
+ * as "not stated" rather than as an error: the value may come from an older
+ * catalog row, and a malformed diagnostic setting must not stop the catalog
+ * from loading. Clients still refuse out-of-range input before sending it.
+ */
+export function normalizeModelConnectivityTimeoutMs(value: unknown): number | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
+  return Math.max(MIN_MODEL_CONNECTIVITY_TIMEOUT_MS, Math.min(MAX_MODEL_CONNECTIVITY_TIMEOUT_MS, Math.trunc(value)));
+}
+
 export function validateLiveModel(
   input: CreateModelProfileRequest | UpdateModelProfileRequest,
 ): Omit<ModelProfile, "createdAt" | "hasApiToken" | "id" | "proxyPolicy" | "updatedAt"> {
@@ -171,6 +184,7 @@ export function validateLiveModel(
   if (!(["low", "medium", "high", "xhigh", "max"] as const).includes(requestedEffort)) {
     throw new Error("The model thinking effort is invalid");
   }
+  const connectivityTimeoutMs = normalizeModelConnectivityTimeoutMs(input.connectivityTimeoutMs);
   const facts = normalizeModelFactOverrides(input.facts);
   const { effort: thinkingEffort, mode: thinkingMode } = constrainCatalogThinking(
     model,
@@ -182,6 +196,7 @@ export function validateLiveModel(
     apiProtocol,
     apiVariant,
     baseUrl: endpoint.toString().replace(/\/$/, ""),
+    ...(connectivityTimeoutMs !== undefined ? { connectivityTimeoutMs } : {}),
     ...(facts ? { facts } : {}),
     model,
     name,
