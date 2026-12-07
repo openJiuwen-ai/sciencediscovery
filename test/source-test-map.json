@@ -4170,6 +4170,23 @@
       ]
     },
     {
+      "source": "apps/desktop/src/app/draft-store.ts",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/draft-store.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "apps/desktop/e2e/projects.spec.ts",
+          "layer": "e2e",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
       "source": "apps/desktop/src/app/session-filter.ts",
       "risk": "P1",
       "owner": "desktop",
