@@ -117,6 +117,12 @@ jobs:
       CI_RESULTS_DIR: ${{ github.workspace }}/.ci-results
       SCIENCE_AGENT_INVALID_TOOL_ARGUMENTS_FILE: ${{ github.workspace }}/.ci-results/model-invalid-arguments.jsonl
       CI_RUNTIME_DIR: ${{ github.workspace }}/.ci-runtime/real-e2e
+      SCIENCE_E2E_HYPERBOT_HOME: ${{ github.workspace }}/.ci-runtime/real-e2e/hyperbot-home
+      SCIENCE_E2E_HYPERBOT_PYTHON: ${{ github.workspace }}/.ci-runtime/real-e2e/hyperbot-home/.venv/bin/python
+      # Real Hyperbot web_search uses Hyperbot's DeepSeek plugin; run-e2e.sh maps
+      # E2E_LLM_TOKEN → DEEPSEEK_API_KEY when SCIENCE_E2E_HYPERBOT_WEB_SEARCH=1.
+      # Optional dedicated secret overrides that mapping when present.
+      DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
       CI_BIOMNI_CASE_ID: ${{ matrix.biomni_case }}
       # Allow long research turns to go up to fifteen minutes without progress.
       SCIENCE_AGENT_GATEWAY_IDLE_TIMEOUT_MS: '900000'
@@ -162,11 +168,12 @@ jobs:
       # Self-hosted runners use their local /ci-cache instead of the remote caches.
       - uses: actions/setup-node@v4
         with:
-          node-version: 22.19.0
+          node-version: ${{ inputs.backend == 'hyperbot' && '24.22.3' || '22.19.0' }}
           cache: ${{ env.CI_SELF_HOSTED != 'true' && 'pnpm' || '' }}
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: ${{ env.CI_SELF_HOSTED != 'true' }}
+          python-version: "3.12"
       - name: Prepare real-research prerequisites (no model calls)
         if: ${{ matrix.shard != 'basic' }}
         run: bash .ci/prepare-real-research.sh
@@ -180,10 +187,24 @@ jobs:
           fi
           bwrap --ro-bind / / --dev /dev true
       - name: Use local JiuwenSwarm cache
-        if: ${{ env.CI_SELF_HOSTED == 'true' }}
+        if: ${{ env.CI_SELF_HOSTED == 'true' && inputs.backend != 'hyperbot' }}
         env:
           CI_SWARM_CACHE_KEY: ${{ hashFiles('scripts/jiuwenswarm.sh', 'scripts/swarm-patches.py', 'jiuwen_swarm/patches/**') }}
         run: bash .ci/use-local-swarm-cache.sh
+      - name: Resolve the official Hyperbot pin
+        if: ${{ inputs.backend == 'hyperbot' }}
+        id: hyperbot-pin
+        run: echo "revision=$(node .ci/hyperbot-revision.mjs)" >> "$GITHUB_OUTPUT"
+      - name: Check out pinned Hyperbot backend
+        if: ${{ inputs.backend == 'hyperbot' }}
+        uses: actions/checkout@v4
+        with:
+          repository: ThinkFlowLab/hyperbot
+          ref: ${{ steps.hyperbot-pin.outputs.revision }}
+          path: hyperbot
+      - name: Build Hyperbot Worker and server
+        if: ${{ inputs.backend == 'hyperbot' }}
+        run: bash .ci/provision-hyperbot-e2e.sh
       - name: Run the frozen real E2E shard
         run: pnpm ci:e2e:real -- --profile "$CI_PROFILE" --shard "$CI_REAL_SHARD"
       - name: Summarize actual planned and executed cases

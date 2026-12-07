@@ -87,6 +87,29 @@ test('PRs without selected Web cases require builds; merge requires E2E; daily a
   }
 });
 
+test('Hyperbot distribution keeps Linux binaries and skips the JW Docker image',()=>{
+  for (const profile of ['pr','daily','release']) {
+    const hyperbot = route('workflow_dispatch', profile, 'hyperbot');
+    assert.equal(hyperbot.backend, 'hyperbot');
+    assert.equal(hyperbot.distribution, true);
+    assert.equal(hyperbot.binary, true);
+    assert.equal(hyperbot.docker, false);
+    const jiuwen = route('workflow_dispatch', profile, 'jiuwenswarm');
+    assert.equal(jiuwen.docker, true);
+    const needs = Object.fromEntries(['policy','l1','ut','st','e2e-plan','e2e','desktop-mocked','real-merge','real-scheduled','binary','docker','windows-desktop','macos-desktop'].map(n=>[n,{result:'success'}]));
+    needs.policy = { result: 'success', outputs: Object.fromEntries(Object.entries(hyperbot).map(([k,v])=>[k,String(v)])) };
+    if (profile === 'pr') {
+      for (const name of ['real-merge','real-scheduled','windows-desktop','macos-desktop','desktop-mocked']) needs[name] = { result: 'skipped' };
+    } else {
+      needs['real-merge'] = { result: 'skipped' };
+    }
+    needs.docker = { result: 'skipped' };
+    assert.deepEqual(gate(profile, needs), [], profile);
+    assert.ok(gate(profile, { ...needs, docker: { result: 'success' } }).some(problem => problem.startsWith('docker:')), profile);
+  }
+  assert.equal(route('workflow_dispatch', 'pr').backend, 'hyperbot');
+});
+
 test('backend changes execution identity but never selects a different case',()=>{
   const a=plan(),b=plan('legacy');
   assert.deepEqual(a.entries.map(e=>e.id),b.entries.map(e=>e.id));

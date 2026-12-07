@@ -83,6 +83,9 @@ if (agentBackend !== "jiuwenswarm" && agentBackend !== "hyperbot") {
   fail("SD_PACKAGE_BACKEND must be jiuwenswarm or hyperbot");
 }
 const includeSwarm = agentBackend === "jiuwenswarm";
+// Bundled Hyperbot Worker+server is macOS-only (bundle-hyperbot.mjs). Linux and
+// Windows Hyperbot packages still stage config/hyperbot for an external
+// headless service; they deliberately omit the JW runtime.
 const includeHyperbot = agentBackend === "hyperbot" && dialect.family === "darwin";
 const sidecars = ["gateway", "memory-graph", "evolve", ...(includeSwarm ? ["adapter"] : [])];
 

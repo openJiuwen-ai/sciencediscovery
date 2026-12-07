@@ -20,8 +20,8 @@ on:
       backend:
         description: "E2E execution backend"
         type: choice
-        options: [jiuwenswarm, legacy]
-        default: jiuwenswarm
+        options: [hyperbot, jiuwenswarm, legacy]
+        default: hyperbot
       max-parallel:
         description: "Maximum concurrent real E2E workers"
         type: choice

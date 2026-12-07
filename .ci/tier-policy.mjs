@@ -37,7 +37,7 @@ export const SELF_HOSTED_RUNNER = Object.freeze(['self-hosted', 'Linux', 'X64', 
 export function route(
   event,
   requested = 'pr',
-  backend = 'jiuwenswarm',
+  backend = 'hyperbot',
   paths = null,
   packagePlatform = 'linux-windows',
   { selfHostedMergeQueue = false } = {},
@@ -63,13 +63,18 @@ export function route(
   const web_ui_st_specs = packaging || docs_only || profile !== 'pr' ? 'none' : webUiStSelection(paths);
   const distribution = distributionProfiles.includes(profile);
   const desktop = desktopProfiles.includes(profile);
+  const selectedBackend = backendName(backend);
+  // Docker still validates the JiuwenSwarm product image. On the Hyperbot path
+  // that image is not the agent under test, so skip it rather than count a JW
+  // image as a Hyperbot pass.
+  const docker = distribution && selectedBackend !== 'hyperbot';
   return {
-    profile, backend: backendName(backend), test_layers: !packaging,
+    profile, backend: selectedBackend, test_layers: !packaging,
     desktop_specs, web_ui_st_specs,
     mocked: !packaging && (profile !== 'pr' || web_ui_st_specs !== 'none'), real: !packaging && profile !== 'pr',
     package_platform: packaging ? packagePlatform : '',
     macos_signed: packaging && (packagePlatform === 'macos-signed' || packagePlatform === 'all'),
-    binary: distribution || selected.includes('binary'), distribution,
+    binary: distribution || selected.includes('binary'), distribution, docker,
     windows_desktop: desktop || selected.includes('windows-desktop'),
     macos_desktop: desktop || selected.includes('macos-desktop'), docs_only,
     self_hosted_merge_queue, ut_runner,
@@ -161,9 +166,15 @@ export function gate(profile, needs) {
   if (expectsDesktop) required.push('desktop-mocked');
   const realJob = profile === 'merge' ? 'real-merge' : profile === 'pr' ? null : 'real-scheduled';
   if (realJob) required.push(realJob);
-  // Linux and Docker distributions run on PRs and nightly/release. Both
-  // desktop installers are required for nightly and release gates.
-  if (distributionProfiles.includes(profile)) required.push('binary', 'docker');
+  // Linux binaries run on PRs and nightly/release. Docker stays on the
+  // JiuwenSwarm product image only; Hyperbot skips it as an expected inactive
+  // check. Both desktop installers are required for nightly and release gates.
+  if (distributionProfiles.includes(profile)) required.push('binary');
+  const backend = needs.policy?.outputs?.backend;
+  const dockerOutput = needs.policy?.outputs?.docker;
+  const expectsDocker = dockerOutput === 'true'
+    || (dockerOutput == null && distributionProfiles.includes(profile) && backend !== 'hyperbot');
+  if (expectsDocker) required.push('docker');
   if (desktopProfiles.includes(profile)) required.push('windows-desktop', 'macos-desktop');
   const problems = required.filter(name => needs[name]?.result !== 'success').map(name => `${name}: ${needs[name]?.result ?? 'missing'}`);
   // A scheduled job may not quietly run (or fail) outside the selected policy.
@@ -172,7 +183,8 @@ export function gate(profile, needs) {
     if (!expectsWeb) inactive.push('e2e-plan', 'e2e');
     if (!expectsDesktop) inactive.push('desktop-mocked');
   }
-  if (!distributionProfiles.includes(profile)) inactive.push('binary', 'docker');
+  if (!distributionProfiles.includes(profile)) inactive.push('binary');
+  if (!expectsDocker) inactive.push('docker');
   if (!desktopProfiles.includes(profile)) inactive.push('windows-desktop', 'macos-desktop');
   for (const name of inactive) {
     if (needs[name]?.result !== 'skipped') problems.push(`${name}: expected skipped in ${profile} policy`);
@@ -204,7 +216,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const result = route(
       process.env.GITHUB_EVENT_NAME,
       process.env.CI_REQUESTED_PROFILE || 'pr',
-      process.env.CI_REQUESTED_BACKEND || 'jiuwenswarm',
+      process.env.CI_REQUESTED_BACKEND || 'hyperbot',
       paths,
       process.env.CI_REQUESTED_PACKAGE_PLATFORM || undefined,
       { selfHostedMergeQueue: process.env.CI_SELF_HOSTED_MERGE_QUEUE === 'true' },

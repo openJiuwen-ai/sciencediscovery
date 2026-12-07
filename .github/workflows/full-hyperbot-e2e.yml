@@ -28,11 +28,21 @@ jobs:
       - name: Check out ScienceDiscovery
         uses: actions/checkout@v4
 
-      - name: Check out merged Hyperbot backend
+      - name: Resolve the official Hyperbot pin
+        id: hyperbot-pin
+        run: |
+          revision="$(sed -n 's/.*HYPERBOT_REVISION = "\([a-f0-9]\{40\}\)".*/\1/p' application/scripts/lib/bundle-hyperbot.mjs | head -n1)"
+          if [[ ! "$revision" =~ ^[a-f0-9]{40}$ ]]; then
+            echo "::error::Could not resolve Hyperbot revision from bundle-hyperbot.mjs" >&2
+            exit 2
+          fi
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+
+      - name: Check out pinned Hyperbot backend
         uses: actions/checkout@v4
         with:
           repository: ThinkFlowLab/hyperbot
-          ref: bd3d667f5f29cac8ded27a73d50d336aba105217
+          ref: ${{ steps.hyperbot-pin.outputs.revision }}
           path: hyperbot
 
       - name: Set up pnpm
@@ -63,16 +73,7 @@ jobs:
           bwrap --ro-bind / / --dev /dev true
 
       - name: Build Hyperbot Worker and server
-        working-directory: hyperbot
-        run: |
-          npx --yes pnpm@11.25.0 install --frozen-lockfile
-          npx --yes pnpm@11.25.0 run build
-          mkdir -p "$SCIENCE_E2E_HYPERBOT_HOME"
-          ln -s "$GITHUB_WORKSPACE/hyperbot/apps/server" "$SCIENCE_E2E_HYPERBOT_HOME/server"
-          ln -s "$GITHUB_WORKSPACE/hyperbot/packages" "$SCIENCE_E2E_HYPERBOT_HOME/packages"
-          uv venv --python 3.12 "$SCIENCE_E2E_HYPERBOT_HOME/.venv"
-          uv pip install --python "$SCIENCE_E2E_HYPERBOT_PYTHON" \
-            -r packages/agent-core/worker/requirements.txt
+        run: bash .ci/provision-hyperbot-e2e.sh
 
       - name: Run every mocked Playwright journey on this platform
         run: bash .ci/run-e2e.sh mocked
@@ -201,11 +202,21 @@ jobs:
     steps:
       - name: Check out ScienceDiscovery
         uses: actions/checkout@v4
-      - name: Check out merged Hyperbot backend
+      - name: Resolve the official Hyperbot pin
+        id: hyperbot-pin
+        run: |
+          revision="$(sed -n 's/.*HYPERBOT_REVISION = "\([a-f0-9]\{40\}\)".*/\1/p' application/scripts/lib/bundle-hyperbot.mjs | head -n1)"
+          if [[ ! "$revision" =~ ^[a-f0-9]{40}$ ]]; then
+            echo "::error::Could not resolve Hyperbot revision from bundle-hyperbot.mjs" >&2
+            exit 2
+          fi
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+
+      - name: Check out pinned Hyperbot backend
         uses: actions/checkout@v4
         with:
           repository: ThinkFlowLab/hyperbot
-          ref: bd3d667f5f29cac8ded27a73d50d336aba105217
+          ref: ${{ steps.hyperbot-pin.outputs.revision }}
           path: hyperbot
       - name: Set up pnpm
         uses: pnpm/action-setup@v4
@@ -233,16 +244,7 @@ jobs:
           fi
           bwrap --ro-bind / / --dev /dev true
       - name: Build Hyperbot Worker and server
-        working-directory: hyperbot
-        run: |
-          npx --yes pnpm@11.25.0 install --frozen-lockfile
-          npx --yes pnpm@11.25.0 run build
-          mkdir -p "$SCIENCE_E2E_HYPERBOT_HOME"
-          ln -s "$GITHUB_WORKSPACE/hyperbot/apps/server" "$SCIENCE_E2E_HYPERBOT_HOME/server"
-          ln -s "$GITHUB_WORKSPACE/hyperbot/packages" "$SCIENCE_E2E_HYPERBOT_HOME/packages"
-          uv venv --python 3.12 "$SCIENCE_E2E_HYPERBOT_HOME/.venv"
-          uv pip install --python "$SCIENCE_E2E_HYPERBOT_PYTHON" \
-            -r packages/agent-core/worker/requirements.txt
+        run: bash .ci/provision-hyperbot-e2e.sh
       - name: Run full real E2E shard on Hyperbot
         run: pnpm ci:e2e:real -- --profile "$CI_PROFILE" --shard "$CI_REAL_SHARD"
       - name: Upload full real-model E2E evidence

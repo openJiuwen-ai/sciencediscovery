@@ -40,8 +40,8 @@ on:
         default: pr
       backend:
         type: choice
-        options: [jiuwenswarm, legacy]
-        default: jiuwenswarm
+        options: [hyperbot, jiuwenswarm, legacy]
+        default: hyperbot
       max-parallel:
         description: "Real E2E workers for this manual run (allowed: 1, 2, 4)"
         type: choice
@@ -74,7 +74,7 @@ on:
       package-backend:
         description: "Agent backend for distribution packages: jiuwenswarm or hyperbot"
         type: string
-        default: jiuwenswarm
+        default: hyperbot
       backend:
         description: "E2E backend: jiuwenswarm, legacy (native), or hyperbot (requires prepared deployment)"
         type: string
@@ -114,6 +114,7 @@ jobs:
       test_layers: ${{ steps.policy.outputs.test_layers }}
       binary: ${{ steps.policy.outputs.binary }}
       distribution: ${{ steps.policy.outputs.distribution }}
+      docker: ${{ steps.policy.outputs.docker }}
       windows_desktop: ${{ steps.policy.outputs.windows_desktop }}
       macos_desktop: ${{ steps.policy.outputs.macos_desktop }}
       package_platform: ${{ steps.policy.outputs.package_platform }}
@@ -132,7 +133,9 @@ jobs:
         env:
           CI_REQUESTED_PROFILE: ${{ inputs.profile || 'pr' }}
           CI_REQUESTED_PACKAGE_PLATFORM: ${{ inputs['package-platform'] }}
-          CI_REQUESTED_BACKEND: ${{ inputs.backend || vars.CI_E2E_BACKEND || 'jiuwenswarm' }}
+          # This branch defaults to Hyperbot. Ignore repo var CI_E2E_BACKEND so a
+          # main-oriented JW setting cannot override the branch default.
+          CI_REQUESTED_BACKEND: ${{ inputs.backend || 'hyperbot' }}
           CI_SELF_HOSTED_MERGE_QUEUE: ${{ vars.CI_SELF_HOSTED_MERGE_QUEUE }}
           # Dispatch/call always have a profile input, even if explicitly empty.
           # A called workflow retains its caller's event_name (for example push).
@@ -601,6 +604,8 @@ jobs:
       CI_WEB_UI_ST_SPECS: ${{ needs.policy.outputs.web_ui_st_specs }}
       CI_E2E_BACKEND: ${{ needs.policy.outputs.backend }}
       CI_E2E_LOCAL_CONCURRENCY: ${{ matrix.local_concurrency }}
+      SCIENCE_E2E_HYPERBOT_HOME: ${{ github.workspace }}/.ci-runtime-e2e/hyperbot-home
+      SCIENCE_E2E_HYPERBOT_PYTHON: ${{ github.workspace }}/.ci-runtime-e2e/hyperbot-home/.venv/bin/python
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     steps:
@@ -610,12 +615,15 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 22.19.0
+          # Hyperbot's headless build matches Full Hyperbot E2E (Node 24).
+          node-version: ${{ needs.policy.outputs.backend == 'hyperbot' && '24.22.3' || '22.19.0' }}
           cache: ${{ !matrix.self_hosted && 'pnpm' || '' }}
 
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: ${{ !matrix.self_hosted }}
+          python-version: "3.12"
+
 
       # Mocked journeys start the product stack, whose Runner executes
       # bubblewrap, and Chromium's own sandbox needs the same capability.
@@ -643,9 +651,10 @@ jobs:
       # Agent turns run on JiuwenSwarm (Python 3.12, about 1.5 GB with its
       # virtualenv), which run-e2e.sh installs when missing. Keyed on the script
       # and compatibility patches, so a new pin or patch set installs afresh; uv's managed
-      # Python is kept too, since the virtualenv points into it.
+      # Python is kept too, since the virtualenv points into it. Skipped on the
+      # Hyperbot path — that backend does not start JiuwenSwarm.
       - name: Cache the JiuwenSwarm install
-        if: ${{ !matrix.self_hosted }}
+        if: ${{ !matrix.self_hosted && needs.policy.outputs.backend != 'hyperbot' }}
         uses: actions/cache@v4
         with:
           path: |
@@ -654,10 +663,27 @@ jobs:
           key: jiuwenswarm-${{ runner.os }}-${{ hashFiles('scripts/jiuwenswarm.sh', 'scripts/swarm-patches.py', 'jiuwen_swarm/patches/**') }}
 
       - name: Use local JiuwenSwarm cache
-        if: ${{ matrix.self_hosted }}
+        if: ${{ matrix.self_hosted && needs.policy.outputs.backend != 'hyperbot' }}
         env:
           CI_SWARM_CACHE_KEY: ${{ hashFiles('scripts/jiuwenswarm.sh', 'scripts/swarm-patches.py', 'jiuwen_swarm/patches/**') }}
         run: bash .ci/use-local-swarm-cache.sh
+
+      - name: Resolve the official Hyperbot pin
+        if: ${{ needs.policy.outputs.backend == 'hyperbot' }}
+        id: hyperbot-pin
+        run: echo "revision=$(node .ci/hyperbot-revision.mjs)" >> "$GITHUB_OUTPUT"
+
+      - name: Check out pinned Hyperbot backend
+        if: ${{ needs.policy.outputs.backend == 'hyperbot' }}
+        uses: actions/checkout@v4
+        with:
+          repository: ThinkFlowLab/hyperbot
+          ref: ${{ steps.hyperbot-pin.outputs.revision }}
+          path: hyperbot
+
+      - name: Build Hyperbot Worker and server
+        if: ${{ needs.policy.outputs.backend == 'hyperbot' }}
+        run: bash .ci/provision-hyperbot-e2e.sh
 
       # The `category:e2e` slice. The layer still drives run-e2e.sh, which owns
       # the whole lifecycle: it generates an ephemeral token, starts and stops
@@ -834,7 +860,7 @@ jobs:
       - name: Build the native Linux binary
         env:
           RELEASE_VERSION: ${{ inputs.release-version }}
-          SD_PACKAGE_BACKEND: ${{ inputs['package-backend'] || 'jiuwenswarm' }}
+          SD_PACKAGE_BACKEND: ${{ inputs['package-backend'] || 'hyperbot' }}
         run: |
           arguments=(--backend "$SD_PACKAGE_BACKEND" --arch "${{ matrix.arch }}" --output dist/binary-release)
           if [[ -n "${RELEASE_VERSION}" ]]; then
@@ -888,7 +914,7 @@ jobs:
   # comes out actually serves.
   docker:
     needs: [policy, l1]
-    if: ${{ needs.policy.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.policy.outputs.distribution == 'true' }}
+    if: ${{ needs.policy.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.policy.outputs.docker == 'true' }}
     name: Docker image
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -1160,7 +1186,11 @@ jobs:
           UV_PROJECT_ENVIRONMENT: ${{ github.workspace }}\.sciencediscovery-data\envs\sd-services
         run: uv run --frozen --no-sync pytest services/evolve/tests/test_evaluator_support.py -q
 
+      # Windows Hyperbot packages ship the Hyperbot profile for an external
+      # headless service (bundle-hyperbot.mjs is macOS-only). Skip JW setup when
+      # packaging Hyperbot so the installer does not pull the JW runtime.
       - name: Install the pinned JiuwenSwarm runtime
+        if: ${{ (inputs['package-backend'] || 'hyperbot') == 'jiuwenswarm' }}
         run: node scripts/jiuwenswarm.mjs setup
 
       - name: Fetch the pinned Windows micromamba
@@ -1187,7 +1217,7 @@ jobs:
         # Linux-built SEA assets, and uses the same entry point as local builds.
         env:
           SD_LOG: ${{ runner.temp }}/windows-package.log
-          SD_PACKAGE_BACKEND: ${{ inputs['package-backend'] || 'jiuwenswarm' }}
+          SD_PACKAGE_BACKEND: ${{ inputs['package-backend'] || 'hyperbot' }}
         shell: bash
         run: bash scripts/package-sd-windows.sh dist --force
 
@@ -1456,7 +1486,7 @@ jobs:
         # so a blank identity/notary secret dies in the first minute, not
         # after the provisioning spend (F2).
         env:
-          SD_PACKAGE_BACKEND: ${{ inputs['package-backend'] || 'jiuwenswarm' }}
+          SD_PACKAGE_BACKEND: ${{ inputs['package-backend'] || 'hyperbot' }}
         # build-mac.sh step 6 (perf smoke, two rounds: first + warm session)
         # and step 7 (size + install gates) run inside, gated by
         # SD_PERF_SMOKE=1 above; a hang anywhere fails this step.
