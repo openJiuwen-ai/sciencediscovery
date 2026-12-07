@@ -900,3 +900,41 @@ test.describe("三栏的窄端", () => {
     });
   }
 });
+
+
+// #2090 I04: the settings row seeds the Idea Tree command only when both
+// preconditions hold — the parameters were actually read, and a Session is open
+// to carry them. A failed read must leave the composer untouched and write
+// nothing, rather than seeding a token that would run on deployment defaults.
+test("研究思路树 seeds nothing and writes nothing when its settings cannot be read", async ({ page }) => {
+  const mock = await installMockApi(page, { sessions: [makeSession({ messages: [] })] });
+  // The card reads the global settings on open; answer that read as a failure.
+  await page.route("**/api/settings/idea-tree", route => route.fulfill({
+    json: { error: "settings unavailable" }, status: 503,
+  }));
+  await page.route("**/api/sessions/*/settings", route => route.fulfill({ json: { settings: {} } }));
+
+  await page.goto("/");
+  const sessionsBefore = mock.state.sessions.length;
+  await page.getByRole("button", { name: "会话设置", exact: true }).click();
+  await page.getByRole("button", { name: "研究思路树", exact: true }).click();
+
+  const card = page.locator(".idea-tree-card");
+  await expect(card).toBeVisible();
+  // The read failed, so the card says so and offers no way to confirm.
+  await expect(card.locator(".evolve-create-blocked")).toBeVisible();
+  await expect(card.locator(".evolve-create-submit")).toBeDisabled();
+
+  // Nothing was seeded into the composer, and cancelling writes nothing at all.
+  await expect(page.locator("#composer-textarea")).toHaveValue("");
+  await card.locator(".modal-close").click();
+  await expect(card).toHaveCount(0);
+  await expect(page.locator("#composer-textarea")).toHaveValue("");
+
+  // Nothing that could start the research or change settings: no message send,
+  // no session create, no idea-tree write. (The shell's own reads are not writes.)
+  const writes = mock.calls.filter((call) => call.method !== "GET" && call.method !== "HEAD");
+  const relevant = writes.filter((call) => /\/messages$|\/api\/sessions$|settings\/idea-tree|idea-tree\/research$/.test(call.path));
+  expect(relevant.map((call) => `${call.method} ${call.path}`)).toEqual([]);
+  expect(mock.state.sessions.length).toBe(sessionsBefore);
+});
