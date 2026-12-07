@@ -29,6 +29,10 @@ permissions:
 jobs:
   gate:
     name: Gate
+    permissions:
+      # Desktop performance gates read previous runs and their metrics artifacts.
+      actions: read
+      contents: read
     uses: ./.github/workflows/ci.yml
     # Same contract as release.yml/nightly.yml: ci.yml reads the signing
     # secrets (SD_MAC_IDENTITY/P12/P12_PASS/P8/KEY_ID/ISSUER_ID) for the

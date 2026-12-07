@@ -107,6 +107,10 @@ jobs:
   gate:
     name: Gate
     needs: version
+    permissions:
+      # Desktop performance gates read previous runs and their metrics artifacts.
+      actions: read
+      contents: read
     uses: ./.github/workflows/ci.yml
     secrets: inherit
     with:

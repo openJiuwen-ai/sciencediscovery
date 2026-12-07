@@ -115,6 +115,10 @@ jobs:
     name: Gate
     needs: [guard, stamp]
     if: needs.guard.outputs.run == 'true'
+    permissions:
+      # Desktop performance gates read previous runs and their metrics artifacts.
+      actions: read
+      contents: read
     uses: ./.github/workflows/ci.yml
     secrets: inherit
     with:
