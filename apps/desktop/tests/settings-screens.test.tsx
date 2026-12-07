@@ -320,8 +320,12 @@ describe("the directory's search box", () => {
     return view;
   };
   const box = (view: ReactTestRenderer) => view.root.findByProps({ className: "settings-nav-search" }).findByType("input");
+  /** The directory's page buttons, found by the id the nav gives each option.
+   *  They used to carry a `title` too, but #1914 moves descriptions out of the
+   *  directory, so an id-based locator is the one that survives both heads. */
   const pageButtons = (view: ReactTestRenderer) =>
-    view.root.findAll((node) => node.type === "button" && String(node.props["title"] ?? "") !== "")
+    view.root.findAll((node) => node.type === "button"
+      && String(node.props["id"] ?? "").startsWith("settings-nav-option-"))
       .filter((node) => node.parent?.type === "li");
   const type = async (view: ReactTestRenderer, value: string) => {
     await act(async () => box(view).props.onChange({ target: { value } }));
