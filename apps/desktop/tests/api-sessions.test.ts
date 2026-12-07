@@ -18,11 +18,19 @@ const { describe, it } = createTest(import.meta.url, {
 });
 import assert from "node:assert/strict";
 
+import { ApiRequestError } from "../src/api/client.js";
 import * as sessions from "../src/api/sessions.js";
 import { StubClient, json, split } from "./api-stub.js";
 
 type CreateSessionBody = Parameters<typeof sessions.createSession>[2];
 type UpdateSessionBody = Parameters<typeof sessions.updateSession>[2];
+
+/** A client whose one streamed file declares `body`'s length as its size. */
+function oneFile(body: string, headers: Record<string, string>): Parameters<typeof sessions.readWorkspaceFile>[0] {
+  return {
+    fetchStream: async () => new Response(body, { headers }),
+  } as never;
+}
 
 describe("project and session reads", () => {
   it("lists projects and creates one with the name in the body", async () => {
@@ -136,6 +144,17 @@ describe("workspace files and artifacts", () => {
     assert.equal(stub.calls[2]!.path, "/api/sessions/session%2Fone/artifact-outputs");
   });
 
+  it("asks one run for its change to a file, encoding the run, the session and the path", async () => {
+    const stub = new StubClient().reply({ kind: "text", path: "data/a b.csv" });
+    const client = stub.asClient();
+
+    await sessions.readRunFileDiff(client, "session/one", "run/one", "data/a b.csv");
+
+    const call = split(stub.calls[0]!);
+    assert.equal(call.pathname, "/api/sessions/session%2Fone/runs/run%2Fone/file-diff");
+    assert.equal(call.query.get("path"), "data/a b.csv");
+  });
+
   it("reads file and artifact bytes with their type, and encodes both path and id", async () => {
     const stub = new StubClient().stream("file body").stream("artifact body");
     const client = stub.asClient();
@@ -153,6 +172,20 @@ describe("workspace files and artifacts", () => {
     assert.equal(new TextDecoder().decode(artifact.bytes), "artifact body");
     assert.equal(file.mediaType, "text/plain;charset=UTF-8");
     assert.equal(artifact.mediaType, "text/plain;charset=UTF-8");
+  });
+
+  it("refuses a workspace file whose declared size is over the caller's bound", async () => {
+    const oversized = oneFile("12345", { "content-length": "5", "content-type": "image/png" });
+    await assert.rejects(
+      sessions.readWorkspaceFile(oversized, "s1", "big.png", 4),
+      (reason: unknown) => reason instanceof ApiRequestError && reason.code === "FILE_TOO_LARGE",
+    );
+  });
+
+  it("reads a file whose declared size is within the bound", async () => {
+    const within = oneFile("12345", { "content-length": "5", "content-type": "image/png" });
+    const file = await sessions.readWorkspaceFile(within, "s1", "small.png", 5);
+    assert.equal(new TextDecoder().decode(file.bytes), "12345");
   });
 });
 

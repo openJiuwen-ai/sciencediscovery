@@ -23,12 +23,13 @@ set -a && source .env && set +a
 | `SCIENCE_AGENT_EXECUTOR` | 启动器默认为 `jiuwenswarm` | 可选 `jiuwenswarm` 或 `native`；绕过启动器直接启动 API 且未设置时默认 native。详见 [Agent 后端](agent-backends.md)。 |
 | `SCIENCE_AGENT_JIUWENSWARM_PROMPT` | `prepend` | JiuwenSwarm 提示词模式；`replace` 改用产品提示词。 |
 | `SCIENCE_AGENT_JIUWENSWARM_TOOLS` | `jiuwenswarm` | JiuwenSwarm 工具与产品工具；`ours` 改用产品工具集。 |
+| `SCIENCE_AGENT_JIUWENSWARM_WEB_TOOLS` | `ours` | Swarm 下模型使用哪套网页工具；`ours` 保留产品 `web_search`/`web_fetch` 并隐藏 Swarm 的，`jiuwenswarm` 改回 Swarm 自己的。 |
 | `SCIENCE_AGENT_JIUWENSWARM_PLANNING` | `todo` | JiuwenSwarm todo；`update_plan` 改用产品规划工具。 |
 | `SCIENCE_AGENT_JIUWENSWARM_SUBAGENTS` | `task` | 平台 task 桥接（子运行仍使用 Swarm）；`jiuwenswarm` 改用 Swarm 原生子代理。 |
 | `SCIENCE_AGENT_JIUWENSWARM_SKILLS` | `jiuwenswarm` | 默认提示词与工具模式下将选中技能安装给 Swarm；`ours` 改用产品加载方式。 |
-| `SCIENCE_AGENT_GATEWAY_IDLE_TIMEOUT_MS` | `240000` | 初始 Agent 无响应上限：无流式输出或进度（`0` = 无限） |
+| `SCIENCE_AGENT_GATEWAY_IDLE_TIMEOUT_MS` | `900000` | 初始 Agent 无响应上限：无流式输出或进度（`0` = 无限） |
 | `SCIENCE_AGENT_GATEWAY_TURN_TIMEOUT_MS` | `0` | 初始 Agent 单轮总时长上限（`0` = 无限） |
-| `SCIENCE_AGENT_MODEL_CONNECTIVITY_TIMEOUT_MS` | `10000` | 模型提供方连通性探测超时时间（毫秒），取值限制为 1–60000；真实 Desktop 合入门禁设置为 `30000`。 |
+| `SCIENCE_AGENT_MODEL_CONNECTIVITY_TIMEOUT_MS` | `30000` | 模型提供方连通性探测超时时间（毫秒），取值限制为 1–60000。每个模型还可以在 设置 › 模型 里单独设置，优先于这里；兼容性矩阵中每项检查各自计时。 |
 | `SCIENCE_AGENT_MAX_PARALLEL_TOOL_CALLS` | `10` | 单个 Agent Step 中显式声明为并发安全的工具最大并发数；必须为正整数，`1` 表示工具串行执行 |
 | `SCIENCE_AGENT_RUNNER_HOST` | `127.0.0.1` | Runner 监听地址 |
 | `SCIENCE_AGENT_RUNNER_PORT` | `4311` | Runner 监听端口 |
@@ -114,7 +115,7 @@ Compose 读取仓库根目录 `.env`（模板为 `.env.docker.example`），把�
 | `SCIENCE_AGENT_LOG_MAX_BYTES` | `10485760` | 单个类别日志滚动前的最大字节数 |
 | `SCIENCE_AGENT_LOG_BACKUP_COUNT` | `5` | 每个类别保留的滚动历史文件数 |
 | `SCIENCE_AGENT_EXECUTOR` | `jiuwenswarm` | 启动器选择的后端；`native` 可切回原生循环。 |
-| `SCIENCE_AGENT_JIUWENSWARM_PROMPT` / `SCIENCE_AGENT_JIUWENSWARM_TOOLS` / `SCIENCE_AGENT_JIUWENSWARM_PLANNING` / `SCIENCE_AGENT_JIUWENSWARM_SUBAGENTS` / `SCIENCE_AGENT_JIUWENSWARM_SKILLS` | `prepend` / `jiuwenswarm` / `todo` / `task` / `jiuwenswarm` | JiuwenSwarm 专属行为；详见 [Agent 后端](agent-backends.md)。Compose 会从 `.env` 转发这些变量。 |
+| `SCIENCE_AGENT_JIUWENSWARM_PROMPT` / `SCIENCE_AGENT_JIUWENSWARM_TOOLS` / `SCIENCE_AGENT_JIUWENSWARM_WEB_TOOLS` / `SCIENCE_AGENT_JIUWENSWARM_PLANNING` / `SCIENCE_AGENT_JIUWENSWARM_SUBAGENTS` / `SCIENCE_AGENT_JIUWENSWARM_SKILLS` | `prepend` / `jiuwenswarm` / `ours` / `todo` / `task` / `jiuwenswarm` | JiuwenSwarm 专属行为；详见 [Agent 后端](agent-backends.md)。Compose 会从 `.env` 转发这些变量。 |
 | `SCIENCE_AGENT_CONTEXT_MODE` | `dynamic` | 仅 native loop 的上下文装配模式；`legacy` 与 `shadow` 仅用于调试和回归对比。JiuwenSwarm 自行管理模型上下文。 |
 | `SCIENCE_AGENT_CONTEXT_PROMPT_BUDGET_CHARS`、`…_SECTION_MAX_CHARS`、`…_DATA_BUDGET_CHARS`、`…_ATTACHMENT_MAX_CHARS`、`…_CONTRIBUTED_MESSAGE_BUDGET_CHARS`、`…_MAX_CONTRIBUTED_MESSAGES`、`…_WINDOW_MESSAGES`、`…_WINDOW_ROUNDS`、`…_WINDOW_TOKENS` | 见 `.env.docker.example` | 仅 native loop 的上下文装配预算与窗口，含义见[上下文装配](../developer-docs/context-assembly.md) |
 | `SCIENCE_AGENT_CONTEXT_TRACE` / `SCIENCE_AGENT_CONTEXT_TRACE_DIR` | `0` / `/app/data/context-traces` | 上下文装配追踪开关与输出目录 |

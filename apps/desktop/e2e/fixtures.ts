@@ -68,6 +68,9 @@ export interface SessionRecord {
   projectId: string;
   title: string;
   updatedAt: string;
+  /** An imported evidence snapshot, which the composer's upload refusal reads
+   *  as read-only. Only the role and state matter to `isEvidenceSessionReadOnly`. */
+  researchSnapshot?: { role?: string; state?: string };
 }
 
 /** The title the service stores for a Session nobody has written in yet. */
@@ -120,6 +123,10 @@ export interface MockOptions {
   /** One Session's outputs, for the cases where the panel has to draw more
    *  than one group. Takes precedence over `artifacts` for that Session. */
   artifactsBySession?: Record<string, unknown[]>;
+  /** The recorded executions behind `GET .../execution-runs`, keyed by Session
+   *  id. They say which files each execution wrote, which is what a turn's file
+   *  list is read from; a Session with no entry ran nothing. */
+  executionRunsBySession?: Record<string, unknown[]>;
   /** The bytes behind `GET .../artifact-versions/:id/content`, keyed by version
    *  id. A version with no entry reads as empty. */
   artifactContents?: Record<string, string>;
@@ -150,6 +157,9 @@ export interface MockOptions {
     neo4jUser?: string;
   };
   files?: unknown[];
+  /** Hold the upload answer for this long, so a spec can exercise a gesture
+   *  that arrives while another batch is still on the wire. */
+  uploadDelayMs?: number;
   /** The runs each Session already took, keyed by Session id. A Session with no
    *  entry has taken none, which is the fresh workspace every other spec opens
    *  on. The transcript is rebuilt from these alone — the stored messages stay
@@ -303,6 +313,8 @@ export interface MockState {
   timeouts: Record<string, number>;
   /** Names the upload route refuses, per file. See `MockOptions.uploadRejects`. */
   uploadRejects: string[];
+  /** How long the upload route holds its answer. See `MockOptions.uploadDelayMs`. */
+  uploadDelayMs: number;
 }
 
 export interface Mock {
@@ -335,6 +347,66 @@ export const INBOX_PROJECT: ProjectRecord = {
   name: "未归档",
   updatedAt: UPDATED_AT,
 };
+
+/**
+ * The trajectory board's read side for one Session: one request, its prompt,
+ * an assistant reply, a tool call and its result. Deterministic so a spec can
+ * name the rows it expects.
+ */
+export function trajectoryFixture(sessionId: string) {
+  const agentId = `main:${sessionId}`, childId = "subagent:child";
+  const base = { agentId, contextId: "context:one", timestamp: CREATED_AT, turn: 1, runId: "run-1" };
+  const answer = {
+    id: "entry-1", kind: "output", eventType: "model.completed", label: "model.completed", ...base,
+    preview: "结构已读取，晶格为立方。", usage: { input: 9216, output: 184, reasoning: 180 },
+  };
+  const call = { id: "entry-2", kind: "tool", eventType: "tool.started", label: "run_shell", ...base, preview: 'run_shell {"command":"cat a.cif"}' };
+  const result = { id: "entry-3", kind: "tool", eventType: "tool.completed", label: "run_shell", endTime: UPDATED_AT, ...base };
+  const taskCall = { id: "entry-4", kind: "tool", eventType: "tool.started", label: "task", ...base, runId: "agent-run-1", requestExecutionId: "run-1" };
+  const taskResult = { id: "entry-5", kind: "tool", eventType: "tool.completed", label: "task", endTime: UPDATED_AT, ...base, runId: "agent-run-1", requestExecutionId: "run-1" };
+  const childBase = { agentId: childId, contextId: "context:sub", timestamp: CREATED_AT, turn: 1, runId: "run-1" };
+  const childAnswer = { id: "entry-6", kind: "output", eventType: "model.completed", label: "model.completed", ...childBase };
+  const childTool = { id: "entry-7", kind: "tool", eventType: "tool.started", label: "read_file", ...childBase };
+  return {
+    index: {
+      schemaVersion: 1, sessionId, capturedAt: UPDATED_AT,
+      agents: [
+        { id: agentId, label: "Main Agent" },
+        { id: childId, label: "核查结构", parentId: agentId, parentRunId: "run-1" },
+      ],
+      entries: [answer, call, result, taskCall, taskResult, childAnswer, childTool], warnings: [],
+    },
+    requests: [{
+      id: "context:one", agentId, turn: 1, first: true,
+      systemPrompt: "你是科研助手。", toolCount: 1, messageCount: 3,
+      rows: [{ kind: "user", text: "读取结构文件", position: 0 }],
+    }, {
+      id: "context:sub", agentId: childId, turn: 1, first: true,
+      systemPrompt: "子 Agent 提示词。", toolCount: 1, messageCount: 2,
+      rows: [{ kind: "user", text: "检查结构", position: 0 }],
+    }],
+    details: {
+      "entry-1": {
+        entry: answer,
+        value: { result: "已读取" },
+        context: {
+          input: { systemPrompt: "你是科研助手。", history: [{ role: "user", content: "读取结构文件" }], tools: [] },
+          blocks: [], assembly: {}, state: {},
+        },
+      },
+      "entry-4": {
+        entry: taskCall,
+        value: { trace: { args: { description: "核查结构", subagent_type: "general" } } },
+        context: { input: {}, blocks: [], assembly: {}, state: {} },
+      },
+      "entry-5": {
+        entry: taskResult,
+        value: { trace: { details: { summary: { id: childId, status: "completed", finalText: "核对完成" } } } },
+        context: { input: {}, blocks: [], assembly: {}, state: {} },
+      },
+    } as Record<string, unknown>,
+  };
+}
 
 export function makeSession(over: Partial<SessionRecord> = {}): SessionRecord {
   return {
@@ -423,8 +495,10 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
     jiuwenSwarmSkills: structuredClone(options.jiuwenSwarmSkills ?? []),
     specialists: [...(options.specialists ?? [])],
     uploadRejects: [...(options.uploadRejects ?? [])],
+    // What a fresh data directory reports: the shipped defaults.
+    uploadDelayMs: options.uploadDelayMs ?? 0,
     timeouts: {
-      gatewayIdleTimeoutMs: 240_000,
+      gatewayIdleTimeoutMs: 900_000,
       gatewayTurnTimeoutMs: 0,
       kernelIdleTimeoutMs: 0,
       permissionWaitTimeoutMs: 0,
@@ -916,6 +990,46 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
         }
       }
 
+      const trajectoryExport = /^\/api\/sessions\/([^/]+)\/trajectory\/export$/.exec(path);
+      if (trajectoryExport && method === "GET") {
+        const session = state.sessions.find((entry) => entry.id === trajectoryExport[1]);
+        if (!session) return json(route, 404, { error: "Session not found" });
+        // The shape the API streams: a trajectory line, entries, a complete
+        // line. One of each is enough for a spec that checks the file's ends.
+        return route.fulfill({
+          body: `${JSON.stringify({ type: "trajectory", schemaVersion: 1, sessionId: session.id, capturedAt: CREATED_AT, agents: [], entries: [], warnings: [] })}\n${JSON.stringify({ type: "complete", entries: 0, capturedAt: CREATED_AT })}\n`,
+          headers: {
+            "content-disposition": "attachment; filename=trajectory.ndjson",
+            "content-type": "application/x-ndjson",
+          },
+          status: 200,
+        });
+      }
+
+      const trajectoryIndex = /^\/api\/sessions\/([^/]+)\/trajectory$/.exec(path);
+      if (trajectoryIndex && method === "GET") {
+        const session = state.sessions.find((entry) => entry.id === trajectoryIndex[1]);
+        if (!session) return json(route, 404, { error: "Session not found" });
+        return json(route, 200, trajectoryFixture(session.id).index);
+      }
+      const trajectoryDetail = /^\/api\/sessions\/([^/]+)\/trajectory\/detail$/.exec(path);
+      if (trajectoryDetail && method === "GET") {
+        const id = new URL(route.request().url()).searchParams.get("id") ?? "";
+        const detail = trajectoryFixture(trajectoryDetail[1]!).details[id];
+        return detail === undefined
+          ? json(route, 404, { error: "Trajectory entry not found" })
+          : json(route, 200, detail);
+      }
+      const trajectoryInputs = /^\/api\/sessions\/([^/]+)\/trajectory\/input-rows$/.exec(path);
+      if (trajectoryInputs && method === "GET") {
+        const ids = new Set(new URL(route.request().url()).searchParams.getAll("ids").flatMap((value) => value.split(",")));
+        const fixture = trajectoryFixture(trajectoryInputs[1]!);
+        return json(route, 200, {
+          schemaVersion: 1, sessionId: trajectoryInputs[1],
+          requests: fixture.requests.filter((request) => ids.has(request.id)),
+        });
+      }
+
       const sessionRoute = /^\/api\/sessions\/([^/]+)$/.exec(path);
       if (sessionRoute) {
         const id = sessionRoute[1]!;
@@ -1102,6 +1216,11 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
         return json(route, 200, perSession ?? state.artifacts);
       }
 
+      const executions = /^\/api\/sessions\/([^/]+)\/execution-runs$/.exec(path);
+      if (executions && method === "GET") {
+        return json(route, 200, options.executionRunsBySession?.[executions[1]!] ?? []);
+      }
+
       if (path === "/api/memory/settings" && method === "GET") {
         return json(route, 200, state.memorySettings);
       }
@@ -1193,6 +1312,9 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
 
       const upload = /^\/api\/sessions\/([^/]+)\/workspace\/upload$/.exec(path);
       if (upload && method === "POST") {
+        if (state.uploadDelayMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, state.uploadDelayMs));
+        }
         // The filenames live in the multipart framing; reading them back is what
         // lets the result carry the path the server says each file landed on.
         const raw = request.postDataBuffer()?.toString("latin1") ?? "";

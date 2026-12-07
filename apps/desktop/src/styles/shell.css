@@ -399,8 +399,7 @@ body.is-resizing * {
   font-size: 13px;
   transition: background .12s ease, color .12s ease;
 }
-.side-mini-button:hover { background: var(--surface-sunk); color: var(--text-heading); }
-.side-mini-button.is-add { font-size: 14px; }
+.side-mini-button:hover { color: var(--text-heading); }
 .side-mini-button:hover.is-add { color: var(--primary-strong); }
 
 /* In-place rename: swaps the label for an input, same metrics so nothing shifts. */
@@ -426,19 +425,27 @@ body.is-resizing * {
 }
 .side-session.is-running .side-session-name { color: var(--text-strong); }
 
-/* The list before there is anything in it. */
+/* The list before there is anything in it. design.css declares the same
+   selector later in the bundle and wins `color`, `padding` and `font-size` at
+   equal specificity; what still applies from here is the line's `margin` and
+   `text-align`. The colour is kept at `--text-hint` alongside design.css, so
+   the two rules cannot drift into two literals the way they did before. */
 .side-empty {
   margin: 6px 0 2px;
   padding: 6px 8px;
-  color: var(--text-faint);
+  color: var(--text-hint);
   font-size: 11.5px;
   text-align: center;
 }
 
 /* ---- shared popup menu (project / session ⋯) ---- */
+/* Menus float over the surfaces they belong to: a row's menu is opened from
+   the session column, which stays visible while the workspace panel covers the
+   conversation, so it sits above that panel's full-screen layer (380) and
+   below the dialogs (1200 and up) and the first-run guide (400). */
 .ctx-menu {
   position: fixed;
-  z-index: 300;
+  z-index: 390;
   min-width: 168px;
   padding: 5px;
   border: 1px solid var(--border);
@@ -507,12 +514,38 @@ body.is-resizing * {
 .ctx-hint.is-above { top: auto; bottom: 100%; margin: 0 0 4px; }
 .ctx-hint.is-leftward { left: auto; right: 0; }
 
+/* An entry that opens a second panel. The panel is a child of this row's box,
+ *  so the pointer can travel from the row into it without passing over
+ *  anything else — the row's own leave event waits for it. */
+.ctx-sub { position: relative; }
+.ctx-item-chev { flex: 0 0 auto; color: var(--text-faint); font-size: 14px; line-height: 1; }
+.ctx-submenu {
+  position: absolute;
+  top: -5px;
+  left: 100%;
+  z-index: 1;
+  margin-left: 1px;
+}
+.ctx-submenu.is-leftward { left: auto; right: 100%; margin-left: 0; margin-right: 1px; }
+
 
 /* 4006:4014 */
 /* ===== responsiveness ===== */
 @media (max-width: 1100px) {
   .app-shell { grid-template-columns: 220px minmax(0, 1fr); }
   .workspace-panel { display: none !important; }
+}
+/* With the task column also up, three columns need the middle one to hold the
+   widest composer footer this build draws: 64 rail + 296 sidebar + 12 gutters +
+   480 panel + 348 composer (English's 273 + padding + margins, plus the 12px
+   the desktop job measured it still over) = 1200. Below
+   that `App` treats the panel as closed, so the shell's classes and the bar's
+   toggle agree with the screen; this rule is the one-frame belt for the resize
+   before React has re-rendered, and it is why a squeezed composer is never
+   painted. The 1199 and the arithmetic are mirrored in `panel-width.ts` as
+   PANEL_THREE_COLUMN_MIN_WIDTH, and the test reads back both. */
+@media (max-width: 1199px) {
+  .app-shell:not(.sidebar-hidden) .workspace-panel { display: none !important; }
 }
 @media (max-width: 720px) {
   .app-shell { grid-template-columns: 1fr; }

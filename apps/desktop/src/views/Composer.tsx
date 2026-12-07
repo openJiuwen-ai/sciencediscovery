@@ -26,7 +26,7 @@ import type {
   Specialist,
 } from "../api/types.js";
 import { REVIEWER_LEVELS } from "../api/reviewer.js";
-import type { Attachment } from "../app/attachments.js";
+import { clipboardImageFiles, type Attachment } from "../app/attachments.js";
 import { commitsOnEnter } from "../app/ime-enter.js";
 import type { LandingCategory, LandingSeed } from "../app/landing.js";
 import { skillChoices, skillDraft, skillMark, slashQuery } from "../app/slash.js";
@@ -76,6 +76,27 @@ export interface SeededCommand {
   /** What the dialog collected, written after the token for the user to
    *  finish or replace. */
   text: string;
+  /** Adopt the sentence only while the field is still empty.
+   *
+   *  A dropped draft is restored for the reader, never over them: the send
+   *  that was skipped decided that from a report the field publishes in an
+   *  effect, which a refresh resolving in the same tick can outrun. Checking
+   *  the field where the seed lands makes the guard atomic. Deliberate seeds
+   *  (a starter prompt, a design command) keep replacing, as they always have. */
+  onlyIfEmpty?: boolean;
+  /** Join the sentence to whatever the field already holds, instead of
+   *  replacing it. The queue's restore takes this road when no live run is
+   *  left to re-enter (F36): the sentence may not be sent — a send with no
+   *  live run is an execution the reader never asked for — so it is appended
+   *  to the draft, and nothing runs until the reader presses send. */
+  appendToDraft?: boolean;
+  /** Where the seed came from. `"queue-recall"` is the pencil's own recall
+   *  path: its refusal is the one the shell restores through the queue (F36),
+   *  because the sentence came from there and the row is already gone. Every
+   *  other refused seed keeps its pre-queue behavior (F41): the send it was
+   *  back-filling already decided where the sentence belongs, and the new
+   *  session's composer is not it. */
+  origin?: "queue-recall";
 }
 
 interface Props {
@@ -154,7 +175,20 @@ interface Props {
   /** `command` is the seeded token when the draft started from a setup
    *  dialog; the two are one message, but only the caller knows how to join
    *  them. */
-  onSend: (content: string, command?: string, direction?: EvolveDirectionInput) => boolean | void;
+  /** Returning a promise keeps the draft visible (and the input disabled)
+   *  while a send prepares an account session; `false` means the send was
+   *  dropped and the draft stays. */
+  onSend: (content: string, command?: string, direction?: EvolveDirectionInput) => boolean | void | Promise<boolean | void>;
+  /** Reports whether the input holds text, so a draft restored from another
+   *  surface never replaces what the reader typed here. */
+  onDraftChange?: (hasText: boolean) => void;
+  /** A seed the composer refused (an `onlyIfEmpty` seed that found the field
+   *  holding text) never landed — the shell that sent it owns the sentence it
+   *  carried, so it is told, and the restore path (not a silent drop) is the
+   *  shell's to run (F35). The seed travels whole — `origin` included — so
+   *  the shell can tell a queue recall from a skipped send's back-fill and
+   *  restore only the ones that are its to restore (F41). */
+  onSeedRefused?: (seed: { command?: string; origin?: "queue-recall"; text: string }) => void;
   onStop: () => void;
   onUpload: (files: File[]) => void;
   /** Shown in the landing strip, beside the folder. Absent when the next
@@ -185,6 +219,10 @@ interface Props {
   /** Bumped by the shell when the skill catalog may have changed under this
    *  composer — 设置 was just closed. See the palette's read below. */
   skillsEpoch?: number;
+  /** Bumped by the shell when the expert catalog may have changed under this
+   *  composer — 设置 → 专家 was just closed. Without it a role disabled there
+   *  would still be drawn as enabled, and a renamed one with its old name. */
+  specialistsEpoch?: number;
   unavailableModel?: boolean;
   /** Why the selection is unusable, when the shell knows better than the
    *  default "the model was deleted" copy — a signed-out credits model, say. */
@@ -532,7 +570,26 @@ export function SessionSettingsMenu({
   const [panel, setPanel] = useState<SettingsPanel>();
   const reviewerFlyout = useFlyoutPlacement();
   const expertsFlyout = useFlyoutPlacement();
-  const selectedExpert = (experts ?? []).find((row) => row.id === selectedSpecialistId);
+  // Three states, not two. "Unbound" is only when the Session holds no id at
+  // all: a bound id whose row the catalog cannot show yet (still loading, the
+  // row was just disabled and the read is in flight, or the catalog on screen
+  // predates the binding) must never be drawn as 无. Doing that told the reader
+  // the binding was gone while the server still had it (#binding-visibility).
+  const selectedExpert = selectedSpecialistId === undefined
+    ? undefined
+    : (experts ?? []).find((row) => row.id === selectedSpecialistId);
+  const expertLabel = selectedSpecialistId === undefined
+    ? TEXT.composer.expertsNone
+    : selectedExpert === undefined
+      ? TEXT.composer.expertsBoundUnavailable
+      : `${selectedExpert.name}${selectedExpert.enabled === false ? ` · ${TEXT.composer.expertsDisabled}` : ""}`;
+  const expertHint = selectedSpecialistId === undefined
+    ? TEXT.composer.expertsHint
+    : selectedExpert === undefined
+      ? TEXT.composer.boundExpertUnavailableHint
+      : selectedExpert.enabled === false
+        ? TEXT.composer.boundExpertDisabledHint
+        : TEXT.composer.expertsHint;
   const toggle = (next: SettingsPanel) => setPanel((current) => (current === next ? undefined : next));
 
   return (
@@ -662,23 +719,16 @@ export function SessionSettingsMenu({
             </span>
             <span className="session-menu-label">{TEXT.composer.experts}</span>
             <span className="session-menu-value">
-              <span className="session-menu-value-text">
-                {selectedExpert === undefined ? TEXT.composer.expertsNone
-                  : `${selectedExpert.name}${selectedExpert.enabled === false ? ` · ${TEXT.composer.expertsDisabled}` : ""}`}
-              </span>
+              <span className="session-menu-value-text">{expertLabel}</span>
               <ChevronRightGlyph />
             </span>
             {/* The row's explanation, shown over it on hover. It is aria-hidden
                 because a tooltip inside the button would otherwise be read as
                 part of the row's name; the hidden sentence below carries the
                 same words to assistive technology. */}
-            <span aria-hidden="true" className="session-menu-tip">
-              {selectedExpert?.enabled === false ? TEXT.composer.boundExpertDisabledHint : TEXT.composer.expertsHint}
-            </span>
+            <span aria-hidden="true" className="session-menu-tip">{expertHint}</span>
           </button>
-          <span className="sr-only" id="session-experts-hint">
-            {selectedExpert?.enabled === false ? TEXT.composer.boundExpertDisabledHint : TEXT.composer.expertsHint}
-          </span>
+          <span className="sr-only" id="session-experts-hint">{expertHint}</span>
         </div>
 
         {panel === "reviewer" ? (
@@ -1001,6 +1051,8 @@ export function Composer({
   onSelectProject,
   onSelectSpecialist,
   onSend,
+  onDraftChange,
+  onSeedRefused,
   onStop,
   onUpload,
   projectName,
@@ -1012,6 +1064,7 @@ export function Composer({
   seededCommand,
   selectedModelId,
   skillsEpoch = 0,
+  specialistsEpoch = 0,
   surfaceKey,
   unavailableModel = false,
   unavailableModelText,
@@ -1040,6 +1093,19 @@ export function Composer({
    *  initial state as well as in the effect below, so a composer mounted with
    *  a token already in hand draws it on the first frame. */
   const [command, setCommand] = useState<string | undefined>(ownSeed?.command);
+  /** True while a send awaits the account session. The draft stays in the
+   *  field, so a slow refresh cannot look like a press that was dropped. */
+  const [sending, setSending] = useState(false);
+  /** The field text as of the latest commit. The seed effect below cannot list
+   *  `text` as a dependency without reapplying itself on every keystroke, and a
+   *  report published from a passive effect can lag a refresh that resolves in
+   *  the same tick. This effect runs before the seed effect on a commit that
+   *  carries both, so the ref is the atomic answer to "is the field empty". */
+  const latestText = useRef(text);
+  useEffect(() => {
+    latestText.current = text;
+    onDraftChange?.(text.trim() !== "");
+  }, [text, onDraftChange]);
   const [menu, setMenu] = useState<Menu>();
   const area = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
@@ -1050,10 +1116,20 @@ export function Composer({
   const token = useRef<HTMLSpanElement>(null);
 
   // Keep the bound expert's name visible while refreshing after a settings change.
+  // The epoch is in the cache key, not just a dependency: `useLoaded` re-reads
+  // when the remembered key changes, and a disable in 设置 must reach this
+  // composer without a window reload (#binding-visibility).
   const experts = useLoaded(
     () => client === undefined ? Promise.resolve([]) : listSpecialists(client),
-    client === undefined ? undefined : { client, key: "composer-specialists" },
+    client === undefined ? undefined : { client, key: `composer-specialists:${specialistsEpoch}` },
   );
+  // The last catalog actually read. A new epoch starts the cache empty, so for
+  // one frame `experts.value` is undefined; painting the bound expert's name
+  // from this keeps 会话设置 from flashing "unavailable" whenever 设置 closes.
+  // A fresh answer always replaces it, so a deleted role still disappears.
+  const lastExperts = useRef<Specialist[]>([]);
+  if (experts.value !== undefined) lastExperts.current = experts.value;
+  const expertCatalog = experts.value ?? lastExperts.current;
 
   /** The skills `/` can offer. Read once with the experts: both are small
    *  catalogs, and the palette has to have something to draw the moment the
@@ -1112,8 +1188,25 @@ export function Composer({
   /** The stored name is the server's; the pill shows it in the interface's
    *  language. */
   const selectedName = selected ? providerName(selected.name) : undefined;
-  const canSend = text.trim() !== "" && !running && jwBlocked === undefined
+  // A run in flight does not block sending: the message joins the queue
+  // behind it (the server owns the ordering), so the composer stays usable
+  // and the key just changes its meaning — see the button row below. The
+  // account-session refresh is a different wait: nothing was handed to the
+  // server yet, so the same draft keeps its turn and a second press must
+  // not start a second send.
+  const canSend = text.trim() !== "" && !sending && jwBlocked === undefined
     && readOnlyReason === undefined && selected !== undefined;
+  /** Why the send button cannot be pressed, in the order the reader can act on
+   *  it: a read-only session first, then a connection that is not ready, then a
+   *  model that has not been chosen, then a send already in flight. An empty
+   *  draft is not a problem to explain — the button simply says 发送. The reason
+   *  is a title only: nothing about `canSend` or what a press does changes
+   *  (#1840). While a run is going the same button queues instead, and its title
+   *  is the queue's own. */
+  const sendBlockedReason = readOnlyReason
+    ?? jwBlocked
+    ?? (selected === undefined ? TEXT.composer.sendNoModel : undefined)
+    ?? (sending ? TEXT.composer.sendBusy : undefined);
 
   // Grow with the content up to the CSS max-height, then scroll. Done by hand
   // because a textarea cannot size to its content.
@@ -1192,9 +1285,33 @@ export function Composer({
       setCommand(undefined);
       return;
     }
+    const node = area.current;
+    // A seed that joins rather than replaces (F36): the sentence came back
+    // with no live run left to re-enter, so sending it would be an
+    // execution the reader never asked for. It is appended to whatever the
+    // field holds — the reader's own words first, the sentence after — and
+    // nothing runs until the reader presses send. A token is not taken
+    // away: the seed concerns only the sentence.
+    if (ownSeed.appendToDraft === true) {
+      setText(latestText.current === "" ? ownSeed.text : `${latestText.current}\n${ownSeed.text}`);
+      if (!node) return;
+      return focusAtEnd(node);
+    }
+    // A seed that may only fill an empty field is dropped rather than
+    // replacing text already typed: the shell decided this from a report that
+    // a same-tick keystroke can outrun, so the field as drawn now decides.
+    // The refusal is not silent (F35): the seed's sentence exists nowhere
+    // else once dropped — the shell is told and owns the restore. The whole
+    // seed travels (F41): `origin` is how the shell tells the pencil's
+    // recall, whose sentence the queue is still holding a place for, from a
+    // skipped send's back-fill, whose sentence belongs to the surface it
+    // was written for and must not re-enter anywhere else.
+    if (ownSeed.onlyIfEmpty === true && latestText.current !== "") {
+      onSeedRefused?.({ command: ownSeed.command, origin: ownSeed.origin, text: ownSeed.text });
+      return;
+    }
     setCommand(ownSeed.command);
     setText(ownSeed.text);
-    const node = area.current;
     if (!node) return;
     return focusAtEnd(node);
   }, [ownSeed]);
@@ -1206,12 +1323,20 @@ export function Composer({
     return () => document.removeEventListener("pointerdown", dismiss);
   }, [menu]);
 
-  const sendDraft = (content: string, selectedCommand?: string, direction?: EvolveDirectionInput) => {
+  const sendDraft = async (content: string, selectedCommand?: string, direction?: EvolveDirectionInput) => {
     // `false` means the shell took the draft somewhere else — the Idea Tree card
     // asks for parameters before the command leaves (#1277). The draft stays,
     // because nothing was sent.
     const sent = direction ? onSend(content, selectedCommand, direction) : onSend(content, selectedCommand);
     if (sent === false) return;
+    if (sent instanceof Promise) {
+      setSending(true);
+      try {
+        if (await sent === false) return;
+      } finally {
+        setSending(false);
+      }
+    }
     setText("");
     setCommand(undefined);
   };
@@ -1221,7 +1346,7 @@ export function Composer({
     // The token and the sentence are one message; the parameters the dialog
     // confirmed belong to that token, so they leave with it and with nothing
     // else.
-    sendDraft(text, command, command === undefined ? undefined : ownSeed?.direction);
+    void sendDraft(text, command, command === undefined ? undefined : ownSeed?.direction);
   };
 
   /** Drop the dialog's flags and keep the sentence: the reader changed their
@@ -1311,7 +1436,7 @@ export function Composer({
           </button>
         </span>}
         <textarea
-          disabled={running || jwBlocked !== undefined || readOnlyReason !== undefined}
+          disabled={sending || jwBlocked !== undefined || readOnlyReason !== undefined}
           id="composer-textarea"
           onChange={(event) => setText(event.target.value)}
           onKeyDown={(event) => {
@@ -1345,6 +1470,20 @@ export function Composer({
               event.preventDefault();
               submit();
             }
+          }}
+          onPaste={(event) => {
+            // A pasted screenshot is a file item, not text: Chrome inserts
+            // nothing for it, so without this the paste looks ignored. The
+            // files take the same route as the plus and a drop.
+            const files = clipboardImageFiles(
+              Array.from(event.clipboardData?.items ?? []),
+            );
+            if (files.length === 0) return;
+            // A clipboard that also carries text keeps the browser's paste:
+            // the sentence must land at the caret. Only an image alone (no
+            // plain text) loses its default, which would insert nothing.
+            if ((event.clipboardData?.getData("text/plain") ?? "") === "") event.preventDefault();
+            onUpload(files);
           }}
           onScroll={(event) => {
             // The token is out of flow, so it does not scroll with the text on
@@ -1402,7 +1541,7 @@ export function Composer({
               automaticReviewEnabled={automaticReviewEnabled}
               reviewerEnabled={reviewerEnabled}
               reviewerRunning={reviewerRunning}
-              experts={experts.value?.filter((expert) => expert.enabled !== false || expert.id === selectedSpecialistId) ?? []}
+              experts={expertCatalog.filter((expert) => expert.enabled !== false || expert.id === selectedSpecialistId)}
               expertsLoading={experts.loading}
               onAutomaticReview={onAutomaticReview}
               onReviewLevel={onReviewLevel}
@@ -1507,6 +1646,11 @@ export function Composer({
           ) : null}
         </span>
 
+        {/* Both keys stay reachable while a run is going: the message the
+            user is typing does not have to wait for the turn to end — it can
+            join the queue behind the run — and stopping that run remains one
+            click. Hiding either behind the other would hide a decision, not
+            make one. */}
         {running ? (
           <button
             aria-label={TEXT.composer.stop}
@@ -1519,18 +1663,17 @@ export function Composer({
               <rect fill="currentColor" height="10" rx="2" width="10" x="7" y="7" />
             </svg>
           </button>
-        ) : (
-          <button
-            aria-label={TEXT.composer.send}
-            className="send-button-icon"
-            disabled={!canSend}
-            onClick={submit}
-            title={TEXT.composer.send}
-            type="button"
-          >
-            <span aria-hidden="true" className="send-glyph" />
-          </button>
-        )}
+        ) : null}
+        <button
+          aria-label={running ? TEXT.composer.queue : TEXT.composer.send}
+          className={running ? "send-button-icon is-queue" : "send-button-icon"}
+          disabled={!canSend}
+          onClick={submit}
+          title={sendBlockedReason ?? (running ? TEXT.composer.queue : TEXT.composer.send)}
+          type="button"
+        >
+          {running ? <span className="send-queue-label">{TEXT.composer.queue}</span> : <span aria-hidden="true" className="send-glyph" />}
+        </button>
       </div>
 
       {landing ? (

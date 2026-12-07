@@ -18,27 +18,35 @@ import { Markdown } from "../Markdown.js";
 import { formatBytes } from "../app/format-bytes.js";
 import type { ApiClient } from "../api/client.js";
 import type { ToolDetail } from "../app/tool-io.js";
+import { isRetryableRunFailure } from "../run-failure.js";
 import { RunFailureCard } from "./RunFailureCard.js";
+import { waitSeconds } from "../permission-summary.js";
 import { TEXT } from "../text.js";
+import { isTerminalRunStatus } from "../run-stream/model.js";
 import type { AssistantTurn as Turn, PermissionEntry, RunStreamState } from "../run-stream/model.js";
-import { permissionMatchingKey, pendingPermissions } from "../run-stream/permission.js";
+import { permissionMatchingKey, visiblePermissions } from "../run-stream/permission.js";
 import { subagentTask } from "../run-stream/subagent.js";
 import type {
   ComposerReference,
   PermissionDecision,
   PermissionRequest,
   SessionRunBlockedReason,
+  SessionRunEndedOn,
   SessionRunStatus,
   Subagent,
   WorkspaceFile,
   WorkspaceFileOrigin,
 } from "../api/types.js";
 import { CheckpointAnsweredProvider } from "./CheckpointCard.js";
+import { CopyButton } from "./CopyButton.js";
 import { collapseHint } from "./collapse-hint.js";
 import { PermissionCard } from "./PermissionCard.js";
 import { ThinkingBlock } from "./ThinkingBlock.js";
 import { TurnArtifactStrip } from "./TurnArtifactStrip.js";
+import { TurnFilesCard } from "./TurnFilesCard.js";
 import type { TurnArtifact, TurnArtifacts } from "../app/turn-artifacts.js";
+import type { TurnFile } from "../app/turn-files.js";
+import type { WorkspaceMedia } from "../app/workspace-media.js";
 import { ToolCard } from "./ToolCard.js";
 import { RowMenu, type MenuState } from "./RowMenu.js";
 
@@ -58,33 +66,11 @@ export function AssistantAvatar() {
 
 /** Actions belong to the completed reply they act on. */
 function AnswerTools({ content, onBranch, usage }: { content: string; onBranch?: () => void; usage?: ReactNode }) {
-  const [copied, setCopied] = useState(false);
   const [menu, setMenu] = useState<MenuState>();
-
-  useEffect(() => {
-    if (!copied) return;
-    const timer = window.setTimeout(() => setCopied(false), 1600);
-    return () => window.clearTimeout(timer);
-  }, [copied]);
 
   return (
     <div className="answer-tools">
-      <button
-        aria-label={TEXT.conversation.copyAnswer}
-        className="answer-tool"
-        onClick={() => {
-          void navigator.clipboard?.writeText(content).then(() => setCopied(true));
-        }}
-        title={copied ? TEXT.conversation.copied : TEXT.conversation.copyAnswer}
-        type="button"
-      >
-        {copied ? "✓" : (
-          <svg aria-hidden="true" fill="none" height="15" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6" viewBox="0 0 24 24" width="15">
-            <rect height="12" rx="2.4" width="12" x="8" y="8" />
-            <path d="M16 8V5.5A1.5 1.5 0 0 0 14.5 4h-9A1.5 1.5 0 0 0 4 5.5v9A1.5 1.5 0 0 0 5.5 16H8" />
-          </svg>
-        )}
-      </button>
+      <CopyButton content={content} label={TEXT.conversation.copyAnswer} />
       {onBranch ? <button className="answer-tool" aria-label={TEXT.researchPackage.messageMenu} aria-haspopup="menu" type="button" onClick={event => setMenu({ x: event.clientX, y: event.clientY, items: [{ label: TEXT.researchPackage.branch, onSelect: onBranch }] })}>⋯</button> : null}
       {usage}
       <RowMenu menu={menu} onClose={() => setMenu(undefined)} />
@@ -110,6 +96,7 @@ export function AnswerBlock({
   references,
   truncated,
   usage,
+  workspaceMedia,
 }: {
   usage?: ReactNode;
   onBranch?: () => void;
@@ -126,11 +113,13 @@ export function AnswerBlock({
   /** The aliases this answer cites. Without them the tokens stay plain text. */
   references?: ComposerReference[];
   truncated?: boolean;
+  /** The Session workspace the answer's images and file links read. */
+  workspaceMedia?: WorkspaceMedia;
 }) {
   return (
     <div className="text">
       <CheckpointAnsweredProvider value={answered === true}>
-        <Markdown onReferenceClick={onReferenceClick} references={references}>{content}</Markdown>
+        <Markdown onReferenceClick={onReferenceClick} references={references} workspaceMedia={workspaceMedia}>{content}</Markdown>
       </CheckpointAnsweredProvider>
       {truncated ? (
         <div className="workspace-empty">{TEXT.conversation.truncatedBody}</div>
@@ -234,12 +223,14 @@ function isDelegationTool(name: string): boolean {
 function TurnBlock({
   detach,
   live,
+  media,
   tools,
   turn,
 }: {
   /** The index of the response rendered outside the fold, if this turn owns it. */
   detach?: number;
   live: boolean;
+  media?: WorkspaceMedia;
   tools: ToolContext;
   turn: Turn;
 }) {
@@ -257,7 +248,7 @@ function TurnBlock({
               the reader's click — so a checkpoint card here is answered by
               definition and draws folded from the start. */}
           <CheckpointAnsweredProvider value={true}>
-            <Markdown>{response.content}</Markdown>
+            <Markdown workspaceMedia={media}>{response.content}</Markdown>
           </CheckpointAnsweredProvider>
           {response.truncated ? (
             <div className="workspace-empty">{TEXT.conversation.truncatedBody}</div>
@@ -348,12 +339,35 @@ const GENERIC_CANCEL_REASONS = new Set(["Run cancelled", "Run cancelled before e
 /** How a stopped run ends its turn: a hairline across the column with the word
  *  in the middle. Nothing failed, so the line carries no mark and no box — a
  *  run the reader stopped themselves is not an event to be flagged. */
-function StopDivider({ reason, word }: { reason?: string; word: string }) {
+function StopDivider({ reason, word, onRetry, retryBlockedReason }: {
+  reason?: string;
+  word: string;
+  /** Re-send the message this run started from. Offered for an interruption,
+   *  which is a run the reader can pick up again; not for a cancellation they
+   *  asked for. */
+  onRetry?: () => void;
+  retryBlockedReason?: string;
+}) {
   return (
     <div className="message assistant is-divider">
       <div className="status-divider" title={reason}>
         <span>{word}</span>
       </div>
+      {/* Below the line, not in it: the divider's whole shape is two hairlines
+          meeting the word at the centre (#1844). */}
+      {onRetry === undefined ? null : (
+        <div className="status-divider-actions">
+          <button
+            className="status-divider-retry"
+            disabled={retryBlockedReason !== undefined}
+            onClick={onRetry}
+            title={retryBlockedReason}
+            type="button"
+          >
+            {TEXT.runFailure.retry}
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -476,12 +490,24 @@ function StoppedRunFiles({
  *  Two shapes live here, because two different things are being said: a run
  *  that stopped without failing gets the divider (cancelled, interrupted), and
  *  anything that went wrong or is worth investigating — an error, dropped
- *  events, a stream that ended without saying — keeps the marked notice row. */
+ *  events, a stream that ended without saying — keeps the marked notice row.
+ *
+ *  `aboveFiles` is drawn between that word and the stopped run's workspace
+ *  listing: the files the run wrote are named first, and the whole workspace —
+ *  the fallback for a write no record attributes — follows. */
 function RunStatusLine({
+  aboveFiles,
   onPublishArtifact,
+  onRetry,
+  retryBlockedReason,
   run,
 }: {
+  aboveFiles?: ReactNode;
   onPublishArtifact?: (path: string, runId: string) => Promise<unknown>;
+  /** Re-send the message this run started from, when the failure is one a
+   *  second send can clear (#1844). */
+  onRetry?: () => void;
+  retryBlockedReason?: string;
   run: RunStreamState;
 }) {
   const lines: ReactNode[] = [];
@@ -500,8 +526,32 @@ function RunStatusLine({
   }
   return (
     <>
-      {run.error && run.error.code !== "SESSION_MODEL_UNAVAILABLE" && <RunFailureCard code={run.error.code} message={run.error.message} timeout={run.error.timeout} />}
-      {stop === undefined ? null : <StopDivider reason={stop.reason} word={stop.word} />}
+      {run.error && run.error.code !== "SESSION_MODEL_UNAVAILABLE" && (
+        <RunFailureCard
+          code={run.error.code}
+          message={run.error.message}
+          onRetry={isRetryableRunFailure(run.error.code) ? onRetry : undefined}
+          retryBlockedReason={retryBlockedReason}
+          timeout={run.error.timeout}
+        />
+      )}
+      {/* What ended this run, when an unanswered authorization did (#1765).
+          Rendered only for a terminal run: the field is written at the terminal
+          transition, and a live run that still carries one would be a record
+          from an earlier attempt — showing it above a turn that later finished
+          would claim an ending that did not happen. */}
+      {run.endedOn === undefined || !isTerminalRunStatus(run.status) ? null : (
+        <div className="status-strip" key="ended-on">{endedOnLabel(run.endedOn)}</div>
+      )}
+      {stop === undefined ? null : (
+        <StopDivider
+          onRetry={run.status === "interrupted" ? onRetry : undefined}
+          reason={stop.reason}
+          retryBlockedReason={retryBlockedReason}
+          word={stop.word}
+        />
+      )}
+      {aboveFiles}
       <StoppedRunFiles
         failed={run.error !== undefined || run.status === "failed"}
         files={run.terminalFiles ?? []}
@@ -554,6 +604,22 @@ function statusLabel(status: SessionRunStatus): string {
     case "queued": return text.queued;
     case "running": return text.running;
   }
+}
+
+/** The question the run was waiting on when it ended (#1765).
+ *
+ *  The failure sentence says a timeout was reached; this says what was never
+ *  answered — the action, the resource, and the wait limit the run had. Without
+ *  it the reader knows the turn died on a permission wait but not which one,
+ *  and the card is the only other place the question survives. */
+function endedOnLabel(ended: SessionRunEndedOn): string {
+  const wait = ended.waitTimeoutMs === undefined
+    ? undefined
+    : ended.waitTimeoutMs === 0 ? TEXT.permission.waitUnlimited : TEXT.permission.waitLimited(waitSeconds(ended.waitTimeoutMs));
+  const head = ended.outcome === "expired"
+    ? TEXT.conversation.endedOnExpired
+    : TEXT.conversation.endedOnCancelled;
+  return [head(ended.action, ended.resource), wait].filter((part) => part !== undefined).join(" ");
 }
 
 /** The specific wait a blocked run is in, when the record names one. Returns
@@ -762,18 +828,24 @@ export const AssistantTurns = memo(function AssistantTurns({
   usage,
   artifacts,
   onBranch,
+  onRetry,
+  retryBlockedReason,
   answered,
   client,
   onDecide,
   onOpenArtifactPanel,
   onOpenSubagent,
   onOpenTool,
+  onOpenWorkspaceFile,
+  onOpenWorkspaceFileDiff,
   onPreviewArtifact,
   onPublishArtifact,
   onReferenceClick,
   references,
   run,
   sessionId,
+  files,
+  workspaceMedia,
 }: {
   usage?: ReactNode;
   onBranch?: () => void;
@@ -793,9 +865,21 @@ export const AssistantTurns = memo(function AssistantTurns({
    *  (from `run.completed`); this is the stored message's copy, which is what
    *  survives a record whose completion event was pruned. */
   references?: ComposerReference[];
+  /** The Session workspace the answers' images and file links read, and the
+   *  panel they open in. Absent in a transcript with no workspace. */
+  workspaceMedia?: WorkspaceMedia;
   /** The artifacts this turn wrote, already selected per run (#1252). The
    *  strip is only drawn once the run is terminal. */
   artifacts?: TurnArtifacts;
+  /** The files this turn wrote that its artifact cards do not show, already
+   *  selected per run (#1797). Like the strip, only listed once the run is
+   *  terminal. */
+  files?: readonly TurnFile[];
+  /** Open one of those files in the right panel, where the workspace's files
+   *  are read. Absent where the transcript is read-only. */
+  onOpenWorkspaceFile?: (path: string) => void;
+  /** Open what the run did to one of those files, as a line comparison. */
+  onOpenWorkspaceFileDiff?: (runId: string, path: string) => void;
   /** Show one artifact in the right panel, at the version its card names. */
   onPreviewArtifact?: (row: TurnArtifact) => void;
   /** Publish one file a stopped run left behind. Absent where the transcript is
@@ -803,6 +887,11 @@ export const AssistantTurns = memo(function AssistantTurns({
   onPublishArtifact?: (path: string, runId: string) => Promise<unknown>;
   /** Open the right panel's artifact group — the strip's route to the rest. */
   onOpenArtifactPanel?: () => void;
+  /** Re-send the message this run started from. Absent where the transcript
+   *  has no message to re-send or the run cannot be retried (#1844). */
+  onRetry?: () => void;
+  /** Why retrying is not possible right now; the control carries it. */
+  retryBlockedReason?: string;
   run: RunStreamState;
   sessionId?: string;
 }) {
@@ -817,13 +906,28 @@ export const AssistantTurns = memo(function AssistantTurns({
   // same answer, and where both survive, the streamed one is the longer.
   const showFinal = finalBody !== undefined && answer === undefined;
   const live = !run.terminal;
-  // While the run is going, only the turn being written counts as its answer.
-  // The model opens the next turn with its thinking, and the turn before it may
-  // still be holding the sentence that introduced a tool call — printing that as
-  // the result for as long as the tool runs, and then pulling it back into the
-  // fold, is a transcript that changes its mind in front of the reader.
-  const newest = run.turns.at(-1)?.turn;
-  const shown = live && answer !== undefined && answer.turn !== newest ? undefined : answer;
+  // The turn's files are listed once it has ended, the same moment as its
+  // artifact cards, and ahead of them: what the turn wrote comes before what it
+  // chose to hand over. It is passed to the status line because a stopped run
+  // names its files between the word that says it stopped and the listing of
+  // the whole workspace.
+  const written = run.terminal
+    ? (
+        <TurnFilesCard
+          files={files}
+          onOpenFile={onOpenWorkspaceFileDiff !== undefined
+            ? (file) => onOpenWorkspaceFileDiff(file.runId, file.path)
+            : onOpenWorkspaceFile === undefined ? undefined : (file) => onOpenWorkspaceFile(file.path)}
+        />
+      )
+    : undefined;
+  // While a run is going, its line is the whole entry: nothing is drawn under
+  // it until the run has ended, so a stage reply neither streams there nor is
+  // pulled back later. Once the run is over, only its last reply stands under
+  // the line; every earlier reply stays inside the fold with the rest of the
+  // run. The exception is a completion payload that arrives without a streamed
+  // body — the run has already ended when it exists, and it is the answer.
+  const shown = live ? undefined : answer;
   const decide = (request: PermissionRequest, decision: PermissionDecision) => {
     // An `allow_matching` answer decides every pending sibling, and it does so
     // server-side — recording the group key locks those cards in the same tick
@@ -852,7 +956,7 @@ export const AssistantTurns = memo(function AssistantTurns({
     runId: run.runId,
     sessionId,
   };
-  const pending = pendingPermissions(run.permissions);
+  const pending = visiblePermissions(run.permissions);
   // A continuation that actually happened is one visible line, deliberately
   // outside the fold: folding it with the tools would hide both the extra cost
   // and the fact that the first turn produced no result (#1583).
@@ -878,7 +982,7 @@ export const AssistantTurns = memo(function AssistantTurns({
       <>
         {continued}
         {stalled}
-        <RunStatusLine onPublishArtifact={onPublishArtifact} run={run} />
+        <RunStatusLine aboveFiles={written} onPublishArtifact={onPublishArtifact} onRetry={onRetry} retryBlockedReason={retryBlockedReason} run={run} />
         <RunDuration run={run} />
         {!live && usage ? <div className="answer-tools">{usage}</div> : null}
         {run.terminal ? (
@@ -922,6 +1026,7 @@ export const AssistantTurns = memo(function AssistantTurns({
                     detach={shown !== undefined && shown.turn === turn.turn ? shown.response : undefined}
                     key={turn.turn}
                     live={live}
+                    media={workspaceMedia}
                     tools={tools}
                     turn={turn}
                   />
@@ -942,6 +1047,7 @@ export const AssistantTurns = memo(function AssistantTurns({
               references={citations}
               truncated={shown.truncated}
               usage={usage}
+              workspaceMedia={workspaceMedia}
             />
           )}
           {showFinal ? (
@@ -953,6 +1059,7 @@ export const AssistantTurns = memo(function AssistantTurns({
               onBranch={onBranch}
               onReferenceClick={onReferenceClick}
               references={citations}
+              workspaceMedia={workspaceMedia}
             />
           ) : null}
           {/* Full access approved these without a card, so this is the one
@@ -968,7 +1075,7 @@ export const AssistantTurns = memo(function AssistantTurns({
           ))}
         </div>
       </div>
-      <RunStatusLine onPublishArtifact={onPublishArtifact} run={run} />
+      <RunStatusLine aboveFiles={written} onPublishArtifact={onPublishArtifact} onRetry={onRetry} retryBlockedReason={retryBlockedReason} run={run} />
       {fold ? null : <RunDuration run={run} />}
       {!live && shown === undefined && !showFinal && usage ? <div className="answer-tools">{usage}</div> : null}
       {run.terminal ? (

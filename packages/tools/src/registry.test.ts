@@ -129,6 +129,44 @@ test("executes tools and creates the canonical result message", async () => {
   assert.deepEqual(result.message, { role: "tool", name: "echo", tool_call_id: "1", content: "ok" });
 });
 
+test("a failure marked fatal ends the turn instead of becoming a tool result", async () => {
+  // The registry is the only place that turns a thrown tool into a result the
+  // model reads, and that default is right: one broken tool should not kill the
+  // turn. An unanswered authorization is the exception (#1765) — the action
+  // never ran, so a model told "denied" keeps working and produces a turn that
+  // looks finished while the thing it was asked to do silently did not happen.
+  const observed: Array<{ isError: boolean }> = [];
+  const fatal = Object.assign(new Error("Permission wait timed out after 1500 ms"), { fatal: true as const });
+  const registry = new ToolRegistry([{
+    name: "run_shell", label: "Shell", description: "Shell", parameters: Type.Object({}),
+    async execute(): Promise<never> { throw fatal; },
+  }], {
+    createResultMessage: resultMessage,
+    onResult: (result) => { observed.push(result); },
+  });
+  // Propagated, and identical: the caller classifies it by class, so wrapping
+  // it here would lose the request the run record has to name.
+  await assert.rejects(
+    registry.execute({ id: "fatal-shell", name: "run_shell", args: {} }, new AbortController().signal),
+    (error: unknown) => error === fatal,
+  );
+  // And nothing was recorded as a result: an event saying this tool failed
+  // would be a second, contradictory account of why the turn stopped.
+  assert.deepEqual(observed, []);
+});
+
+test("an ordinary tool failure still becomes a result the model can work around", async () => {
+  // The guard above must not swallow the default. Same registry, same path,
+  // no marker — so the only difference is the marker itself.
+  const registry = new ToolRegistry([{
+    name: "run_shell", label: "Shell", description: "Shell", parameters: Type.Object({}),
+    async execute(): Promise<never> { throw new Error("exit code 1"); },
+  }], { createResultMessage: resultMessage });
+  const result = await registry.execute({ id: "ordinary-shell", name: "run_shell", args: {} }, new AbortController().signal);
+  assert.equal(result.isError, true);
+  assert.match(result.content, /exit code 1/);
+});
+
 test("tool scheduling is fail-closed and only exact true enables parallel execution", () => {
   const registry = new ToolRegistry([
     {
@@ -722,4 +760,50 @@ test("an unexpected tool exception is logged with its name and stack, while the 
   } finally {
     console.error = original;
   }
+});
+
+test("a payload sibling no longer erases the metadata that follows it (#1893)", () => {
+  // 437 steps whose string leaves total far more than the 64k budget, with the
+  // causal summary as the LAST sibling — the shape reported in #1893, where 11
+  // of 19 persisted task results lost id/status/stopReason this way.
+  const steps = Array.from({ length: 437 }, (_, index) => ({
+    kind: index % 2 === 0 ? "tool" : "message",
+    detail: `${index}:${"d".repeat(900)}`,
+  }));
+  const summary = {
+    id: "child-1",
+    status: "completed",
+    stopReason: "timed_out",
+    subagent_status: "completed",
+    subagent_stop_reason: "wall_clock",
+    turnCount: 3,
+  };
+  const sanitized = sanitizeToolDetails({ subagent: { steps }, summary }) as {
+    subagent: { steps: unknown[] };
+    summary: Record<string, unknown>;
+    __detailsBoundary: { truncated: boolean };
+  };
+
+  assert.equal(sanitized.__detailsBoundary.truncated, true);
+  // The metadata survives intact rather than being relabelled field by field.
+  assert.deepEqual(sanitized.summary, summary);
+  // And the walk stops at the budget instead of truncating every later leaf.
+  const tail = sanitized.subagent.steps.at(-1) as string;
+  assert.match(tail, /items omitted/u);
+  assert.ok(!sanitized.subagent.steps.some((step) => JSON.stringify(step) === '{"kind":"[truncated]"}'));
+});
+
+test("a cut names an omitted content-addressed reference instead of dropping it", () => {
+  const ref = { pool: "data", digest: `sha256:${"a".repeat(64)}`, size: 10, mediaType: "text/plain" };
+  // One sibling spends the budget on its own, so the reference that follows it
+  // is never visited. It must still be named: a split reference has an invalid
+  // digest and cannot be dereferenced at all.
+  // 40 siblings of 4,000 characters spend the 64,000 budget several times over,
+  // so the walk stops before `late` is ever visited.
+  const saturated = Object.fromEntries(
+    Array.from({ length: 40 }, (_, index) => [`field${index}`, "x".repeat(4_000)]),
+  );
+  const sanitized = sanitizeToolDetails({ ...saturated, late: ref }) as Record<string, unknown>;
+  assert.equal(sanitized.late, "[reference omitted: detail budget]");
+  assert.ok(typeof sanitized.__omittedKeys === "number");
 });

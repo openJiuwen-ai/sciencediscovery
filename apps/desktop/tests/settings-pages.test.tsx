@@ -87,7 +87,7 @@ describe("the settings tree", () => {
     assert.deepEqual(Object.values(TEXT.settings.system.categories), ["系统", "智能", "连接", "工作区"]);
     assert.deepEqual(
       Object.values(TEXT.settings.system.groups).map((group) => group.label),
-      ["通用", "科学记忆", "模型", "模型用量", "技能", "MCP 服务器", "专家", "沙箱网络", "运行环境", "运行配额", "联网搜索", "网络代理", "超时", "会话管理", "导出记录", "研究思路树"],
+      ["通用", "关于", "科学记忆", "模型", "模型用量", "技能", "MCP 服务器", "专家", "沙箱网络", "运行环境", "运行配额", "联网搜索", "网络代理", "超时", "会话管理", "导出记录", "研究思路树"],
     );
   });
 });
@@ -219,6 +219,122 @@ describe("a configured model row", () => {
   it("still shows the profile it was read as", () => {
     assert.ok(markup.includes("deepseek-chat"), "the model id is gone");
     assert.ok(markup.includes(TEXT.settings.model.default), "the primary tag is gone");
+  });
+
+  // #1750: a model without a limit of its own runs under the deployment's. The
+  // row has to show that number rather than the product default, and saving or
+  // testing from the row has to follow the number in its box.
+  const inherited = { ...profile, effectiveConnectivityTimeoutMs: 10_000 } as unknown as ModelProfile;
+  const openInheritedRow = async (stub: StubClient) => {
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(
+        <ModelSettings
+          actions={actions}
+          adding={false}
+          client={stub.asClient()}
+          onAddingChange={noConfirm}
+          signedIn
+          state={{ ...state, models: [inherited] } as unknown as WorkspaceState}
+        />,
+      );
+    });
+    const row = renderer.root.findAll(
+      (node) => String((node.props as { className?: string })?.className ?? "").split(" ").includes("model-row-main"),
+    );
+    assert.equal(row.length, 1, "the row has no expand control");
+    await act(async () => {
+      (row[0]!.props as { onClick: () => void }).onClick();
+    });
+    const limitBox = () => renderer.root.findAll(
+      (node) => node.type === "input" && (node.props as { inputMode?: string })?.inputMode === "numeric",
+    )[0]!;
+    const testControl = () => renderer.root.findAll(
+      (node) => (node.props as { "aria-label"?: string })?.["aria-label"] === TEXT.settings.model.test,
+    )[0]!;
+    const bodies = (method: string) => stub.calls
+      .filter((call) => call.init.method === method)
+      .map((call) => JSON.parse(String(call.init.body)) as Record<string, unknown>);
+    return {
+      renderer,
+      leave: () => act(async () => {
+        (limitBox().props as { onBlur: () => void }).onBlur();
+      }),
+      savedLimits: () => bodies("PUT").map((body) => body.connectivityTimeoutMs),
+      test: () => act(async () => {
+        (testControl().props as { onClick: () => void }).onClick();
+      }),
+      testRequests: () => bodies("POST"),
+      type: (value: string) => act(async () => {
+        (limitBox().props as { onChange: (event: { target: { value: string } }) => void }).onChange({ target: { value } });
+      }),
+      value: () => (limitBox().props as { value?: string }).value,
+    };
+  };
+  const probeAnswer = {
+    category: "ok",
+    latencyMs: 5,
+    message: "Valid basic completion structure",
+    ok: true,
+    providerStatus: 200,
+    testedAt: "2026-01-01T00:00:00.000Z",
+  };
+
+  it("[#1750] shows the limit in effect and saves a typed one for a model that stores none", async () => {
+    const row = await openInheritedRow(new StubClient().reply(inherited));
+    try {
+      assert.equal(row.value(), "10", "the field shows a limit other than the one in effect");
+      await row.type("30");
+      await row.leave();
+      assert.deepEqual(row.savedLimits(), [30_000], "a typed limit was not stored for a model that had none");
+    } finally {
+      await act(async () => row.renderer.unmount());
+    }
+  });
+
+  it("[#1750] leaves an untouched box alone, and makes the inherited limit the model's own once it is typed", async () => {
+    const row = await openInheritedRow(new StubClient().reply(inherited));
+    try {
+      await row.leave();
+      assert.deepEqual(row.savedLimits(), [], "opening a row and leaving its box stored the inherited limit");
+      await row.type("1");
+      await row.type("10");
+      await row.leave();
+      assert.deepEqual(row.savedLimits(), [10_000],
+        "typing the inherited limit did not make it the model's own, so the model keeps following the deployment");
+    } finally {
+      await act(async () => row.renderer.unmount());
+    }
+  });
+
+  it("[#1750] tests an edited row under the number in its box", async () => {
+    const row = await openInheritedRow(new StubClient().reply(probeAnswer));
+    try {
+      // The save that follows an edit may not have reached the service yet, so
+      // the test cannot rely on what the profile stores.
+      await row.type("30");
+      await row.test();
+      assert.deepEqual(row.testRequests(), [{ compatibility: false, connectivityTimeoutMs: 30_000, consent: true }],
+        "the test did not run under the number the box shows");
+    } finally {
+      await act(async () => row.renderer.unmount());
+    }
+  });
+
+  it("[#1750] tests an untouched row without stating a limit, and refuses to test a box that is not one", async () => {
+    const row = await openInheritedRow(new StubClient().reply(probeAnswer));
+    try {
+      await row.test();
+      assert.deepEqual(row.testRequests(), [{ compatibility: false, consent: true }],
+        "an untouched box stated a limit of its own instead of letting the service resolve it");
+      await row.type("abc");
+      await row.test();
+      assert.equal(row.testRequests().length, 1, "a test ran although the box does not hold a valid limit");
+      const shown = row.renderer.root.findAll((node) => node.children.includes(TEXT.settings.model.timeoutInvalid));
+      assert.equal(shown.length, 1, "the refused test does not say why");
+    } finally {
+      await act(async () => row.renderer.unmount());
+    }
   });
 });
 
@@ -857,6 +973,56 @@ describe("the specialist form", () => {
     assert.ok(!markup.includes("Failed to load"), "the server's English failure text reached the picker");
     assert.equal(markup.match(/checked=""/gu)?.length, 1, "the failed package is still selected");
   });
+
+  it("puts the way back in the action row, and keeps it there while saving", async () => {
+    // #1649: the back affordance left the block above the title and joined the
+    // page's action row, and that page change is what this PR ships - pinning
+    // BackAction on its own stays green if the top link comes back or the
+    // footer button leaves (#1667 review F3).
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    // The page registers an Escape listener; this harness stands in for it.
+    const previous = (globalThis as { document?: unknown }).document;
+    (globalThis as { document?: unknown }).document = { addEventListener() {}, removeEventListener() {} };
+    let cancels = 0;
+    // A save that never answers holds the page in its busy state.
+    const hanging = { request: () => new Promise(() => undefined) } as unknown as ApiClient;
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(
+        <SpecialistForm
+          client={hanging}
+          connectors={[]}
+          onCancel={() => { cancels += 1; }}
+          onSaved={noConfirm}
+          skills={[]}
+          specialist={existing}
+        />,
+      );
+    });
+    const backAction = () => {
+      const footer = view.root.findAllByType("footer")[0];
+      assert.ok(footer, "the editor has no action row");
+      const [button] = footer.findAll((node) => node.props?.className === "back-action");
+      assert.ok(button, "the action row carries no back action");
+      return button;
+    };
+    try {
+      assert.equal(
+        view.root.findAll((node) => node.props?.className === "specialist-back").length,
+        0,
+        "the title block still carries a back link",
+      );
+      await act(async () => { backAction().props.onClick(); });
+      assert.equal(cancels, 1, "the action row's back button does not cancel the page");
+      await act(async () => {
+        view.root.findAllByType("form")[0]!.props.onSubmit({ preventDefault() {} });
+      });
+      assert.equal(backAction().props.disabled, true, "a saving page still offers a live back button");
+    } finally {
+      await act(async () => { view.unmount(); });
+      (globalThis as { document?: unknown }).document = previous;
+    }
+  });
 });
 
 describe("the add-skill form", () => {
@@ -1214,6 +1380,12 @@ describe("the sandbox network disclosure", () => {
           <NetworkSettings client={page.asClient()} onConfirm={noConfirm} toast={() => undefined} />,
         );
       });
+      // #1638: the scope sentences now open from the row's "!" mark. Open
+      // every one of them, so the assertions below still read the same copy.
+      const marks = renderer.root.findAll(
+        (node) => node.type === "button" && String(node.props.className ?? "").includes("row-hint-affordance"),
+      );
+      await act(async () => { for (const mark of marks) mark.props.onClick?.(); });
       return JSON.stringify(renderer.toJSON());
     } finally {
       if (renderer) await act(async () => renderer.unmount());
@@ -1365,13 +1537,13 @@ describe("the model row's failed probe", () => {
     providers: [],
   } as unknown as WorkspaceState;
 
-  async function pressedTest(): Promise<ReactTestRenderer> {
-    const client = new StubClient().reply({
-      category: "network",
-      latencyMs: 0,
-      message: "Could not connect to model provider; support is unknown",
-      ok: false,
-    });
+  async function pressedTest(reply: Record<string, unknown> = {
+    category: "network",
+    latencyMs: 0,
+    message: "Could not connect to model provider; support is unknown",
+    ok: false,
+  }): Promise<ReactTestRenderer> {
+    const client = new StubClient().reply(reply);
     let renderer!: ReactTestRenderer;
     await act(async () => {
       renderer = create(
@@ -1399,7 +1571,7 @@ describe("the model row's failed probe", () => {
     const renderer = await pressedTest();
     try {
       const found = renderer.root.findAll(
-        (node) => (node.props as { className?: string })?.className === "model-row-probe",
+        (node) => String((node.props as { className?: string })?.className ?? "").split(" ").includes("model-row-probe"),
       );
       assert.equal(found.length, 1, "the row printed no probe line");
       const props = found[0]!.props as { title?: string };
@@ -1409,6 +1581,50 @@ describe("the model row's failed probe", () => {
         `the title dropped the category sentence: ${props.title}`);
       assert.ok(props.title!.includes("Could not connect to model provider"),
         `the title dropped the API sentence the row cuts off: ${props.title}`);
+    } finally {
+      await act(async () => renderer.unmount());
+    }
+  });
+  // #1635: a pass used to print its caveat on the row and share the failure's
+  // grey, so the line read long and said nothing about which state it was.
+  it("[#1635] a passing probe is one grey-free clause, green, caveat in the title", async () => {
+    const renderer = await pressedTest({ latencyMs: 42, ok: true });
+    try {
+      const found = renderer.root.findAll(
+        (node) => String((node.props as { className?: string })?.className ?? "").split(" ").includes("model-row-probe"),
+      );
+      assert.equal(found.length, 1, "the row printed no probe line");
+      const props = found[0]!.props as { className: string; title?: string };
+      assert.ok(props.className.includes("is-ok"), `a passing probe is not marked as a pass: ${props.className}`);
+      assert.ok(!props.className.includes("is-fail"), `a passing probe is marked as a failure: ${props.className}`);
+      assert.equal(props.title, TEXT.settings.model.testOkNotice,
+        "the caveat is no longer reachable from the passing row");
+      const visible = found[0]!.children.filter((child) => typeof child === "string").join("");
+      assert.ok(visible.includes(TEXT.settings.model.testOk(42)), `the pass line lost its latency: ${visible}`);
+      const note = found[0]!.findAll(
+        (node) => String((node.props as { className?: string })?.className ?? "").includes("model-row-probe-note"),
+      );
+      assert.equal(note.length, 1, "the pass row lost its visible limit on what the probe proves (#824)");
+      assert.equal((note[0]!.children.filter((child) => typeof child === "string").join("")).trim(),
+        "· " + TEXT.settings.model.testOkShort,
+        "the visible clause is not the short one, so the line is long again");
+      assert.ok(!visible.includes(TEXT.settings.model.testOkNotice),
+        `the full sentence is printed on the row again, which is what made it long: ${visible}`);
+    } finally {
+      await act(async () => renderer.unmount());
+    }
+  });
+
+  it("[#1635] a failed probe is marked as a failure, not as a pass", async () => {
+    const renderer = await pressedTest();
+    try {
+      const found = renderer.root.findAll(
+        (node) => String((node.props as { className?: string })?.className ?? "").split(" ").includes("model-row-probe"),
+      );
+      assert.equal(found.length, 1, "the row printed no probe line");
+      const props = found[0]!.props as { className: string };
+      assert.ok(props.className.includes("is-fail"), `a failed probe is not marked as a failure: ${props.className}`);
+      assert.ok(!props.className.includes("is-ok"), `a failed probe is marked as a pass: ${props.className}`);
     } finally {
       await act(async () => renderer.unmount());
     }

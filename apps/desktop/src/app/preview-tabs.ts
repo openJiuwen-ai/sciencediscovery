@@ -24,7 +24,7 @@
  * reachable rather than destructive.
  */
 
-import type { ComposerReference } from "../api/types.js";
+import type { ComposerReference, SessionFileDiff } from "../api/types.js";
 
 /** Which panel group opened a document. The artifact and file lists are two
  *  views of the same workspace, and a tab belongs to the one it came from:
@@ -40,6 +40,15 @@ export interface PreviewSlot {
   artifactId?: string;
   /** The document's text, for everything the panel reads rather than draws. */
   content?: string;
+  /** The comparison this tab shows, when it is a run's change rather than the
+   *  file itself. Exactly one view of a path: the file tab and its diff tab are
+   *  different tabs. */
+  diff?: SessionFileDiff;
+  /** Marks a tab as a comparison, whether or not its read has landed yet. */
+  diffMode?: true;
+  /** The run whose change a comparison tab shows. Part of the tab's identity:
+   *  two runs' changes to the same path are two comparisons. */
+  runId?: string;
   /** The document's bytes as a data URL, for a picture, a PDF or a workbook —
    *  the kinds a text read would have turned into replacement characters — and
    *  for a container this build cannot draw, whose bytes only the download
@@ -78,8 +87,12 @@ export interface TabState {
 /** A document the user asked to look at, before it has been read. */
 export interface DocumentRequest {
   artifactId?: string;
+  /** Ask for a run's change to the path rather than the file itself. */
+  diff?: true;
   label: string;
   path: string;
+  /** The run whose change is asked for; ignored unless `diff` is set. */
+  runId?: string;
   /** A final report version's citation map; absent for every other document. */
   references?: ComposerReference[];
   /** The Session the version was written in. The artifact list shows every
@@ -123,6 +136,12 @@ function nextTabId(tabs: PreviewSlot[]): string {
  *  its path; an artifact is the artifact, whatever version the tab is on. */
 function isOpen(slot: PreviewSlot, request: DocumentRequest): boolean {
   if (slot.home || slot.source !== request.source) return false;
+  // The file itself and its comparison are two views of one path, and each
+  // click must reach its own tab.
+  if ((slot.diffMode === true) !== (request.diff === true)) return false;
+  // A comparison belongs to the run that made the change: another run's tab
+  // for the same path is a different comparison, not the one already open.
+  if (request.diff === true && slot.runId !== request.runId) return false;
   return request.artifactId !== undefined
     ? slot.artifactId === request.artifactId
     : slot.artifactId === undefined && slot.path === request.path;
@@ -178,6 +197,7 @@ function documentSlot(request: DocumentRequest, id: string): PreviewSlot {
   return {
     artifactId: request.artifactId,
     content: undefined,
+    diffMode: request.diff === true ? true : undefined,
     error: undefined,
     home: false,
     id,
@@ -185,6 +205,7 @@ function documentSlot(request: DocumentRequest, id: string): PreviewSlot {
     loading: true,
     path: request.path,
     references: request.references,
+    runId: request.runId,
     sessionId: request.sessionId,
     source: request.source,
     versionId: request.versionId,

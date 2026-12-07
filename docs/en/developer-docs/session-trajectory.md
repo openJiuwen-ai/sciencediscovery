@@ -33,6 +33,12 @@ NDJSON export.
    first message, or newest message.
 5. NDJSON exports trajectory evidence. They can contain sensitive conversation and tool
    result content, so handle them accordingly.
+
+   The desktop app (`apps/desktop`) currently exports without a viewer. The entry is the
+   Session row menu → **Export** → **Export trajectory**; the Export panel opens on hover.
+   The system save dialog suggests `<session title>_trajectory_<date>_<time>.ndjson`. The
+   response is written as it streams; a finished save offers **Show in folder**, and a
+   cancelled dialog says nothing. The file is the same export the viewer downloads.
 6. The viewer shows only model input, final output, reasoning, tools, and MCP. It hides
    lifecycle categories such as run start/finish/failure/cancellation, recovery, and
    Subagent notifications. Hiding changes presentation only: original evidence remains in
@@ -126,9 +132,12 @@ Supplementation changes no source JSONL or CAS data.
 
 | Endpoint | Returns |
 | --- | --- |
-| `GET /api/sessions/:id/trajectory` | Agent list, event entries, untimed records, real-time and integrity notices; `historicalEntries` remains a compatibility alias |
+| `GET /api/sessions/:id/trajectory` | Agent list, event entries, untimed records, real-time and integrity notices; `historicalEntries` remains a compatibility alias. An entry may carry an optional `preview` (first line of its content, at most 300 characters) and `usage` (the token usage a model request reported), and a sub-agent an optional `usage`; both are absent when nothing was recorded |
 | `GET /api/sessions/:id/trajectory/detail?id=…` | A Session node with its context, state, and assembly evidence |
+| `GET /api/sessions/:id/trajectory/input-rows?ids=…` | New input rows for up to 40 requests (IDs taken from a recorded `contextId`): user messages, injected context with its source, compaction/trim markers, and system-prompt or tool-catalog changes; at most 100 rows and 300 characters of preview per request, plus that request's message and tool-definition counts |
 | `GET /api/sessions/:id/trajectory/export` | NDJSON download |
+
+`input-rows` aligns on the server; the client neither reads snapshots nor compares them. Each request is compared with the previous request of the same Agent: invocation-local context messages at the request's end are compared per source, bodies are aligned from the end, and content before the aligned run becomes a compaction or trim marker instead of the whole history being reported as new. A later snapshot that re-assembled the same turn (input overflow) is marked `retry`. Without a previous request the endpoint returns the initial content, capped and flagged `truncated`, with the system prompt and tool-definition count recorded at that request. When a predecessor is recorded but its snapshot cannot be read, the card is not marked as first and its snapshot is not re-listed as new: it returns `unknownPrevious: true` with no rows. Unknown IDs return `missing`; nothing is inferred.
 
 The export starts with `type: trajectory`, including timed and untimed-record indexes,
 then self-contained `type: entry` details, and ends with `type: complete` and the record

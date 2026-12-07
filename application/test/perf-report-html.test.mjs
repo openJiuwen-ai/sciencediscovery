@@ -1,0 +1,2126 @@
+// Pins the perf-report-html CLI contract (v14, F19/F20/F21/F24 + v15.1
+// F27/F28 fixes): the report's own deliverable must never claim a pass it
+// did not measure.
+//
+//   F19  a directory missing sessions.json/uninstall.json (the documented
+//        --skip-smoke shape, a dead smoke) must NOT render 六指标全部通过
+//   F24  a size doc with a not-judged row (exit 3) must not wear a green
+//        badge; a single-session doc must still render the ④ card; all six
+//        metric groups always render, missing ones as not-run
+//   F20   --out <path> before the directory must not swallow the directory
+//   F21   a not-run card renders its reason (why the metric is missing)
+//   F27  an all-skipped ⑤ (the no-chat smoke exemption — every local run
+//        and every scheduled smoke) is NOT a measurement: the banner must
+//        say 未测完, not 六指标全部通过, while the exemption is relayed
+//   F28  the meta counters count each row ONCE — a session summary covers
+//        the api rows too, and the ⑤ block counts those again; one hanging
+//        api row must read "hang 1", never "hang 2"
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const here = dirname(dirname(fileURLToPath(import.meta.url))); // test/ -> application/
+
+// trend-fixture helper: build a local history layout — a parent dir with
+// two timestamped stamp dirs (older runs) + the report's json dir itself.
+// mkdtemp dirs never match ^\d{8}-\d{6}$ so the report's sibling scan can
+// never pick up unrelated test dirs.
+function trendFixture() {
+  const parent = tmp();
+  const dir = join(parent, "20261201-120000");
+  mkdirSync(dir, { recursive: true });
+  return { parent, dir };
+}
+
+function runReport(dir, args = []) {
+  return spawnSync(
+    process.execPath,
+    [join(here, "scripts", "perf-report-html.mjs"), dir, ...args],
+    { encoding: "utf8" },
+  );
+}
+
+function tmp() {
+  return mkdtempSync(join(tmpdir(), "report-html-test."));
+}
+
+const SIZE_OK = {
+  machine: "ci-test", generatedAt: "t", kind: "size", installer: { mb: 554.2 },
+  platform: "darwin", rows: [{ component: "installer", durationMs: 554.2, verdict: "ok", budget: 830, sessionKind: "size" }],
+  summary: { hang: 0, regression: 0, ok: 1 }, exitCode: 0,
+};
+const INSTALL_OK = {
+  machine: "ci-test", generatedAt: "t", kind: "install", installer: "/x.dmg",
+  rows: [{ component: "install-dit", durationMs: 52000, verdict: "ok", budget: 180000, sessionKind: "install" }],
+  exitCode: 0,
+};
+
+test("F19: a skip-smoke-shaped dir (size+install only) reads 未测完, never 六指标全部通过", () => {
+  const dir = tmp();
+  try {
+    writeFileSync(join(dir, "size.json"), JSON.stringify(SIZE_OK));
+    writeFileSync(join(dir, "install.json"), JSON.stringify(INSTALL_OK));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "report.html"), "utf8");
+    assert.ok(html.includes("未测完"), "the headline must name the unmeasured groups");
+    assert.ok(!html.includes("六指标全部通过"), "half the metrics were never measured — ALL-OK is the false-green F19 pins");
+    assert.ok(html.includes("未测量 4/6"), "the meta line counts the unmeasured groups");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("F19: an empty directory reports 未测量 6/6 and still renders all six cards", () => {
+  const dir = tmp();
+  try {
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "report.html"), "utf8");
+    assert.ok(!html.includes("六指标全部通过"));
+    assert.ok(html.includes("未测量 6/6"));
+    for (const t of ["① 安装包大小", "② 安装时长", "③ 首次初始化", "④ 热启动", "⑤ 首对话", "⑥ 卸载残留"]) {
+      assert.ok(html.includes(t), `group ${t} must always render`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("F19: a corrupt gate JSON surfaces its parse error as the group's reason, not a green", () => {
+  const dir = tmp();
+  try {
+    writeFileSync(join(dir, "size.json"), "{ not valid json");
+    const res = runReport(dir);
+    assert.equal(res.status, 0);
+    const html = readFileSync(join(dir, "report.html"), "utf8");
+    assert.ok(!html.includes("六指标全部通过"));
+    assert.ok(html.includes("解析失败"), "the corrupt file's reason must be visible");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("F24: a size doc carrying a not-judged row (exit 3) does not wear a green badge", () => {
+  const dir = tmp();
+  try {
+    const exit3 = {
+      ...SIZE_OK,
+      rows: [
+        { component: "installer", durationMs: 554.2, verdict: "ok", budget: 830, sessionKind: "size" },
+        { component: "backend", durationMs: null, verdict: "not-judged", budget: 1430, sessionKind: "size", missing: "backend not in manifest piecesMB" },
+      ],
+      summary: { hang: 0, regression: 0, ok: 1, "not-judged": 1 },
+      exitCode: 3,
+    };
+    writeFileSync(join(dir, "size.json"), JSON.stringify(exit3));
+    const res = runReport(dir);
+    assert.equal(res.status, 0);
+    const html = readFileSync(join(dir, "report.html"), "utf8");
+    const sizeCard = html.split('<section class="card"').slice(1).find((s) => s.includes("① 安装包大小"));
+    assert.ok(sizeCard, "the size card renders");
+    // the CARD badge lives in the header — a row's own ok badge (installer
+    // judged ok) is legitimate; the card-level verdict must carry the worst.
+    const header = sizeCard.split("<table>")[0];
+    assert.ok(header.includes("未测量"), "the card badge must be not-judged, not 通过");
+    assert.ok(!header.includes(">通过</span>"), "F24: an exit-3 doc with a not-judged piece must not read green at card level");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("F24: a single-session sessions.json still renders the ④ card as not-run with its reason", () => {
+  const dir = tmp();
+  try {
+    writeFileSync(join(dir, "size.json"), JSON.stringify(SIZE_OK));
+    writeFileSync(join(dir, "sessions.json"), JSON.stringify({
+      machine: "ci-test", generatedAt: "t", mode: "full", exitCode: 0,
+      sessions: [{
+        kind: "first", summary: { ok: 2, regression: 0, hang: 0, blocked: 0, skipped: 8 },
+        rows: [
+          { component: "shell-boot", durationMs: 6170, verdict: "ok", budget: 30000, sessionKind: "first" },
+          { component: "run-enqueue", durationMs: null, verdict: "skipped", budget: 10000, sessionKind: "first", note: "no chat in this session" },
+        ],
+      }],
+    }));
+    const res = runReport(dir);
+    assert.equal(res.status, 0);
+    const html = readFileSync(join(dir, "report.html"), "utf8");
+    // cards[0] is everything before the first card (doctype+css) and carries
+    // later cards' text only via the page title — skip it explicitly
+    const cards = html.split('<section class="card"').slice(1);
+    const warmCard = cards.find((s) => s.includes("④ 热启动") && !s.includes("CI 体系总览"));
+    assert.ok(warmCard, "F24: the ④ card must render even when the doc holds only a first session");
+    assert.ok(warmCard.includes("无 warm 会话"), "F21: the not-run card states its reason");
+    // ⑤ judged from the first session's api rows (skipped under the no-chat exemption)
+    const chatCard = cards.find((s) => s.includes("⑤ 首对话"));
+    assert.ok(chatCard, "the ⑤ card renders");
+    assert.ok(chatCard.includes("no chat in this session") || chatCard.includes("无对话豁免"), "the exemption note is relayed");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("F20: --out <path> before the directory does not swallow the directory", () => {
+  const dir = tmp();
+  try {
+    writeFileSync(join(dir, "size.json"), JSON.stringify(SIZE_OK));
+    const out = join(dir, "custom-report.html");
+    const res = runReport(dir, ["--out", out]);
+    // order swapped: --out <path> <dir> — the old parser resolved jsonDir to the out path
+    const res2 = spawnSync(
+      process.execPath,
+      [join(here, "scripts", "perf-report-html.mjs"), "--out", out, dir],
+      { encoding: "utf8" },
+    );
+    assert.equal(res2.status, 0, `stderr: ${res2.stderr}`);
+    const html = readFileSync(out, "utf8");
+    assert.ok(html.includes("① 安装包大小"), "the report was written from the right dir despite flag-before-positional");
+    assert.ok(!html.includes("六指标全部通过"), "sanity: still honest about unmeasured groups");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the full six-metric shape (all files present, no hang/regression) is the ONLY way to 六指标全部通过", () => {
+  const dir = tmp();
+  try {
+    writeFileSync(join(dir, "size.json"), JSON.stringify(SIZE_OK));
+    writeFileSync(join(dir, "install.json"), JSON.stringify(INSTALL_OK));
+    writeFileSync(join(dir, "sessions.json"), JSON.stringify({
+      machine: "ci-test", generatedAt: "t", mode: "full", exitCode: 0,
+      sessions: [
+        {
+          kind: "first", summary: { ok: 2, regression: 0, hang: 0, blocked: 0, skipped: 0 },
+          rows: [
+            { component: "shell-boot", durationMs: 6170, verdict: "ok", budget: 30000, sessionKind: "first" },
+            // F27: the ⑤ metric is only measured when a chat was actually
+            // sent — the green-label case MUST carry judged api rows, or it
+            // would be pinning a shape that never measured ⑤ (the exact
+            // false-green F27 removes).
+            { component: "run-enqueue", durationMs: 310, verdict: "ok", budget: 10000, sessionKind: "first" },
+            { component: "recording-done", durationMs: 2400, verdict: "ok", budget: 60000, sessionKind: "first" },
+          ],
+        },
+        {
+          kind: "warm", summary: { ok: 1, regression: 0, hang: 0, blocked: 0, skipped: 0 },
+          rows: [{ component: "shell-boot", durationMs: 1547, verdict: "ok", budget: 30000, sessionKind: "warm" }],
+        },
+      ],
+    }));
+    writeFileSync(join(dir, "uninstall.json"), JSON.stringify({
+      machine: "ci-test", generatedAt: "t", kind: "uninstall", app: "/gone.app", exitCode: 0,
+      rows: [
+        { component: "processes", durationMs: null, verdict: "ok", sessionKind: "uninstall" },
+        { component: "ports", durationMs: null, verdict: "ok", sessionKind: "uninstall" },
+        { component: "data-footprint", durationMs: null, verdict: "ok", sessionKind: "uninstall" },
+      ],
+    }));
+    const res = runReport(dir);
+    assert.equal(res.status, 0);
+    const html = readFileSync(join(dir, "report.html"), "utf8");
+    assert.ok(html.includes("六指标全部通过"), "all six groups judged with real api rows — the one shape that earns the label");
+    assert.ok(html.includes("未测量 0/6"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("F27: an all-skipped ⑤ (no-chat smoke shape) reads 未测完, never 六指标全部通过", () => {
+  const dir = tmp();
+  try {
+    writeFileSync(join(dir, "size.json"), JSON.stringify(SIZE_OK));
+    writeFileSync(join(dir, "install.json"), JSON.stringify(INSTALL_OK));
+    // the author's own local-run shape: six files, sessions carry a first
+    // session whose api rows are ALL skipped (no chat sent) — the headline
+    // used to read 六指标全部通过 while the ⑤ card itself said 未测量.
+    writeFileSync(join(dir, "sessions.json"), JSON.stringify({
+      machine: "ci-test", generatedAt: "t", mode: "full", exitCode: 0,
+      sessions: [
+        {
+          kind: "first", summary: { ok: 2, regression: 0, hang: 0, blocked: 0, skipped: 8 },
+          rows: [
+            { component: "shell-boot", durationMs: 6170, verdict: "ok", budget: 30000, sessionKind: "first" },
+            { component: "run-enqueue", durationMs: null, verdict: "skipped", budget: 10000, sessionKind: "first", note: "no chat in this session" },
+            { component: "recording-done", durationMs: null, verdict: "skipped", budget: 60000, sessionKind: "first", note: "no chat in this session" },
+          ],
+        },
+        {
+          kind: "warm", summary: { ok: 1, regression: 0, hang: 0, blocked: 0, skipped: 8 },
+          rows: [{ component: "shell-boot", durationMs: 1547, verdict: "ok", budget: 30000, sessionKind: "warm" }],
+        },
+      ],
+    }));
+    writeFileSync(join(dir, "uninstall.json"), JSON.stringify({
+      machine: "ci-test", generatedAt: "t", kind: "uninstall", app: "/gone.app", exitCode: 0,
+      rows: [
+        { component: "processes", durationMs: null, verdict: "ok", sessionKind: "uninstall" },
+        { component: "ports", durationMs: null, verdict: "ok", sessionKind: "uninstall" },
+        { component: "data-footprint", durationMs: null, verdict: "ok", sessionKind: "uninstall" },
+      ],
+    }));
+    const res = runReport(dir);
+    assert.equal(res.status, 0);
+    const html = readFileSync(join(dir, "report.html"), "utf8");
+    assert.ok(!html.includes("六指标全部通过"), "F27: ⑤ was exempted, not measured — ALL-OK is the false green");
+    assert.ok(html.includes("未测完"), "the banner must name ⑤ as unmeasured");
+    assert.ok(html.includes("未测量 1/6"), "the meta counts the exempted ⑤");
+    assert.ok(html.includes("未发送对话（无对话豁免）"), "the exemption is relayed as the reason");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("F27: the all-skipped ⑤ card badge reads 跳过（合理）, not 未测量 — relayed, not laundered", () => {
+  const dir = tmp();
+  try {
+    writeFileSync(join(dir, "sessions.json"), JSON.stringify({
+      machine: "ci-test", generatedAt: "t", mode: "full", exitCode: 0,
+      sessions: [{
+        kind: "first", summary: { ok: 1, regression: 0, hang: 0, blocked: 0, skipped: 8 },
+        rows: [
+          { component: "shell-boot", durationMs: 6170, verdict: "ok", budget: 30000, sessionKind: "first" },
+          { component: "run-enqueue", durationMs: null, verdict: "skipped", budget: 10000, sessionKind: "first", note: "no chat in this session" },
+        ],
+      }],
+    }));
+    const res = runReport(dir);
+    assert.equal(res.status, 0);
+    const html = readFileSync(join(dir, "report.html"), "utf8");
+    const cards = html.split('<section class="card"').slice(1);
+    const chatCard = cards.find((s) => s.includes("⑤ 首对话"));
+    assert.ok(chatCard, "the ⑤ card renders");
+    const header = chatCard.split("<table>")[0];
+    // the card is not-run (banner honest) but its rows were judged skipped —
+    // the badge must relay the verdict layer's own label, not claim 未测量
+    assert.ok(header.includes("跳过（合理）"), "F27: skipped maps to its own label in worstRowVerdict");
+    assert.ok(chatCard.includes("未发送对话（无对话豁免）"), "the reason is rendered on the card");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("F28: one hanging api row counts once — the meta reads hang 1, never hang 2", () => {
+  const dir = tmp();
+  try {
+    writeFileSync(join(dir, "sessions.json"), JSON.stringify({
+      machine: "ci-test", generatedAt: "t", mode: "full", exitCode: 1,
+      sessions: [{
+        kind: "first",
+        // the summary claims hang 1 — which covers the api row; the ⑤ block
+        // used to count that same row again and render "hang 2"
+        summary: { ok: 1, regression: 0, hang: 1, blocked: 0, skipped: 0 },
+        rows: [
+          { component: "shell-boot", durationMs: 6170, verdict: "ok", budget: 30000, sessionKind: "first" },
+          { component: "run-enqueue", durationMs: 60000, verdict: "hang", budget: 10000, sessionKind: "first", note: "stuck first chat" },
+        ],
+      }],
+    }));
+    const res = runReport(dir);
+    assert.equal(res.status, 0);
+    const html = readFileSync(join(dir, "report.html"), "utf8");
+    // the meta line: `hang N · regression N · 未测量 N/6`
+    const m = html.match(/hang (\d+) · regression (\d+) · 未测量 (\d+)\/6/);
+    assert.ok(m, "the meta line renders");
+    assert.equal(m[1], "1", "F28: the single hanging api row counts ONCE (session-summary + ⑤-block used to double it)");
+    assert.equal(m[2], "0");
+    // the ⑤ card still owns the row's verdict
+    const cards = html.split('<section class="card"').slice(1);
+    const chatCard = cards.find((s) => s.includes("⑤ 首对话"));
+    assert.ok(chatCard, "the ⑤ card renders");
+    assert.ok(chatCard.includes("超时/超标"), "the hanging api row is judged inside the ⑤ card");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("F29: the two-round smoke renders each ⑤ component ONCE — never duplicated", () => {
+  const dir = tmp();
+  try {
+    // the normal two-round smoke shape: both first and warm sessions emit
+    // the eight api pairs (all skipped without a chat) — the ⑤ table used
+    // to pool them and render every component twice.
+    const apiPair = (sessionKind) => ([
+      { component: "run-enqueue", durationMs: null, verdict: "skipped", budget: 10000, sessionKind, note: "no chat in this session" },
+      { component: "recording-done", durationMs: null, verdict: "skipped", budget: 60000, sessionKind, note: "no chat in this session" },
+    ]);
+    writeFileSync(join(dir, "sessions.json"), JSON.stringify({
+      machine: "ci-test", generatedAt: "t", mode: "full", exitCode: 0,
+      sessions: [
+        {
+          kind: "first", summary: { ok: 1, regression: 0, hang: 0, blocked: 0, skipped: 2 },
+          rows: [{ component: "shell-boot", durationMs: 6170, verdict: "ok", budget: 30000, sessionKind: "first" }, ...apiPair("first")],
+        },
+        {
+          kind: "warm", summary: { ok: 1, regression: 0, hang: 0, blocked: 0, skipped: 2 },
+          rows: [{ component: "shell-boot", durationMs: 1547, verdict: "ok", budget: 30000, sessionKind: "warm" }, ...apiPair("warm")],
+        },
+      ],
+    }));
+    const res = runReport(dir);
+    assert.equal(res.status, 0);
+    const html = readFileSync(join(dir, "report.html"), "utf8");
+    const cards = html.split('<section class="card"').slice(1);
+    const chatCard = cards.find((s) => s.includes("⑤ 首对话"));
+    assert.ok(chatCard, "the ⑤ card renders");
+    const rowsHtml = chatCard.split("<tbody>")[1];
+    const runEnqueueRows = (rowsHtml.match(/<tr>\s*<td>run-enqueue<\/td>/g) || []).length;
+    assert.equal(runEnqueueRows, 1, "F29: run-enqueue appears exactly ONCE in the ⑤ table (pooling both rounds used to double it)");
+    // the ⑤ rows come from ONE session only — the warm round's own
+    // measurements must not leak into the ⑤ table
+    assert.ok(!rowsHtml.includes("1547"), "the warm round's shell measurement must not leak into ⑤");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("F31: all six files present but one not-judged size row reads 未测完, never 六指标全部通过", () => {
+  const dir = tmp();
+  try {
+    // the F31 shape: an exit-3 size doc whose manifest lacks a piece — the
+    // ① GROUP is judged (doc parsed) but carries a not-judged ROW; the
+    // banner used to pass over the gap its own card badge names 未测量.
+    const exit3 = {
+      ...SIZE_OK,
+      rows: [
+        { component: "installer", durationMs: 554.2, verdict: "ok", budget: 830, sessionKind: "size" },
+        { component: "backend", durationMs: null, verdict: "not-judged", budget: 1430, sessionKind: "size", missing: "backend not in manifest piecesMB" },
+      ],
+      summary: { hang: 0, regression: 0, ok: 1, "not-judged": 1 },
+      exitCode: 3,
+    };
+    writeFileSync(join(dir, "size.json"), JSON.stringify(exit3));
+    writeFileSync(join(dir, "install.json"), JSON.stringify(INSTALL_OK));
+    writeFileSync(join(dir, "sessions.json"), JSON.stringify({
+      machine: "ci-test", generatedAt: "t", mode: "full", exitCode: 0,
+      sessions: [
+        {
+          kind: "first", summary: { ok: 2, regression: 0, hang: 0, blocked: 0, skipped: 0 },
+          rows: [
+            { component: "shell-boot", durationMs: 6170, verdict: "ok", budget: 30000, sessionKind: "first" },
+            { component: "run-enqueue", durationMs: 310, verdict: "ok", budget: 10000, sessionKind: "first" },
+            { component: "recording-done", durationMs: 2400, verdict: "ok", budget: 60000, sessionKind: "first" },
+          ],
+        },
+        {
+          kind: "warm", summary: { ok: 1, regression: 0, hang: 0, blocked: 0, skipped: 0 },
+          rows: [{ component: "shell-boot", durationMs: 1547, verdict: "ok", budget: 30000, sessionKind: "warm" }],
+        },
+      ],
+    }));
+    writeFileSync(join(dir, "uninstall.json"), JSON.stringify({
+      machine: "ci-test", generatedAt: "t", kind: "uninstall", app: "/gone.app", exitCode: 0,
+      rows: [
+        { component: "processes", durationMs: null, verdict: "ok", sessionKind: "uninstall" },
+        { component: "ports", durationMs: null, verdict: "ok", sessionKind: "uninstall" },
+        { component: "data-footprint", durationMs: null, verdict: "ok", sessionKind: "uninstall" },
+      ],
+    }));
+    const res = runReport(dir);
+    assert.equal(res.status, 0);
+    const html = readFileSync(join(dir, "report.html"), "utf8");
+    assert.ok(!html.includes("六指标全部通过"), "F31: a judged group carrying an unmeasured row must not earn the green banner");
+    assert.ok(html.includes("未测完"), "the banner names the partially-unmeasured group");
+    assert.ok(html.includes("未测量 1/6"), "the meta counts the group with row-level gaps");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("F30: a warm-round api hang never vanishes — merged into ⑤ and counted once", () => {
+  const dir = tmp();
+  try {
+    // the F30 shape: first session judged a full ok chat, warm session's
+    // run-enqueue is hang — the F29 one-session selection dropped the warm
+    // verdict entirely (banner read 六指标全部通过, meta hang 0).
+    writeFileSync(join(dir, "sessions.json"), JSON.stringify({
+      machine: "ci-test", generatedAt: "t", mode: "full", exitCode: 1,
+      sessions: [
+        {
+          kind: "first", summary: { ok: 2, regression: 0, hang: 0, blocked: 0, skipped: 0 },
+          rows: [
+            { component: "shell-boot", durationMs: 6170, verdict: "ok", budget: 30000, sessionKind: "first" },
+            { component: "run-enqueue", durationMs: 310, verdict: "ok", budget: 10000, sessionKind: "first" },
+          ],
+        },
+        {
+          kind: "warm", summary: { ok: 1, regression: 0, hang: 1, blocked: 0, skipped: 0 },
+          rows: [
+            { component: "shell-boot", durationMs: 1547, verdict: "ok", budget: 30000, sessionKind: "warm" },
+            { component: "run-enqueue", durationMs: 60000, verdict: "hang", budget: 10000, sessionKind: "warm", note: "stuck warm-round chat" },
+          ],
+        },
+      ],
+    }));
+    const res = runReport(dir);
+    assert.equal(res.status, 0);
+    const html = readFileSync(join(dir, "report.html"), "utf8");
+    // the measured hang is visible in the meta — counted ONCE
+    const m = html.match(/hang (\d+) · regression (\d+) · 未测量 (\d+)\/6/);
+    assert.ok(m, "the meta line renders");
+    assert.equal(m[1], "1", "F30: the warm round's hang must survive the merge (the one-session selection dropped it)");
+    assert.ok(!html.includes("六指标全部通过"), "a measured hang can never coexist with the green banner");
+    // the ⑤ table shows the merged row ONCE with the worse verdict
+    const cards = html.split('<section class="card"').slice(1);
+    const chatCard = cards.find((s) => s.includes("⑤ 首对话"));
+    assert.ok(chatCard, "the ⑤ card renders");
+    const rowsHtml = chatCard.split("<tbody>")[1];
+    const runEnqueueRows = (rowsHtml.match(/<tr>\s*<td>run-enqueue<\/td>/g) || []).length;
+    assert.equal(runEnqueueRows, 1, "merged: one row per component");
+    assert.ok(chatCard.includes("超时/超标"), "the hang verdict wins the merge");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("maintainer-round: the warm round's no-chat skipped never buries the first round's real verdict", () => {
+  const dir = tmp();
+  try {
+    // the maintainer's exact smoke shape after the fix: round 1 sends ONE
+    // real chat (all 8 api rows judged ok), round 2 is a pure launch (the
+    // warm-launch measurement is the point of the round — all 8 rows carry
+    // the no-chat exemption). The pre-fix severity table (skipped 1 > ok 0)
+    // let the warm round's exemption OUT-RANK the first round's real
+    // measurement, so ⑤ collapsed back to all-skipped "未测量" — the exact
+    // fake-unmeasured the maintainer rejected. The fix: skipped and
+    // not-judged are NOT measurements; only measured verdicts compete.
+    writeFileSync(join(dir, "size.json"), JSON.stringify(SIZE_OK));
+    writeFileSync(join(dir, "install.json"), JSON.stringify(INSTALL_OK));
+    writeFileSync(join(dir, "uninstall.json"), JSON.stringify({
+      machine: "ci-test", generatedAt: "t", kind: "uninstall", app: "/gone.app", exitCode: 0,
+      rows: [
+        { component: "processes", durationMs: null, verdict: "ok", sessionKind: "uninstall" },
+        { component: "ports", durationMs: null, verdict: "ok", sessionKind: "uninstall" },
+        { component: "data-footprint", durationMs: null, verdict: "ok", sessionKind: "uninstall" },
+      ],
+    }));
+    writeFileSync(join(dir, "sessions.json"), JSON.stringify({
+      machine: "ci-test", generatedAt: "t", mode: "full", exitCode: 0,
+      sessions: [
+        {
+          kind: "first", summary: { ok: 2, regression: 0, hang: 0, blocked: 0, skipped: 8 },
+          rows: [
+            { component: "shell-boot", durationMs: 6170, verdict: "ok", budget: 30000, sessionKind: "first" },
+            { component: "run-enqueue", durationMs: 310, verdict: "ok", budget: 10000, sessionKind: "first" },
+            { component: "recording-done", durationMs: 610, verdict: "ok", budget: 30000, sessionKind: "first" },
+          ],
+        },
+        {
+          kind: "warm", summary: { ok: 1, regression: 0, hang: 0, blocked: 0, skipped: 8 },
+          rows: [
+            { component: "shell-boot", durationMs: 1547, verdict: "ok", budget: 30000, sessionKind: "warm" },
+            { component: "run-enqueue", durationMs: null, verdict: "skipped", budget: 10000, sessionKind: "warm", note: "no chat in this session (pure launch smoke) — first-chat segments not judged" },
+            { component: "recording-done", durationMs: null, verdict: "skipped", budget: 30000, sessionKind: "warm", note: "no chat in this session (pure launch smoke) — first-chat segments not judged" },
+          ],
+        },
+      ],
+    }));
+    const res = runReport(dir);
+    assert.equal(res.status, 0);
+    const html = readFileSync(join(dir, "report.html"), "utf8");
+    // ⑤ is JUDGED: the first round's real ok survives the merge
+    const cards = html.split('<section class="card"').slice(1);
+    const chatCard = cards.find((s) => s.includes("⑤ 首对话"));
+    assert.ok(chatCard, "the ⑤ card renders");
+    const rowsHtml = chatCard.split("<tbody>")[1];
+    const runEnqueueRows = (rowsHtml.match(/<tr>\s*<td>run-enqueue<\/td>/g) || []).length;
+    assert.equal(runEnqueueRows, 1, "merged: one row per component");
+    assert.ok(chatCard.includes("310"), "the first round's measured duration renders");
+    assert.ok(chatCard.includes("first 轮判定（warm 轮 skipped）"), "the warm round's exemption is noted, not laundered into the verdict");
+    // the banner does NOT name ⑤ as unmeasured — the real round judged it
+    const m = html.match(/hang (\d+) · regression (\d+) · 未测量 (\d+)\/6/);
+    assert.ok(m, "the meta line renders");
+    assert.equal(m[3], "0", "⑤ is judged: the warm round's exemption cannot un-judge the first round's measurement");
+    // the one shape that earns the green banner: ①②③④⑤⑥ all judged
+    assert.ok(html.includes("六指标全部通过"), "a really-chatted round 1 keeps the all-green label earnable");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// --- trend curves (the D8 follow-up: numbers-only tables cannot show the
+// wobble — the report now curves every per-component metric across runs) --
+test("trend: two sibling stamp dirs render sparkline curves for every measured row", () => {
+  const { parent, dir } = trendFixture();
+  try {
+    // run 1 (older sibling): install 50s
+    mkdirSync(join(parent, "20261201-110000"), { recursive: true });
+    writeFileSync(join(parent, "20261201-110000", "install.json"), JSON.stringify({
+      ...INSTALL_OK, rows: [{ component: "install-dit", durationMs: 50000, verdict: "ok", budget: 180000, sessionKind: "install" }],
+    }));
+    // run 2 (older sibling): install 60s
+    mkdirSync(join(parent, "20261201-113000"), { recursive: true });
+    writeFileSync(join(parent, "20261201-113000", "install.json"), JSON.stringify({
+      ...INSTALL_OK, rows: [{ component: "install-dit", durationMs: 60000, verdict: "ok", budget: 180000, sessionKind: "install" }],
+    }));
+    // current: install 55s (INSTALL_OK holds 52000)
+    writeFileSync(join(dir, "install.json"), JSON.stringify(INSTALL_OK));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "report.html"), "utf8");
+    assert.ok(html.includes("历史趋势曲线"), "the trend section renders");
+    const sparkCount = (html.match(/<svg class="spark"/g) || []).length;
+    assert.ok(sparkCount >= 1, "at least one sparkline renders (install row)");
+    // the delta column: 52s current vs 60s previous → a down-delta renders
+    assert.ok(html.includes("delta-down"), "the vs-previous delta renders for a falling value");
+    // the run labels ride in the section header, oldest → newest, ALL as
+    // dates. The x axis reads as a timeline: history stamps AND the current
+    // run's own stamp render as "MM-DD HH:MM" (the word 当前 answered
+    // neither "when was this measured" nor anything else); the raw stamps
+    // survive as hover titles, and the FRESHEST tick is bolded.
+    assert.ok(html.includes("12-01 11:00"), "the older run's label renders as a DATE (stamp 20261201-110000)");
+    assert.ok(html.includes("12-01 12:00"), "the current run's label is ITS OWN date (stamp 20261201-120000), not the word 当前");
+    assert.ok(!/→\s*当前|当前\s*）/.test(html), "the 当前 placeholder is gone from the label chain");
+    assert.ok(/<title>20261201-110000<\/title>/.test(html), "the raw stamp survives as the hover title (traceability)");
+    assert.ok(/font-weight="700"[^>]*>(?:<title>[^<]*<\/title>)?12-01 12:00/.test(html), "the freshest run's tick is bolded");
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+test("trend: a no-history dir renders the one-point hint, never a curve section", () => {
+  const dir = tmp();
+  try {
+    writeFileSync(join(dir, "size.json"), JSON.stringify(SIZE_OK));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "report.html"), "utf8");
+    assert.ok(html.includes("暂无可比历史 run"), "the one-point hint renders");
+    assert.equal((html.match(/<svg class="spark"/g) || []).length, 0, "no curves without history");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("trend: trend.json (CI chain) is authoritative when present — sibling stamp dirs are ignored", () => {
+  const { parent, dir } = trendFixture();
+  try {
+    // a sibling that WOULD be picked up if the scan ran
+    mkdirSync(join(parent, "20261201-100000"), { recursive: true });
+    writeFileSync(join(parent, "20261201-100000", "install.json"), JSON.stringify(INSTALL_OK));
+    // but a trend.json chain with its own history wins
+    writeFileSync(join(dir, "trend.json"), JSON.stringify({
+      history: [
+        {
+          runId: 4440000001, sha: "aaa", branch: "main", generatedAt: "2026-11-30T00:00:00Z",
+          gates: [{ gate: "install", machine: "ci", rows: [{ component: "install-dit", sessionKind: "install", durationMs: 40000, verdict: "ok" }] }],
+          regressions: [], summary: { ok: 1, regression: 0, hang: 0, skipped: 0 },
+        },
+      ],
+    }));
+    writeFileSync(join(dir, "install.json"), JSON.stringify(INSTALL_OK));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "report.html"), "utf8");
+    // the trend label chain shows the DATE the trend.json run was measured
+    // (generatedAt), NOT the run id and NOT the sibling stamp — a GitHub run
+    // id is an opaque number on an axis. The run id survives as the hover
+    // title for forensics.
+    const trendHeader = html.split("历史趋势曲线")[1].split("CI 体系总览")[0];
+    assert.ok(trendHeader.includes("11-30 00:00"), "the trend.json generatedAt date is the history label");
+    assert.ok(!/4440000001 →|→ 4440000001|：4440000001/.test(trendHeader), "the run id did not leak onto the axis chain");
+    assert.ok(!trendHeader.includes("20261201-100000") && !trendHeader.includes("12-01 10:00"), "the sibling stamp dir did not leak into the CI chain (raw or as a date)");
+    assert.ok(html.includes("run 4440000001"), "the run id survives as the hover title (traceability)");
+    // current install (52s) vs trend.json previous (40s) → an up-delta
+    assert.ok(html.includes("delta-up"), "the delta is computed against the trend.json point");
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+// The two label forms are sliced literally, never re-zoned: a stamp dir is
+// machine-local time and a trend entry's ISO `generatedAt` is UTC. Put both on
+// one axis and the points disagree by the UTC offset while claiming the same
+// clock. The fixture below is exactly that shape — a stamp-named directory
+// ("20261201-120000") that also carries a trend.json, which is what
+// `perf-local-metrics.sh` produces once a CI chain is re-chained into it.
+// Every tick must then come from the chain's clock (ISO/UTC), including the
+// current run's, even though its directory could supply a local stamp.
+test("trend: one axis never mixes the ISO/UTC chain clock with a local stamp clock", () => {
+  const { parent, dir } = trendFixture(); // dir basename is "20261201-120000"
+  try {
+    // The current run's docs carry an ISO generatedAt that is NOT the same
+    // instant as its directory name, so the two clocks are distinguishable in
+    // the output: 2026-12-01T04:00Z vs the dir's 12:00 local reading.
+    const currentDoc = { ...INSTALL_OK, generatedAt: "2026-12-01T04:00:00.000Z" };
+    writeFileSync(join(dir, "install.json"), JSON.stringify(currentDoc));
+    writeFileSync(join(dir, "trend.json"), JSON.stringify({
+      history: [
+        {
+          runId: 4440000002, sha: "bbb", branch: "main", generatedAt: "2026-11-30T02:00:00Z",
+          gates: [{ gate: "install", machine: "ci", rows: [{ component: "install-dit", sessionKind: "install", durationMs: 40000, verdict: "ok" }] }],
+          regressions: [], summary: { ok: 1, regression: 0, hang: 0, skipped: 0 },
+        },
+      ],
+    }));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "report.html"), "utf8");
+    const trendHeader = html.split("历史趋势曲线")[1].split("CI 体系总览")[0];
+
+    // The history point is on the chain clock (UTC as written).
+    assert.ok(trendHeader.includes("11-30 02:00"), "the trend entry is labelled from its ISO generatedAt (UTC as written)");
+    // The current point must also be on that clock: 04:00 (generatedAt),
+    // NOT 12:00 (the directory's local stamp).
+    assert.ok(
+      trendHeader.includes("12-01 04:00"),
+      `the current run is labelled from the same clock as the chain it joins: ${trendHeader}`,
+    );
+    assert.ok(
+      !trendHeader.includes("12-01 12:00"),
+      `the local stamp of the current directory must not appear on an ISO/UTC axis: ${trendHeader}`,
+    );
+    // And the hover title follows the same choice, so the reading stays
+    // traceable to the value it came from.
+    assert.ok(
+      !/title="20261201-120000"/.test(trendHeader),
+      "the current point's title names the ISO generatedAt, not the local stamp",
+    );
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+// F70 (first fallback): the rule above said "one clock per axis", but its own
+// fallback broke it. When the current run had no parseable `generatedAt`, the
+// label chain fell through to `stampDateLabel(dirname)` — a machine-local
+// hour — and drew it on an axis whose other ticks came from UTC. That is the
+// same lie in a new place: the tick claims a clock it is not on. A run with no
+// reading must say so (当前) instead of borrowing the OTHER clock's.
+test("trend: an ISO axis never borrows the local stamp when the current run has no generatedAt", () => {
+  const { parent, dir } = trendFixture(); // dir basename is "20261201-120000"
+  try {
+    // no generatedAt at all — the unstamped local run
+    const { generatedAt, ...noStamp } = INSTALL_OK;
+    writeFileSync(join(dir, "install.json"), JSON.stringify(noStamp));
+    writeFileSync(join(dir, "trend.json"), JSON.stringify({
+      history: [{
+        runId: 4440000003, sha: "ddd", branch: "main", generatedAt: "2026-11-30T02:00:00Z",
+        gates: [{ gate: "install", machine: "ci-test", rows: [{ component: "install-dit", sessionKind: "install", durationMs: 40000, verdict: "ok" }] }],
+      }],
+    }));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "report.html"), "utf8");
+    const trendHeader = html.split("历史趋势曲线")[1].split("CI 体系总览")[0];
+
+    assert.ok(trendHeader.includes("11-30 02:00"), "the chain point is on the ISO clock");
+    // The local stamp "12-01 12:00" must NOT appear: that reading is on the
+    // other clock, and putting it here is exactly the bug.
+    assert.ok(
+      !trendHeader.includes("12-01 12:00"),
+      `F70: a run without generatedAt must not be dated from its local directory stamp on an ISO axis: ${trendHeader}`,
+    );
+    // It degrades to the clockless placeholder instead — and the raw stamp
+    // still rides the title, so the tick stays traceable to its directory.
+    assert.ok(trendHeader.includes("当前"), "the current run falls back to 当前 (a point claiming no clock)");
+    assert.ok(
+      /<title>20261201-120000<\/title>/.test(trendHeader),
+      "the directory stamp survives as the hover title — 当前 is not information loss",
+    );
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+// F70 (second fallback): a legacy chain entry with no parseable timestamp used
+// to render its bare runId in the slot every other tick fills with
+// "MM-DD HH:MM". "999888777" sitting between two dates reads as a reading of
+// the same kind, and on an axis whose whole point is "when" it is noise.
+test("trend: a chain entry with no timestamp is not labelled with its run id", () => {
+  const { parent, dir } = trendFixture();
+  try {
+    writeFileSync(join(dir, "install.json"), JSON.stringify({ ...INSTALL_OK, generatedAt: "2026-12-01T04:00:00.000Z" }));
+    writeFileSync(join(dir, "trend.json"), JSON.stringify({
+      history: [
+        {
+          runId: 4440000004, sha: "eee", generatedAt: "2026-11-29T01:00:00Z",
+          gates: [{ gate: "install", machine: "ci-test", rows: [{ component: "install-dit", sessionKind: "install", durationMs: 38000, verdict: "ok" }] }],
+        },
+        {
+          // legacy shape: an id, no generatedAt
+          runId: 999888777, sha: "fff",
+          gates: [{ gate: "install", machine: "ci-test", rows: [{ component: "install-dit", sessionKind: "install", durationMs: 41000, verdict: "ok" }] }],
+        },
+      ],
+    }));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "report.html"), "utf8");
+    const trendHeader = html.split("历史趋势曲线")[1].split("CI 体系总览")[0];
+
+    assert.ok(trendHeader.includes("11-29 01:00"), "the dated entry keeps its date");
+    assert.ok(
+      !/>999888777</.test(trendHeader),
+      `F70: a run id must never be rendered where the axis shows dates: ${trendHeader}`,
+    );
+    assert.ok(trendHeader.includes("无时间戳"), "the timestamp-less entry says so on the axis");
+    // ...and the id it DOES have stays available, just not as an axis reading.
+    assert.ok(
+      /<title>run 999888777[^<]*<\/title>/.test(trendHeader),
+      "the run id survives in the hover title (traceability without polluting the axis)",
+    );
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+test("trend: skipped rows leave gaps — an exemption is never a curve point", () => {
+  const { parent, dir } = trendFixture();
+  try {
+    // run 1: shell-boot measured, run-enqueue measured (chat sent)
+    mkdirSync(join(parent, "20261201-100000"), { recursive: true });
+    writeFileSync(join(parent, "20261201-100000", "sessions.json"), JSON.stringify({
+      machine: "ci-test", generatedAt: "t", mode: "full", exitCode: 0,
+      sessions: [{
+        kind: "first", summary: { ok: 2, regression: 0, hang: 0, blocked: 0, skipped: 0 },
+        rows: [
+          { component: "shell-boot", durationMs: 6170, verdict: "ok", budget: 30000, sessionKind: "first" },
+          { component: "run-enqueue", durationMs: 310, verdict: "ok", budget: 10000, sessionKind: "first" },
+        ],
+      }],
+    }));
+    // current: chat NOT sent — run-enqueue skipped, shell-boot still measured
+    writeFileSync(join(dir, "sessions.json"), JSON.stringify({
+      machine: "ci-test", generatedAt: "t", mode: "full", exitCode: 0,
+      sessions: [{
+        kind: "first", summary: { ok: 1, regression: 0, hang: 0, blocked: 0, skipped: 1 },
+        rows: [
+          { component: "shell-boot", durationMs: 6400, verdict: "ok", budget: 30000, sessionKind: "first" },
+          { component: "run-enqueue", durationMs: null, verdict: "skipped", budget: 10000, sessionKind: "first", note: "no chat in this session" },
+        ],
+      }],
+    }));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "report.html"), "utf8");
+    const trend = html.split("历史趋势曲线")[1].split("CI 体系总览")[0];
+    const firstCard = trend.split(`<details class="card trend"`).find((s) => s.includes("③ 首次初始化"));
+    assert.ok(firstCard, "the ③ trend card renders");
+    // shell-boot has 2 measured points → a polyline (curve) exists
+    const shellBody = firstCard.split("<tbody>")[1];
+    assert.ok(shellBody.includes("<polyline"), "shell-boot's two measured points connect as a line");
+    // the ⑤ merge: previous run-enqueue ok(310ms) vs current skipped →
+    // skipped (sev 0) never beats ok(2) — the ok point IS the curve's data
+    const chatCard = trend.split(`<details class="card trend"`).find((s) => s.includes("⑤ 首对话"));
+    if (chatCard) {
+      const circles = (chatCard.match(/<circle /g) || []).length;
+      const poly = (chatCard.match(/<polyline/g) || []).length;
+      assert.ok(circles >= 1 || poly >= 1, "⑤ renders at least the historic ok point");
+    }
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+// --- round-17 (F36/F37/F38): the trend chain is fed by CI artifacts, so it
+// must survive what artifacts carry and never draw a run twice -------------
+test("F36: a trend.json whose last entry IS the current run renders one current point and a real delta", () => {
+  const { parent, dir } = trendFixture();
+  try {
+    // the CI shape: perf-two-strike appended THIS run's entry to the chain
+    // before upload — the report used to append the dir again, drawing the
+    // same measurement twice (delta 0, the 环比 column dead exactly where
+    // the history is authoritative).
+    writeFileSync(join(dir, "trend.json"), JSON.stringify({
+      history: [
+        { runId: 111, gates: [{ gate: "install", machine: "ci", rows: [{ component: "install-dit", sessionKind: "install", durationMs: 40000, verdict: "ok" }] }] },
+        { runId: 222, gates: [{ gate: "install", machine: "ci", rows: [{ component: "install-dit", sessionKind: "install", durationMs: 52000, verdict: "ok" }] }] },
+      ],
+    }));
+    writeFileSync(join(dir, "install.json"), JSON.stringify({
+      machine: "ci", generatedAt: "t", kind: "install", installer: "/x.dmg",
+      rows: [{ component: "install-dit", durationMs: 52000, verdict: "ok", budget: 180000, sessionKind: "install" }],
+      exitCode: 0,
+    }));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "report.html"), "utf8");
+    const trend = html.split("历史趋势曲线")[1].split("CI 体系总览")[0];
+    // F36's own invariant: the current run is never drawn twice. Per-chart
+    // counting: every rendered curve carries exactly the TWO run points
+    // (40s, 52s) — a duplicate append would make one of them 3+.
+    // (F65 later removed the ② card's folded duplicate chart, so on this
+    // single-row fixture the surviving chart is the card-top curve alone;
+    // the per-chart equality below is what F36 actually pins and it holds.)
+    const chartCircles = (trend.match(/<svg class="(?:spark|bigchart)"[^>]*>[\s\S]*?<\/svg>/g) || [])
+      .map((s) => (s.match(/<circle /g) || []).length);
+    assert.ok(chartCircles.length >= 2, "the metric curve and the row sparkline both render");
+    for (const n of chartCircles) {
+      assert.equal(n, 2, "F36: every chart shows two DISTINCT points (40s, 52s) — the duplicate append is gone");
+    }
+    // the ② card: the metric-level curve is the VISIBLE one (F65 dropped the
+    // folded copy of the very same line), component rows below it.
+    const installCard = (trend.split(`<details class="card trend"`).find((s) => s.includes("② 安装时长")) || "");
+    assert.ok(installCard.includes("指标曲线"), "the metric-level curve renders at the card top");
+    assert.ok(/<details class="trend-rows"[^>]*>\s*<summary>/.test(installCard), "the component rows live in a nested fold");
+    assert.ok(!/<details class="trend-rows" open/.test(installCard), "the nested fold defaults CLOSED");
+    assert.ok(trend.includes("delta-up"), "F36: the delta is computed against the PREVIOUS run (52s vs 40s), not against itself");
+    assert.ok(trend.includes("12-01 12:00"), "the duplicate entry is relabeled with the current run's own date, never drawn twice");
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+test("F37: the size card's delta wears MB, never ms", () => {
+  const { parent, dir } = trendFixture();
+  try {
+    mkdirSync(join(parent, "20261201-110000"), { recursive: true });
+    writeFileSync(join(parent, "20261201-110000", "size.json"), JSON.stringify({
+      machine: "t", kind: "size", installer: { mb: 560 }, platform: "darwin",
+      rows: [{ component: "installer", durationMs: 560, verdict: "ok", budget: 830, sessionKind: "size" }],
+    }));
+    writeFileSync(join(dir, "size.json"), JSON.stringify({
+      machine: "t", kind: "size", installer: { mb: 600 }, platform: "darwin",
+      rows: [{ component: "installer", durationMs: 600, verdict: "ok", budget: 830, sessionKind: "size" }],
+    }));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "report.html"), "utf8");
+    const trend = html.split("历史趋势曲线")[1].split("CI 体系总览")[0];
+    assert.ok(trend.includes("+40MB"), "F37: the delta wears the row's own unit");
+    assert.ok(!trend.includes("+40ms"), "F37: a 40 MB growth must never read as a time");
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+test("F38: a malformed trend.json degrades to no-history, never takes the report down", () => {
+  const dir = tmp();
+  try {
+    // the maintainer's exact reproducer: gates is an object, not an array —
+    // the old shape only checked the container, so this threw during module
+    // evaluation and the six current cards were never written.
+    writeFileSync(join(dir, "trend.json"), JSON.stringify({ history: [{ runId: 1, gates: {} }] }));
+    writeFileSync(join(dir, "install.json"), JSON.stringify(INSTALL_OK));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "report.html"), "utf8");
+    assert.ok(html.includes("② 安装时长"), "the current run's cards still render");
+    // same one level deeper: rows is an object inside a well-shaped gate
+    writeFileSync(join(dir, "trend.json"), JSON.stringify({ history: [{ runId: 1, gates: [{ rows: {} }] }] }));
+    const res2 = runReport(dir);
+    assert.equal(res2.status, 0, `stderr: ${res2.stderr}`);
+    const html2 = readFileSync(join(dir, "report.html"), "utf8");
+    assert.ok(html2.includes("② 安装时长"), "the nested malformed shape also survives");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("F42: a shrinking size keeps its minus sign and rounds — never a positive-looking number or a float tail", () => {
+  const { parent, dir } = trendFixture();
+  try {
+    // the reviewers' exact reproducer: 600 → 554.2 MB. The F37 fix
+    // (`sign = d > 0 ? "+" : ""` + Math.abs) printed a positive-looking
+    // number, and fmtMB printed the float residue (54.200000000000045MB).
+    mkdirSync(join(parent, "20261201-110000"), { recursive: true });
+    writeFileSync(join(parent, "20261201-110000", "size.json"), JSON.stringify({
+      machine: "t", kind: "size", installer: { mb: 600 }, platform: "darwin",
+      rows: [{ component: "installer", durationMs: 600, verdict: "ok", budget: 830, sessionKind: "size" }],
+    }));
+    writeFileSync(join(dir, "size.json"), JSON.stringify({
+      machine: "t", kind: "size", installer: { mb: 554.2 }, platform: "darwin",
+      rows: [{ component: "installer", durationMs: 554.2, verdict: "ok", budget: 830, sessionKind: "size" }],
+    }));
+    // a shrinking TIME row rides the same wrapper — pin its sign too
+    writeFileSync(join(parent, "20261201-110000", "install.json"), JSON.stringify({
+      machine: "t", kind: "install", installer: "/x.dmg",
+      rows: [{ component: "install-dit", durationMs: 60000, verdict: "ok", budget: 180000, sessionKind: "install" }],
+    }));
+    writeFileSync(join(dir, "install.json"), JSON.stringify(INSTALL_OK));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "report.html"), "utf8");
+    const trend = html.split("历史趋势曲线")[1].split("CI 体系总览")[0];
+    assert.ok(trend.includes("-45.8MB"), "F42: the MB shrink wears its minus and rounds to one decimal");
+    assert.ok(!trend.includes("+45.8MB"), "F42: a shrink never reads as growth");
+    assert.ok(!/[.]\d{2,}MB/.test(trend), "F42: no float residue on the MB delta");
+    assert.ok(trend.includes("-8.0s"), "F42: a time shrink keeps its minus through the same wrapper");
+    assert.ok(!trend.includes("（--"), "F42: the percent never double-signs");
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+// --- the collapsible trend UI: one card per metric folds away, each row
+// expands a reading-size chart. The report must stay a single offline
+// file — the interaction is inline, zero dependencies. --------------------
+test("trend UI: cards fold (details/summary), rows expand big charts, the toggle script is inline", () => {
+  const { parent, dir } = trendFixture();
+  try {
+    mkdirSync(join(parent, "20261201-110000"), { recursive: true });
+    writeFileSync(join(parent, "20261201-110000", "install.json"), JSON.stringify({
+      machine: "ci-test", kind: "install", installer: "/x.dmg",
+      rows: [{ component: "install-dit", durationMs: 40000, verdict: "ok", budget: 180000, sessionKind: "install" }],
+    }));
+    writeFileSync(join(dir, "install.json"), JSON.stringify(INSTALL_OK));
+    // F65 removed the expander from single-row cards (① ②): there the fold
+    // held a second copy of the card-top curve. The expander's real home is a
+    // multi-row card, so the session fixture below is what exercises it.
+    const sess = (boot, ui) => JSON.stringify({
+      machine: "m", generatedAt: "t", mode: "full", exitCode: 0,
+      sessions: [{ kind: "first", rows: [
+        { component: "shell-boot", durationMs: boot, verdict: "ok", budget: 30000, sessionKind: "first" },
+        { component: "shell-ui", durationMs: ui, verdict: "ok", budget: 10000, sessionKind: "first" },
+      ] }],
+    });
+    writeFileSync(join(parent, "20261201-110000", "sessions.json"), sess(6000, 2800));
+    writeFileSync(join(dir, "sessions.json"), sess(6500, 3000));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "report.html"), "utf8");
+    const trend = html.split("历史趋势曲线")[1].split("CI 体系总览")[0];
+    // every trend card is a <details> (foldable) and defaults OPEN
+    const cards = trend.match(/<details class="card trend"/g) || [];
+    assert.ok(cards.length >= 1, "the trend cards render as <details>");
+    assert.ok(/<details class="card trend" open/.test(trend), "cards default open — the curves are the point");
+    assert.ok(trend.includes("<summary>"), "each card has a foldable summary");
+    // each measured row carries an expander: data-t body row + hidden detail row
+    assert.ok(/<tr class="trend-row" data-t="\d+-\d+"/.test(trend), "body rows carry the expander key");
+    assert.ok(/<tr class="trend-detail" id="d-\d+-\d+" hidden>/.test(trend), "detail rows are hidden until clicked");
+    // the detail row's id mirrors its body row's data-t (the JS pairs them)
+    const bodyKey = (trend.match(/data-t="(\d+-\d+)"/) || [])[1];
+    assert.ok(bodyKey, "a body row key exists");
+    assert.ok(trend.includes(`id="d-${bodyKey}"`), "the detail row id mirrors the body row key");
+    // the big chart carries axes + run labels + the budget line
+    const big = (trend.match(/<svg class="bigchart"[\s\S]*?<\/svg>/) || [])[0] || "";
+    assert.ok(big.includes('class="tick"'), "the big chart has axis ticks");
+    assert.ok(big.includes("预算"), "the big chart labels the budget line");
+    assert.ok(!big.includes("http://") && !big.includes("https://"), "no external URLs — offline single file");
+    // the toggle lives inline: a script tag, no src, wired via delegation
+    assert.ok(/<script>\s*\(function/.test(html), "the inline toggle script exists");
+    assert.ok(!/<script[^>]+src=/.test(html), "no external script src — the report is self-contained");
+    assert.ok(html.includes('closest("tr.trend-row[data-t]")'), "the toggle is event-delegated on the row");
+    // a run with no history still renders the hint line, no foldable cards
+    const res2solo = (() => {
+      const soloDir = tmp();
+      try {
+        writeFileSync(join(soloDir, "install.json"), JSON.stringify(INSTALL_OK));
+        const r = runReport(soloDir);
+        const h = readFileSync(join(soloDir, "report.html"), "utf8");
+        return { status: r.status, html: h };
+      } finally {
+        rmSync(soloDir, { recursive: true, force: true });
+      }
+    })();
+    assert.equal(res2solo.status, 0, `solo stderr: ${res2solo.stderr}`);
+    assert.ok(res2solo.html.includes("暂无可比历史 run"), "solo run keeps the no-history hint");
+    const soloTrend = res2solo.html.split("历史趋势曲线")[1].split("CI 体系总览")[0];
+    assert.ok(!soloTrend.includes('class="card trend"'), "no trend cards without history");
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+// --- ⑤ must never vanish silently: a history whose api rows are ALL
+// skipped (the no-chat exemption) renders an honest placeholder card —
+// the user cannot tell "not measured" apart from "not rendered" --------
+test("trend UI: F49 — a measured chat anywhere in history keeps the ⑤ exemption banner OFF, the curve ON", () => {
+  const { parent, dir } = trendFixture();
+  try {
+    // run 1: a real measured first-chat run
+    mkdirSync(join(parent, "20261201-100000"), { recursive: true });
+    writeFileSync(join(parent, "20261201-100000", "sessions.json"), JSON.stringify({
+      machine: "ci", generatedAt: "t", mode: "full", exitCode: 0,
+      sessions: [{
+        kind: "first",
+        rows: [
+          { component: "shell-boot", durationMs: 6100, verdict: "ok", budget: 30000, sessionKind: "first" },
+          { component: "run-enqueue", durationMs: 300, verdict: "ok", budget: 10000, sessionKind: "first" },
+          { component: "first-byte", durationMs: 4500, verdict: "ok", budget: 120000, sessionKind: "first" },
+        ],
+      }],
+    }));
+    // current: the no-chat exemption — api rows present but all skipped
+    writeFileSync(join(dir, "sessions.json"), JSON.stringify({
+      machine: "ci", generatedAt: "t", mode: "full", exitCode: 0,
+      sessions: [{
+        kind: "first",
+        rows: [
+          { component: "shell-boot", durationMs: 6400, verdict: "ok", budget: 30000, sessionKind: "first" },
+          { component: "run-enqueue", durationMs: null, verdict: "skipped", budget: 10000, sessionKind: "first" },
+          { component: "first-byte", durationMs: null, verdict: "skipped", budget: 120000, sessionKind: "first" },
+        ],
+      }],
+    }));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "report.html"), "utf8");
+    const trend = html.split("历史趋势曲线")[1].split("CI 体系总览")[0];
+    // the ⑤ card renders — with the MEASURED curve, never the exemption
+    // banner: "any api row exists" is true for every chain that ever
+    // measured a chat; the banner means "no api point anywhere is
+    // measured" (F49 — a measured card must never wear 未测量).
+    const chatCard = (trend.split(`<details class="card trend"`).find((s) => s.includes("⑤ 首对话")) || "");
+    assert.ok(chatCard, "the ⑤ trend card renders");
+    assert.ok(!chatCard.includes("chat-exempt"), "F49: no exemption banner when history measured a chat");
+    assert.ok(!chatCard.includes("历史 run 均未发送对话"), "F49: the 全为 skipped claim is not printed over measured points");
+    // and the run-1 measured points still ride the ⑤ curve
+    assert.ok(chatCard.includes("<circle"), "run 1's measured api points still chart");
+    // never a fake zero point for the skipped run
+    assert.ok(!chatCard.includes("组件明细（0 个"), "no empty fold renders");
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+// --- ⑤'s small metrics stay VISIBLE when skipped: the 8 api rows render
+// with the exemption note (not silence), and the model-call rows explain
+// themselves both ways — skipped says "no real model call", measured
+// wears the 模型调用 cost tag ------------------------------------------------
+test("trend ⑤: skipped api rows render with reasons; model-call rows carry the callout both ways", () => {
+  const { parent, dir } = trendFixture();
+  try {
+    // two runs, both no-chat: every ⑤ row is skipped
+    mkdirSync(join(parent, "20261201-100000"), { recursive: true });
+    writeFileSync(join(parent, "20261201-100000", "sessions.json"), JSON.stringify({
+      machine: "ci", generatedAt: "t", mode: "full", exitCode: 0,
+      sessions: [{
+        kind: "first",
+        rows: [
+          { component: "shell-boot", durationMs: 6100, verdict: "ok", budget: 30000, sessionKind: "first" },
+          { component: "run-enqueue", durationMs: null, verdict: "skipped", budget: 10000, sessionKind: "first" },
+          { component: "model-dispatch", durationMs: null, verdict: "skipped", budget: 60000, sessionKind: "first" },
+          { component: "first-byte", durationMs: null, verdict: "skipped", budget: 120000, sessionKind: "first" },
+        ],
+      }],
+    }));
+    writeFileSync(join(dir, "sessions.json"), JSON.stringify({
+      machine: "ci", generatedAt: "t", mode: "full", exitCode: 0,
+      sessions: [{
+        kind: "first",
+        rows: [
+          { component: "shell-boot", durationMs: 6400, verdict: "ok", budget: 30000, sessionKind: "first" },
+          { component: "run-enqueue", durationMs: null, verdict: "skipped", budget: 10000, sessionKind: "first" },
+          { component: "model-dispatch", durationMs: null, verdict: "skipped", budget: 60000, sessionKind: "first" },
+          { component: "first-byte", durationMs: null, verdict: "skipped", budget: 120000, sessionKind: "first" },
+        ],
+      }],
+    }));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "report.html"), "utf8");
+    const trend = html.split("历史趋势曲线")[1].split("CI 体系总览")[0];
+    const chatCard = (trend.split(`<details class="card trend"`).find((s) => s.includes("⑤ 首对话")) || "");
+    assert.ok(chatCard, "the ⑤ card renders");
+    // F49's other half: all api points skipped everywhere -> the exemption
+    // banner DOES render (an honest placeholder, never silence)
+    assert.ok(chatCard.includes("chat-exempt"), "F49: all-skipped chain keeps the exemption banner");
+    assert.ok(chatCard.includes("无对话豁免"), "the banner explains the exemption");
+    // the skipped row is VISIBLE with its reason
+    assert.ok(chatCard.includes("skipped-row"), "skipped api rows render as rows");
+    assert.ok(chatCard.includes("skip-note"), "the skip reason renders");
+    assert.ok(chatCard.includes("真实模型调用未发生"), "the model-call skip reason names the model explicitly");
+    // the pure scheduling skip reason is distinct
+    assert.ok(chatCard.includes("未发送对话，此段未计时"), "non-model rows say the chat was not sent");
+
+    // measured model rows: a run WITH a chat — the model cost wears its tag
+    // dir2 follows the stamp-dir layout (parent + timestamped child) so the
+    // sibling history scan stays INSIDE this fixture — a bare tmp() dir would
+    // leak stamp dirs into the shared system temp dir and pollute other tests.
+    const parent2 = tmp();
+    const dir2 = join(parent2, "20261201-120000");
+    mkdirSync(join(parent2, "20261201-100000"), { recursive: true });
+    mkdirSync(dir2, { recursive: true });
+    try {
+      // history run: the chat happened — all 4 rows measured
+      writeFileSync(join(parent2, "20261201-100000", "sessions.json"), JSON.stringify({
+        machine: "ci", generatedAt: "t", mode: "full", exitCode: 0,
+        sessions: [{
+          kind: "first",
+          rows: [
+            { component: "shell-boot", durationMs: 6100, verdict: "ok", budget: 30000, sessionKind: "first" },
+            { component: "run-enqueue", durationMs: 300, verdict: "ok", budget: 10000, sessionKind: "first" },
+            { component: "model-dispatch", durationMs: 8000, verdict: "ok", budget: 60000, sessionKind: "first" },
+            { component: "first-byte", durationMs: 4500, verdict: "ok", budget: 120000, sessionKind: "first" },
+          ],
+        }],
+      }));
+      // current run: also chatted — the latest model cost rides the rows
+      writeFileSync(join(dir2, "sessions.json"), JSON.stringify({
+        machine: "ci", generatedAt: "t", mode: "full", exitCode: 0,
+        sessions: [{
+          kind: "first",
+          rows: [
+            { component: "shell-boot", durationMs: 6400, verdict: "ok", budget: 30000, sessionKind: "first" },
+            { component: "run-enqueue", durationMs: 310, verdict: "ok", budget: 10000, sessionKind: "first" },
+            { component: "model-dispatch", durationMs: 9200, verdict: "ok", budget: 60000, sessionKind: "first" },
+            { component: "first-byte", durationMs: 5100, verdict: "ok", budget: 120000, sessionKind: "first" },
+          ],
+        }],
+      }));
+      const r2 = runReport(dir2);
+      assert.equal(r2.status, 0, `stderr: ${r2.stderr}`);
+      const h2 = readFileSync(join(dir2, "report.html"), "utf8");
+      const t2 = h2.split("历史趋势曲线")[1].split("CI 体系总览")[0];
+      const chat2 = (t2.split(`<details class="card trend"`).find((s) => s.includes("⑤ 首对话")) || "");
+      assert.ok(chat2, "the ⑤ card renders for measured runs");
+      assert.ok(chat2.includes("模型调用"), "measured model rows wear the 模型调用 tag");
+      assert.ok(chat2.includes("model-tag"), "the tag class is present");
+      assert.ok(chat2.includes("9.2s"), "the latest model cost value renders");
+      // F49 pins on the measured chain too: banner must stay OFF here
+      assert.ok(!chat2.includes("chat-exempt"), "F49: measured chain never wears the exemption banner");
+    } finally {
+      rmSync(parent2, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+// --- F44: the big chart's y-axis ticks are division products
+// ((yMax/4)*k); the integer-ms fast path printed 0.30000000000000004ms
+// into the SVG text. Ticks must round to one decimal — the axis is a
+// reading aid, not a float showcase ----------------------------------------
+test("trend UI: F44 — big-chart y-axis ticks never print float residue", () => {
+  const { parent, dir } = trendFixture();
+  try {
+    // F50: the fixture must land in the residue zone or this test is green on
+    // the code it is meant to catch. With a budget on the row, yMax is
+    // budget-dominated (`max(maxV, budget) * 1.12`) and yMax/4 falls on whole
+    // seconds — the pre-fix formatter already prints `0ms / 8.4s / 16.8s …`.
+    // Dropping the budget on the dominant row makes yMax = maxV * 1.18, where
+    // the quarter steps are fractions: 3 * 1.18 = 3.54 -> 0.885 / 1.77 /
+    // 2.655 / 3.54, the classic residue zone for the old `(yMax/4)*k` +
+    // integer fast path.
+    mkdirSync(join(parent, "20261201-100000"), { recursive: true });
+    writeFileSync(join(parent, "20261201-100000", "sessions.json"), JSON.stringify({
+      machine: "ci", generatedAt: "t", mode: "full", exitCode: 0,
+      sessions: [{
+        kind: "first",
+        rows: [
+          // no budget on the dominant row: yMax comes from the data, not a budget
+          { component: "shell-boot", durationMs: 3, verdict: "ok", sessionKind: "first" },
+          { component: "run-enqueue", durationMs: 1, verdict: "ok", budget: 10000, sessionKind: "first" },
+          { component: "model-dispatch", durationMs: 2, verdict: "ok", budget: 60000, sessionKind: "first" },
+          { component: "first-byte", durationMs: 3, verdict: "ok", budget: 120000, sessionKind: "first" },
+        ],
+      }],
+    }));
+    writeFileSync(join(dir, "sessions.json"), JSON.stringify({
+      machine: "ci", generatedAt: "t", mode: "full", exitCode: 0,
+      sessions: [{
+        kind: "first",
+        rows: [
+          { component: "shell-boot", durationMs: 3, verdict: "ok", sessionKind: "first" },
+          { component: "run-enqueue", durationMs: 2, verdict: "ok", budget: 10000, sessionKind: "first" },
+          { component: "model-dispatch", durationMs: 2, verdict: "ok", budget: 60000, sessionKind: "first" },
+          { component: "first-byte", durationMs: 2, verdict: "ok", budget: 120000, sessionKind: "first" },
+        ],
+      }],
+    }));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "report.html"), "utf8");
+    const trend = html.split("历史趋势曲线")[1].split("CI 体系总览")[0];
+    // every big chart's tick texts: no long float trails anywhere
+    const bigcharts = trend.match(/<svg class="bigchart"[\s\S]*?<\/svg>/g) || [];
+    assert.ok(bigcharts.length > 0, "big charts render for this chain");
+    for (const svg of bigcharts) {
+      const ticks = svg.match(/<text[^>]*class="tick"[^>]*>([^<]*)<\/text>/g) || [];
+      assert.ok(ticks.length > 0, "ticks render");
+      for (const t of ticks) {
+        const val = t.replace(/<[^>]*>/g, "");
+        assert.ok(!/\d\.\d{3,}/.test(val), `F44: tick "${val}" carries float residue`);
+      }
+    }
+    // F50: prove the fixture actually exercises the bug — the OLD formatter
+    // (no rounding for non-integer ticks, `v + "ms"` string concat) must
+    // print residue on these very numbers. Without this the test could go
+    // green on the pre-fix code and pin nothing. maxV is 3 in BOTH runs, so
+    // yMax = 3 * 1.18 = 3.54 and the quarter steps are 0.885 / 1.77 / 2.655 /
+    // 3.54; (3.54/4)*3 in binary float is 2.6550000000000002, which the old
+    // `v + "ms"` concat printed verbatim. maxV = 4 was the wrong pick: its
+    // steps (1.18 / 2.36 / 3.54 / 4.72) all land clean.
+    const yMax = 3 * 1.18;
+    const oldFmt = (ms) => (ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`);
+    const oldTicks = [0, 1, 2, 3, 4].map((k) => oldFmt((yMax / 4) * k));
+    assert.ok(
+      oldTicks.some((t) => /\d\.\d{3,}/.test(t)),
+      `F50: the fixture must produce float residue under the old formatter, got ${oldTicks.join(" / ")}`,
+    );
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+// --- the local chain serves TWO machines (the user's mac and the user's
+// win box run perf-local against the same shared/synced dir): a win run's
+// durations are not comparable points on a mac curve (and vice versa) —
+// a mixed chain fakes deltas between hardware. The chain filters to the
+// CURRENT run's machine, SAYS what it dropped, and --machine-filter=off
+// renders the full mixed chain ---------------------------------------------
+test("trend machine split: a mixed mac/win chain curves only the current machine's runs, says so, and --machine-filter=off restores the full chain", () => {
+  const parent = tmp();
+  const dir = join(parent, "20261203-100000");
+  mkdirSync(join(parent, "20261201-100000"), { recursive: true }); // mac history
+  mkdirSync(join(parent, "20261202-100000"), { recursive: true }); // win history
+  mkdirSync(dir, { recursive: true }); // current: mac
+  try {
+    const rows = (ms) => [
+      { component: "shell-boot", durationMs: ms, verdict: "ok", budget: 30000, sessionKind: "first" },
+      { component: "run-enqueue", durationMs: ms, verdict: "ok", budget: 10000, sessionKind: "first" },
+    ];
+    const mk = (machine, ms) => JSON.stringify({
+      machine, generatedAt: "t", mode: "full", exitCode: 0,
+      sessions: [{ kind: "first", rows: rows(ms) }],
+    });
+    writeFileSync(join(parent, "20261201-100000", "sessions.json"), mk("mac-book", 1000));
+    writeFileSync(join(parent, "20261202-100000", "sessions.json"), mk("win-box", 2222));
+    writeFileSync(join(dir, "sessions.json"), mk("mac-book", 1100));
+    // default (auto): the win run drops out of the curve chain
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "report.html"), "utf8");
+    const trend = html.split("历史趋势曲线")[1].split("CI 体系总览")[0];
+    assert.ok(trend.includes("已过滤 1 个其他机器的 run"), "the filtered count is printed, never silent");
+    assert.ok(trend.includes("mac-book"), "the current machine is named");
+    // the win run's value must NOT ride any curve
+    assert.ok(!trend.includes("2.2s"), "the win run's duration is not a curve point on the mac chain");
+    assert.ok(trend.includes("1.1s"), "the current mac run's value charts");
+    // the x-axis labels: mac history + 当前 only — the win stamp is gone
+    assert.ok(!trend.includes("20261202-100000"), "the win stamp dir label is filtered out of the chain");
+    assert.ok(trend.includes("20261201-100000"), "the mac history stamp stays");
+    // --machine-filter=off: the full mixed chain renders (labels present)
+    const res2 = runReport(dir, ["--machine-filter", "off"]);
+    assert.equal(res2.status, 0, `stderr: ${res2.stderr}`);
+    const html2 = readFileSync(join(dir, "report.html"), "utf8");
+    const trend2 = html2.split("历史趋势曲线")[1].split("CI 体系总览")[0];
+    assert.ok(trend2.includes("20261202-100000"), "off mode: the win run's label is back in the chain");
+    assert.ok(!trend2.includes("已过滤"), "off mode: no filter note");
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+// --- the Windows one-click chain (perf-local-metrics-win.ps1) shares the
+// mac chain's contract from the report's side: it files the same D3 JSONs
+// under the same perf-local/<stamp>/ layout, so its runs render through
+// the SAME renderer and machine-split. Static contract pins (the .ps1
+// cannot execute on macOS — the test asserts structure, not behavior) ----
+test("win chain: perf-local-metrics-win.ps1 writes the same contract (D3 JSONs, stamp dir, machine tag, report step)", () => {
+  const ps1 = readFileSync(join(here, "scripts", "perf-local-metrics-win.ps1"), "utf8");
+  // the FIVE-step chain drives the win twins of the gates the CI win job
+  // runs, plus the smoke the CI macOS job owns — the full six metrics
+  assert.ok(ps1.includes("perf-install-gate-win.ps1"), "step 1: the win install gate (NSIS /S)");
+  assert.ok(ps1.includes("perf-size-gate.mjs"), "step 2: the size gate (node, platform-shared)");
+  assert.ok(ps1.includes("perf-smoke-win.ps1"), "step 3: the win smoke — the ③④⑤ session chain on real win hardware");
+  assert.ok(ps1.includes("perf-uninstall-check-win.ps1"), "step 4: the win residue check — the user's explicit ask: win needs uninstall");
+  assert.ok(ps1.includes("perf-report-html.mjs"), "step 5: the report renderer (one renderer for both platforms)");
+  // the D3 collection contract: the same JSON dir + machine tag plumbing
+  assert.ok(ps1.includes("SD_PERF_JSON_DIR"), "the D3 JSON dir env is set for every gate");
+  assert.ok(ps1.includes("SD_PERF_MACHINE"), "the machine tag rides every JSON — the trend chain splits mac/win curves on it");
+  assert.ok(/perf-local\\?\$?stamp/.test(ps1) || ps1.includes("perf-local"), "output lands under release/perf-local/<stamp> — the same sibling-scan chain");
+  // the residue hand-off rides the smoke's smoke-paths.json (the mac
+  // chain's exact flow) — the checker sweeps the smoke's throwaway paths
+  // by reference, never the checker's own argv
+  assert.ok(ps1.includes("smoke-paths.json"), "the residue check feeds off smoke-paths.json (the D7 hand-off)");
+  assert.ok(/-PathsFrom/.test(ps1), "the residue check reads the hand-off via -PathsFrom (F16: the swept paths never ride argv)");
+  // a gate failing never aborts the chain (the mac chain's contract)
+  assert.ok(ps1.includes("chain continues"), "a red gate is recorded, the chain still runs");
+  // the smoke is skippable (mock/validation runs on boxes without a
+  // built installer) — and skipping also skips the residue check
+  assert.ok(/SkipSmoke/.test(ps1), "-SkipSmoke keeps the ①②-only shape honest (residue check skipped too)");
+  // the chain forwards the smoke's judged log as report evidence
+  assert.ok(ps1.includes("SD_SMOKE_LOG_OUT"), "SD_SMOKE_LOG_OUT lands the judged delta in the report dir");
+});
+
+// --- the Windows smoke (perf-smoke-win.ps1) is the mac smoke's twin: the
+// ③④⑤ measurement chain the win one-click runs between install and
+// uninstall. The .ps1 cannot execute on macOS — the pins below assert
+// STRUCTURE the win machine's first run will rely on. Every pin traces
+// to a mac-smoke rail this file must keep honoring after edits. ------
+test("win smoke: perf-smoke-win.ps1 keeps the mac smoke's rails and chat chain (static contract)", () => {
+  const ps1 = readFileSync(join(here, "scripts", "perf-smoke-win.ps1"), "utf8");
+  const mac = readFileSync(join(here, "scripts", "perf-smoke-mac.sh"), "utf8");
+
+  // rail 1: wizard state backup/seed/restore — the real %APPDATA% user
+  // state, seeded step=done + a throwaway dataDir, restored on every exit
+  assert.ok(ps1.includes("wizard-state.json"), "rail 1: seeds the real userData wizard state");
+  assert.ok(/Backups.*UserData.*Backup|UserData\s*=.*Backup/.test(ps1.replace(/\n/g, " ")), "rail 1: backup pairs recorded for restore");
+  assert.ok(/Restore-Wizard/.test(ps1), "rail 1: restore runs in cleanup (mac's trap equivalent)");
+  assert.ok(ps1.includes('step = "done"'), "rail 1: seed step=done skips the wizard UI");
+  // PS 5.1: the seed JSON must be BOM-less (app-side Node JSON.parse)
+  assert.ok(/UTF8Encoding\(\$false\)/.test(ps1), "rail 1: BOM-less writes via UTF8Encoding($false) — PS 5.1 utf8 writes a BOM");
+
+  // rail 2: byte-offset delta judging, rotation-safe
+  assert.ok(/Get-LogDelta/.test(ps1) && /offset/i.test(ps1), "rail 2: byte-offset delta reads (only the appended delta judged)");
+  assert.ok(/size -lt \$Offset/.test(ps1), "rail 2: shrank-past-offset = rotation, whole file is the delta");
+  // api.log fold: the ⑤ api pairs live in <dataDir>\logs\api.log
+  assert.ok(/Fold-ApiDelta/.test(ps1) && /api\.log/.test(ps1), "rail 2b: api.log delta folds into the judged log");
+  // F33 rail 2: the sent chat's run-enqueue done pair must land in the judged log
+  assert.ok(/run-enqueue/.test(ps1) && /phase=done/.test(ps1), "F33 rail 2: run-enqueue done pair asserted in the judged log");
+
+  // rail 3: single-instance preflight
+  assert.ok(/Get-Process -Name "ScienceDiscovery"/.test(ps1), "rail 3: running-instance preflight (single-instance lock)");
+  assert.ok(/SD_SMOKE_SKIP_LOCK/.test(ps1), "rail 3: SD_SMOKE_SKIP_LOCK=1 bypass for mock runs");
+
+  // the chat chain (⑤'s own measurement): every mac step, win spelling
+  // chat 1: the HEALTH-200 regex as written in the ps1 (dots escaped PS-style)
+  assert.ok(/url=http:\/\/127\\\.0\\\.0\\\.1:\\d\+\/api\/health/.test(ps1), "chat 1: API origin from the run's HEALTH-200 evidence line");
+  // chat 1, which match: a relaunched or reconnecting app emits a SECOND
+  // HEALTH line on a new port, so the first match is a dead address. Both
+  // platforms must therefore take the LAST one — the mac smoke always has
+  // (`tail -1`), and the win twin used `[regex]::Match` (first match) until
+  // this assertion existed. Pin the choice on both sides, and pin that the
+  // win code does not silently fall back to the single-match form.
+  assert.ok(
+    /grep -o 'url=http:\/\/127\.0\.0\.1:\[0-9\]\*\/api\/health' \| tail -1/.test(mac),
+    "chat 1 (mac): the API origin is the LAST HEALTH line in the delta",
+  );
+  assert.ok(
+    /\[regex\]::Matches\(\$delta/.test(ps1) && /\$hits\[\$hits\.Count - 1\]/.test(ps1),
+    "chat 1 (win): the API origin is the LAST HEALTH line in the delta, not the first match",
+  );
+  assert.ok(
+    !/\[regex\]::Match\(\$delta/.test(ps1),
+    "chat 1 (win): the single-match form is gone — it took the first, possibly dead, origin",
+  );
+  assert.ok(/secrets\\auth-token/.test(ps1), "chat 2: Bearer token from <dataDir>\\secrets\\auth-token");
+  assert.ok(/sd-mock-model\.mjs/.test(ps1) && /listening on 127\\\.0\\\.0\\\.1/.test(ps1), "chat 3: the mock prints its kernel-bound port; smoke waits for the line");
+  assert.ok(/openai-chat-completions/.test(ps1), "chat 4: the wire family the API requires (variant names rejected)");
+  assert.ok(/effective\.modelId/.test(ps1) && /-ne \$model\.id/.test(ps1), "chat 4: settings PUT round-trip verification (F34 fixture-fault guard)");
+  assert.ok(/"status":"\(completed\|failed\|cancelled\|interrupted\)"/.test(ps1), "chat 5: F40 terminal set matches the schema's own RunStatus values");
+  assert.ok(/run-enqueue","run-schedule","agent-build","skills-list","skills-import","model-dispatch","first-byte","recording-done/.test(ps1), "chat 5: the eight api components' budgets sum bounds the drain (F39)");
+  assert.ok(/CancellationTokenSource/.test(ps1), "chat 5: PS 5.1 HttpClient.Timeout does not cut a stalled stream — the CTS is the real bound");
+  // bot round-20 F54/F55/F56: the budget file path rides ARGV, not the JS
+  // source — in PowerShell "\\\\" is a TWO-character literal (an embedded
+  // .Replace("\\\\", "/") never matches Join-Path's single backslashes, and
+  // an embedded path reaches node as require("C:\\Users\\…") where \\U \\p \\t
+  // are illegal escapes that throw into a silent fallback). The ms sum is
+  // divided to seconds ONCE — a raw ms value in FromSeconds() bounds a
+  // stalled stream at ~90 hours, not 325 s. An unreadable budget fails
+  // LOUDLY — a silent 325 fallback would quietly shorten the F14-class
+  // settle windows the mac twin derives from the same file.
+  assert.ok(ps1.includes("require(process.argv[1])"), "chat 5: the budget path rides argv — an embedded Windows path throws on \\U \\p \\t escapes (F55)");
+  assert.ok(!ps1.includes('Replace("\\\\", "/")'), "chat 5: the two-character \"\\\\\" Replace is gone — it never matched a single backslash (F55)");
+  assert.ok(ps1.includes("$budgetS = [int]($budgetMsVal / 1000)"), "chat 5: the ms sum divides to seconds exactly once — FromSeconds wants seconds, a raw ms bounds ~90 h (F54)");
+  assert.ok(ps1.includes("refusing the fallback"), "chat 5: an unreadable budget fails loudly — no silent 325 fallback (F54/F55)");
+  assert.ok(ps1.includes("WARN: cannot read the warmup budget"), "warmup: a broken read falls to the 20s floor with a WARN — the floor exists for a broken number, not a broken read (F55)");
+  // F56: an empty mock log must reach the graceful failure, not an
+  // ArgumentNullException from [regex]::Match($null, …)
+  assert.ok(ps1.includes("if ($txt) {"), "chat 3: Get-Content -Raw's $null on an empty log is guarded before [regex]::Match (F56)");
+
+  // rounds: round 2 relaunches the same exe on the same dataDir, no chat
+  assert.ok(/SD_SMOKE_ROUNDS/.test(ps1), "rounds: SD_SMOKE_ROUNDS env (default 2)");
+  assert.ok(/round 2: relaunching the same exe on the same dataDir/i.test(ps1), "rounds: warm-session relaunch without a chat");
+
+  // cleanup ordering + tree kills (the mac EXIT trap's ordering, win spelling)
+  assert.ok(/Kill-AppTree/.test(ps1) && /taskkill \/PID .* \/T \/F/.test(ps1), "cleanup: taskkill /T tree-kill (mac BFS descendant kill, F22 shape)");
+  const cleanupIdx = ps1.indexOf("function Cleanup");
+  const restoreIdx = ps1.indexOf("Restore-Wizard", cleanupIdx);
+  const wipeIdx = ps1.indexOf("Remove-Item -Recurse -Force $SmokeDir", cleanupIdx);
+  assert.ok(cleanupIdx >= 0 && restoreIdx > cleanupIdx && wipeIdx > restoreIdx, "cleanup: app tree-kill → wizard restore → wipe, in order");
+  // finally: cleanup runs on EVERY exit path (PS has no bash EXIT trap)
+  const finallyIdx = ps1.indexOf("} finally {");
+  const cleanupCallIdx = ps1.indexOf("Cleanup", finallyIdx);
+  assert.ok(finallyIdx > 0 && cleanupCallIdx > finallyIdx, "cleanup wired through try/finally — runs on failure/Ctrl-C too");
+  // the try opens BEFORE the wizard seeding: a copy failure must not
+  // leave the user's real wizard-state pointing at a deleted throwaway.
+  // (Search from the try onward — the header comment also says "rail 1".)
+  const tryIdx = ps1.indexOf("try {");
+  const seedIdx = ps1.indexOf("WriteAllText($existing", tryIdx);
+  assert.ok(tryIdx >= 0 && seedIdx > tryIdx, "try opens before the wizard seeding — no mutation happens outside the guarded region");
+
+  // evidence hand-offs the chain consumes
+  assert.ok(/SD_SMOKE_LOG_OUT/.test(ps1), "SD_SMOKE_LOG_OUT: the judged delta copy the chain tees");
+  assert.ok(/smoke-paths\.json/.test(ps1) && /appCopy/.test(ps1) && /dataDir/.test(ps1), "smoke-paths.json: {appCopy, dataDir} hand-off for the residue check (D7)");
+  assert.ok(/SD_PERF_JSON_DIR/.test(ps1), "SD_PERF_JSON_DIR: sessions.json lands for the report");
+
+  // exit codes: gate codes pass through; smoke-specific codes documented
+  assert.ok(/exit \$LASTEXITCODE/.test(ps1), "the gate's exit code passes through untouched");
+  for (const c of [2, 6, 7]) {
+    assert.ok(new RegExp(`exit.*\\s${c}\\b|Die .* ${c}\\b|, ${c}\\b`).test(ps1), `exit code ${c} documented in the header and used`);
+  }
+
+  // the mac parity pins: what the mac smoke guarantees, the win twin keeps
+  assert.ok(mac.includes("AGENT-READY") && ps1.includes("AGENT-READY"), "parity: both smokes wait on AGENT-READY");
+  assert.ok(mac.includes("sd-mock-model.mjs") && ps1.includes("sd-mock-model.mjs"), "parity: both use the same one-file mock");
+  assert.ok(mac.includes("perf-gate.mjs") && ps1.includes("perf-gate.mjs"), "parity: both judge through the same gate");
+  assert.ok(mac.includes("warmup-done") && ps1.includes("warmup-done"), "parity: both settle by the warmup-done budget (F14)");
+});
+
+// --- round 2 settles too (F57). The warm session emits its own AGENT-READY
+// and kicks off the same fire-and-forget warmup, so a smoke that kills on the
+// first AGENT-READY of round 2 truncates the pair and the gate reads the warm
+// round's warmup-done as MISSING -> HANG (exit 1). Round 1 had the settle from
+// F14; round 2 was added later (D6) without it, so every run whose warmup took
+// longer than the 2s poll gap went red on the warm round. A fast machine wins
+// the race (real runs measured 614-863ms warmup-done), which is exactly why it
+// read as "warmup never fires" rather than "the harness cuts it short".
+//
+// The pins are call-site counts, not text matches: one shared settle helper
+// must be invoked from BOTH rounds. A future edit that drops either call, or
+// inlines a second copy that drifts from the budget-derived window, fails here.
+test("smoke rounds: both rounds settle for the warmup pair before killing the app (F57)", () => {
+  const mac = readFileSync(join(here, "scripts", "perf-smoke-mac.sh"), "utf8");
+  const ps1 = readFileSync(join(here, "scripts", "perf-smoke-win.ps1"), "utf8");
+
+  // mac: one helper, called once per round
+  assert.ok(/^settle_warmup\(\) \{/m.test(mac), "mac: settle_warmup is a single shared helper");
+  const macCalls = [...mac.matchAll(/^\s*settle_warmup\s+"([^"]+)"/gm)].map(m => m[1]);
+  assert.equal(macCalls.length, 2, `mac: settle_warmup runs in exactly two rounds (found: ${macCalls.join(", ")})`);
+  assert.ok(/round 1/.test(macCalls.join()), "mac: round 1 settles");
+  assert.ok(/round 2/.test(macCalls.join()), "mac: round 2 settles (the F57 fix)");
+
+  // win: same shape, same two rounds
+  assert.ok(/function Settle-Warmup/.test(ps1), "win: Settle-Warmup is a single shared helper");
+  const winCalls = [...ps1.matchAll(/Settle-Warmup\s+"([^"]+)"/g)].map(m => m[1]);
+  assert.equal(winCalls.length, 2, `win: Settle-Warmup runs in exactly two rounds (found: ${winCalls.join(", ")})`);
+  assert.ok(winCalls.some(c => /round 2/.test(c)), "win: round 2 settles (the F57 fix)");
+
+  // the window derives from the judged budget in both, not a literal
+  assert.ok(/sessions\.warm\['warmup-done'\]\.hangMs/.test(mac), "mac: the window is the budget's own warmup-done hangMs");
+  assert.ok(/sessions\.warm/.test(ps1) && /warmup-done/.test(ps1), "win: the window is the budget's own warmup-done hangMs");
+  // and the settle precedes the kill: waiting AFTER the kill would be pointless
+  for (const [name, src, callRe, killRe] of [
+    ["mac", mac, /settle_warmup\s+"round 2"/, /kill_app_tree\s+"\$APP_PID"/],
+    ["win", ps1, /Settle-Warmup\s+"round 2/, /Kill-AppTree\s+\$script:AppProc/],
+  ]) {
+    const callIdx = src.search(callRe);
+    // the first tree-kill that follows the round-2 settle call
+    const tail = src.slice(callIdx);
+    const killIdx = tail.search(killRe);
+    assert.ok(callIdx > 0 && killIdx > 0, `${name}: round-2 settle and the kill both exist`);
+    assert.ok(killIdx > 0 && callIdx + killIdx > callIdx, `${name}: the round-2 settle runs before the kill`);
+  }
+});
+
+// --- F58: the throwaway .app copy must NOT inherit com.apple.quarantine.
+// A quarantined bundle launched outside /Applications stalls inside dyld's
+// first-launch policy check: _dyld_start, ~32KB RSS, zero stdout, zero log
+// delta until the AGENT-READY budget burns out -> exit 6, which reads
+// exactly like a product hang. The copy is our own bytes, never a download,
+// so ditto --noqtn is the honest transfer. Static pin: `cp -R` cannot strip
+// the mark, so its return would silently re-open the stall.
+test("smoke copy: the throwaway .app is de-quarantined at copy time (F58)", () => {
+  const mac = readFileSync(join(here, "scripts", "perf-smoke-mac.sh"), "utf8");
+
+  assert.ok(/ditto\s+--noqtn\s+"\$APP_SRC"/.test(mac),
+    "mac: the .app copy goes through ditto --noqtn (cp -R inherits the quarantine bit)");
+  // the regression this pins: cp -R must not come back as the transfer
+  assert.ok(!/^\s*cp\s+-R\s+"\$APP_SRC"/m.test(mac),
+    "mac: cp -R must not copy the .app (it carries com.apple.quarantine into the throwaway)");
+  // ditto's destination semantics differ from cp -R's: ditto copies INTO an
+  // existing dir, so the target must name the bundle or the copy lands flat
+  // and BIN loses its executable — the -x check right after is the tripwire.
+  assert.ok(/ditto\s+--noqtn\s+"\$APP_SRC"\s+"\$APP_DIR\/\$\(basename\s+"\$APP"\)"/.test(mac),
+    "mac: ditto's target names the bundle itself (not the containing dir)");
+  assert.ok(/\[ -x "\$BIN" \] \|\| die "copied \.app lost its executable/.test(mac),
+    "mac: the executable check still guards the copy");
+});
+
+// --- the Windows uninstall checker grew the mac checker's -PathsFrom flow
+// (the chain now sweeps the SMOKE's throwaway paths by reference, not the
+// install gate's tree): {appCopy, dataDir} from smoke-paths.json, the
+// wizard-state footprint re-proven, and the BOM-less JSON the node
+// consumers require. Static pins — the .ps1 cannot run on macOS. -----
+test("win uninstall checker: -PathsFrom sweeps the smoke's throwaway pair; the classic -InstallDir flow survives", () => {
+  const ps1 = readFileSync(join(here, "scripts", "perf-uninstall-check-win.ps1"), "utf8");
+  const mac = readFileSync(join(here, "scripts", "perf-uninstall-check-mac.sh"), "utf8");
+  // the D7 hand-off: {appCopy, dataDir} — the exact keys the mac checker reads
+  assert.ok(/PathsFrom/.test(ps1), "-PathsFrom accepts the smoke-paths.json hand-off");
+  assert.ok(/appCopy/.test(ps1) && /dataDir/.test(ps1), "the checker reads the same {appCopy, dataDir} pair as the mac twin");
+  assert.ok(mac.includes("--paths-from") && mac.includes("appCopy"), "mac parity: the same hand-off keys flow through both checkers");
+  // the three residue classes: processes, ports, data footprint — with the
+  // smoke flow's wizard-state shape (rail-1 restore re-proven)
+  assert.ok(/processes/.test(ps1) && /ports/.test(ps1) && /data-footprint/.test(ps1), "the three S6 residue classes stay");
+  assert.ok(/wizard-state\.json/.test(ps1), "S6.3: the smoke flow re-proves the wizard restore (mac's S6.3 shape)");
+  // sweep set: install dir OR the smoke's pair — by reference either way
+  assert.ok(/sweepRefs/.test(ps1), "the sweep references collect: install dir + appCopy + dataDir");
+  // F16 both halves stay: env hand-off for the classic flow, self-tree exclusion
+  assert.ok(/SD_INSTALL_DIR_RESIDUE/.test(ps1), "the classic flow keeps the env-var hand-off (F16)");
+  assert.ok(/myTree/.test(ps1), "the self-tree exclusion keeps the checker out of its own sweep (F16)");
+  // BOM-less D3 output: the node consumers (two-strike, report) bare-JSON.parse
+  assert.ok(/UTF8Encoding\(\$false\)/.test(ps1), "uninstall.json is written BOM-less (PS 5.1 utf8 writes a BOM)");
+});
+
+// --- the static guard itself is now a shipped tool (ps1-static-guard.mjs):
+// the win scripts cannot execute on macOS, so structural hazards (unbalanced
+// quotes, .NET -f braces inside node source, BOM-unsafe JSON writes) must
+// be caught HERE. Pin the guard passes on all four win scripts — and that
+// the guard actually CATCHES each hazard class (a guard that never fires
+// is green tape). -----------------------------------------------------
+test("ps1 static guard: clean on the four win scripts, and fires on each hazard class", () => {
+  const guard = join(here, "scripts", "ps1-static-guard.mjs");
+  const winScripts = [
+    "perf-smoke-win.ps1",
+    "perf-local-metrics-win.ps1",
+    "perf-uninstall-check-win.ps1",
+    "perf-install-gate-win.ps1",
+  ];
+  // clean pass on the real scripts
+  for (const s of winScripts) {
+    const res = spawnSync(process.execPath, [guard, join(here, "scripts", s)], { encoding: "utf8" });
+    assert.equal(res.status, 0, `${s}: ${res.stderr}`);
+  }
+  // each hazard class fires (write a file with exactly one hazard)
+  const hazards = [
+    { name: "unbalanced single quotes", body: "$x = 'abc\n" },
+    { name: "BOM-unsafe json write", body: "Set-Content -Path x.json -Encoding utf8\n" },
+    { name: "-f braces in node source", body: "node -e (\"console.log({0})\" -f 1)\n" },
+    { name: "node -p double print", body: "node -p \"console.log(1)\"\n" },
+  ];
+  const dir = tmp();
+  try {
+    for (const h of hazards) {
+      const p = join(dir, h.name.replace(/\W+/g, "-") + ".ps1");
+      writeFileSync(p, h.body);
+      const res = spawnSync(process.execPath, [guard, p], { encoding: "utf8" });
+      assert.notEqual(res.status, 0, `hazard "${h.name}" must fire the guard`);
+    }
+    // brace balance: a valid block passes; a missing closer fires
+    const okBlock = join(dir, "ok-block.ps1");
+    writeFileSync(okBlock, "if ($true) {\n  Write-Host hi\n}\n");
+    assert.equal(spawnSync(process.execPath, [guard, okBlock], { encoding: "utf8" }).status, 0);
+    const badBlock = join(dir, "bad-block.ps1");
+    writeFileSync(badBlock, "if ($true) {\n  Write-Host hi\n");
+    assert.notEqual(spawnSync(process.execPath, [guard, badBlock], { encoding: "utf8" }).status, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// --- R-C16: the install card's metric-curve branch dereferences c.rows[0].
+// HONEST SCOPE — read this before trusting the two tests below:
+//   On this head the deref is UNREACHABLE through the CLI. The card-level
+//   guard at :926 (`if (body.length === 0 && !chatExemptHtml) continue`)
+//   fires first: `body` is only ever pushed from `c.rows`, and the only
+//   non-row contributor (`chatExemptHtml`) is set for the ⑤ card alone, so
+//   an install card with zero rows always exits before the curve block.
+//   Measured: a two-sibling chain + `install.json {"rows": []}` writes
+//   report.html and exits 0 on the PRE-patch code.
+// So these tests do not reproduce a live crash; they pin the SECOND layer.
+// Remove both guards in the same edit and the fixture above throws
+// `TypeError: Cannot read properties of undefined (reading 'component')` —
+// verified. Two guards, one defect: the branch must stay safe on its own
+// terms, because the card guard is a rendering heuristic (it grows a
+// "nothing measured here" placeholder exactly like ⑤ has) and the moment
+// install grows one, the deref is live. The fixture therefore only has to
+// reach the branch with a zero-row card; the fix is what keeps it a gap.
+test("R-C16: an install card with zero rows is a gap — the report still renders", () => {
+  const { parent, dir } = trendFixture();
+  try {
+    // two measured siblings: the >= 2-run gate is what lets the branch run
+    for (const [stamp, ms] of [["20261201-110000", 50000], ["20261201-113000", 60000]]) {
+      mkdirSync(join(parent, stamp), { recursive: true });
+      writeFileSync(join(parent, stamp, "install.json"), JSON.stringify({
+        ...INSTALL_OK,
+        rows: [{ component: "install-dit", durationMs: ms, verdict: "ok", budget: 180000, sessionKind: "install" }],
+      }));
+    }
+    // current run: the install gate produced no rows at all
+    writeFileSync(join(dir, "install.json"), JSON.stringify({ ...INSTALL_OK, rows: [] }));
+    // …but ⑥ measured, so the run is a realistic --skip-smoke / size-only shape
+    writeFileSync(join(dir, "uninstall.json"), JSON.stringify({
+      machine: "ci-test", generatedAt: "t", kind: "uninstall", residueFiles: 0, residueMB: 0,
+      rows: [{ component: "uninstall-residue", durationMs: 0, verdict: "ok", budget: 1, sessionKind: "uninstall" }],
+      exitCode: 0,
+    }));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `R-C16: a zero-row install card must not crash the report\nstderr: ${res.stderr}`);
+    assert.ok(!/TypeError/.test(res.stderr), "no unguarded c.rows[0] dereference reached");
+    const html = readFileSync(join(dir, "report.html"), "utf8");
+    assert.ok(html.includes("历史趋势曲线"), "the trend section still renders for the measured siblings");
+    // the zero-row run is a GAP on the ② curve: the two measured siblings
+    // keep their points, nothing is invented for the run that measured none
+    const installCard = html.split(`<details class="card trend"`).find((s) => s.includes("② 安装时长"));
+    assert.ok(installCard, "the ② trend card renders");
+    assert.ok(!/install-dit[\s\S]{0,400}?NaN/.test(installCard), "a gap must never paint as NaN or a zero");
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+// R-C16, second half: the metric-curve label read c.rows[0].component too.
+// Pinned separately because the series guard and the label fallback are two
+// derefs in two places — fixing one leaves the other reachable (verified:
+// with the :926 card guard removed, the series guard alone stops the throw
+// but the label still interpolates `undefined`).
+test("R-C16: the install metric-curve label falls back when the card has no rows", () => {
+  const { parent, dir } = trendFixture();
+  try {
+    for (const [stamp, ms] of [["20261201-110000", 50000], ["20261201-113000", 60000]]) {
+      mkdirSync(join(parent, stamp), { recursive: true });
+      writeFileSync(join(parent, stamp, "install.json"), JSON.stringify({
+        ...INSTALL_OK,
+        rows: [{ component: "install-dit", durationMs: ms, verdict: "ok", budget: 180000, sessionKind: "install" }],
+      }));
+    }
+    writeFileSync(join(dir, "install.json"), JSON.stringify({ ...INSTALL_OK, rows: [] }));
+    writeFileSync(join(dir, "uninstall.json"), JSON.stringify({
+      machine: "ci-test", generatedAt: "t", kind: "uninstall", residueFiles: 0, residueMB: 0,
+      rows: [{ component: "uninstall-residue", durationMs: 0, verdict: "ok", budget: 1, sessionKind: "uninstall" }],
+      exitCode: 0,
+    }));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "report.html"), "utf8");
+    // the label must not read "undefined（总时长）" — that is what the
+    // unguarded template literal printed once the series guard let it through
+    assert.ok(!/undefined（总时长）/.test(html), "the label never interpolates an undefined component");
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+// --- F59: the report's own hints printed a command that could not run. The
+// machine-split notes say `--machine-filter=off`; the parser only accepted
+// the two-token form, so a reader who copied the hint out of the report got
+// `unknown flag: --machine-filter=off` and exit 2. Every test was green
+// because they all used the two-token spelling — the tests covered the
+// implementation and never the sentence the user actually reads.
+//
+// Three assertions, in increasing order of generality:
+//   1. both spellings do the same thing
+//   2. every `--machine-filter=...` occurrence in the RENDERED html executes
+//   3. the usage line names the flag (it omitted it entirely before)
+test("F59: --machine-filter=off (the form the report prints) executes, not just --machine-filter off", () => {
+  const parent = tmp();
+  const dir = join(parent, "20261203-100000");
+  mkdirSync(join(parent, "20261201-100000"), { recursive: true });
+  mkdirSync(dir, { recursive: true });
+  try {
+    const mk = (machine, ms) => JSON.stringify({
+      machine, generatedAt: "t", mode: "full", exitCode: 0,
+      sessions: [{ kind: "first", rows: [
+        { component: "shell-boot", durationMs: ms, verdict: "ok", budget: 30000, sessionKind: "first" },
+      ] }],
+    });
+    writeFileSync(join(parent, "20261201-100000", "sessions.json"), mk("other-box", 9000));
+    writeFileSync(join(dir, "sessions.json"), mk("mac-book", 1100));
+
+    // 1. the `=` form must exit 0 and produce a report
+    const eq = runReport(dir, ["--machine-filter=off"]);
+    assert.equal(eq.status, 0, `F59: the report's own hint form must run\nstderr: ${eq.stderr}`);
+    assert.ok(!/unknown flag/.test(eq.stderr), "F59: no unknown-flag rejection for the documented form");
+    const htmlEq = readFileSync(join(dir, "report.html"), "utf8");
+
+    // …and it must behave like the two-token form, not merely not-crash:
+    // both render the full mixed chain, so the other machine's run charts
+    const two = runReport(dir, ["--machine-filter", "off"]);
+    assert.equal(two.status, 0, `stderr: ${two.stderr}`);
+    const htmlTwo = readFileSync(join(dir, "report.html"), "utf8");
+    const trendOf = (h) => h.split("历史趋势曲线")[1].split("CI 体系总览")[0];
+    assert.ok(trendOf(htmlEq).includes("9.0s"), "the =off form charts the other machine's run too (same as two-token)");
+    assert.equal(
+      (trendOf(htmlEq).match(/polyline/g) || []).length,
+      (trendOf(htmlTwo).match(/polyline/g) || []).length,
+      "F59: both spellings produce the same chain, not two different behaviours",
+    );
+
+    // 3. the usage line names the flag
+    const bad = runReport(dir, ["--machine-filter=bogus"]);
+    assert.equal(bad.status, 2, "an invalid value still fails");
+    assert.ok(/--machine-filter/.test(bad.stderr + bad.stdout), "F59: usage names --machine-filter (it omitted the flag before)");
+
+    // 2. generality: anything the report PRINTS as `--machine-filter=<v>`
+    // must execute. This is the assertion that would have caught the bug
+    // that shipped: it looks at the rendered prose, not at the test's own
+    // hardcoded flag spelling.
+    const autoRun = runReport(dir); // default auto → hints may be printed
+    assert.equal(autoRun.status, 0);
+    const autoHtml = readFileSync(join(dir, "report.html"), "utf8");
+    const printed = new Set((autoHtml.match(/--machine-filter=[a-z]+/g) || []));
+    assert.ok(printed.size > 0, "the report does print the =form hint (this test would be vacuous otherwise)");
+    for (const flag of printed) {
+      const res = runReport(dir, [flag]);
+      assert.equal(res.status, 0, `F59: the report prints "${flag}" but it does not run\nstderr: ${res.stderr}`);
+    }
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+// --- F60: the delta's percent rode Math.round's own sign, so a shrink read
+// （-25%）but a growth read （25%）. Unsigned is not neutral here — it is the
+// one number the reader scans to learn the direction, and it disagreed with
+// the sign printed right next to it in the same span. The F42 comment is
+// correct that the percent must not take the WRAPPER sign (that produced
+// "--8%"); it needs its own, derived from the same delta so they cannot
+// disagree.
+test("F60: the delta percent is signed in BOTH directions, matching the value beside it", () => {
+  const parent = tmp();
+  const dir = join(parent, "20261201-120000");
+  mkdirSync(join(parent, "20261201-100000"), { recursive: true });
+  mkdirSync(dir, { recursive: true });
+  const install = (ms) => JSON.stringify({
+    machine: "m", generatedAt: "t", kind: "install", installer: "/x.dmg", exitCode: 0,
+    rows: [{ component: "install-dit", durationMs: ms, verdict: "ok", budget: 180000, sessionKind: "install" }],
+  });
+  try {
+    writeFileSync(join(parent, "20261201-100000", "install.json"), install(12000));
+
+    // growth 12s -> 15s: both the value and the percent carry "+"
+    writeFileSync(join(dir, "install.json"), install(15000));
+    assert.equal(runReport(dir).status, 0);
+    let html = readFileSync(join(dir, "report.html"), "utf8");
+    assert.ok(/delta-up">\+3\.0s（\+25%）/.test(html), "F60: growth prints +3.0s（+25%）");
+    assert.ok(!/（25%）/.test(html), "F60: no unsigned percent survives in a growth");
+
+    // shrink 12s -> 9s: both carry "-"
+    writeFileSync(join(dir, "install.json"), install(9000));
+    assert.equal(runReport(dir).status, 0);
+    html = readFileSync(join(dir, "report.html"), "utf8");
+    assert.ok(/delta-down">-3\.0s（-25%）/.test(html), "F60: shrink prints -3.0s（-25%）");
+    assert.ok(!/（25%）/.test(html), "F60: no unsigned percent survives in a shrink");
+
+    // the generic invariant: inside every delta span, the number of "+"/"-"
+    // prefixes before a % equals the sign on the value — the two never
+    // disagree. This is what the asymmetry violated.
+    for (const m of html.matchAll(/delta-(up|down)">([^<]*)</g)) {
+      const [, dirTag, body] = m;
+      const pctPart = body.match(/（([+-]?)(\d+)%）/);
+      if (!pctPart) continue;
+      const pctSign = pctPart[1];
+      assert.equal(pctSign, dirTag === "up" ? "+" : "-", `F60: ${dirTag} delta "${body}" has percent sign "${pctSign}"`);
+    }
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+// --- F62: documentation that states a count drifts silently. The README
+// said "31 项" while perf-budget.test.ts had 36, and "三域" while the budget
+// covered four (shell / stack / jw / api). No test looked at prose, so the
+// drift was invisible until a reviewer read the file.
+test("F62: the README's stated test count matches the suite it names", () => {
+  const readme = readFileSync(join(here, "scripts", "README-perf-budget.md"), "utf8");
+  const m = readme.match(/单测（(\d+)\s*项/);
+  assert.ok(m, "the README still states a test count (if this moved, update the regex)");
+  const stated = Number(m[1]);
+  // run the suite the README points at, and read its own total.
+  // The env scrub is load-bearing: when this test itself runs under
+  // `node --test`, the runner exports NODE_TEST_CONTEXT=child-v8, the child
+  // inherits it, and that nested runner exits 0 while writing NOTHING to
+  // stdout — so `res.stdout` is empty and the assertion fails with the
+  // misleading "the runner printed a test total". Deleting the variable
+  // gives the child a normal standalone runner again.
+  const childEnv = { ...process.env };
+  delete childEnv.NODE_TEST_CONTEXT;
+  const res = spawnSync(
+    process.execPath,
+    ["--experimental-strip-types", "--no-warnings", "--test", join(here, "test", "perf-budget.test.ts")],
+    { encoding: "utf8", env: childEnv },
+  );
+  assert.equal(res.status, 0, `the suite the README names must pass\nstderr: ${res.stderr}`);
+  const total = res.stdout.match(/^# tests (\d+)$/m);
+  assert.ok(total, "the runner printed a test total");
+  assert.equal(stated, Number(total[1]), `F62: README says ${stated} 项, suite has ${total[1]}`);
+});
+
+// F62b: the domain count in the header. The budget file's own component
+// lists are the truth; the prose must agree with them.
+test("F62: the README's stated domain count matches the domains in the budget", () => {
+  const readme = readFileSync(join(here, "scripts", "README-perf-budget.md"), "utf8");
+  const m = readme.match(/([一二三四五六])域/);
+  assert.ok(m, "the README still states a domain count");
+  const cn = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6 }[m[1]];
+  const budget = JSON.parse(readFileSync(join(here, "scripts", "perf-budget.json"), "utf8"));
+  // Group by the same domains the parser's pair table uses. Names are
+  // literal here on purpose: the point is to pin the grouping, and a clever
+  // regex over names like `api-ready` (a STACK component, not api-domain)
+  // is how the first version of this test got the wrong answer.
+  const DOMAINS = {
+    shell: ["shell-boot", "shell-ui", "warmup-done"],
+    stack: ["unpack", "runner-ready", "memory-graph-ready", "evolve-ready", "api-ready"],
+    jw: ["jw-ready", "agent-ready"],
+    api: ["run-enqueue", "run-schedule", "agent-build", "skills-list",
+      "skills-import", "model-dispatch", "first-byte", "recording-done"],
+  };
+  const all = new Set();
+  for (const sess of Object.values(budget.sessions || {})) {
+    for (const k of Object.keys(sess)) all.add(k);
+  }
+  const actual = Object.values(DOMAINS).filter((names) => names.some((n) => all.has(n))).length;
+  assert.equal(cn, actual, `F62: README says ${cn} 域, budget carries ${actual}`);
+  // and every component must belong to exactly one domain — an unlisted one
+  // means the grouping above drifted from the budget file
+  const listed = new Set(Object.values(DOMAINS).flat());
+  const orphans = [...all].filter((k) => !listed.has(k));
+  assert.deepEqual(orphans, [], "F62: every budget component belongs to a named domain");
+});
+
+// --- F63/F64: the report is a deliverable a person reads, so its charts and
+// its expanders have to work for a person who is not using a mouse.
+//   F63  role="img" with no accessible name announced "image" and nothing
+//        else; the sparkline claimed role="img" AND aria-hidden="true",
+//        a contradiction (meaningful vs ignore-me) that readers resolve
+//        inconsistently.
+//   F64  the row expander was a mouse-only click handler on a <tr>: not
+//        focusable, no keyboard activation, though it already carried
+//        aria-expanded — the attribute promised a disclosure widget the
+//        keyboard could not reach.
+test("F63: every chart is either named or explicitly decorative, never both", () => {
+  const { parent, dir } = trendFixture();
+  try {
+    for (const [stamp, ms] of [["20261201-110000", 50000], ["20261201-113000", 60000]]) {
+      mkdirSync(join(parent, stamp), { recursive: true });
+      writeFileSync(join(parent, stamp, "install.json"), JSON.stringify({
+        ...INSTALL_OK,
+        rows: [{ component: "install-dit", durationMs: ms, verdict: "ok", budget: 180000, sessionKind: "install" }],
+      }));
+    }
+    writeFileSync(join(dir, "install.json"), JSON.stringify(INSTALL_OK));
+    assert.equal(runReport(dir).status, 0);
+    const html = readFileSync(join(dir, "report.html"), "utf8");
+
+    // every bigchart: role="img" AND an aria-label with real content
+    const bigs = html.match(/<svg class="bigchart"[^>]*>/g) || [];
+    assert.ok(bigs.length > 0, "the fixture renders big charts");
+    for (const tag of bigs) {
+      assert.ok(/role="img"/.test(tag), `bigchart lost its role: ${tag}`);
+      const label = tag.match(/aria-label="([^"]*)"/);
+      assert.ok(label, `F63: bigchart has no aria-label: ${tag}`);
+      assert.ok(label[1].trim().length >= 8, `F63: aria-label is not descriptive: "${label[1]}"`);
+      assert.ok(!/aria-hidden="true"/.test(tag), `F63: a named chart must not also be hidden: ${tag}`);
+    }
+
+    // every sparkline: no role="img" (it is decorative and hidden)
+    const sparks = html.match(/<svg class="spark"[^>]*>/g) || [];
+    assert.ok(sparks.length > 0, "the fixture renders sparklines");
+    for (const tag of sparks) {
+      assert.ok(!/role="img"/.test(tag), `F63: a decorative sparkline must not claim role="img": ${tag}`);
+      assert.ok(/aria-hidden="true"/.test(tag), `F63: sparkline stays hidden from assistive tech: ${tag}`);
+    }
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+test("F64: the row expander is focusable, labelled as a button, and answers the keyboard", () => {
+  const { parent, dir } = trendFixture();
+  try {
+    // F65 moved the row expander OFF the single-row cards (① ②): when the
+    // card-top curve already plots that one row's series, the fold held a
+    // duplicate. The expander's home is the multi-row cards, so the fixture
+    // is the ③ session card — two component rows, each with its own chart.
+    const sess = (boot, ui) => JSON.stringify({
+      machine: "m", generatedAt: "t", mode: "full", exitCode: 0,
+      sessions: [{ kind: "first", rows: [
+        { component: "shell-boot", durationMs: boot, verdict: "ok", budget: 30000, sessionKind: "first" },
+        { component: "shell-ui", durationMs: ui, verdict: "ok", budget: 10000, sessionKind: "first" },
+      ] }],
+    });
+    mkdirSync(join(parent, "20261201-110000"), { recursive: true });
+    writeFileSync(join(parent, "20261201-110000", "sessions.json"), sess(6000, 2800));
+    writeFileSync(join(dir, "sessions.json"), sess(6500, 3000));
+    assert.equal(runReport(dir).status, 0);
+    const html = readFileSync(join(dir, "report.html"), "utf8");
+
+    // F67: the expandable rows must stay ROWS. `role="button"` on a <tr> is
+    // not a permitted role (ARIA in HTML allows row/heading/cell/gridcell/
+    // none), and Chromium acts on it: the rows are exposed as button nodes
+    // and their cells degrade to generic containers, so a screen reader loses
+    // both the rows and their column association. The control moved inside.
+    const expandableRows = html.match(/<tr class="trend-row"[^>]*data-t="[^"]*"[^>]*>/g) || [];
+    assert.ok(expandableRows.length > 0, "the fixture renders an expandable row");
+    for (const tag of expandableRows) {
+      assert.ok(!/role="button"/.test(tag), `F67: a <tr> must not carry role="button": ${tag}`);
+      assert.ok(!/tabindex="0"/.test(tag), `F67: the row is no longer the focus stop: ${tag}`);
+      assert.ok(!/aria-expanded=/.test(tag), `F67: expanded state belongs on the control, not the row: ${tag}`);
+    }
+
+    // the control that DOES carry the state: a real button in the chevron cell,
+    // named, with its target wired
+    const expanderButtons = html.match(/<button[^>]*class="chev row-chev"[^>]*>/g) || [];
+    assert.ok(expanderButtons.length > 0, "F67: the fixture renders an expander button");
+    for (const tag of expanderButtons) {
+      assert.ok(/aria-expanded="false"/.test(tag), `F67: the button must expose its state: ${tag}`);
+      assert.ok(/aria-controls="d-[^"]+"/.test(tag), `F67: the button must name its target: ${tag}`);
+      assert.ok(/aria-label="[^"]+"/.test(tag), `F67: the button needs an accessible name: ${tag}`);
+      assert.ok(/type="button"/.test(tag), `F67: type=button keeps it out of any enclosing form: ${tag}`);
+    }
+    assert.equal(
+      expanderButtons.length,
+      expandableRows.length,
+      "F67: every expandable row owns exactly one button",
+    );
+
+    // a row WITHOUT a chart must not become a focus stop, and must not offer
+    // an expander that opens nothing
+    for (const tag of html.match(/<tr class="trend-row"[^>]*>/g) || []) {
+      if (!/data-t=/.test(tag)) {
+        assert.ok(!/tabindex="0"/.test(tag), `F67: a row with no chart must not be focusable: ${tag}`);
+      }
+    }
+
+    // F67: Enter/Space reach the control natively now, so the hand-rolled
+    // keydown handler is gone — a regression would put it back (and would
+    // also mean the report is activating twice per key press).
+    assert.ok(!/addEventListener\("keydown"/.test(html), "F67: a real <button> needs no keydown shim");
+    assert.ok(!/ev\.key !== "Enter"/.test(html), "F67: the Enter shim must be gone");
+    // the click path still toggles, and it drives the button's state
+    assert.ok(/addEventListener\("click"/.test(html), "F67: the click path must survive");
+    assert.ok(/setAttribute\("aria-expanded"/.test(html), "F67: the toggle must move the button's state");
+    // focus visibility: a focusable control with no visible focus ring is
+    // only half reachable
+    assert.ok(/:focus-visible/.test(html), "F67: focus must be visible");
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+// --- F65: the ①/② cards drew the same series twice. Those two cards hold
+// exactly one row, so the card-top "metric curve" and the expandable row
+// detail were the same line; measured on ②, two identical bigcharts of one
+// series. The duplicate that must go is the FOLDED one — 组件明细 defaults
+// CLOSED, so dropping the card-top curve instead left the card with no
+// visible curve at all until the reader opened a fold (the first attempt at
+// this fix did exactly that and was caught by F36). The sum cards (③④⑤)
+// keep both: their card-top curve is the per-run sum while the rows below
+// are its components, so that pair is information, not repetition.
+test("F65: a single-row card curves its series once, in the always-visible slot", () => {
+  const { parent, dir } = trendFixture();
+  try {
+    for (const [stamp, ms] of [["20261201-110000", 50000], ["20261201-113000", 60000]]) {
+      mkdirSync(join(parent, stamp), { recursive: true });
+      writeFileSync(join(parent, stamp, "install.json"), JSON.stringify({
+        ...INSTALL_OK,
+        rows: [{ component: "install-dit", durationMs: ms, verdict: "ok", budget: 180000, sessionKind: "install" }],
+      }));
+    }
+    writeFileSync(join(dir, "install.json"), JSON.stringify(INSTALL_OK));
+    assert.equal(runReport(dir).status, 0);
+    const html = readFileSync(join(dir, "report.html"), "utf8");
+    const card = html.split(`<details class="card trend"`).find((s) => s.slice(0, 300).includes("② 安装时长"));
+    assert.ok(card, "the ② trend card renders");
+    const bigs = (card.match(/<svg class="bigchart"/g) || []).length;
+    assert.equal(bigs, 1, `F65: the ② card must render one chart, not a duplicate (found ${bigs})`);
+    const sparks = (card.match(/<svg class="spark"/g) || []).length;
+    assert.equal(sparks, 1, "the inline sparkline stays (it is the row's at-a-glance form)");
+    // the surviving chart is the VISIBLE one: it sits in the card-top
+    // metric-curve block, not inside the closed 组件明细 fold. Dropping the
+    // visible copy instead would satisfy a bare "one chart" count while
+    // leaving the reader with nothing to see — the mistake this pins.
+    const beforeFold = card.split('class="trend-rows"')[0];
+    assert.ok(beforeFold.includes("<svg class=\"bigchart\""), "F65: the surviving curve is the always-visible card-top one");
+    assert.ok(beforeFold.includes("指标曲线 ·"), "F65: the card-top curve keeps its header");
+    const afterFold = card.split('class="trend-rows"')[1] || "";
+    assert.ok(!afterFold.includes("<svg class=\"bigchart\""), "F65: the fold holds no duplicate of that same line");
+    // and the row no longer advertises an expander it cannot open. F67 moved
+    // the affordance from a tabindex on the row to a button in the cell, so
+    // the check follows it there — asserting on tabindex would now pass
+    // vacuously, which is worse than no assertion.
+    assert.ok(!/<tr class="trend-row" data-t="[^"]*"/.test(card), "F65: a row with no chart in the fold carries no data-t");
+    assert.ok(!/class="chev row-chev"/.test(afterFold), "F65: a row whose chart was dropped offers no expander");
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+test("F65: a multi-row sum card KEEPS its metric curve — the aggregate is a different view", () => {
+  const { parent, dir } = trendFixture();
+  try {
+    const sess = (ms) => JSON.stringify({
+      machine: "m", generatedAt: "t", mode: "full", exitCode: 0,
+      sessions: [{ kind: "first", rows: [
+        { component: "shell-boot", durationMs: ms, verdict: "ok", budget: 30000, sessionKind: "first" },
+        { component: "shell-ui", durationMs: 3000, verdict: "ok", budget: 10000, sessionKind: "first" },
+      ] }],
+    });
+    mkdirSync(join(parent, "20261201-110000"), { recursive: true });
+    writeFileSync(join(parent, "20261201-110000", "sessions.json"), sess(6000));
+    writeFileSync(join(dir, "sessions.json"), sess(6500));
+    assert.equal(runReport(dir).status, 0);
+    const html = readFileSync(join(dir, "report.html"), "utf8");
+    const card = html.split(`<details class="card trend"`).find((s) => s.slice(0, 300).includes("③ 首次初始化"));
+    assert.ok(card, "the ③ trend card renders");
+    assert.ok(card.includes("指标曲线 ·"), "F65: the sum card keeps its aggregate curve — it is not a duplicate of any row");
+    const bigs = (card.match(/<svg class="bigchart"/g) || []).length;
+    assert.ok(bigs >= 2, `F65: aggregate + at least one row chart (found ${bigs})`);
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+// --- F66: >6 runs rotate the x labels -40°, but the bottom gutter stayed at
+// the 30px it needed for horizontal text. The rotated label projects ~39px
+// below its baseline while only 16px remained, so the viewBox clipped it and
+// the card's `overflow: hidden` hid the evidence.
+test("F66: with more than six runs the x labels get room to rotate", () => {
+  const parent = tmp();
+  const current = join(parent, "20261208-100000");
+  try {
+    for (let i = 1; i <= 8; i++) {
+      const d = join(parent, `2026120${i}-100000`);
+      mkdirSync(d, { recursive: true });
+      writeFileSync(join(d, "install.json"), JSON.stringify({
+        ...INSTALL_OK,
+        rows: [{ component: "install-dit", durationMs: 40000 + i * 1000, verdict: "ok", budget: 180000, sessionKind: "install" }],
+      }));
+    }
+    assert.equal(runReport(current).status, 0);
+    const html = readFileSync(join(current, "report.html"), "utf8");
+
+    const rotated = html.match(/transform="rotate\(-40 ([\d.]+) ([\d.]+)\)"/g) || [];
+    assert.ok(rotated.length >= 7, "past six runs the labels rotate");
+
+    const svgTag = (html.match(/<svg class="bigchart" viewBox="0 0 640 (\d+)"/) || []);
+    assert.ok(svgTag.length, "the bigchart renders");
+    const boxH = Number(svgTag[1]);
+    assert.ok(boxH > 190, `F66: the box must grow to hold rotated labels (got ${boxH})`);
+
+    // the geometry that actually matters: the label's rotated vertical
+    // projection has to fit in the space below its baseline.
+    //
+    // F68: the old check used 0.55 × font-size per character (38.9px). That
+    // is an analytic guess, and a real render in headless Chromium measured
+    // 43px for the same string — so the test passed while ~1px of slack
+    // remained, and a font with marginally wider digits would clip again.
+    // Assert against a deliberately GENEROUS width estimate instead
+    // (0.62 × font-size, ≈47px for "12-01 11:00") and require real headroom
+    // beyond it. If a future font overflows even this bound, the fix is the
+    // gutter, not the constant.
+    const CHARS = 11; // "12-01 11:00"
+    const FONT = 10;
+    const projected = CHARS * FONT * 0.62 * Math.sin((40 * Math.PI) / 180);
+    const HEADROOM = 4;
+    // F69: and the label has to fit HORIZONTALLY too. `text-anchor="end"`
+    // puts the text's right edge on the tick's x and the −40° rotation swings
+    // the rest up AND left, so the first tick — which sits on the y-axis
+    // gutter — reaches left of the viewBox and loses its leading glyphs. The
+    // old check only looked down, so that had never been measured; rendering
+    // the eight-run fixture in headless Chromium put the first tick's box at
+    // x = −0.49 (a 66.18 × 11.03 label anchored at x = 56).
+    //
+    // Same discipline as F68: estimate generously rather than exactly, and
+    // require headroom. A tick's reach is w·cos40° + h·sin40°; with the
+    // measured 66.18 × 11.03 that is 57.8px, so the first tick needs an
+    // anchor of at least 57.8 + headroom for its box to stay inside.
+    const reach = CHARS * FONT * 0.62 * Math.cos((40 * Math.PI) / 180) + FONT * 1.2 * Math.sin((40 * Math.PI) / 180);
+    const xs = rotated.map((m) => Number(m.match(/rotate\(-40 ([\d.]+) ([\d.]+)\)/)[1]));
+    const minX = Math.min(...xs);
+    assert.ok(
+      minX >= reach + HEADROOM,
+      `F69: the leftmost rotated tick sits at x=${minX.toFixed(1)} but its label reaches ${reach.toFixed(1)}px left, plus ${HEADROOM}px headroom — the viewBox clips it`,
+    );
+    for (const m of rotated) {
+      const [, , by] = m.match(/rotate\(-40 ([\d.]+) ([\d.]+)\)/);
+      const baseline = Number(by);
+      const avail = boxH - baseline;
+      assert.ok(
+        avail >= projected + HEADROOM,
+        `F68: label needs ${projected.toFixed(1)}px + ${HEADROOM}px headroom below baseline, only ${avail.toFixed(1)}px available`,
+      );
+    }
+    // The widened left gutter must not squeeze the y-axis ticks out of the
+    // box. They are drawn at P.l − 6, right-aligned, so a four-digit reading
+    // like "201.6s" (6 chars) starts `padLeft − 6 − 6·font·0.62` from the
+    // left edge; the assertion reads the real `text-anchor="end"` y ticks out
+    // of the SVG so it cannot drift from the constant.
+    const yTicks = [...html.matchAll(/<text x="([\d.]+)" y="[\d.]+" text-anchor="end" class="tick">([\d.]+s|[\d.]+ms)<\/text>/g)];
+    assert.ok(yTicks.length >= 4, "the y-axis ticks render (right-aligned, so their left edge is the risk)");
+    for (const [, tx, lbl] of yTicks) {
+      const start = Number(tx) - String(lbl).length * FONT * 0.62;
+      assert.ok(start >= HEADROOM, `F69: y tick "${lbl}" would start at ${start.toFixed(1)}px — the left gutter must hold it (needs ≥ ${HEADROOM}px)`);
+    }
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});

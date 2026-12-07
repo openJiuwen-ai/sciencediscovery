@@ -77,11 +77,29 @@ export const THINKING_EFFORT_VARIANTS: readonly ModelApiVariant[] = [
   "responses",
 ];
 
+/**
+ * Bounds for one model connectivity probe. They live next to the profile the
+ * value is stored on so the service and every client clamp it the same way.
+ * The default is what a gateway that merely answers slowly needs: ten seconds
+ * read a working but cold-starting model as broken (#1750).
+ */
+export const DEFAULT_MODEL_CONNECTIVITY_TIMEOUT_MS = 30_000;
+export const MIN_MODEL_CONNECTIVITY_TIMEOUT_MS = 1;
+export const MAX_MODEL_CONNECTIVITY_TIMEOUT_MS = 60_000;
+
 export interface ModelProfile {
   apiProtocol?: ModelApiProtocol;
   apiVariant?: ModelApiVariant;
   baseUrl: string;
+  /** This model's own limit for one 「测试」, in milliseconds. Absent keeps the
+   *  deployment environment's value, then the product default. */
+  connectivityTimeoutMs?: number;
   createdAt: string;
+  /** The limit a test of this profile runs under right now: its own value, else
+   *  the deployment environment's, else the product default. The service adds it
+   *  when it lists profiles, so a client can show what the next test will wait
+   *  for instead of assuming the default. It is never stored or written. */
+  effectiveConnectivityTimeoutMs?: number;
   /** Facts the user stated for this model. Saved here rather than in the
    *  catalog snapshot, so refreshing the catalog cannot overwrite them. */
   facts?: ModelFactOverrides;
@@ -326,6 +344,7 @@ export interface CreateModelProfileRequest {
   apiProtocol?: ModelApiProtocol;
   apiVariant?: ModelApiVariant;
   baseUrl: string;
+  connectivityTimeoutMs?: number;
   facts?: ModelFactOverrides;
   model: string;
   name: string;
@@ -340,6 +359,8 @@ export interface UpdateModelProfileRequest {
   apiProtocol?: ModelApiProtocol;
   apiVariant?: ModelApiVariant;
   baseUrl: string;
+  /** Absent keeps the stored value; a number is clamped to the probe bounds. */
+  connectivityTimeoutMs?: number;
   /** Replaces the saved overrides. `null` clears them and lets the listing and
    *  catalog answer again. */
   facts?: ModelFactOverrides | null;

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import type { ApiClient } from "./client.js";
+import { ApiRequestError, type ApiClient } from "./client.js";
 import type {
   ArtifactVersionProvenance,
   CreateSessionRequest,
@@ -23,6 +23,8 @@ import type {
   Session,
   SessionArtifactOutput,
   SessionDetail,
+  SessionExecutionRun,
+  SessionFileDiff,
   SessionListState,
   SessionRun,
   Subagent,
@@ -165,6 +167,21 @@ export function cancelRun(client: ApiClient, sessionId: string, runId: string): 
   );
 }
 
+/** The queue card's drag-to-reorder: send the complete ordering of the
+ *  still-queued runs and the server rewrites their `queueOrder` under the
+ *  same barrier that assigns it on insert. Returns the queued runs in their
+ *  new order, which is what the card re-renders from. */
+export function reorderSessionRunQueue(
+  client: ApiClient,
+  sessionId: string,
+  orderedRunIds: string[],
+): Promise<SessionRun[]> {
+  return client.request<SessionRun[]>(
+    `/api/sessions/${encodeURIComponent(sessionId)}/queue-order`,
+    { method: "PUT", body: JSON.stringify({ orderedRunIds }) },
+  );
+}
+
 /**
  * Stop whichever run is active. Cancelling is not optional UI: a browser that
  * disconnects does not cancel its run, so closing the tab or reloading leaves
@@ -193,6 +210,37 @@ export function listArtifactOutputs(
 ): Promise<SessionArtifactOutput[]> {
   return client.request<SessionArtifactOutput[]>(
     `/api/sessions/${encodeURIComponent(sessionId)}/artifact-outputs`,
+  );
+}
+
+/**
+ * The code and shell executions recorded for a Session: what ran, and which
+ * workspace files each one created or modified. A run that never reached
+ * `declare_artifact` still leaves this record, which is what lets the transcript
+ * say what a turn wrote without asking the model to.
+ */
+export function listExecutionRuns(client: ApiClient, sessionId: string): Promise<SessionExecutionRun[]> {
+  return client.request<SessionExecutionRun[]>(
+    `/api/sessions/${encodeURIComponent(sessionId)}/execution-runs`,
+  );
+}
+
+/**
+ * How one run changed one workspace file, as lines: the content before its
+ * first write against the content after its last.
+ *
+ * The run is the turn's run id, which is what the transcript's file list is
+ * keyed by; a file the run wrote more than once is compared as one change.
+ */
+export function readRunFileDiff(
+  client: ApiClient,
+  sessionId: string,
+  runId: string,
+  path: string,
+): Promise<SessionFileDiff> {
+  return client.request<SessionFileDiff>(
+    `/api/sessions/${encodeURIComponent(sessionId)}/runs/${encodeURIComponent(runId)}/file-diff`
+      + `?path=${encodeURIComponent(path)}`,
   );
 }
 
@@ -263,16 +311,28 @@ export async function readArtifactVersion(
   return { bytes: new Uint8Array(await response.arrayBuffer()), mediaType: response.headers.get("content-type") ?? "" };
 }
 
-/** One workspace file's bytes, addressed by its workspace-relative path. The
- *  server resolves the path inside the session workspace and refuses escapes. */
+/**
+ * One workspace file's bytes, addressed by its workspace-relative path. The
+ * server resolves the path inside the session workspace and refuses escapes.
+ *
+ * `maxBytes` is checked against the declared length before the body is read, so
+ * a caller that only needs an image preview cannot be made to hold a very large
+ * file in memory. A caller that omits it reads whatever the server sends.
+ */
 export async function readWorkspaceFile(
   client: ApiClient,
   sessionId: string,
   path: string,
+  maxBytes?: number,
 ): Promise<DocumentBytes> {
   const response = await client.fetchStream(
     `/api/sessions/${encodeURIComponent(sessionId)}/file?path=${encodeURIComponent(path)}`,
   );
+  const declared = Number(response.headers.get("content-length"));
+  if (maxBytes !== undefined && Number.isFinite(declared) && declared > maxBytes) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new ApiRequestError(`File exceeds ${maxBytes} bytes`, 413, "FILE_TOO_LARGE");
+  }
   return { bytes: new Uint8Array(await response.arrayBuffer()), mediaType: response.headers.get("content-type") ?? "" };
 }
 

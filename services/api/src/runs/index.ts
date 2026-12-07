@@ -32,7 +32,7 @@ import { CONFIGURATION_CONNECTOR_DISCOVERY_INSTRUCTIONS } from "../configuration
 import { randomUUID } from "node:crypto";
 import { Type } from "typebox";
 import type { AgentTool } from "@sciencediscovery/tools";
-import { isEvidenceSessionReadOnly, specialistCapabilityAccess } from "@sciencediscovery/schema";
+import { isEvidenceSessionReadOnly, isProvisionalSessionTitle, PermissionWaitExpiredError, specialistCapabilityAccess } from "@sciencediscovery/schema";
 import { pluginEnabled } from "@sciencediscovery/plugin-sdk";
 import { filterEnabledMcpSources } from "@sciencediscovery/mcp-sources";
 import { versioningAuthorities } from "../agent-run/versioning-authorities.js";
@@ -50,6 +50,7 @@ import {
   DEFAULT_MAX_CONCURRENT_SUBAGENTS,
   DEFAULT_MAX_TOTAL_SUBAGENTS,
   subagentFinalText,
+  type CreditBackedWorkspaceOptions,
   type WorkspaceAgentOptions,
   WORKSPACE_SYSTEM_PROMPT_VERSION,
 } from "@sciencediscovery/workspace";
@@ -107,6 +108,7 @@ import type {
   SendMessageRequest,
   Session,
   SessionRun,
+  SessionRunEndedOn,
   SessionRunEvent,
   SessionRunStatus,
   SessionListState,
@@ -181,6 +183,7 @@ import {
 } from "../artifact-dashboard.js";
 import { inferDomain, MemoryGraphClient, MemoryGraphSink, mgLog } from "@sciencediscovery/memory";
 import { runLog } from "../logging.js";
+import { sdPerfApi } from "../agent-run/sd-perf.js";
 import { createPromptManifest } from "../prompt-manifest.js";
 import type { SkillLibraryCatalog } from "../skill-library-catalog.js";
 import { createBuiltinMcpSourceRegistry } from "@sciencediscovery/mcp-sources";
@@ -1083,6 +1086,9 @@ async function executeAgentRun(
   );
   const skillLibraryRefs = body.skillLibraryRefs?.length ? structuredClone(body.skillLibraryRefs) : undefined;
   const runStartedAt = new Date().toISOString();
+  /** The `run.status` frame that carries the run's `userMessageId`, published
+   *  after `run.started` — see the block that fills it below. */
+  let userMessageFrame: { run: SessionRun; status: SessionRunStatus; type: "run.status" } | undefined;
   const assertRunActive = () => {
     if (cancelledRuns.has(runId) || requestAbortController.signal.aborted) {
       throw new Error("Agent run cancelled");
@@ -1099,7 +1105,29 @@ async function executeAgentRun(
       composerReferences, body.annotationIds, configurationContinuation ? "configuration_notice"
         : deliveredNotice && !visibleContent ? "wake_notice" : "message",
       undefined, deliveredNotice);
-  if (!configurationResume && persistedRun) await store.updateSessionRun(sessionId, runId, { userMessageId: userMessage.id });
+  if (!configurationResume && persistedRun) {
+    // The queue hand-off drew the question as a leading row from the run's
+    // own `prompt` (W4), and the desktop drops that row exactly when the
+    // run snapshot names the persisted message (`userMessageId`). The
+    // write is what creates that name, but no event carried it — the
+    // next snapshot on the wire only comes with the next status change —
+    // so a reader whose message list refreshes first (settle, re-read) saw
+    // the server's row and the leading row side by side: the same question
+    // twice. One `run.status` frame with the re-read snapshot closes the
+    // window the moment the name exists.
+    //
+    // The frame rides after `run.started` below, not before it: the
+    // queued-run handshake (`run.queued`, the scheduler's `run.status`,
+    // `run.started`) is pinned by the wire contract, and a status frame
+    // ahead of `run.started` would spend the third slot this contract
+    // names. After the start the ordering is free — `userMessageId` still
+    // reaches the client in the same turn, before any model output.
+    userMessageFrame = {
+      run: await store.updateSessionRun(sessionId, runId, { userMessageId: userMessage.id }),
+      status: "running",
+      type: "run.status",
+    };
+  }
   // Re-send the session's first user-authored message on every run. The goal
   // id is deterministic, so this also backfills sessions whose first turn
   // occurred while ScienceMemory was disabled, without duplicating goals.
@@ -1180,6 +1208,10 @@ async function executeAgentRun(
     settings: settingsSnapshot,
     type: "run.started",
   });
+  // The post-persist snapshot frame lands here, after the start: the run
+  // names its persisted question on the wire the moment the name exists,
+  // without spending the queued-run handshake's pinned third slot.
+  if (userMessageFrame !== undefined) await publishRunEvent(store, sessionId, runId, userMessageFrame);
   if (cancelledRuns.has(runId) || requestAbortController.signal.aborted) {
     await emit({
       files: await terminalWorkspaceFiles(store, sessionId),
@@ -1336,6 +1368,9 @@ async function executeAgentRun(
     // With the run as its execution: an approval given before the run (a preflight) must not answer this question.
     const check = await store.requestPermission(sessionId, "code", resource, summary, {
       ...(description ? { description } : {}), executionId: runId, ...(toolCallId ? { toolCallId } : {}),
+      // The limit this run waits under, so the card can state it rather than
+      // leaving the wait unexplained (#1765).
+      waitTimeoutMs: timeoutSettings.permissionWaitTimeoutMs,
     });
     if (check.allowed) return "allow_once";
     responseSink.emit({ request: check.request, type: "permission.required" });
@@ -1345,6 +1380,13 @@ async function executeAgentRun(
     return grant && grant.scope !== "once" ? "allow_matching" : "allow_once";
   };
   const externalSpecialistExecutions = new Set<string>();
+  /** Tags a permission request with the wait limit this run read at its start.
+   *  Settings activate on the next run, so the card has to state the limit the
+   *  run actually ran under, not whatever the settings hold when it renders.
+   *  The caller may omit the context entirely; the limit still applies, since
+   *  the wait is a property of the run and not of what the request described. */
+  const withWaitLimit = <T extends object>(context: T | undefined): T & { waitTimeoutMs: number } =>
+    ({ ...context, waitTimeoutMs: timeoutSettings.permissionWaitTimeoutMs }) as T & { waitTimeoutMs: number };
   const permissionRuntime = createAgentPermissionRuntime(initialPermissionEpoch, {
     beginExternalWait: (executionId) => {
       const begin = executionId ? externalWaitByExecution.get(executionId) : undefined;
@@ -1358,11 +1400,12 @@ async function executeAgentRun(
     readEpoch: () => store.getSessionPermissionEpoch(sessionId),
     readAuthorization: (authorizationId) => store.getPermissionAuthorization(authorizationId),
     // With the JiuwenSwarm backend its permission engine decides before a tool runs; ScienceDiscovery records that.
+    // That path authorizes outright and never waits, so it carries no wait limit.
     requestPermission: routeSpecialistPermissions(
       (action, resource, summary, context) => approvalsByJiuwenSwarm && action !== "direct_code" && action !== "sandbox_network"
         ? store.authorizeByJiuwenSwarm(sessionId, action, resource, context)
-        : store.requestPermission(sessionId, action, resource, summary, context),
-      (action, resource, summary, context) => store.requestPermission(sessionId, action, resource, summary, context),
+        : store.requestPermission(sessionId, action, resource, summary, withWaitLimit(context)),
+      (action, resource, summary, context) => store.requestPermission(sessionId, action, resource, summary, withWaitLimit(context)),
       externalSpecialistExecutions,
     ),
     waitForDecision: (permissionRequest, signal) =>
@@ -1524,10 +1567,14 @@ async function executeAgentRun(
       store,
       turnId: runId,
     });
-  const agentOptions: WorkspaceAgentOptions = {
+  const agentOptions: CreditBackedWorkspaceOptions = {
     workflowInstructions,
     pluginSettings: settingsSnapshot.plugins,
     config: agentConfig,
+    // The credits model authenticates with the account access token, which the
+    // desktop rotates on a timer. Read it per request so a run that outlives
+    // the token it started with does not fail with 401 invalid_token.
+    resolveModelToken: () => store.getModelApiToken(selectedModel.id),
     createSkill: async (input) => {
       return await skillCatalog.createReviewDraft(input, {
         sessionId,
@@ -2078,10 +2125,13 @@ async function executeAgentRun(
             responseSink: requestExecution.responseSink,
           });
           let subagentRunHandle: ReturnType<typeof runSubagentTask> | undefined;
-          const subagentWorkspace: WorkspaceAgentOptions = {
+          const subagentWorkspace: CreditBackedWorkspaceOptions = {
             pluginSettings: settingsSnapshot.plugins,
             ...(unsandboxedExecution !== undefined ? { unsandboxedExecution } : {}),
             config: agentConfig,
+            // Subagents talk to the same endpoint and must follow the same token
+            // rotation as the run that started them.
+            resolveModelToken: () => store.getModelApiToken(selectedModel.id),
             enabledConnectorIds: subagentConnectorIds,
             ...(approvalsByJiuwenSwarm ? { requestApproval } : {}),
             ...(scientificEnvironments ? { environments: scientificEnvironments } : {}),
@@ -2883,6 +2933,23 @@ async function executeAgentRun(
     return listConfigurationInteractions(store, sessionId).some((request) =>
       request.runId === runId && CONFIGURATION_PENDING_STATES.has(request.state)) ? "interrupted" : "completed";
   } catch (error) {
+    // An authorization nobody answered is the one failure that must name what it
+    // was waiting on (#1765). Written here, in the branch that actually ends the
+    // run: this exit *returns* "failed" rather than throwing, so the caller's
+    // catch never sees the reason. Recording it there — which is where this
+    // first went — meant the field was never written at all, and the transcript
+    // fell back to a failure sentence that names the timeout but not the
+    // question.
+    const endedOn: SessionRunEndedOn | undefined = error instanceof PermissionWaitExpiredError
+      ? {
+          action: error.request.action as SessionRunEndedOn["action"],
+          kind: "permission",
+          outcome: "expired",
+          requestId: error.request.id,
+          resource: error.request.resource,
+          waitTimeoutMs: error.timeoutMs,
+        }
+      : undefined;
     if (cancelledRuns.has(runId)) {
       if (!promptManifest && taskInvocationAttempted) {
         try {
@@ -2986,6 +3053,7 @@ async function executeAgentRun(
     try {
       await store.updateSessionRunStatus(sessionId, runId, "failed", {
         error: runFailureMessage(error),
+        ...(endedOn ? { endedOn } : {}),
       });
     } catch {
       // The emitted event remains authoritative if the record write fails.
@@ -3426,12 +3494,23 @@ async function applyInitialSessionTitle(
 ): Promise<Session | undefined> {
   if (firstRun.queueOrder !== 1) return undefined;
   const session = store.getSession(firstRun.sessionId);
-  if (!session || session.archivedAt || session.title !== UNTITLED_SESSION_TITLE) return undefined;
-  return await store.compareAndSetSessionTitle(
-    session.id,
-    UNTITLED_SESSION_TITLE,
-    createLocalSessionTitle(firstRun.prompt, session.createdAt),
-  );
+  if (!session || session.archivedAt || !isProvisionalSessionTitle(session.title, session.createdAt)) {
+    return undefined;
+  }
+  if (session.title === UNTITLED_SESSION_TITLE) {
+    return await store.compareAndSetSessionTitle(
+      session.id,
+      UNTITLED_SESSION_TITLE,
+      createLocalSessionTitle(firstRun.prompt, session.createdAt),
+    );
+  }
+  // A message can name a Session before its first run exists: an Idea Tree
+  // research started from the composer writes the user message without a run,
+  // and the message write stores the neutral timestamp placeholder. Returning
+  // the Session lets the caller schedule the refinement it would otherwise
+  // skip forever. A user or model title is not provisional and keeps its
+  // existing precedence.
+  return session;
 }
 
 async function refineFirstSessionTitle(
@@ -3446,7 +3525,12 @@ async function refineFirstSessionTitle(
   const invocationId = `session-naming:${firstRun.id}`;
   const model = store.getModel(firstRun.settingsSnapshot.modelId);
   const apiToken = model ? store.getModelApiToken(model.id) : undefined;
-  if (!model || !apiToken) return session;
+  if (!model || !apiToken) {
+    console.warn(
+      `Session ${session.id} kept its provisional title: ${model ? "no API token" : "model unavailable"}`,
+    );
+    return session;
+  }
 
   const refined = await generateRefinedSessionTitle({
     apiToken,
@@ -3607,6 +3691,28 @@ async function computeQueuedSettingsSnapshot(
 }
 
 export async function createQueuedRun(
+  store: SessionStore,
+  skillCatalog: SkillCatalog,
+  skillLibraryCatalog: SkillLibraryCatalog,
+  ideaTreeAuthorities: IdeaTreeAuthorityRegistry,
+  sessionId: string,
+  body: SendMessageRequest,
+  ideaTreeRepository: IdeaTreePersistence,
+): Promise<SessionRun> {
+  // [SD-PERF] api run-enqueue: first-chat S5.1 (reference resolution +
+  // settings freeze + run row creation). Time, never behaviour.
+  // enter + done pair: the parser judges the pair's wall-clock gap, so
+  // a done without its enter reads as a missing pair (hang) instead.
+  sdPerfApi("run-enqueue", "enter", 0);
+  const sdPerfEnqueueStarted = Date.now();
+  try {
+    return await createQueuedRunInner(store, skillCatalog, skillLibraryCatalog, ideaTreeAuthorities, sessionId, body, ideaTreeRepository);
+  } finally {
+    sdPerfApi("run-enqueue", "done", Date.now() - sdPerfEnqueueStarted);
+  }
+}
+
+async function createQueuedRunInner(
   store: SessionStore,
   skillCatalog: SkillCatalog,
   skillLibraryCatalog: SkillLibraryCatalog,
@@ -3861,6 +3967,23 @@ export function scheduleSessionRuns(
     let currentRun: SessionRun | undefined;
     let recovery: { run: SessionRun; error: string; finishedAt: string } | undefined;
     let failures = 0;
+    // [SD-PERF] api run-schedule: first-chat S5.2 measures scheduler pickup
+    // (queued run found) -> executeAgentRun entry, PER RUN. The enter fires
+    // on every queued run found; each drain-loop exit (the cancel branches
+    // and the !started guard) closes it with a done of its own, and the
+    // executeAgentRun entry below closes it as the run enters execution —
+    // no dangling enter survives any path, and a later run's done can never
+    // span the cancelled ones (each pair is one run's own pickup-to-exit).
+    let sdPerfScheduleStarted = 0;
+    // Closes the current run-schedule pair (enter -> now). Idempotent guard
+    // via sdPerfScheduleStarted so a path that never opened a pair cannot
+    // fabricate a done.
+    const sdPerfScheduleClose = (): void => {
+      if (sdPerfScheduleStarted !== 0) {
+        sdPerfApi("run-schedule", "done", Date.now() - sdPerfScheduleStarted);
+        sdPerfScheduleStarted = 0;
+      }
+    };
     const drain = async (): Promise<void> => {
       while (true) {
         if (isEvidenceSessionReadOnly(store.getSession(sessionId))) return;
@@ -3869,6 +3992,12 @@ export function scheduleSessionRuns(
         const next = runs.find((run) => run.status === "queued");
         if (!next) return;
         currentRun = next;
+        // [SD-PERF] api run-schedule enter (see the comment block above):
+        // fired on every queued run — closed by sdPerfScheduleClose() on
+        // every non-execution exit of this iteration, or by the done at the
+        // executeAgentRun entry.
+        sdPerfScheduleStarted = Date.now();
+        sdPerfApi("run-schedule", "enter", 0);
         if (next.configurationContinuation) {
           const request = store.getConnectorConfigurationRequest(sessionId, next.configurationContinuation.requestId);
           const source = await store.getSessionRun(sessionId, next.configurationContinuation.sourceRunId);
@@ -3880,6 +4009,7 @@ export function scheduleSessionRuns(
             || (request.connectorId !== "web" && mcpCatalog.getStatus(request.connectorId).status !== "ready")) {
             await cancelQueuedRunBeforeExecution(store, sessionId, next.id);
             currentRun = undefined;
+            sdPerfScheduleClose();
             continue;
           }
         }
@@ -3906,18 +4036,21 @@ export function scheduleSessionRuns(
               connectorReady: request ? request.connectorId === "web" || mcpCatalog.getStatus(request.connectorId).status === "ready" : false });
             await cancelQueuedRunBeforeExecution(store, sessionId, next.id);
             currentRun = undefined;
+            sdPerfScheduleClose();
             continue;
           }
         }
         if (next.automaticWake && (!next.notificationDelivery || !store.notifications.deliveryAllowed(next.notificationDelivery))) {
           await cancelQueuedRunBeforeExecution(store, sessionId, next.id);
           currentRun = undefined;
+          sdPerfScheduleClose();
           continue;
         }
         if (cancelledRuns.has(next.id)) {
           await cancelQueuedRunBeforeExecution(store, sessionId, next.id);
           cancelledRuns.delete(next.id);
           currentRun = undefined;
+          sdPerfScheduleClose();
           continue;
         }
         const startedAt = new Date().toISOString();
@@ -3930,6 +4063,7 @@ export function scheduleSessionRuns(
         if (!started) {
           activeRunAbortControllers.delete(next.id);
           currentRun = undefined;
+          sdPerfScheduleClose();
           continue;
         }
         currentRun = started;
@@ -3961,6 +4095,10 @@ export function scheduleSessionRuns(
               runId: next.id,
               type: "run.cancelled",
             });
+            // [SD-PERF] the run is cancelled before execution — close this
+            // run's run-schedule pair here; the done at the executeAgentRun
+            // entry below would otherwise never fire for it.
+            sdPerfScheduleClose();
             continue;
           }
           // Context was persisted with the queued run; Stop can still abort the active controller.
@@ -3968,6 +4106,12 @@ export function scheduleSessionRuns(
           const resume = next.automaticWake && next.wakeAfterRunId && next.wakeAttempt
             ? { attempt: next.wakeAttempt, runId: next.wakeAfterRunId }
             : undefined;
+          // [SD-PERF] api run-schedule done: S5.2 closes as the queued run
+          // enters executeAgentRun (validation/checkpoint/service binding).
+          // elapsed is wall-clock from the enter above (api-log lines carry
+          // no shared clock — the parser reads the pair gap, and the enter
+          // elapsed=0 gap convention is what duration() measures).
+          sdPerfScheduleClose();
           status = await executeAgentRun(
             store,
             runnerClient,

@@ -41,7 +41,7 @@ import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { ErrorCode } from "@modelcontextprotocol/sdk/types.js";
 import { resolveProxyForUrl } from "@sciencediscovery/data-source";
 
-import { shortErrorMessage, type LogFields, type OperationalLogger } from "@sciencediscovery/operational-logging";
+import { redactLogText, shortErrorMessage, type LogFields, type OperationalLogger } from "@sciencediscovery/operational-logging";
 import type {
   JsonValue,
   McpAttempt,
@@ -49,6 +49,7 @@ import type {
   McpCatalog,
   McpCatalogServer,
   McpCatalogTool,
+  McpFailureEnvelope,
   McpInvokeRequest,
   McpInvokeResponse,
   ResolvedProxy,
@@ -270,9 +271,125 @@ export function sourceHttpFailure(message: string): (NonNullable<McpAttempt["ups
   } catch { return undefined; }
 }
 
-function errorCodeFor(status: McpAttemptStatus, message: string, failureScope?: "endpoint" | "request" | "unknown"): string {
-  const lowered = message.toLowerCase();
-  if (message.startsWith("RESPONSE_TOO_LARGE:")) return "RESPONSE_TOO_LARGE";
+/** The raised-transport marker the bundled gateway emits (#1747). Only the
+ * endpoint and the timeout budget are trusted from it; classification still
+ * comes from `failureKind`/`exception`, never from key-name substring luck. */
+export function sourceTransportFailure(message: string): (NonNullable<McpFailureEnvelope> & { endpoint: string }) | undefined {
+  const raw = message.match(/SOURCE_TRANSPORT_ERROR:(\{[^\n]*?\})/);
+  if (!raw) return undefined;
+  let value: Record<string, unknown>;
+  try { value = JSON.parse(raw[1]!) as Record<string, unknown>; } catch { return undefined; }
+  const exception = typeof value.exception === "string" ? value.exception : "<unknown>";
+  if (typeof value.endpoint !== "string") return undefined;
+  let endpoint: URL;
+  try { endpoint = new URL(value.endpoint); } catch { return undefined; }
+  if (!["https:", "http:"].includes(endpoint.protocol)) return undefined;
+  const budget = typeof value.budgetS === "number" && Number.isFinite(value.budgetS) ? value.budgetS : undefined;
+  const timedOut = /timeout/i.test(exception);
+  return {
+    ...failureEnvelope("transport", {
+      exception,
+      failureKind: timedOut ? "timeout" : "unreachable",
+      ...(timedOut && budget !== undefined ? { budgetS: budget } : {}),
+      ...(typeof value.phase === "string" ? { phase: value.phase } : {}),
+    }),
+    endpoint: endpoint.origin,
+    failureScope: "unknown",
+  };
+}
+
+/** Coerce an unvalidated `structuredContent` failure payload into an envelope.
+ * A third-party server that sends nothing shaped like this gets `undefined` and
+ * falls back to text classification. */
+export function readFailureEnvelope(value: unknown): McpFailureEnvelope | undefined {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  if (record.ok !== false || typeof record.kind !== "string") return undefined;
+  const string = (key: string) => typeof record[key] === "string" ? record[key] as string : undefined;
+  const integer = (key: string) => Number.isInteger(record[key]) ? record[key] as number : undefined;
+  const scope = string("failureScope");
+  return {
+    ok: false,
+    ...(integer("version") !== undefined ? { version: integer("version") } : {}),
+    kind: record.kind,
+    ...(string("failureKind") !== undefined ? { failureKind: string("failureKind") } : {}),
+    ...(integer("statusCode") !== undefined ? { statusCode: integer("statusCode") } : {}),
+    ...(failureOrigin(record.endpoint) !== undefined ? { endpoint: failureOrigin(record.endpoint) } : {}),
+    ...(scope === "endpoint" || scope === "request" || scope === "unknown" ? { failureScope: scope } : {}),
+    ...(integer("retryAfterMs") !== undefined ? { retryAfterMs: integer("retryAfterMs") } : {}),
+    ...(string("exception") !== undefined ? { exception: string("exception") } : {}),
+    ...(string("phase") !== undefined ? { phase: string("phase") } : {}),
+    ...(typeof record.budgetS === "number" && Number.isFinite(record.budgetS) ? { budgetS: record.budgetS as number } : {}),
+    ...(string("toolId") !== undefined ? { toolId: string("toolId") } : {}),
+    ...(string("message") !== undefined ? { message: string("message") } : {}),
+    records: Array.isArray(record.records) ? record.records as JsonValue[] : [],
+    untrusted: true,
+  };
+}
+
+function failureOrigin(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  try {
+    const url = new URL(value);
+    return ["http:", "https:"].includes(url.protocol) ? url.origin : undefined;
+  } catch { return undefined; }
+}
+
+/** Keep error blocks useful without reintroducing the credentials stripped
+ * from legacy HTTP/transport diagnostics. Never mutate the server's payload. */
+function safeFailureText(value: string): string {
+  return redactLogText(value.replace(/SOURCE_(?:HTTP|TRANSPORT)_ERROR:(\{[^\n]*?\})/g, (marker, json: string) => {
+    try {
+      const facts = JSON.parse(json) as Record<string, JsonValue>;
+      if (typeof facts.endpoint === "string") facts.endpoint = failureOrigin(facts.endpoint) ?? "[invalid endpoint]";
+      return `${marker.slice(0, marker.indexOf(":"))}:${JSON.stringify(facts)}`;
+    } catch { return marker; }
+  }));
+}
+
+function safeFailureValue(value: JsonValue, depth = 0): JsonValue {
+  if (typeof value === "string") return safeFailureText(value);
+  if (value === null || typeof value !== "object") return value;
+  if (depth >= 64) return "[max-depth]";
+  if (Array.isArray(value)) return value.map(item => safeFailureValue(item, depth + 1));
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key,
+    /^(?:authorization|cookie|api[-_]?key|(?:access|refresh)[-_]?token|token|password|secret)$/i.test(key)
+      ? "[REDACTED]"
+      : key === "endpoint"
+        ? failureOrigin(item) ?? "[invalid endpoint]"
+        : safeFailureValue(item, depth + 1),
+  ]));
+}
+
+/** The status an envelope stands for. Reads typed fields only, so a JSON key or
+ * a class name cannot move a transport fault into the timeout bucket. */
+export function statusForEnvelope(failure: McpFailureEnvelope): McpAttemptStatus {
+  const statusCode = failure.statusCode;
+  if (statusCode === 429) return "rate-limited";
+  if (statusCode !== undefined && statusCode >= 500) return "server-error";
+  // An endpoint-scoped HTTP 4xx is a provider answer, not a transport fault:
+  // closing the shared stdio session or applying a transport retry policy to
+  // a 404/406 would turn a semantic refusal into an outage (#1846 review F1).
+  if (failure.kind === "http" && statusCode !== undefined && statusCode >= 400) return "semantic-error";
+  const kind = (failure.failureKind ?? failure.kind).toLowerCase();
+  if (kind.includes("timeout") || kind.includes("timed-out")) return "timeout";
+  if (kind.includes("rate") || kind.includes("429")) return "rate-limited";
+  if (kind.includes("transport") || kind.includes("unreachable") || kind.includes("refused")
+    || kind.includes("connection") || kind.includes("dns")) return "transport-error";
+  if (kind.includes("server") || kind.includes("upstream")) return "server-error";
+  return "semantic-error";
+}
+
+function failureEnvelope(kind: string, facts: Omit<McpFailureEnvelope, "kind" | "ok" | "records" | "untrusted"> = {}): McpFailureEnvelope {
+  return { ...facts, kind, ok: false, records: [], untrusted: true };
+}
+
+function errorCodeFor(status: McpAttemptStatus, message: string, failureScope?: "endpoint" | "request" | "unknown", failure?: McpFailureEnvelope): string {
+  // Typed failures own their code too: a 404 mentioned in prose must not turn
+  // a typed transport fault or 401 into a different recovery decision.
+  const diagnostic = failure ? failure.kind === "http" && failure.statusCode !== undefined ? `HTTP ${failure.statusCode}` : "" : message;
+  const lowered = diagnostic.toLowerCase();
+  if (diagnostic.startsWith("RESPONSE_TOO_LARGE:")) return "RESPONSE_TOO_LARGE";
   if (lowered.includes("401") || lowered.includes("unauthorized")) return "UNAUTHORIZED";
   // A provider that classifies the failure as endpoint-wide is saying the
   // configured service is gone, not that the requested record is absent. Say so
@@ -300,6 +417,34 @@ function contentBlocks(result: Record<string, unknown>): { blocks: McpInvokeResp
     ? (result.structuredContent as JsonValue)
     : undefined;
   return { blocks, structured };
+}
+
+/** A `tools/call` that completed with `isError: true`. It carries the result's
+ * own content blocks and typed envelope so the error path can preserve them. */
+export class ToolReportedError extends Error {
+  readonly blocks: McpInvokeResponse["content"];
+  readonly structured: JsonValue | undefined;
+  readonly envelope: McpFailureEnvelope | undefined;
+  /** The text a prose-only consumer reads: text blocks joined, else a default. */
+  readonly text: string;
+
+  constructor(blocks: McpInvokeResponse["content"], structured: JsonValue | undefined) {
+    const text = blocks
+      .map((block) => (block.type === "text" ? block.text : ""))
+      .filter(Boolean)
+      .map(safeFailureText)
+      .join("\n");
+    super(text || "MCP tool reported an error");
+    this.name = "ToolReportedError";
+    this.blocks = blocks.map(block => block.type === "text"
+      ? { ...block, text: safeFailureText(block.text) }
+      : block.type === "json"
+        ? { ...block, value: safeFailureValue(block.value) }
+        : { ...block, uri: redactLogText(block.uri) });
+    this.structured = structured === undefined ? undefined : safeFailureValue(structured);
+    this.envelope = readFailureEnvelope(this.structured);
+    this.text = text;
+  }
 }
 
 interface ServerSession {
@@ -644,6 +789,11 @@ export class McpNodeClient {
     const attempts: McpAttempt[] = [];
     let finalError = "MCP tool failed";
     let finalStatus: McpAttemptStatus = "semantic-error";
+    // A failed result may carry its own content blocks and typed envelope; keep
+    // both so the error response is the server's failure, not a re-rendering.
+    let finalBlocks: McpInvokeResponse["content"] | undefined;
+    let finalStructured: JsonValue | undefined;
+    let failure: McpFailureEnvelope | undefined;
 
     for (let attemptNumber = 1; attemptNumber <= policy.maxAttempts; attemptNumber += 1) {
       signal?.throwIfAborted();
@@ -652,6 +802,9 @@ export class McpNodeClient {
       const remaining = deadline - attemptStarted;
       let retryAfterMs: number | undefined;
       let upstream: McpAttempt["upstream"];
+      failure = undefined;
+      finalBlocks = undefined;
+      finalStructured = undefined;
       if (remaining <= 0) {
         finalStatus = "timeout";
         finalError = "MCP invocation deadline exceeded (timeout)";
@@ -676,8 +829,10 @@ export class McpNodeClient {
             throw new Error(`RESPONSE_TOO_LARGE: MCP response used ${responseBytes} bytes; limit is ${maxResponseBytes}`);
           }
           if (result.isError) {
-            const text = blocks.map((block) => (block.type === "text" ? block.text : "")).filter(Boolean).join("\n");
-            throw new Error(text || "MCP tool reported an error");
+            // A failed call is a result too: keep every block and any typed
+            // envelope so the failure survives the boundary instead of being
+            // re-derived from a flattened sentence (#1774).
+            throw new ToolReportedError(blocks, structured);
           }
           attempts.push({
             attempt: attemptNumber,
@@ -699,18 +854,47 @@ export class McpNodeClient {
         } catch (error) {
           signal?.throwIfAborted();
           const message = error instanceof Error ? error.message : String(error);
-          const http = sourceHttpFailure(message);
-          upstream = http ? { endpoint: http.endpoint, statusCode: http.statusCode, failureScope: http.failureScope } : undefined;
-          const classified = classifyError(message);
-          finalStatus = http ? http.statusCode === 429 ? "rate-limited" : http.statusCode >= 500 ? "server-error" : "semantic-error" : classified.status;
-          retryAfterMs = http?.retryAfterMs ?? classified.retryAfterMs;
-          finalError = http ? `HTTP ${http.statusCode} from ${http.endpoint}` : shortErrorMessage(message, 1_000);
+          const reported = error instanceof ToolReportedError ? error : undefined;
+          const envelope = reported?.envelope;
+          // Only consult legacy markers when no structured contract arrived.
+          const http = envelope ? undefined : sourceHttpFailure(message);
+          const transport = envelope || http ? undefined : sourceTransportFailure(message);
+          // `upstream` keeps its exact meaning: sanitized *HTTP* failure
+          // metadata. A transport fault never gets one — source health treats
+          // an upstream statusCode as a provider statement, and a synthesized
+          // 0 would corrupt it. A typed HTTP envelope can supply one when a
+          // third-party server sends no SOURCE_HTTP_ERROR text.
+          upstream = http
+            ? { endpoint: http.endpoint, statusCode: http.statusCode, failureScope: http.failureScope }
+            : envelope?.kind === "http" && envelope.statusCode !== undefined && envelope.statusCode >= 400 && envelope.statusCode <= 599 && envelope.endpoint !== undefined
+              ? {
+                endpoint: envelope.endpoint,
+                statusCode: envelope.statusCode,
+                failureScope: envelope.failureScope ?? "unknown",
+              }
+              : undefined;
+          const envelopeFailure = envelope ?? transport;
+          const classified = envelopeFailure || http ? undefined : classifyError(message);
+          finalStatus = http
+            ? http.statusCode === 429 ? "rate-limited" : http.statusCode >= 500 ? "server-error" : "semantic-error"
+            : envelopeFailure
+              ? statusForEnvelope(envelopeFailure)
+              : classified?.status ?? "semantic-error";
+          failure = envelopeFailure;
+          retryAfterMs = envelopeFailure ? envelopeFailure.retryAfterMs : http ? http.retryAfterMs : classified?.retryAfterMs;
+          finalError = http
+            ? `HTTP ${http.statusCode} from ${http.endpoint}`
+            : reported && reported.text
+              ? shortErrorMessage(reported.text, 1_000)
+              : shortErrorMessage(message, 1_000);
+          finalBlocks = reported ? reported.blocks : undefined;
+          finalStructured = reported?.structured;
           onProgress?.(`Error: ${finalError}\n`);
           const stderrTail = this.sessions.get(request.serverId)?.stderrTail?.read();
           const level = finalStatus === "semantic-error" ? "debug" : "warn";
           this.logger[level]("mcp_invocation_attempt_failed", {
             attempt: attemptNumber,
-            errorCode: errorCodeFor(finalStatus, finalError, upstream?.failureScope),
+            errorCode: errorCodeFor(finalStatus, finalError, upstream?.failureScope, failure),
             errorMessage: finalError,
             ...(upstream ? { endpoint: upstream.endpoint, statusCode: upstream.statusCode, failureScope: upstream.failureScope } : {}),
             retryDecision: request.execution.retryPolicy.maxAttempts === 1 ? "return-to-broker" : "policy",
@@ -731,8 +915,9 @@ export class McpNodeClient {
       attempts.push({
         attempt: attemptNumber,
         durationMs: Date.now() - attemptStarted,
-        errorCode: errorCodeFor(finalStatus, finalError, upstream?.failureScope),
+        errorCode: errorCodeFor(finalStatus, finalError, upstream?.failureScope, failure),
         errorMessage: finalError.slice(0, 1_000),
+        ...(failure ? { failure } : {}),
         ...(upstream ? { upstream } : {}),
         finishedAt: new Date().toISOString(),
         ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
@@ -760,11 +945,12 @@ export class McpNodeClient {
 
     return {
       attempts,
-      content: [{ text: finalError.slice(0, 1_000), type: "text" }],
+      content: finalBlocks ?? [{ text: finalError.slice(0, 1_000), type: "text" }],
       durationMs: Date.now() - started,
       isError: true,
       requestId: request.requestId,
       serverId: request.serverId,
+      ...(finalStructured !== undefined ? { structuredContent: finalStructured } : {}),
       toolName: request.toolName,
     };
   }

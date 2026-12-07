@@ -118,8 +118,16 @@ test("deleting the open Session asks first, then returns to a draft", async ({ p
 
   const dialog = page.getByRole("dialog");
   await expect(dialog).toBeVisible();
-  // The consequence is spelled out, not just the verb.
-  await expect(dialog.getByText("连同它的工作区数据一起清掉", { exact: false })).toBeVisible();
+  // The consequence is spelled out, not just the verb: what a Session takes
+  // with it (messages, run records, workspace files, tool outputs) and nothing
+  // it leaves behind. The Project's artifact records are not in the list,
+  // because `deleteSession` does not remove them.
+  await expect(
+    dialog.getByText("不可恢复：它的消息、运行记录、工作区文件与工具输出会一并删除", { exact: false }),
+  ).toBeVisible();
+  // A Session is still one press: its title is often a sentence the service
+  // wrote, so no name to retype.
+  await expect(dialog.getByRole("textbox")).toHaveCount(0);
   // The footer's 取消; the header's × carries the same accessible name.
   await dialog.locator(".secondary-button").click();
 

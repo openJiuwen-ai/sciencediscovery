@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 
 import { commitsOnEnter } from "../app/ime-enter.js";
 import { projectWithName } from "../app/project-name.js";
@@ -21,6 +21,7 @@ import { byRecency, untitled } from "../app/session-order.js";
 import { formatStars, REPO_URL, useGithubStars } from "../app/use-github-stars.js";
 import { openFeedback } from "../feedback/open.js";
 import type { Project, Session, WorkbenchSearchResponse, WorkbenchSearchResult } from "../api/types.js";
+import { hasOpenSurface } from "./dialog-escape.js";
 import { SearchDialog, type SearchKindFilter } from "./SearchDialog.js";
 import { TEXT } from "../text.js";
 import { PromptDialog } from "./PromptDialog.js";
@@ -43,9 +44,18 @@ interface Props {
    *  only when this is given: a column rendered without a workspace has nothing
    *  to search. */
   onSearch?: (query: string) => void;
+  /** Ask for the next page of the current query. */
+  onSearchMore?: () => void;
+  /** The next page is in flight. */
+  searchMoreBusy?: boolean;
   /** A result was chosen: a Session opens, a Project switches, an artifact opens. */
   onSearchOpen?: (result: WorkbenchSearchResult) => void;
+  /** Whether the palette is open. It floats over the workspace below the
+   *  panel's full-screen layer, so the shell stands that mode down while it
+   *  is up; the unmount report keeps a palette from outliving its column. */
+  onSearchPanelChange?: (open: boolean) => void;
   onExportSession?: (session: Session) => void;
+  onExportTrajectory?: (session: Session) => void;
   onImportSession?: () => void;
   /** The Project of the open Session, for the fold's highlight. */
   activeProjectId?: string;
@@ -159,9 +169,19 @@ function hiddenCount(sessions: readonly Session[], activeSessionId: string | und
  * Session, if any. 会话 takes its place, and the running Session keeps its
  * spinner on its own row instead of being listed twice.
  */
+/** The key the header advertises: ⌘K on a Mac, Ctrl+K elsewhere. Both open the
+ *  search — the listener accepts `metaKey` or `ctrlKey` — so this names the one
+ *  the platform's readers expect rather than narrowing what works (#1864). */
+export function searchShortcutLabel(
+  platform: string | undefined = typeof navigator === "undefined" ? "" : navigator.platform,
+): string {
+  return /mac/iu.test(platform ?? "") ? "⌘K" : "Ctrl+K";
+}
+
 export function Sidebar({
   actions,
   onExportSession,
+  onExportTrajectory,
   onImportSession,
   activeProjectId,
   activeSessionId,
@@ -173,7 +193,10 @@ export function Sidebar({
   searchQuery = "",
   searchResults,
   onSearch,
+  onSearchMore,
+  searchMoreBusy,
   onSearchOpen,
+  onSearchPanelChange,
   sessionsByProject,
 }: Props) {
   const [menu, setMenu] = useState<MenuState>();
@@ -191,19 +214,25 @@ export function Sidebar({
   /** Whether the dialog is open. The column spends no row on search any more:
    *  the magnifier in the title row opens it over the page. */
   const [searchOpen, setSearchOpen] = useState(false);
+
+  // The shell ends the panel's full screen while this palette is open: the
+  // palette is drawn below that layer and would otherwise sit under the panel.
+  useEffect(() => {
+    onSearchPanelChange?.(searchOpen);
+    return () => { onSearchPanelChange?.(false); };
+  }, [onSearchPanelChange, searchOpen]);
   /** 全部 groups every hit by kind; a kind shows only that kind. */
   const [searchKind, setSearchKind] = useState<SearchKindFilter>("all");
-  /** The magnifier that opened the dialog, so closing it returns the focus. */
-  const magnifier = useRef<HTMLButtonElement>(null);
 
   /** Closing is one gesture wherever it starts — ×, the overlay, Escape: the
-   *  query clears and the focus goes back to what opened the dialog. Picking a
-   *  hit is not closing, because the app is about to move the reader somewhere. */
+   *  query clears. The focus goes back to what opened the dialog, and the dialog
+   *  itself is the only owner of that (it captured the opener when it mounted);
+   *  a second restore here would fight it, and would also pull the focus back
+   *  when a hit is picked and the app is about to move the reader. */
   const closeSearch = () => {
     setSearchOpen(false);
     setSearchKind("all");
     onSearch?.("");
-    magnifier.current?.focus();
   };
 
   useEffect(() => {
@@ -212,10 +241,15 @@ export function Sidebar({
     if (typeof document === "undefined") return;
     // The palette shortcut every editor uses: Cmd+K on macOS, Ctrl+K elsewhere.
     const onKeyDown = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
-        event.preventDefault();
-        setSearchOpen(true);
-      }
+      if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k") return;
+      // A dialog above owns the keyboard: opening the search under it would
+      // put the focus in a field the reader cannot see, and the visible dialog
+      // would lose its clicks. Escape closes that dialog first. The predicate
+      // reads the shared stack *and* the document, because the settings page
+      // and several other dialogs never register in the stack.
+      if (hasOpenSurface()) return;
+      event.preventDefault();
+      setSearchOpen(true);
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
@@ -341,7 +375,22 @@ export function Sidebar({
                       else actions.restoreSession(session);
                     },
                   },
-                  ...(onExportSession ? [{ icon: <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4" /></svg>, label: TEXT.researchPackage.export, onSelect: () => onExportSession(session) }] : []),
+                  ...(onExportSession || onExportTrajectory ? [{
+                    icon: <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4" /></svg>,
+                    label: TEXT.menu.export,
+                    submenu: [
+                      ...(onExportSession ? [{
+                        icon: <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4" /></svg>,
+                        label: TEXT.researchPackage.export,
+                        onSelect: () => onExportSession(session),
+                      }] : []),
+                      ...(onExportTrajectory ? [{
+                        icon: <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="M3 12h4l2.5-6 4 12 2.5-6H21" /></svg>,
+                        label: TEXT.trajectory.export,
+                        onSelect: () => onExportTrajectory(session),
+                      }] : []),
+                    ],
+                  }] : []),
                   {
                     icon: "🗑",
                     label: TEXT.menu.delete,
@@ -390,11 +439,11 @@ export function Sidebar({
         <span className="side-title">{TEXT.sidebar.title}</span>
         {onSearch === undefined ? null : (
           <button
+            aria-keyshortcuts="Control+K Meta+K"
             aria-label={TEXT.sidebar.searchLabel}
             className="side-head-button"
             onClick={() => setSearchOpen(true)}
-            ref={magnifier}
-            title={TEXT.sidebar.searchLabel}
+            title={TEXT.sidebar.searchLabelWithShortcut(searchShortcutLabel())}
             type="button"
           >
             <svg aria-hidden="true" fill="none" height="16" stroke="currentColor" strokeLinecap="round"
@@ -477,7 +526,13 @@ export function Sidebar({
                     title={TEXT.sidebar.newSessionInProject(project.name)}
                     type="button"
                   >
-                    +
+                    {/* The same glyph as 新建会话, not a larger `+`: a text glyph
+                      * is sized by the font and paints ~10px of ink next to a
+                      * 16px stroked icon, which is what made this one look
+                      * smaller (#1708). */}
+                    <svg aria-hidden="true" fill="none" height="16" stroke="currentColor" strokeLinecap="round" strokeWidth="1.8" viewBox="0 0 24 24" width="16">
+                      <path d="M12 5v14M5 12h14" />
+                    </svg>
                   </button>
                   <button
                     aria-label={TEXT.sidebar.projectMenu}
@@ -570,7 +625,6 @@ export function Sidebar({
       {creating ? (
         <PromptDialog
           accept={TEXT.menu.confirm}
-          eyebrow={TEXT.sidebar.project}
           fieldLabel={TEXT.sidebar.projectName}
           onCancel={() => setCreating(false)}
           onSubmit={(name) => {
@@ -595,6 +649,8 @@ export function Sidebar({
           kind={searchKind}
           onClose={closeSearch}
           onKind={setSearchKind}
+          onMore={() => onSearchMore?.()}
+          moreBusy={searchMoreBusy ?? false}
           onPick={(result) => {
             setSearchOpen(false);
             setSearchKind("all");

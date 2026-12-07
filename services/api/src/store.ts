@@ -253,6 +253,7 @@ import {
   encryptSecretValue,
   loadOrCreateModelSecretKey,
   normalizeApiToken,
+  normalizeModelConnectivityTimeoutMs,
   normalizeModelFactOverrides,
   validateLiveModel,
 } from "./store/secrets.js";
@@ -644,6 +645,19 @@ export class SessionStoreHttpError extends Error {
 export class SessionEvidenceLockedError extends SessionStoreHttpError {
   readonly code = "SESSION_EVIDENCE_LOCKED";
   constructor() { super("导入证据快照为只读，请创建新会话继续研究。", 409); }
+}
+
+/**
+ * A decision arrived for a permission request whose wait already ran out
+ * (#1765). Answered with 409 rather than silently ignored: the retained card
+ * makes such a click reachable, so the refusal has to be a stated fact, not a
+ * no-op the client would retry.
+ */
+export class PermissionRequestExpiredError extends SessionStoreHttpError {
+  readonly code = "PERMISSION_REQUEST_EXPIRED";
+  constructor(requestId: string) {
+    super(`Permission request ${requestId} expired before it was answered; the run it belonged to has ended.`, 409);
+  }
 }
 
 /**
@@ -4451,6 +4465,7 @@ export class SessionStore {
     providerId: string,
     modelId: string,
     options: {
+      connectivityTimeoutMs?: number;
       facts?: ModelFactOverrides;
       label?: string;
       setGlobalDefault?: boolean;
@@ -4493,14 +4508,19 @@ export class SessionStore {
         ? existing.name
         : cleanLabel(`${provider.name} · ${options.label}`, model);
       const vision = options.vision ?? existing.vision;
+      const connectivityTimeoutMs = options.connectivityTimeoutMs === undefined
+        ? existing.connectivityTimeoutMs
+        : normalizeModelConnectivityTimeoutMs(options.connectivityTimeoutMs) ?? existing.connectivityTimeoutMs;
       if (existing.apiVariant !== apiVariant
         || existing.thinkingMode !== constrained.mode
         || existing.thinkingEffort !== constrained.effort
         || existing.name !== name
         || existing.vision !== vision
+        || existing.connectivityTimeoutMs !== connectivityTimeoutMs
         || JSON.stringify(existing.facts) !== JSON.stringify(facts)) {
         Object.assign(existing, {
           apiVariant,
+          ...(connectivityTimeoutMs !== undefined ? { connectivityTimeoutMs } : {}),
           ...(facts ? { facts } : {}),
           name,
           thinkingEffort: constrained.effort,
@@ -4514,10 +4534,12 @@ export class SessionStore {
     }
     const now = new Date().toISOString();
     const facts = requestedFacts;
+    const connectivityTimeoutMs = normalizeModelConnectivityTimeoutMs(options.connectivityTimeoutMs);
     const profile: ModelProfile = {
       apiProtocol: provider.apiProtocol,
       apiVariant,
       baseUrl: provider.baseUrl,
+      ...(connectivityTimeoutMs !== undefined ? { connectivityTimeoutMs } : {}),
       createdAt: now,
       ...(facts ? { facts } : {}),
       hasApiToken: provider.hasApiToken,
@@ -7164,7 +7186,7 @@ export class SessionStore {
     action: PermissionAction,
     resourceValue: string,
     summaryValue: string,
-    context: { description?: PermissionDescription; executionId?: string; toolCallId?: string } = {},
+    context: { description?: PermissionDescription; executionId?: string; toolCallId?: string; waitTimeoutMs?: number } = {},
   ): Promise<
     { allowed: true; authorization: PermissionAuthorization }
     | { allowed: false; request: PermissionRequest }
@@ -7253,6 +7275,10 @@ export class SessionStore {
       state: "pending",
       summary,
       ...(context.toolCallId ? { toolCallId: context.toolCallId } : {}),
+      // The limit this run waits under, so the card can state it. Only a
+      // caller that knows the run's snapshot supplies it; an absent value
+      // means "not recorded", not "unlimited".
+      ...(context.waitTimeoutMs === undefined ? {} : { waitTimeoutMs: context.waitTimeoutMs }),
     };
     this.catalog.permissionRequests.push(request);
     await this.saveCatalog();
@@ -7273,6 +7299,12 @@ export class SessionStore {
   }> {
     const request = this.catalog.permissionRequests.find((candidate) => candidate.id === requestId);
     if (!request) throw new Error("Permission request not found");
+    // An expired question stays on screen as evidence, so a decision can still
+    // arrive for it — from a stale window, a retried click, or a client that
+    // rendered before the wait ran out. It must not grant anything: the run it
+    // belonged to is gone, and `allow_matching` would write a session-wide
+    // grant from a card the user only thought they were answering (#1765).
+    if (request.state === "expired") throw new PermissionRequestExpiredError(requestId);
     if (request.state !== "pending") throw new Error("Permission request was already decided");
     if (!new Set<PermissionDecision>(["allow_once", "allow_matching", "deny"]).has(decision)) {
       throw new Error("Invalid permission decision");
@@ -7374,6 +7406,27 @@ export class SessionStore {
     }
     await this.saveCatalog();
     return structuredClone(cancelled);
+  }
+
+  /**
+   * Retire one question nobody answered before its wait ran out (#1765).
+   *
+   * Deliberately not `cancelPendingPermissionRequest`: that state says the run
+   * ended underneath the request, and it is what a user's own stop produces.
+   * An expired request must stay distinguishable from both a refusal and a
+   * cancellation, because the card survives the run and the transcript is the
+   * only record that the question was ever asked.
+   *
+   * The request is not answerable afterwards; `decidePermissionRequest`
+   * refuses it, so the retained card is evidence, never a live button.
+   */
+  async expirePendingPermissionRequest(requestId: string): Promise<PermissionRequest | undefined> {
+    const request = this.catalog.permissionRequests.find((candidate) => candidate.id === requestId);
+    if (!request || request.state !== "pending") return undefined;
+    request.state = "expired";
+    request.decidedAt = new Date().toISOString();
+    await this.saveCatalog();
+    return structuredClone(request);
   }
 
   async setApprovalMode(
@@ -7609,6 +7662,44 @@ export class SessionStore {
     });
   }
 
+  /** Rewrite the queue order of the still-queued runs from the caller's list.
+   *  Only `queued` runs may be reordered — a run the scheduler already took
+   *  (running/blocked/terminal) keeps its place in history — and the whole
+   *  read-modify-write sits inside the same barrier that assigns queueOrder on
+   *  insert, so a concurrent enqueue cannot interleave and lose either write.
+   *  The caller passes the complete ordering of queued runs; ids not in the
+   *  list and foreign ids are refused rather than guessed at. */
+  async reorderSessionRunQueue(sessionId: string, orderedRunIds: string[]): Promise<SessionRun[]> {
+    if (!this.getSession(sessionId)) throw new SessionStoreHttpError("Session not found", 404);
+    return await this.mutateArray<SessionRun, SessionRun[]>(this.sessionRunsPath(sessionId), (runs) => {
+      const queued = runs.filter((run) => run.status === "queued");
+      const ordered = new Set(orderedRunIds);
+      if (queued.length !== orderedRunIds.length || queued.some((run) => !ordered.has(run.id))) {
+        // The refusal the queue card's drag expects: the list raced the
+        // scheduler and no longer names the queue. A typed conflict, so the
+        // route's outer handler answers it alone — every other failure an
+        // ENOSPC, a corrupt array read — reaches the outer classification
+        // as it does for the neighbouring runs routes instead of being
+        // laundered into a 409.
+        throw new SessionStoreHttpError("Order list must name every queued run and only queued runs", 409);
+      }
+      // The rewrite redistributes the queue's own order values: the dragged
+      // list says which id takes which slot, and the values themselves stay
+      // the ones the queue already held. `queueOrder` is global — the
+      // scheduler takes the first queued run in list order and the list is
+      // sorted by it — so renumbering from 1 here could collide with a run
+      // the scheduler already took (it keeps its order), and uniqueness is
+      // the invariant the assignment path and the UI both lean on.
+      const values = queued.map((run) => run.queueOrder).toSorted((left, right) => left - right);
+      const nextOrder = new Map(orderedRunIds.map((id, index) => [id, values[index]!]));
+      for (const run of runs) {
+        const order = nextOrder.get(run.id);
+        if (order !== undefined) run.queueOrder = order;
+      }
+      return structuredClone(queued.toSorted((left, right) => left.queueOrder - right.queueOrder));
+    });
+  }
+
   async updateSessionRun(
     sessionId: string,
     runId: string,
@@ -7628,7 +7719,7 @@ export class SessionStore {
     sessionId: string,
     runId: string,
     status: SessionRunStatus,
-    details: Partial<Pick<SessionRun, "assistantMessageId" | "blockedReason" | "error" | "finishedAt" | "startedAt" | "userMessageId">> = {},
+    details: Partial<Pick<SessionRun, "assistantMessageId" | "blockedReason" | "endedOn" | "error" | "finishedAt" | "startedAt" | "userMessageId">> = {},
   ): Promise<SessionRun> {
     return await this.updateSessionRun(sessionId, runId, { ...details, status });
   }
@@ -7638,7 +7729,7 @@ export class SessionStore {
     runId: string,
     expectedStatus: SessionRunStatus,
     status: SessionRunStatus,
-    details: Partial<Pick<SessionRun, "assistantMessageId" | "blockedReason" | "error" | "finishedAt" | "startedAt" | "userMessageId">> = {},
+    details: Partial<Pick<SessionRun, "assistantMessageId" | "blockedReason" | "endedOn" | "error" | "finishedAt" | "startedAt" | "userMessageId">> = {},
   ): Promise<SessionRun | undefined> {
     if (!this.getSession(sessionId)) throw new Error("Session not found");
     return await this.mutateArray<SessionRun, SessionRun | undefined>(this.sessionRunsPath(sessionId), (runs) => {

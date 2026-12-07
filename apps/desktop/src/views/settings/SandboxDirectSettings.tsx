@@ -135,6 +135,7 @@ export function SandboxDirectSettings() {
           must be always visible (review 2026-11-24). */}
       <Row
         hint={TEXT.settings.network.sandbox.directExecution.hint}
+        hintVisible
         title={TEXT.settings.network.sandbox.directExecution.field}
       >
         <Switch

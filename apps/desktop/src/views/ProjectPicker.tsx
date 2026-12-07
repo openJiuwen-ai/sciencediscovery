@@ -152,7 +152,6 @@ export function ProjectPicker({
       {creating ? (
         <PromptDialog
           accept={TEXT.menu.confirm}
-          eyebrow={TEXT.sidebar.project}
           fieldLabel={TEXT.sidebar.projectName}
           onCancel={() => setCreating(false)}
           onSubmit={(name) => {

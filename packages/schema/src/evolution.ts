@@ -595,6 +595,18 @@ export function isEvolveRunActive(status: EvolveRunStatus): boolean {
   return !EVOLVE_TERMINAL_STATUSES.includes(status);
 }
 
+/**
+ * Whether this installation is running this search *now*.
+ *
+ * A run restored from a research package carries `sourceRunId`: it is a record of
+ * the snapshot, not a search started here, so it can never be the reason a Session
+ * looks busy (#1368). Display code still uses `isEvolveRunActive(status)` for the
+ * live/finished split — a snapshot row is shown, just not as this Session's work.
+ */
+export function isEvolveRunLive(run: Pick<EvolveRun, "sourceRunId" | "status">): boolean {
+  return !run.sourceRunId && isEvolveRunActive(run.status);
+}
+
 /** Why a search ended as `failed`, in a form the client can translate.
  *
  * The prose in `error` is kept for diagnostics and older clients, but a card

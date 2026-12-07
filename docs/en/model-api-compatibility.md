@@ -39,9 +39,13 @@ earlier under a token budget; it is never displayed as billed usage or cost.
 
 ## Bounds and interpretation
 
-Each basic and streaming attempt has a 10-second ceiling. The two tool turns
-share another 10-second ceiling. The entire sequential matrix therefore has a
-90-second ceiling, excluding local scheduling overhead. Basic output is limited
+Each basic and streaming attempt gets one probe limit, and the two tool turns
+share another. The limit is the model's resolved probe limit: its own
+`connectivityTimeoutMs` when it has one, otherwise
+`SCIENCE_AGENT_MODEL_CONNECTIVITY_TIMEOUT_MS`, otherwise the 30-second default,
+always between 1 and 60 seconds. The entire sequential matrix can therefore
+take up to nine times that limit (270 seconds at the default), excluding local
+scheduling overhead. Basic output is limited
 to 8 tokens for Chat/Messages and 16 for Responses; stream and tool outputs to 64 tokens per request, and response
 bodies to 64 KiB per request. Providers can ignore output limits; the byte and
 time ceilings still apply. A slow reasoning model may exhaust these small

@@ -152,6 +152,17 @@ test("deleting a Project asks first, then removes its fold", async ({ page }) =>
     dialog.getByText("删除项目「默认项目」会连同它下面的所有会话", { exact: false }),
   ).toBeVisible();
 
+  // The name is the gate: an empty field and a partial name both leave 删除
+  // disabled, so a click that lands in the wrong place cannot destroy a
+  // Project and everything under it. Only the exact name enables it.
+  const accept = dialog.getByRole("button", { name: "删除" });
+  const nameField = dialog.getByRole("textbox", { name: /输入项目名称/u });
+  await expect(accept).toBeDisabled();
+  await nameField.fill("默认");
+  await expect(accept).toBeDisabled();
+  await nameField.fill("默认项目");
+  await expect(accept).toBeEnabled();
+
   await dialog.locator(".secondary-button").click();
   await expect(dialog).toBeHidden();
   expect(mock.state.projects).toHaveLength(1);
@@ -161,6 +172,7 @@ test("deleting a Project asks first, then removes its fold", async ({ page }) =>
   await page.locator(".side-row.side-project").hover();
   await page.getByRole("button", { name: "项目菜单" }).click();
   await page.getByRole("menuitem", { name: "删除" }).click({ position: { x: 10, y: 10 } });
+  await page.getByRole("dialog").getByRole("textbox", { name: /输入项目名称/u }).fill("默认项目");
   await page.getByRole("dialog").getByRole("button", { name: "删除" }).click();
 
   await expect(page.locator(".side-project-toggle")).toHaveCount(0);
@@ -195,6 +207,7 @@ test("deleting the Project of the open Session leaves a draft in the inbox", asy
   await page.locator(".side-row.side-project").hover();
   await page.getByRole("button", { name: "项目菜单" }).click();
   await page.getByRole("menuitem", { name: "删除" }).click({ position: { x: 10, y: 10 } });
+  await page.getByRole("dialog").getByRole("textbox", { name: /输入项目名称/u }).fill("默认项目");
   await page.getByRole("dialog").getByRole("button", { name: "删除" }).click();
 
   // A draft, not a conversation that no longer exists: the bar is nameless and

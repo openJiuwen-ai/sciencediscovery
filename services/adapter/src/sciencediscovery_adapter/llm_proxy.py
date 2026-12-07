@@ -36,6 +36,7 @@ import secrets
 import sys
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -93,11 +94,18 @@ class LlmRoute:
         return None
 
 
+# Keys a platform default route has to carry to answer for a model call.
+_PLATFORM_DEFAULT_FIELDS = ("base_url", "model")
+
+
 @dataclass
 class LlmRoutes:
     _routes: dict[str, LlmRoute] = field(default_factory=dict)
     # Bearer key of JiuwenSwarm's default-model entry (see `default_completions`).
     default_key: str = field(default_factory=lambda: secrets.token_hex(16))
+    # Stable platform gateway configured at application startup. It resolves
+    # the current global model independently of any run's loopback gateway.
+    _platform_default: LlmRoute | None = None
 
     def add(self, route: LlmRoute) -> str:
         token = secrets.token_hex(16)
@@ -113,6 +121,30 @@ class LlmRoutes:
     def latest(self) -> LlmRoute | None:
         """The model of the run that started last and is still going."""
         return next(reversed(self._routes.values()), None)
+
+    def set_platform_default(self, *, base_url: str, api_key: str, model: str) -> None:
+        """Point JiuwenSwarm's default-model entry at the stable platform gateway.
+
+        Run gateways close with their run. Only the API-owned platform endpoint
+        may be stored here; its credentials can be empty when API auth is off.
+        """
+        values = {"base_url": base_url.rstrip("/"), "api_key": api_key, "model": model}
+        if not all(str(values[field]).strip() for field in _PLATFORM_DEFAULT_FIELDS):
+            raise ValueError("platform default model needs base_url and model")
+        self._platform_default = LlmRoute(
+            base_url=values["base_url"], api_key=values["api_key"], model=values["model"],
+            tool_prefix="", tool_names=frozenset(),
+        )
+
+    def platform_default(self) -> LlmRoute | None:
+        return self._platform_default
+
+    def remove_platform_default(self) -> None:
+        self._platform_default = None
+
+    def default_route(self) -> LlmRoute | None:
+        """Prefer the stable gateway; unrelated active runs must not select a cron model."""
+        return self._platform_default or self.latest()
 
 
 # The prefix JiuwenSwarm gave the tools of each run's own MCP server, before there was one server for all (`mcp_` + the server name `sci` + 10 characters,
@@ -384,6 +416,13 @@ async def _rewrite_stream(upstream: httpx.Response, route: LlmRoute) -> AsyncIte
 DEFAULT_ALIAS = "sciencediscovery-default"
 
 
+def _stored_api_token(data_dir: str) -> str:
+    try:
+        return (Path(data_dir) / "secrets" / "auth-token").read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
 def llm_router(routes: LlmRoutes, client_getter) -> APIRouter:
     router = APIRouter()
 
@@ -427,16 +466,21 @@ def llm_router(routes: LlmRoutes, client_getter) -> APIRouter:
     # Registered before the `{token}` route so that "default" is not taken for a run's token.
     @router.post("/llm/default/v1/chat/completions")
     async def default_completions(request: Request) -> Response:
-        """JiuwenSwarm's own model calls, sent on to the model of the run in progress, untouched.
+        """JiuwenSwarm's own model calls, forwarded through the platform gateway.
 
         No system prompt, tool list or tool name is rewritten: these are JiuwenSwarm's requests, not the
-        agent's. With no run in progress there is no model to use.
+        agent's. The stable platform gateway also serves calls with no active run.
         """
         if request.headers.get("authorization") != f"Bearer {routes.default_key}":
             return JSONResponse({"error": {"message": "unauthorized"}}, status_code=401)
-        route = routes.latest()
+        # The platform gateway outlives runs and reads the global default on
+        # each call. A run route is only a fallback for standalone callers.
+        route = routes.default_route()
         if route is None:
             return JSONResponse({"error": {"message": "no run in progress: no model to use"}}, status_code=503)
+        api_key = route.api_key or _stored_api_token(os.environ.get("SCIENCE_AGENT_DATA_DIR", "").strip())
+        if api_key and api_key != route.api_key:
+            route = LlmRoute(**{**route.__dict__, "api_key": api_key})
         return await forward(route, {**await request.json(), "model": route.model}, restore_names=False)
 
     @router.post("/llm/{token}/v1/chat/completions")

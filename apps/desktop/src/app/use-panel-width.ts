@@ -22,10 +22,17 @@ import {
   panelCeiling,
   panelWidthFromDrag,
   storedPanelWidth,
+  threeColumnsFit,
 } from "./panel-width.js";
 
 /** Everything the splitter needs, in the shape the panel takes as one prop. */
 export interface PanelResize {
+  /** Whether this window can show the panel beside the sidebar at all; `App`
+   *  treats the panel as closed when it cannot, so the shell's classes and the
+   *  bar's toggle describe what is on screen. */
+  fitsThreeColumns: boolean;
+  /** The window width this hook last measured; `panelStandsOpen` reads it. */
+  viewport: number;
   /** Move the panel by `delta` pixels, from where it is now. */
   nudge(delta: number): void;
   start(event: React.PointerEvent<HTMLElement>): void;
@@ -64,10 +71,11 @@ function desiredWidth(): number {
  * synchronous store would be the one part of the drag that could stutter; the
  * width the drag stops at is the only one worth remembering anyway.
  */
-export function usePanelWidth(): PanelResize {
+export function usePanelWidth(sidebarOpen = false): PanelResize {
   const [desired, setDesired] = useState(desiredWidth);
   const [viewport, setViewport] = useState(() => window.innerWidth);
-  const width = clampPanelWidth(desired, viewport);
+  const width = clampPanelWidth(desired, viewport, sidebarOpen);
+  const fitsThreeColumns = threeColumnsFit(viewport);
   // The pointer-down handler runs outside React's render, so it reads the
   // current width from here rather than from a stale closure.
   const current = useRef(width);
@@ -91,11 +99,11 @@ export function usePanelWidth(): PanelResize {
     // one can afford, and widening the window again would never give it back.
     // Only a width the window can actually lay out is remembered, and only its
     // own two bounds are folded into it.
-    if (asked > panelCeiling(window.innerWidth)) return;
+    if (asked > panelCeiling(window.innerWidth, sidebarOpen)) return;
     const next = boundedPanelWidth(asked);
     setDesired(next);
     writeStoredJson(localStorage, PANEL_WIDTH_STORAGE_KEY, next);
-  }, []);
+  }, [sidebarOpen]);
 
   const start = useCallback((event: React.PointerEvent<HTMLElement>) => {
     const handle = event.currentTarget;
@@ -137,5 +145,5 @@ export function usePanelWidth(): PanelResize {
     handle.addEventListener("lostpointercapture", end);
   }, []);
 
-  return { nudge, start, width };
+  return { fitsThreeColumns, nudge, start, viewport, width };
 }

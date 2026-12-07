@@ -22,7 +22,67 @@
  * so a failing run stays diagnosable.
  */
 
-import type { RunFailureCode } from "@sciencediscovery/schema";
+import { RUN_FAILURE_CODES, type RunFailureCode } from "@sciencediscovery/schema";
+
+/** The gateway's own classification of a failed model stream, as it appears in a
+ *  terminal error the run appended it to. Keep in step with
+ *  `ModelWireErrorClass` in `@sciencediscovery/model`. */
+const STREAM_CLASSES = [
+  "aborted", "empty_completion", "invalid_response", "network", "parse", "provider_http", "reasoning_only", "timeout", "unknown",
+] as const;
+
+type StreamClass = (typeof STREAM_CLASSES)[number];
+
+/**
+ * The token the run appends to a `run.failed` carrying the adapter's own class.
+ *
+ * The executor recomputes the code from the error *text*, so a class only survives to
+ * the card if it is written into that text. Kept as one pattern so reading the class and
+ * lifting it back out of the prose cannot drift apart. Codes are kebab-case
+ * (`rate-limited`) and one is upper snake (`SESSION_MODEL_UNAVAILABLE`), so the value
+ * may contain hyphens and underscores; a narrower class would truncate `rate-limited`
+ * to `rate` and silently drop evidence that did arrive.
+ */
+const REPORTED_FAILURE = /\s*;?\s*\badapter failure [A-Za-z][A-Za-z_-]*/u;
+
+/**
+ * What the gateway's class says about a run that ended on a fixed string.
+ *
+ * `network` and `timeout` mean the stream stopped before it could produce a turn,
+ * so they map to one code that says exactly that and no more: the gateway's
+ * `network` test also matches the word "connection" anywhere in an unrelated
+ * error, so claiming the model service could not be reached would send the reader
+ * to check a network that may be fine. `parse`, `invalid_response`,
+ * `empty_completion` and `reasoning_only` mean a turn arrived that could not be
+ * used. `provider_http` carries a status, which is a fact rather than an
+ * inference, so it keeps the specific class the status names.
+ *
+ * `aborted` is deliberately absent: it is what the gateway's own abort listener
+ * throws, so it means the reader stopped the run. Calling that a model stream
+ * failure would tell someone who pressed Stop that their model broke, and offer
+ * them a retry of the work they just cancelled. It falls through to the general
+ * classification, where the cancellation the adapter reports is what decides.
+ */
+function codeForStreamFailure(classification: StreamClass, httpStatus?: number): RunFailureCode | undefined {
+  switch (classification) {
+    case "network":
+    case "timeout":
+      return "stream-dropped";
+    case "parse":
+    case "invalid_response":
+    case "empty_completion":
+    case "reasoning_only":
+      return "stream-unreadable";
+    case "provider_http":
+      if (httpStatus === 401 || httpStatus === 403) return "unauthorized";
+      if (httpStatus === 429) return "rate-limited";
+      return "server-error";
+    case "unknown":
+      return "semantic-error";
+    case "aborted":
+      return undefined;
+  }
+}
 
 /** Classify a run error into a stable code. The message is never consumed. */
 export function classifyRunFailure(error: unknown): RunFailureCode {
@@ -34,7 +94,12 @@ export function classifyRunFailure(error: unknown): RunFailureCode {
   if (error instanceof Error && "code" in error && error.code === "model-credential-missing") {
     return "model-credential-missing";
   }
-  const message = (error instanceof Error ? error.message : String(error ?? "")).toLowerCase();
+  // Read from the message as written: a code is an identifier, and one of them
+  // (`SESSION_MODEL_UNAVAILABLE`) is upper snake, so lowercasing before this would make
+  // it unrecognisable. Everything below reads the lowered copy it always has.
+  const raw = error instanceof Error ? error.message : String(error ?? "");
+  const reported = reportedFailureOf(raw);
+  const message = raw.toLowerCase();
   // The provider answered; the model's own tool call could not be read. Checked first: the tool
   // names this message lists are arbitrary and may contain words the classes below look for.
   if (message.includes("model returned invalid tool arguments")) return "invalid-tool-call";
@@ -43,26 +108,84 @@ export function classifyRunFailure(error: unknown): RunFailureCode {
   // means those retries were exhausted, so it is a model-service failure rather than the generic
   // semantic-error catch-all.
   if (message.includes("empty terminal turn")) return "server-error";
+  // A fixed upstream string the run appended the gateway's classification to. Read before the
+  // prose markers below: the appended class is a fact about the request that failed, while the
+  // markers would read the surrounding sentence and land on the catch-all.
+  const stream = streamFailureOf(message);
+  if (stream) {
+    // A class that names no failure of its own (`aborted` — the reader stopped the
+    // run) falls through to the markers below instead of being turned into one.
+    const code = codeForStreamFailure(stream.classification, stream.httpStatus);
+    if (code !== undefined) return code;
+  }
+  // The adapter's class was read above, but it is decided last. It is taken out of the
+  // text before the markers below read that text, because a code word is not prose:
+  // `adapter failure timeout` would otherwise satisfy the "timeout" marker, and a
+  // `transport-error` token the "transport" one, letting the token classify itself and
+  // outrank the cause the message actually stated.
+  const prose = reported === undefined ? message : message.replace(REPORTED_FAILURE, " ");
   if (error instanceof Error && error.name === "TimeoutError") return "timeout";
   // The idle-stall wording ("Agent run stalled: no ... progress for N ms")
   // carries no "timeout" substring, so match the stall phrasing explicitly.
-  if (["timed out", "timeout", "stalled", "no gateway progress"].some((marker) => message.includes(marker))) {
+  if (["timed out", "timeout", "stalled", "no gateway progress"].some((marker) => prose.includes(marker))) {
     return "timeout";
   }
-  if (/\b(?:401|403)\b/u.test(message) || message.includes("unauthor") || message.includes("forbidden")) {
+  if (/\b(?:401|403)\b/u.test(prose) || prose.includes("unauthor") || prose.includes("forbidden")) {
     return "unauthorized";
   }
-  if (/\b429\b/u.test(message) || message.includes("rate limit") || message.includes("too many requests")) {
+  if (/\b429\b/u.test(prose) || prose.includes("rate limit") || prose.includes("too many requests")) {
     return "rate-limited";
   }
-  if (/\b(?:500|502|503|504)\b/u.test(message) || ["server error", "service unavailable"].some((marker) => message.includes(marker))) {
+  if (/\b(?:500|502|503|504)\b/u.test(prose) || ["server error", "service unavailable"].some((marker) => prose.includes(marker))) {
     return "server-error";
   }
   if (["econnrefused", "econnreset", "enotfound", "socket hang up", "network", "transport", "is unavailable", "broken pipe"]
-    .some((marker) => message.includes(marker))) {
+    .some((marker) => prose.includes(marker))) {
     return "transport-error";
   }
-  return "semantic-error";
+  // The weakest evidence, decided last: the adapter computes its class from the same
+  // text this function reads, so anything the prose above names is the more specific
+  // answer. What the class adds is the vocabulary this build lacks — `APIConnectionError`,
+  // `ConnectError`, `overloaded` — which is exactly what a failing tool or sandbox step
+  // reports. The run only appends it to a text that named no cause, so in practice the
+  // markers above have already declined by the time it is read.
+  return reported ?? "semantic-error";
+}
+
+/**
+ * The gateway's classification, when the run appended it to a fixed upstream string.
+ *
+ * The shape is a stable token sequence rather than a sentence: `model stream <class>`
+ * followed by `gateway request <id>` and, for a classified HTTP failure, `http status
+ * <n>`. Only the listed classes are recognised, so a future class this build does not
+ * know degrades to the catch-all instead of being read as something it is not.
+ */
+function streamFailureOf(message: string): { classification: StreamClass; httpStatus?: number } | undefined {
+  const appended = /\bmodel stream ([a-z_]+); gateway request [\w-]+(?:; http status (\d{3}))?/u.exec(message);
+  if (!appended) return undefined;
+  const classification = (STREAM_CLASSES as readonly string[]).includes(appended[1] ?? "")
+    ? appended[1] as StreamClass : undefined;
+  if (classification === undefined) return undefined;
+  const status = appended[2] === undefined ? undefined : Number(appended[2]);
+  return { classification, ...(status === undefined || !Number.isFinite(status) ? {} : { httpStatus: status }) };
+}
+
+/**
+ * The classification the adapter reported for this failure, carried as a token.
+ *
+ * The adapter classifies every `run.failed` it emits — the frames it reads off the
+ * gateway and the transport exceptions it catches — and puts the result in the event's
+ * `errorCode`, which the schema requires. The executor recomputes the code from the
+ * error *text*, so a class only survives to the card if it is written into that text;
+ * this reads it back. Only values this build knows are accepted: an adapter that starts
+ * reporting something new degrades to the catch-all rather than reaching a card with no
+ * wording for it.
+ */
+function reportedFailureOf(message: string): RunFailureCode | undefined {
+  const reported = REPORTED_FAILURE.exec(message);
+  if (!reported) return undefined;
+  const code = reported[0].trim().replace(/^;\s*/u, "").slice("adapter failure ".length);
+  return (RUN_FAILURE_CODES as readonly string[]).includes(code) ? code as RunFailureCode : undefined;
 }
 
 /** The original failure text, preserved verbatim for the user and the record. */

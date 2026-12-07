@@ -769,3 +769,123 @@ test.describe("列表分隔条", () => {
     );
   });
 });
+
+test.describe("三栏的窄端", () => {
+  // #1634 F4/F6/F7: the three-column row needs the middle one to hold the
+  // widest composer footer this build draws (English's 273px, plus the 12px the
+  // job measured it over, so a 348 column and a 1200 window). Below that the
+  // panel is *closed*, not hidden, and below 1101
+  // it cannot be on screen at all, so its control is not offered.
+  const LOCALE_KEY = "sciencediscovery-desktop:locale";
+  const toggleName = { en: "Workspace panel", zh: "工作区面板" } as const;
+
+  for (const locale of ["zh", "en"] as const) {
+    const toggle = toggleName[locale];
+
+    test(`${locale}: narrowing into the band keeps the panel and folds the column`, async ({ page }) => {
+      // The fold is derived from what is open, not from how it was opened, so a
+      // panel that is already up keeps the column when the window narrows into
+      // the band and the task column folds instead (F11 on #1634).
+      await page.addInitScript(
+        ([key, value]) => localStorage.setItem(key, value),
+        [LOCALE_KEY, locale === "en" ? "en" : "zh-CN"] as const,
+      );
+      await page.setViewportSize({ width: 1440, height: 800 });
+      await installMockApi(page, { sessions: [makeSession()] });
+      await page.goto("/");
+      await page.locator(".side-session-name", { hasText: "晶体结构分析" }).click();
+      await page.getByRole("button", { name: toggle }).click();
+      await expect(page.locator(".workspace-panel")).toBeVisible();
+
+      await page.setViewportSize({ width: 1199, height: 800 });
+      await expect(page.locator(".workspace-panel")).toBeVisible();
+      await expect(page.locator(".sidebar")).toBeHidden();
+      await expect(page.locator(".app-shell")).toHaveClass(/panel-open/u);
+      // The bar's toggle is gone because the panel is the one on screen.
+      await expect(page.getByRole("button", { name: toggle })).toHaveCount(0);
+      // The space came from the task column, not from the transcript.
+      const footer = page.locator(".composer-footer").first();
+      expect(await footer.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(0);
+    });
+
+    test(`${locale}: in the band the toggle takes the sidebar's place`, async ({ page }) => {
+      await page.addInitScript(
+        ([key, value]) => localStorage.setItem(key, value),
+        [LOCALE_KEY, locale === "en" ? "en" : "zh-CN"] as const,
+      );
+      await page.setViewportSize({ width: 1199, height: 800 });
+      await installMockApi(page, { sessions: [makeSession()] });
+      await page.goto("/");
+      await page.locator(".side-session-name", { hasText: "晶体结构分析" }).click();
+      await expect(page.locator(".sidebar")).toBeVisible();
+
+      await page.getByRole("button", { name: toggle }).click();
+      await expect(page.locator(".workspace-panel")).toBeVisible();
+      await expect(page.locator(".sidebar")).toBeHidden();
+
+      const footer = page.locator(".composer-footer").first();
+      expect(await footer.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(0);
+      const mainBox = await page.locator(".main-area").boundingBox();
+      const sendBox = await page.locator(".send-button-icon").first().boundingBox();
+      expect(mainBox).not.toBeNull();
+      expect(sendBox).not.toBeNull();
+      expect(sendBox!.x).toBeGreaterThanOrEqual(mainBox!.x);
+      expect(sendBox!.x + sendBox!.width).toBeLessThanOrEqual(mainBox!.x + mainBox!.width + 1);
+    });
+
+    test(`${locale}: at 1200 the three columns stand together`, async ({ page }) => {
+      await page.addInitScript(
+        ([key, value]) => localStorage.setItem(key, value),
+        [LOCALE_KEY, locale === "en" ? "en" : "zh-CN"] as const,
+      );
+      await page.setViewportSize({ width: 1200, height: 800 });
+      await installMockApi(page, { sessions: [makeSession()] });
+      await page.goto("/");
+      await page.locator(".side-session-name", { hasText: "晶体结构分析" }).click();
+      await page.getByRole("button", { name: toggle }).click();
+      await expect(page.locator(".workspace-panel")).toBeVisible();
+      await expect(page.locator(".sidebar")).toBeVisible();
+      const footer = page.locator(".composer-footer").first();
+      expect(await footer.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(0);
+    });
+
+    test(`${locale}: where both columns fit, 显示侧栏 only restores the column`, async ({ page }) => {
+      // F12: closing the panel here would undo exactly what #1634 added.
+      await page.addInitScript(
+        ([key, value]) => localStorage.setItem(key, value),
+        [LOCALE_KEY, locale === "en" ? "en" : "zh-CN"] as const,
+      );
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await installMockApi(page, { sessions: [makeSession()] });
+      await page.goto("/");
+      await page.locator(".side-session-name", { hasText: "晶体结构分析" }).click();
+      await page.getByRole("button", { name: toggle }).click();
+      await expect(page.locator(".workspace-panel")).toBeVisible();
+
+      // Collapse the task column the way the reader would, then ask for it back.
+      await page.getByRole("button", { name: locale === "en" ? "Collapse sidebar" : "收起侧栏" }).click();
+      await expect(page.locator(".sidebar")).toBeHidden();
+      await page.getByRole("button", { name: locale === "en" ? "Show sidebar" : "显示侧栏" }).click();
+      await expect(page.locator(".sidebar")).toBeVisible();
+      await expect(page.locator(".workspace-panel")).toBeVisible();
+    });
+
+    test(`${locale}: at 960 the panel is not offered at all`, async ({ page }) => {
+      // The desktop allows 960: below 1101 the panel cannot be on screen, so the
+      // control is absent rather than opening a state nothing renders (F7).
+      await page.addInitScript(
+        ([key, value]) => localStorage.setItem(key, value),
+        [LOCALE_KEY, locale === "en" ? "en" : "zh-CN"] as const,
+      );
+      await page.setViewportSize({ width: 960, height: 800 });
+      await installMockApi(page, { sessions: [makeSession()] });
+      await page.goto("/");
+      await page.locator(".side-session-name", { hasText: "晶体结构分析" }).click();
+      await expect(page.locator(".sidebar")).toBeVisible();
+      await expect(page.getByRole("button", { name: toggle })).toHaveCount(0);
+      // The panel is rendered for the whole task page and only hidden, so the
+      // assertion is about visibility, not existence (F9 on #1634).
+      await expect(page.locator(".workspace-panel")).toBeHidden();
+    });
+  }
+});

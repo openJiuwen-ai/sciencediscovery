@@ -256,6 +256,95 @@ class PublicBiomedMcpTests(unittest.IsolatedAsyncioTestCase):
                 prepared["artifacts"][0]["sourceUrl"].startswith(f"https://www.{source}.org/")
             )
 
+    async def test_chembl_molecule_search_prefers_the_indexed_name_filter(self) -> None:
+        calls: list[tuple[str, dict[str, str]]] = []
+
+        async def fake_get_json(url: str, *, params=None, client=None, fixed_endpoint=False):
+            calls.append((url, dict(params or {})))
+            # `__iexact` answers, so the slower full-text endpoint must not run.
+            return {"molecules": [{"molecule_chembl_id": "CHEMBL25", "pref_name": "ASPIRIN"}]}
+
+        with patch("sciencediscovery_gateway.public_biomed_mcp._get_json", new=fake_get_json):
+            result = await chembl_search_molecules("aspirin", 1)
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(calls[0][0].endswith("/molecule.json"))
+        self.assertEqual(calls[0][1]["pref_name__iexact"], "aspirin")
+        self.assertEqual(calls[0][1]["limit"], 1)
+        self.assertEqual(result["records"][0]["identifier"], "CHEMBL25")
+
+    async def test_chembl_molecule_search_falls_back_to_full_text(self) -> None:
+        urls: list[str] = []
+
+        async def fake_get_json(url: str, *, params=None, client=None, fixed_endpoint=False):
+            urls.append(url)
+            if url.endswith("/molecule.json"):
+                return {"molecules": []}
+            return {"molecules": [{"molecule_chembl_id": "CHEMBL9", "pref_name": "Lysine acetylsalicylate"}]}
+
+        with patch("sciencediscovery_gateway.public_biomed_mcp._get_json", new=fake_get_json):
+            result = await chembl_search_molecules("acetylsalicylic acid", 1)
+        self.assertTrue(any(url.endswith("/molecule.json") for url in urls))
+        self.assertTrue(any("/search.json" in url for url in urls))
+        self.assertEqual(result["records"][0]["identifier"], "CHEMBL9")
+
+    async def test_chembl_retries_one_transient_500(self) -> None:
+        attempts = {"count": 0}
+
+        async def fake_get_json(url: str, *, params=None, client=None, fixed_endpoint=False):
+            attempts["count"] += 1
+            if attempts["count"] == 1:
+                raise RuntimeError(
+                    "HTTP 500 from https://www.ebi.ac.uk SOURCE_HTTP_ERROR:"
+                    '{"statusCode":500,"endpoint":"https://www.ebi.ac.uk","failureScope":"unknown"}'
+                )
+            return {"molecules": [{"molecule_chembl_id": "CHEMBL25", "pref_name": "ASPIRIN"}]}
+
+        with patch("sciencediscovery_gateway.public_biomed_mcp._get_json", new=fake_get_json), \
+                patch("sciencediscovery_gateway.public_biomed_mcp.asyncio.sleep", new=AsyncMock()):
+            result = await chembl_search_molecules("aspirin", 1)
+        self.assertEqual(attempts["count"], 2)
+        self.assertEqual(result["records"][0]["identifier"], "CHEMBL25")
+
+    async def test_chembl_does_not_retry_a_permanent_refusal(self) -> None:
+        attempts = {"count": 0}
+
+        async def fake_get_json(url: str, *, params=None, client=None, fixed_endpoint=False):
+            attempts["count"] += 1
+            raise RuntimeError(
+                "HTTP 404 from https://www.ebi.ac.uk SOURCE_HTTP_ERROR:"
+                '{"statusCode":404,"endpoint":"https://www.ebi.ac.uk","failureScope":"unknown"}'
+            )
+
+        with patch("sciencediscovery_gateway.public_biomed_mcp._get_json", new=fake_get_json):
+            with self.assertRaises(RuntimeError):
+                await chembl_search_molecules("aspirin", 1)
+        self.assertEqual(attempts["count"], 1)
+
+    async def test_preprint_prepare_accepts_both_minted_doi_prefixes(self) -> None:
+        for source in ("biorxiv", "medrxiv"):
+            for doi in ("10.1101/2026.01.01.123456", "10.64898/2026.11.30.26369252"):
+                payload = {"collection": [{
+                    "date": "2026-11-30", "doi": doi, "title": f"{source} {doi}", "version": "2",
+                }]}
+                with patch(
+                    "sciencediscovery_gateway.public_biomed_mcp._get_json",
+                    new=AsyncMock(return_value=payload),
+                ):
+                    prepared = await _preprint_prepare_pdf(source, doi, None)
+                artifact = prepared["artifacts"][0]
+                self.assertEqual(artifact["sourceId"], source)
+                self.assertEqual(artifact["sourceRecordId"], doi)
+                self.assertEqual(
+                    artifact["sourceUrl"],
+                    f"https://www.{source}.org/content/{doi}v2.full.pdf",
+                )
+
+    async def test_preprint_prepare_rejects_an_unregistered_doi_prefix(self) -> None:
+        for doi in ("10.64899/2026.11.30.26369252", "10.1000/xyz", "doi:10.64898/2026.11.30.26369252"):
+            with self.assertRaises(ValueError) as caught:
+                await _preprint_prepare_pdf("medrxiv", doi, None)
+            self.assertIn("10.64898/", str(caught.exception))
+
     async def test_preprint_search_requests_a_dated_range_from_the_newest_offset(self) -> None:
         calls: list[tuple[str, dict[str, str] | None]] = []
         pages = {
@@ -1071,6 +1160,82 @@ class PublicBiomedMcpTests(unittest.IsolatedAsyncioTestCase):
     def test_raise_for_status_passes_successful_responses(self) -> None:
         request = httpx.Request("GET", "https://export.arxiv.org/api/query")
         _raise_for_status(httpx.Response(200, request=request))
+
+    async def test_a_retrieval_window_reaches_each_provider_in_its_own_spelling(self) -> None:
+        # arXiv carries the window inside search_query.
+        seen: dict = {}
+
+        async def arxiv_text(url, **kwargs):
+            seen.update(kwargs)
+            return '<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom"></feed>'
+
+        with patch(
+            "sciencediscovery_gateway.public_biomed_mcp._get_text",
+            new=AsyncMock(side_effect=arxiv_text),
+        ):
+            await _arxiv_search("example", 1, 0, "2020-01-02", "2020-03-04")
+        self.assertIn(
+            "submittedDate:[202001020000 TO 202003042359]",
+            seen["params"]["search_query"],
+        )
+
+        # PubMed filters with its own parameters and a YYYY/MM/DD spelling.
+        calls: list = []
+
+        async def pubmed_json(url, **kwargs):
+            calls.append(dict(kwargs.get("params") or {}))
+            return {"esearchresult": {"idlist": []}}
+
+        with patch(
+            "sciencediscovery_gateway.public_biomed_mcp._get_json",
+            new=AsyncMock(side_effect=pubmed_json),
+        ):
+            await _pubmed_search("p53", 5, "2020-01-02", "2020-03-04")
+        self.assertEqual(calls[0]["mindate"], "2020/01/02")
+        self.assertEqual(calls[0]["maxdate"], "2020/03/04")
+        self.assertEqual(calls[0]["datetype"], "pdat")
+
+        # Europe PMC takes it inside the query text.
+        epmc: list = []
+
+        async def europe_json(url, **kwargs):
+            epmc.append(dict(kwargs.get("params") or {}))
+            return {"resultList": {"result": []}}
+
+        with patch(
+            "sciencediscovery_gateway.public_biomed_mcp._get_json",
+            new=AsyncMock(side_effect=europe_json),
+        ):
+            await _europe_pmc_search("open", 5, "2020-01-02", "2020-03-04")
+        self.assertIn("FIRST_PDATE:[2020-01-02 TO 2020-03-04]", epmc[0]["query"])
+
+    async def test_a_bare_cutoff_needs_only_the_end_of_the_window(self) -> None:
+        calls: list = []
+
+        async def stub(url, **kwargs):
+            calls.append((url, dict(kwargs.get("params") or {})))
+            return {"resultList": {"result": []}}
+
+        with patch(
+            "sciencediscovery_gateway.public_biomed_mcp._get_json",
+            new=AsyncMock(side_effect=stub),
+        ):
+            await _europe_pmc_search("open", 5, None, "2020-03-04")
+            await _pubmed_search("p53", 5, None, "2020-03-04")
+
+        self.assertIn("FIRST_PDATE:[1800-01-01 TO 2020-03-04]", calls[0][1]["query"])
+        # E-utilities drops a lone bound from the query translation, so the open
+        # end has to be filled for the cutoff to reach the provider at all.
+        self.assertEqual(calls[1][1]["mindate"], "1800/01/01")
+        self.assertEqual(calls[1][1]["maxdate"], "2020/03/04")
+        self.assertEqual(calls[1][1]["datetype"], "pdat")
+
+    async def test_a_window_that_is_not_a_date_or_is_inverted_is_refused(self) -> None:
+        with self.assertRaises(ValueError):
+            await _pubmed_search("p53", 5, "2020-13-01", None)
+        with self.assertRaises(ValueError):
+            await _arxiv_search("x", 1, 0, "2021-01-01", "2020-01-01")
+
 
 
 if __name__ == "__main__":

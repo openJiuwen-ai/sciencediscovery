@@ -25,6 +25,8 @@ import httpx
 from mcp.server.fastmcp import FastMCP
 from pydantic import Field
 
+from .http_errors import attach_tool_failure_envelopes, describe_transport_failure
+
 SERVER = FastMCP("llm-wiki")
 
 
@@ -59,15 +61,19 @@ def _page_path(path: str) -> str:
 async def _request(method: str, path: str, **kwargs: Any) -> dict[str, Any]:
     token = os.environ.get("SCIENCE_AGENT_LLM_WIKI_TOKEN")
     headers = {"Authorization": f"Bearer {token}"} if token else {}
+    url = f"{BASE_URL}/api/v1/{path}"
     async with httpx.AsyncClient(timeout=55, follow_redirects=False, headers=headers) as client:
-        async with client.stream(method, f"{BASE_URL}/api/v1/{path}", **kwargs) as response:
-            response.raise_for_status()
-            body = bytearray()
-            async for chunk in response.aiter_bytes():
-                body.extend(chunk)
-                if len(body) > MAX_RESPONSE_BYTES:
-                    raise ValueError("RESPONSE_TOO_LARGE: LLM Wiki response exceeds 2 MB")
-            return json.loads(body)
+        try:
+            async with client.stream(method, url, **kwargs) as response:
+                response.raise_for_status()
+                body = bytearray()
+                async for chunk in response.aiter_bytes():
+                    body.extend(chunk)
+                    if len(body) > MAX_RESPONSE_BYTES:
+                        raise ValueError("RESPONSE_TOO_LARGE: LLM Wiki response exceeds 2 MB")
+                return json.loads(body)
+        except httpx.TransportError as error:
+            raise describe_transport_failure(error, method=method, url=url, timeout=55) from error
 
 
 @SERVER.tool()
@@ -107,6 +113,11 @@ async def get_pages(
     result["omitted_paths"] = [path for path in normalized if path not in returned and path not in missing]
     result["truncated_by_budget"] = bool(result["omitted_paths"])
     return result
+
+
+# Attach once at import, after every tool is registered: see
+# http_errors.attach_tool_failure_envelopes for why the boundary needs a wrapper.
+attach_tool_failure_envelopes(SERVER)
 
 
 if __name__ == "__main__":

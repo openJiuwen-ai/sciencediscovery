@@ -1,0 +1,78 @@
+# Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Issue forms do not ask who is reporting, and GitHub has no issue filter for
+# organization or collaborator status, so internal work and external feedback
+# arrive in one unfiltered list. The author association GitHub already computes
+# separates them: OWNER, MEMBER and COLLABORATOR have access to the repository,
+# so their issues are left unlabelled for the team's own triage; everyone else,
+# including contributors whose pull requests landed, is external feedback and
+# is labelled `user_feedback` so a saved `label:user_feedback` view shows it.
+# A bot-authored issue is not automatically automation: the in-app relay files
+# on a user's behalf, so `source:in-app` and `needs-triage` keep those issues in
+# `user_feedback`; only a bot issue without a provenance marker gets `bot`. The
+# relay account is not a signal — the same login also files Nightly and release
+# runs — and `kind:*` is not one either: triage applies it after the issue
+# opened. Both labels must exist in the repository; adding a missing one fails
+# the run instead of silently leaving feedback unlabelled.
+
+name: Issue Source
+
+on:
+  issues:
+    types: [opened]
+
+permissions:
+  issues: write
+
+jobs:
+  label:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const issue = context.payload.issue;
+            const internal = ['OWNER', 'MEMBER', 'COLLABORATOR'];
+            const isBot = issue.user.type === 'Bot';
+
+            // A provenance marker decides; the relay login cannot, because it
+            // also files Nightly and release issues. `kind:*` is applied later
+            // by triage and says nothing about who the report came from.
+            const relayed = (issue.labels ?? []).some((label) => {
+              const name = typeof label === 'string' ? label : label?.name;
+              return name === 'source:in-app' || name === 'needs-triage';
+            });
+
+            // Internal issues stay unlabelled: the team already triages them,
+            // and an unlabelled issue is the signal that one of us opened it.
+            if (!isBot && internal.includes(issue.author_association)) {
+              core.info(
+                `#${issue.number} by ${issue.user.login} ` +
+                  `(${issue.author_association}) -> internal, no label`,
+              );
+              return;
+            }
+
+            const label = isBot && !relayed ? 'bot' : 'user_feedback';
+            await github.rest.issues.addLabels({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: issue.number,
+              labels: [label],
+            });
+            core.info(
+              `#${issue.number} by ${issue.user.login} ` +
+                `(${issue.author_association}) -> ${label}`,
+            );

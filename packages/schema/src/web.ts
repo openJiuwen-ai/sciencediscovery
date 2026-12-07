@@ -24,7 +24,7 @@ import type { ProxyPolicy } from "./proxy.js";
  * result page) are distinct entries.
  */
 export type PaidSearchProvider = "tavily" | "exa" | "brave" | "deepseek";
-export type FreeSearchEngine = "duckduckgo" | "bing" | "brave-html";
+export type FreeSearchEngine = "keenable" | "duckduckgo" | "bing" | "brave-html";
 export type WebSearchProvider = PaidSearchProvider | FreeSearchEngine;
 export type WebFetchProvider = "jina" | "tavily" | "exa" | "deepseek";
 /** Search providers that only the JiuwenSwarm backend uses (its paid search: Bocha, Serper, Perplexity, and Jina). */
@@ -35,18 +35,24 @@ export const WEB_KEY_PROVIDERS: readonly WebKeyProvider[] = ["jina", "tavily", "
 export const JIUWENSWARM_SEARCH_PROVIDERS: readonly JiuwenSwarmSearchProvider[] = ["bocha", "serper", "perplexity"];
 
 /**
- * Which backend runs agent turns, and so which web settings take effect. On `jiuwenswarm` web search and fetching
+ * Which implementation answers Web search and fetch, and so which web settings take effect. On `jiuwenswarm` they
  * are JiuwenSwarm's own: it has the DuckDuckGo and Bing free engines and Bocha, Serper, Perplexity and Jina as paid
  * search, plus opt-in DeepSeek search/fetch via the shipped compatibility patch. Brave, Tavily, Exa and cache
- * settings remain native-only; the default Swarm fetch path is preserved unless DeepSeek is selected.
+ * settings remain native-only; the default Swarm fetch path is preserved unless DeepSeek is selected. A JiuwenSwarm
+ * run that keeps the product Web tools reports `native` here.
  */
 export type WebBackend = "native" | "jiuwenswarm";
+/** The free engines JiuwenSwarm's own Web tools can use; Keenable and Brave are not part of its runtime. */
 export const JIUWENSWARM_FREE_ENGINES: readonly FreeSearchEngine[] = ["duckduckgo", "bing"];
 
 /** Fixed attempt order for the paid tier; a provider joins once it has a key. */
 export const PAID_SEARCH_ORDER: readonly PaidSearchProvider[] = ["tavily", "exa", "brave", "deepseek"];
 /** Fixed attempt order for the free tier; a disabled engine is never requested. */
-export const FREE_SEARCH_ORDER: readonly FreeSearchEngine[] = ["duckduckgo", "bing", "brave-html"];
+export const FREE_SEARCH_ORDER: readonly FreeSearchEngine[] = ["keenable", "duckduckgo", "bing", "brave-html"];
+/** Free engines searched concurrently: the first engine with usable rows wins. */
+export const FREE_SEARCH_RACE: readonly FreeSearchEngine[] = ["keenable", "duckduckgo"];
+/** Free engines tried in order after the race yields nothing. */
+export const FREE_SEARCH_FALLBACK: readonly FreeSearchEngine[] = ["bing", "brave-html"];
 /** Resolved wire mode sent to the gateway; configuration uses ProxyPolicy. */
 export type WebProxyMode = "environment" | "custom" | "direct";
 
@@ -74,7 +80,7 @@ export const DEFAULT_WEB_SETTINGS: WebSettings = {
   fetchProvider: "jina",
   // Free engines default on so search works with no credential at all; the
   // paid tier only participates once the operator supplies a key.
-  freeSearchEngines: { bing: true, "brave-html": true, duckduckgo: true },
+  freeSearchEngines: { bing: true, "brave-html": true, duckduckgo: true, keenable: true },
   paidSearchProviders: [...PAID_SEARCH_ORDER],
   proxyPolicy: "inherit",
   searchCacheTtlSeconds: 60 * 60,
@@ -126,8 +132,14 @@ export interface UpdateWebSettingsRequest extends Partial<WebSettings> {
 
 export interface WebSettingsDetails extends WebSettings {
   providers: WebProviderState[];
-  /** Which backend the settings apply to; absent means the built-in one. */
+  /** Which implementation runs agent turns: the executor, not the Web implementation. */
   backend?: WebBackend;
+  /**
+   * Which implementation answers Web search and fetch: `native` whenever the product Web tools are the ones that
+   * run, including under JiuwenSwarm with `SCIENCE_AGENT_JIUWENSWARM_WEB_TOOLS=ours`. The Web settings page uses
+   * this to choose its matrix; `backend` stays the executor signal for skills and language.
+   */
+  webBackend?: WebBackend;
 }
 
 export type WebOperation = "search" | "fetch";

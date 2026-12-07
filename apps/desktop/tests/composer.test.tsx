@@ -48,6 +48,8 @@ function render(
     approvalMode?: "ask_for_dangerous" | "always_allow";
     selectedModelId?: string | null;
     unavailableModel?: boolean;
+    readOnlyReason?: string;
+    jwBlocked?: string;
   } = {},
 ): string {
   return renderToStaticMarkup(
@@ -70,7 +72,9 @@ function render(
       onSend={() => {}}
       onStop={() => {}}
       onUpload={() => {}}
+      jwBlocked={options.jwBlocked}
       projectName={options.projectName}
+      readOnlyReason={options.readOnlyReason}
       projects={(options.projects ?? []) as never}
       running={running}
       seededCommand={options.seededCommand}
@@ -81,6 +85,52 @@ function render(
       uploading={options.uploading ?? false}
     />,
   );
+}
+
+/** A mounted composer with the minimum the handler tests need; individual
+ *  cases override the parts they are about. */
+function composerElement(overrides: Partial<React.ComponentProps<typeof Composer>> = {}) {
+  return (
+    <Composer
+      attachments={[]}
+      models={[{ id: "m1", name: "测试模型" } as never]}
+      onApprovalMode={() => {}}
+      onClearAttachments={() => {}}
+      onCreateProject={() => {}}
+      onOpenSettings={() => {}}
+      onRemoveAttachment={() => {}}
+      onRetryAttachment={() => {}}
+      onSelectModel={() => {}}
+      onSelectProject={() => {}}
+      onSend={() => {}}
+      onStop={() => {}}
+      onUpload={() => {}}
+      projects={[]}
+      running={false}
+      selectedModelId="m1"
+      surfaceKey="s1"
+      uploading={false}
+      {...overrides}
+    />
+  );
+}
+
+/** The part of a paste event the handler reads: the clipboard entries and the
+ *  plain text beside them, plus whether the browser's own paste was stopped. */
+function pasteEvent(items: unknown[], text: string) {
+  const event = {
+    clipboardData: {
+      getData: (type: string) => (type === "text/plain" ? text : ""),
+      items,
+    },
+    preventDefault: () => { event.prevented += 1; },
+    prevented: 0,
+  };
+  return event;
+}
+
+function imageItem(name: string, type = "image/png") {
+  return { getAsFile: () => new File(["x"], name, { type }), kind: "file", type };
 }
 
 /** 会话设置's rows are rendered directly, since the menu they belong to is
@@ -386,6 +436,29 @@ test("a disabled bound expert stays named with a truthful session hint", () => {
   const flyout = renderToStaticMarkup(<ExpertFlyout loading={false} onClose={() => {}} onSelect={() => {}} selectedId="e2" specialists={[expert]} />);
   assert.match(flyout, /aria-current="true"[^>]*disabled=""/);
   assert.ok(flyout.includes(`literature-searcher · ${TEXT.composer.expertsDisabled}`));
+});
+
+test("a binding whose row the catalog cannot show is never drawn as 无", () => {
+  // The catalog is still loading, or the row was just disabled and the read has
+  // not landed: the Session holds an id, so the row must say it is bound (and
+  // unavailable), not that it is unbound. This is the shape the Windows run
+  // reported after a reload (#binding-visibility).
+  const markup = renderToStaticMarkup(
+    <SessionSettingsMenu experts={[]} onClose={() => {}} selectedSpecialistId="e2" />,
+  );
+  assert.doesNotMatch(markup, />无</);
+  assert.ok(markup.includes(TEXT.composer.expertsBoundUnavailable));
+  assert.ok(markup.includes(TEXT.composer.boundExpertUnavailableHint));
+  // No hint is attached to the unbound case: the row is not claiming a binding
+  // was lost, it is saying the existing one cannot be read.
+  assert.doesNotMatch(markup, /为此对话绑定一位个人专家。/);
+});
+
+test("an unbound session still says 无 with the invitation hint", () => {
+  const markup = renderToStaticMarkup(<SessionSettingsMenu experts={EXPERTS} onClose={() => {}} />);
+  assert.match(markup, />无</);
+  assert.ok(markup.includes(TEXT.composer.expertsHint));
+  assert.ok(!markup.includes(TEXT.composer.expertsBoundUnavailable));
 });
 
 test("the search matches names, not words inside a description", () => {
@@ -820,6 +893,75 @@ test("a send that answers false keeps the draft, and the same send then goes out
   }
 });
 
+test("a send preparing the account session keeps the draft and blocks a second press", async () => {
+  // The desktop refreshes a due account session before a credits-model send.
+  // While that wait runs the draft has to stay visible and the press has to be
+  // taken already, or it reads as "gone, not sent" and invites a duplicate.
+  const attempts: string[] = [];
+  let release: ((sent: boolean) => void) | undefined;
+  const pending = new Promise<boolean>((resolve) => { release = resolve; });
+  let view: ReturnType<typeof create> | undefined;
+  const originalDocument = (globalThis as { document?: unknown }).document;
+  (globalThis as { document?: unknown }).document = { addEventListener() {}, removeEventListener() {} };
+  await act(async () => {
+    view = create(
+      <Composer
+        surfaceKey="s1"
+        attachments={[]}
+        models={[{ id: "m1", name: "测试模型" } as never]}
+        onApprovalMode={() => {}}
+        onClearAttachments={() => {}}
+        onCreateProject={() => {}}
+        onOpenSettings={() => {}}
+        onRemoveAttachment={() => {}}
+        onRetryAttachment={() => {}}
+        onSelectModel={() => {}}
+        onSelectProject={() => {}}
+        onSend={(content) => { attempts.push(content); return pending; }}
+        onStop={() => {}}
+        onUpload={() => {}}
+        projects={[]}
+        selectedModelId="m1"
+        uploading={false}
+      />,
+    );
+  });
+  assert.ok(view);
+  try {
+    const textarea = view.root.findByType("textarea");
+    const onChange = textarea.props.onChange as ((event: { target: { value: string } }) => void) | undefined;
+    await act(async () => { onChange?.({ target: { value: "准备发送的消息" } }); });
+
+    const send = view.root.findAllByType("button")
+      .find((node) => node.props["aria-label"] === TEXT.composer.send);
+    assert.ok(send, "the send button is drawn");
+    const onClick = send.props.onClick as (() => void) | undefined;
+
+    await act(async () => { onClick?.(); });
+    assert.deepEqual(attempts, ["准备发送的消息"], "the send was attempted once");
+
+    const waiting = view.root.findAllByType("button")
+      .find((node) => node.props["aria-label"] === TEXT.composer.send);
+    assert.ok(waiting, "the send button is still drawn");
+    assert.equal(textarea.props.value, "准备发送的消息", "the draft stays while the session is prepared");
+    assert.equal(textarea.props.disabled, true, "the input waits with the draft");
+    assert.equal(waiting.props.disabled, true, "a second press cannot start a second send");
+
+    const waitingClick = waiting.props.onClick as (() => void) | undefined;
+    await act(async () => { waitingClick?.(); });
+    assert.deepEqual(attempts, ["准备发送的消息"], "the waiting press is not duplicated");
+
+    assert.ok(release);
+    await act(async () => { release(true); await pending; });
+    assert.equal(textarea.props.value, "", "the draft clears once the send starts");
+    assert.equal(textarea.props.disabled, false);
+  } finally {
+    await act(async () => { view?.unmount(); });
+    if (originalDocument === undefined) delete (globalThis as { document?: unknown }).document;
+    else (globalThis as { document?: unknown }).document = originalDocument;
+  }
+});
+
 test("the idea-tree row hands the composer draft to the parameters card", async () => {
   // The card's token carries the objective, and `create_idea_research` needs
   // one, so a sentence the reader already wrote is handed to the card instead of
@@ -1031,4 +1173,162 @@ test("a seed belongs to the session that created it, not to the one opened next"
     if (originalDocument === undefined) delete (globalThis as { document?: unknown }).document;
     else (globalThis as { document?: unknown }).document = originalDocument;
   }
+});
+
+test("a pasted image joins the attachment route, and its empty default insertion is stopped", async () => {
+  const uploaded: File[][] = [];
+  let view;
+  await act(async () => {
+    view = create(composerElement({ onUpload: (files) => { uploaded.push(files); } }));
+  });
+  try {
+    const area = view.root.findByProps({ id: "composer-textarea" });
+    const event = pasteEvent([imageItem("shot.png")], "");
+    await act(async () => {
+      (area.props.onPaste as (given: unknown) => void)(event);
+    });
+    assert.equal(uploaded.length, 1, "the paste reaches the same upload path as the plus");
+    assert.deepEqual(uploaded[0].map((file) => file.name), ["shot.png"]);
+    // Chrome inserts nothing for an image-only clipboard; stopping the default
+    // keeps the browser from trying.
+    assert.equal(event.prevented, 1);
+  } finally {
+    await act(async () => { view.unmount(); });
+  }
+});
+
+test("pasting text stays a text paste: no attachment and no preventDefault", async () => {
+  const uploaded: File[][] = [];
+  let view;
+  await act(async () => {
+    view = create(composerElement({ onUpload: (files) => { uploaded.push(files); } }));
+  });
+  try {
+    const area = view.root.findByProps({ id: "composer-textarea" });
+    const event = pasteEvent([{ getAsFile: () => null, kind: "string", type: "text/plain" }], "一段文字");
+    await act(async () => {
+      (area.props.onPaste as (given: unknown) => void)(event);
+    });
+    assert.deepEqual(uploaded, []);
+    assert.equal(event.prevented, 0, "the browser's own text insertion stays untouched");
+  } finally {
+    await act(async () => { view.unmount(); });
+  }
+});
+
+test("a clipboard carrying text and an image uploads the image and still inserts the text", async () => {
+  const uploaded: File[][] = [];
+  let view;
+  await act(async () => {
+    view = create(composerElement({ onUpload: (files) => { uploaded.push(files); } }));
+  });
+  try {
+    const area = view.root.findByProps({ id: "composer-textarea" });
+    const event = pasteEvent(
+      [{ getAsFile: () => null, kind: "string", type: "text/plain" }, imageItem("chart.png")],
+      "看这张图",
+    );
+    await act(async () => {
+      (area.props.onPaste as (given: unknown) => void)(event);
+    });
+    assert.deepEqual(uploaded.map((files) => files.map((file) => file.name)), [["chart.png"]]);
+    // Both halves of the clipboard land: stopping the default here would drop
+    // the sentence the user also copied.
+    assert.equal(event.prevented, 0);
+  } finally {
+    await act(async () => { view.unmount(); });
+  }
+});
+
+// F35/F37: an `onlyIfEmpty` seed that finds the field already holding text is
+// refused — and the refusal is reported, never silent: the shell owns the
+// sentence the seed carried, and without the callback it would vanish with
+// the dropped seed. The callback carries the sentence so the shell can put
+// it back through its own restore path.
+test("an onlyIfEmpty seed refused by existing text reports the seed it dropped", async () => {
+  const refusals: { command?: string; origin?: "queue-recall"; text: string }[] = [];
+  const element = (seededCommand?: { nonce: number; onlyIfEmpty?: boolean; origin?: "queue-recall"; owner: string; text: string }) => composerElement({
+    onSeedRefused: (refused) => { refusals.push(refused); },
+    seededCommand,
+  });
+  let view;
+  await act(async () => { view = create(element()); });
+  try {
+    const area = view.root.findByProps({ id: "composer-textarea" });
+    // The reader's own words win the field first — the same-tick keystroke
+    // the shell's report cannot outrun.
+    await act(async () => {
+      await area.props.onChange({ target: { value: "读者正在写的句子" } });
+    });
+    assert.equal(area.props.value, "读者正在写的句子", "the reader's words are in the field");
+    // The seed arrives after the keystrokes, as the recall's window does.
+    await act(async () => {
+      view.update(element({ nonce: 1, onlyIfEmpty: true, origin: "queue-recall", owner: "s1", text: "取回的排队句子" }));
+    });
+    assert.equal(view.root.findByProps({ id: "composer-textarea" }).props.value, "读者正在写的句子",
+      "the refused seed did not replace the reader's words");
+    assert.deepEqual(refusals.map((entry) => entry.text), ["取回的排队句子"],
+      "the refusal carries the seed's sentence for the shell to restore (F37)");
+    assert.equal(refusals[0]!.command, undefined, "a sentence-only seed refuses without a token");
+    // The refusal travels whole (F41): `origin` is how the shell tells the
+    // queue's own recall — whose sentence it will restore — from a skipped
+    // send's back-fill, whose sentence belongs where it was written. A
+    // composer that drops the field loses the gate's input, and the recall's
+    // sentence is dropped a second time in the same tick.
+    assert.equal(refusals[0]!.origin, "queue-recall",
+      "the refusal carries the seed's origin for the shell's gate (F41)");
+  } finally {
+    await act(async () => { view.unmount(); });
+  }
+});
+
+test("a send that cannot be pressed says why, in the order the reader can act on", () => {
+  // #1840: the button's title was always 发送, so a disabled arrow explained
+  // nothing. Read-only wins, then a connection that is not ready, then a model
+  // that has not been chosen; the press itself and `canSend` are untouched.
+  const titleOf = (markup: string) => /<button[^>]*send-button-icon[^>]*title="([^"]*)"/u.exec(markup)?.[1];
+
+  const noModel = render(undefined, { selectedModelId: null });
+  assert.equal(titleOf(noModel), TEXT.composer.sendNoModel, "no model: the title asks for one");
+
+  const readOnly = render(undefined, { readOnlyReason: "已归档，只读" });
+  assert.equal(titleOf(readOnly), "已归档，只读", "read-only: the session's own reason");
+
+  const blocked = render(undefined, { jwBlocked: "连接未就绪" });
+  assert.equal(titleOf(blocked), "连接未就绪", "not ready: the connection's reason");
+
+  const both = render(undefined, { jwBlocked: "连接未就绪", readOnlyReason: "已归档，只读" });
+  assert.equal(titleOf(both), "已归档，只读", "read-only outranks the connection");
+
+  const withModel = render();
+  assert.equal(titleOf(withModel), TEXT.composer.send, "an empty draft just says 发送");
+});
+
+test("a send that can be pressed carries no blocked reason, and a run keeps its own titles", async () => {
+  let view: ReturnType<typeof create> | undefined;
+  try {
+    await act(async () => {
+      view = create(composerElement());
+    });
+    const textarea = view!.root.findByType("textarea");
+    await act(async () => textarea.props.onChange({ target: { value: "写一段话" } }));
+    const send = view!.root.findAllByType("button")
+      .find((node) => node.props["aria-label"] === TEXT.composer.send);
+    assert.ok(send, "the send button is drawn");
+    assert.equal(send!.props["title"], TEXT.composer.send, "a pressable send explains nothing");
+    assert.equal(send!.props["disabled"], false, "and is enabled");
+  } finally {
+    if (view) await act(async () => view!.unmount());
+  }
+
+  // A run keeps two answers of its own: 停止 for the run, 排队 for the queue.
+  const running = render(true);
+  assert.match(running, new RegExp(`title="${TEXT.composer.stopHint}"`, "u"), "the run's own hint");
+  assert.match(running, new RegExp(`title="${TEXT.composer.queue}"`, "u"), "the queue's own word");
+  assert.doesNotMatch(running, new RegExp(`title="${TEXT.composer.sendNoModel}"`, "u"));
+
+  const blockedQueue = render(true, { selectedModelId: null });
+  assert.match(blockedQueue, new RegExp(`aria-label="${TEXT.composer.queue}"[^>]*title="${TEXT.composer.sendNoModel}"`, "u"),
+    "a disabled queue explains the missing model");
+  assert.match(blockedQueue, new RegExp(`title="${TEXT.composer.stopHint}"`, "u"), "stop keeps its own hint");
 });

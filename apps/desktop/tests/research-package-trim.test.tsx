@@ -765,6 +765,22 @@ test("a localized poll answer reaches the alert instead of the details block", (
     "an unrecognized server text stays in the details block");
 });
 
+test("both metadata refusals reach the alert as the localized sentence", () => {
+  // Two server sentences carry this one condition, and the dialog must show
+  // neither of them verbatim: the upload refusal from `inspect`/`import`, and the
+  // export task's writer refusal (#1539).
+  assert.equal(
+    taskErrorMessage("This file is not a valid research package: one of its metadata entries is over the size limit."),
+    t.packageMetadataTooLarge,
+    "the import refusal is phrased by the dialog, not passed through");
+  assert.equal(
+    taskErrorMessage("A research package cannot carry records.json larger than 64 MiB (this selection would be 669 MiB), because the same build reads that entry whole when importing. Export again with the full trajectory turned off, or choose the necessary export level."),
+    t.packageMetadataTooLarge,
+    "the export task's refusal is phrased by the dialog too");
+  assert.equal(taskErrorMessage("socket hang up"), undefined,
+    "a text it cannot phrase still stays in the details block");
+});
+
 test("a new export request starts with the payload switches off", async (context) => {
   // The component stays mounted across opens (App renders it unconditionally), so a
   // switch ticked for one package used to come back ticked for the next (#1235

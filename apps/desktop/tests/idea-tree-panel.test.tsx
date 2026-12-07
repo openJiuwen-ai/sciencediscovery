@@ -1,7 +1,11 @@
 // Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
 // Licensed under the Apache License, Version 2.0 (the "License");
-import { test } from "node:test";
+import { createTest } from "../../../test/support/tagged/compat.mjs";
+const { test } = createTest(import.meta.url, {
+  tags: ["category:ut", "os:linux", "os:macos", "os:windows", "arch:amd64", "arch:arm64"],
+});
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import React from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 
@@ -100,8 +104,14 @@ test("the panel header shows the whole objective the transcript card shortened",
   let panel!: ReactTestRenderer;
   await act(async () => { panel = create(React.createElement(IdeaResearchPanel, { client: api, sessionId: "s1", researchId: "research-1" })); });
   await act(async () => { await flush(); });
-  const headings = panel.root.findAll((node) => node.type === "h2");
-  assert.equal(String(headings[0]!.children.join("")), objective);
+  // The description is a paragraph now, not the bold heading it used to be; the
+  // point of this case is unchanged: the panel shows the text in full, not the
+  // shortened title the transcript card folds it into.
+  const blocks = panel.root.findAll((node) =>
+    typeof node.type === "string"
+    && String(node.props?.className ?? "").split(" ").includes("idea-panel-objective"));
+  assert.equal(blocks.length, 1, "one description block");
+  assert.equal(String(blocks[0]!.props.children), objective);
   panel.unmount();
 });
 
@@ -455,4 +465,321 @@ test("the panel explains a queued stop with its bound and the round", async () =
   assert.ok(text.includes(t.pending.end(250, 1, 3)), "the bound and the round are stated");
   assert.equal(text.includes(t.pending.pause(250, 1, 3)), false, "the queued end is not reported as a pause");
   panel.unmount();
+});
+
+/** One selector's declarations, top-level rules only (at-rule bodies skipped). */
+function ruleBody(selector: string): string {
+  const sheet = readFileSync(new URL("../src/styles/idea-tree.css", import.meta.url), "utf8")
+    .replace(/\/\*[\s\S]*?\*\//g, "");
+  const bodies: string[] = [];
+  for (const match of sheet.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    if (match[1].split(",").map((part) => part.trim()).includes(selector)) bodies.push(match[2]);
+  }
+  return bodies.join("\n");
+}
+
+test("a long objective scrolls the panel instead of collapsing the drawing", () => {
+  // The panel is a column of the shell. It used to refuse to scroll while its
+  // flex body was allowed to shrink to nothing, so a long objective pushed the
+  // drawing and the actions out of reach.
+  const panel = ruleBody(".idea-panel");
+  assert.match(panel, /display:\s*flex/u, "the panel is still a column");
+  assert.match(panel, /flex-direction:\s*column/u, "the panel is still a column");
+  assert.match(panel, /overflow-y:\s*(auto|scroll)/u, "the panel scrolls as a whole");
+  assert.doesNotMatch(panel, /overflow:\s*hidden/u, "a hidden panel is what lost the drawing");
+
+  const body = ruleBody(".idea-panel-body");
+  const floor = /min-height:\s*([0-9.]+)px/u.exec(body);
+  assert.ok(floor, "the drawing's column declares a floor");
+  assert.ok(Number(floor![1]) >= 200, `the floor is at least 200px, saw ${floor![1]}px`);
+});
+
+function objectiveParagraphs(panel: ReactTestRenderer): Array<{ props: Record<string, unknown> }> {
+  return panel.root.findAll((node) =>
+    typeof node.type === "string"
+    && String(node.props?.className ?? "").split(" ").includes("idea-panel-objective")) as never;
+}
+
+test("the objective reads as body text and keeps the lines its author wrote", async () => {
+  const objective = [
+    "目标：提升薄膜通量并保持选择性",
+    "约束：入口压力 ≤ 3 bar，清洗周期 ≥ 7 天",
+    "1. 给出三组候选方向并说明取舍",
+    "超长标记：" + "unbreakabletoken".repeat(8),
+  ].join("\n");
+  const api = fakeClient({ objective });
+  let panel!: ReactTestRenderer;
+  await act(async () => { panel = create(React.createElement(IdeaResearchPanel, { client: api, sessionId: "s1", researchId: "research-1" })); });
+  await act(async () => { await flush(); });
+
+  const blocks = objectiveParagraphs(panel);
+  assert.equal(blocks.length, 1, "the description is drawn as a paragraph, not a heading");
+  assert.equal(String(blocks[0]!.props.children), objective, "every line break survives");
+  assert.equal(panel.root.findAll((node) => node.type === "h2" && String(node.props.children) === objective).length, 0,
+    "and it is not the bold heading block");
+  panel.unmount();
+});
+
+/** `react-test-renderer` has no layout, so the paragraph is given the two
+ *  numbers a browser would report. It also gets the one method the component
+ *  calls on a host node, so the collapse hand-off can be asserted instead of
+ *  throwing on a layout-only stand-in (#1657 review, F7). */
+function withBox(
+  scrollHeight: number,
+  clientHeight: number,
+  expanded: { scrollHeight: number; clientHeight: number } = { scrollHeight: clientHeight, clientHeight },
+) {
+  const focused: string[] = [];
+  return {
+    focused,
+    createNodeMock: (element: { type?: unknown; props?: Record<string, unknown> }) => {
+      if (element.type === "p") {
+        // Expanded, the block scrolls inside its ceiling; by default a text that
+        // fits there, which is the case where collapsing removes the control.
+        const open = String(element.props?.["className"] ?? "").split(" ").includes("is-expanded");
+        const box = open ? expanded : { scrollHeight, clientHeight };
+        return { ...box, focus: () => focused.push("paragraph") };
+      }
+      if (element.type === "button") return { focus: () => focused.push("button") };
+      return null;
+    },
+  };
+}
+
+async function mountPanel(objective: string, box: { createNodeMock: (element: { type?: unknown }) => unknown }) {
+  const api = fakeClient({ objective });
+  let panel!: ReactTestRenderer;
+  await act(async () => {
+    panel = create(
+      React.createElement(IdeaResearchPanel, { client: api, sessionId: "s1", researchId: "research-1" }),
+      box as never,
+    );
+  });
+  await act(async () => { await flush(); });
+  return panel;
+}
+
+function toggleOf(panel: ReactTestRenderer) {
+  return panel.root.findAll((node) => node.type === "button" && node.props["aria-expanded"] !== undefined)[0];
+}
+
+test("a clamped objective gets the control, and it shows the rest", async () => {
+  // Four authored lines of ~60 CJK characters: neither "more than six lines" nor
+  // "longer than 280 characters" would have caught this one, yet at the default
+  // panel width it wraps past the six-line clamp.
+  const objective = Array.from({ length: 4 }, () => "评估不同预处理工艺对膜通量衰减的影响并给出参数组合与运行条件，同时说明取舍理由").join("\n");
+  const box = withBox(300, 143);
+  const panel = await mountPanel(objective, box);
+
+  const toggle = toggleOf(panel)!;
+  assert.ok(toggle, "clipped text gets a way to the rest");
+  assert.equal(toggle.props["aria-expanded"], false, "it starts clamped");
+  assert.equal(objectiveParagraphs(panel)[0]!.props["tabIndex"], -1, "the collapsed text is not a tab stop");
+  await act(async () => { toggle.props.onClick(); });
+  const toggled = toggleOf(panel)!;
+  assert.equal(toggled.props["aria-expanded"], true, "the control opens the full text");
+  assert.equal(String(objectiveParagraphs(panel)[0]!.props.children), objective, "the full text is always in the document");
+  assert.equal(objectiveParagraphs(panel)[0]!.props["tabIndex"], 0, "expanded, the block's own scroller is reachable by Tab");
+
+  await act(async () => { toggled.props.onClick(); });
+  const collapsed = toggleOf(panel)!;
+  assert.ok(collapsed, "the control stays mounted: collapsing no longer flashes it out and back");
+  assert.equal(collapsed.props["aria-expanded"], false, "and closes it again");
+  assert.equal(objectiveParagraphs(panel)[0]!.props["tabIndex"], -1, "collapsed, the block is not a tab stop");
+  assert.deepEqual(box.focused, ["button"], "collapsing keeps the keyboard on the control it was pressed from");
+  panel.unmount();
+});
+
+test("a resize between expanding and collapsing hands the keyboard to the paragraph", async () => {
+  // F9: the collapse commit focuses the control, then its own measurement can
+  // find that a resize made the text fit and remove the control again. The
+  // keyboard must move to the paragraph instead of falling to the page.
+  const objective = Array.from({ length: 4 }, () => "评估不同预处理工艺对膜通量衰减的影响并给出参数组合与运行条件，同时说明取舍理由").join("\n");
+  const collapsed = { scrollHeight: 300, clientHeight: 143 };
+  const focused: string[] = [];
+  const paragraphBox = () => {
+    // The renderer builds one host node per element and reuses it, so the box
+    // reads the live numbers: changing `collapsed` must be visible to the next
+    // measurement, the way a real resize is.
+    const node: { focus: () => void } = { focus: () => focused.push("paragraph") };
+    Object.defineProperty(node, "scrollHeight", { get: () => collapsed.scrollHeight });
+    Object.defineProperty(node, "clientHeight", { get: () => collapsed.clientHeight });
+    return node;
+  };
+  const box = {
+    createNodeMock: (element: { type?: unknown; props?: Record<string, unknown> }) => {
+      if (element.type === "p") {
+        const open = String(element.props?.["className"] ?? "").split(" ").includes("is-expanded");
+        return open ? { scrollHeight: 143, clientHeight: 143, focus: () => focused.push("paragraph") } : paragraphBox();
+      }
+      if (element.type === "button") return { focus: () => focused.push("button") };
+      return null;
+    },
+  };
+  const panel = await mountPanel(objective, box);
+  assert.ok(toggleOf(panel), "the tall text starts clamped");
+
+  await act(async () => { toggleOf(panel)!.props.onClick(); });
+  assert.equal(toggleOf(panel)!.props["aria-expanded"], true, "the control opened the text");
+  focused.length = 0;
+
+  // The reader widens the panel between the two clicks: the text now fits in the
+  // six lines, so the collapse render's own measurement removes the control.
+  collapsed.clientHeight = 300;
+  await act(async () => { toggleOf(panel)!.props.onClick(); });
+
+  assert.equal(toggleOf(panel), undefined, "the control is gone: nothing is hidden any more");
+  assert.deepEqual(focused, ["button", "paragraph"], "the keyboard went from the removed control to the paragraph");
+  panel.unmount();
+});
+
+test("text that fits the clamp gets no control, however many lines were authored", async () => {
+  // Nine authored lines, but the box says nothing is hidden: the control follows
+  // the rendered box, not the text.
+  const objective = Array.from({ length: 9 }, (_, index) => `第 ${index + 1} 行`).join("\n");
+  const panel = await mountPanel(objective, withBox(143, 143));
+  assert.equal(toggleOf(panel), undefined, "nothing is clipped, so there is nothing to expand");
+  panel.unmount();
+});
+
+test("the description's stylesheet contract is body text that wraps and clamps", () => {
+  const css = readFileSync(new URL("../src/styles/idea-tree.css", import.meta.url), "utf8")
+    .replace(/\/\*[\s\S]*?\*\//g, "");
+  const bodies: string[] = [];
+  for (const match of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    if (match[1].split(",").map((part) => part.trim()).includes(".idea-panel-objective")) bodies.push(match[2]);
+  }
+  const block = bodies.join("\n");
+  assert.match(block, /font-weight:\s*(400|500)/u, "not the heading's default bold");
+  assert.match(block, /white-space:\s*pre-wrap/u, "the author's line breaks are kept");
+  assert.match(block, /overflow-wrap:\s*anywhere/u, "an unbroken token wraps inside the column");
+  assert.match(block, /-webkit-line-clamp:\s*6/u, "six lines before the control");
+});
+
+test("an expanded description is bounded, so the header cannot hide the way back", () => {
+  // #1657 review: the clamp was lifted on expand with nothing bounding the
+  // header; the panel scrolls, but an unbounded header still pushes the drawing
+  // and the close control off the screen.
+  const css = readFileSync(new URL("../src/styles/idea-tree.css", import.meta.url), "utf8")
+    .replace(/\/\*[\s\S]*?\*\//g, "");
+  const expanded: string[] = [];
+  for (const match of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    if (match[1].split(",").map((part) => part.trim()).includes(".idea-panel-objective.is-expanded")) expanded.push(match[2]);
+  }
+  const block = expanded.join("\n");
+  assert.match(block, /max-height:/u, "the expanded block has a ceiling");
+  assert.match(block, /overflow-y:\s*auto/u, "and scrolls inside itself past it");
+});
+
+/* ── the full-screen mode (#1645) ─────────────────────────────────────────── */
+test("the panel goes full screen and comes back, staying mounted", async () => {
+  const api = fakeClient();
+  let panel!: ReactTestRenderer;
+  await act(async () => { panel = create(React.createElement(IdeaResearchPanel, { client: api, sessionId: "s1", researchId: "research-1" })); });
+  await act(async () => { await flush(); });
+
+  const section = () => panel.root.findAll((node) => typeof node.type === "string" && String(node.props?.className ?? "").startsWith("idea-panel"))[0]!;
+  const control = () => panel.root.findAll((node) => node.type === "button" && node.props["aria-pressed"] !== undefined)[0]!;
+
+  assert.equal(control().props["aria-pressed"], false, "it starts in the column");
+  assert.equal(String(section().props.className).includes("is-fullscreen"), false);
+
+  await act(async () => { control().props.onClick(); });
+  assert.equal(control().props["aria-pressed"], true, "the control reports the mode");
+  assert.match(String(section().props.className), /is-fullscreen/u, "and the column takes the mode");
+
+  await act(async () => { control().props.onClick(); });
+  assert.equal(control().props["aria-pressed"], false, "and it steps back out");
+  assert.equal(String(section().props.className).includes("is-fullscreen"), false);
+  panel.unmount();
+});
+
+test("Escape leaves full screen, and the mode binds nothing while it is off", async () => {
+  // react-test-renderer has no DOM, so the key path gets a stub document: the
+  // panel registers one keydown listener only while the mode is on (#1645 F5).
+  const listeners = new Set<(event: { defaultPrevented: boolean; key: string; preventDefault: () => void }) => void>();
+  const stub = {
+    addEventListener: (_type: string, fn: (event: never) => void) => { listeners.add(fn as never); },
+    removeEventListener: (_type: string, fn: (event: never) => void) => { listeners.delete(fn as never); },
+  };
+  const globals = globalThis as { document?: unknown };
+  globals.document = stub;
+  try {
+    const api = fakeClient();
+    let panel!: ReactTestRenderer;
+    await act(async () => { panel = create(React.createElement(IdeaResearchPanel, { client: api, sessionId: "s1", researchId: "research-1" })); });
+    await act(async () => { await flush(); });
+    const control = () => panel.root.findAll((node) => node.type === "button" && node.props["aria-pressed"] !== undefined)[0]!;
+
+    assert.equal(listeners.size, 0, "a column claims no key");
+
+    await act(async () => { control().props.onClick(); });
+    assert.equal(listeners.size, 1, "full screen binds exactly one listener");
+
+    const event = {
+      defaultPrevented: false,
+      key: "Escape",
+      preventDefault() { this.defaultPrevented = true; },
+    };
+    await act(async () => { for (const fn of [...listeners]) fn(event); });
+    assert.equal(event.defaultPrevented, true, "the mode claims Escape");
+    assert.equal(control().props["aria-pressed"], false, "Escape steps back out");
+
+    assert.equal(listeners.size, 0, "the binding goes with the mode");
+    panel.unmount();
+  } finally {
+    delete globals.document;
+  }
+});
+
+test("a sidecar failure while full screen drops the mode instead of stranding the reader in it", async () => {
+  // #1645 F4: the unavailable branch draws no header, so a 503 that arrived
+  // while the mode was on used to leave state and render disagreeing — Escape
+  // still claimed, and a later successful read re-entering full screen unasked.
+  const options: { unavailable?: boolean } = {};
+  const api = fakeClient(options as never);
+  let panel!: ReactTestRenderer;
+  await act(async () => { panel = create(React.createElement(IdeaResearchPanel, { client: api, sessionId: "s1", researchId: "research-1" })); });
+  await act(async () => { await flush(); });
+
+  const section = () => panel.root.findAll((node) => typeof node.type === "string" && String(node.props?.className ?? "").startsWith("idea-panel"))[0]!;
+  const toggle = () => panel.root.findAll((node) => node.type === "button" && node.props["aria-pressed"] !== undefined)[0]!;
+  await act(async () => { toggle().props.onClick(); });
+  assert.match(String(section().props.className), /is-fullscreen/u, "the mode is on");
+
+  options.unavailable = true;
+  const pause = panel.root.findAll((node) => node.type === "button" && String(node.props?.children ?? "") === TEXT.ideaTree.pause)[0]!;
+  await act(async () => { await pause.props.onClick(); });
+  await act(async () => { await flush(); });
+  assert.match(JSON.stringify(panel.toJSON()), /尚未就绪/, "the 503 takes the sheet away");
+  assert.equal(String(section().props.className).includes("is-fullscreen"), false, "and the mode goes with it");
+
+  options.unavailable = false;
+  const retry = panel.root.findAll((node) => node.type === "button" && String(node.props?.children ?? "") === TEXT.ideaTree.retry)[0]!;
+  await act(async () => { await retry.props.onClick(); });
+  await act(async () => { await flush(); });
+  assert.equal(String(section().props.className).includes("is-fullscreen"), false, "a recovering sidecar must not drop the reader back in");
+  panel.unmount();
+});
+
+test("the full-screen sheet lets the drawing take the height the column gained", () => {
+  // #1645 F1: lifting the column to `inset: 0` only widened the sheet while the
+  // drawing kept `.idea-tree`'s inline cap, so the lower half stayed empty.
+  const shell = ruleBody(".idea-panel.is-fullscreen .idea-tree-shell");
+  assert.match(shell, /flex:\s*1\s+1\s+auto/u, "the drawing's row takes the leftover height");
+  assert.match(shell, /min-height:\s*120px/u, "and it keeps the drawing's floor instead of shrinking to nothing");
+
+  const tree = ruleBody(".idea-panel.is-fullscreen .idea-tree");
+  assert.match(tree, /max-height:\s*none/u, "the inline cap is gone in full screen");
+  assert.match(tree, /min-height:\s*120px/u, "the floor stays");
+
+  // F3: the toggle keeps Evolve's pressed look instead of a bare icon.
+  assert.match(ruleBody('.idea-task-fullscreen[aria-pressed="true"]'), /border-color:\s*#1968f0/u);
+
+  // F8: the unpressed label names a token the app actually defines. `--ink-2`
+  // is written elsewhere only with a fallback and is declared nowhere, so the
+  // colour silently became the panel's body ink instead of Evolve's #4d4d4d.
+  assert.match(ruleBody(".idea-task-fullscreen"), /color:\s*var\(--text-secondary\)/u, "the label takes the muted token");
+  const tokens = readFileSync(new URL("../src/styles/tokens.css", import.meta.url), "utf8");
+  assert.match(tokens, /--text-secondary:\s*#4d4d4d/u, "which is the same colour Evolve's button uses");
 });

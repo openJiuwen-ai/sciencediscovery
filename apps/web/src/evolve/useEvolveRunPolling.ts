@@ -13,7 +13,7 @@
 // limitations under the License.
 
 import { useEffect } from "react";
-import { isEvolveRunActive, type EvolveRun } from "@sciencediscovery/schema";
+import { isEvolveRunLive, type EvolveRun } from "@sciencediscovery/schema";
 import type { EvolveApiClient } from "../api/evolve.js";
 
 /** Read the session's run cards when it opens, then only while one of its runs
@@ -34,7 +34,7 @@ export function useEvolveRunPolling(
       void client.listEvolveRuns(sessionId).then(runs => {
         if (!live) return;
         onRuns(runs);
-        if (runs.some(run => isEvolveRunActive(run.status))) timer = setTimeout(load, 3_000);
+        if (runs.some(run => isEvolveRunLive(run))) timer = setTimeout(load, 3_000);
       }).catch(() => { if (live) onRuns([]); });
     };
     load();

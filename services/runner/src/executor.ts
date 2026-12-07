@@ -12,10 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { hostname, userInfo } from "node:os";
 import { constants } from "node:fs/promises";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import type { Readable } from "node:stream";
 import { access, mkdir, mkdtemp, open, readdir, realpath, rm, stat, writeFile, type FileHandle } from "node:fs/promises";
 import { dirname, delimiter, isAbsolute, relative, resolve, sep } from "node:path";
@@ -58,13 +60,13 @@ import { resolveExecutionNpu, type SandboxNpu } from "./npu-devices.js";
 import { ensureSeccompFilter, type SeccompVariant } from "./seccomp.js";
 import { profileKeyAllowed, sedimentableCwd, type SessionEnvProfile } from "./session-env-profile.js";
 import type { EnvironmentStore } from "./environment-store.js";
-import { buildSeatbeltProfile, canonicalPath, seatbeltPwdShim, seatbeltWorkspaceMapping } from "./seatbelt.js";
+import { buildSeatbeltProfile, canonicalPath, seatbeltPwdShim, seatbeltWorkspaceMapping, shimsCacheFromHost } from "./seatbelt.js";
 // [windows-desktop] Windows has no SIGKILL/process-group semantics; child
 // termination goes through the platform facade (posix: child.kill passthrough,
 // win32: taskkill /T /F). See #482.
 import { condaActivationPaths, environmentShellPath, terminateTree } from "./platform/index.js";
 import { RunnerSkillPackages } from "./skill-packages.js";
-import { shellFailureDiagnostic } from "./shell-diagnostics.js";
+import { shellFailureDiagnostic, stripShimCacheWarnings } from "./shell-diagnostics.js";
 
 import { RUNNER_VERSION } from "./version.js";
 export { RUNNER_VERSION } from "./version.js";
@@ -600,6 +602,15 @@ async function localPythonPackagePath(config: ExecutorConfig): Promise<string | 
   return undefined;
 }
 
+/**
+ * The interpreter a `run_shell` command gets when no managed environment is
+ * selected. `/usr/bin/python3` on macOS is an Xcode shim that asks `xcrun` for
+ * the developer directory, caching the answer under the per-user temp
+ * directory; inside the sandbox that write is refused and the shim prints the
+ * refusal on every invocation (#1799). Command Line Tools ship the same
+ * interpreter as a real binary, so preferring it keeps the sandbox quiet while
+ * `PATH` still falls back to `/usr/bin` for everything else.
+ */
 async function nativePythonPath(config: ExecutorConfig, sandbox: SandboxKind): Promise<string> {
   if (config.pythonPath) return config.pythonPath;
   if (sandbox === "none") {
@@ -610,7 +621,7 @@ async function nativePythonPath(config: ExecutorConfig, sandbox: SandboxKind): P
   if (sandbox === "seatbelt") {
     const commandLineToolsPython = "/Library/Developer/CommandLineTools/usr/bin/python3";
     try {
-      await access(commandLineToolsPython);
+      await access(commandLineToolsPython, constants.X_OK);
       return commandLineToolsPython;
     } catch {
       // A packaged release supplies pythonPath; source installs may fall back
@@ -619,6 +630,49 @@ async function nativePythonPath(config: ExecutorConfig, sandbox: SandboxKind): P
   }
   return "/usr/bin/python3";
 }
+
+/**
+ * The directory to put first on `PATH` so `python3` resolves to a real binary
+ * rather than an Xcode shim, or `undefined` when the resolved interpreter is
+ * the shim itself — prefixing the directory that holds `/usr/bin/python3` would
+ * only put `/usr/bin` first again.
+ */
+export function shimFreePythonDirectory(python: string): string | undefined {
+  // A bare `python3` would resolve against the runner's own cwd and put that
+  // directory first on the sandbox's PATH — a relative entry is worse than no
+  // entry at all. Only an absolute interpreter path is usable here.
+  if (!isAbsolute(python)) return undefined;
+  const binary = resolve(python);
+  if (binary === "/usr/bin/python3" || binary === "/usr/bin/python") return undefined;
+  return dirname(binary);
+}
+
+/**
+ * The `PATH` entry that lets `run_shell` find a real `python3`. Only macOS
+ * Seatbelt has the shim problem; every other provider resolves the interpreter
+ * through the paths it already had.
+ */
+async function shellPythonDirectory(
+  config: ExecutorConfig,
+  sandbox: SandboxKind,
+): Promise<string | undefined> {
+  if (sandbox !== "seatbelt") return undefined;
+  return shimFreePythonDirectory(await nativePythonPath(config, sandbox));
+}
+
+/**
+ * The `PATH` a shell execution gets when no managed runtime owns the
+ * interpreter. Exported because the failure it guards is not in
+ * `shimFreePythonDirectory` but in the assembly: interpolating an absent
+ * directory into a template literal produces the truthy string "undefined",
+ * which `filter(Boolean)` then keeps as a relative entry ahead of `/usr/bin`.
+ */
+export function shellPathEnv(directory: string | undefined): string {
+  return [directory, "/usr/bin", "/bin"]
+    .filter((entry): entry is string => Boolean(entry))
+    .join(":");
+}
+
 
 function localPythonPackageBindArguments(packagePath: string | undefined): string[] {
   return packagePath ? ["--ro-bind", packagePath, LOCAL_PYTHON_PACKAGES_MOUNT] : [];
@@ -1008,13 +1062,15 @@ interface NativeSandboxLaunchOptions {
   workspaceRoot: string;
 }
 
-function launchEnvironment(options: {
+export function launchEnvironment(options: {
   egress?: SandboxEgress;
   envProfile?: SessionEnvProfile;
   home: string;
   language: "python" | "r" | "shell";
   pathEnv: string;
   pythonPathEnv?: string;
+  /** Directory that `pip install --user` and `site --user-site` must share across runs. */
+  pythonUserBase?: string;
   skillRoots?: SandboxSkillRoots;
   temp?: string;
 }): Record<string, string> {
@@ -1024,8 +1080,21 @@ function launchEnvironment(options: {
     env.TMP = options.temp;
     env.TEMP = options.temp;
   }
+  // HOME is a fresh directory every run, so the user site it implies is fresh
+  // too — a package installed by one `run_shell` would be gone by the next
+  // (#1799 follow-up). Pinning PYTHONUSERBASE to a runner-owned directory makes
+  // `pip install --user` and `site --user-site` agree across executions without
+  // giving the sandbox a persistent HOME.
+  if (options.pythonUserBase) env.PYTHONUSERBASE = options.pythonUserBase;
   if (options.pythonPathEnv) env.PYTHONPATH = options.pythonPathEnv;
-  if (options.language === "python" || options.pythonPathEnv) env.PYTHONNOUSERSITE = "1";
+  // A managed PYTHONPATH normally comes with the user site switched off, so the
+  // two cannot disagree about what is importable. With a pinned user base the
+  // user site is the thing doing the work: disabling it leaves the packages
+  // installed but unreachable, which is the defect this pins down rather than
+  // the fix.
+  const userSiteDisabled = options.language === "python"
+    || (options.pythonPathEnv !== undefined && options.pythonUserBase === undefined);
+  if (userSiteDisabled) env.PYTHONNOUSERSITE = "1";
   if (options.language === "r") env.R_ENVIRON_USER = "/dev/null";
   if (options.skillRoots) {
     env[SKILL_PACKAGES_ENVIRONMENT_VARIABLE] = options.skillRoots.packagesRoot;
@@ -1036,6 +1105,63 @@ function launchEnvironment(options: {
     if (profileKeyAllowed(name)) env[name] = value;
   }
   return env;
+}
+
+/** Directory name length for a hashed workspace key. */
+const PYUSER_KEY_LENGTH = 16;
+
+/**
+ * Where a sandboxed `pip install --user` lands, per runner data directory **and
+ * per workspace**. Outside the workspace so it never enters a snapshot, and
+ * under `runner-runtime` so removing the runner removes it.
+ *
+ * Per workspace, not per runner: one runner serves several workspaces
+ * (`validatedWorkspace` authorises both `projects/` and every
+ * `remote-workspaces/<key>/` under one data directory), and Python's `site`
+ * processes `.pth` files from the user site at interpreter start-up. A base
+ * shared between workspaces therefore lets a command in one workspace leave a
+ * file that executes inside another workspace's sandbox before that workspace's
+ * command runs. Scoping it keeps the cross-execution persistence #1799 needs
+ * without sharing it across workspaces.
+ *
+ * The key is a digest rather than the workspace path: the path would otherwise
+ * be reproduced inside `runner-runtime/`, and workspace roots can be nested or
+ * contain components that do not survive being a single directory name. A
+ * digest is also stable across restarts, which is what makes a package installed
+ * by one `run_shell` importable by the next.
+ */
+export function persistentPythonUserBase(dataDir: string, workspaceRoot: string): string {
+  const key = createHash("sha256")
+    .update(resolve(workspaceRoot))
+    .digest("hex")
+    .slice(0, PYUSER_KEY_LENGTH);
+  return resolve(dataDir, "runner-runtime", "pyuser", key);
+}
+
+/** One `getconf` per process: the value cannot change while the runner lives. */
+let darwinShimsCacheProbe: Promise<Awaited<ReturnType<typeof shimsCacheFromHost>>> | undefined;
+
+const execFileAsync = promisify(execFile);
+
+/**
+ * The per-user temp directory the Xcode shims cache into. `confstr` is only
+ * reachable through `getconf` (`os.tmpdir()` follows `TMPDIR`, which the shims
+ * ignore), so a host without `getconf` simply gets no grant.
+ */
+async function darwinShimsCache(): Promise<Awaited<ReturnType<typeof shimsCacheFromHost>>> {
+  if (process.platform !== "darwin") return undefined;
+  darwinShimsCacheProbe ??= (async () => {
+    try {
+      const { stdout } = await execFileAsync("getconf", ["DARWIN_USER_TEMP_DIR"], {
+        encoding: "utf8",
+        timeout: 5_000,
+      });
+      return await shimsCacheFromHost(stdout);
+    } catch {
+      return undefined;
+    }
+  })();
+  return darwinShimsCacheProbe;
 }
 
 async function buildSeatbeltLaunch(
@@ -1050,9 +1176,19 @@ async function buildSeatbeltLaunch(
     options.readOnlyWorkspaceRoot,
     options.chdir,
   );
+  // Shell commands get a user site that survives the run, so a package
+  // installed by one command is importable by the next (#1799). Python and R
+  // executions keep their environment managed, so they do not need it. The base
+  // is scoped to this workspace: one runner serves several, and a shared base
+  // would let one workspace's `pip install` execute inside another's sandbox.
+  const pythonUserBase = options.language === "shell"
+    ? persistentPythonUserBase(config.dataDir, options.workspaceRoot)
+    : undefined;
+  if (pythonUserBase) await mkdir(pythonUserBase, { recursive: true });
   const env = launchEnvironment({
     ...options,
     home: privateTemp,
+    pythonUserBase,
     temp: privateTemp,
   });
   const profile = await buildSeatbeltProfile({
@@ -1063,7 +1199,12 @@ async function buildSeatbeltLaunch(
       ...(options.skillRoots ? [options.skillRoots.packagesRoot] : []),
       ...options.readPaths,
     ],
-    writePaths: [options.workspaceRoot, privateTemp],
+    // The Xcode shims keep a developer-directory cache that is only an
+    // optimisation, but they report its refusal on stderr and a model reads
+    // that line as the reason its command failed (#1799). It is granted by file
+    // so the rest of the per-user temp directory stays out of reach.
+    shimsCache: await darwinShimsCache(),
+    writePaths: [options.workspaceRoot, privateTemp, ...(pythonUserBase ? [pythonUserBase] : [])],
   });
   return {
     args: ["-p", profile],
@@ -1162,6 +1303,23 @@ export async function prepareSandboxLaunch(
   config: SandboxRuntimeConfig,
   options: PreparedSandboxOptions,
 ): Promise<SandboxLaunch> {
+  // Re-establish the workspace directories right before the launch is built.
+  // Every upstream creator (session creation, workspace listing) mkdirs its
+  // own copy, but an external cleaner can remove the tree between those
+  // calls and the spawn below; spawn then fails with a misleading
+  // "spawn <sandbox executable> ENOENT" that names the executable while the
+  // real missing path is the cwd. Recreating here — idempotent, and the
+  // validatedWorkspace guard upstream already proved the caller expected
+  // these directories to exist — shrinks that window to milliseconds.
+  // A recreation is a loss signal, not a non-event: stat first and warn with
+  // the recreated path, so an externally deleted tree stays observable from
+  // the runner log instead of silently becoming an empty workspace. A real
+  // mkdir failure still propagates — swallowing it would trade a diagnosable
+  // error for an opaque spawn failure.
+  await ensureWorkspaceRootExists(options.workspaceRoot);
+  if (options.readOnlyWorkspaceRoot) {
+    await ensureWorkspaceRootExists(options.readOnlyWorkspaceRoot);
+  }
   if (executorSandboxKind(config) === "seatbelt") {
     return await buildSeatbeltLaunch(config, { ...options, readPaths: options.environmentPaths });
   }
@@ -1171,6 +1329,19 @@ export async function prepareSandboxLaunch(
   });
   launch.executable = config.bwrapPath;
   return launch;
+}
+
+/** Recreate a vanished workspace root once, naming the loss on the runner log. */
+async function ensureWorkspaceRootExists(workspaceRoot: string): Promise<void> {
+  let present = true;
+  try {
+    present = (await stat(workspaceRoot)).isDirectory();
+  } catch {
+    present = false;
+  }
+  if (present) return;
+  console.warn(`Sandbox workspace directory vanished and was recreated empty: ${workspaceRoot}`);
+  await mkdir(workspaceRoot, { recursive: true });
 }
 
 /** Check link targets in the execution namespace, never by dereferencing host data. */
@@ -1270,6 +1441,45 @@ export function killSandboxProcess(child: ChildProcessWithoutNullStreams): boole
   }
 }
 
+/**
+ * Distinguish the two ENOENT sources an absolute-path spawn can hit. libuv's
+ * message always names the executable, so a missing cwd reads as "the sandbox
+ * binary is gone" — the exact misdirection of a support case where the
+ * workspace directory had been removed by an external cleaner and twelve
+ * consecutive shells failed with `spawn /usr/bin/sandbox-exec ENOENT` while
+ * the binary was present and the seatbelt probe passed. Failing closed here,
+ * with the path that is actually missing in the message, keeps that failure
+ * diagnosable from the execution record alone.
+ *
+ * The executable precheck applies to absolute paths only. `access()` resolves
+ * a bare command name against the runner's own CWD, while the spawn itself
+ * resolves it against the child environment's PATH — two different lookup
+ * semantics, so a bare name can be resolvable at spawn time while the
+ * precheck reports it missing (Linux bubblewrap configurations use the bare
+ * `bwrap` command). A bare name is left to the spawn's own ENOENT, which
+ * names the executable and is therefore already unambiguous.
+ */
+async function assertLaunchPaths(launch: SandboxLaunch, executable: string): Promise<void> {
+  if (isAbsolute(executable)) {
+    try {
+      await access(executable, constants.X_OK);
+    } catch {
+      throw new Error(`Sandbox executable is missing or not executable: ${executable}`);
+    }
+  }
+  if (launch.hostCwd !== undefined) {
+    let exists = true;
+    try {
+      exists = (await stat(launch.hostCwd)).isDirectory();
+    } catch {
+      exists = false;
+    }
+    if (!exists) {
+      throw new Error(`Sandbox workspace directory does not exist: ${launch.hostCwd}`);
+    }
+  }
+}
+
 /** Spawn through the selected sandbox and attach Linux seccomp when applicable. */
 export async function spawnSandboxProcess(
   config: SandboxRuntimeConfig,
@@ -1284,6 +1494,7 @@ export async function spawnSandboxProcess(
     // interpreter directly. killSandboxProcess routes this through
     // terminateTree (taskkill /T on win32), so timeout/abort still work.
     try {
+      await assertLaunchPaths(launch, launch.executable!);
       return spawn(launch.executable!, [...launch.commandPrefix, ...commandArguments], {
         cwd: launch.hostCwd,
         env: launch.env,
@@ -1300,6 +1511,7 @@ export async function spawnSandboxProcess(
     if (kind === "bubblewrap") {
       filter = await open(await ensureSeccompFilter(config.dataDir, seccompVariant), "r");
     }
+    await assertLaunchPaths(launch, launch.executable ?? config.bwrapPath);
     const processGroup = kind === "bubblewrap";
     const child = spawn(launch.executable ?? config.bwrapPath, [
       // Node establishes a new session before exec. Keep bwrap's namespace init
@@ -1576,19 +1788,41 @@ export async function executeShell(
   }
   const npu = await resolveExecutionNpu(config, request.npuDevices,
     async () => await sandboxLaunchProfile(config.bwrapPath));
+  // Resolved once so the value can be filtered and reused: as a template
+  // literal, `${undefined}` is the truthy string "undefined", which would put a
+  // cwd-relative entry first on PATH for every non-Sitebelt shell.
+  const shellPythonDirectoryPath = await shellPythonDirectory(config, sandbox);
+  // The interpreter the shell is about to prefer has to be readable inside the
+  // sandbox, or `execve` fails and the entry makes things worse than the noisy
+  // shim it replaced. `executePython` grants the same prefix for the same
+  // reason; `python3` inside that directory needs its `lib/` too, hence two
+  // levels rather than the directory itself.
+  const shellPythonPrefix = shellPythonDirectoryPath === undefined
+    ? undefined
+    : dirname(shellPythonDirectoryPath);
   const launch = await prepareSandboxLaunch(config, {
     npu,
     chdir,
     egress: await prepareSandboxEgress(config.dataDir, networkAccess, gateways, sandbox, request.sandboxEgressProxy),
     environmentBinds: runtime ? environmentPrefixBindArguments(runtime.prefixPath) : localPythonPackageBindArguments(localPythonPackages),
-    environmentPaths: runtime ? [runtime.prefixPath] : localPythonPackages ? [localPythonPackages] : [],
+    environmentPaths: [
+      ...(runtime ? [runtime.prefixPath] : []),
+      ...(runtime ? [] : localPythonPackages ? [localPythonPackages] : []),
+      ...(shellPythonPrefix === undefined ? [] : [shellPythonPrefix]),
+    ],
     envProfile,
     hostInterpreterMasks: [],
     hostRuntimeSupport,
     language: "shell",
     pathEnv: runtime
       ? `${sandbox === "seatbelt" ? resolve(runtime.prefixPath, "bin") : "/opt/science-env/bin"}:/usr/bin:/bin`
-      : "/usr/bin:/bin",
+      // A managed environment owns the interpreter; without one the shell gets
+      // the host's, and on macOS that must not be the Xcode shim (#1799). The
+      // directory is only prepended when it holds a real binary, so a host
+      // without Command Line Tools keeps the previous single-entry PATH.
+      // Filter the value, not its string form: `${undefined}` is "undefined",
+      // which is truthy and would survive the filter as a relative entry.
+      : shellPathEnv(shellPythonDirectoryPath),
     pythonPathEnv: !runtime && localPythonPackages
       ? (sandbox === "seatbelt" ? localPythonPackages : LOCAL_PYTHON_PACKAGES_MOUNT)
       : undefined,
@@ -1622,6 +1856,11 @@ export async function executeShell(
     onOutput,
   );
   await assertWorkspaceWithinQuota(workspaceRoot, maxWorkspaceBytes);
+  // Every shim invocation prints the same Xcode cache warnings (#1799). They
+  // never change the exit code, so they are removed before the model reads
+  // stderr and reported once through the diagnostic instead.
+  const strippedStderr = stripShimCacheWarnings(processResult.stderr);
+  const diagnostic = shellFailureDiagnostic(processResult.exitCode, processResult.stderr, sandbox);
 
   const after = request.explicitHandoff ? new Map<string, string>() : await workspaceSnapshot(workspaceRoot);
   const shellCreatedFiles = [...after.keys()].filter((path) => !before.has(path)).toSorted();
@@ -1630,6 +1869,7 @@ export async function executeShell(
     .map(([path]) => path);
   return {
     ...processResult,
+    ...(diagnostic ? { diagnostic } : {}),
     cgroupMode: RESOURCE_LIMIT_MODE,
     createdFiles: shellCreatedFiles,
     environmentRevisionId: runtime?.revision.id ?? (sandbox === "seatbelt"
@@ -1648,6 +1888,7 @@ export async function executeShell(
     runnerVersion: RUNNER_VERSION,
     sandbox,
     startedAt,
+    stderr: strippedStderr,
     workingDirectory: launch.chdir,
   };
   } finally {
@@ -1719,7 +1960,7 @@ export async function executeDirectShell(
       child.once("close", () => sandboxProcessGroups.delete(child));
       return child;
     });
-  const diagnostic = shellFailureDiagnostic(result.exitCode, result.stderr);
+  const diagnostic = shellFailureDiagnostic(result.exitCode, result.stderr, "none");
   await assertWorkspaceWithinQuota(workspaceRoot, maxWorkspaceBytes);
   const after = request.explicitHandoff ? new Map<string, string>() : await workspaceSnapshot(workspaceRoot);
   return { ...result, ...(diagnostic ? { diagnostic } : {}), cgroupMode: "none", createdFiles: [...after.keys()].filter(path => !before.has(path)).sort(),
@@ -1874,7 +2115,7 @@ async function runDirectShell(
     "baseline",
     onOutput,
   );
-  const diagnostic = shellFailureDiagnostic(processResult.exitCode, processResult.stderr);
+  const diagnostic = shellFailureDiagnostic(processResult.exitCode, processResult.stderr, "none");
   await assertWorkspaceWithinQuota(workspaceRoot, maxWorkspaceBytes);
 
   const after = await workspaceSnapshot(workspaceRoot);

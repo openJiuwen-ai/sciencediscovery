@@ -108,6 +108,14 @@ jobs:
     name: Gate
     needs: version
     uses: ./.github/workflows/ci.yml
+    # ci.yml's windows-desktop/macos-desktop jobs declare job-level
+    # `actions: read` (T3.2 two-strike perf trend chain). A reusable
+    # workflow's job permissions cannot exceed what the caller grants;
+    # the workflow-level `contents: read` above lacks it, which failed
+    # every workflow_call into ci.yml at startup. Job-scoped grant.
+    permissions:
+      actions: read
+      contents: read
     secrets: inherit
     with:
       # L5 contains L4 plus the existing eligible release cases; quality calibration is deferred.

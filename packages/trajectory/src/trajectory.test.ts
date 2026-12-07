@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { appendFile, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CasStore, RefStore, VersionStore } from "@sciencediscovery/cas";
+import { CasStore, RefStore, VersionStore, type AgentStateRef } from "@sciencediscovery/cas";
 import { contextBlocks, eventKind, redact } from "./index.js";
 import { openSessionTrajectory, orderEvents, type RecordedEvent } from "./server.js";
 import { readAgentJournal, type JournalEvent } from "./journal.js";
@@ -403,4 +403,160 @@ test("MCP audit detail resolves owned payloads and redacts credentials", async (
     assert.match(JSON.stringify(detail), /protein/);
     assert.doesNotMatch(JSON.stringify(detail), /private-token/);
   } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+test("requests keep trajectory, turn and attempt order and expose their recorded input", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "trajectory-requests-"));
+  const store = new VersionStore(directory), agentId = "main:s";
+  try {
+    const modelInput = (turn: number, attempt: number) => ({
+      systemPrompt: "rules",
+      history: [{ role: "user", content: `q-${turn}-${attempt}` }],
+      tools: [{ name: "search" }],
+    });
+    const recordRequest = async (trajectoryId: string, turn: number, attempt: number) => {
+      const state = await store.putRecord("AgentStateSnapshot", { agentId, trajectoryId, turn, phase: "before" });
+      const modelContext = await store.putRecord("ModelContextSnapshot", {
+        boundary: "ProviderModelClient.invoke", input: modelInput(turn, attempt),
+      });
+      // Producers write `renderedContext`; an old record keeps `rendered`.
+      const trace = trajectoryId === "run-two"
+        ? { rendered: { compaction: { summarizedMessages: 3, prunedToolResults: 1, reason: "message-count" } } }
+        : { renderedContext: { compaction: { summarizedMessages: turn === 1 ? 2 : 0, prunedToolResults: 0, reason: "none" } } };
+      return store.putRecord("ContextAssemblyRecord", { turn, state, modelContext, trace });
+    };
+    const refs = await RefStore.open(store);
+    const trajectoryName = (trajectoryId: string) =>
+      `agents/${encodeURIComponent(agentId)}/trajectories/${encodeURIComponent(trajectoryId)}`;
+    const attemptName = (trajectoryId: string, turn: number) =>
+      `attempts/${encodeURIComponent(trajectoryId)}/${turn}`;
+    const first = await recordRequest("run-one", 0, 0);
+    const second = await recordRequest("run-one", 1, 0);
+    const retry = await recordRequest("run-one", 1, 1);
+    const later = await recordRequest("run-two", 0, 0);
+    // Trajectory publication order is the commit order, not the random id order.
+    await refs.commit(store, trajectoryName("run-one"), null, first);
+    await refs.commit(store, attemptName("run-one", 0), null, first);
+    await refs.commit(store, attemptName("run-one", 1), null, second);
+    await refs.commit(store, attemptName("run-one", 1), second as AgentStateRef, retry);
+    await refs.commit(store, trajectoryName("run-two"), null, later);
+    await refs.commit(store, attemptName("run-two", 0), null, later);
+    refs.close();
+
+    const view = await openSessionTrajectory(directory, { sessionId: "s", agents: [{ id: agentId, label: "Main" }], events: [] },
+      new AbortController().signal);
+    assert.deepEqual(view.requests.map((request) => [request.runId, request.turn]), [
+      ["run-one", 0], ["run-one", 1], ["run-one", 1], ["run-two", 0],
+    ]);
+    const recorded = await view.modelInput(view.requests[1]!.id);
+    assert.deepEqual(recorded?.input, modelInput(1, 0));
+    assert.deepEqual(recorded?.compaction, { summarizedMessages: 2, prunedToolResults: 0, reason: "none" });
+    assert.deepEqual(await view.modelInput(view.requests[2]!.id), {
+      input: modelInput(1, 1),
+      compaction: { summarizedMessages: 2, prunedToolResults: 0, reason: "none" },
+    });
+    assert.deepEqual((await view.modelInput(view.requests[3]!.id))?.compaction, {
+      summarizedMessages: 3, prunedToolResults: 1, reason: "message-count",
+    }, "the legacy rendered key is still read");
+    assert.equal(await view.modelInput("context:sha256:absent"), undefined);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+test("the index carries each reply's preview and reported usage, and nothing when none was reported", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "trajectory-index-meta-"));
+  const store = new VersionStore(directory), agentId = "main:s";
+  try {
+    const stateRef = await store.putRecord("AgentStateSnapshot", { agentId, turn: 0 });
+    const modelContext = await store.putRecord("ModelContextSnapshot", { input: { systemPrompt: "rules", history: [] } });
+    const contextRef = await store.putRecord("ContextAssemblyRecord", { state: stateRef, modelContext, turn: 0 });
+    // A completed step: the first action is the model reply, the second a tool result.
+    const reply = await store.putRecord("ModelAction", {
+      modelContext, result: { assistantMessage: { role: "assistant", content: "The lattice is cubic." }, toolCalls: [], usage: { inputTokens: 21, outputTokens: 6, reasoningTokens: null } },
+    });
+    const quiet = await store.putRecord("ModelAction", {
+      modelContext, result: { assistantMessage: { role: "assistant", content: [{ type: "text", text: "No usage was reported." }] }, toolCalls: [] },
+    });
+    const call = await store.putRecord("ToolAction", { call: { id: "c1", name: "run_shell", args: { command: "ls" } }, result: { content: "a.txt" }, usage: { inputTokens: 9 } });
+    const stepRef = await store.putRecord("TrajectoryStep", {
+      agentId, trajectoryId: "run-1", turn: 0, parent: null, revision: stateRef, before: stateRef, after: stateRef,
+      context: contextRef, modelContext, actions: [reply, call], childTrajectories: [], eventSegments: [],
+    });
+    const quietStep = await store.putRecord("TrajectoryStep", {
+      agentId, trajectoryId: "run-2", turn: 0, parent: null, revision: stateRef, before: stateRef, after: stateRef,
+      context: contextRef, modelContext, actions: [quiet], childTrajectories: [], eventSegments: [],
+    });
+    const refs = await RefStore.open(store);
+    await refs.commit(store, `agents/${encodeURIComponent(agentId)}/head`, null, stepRef);
+    await refs.commit(store, `agents/${encodeURIComponent(agentId)}/head`, stepRef, quietStep);
+    // A reply that only exists as a Run event: its payload is read for the index.
+    const eventReply = await store.putRecord("ModelAction", {
+      modelContext, result: { assistantMessage: { role: "assistant", content: "Streamed answer." }, toolCalls: [], usage: { inputTokens: 3, outputTokens: 2 } },
+    });
+    refs.close();
+
+    const view = await openSessionTrajectory(directory, {
+      sessionId: "s", agents: [{ id: agentId, label: "Main" }],
+      events: [{ id: "e1", agentId, runId: "session-run-1", createdAt: "2026-12-07T10:00:00Z", sequence: 1,
+        event: { type: "agent.record", name: "model.completed", payloadRef: eventReply, evidence: { agentId, agentRunId: "run-3", contextRef, recordedAt: "2026-12-07T10:00:00Z", turn: 0 } } }],
+    }, new AbortController().signal);
+    // Committed step actions carry no event timestamp, so they are indexed
+    // with the untimed records; the run event is timed.
+    const all = [...view.index.entries, ...(view.index.untimedEntries ?? [])];
+    const byId = new Map(all.map((entry) => [entry.id, entry]));
+    const committed = all.find((entry) => entry.id.startsWith("action:") && entry.eventType === "model.completed" && entry.usage?.input === 21);
+    assert.ok(committed, "the committed reply is in the index with its usage");
+    assert.equal(committed.preview, "The lattice is cubic.");
+    assert.deepEqual(committed.usage, { input: 21, output: 6 });
+
+    const streamed = byId.get("event:e1");
+    assert.equal(streamed?.preview, "Streamed answer.");
+    assert.deepEqual(streamed?.usage, { input: 3, output: 2 });
+
+    const unreported = all.find((entry) => entry.eventType === "model.completed" && entry.preview === "No usage was reported.");
+    assert.ok(unreported, "a reply that reported no usage still has its preview");
+    assert.equal(unreported.usage, undefined, "and no usage is invented for it");
+
+    const tool = all.find((entry) => entry.kind === "tool" && entry.id.startsWith("action:"));
+    assert.equal(tool?.preview, 'run_shell {"command":"ls"}');
+    assert.equal(tool?.usage, undefined, "a payload's usage is not attached to a row that is not a completed request");
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+test("a reply payload is read once per process, not once per index build", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "trajectory-index-meta-cache-"));
+  const store = new VersionStore(directory), agentId = "main:s";
+  const originalRead = VersionStore.prototype.readRecord;
+  const reads: string[] = [];
+  // The index is rebuilt on every poll. The payload memory is process-wide, so
+  // the second build must find the payload already read.
+  VersionStore.prototype.readRecord = (function (this: VersionStore, ref: AgentStateRef, kind?: string) {
+    reads.push(ref.digest);
+    return originalRead.call(this, ref, kind);
+  }) as typeof originalRead;
+  try {
+    const stateRef = await store.putRecord("AgentStateSnapshot", { agentId, turn: 0 });
+    const modelContext = await store.putRecord("ModelContextSnapshot", { input: { systemPrompt: "rules", history: [] } });
+    const contextRef = await store.putRecord("ContextAssemblyRecord", { state: stateRef, modelContext, turn: 0 });
+    const reply = await store.putRecord("ModelAction", {
+      modelContext, result: { assistantMessage: { role: "assistant", content: "Remembered." }, toolCalls: [], usage: { inputTokens: 4, outputTokens: 2 } },
+    });
+    const source = {
+      sessionId: "s", agents: [{ id: agentId, label: "Main" }],
+      events: [{ id: "e1", agentId, runId: "session-run-1", createdAt: "2026-12-07T10:00:00Z", sequence: 1,
+        event: { type: "agent.record", name: "model.completed", payloadRef: reply,
+          evidence: { agentId, agentRunId: "run-1", contextRef, recordedAt: "2026-12-07T10:00:00Z", turn: 0 } } }],
+    };
+
+    const first = await openSessionTrajectory(directory, source, new AbortController().signal);
+    assert.equal(first.index.entries.find((entry) => entry.id === "event:e1")?.preview, "Remembered.");
+    assert.equal(reads.filter((digest) => digest === reply.digest).length, 1, "the first build read the payload once");
+
+    const second = await openSessionTrajectory(directory, source, new AbortController().signal);
+    const remembered = second.index.entries.find((entry) => entry.id === "event:e1");
+    assert.deepEqual(remembered?.usage, { input: 4, output: 2 }, "the second build still attaches what was remembered");
+    assert.equal(reads.filter((digest) => digest === reply.digest).length, 1, "the second build reused the payload instead of reading it again");
+  } finally {
+    VersionStore.prototype.readRecord = originalRead;
+    await rm(directory, { recursive: true, force: true });
+  }
 });

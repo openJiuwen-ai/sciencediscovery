@@ -13,7 +13,7 @@
 // limitations under the License.
 
 import type { PermissionDecision, PermissionRequest } from "../api/types.js";
-import { formatPermissionRequest } from "../permission-summary.js";
+import { formatPermissionRequest, waitSeconds } from "../permission-summary.js";
 import { formatStamp, TEXT } from "../text.js";
 
 /** The three answers, in the order the server ranks them: least to most.
@@ -51,15 +51,38 @@ export function PermissionCard({
   onDecision: (request: PermissionRequest, decision: PermissionDecision) => void;
   request: PermissionRequest;
 }) {
-  if (request.state !== "pending") return null;
+  if (request.state !== "pending" && request.state !== "expired") return null;
+  // An expired question keeps its card but answers to nothing: the wait ran out,
+  // the run that asked is gone, and the server refuses a late decision. The card
+  // stays as the record that the question was asked (#1765).
+  const expired = request.state === "expired";
   return (
-    <article className="permission-card">
+    <article className={expired ? "permission-card permission-card-expired" : "permission-card"}>
       <div className="permission-body">
-        <span className="permission-eyebrow">{TEXT.permission.required}</span>
+        <span className="permission-eyebrow">
+          {expired ? TEXT.permission.expiredEyebrow : TEXT.permission.required}
+        </span>
         {/* The sentence comes from the request's structured description, composed
             in the language in force; a direct-host command keeps its newlines. */}
         <h4 style={{ overflowWrap: "anywhere", whiteSpace: "pre-wrap" }}>{formatPermissionRequest(request)}</h4>
         <code>{request.resource}</code>
+        {/* How long this answer is waited for, stated where the question is
+            asked. The value is the run's own limit, not the current setting:
+            settings activate on the next run, so today's value would describe a
+            wait this request never had. Absent means the request predates the
+            field and no limit can be claimed. */}
+        {request.waitTimeoutMs === undefined ? null : (
+          <p className="permission-wait">
+            {expired
+              ? TEXT.permission.expiredNote
+              : request.waitTimeoutMs === 0
+                ? TEXT.permission.waitUnlimited
+                : TEXT.permission.waitLimited(waitSeconds(request.waitTimeoutMs))}
+          </p>
+        )}
+        {expired && request.waitTimeoutMs === undefined ? (
+          <p className="permission-wait">{TEXT.permission.expiredNote}</p>
+        ) : null}
         <details className="permission-details">
           <summary>{TEXT.permission.details}</summary>
           <dl>
@@ -88,7 +111,7 @@ export function PermissionCard({
         {DECISIONS.map((entry) => (
           <button
             className={`${entry.tone}-button`}
-            disabled={busy || !interactive}
+            disabled={expired || busy || !interactive}
             key={entry.decision}
             onClick={() => onDecision(request, entry.decision)}
             type="button"

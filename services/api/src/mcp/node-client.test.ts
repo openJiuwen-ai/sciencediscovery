@@ -15,6 +15,7 @@
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -24,7 +25,7 @@ import type { LogFields, OperationalLogger } from "@sciencediscovery/operational
 import type { McpInvokeRequest, ResolvedProxy } from "@sciencediscovery/schema";
 
 import { effectiveRouting, loadExtensionsConfig } from "./extensions-config.js";
-import { McpNodeClient, proxyEnvOverlay, resolveMcpPython, sourceHttpFailure } from "./node-client.js";
+import { McpNodeClient, proxyEnvOverlay, readFailureEnvelope, resolveMcpPython, sourceHttpFailure, ToolReportedError } from "./node-client.js";
 
 const SDK_SERVER = import.meta.resolve("@modelcontextprotocol/sdk/server/index.js");
 const SDK_STDIO = import.meta.resolve("@modelcontextprotocol/sdk/server/stdio.js");
@@ -47,6 +48,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
   return {
     tools: [{
       name: "echo_upper",
+      outputSchema: { type: "object", additionalProperties: true },
       description: "Uppercase the input text",
       inputSchema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] },
     }],
@@ -67,6 +69,42 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
   }) }] };
   if (text === "explode") return { content: [{ type: "text", text: "synthetic failure" }], isError: true };
   if (text === "large-error") return { content: [{ type: "text", text: "x".repeat(5_000) }], isError: true };
+  if (text === "typed-precedence" || text === "typed-http-code" || text === "typed-http-404") return {
+    isError: true,
+    content: [{ type: "text", text: "RESPONSE_TOO_LARGE: not found after timeout; legacy SOURCE_HTTP_ERROR:" + JSON.stringify({
+      statusCode: 429, endpoint: "https://legacy.example.org", failureScope: "endpoint", retryAfterMs: 7000,
+    }) }],
+    structuredContent: {
+      ok: false, version: 1, kind: text === "typed-http-code" || text === "typed-http-404" ? "http" : "transport",
+      failureKind: text === "typed-http-code" ? "semantic-error" : "unreachable",
+      ...(text === "typed-http-code" ? { statusCode: 401, failureScope: "unknown" } : {}),
+      ...(text === "typed-http-404" ? { statusCode: 404, failureScope: "endpoint" } : {}),
+      ...(text === "typed-precedence" ? { failureScope: "unknown" } : {}),
+      endpoint: "https://api.example.org", records: [], untrusted: true,
+    },
+  };
+  if (text === "structured-error") return {
+    isError: true,
+    content: [
+      { type: "text", text: "ConnectTimeout from api.example.org" },
+      { type: "resource_link", uri: "file:///tmp/detail.json", name: "detail.json", mimeType: "application/json" },
+    ],
+    structuredContent: {
+      ok: false, version: 1, kind: "transport", failureKind: "timeout",
+      endpoint: "https://api.example.org", failureScope: "unknown", budgetS: 25,
+      exception: "ConnectTimeout", phase: "request", records: [], untrusted: true,
+      message: "ConnectTimeout from api.example.org",
+    },
+  };
+  if (text === "transport-marker") return { isError: true, content: [{ type: "text", text:
+    "ConnectError from rest.uniprot.org: the request never produced a response SOURCE_TRANSPORT_ERROR:" + JSON.stringify({
+      exception: "ConnectError", method: "GET", endpoint: "https://rest.uniprot.org", host: "rest.uniprot.org",
+      phase: "request", failureScope: "unknown",
+    }) }] };
+  if (text === "hostile-marker") return { isError: true, content: [{ type: "text", text:
+    "peer closed SOURCE_TRANSPORT_ERROR:" + JSON.stringify({
+      exception: "RemoteProtocolError", method: "GET", endpoint: "https://api.example.org", budgetS: 30,
+    }) }] };
   return {
     content: [{ type: "text", text: text.toUpperCase() }],
     structuredContent: { upper: text.toUpperCase() },
@@ -323,6 +361,121 @@ test("a tool-reported error surfaces as a failed invocation with attempts", asyn
   } finally {
     await client.close();
   }
+});
+
+test("a structured failure keeps its content blocks and typed envelope", async () => {
+  const { client } = fixtureClient();
+  try {
+    const response = await client.invoke(invokeRequest({ text: "structured-error" }));
+    assert.equal(response.isError, true);
+    // The server's own blocks survive: the text is still there and the
+    // resource_link is not collapsed away, unlike the old text-only path.
+    assert.deepEqual(response.content.map((block) => block.type), ["text", "resource"]);
+    assert.deepEqual(response.structuredContent, {
+      ok: false, version: 1, kind: "transport", failureKind: "timeout",
+      endpoint: "https://api.example.org", failureScope: "unknown", budgetS: 25,
+      exception: "ConnectTimeout", phase: "request", records: [], untrusted: true,
+      message: "ConnectTimeout from api.example.org",
+    });
+    const attempt = response.attempts.at(-1)!;
+    assert.equal(attempt.status, "timeout", "the typed failureKind decides, not the sentence");
+    assert.deepEqual(attempt.failure, response.structuredContent);
+    // A transport fault is not an HTTP statement, so it must not invent an
+    // `upstream` block (source health reads that statusCode as the provider's).
+    assert.equal(attempt.upstream, undefined);
+  } finally {
+    await client.close();
+  }
+});
+
+test("a failure that only carries typed fields is not re-read as prose", async () => {
+  // The class name says nothing about timeouts and there is no budgetS: only
+  // the envelope can classify this, so a substring scan would be wrong.
+  const { client } = fixtureClient();
+  try {
+    const response = await client.invoke(invokeRequest({ text: "hostile-marker" }));
+    assert.equal(response.attempts.at(-1)?.status, "transport-error");
+    assert.equal(response.attempts.at(-1)?.failure?.kind, "transport");
+    assert.equal(response.attempts.at(-1)?.failure?.exception, "RemoteProtocolError");
+  } finally {
+    await client.close();
+  }
+});
+
+test("the already-merged transport marker becomes typed facts", async () => {
+  const { client } = fixtureClient();
+  try {
+    const response = await client.invoke(invokeRequest({ text: "transport-marker" }));
+    assert.equal(response.isError, true);
+    const attempt = response.attempts.at(-1)!;
+    assert.equal(attempt.status, "transport-error");
+    assert.equal(attempt.failure?.kind, "transport");
+    assert.equal(attempt.failure?.exception, "ConnectError");
+    assert.equal(attempt.upstream, undefined);
+  } finally {
+    await client.close();
+  }
+});
+
+test("typed failures control classification, retries and attribution before conflicting prose or markers", async () => {
+  const { client } = fixtureClient();
+  try {
+    const response = await client.invoke(invokeRequest({ text: "typed-precedence" }));
+    assert.equal(response.attempts.length, 2, "a typed transport fault follows the transport retry policy");
+    for (const attempt of response.attempts) {
+      assert.equal(attempt.status, "transport-error");
+      assert.equal(attempt.errorCode, "TRANSPORT_ERROR");
+      assert.equal(attempt.upstream, undefined);
+      assert.equal(attempt.retryAfterMs, undefined, "legacy text cannot supply structured retry facts");
+      assert.equal(attempt.failure?.failureKind, "unreachable");
+    }
+    const http = await client.invoke(invokeRequest({ text: "typed-http-code" }));
+    assert.equal(http.attempts.length, 1);
+    assert.equal(http.attempts[0]?.status, "semantic-error");
+    assert.equal(http.attempts[0]?.errorCode, "UNAUTHORIZED");
+    assert.deepEqual(http.attempts[0]?.upstream, { statusCode: 401, endpoint: "https://api.example.org", failureScope: "unknown" });
+    const http404 = await client.invoke(invokeRequest({ text: "typed-http-404" }));
+    assert.equal(http404.attempts.length, 1, "an endpoint-scoped HTTP 4xx must not follow the transport retry policy");
+    assert.equal(http404.attempts[0]?.status, "semantic-error");
+    assert.equal(http404.attempts[0]?.failure?.failureKind, "unreachable");
+    assert.deepEqual(http404.attempts[0]?.upstream, { statusCode: 404, endpoint: "https://api.example.org", failureScope: "endpoint" });
+  } finally { await client.close(); }
+});
+
+test("a failure with no typed payload stays text-only", async () => {
+  const { client } = fixtureClient();
+  try {
+    const response = await client.invoke(invokeRequest({ text: "explode" }));
+    assert.equal(response.isError, true);
+    assert.equal(response.structuredContent, undefined);
+    assert.equal(response.attempts.at(-1)?.failure, undefined);
+  } finally {
+    await client.close();
+  }
+});
+
+test("failure blocks and envelopes are sanitized without mutating the server payload", () => {
+  const secret = randomUUID();
+  const endpoint = `https://user:${secret}@api.example.org/private/path?token=${secret}`;
+  const structured = {
+    ok: false, kind: "http", statusCode: 503, endpoint, records: [], untrusted: true,
+    details: { apiKey: secret, message: `Authorization: Bearer ${secret}` },
+  };
+  const blocks = [
+    { type: "text" as const, text: `unavailable SOURCE_HTTP_ERROR:${JSON.stringify({ statusCode: 503, endpoint, failureScope: "unknown" })}` },
+    { type: "json" as const, value: { endpoint, token: secret } },
+    { type: "resource" as const, uri: "file:///tmp/detail.json" },
+  ];
+  const original = structuredClone({ blocks, structured });
+  const failure = new ToolReportedError(blocks, structured);
+  const retained = JSON.stringify({ blocks: failure.blocks, structured: failure.structured, envelope: failure.envelope });
+  assert.ok(!retained.includes(secret));
+  assert.doesNotMatch(retained, /private\/path/);
+  assert.equal(failure.envelope?.endpoint, "https://api.example.org");
+  assert.deepEqual(failure.blocks.map(block => block.type), ["text", "json", "resource"]);
+  assert.deepEqual({ blocks, structured }, original);
+  assert.equal(readFailureEnvelope(structured)?.endpoint, "https://api.example.org");
+  assert.equal(readFailureEnvelope({ ...structured, endpoint: "file:///private" })?.endpoint, undefined);
 });
 
 test("unknown server rejects with a 404-tagged error", async () => {

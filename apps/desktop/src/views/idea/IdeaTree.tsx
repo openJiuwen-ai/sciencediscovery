@@ -508,11 +508,15 @@ export function IdeaTreeView({ graph, selectedId, onSelect }: { graph: IdeaTreeG
                     {current.searchStatus === "pruned" ? <span className="idea-tree-pruned">{t.search.pruned}</span> : null}
                   </span>
                   <span className="idea-tree-hypothesis">{current.hypothesis}</span>
-                  <span className="idea-tree-node-foot">
-                    <span className={`idea-tree-dot${live ? " is-live" : ""}`} />
-                    <span>{t.status[current.status] ?? current.status}</span>
-                    <span className="idea-tree-node-score">{ideaScoreText(current.score)}</span>
-                  </span>
+                  {/* A direction is a heading, not a candidate: it is never executed
+                    * and never scored, so the foot would only say 待执行 / 不可用. */}
+                  {current.kind === "direction" ? null : (
+                    <span className="idea-tree-node-foot">
+                      <span className={`idea-tree-dot${live ? " is-live" : ""}`} />
+                      <span>{t.status[current.status] ?? current.status}</span>
+                      <span className="idea-tree-node-score">{ideaScoreText(current.score)}</span>
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -550,12 +554,22 @@ export function IdeaNodeDetail({ node }: { node: IdeaTreeNode }) {
       <h3>{t.title}</h3>
       <p className="idea-node-hypothesis">{node.hypothesis}</p>
       <dl>
-        <dt>{t.statusLabel}</dt>
-        <dd>{t.status[node.status] ?? node.status}</dd>
+        {/* The same rule as the card: a direction has no execution state and no
+          * score, so those two rows are left out for it alone. */}
+        {node.kind === "direction" ? null : (
+          <>
+            <dt>{t.statusLabel}</dt>
+            <dd>{t.status[node.status] ?? node.status}</dd>
+          </>
+        )}
         <dt>{t.searchLabel}</dt>
         <dd>{t.search[node.searchStatus] ?? node.searchStatus}</dd>
-        <dt>{t.score}</dt>
-        <dd>{ideaScoreText(node.score)}</dd>
+        {node.kind === "direction" ? null : (
+          <>
+            <dt>{t.score}</dt>
+            <dd>{ideaScoreText(node.score)}</dd>
+          </>
+        )}
         <dt>{t.priority}</dt>
         <dd>{String(node.priority)}</dd>
         <dt>{t.design}</dt>

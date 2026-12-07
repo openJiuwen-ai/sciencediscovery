@@ -18,10 +18,14 @@ import { createSession, ensureInbox } from "../api/sessions.js";
 import type { ApiClient } from "../api/client.js";
 import type { Specialist } from "../api/types.js";
 import type { WorkspaceActions, WorkspaceState } from "../app/use-workspace.js";
+import { commitsOnEnter } from "../app/ime-enter.js";
 import { TEXT } from "../text.js";
 import { claimsEscape } from "./dialog-escape.js";
+import { useDialogFocusTrap } from "./use-dialog-focus-trap.js";
 import { SidebarToggle } from "./SidebarToggle.js";
+import { AboutSettings } from "./settings/AboutSettings.js";
 import { GeneralSettings } from "./settings/GeneralSettings.js";
+import { filterSettingsGroups, filteredSettingsGroups } from "./settings/nav-filter.js";
 import { ModelSettings } from "./settings/ModelSettings.js";
 import { ModelUsageSettings } from "./settings/ModelUsageSettings.js";
 import { NetworkSettings } from "./settings/NetworkSettings.js";
@@ -41,6 +45,7 @@ import { IdeaTreeSettings } from "./settings/IdeaTreeSettings.js";
 /** The original desktop nav, extended with MCP, 专家, 科学记忆 and 超时. */
 export type SettingsGroup =
   | "general"
+  | "about"
   | "memory"
   | "models"
   | "usage"
@@ -60,7 +65,7 @@ export type SettingsGroup =
 type CategoryId = "system" | "intelligence" | "connection" | "workspace";
 
 const CATEGORIES: { groups: SettingsGroup[]; id: CategoryId }[] = [
-  { groups: ["general"], id: "system" },
+  { groups: ["general", "about"], id: "system" },
   // 科学记忆 is how the agent remembers what it read and made, so it sits with
   // the intelligence settings and after 专家, the last thing that is given to
   // the agent rather than the environment it runs in.
@@ -120,6 +125,12 @@ export function SystemSettingsDialog({
    *  pane keeps the width rather than reflowing around a zero column. */
   const [navOpen, setNavOpen] = useState(true);
   const [addingModel, setAddingModel] = useState(false);
+  /** The query in the directory's own search box (#1814). The tree is 16 pages
+   *  deep; a reader who knows the page's name should not have to walk it. */
+  const [navQuery, setNavQuery] = useState("");
+  /** The page the arrow keys are on while the query is being typed. */
+  const [navActive, setNavActive] = useState(-1);
+  const navSearch = useRef<HTMLInputElement>(null);
   const [specialistSubpage, setSpecialistSubpage] = useState(false);
   /** The panel the keyboard is kept inside; see the effect below. */
   const panel = useRef<HTMLElement>(null);
@@ -140,13 +151,56 @@ export function SystemSettingsDialog({
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       // A modal form over this surface claims Escape first; the settings
-      // surface closes only when nothing above it wanted the key.
+      // surface closes only when nothing above it wanted the key. The window
+      // listener is kept rather than a dialog-stack token because the forms
+      // this surface opens (a model form, an MCP details drawer, a skill
+      // dialog) keep their own listeners and do not take tokens; the reading
+      // mode behind it stands back for this surface instead.
       if (!claimsEscape(event)) return;
       onClose();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [onClose]);
+
+  // `/` is the shortcut the search boxes of every editor share. It focuses the
+  // directory's box, and only when the reader is not already typing somewhere:
+  // a slash inside a text field belongs to the text.
+  /** Set when `/` opened a folded directory: the box does not exist until the
+   *  nav renders, so the focus has to wait for that commit. */
+  const focusAfterOpen = useRef(false);
+  useEffect(() => {
+    if (!navOpen || !focusAfterOpen.current) return;
+    focusAfterOpen.current = false;
+    navSearch.current?.focus();
+  }, [navOpen]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "/" || event.metaKey || event.ctrlKey || event.altKey) return;
+      // A handler that already took the key owns it (#1814 review F3).
+      if (event.defaultPrevented) return;
+      const target = event.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target?.isContentEditable === true) return;
+      // A surface stacked over this one owns its keys; pulling the focus into
+      // the directory behind a dialog would take the reader out of the modal
+      // they are in.
+      const owner = target?.closest?.('[role="dialog"]') ?? null;
+      if (owner !== null && owner !== panel.current) return;
+      event.preventDefault();
+      if (!navOpen) {
+        // Folded, the box is display:none and focus() would do nothing: open
+        // the directory first and focus once it is on screen.
+        focusAfterOpen.current = true;
+        setNavOpen(true);
+        return;
+      }
+      navSearch.current?.focus();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [navOpen]);
 
   // The backdrop makes this surface modal for the pointer; until #1485 it was
   // modal for the pointer only. The focus stayed on the rail's 设置, #1485
@@ -155,47 +209,22 @@ export function SystemSettingsDialog({
   // the panel takes the focus on open, Tab wraps at its two ends, and closing
   // gives the focus back to the control that opened it — so a reader who opens
   // 设置 with the keyboard stays inside it until Escape.
-  useEffect(() => {
-    const node = panel.current;
-    if (!node) return;
-    const previous = document.activeElement as HTMLElement | null;
-    node.focus();
-    const trap = (event: KeyboardEvent) => {
-      if (event.key !== "Tab" || event.defaultPrevented) return;
-      // 添加模型 and the two skill dialogs draw inside this panel and trap nothing;
-      // 新增专家 and 编辑专家 are pages of it (`specialist-subpage`), not dialogs.
-      // So this trap stays the one holding the boundary while any of them is open.
-      // The surfaces that do trap Tab — `McpModal`, and the capability drawer in
-      // the specialist form, whose listener sits on its own surface — handle the
-      // key before it reaches this listener and call `preventDefault()`, which the
-      // check above honours.
-      const items = Array.from(node.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]):not([hidden]), textarea:not([disabled]), select:not([disabled]), a[href], summary, [tabindex="0"]'))
-        .filter((item) => !item.matches(":disabled") && item.getClientRects().length > 0);
-      const first = items[0], last = items.at(-1);
-      if (!first || !last) { event.preventDefault(); node.focus(); return; }
-      if (event.shiftKey && (document.activeElement === first || document.activeElement === node)) {
-        event.preventDefault(); last.focus();
-      } else if (!event.shiftKey && (document.activeElement === last || document.activeElement === node)) {
-        event.preventDefault(); first.focus();
-      }
-    };
-    node.addEventListener("keydown", trap);
-    return () => {
-      node.removeEventListener("keydown", trap);
-      // The opener is the rail's 设置 button. 技能's 导入 and MCP's 试用 navigate
-      // away while this surface closes, and the rail stays mounted for both, so
-      // the focus does come back there — to a control that is still on screen,
-      // which is what this guard tests.
-      if (previous?.isConnected) previous.focus();
-    };
-  }, []);
+  // The panel holds the keyboard while it is open, and the shared trap hands the
+  // focus back to whatever opened it (#1745). Its listener sits on the panel so a
+  // drawer that traps first can call preventDefault and this one stands down.
+  useDialogFocusTrap(panel, { initial: "panel" });
 
+  const navCategories = filterSettingsGroups(navQuery, TEXT.settings.system.groups, CATEGORIES);
+  const navMatches = filteredSettingsGroups(navQuery, TEXT.settings.system.groups, CATEGORIES);
+  const filtering = navQuery.trim() !== "";
   const meta = TEXT.settings.system.groups[group];
 
   const pane = (() => {
     switch (group) {
       case "general":
         return <GeneralSettings onShowGuide={onShowGuide} />;
+      case "about":
+        return <AboutSettings client={client} />;
       case "memory":
         return <MemorySettings client={client} />;
       case "models":
@@ -300,16 +329,96 @@ export function SystemSettingsDialog({
             <h2>{TEXT.settings.system.title}</h2>
             <SidebarToggle onClick={() => setNavOpen(false)} open />
           </div>
-          <div className="settings-nav-scroll">
-            {CATEGORIES.map((entry) => {
-              const open = collapsed[entry.id] !== true;
+          <div className="settings-nav-search">
+            <input
+              aria-activedescendant={filtering && navMatches[navActive] !== undefined ? `settings-nav-option-${navMatches[navActive]}` : undefined}
+              aria-autocomplete={filtering ? "list" : undefined}
+              aria-controls={filtering ? "settings-nav-results" : undefined}
+              aria-expanded={filtering ? navMatches.length > 0 : undefined}
+              aria-label={TEXT.settings.system.navSearch}
+              role={filtering ? "combobox" : undefined}
+              onChange={(event) => {
+                setNavQuery(event.target.value);
+                setNavActive(-1);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") {
+                  // Escape empties the box before it closes the surface: the
+                  // dialog's own Escape listener is on `window`, so the key has
+                  // to stop here when there is a query to clear.
+                  if (navQuery !== "") {
+                    event.stopPropagation();
+                    setNavQuery("");
+                    setNavActive(-1);
+                  }
+                  return;
+                }
+                if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                  if (!filtering || event.nativeEvent?.isComposing === true || navMatches.length === 0) return;
+                  event.preventDefault();
+                  const delta = event.key === "ArrowDown" ? 1 : -1;
+                  // Starting at -1, `(current + delta + len) % len` lands on
+                  // len-2 for ArrowUp: the reverse walk has to begin at the
+                  // last match, not one short of it (#1814 review F2).
+                  setNavActive((current) =>
+                    current < 0
+                      ? (delta > 0 ? 0 : navMatches.length - 1)
+                      : (current + delta + navMatches.length) % navMatches.length,
+                  );
+                  return;
+                }
+                if (filtering && commitsOnEnter(event)) {
+                  const target = navMatches[navActive];
+                  if (target !== undefined) {
+                    event.preventDefault();
+                    onGroupChange(target);
+                  }
+                }
+              }}
+              placeholder={TEXT.settings.system.navSearchPlaceholder}
+              ref={navSearch}
+              type="search"
+              value={navQuery}
+            />
+            {filtering ? (
+              <button
+                aria-label={TEXT.settings.system.navSearchClear}
+                className="settings-nav-search-clear"
+                onClick={() => {
+                  setNavQuery("");
+                  setNavActive(-1);
+                }}
+                title={TEXT.settings.system.navSearchClear}
+                type="button"
+              >
+                ×
+              </button>
+            ) : null}
+          </div>
+          <div className="settings-nav-scroll" id="settings-nav-results" role={filtering ? "listbox" : undefined} aria-label={filtering ? TEXT.settings.system.navSearch : undefined}>
+            {filtering && navMatches.length > 0 ? (
+              <p className="sr-only" role="status">{TEXT.settings.system.navSearchCount(navMatches.length)}</p>
+            ) : null}
+            {filtering && navMatches.length === 0 ? (
+              <p className="settings-nav-empty" role="status">{TEXT.settings.system.navSearchEmpty(navQuery.trim())}</p>
+            ) : null}
+            {navCategories.map((entry) => {
+              // A hit opens its own category: a collapsed one would hide the
+              // page the query just found.
+              const open = filtering ? true : collapsed[entry.id] !== true;
               return (
                 <section className="settings-tree-category" key={entry.id}>
                   <div className="settings-tree-heading">
                     <button
                       aria-controls={`settings-category-${entry.id}`}
                       aria-expanded={open}
-                      onClick={() => setCollapsed((current) => ({ ...current, [entry.id]: open }))}
+                      onClick={() => {
+                        // While filtering, `open` is forced true for the
+                        // category's matches: writing it back would fold a
+                        // category the reader never saw unfold (#1814 review F1).
+                        if (filtering) return;
+                        setCollapsed((current) => ({ ...current, [entry.id]: open }));
+                      }}
                       type="button"
                     >
                       <span aria-hidden="true">{open ? "▾" : "▸"}</span>
@@ -321,8 +430,11 @@ export function SystemSettingsDialog({
                       <li key={item}>
                         <button
                           aria-current={group === item ? "page" : undefined}
-                          className={group === item ? "active" : ""}
+                          aria-selected={filtering ? navMatches[navActive] === item : undefined}
+                          className={[group === item ? "active" : "", navMatches[navActive] === item ? "is-nav-active" : ""].filter(Boolean).join(" ") || undefined}
+                          id={`settings-nav-option-${item}`}
                           onClick={() => onGroupChange(item)}
+                          role={filtering ? "option" : undefined}
                           title={TEXT.settings.system.groups[item].description}
                           type="button"
                         >

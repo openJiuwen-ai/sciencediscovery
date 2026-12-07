@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import { handlePlatformCompletion } from "./platform-completion.js";
 import { diagnosticIds, diagnosticLogPaths, errorDiagnosticSnapshot } from "./error-diagnostics.js";
 import { decodePathParam } from "./path-params.js";
 import { isLoopbackHost, verifyAccountAccessToken } from "./account-verification.js";
@@ -29,14 +30,14 @@ import { filterEnabledMcpSources } from "@sciencediscovery/mcp-sources";
 import { explicitConnectorEnableTarget } from "../configuration/explicit-connector.js";
 import { handlePluginRequest } from "../plugins/http.js";
 import { researchPackagePlugin } from "@sciencediscovery/research-package/plugin";
-import { RESEARCH_PACKAGE_MAX_BYTES, RESEARCH_PACKAGE_MAX_MAX_BYTES, RESEARCH_PACKAGE_TOO_LARGE_CODE, RESEARCH_PACKAGE_TOO_LARGE_MESSAGE, createResearchPackageAsync, RESEARCH_PACKAGE_UNPACK_BUDGET_CODE, importResearchPackageStreamed, researchPackageUploadBytes, writeResearchPackage, type ImportedResearchPackage } from "@sciencediscovery/research-package";
+import { RESEARCH_PACKAGE_MAX_BYTES, RESEARCH_PACKAGE_MAX_MAX_BYTES, RESEARCH_PACKAGE_MAX_METADATA_BYTES, RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE, RESEARCH_PACKAGE_TOO_LARGE_CODE, RESEARCH_PACKAGE_TOO_LARGE_MESSAGE, createResearchPackageAsync, RESEARCH_PACKAGE_UNPACK_BUDGET_CODE, importResearchPackageStreamed, researchPackageMetadataTooLargeMessage, researchPackageUploadBytes, writeResearchPackage, type ImportedResearchPackage } from "@sciencediscovery/research-package";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createReadStream } from "node:fs";
 import { mkdir, mkdtemp, open, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { CasStore, VersionStore, withWorkspaceMutation } from "@sciencediscovery/cas";
 import { sessionTrajectory, trajectoryMaxEvents } from "../trajectory.js";
-import { jiuwenSwarmConfigFromEnv, type JiuwenSwarmAgentConfig } from "../agent-run/jiuwenswarm-agent.js";
+import { jiuwenSwarmConfigFromEnv, jiuwenSwarmWebBackend, webSettingsBackends, type JiuwenSwarmAgentConfig } from "../agent-run/jiuwenswarm-agent.js";
 import { importSkillsToJiuwenSwarm, listJiuwenSwarmSkills, setJiuwenSwarmLanguage, setJiuwenSwarmSkillEnabled, setJiuwenSwarmSkillsEnabled } from "../agent-run/jiuwenswarm-skills.js";
 import { syncWebSettingsToJiuwenSwarm } from "../agent-run/jiuwenswarm-web-settings.js";
 import { dirname, join, resolve } from "node:path";
@@ -116,7 +117,7 @@ function cacheInspectedResearchPackage(projectId: string, checksum: string,
 
 import {
   buildWorkspaceSystemPrompt,
-  type WorkspaceAgentOptions,
+  type CreditBackedWorkspaceOptions,
   WORKSPACE_SYSTEM_PROMPT_VERSION,
 } from "@sciencediscovery/workspace";
 import type { AgentConfig } from "@sciencediscovery/model";
@@ -154,6 +155,7 @@ import {
   handleRetryRun as handleEvolveRetryRun,
   handleRunEvents as handleEvolveRunEvents,
   handleStopRun as handleEvolveStopRun,
+  importedSnapshotSessions,
 } from "../evolution/routes.js";
 import type {
   ArtifactCandidate,
@@ -340,6 +342,8 @@ import {
   toolSummary,
   workspaceFileProvenance,
 } from "../artifacts/index.js";
+import { sessionExecutionRuns } from "../execution-lines.js";
+import { runFileDiff } from "../run-file-diff.js";
 import {
   advanceResolvedPermissionRequests,
   startApprovedRemoteJob,
@@ -395,7 +399,7 @@ import {
 import { syncScientificEnvironmentCatalog } from "../scientific-environment-catalog.js";
 import { NotificationDispatcher } from "../notification-dispatch.js";
 import { manageRunnerEnvironment, runnerWorkspaceBindings, runnerTarget } from "../runner-management.js";
-import { ModelConnectivityTestCoordinator, draftModelVariant, modelConnectivityTimeoutMs, testModelConnectivity } from "../model-connectivity.js";
+import { ModelConnectivityTestCoordinator, draftModelVariant, resolveModelConnectivityTimeoutMs, testModelConnectivity } from "../model-connectivity.js";
 import { modelDestination } from "../configuration/model-destination.js";
 import { configurationConnectorReadinessReason } from "../configuration/connector-directory.js";
 import { configurationFramework } from "../configuration/framework.js";
@@ -759,8 +763,11 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         tools: server.tools.filter(tool => selectedTools.get(server.id)?.has(tool.name)).sort((a, b) => a.name.localeCompare(b.name)) })).sort((a, b) => a.id.localeCompare(b.id)) ?? [],
     });
     });
+    const swarmConfig = jiuwenSwarmConfigFromEnv();
     return configurationFramework(store, {
-    nativeExecutor: !jiuwenSwarmConfigFromEnv(),
+    nativeExecutor: !swarmConfig,
+    // The product's Web tools answer search and fetch whenever ScienceDiscovery runs them, including under JiuwenSwarm.
+    webBackend: jiuwenSwarmWebBackend(swarmConfig),
     mcpMetadata: platform.customMcpServers,
     mcpTimeout: platform.customMcpServers,
     mcpHeaderRemoval: platform.customMcpServers,
@@ -768,7 +775,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
     mcpHeaderCredential: platform.customMcpServers,
     mcpAvailability: platform.customMcpServers,
     mcpDeletion: platform.customMcpServers,
-    jiuwenLiveWait: Boolean(jiuwenSwarmConfigFromEnv()),
+    jiuwenLiveWait: Boolean(swarmConfig),
     connectors: () => mcpRegistry.listManifests().map(manifest => {
       const status = mcpCatalog.getStatus(manifest.id);
       return { id: manifest.id, name: mcpConnectorManifest(manifest).displayName ?? manifest.id,
@@ -962,7 +969,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         };
         const reviewerSkills = runtimeSettings.plugins?.skill?.enabled === false ? [] : skillCatalog.resolve(["citation-reviewer", "computation-reviewer", "literature-searcher"]);
         const reviewerConnectorIds = filterEnabledMcpSources(runtimeSettings.enabledConnectorIds, runtimeSettings.plugins);
-        const reviewerWorkspace: WorkspaceAgentOptions = {
+        const reviewerWorkspace: CreditBackedWorkspaceOptions = {
           pluginSettings: structuredClone(runtimeSettings.plugins),
           config: {
             apiToken,
@@ -977,6 +984,10 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
             ...(roleThinking(selectedModel, store.listProviders(), runtimeSettings.reviewThinkingEffort)
               ?? { thinkingEffort: selectedModel.thinkingEffort, thinkingMode: selectedModel.thinkingMode }),
           },
+          // The credits model authenticates with the account access token, which
+          // the desktop rotates on a timer. Read it when each review subagent
+          // starts so a long deep review does not fail on its first token.
+          resolveModelToken: () => store.getModelApiToken(selectedModel.id),
           enabledConnectorIds: reviewerConnectorIds,
           executePython: async () => { throw new Error("Reviewer Specialist cannot execute code"); },
           executeShell: async () => { throw new Error("Reviewer Specialist cannot execute code"); },
@@ -1192,7 +1203,9 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
   // loaded (a few tries, the adapter may still be starting) and again on every change.
   const jiuwenSwarm = jiuwenSwarmConfigFromEnv();
   store.setSkillSelectionAvailable(!jiuwenSwarm || jiuwenSwarm.skillSelection === "desktop");
-  const webBackend = jiuwenSwarm ? "jiuwenswarm" as const : "native" as const;
+  // The Web implementation can be the product's own even when JiuwenSwarm runs the loop. The Web pages read
+  // `webBackend`; `backend` stays the executor signal that skills, specialists and the UI language follow.
+  const webBackends = webSettingsBackends(jiuwenSwarm);
   // The UI's language as JiuwenSwarm's; remembered so that each page load does not rewrite JiuwenSwarm's config.
   let jiuwenSwarmLanguage: "en" | "zh" | undefined;
   const syncJiuwenSwarmWeb = async () => jiuwenSwarm
@@ -1441,6 +1454,10 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         };
         const sandboxNetworkSettings = store.getSandboxNetworkSettings();
         sendJson(response, 200, {
+          // [About] The packaged shell's build identity, when it injected one.
+          // Omitted entirely otherwise — a browser-started stack has no
+          // payload to describe, and an empty object would claim otherwise.
+          ...(config.build !== undefined ? { build: config.build } : {}),
           memoryGraph,
           milestone: "M4",
           sandboxNetwork: {
@@ -1484,6 +1501,10 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       if (await handleMcpOAuthCallback(request, response, url, platform.customMcpServers)) return;
       if (url.pathname.startsWith("/api/") && !isAuthorized(request, config.authToken)) {
         sendError(response, 401, "Unauthorized");
+        return;
+      }
+      if (request.method === "POST" && url.pathname === "/api/internal/llm/default/v1/chat/completions") {
+        await handlePlatformCompletion(request, response, store);
         return;
       }
       if (request.method === "GET" && url.pathname === "/api/error-diagnostics") {
@@ -1631,6 +1652,13 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
               body.filePaths ? new Set(body.filePaths as string[]) : undefined,
               body.level === "complete" && body.includeFullTrajectory === true,
               body.level === "complete" && body.includeFullMemoryGraph === true);
+            // Refused before a byte is written: `records.json` over the importer's
+            // metadata bound makes a package this build cannot reopen, and no cap
+            // acknowledgement can make it readable (#1539).
+            if ((sized.recordsBytes ?? 0) > RESEARCH_PACKAGE_MAX_METADATA_BYTES)
+              return sendError(response, 413, researchPackageMetadataTooLargeMessage(sized.recordsBytes ?? 0,
+                body.level === "complete" && body.includeFullTrajectory === true),
+                RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE);
             if ((sized.archiveBytes ?? 0) > sizeCap)
               return sendError(response, 413, RESEARCH_PACKAGE_TOO_LARGE_MESSAGE, "RESEARCH_PACKAGE_TOO_LARGE");
             try {
@@ -1745,6 +1773,13 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           try {
             sized = await previewResearchPackage(projectId, sessionId, level, selectedFiles,
               includeFullTrajectory, includeFullMemoryGraph);
+            // Refused before a byte is written: `records.json` over the importer's
+            // metadata bound makes a package this build cannot reopen, and no cap
+            // acknowledgement can make it readable (#1539).
+            if ((sized.recordsBytes ?? 0) > RESEARCH_PACKAGE_MAX_METADATA_BYTES)
+              return sendError(response, 413, researchPackageMetadataTooLargeMessage(sized.recordsBytes ?? 0,
+                level === "complete" && includeFullTrajectory),
+                RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE);
             if ((sized.archiveBytes ?? 0) > sizeCap)
               return sendError(response, 413, RESEARCH_PACKAGE_TOO_LARGE_MESSAGE, "RESEARCH_PACKAGE_TOO_LARGE");
             // The archive streams straight into the response: with the 5 GiB default the old
@@ -1767,6 +1802,15 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           }
           const input = await buildResearchPackageInput(projectId, sessionId, level, selectedFiles, undefined, undefined,
             includeFullTrajectory, includeFullMemoryGraph, undefined, { streamObjects: true });
+          // The members only exist once the records are split, and one detail that cannot
+          // be split can make a member the importer refuses. Nothing is committed yet, so
+          // answer 413 here instead of writing a 200 and then truncating the body (#1539).
+          const oversizedMember = (input.trajectoryMembers ?? []).find((member) => member.byteLength > RESEARCH_PACKAGE_MAX_METADATA_BYTES);
+          if (oversizedMember) {
+            return sendError(response, 413,
+              `The full trajectory has one detail of ${Math.ceil(oversizedMember.byteLength / (1024 * 1024))} MiB, larger than the ${Math.ceil(RESEARCH_PACKAGE_MAX_METADATA_BYTES / (1024 * 1024))} MiB a package member may hold, so this export cannot complete. Export again with the full trajectory turned off, or choose the necessary export level.`,
+              RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE);
+          }
           const packageFileName = ((sessionId ? store.getSession(sessionId)?.title : undefined) || input.source.title || projectId).trim().replace(/[\\/:*?"<>|]/g, "_").replace(/\s+/g, " ").slice(0, 120) || "科研会话";
           response.writeHead(200, {
             "cache-control": "no-store",
@@ -2056,6 +2100,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       }
       if (request.method === "GET" && url.pathname === "/api/search") {
         sendJson(response, 200, await searchWorkbench(store, url.searchParams.get("q") ?? "", {
+          cas: provenanceRecorder.cas,
           limit: Number(url.searchParams.get("limit") ?? 250),
           offset: Number(url.searchParams.get("offset") ?? 0),
         }));
@@ -2172,13 +2217,13 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         return;
       }
       if (url.pathname === "/api/web/settings" && request.method === "GET") {
-        sendJson(response, 200, { ...store.getWebSettings(), backend: webBackend });
+        sendJson(response, 200, { ...store.getWebSettings(), ...webBackends });
         return;
       }
       if (url.pathname === "/api/web/settings" && request.method === "PUT") {
         const updated = await store.updateWebSettings(await readJson<UpdateWebSettingsRequest>(request));
         await syncJiuwenSwarmWeb();
-        sendJson(response, 200, { ...updated, backend: webBackend });
+        sendJson(response, 200, { ...updated, ...webBackends });
         return;
       }
       if (url.pathname === "/api/jiuwenswarm/language" && request.method === "PUT") {
@@ -2480,7 +2525,14 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       }
 
       if (request.method === "GET" && url.pathname === "/api/models") {
-        sendJson(response, 200, store.listModels());
+        // The stored limit is the model's own value; what a test waits for also
+        // depends on the deployment. Report the resolved limit beside it, or a
+        // client can only assume the product default and show a number the next
+        // test will not use (#1750).
+        sendJson(response, 200, store.listModels().map((profile) => ({
+          ...profile,
+          effectiveConnectivityTimeoutMs: resolveModelConnectivityTimeoutMs({ profileMs: profile.connectivityTimeoutMs }),
+        })));
         return;
       }
       if (request.method === "GET" && url.pathname === "/api/runners") {
@@ -3252,7 +3304,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         // Store edits mutate the saved object. Keep the approved revision frozen
         // for every dispatch, including later compatibility-matrix requests.
         const profile = { ...savedProfile };
-        let consent: { consent?: boolean; compatibility?: boolean; expectedDestination?: unknown };
+        let consent: { consent?: boolean; compatibility?: boolean; connectivityTimeoutMs?: number; expectedDestination?: unknown };
         try {
           consent = await readJson<typeof consent>(request);
         } catch (error) {
@@ -3261,13 +3313,14 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         }
         if (!consent || typeof consent !== "object" || Array.isArray(consent)) return sendError(response, 400, "Model checks require JSON consent");
         if (consent.consent !== true) return sendError(response, 400, "Explicit consent is required: model checks may consume paid tokens");
+        if (consent.connectivityTimeoutMs !== undefined && (typeof consent.connectivityTimeoutMs !== "number" || !Number.isFinite(consent.connectivityTimeoutMs))) return sendError(response, 400, "The connectivity timeout must be a number of milliseconds");
         const frozenDestination = modelDestination(profile).endpointTarget;
         const destinationMatches = matchesManualModelDestination(profile, consent.expectedDestination);
         if (consent.expectedDestination !== undefined && !destinationMatches) return sendError(response, 409, "The model destination or revision changed. Reopen the model settings before testing again.");
         const tested = await modelConnectivityTests.run(`${modelId}:${profile.updatedAt}:${consent.compatibility === true}`, () => testModelConnectivity({
           compatibility: consent.compatibility === true,
           allowMissingToken: store.modelAllowsMissingToken(profile),
-          timeoutMs: modelConnectivityTimeoutMs(),
+          timeoutMs: resolveModelConnectivityTimeoutMs({ requestMs: consent.connectivityTimeoutMs, profileMs: profile.connectivityTimeoutMs }),
 
           apiToken: store.getModelApiToken(modelId),
           profile,
@@ -3342,6 +3395,9 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           || (body.tokenOptional !== undefined && typeof body.tokenOptional !== "boolean")) {
           throw new ApiStatusError(400, "The draft connection fields are malformed");
         }
+        if (body.connectivityTimeoutMs !== undefined && (typeof body.connectivityTimeoutMs !== "number" || !Number.isFinite(body.connectivityTimeoutMs))) {
+          throw new ApiStatusError(400, "The connectivity timeout must be a number of milliseconds");
+        }
         if (typeof body.model !== "string") throw new ApiStatusError(400, "The model ID must be a string");
         const model = body.model.trim();
         if (model === "") return sendError(response, 400, "Enter a model ID before testing the connection");
@@ -3384,7 +3440,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           allowMissingToken: body.tokenOptional === true,
           profile,
           resolveProxy: () => resolveProxyForUrl(store.resolveProxy(proxyPolicy), candidate.baseUrl),
-          timeoutMs: modelConnectivityTimeoutMs(),
+          timeoutMs: resolveModelConnectivityTimeoutMs({ requestMs: body.connectivityTimeoutMs }),
         }));
         return;
       }
@@ -3481,6 +3537,9 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         const provider = store.getProvider(providerId);
         if (!provider) throw new ApiStatusError(404, "Provider not found");
         const body = await readJson<Partial<CreateProviderModelRequest>>(request);
+        if (body.connectivityTimeoutMs !== undefined && (typeof body.connectivityTimeoutMs !== "number" || !Number.isFinite(body.connectivityTimeoutMs))) {
+          throw new ApiStatusError(400, "The connectivity timeout must be a number of milliseconds");
+        }
         const modelId = body.model?.trim() ?? "";
         // Seed the profile from the best facts available: explicit request,
         // then the live listing, then the curated catalog. A model typed by
@@ -3492,6 +3551,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         const vision = body.vision ?? remote?.vision ?? catalog?.vision;
         const label = body.label ?? remote?.displayName ?? catalog?.label;
         sendJson(response, 201, await store.materializeProviderModel(providerId, modelId, {
+          ...(body.connectivityTimeoutMs !== undefined ? { connectivityTimeoutMs: body.connectivityTimeoutMs } : {}),
           ...(body.facts !== undefined ? { facts: body.facts } : {}),
           ...(label !== undefined ? { label } : {}),
           ...(body.setGlobalDefault === false ? { setGlobalDefault: false } : {}),
@@ -4360,7 +4420,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         return;
       }
 
-      const trajectoryMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/trajectory(?:\/(detail|export))?$/);
+      const trajectoryMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/trajectory(?:\/(detail|export|input-rows))?$/);
       if (trajectoryMatch && request.method === "GET") {
         const sessionId = decodePathParam(trajectoryMatch[1]!, "sessionId");
         if (!store.getSession(sessionId)) return sendError(response, 404, "Session not found");
@@ -4371,6 +4431,17 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         if (trajectoryMatch[2] === "detail") {
           const detail = await view.detail(url.searchParams.get("id") ?? "");
           return detail ? sendJson(response, 200, detail) : sendError(response, 404, "Trajectory entry not found");
+        }
+        if (trajectoryMatch[2] === "input-rows") {
+          // A batch of requests, deduplicated in request order. The cap keeps
+          // one read bounded; the client asks for its visible window only.
+          const ids = [...new Set(url.searchParams.getAll("ids")
+            .flatMap((value) => value.split(","))
+            .map((value) => value.trim())
+            .filter((value) => value.length > 0))];
+          if (ids.length === 0) return sendError(response, 400, "ids is required");
+          if (ids.length > 40) return sendError(response, 400, "at most 40 ids per request");
+          return sendJson(response, 200, await view.inputRows(ids));
         }
         if (trajectoryMatch[2] === "export") {
           response.writeHead(200, { "Content-Type": "application/x-ndjson", "Content-Disposition": "attachment; filename=trajectory.ndjson" });
@@ -4392,6 +4463,27 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       if (sessionRunsMatch && request.method === "GET") {
         if (!store.getSession(sessionRunsMatch[1]!)) return sendError(response, 404, "Session not found");
         sendJson(response, 200, await store.listSessionRuns(sessionRunsMatch[1]!));
+        return;
+      }
+      // The queue card's drag-to-reorder endpoint: the body is the complete
+      // ordering of the still-queued runs, and the store rewrites queueOrder
+      // under the same barrier that assigns it on insert. Non-queued runs in
+      // the list, or a list that no longer matches the queue, are refused —
+      // the drag raced the scheduler, and the queue list is the truth.
+      const sessionRunsOrderMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/queue-order$/);
+      if (sessionRunsOrderMatch && request.method === "PUT") {
+        const sessionId = decodePathParam(sessionRunsOrderMatch[1]!, "sessionId");
+        store.assertSessionWritable(sessionId);
+        const body = await readJson<{ orderedRunIds?: unknown }>(request);
+        if (!Array.isArray(body.orderedRunIds) || body.orderedRunIds.some((id) => typeof id !== "string")) {
+          return sendError(response, 400, "Body must be { orderedRunIds: string[] }.");
+        }
+        // No local catch (F21): the store's queue-mismatch refusal is a typed
+        // `SessionStoreHttpError(409)` the outer handler answers, and every
+        // other failure — an ENOSPC on the runs file, a corrupt array read —
+        // reaches the outer classification it already gives the neighbouring
+        // runs routes, instead of being laundered into a 409 conflict.
+        sendJson(response, 200, await store.reorderSessionRunQueue(sessionId, body.orderedRunIds as string[]));
         return;
       }
       if (sessionRunsMatch && request.method === "POST") {
@@ -4472,7 +4564,8 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       }
 
       if (url.pathname === "/api/evolve/runs" && request.method === "GET") {
-        await handleEvolveListRuns(response, evolutionStore, url.searchParams.get("sessionId"));
+        await handleEvolveListRuns(response, evolutionStore, url.searchParams.get("sessionId"),
+          importedSnapshotSessions(store));
         return;
       }
 
@@ -5112,7 +5205,19 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       const executionRunsMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/execution-runs$/);
       if (executionRunsMatch && request.method === "GET") {
         if (!store.getSession(executionRunsMatch[1]!)) return sendError(response, 404, "Session not found");
-        sendJson(response, 200, await store.listExecutionRuns(executionRunsMatch[1]!));
+        const runs = await store.listExecutionRuns(executionRunsMatch[1]!);
+        sendJson(response, 200, await sessionExecutionRuns(store, provenanceRecorder, runs));
+        return;
+      }
+
+      const runFileDiffMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/runs\/([^/]+)\/file-diff$/);
+      if (runFileDiffMatch && request.method === "GET") {
+        if (!store.getSession(runFileDiffMatch[1]!)) return sendError(response, 404, "Session not found");
+        const path = url.searchParams.get("path") ?? "";
+        if (path === "") return sendError(response, 400, "path is required");
+        const diff = await runFileDiff(store, provenanceRecorder, runFileDiffMatch[1]!, runFileDiffMatch[2]!, path);
+        if (diff === undefined) return sendError(response, 404, "File change not found");
+        sendJson(response, 200, diff);
         return;
       }
 
@@ -5384,6 +5489,10 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       }
       else if (code === RESEARCH_PACKAGE_TOO_LARGE_CODE || message === RESEARCH_PACKAGE_TOO_LARGE_MESSAGE)
         sendError(response, 413, RESEARCH_PACKAGE_TOO_LARGE_MESSAGE, RESEARCH_PACKAGE_TOO_LARGE_CODE);
+      else if (code === RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE)
+        // The message already names the bound and both ways under it, so it is
+        // passed through rather than replaced with a generic sentence.
+        sendError(response, 413, message, RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE);
       else if (packageRefusal !== undefined)
         sendError(response, packageRefusal.status, packageRefusal.message, packageRefusal.code);
       else if (code === "CONFLICT") sendError(response, 409, message);

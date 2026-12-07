@@ -37,6 +37,7 @@
  */
 import { useEffect, useState } from "react";
 
+import type { BuildIdentity } from "../api/models.js";
 import { TEXT } from "../text.js";
 
 export interface JiuwenReadiness {
@@ -49,6 +50,12 @@ export interface JiuwenReadiness {
 interface SdShellJiuwen {
   onJiuwenState?: (cb: (state: JiuwenReadiness) => void) => () => void;
   getJiuwenState?: () => Promise<JiuwenReadiness | null>;
+  /** The packaged build's identity, read by the main process from
+   *  `resources/version.json` (with `app.getVersion()` as the dev fallback).
+   *  Absent in a plain browser and in a shell whose preload predates this
+   *  field; the About page then falls back to `/health` and finally says it
+   *  has no identity. */
+  build?: () => Promise<BuildIdentity | null>;
   /** Takeover marker: the shell already ran its data-directory wizard
    *  and the startup flow before loading this SPA (constant true from the
    *  preload; absent in a plain browser). */
@@ -69,6 +76,36 @@ interface SdShellJiuwen {
    *  verdicts to null because the row's group is darwin-only (review F14).
    *  Absent in a plain browser and in builds whose preload predates U5c. */
   seatbeltStatus?: () => Promise<SeatbeltStatusPayload | null>;
+  /** Open an http(s) URL in the system browser. The shell validates the
+   *  scheme itself and answers false when it cannot open the URL. Absent in
+   *  a plain browser and in a shell whose preload predates this field. */
+  openExternal?: (url: string) => Promise<boolean>;
+}
+
+function openExternalBridge(): ((url: string) => Promise<boolean>) | undefined {
+  if (typeof window === "undefined") return undefined;
+  const open = (window as typeof window & { sdShell?: SdShellJiuwen }).sdShell?.openExternal;
+  return typeof open === "function" ? open : undefined;
+}
+
+/** True when the shell can open links in the system browser. */
+export function canOpenExternalInShell(): boolean {
+  return openExternalBridge() !== undefined;
+}
+
+/**
+ * Hand an http(s) URL to the shell. The return value means **handed over**,
+ * not "opened": the main process answers asynchronously and may still refuse
+ * the URL. The caller must then not open a window itself, and keeps its own
+ * visible fallback for a refusal (copy-all in the feedback failure view, the
+ * authorization link in the MCP row). The decision is synchronous on purpose:
+ * a popup opened after an `await` is blocked by the browser.
+ */
+export function delegateExternalToShell(url: string): boolean {
+  const open = openExternalBridge();
+  if (!open) return false;
+  void open(url).catch(() => undefined);
+  return true;
 }
 
 /** [U5c] The normalized verdict the settings row renders from. [F18]

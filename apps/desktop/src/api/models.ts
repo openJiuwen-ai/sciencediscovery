@@ -26,12 +26,26 @@ import type {
   TestModelConnectionRequest,
 } from "./types.js";
 
+/** The packaged build's identity, as `resources/version.json` records it.
+ *  Every field is optional because a payload assembled without git metadata
+ *  (or an older payload) legitimately carries fewer of them; an absent field
+ *  is "unknown", never a made-up value. */
+export interface BuildIdentity {
+  appVersion?: string;
+  repoCommit?: string;
+  builtAt?: string;
+  platform?: string;
+}
+
 /** `GET /health` and `GET /api/health` share one handler ahead of the `/api/`
  *  token gate. An unauthenticated 200 is liveness only (`service`/`liveness`);
- *  deployment details (including `runner` and `status`) are present only when
- *  the request carries a valid bearer token. A 200 never means "you are
- *  authenticated". */
+ *  deployment details (including `runner`, `status` and `build`) are present
+ *  only when the request carries a valid bearer token. A 200 never means "you
+ *  are authenticated". */
 export interface HealthReport {
+  /** Present only for an authenticated caller whose stack was started by the
+   *  desktop shell with `SD_BUILD_*` set. A browser-only stack omits it. */
+  build?: BuildIdentity;
   liveness?: string;
   memoryGraph?: string;
   // Present only for authenticated callers. The runner's own health body
@@ -73,13 +87,14 @@ export function listModels(client: ApiClient): Promise<ModelProfile[]> {
 export function updateModel(
   client: ApiClient,
   profile: ModelProfile,
-  change: { model: string; name: string },
+  change: { connectivityTimeoutMs?: number; model: string; name: string },
 ): Promise<ModelProfile> {
   return client.request<ModelProfile>(`/api/models/${encodeURIComponent(profile.id)}`, {
     body: JSON.stringify({
       apiProtocol: profile.apiProtocol,
       apiVariant: profile.apiVariant,
       baseUrl: profile.baseUrl,
+      ...(change.connectivityTimeoutMs !== undefined ? { connectivityTimeoutMs: change.connectivityTimeoutMs } : {}),
       model: change.model,
       name: change.name,
       thinkingEffort: profile.thinkingEffort,
@@ -141,7 +156,7 @@ export function previewProviderModels(
  */
 export function testDraftModelConnection(
   client: ApiClient,
-  body: CreateModelProviderRequest,
+  body: CreateModelProviderRequest & { connectivityTimeoutMs?: number },
   model: string,
 ): Promise<ModelConnectivityTestResult> {
   const request: TestModelConnectionRequest = { ...body, consent: true, model };
@@ -157,7 +172,7 @@ export function testDraftModelConnection(
 export function addProviderModel(
   client: ApiClient,
   providerId: string,
-  body: { label?: string; model: string; vision?: boolean },
+  body: { connectivityTimeoutMs?: number; label?: string; model: string; vision?: boolean },
 ): Promise<ModelProfile> {
   return client.request<ModelProfile>(`/api/providers/${encodeURIComponent(providerId)}/models`, {
     body: JSON.stringify(body),
@@ -200,10 +215,18 @@ export function testModel(
   client: ApiClient,
   modelId: string,
   compatibility = false,
+  connectivityTimeoutMs?: number,
 ): Promise<ModelConnectivityTestResult> {
   return client.request<ModelConnectivityTestResult>(
     `/api/models/${encodeURIComponent(modelId)}/test`,
-    { body: JSON.stringify({ compatibility, consent: true }), method: "POST" },
+    {
+      body: JSON.stringify({
+        compatibility,
+        ...(connectivityTimeoutMs !== undefined ? { connectivityTimeoutMs } : {}),
+        consent: true,
+      }),
+      method: "POST",
+    },
   );
 }
 

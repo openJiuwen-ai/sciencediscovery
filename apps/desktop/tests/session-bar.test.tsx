@@ -121,6 +121,35 @@ test("an unreadable timestamp leaves the time out instead of printing Invalid Da
   assert.match(markup, /class="sep"><\/span><span><\/span>/);
 });
 
+test("the read-only badge says which of the two read-only states the Session is in", () => {
+  // #1707: the same 🔒 badge covers an archived Session and an imported
+  // evidence snapshot, so the title is what keeps the two states apart.
+  const badge = (over: Partial<SessionDetail>): { title: string | undefined; count: number } => {
+    const markup = render({ detail: detail(over) });
+    const spans = markup.match(/<span class="research-readonly-badge" title="([^"]*)">/gu) ?? [];
+    return { title: spans[0]?.replace(/^<span class="research-readonly-badge" title="|">$/gu, ""), count: spans.length };
+  };
+
+  assert.equal(badge({}).count, 0, "a writable Session carries no badge");
+
+  const archived = badge({ archivedAt: "2026-10-02T00:00:00.000Z" });
+  assert.equal(archived.count, 1, "an archived Session is marked read-only");
+  assert.equal(archived.title, TEXT.researchPackage.readOnlyArchived, "the archived badge says it is archived");
+
+  const snapshot = badge({ researchSnapshot: { role: "imported_snapshot" } as SessionDetail["researchSnapshot"] });
+  assert.equal(snapshot.count, 1, "an imported snapshot is marked read-only");
+  assert.equal(snapshot.title, TEXT.researchPackage.readOnlyTitle, "the snapshot badge says it is a snapshot");
+
+  const both = badge({
+    archivedAt: "2026-10-02T00:00:00.000Z",
+    researchSnapshot: { role: "imported_snapshot" } as SessionDetail["researchSnapshot"],
+  });
+  assert.equal(both.count, 1, "an archived snapshot carries one badge, not two");
+  assert.equal(both.title, TEXT.researchPackage.readOnlyArchived, "archived is answered first, as sessionReadOnly does");
+
+  assert.notEqual(TEXT.researchPackage.readOnlyArchived, TEXT.researchPackage.readOnlyTitle);
+});
+
 test("the bar carries no session export control: the session menu owns that action", () => {
   const markup = render();
   // #1183: a second export entry in the header duplicates the session menu's, and a
@@ -129,4 +158,25 @@ test("the bar carries no session export control: the session menu owns that acti
   assert.doesNotMatch(markup, /导出/);
   // The panel toggle is the bar's only action now.
   assert.equal((markup.match(/<button/gu) ?? []).length, 1);
+});
+
+test("a loaded session offers 对话 and 轨迹, and a draft offers neither", () => {
+  const marked = renderToStaticMarkup(
+    <SessionBar
+      actions={actions}
+      detail={detail()}
+      onToggleWorkspace={() => {}}
+      onViewChange={() => {}}
+      view="trajectory"
+      workspaceOpen={false}
+    />,
+  );
+  assert.match(marked, /class="view-toggle"/);
+  assert.match(marked, /aria-pressed="true"[^>]*>轨迹</);
+  assert.match(marked, /aria-pressed="false"[^>]*>对话</);
+
+  const draft = renderToStaticMarkup(
+    <SessionBar actions={actions} onToggleWorkspace={() => {}} onViewChange={() => {}} workspaceOpen={false} />,
+  );
+  assert.equal(draft.includes("view-toggle"), false, "a draft has nothing to inspect");
 });

@@ -21,6 +21,7 @@ import { join } from "node:path";
 
 import { ModelRequestError, type ModelTurn, type ModelUsage, type ModelWireDiagnostics, type streamModelTurn } from "@sciencediscovery/model";
 
+import { configureApiLogging } from "../logging.js";
 import { isSwarmCompaction, MODEL_RESPONSE_ID_HEADER, startModelGateway, toModelRequest, withoutWithheldNotice, type ModelGatewayLifecycle } from "./jiuwenswarm-model-gateway.js";
 
 const POLICY = { maxRetries: 0, maxTokens: 1000, requestTimeoutMs: 1000 };
@@ -139,6 +140,26 @@ const post = (g: { url: string; token: string }, body: unknown, token = g.token)
 
 const events = async (response: Response) => (await response.text()).split("\n\n").filter((part) => part.startsWith("data: ") && !part.includes("[DONE]"))
   .map((part) => JSON.parse(part.slice(6)));
+
+test("a run follows a model token rotated between its requests", async () => {
+  // The credits model authenticates with a short-lived account token the
+  // desktop rotates while a run is still going. The gateway must read the
+  // current token per request instead of reusing the run's starting snapshot.
+  let token = "token-before-rotation";
+  const { calls, streamer } = fakeStreamer(answer());
+  const controller = new AbortController();
+  const g = await startModelGateway({ ...ENDPOINT, apiToken: token }, POLICY, controller.signal, streamer, undefined, undefined,
+    () => token);
+  try {
+    assert.equal((await post(g, { messages: [{ role: "user", content: "first" }] })).status, 200);
+    token = "token-after-rotation";
+    assert.equal((await post(g, { messages: [{ role: "user", content: "second" }] })).status, 200);
+    const tokenOf = (index: number) => (calls[index]?.endpoint as { apiToken?: string } | undefined)?.apiToken;
+    assert.equal(tokenOf(0), "token-before-rotation");
+    assert.equal(tokenOf(1), "token-after-rotation",
+      "the second request must use the rotated token, not the one the run started with");
+  } finally { await g.close(); }
+});
 
 test("gateway accounting and chat usage preserve reasoning values and missing reports in unary and streaming responses", async () => {
   for (const stream of [false, true]) for (const reasoningTokens of [undefined, null, 0, 71]) {
@@ -1438,6 +1459,84 @@ test("a run's own thinking mode wins over the Swarm reasoning_split flag", async
   }
 });
 
+test("a task request that fails records the class it failed with, for the run's terminal error", async () => {
+  // JiuwenSwarm catches the transport exception and reports a fixed string, so the
+  // class is the only evidence left of what failed. It must be kept, with the id of
+  // the request that carried it, and replaced only by a later failure.
+  const { streamer } = fakeStreamer(new Error("terminated"));
+  const g = await gateway(streamer);
+  try {
+    assert.equal(g.lastStreamFailure(), undefined, "nothing has failed yet");
+    assert.equal((await post(g, { messages: [], stream: false })).status, 502);
+    const first = g.lastStreamFailure();
+    assert.equal(first?.classification, "network", "the transport's break class travels with the failure");
+    assert.match(first?.requestId ?? "", /^chatcmpl-/);
+    assert.equal(first?.httpStatus, undefined, "a stream break carries no HTTP status");
+    assert.equal((await post(g, { messages: [], stream: false })).status, 502);
+    const second = g.lastStreamFailure();
+    assert.equal(second?.classification, "network");
+    assert.notEqual(second?.requestId, first?.requestId, "the record names the request that failed last");
+  } finally { await g.close(); }
+});
+
+test("a classified HTTP failure keeps the provider's status alongside its class", async () => {
+  // The class says the provider answered; the status says how. Together they let the
+  // run tell a rejected credential from a rate limit without reading prose.
+  for (const status of [401, 429, 503] as const) {
+    const { streamer } = fakeStreamer(new ModelRequestError(`Model request failed with status ${status}`, status));
+    const g = await gateway(streamer);
+    try {
+      assert.equal((await post(g, { messages: [], stream: false })).status, status);
+      assert.equal(g.lastStreamFailure()?.classification, "provider_http");
+      assert.equal(g.lastStreamFailure()?.httpStatus, status);
+    } finally { await g.close(); }
+  }
+});
+
+test("an empty terminal turn records the empty shape it ended on, not a network break", async () => {
+  const emptyTurn = answer({ assistantMessage: { role: "assistant", content: "" }, toolCalls: [], completionObserved: true,
+    wireDiagnostics: EMPTY_WIRE });
+  const { streamer } = fakeStreamer(emptyTurn, [], EMPTY_WIRE);
+  const g = await gateway(streamer);
+  try {
+    assert.equal((await post(g, { messages: [], stream: false })).status, 502);
+    assert.equal(g.lastStreamFailure()?.classification, "empty_completion",
+      "the record separates a turn that arrived empty from a stream that never finished");
+  } finally { await g.close(); }
+});
+
+test("auxiliary and serving traffic neither record a failure nor clear the run's own", async () => {
+  // A housekeeping failure is not why the run stopped, and an auxiliary call must not
+  // stand in for the run's last real failure either. Only a task request owns this
+  // record, in both directions: cleared when a task call starts, written when it fails.
+  let fail = false;
+  const streamer = (async (_endpoint, _systemPrompt, _history, _tools, _policy, _signal, callbacks) => {
+    callbacks?.onWireDiagnostics?.(EMPTY_WIRE);
+    if (fail) throw new Error("terminated");
+    return answer();
+  }) as typeof streamModelTurn;
+  const g = await gateway(streamer);
+  try {
+    fail = true;
+    assert.equal((await post(g, { messages: [], stream: false })).status, 502);
+    const recorded = g.lastStreamFailure();
+    assert.equal(recorded?.classification, "network");
+
+    // A housekeeping failure leaves the task record alone.
+    const auxiliary = await fetch(`${g.url}/chat/completions`, { method: "POST", headers: {
+      authorization: `Bearer ${g.token}`, "content-type": "application/json", "x-sciencediscovery-model-purpose": "housekeeping",
+    }, body: JSON.stringify({ messages: [] }) });
+    assert.equal(auxiliary.status, 502, "housekeeping still fails on its own");
+    assert.equal(g.lastStreamFailure()?.requestId, recorded?.requestId,
+      "a housekeeping failure must not become the reason the run stopped");
+
+    // A task call that succeeds clears it, so a stale class cannot explain a later stop.
+    fail = false;
+    assert.equal((await post(g, { messages: [], stream: false })).status, 200);
+    assert.equal(g.lastStreamFailure(), undefined, "a served turn leaves no failure behind");
+  } finally { await g.close(); }
+});
+
 test("an auto thinking mode lets the Swarm reasoning_split flag decide", async () => {
   // `auto` means the user did not choose (auto resolves to "send no thinking
   // field, provider default"); only that open mode is decided by the transport
@@ -1459,5 +1558,47 @@ test("an auto thinking mode lets the Swarm reasoning_split flag decide", async (
       assert.equal((calls[0]!.endpoint as { thinkingMode?: string }).thinkingMode, expected,
         `thinkingMode:${configured ?? "undefined"} plus reasoning_split:${flag} must follow the flag`);
     } finally { await g.close(); }
+  }
+});
+
+// [SD-PERF] F13 pin: a request failing BEFORE record() runs must not write a
+// recording-done done whose enter never existed — the verdict layer reads
+// an orphan done as "enter not in log" hang, the mirror of the dangling
+// enter the request-level catch was added to close. model-dispatch /
+// first-byte have request-open enters, so their catch-closed dones are
+// sound; recording-done's enter rides record() and must gate the catch.
+test("sd-perf pairs on a failed first model request: dispatch/first-byte close, recording-done writes no orphan", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "gateway-sdperf-"));
+  const previousInvalidFile = process.env.SCIENCE_AGENT_INVALID_TOOL_ARGUMENTS_FILE;
+  try {
+    configureApiLogging(join(dir, "data"));
+    // A transport failure thrown by the streamer: dispatch happened (enter
+    // at request open), first byte never arrived, record() never ran.
+    const { streamer } = fakeStreamer(new Error("upstream connection reset"));
+    const g = await gateway(streamer);
+    try {
+      const response = await post(g, { stream: true, messages: [{ role: "user", content: "hi" }] });
+      assert.ok(response.status >= 500, `the failed request must fail, got ${response.status}`);
+    } finally { await g.close(); }
+    const apiLogPath = join(dir, "data", "logs", "api.log");
+    const sdPerf = (await readFile(apiLogPath, "utf8")).split("\n").filter((l) => l.includes("event=sd-perf"));
+    const bySegment = (segment: string) => sdPerf.filter((l) => l.includes(`component=${segment} `));
+    for (const line of sdPerf) assert.match(line, /component=[\w-]+ phase=(enter|done) elapsed=\d+ms/);
+    // model-dispatch: enter (request open) + catch-closed done — a sound pair
+    const dispatch = bySegment("model-dispatch");
+    assert.equal(dispatch.filter((l) => l.includes("phase=enter")).length, 1);
+    assert.equal(dispatch.filter((l) => l.includes("phase=done")).length, 1);
+    // first-byte: same request-open anchor, catch closes
+    const firstByte = bySegment("first-byte");
+    assert.equal(firstByte.filter((l) => l.includes("phase=enter")).length, 1);
+    assert.equal(firstByte.filter((l) => l.includes("phase=done")).length, 1);
+    // recording-done: NO enter (record() never ran) -> NO done either. An
+    // orphan done here is what the parser reads as a missing-enter hang.
+    const recording = bySegment("recording-done");
+    assert.equal(recording.length, 0, `recording-done must stay absent when record() never ran, got: ${recording.join(" | ")}`);
+  } finally {
+    if (previousInvalidFile === undefined) delete process.env.SCIENCE_AGENT_INVALID_TOOL_ARGUMENTS_FILE;
+    else process.env.SCIENCE_AGENT_INVALID_TOOL_ARGUMENTS_FILE = previousInvalidFile;
+    await rm(dir, { recursive: true, force: true });
   }
 });

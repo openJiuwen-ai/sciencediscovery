@@ -6,8 +6,8 @@ import { register } from "node:module";
 import React from "react";
 import { DEFAULT_REVIEWER_SPECIALIST_LEVEL } from "@sciencediscovery/schema";
 import { act, create, type ReactTestInstance } from "./dom-renderer.js";
-import type { ModelProfile, ModelUsageBucket, Project, Session, SessionUsageSummary } from "../../src/api/types.js";
-import { GUIDE_STORAGE_KEY, LOCALE_STORAGE_KEY, SIDEBAR_STORAGE_KEY } from "../../src/state/storage.js";
+import type { ModelProfile, ModelProvider, ModelUsageBucket, Project, Session, SessionUsageSummary } from "../../src/api/types.js";
+import { GUIDE_STORAGE_KEY, LOCALE_STORAGE_KEY, RIGHT_PANEL_STORAGE_KEY, SIDEBAR_STORAGE_KEY } from "../../src/state/storage.js";
 
 const [language, scenario] = process.argv.slice(2);
 assert.ok(language === "zh-CN" || language === "en");
@@ -15,6 +15,7 @@ assert.ok(scenario);
 const initialToken = randomUUID();
 const storage = new Map<string, string>([[GUIDE_STORAGE_KEY, "1"], [LOCALE_STORAGE_KEY, language]]);
 if (scenario === "sidebar-collapsed") storage.set(SIDEBAR_STORAGE_KEY, "0");
+if (scenario === "sidebar-and-panel") storage.set(RIGHT_PANEL_STORAGE_KEY, "1");
 const localStorage = {
   getItem: (key: string) => storage.get(key) ?? null,
   setItem: (key: string, value: string) => { storage.set(key, value); },
@@ -36,24 +37,57 @@ const fakeDocument = Object.assign(new EventTarget(), { documentElement: { lang:
 // hook imports. These globals exist only for this rendering child process.
 Object.assign(globalThis, { React, window: fakeWindow, document: fakeDocument, localStorage, IS_REACT_ACT_ENVIRONMENT: true });
 register("./render-css-loader.mjs", import.meta.url);
+const { SESSION_STORAGE_KEY } = await import("@sciencediscovery/account-session");
 const { App } = await import("../../src/App.js");
 const { Composer } = await import("../../src/views/Composer.js");
+const { SystemSettingsDialog } = await import("../../src/views/SystemSettingsDialog.js");
 const { LoginPage } = await import("../../src/views/LoginPage.js");
 const { TEXT } = await import("../../src/text.js");
 
 const now = new Date().toISOString();
+const ACCOUNT_GATEWAY = "https://accounts.example.test";
+const CREDITS_PROVIDER_ID = "credits-provider";
+const CREDITS_MODEL_ID = "deepseek-v4.1-flash-1017";
+const realNow = Date.now;
+let clock = realNow();
+if (scenario === "credits-refresh-send" || scenario === "credits-session-switch" || scenario === "credits-session-switch-typed" || scenario === "credits-session-switch-typed-same-tick") {
+  // A signed-in build gets its account-service base from Vite; the harness
+  // supplies the same value through the loader's test-only global instead.
+  Object.assign(globalThis, { __SCIENCEDISCOVERY_TEST_ENV__: { VITE_ACCOUNTS_API: ACCOUNT_GATEWAY } });
+  // The machine's clock moved while the window was suspended. The refresh
+  // timer was scheduled for later and never ran, so the stored token is due
+  // when the reader presses send.
+  Date.now = () => clock;
+  storage.set(SESSION_STORAGE_KEY, JSON.stringify({
+    userId: 1, openId: "openid-1", displayName: "Signed-in user",
+    accessToken: "expired-token", refreshToken: "old-refresh-token",
+    accessExpiresAt: new Date(clock + 15 * 60_000).toISOString(),
+    balanceCredits: 100, createdAt: now, isNewUser: false,
+  }));
+}
 function model(id: string, name: string): ModelProfile {
   return { id, name, model: id, baseUrl: "https://models.example.test/v1", createdAt: now, updatedAt: now,
     hasApiToken: true, proxyPolicy: "inherit", vision: false };
 }
+const creditsProvider: ModelProvider = {
+  id: CREDITS_PROVIDER_ID, name: "华为账号积分", baseUrl: `${ACCOUNT_GATEWAY}/v1`,
+  apiProtocol: "openai-chat-completions", apiVariant: "openai",
+  modelDiscovery: "openai-models", proxyPolicy: "inherit", hasApiToken: true,
+  tokenOptional: false, createdAt: now, updatedAt: now,
+};
+const creditsModel: ModelProfile = { ...model(CREDITS_MODEL_ID, "Credits model"), providerId: CREDITS_PROVIDER_ID };
 const first = model("alpha", "Alpha model");
-const data: { models: ModelProfile[]; projects: Project[]; sessions: Session[] } = {
+const data: { models: ModelProfile[]; projects: Project[]; sessions: Session[]; providers: ModelProvider[] } = {
   models: scenario === "last-model" ? [first] : [first, model("beta", "Beta model")],
   projects: [],
   sessions: [],
+  providers: [],
 };
 const inbox: Project = { id: "inbox", name: "Inbox", kind: "inbox", createdAt: now, remoteRunnerHostIds: [], settingsOverrides: {} };
 const calls: string[] = [];
+const providerTokens: string[] = [];
+let renewedToken: string | undefined;
+let refreshGate: Promise<void> | undefined;
 const unexpected: string[] = [];
 let globalModel: string | undefined;
 function settings(session?: Session) {
@@ -83,6 +117,11 @@ if (scenario === "empty-catalog") {
   newSession("history-project");
 }
 if (scenario === "sign-in-unconfigured") data.models = [];
+if (scenario === "credits-refresh-send" || scenario === "credits-session-switch" || scenario === "credits-session-switch-typed" || scenario === "credits-session-switch-typed-same-tick") {
+  data.models = [creditsModel];
+  data.providers = [creditsProvider];
+  globalModel = creditsModel.id;
+}
 
 globalThis.fetch = async (input, init = {}) => {
   const url = new URL(String(input), "http://render.example.test");
@@ -91,14 +130,43 @@ globalThis.fetch = async (input, init = {}) => {
   calls.push(`${method} ${path}`);
   let result: unknown;
   if (url.hostname === "api.github.com") result = { stargazers_count: 1 };
+  else if (url.hostname === "accounts.example.test") {
+    if (path === "/v1/models") result = { data: [{ id: CREDITS_MODEL_ID }] };
+    else if (path === "/v1/auth/refresh") {
+      if (refreshGate) await refreshGate;
+      renewedToken = "renewed-token";
+      result = {
+        accessToken: renewedToken,
+        accessExpiresIn: 900,
+        refreshToken: "renewed-refresh-token",
+        refreshExpiresAt: new Date(clock + 30 * 86_400_000).toISOString(),
+        isNewUser: false,
+        user: {
+          id: 1, openid: "openid-1", openidTail: "1", displayName: "Signed-in user",
+          avatarUrl: null, email: null, status: 0, createdAt: now, lastLoginAt: null,
+        },
+        credit: {
+          balance: 100_000, balanceCredits: 100, frozen: 0, frozenCredits: 0,
+          totalEarned: 0, totalEarnedCredits: 0, totalSpent: 0, totalSpentCredits: 0, updatedAt: now,
+        },
+      };
+    } else {
+      unexpected.push(`${method} ${path}`);
+      return Response.json({ error: `Unexpected request: ${method} ${path}` }, { status: 500 });
+    }
+  }
   else if (path === "/api/health") result = { status: "ok" };
   else if (path === "/api/models") result = data.models;
-  else if (path === "/api/specialists" || path === "/api/skills") result = [];
-  // No credits-gateway branch here: this render has no account-service base
-  // (`node:test` has no `import.meta.env`), and a build without one must never
-  // reach `/v1/models` or register the credits provider. Leaving those routes
-  // unhandled turns a regression into an "Unexpected request" failure.
-  else if (path === "/api/providers") result = { providers: [], presets: [] };
+  else if (path === "/api/specialists" || path === "/api/skills" || path === "/api/connectors") result = [];
+  // When the scenario signs in, the credits-gateway routes are answered above.
+  // A build with no account-service base never reaches them: its provider list
+  // is empty and the App skips the sync.
+  else if (path === "/api/providers") result = { providers: data.providers, presets: [] };
+  else if (/^\/api\/providers\/[^/]+$/u.test(path) && method === "PUT") {
+    const body = JSON.parse(String(init.body)) as { apiToken?: string };
+    if (body.apiToken) providerTokens.push(body.apiToken);
+    result = { ...creditsProvider, updatedAt: now };
+  }
   else if (path === "/api/settings") result = { ...settings(), overrides: globalModel ? { modelId: globalModel } : {} };
   else if (path === "/api/evolve/status") result = { state: "ready", canInitialize: false };
   else if (path === "/api/evolve/runs") result = [];
@@ -112,8 +180,10 @@ globalThis.fetch = async (input, init = {}) => {
   else if (/^\/api\/projects\/[^/]+\/sessions$/u.test(path)) {
     const projectId = path.split("/")[3];
     assert.ok(projectId);
-    result = method === "POST" ? newSession(projectId) : data.sessions.filter(session => session.projectId === projectId);
-  } else if (/^\/api\/sessions\/[^/]+\/(artifact-outputs|files|runs)$/u.test(path)) result = [];
+const state = url.searchParams.get("state") ?? "active";
+    result = method === "POST" ? newSession(projectId) : data.sessions.filter(session => session.projectId === projectId
+      && (state === "archived" ? Boolean(session.archivedAt) : !session.archivedAt));
+  } else if (/^\/api\/sessions\/[^/]+\/(artifact-outputs|execution-runs|files|runs)$/u.test(path)) result = [];
   // Opening a session reads its Idea Tree researches, and asks the legacy graph
   // route when there are none; both are product calls rather than unexpected
   // ones. Starting a research is not expected in these scenarios, so a POST
@@ -136,6 +206,22 @@ globalThis.fetch = async (input, init = {}) => {
     };
   } else if (method === "GET" && /^\/api\/sessions\/[^/]+\/configuration-requests$/u.test(path)) result = { items: [] };
   else if (/^\/api\/sessions\/[^/]+\/settings$/u.test(path)) result = settings(data.sessions.find(session => path.includes(session.id)));
+  else if (method === "POST" && /^\/api\/sessions\/[^/]+\/messages$/u.test(path)) {
+    // A run's message post opens an event stream. This scenario only asserts
+    // that the post happened after the token refresh, not what the run said.
+    return new Response("", { status: 200, headers: { "content-type": "text/event-stream" } });
+  }
+  else if (method === "POST" && /^\/api\/sessions\/[^/]+\/restore$/u.test(path)) {
+    // 恢复. The failing scenario answers the 409 an archived write gets, so the
+    // banner's "stays put and says why" path is exercised too.
+    if (scenario === "archived-restore-fails") {
+      return Response.json({ error: "Session is archived and read-only" }, { status: 409 });
+    }
+    const restored = data.sessions.find(session => path.split("/")[3] === session.id);
+    assert.ok(restored, "restore of a Session that is not in the fixture");
+    delete restored.archivedAt;
+    result = { ...restored, messages: [] };
+  }
   else if (/^\/api\/sessions\/[^/]+$/u.test(path)) result = { ...data.sessions.find(session => path.endsWith(session.id)), messages: [] };
   else {
     unexpected.push(`${method} ${path}`);
@@ -188,6 +274,22 @@ async function click(node: ReactTestInstance) {
   assert.ok(typeof handler === "function");
   await act(async () => { await handler(); });
 }
+async function waitFor(predicate: () => boolean, label: string, timeoutMs = 5_000): Promise<void> {
+  const deadline = realNow() + timeoutMs;
+  while (!predicate()) {
+    if (realNow() > deadline) assert.fail(`timed out waiting for ${label}; requests: ${calls.slice(-12).join(", ")}`);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+function composerText(): string {
+  return String(root().findByProps({ id: "composer-textarea" }).props.value ?? "");
+}
+async function typeDraft(value: string): Promise<void> {
+  const onChange = root().findByProps({ id: "composer-textarea" }).props.onChange as
+    | ((event: { target: { value: string } }) => void)
+    | undefined;
+  await act(async () => { onChange?.({ target: { value } }); });
+}
 try {
   await act(async () => { renderer = create(React.createElement(App, { initialToken })); });
   if (scenario === "sign-in-unconfigured") {
@@ -234,6 +336,24 @@ try {
     await click(root().findByProps({ className: "side-new" }));
     assert.ok(calls.includes("POST /api/projects/inbox/sessions"));
     assertModel();
+  } else if (scenario === "specialists-refresh") {
+    assertModel();
+    const composer = root().findByType(Composer);
+    const before = composer.props.specialistsEpoch;
+    const openSettings = composer.props.onOpenSettings;
+    assert.ok(typeof before === "number");
+    assert.ok(typeof openSettings === "function");
+    await act(async () => { openSettings(); });
+    const dialog = root().findByType(SystemSettingsDialog);
+    assert.notEqual(dialog.props.group, "specialists");
+    const changeGroup = dialog.props.onGroupChange;
+    assert.ok(typeof changeGroup === "function");
+    await act(async () => { changeGroup("specialists"); });
+    const closeSettings = root().findByType(SystemSettingsDialog).props.onClose;
+    assert.ok(typeof closeSettings === "function");
+    await act(async () => { closeSettings(); });
+    assert.equal(root().findByType(Composer).props.specialistsEpoch, before + 1,
+      "visiting Experts from another settings pane must refresh the composer catalog");
   } else if (scenario === "new-project") {
     assertModel();
     // Exercise the real Composer -> App -> create-project API callback; the
@@ -259,6 +379,146 @@ try {
     await act(async () => { renderer?.unmount(); });
     await act(async () => { renderer = create(React.createElement(App, { initialToken: randomUUID() })); });
     assert.ok(shellClasses().includes("sidebar-hidden"), "a reload must not bring the folded column back");
+  } else if (scenario === "credits-refresh-send") {
+    // The startup effect syncs the provider with the stored token first.
+    await act(async () => {
+      await waitFor(() => calls.some(call => call.startsWith("PUT /api/providers/")), "the startup provider sync");
+    });
+    const onSend = root().findByType(Composer).props.onSend;
+    assert.ok(typeof onSend === "function");
+    // The window was suspended; time passed and the stored token is now
+    // expired. Pressing send is the first request after the wake.
+    clock += 16 * 60_000;
+    await act(async () => {
+      onSend("hello after a wake");
+      await waitFor(() => calls.some(call => call.endsWith("/messages")), "the message post");
+    });
+    const refreshIndex = calls.indexOf("POST /v1/auth/refresh");
+    const messageIndex = calls.findIndex(call => call.endsWith("/messages"));
+    const providerIndex = calls
+      .map((call, index) => ({ call, index }))
+      .filter(({ call }) => call.startsWith("PUT /api/providers/"))
+      .at(-1)?.index ?? -1;
+    assert.ok(refreshIndex >= 0, "the send must refresh the expired token");
+    assert.ok(refreshIndex < providerIndex, "the provider must take the refreshed token before the run");
+    assert.ok(providerIndex < messageIndex, "the message must be posted only after the provider sync");
+    assert.equal(providerTokens.at(-1), renewedToken);
+  } else if (scenario === "credits-session-switch" || scenario === "credits-session-switch-typed" || scenario === "credits-session-switch-typed-same-tick") {
+    await act(async () => {
+      await waitFor(() => calls.some(call => call.startsWith("PUT /api/providers/")), "the startup provider sync");
+    });
+    let release!: () => void;
+    refreshGate = new Promise<void>((resolve) => { release = resolve; });
+    clock += 16 * 60_000;
+    const onSend = root().findByType(Composer).props.onSend;
+    assert.ok(typeof onSend === "function");
+    await act(async () => {
+      onSend("written for the draft");
+      await waitFor(() => calls.includes("POST /v1/auth/refresh"), "the refresh request");
+    });
+    // The reader moves on while the refresh is still in flight.
+    await click(root().findByProps({ className: "side-new" }));
+    assert.equal(data.sessions.length, 1, "the reader opened another Session");
+    if (scenario === "credits-session-switch-typed") await typeDraft("typed here");
+    if (scenario === "credits-session-switch-typed-same-tick") {
+      // The refresh resolves in the same tick as the keystroke, before the
+      // passive effect that reports the draft has run: the shell still believes
+      // the field is empty when it decides where the skipped sentence goes.
+      const onChange = root().findByProps({ id: "composer-textarea" }).props.onChange as
+        | ((event: { target: { value: string } }) => void)
+        | undefined;
+      assert.ok(typeof onChange === "function");
+      onChange({ target: { value: "typed here" } });
+    }
+    release();
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+    assert.ok(!calls.some(call => call.endsWith("/messages")), "the send must not land in the newly opened Session");
+    if (scenario === "credits-session-switch-typed") {
+      assert.equal(composerText(), "typed here", "a dropped draft must not replace what the reader typed");
+      assert.ok(text(root()).includes(TEXT.errors.draftNotSent), "the reader is told the draft was not sent");
+    } else if (scenario === "credits-session-switch-typed-same-tick") {
+      assert.equal(composerText(), "typed here", "a seed applied in the keystroke's tick must not replace typed text");
+    } else {
+      assert.equal(composerText(), "written for the draft", "the dropped draft is restored to the composer drawn now");
+    }
+  } else if (scenario === "archived-session" || scenario === "archived-restore-fails") {
+    assertModel();
+    // An archived Session with **no messages**: the page falls back to the
+    // welcome screen, and the row has to be there too (#1686 review F1).
+    const archived = newSession("inbox");
+    archived.archivedAt = now;
+    await act(async () => { fakeWindow.dispatchEvent(new Event("focus")); });
+
+    const rail = root().findAllByProps({ className: "rail-item" })
+      .find(node => node.props.title === TEXT.settings.system.title);
+    assert.ok(rail, "the rail has no 设置 entry");
+    await click(rail);
+    // The group's name follows the reader's language, so match both spellings.
+    const group = root().findAllByType("button")
+      .find(node => /^(Session management|会话管理)$/u.test(text(node)));
+    assert.ok(group, "设置 has no 会话管理 group");
+    await click(group);
+    const open = root().findAllByProps({ className: "session-management-button" })[0];
+    assert.ok(open, "会话管理 has no 打开 action");
+    await click(open);
+
+    const bannerOf = () => root().findAllByProps({ className: "session-archived-banner" });
+    assert.equal(bannerOf().length, 1, "an archived empty Session shows no row, which is the case #1686 reports");
+
+    const actions = () => bannerOf()[0]!.findAllByType("button");
+    const back = actions().find(node => String(node.props.className).includes("secondary-button"));
+    const restore = actions().find(node => String(node.props.className).includes("primary-button"));
+    assert.ok(back && restore, "the row does not carry both actions");
+
+    // 返回会话管理 reopens 设置 on the list the row came from.
+    await click(back!);
+    assert.equal(root().findAllByProps({ role: "dialog" }).length, 1, "返回会话管理 did not open 设置");
+    assert.ok(
+      root().findAllByProps({ className: "session-management-button" }).length > 0,
+      "设置 did not open on the 会话管理 list",
+    );
+    const close = root().findAllByProps({ className: "settings-modal-close" })[0];
+    if (close) await click(close);
+
+    // 恢复 is one request, and the row goes because the reply leaves the archive.
+    await click(restore!);
+    assert.equal(
+      calls.filter(call => call === `POST /api/sessions/${archived.id}/restore`).length,
+      1,
+      "恢复 did not issue exactly one restore",
+    );
+    if (scenario === "archived-session") {
+      assert.equal(bannerOf().length, 0, "the row outlived the restore");
+      assert.ok(!text(root()).includes(TEXT.errors.archivedBanner),
+        "the archived sentence is still on the page after the restore");
+    } else {
+      assert.equal(bannerOf().length, 1, "a refused restore dropped the row");
+      const viewport = root().findAllByProps({ className: "toast-viewport" });
+      assert.equal(viewport.length, 1, "a refused restore said nothing");
+      assert.ok(
+        viewport.some(node => text(node).includes("archived")),
+        "the toast does not carry the server's reason",
+      );
+    }
+  } else if (scenario === "sidebar-and-panel") {
+    assertModel();
+    // #1634: the panel used to take the sidebar's place. Both columns are up on
+    // the first render now, because the stored panel flag no longer suppresses
+    // the task column.
+    const panel = () => root().findAllByProps({ className: "workspace-panel" }).length;
+    assert.ok(!shellClasses().includes("sidebar-hidden"), "the sidebar is up with the panel open");
+    assert.ok(!shellClasses().includes("workspace-hidden"), "the panel is up");
+    assert.equal(root().findAllByProps({ className: "side-new" }).length, 1, "the session column is rendered");
+    assert.equal(panel(), 1, "the panel is rendered");
+    // Folding the sidebar leaves the panel open — the move that used to close it.
+    await click(sidebarToggle(true));
+    assert.ok(shellClasses().includes("sidebar-hidden"));
+    assert.equal(panel(), 1, "folding the sidebar must not close the panel");
+    // And asking for it back leaves the panel open too.
+    await click(sidebarToggle(false));
+    assert.ok(!shellClasses().includes("sidebar-hidden"));
+    assert.equal(panel(), 1, "showing the sidebar must not close the panel");
+    assert.equal(root().findAllByProps({ className: "side-new" }).length, 1);
   } else assert.fail(`Unknown scenario: ${scenario}`);
   assert.equal(fakeDocument.documentElement.lang, language);
   assert.deepEqual(unexpected, []);

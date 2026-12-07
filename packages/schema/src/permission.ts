@@ -86,9 +86,31 @@ export interface PermissionRequest {
   projectId?: string;
   resource: string;
   sessionId?: string;
-  state: "allowed" | "cancelled" | "denied" | "pending";
+  /**
+   * `expired` is a question nobody answered in time (#1765). It is not `denied`:
+   * the user never said no, and recording it as a refusal would make a missed
+   * card read as a decision. `cancelled` keeps its own meaning — the run ended
+   * underneath the request — so the two no longer share one state.
+   */
+  state: "allowed" | "cancelled" | "denied" | "expired" | "pending";
   summary: string;
   toolCallId?: string;
+  /**
+   * The permission-wait limit this request was created under, in ms; 0 means the
+   * wait was unbounded. Taken from the run's own settings snapshot, not read
+   * back from the current settings: settings activate on the next run, so a
+   * card rendered from today's value would state a limit this run never had.
+   *
+   * Absent means the limit was not recorded — **not** that the wait is
+   * unlimited. Only the requests an agent run blocks on are filled in, at the
+   * two call sites in `services/api/src/runs/index.ts`. The other creation
+   * sites (`POST /api/sessions/:id/permission-requests`, the remote-job gate in
+   * `store.ts`, artifact downloads via the governed download manager) do not
+   * wait inside the request: they return the request and let the caller come
+   * back with a decision, so `permissionWaitTimeoutMs` never governs them and
+   * there is no limit to state. A reader must not read silence as "unlimited".
+   */
+  waitTimeoutMs?: number;
 }
 
 export interface PermissionGrant {
@@ -153,3 +175,51 @@ export interface PermissionDecisionResult {
 export interface RotatePermissionEpochRequest {
   reason: string;
 }
+
+/**
+ * Thrown by a permission wait that ran out with nobody answering, so the run
+ * has to stop rather than carry on (#1765).
+ *
+ * Why this needs to be a separate channel at all: a tool that throws is turned
+ * into an error tool result and handed back to the model, which then keeps
+ * working. That is the right default — one failed tool should not kill a turn.
+ * An unanswered authorization is the exception: the action was never taken, so
+ * letting the model reason around it produces a turn that looks finished while
+ * the thing it was asked to do silently did not happen.
+ *
+ * Marked as `fatal` rather than matched by message text: the registry that
+ * absorbs tool errors has no other way to tell "this tool failed" from "this
+ * run cannot continue", and sniffing the sentence would bind the decision to
+ * user-facing copy.
+ */
+export class PermissionWaitExpiredError extends Error {
+  /** Read by the tool registry to rethrow instead of absorbing. */
+  readonly fatal = true;
+  readonly code = "PERMISSION_WAIT_EXPIRED";
+  /** The request nobody answered, kept so the run's terminal record can name
+   *  it: "the run stopped" is not useful without "on what". */
+  constructor(
+    readonly request: { action: string; id: string; resource: string; summary: string },
+    readonly timeoutMs: number,
+  ) {
+    super(`Permission wait timed out after ${timeoutMs} ms: ${request.action} ${request.resource} (request ${request.id}). ${request.summary}`);
+    this.name = "PermissionWaitExpiredError";
+  }
+}
+
+/**
+ * Whether a thrown value says the run cannot continue.
+ *
+ * Every layer that turns a thrown tool failure into data the model can read
+ * back has to ask this question, and they all have to answer it the same way:
+ * the registry that absorbs tool errors, and the JiuwenSwarm bridge that turns
+ * a dispatch failure into a `TOOL_DISPATCH_FAILED` result. Asking it twice,
+ * inline, in two files is how the second one ends up not asking at all
+ * (#1765): the native loop was fixed and the default backend kept converting
+ * an expired wait into a refusal, so the run finished anyway.
+ *
+ * A property, not the message: binding this to prose would make user-facing
+ * copy part of the control flow.
+ */
+export const isFatalToolError = (error: unknown): error is Error & { fatal: true } =>
+  error !== null && typeof error === "object" && "fatal" in error && error.fatal === true;

@@ -22,9 +22,12 @@ const packageJobs = new Map([
   ['macos', ['macos-desktop']],
   // Same jobs as 'macos' but routes the macos-desktop job into the signed +
   // notarized mode (SD_MAC_SIGN=1, Developer ID + notary via repo secrets).
-  // Opt-in dispatch profile: the signed chain adds ~35-45 min of codesign +
+  // Opt-in dispatch profiles: the signed chain adds ~35-45 min of codesign +
   // notarization on a 10x-rate macOS runner, so it is never the default.
   ['macos-signed', ['macos-desktop']],
+  // 'all' covers every target and routes macOS through the signed + notarized
+  // mode, so one dispatch produces distributable installers. This requires the
+  // SD_MAC_* repo secrets, otherwise the macOS job fails its preflight.
   ['all', ['binary', 'windows-desktop', 'macos-desktop']],
 ]);
 const testJobs = ['ut', 'st', 'e2e-plan', 'e2e', 'desktop-mocked', 'real-merge', 'real-scheduled'];
@@ -65,7 +68,7 @@ export function route(
     desktop_specs, web_ui_st_specs,
     mocked: !packaging && (profile !== 'pr' || web_ui_st_specs !== 'none'), real: !packaging && profile !== 'pr',
     package_platform: packaging ? packagePlatform : '',
-    macos_signed: packaging && packagePlatform === 'macos-signed',
+    macos_signed: packaging && (packagePlatform === 'macos-signed' || packagePlatform === 'all'),
     binary: distribution || selected.includes('binary'), distribution,
     windows_desktop: desktop || selected.includes('windows-desktop'),
     macos_desktop: desktop || selected.includes('macos-desktop'), docs_only,

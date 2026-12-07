@@ -92,6 +92,8 @@ Enable the MCP in the target Session's connector selection. Global server enable
 
 The Agent decides whether a task needs a tool, so selection does not force a call on every message. Manual Inspector execution does not change the Session's connector selection or authorize its Agent to use every tool.
 
+A successful call is counted in the invocation ledger from the records the server returned: when a tool returns a `structuredContent.records` list with identifiable entries, `resultCount` and the normalized `records` reflect that list. Two limitations follow from a generic server having no product knowledge. First, a payload with no identifiable record list still reports zero records even though the raw content is preserved. Second, custom-server tools are not mirrored into the memory graph: that mirror is an explicit per-tool product registry, so a tool that is not registered there contributes an invocation but no graph nodes. Do not treat a successful call alone as complete evidence integration.
+
 ## Rollback to an older build
 
 An ordinary save that does not record a configuration operation leaves `<data-dir>/custom-mcp-servers.enc` as a plain map of `custom-<12 hex>` server entries. Older builds can read that file.

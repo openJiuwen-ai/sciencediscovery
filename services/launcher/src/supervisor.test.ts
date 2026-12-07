@@ -41,6 +41,15 @@ server.listen(Number(process.env.PORT), "127.0.0.1");
 setInterval(() => {}, 1000);
 `;
 
+const AUTHED_SERVICE = `
+const { createServer } = require("node:http");
+const server = createServer((request, response) => {
+  response.writeHead(request.url === "/health" && request.headers.authorization === "Bearer health-token" ? 200 : 401).end("ok");
+});
+server.listen(Number(process.env.PORT), "127.0.0.1");
+process.on("SIGTERM", () => { server.close(); process.exit(0); });
+`;
+
 describe("service supervision", () => {
   let workspace = "";
   let basePort = 0;
@@ -50,6 +59,7 @@ describe("service supervision", () => {
     await writeFile(join(workspace, "healthy.cjs"), HEALTHY_SERVICE);
     await writeFile(join(workspace, "exits.cjs"), IMMEDIATE_EXIT);
     await writeFile(join(workspace, "stubborn.cjs"), IGNORES_SIGTERM);
+    await writeFile(join(workspace, "authed.cjs"), AUTHED_SERVICE);
     basePort = 24_000 + (process.pid % 1_000) * 10;
   });
 
@@ -83,6 +93,18 @@ describe("service supervision", () => {
         assert.equal((await fetch(`http://127.0.0.1:${port}/health`)).ok, true);
       }
       assert.deepEqual(started, ["Starting first...", "Starting second..."]);
+    } finally {
+      await supervisor.stop();
+    }
+  });
+
+  test("forwards health headers to the readiness probe", async () => {
+    const supervisor = new Supervisor({ healthAttempts: 100, healthIntervalMs: 50, log: () => {} });
+    try {
+      const definition = service("authed", "authed.cjs", basePort + 9);
+      await supervisor.start([{ ...definition, healthHeaders: { authorization: "Bearer health-token" } }]);
+      assert.equal((await fetch(`http://127.0.0.1:${basePort + 9}/health`, { headers: { authorization: "Bearer health-token" } })).ok, true);
+      assert.equal((await fetch(`http://127.0.0.1:${basePort + 9}/health`)).status, 401);
     } finally {
       await supervisor.stop();
     }

@@ -21,7 +21,7 @@ import {
   type ComponentProps,
   type CSSProperties,
 } from "react";
-import { appendEvolveDirection, isEvidenceSessionReadOnly, isEvolveRunActive, type EvolveAlgorithm, type EvolveDirectionInput } from "@sciencediscovery/schema";
+import { appendEvolveDirection, isEvidenceSessionReadOnly, isEvolveRunLive, type EvolveAlgorithm, type EvolveDirectionInput } from "@sciencediscovery/schema";
 
 import { ApiClient, ApiRequestError } from "./api/client.js";
 import { TOKEN_STORAGE_KEY } from "./state/storage.js";
@@ -30,6 +30,7 @@ import { CREDITS_PROVIDER_NAME, ensureCreditsModel } from "./auth/credits-model.
 import { requiresLocalToken } from "./auth/gate.js";
 import { clearSession, readSession, saveSession, sessionRefreshDelayMs, type UserSession } from "./auth/session.js";
 import { ensureFreshAccountSession } from "./auth/session-refresh.js";
+import { sendWithFreshSession } from "./auth/run-session.js";
 import { LoginPage, hasAuthCallback, settleAuthCallback, settleAuthTicket } from "./views/LoginPage.js";
 import { AccountPage, SignedOutAccount } from "./views/AccountPage.js";
 import { cancelRun, createSession, ensureInbox, getSubagent } from "./api/sessions.js";
@@ -39,6 +40,7 @@ import type {
   ComposerReference,
   PermissionDecision,
   PermissionRequest,
+  Session,
   SessionArtifactOutput,
   Subagent,
   SubagentStep,
@@ -49,13 +51,20 @@ import { resumeGitSkillImport } from "./app/git-skill-import-job.js";
 import type { GuideStep } from "./app/guide.js";
 import { isEmptyTranscript, landingKey } from "./app/landing.js";
 import { canExportSession } from "./app/session-export.js";
+import { sessionTitle } from "./app/session-title.js";
+import { saveTrajectoryExport } from "./app/trajectory-export.js";
+import { exportShellBridge } from "./app/export-bridge.js";
+import { openTrajectoryExport } from "./api/trajectory.js";
+import { retryBlockedReason } from "./app/send-gate.js";
 import { sessionReadOnly, writableAction } from "./app/session-read-only.js";
 import { useIdeaResearches } from "./app/use-idea-researches.js";
 import { useJiuwenReadiness, jwReadyFromBridge, wizardIntroHandled } from "./app/shell-bridge.js";
 import type { ToolDetail } from "./app/tool-io.js";
 import { followSubagent } from "./app/follow-subagent.js";
 import { useFileDrop } from "./app/use-file-drop.js";
+import { startUpload, uploadBlocked } from "./app/upload.js";
 import { useLanguage } from "./app/use-language.js";
+import { panelCanShow, panelStandsOpen } from "./app/panel-width.js";
 import { usePanelWidth } from "./app/use-panel-width.js";
 import { useWorkspace } from "./app/use-workspace.js";
 import { useConfigurationRequests } from "./app/use-configuration-requests.js";
@@ -94,6 +103,7 @@ import { CheckpointRefusedProvider, CheckpointReplyProvider, type CheckpointRepl
 import { Composer, type SeededCommand } from "./views/Composer.js";
 import { ConfirmDialog } from "./views/ConfirmDialog.js";
 import { Conversation } from "./views/Conversation.js";
+import { QueueCard } from "./views/QueueCard.js";
 import { draftEvolveDirection, retryEvolveRun } from "./api/evolve.js";
 import { EvolveCreateDialog } from "./views/evolve/EvolveCreateDialog.js";
 import { IdeaTreeOverrideDialog } from "./views/idea/IdeaTreeOverrideDialog.js";
@@ -107,6 +117,7 @@ import { MemoryCardDialog } from "./views/MemoryCardDialog.js";
 import { OfflineScreen } from "./views/OfflineScreen.js";
 import { Rail } from "./views/Rail.js";
 import { SessionBar } from "./views/SessionBar.js";
+import { Trajectory } from "./views/Trajectory.js";
 import { IdeaResearchCards } from "./views/idea/IdeaResearchCard.js";
 import { IdeaResearchPanel } from "./views/idea/IdeaResearchPanel.js";
 import { LegacyIdeaCard, LegacyIdeaTreePanel, useLegacyIdeaTree } from "./views/idea/LegacyIdeaTree.js";
@@ -118,6 +129,7 @@ import {
 } from "./views/SystemSettingsDialog.js";
 import { Sidebar } from "./views/Sidebar.js";
 import { Toasts } from "./views/Toasts.js";
+import { ArchivedSessionBanner } from "./views/ArchivedSessionBanner.js";
 import { WorkspacePanel, type PanelGroup } from "./views/WorkspacePanel.js";
 import type { TurnArtifact } from "./app/turn-artifacts.js";
 
@@ -149,12 +161,20 @@ export function App({ initialToken }: Props) {
    *  replaced by the sign-in page while the ticket is being exchanged. */
   const [accountOpen, setAccountOpen] = useState(() => returnToAccount.current);
   const [settingsGroup, setSettingsGroup] = useState<SettingsGroup>("general");
+  // 恢复 an archived Session is one request; the flag is what keeps a second
+  // press off it while that request is out (#1686).
+  const [restoringArchived, setRestoringArchived] = useState(false);
   /** Bumped when 设置 closes after showing 技能. The composer's `/` palette reads
    *  the skill catalog once, so a skill installed or edited behind that surface
    *  would otherwise stay missing from — or stale in — the palette until the
    *  window reloads. Another page's close does not re-read it. */
   const [skillsEpoch, setSkillsEpoch] = useState(0);
   const skillsVisited = useRef(false);
+  /** The same signal for 专家: a role disabled, renamed or edited in 设置 must
+   *  reach the composer's 会话设置 row without a window reload, because that row
+   *  is what says whether the open Session's binding is usable. */
+  const [specialistsEpoch, setSpecialistsEpoch] = useState(0);
+  const specialistsVisited = useRef(false);
   /** The citation whose memory card is open. It is a dialog over whichever
    *  document cites it, not a surface: closing it leaves the reader exactly
    *  where the chip was pressed. */
@@ -193,11 +213,18 @@ export function App({ initialToken }: Props) {
    *  `previewTurnArtifact`. Assigned during render, the way `use-workspace`
    *  keeps its own `tabsRef`. */
   const openArtifactInPanelRef = useRef<(output: SessionArtifactOutput) => void>(() => {});
+  /** The same for a turn's file list — see `openWorkspaceFile`. */
+  const openWorkspaceFileRef = useRef<(path: string) => void>(() => {});
+  /** The same for a turn's file change — see `openWorkspaceFileDiff`. */
+  const openWorkspaceFileDiffRef = useRef<(runId: string, path: string) => void>(() => {});
   const outputsRef = useRef<readonly SessionArtifactOutput[]>([]);
   /** The subagent whose execution the panel is showing, if any. It is a
    *  mode of the panel rather than a fourth tab: the transcript's line opens
    *  it, and the panel's own back arrow closes it. */
   const [openSubagentId, setOpenSubagentId] = useState<string | undefined>();
+  /** Which view fills the session area. The trajectory board reads the
+   *  Session it was opened for, so switching Sessions returns to the chat. */
+  const [sessionView, setSessionView] = useState<"conversation" | "trajectory">("conversation");
   /** One input or result block of a tool call, shown in the panel. Like the
    *  subagent, it is a mode of the panel rather than a tab, and the two are
    *  mutually exclusive: one panel can only show one record. */
@@ -235,6 +262,9 @@ export function App({ initialToken }: Props) {
   // a mutable header through every call site.
   const client = useMemo(() => new ApiClient(token, onAuthRejected), [onAuthRejected, token]);
   const { actions, boot, state } = useWorkspace(client, onAuthRejected);
+  useEffect(() => {
+    setSessionView("conversation");
+  }, [state.sessionId]);
   // A Git Skill import keeps running in the API across a reload, but switching
   // its new packages on is the client's work. Pick the job back up once the
   // backend has answered, before the reader opens 设置 again; an extra request
@@ -265,6 +295,31 @@ export function App({ initialToken }: Props) {
     });
   }, [actions]);
   const creditsModelToken = useRef<string | undefined>(undefined);
+  /** Provider syncs run one at a time. Deduping by token alone would let a
+   *  rotation start a second update while the first is still in flight, and
+   *  the older request could finish last, leaving the provider with the token
+   *  the run no longer holds. */
+  const creditsSync = useRef<{ token: string; promise: Promise<void> } | undefined>(undefined);
+  const syncCreditsModel = useCallback((session: UserSession): Promise<void> => {
+    const token = session.accessToken;
+    if (creditsSync.current?.token === token) return creditsSync.current.promise;
+    const previous = creditsSync.current?.promise ?? Promise.resolve();
+    const entry = { token, promise: Promise.resolve() };
+    const promise = previous
+      .catch(() => undefined)
+      .then(() => ensureCreditsModel(client, session))
+      .then((models) => {
+        creditsModelToken.current = token;
+        if (models) void actions.refreshCatalog();
+      })
+      .catch(() => {
+        // Leave the token unset so the next send or effect retries the sync.
+        if (creditsSync.current === entry) creditsSync.current = undefined;
+      });
+    entry.promise = promise;
+    creditsSync.current = entry;
+    return promise;
+  }, [client, actions]);
 
   useEffect(() => {
     if (!accountSession || boot !== "ready") return;
@@ -273,13 +328,8 @@ export function App({ initialToken }: Props) {
     // the SPA's index.html. Skip it instead of failing invisibly.
     if (!accountsConfigured()) return;
     if (creditsModelToken.current === accountSession.accessToken) return;
-    creditsModelToken.current = accountSession.accessToken;
-    void ensureCreditsModel(client, accountSession)
-      .then((models) => {
-        if (models) void actions.refreshCatalog();
-      })
-      .catch(() => undefined);
-  }, [accountSession, actions, boot, client]);
+    void syncCreditsModel(accountSession);
+  }, [accountSession, actions, boot, client, syncCreditsModel]);
   // The account session is what the composer's balance and the sidebar's user
   // card read. The local service token alone is not an account: it is only the
   // credential that lets the shell reach this machine.
@@ -309,7 +359,33 @@ export function App({ initialToken }: Props) {
       if (timerId !== undefined) window.clearTimeout(timerId);
     };
   }, [accountSession]);
-  const resize = usePanelWidth();
+
+  // A suspended window does not run the refresh timer, so the first request
+  // after sleep can carry a token that expired while the machine was idle.
+  // Refresh as soon as the window comes back instead of waiting for the timer.
+  useEffect(() => {
+    if (!accountSession || !accountsConfigured()) return;
+    const refreshNow = () => {
+      void ensureFreshAccountSession(accountSession).then((next) => {
+        if (next && next.accessToken !== accountSession.accessToken) setAccountSession(next);
+      }).catch(() => undefined);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") refreshNow();
+    };
+    window.addEventListener("focus", refreshNow);
+    window.addEventListener("online", refreshNow);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("focus", refreshNow);
+      window.removeEventListener("online", refreshNow);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [accountSession]);
+
+  // The panel's ceiling depends on whether the task column shares the window
+  // with it: both are columns in the same row (#1634).
+  const resize = usePanelWidth(sidebarOpen);
 
   /** The runtime and the open Session's searches. The transcript's run cards
    *  read `runs` directly, which is why the hook exists at this level rather
@@ -794,6 +870,26 @@ export function App({ initialToken }: Props) {
     if (output !== undefined) openArtifactInPanelRef.current(output);
   }, []);
 
+  /**
+   * A row of a turn's file list (#1797): read the file in the panel, where files
+   * are read. It is the workspace's file as it is now and not one fixed version
+   * — only a declared artifact has one of those — so there is nothing to match
+   * on but its path. Stable for the same reason as `previewTurnArtifact`.
+   */
+  const openWorkspaceFile = useCallback((path: string) => {
+    openWorkspaceFileRef.current(path);
+  }, []);
+
+  /**
+   * A row of a turn's file list opens what the run did to that file, which is
+   * what the card is about; the file itself stays reachable from the panel and
+   * from a link in the answer. Stable for the same reason as
+   * `openWorkspaceFile`.
+   */
+  const openWorkspaceFileDiff = useCallback((runId: string, path: string) => {
+    openWorkspaceFileDiffRef.current(runId, path);
+  }, []);
+
   /** Back from a child's record or a tool's text to the panel's own groups. */
   const closePanelDetail = useCallback(() => {
     setOpenSubagentId(undefined);
@@ -842,6 +938,20 @@ export function App({ initialToken }: Props) {
     [actions],
   );
 
+  // Uploading needs a session, and opens one if there is none — so the only
+  // things it cannot survive are the boot itself and the two read-only states:
+  // an archived Session and an imported evidence snapshot, which the server
+  // refuses to write into. Boot is read separately from the gate because a
+  // closed gate has three causes and only two of them are read-only. The
+  // listeners are installed regardless of that: a file dropped on a page that
+  // ignores it would otherwise navigate away from the app entirely.
+  const readOnly = sessionReadOnly(state.detail);
+  const bootReady = boot === "ready";
+  const canUpload = bootReady && readOnly === undefined;
+  /** The same reason the upload refusal gives, so the plus, a paste and the drop
+   *  card cannot disagree about why nothing can be attached. */
+  const attachBlocked = uploadBlocked(bootReady, readOnly);
+
   /**
    * Upload, then show where the file went.
    *
@@ -851,22 +961,28 @@ export function App({ initialToken }: Props) {
    * question this answers: where is it now. Only a file that actually landed
    * moves the panel; a refusal already says so, and rearranging the screen
    * around a failure would be motion about nothing.
+   *
+   * The plus button is disabled in both refusing states, but a drop and a
+   * paste arrive here directly: their refusal has to be said out loud rather
+   * than looking like a gesture the app never saw.
    */
   const upload = useCallback(
     async (files: File[]) => {
-      if (!(await actions.uploadFiles(files))) return;
-      setPanelGroup("files");
-      setWorkspaceOpen(true);
+      await startUpload(files, {
+        bootReady,
+        readOnly,
+        reveal: () => {
+          setPanelGroup("files");
+          setWorkspaceOpen(true);
+        },
+        toast: actions.toast,
+        uploadFiles: actions.uploadFiles,
+        uploading: state.uploading,
+      });
     },
-    [actions],
+    [actions, bootReady, readOnly, state.uploading],
   );
 
-  // Uploading needs a session, and opens one if there is none — so the only
-  // thing it cannot survive is an archived session, which the server refuses
-  // to write into. The listeners are installed regardless of that: a file
-  // dropped on a page that ignores it would otherwise navigate away from the
-  // app entirely.
-  const canUpload = boot === "ready" && sessionReadOnly(state.detail) === undefined;
   const dragging = useFileDrop((files) => void upload(files), canUpload);
 
   /** A session with nothing to read yet shows the welcome page instead of an
@@ -1011,7 +1127,105 @@ export function App({ initialToken }: Props) {
     setAwaitingIdea(true);
   };
 
-  const sendMessage = (content: string, command?: string, direction?: EvolveDirectionInput): boolean => {
+  /** The Session open at each render, read by a send that had to wait. */
+  const sessionIdRef = useRef(state.sessionId);
+  useEffect(() => {
+    sessionIdRef.current = state.sessionId;
+  }, [state.sessionId]);
+  /** The composer surface drawn now; a dropped draft falls back to it. */
+  const surfaceKeyRef = useRef(landingKey(state));
+  surfaceKeyRef.current = landingKey(state);
+  /** Whether the composer drawn now already holds text the reader typed. */
+  const draftRef = useRef<{ owner: string; hasText: boolean }>({ owner: "", hasText: false });
+  const reportDraft = useCallback((hasText: boolean) => {
+    draftRef.current = { owner: surfaceKeyRef.current, hasText };
+  }, []);
+
+  /** Whether a model belongs to the credits provider. */
+  const creditsProviderIds = new Set(
+    state.providers
+      .filter((provider) => provider.name === CREDITS_PROVIDER_NAME)
+      .map((provider) => provider.id)
+      .filter((id): id is string => Boolean(id)),
+  );
+  const isCreditsModel = (model: { providerId?: string }) => model.providerId !== undefined && creditsProviderIds.has(model.providerId);
+
+  /** Whether the run will call the account gateway through the credits model. */
+  const selectedModelUsesCredits = (): boolean => state.models.some(
+    (model) => model.id === state.selectedModelId && isCreditsModel(model),
+  );
+
+  /**
+   * Sends after the credits model is known to carry a usable token.
+   *
+   * A window that was suspended (sleep, or App Nap) does not run the refresh
+   * timer, so the first run after a wake can otherwise reach the account
+   * gateway with an expired token and be reported as a model-authentication
+   * failure. Only a credits run reads that token, so only a credits run waits;
+   * the wait is bounded, and both the refresh and the provider sync are allowed
+   * to fail — the run then starts and reports its own error.
+   */
+  const sendAfterRefresh = (
+    content: string,
+    command: string | undefined,
+    direction: EvolveDirectionInput | undefined,
+    send: () => Promise<unknown>,
+  ): boolean | Promise<boolean> => {
+    const targetSessionId = state.sessionId;
+    const surfaceKey = landingKey(state);
+    const refreshToken = accountSession?.refreshToken;
+    const needsWait = accountsConfigured() && selectedModelUsesCredits() && accountSession !== undefined;
+    let started: ((sent: boolean) => void) | undefined;
+    const startedPromise = needsWait
+      ? new Promise<boolean>((resolve) => { started = resolve; })
+      : undefined;
+    const run = sendWithFreshSession({
+      session: accountSession,
+      needsAccountSession: accountsConfigured() && selectedModelUsesCredits(),
+      targetSessionId,
+      currentSessionId: () => sessionIdRef.current,
+      ensureFreshSession: ensureFreshAccountSession,
+      onSessionRenewed: (session) => {
+        // A refresh that outlived a sign-out must not sign the user back in.
+        if (accountSessionRef.current?.refreshToken === refreshToken) setAccountSession(session);
+      },
+      // The composer holds the draft until the run starts; the run itself then
+      // owns the turn, so this resolves at the start, not at its end.
+      onSendStarted: () => started?.(true),
+      syncProvider: syncCreditsModel,
+      send,
+    });
+    if (!needsWait || startedPromise === undefined) {
+      // A send that does not read the account token keeps the composer's
+      // existing synchronous verdict: the press starts it immediately.
+      void run;
+      return true;
+    }
+    void run.then((outcome) => {
+      if (outcome !== "skipped") return;
+      // The message was written for the surface that was open at the press and
+      // the reader moved on. Keep the sentence there; a draft has no stable
+      // surface to return to, so it lands in the composer drawn now — unless
+      // that composer already holds text, which must not be replaced.
+      if (targetSessionId === undefined && draftRef.current.owner === surfaceKeyRef.current && draftRef.current.hasText) {
+        actions.toast(TEXT.errors.draftNotSent, "error");
+        started?.(false);
+        return;
+      }
+      setSeededCommand({
+        command,
+        direction,
+        nonce: Date.now(),
+        owner: targetSessionId === undefined ? surfaceKeyRef.current : surfaceKey,
+        onlyIfEmpty: true,
+        text: content,
+      });
+      started?.(false);
+    }).catch(() => started?.(false));
+    return startedPromise;
+  };
+
+  const sendMessage = (content: string, command?: string, direction?: EvolveDirectionInput): boolean | Promise<boolean> => {
     if (isEvidenceSessionReadOnly(state.detail)) { actions.toast(TEXT.researchPackage.readOnly, "error"); return true; }
     // An archived Session is read-only on the server, and the composer alone is
     // not enough: a Session with no transcript opens on the welcome page, whose
@@ -1024,8 +1238,7 @@ export function App({ initialToken }: Props) {
     if (command !== undefined && isIdeaTreeCommand(command)) {
       setSeededCommand(undefined);
       rememberAwaitingIdea();
-      void actions.send(composeIdeaMessage(command, content));
-      return true;
+      return sendAfterRefresh(content, command, undefined, () => actions.send(composeIdeaMessage(command, content)));
     }
     // The token came from the design dialog, which collected the goal, the
     // search and the no-sandbox consent before placing it. Sending it is a
@@ -1036,8 +1249,7 @@ export function App({ initialToken }: Props) {
       awaitingSince.current = Date.now();
       setAwaitingRun(true);
       const message = composeEvolveMessage(command, content);
-      void actions.send(direction ? appendEvolveDirection(message, direction) : message);
-      return true;
+      return sendAfterRefresh(content, command, direction, () => actions.send(direction ? appendEvolveDirection(message, direction) : message));
     }
     const goal = evolveCommandGoal(content);
     if (goal !== undefined) {
@@ -1064,8 +1276,7 @@ export function App({ initialToken }: Props) {
     if (isIdeaTreeCommand(content)) {
       rememberAwaitingIdea();
     }
-    void actions.send(content);
-    return true;
+    return sendAfterRefresh(content, undefined, undefined, () => actions.send(content));
   };
 
   /** The current `sendMessage`, read at press time. Holding it in a ref is
@@ -1131,6 +1342,15 @@ export function App({ initialToken }: Props) {
     sessionId: state.sessionId,
   });
 
+  // Whether the panel is stretched over the conversation column. The column is
+  // covered while it is, so it takes no keyboard focus of its own: the focus
+  // would land on a control the reader cannot see. It sits above the boot
+  // screens' early returns like the hooks around it.
+  const [panelFullscreen, setPanelFullscreen] = useState(false);
+  // The search palette floats over the workspace below the panel's full-screen
+  // layer, so the reading mode stands down while it is open.
+  const [searchPaletteOpen, setSearchPaletteOpen] = useState(false);
+
   // Returning from HUAWEI ID takes priority over every other gate: the ticket
   // has to be exchanged even when the machine already has its local token (and
   // therefore a perfectly usable, signed-out workspace). A sign-in that came
@@ -1178,8 +1398,8 @@ export function App({ initialToken }: Props) {
     // that carries the failure's diagnostics, so it must have a listener.
     return (
       <>
-        <OfflineScreen onRetry={actions.retryBoot} reason="unreachable" />
-        <FeedbackDialog />
+        <OfflineScreen client={client} onRetry={actions.retryBoot} reason="unreachable" />
+        <FeedbackDialog client={client} />
       </>
     );
   }
@@ -1222,7 +1442,21 @@ export function App({ initialToken }: Props) {
     );
   }
 
-  const panelOpen = workspaceOpen;
+  // The panel and the sidebar only stand together where the composer still
+  // fits beside them. Narrower than that the panel is *closed*, not merely
+  // hidden: `panel-open`/`workspace-hidden`, the bar's 工作区面板 control and
+  // the panel's own 收起面板 have to describe the same thing, or the click that
+  // opens it destroys its own affordance (review F2 on #1634).
+  // Opening the panel where three columns do not fit but the panel can still be
+  // shown folds the task column — and that has to be a fact about the inputs, not
+  // an event: every way into the panel (bar toggle, tool details, artifacts,
+  // uploads, run and search cards, the guide) sets `workspaceOpen` and nothing
+  // else, so an event-local flag would leave all of them silent in the band
+  // (F8, F10 on #1634). It is not a sidebar preference either: the stored flag is
+  // untouched, and the fold stops applying as soon as the panel closes or the
+  // window is wide enough again (F5).
+  const narrowFoldApplies = workspaceOpen && !resize.fitsThreeColumns && panelCanShow(resize.viewport);
+  const panelOpen = panelStandsOpen(workspaceOpen, sidebarOpen && !narrowFoldApplies, resize.viewport);
 
   /** The ceiling as a phrase, for the two places that state it: the attach
    *  button's tooltip and the drop overlay. `undefined` means the service never
@@ -1262,12 +1496,40 @@ export function App({ initialToken }: Props) {
 
   const shellStyle = { "--panel-width": `${resize.width}px` } as CSSProperties;
 
+  // The archived row belongs to the Session page in both of its shapes. An
+  // archived Session with no messages falls back to the welcome page, and the
+  // row used to be drawn only on the transcript branch — so that Session had no
+  // way out of the archive at all (#1686 review F1).
+  const archivedBanner = sessionReadOnly(state.detail) === "archived" ? (
+    <ArchivedSessionBanner
+      onBack={() => openSettings("session-management")}
+      onRestore={() => void restoreArchived()}
+      restoring={restoringArchived}
+    />
+  ) : null;
+
+  // 恢复 in place: `restoreSession` adopts the server's reply, so the detail
+  // stops being archived and the banner and the composer gate follow without a
+  // navigation. A failure is `mutate`'s toast, and the banner staying put is the
+  // honest result of that.
+  const restoreArchived = async () => {
+    const detail = state.detail;
+    if (detail === undefined || restoringArchived) return;
+    setRestoringArchived(true);
+    try {
+      await actions.restoreSession(detail);
+    } finally {
+      setRestoringArchived(false);
+    }
+  };
+
   const openSettings = (group: SettingsGroup) => {
     setSettingsGroup(group);
     // 会话 / 设置 / 用户 are peers in the rail: opening one puts the other away,
     // so the user page is never buried under the settings surface.
     setAccountOpen(false);
     if (group === "skills") skillsVisited.current = true;
+    if (group === "specialists") specialistsVisited.current = true;
     setSettingsOpen(true);
   };
 
@@ -1278,6 +1540,12 @@ export function App({ initialToken }: Props) {
     if (skillsVisited.current) {
       skillsVisited.current = false;
       setSkillsEpoch((epoch) => epoch + 1);
+    }
+    // The same reasoning for 专家: a disable or an edit there is the reason the
+    // open Session's 专家 row can be stale.
+    if (specialistsVisited.current) {
+      specialistsVisited.current = false;
+      setSpecialistsEpoch((epoch) => epoch + 1);
     }
   };
 
@@ -1307,7 +1575,7 @@ export function App({ initialToken }: Props) {
    *  wants attention, else the newest. The tab appears for any run, so there is
    *  always something behind it when the Session has one. */
   const evolveRun = evolve.runs.find((run) => run.id === evolveRunId)
-    ?? evolve.runs.find((run) => isEvolveRunActive(run.status))
+    ?? evolve.runs.find((run) => isEvolveRunLive(run))
     ?? evolve.runs[0];
   /** Retry writes a new run into the Session, so a read-only Session only
    *  gets the reason. The server enforces the same rule; this keeps the card
@@ -1400,6 +1668,62 @@ export function App({ initialToken }: Props) {
     setSeededCommand({ command, nonce: Date.now(), owner: landingKey(state), text: task });
   };
 
+  /** Put a recalled sentence back when the reader's typing won the field
+   *  (F35): it goes through the queue the way it came — but only while a
+   *  live run is still there to queue behind (F36). Without one, a send is
+   *  an execution the reader never asked for, so the sentence joins the
+   *  draft instead, and the reader decides when (or whether) to send it. */
+  const restoreRecalledSentence = (text: string) => {
+    if (actions.recallQueuedMessage(text)) {
+      actions.toast(TEXT.conversation.queuedEditLostToDraft, "info");
+      return;
+    }
+    setSeededCommand({ nonce: Date.now(), owner: landingKey(state), appendToDraft: true, text });
+    actions.toast(TEXT.conversation.queuedEditNoLiveRun, "info");
+  };
+
+  /** The pencil on a queued row: the prompt comes back to the composer as a
+   *  draft to rewrite — the same channel `cancelIdeaSend` uses to hand a
+   *  sentence back, so no new surface is invented. The row leaves the queue
+   *  and the text comes back as one gesture (F16): sending the rewrite
+   *  cannot queue the question twice, because the row is already out. The
+   *  seed waits for the cancel's own answer (F22): a recall the scheduler
+   *  beat (the row started running, or finished) does not put the prompt in
+   *  the composer — a send from there would duplicate a run already going —
+   *  so the recall reports through its refusal line and the row stays the
+   *  truth on the wall. */
+  const editQueuedRun = async (runId: string) => {
+    const run = state.queuedRuns.find((entry) => entry.id === runId);
+    if (run === undefined) return;
+    // A recall never replaces a sentence the reader wrote (F31): the row
+    // stays and says why, so the recall cannot take the queue's row out and
+    // the draft's text away at the same time — there would be no copy of
+    // either left anywhere.
+    if (draftRef.current.owner === landingKey(state) && draftRef.current.hasText) {
+      actions.toast(TEXT.conversation.queuedEditDraftKept, "info");
+      return;
+    }
+    const outcome = await actions.cancelQueuedRun(runId, { silent: true });
+    if (outcome !== "cancelled") return;
+    // The cancel's round trip is a window the reader can type in (F33): the
+    // first check saw an empty field, this one sees the words typed since.
+    // The row is already gone, so the sentence is put back the way it came —
+    // through the queue while a live run still exists to queue behind, and
+    // into the draft when the window took the live run too (F35/F36): a
+    // notice is not a copy, so either way the sentence stays reachable.
+    if (draftRef.current.owner === landingKey(state) && draftRef.current.hasText) {
+      restoreRecalledSentence(run.prompt);
+      return;
+    }
+    // The same-tick backstop the send path already uses: the composer's own
+    // guard decides on the field as drawn, and a refusal there is not silent
+    // either — the seed's sentence goes back through the same restore path
+    // (`onSeedRefused` below), so nothing the reader wrote and nothing the
+    // recall carried is lost on any interleaving. `origin` names the path
+    // (F41): the refusal handler restores only the queue's own recalls.
+    setSeededCommand({ nonce: Date.now(), origin: "queue-recall", onlyIfEmpty: true, owner: landingKey(state), text: run.prompt });
+  };
+
   const seedIdeaTree = () => seedIdeaCommand(IDEA_TREE_TEAM_COMMAND, ideaTreeTask);
 
   /** A typed Idea Tree command was waiting for the card: turn it into the token
@@ -1464,6 +1788,27 @@ export function App({ initialToken }: Props) {
   // a card asks for.
   openArtifactInPanelRef.current = openDependencyInPanel;
 
+  // A turn's file row opens the workspace file itself: the panel shows the
+  // files group, where a document opened from the workspace belongs, and the
+  // subagent or tool detail steps aside for it as it does for a dependency.
+  openWorkspaceFileRef.current = (path) => {
+    setPanelGroup("files");
+    setWorkspaceOpen(true);
+    setOpenSubagentId(undefined);
+    setOpenTool(undefined);
+    void actions.openFile({ path });
+  };
+
+  // A turn's file row opens the run's change to that file. The panel is where
+  // documents are read, and the comparison is another document there.
+  openWorkspaceFileDiffRef.current = (runId, path) => {
+    setPanelGroup("files");
+    setWorkspaceOpen(true);
+    setOpenSubagentId(undefined);
+    setOpenTool(undefined);
+    void actions.openFileDiff(runId, { path });
+  };
+
   // The dialog only keeps its offset while the panel is still showing the
   // dependency: pointing the panel at another document or another group ends
   // the gesture, and the dialog goes back to the middle of the window.
@@ -1471,7 +1816,7 @@ export function App({ initialToken }: Props) {
     (tab) => tab.id === state.tabs.activeTabId,
   )?.artifactId;
   const linkedToPanel = linkedArtifactId !== undefined
-    && workspaceOpen
+    && panelOpen
     && panelGroup === "artifacts"
     && activeArtifactId === linkedArtifactId;
 
@@ -1492,13 +1837,6 @@ export function App({ initialToken }: Props) {
   // picker would offer a model whose every run fails with 401. The provider
   // stays in the catalog — signing back in needs no setup — it just is not
   // offered until there is an account again.
-  const creditsProviderIds = new Set(
-    state.providers
-      .filter((provider) => provider.name === CREDITS_PROVIDER_NAME)
-      .map((provider) => provider.id)
-      .filter((id): id is string => Boolean(id)),
-  );
-  const isCreditsModel = (model: { providerId?: string }) => model.providerId !== undefined && creditsProviderIds.has(model.providerId);
   const offeredModels = accountSession ? state.models : state.models.filter((model) => !isCreditsModel(model));
   const creditsModelSignedOut = !accountSession
     && state.models.some((model) => model.id === state.selectedModelId && isCreditsModel(model));
@@ -1525,7 +1863,7 @@ export function App({ initialToken }: Props) {
       : (level) => void actions.setReviewLevel(level),
     onRunReview: state.sessionId === undefined ? undefined : () => void actions.runReview(),
     onStopReview: state.sessionId === undefined ? undefined : () => void actions.stopReview(),
-    attachBlocked: canUpload ? undefined : TEXT.composer.attachArchived,
+    attachBlocked,
     attachLimit,
     attachments: state.attachments,
     client,
@@ -1567,6 +1905,23 @@ export function App({ initialToken }: Props) {
     onSelectProject: (projectId) => actions.selectProject(projectId),
     onSelectSpecialist: (specialistId) => void actions.selectSpecialist(specialistId),
     onSend: sendMessage,
+    onDraftChange: reportDraft,
+    // An `onlyIfEmpty` seed the composer refused never landed (F35): the
+    // keystroke outran the shell's report, and the sentence the seed carried
+    // would vanish with the drop. Only the queue's own recalls are restored
+    // (F41: `origin` is how the two paths are told apart) — the row is
+    // already out, so the queue is the one place the sentence can go back
+    // to. A skipped send's back-fill is not this callback's to restore: the
+    // send it was waiting for already decided where the sentence belongs
+    // (the surface it was written for), and re-entering it anywhere else —
+    // the queue of a session the reader has since opened, above all —
+    // would be a write nobody asked for. It keeps the behavior it had
+    // before this PR: the reader's words stay, and the shell's own report
+    // already told them the draft was not sent.
+    onSeedRefused: (seed) => {
+      if (seed.origin !== "queue-recall") return;
+      restoreRecalledSentence(seed.text);
+    },
     onStop: () => void actions.stop(),
     onUpload: (files) => void upload(files),
     // No name when the next conversation goes into no Project: the strip then
@@ -1583,6 +1938,7 @@ export function App({ initialToken }: Props) {
     // page and the conversation are named the way `Landing` is keyed.
     surfaceKey: landingKey(state),
     skillsEpoch,
+    specialistsEpoch,
     unavailableModel: creditsModelSignedOut
       || Boolean(state.detail?.settingsOverrides?.modelId && !state.models.some(model => model.id === state.detail?.settingsOverrides.modelId)),
     unavailableModelText: creditsModelSignedOut ? TEXT.errors.modelSignInRequired : undefined,
@@ -1590,15 +1946,46 @@ export function App({ initialToken }: Props) {
     uploading: state.uploading,
   };
 
-  // The panel takes the sidebar's place rather than sharing the window with
-  // it: the handoff's open-panel frames show the conversation wider by exactly
-  // the 296px the task column gives back.
-  const taskSidebar = sidebarOpen && !panelOpen;
+  /** Save the Session's trajectory evidence. The file is the API's own export,
+   *  so it says the same thing as the apps/web viewer's download. A cancel is
+   *  not a failure and says nothing. */
+  const exportTrajectory = async (session: Session) => {
+    const title = sessionTitle(session.title);
+    try {
+      const result = await saveTrajectoryExport({
+        sessionTitle: title,
+        fetchExport: (signal) => openTrajectoryExport(client, session.id, signal),
+      });
+      if (!result) return;
+      const token = result.token;
+      const bridge = token === undefined ? null : exportShellBridge();
+      actions.toast(
+        TEXT.trajectory.exported(result.filename),
+        "info",
+        token !== undefined && bridge
+          ? { label: TEXT.researchPackage.openLocation, onSelect: () => { void bridge.showInFolder(token); } }
+          : undefined,
+      );
+    } catch {
+      actions.toast(TEXT.trajectory.failed, "error");
+    }
+  };
+
+
+  // The task column and the panel are two columns of the same row, not one
+  // slot with two claimants (#1634): the panel used to hide the sidebar and
+  // "show sidebar" used to close the panel, so a reader could not keep the
+  // session list while looking at the workspace. Each is now opened and closed
+  // on its own, and the panel's width budget carries the sidebar while it is up
+  // (see `panelShellReserve`).
+  const taskSidebar = sidebarOpen && !narrowFoldApplies;
   const showExpand = !taskSidebar;
   const expandSidebar = () => {
-    // The task surface gives the column to the right panel; asking for the
-    // sidebar back is also asking for the panel to step aside.
-    if (workspaceOpen) collapsePanel();
+    // Where the fold is what hid the column, asking for it back is the other
+    // half of the trade: the panel goes and the column returns. Where both
+    // columns fit, the gesture only restores the column — closing the panel
+    // there would undo exactly what #1634 added (F12).
+    if (narrowFoldApplies) setWorkspaceOpen(false);
     setSidebarOpen(true);
   };
 
@@ -1635,6 +2022,7 @@ export function App({ initialToken }: Props) {
               if (!canExportSession(session, state.projects, state.inboxProject?.id)) { actions.toast(TEXT.researchPackage.sourceUnavailable, "error"); return; }
               setPackageRequest({ kind: "export", sessionId: session.id, projectId: session.projectId });
             }}
+            onExportTrajectory={exportTrajectory}
             onImportSession={() => setPackageRequest({ kind: "import", projectId: state.inboxProject?.id })}
             activeProjectId={state.activeProjectId}
             activeSessionId={state.sessionId}
@@ -1646,12 +2034,15 @@ export function App({ initialToken }: Props) {
             searchQuery={state.searchQuery}
             searchResults={state.searchResults}
             onSearch={(query) => actions.search(query)}
+            onSearchMore={() => actions.searchMore()}
+            searchMoreBusy={actions.searchMoreBusy}
             onSearchOpen={(result) => actions.openSearchResult(result)}
+            onSearchPanelChange={setSearchPaletteOpen}
             sessionsByProject={state.sessionsByProject}
           />
         ) : null}
 
-        <main className="main-area">
+        <main className="main-area" inert={panelFullscreen}>
           <SessionBar
             actions={actions}
             detail={state.detail}
@@ -1662,12 +2053,27 @@ export function App({ initialToken }: Props) {
             // title, so the bar carries no Project at all for one.
             projectName={state.activeProject?.kind === "inbox" ? undefined : state.activeProjectName}
             sidebarCollapsed={showExpand}
-            workspaceOpen={workspaceOpen}
+            workspaceOpen={panelOpen}
+            workspaceToggleAvailable={panelCanShow(resize.viewport)}
+            view={sessionView}
+            onViewChange={state.sessionId ? setSessionView : undefined}
           />
-          {landing ? (
+          {sessionView === "trajectory" && state.sessionId !== undefined ? (
+            <Trajectory
+              client={client}
+              onClose={() => setSessionView("conversation")}
+              sessionId={state.sessionId}
+              title={state.detail ? sessionTitle(state.detail.title) : undefined}
+            />
+          ) : landing ? (
             /* The page's category and its open topic row belong to one
                session; the key is what ends them when the session does. */
-            <Landing composer={composerProps} externalSeed={specialistSeed?.sessionId === state.sessionId ? specialistSeed : undefined} key={landingKey(state)} />
+            <Landing
+              composer={composerProps}
+              externalSeed={specialistSeed?.sessionId === state.sessionId ? specialistSeed : undefined}
+              key={landingKey(state)}
+              notice={archivedBanner}
+            />
           ) : (
             <>
               {/* A design the client stopped carrying says so on the card it
@@ -1684,6 +2090,17 @@ export function App({ initialToken }: Props) {
                   configuration={configuration}
                   onConfigurationChange={actions.refreshConfiguration}
                   configurationReadOnly={sessionReadOnly(state.detail) !== undefined}
+                  // The failure card's 重试 re-sends the message through this
+                  // app's one send entry, and says why it cannot when the
+                  // composer could not send either (#1844).
+                  onRetryMessage={(text) => latestSend.current(text)}
+                  retryBlockedReason={retryBlockedReason({
+                    jwReady,
+                    models: offeredModels,
+                    readOnly,
+                    running: state.running,
+                    selectedModelId: state.selectedModelId,
+                  })}
                   // One card per research; the panel is where the tree and the
                   // controls live, so the card itself only opens it. These are
                   // the transcript's foot, not its header: `Conversation` draws
@@ -1727,12 +2144,15 @@ export function App({ initialToken }: Props) {
                   onDecidePermission={decidePermission}
                   onOpenArtifactPanel={openArtifactPanel}
                   onOpenSubagent={openSubagentDetails}
+                  onOpenWorkspaceFile={openWorkspaceFile}
+                  onOpenWorkspaceFileDiff={openWorkspaceFileDiff}
                   onPreviewArtifact={previewTurnArtifact}
                   onPublishArtifact={writableAction(state.detail, actions.publishWorkspaceArtifact)}
                   onOpenTool={openToolDetails}
                   onBranch={isEvidenceSessionReadOnly(state.detail) || state.running ? undefined : messageId => setPackageRequest({ kind: "branch", sessionId: state.detail?.id, projectId: state.detail?.projectId, messageId })}
                   onReferenceClick={openReference}
                   outputs={state.outputs}
+                  executionRuns={state.executionRuns}
                   pending={state.pendingMessage}
                   reviews={state.reviews}
                   reviewerActive={reviewerActive}
@@ -1742,11 +2162,29 @@ export function App({ initialToken }: Props) {
                   workspaceFiles={state.panelFiles}
                 />
               </CheckpointRefusedProvider>
-              {sessionReadOnly(state.detail) === "archived" ? (
-            <p className="session-archived-banner" role="status">{TEXT.errors.archivedBanner}</p>
-          ) : null}
+              {archivedBanner}
           {isEvidenceSessionReadOnly(state.detail) ? null : (
-            <Composer {...composerProps} key={landingKey(state)} />
+            /* The WorkBuddy seat (W3, F15): while anything is queued, the
+                composer moves inside one soft gray card that also lists the
+                queued rows above the input — the reader's press of the queue
+                key and the turns waiting for it share one frame, always in
+                reach. With nothing queued the card stays away and the composer
+                is exactly the box it always was. The wrapper is one element
+                either way (only its class and the card toggle), so the
+                composer beneath is never remounted and the draft it holds,
+                the caret and the palette survive the queue emptying or
+                filling mid-sentence. */
+            <div className={state.queuedRuns.length > 0 ? "queue-card-frame" : "composer-seat"}>
+              {state.queuedRuns.length > 0 ? (
+                <QueueCard
+                  onCancel={sessionReadOnly(state.detail) === undefined ? actions.cancelQueuedRun : undefined}
+                  onEdit={sessionReadOnly(state.detail) === undefined ? editQueuedRun : undefined}
+                  onReorder={sessionReadOnly(state.detail) === undefined ? actions.reorderQueue : undefined}
+                  queuedRuns={state.queuedRuns}
+                />
+              ) : null}
+              <Composer {...composerProps} key={landingKey(state)} />
+            </div>
           )}
             </>
           )}
@@ -1759,8 +2197,14 @@ export function App({ initialToken }: Props) {
           files={state.panelFiles}
           onCloseDetail={closePanelDetail}
           onCollapse={collapsePanel}
+          escapeStandDown={settingsOpen}
+          onFullscreenChange={setPanelFullscreen}
           onReferenceClick={openReference}
           onSelectGroup={setPanelGroup}
+          // The account page and the search palette are drawn below the
+          // panel's full-screen layer, so the reading mode ends when either
+          // opens rather than leaving them hidden under the panel.
+          open={panelOpen && !accountOpen && !searchPaletteOpen}
           outputs={state.outputs}
           resize={resize}
           sessionId={state.sessionId}
@@ -1826,6 +2270,7 @@ export function App({ initialToken }: Props) {
           onClose={closeSettings}
           onGroupChange={(next) => {
             if (next === "skills") skillsVisited.current = true;
+            if (next === "specialists") specialistsVisited.current = true;
             setSettingsGroup(next);
           }}
           // 设置 is where a user looks when the interface is what they cannot
@@ -1887,7 +2332,7 @@ export function App({ initialToken }: Props) {
 
       {evolveCreate === undefined ? null : (
         <EvolveCreateDialog
-          activeRun={evolve.runs.some((run) => isEvolveRunActive(run.status))}
+          activeRun={evolve.runs.some((run) => isEvolveRunLive(run))}
           archived={sessionReadOnly(state.detail) === "archived"}
           error={evolve.error}
           initialAlgorithm={evolveCreate.algorithm}
@@ -1930,11 +2375,7 @@ export function App({ initialToken }: Props) {
           <div className={`drop-card${canUpload ? "" : " is-blocked"}`}>
             <span className="drop-mark" aria-hidden="true">{canUpload ? "⬇" : "⊘"}</span>
             <strong className="drop-title">
-              {canUpload
-                ? TEXT.upload.dropTitle
-                : state.detail?.archivedAt !== undefined
-                  ? TEXT.upload.archived
-                  : TEXT.upload.readOnly}
+              {canUpload ? TEXT.upload.dropTitle : attachBlocked}
             </strong>
             {canUpload ? <span className="drop-body">{TEXT.upload.dropBody(attachLimit)}</span> : null}
           </div>
@@ -1963,7 +2404,7 @@ export function App({ initialToken }: Props) {
         <ConfirmDialog onDismiss={actions.dismissConfirm} request={state.confirm} />
       ) : null}
 
-      <FeedbackDialog />
+      <FeedbackDialog client={client} />
     </CheckpointReplyProvider>
   );
 }

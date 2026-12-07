@@ -14,6 +14,7 @@
 
 import { useState } from "react";
 import { isEvidenceSessionReadOnly } from "@sciencediscovery/schema";
+import { sessionReadOnly } from "../app/session-read-only.js";
 
 import type { WorkspaceActions } from "../app/use-workspace.js";
 import type { SessionDetail } from "../api/types.js";
@@ -32,6 +33,14 @@ interface Props {
   projectName?: string;
   sidebarCollapsed?: boolean;
   workspaceOpen: boolean;
+  /** Whether the panel can be on screen at all at this window width: below the
+   *  panel's own minimum the control is not offered, rather than opening a
+   *  state nothing renders (#1634 F7). */
+  workspaceToggleAvailable?: boolean;
+  /** Which view fills the session area. The switch is offered only for a
+   *  loaded Session; without one there is nothing to inspect. */
+  view?: "conversation" | "trajectory";
+  onViewChange?: (view: "conversation" | "trajectory") => void;
 }
 
 function stamp(detail: SessionDetail): string {
@@ -61,6 +70,9 @@ export function SessionBar({
   projectName,
   sidebarCollapsed,
   workspaceOpen,
+  workspaceToggleAvailable = true,
+  view = "conversation",
+  onViewChange,
 }: Props) {
   const [renaming, setRenaming] = useState(false);
   // A Session that has been started but not read back yet has no detail; it
@@ -82,7 +94,16 @@ export function SessionBar({
       >
         {title}
       </span>
-      {detail && isEvidenceSessionReadOnly(detail) ? <span className="research-readonly-badge">🔒 {TEXT.researchPackage.readOnlyBadge}</span> : null}
+      {detail && (isEvidenceSessionReadOnly(detail) || sessionReadOnly(detail) === "archived") ? (
+        <span
+          className="research-readonly-badge"
+          title={sessionReadOnly(detail) === "archived"
+            ? TEXT.researchPackage.readOnlyArchived
+            : TEXT.researchPackage.readOnlyTitle}
+        >
+          🔒 {TEXT.researchPackage.readOnlyBadge}
+        </span>
+      ) : null}
       <div className="task-head-meta">
         {projectName ? (
           <>
@@ -100,10 +121,28 @@ export function SessionBar({
         ) : null}
       </div>
       <div className="task-head-actions">
+        {detail && onViewChange ? (
+          <div className="view-toggle" role="group" aria-label={TEXT.trajectoryView.title}>
+            <button
+              aria-pressed={view === "conversation"}
+              onClick={() => onViewChange("conversation")}
+              type="button"
+            >
+              {TEXT.trajectoryView.viewConversation}
+            </button>
+            <button
+              aria-pressed={view === "trajectory"}
+              onClick={() => onViewChange("trajectory")}
+              type="button"
+            >
+              {TEXT.trajectoryView.viewTrajectory}
+            </button>
+          </div>
+        ) : null}
         {/* Only the closed state has this button: once the panel is open, its
             own header carries the collapse control, and a second one here
             would be the same action drawn twice. */}
-        {workspaceOpen ? null : (
+        {workspaceOpen || !workspaceToggleAvailable ? null : (
           <button
             aria-expanded={false}
             aria-label={TEXT.sessionBar.workspaceToggle}
@@ -124,7 +163,6 @@ export function SessionBar({
       {renaming && detail ? (
         <PromptDialog
           accept={TEXT.menu.confirm}
-          eyebrow={TEXT.menu.rename}
           fieldLabel={TEXT.sessionBar.sessionTitle}
           onCancel={() => setRenaming(false)}
           onSubmit={(next) => {

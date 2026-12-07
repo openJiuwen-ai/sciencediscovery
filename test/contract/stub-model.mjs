@@ -23,7 +23,8 @@
  *   { tool: "run_shell", arguments: {} }  stream one tool call
  *   { tools: [{ tool, arguments }, ...] }   stream several tool calls in one response (parallel calls)
  *   { fail: 429 }                         answer with that HTTP status
- * and may carry delayMs (wait before answering).
+ * and may carry delayMs (wait before answering), or expectToken (answer 401
+ * unless the request presents that bearer token).
  */
 
 import { createServer } from "node:http";
@@ -126,6 +127,13 @@ export async function startStubModel(steps = {}) {
       if (!step) {
         response.writeHead(500, { "content-type": "application/json" });
         response.end(JSON.stringify({ error: { message: `no scripted ${route} step left` } }));
+        return;
+      }
+      // A step that names its token proves the run followed a rotation between
+      // this request and the one before it.
+      if (step.expectToken !== undefined && request.headers.authorization !== `Bearer ${step.expectToken}`) {
+        response.writeHead(401, { "content-type": "application/json" });
+        response.end(JSON.stringify({ error: { message: "step expected a different model token" } }));
         return;
       }
       if (step.delayMs) await new Promise((resolve) => setTimeout(resolve, step.delayMs));

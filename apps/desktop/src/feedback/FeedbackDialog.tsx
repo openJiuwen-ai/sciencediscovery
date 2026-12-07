@@ -14,6 +14,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import type { ApiClient } from "../api/client.js";
 import {
   FEEDBACK_KINDS,
   FEEDBACK_MAX_BODY,
@@ -30,9 +31,12 @@ import {
 } from "@sciencediscovery/operational-logging/feedback";
 import { errorIssueUrl } from "@sciencediscovery/operational-logging/diagnostics";
 
+import { buildVersionLabel } from "../app/build-identity.js";
+import { delegateExternalToShell } from "../app/shell-bridge.js";
+import { useBuildIdentity } from "../app/use-build-identity.js";
 import { useLanguage } from "../app/use-language.js";
 import { TEXT } from "../text.js";
-import { claimsEscape } from "../views/dialog-escape.js";
+import { useTopmostEscapeWhileOpen } from "../views/use-dialog-escape.js";
 import { subscribeFeedbackOpen, type FeedbackSeed } from "./open.js";
 import { FEEDBACK_IMAGE_ACCEPT, prepareFeedbackImages, type ImagePrepareError } from "./feedback-images.js";
 import {
@@ -50,8 +54,6 @@ import { submitFeedback, type FeedbackFailure } from "./submit.js";
 
 const REPRODUCIBILITY_OPTIONS = ["always", "sometimes", "once"];
 const IMPACT_OPTIONS = ["blocker", "major", "minor"];
-
-declare const __SCIENCE_DISCOVERY_BUILD__: string;
 
 type SubmitState =
   | { state: "idle" }
@@ -83,9 +85,28 @@ async function copyToClipboard(text: string): Promise<boolean> {
   }
 }
 
-export function FeedbackDialog() {
+/**
+ * Open a prefilled issue draft. Under the shell it becomes a system-browser
+ * URL and no window is created; in a plain browser it is the existing blank
+ * tab with the referrer meta. Exported so the branch is testable without
+ * rendering the whole dialog.
+ */
+export function openIssueDraft(url: string): void {
+  if (delegateExternalToShell(url)) return;
+  const tabWindow = window.open("about:blank", "_blank");
+  if (!tabWindow) return;
+  tabWindow.opener = null;
+  tabWindow.document.write('<meta name="referrer" content="no-referrer">');
+  tabWindow.location.replace(url);
+}
+
+export function FeedbackDialog({ client }: { client?: Pick<ApiClient, "request"> } = {}) {
   // Re-render on a language switch so `TEXT.feedback` resolves afresh.
   const locale = useLanguage();
+  // The same identity the About page shows: the shell's version.json first,
+  // then the authenticated /health build. A plain browser has neither and the
+  // payload says "unknown" rather than the desktop bundle's 0.0.0.
+  const build = useBuildIdentity(client);
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<"compose" | "history">("compose");
   const [seed, setSeed] = useState<FeedbackSeed | undefined>(undefined);
@@ -170,17 +191,12 @@ export function FeedbackDialog() {
     setHistory(loadFeedbackHistory(storage()));
   }), []);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (!claimsEscape(event)) return;
-      if (submittingRef.current) return;
-      event.preventDefault();
-      setOpen(false);
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [open]);
+  // The dialog is mounted with the app and open only sometimes, so it takes its
+  // Escape token while it is open: a surface behind it — the workspace panel's
+  // full screen — stands back instead of closing underneath this one.
+  useTopmostEscapeWhileOpen(() => {
+    if (!submittingRef.current) setOpen(false);
+  }, open);
 
   useEffect(() => {
     if (!open || submitState.state !== "idle") return;
@@ -258,7 +274,7 @@ export function FeedbackDialog() {
     const finalBody = `${redactFeedbackText(trimmedBody).slice(0, Math.max(0, FEEDBACK_MAX_BODY - triageSuffix.length))}${triageSuffix}`;
 
     const meta: FeedbackMeta = {
-      version: typeof __SCIENCE_DISCOVERY_BUILD__ === "string" ? __SCIENCE_DISCOVERY_BUILD__ : "unknown",
+      version: buildVersionLabel(build.identity),
       os: typeof navigator === "undefined" ? "unavailable" : navigator.platform || navigator.userAgent,
       locale,
       installId: readFeedbackInstallId(storage()),
@@ -332,11 +348,7 @@ export function FeedbackDialog() {
   }
 
   function openIssueFromFailure(): void {
-    const tabWindow = window.open("about:blank", "_blank");
-    if (!tabWindow) return;
-    tabWindow.opener = null;
-    tabWindow.document.write('<meta name="referrer" content="no-referrer">');
-    tabWindow.location.replace(errorIssueUrl(titleForPayload(), fullText()));
+    openIssueDraft(errorIssueUrl(titleForPayload(), fullText()));
   }
 
   if (!open) return null;
@@ -351,9 +363,9 @@ export function FeedbackDialog() {
         role="dialog"
       >
         <header className="modal-header">
-          <span className="modal-eyebrow">{fb.entry}</span>
+          {/* No chip: the title already says what this dialog is (#1712). */}
           <h2 id="feedback-title">{fb.dialogTitle}</h2>
-          <button aria-label={fb.close} className="modal-close" onClick={close} title={fb.close} type="button">
+          <button aria-label={TEXT.dialog.close} className="modal-close" onClick={close} title={TEXT.dialog.close} type="button">
             ×
           </button>
         </header>

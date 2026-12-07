@@ -12,7 +12,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync
 import { stat } from "node:fs/promises";
 import { createConnection, createServer } from "node:net";
 import { dirname, join, basename } from "node:path";
-import { bootstrapPackaged, needsUnpack, packagedEnv, packagedPaths, type PackagedPaths } from "./bootstrap.ts";
+import { bootstrapPackaged, buildIdentity, needsUnpack, packagedEnv, packagedPaths, type PackagedPaths } from "./bootstrap.ts";
 import { healthUrl, resolveDataDir, resolveRepoRoot, tokenFilePath, uiUrl } from "./config.ts";
 import {
   darwinRoleMenu, IS_DARWIN, shellLogDirFor, shouldInstallRoleMenu, shouldQuitOnAllWindowsClosed, wantsTray,
@@ -27,6 +27,8 @@ import { parseRegDword, parseRegQueryValue, parseScutilProxy, proxyEnvFromSystem
 import { uninstallFootprints, type DataFootprint } from "./uninstall-data.ts";
 import { COLD_BACKEND_TIMEOUT_MS, killStackTree, spawnStack, startupBudgetMs, stopExternalStack, summarizeStackFailure, waitHealthy, waitHealthyOrExited, type StackHandle } from "./stack.ts";
 import { shouldRetryUiLoad, UI_LOAD_RETRY_LIMIT, uiLoadRetryDelayMs, waitForUiOrigin } from "./ui-retry.ts";
+import { installShellNavigation, openExternalUrl } from "./navigation-guard.ts";
+import { parseHttpUrl } from "./navigation-policy.ts";
 import { loadWindowState, saveWindowState } from "./window-state.ts";
 import { loadExportState, saveExportState } from "./export-state.ts";
 import { ExportSinks } from "./export-sink.ts";
@@ -431,9 +433,10 @@ function watchAgentReady(endpoints: Endpoints, dataDir: string | null): void {
           // catalog load (stdio spawn + tools/list) overlaps the ready screen
           // instead of the first chat run. Best-effort, off the critical path;
           // failures are logged only and never surface to the user.
+          const warmupStartedAt = Date.now();
           void runFirstChatWarmup(endpoints.ui, token).then(
-            (status) => logToDisk(`[warmup] first-chat ${FIRST_CHAT_WARMUP_PATH} -> ${status}`),
-            (err: unknown) => logToDisk(`[warmup] first-chat ${FIRST_CHAT_WARMUP_PATH} failed: ${String(err)}`),
+            (status) => logToDisk(`[warmup] first-chat ${FIRST_CHAT_WARMUP_PATH} -> ${status} elapsed=${Date.now() - warmupStartedAt}ms`),
+            (err: unknown) => logToDisk(`[warmup] first-chat ${FIRST_CHAT_WARMUP_PATH} failed after ${Date.now() - warmupStartedAt}ms: ${String(err)}`),
           );
           send({ ready: true });
           clearAgentWatch();
@@ -824,7 +827,7 @@ async function ensureBackend(
     Object.assign(process.env, inplaceEnv);
     const extraEnv: NodeJS.ProcessEnv = {
       ...(dataDir ? { SCIENCE_DISCOVERY_DATA_DIR: dataDir } : {}),
-      ...stackEnvForPorts(ports),
+      ...stackEnvForPorts(ports, process.env.SCIENCE_AGENT_RUNNER_HOST),
       ...loopbackGuard,
       ...(proxyEnv ?? {}),
       ...inplaceEnv,
@@ -1048,6 +1051,15 @@ async function startupFlow(proxyEnv: NodeJS.ProcessEnv | null): Promise<void> {
   // watching in the background and "error" offers a retry.
 }
 
+/** [About] The packaged build's identity, for the SPA's 设置 › 关于 page.
+ *  The manifest wins; a dev checkout (no packaged resources) still answers
+ *  `app.getVersion()` and the host platform, which are real values rather
+ *  than a placeholder. */
+ipcMain.handle("sd-shell:build-identity", () => buildIdentity(
+  packaged?.resourcesPath ?? null,
+  { appVersion: app.getVersion(), platform: process.platform },
+));
+
 ipcMain.handle("sd-shell:retry-backend", () => {
   if (startupFlowInFlight || wizardMode) return;
   startupFlowInFlight = true;
@@ -1166,7 +1178,7 @@ async function startWizardBackend(dataDir: string, proxyEnv: NodeJS.ProcessEnv |
     Object.assign(process.env, inplaceEnv);
     const extraEnv: NodeJS.ProcessEnv = {
       SCIENCE_DISCOVERY_DATA_DIR: dataDir,
-      ...stackEnvForPorts(ports),
+      ...stackEnvForPorts(ports, process.env.SCIENCE_AGENT_RUNNER_HOST),
       ...loopbackGuard,
       ...(proxyEnv ?? {}),
       ...inplaceEnv,
@@ -1520,6 +1532,15 @@ function createWindow(): void {
       sandbox: true,
     },
   });
+  // Every http(s) link outside the app leaves for the system browser; the
+  // app's own origin and the shell pages keep navigating in this window.
+  // Installed before the first load so no entry point can be missed.
+  installShellNavigation(mainWindow.webContents, {
+    distDir,
+    uiUrl: () => currentEndpoints?.ui ?? null,
+    openExternal: (url) => electronShell.openExternal(url),
+    log: logToDisk,
+  });
   // Renderer console errors → shell.log. An e2e run caught a renderer crash
   // (null deref in enterStep2 froze the wizard) while every backend log
   // looked healthy — off the dev machine that failure mode is invisible in
@@ -1791,13 +1812,19 @@ async function beginSignInCallback(): Promise<{ callbackUrl: string }> {
   return { callbackUrl: server.callbackUrl };
 }
 
+/** The renderer bridge's only opener: parse, re-stringify, and hand the OS
+ *  http(s) only. Returns false when the URL is rejected or the OS refuses,
+ *  so the caller can keep its copyable-URL fallback. */
+function openExternalHttp(value: unknown): Promise<boolean> {
+  return openExternalUrl(value, (url) => electronShell.openExternal(url), log);
+}
+
+ipcMain.handle("sd-shell:open-external", (_event, url: unknown) => openExternalHttp(url));
+
 ipcMain.handle("sd-shell:account-signin-begin", () => beginSignInCallback());
 ipcMain.handle("sd-shell:account-signin-open", async (_event, url: unknown) => {
-  if (typeof url !== "string") throw new Error("account sign-in URL must be a string");
-  const target = new URL(url);
-  if (target.protocol !== "https:" && target.protocol !== "http:") {
-    throw new Error("account sign-in URL must be http or https");
-  }
+  const target = parseHttpUrl(url);
+  if (!target) throw new Error("account sign-in URL must be http or https");
   await electronShell.openExternal(target.toString());
 });
 ipcMain.handle("sd-shell:account-signin-cancel", () => { stopSignInCallback(); });

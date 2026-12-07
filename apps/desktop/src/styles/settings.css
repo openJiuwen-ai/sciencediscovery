@@ -132,7 +132,7 @@
   place-items: center;
   width: 22px;
   height: 22px;
-  border-radius: 50%;
+  border-radius: 8px;
   color: #808080;
   transform: translateY(-50%);
 }
@@ -620,7 +620,7 @@ a.secondary-button {
   min-height: 38px;
   padding: 8px 18px;
   border: 1px solid var(--danger-border);
-  border-radius: var(--radius-s);
+  border-radius: 12px;
   background: var(--surface);
   color: var(--danger);
   font-size: 13px;
@@ -1091,7 +1091,7 @@ a.secondary-button {
   width: 100%;
   padding: 9px 10px;
   border: 0;
-  border-radius: var(--radius-s);
+  border-radius: var(--radius-m);
   background: transparent;
   font: inherit;
   text-align: left;
@@ -1421,7 +1421,7 @@ a.secondary-button {
   width: 28px;
   height: 28px;
   border: 0;
-  border-radius: 7px;
+  border-radius: 8px;
   background: transparent;
   color: var(--text-secondary);
   font-size: 18px;
@@ -1436,13 +1436,13 @@ a.secondary-button {
   display: inline-flex;
   flex: 0 0 auto;
   padding: 2px;
-  border-radius: 9px;
+  border-radius: 14px;
   background: var(--surface-subtle);
 }
 .skill-editor-mode button {
   padding: 4px 11px;
   border: 0;
-  border-radius: 7px;
+  border-radius: 12px;
   background: transparent;
   color: var(--text-secondary);
   font: inherit;
@@ -1660,7 +1660,7 @@ a.secondary-button {
   height: 24px;
   padding: 0;
   border: 1px solid transparent;
-  border-radius: 4px;
+  border-radius: 8px;
   background: transparent;
   color: #191919;
   transition: background 0.15s ease, color 0.15s ease;
@@ -1699,7 +1699,7 @@ a.secondary-button {
   height: 34px;
   padding: 0 8px;
   border: 0;
-  border-radius: 8px;
+  border-radius: 12px;
   background: transparent;
   color: #191919;
   font: inherit;
@@ -1755,7 +1755,7 @@ a.secondary-button {
   place-items: center;
   width: 24px;
   height: 24px;
-  border-radius: 6px;
+  border-radius: 8px;
   color: #808080;
 }
 .skill-dialog-close:hover { background: #f0f0f0; color: #191919; }
@@ -1773,7 +1773,7 @@ a.secondary-button {
   height: 28px;
   min-width: 84px;
   padding: 0 16px;
-  border-radius: 999px;
+  border-radius: 12px;
   font-size: 12px;
 }
 
@@ -1836,7 +1836,7 @@ a.secondary-button {
   white-space: nowrap;
 }
 .skill-upload-file-copy small { color: #808080; font-size: 12px; }
-.skill-upload-reselect { height: 24px; padding: 0 12px; border-radius: 999px; font-size: 12px; }
+.secondary-button.skill-upload-reselect { height: 24px; padding: 0 12px; border-radius: var(--radius-m); font-size: 12px; }
 
 /* 从 GitHub 导入: the two ends of the import, the URL, then what it found. */
 .skill-git-intro { display: grid; justify-items: center; gap: 4px; }
@@ -1860,7 +1860,7 @@ a.secondary-button {
   border-radius: 6px;
 }
 .skill-git-url-row .field-input.is-error { border-color: #f23030; background: #fce3e1; }
-.skill-git-url-row .secondary-button { height: 32px; border-radius: 999px; }
+.skill-git-url-row .secondary-button { height: 32px; border-radius: 12px; }
 .skill-git-advanced { margin-top: 4px; }
 .skill-git-advanced summary { margin-bottom: 8px; color: #808080; font-size: 12px; cursor: pointer; }
 .skill-dialog .skill-git-results {
@@ -1897,7 +1897,7 @@ a.secondary-button {
   gap: 8px;
   height: 34px;
   padding: 0 8px;
-  border-radius: 8px;
+  border-radius: var(--radius-m);
 }
 .skill-add-icon { width: 16px; height: 16px; border: 0; background: none; }
 .skill-add-icon svg { width: 16px; height: 16px; }
@@ -1946,7 +1946,7 @@ a.secondary-button {
   place-items: center;
   width: 20px;
   height: 20px;
-  border-radius: 4px;
+  border-radius: 8px;
   color: #808080;
 }
 .skill-toast-close:hover { background: rgba(0, 0, 0, .06); color: #191919; }
@@ -2285,7 +2285,7 @@ a.secondary-button {
   justify-content: center;
   width: 24px;
   height: 24px;
-  border-radius: 4px;
+  border-radius: var(--radius-s);
   color: #191919;
 }
 .skill-tree-tool:hover { background: #f0f0f0; }
@@ -2307,7 +2307,7 @@ a.secondary-button {
   justify-content: center;
   width: 24px;
   height: 24px;
-  border-radius: 4px;
+  border-radius: 8px;
   color: #191919;
 }
 .skill-tree-action:hover { background: #f0f0f0; }
@@ -2331,7 +2331,7 @@ a.secondary-button {
   justify-content: center;
   width: 24px;
   height: 24px;
-  border-radius: 4px;
+  border-radius: var(--radius-s);
   color: #01802b;
 }
 .skill-tree-check:hover { background: #f0f0f0; }
@@ -2408,7 +2408,7 @@ a.secondary-button {
   height: 28px;
   min-width: 84px;
   padding: 0 16px;
-  border-radius: 999px;
+  border-radius: 12px;
   font-size: 12px;
 }
 .skill-confirm-accept {
@@ -2423,3 +2423,87 @@ a.secondary-button {
    switch and the delete live here now, and their failure used to be drawn in
    a list branch that is no longer mounted. */
 .skill-subpage-notices { display: grid; gap: 6px; margin: 0 0 12px; }
+
+.settings-catalog-actions .pill-button { border-radius: var(--radius-m); }
+
+/* The one back affordance (#1649). It sits in a page's action row, which is
+ * what puts it at the bottom-right instead of above the title, and the row's
+ * own `justify-content: flex-end` is what keeps it there: a main-axis auto
+ * margin would absorb the free space and drop it at the far left of the window
+ * again (#1667 review F1). `--text-hint` is the token this size clears AA
+ * with; `--muted` is 4.48:1 on white (#1667 review F2). */
+.back-action {
+  border: 0;
+  background: transparent;
+  color: var(--text-hint);
+  font-size: 13px;
+  padding: 2px 0;
+  cursor: pointer;
+}
+.back-action:hover:not(:disabled) { color: var(--text-heading); }
+.back-action:disabled { opacity: 0.5; cursor: default; }
+
+/* The directory's own search box (#1814): 16 pages in four categories is a tree
+ * a reader should not have to walk when they know the page's name. */
+.settings-nav-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px 6px;
+}
+
+.settings-nav-search input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-s, 6px);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.settings-nav-search input:focus-visible {
+  outline: 2px solid var(--primary-strong);
+  outline-offset: 1px;
+}
+
+/* The box is `type="search"` on purpose — the field is a search field — and
+ * Chromium then paints its own cancel ✕ inside it, next to the app's clear
+ * button. Two ways to do one thing, and the UA one has no accessible name, so
+ * the UA affordance is hidden and the app's button stays the only one (#1817
+ * review). The desktop shell is Chromium, so the prefixed rule is enough. */
+.settings-nav-search input[type="search"]::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.settings-nav-search-clear {
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  line-height: 1;
+}
+
+.settings-nav-search-clear:hover {
+  color: var(--text);
+}
+
+.settings-nav-empty {
+  margin: 4px 12px 8px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+/* The page the arrow keys are on, while the query is being typed. */
+.settings-group-nav button.is-nav-active {
+  background: var(--surface-hover);
+  color: var(--text-heading);
+}
+

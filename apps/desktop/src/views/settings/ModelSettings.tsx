@@ -27,6 +27,7 @@ import { useLoaded } from "../../app/use-loaded.js";
 import type { WorkspaceActions, WorkspaceState } from "../../app/use-workspace.js";
 import { formatStamp, TEXT } from "../../text.js";
 import { ModelForm } from "../ModelForm.js";
+import { effectiveModelTimeoutMs, modelTimeoutChange, modelTimeoutSeconds, parseModelTimeoutSeconds } from "../model-timeout.js";
 import { modelTestFailure, modelTestFailureLine } from "../model-test-failure.js";
 import { providerName } from "../provider-name.js";
 import { ListSelect, type ListChoice } from "./ListSelect.js";
@@ -74,6 +75,15 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
   const [draft, setDraft] = useState("");
   const [saving, setSaving] = useState(false);
   const [renameFailure, setRenameFailure] = useState<string>();
+  /** The probe limit being typed on the open row, in seconds. */
+  const [timeoutDraft, setTimeoutDraft] = useState("");
+  /** Whether the reader has edited that box since the row opened or the last
+   *  save. An untouched box that loses focus is not a request to store
+   *  anything: for a model without a value of its own it holds the inherited
+   *  limit. An edited one is, even when the typed number equals what was shown. */
+  const [timeoutEdited, setTimeoutEdited] = useState(false);
+  const [savingTimeout, setSavingTimeout] = useState(false);
+  const [timeoutFailure, setTimeoutFailure] = useState<string>();
   /** A failed delete, kept on the row it belongs to: once the dialog closes the
    *  row is the only thing that still identifies the action. */
   const [rowFailure, setRowFailure] = useState<{ id: string; message: string }>();
@@ -110,6 +120,12 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
     // field should start from the words on screen.
     setDraft(next ? providerName(profile.name) : "");
     setRenameFailure(undefined);
+    // The box shows the limit a test of this model waits for now, which may be
+    // the model's own value or one inherited from the deployment.
+    const displayedTimeout = next ? modelTimeoutSeconds(effectiveModelTimeoutMs(profile)) : "";
+    setTimeoutDraft(displayedTimeout);
+    setTimeoutEdited(false);
+    setTimeoutFailure(undefined);
   };
 
   const saveName = async (profile: ModelProfile) => {
@@ -130,10 +146,75 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
     }
   };
 
+  /**
+   * Save the probe limit of the open row.
+   *
+   * Seconds are what the reader types; milliseconds are what the service
+   * stores. A non-integer or out-of-range entry stays in the box with the
+   * reason beside it, so a typo is never written as a clamped value the reader
+   * did not ask for. An edited box is saved whenever its number differs from
+   * what the model stores. That includes a model which stores nothing and
+   * currently inherits the deployment's limit: typing the inherited number
+   * makes it the model's own, so the model stops following the deployment.
+   */
+  const saveTimeout = async (profile: ModelProfile) => {
+    // A save already on its way carries this box's number: the box cannot be
+    // edited while it is disabled, and losing focus when it is disabled is not
+    // a second request.
+    if (!timeoutEdited || savingTimeout) return;
+    const milliseconds = parseModelTimeoutSeconds(timeoutDraft);
+    if (milliseconds === undefined) {
+      setTimeoutFailure(TEXT.settings.model.timeoutInvalid);
+      return;
+    }
+    setTimeoutFailure(undefined);
+    const change = modelTimeoutChange(profile, milliseconds);
+    if (change === undefined) {
+      // The model already holds this number.
+      setTimeoutEdited(false);
+      return;
+    }
+    setSavingTimeout(true);
+    try {
+      await updateModel(client, profile, {
+        connectivityTimeoutMs: change,
+        model: profile.model,
+        name: profile.name,
+      });
+      // The edit ends only once the number is stored. Until then the box shows
+      // a limit the service may not hold yet, which a test started from this
+      // row has to know.
+      setTimeoutEdited(false);
+      await actions.refreshCatalog();
+    } catch (reason) {
+      setTimeoutFailure(reason instanceof Error ? reason.message : TEXT.settings.model.timeoutSaveFailed);
+    } finally {
+      setSavingTimeout(false);
+    }
+  };
+
+  /**
+   * Test the model from its row.
+   *
+   * A test started while the row's limit box is edited runs under the number
+   * in that box, not under whatever the service stored before: the save that
+   * follows an edit may still be on its way, or may have been refused. A box
+   * that is edited but is not a valid limit stops the test instead of quietly
+   * measuring another value. An untouched box adds nothing, and the service
+   * resolves the limit itself.
+   */
   const probeModel = async (profile: ModelProfile) => {
+    let editedLimitMs: number | undefined;
+    if (openId === profile.id && timeoutEdited) {
+      editedLimitMs = parseModelTimeoutSeconds(timeoutDraft);
+      if (editedLimitMs === undefined) {
+        setTimeoutFailure(TEXT.settings.model.timeoutInvalid);
+        return;
+      }
+    }
     setProbing(profile.id);
     try {
-      const result = await testModel(client, profile.id);
+      const result = await testModel(client, profile.id, false, editedLimitMs);
       setProbe((current) => ({
         ...current,
         [profile.id]: result.ok
@@ -204,21 +285,24 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
                     {unavailable ? <Tag tone="off">{TEXT.settings.model.requiresSignIn}</Tag> : null}
                   </span>
                   <small>
-                    {profile.model}
+                    <span className="model-row-name">{profile.model}</span>
                     {/* The row is one line with an ellipsis, so a failure's tail —
                       * the API's own diagnosis — is cut before it can be read. The
                       * title carries the whole line the row cannot show; a passing
                       * probe already spells its notice out inside the row. */}
                     {probeResult ? (
                       <span
-                        className="model-row-probe"
+                        className={`model-row-probe ${probeResult.ok ? "is-ok" : "is-fail"}`}
                         title={probeResult.ok ? TEXT.settings.model.testOkNotice : probeResult.text}
                       >
-                        {" · "}{probeResult.text}
-                        {/* Visible, not tooltip-only: a reader who never hovers
-                          still sees what the pass does not prove (#824). */}
+                        {probeResult.text}
+                        {/* One clause, not two sentences (#1635): the pass keeps a
+                          visible limit on what it proves, because a title is not
+                          reachable by keyboard or touch — the reader who never hovers
+                          is exactly the one the caveat exists for (#824). The full
+                          sentence stays in the title. */}
                         {probeResult.ok ? (
-                          <em className="model-row-probe-note">{" · "}{TEXT.settings.model.testOkNotice}</em>
+                          <em className="model-row-probe-note">{" · "}{TEXT.settings.model.testOkShort}</em>
                         ) : null}
                       </span>
                     ) : null}
@@ -318,6 +402,30 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
                         </div>
                       </>
                     )}
+                    <label className="model-field">
+                      <span>{TEXT.settings.model.timeout}</span>
+                      <input
+                        className="field-input"
+                        disabled={savingTimeout}
+                        inputMode="numeric"
+                        onBlur={() => void saveTimeout(profile)}
+                        onChange={(event) => {
+                          setTimeoutDraft(event.target.value);
+                          setTimeoutEdited(true);
+                          setTimeoutFailure(undefined);
+                        }}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter") {
+                            event.preventDefault();
+                            void saveTimeout(profile);
+                          }
+                        }}
+                        spellCheck={false}
+                        value={timeoutDraft}
+                      />
+                    </label>
+                    <small className="field-help">{TEXT.settings.model.timeoutHint}</small>
+                    {timeoutFailure ? <small className="row-note is-error">{timeoutFailure}</small> : null}
                   </div>
                 ) : null}
                 {rowFailure?.id === profile.id ? (

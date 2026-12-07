@@ -12,12 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 
 import type { WorkbenchSearchResponse, WorkbenchSearchResult } from "../api/types.js";
 import { groupsFor, searchDetail, searchSnippet } from "../app/session-search.js";
 import { TEXT } from "../text.js";
 import { SearchHitIcon } from "./search-hit-icons.js";
+import { DIALOG_SURFACE } from "./dialog-escape.js";
 import { useTopmostEscape } from "./use-dialog-escape.js";
 
 /** 全部 groups every hit by kind; a kind shows only that kind. */
@@ -33,6 +34,10 @@ interface Props {
   kind: SearchKindFilter;
   onClose: () => void;
   onKind: (kind: SearchKindFilter) => void;
+  /** Ask for the next page; only drawn when the route reported more. */
+  onMore: () => void;
+  /** The next page is on its way. */
+  moreBusy: boolean;
   onPick: (result: WorkbenchSearchResult) => void;
   onQuery: (query: string) => void;
   onRetry: () => void;
@@ -54,21 +59,86 @@ export function SearchDialog({
   kind,
   onClose,
   onKind,
+  onMore,
+  moreBusy,
   onPick,
   onQuery,
   onRetry,
 }: Props) {
   const field = useRef<HTMLInputElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
   const [active, setActive] = useState(-1);
+  /** Picking a hit is not closing: the app is about to move the reader there, so
+   *  the focus follows the reader instead of coming back to the magnifier. */
+  const moving = useRef(false);
 
+  /**
+   * This dialog is modal, so the rest of the window is not part of what the
+   * reader is looking at while it is open.
+   *
+   * Everything outside the dialog's own ancestor chain is marked `inert`
+   * (unfocusable, unclickable) rather than hidden: the surface behind is still
+   * painted, it just cannot take the focus or a click. The element that opened
+   * the search is captured here and given the focus back on close — the sidebar
+   * magnifier, in practice — so no opener has to wire its own reference.
+   */
   useEffect(() => {
+    const current = panel.current;
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
+    const inerted: Element[] = [];
+    let node: Element | null = current;
+    while (node?.parentElement) {
+      for (const sibling of Array.from(node.parentElement.children)) {
+        if (sibling === node || sibling.hasAttribute("inert")) continue;
+        // A layer that is itself a dialog is not background: inerting the
+        // settings page because a search opened over it would leave the reader
+        // with a surface they can see and cannot use.
+        if (sibling.matches(DIALOG_SURFACE)) continue;
+        sibling.setAttribute("inert", "");
+        inerted.push(sibling);
+      }
+      node = node.parentElement;
+    }
     field.current?.focus();
+    return () => {
+      for (const element of inerted) element.removeAttribute("inert");
+      // One owner of the focus return: this effect captured the opener, and it
+      // is the only place that gives the focus back (the sidebar used to do it
+      // again, which pulled the focus back even when a hit had been picked).
+      // The opener may have been unmounted while the dialog was open (a session
+      // switch or a list refresh); focusing a detached node is a no-op that
+      // drops the focus on `body`, so it is checked first.
+      if (!moving.current && opener?.isConnected) opener.focus();
+    };
   }, []);
 
-  // The footer's kinds are buttons: a reader who picked one has the focus there,
-  // not in the field, and Escape has to close the dialog wherever the focus sits.
-  // Tab is not trapped — the page behind stays reachable, which is the one limit
-  // this dialog keeps.
+  /**
+   * Tab stays inside the dialog. The footer's kinds are buttons, so a reader who
+   * picked one has the focus there; without this, the next Tab walked into the
+   * page behind the modal.
+   */
+  const trapTab = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "Tab") return;
+    const root = panel.current;
+    if (!root) return;
+    const focusable = Array.from(
+      root.querySelectorAll<HTMLElement>("button:not([disabled]), input:not([disabled]), [tabindex='0']"),
+    ).filter((element) => element.getClientRects().length > 0);
+    const first = focusable[0];
+    const last = focusable.at(-1);
+    if (first === undefined || last === undefined) return;
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+      return;
+    }
+    if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  };
+
+  // Escape closes the dialog wherever the focus sits (the field or a kind button).
   useTopmostEscape(onClose);
 
   const groups = groupsFor(results?.results ?? [], kind);
@@ -87,7 +157,7 @@ export function SearchDialog({
         onClose();
       }}
     >
-      <div aria-label={TEXT.sidebar.searchLabel} aria-modal="true" className="search-panel" role="dialog">
+      <div aria-label={TEXT.sidebar.searchLabel} aria-modal="true" className="search-panel" onKeyDown={trapTab} ref={panel} role="dialog">
         <div className="search-panel-head">
           <svg aria-hidden="true" className="search-panel-glyph" fill="none" height="16" stroke="currentColor"
             strokeLinecap="round" strokeWidth="1.8" viewBox="0 0 24 24" width="16">
@@ -115,6 +185,7 @@ export function SearchDialog({
                 const hit = hits[active];
                 if (hit !== undefined) {
                   event.preventDefault();
+                  moving.current = true;
                   onPick(hit);
                 }
               }
@@ -145,7 +216,11 @@ export function SearchDialog({
           ) : query.trim() === "" ? (
             <p className="search-panel-note">{TEXT.sidebar.searchHint}</p>
           ) : results === undefined ? null : hits.length === 0 ? (
-            <p className="search-panel-note">{TEXT.sidebar.searchEmpty(query.trim())}</p>
+            <p className="search-panel-note">
+              {/* With pages left, "nothing matches" is a claim about the whole
+                  query: this kind simply has no hit inside what was loaded. */}
+              {results.hasMore ? TEXT.sidebar.searchMoreAny : TEXT.sidebar.searchEmpty(query.trim())}
+            </p>
           ) : (
             groups.map((group) => (
               <div className="search-panel-group" key={group.kind}>
@@ -159,7 +234,10 @@ export function SearchDialog({
                   <button
                     className={`search-hit${hits[active] === result ? " is-active" : ""}`}
                     key={`${result.kind}:${result.id}`}
-                    onClick={() => onPick(result)}
+                    onClick={() => {
+                      moving.current = true;
+                      onPick(result);
+                    }}
                     type="button"
                   >
                     <SearchHitIcon kind={result.kind} path={result.path} />
@@ -171,12 +249,34 @@ export function SearchDialog({
                       {searchSnippet(result) === undefined ? null : (
                         <span className="search-hit-snippet">{searchSnippet(result)}</span>
                       )}
+                      {result.contentUnsearchable === undefined ? null : (
+                        <span className="search-hit-note">{TEXT.sidebar.searchUnsearchable(result.contentUnsearchable)}</span>
+                      )}
                     </span>
                   </button>
                 ))}
               </div>
             ))
           )}
+          {results !== undefined && results.hasMore ? (
+            <div className="search-panel-more">
+              {/* The route counts past the page it sent; say so rather than
+                  letting the list look complete at the first 20 hits. Under a
+                  kind filter the totals describe every kind, so the row stops
+                  at saying that more exist. */}
+              <span className="search-panel-more-count">
+                {kind === "all" ? TEXT.sidebar.searchShown(results.results.length, results.total) : TEXT.sidebar.searchMoreAny}
+              </span>
+              <button
+                className="search-panel-more-button"
+                disabled={moreBusy}
+                onClick={onMore}
+                type="button"
+              >
+                {TEXT.sidebar.searchMore}
+              </button>
+            </div>
+          ) : null}
         </div>
 
         <div className="search-panel-foot" role="group" aria-label={TEXT.sidebar.searchKinds}>

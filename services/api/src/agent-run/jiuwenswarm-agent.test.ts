@@ -25,12 +25,15 @@ import { Type } from "typebox";
 
 import { DurableContextStore } from "@sciencediscovery/context";
 import { subagentCapableParentRunTimeoutMs } from "@sciencediscovery/specialist";
+import { PermissionWaitExpiredError } from "@sciencediscovery/schema";
 
 import { createToolRegistry, startPluginScope, type NativeAgentOptions } from "../native-agent/index.js";
 import {
   createJiuwenSwarmAgentFactory,
   jiuwenSwarmSessionKey,
   jiuwenSwarmConfigFromEnv,
+  jiuwenSwarmWebBackend,
+  webSettingsBackends,
 } from "./jiuwenswarm-agent.js";
 
 /** A fake adapter: records the request and lets each test script the reply. */
@@ -502,6 +505,67 @@ test("a call JiuwenSwarm turned away before it reached the bridge (denied) is st
   }
 });
 
+test("a fatal tool failure ends the run instead of becoming a result the model reads", async () => {
+  // #1765, the JiuwenSwarm half. The bridge is an HTTP handler, a task apart
+  // from the one awaiting the model, so nothing thrown here can propagate into
+  // the run. It used to answer with a `TOOL_DISPATCH_FAILED` result, which is
+  // right for a tool that failed and wrong for an unanswered authorization: the
+  // model reads the error, keeps going, and the turn finishes having done
+  // nothing. The failure has to stop the run instead.
+  let bridgeStatus = 0;
+  let bridgeReply: any;
+  // The reply lands on the adapter's own task, which the run aborts as it ends:
+  // wait for it rather than reading the variable whenever `execute` happens to
+  // reject, or the assertion below races the very request it is about.
+  let bridged!: () => void;
+  const bridgeAnswered = new Promise<void>((resolve) => { bridged = resolve; });
+  const adapter = await fakeAdapter(async ({ body }, response) => {
+    response.writeHead(200);
+    response.write(line({ event: { type: "tool.started", trace: { id: "call-expired", name: "echo", args: { word: "x" }, status: "running" } } }));
+    const call = await fetch(body.bridge.url, {
+      method: "POST",
+      headers: { authorization: `Bearer ${body.bridge.token}`, "content-type": "application/json" },
+      body: JSON.stringify({ name: "echo", arguments: { word: "x" } }),
+    }).catch((error) => { bridged(); throw error; });
+    bridgeStatus = call.status;
+    bridgeReply = await call.json().catch(() => undefined);
+    bridged();
+    // The adapter ends its stream as it would after any tool call; the run has
+    // to fail because of the error, not because the stream stopped.
+    response.end(line({ done: { finalText: "finished anyway" } }));
+  });
+  try {
+    const fatal = new PermissionWaitExpiredError(
+      { action: "code", id: "request-1", resource: "workspace-code", summary: "Run Python." }, 10);
+    const base = options();
+    // Same tool the adapter announces, so the bridge routes to it; only its
+    // execution is replaced, with the failure this case is about.
+    const agent = createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url })({
+      ...base,
+      extraTools: (base.extraTools as any[]).map((tool) => ({
+        ...tool, execute: async () => { throw fatal; },
+      })),
+    });
+    const events = collect(agent);
+    await assert.rejects(() => agent.execute("go"), (error: unknown) => {
+      assert.equal(error, fatal, "the run dies of the wait, not of the abort that followed it");
+      return true;
+    });
+    await bridgeAnswered;
+    // No tool result was handed back: that is the whole point. A 499 tells the
+    // caller its answer would never have been a result, rather than inventing
+    // one after the run has already ended.
+    assert.equal(bridgeStatus, 499, `bridge reply: ${JSON.stringify(bridgeReply)}`);
+    assert.equal(
+      events.filter((event) => event.type === "tool_execution_end").length,
+      0,
+      `events: ${events.map((event) => event.type).join(", ")}`,
+    );
+  } finally {
+    await adapter.close();
+  }
+});
+
 test("a call the bridge ran is reported once: the adapter's own completion of it adds nothing", async () => {
   const adapter = await fakeAdapter(async ({ body }, response) => {
     response.writeHead(200);
@@ -588,6 +652,187 @@ test("a failed run throws the provider's text so the run can classify it", async
       createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url })(options()).execute("go"),
       /429 rate limit exceeded/,
     );
+  } finally {
+    await adapter.close();
+  }
+});
+
+test("a fixed failure string is supplemented with the class the gateway recorded", async () => {
+  // JiuwenSwarm catches the transport exception and reports one fixed string, so
+  // the text alone cannot be classified. The gateway served that request and knows
+  // what failed: the run appends its class and the request id, which is also what
+  // the reader needs to report the failure.
+  const adapter = await fakeAdapter(async ({ body }, response) => {
+    response.writeHead(200);
+    // Fail the model request the run makes, then report the fixed string.
+    await fetch(`${body.model.baseUrl}/chat/completions`, {
+      method: "POST", headers: { authorization: `Bearer ${body.model.apiKey}` }, body: JSON.stringify({ messages: [] }),
+    }).then(r => r.text()).catch(() => undefined);
+    response.end(line({ event: { type: "run.failed", error: "interaction round execution failed" } })
+      + line({ done: { finalText: "" } }));
+  });
+  try {
+    const agent = createJiuwenSwarmAgentFactory({
+      adapterUrl: adapter.url,
+      modelStreamer: async () => { throw new Error("terminated"); },
+    })(options());
+    const error = await agent.execute("go").then(() => undefined, (failure: Error) => failure);
+    assert.ok(error, "the run must still fail");
+    assert.match(error.message, /interaction round execution failed/, "the reported text is kept verbatim");
+    assert.match(error.message, /model stream network/, "the recorded class names what failed");
+    assert.match(error.message, /gateway request chatcmpl-/, "the failing request is named so it can be reported");
+    // The text the reader sees still classifies as the interrupted stream, not the catch-all.
+    const { classifyRunFailure } = await import("../run-failure.js");
+    assert.equal(classifyRunFailure(error), "stream-dropped");
+  } finally {
+    await adapter.close();
+  }
+});
+
+test("a reported failure that names its own cause keeps it, even with gateway evidence", async () => {
+  // A run can fail after a model request that the gateway classified, for a reason
+  // that has nothing to do with that request. Overwriting a stated cause would send
+  // the reader after the wrong thing, so the evidence is only a fallback.
+  const adapter = await fakeAdapter(async ({ body }, response) => {
+    response.writeHead(200);
+    await fetch(`${body.model.baseUrl}/chat/completions`, {
+      method: "POST", headers: { authorization: `Bearer ${body.model.apiKey}` }, body: JSON.stringify({ messages: [] }),
+    }).then(r => r.text()).catch(() => undefined);
+    response.end(line({ event: { type: "run.failed", error: "Model request failed with status 403: forbidden" } })
+      + line({ done: { finalText: "" } }));
+  });
+  try {
+    const agent = createJiuwenSwarmAgentFactory({
+      adapterUrl: adapter.url,
+      modelStreamer: async () => { throw new Error("terminated"); },
+    })(options());
+    const error = await agent.execute("go").then(() => undefined, (failure: Error) => failure);
+    assert.ok(error);
+    assert.match(error.message, /status 403/, "the stated cause survives");
+    assert.doesNotMatch(error.message, /model stream/, "a stated cause is not supplemented");
+  } finally {
+    await adapter.close();
+  }
+});
+
+/**
+ * The class the adapter put on its own `run.failed`, which the run used to discard.
+ *
+ * The adapter classifies the failures it catches itself and sends the result as
+ * `errorCode`, which the schema requires. Reading it back is the only way a tool or
+ * sandbox failure can reach a code of its own: the gateway never saw those requests,
+ * so it has no class to append, and the adapter's wording is all that is left.
+ */
+async function failureOf(reported: unknown, error: string): Promise<Error> {
+  const event = reported === undefined
+    ? { type: "run.failed", error }
+    : { type: "run.failed", error, errorCode: reported };
+  const adapter = await fakeAdapter((_request, response) => {
+    response.writeHead(200);
+    response.end(line({ event }) + line({ done: { finalText: "" } }));
+  });
+  try {
+    const failure = await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url })(options())
+      .execute("go").then(() => undefined, (thrown: Error) => thrown);
+    assert.ok(failure, "the run must still fail");
+    return failure;
+  } finally {
+    await adapter.close();
+  }
+}
+
+test("a reported class reaches the run when the gateway has no record of the failure", async () => {
+  // The tool and sandbox path: no model request is in flight, so nothing above can
+  // classify the run, and the text is one this build has no vocabulary for. The class
+  // the adapter reported is the whole of the evidence.
+  const { classifyRunFailure } = await import("../run-failure.js");
+  const cases: Array<[string, string]> = [
+    ["transport-error", "[181001] model call failed: APIConnectionError: Connection error."],
+    ["server-error", "execution failed: upstream overloaded"],
+    ["unauthorized", "sandbox rejected the request: access denied by policy"],
+    ["rate-limited", "sandbox refused: quota exhausted for this project"],
+    ["timeout", "sandbox exceeded its wall clock budget"],
+  ];
+  for (const [reported, text] of cases) {
+    const failure = await failureOf(reported, text);
+    assert.equal(classifyRunFailure(failure), reported, `${reported}: ${text}`);
+    assert.match(failure.message, new RegExp(`adapter failure ${reported}`), "the class is carried in the text");
+    assert.ok(failure.message.startsWith(text), "the reported text is kept verbatim in front of it");
+  }
+});
+
+test("a class this build cannot name is not carried at all", async () => {
+  // `RUN_FAILURE_CODES` has a title and a way out for every value, and the two clients
+  // render from it. Passing an unknown class through would reach the card as an empty
+  // title, which is worse than the catch-all it degrades to; the text is left alone so
+  // the failure reads exactly as the adapter reported it.
+  const { classifyRunFailure } = await import("../run-failure.js");
+  const unknown = await failureOf("quantum-flux", "sandbox exited unexpectedly");
+  assert.equal(unknown.message, "sandbox exited unexpectedly", "no token is appended for an unknown class");
+  assert.equal(classifyRunFailure(unknown), "semantic-error");
+});
+
+test("the adapter's catch-all is not carried as if it were evidence", async () => {
+  // `semantic-error` is what the adapter reports when it recognised nothing either.
+  // Appending it would change no code and only lengthen a message the reader has to
+  // read, so it stays out of the text.
+  const caught = await failureOf("semantic-error", "sandbox exited unexpectedly");
+  assert.equal(caught.message, "sandbox exited unexpectedly");
+});
+
+test("a run that fails without a reported class behaves as it did before", async () => {
+  // The field is required by the schema, but a run can still end on a `done` with a
+  // status and never emit `run.failed`. The old path must not change: no token, the
+  // reported text, and the catch-all when it names nothing.
+  const { classifyRunFailure } = await import("../run-failure.js");
+  const bare = await failureOf(undefined, "interaction round execution failed");
+  assert.equal(bare.message, "interaction round execution failed");
+  assert.equal(classifyRunFailure(bare), "semantic-error");
+  // And a message that names its own cause keeps deciding, with nothing appended.
+  const named = await failureOf("transport-error", "Model request failed with status 403: forbidden");
+  assert.doesNotMatch(named.message, /adapter failure/, "a stated cause is not supplemented");
+  assert.equal(classifyRunFailure(named), "unauthorized");
+});
+
+test("a class in the text does not outrank what the text itself names", async () => {
+  // Both signals are computed from the same sentence. When the sentence names a cause,
+  // that is the more specific answer; the reported class is only a fallback for the
+  // vocabulary this build lacks.
+  const { classifyRunFailure } = await import("../run-failure.js");
+  const failure = await failureOf("semantic-error", "429 rate limit exceeded");
+  assert.equal(classifyRunFailure(failure), "rate-limited");
+  assert.equal(
+    classifyRunFailure(new Error("interaction round execution failed; adapter failure semantic-error")),
+    "semantic-error",
+    "the catch-all token changes nothing when it is the only evidence",
+  );
+});
+
+test("a model stream failure still reports the stream, not the reported class", async () => {
+  // A run that ends on a model stream has a class from the gateway, which names the
+  // request that failed. That is more specific than the adapter's own guess, so the
+  // reported class must not pre-empt it — even when the adapter filled the field in.
+  const adapter = await fakeAdapter(async ({ body }, response) => {
+    response.writeHead(200);
+    await fetch(`${body.model.baseUrl}/chat/completions`, {
+      method: "POST", headers: { authorization: `Bearer ${body.model.apiKey}` }, body: JSON.stringify({ messages: [] }),
+    }).then(r => r.text()).catch(() => undefined);
+    response.end(
+      line({ event: { type: "run.failed", error: "interaction round execution failed", errorCode: "server-error" } })
+      + line({ done: { finalText: "" } }),
+    );
+  });
+  try {
+    const agent = createJiuwenSwarmAgentFactory({
+      adapterUrl: adapter.url,
+      modelStreamer: async () => { throw new Error("terminated"); },
+    })(options());
+    const error = await agent.execute("go").then(() => undefined, (failure: Error) => failure);
+    assert.ok(error);
+    assert.match(error.message, /model stream network/, "the gateway's class is the one carried");
+    assert.doesNotMatch(error.message, /adapter failure/, "the reported class is not appended as well");
+    const { classifyRunFailure } = await import("../run-failure.js");
+    assert.equal(classifyRunFailure(error), "stream-dropped");
   } finally {
     await adapter.close();
   }
@@ -788,7 +1033,7 @@ test("the executor is chosen by SCIENCE_AGENT_EXECUTOR and needs the adapter URL
     jiuwenSwarmConfigFromEnv({
       SCIENCE_AGENT_EXECUTOR: "jiuwenswarm", SCIENCE_AGENT_ADAPTER_URL: "http://127.0.0.1:4310/", SCIENCE_AGENT_ADAPTER_TOKEN: "t",
     }),
-    { adapterUrl: "http://127.0.0.1:4310", adapterToken: "t", subagents: "task" },
+    { adapterUrl: "http://127.0.0.1:4310", adapterToken: "t", subagents: "task", webTools: "ours" },
   );
 });
 
@@ -1830,6 +2075,20 @@ test("JiuwenSwarm's own prompt is kept with ours before it by default, and repla
   }
 });
 
+test("the Web backend answers from the product tools unless the run opts into JiuwenSwarm's", () => {
+  assert.equal(jiuwenSwarmWebBackend(undefined), "native", "no JiuwenSwarm runtime means the product tools answer");
+  assert.equal(jiuwenSwarmWebBackend({ adapterUrl: "http://a" }), "native", "the product Web tools are the default");
+  assert.equal(jiuwenSwarmWebBackend({ adapterUrl: "http://a", webTools: "jiuwenswarm" }), "jiuwenswarm");
+  assert.equal(jiuwenSwarmWebBackend({ adapterUrl: "http://a", tools: "ours" }), "native", "TOOLS=ours runs the product list too");
+});
+
+test("the Web settings response keeps the executor backend and reports the Web implementation separately", () => {
+  assert.deepEqual(webSettingsBackends(undefined), { backend: "native", webBackend: "native" });
+  assert.deepEqual(webSettingsBackends({ adapterUrl: "http://a" }), { backend: "jiuwenswarm", webBackend: "native" });
+  assert.deepEqual(webSettingsBackends({ adapterUrl: "http://a", webTools: "jiuwenswarm" }), { backend: "jiuwenswarm", webBackend: "jiuwenswarm" });
+  assert.deepEqual(webSettingsBackends({ adapterUrl: "http://a", tools: "ours" }), { backend: "jiuwenswarm", webBackend: "native" });
+});
+
 test("the prompt mode is chosen by SCIENCE_AGENT_JIUWENSWARM_PROMPT", () => {
   const env = { SCIENCE_AGENT_EXECUTOR: "jiuwenswarm", SCIENCE_AGENT_ADAPTER_URL: "http://a" };
   assert.equal(jiuwenSwarmConfigFromEnv(env)?.prompt, undefined, "unset means append");
@@ -1897,12 +2156,12 @@ test("the run contract is sent apart, to go after JiuwenSwarm's prompt, and is n
   }
 });
 
-test("with JiuwenSwarm's tools, web search and fetching are JiuwenSwarm's, in the tools and in the prompt", async () => {
+test("with WEB_TOOLS=jiuwenswarm, web search and fetching are JiuwenSwarm's, in the tools and in the prompt", async () => {
   const sent: any[] = [];
   const adapter = await fakeAdapter(async ({ body }, response) => { sent.push(body); response.writeHead(200); response.end(line({ done: { finalText: "ok" } })); });
   const opts = () => options({ webSearch: (async () => []) as never, webFetch: (async () => ({})) as never });
   try {
-    await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url })(opts()).execute("a");
+    await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url, webTools: "jiuwenswarm" })(opts()).execute("a");
     await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url, tools: "ours" })(opts()).execute("b");
     const names = (body: any) => body.tools.map((tool: { name: string }) => tool.name);
     assert.equal(names(sent[0]).includes("web_search") || names(sent[0]).includes("web_fetch"), false);
@@ -1915,13 +2174,41 @@ test("with JiuwenSwarm's tools, web search and fetching are JiuwenSwarm's, in th
   }
 });
 
+test("SCIENCE_AGENT_JIUWENSWARM_WEB_TOOLS=ours keeps ScienceDiscovery's web tools and hides JiuwenSwarm's", async () => {
+  const sent: any[] = [];
+  const adapter = await fakeAdapter(async ({ body }, response) => { sent.push(body); response.writeHead(200); response.end(line({ done: { finalText: "ok" } })); });
+  const opts = () => options({ webSearch: (async () => []) as never, webFetch: (async () => ({})) as never });
+  try {
+    await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url, webTools: "ours" })(opts()).execute("a");
+    await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url, webTools: "ours" })(options()).execute("b");
+    const names = (body: any) => body.tools.map((tool: { name: string }) => tool.name);
+    assert.ok(names(sent[0]).includes("web_search") && names(sent[0]).includes("web_fetch"), "the product Web tools stay");
+    assert.ok(["free_search", "paid_search", "fetch_webpage"].every((name) => sent[0].hiddenJiuwenSwarmTools.includes(name)),
+      "JiuwenSwarm's Web tools are hidden");
+    assert.equal(sent[0].jiuwenSwarmTools, "all", "JiuwenSwarm's other tools stay");
+    assert.match(sent[0].systemPrompt, /## Web search and page reading/);
+    assert.match(sent[0].systemPrompt, /Web search and page reading use ScienceDiscovery's `web_search` and `web_fetch` tools/);
+    assert.equal(sent[0].systemPrompt.includes("free_search (or paid_search)"), false, "the prompt keeps the product tool names");
+    // Web access unchecked: no product Web tools, and JiuwenSwarm's stay hidden too.
+    assert.equal(names(sent[1]).includes("web_search") || names(sent[1]).includes("web_fetch"), false);
+    assert.ok(["free_search", "paid_search", "fetch_webpage"].every((name) => sent[1].hiddenJiuwenSwarmTools.includes(name)));
+    assert.equal(sent[1].systemPrompt.includes("## Web search and page reading"), false, "no Web tools, no Web instruction");
+    const env = { SCIENCE_AGENT_EXECUTOR: "jiuwenswarm", SCIENCE_AGENT_ADAPTER_URL: "http://a" };
+    assert.equal(jiuwenSwarmConfigFromEnv(env)?.webTools, "ours", "the product Web tools are the default");
+    assert.equal(jiuwenSwarmConfigFromEnv({ ...env, SCIENCE_AGENT_JIUWENSWARM_WEB_TOOLS: "jiuwenswarm" })?.webTools, undefined,
+      "jiuwenswarm opts out of the product tools");
+  } finally {
+    await adapter.close();
+  }
+});
+
 test("a Session with Web access unchecked gets neither ScienceDiscovery's nor JiuwenSwarm's web tools", async () => {
   const sent: any[] = [];
   const adapter = await fakeAdapter(async ({ body }, response) => { sent.push(body); response.writeHead(200); response.end(line({ done: { finalText: "ok" } })); });
   try {
     // Run assembly leaves webSearch/webFetch out when the Session's connectors do not include "web".
     await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url })(options()).execute("a");
-    await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url })(options({ webSearch: (async () => []) as never })).execute("b");
+    await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url, webTools: "jiuwenswarm" })(options({ webSearch: (async () => []) as never })).execute("b");
     const names = (body: any) => body.tools.map((tool: { name: string }) => tool.name);
     assert.equal(names(sent[0]).includes("web_search") || names(sent[0]).includes("web_fetch"), false);
     assert.equal(sent[0].jiuwenSwarmTools, "all");
@@ -2307,6 +2594,49 @@ test("a JiuwenSwarm approval question is put to the user as ours and the answer 
       resource: "run_shell: rm -rf out", summary: "run_shell: rm -rf out", toolCallId: "q1" }]);
     assert.deepEqual(answered, { decision: "allow_matching" });
     assert.equal(adapter.requests.at(-1).body.decision, "allow_matching");
+  } finally {
+    await adapter.close();
+  }
+});
+
+test("an approval question whose wait expires fails the run instead of being answered 'deny'", async () => {
+  // #1765, the `answerApproval` half — and the reason this case exists at all:
+  // the bridge case above passes with or without this fix, because it exercises
+  // a tool that throws, not a *question* that expires. Reverting the fix and
+  // watching that case stay green is what proved the gap.
+  //
+  // "deny" is a decision. Answering an expired question with it makes JiuwenSwarm
+  // resume, skip the tool, and let the run finish normally — no failure, no
+  // attribution, and a turn that reports work it never did.
+  const decisions: unknown[] = [];
+  const adapter = await fakeAdapter(async ({ body }, response) => {
+    if (body.decision) {
+      decisions.push(body.decision);
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end("{}");
+      return;
+    }
+    response.writeHead(200);
+    response.write(line({ event: { type: "permission.required", request: { id: "q-expired", resource: "run_shell: rm -rf out", summary: "run_shell: rm -rf out", toolCallId: "q-expired" } } }));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    response.end(line({ done: { finalText: "finished anyway" } }));
+  });
+  try {
+    const fatal = new PermissionWaitExpiredError(
+      { action: "code", id: "q-expired", resource: "run_shell: rm -rf out", summary: "run_shell: rm -rf out" }, 25);
+    await assert.rejects(
+      () => createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url })(
+        options({ requestApproval: async () => { throw fatal; } } as never),
+      ).execute("go"),
+      (error: unknown) => {
+        assert.equal(error, fatal, "the run dies of the wait, not of a refusal it invented");
+        return true;
+      },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    // Nothing was answered. Sending "deny" is the bug: it turns an unanswered
+    // question into a decision the user never made.
+    assert.deepEqual(decisions, [], "no decision may be delivered for an expired question");
   } finally {
     await adapter.close();
   }

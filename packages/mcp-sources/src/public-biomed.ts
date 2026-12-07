@@ -34,6 +34,11 @@ interface ToolDefinition {
   keywords: string[];
   priority?: number;
   resultType?: "analysis-result" | "artifact-plan" | "evidence-records" | "structured-data";
+  /** Overrides the 30 s search / 60 s analysis deadline for one tool. A source
+   *  whose provider is measurably slower than the rest needs it: ChEMBL's
+   *  molecule search can take 15 s per upstream request, and the name lookup
+   *  falls back to full text, so 30 s cut good answers off. */
+  timeoutMs?: number;
 }
 
 interface SourceDefinition {
@@ -65,21 +70,40 @@ const objectSchema = (properties: Record<string, unknown>, required: string[]) =
 const text = (maxLength = 500) => ({ maxLength, minLength: 1, type: "string" });
 const limit = { default: 5, maximum: 25, minimum: 1, type: "integer" };
 const accession = (pattern: string) => ({ maxLength: 80, minLength: 1, pattern, type: "string" });
+// A retrieval window is declared here or the model cannot send it at all; the
+// connectors forward it to the provider instead of filtering what came back
+// (#1892). Both ends are optional so a bare cutoff works.
+const isoDate = { maxLength: 10, minLength: 10, pattern: "^\\d{4}-\\d{2}-\\d{2}$", type: "string" };
+const retrievalWindow = { from_date: isoDate, to_date: isoDate };
+
+/**
+ * bioRxiv and medRxiv moved their newly minted DOIs from `10.1101/` to
+ * `10.64898/`. Both are valid for the same provider: recently published records
+ * use the new prefix while older ones keep the old one, so both must be
+ * accepted. `config/external-urls.json` `data_sources.preprints.doi_prefixes`
+ * lists the same set for the Python gateway and its consistency test.
+ */
+export const PREPRINT_DOI_PREFIXES = ["10.1101/", "10.64898/"] as const;
+// One alternation over the registered prefixes, so the pattern cannot drift from
+// the list the consistency test reads. A DOI still needs a suffix after "server/".
+const preprintDoiPattern = `^(?:${PREPRINT_DOI_PREFIXES
+  .map((prefix) => prefix.slice(0, -1).replaceAll(".", "\\."))
+  .join("|")})/.+$`;
 
 const preprintTools: Record<string, ToolDefinition> = {
   lookup_doi: {
-    description: "Look up one preprint DOI and preserve its version and publication status.",
-    inputSchema: objectSchema({ doi: accession("^10\\.1101/.+$") }, ["doi"]),
+    description: "Look up one preprint DOI (bioRxiv/medRxiv, prefix 10.1101/ or 10.64898/) and preserve its version and publication status.",
+    inputSchema: objectSchema({ doi: accession(preprintDoiPattern) }, ["doi"]),
     keywords: ["preprint DOI", "bioRxiv DOI", "medRxiv DOI"],
     priority: 90,
   },
   prepare_paper_download: {
-    description: "Resolve the latest available preprint version and prepare its PDF as a governed download candidate.",
+    description: "Resolve the latest available preprint version (DOI prefix 10.1101/ or 10.64898/) and prepare its PDF as a governed download candidate.",
     inputSchema: objectSchema({
-      doi: accession("^10\\.1101/.+$"),
+      doi: accession(preprintDoiPattern),
       version: { maximum: 100, minimum: 1, type: "integer" },
     }, ["doi"]),
-    keywords: ["download preprint", "paper PDF", "full text"],
+    keywords: ["download preprint", "paper PDF", "full text", "medRxiv PDF"],
     kind: "artifact-plan",
     priority: 98,
     resultType: "artifact-plan",
@@ -132,6 +156,7 @@ export const PUBLIC_BIOMED_SOURCE_DEFINITIONS: SourceDefinition[] = [
           limit,
           offset: { default: 0, maximum: 10_000, minimum: 0, type: "integer" },
           query: text(),
+          ...retrievalWindow,
         }, ["query"]),
         keywords: ["arXiv", "preprint", "e-print"],
         priority: 90,
@@ -160,7 +185,7 @@ export const PUBLIC_BIOMED_SOURCE_DEFINITIONS: SourceDefinition[] = [
       },
       search: {
         description: "Search PubMed metadata and abstracts.",
-        inputSchema: objectSchema({ limit, query: text() }, ["query"]),
+        inputSchema: objectSchema({ limit, query: text(), ...retrievalWindow }, ["query"]),
         keywords: ["PubMed", "PMID", "biomedical literature"],
         priority: 95,
       },
@@ -188,7 +213,7 @@ export const PUBLIC_BIOMED_SOURCE_DEFINITIONS: SourceDefinition[] = [
       },
       search: {
         description: "Search Europe PMC core metadata and abstracts.",
-        inputSchema: objectSchema({ limit, query: text() }, ["query"]),
+        inputSchema: objectSchema({ limit, query: text(), ...retrievalWindow }, ["query"]),
         keywords: ["Europe PMC", "PMCID", "open access literature"],
         priority: 93,
       },
@@ -381,9 +406,12 @@ export const PUBLIC_BIOMED_SOURCE_DEFINITIONS: SourceDefinition[] = [
         priority: 92,
       },
       search_molecules: {
-        description: "Search ChEMBL molecules by name or identifier.",
+        description: "Search ChEMBL molecules by preferred name, falling back to full text.",
         inputSchema: objectSchema({ limit, query: text() }, ["query"]),
         keywords: ["small molecule", "compound", "drug", "ChEMBL molecule"],
+        // The indexed name lookup plus its full-text fallback can take ~30 s
+        // together against a healthy EBI, and longer when EBI is slow.
+        timeoutMs: 60_000,
       },
       search_targets: {
         description: "Search ChEMBL biological targets.",
@@ -546,7 +574,7 @@ function manifest(definition: SourceDefinition): McpSourceManifest {
         retryOn: ["transport-error", "rate-limited", "server-error"],
       },
       routing: { keywords: tool.keywords, mode: "prefer" as const, priority: tool.priority ?? 80 },
-      timeoutMs: tool.kind === "analysis" ? 60_000 : 30_000,
+      timeoutMs: tool.timeoutMs ?? (tool.kind === "analysis" ? 60_000 : 30_000),
     }])),
     transport: { mcpServerId: "biomed", type: "mcp" },
     version: "1.0.0",

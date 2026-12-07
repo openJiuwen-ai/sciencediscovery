@@ -68,7 +68,7 @@ function rowTitles(view: ReactTestRenderer) {
 const quotas: SystemQuotaSettings = { maxConcurrentSubagents: 4, runnerMaxOutputBytes: 1024 ** 3, runnerMaxWorkspaceBytes: 10 * 1024 ** 3, uploadMaxFileBytes: 1024 ** 3, uploadMaxRequestBytes: 10 * 1024 ** 3 };
 function web(): WebSettingsDetails { return {
   backend: "jiuwenswarm", deepseekEnabled: false, fetchProvider: "jina", searchCacheTtlSeconds: 789, fetchCacheTtlSeconds: 456,
-  freeSearchEngines: { bing: true, duckduckgo: true, "brave-html": false }, paidSearchProviders: ["exa", "deepseek"],
+  freeSearchEngines: { bing: true, duckduckgo: true, "brave-html": false, keenable: false }, paidSearchProviders: ["exa", "deepseek"],
   proxyPolicy: "inherit", providers: [{ provider: "jina", hasApiKey: true }],
 }; }
 const setup: ScientificEnvironmentSetup = {
@@ -183,7 +183,17 @@ test("Swarm search hides native fields and patches only the selected engine", as
     assert.doesNotMatch(markup(view), /Tavily|Brave|Exa|789|456/);
     assert.equal(view.root.findAllByProps({ role: "switch" }).length, 2, "paid services have no enable switches");
     await act(async () => { handler(view.root.findByProps({ "aria-label": "Bing", role: "switch" }), "onClick"); });
-    assert.deepEqual(writes(client)[0]?.body, { freeSearchEngines: { bing: false, duckduckgo: true, "brave-html": false } });
+    assert.deepEqual(writes(client)[0]?.body, { freeSearchEngines: { bing: false, duckduckgo: true, "brave-html": false, keenable: false } });
+  } finally { await close(view); }
+});
+
+test("a product-owned Web backend shows the native notice instead of the Swarm controls", async () => {
+  const settings = { ...web(), webBackend: "native" as const };
+  const client = new Client(() => settings);
+  const view = await mount(<WebSearchSettings client={client} onConfirm={noConfirm} />);
+  try {
+    assert.ok(markup(view).includes(TEXT.settings.system.migrated.web.unsupported));
+    assert.equal(view.root.findAllByProps({ role: "switch" }).length, 0);
   } finally { await close(view); }
 });
 

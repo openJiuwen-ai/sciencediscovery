@@ -10,9 +10,10 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import type { AddressInfo } from "node:net";
 import type { TestContext } from "node:test";
-import { RESEARCH_PACKAGE_MAX_BYTES, RESEARCH_PACKAGE_MAX_MAX_BYTES, createResearchPackage, importResearchPackage, estimateResearchPackageBytes, researchPackageArchiveBytes, sha256, type ResearchPackageExportProfile } from "@sciencediscovery/research-package";
+import { RESEARCH_PACKAGE_MAX_BYTES, RESEARCH_PACKAGE_MAX_MAX_BYTES, RESEARCH_PACKAGE_MAX_METADATA_BYTES, createResearchPackage, importResearchPackage, estimateResearchPackageBytes, researchPackageArchiveBytes, sha256, type ResearchPackageExportProfile, jsonByteLength } from "@sciencediscovery/research-package";
 import { createApiServer, closeApiServer } from "./http/index.js";
 import { IDEA_RESEARCH_EXPORT_OMISSION } from "./research-snapshots.js";
+import { rejoinTrajectoryMembers } from "./research-package-members.js";
 import type { ApiServerDependencies } from "./http/index.js";
 import { ApiStatusError } from "./http/api-status-error.js";
 import { ResearchExportPreviews } from "./research-export-previews.js";
@@ -133,13 +134,17 @@ test("incremental previews match exported evidence and profile sizes", async (co
     const query = `sessionId=${target.firstSession.id}&level=${level}&includeFullTrajectory=${Number(trajectory)}&includeFullMemoryGraph=${Number(memory)}`;
     const base = `/api/projects/${target.id}/research-package`;
     const preview = await (await request(`${base}/preview?${query}`)).json() as {
-      estimatedBytes: number; maxBytes?: number; archiveBytes?: number; downloadBytes?: number };
+      estimatedBytes: number; maxBytes?: number; archiveBytes?: number; downloadBytes?: number; recordsBytes?: number };
     const download = await (await request(`${base}?${query}`)).arrayBuffer();
     const exported = importResearchPackage(new Uint8Array(download));
     const exportedInput = {
       source: exported.manifest.source, records: exported.records, readme: Buffer.from(exported.readme).toString(),
       omissions: exported.manifest.omissions, exportProfile: exported.manifest.exportProfile,
       objects: [...exported.objects].map(([path, bytes]) => ({ path, bytes })),
+      // A schema-2 export carries the trajectory as members, so the package the
+      // endpoint produced has them too: measuring the pointers alone would leave
+      // their entries and payload out of every number the dialog shows.
+      trajectoryMembers: [...exported.trajectoryMembers.values()],
     };
     assert.equal(preview.estimatedBytes, estimateResearchPackageBytes(exportedInput), query);
     // The dialog gates on these two fields: the shared cap, and the exact tar size
@@ -163,6 +168,11 @@ test("incremental previews match exported evidence and profile sizes", async (co
     assert.ok(preview.downloadBytes! > download.byteLength * 0.5
       && preview.downloadBytes! < download.byteLength * 2,
       `${query}: estimate ${preview.downloadBytes} actual ${download.byteLength} tar ${preview.archiveBytes}`);
+    // #1539 review: `records.json` is what the importer reads whole, and the preview
+    // has to report the bytes the writer actually serialises - skeleton plus the
+    // trajectory detail it inlines. Comparing against the exported package's own
+    // records is the assertion that fails when `additionalRecordBytes` is dropped.
+    assert.equal(preview.recordsBytes, jsonByteLength(exported.records), query);
     // A package this fixture just exported cannot be over its own cap: a mismatch
     // here would mean the dialog refuses work the server would happily do.
     assert.ok(preview.archiveBytes! <= preview.maxBytes!, query);
@@ -403,7 +413,9 @@ test("complete preview and download avoid aggregate record strings and retain im
     downloaded = Buffer.from(await (await request(`/api/projects/${target.id}/research-package?sessionId=${target.firstSession.id}&level=complete`)).arrayBuffer());
   } finally { JSON.stringify = stringify; }
   const exported = importResearchPackage(downloaded!);
-  const records = exported.records as { sessions: Array<{ trajectory: { details: TrajectoryDetail[] } }> };
+  // The download is schema 2: its details travel as members, so the comparison is
+  // made against the package a reader gets after the members are put back.
+  const records = rejoinTrajectoryMembers(exported.records, exported.trajectoryMembers) as { sessions: Array<{ trajectory: { details: TrajectoryDetail[] } }> };
   assert.deepEqual(records.sessions[0]!.trajectory.details.map((detail) => detail.context?.input), historical.records.sessions[0]!.trajectory.details.map((detail) => detail.context?.input));
   const destination = await project();
   await request(`/api/projects/${destination.id}/research-package/import?sessionId=${destination.firstSession.id}`, { method: "POST", body: downloaded! });
@@ -952,8 +964,10 @@ test("necessary export keeps current evidence dependencies, reports omissions an
   const readPackage = async (level: string, selection = "") => importResearchPackage(Buffer.from(await (await request(`${exportPath}?sessionId=${id}&level=${level}${selection}`)).arrayBuffer()));
   const complete = await readPackage("complete");
   const necessary = await readPackage("necessary");
-  const completeRecords = complete.records as typeof records;
-  const selected = necessary.records as typeof records;
+  // Both exports are schema 2: the trajectory details are package members, so they
+  // are put back before a case asks the records about them.
+  const completeRecords = rejoinTrajectoryMembers(complete.records, complete.trajectoryMembers) as typeof records;
+  const selected = rejoinTrajectoryMembers(necessary.records, necessary.trajectoryMembers) as typeof records;
   assert.equal(completeRecords.artifacts[0]!.versions.length, 4);
   assert.deepEqual(selected.artifacts[0]!.versions.map((version) => version.version), [2, 3, 4]);
   assert.equal(selected.sessions[0]!.validations.artifactReviews.length, 1);
@@ -1114,6 +1128,121 @@ test("an over-cap export is refused before it starts, and accepted once acknowle
   const beyond = await rawRequest(`${base}/exports`, { method: "POST", body: JSON.stringify({ ...body, allowOverCap: true }) });
   assert.equal(beyond.status, 413);
   assert.equal((await beyond.json() as { code: string }).code, "RESEARCH_PACKAGE_TOO_LARGE");
+});
+
+test("an export whose records.json would exceed the importer's metadata bound is refused before it starts", async (context) => {
+  // #1539: the archive cap is not the only bound a package has to satisfy. A tiny
+  // archive can still carry a records.json the importer refuses to read whole, so the
+  // preflight has to refuse on the metadata size — with a message naming both ways
+  // under it, not a bare 413.
+  const { rawRequest, project } = await fixture(context);
+  const target = await project();
+  const sessionId = target.firstSession.id;
+  const base = `/api/projects/${target.id}/research-package`;
+  const sized = (recordsBytes: number) => ({
+    revision: "sized", estimatedBytes: 1024, estimateKind: "uncompressed" as const,
+    files: [], omissions: [], maxBytes: RESEARCH_PACKAGE_MAX_BYTES, archiveBytes: 1024, recordsBytes,
+  });
+  // One mock for the whole case: mocking the same method twice made restoration put
+  // the first mock back, which then leaked a 65 MiB preview into every later test.
+  let sizedRecordsBytes = RESEARCH_PACKAGE_MAX_METADATA_BYTES + 1;
+  context.mock.method(ResearchExportPreviews.prototype, "get", async () => sized(sizedRecordsBytes));
+
+  const body = { level: "complete", sessionId, revision: "sized", includeFullTrajectory: true };
+  const responses = [
+    await rawRequest(`${base}/exports`, { method: "POST", body: JSON.stringify(body) }),
+    await rawRequest(`${base}?level=complete&sessionId=${sessionId}&includeFullTrajectory=1`),
+  ];
+  for (const response of responses) {
+    assert.equal(response.status, 413);
+    const refused = await response.json() as { code: string; error: string };
+    assert.equal(refused.code, "RESEARCH_PACKAGE_METADATA_TOO_LARGE");
+    assert.match(refused.error, /64 MiB/u);
+    assert.match(refused.error, /full trajectory turned off/u);
+    assert.match(refused.error, /necessary export level/u);
+  }
+
+  // Control: exactly at the bound is allowed, so the refusal is the bound and not a
+  // blanket refusal of complete exports.
+  sizedRecordsBytes = RESEARCH_PACKAGE_MAX_METADATA_BYTES;
+  const accepted = await rawRequest(`${base}/exports`, { method: "POST", body: JSON.stringify(body) });
+  assert.equal(accepted.status, 202);
+});
+
+test("a session over the metadata bound can still be branched, while its export still refuses", async (context) => {
+  // #1539, the half that is not the user's to see: the frozen snapshot a branch
+  // captures is internal, so the bound must not take branching away from a session
+  // that already exceeds it. The user-facing export of the same session keeps the
+  // refusal - both halves are asserted here, because "both still work" and "the
+  // export still refuses" are different claims.
+  const { request, rawRequest, project, restart, root } = await fixture(context);
+  const target = await project();
+  const sessionId = target.firstSession.id;
+  // One message past the bound, written where the store reads messages from, so the
+  // session really is over it instead of a number being mocked.
+  const over = RESEARCH_PACKAGE_MAX_METADATA_BYTES + 1024;
+  await writeFile(resolve(root, "messages", `${sessionId}.json`), JSON.stringify([
+    { id: "over-prompt", role: "user", content: "超界会话的问题", createdAt: date },
+    { id: "over-answer", role: "assistant", content: "a".repeat(over), createdAt: date },
+  ]));
+  await restart();
+
+  const detail = await (await request(`/api/sessions/${sessionId}`)).json() as { messages: Array<{ id: string; role: string; content: string }> };
+  assert.ok(detail.messages.some((message) => message.content.length > RESEARCH_PACKAGE_MAX_METADATA_BYTES));
+
+  const started = await (await request(`/api/sessions/${sessionId}/conversation-branches`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ messageId: "over-answer", requestId: "over-bound-branch" }),
+  })).json() as ResearchContinuationOperation;
+  const completed = await settledContinuation(started, async () =>
+    await (await request(`/api/sessions/${sessionId}/research-continuations/${started.id}`)).json() as ResearchContinuationOperation);
+  assert.equal(completed.state, "ready", completed.error ?? "a branch of an over-bound session must be created");
+  assert.ok(completed.entrySessionId, "the branch session exists");
+  const branch = await (await request(`/api/sessions/${completed.entrySessionId}`)).json() as { researchSnapshot?: { state: string; continuationAvailable?: boolean }; messages: unknown[] };
+  assert.equal(branch.researchSnapshot?.state, "ready");
+  assert.equal(branch.researchSnapshot?.continuationAvailable, true, "the branch copy can itself be continued");
+
+  // The same session, exported by the user: still refused, still with the stable code.
+  for (const call of [
+    () => rawRequest(`/api/projects/${target.id}/research-package?sessionId=${sessionId}&level=complete&includeFullTrajectory=1`),
+    () => rawRequest(`/api/projects/${target.id}/research-package/exports`, { method: "POST",
+      body: JSON.stringify({ level: "complete", sessionId, revision: "sized", includeFullTrajectory: true }) }),
+  ]) {
+    const response = await call();
+    assert.equal(response.status, 413);
+    const refused = await response.json() as { code: string; error: string };
+    assert.equal(refused.code, "RESEARCH_PACKAGE_METADATA_TOO_LARGE");
+    assert.match(refused.error, /64 MiB/u);
+  }
+});
+
+test("a necessary export is never told to turn off a trajectory it never had", async (context) => {
+  // F8: the remedy follows the level, not a generic 413. `includeFullTrajectory` is
+  // only honoured for `complete`, so naming that control for a `necessary` export
+  // tells the user to undo a checkbox they never set.
+  const { rawRequest, project } = await fixture(context);
+  const target = await project();
+  const sessionId = target.firstSession.id;
+  const base = `/api/projects/${target.id}/research-package`;
+  context.mock.method(ResearchExportPreviews.prototype, "get", async () => ({
+    revision: "sized", estimatedBytes: 1024, estimateKind: "uncompressed" as const,
+    files: [], omissions: [], maxBytes: RESEARCH_PACKAGE_MAX_BYTES, archiveBytes: 1024,
+    recordsBytes: RESEARCH_PACKAGE_MAX_METADATA_BYTES + 1,
+  }));
+
+  const responses = [
+    await rawRequest(`${base}/exports`, { method: "POST", body: JSON.stringify({
+      level: "necessary", sessionId, revision: "sized", includeFullTrajectory: true,
+    }) }),
+    await rawRequest(`${base}?level=necessary&sessionId=${sessionId}&includeFullTrajectory=1`),
+  ];
+  for (const response of responses) {
+    assert.equal(response.status, 413);
+    const refused = await response.json() as { code: string; error: string };
+    assert.equal(refused.code, "RESEARCH_PACKAGE_METADATA_TOO_LARGE");
+    assert.doesNotMatch(refused.error, /full trajectory turned off/u, refused.error);
+    assert.match(refused.error, /narrower selection/u);
+  }
 });
 
 test("the streamed export is not refused when only the data volume is short", async (context) => {

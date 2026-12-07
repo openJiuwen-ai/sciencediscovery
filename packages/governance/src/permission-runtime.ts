@@ -53,6 +53,24 @@ export interface AgentPermissionRuntimeBindings {
 }
 
 /**
+ * The word a refused privilege carries into the tool result.
+ *
+ * `denied` and `expired` are different events and must not share one sentence
+ * (#1765): "denied" says the user read the question and said no, while a wait
+ * that ran out is a question nobody answered. Both stop the action, but telling
+ * someone they refused something they never saw is a false record — and it
+ * sends them looking for a decision they do not remember making.
+ *
+ * `cancelled` keeps its own word: the run ended underneath the question, which
+ * is neither a refusal nor a timeout.
+ */
+function decisionOutcome(decision: PermissionRequest): string {
+  if (decision.state === "expired") return "wait timed out unanswered; the action was not executed";
+  if (decision.state === "cancelled") return "request was cancelled before a decision; the action was not executed";
+  return "denied";
+}
+
+/**
  * Root RequestExecution permission cell. All main/correction/subagent AgentRuns
  * share this instance so grants refresh one live epoch reference.
  */
@@ -82,7 +100,7 @@ export function createAgentPermissionRuntime(
         releaseExternalWait?.();
       }
       if (decision.state !== "allowed") {
-        throw new Error(`Permission denied: ${check.request.summary}`);
+        throw new Error(`Permission ${decisionOutcome(decision)}: ${check.request.summary}`);
       }
       if (!decision.permissionAuthorizationId) throw new Error("Permission decision has no authorization record");
       const authorization = bindings.readAuthorization(decision.permissionAuthorizationId);

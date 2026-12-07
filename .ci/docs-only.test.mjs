@@ -302,8 +302,9 @@ test('package policy selects the coupled installers, macOS, or all without test 
     [undefined, ['binary', 'windows-desktop']],
     ['linux-windows', ['binary', 'windows-desktop']],
     ['macos', ['macos-desktop']],
-    // Same job set as 'macos'; the macos-signed flag is read by the workflow,
-    // not the gate (gate semantics are identical — only the job's mode differs).
+    // Same job set as 'macos'; 'macos-signed' and 'all' set the signed flag
+    // that the workflow reads, not the gate (gate semantics are identical —
+    // only the job's mode differs).
     ['macos-signed', ['macos-desktop']],
     ['all', ['binary', 'windows-desktop', 'macos-desktop']],
   ];
@@ -313,6 +314,8 @@ test('package policy selects the coupled installers, macOS, or all without test 
       const needs = selection(event, ['docs/en/guide.md'], { profile: 'package', packagePlatform });
       assert.equal(needs.policy.outputs.docs_only, 'false');
       assert.equal(needs.policy.outputs.package_platform, packagePlatform ?? 'linux-windows');
+      const expectedSigned = packagePlatform === 'macos-signed' || packagePlatform === 'all';
+      assert.equal(needs.policy.outputs.macos_signed, String(expectedSigned), `${packagePlatform}: macos_signed`);
       assert.equal(gateName(event, { profile: 'package' }), 'package-gate');
       for (const [name, { result }] of Object.entries(needs)) {
         assert.equal(result, selected.includes(name) ? 'success' : 'skipped', `${packagePlatform}: ${name}`);

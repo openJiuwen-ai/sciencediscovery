@@ -97,7 +97,9 @@ import { AgentVersionRecorder, jsonValue, type AgentVersioningOptions } from "./
 import { createRuntimePluginScope } from "../plugins/runtime.js";
 import { projectConfigurationHistory } from "../configuration/model-context.js";
 
-export const DEFAULT_AGENT_IDLE_TIMEOUT_MS = 240_000;
+// Keep equal to `DEFAULT_SYSTEM_TIMEOUT_SETTINGS.gatewayIdleTimeoutMs`: a run
+// created without an idle budget falls back to this, a new data directory to that.
+export const DEFAULT_AGENT_IDLE_TIMEOUT_MS = 900_000;
 export const DEFAULT_AGENT_TURN_TIMEOUT_MS = 0;
 
 export function configuredMaxParallelToolCalls(
@@ -395,6 +397,18 @@ class NativeAgent implements NativeAgentHandle {
     });
   }
 
+  /**
+   * The endpoint with the provider's current model token.
+   *
+   * A run can outlive a short-lived access token, so read the token per turn
+   * instead of reusing the constructor snapshot. A missing value keeps that
+   * snapshot, which is what a local model without a token relies on.
+   */
+  private currentModelEndpoint(): ModelEndpoint {
+    const token = this.options.resolveModelToken?.();
+    return token ? { ...this.endpoint, apiToken: token } : this.endpoint;
+  }
+
   private async initialize(signal: AbortSignal): Promise<void> {
     const options = this.options;
     this.plugins = await startPluginScope(options, this.durableContext, signal, options.runSubagent ? async (...args) => {
@@ -569,7 +583,7 @@ class NativeAgent implements NativeAgentHandle {
       }
       const compactor = new HistoryCompactor<WireMessage>(async (prompt, signal, onProgress) => {
         const summaryTurn = await withWireSummary(modelTurnStreamer, "compaction")(
-          this.endpoint,
+          this.currentModelEndpoint(),
           "You compact conversation history into dense, factual summaries.",
           [{ role: "user", content: prompt }],
           [],
@@ -670,7 +684,8 @@ class NativeAgent implements NativeAgentHandle {
           systemPrompt: this.systemPrompt,
           tools: () => this.inputState!.read<{ specs: ReturnType<ToolRegistry<WireMessage>["visibleSpecs"]> }>("tools").specs,
         });
-      const modelClient = new ProviderModelClient<WireMessage>(this.endpoint, this.policy, withWireSummary(modelTurnStreamer, "task"));
+      const modelClient = new ProviderModelClient<WireMessage>(this.endpoint, this.policy,
+        withWireSummary(modelTurnStreamer, "task"), () => this.currentModelEndpoint());
       let reportedModelUsage = false;
       // The runtime ends the loop on a turn cut at the output limit that called
       // no tool. That is not a finished task: the model was interrupted

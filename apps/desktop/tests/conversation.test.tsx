@@ -22,10 +22,11 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import type { ApiClient } from "../src/api/client.js";
 import type { ChatMessage, SessionDetail, WorkspaceFile } from "../src/api/types.js";
-import type { IdeaResearchView } from "@sciencediscovery/schema";
+import { appendEvolveDirection, type IdeaResearchView } from "@sciencediscovery/schema";
 import { IdeaResearchCards } from "../src/views/idea/IdeaResearchCard.js";
 import { emptyRunStream, type RunStreamState } from "../src/run-stream/model.js";
 import type { RunReplay } from "../src/run-stream/replay.js";
+import { evolveCommand } from "../src/evolve/command.js";
 import { Conversation } from "../src/views/Conversation.js";
 
 const client = new Proxy({} as ApiClient, {
@@ -302,10 +303,24 @@ test("the reader's turn is its text alone, in the grey bubble", () => {
   const markup = render({ detail: detail([message("question-a", "user", "QUESTION-A")]) });
   // The handoff draws the question as a grey bubble against the right edge:
   // the bubble's side is the role, so there is no avatar and no 我 line.
-  assert.match(markup, /class="message user"><div class="body"><div class="text">QUESTION-A<\/div><\/div>/);
+  assert.match(markup, /class="message user"><div class="user-turn"><div class="body"><div class="text">QUESTION-A<\/div><\/div>/);
   assert.doesNotMatch(markup, /avatar-mini/);
   assert.doesNotMatch(markup, /class="role"/);
   assert.doesNotMatch(markup, />我</);
+});
+
+test("every reader's turn carries its own prompt copy action", () => {
+  const markup = render({
+    detail: detail([
+      message("question-a", "user", "QUESTION-A"),
+      message("answer-a", "assistant", "PLAIN-ANSWER-A"),
+      message("question-b", "user", "QUESTION-B"),
+    ]),
+  });
+  assert.equal(markup.match(/aria-label="复制提问"/gu)?.length, 2);
+  assert.match(markup, /<button aria-label="复制提问" class="answer-tool" title="复制提问" type="button">/u);
+  // The answer keeps its own, differently named action.
+  assert.equal(markup.match(/aria-label="复制回答"/gu)?.length, 1);
 });
 
 test("the reviewer's record is not drawn as part of the conversation", () => {
@@ -534,10 +549,11 @@ test("a file uploaded after the last question waits above the next one", () => {
   assert.equal(markup.match(/class="upload-cards /gu)?.length, 1);
 });
 
-test("a question without files keeps the bare bubble", () => {
+test("a question without files keeps the prompt column", () => {
   const markup = render({ detail: detail([asked("q1", "QUESTION-A", "2026-01-01T00:01:00.000Z")]) });
   assert.doesNotMatch(markup, /class="upload-cards"/u);
-  assert.match(markup, /class="message user"><div class="body"><div class="text">QUESTION-A<\/div><\/div>/u);
+  assert.match(markup, /class="message user"><div class="user-turn"><div class="body"><div class="text">QUESTION-A<\/div><\/div>/u);
+  assert.equal(markup.match(/aria-label="复制提问"/gu)?.length, 1);
 });
 
 test("a timeout notice shows a localized summary and hides raw diagnostics in details", () => {
@@ -805,4 +821,127 @@ test("a wake after an interrupted run says why the second run exists and keeps t
   assert.match(markup, /不会重跑上一轮的任务/);
   // The model-facing prompt stays out of the transcript.
   assert.doesNotMatch(markup, /Execution notifications/);
+});
+
+test("a queued turn's leading row is not doubled beside the server's own record of it", () => {
+  // The queue hand-off draws the question as a leading row from the run's own
+  // `prompt` (W4). The server persists the message and names it on the run
+  // (`userMessageId`), but the frame that carries the name can trail the
+  // re-read that lands the message in the transcript — and for that gap the
+  // two rows drew side by side: the same question twice. The content check
+  // is the belt to the snapshot's braces: the run is already going and a
+  // user row at least as new as its start is this run's own persisted
+  // question, so the leading row stands down whatever the run's snapshot
+  // has managed to say.
+  const queuedAdopted: RunStreamState = {
+    ...emptyRunStream(),
+    prompt: "QUEUE-QUESTION",
+    runId: "run-queued",
+    startedAt: Date.parse("2026-02-01T00:00:00.000Z"),
+    status: "running",
+  };
+  const persisted = { ...message("persisted-question", "user", "QUEUE-QUESTION"), createdAt: "2026-02-01T00:00:01.000Z" };
+  const markup = render({
+    detail: detail([persisted]),
+    run: queuedAdopted,
+  });
+  // The server's own record is the only copy on the wall.
+  assert.equal(markup.match(/QUEUE-QUESTION/gu)?.length, 1, "the persisted question drew exactly once");
+});
+
+test("a queued turn whose message is not on the wall yet keeps its leading row", () => {
+  // The same hand-off before the server's record has landed: the leading row
+  // is the only place the question exists, and suppressing it would answer a
+  // question nobody can see.
+  const queuedAdopted: RunStreamState = {
+    ...emptyRunStream(),
+    prompt: "LATER-QUESTION",
+    runId: "run-queued",
+    status: "running",
+  };
+  const markup = render({
+    detail: detail([message("question-a", "user", "OTHER-QUESTION")]),
+    run: queuedAdopted,
+  });
+  assert.match(markup, /LATER-QUESTION/, "the leading row drew the queued question");
+});
+
+test("an earlier turn with the identical sentence does not hide a queued turn's leading row", () => {
+  // The belt matches the message, not the text: the same sentence sent in an
+  // earlier turn ("继续" re-sent, a repeated question) is that turn's record,
+  // not this run's own persisted question. Content alone suppressed the only
+  // row that would show the queued turn's question for the whole turn.
+  const queuedAdopted: RunStreamState = {
+    ...emptyRunStream(),
+    prompt: "SAME-SENTENCE",
+    runId: "run-queued",
+    startedAt: Date.parse("2026-02-01T00:00:00.000Z"),
+    status: "running",
+  };
+  const earlier = { ...message("earlier-question", "user", "SAME-SENTENCE"), createdAt: "2026-01-01T00:00:00.000Z" };
+  const markup = render({
+    detail: detail([earlier, message("earlier-answer", "assistant", "EARLIER-ANSWER")]),
+    run: queuedAdopted,
+  });
+  // The earlier turn's copy and the queued turn's leading row are both on the
+  // wall: they are two turns, not one row doubled.
+  assert.equal(markup.match(/SAME-SENTENCE/gu)?.length, 2, "the earlier row and the leading row both drew");
+});
+
+test("the queued turn's own persisted row still hides its leading row", () => {
+  // The belt's narrow case: the re-read landed this run's own record (its
+  // createdAt is at or after the run's start) before the snapshot named it.
+  // One question on the wall, exactly as before the queue change.
+  const queuedAdopted: RunStreamState = {
+    ...emptyRunStream(),
+    prompt: "NEW-SENTENCE",
+    runId: "run-queued",
+    startedAt: Date.parse("2026-02-01T00:00:00.000Z"),
+    status: "running",
+  };
+  const persisted = { ...message("persisted-question", "user", "NEW-SENTENCE"), createdAt: "2026-02-01T00:00:01.000Z" };
+  const markup = render({
+    detail: detail([persisted]),
+    run: queuedAdopted,
+  });
+  assert.equal(markup.match(/NEW-SENTENCE/gu)?.length, 1, "the persisted question drew exactly once");
+});
+
+test("an evolve command's row keeps the design flags and drops only --allow-direct", () => {
+  const sent = evolveCommand("puct", "提升薄膜通量并保持选择性", "auto", true);
+  const markup = render({ detail: detail([message("question-a", "user", sent)]) });
+  assert.doesNotMatch(markup, /--allow-direct/u, "the acceptance switch is not repeated to the reader");
+  assert.match(markup, /--algorithm puct/u, "the search the person chose still reads");
+  assert.match(markup, /--no-confirm/u, "and so does the checkpoint choice");
+  assert.ok(
+    markup.includes("/evolve-design --algorithm puct --no-confirm 提升薄膜通量并保持选择性"),
+    "the command and the goal are drawn verbatim, in the order they were sent",
+  );
+  // The message is untouched: what a client sends, and what the API stored, is
+  // still the full command. Only the row's rendering changed.
+  assert.equal(
+    sent,
+    "/evolve-design --algorithm puct --no-confirm --allow-direct 提升薄膜通量并保持选择性",
+    "the sent text keeps every flag",
+  );
+});
+
+test("a custom-scope evolve row draws the flags and goal, not the direction payload", () => {
+  // #1704: the dialog appends `evolve-input` when 自定义演进参数 is on. The row is
+  // where the reader meets their own turn, so the block must not be printed —
+  // and the raw content must stay what the back end reads.
+  const direction = { baseline: JSON.stringify({ window: 8, capacity: 32 }), editable: ["window"] };
+  const sent = appendEvolveDirection(
+    "/evolve-design --algorithm openevolve --no-confirm --allow-direct 让压缩比更高，且完全无损",
+    direction,
+  );
+  const markup = render({ detail: detail([message("m1", "user", sent)]) });
+  assert.ok(
+    markup.includes("/evolve-design --algorithm openevolve --no-confirm 让压缩比更高，且完全无损"),
+    "the command with its design flags and the goal is drawn",
+  );
+  assert.ok(!markup.includes("--allow-direct"), "the acceptance switch is dropped");
+  assert.ok(!markup.includes("evolve-input"), "the fence is not drawn");
+  assert.ok(!markup.includes("baseline"), "nor the field names");
+  assert.match(sent, /```evolve-input/u, "while the message keeps its payload");
 });

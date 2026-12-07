@@ -41,18 +41,20 @@ import { rm } from "node:fs/promises";
 import { resolve } from "node:path";
 
 
-import type { EvolveEvent, EvolveGoal, EvolveRun } from "@sciencediscovery/schema";
-import { isEvolveRunActive } from "@sciencediscovery/schema";
+import type { EvolveEvent, EvolveGoal, EvolveRun, Session } from "@sciencediscovery/schema";
+import { isEvolveRunActive, isEvolveRunLive } from "@sciencediscovery/schema";
 
 import { EvolveOrchestrator } from "./orchestrator.js";
 import {
   handleGetCandidate,
   handleListRuns,
+  importedSnapshotSessions,
   handleRetryRun,
   handleRunEvents,
   handleStopRun,
 } from "./routes.js";
 import { EvolveSidecarClient } from "./sidecar.js";
+import { exportEvolveRuns, restoreEvolveRuns } from "./package.js";
 import { CandidateSources } from "./candidates.js";
 import { EvolutionStore } from "./store.js";
 import { SessionStoreHttpError, type SessionStore } from "../store.js";
@@ -140,11 +142,21 @@ interface ApiOptions {
 /** The same URL shapes `http/index.ts` matches, mounted on a bare server. */
 async function startApi(
   options: ApiOptions = {},
-): Promise<{ orchestrator: EvolveOrchestrator; origin: string; store: EvolutionStore }> {
+): Promise<{ orchestrator: EvolveOrchestrator; origin: string; store: EvolutionStore; snapshotRoles: Map<string, "imported_snapshot" | "research_copy"> }> {
   const sidecar = await startFakeSidecar({ delayMs: options.sidecarDelayMs });
   const dataDir = resolve(process.cwd(), ".tmp", `evolve-routes-${Date.now()}-${process.pid}-${counter++}`);
   const store = new EvolutionStore(dataDir);
   await store.initialize();
+  // The bare harness has no Session store, so a Session's role is declared here
+  // and read back through the production predicate. A stand-in that answered the
+  // filter itself would leave the route's expression untested (#1572 review F3).
+  const snapshotRoles = new Map<string, "imported_snapshot" | "research_copy">();
+  const sessions: Pick<SessionStore, "getSession"> = {
+    getSession: (id: string) => {
+      const role = snapshotRoles.get(id);
+      return role ? ({ researchSnapshot: { role } } as unknown as Session) : undefined;
+    },
+  };
   const orchestrator = new EvolveOrchestrator(
     store,
     new EvolveSidecarClient({ internalToken: "test", url: sidecar.url }),
@@ -158,7 +170,8 @@ async function startApi(
     void (async () => {
       const url = new URL(request.url ?? "/", "http://127.0.0.1");
       if (url.pathname === "/api/evolve/runs" && request.method === "GET") {
-        return handleListRuns(response, store, url.searchParams.get("sessionId"));
+        return handleListRuns(response, store, url.searchParams.get("sessionId"),
+          importedSnapshotSessions(sessions));
       }
       const events = url.pathname.match(/^\/api\/evolve\/runs\/([^/]+)\/events$/);
       if (events && request.method === "GET") {
@@ -200,7 +213,7 @@ async function startApi(
   });
   const address = server.address();
   const port = typeof address === "object" && address ? address.port : 0;
-  return { orchestrator, origin: `http://127.0.0.1:${port}`, store };
+  return { orchestrator, origin: `http://127.0.0.1:${port}`, store, snapshotRoles };
 }
 
 let counter = 0;
@@ -421,4 +434,110 @@ test("two concurrent retries create only one new run", async () => {
   const runs = await store.listRuns("s-concurrent");
   assert.equal(runs.length, 2, "the failed record plus exactly one replacement");
   assert.equal(runs.filter((run) => run.id !== failed.id).length, 1);
+});
+
+test("runs restored from a package stay out of the cross-session list and inside their own Session", async () => {
+  // #1368: an import copies its run rows so the snapshot keeps its search tree
+  // (#1019). Those rows are records of the package, not searches this installation
+  // ran, so the cross-Session list is where they must not appear — importing the
+  // same package twice must not add entries there, while the snapshot Session still
+  // shows its own run.
+  const api = await startApi();
+  await api.store.createRun({ goal: goal(), id: "live-run", sessionId: "session-live" });
+
+  const sourceDir = resolve(process.cwd(), ".tmp", `evolve-snapshot-source-${Date.now()}-${process.pid}`);
+  cleanup(() => rm(sourceDir, { force: true, recursive: true }));
+  const source = new EvolutionStore(sourceDir);
+  await source.createRun({ goal: goal(), id: "run-1", sessionId: "session-source" });
+  // The baseline runner-bot measured: a completed run carrying 66,473 tokens. Two
+  // copies put 132,946 into any sum over the cross-Session list before the filter.
+  await source.patchRun("run-1", { status: "succeeded", tokens: 66_473 });
+  const packed = await exportEvolveRuns(source, ["session-source"]);
+
+  assert.equal((await restoreEvolveRuns(api.store, { sessionId: "snapshot-a" }, { runs: packed.runs })).restored, 1);
+  assert.equal((await restoreEvolveRuns(api.store, { sessionId: "snapshot-b" }, { runs: packed.runs })).restored, 1);
+
+  const cross = await (await fetch(`${api.origin}/api/evolve/runs`)).json() as EvolveRun[];
+  // The duplicate the issue reported was a row count and any sum over `tokens`;
+  // both must stay at the live search's values. Checked first so the failure names
+  // the number: without the filter this sum is 132,946 (66,473 × 2 copies).
+  const crossTokens = cross.reduce((total, run) => total + run.tokens, 0);
+  assert.equal(crossTokens, 0,
+    `the cross-Session token sum does not count the package's copies (got ${crossTokens})`);
+  assert.deepEqual(cross.map((run) => run.id), ["live-run"],
+    "the package's two rows are not this installation's runs");
+
+  const own = await (await fetch(`${api.origin}/api/evolve/runs?sessionId=snapshot-a`)).json() as EvolveRun[];
+  assert.equal(own.length, 1, "the snapshot Session still shows what the package carried");
+  assert.equal(own[0]?.sourceRunId, "run-1");
+  assert.equal(own[0]?.origin, "snapshot");
+  assert.equal(own[0]?.tokens, 66_473, "the copy keeps the package's own value in its own Session");
+  // The copy is never this installation's live search: a terminal status is kept
+  // as it was (a run still executing at export time is written `stopped` by
+  // evolution/package.ts:190), so the historical predicate is false either way.
+  assert.equal(own[0]?.status, "succeeded", "a terminal status survives the trip unchanged");
+  assert.equal(isEvolveRunActive(own[0]!.status), false,
+    "regression guard: a restored run never reads as active");
+});
+
+
+test("a run still executing at export time is restored stopped, so its snapshot is never blocked", async () => {
+  // #1368 / evolution/package.ts:195: the copy exists so the snapshot keeps the search
+  // tree it had when the package was made (#1019), and a package exported mid-search
+  // carries an active status. That status must not survive the trip: a read-only
+  // snapshot that claims a live search refuses to start a new one in it. The assertion
+  // is on the row this import writes, so it stands as a guard whatever status the copy
+  // in the test above happens to carry.
+  const api = await startApi();
+  const sourceDir = resolve(process.cwd(), ".tmp", `evolve-running-source-${Date.now()}-${process.pid}`);
+  cleanup(() => rm(sourceDir, { force: true, recursive: true }));
+  const source = new EvolutionStore(sourceDir);
+  const executing = await source.createRun({ goal: goal(), id: "run-executing", sessionId: "session-source" });
+  assert.equal(executing.status, "pending", "the fixture starts from a run this installation has not finished");
+  assert.equal(isEvolveRunActive(executing.status), true, "which is exactly what makes it a live search");
+  const packed = await exportEvolveRuns(source, ["session-source"]);
+
+  assert.equal((await restoreEvolveRuns(api.store, { sessionId: "snapshot-running" }, { runs: packed.runs })).restored, 1);
+  const own = await (await fetch(`${api.origin}/api/evolve/runs?sessionId=snapshot-running`)).json() as EvolveRun[];
+  assert.equal(own.length, 1, "the snapshot still shows the run the package carried");
+  assert.equal(own[0]?.status, "stopped",
+    "a run the installation had not finished comes back stopped, never live");
+  assert.equal(own[0]?.sourceRunId, "run-executing", "and it still names the run it copies");
+  assert.equal(isEvolveRunActive(own[0]!.status), false, "the historical predicate stays false");
+  assert.equal(isEvolveRunLive(own[0]!), false,
+    "the snapshot never reads as this Session's live search");
+});
+
+test("a legacy imported-snapshot run without sourceRunId stays out of the cross-session list", async () => {
+  // Review F1 on #1571: rows copied before `sourceRunId` existed carry no marker.
+  // An imported snapshot is read-only, so every run it holds is a restored copy; the
+  // Session's role is what excludes it, not a field later versions added.
+  const api = await startApi();
+  api.snapshotRoles.set("legacy-snapshot", "imported_snapshot");
+  await api.store.createRun({ goal: goal(), id: "live-run", sessionId: "session-live" });
+  await api.store.createRun({ goal: goal(), id: "legacy-copy", sessionId: "legacy-snapshot" });
+
+  const cross = await (await fetch(`${api.origin}/api/evolve/runs`)).json() as EvolveRun[];
+  assert.deepEqual(cross.map((run) => run.id), ["live-run"],
+    "a pre-marker copy is still a copy, not one of this installation's runs");
+  assert.equal(cross.reduce((total, run) => total + run.tokens, 0), 0);
+
+  const own = await (await fetch(`${api.origin}/api/evolve/runs?sessionId=legacy-snapshot`)).json() as EvolveRun[];
+  assert.deepEqual(own.map((run) => run.id), ["legacy-copy"],
+    "the snapshot Session still shows its own run");
+  assert.equal(own[0]?.sourceRunId, undefined, "the legacy row itself is unchanged");
+});
+
+test("an editable research_copy Session keeps its marker-less runs in the cross-session list", async () => {
+  // The filter is the exact role, not "has a snapshot": a `research_copy` Session is
+  // editable, so the runs it holds may have been started there as its own work.
+  // Excluding them would hide a live search (#1368, review F3 on #1572).
+  const api = await startApi();
+  api.snapshotRoles.set("editable-copy", "research_copy");
+  await api.store.createRun({ goal: goal(), id: "live-run", sessionId: "session-live" });
+  await api.store.createRun({ goal: goal(), id: "copy-run", sessionId: "editable-copy" });
+
+  const cross = await (await fetch(`${api.origin}/api/evolve/runs`)).json() as EvolveRun[];
+  assert.deepEqual(cross.map((run) => run.id).sort(), ["copy-run", "live-run"],
+    "only imported snapshots leave the cross-Session list");
 });

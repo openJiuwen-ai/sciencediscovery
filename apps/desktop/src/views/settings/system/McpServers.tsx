@@ -36,6 +36,7 @@ import type {
   RuntimeSettingsOverrides,
 } from "../../../api/types.js";
 import type { ConfirmRequest, Toast } from "../../../app/use-workspace.js";
+import { canOpenExternalInShell, delegateExternalToShell } from "../../../app/shell-bridge.js";
 import { useLoaded } from "../../../app/use-loaded.js";
 import { writeSettingsCache } from "../../../app/settings-cache.js";
 import { TEXT } from "../../../text.js";
@@ -222,19 +223,23 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
 
   /** Open the provider's page and hand it the URL the route minted.
    *
-   *  The minted URL is kept for the row as well: a blocked popup would otherwise
-   *  leave an `authorizing` state the user has no way to finish, and the page it
-   *  points at must not be able to navigate this window (`opener` cleared). */
+   *  Under the desktop shell the page opens in the system browser and no popup
+   *  is created; the minted URL is still kept for the row in case the OS
+   *  refuses. In a plain browser the popup must be created synchronously in
+   *  this click gesture (`opener` cleared), and the row link covers a blocked
+   *  popup. Neither path may let the provider navigate this window. */
   const authorize = async (server: CustomMcpServerDetails) => {
     setBusy(true);
     setFailure(undefined);
-    const popup = typeof window === "undefined" || typeof window.open !== "function"
+    const delegated = canOpenExternalInShell();
+    const popup = delegated || typeof window === "undefined" || typeof window.open !== "function"
       ? null
       : window.open("about:blank", "_blank", "popup,width=620,height=760");
     if (popup !== null) popup.opener = null;
     try {
       const started = await startMcpAuthorization(client, server.id, `${window.location.origin}/api/mcp/oauth/callback`);
-      if (popup !== null && !popup.closed) popup.location.replace(started.authorizationUrl);
+      if (delegated) delegateExternalToShell(started.authorizationUrl);
+      else if (popup !== null && !popup.closed) popup.location.replace(started.authorizationUrl);
       setAuthorizingUrl({ id: server.id, url: started.authorizationUrl });
       loaded.reload();
     } catch (reason) {

@@ -68,25 +68,35 @@ test("macOS Seatbelt writes only the workspace and denies direct network", async
     return;
   }
   const secret = join(dataDir, "not-mounted-secret.txt");
-  const result = await executePython(config(), {
-    agentId: "main",
-    code: [
-      "from pathlib import Path",
-      "import socket",
-      "Path('created.txt').write_text('seatbelt')",
-      `try:\n Path(${JSON.stringify(secret)}).read_text(); print('secret=leaked')\nexcept OSError:\n print('secret=denied')`,
-      "try:\n socket.create_connection(('1.1.1.1', 53), timeout=0.1); print('network=leaked')\nexcept OSError as error:\n print(f'network=denied:{error.errno}')",
-    ].join("\n"),
-    executionId: "macos-seatbelt-python",
-    permissionEpoch: epoch("macos-python"),
-    workspaceRoot,
-  });
-  assert.equal(result.exitCode, 0, result.stderr);
-  assert.equal(result.sandbox, "seatbelt");
-  assert.match(result.stdout, /secret=denied/);
-  assert.match(result.stdout, /network=denied:1/);
-  assert.deepEqual(result.createdFiles, ["created.txt"]);
-  assert.equal(await readFile(join(workspaceRoot, "created.txt"), "utf8"), "seatbelt");
+  // Seatbelt always routes egress through a runner-owned gateway, even when the
+  // policy is "none" — the deny-all gateway is what fails closed. Without a
+  // registry the execution is refused before the sandbox is built.
+  const gateways = new EgressGatewayRegistry(dataDir, undefined, async () => [
+    { address: "127.0.0.1", family: 4 },
+  ]);
+  try {
+    const result = await executePython(config(), {
+      agentId: "main",
+      code: [
+        "from pathlib import Path",
+        "import socket",
+        "Path('created.txt').write_text('seatbelt')",
+        `try:\n Path(${JSON.stringify(secret)}).read_text(); print('secret=leaked')\nexcept OSError:\n print('secret=denied')`,
+        "try:\n socket.create_connection(('1.1.1.1', 53), timeout=0.1); print('network=leaked')\nexcept OSError as error:\n print(f'network=denied:{error.errno}')",
+      ].join("\n"),
+      executionId: "macos-seatbelt-python",
+      permissionEpoch: epoch("macos-python"),
+      workspaceRoot,
+    }, undefined, undefined, undefined, gateways);
+    assert.equal(result.exitCode, 0, result.stderr);
+    assert.equal(result.sandbox, "seatbelt");
+    assert.match(result.stdout, /secret=denied/);
+    assert.match(result.stdout, /network=denied:1/);
+    assert.deepEqual(result.createdFiles, ["created.txt"]);
+    assert.equal(await readFile(join(workspaceRoot, "created.txt"), "utf8"), "seatbelt");
+  } finally {
+    await gateways.close();
+  }
 });
 
 test("macOS Seatbelt reaches an allowed domain only through the runner gateway", async (context) => {
@@ -139,7 +149,10 @@ test("macOS persistent shell retains cwd and exports inside one Seatbelt", async
     return;
   }
   const profiles = new SessionEnvProfileStore();
-  const manager = new ShellSessionManager({ ...config(), idleTimeoutMs: 0 }, profiles);
+  const gateways = new EgressGatewayRegistry(dataDir, undefined, async () => [
+    { address: "127.0.0.1", family: 4 },
+  ]);
+  const manager = new ShellSessionManager({ ...config(), idleTimeoutMs: 0 }, profiles, gateways);
   const permissionEpoch = epoch("macos-shell");
   try {
     const first = await manager.execute({
@@ -164,6 +177,7 @@ test("macOS persistent shell retains cwd and exports inside one Seatbelt", async
     assert.equal(second.environmentRevisionId, "system-shell-seatbelt-v1");
   } finally {
     await manager.close();
+    await gateways.close();
   }
 });
 
@@ -172,16 +186,161 @@ test("macOS ephemeral shell reports logical workspace provenance", async (contex
     assert.fail("Seatbelt is unavailable on this host");
     return;
   }
-  const result = await executeShell(config(), {
-    agentId: "main",
-    code: "printf shell-ok > shell.txt",
-    executionId: "macos-seatbelt-shell",
-    permissionEpoch: epoch("macos-ephemeral-shell"),
-    workspaceRoot,
-  });
-  assert.equal(result.exitCode, 0, result.stderr);
-  assert.equal(result.workingDirectory, "/workspace");
-  assert.equal(result.environmentRevisionId, "system-shell-seatbelt-v1");
+  const gateways = new EgressGatewayRegistry(dataDir, undefined, async () => [
+    { address: "127.0.0.1", family: 4 },
+  ]);
+  try {
+    const result = await executeShell(config(), {
+      agentId: "main",
+      code: "printf shell-ok > shell.txt",
+      executionId: "macos-seatbelt-shell",
+      permissionEpoch: epoch("macos-ephemeral-shell"),
+      workspaceRoot,
+    }, undefined, undefined, gateways);
+    assert.equal(result.exitCode, 0, result.stderr);
+    assert.equal(result.workingDirectory, "/workspace");
+    assert.equal(result.environmentRevisionId, "system-shell-seatbelt-v1");
+  } finally {
+    await gateways.close();
+  }
+});
+
+test("macOS Seatbelt reads the shim cache without opening or writing the temp directory", async (context) => {
+  if (process.platform !== "darwin" || !seatbeltUsable) {
+    assert.fail("Seatbelt is unavailable on this host");
+    return;
+  }
+  // The Xcode shims cache under the per-user temp directory, which is outside
+  // the workspace and therefore denied (#1799). They are granted *read* on that
+  // one file and nothing else: no write, and no hold on the directory, so a
+  // command that writes a sibling is still refused.
+  //
+  // Read-only is a decision, not an oversight. Measured with this profile and
+  // the cache deleted first, `/usr/bin/python3` exits 0 with or without the
+  // write rules, so the grant bought nothing the user could observe while
+  // letting sandboxed code leave bytes in a cache that unsandboxed Xcode tools
+  // of the same account read afterwards.
+  const { execFile } = await import("node:child_process");
+  const { promisify } = await import("node:util");
+  const userTemp = (await promisify(execFile)("getconf", ["DARWIN_USER_TEMP_DIR"], { encoding: "utf8" }))
+    .stdout.trim();
+  assert.notEqual(userTemp, "");
+  const sibling = join(userTemp, `science-shim-denial-${process.pid}`);
+  const gateways = new EgressGatewayRegistry(dataDir, undefined, async () => [
+    { address: "127.0.0.1", family: 4 },
+  ]);
+  try {
+    // The profile grants the cache read-only on purpose, so the assertion is
+    // that the shim still works anyway — that is what the write grant was
+    // buying, and it was buying nothing. The shim is invoked by its full path:
+    // `PATH` prefers the Command Line Tools binary, which is not a shim and
+    // never touches the cache.
+    const cacheFile = join(userTemp, "xcrun_db");
+    const quiet = await executeShell(config(), {
+      agentId: "main",
+      code: "/usr/bin/python3 -c 'print(1)'",
+      executionId: "macos-shim-cache-ok",
+      permissionEpoch: epoch("macos-shim-cache"),
+      workspaceRoot,
+    }, undefined, undefined, gateways);
+    // The command works without the write grant — that is why it is gone — and
+    // the model-facing stderr is clean: either the cache was there to read, or
+    // D1 stripped the complaint about not being able to refresh it.
+    assert.equal(quiet.exitCode, 0, quiet.stderr);
+    assert.equal(quiet.stderr, "", "the shim's warning must not reach the model");
+
+    // Read is granted; write is not. Stated as a direct attempt rather than by
+    // deleting the cache and hoping nothing else recreates it: any other Xcode
+    // shim of this account — an IDE, a build, `git` in another terminal — would
+    // put the file back inside the window and fail the case without the sandbox
+    // being wrong.
+    const overwrite = await executeShell(config(), {
+      agentId: "main",
+      code: `printf x >> '${cacheFile}'`,
+      executionId: "macos-shim-cache-write",
+      permissionEpoch: epoch("macos-shim-cache"),
+      workspaceRoot,
+    }, undefined, undefined, gateways);
+    assert.notEqual(overwrite.exitCode, 0, "the shim cache must not be writable from the sandbox");
+    assert.match(overwrite.stderr, /Operation not permitted/u);
+
+    const siblingWrite = await executeShell(config(), {
+      agentId: "main",
+      code: `printf x > '${sibling}'`,
+      executionId: "macos-shim-cache-denied",
+      permissionEpoch: epoch("macos-shim-cache"),
+      workspaceRoot,
+    }, undefined, undefined, gateways);
+    assert.notEqual(siblingWrite.exitCode, 0, "the shim grant must not extend to its siblings");
+    assert.match(siblingWrite.stderr, /Operation not permitted/u);
+    assert.equal(siblingWrite.diagnostic?.code, "SANDBOX_WRITE_DENIED");
+    assert.equal(siblingWrite.diagnostic?.path, sibling);
+  } finally {
+    await gateways.close();
+  }
+});
+
+test("macOS a user-site package survives the run_shell that installed it, and stays in its workspace", async () => {
+  // D4 + F6 end to end. The unit tests pin the path arithmetic; this pins the
+  // property the arithmetic exists for, through the real executor and a real
+  // Seatbelt profile: a package installed by one `run_shell` is importable by
+  // the next, and a second workspace on the same runner cannot import it.
+  //
+  // The marker is written rather than `pip install`ed so the case does not need
+  // an index or a network grant; `PYTHONUSERBASE` is what puts the directory on
+  // `sys.path`, and that is the part under test.
+  if (process.platform !== "darwin" || !seatbeltUsable) {
+    assert.fail("Seatbelt is unavailable on this host");
+    return;
+  }
+  const gateways = new EgressGatewayRegistry(dataDir, undefined, async () => [
+    { address: "127.0.0.1", family: 4 },
+  ]);
+  const otherWorkspace = join(dataDir, "projects", "other", "session", "workspace");
+  await mkdir(otherWorkspace, { recursive: true });
+  try {
+    // Install: the interpreter reports where it will look, and the test writes
+    // the module there, so the location comes from the sandbox rather than from
+    // a path this test recomputes and could get wrong.
+    const probe = await executeShell(config(), {
+      agentId: "main",
+      code: "/usr/bin/python3 -c 'import site; print(site.getusersitepackages())'",
+      executionId: "macos-user-site-probe",
+      permissionEpoch: epoch("macos-user-site"),
+      workspaceRoot,
+    }, undefined, undefined, gateways);
+    assert.equal(probe.exitCode, 0, probe.stderr);
+    const sitePackages = probe.stdout.trim();
+    assert.ok(sitePackages !== "", "the interpreter must report a user site");
+    await mkdir(sitePackages, { recursive: true });
+    await writeFile(join(sitePackages, "seatbelt_user_site_marker.py"), "VALUE = 'persisted'\n");
+
+    // A later execution imports it: the persistence #1799 asked for.
+    const imported = await executeShell(config(), {
+      agentId: "main",
+      code: "/usr/bin/python3 -c 'import seatbelt_user_site_marker as m; print(m.VALUE)'",
+      executionId: "macos-user-site-import",
+      permissionEpoch: epoch("macos-user-site"),
+      workspaceRoot,
+    }, undefined, undefined, gateways);
+    assert.equal(imported.exitCode, 0, imported.stderr);
+    assert.equal(imported.stdout.trim(), "persisted");
+
+    // A different workspace on the same runner must not see it. Without this the
+    // base could be runner-global again and this case would still pass.
+    const leaked = await executeShell(config(), {
+      agentId: "main",
+      code: "/usr/bin/python3 -c 'import seatbelt_user_site_marker'",
+      executionId: "macos-user-site-other-workspace",
+      permissionEpoch: epoch("macos-user-site"),
+      workspaceRoot: otherWorkspace,
+    }, undefined, undefined, gateways);
+    assert.notEqual(leaked.exitCode, 0, "another workspace must not import this workspace's user site");
+    assert.match(leaked.stderr, /ModuleNotFoundError/u);
+  } finally {
+    await gateways.close();
+    await rm(otherWorkspace, { force: true, recursive: true });
+  }
 });
 
 test("macOS runner starts healthy and reports the real sandbox capabilities", async (context) => {

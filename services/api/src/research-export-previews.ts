@@ -21,6 +21,10 @@ export type ResearchExportPreview = {
    * (#1347). Additive, so an older client keeps showing what it always did.
    */
   downloadBytes?: number;
+  /** The serialized `records.json` this selection would write. The importer reads
+   *  that entry whole under its own bound, so an export over it is refused before
+   *  anything is written (#1539). */
+  recordsBytes?: number;
 };
 export type DefaultExportPreviews = {
   revision: string;

@@ -263,3 +263,39 @@ test("the tree can be zoomed by hand and keeps that scale when new nodes arrive"
   assert.match(planeScale(view), /scale\(1\)/);
   view.unmount();
 });
+
+test("a direction node shows no status and no score, while a candidate still does", () => {
+  const directionOnly = renderToStaticMarkup(
+    React.createElement(IdeaTreeView, { graph: graph([node({ id: "d", kind: "direction", hypothesis: "方向：提升通量" })]), onSelect: () => undefined }),
+  );
+  assert.doesNotMatch(directionOnly, new RegExp(t.status.pending), "a direction is never 待执行");
+  assert.doesNotMatch(directionOnly, new RegExp(t.unavailable), "and carries no score");
+  assert.match(directionOnly, /方向：提升通量/u, "its hypothesis is still drawn");
+
+  const candidateOnly = renderToStaticMarkup(
+    React.createElement(IdeaTreeView, { graph: graph([node({ id: "c", kind: "candidate", hypothesis: "候选：方案 A" })]), onSelect: () => undefined }),
+  );
+  assert.match(candidateOnly, new RegExp(t.status.pending), "a candidate still shows its status");
+  assert.match(candidateOnly, new RegExp(t.unavailable), "and its score placeholder");
+
+  // A legacy node has no kind at all and keeps today's card exactly.
+  const legacyOnly = renderToStaticMarkup(
+    React.createElement(IdeaTreeView, { graph: graph([node({ id: "l", hypothesis: "旧节点" })]), onSelect: () => undefined }),
+  );
+  assert.match(legacyOnly, new RegExp(t.status.pending), "a node without a kind keeps its status");
+  assert.match(legacyOnly, new RegExp(t.unavailable), "and its score");
+});
+
+test("the detail panel leaves the status and score rows out for a direction only", () => {
+  const direction = renderToStaticMarkup(React.createElement(IdeaNodeDetail, { node: node({ id: "d", kind: "direction" }) }));
+  assert.doesNotMatch(direction, new RegExp(t.statusLabel), "no 状态 row for a direction");
+  assert.doesNotMatch(direction, new RegExp(t.score), "no 评分 row for a direction");
+
+  const candidate = renderToStaticMarkup(React.createElement(IdeaNodeDetail, { node: node({ id: "c", kind: "candidate" }) }));
+  assert.match(candidate, new RegExp(t.statusLabel), "a candidate keeps the 状态 row");
+  assert.match(candidate, new RegExp(t.score), "and the 评分 row");
+
+  const legacy = renderToStaticMarkup(React.createElement(IdeaNodeDetail, { node: node({ id: "l" }) }));
+  assert.match(legacy, new RegExp(t.statusLabel), "a node without a kind keeps both rows");
+  assert.match(legacy, new RegExp(t.score));
+});

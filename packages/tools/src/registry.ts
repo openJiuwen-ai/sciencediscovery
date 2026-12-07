@@ -28,7 +28,7 @@ import {
 import { ToolLoopGuard } from "./loop-guard.js";
 import { isRemoteContentTool, neutralizeUntrustedTags } from "./sanitize.js";
 import { retiredToolGuidance } from "./retired-tools.js";
-import type { McpError } from "@sciencediscovery/schema";
+import { isFatalToolError, type McpError } from "@sciencediscovery/schema";
 import type { AgentTool } from "./types.js";
 
 export interface ToolSpec {
@@ -188,7 +188,11 @@ function sanitizeAuditChild(
   key: string | undefined,
   following: number,
 ): unknown {
-  if (state.bounded) return sanitizeDetailValue(value, state, depth + 1, key);
+  // The reserve applies to every path. It used to be skipped when
+  // `state.bounded` was set — which is the path `sanitizeToolDetails` takes for
+  // persisted tool details — so a large payload sibling spent the whole budget
+  // and the metadata that follows it (`status`, `stopReason`, the child id) was
+  // relabelled field by field afterwards (#1893).
   const before = state.remainingChars;
   const reserve = Math.min(
     Math.ceil(before / 4),
@@ -199,6 +203,26 @@ function sanitizeAuditChild(
   const sanitized = sanitizeDetailValue(value, state, depth + 1, key);
   state.remainingChars += before - cap;
   return sanitized;
+}
+
+interface CasReference {
+  pool: "data" | "agent-state";
+  digest: string;
+  size: number;
+  mediaType: string;
+}
+
+/** A content-addressed store reference, the one object shape a cut may not
+ *  split: a partially written reference has an invalid digest and cannot be
+ *  dereferenced at all. */
+function isCasReference(value: unknown): boolean {
+  if (typeof value !== "object" || value === null) return false;
+  const ref = value as Record<string, unknown>;
+  return (ref.pool === "data" || ref.pool === "agent-state")
+    && typeof ref.digest === "string" && /^sha256:[a-f0-9]{64}$/.test(ref.digest)
+    && typeof ref.size === "number" && Number.isSafeInteger(ref.size) && ref.size >= 0
+    && typeof ref.mediaType === "string" && ref.mediaType.length > 0
+    && Object.keys(ref).length === 4;
 }
 
 function sanitizeDetailValue(value: unknown, state: DetailSanitizeState, depth: number, key?: string): unknown {
@@ -223,22 +247,16 @@ function sanitizeDetailValue(value: unknown, state: DetailSanitizeState, depth: 
   // produces a reference-shaped object with an invalid pool/digest, which
   // cannot be recorded in a trajectory. Keep the whole reference or omit the
   // whole value; the authoritative object remains in its original store.
-  if (typeof value === "object" && value !== null) {
-    const ref = value as Record<string, unknown>;
-    if ((ref.pool === "data" || ref.pool === "agent-state")
-      && typeof ref.digest === "string" && /^sha256:[a-f0-9]{64}$/.test(ref.digest)
-      && typeof ref.size === "number" && Number.isSafeInteger(ref.size) && ref.size >= 0
-      && typeof ref.mediaType === "string" && ref.mediaType.length > 0
-      && Object.keys(ref).length === 4) {
-      const chars = ref.pool.length + ref.digest.length + ref.mediaType.length;
-      if (chars > state.remainingChars
-        || (state.bounded && ref.mediaType.length > MAX_DETAIL_STRING_CHARS)) {
-        state.truncated = true;
-        return "[reference omitted: detail budget]";
-      }
-      state.remainingChars -= chars;
-      return { pool: ref.pool, digest: ref.digest, size: ref.size, mediaType: ref.mediaType };
+  if (isCasReference(value)) {
+    const ref = value as CasReference;
+    const chars = ref.pool.length + ref.digest.length + ref.mediaType.length;
+    if (chars > state.remainingChars
+      || (state.bounded && ref.mediaType.length > MAX_DETAIL_STRING_CHARS)) {
+      state.truncated = true;
+      return "[reference omitted: detail budget]";
     }
+    state.remainingChars -= chars;
+    return { pool: ref.pool, digest: ref.digest, size: ref.size, mediaType: ref.mediaType };
   }
   if (value instanceof Date) {
     if (Number.isNaN(value.getTime())) return null;
@@ -273,7 +291,7 @@ function sanitizeDetailValue(value: unknown, state: DetailSanitizeState, depth: 
     const limit = state.bounded ? Math.min(value.length, MAX_DETAIL_ARRAY_ITEMS) : value.length;
     let processed = 0;
     for (; processed < limit; processed += 1) {
-      if (!state.bounded && !chargeDetailEntry(state, 0)) break;
+      if (!chargeDetailEntry(state, 0)) break;
       const sanitized = sanitizeAuditChild(state, value[processed], depth, undefined, limit - processed - 1);
       if (sanitized !== undefined) values.push(sanitized);
     }
@@ -292,12 +310,19 @@ function sanitizeDetailValue(value: unknown, state: DetailSanitizeState, depth: 
   let processed = 0;
   for (; processed < limit; processed += 1) {
     const [entryKey, entryValue] = entries[processed]!;
-    if (!state.bounded && !chargeDetailEntry(state, entryKey.length)) break;
+    if (!chargeDetailEntry(state, entryKey.length)) break;
     const sanitized = sanitizeAuditChild(state, entryValue, depth, entryKey, limit - processed - 1);
     if (sanitized !== undefined) result[entryKey] = sanitized;
   }
   if (processed < entries.length) {
     state.truncated = true;
+    // A cut may not drop a reference silently. The unvisited entries are
+    // counted by `__omittedKeys`; a reference among them is named with the same
+    // placeholder the per-entry path returns, so it is never half written.
+    for (let index = processed; index < entries.length; index += 1) {
+      const [entryKey, entryValue] = entries[index]!;
+      if (isCasReference(entryValue)) result[entryKey] = "[reference omitted: detail budget]";
+    }
     result.__omittedKeys = entries.length - processed;
   }
   state.seen.delete(value);
@@ -593,6 +618,11 @@ export class ToolRegistry<TMessage extends RuntimeMessage> implements ToolDispat
         ...(result.retainedContent !== undefined ? { retainedContent: neutralizeUntrustedTags(result.retainedContent) } : {}),
       };
     } catch (error) {
+      // A failure that says the run cannot continue is rethrown rather than
+      // absorbed. Everything else is a tool failure the model may work around;
+      // an unanswered authorization is not, because the action never ran and a
+      // turn that continues anyway reports work it did not do (#1765).
+      if (isFatalToolError(error)) throw error;
       const message = error instanceof Error ? error.message : String(error);
       // The model gets only the bounded sentence below; whoever debugs the turn
       // gets the name and the stack here. Without this line an unexpected

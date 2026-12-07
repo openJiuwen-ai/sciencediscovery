@@ -17,6 +17,7 @@ import type {
   ComposerReference,
   PermissionRequest,
   SessionRunBlockedReason,
+  SessionRunEndedOn,
   SessionRunStatus,
   Subagent,
   ToolTrace,
@@ -118,6 +119,13 @@ export interface RunStreamState {
    *  plus the request that resolves it. Absent when the run is not blocked and
    *  on records written before the server persisted the reason. */
   blockedReason?: SessionRunBlockedReason;
+  /** The authorization wait that ended this run, when one did (#1765).
+   *
+   * The counterpart to `blockedReason`: that one is live and disappears with
+   * the wait, this one is kept afterwards so a turn that failed because nobody
+   * answered can still say which question it was. Absent when the run ended for
+   * any other reason, and on records written before the field existed. */
+  endedOn?: SessionRunEndedOn;
   /** The automatic preamble continuation also stopped on a preamble. Recorded
    *  so a reader can tell the one continuation did not finish the task. */
   continuationStalled?: boolean;
@@ -202,6 +210,20 @@ export interface RunStreamState {
    * left over so a stream that never names it still shows the text.
    */
   pendingResponses: Record<string, AssistantResponse>;
+  /** The question this run answers, from the `SessionRun` snapshot its
+   *  `run.queued` / `run.status` events carry. The transcript's own row for it
+   *  arrives only when the server persists the message, which for a run that
+   *  sat queued behind another one is *after* the scheduler starts it — the
+   *  reader who pressed send saw the sentence leave the composer, and this
+   *  is what keeps it visible in the transcript from the moment its turn
+   *  begins rather than from the moment the answer lands. */
+  prompt?: string;
+  /** The persisted message the question became, as the run's own snapshot
+   *  names it. While absent the question has no row of its own in the
+   *  transcript, so the `prompt` above is drawn as the leading user row;
+   *  once the server has written the message this is what lets that row be
+   *  dropped without the turn ever appearing twice. */
+  userMessageId?: string;
   runId?: string;
   startedAt?: number;
   status?: SessionRunStatus;

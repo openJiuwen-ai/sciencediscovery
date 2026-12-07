@@ -34,10 +34,24 @@ import {
   type WorkspaceUploadLimits,
 } from "../workspace-upload.js";
 
+/** The packaged application's build identity, as the desktop shell forwards it
+ *  through `SD_BUILD_*`. Every string is optional because an old payload can
+ *  lack fields; `platform` comes from this process's own platform. */
+export interface ApiBuildIdentity {
+  appVersion?: string;
+  repoCommit?: string;
+  builtAt?: string;
+  platform: string;
+}
+
 export interface ServerConfig {
   authToken: string;
   /** How `authToken` was obtained; startup output only echoes a managed token. */
   authTokenSource?: BootstrapTokenSource;
+  /** Present only when the desktop shell started this process with at least
+   *  one `SD_BUILD_*` variable (see `packagedEnv()`). A server or browser-only
+   *  dev stack omits it, and `/health` then omits `build` too. */
+  build?: ApiBuildIdentity;
   /** Account service used to verify the bearer on the loopback token route.
    *  Empty means the route fails closed instead of handing out the token. */
   accountsBaseUrl?: string;
@@ -223,9 +237,27 @@ export function loadServerConfig(env: NodeJS.ProcessEnv = process.env): ServerCo
   // installation generated on its first start", never a value an attacker could
   // guess from the source tree.
   const authToken = resolveBootstrapToken(dataDir, AUTH_TOKEN_FILE, env.SCIENCE_AGENT_AUTH_TOKEN);
+  // [About] The shell's packagedEnv() passes the payload's identity here. An
+  // empty variable is "not injected" (a visible `SD_BUILD_COMMIT=""` must not
+  // become an empty commit field), and the whole record is omitted when no
+  // field was supplied.
+  const buildAppVersion = env.SD_BUILD_APP_VERSION?.trim() || undefined;
+  const buildRepoCommit = env.SD_BUILD_COMMIT?.trim() || undefined;
+  const buildAt = env.SD_BUILD_AT?.trim() || undefined;
+  const build: ApiBuildIdentity | undefined = buildAppVersion !== undefined
+    || buildRepoCommit !== undefined
+    || buildAt !== undefined
+    ? {
+        ...(buildAppVersion !== undefined ? { appVersion: buildAppVersion } : {}),
+        ...(buildRepoCommit !== undefined ? { repoCommit: buildRepoCommit } : {}),
+        ...(buildAt !== undefined ? { builtAt: buildAt } : {}),
+        platform: process.platform,
+      }
+    : undefined;
   return {
     authToken: authToken.token,
     authTokenSource: authToken.source,
+    ...(build !== undefined ? { build } : {}),
     accountsBaseUrl: (env.SCIENCE_AGENT_ACCOUNTS_URL ?? "").trim().replace(/\/+$/u, ""),
     dataDir,
     gatewayIdleTimeoutMs,

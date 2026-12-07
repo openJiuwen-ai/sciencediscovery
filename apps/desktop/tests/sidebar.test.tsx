@@ -23,7 +23,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import type { WorkspaceActions } from "../src/app/use-workspace.js";
 import { EN } from "../src/text/en.js";
-import { Sidebar } from "../src/views/Sidebar.js";
+import { TEXT } from "../src/text.js";
+import { searchShortcutLabel, Sidebar } from "../src/views/Sidebar.js";
 
 import { act, create } from "./support/dom-renderer.js";
 import type { ReactTestRenderer } from "./support/dom-renderer.js";
@@ -86,6 +87,10 @@ test("the title row carries the 搜索 magnifier, and the column spends no row o
   const button = markup.indexOf('class="side-head-button"');
   assert.ok(button >= 0, "the magnifier is missing from the title row");
   assert.match(markup.slice(Math.max(0, button - 240), button + 240), /aria-label="搜索"/u, "it is named for a screen reader");
+  // #1864: the only global shortcut used to be invisible — no label said it
+  // existed, so only people who read the source could find it.
+  assert.match(markup.slice(Math.max(0, button - 240), button + 300), /aria-keyshortcuts="Control\+K Meta\+K"/u, "the key is announced to assistive tech");
+  assert.ok(markup.includes(`title="${TEXT.sidebar.searchLabelWithShortcut("Ctrl+K")}"`), "and the tooltip names it");
   assert.doesNotMatch(markup, /side-search-entry/, "the old 搜索 row is gone");
   assert.doesNotMatch(markup, /type="search"/, "and no field is drawn in the column at all");
   assert.doesNotMatch(markup, /search-panel/, "the dialog is not part of the resting markup");
@@ -194,7 +199,10 @@ test("the section labels take a row title's size, not its weight, in the muted c
   assert.equal(size(label), size(rule(".side-project")));
   assert.equal(size(label), size(rule(".side-session")));
   assert.match(label, /font-weight: 400;/);
-  assert.match(label, /color: #777;/);
+  // The colour is the hint token, not a literal: the heading is one of the
+  // muted asides whose contrast hint-contrast.test.ts holds at WCAG AA.
+  assert.match(label, /color: var\(--text-hint\);/);
+  assert.doesNotMatch(label, /color: #[0-9a-f]{3,6};/i);
   // The `+` beside 项目 is the label's own size and weight, so it reads as a mark
   // on the heading rather than as a louder control beside it.
   const add = rule(".side-label-row .side-mini-button.is-add");
@@ -344,4 +352,52 @@ test("the project the open session belongs to is the only fold marked active", (
     projects: [project("p1", "脓毒症研究"), project("p2", "文献综述")],
   });
   assert.equal(markup.split("side-project is-open is-active").length - 1, 1);
+});
+
+test("the project row's add control is the same 16px glyph as 新建会话", () => {
+  // It used to be a text `+` sized by font-size, which paints ~10px of ink
+  // beside the 16px stroked icon and read a size smaller (#1708).
+  const markup = render({ projects: [project("p1", "Catalyst")] });
+
+  const newTask = /<button class="side-new"[^>]*>(.*?)<span>/u.exec(markup);
+  assert.ok(newTask, "the new-session button renders");
+  assert.match(newTask![1]!, /<svg[^>]*height="16"[^>]*width="16"/u, "its glyph is 16x16");
+
+  // The label row has its own `is-add` (新projects); the one that belongs to a
+  // project names it in its aria-label, so select by that, not by class.
+  const add = markup
+    .split("<button")
+    .map((chunk) => chunk.split("</button>")[0]!)
+    .find((chunk) => chunk.includes("is-add") && chunk.includes("Catalyst"));
+  assert.ok(add, "the project row draws its add control");
+  assert.match(add!, /<svg[^>]*height="16"[^>]*width="16"/u, "and it is the same 16x16 glyph");
+  assert.match(add!, /<path d="M12 5v14M5 12h14"/u, "with the same path");
+  assert.doesNotMatch(add!, />\s*\+\s*</u, "not a text plus");
+
+  // The control keeps its accessible name and its tooltip. Both are asserted on
+  // this chunk, not on the whole markup: the label row's 新建项目 button carries
+  // the same `side-mini-button is-add` class and its own title, and it appears
+  // earlier in the DOM, so a document-wide match would pass without reading the
+  // control this case is about (review F1 on #1721).
+  assert.match(add!, /aria-label="[^"]*Catalyst[^"]*"/u, "the aria-label still names the project");
+  assert.match(add!, /title="[^"]*Catalyst[^"]*"/u, "and it keeps its title");
+
+  // The text sizes that existed only for the glyph are gone from the sheets.
+  const shell = readFileSync(new URL("../src/styles/shell.css", import.meta.url), "utf8");
+  const design = readFileSync(new URL("../src/styles/design.css", import.meta.url), "utf8");
+  assert.doesNotMatch(shell, /\.side-mini-button\.is-add\s*\{\s*font-size/u, "shell.css no longer sizes a glyph");
+  assert.doesNotMatch(design, /\.side-mini-button\.is-add\s*\{\s*font-size:\s*17px/u, "design.css no longer sizes a glyph");
+});
+
+test("the advertised shortcut follows the platform, and both keys really open the search", () => {
+  // The label is the only place the shortcut is written down, so the platform it
+  // names has to be the platform the reader is on.
+  assert.equal(searchShortcutLabel("MacIntel"), "⌘K");
+  assert.equal(searchShortcutLabel("Win32"), "Ctrl+K");
+  assert.equal(searchShortcutLabel("Linux x86_64"), "Ctrl+K");
+  assert.equal(searchShortcutLabel(undefined), "Ctrl+K");
+  // The listener is unchanged: either modifier opens the dialog, which is why
+  // naming only one of them is not a lie.
+  const source = readFileSync(new URL("../src/views/Sidebar.tsx", import.meta.url), "utf8");
+  assert.match(source, /event\.metaKey \|\| event\.ctrlKey/u, "Meta+K still works next to Ctrl+K");
 });

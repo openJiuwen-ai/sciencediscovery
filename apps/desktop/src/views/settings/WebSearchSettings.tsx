@@ -43,7 +43,8 @@ export function WebSearchSettings({ client, onConfirm }: {
     loaded.reload();
   });
   return <LoadGate loaded={loaded}>{settings => {
-    if (settings.backend !== "jiuwenswarm") return <Group><p className="settings-note">{text.unsupported}</p></Group>;
+    // Which Web implementation answers decides this matrix; `backend` is the executor. The native view is #1596.
+    if ((settings.webBackend ?? settings.backend) !== "jiuwenswarm") return <Group><p className="settings-note">{text.unsupported}</p></Group>;
     const disabled = write.busy || loaded.loading;
     const hasDeepseekKey = settings.providers.some(item => item.provider === "deepseek" && item.hasApiKey);
     const fetchProvider = settings.deepseekEnabled && settings.fetchProvider === "deepseek" ? "deepseek" : "jina";
@@ -90,7 +91,7 @@ export function WebSearchSettings({ client, onConfirm }: {
       </Group>
       <Group heading={text.paid}><p className="settings-note">{text.paidHint}</p>{PROVIDERS.map(provider => providerRow(provider))}</Group>
       <Group heading={text.fetchHeading}>
-        <Row title={text.fetchProvider} hint={!hasDeepseekKey ? text.keyRequired : undefined}>
+        <Row hintVisible={!hasDeepseekKey} title={text.fetchProvider} hint={!hasDeepseekKey ? text.keyRequired : undefined}>
           <select className="field-select scale-select" aria-label={text.fetchProvider} value={fetchProvider} disabled={disabled}
             onChange={event => {
               const value = event.target.value;

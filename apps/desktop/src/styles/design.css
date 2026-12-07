@@ -212,7 +212,7 @@ body.is-resizing {
   height: 28px;
   display: grid;
   place-items: center;
-  border-radius: 6px;
+  border-radius: 8px;
   color: #4d4d4d;
   background: transparent;
 }
@@ -233,7 +233,7 @@ body.is-resizing {
   align-items: center;
   gap: 10px;
   padding: 0 12px;
-  border-radius: 8px;
+  border-radius: 12px;
   color: #191919;
   font-size: 14px;
   text-align: left;
@@ -262,7 +262,7 @@ body.is-resizing {
    also why the colour stays the muted grey. */
 .side-label {
   padding: 24px 12px 8px;
-  color: #777;
+  color: var(--text-hint);
   font-size: 14px;
   font-weight: 400;
   line-height: 1;
@@ -355,7 +355,7 @@ body.is-resizing {
    with the Project's name or its `+`/`⋯` in the row above. */
 .side-project-rule {
   padding: 2px 12px 4px 32px;
-  color: #a6a6a6;
+  color: var(--text-hint);
   font-size: 12px;
   line-height: 1.4;
 }
@@ -401,7 +401,9 @@ body.is-resizing {
   display: flex;
   gap: 2px;
   border-radius: 6px;
-  background: inherit;
+  /* The strip floats over the row it belongs to and must not paint the row's
+   * own fill a second time: on an active Project that doubled the tint (#1709). */
+  background: transparent;
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.12s ease;
@@ -433,10 +435,6 @@ body.is-resizing {
 }
 
 
-.side-mini-button.is-add {
-  font-size: 17px;
-  line-height: 1;
-}
 
 /* A section label with an action on its right: 项目 and its 新建项目 button. */
 .side-label-row {
@@ -497,19 +495,20 @@ body.is-resizing {
 .side-mini-button {
   width: 26px;
   height: 26px;
-  border-radius: 6px;
+  border-radius: 8px;
   color: #777;
   font-size: 14px;
 }
 
 .side-mini-button:hover {
-  background: rgba(25, 25, 25, 0.06);
+  /* The colour change is what says hovered; a fill of its own would sit on top
+   * of the row's fill and read as another level (#1709). */
   color: #191919;
 }
 
 .side-session-time {
   flex: 0 0 auto;
-  color: #808080;
+  color: var(--text-hint);
   font-size: 12px;
   white-space: nowrap;
   transition: opacity 0.12s ease;
@@ -578,7 +577,7 @@ body.is-resizing {
 
 .side-empty {
   padding: 8px 12px;
-  color: #a6a6a6;
+  color: var(--text-hint);
   font-size: 13px;
 }
 
@@ -588,8 +587,8 @@ body.is-resizing {
   display: flex;
   align-items: center;
   padding: 0 12px 0 32px;
-  border-radius: 8px;
-  color: #777;
+  border-radius: 12px;
+  color: var(--text-hint);
   font-size: 13px;
   /* The count is the point of this row: keep it on one line rather than
      wrapping a second line out of a 34px row. */
@@ -612,7 +611,7 @@ body.is-resizing {
   margin-top: 12px;
   padding: 7px 12px;
   border: 1px solid #e3e3e3;
-  border-radius: 10px;
+  border-radius: 12px;
   background: #fff;
   color: #6b6b6b;
   font-size: 12px;
@@ -1603,14 +1602,14 @@ body.is-resizing {
 .stopped-file-publish {
   flex: none;
   margin-left: auto;
-  height: 22px;
+  height: 28px;
   padding: 0 8px;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: 12px;
   background: var(--surface);
   color: var(--text-strong);
   font-size: 12px;
-  line-height: 20px;
+  line-height: 26px;
 }
 
 .stopped-file-publish:hover:not(:disabled) {
@@ -1654,7 +1653,7 @@ body.is-resizing {
   height: 26px;
   display: grid;
   place-items: center;
-  border-radius: 6px;
+  border-radius: 8px;
   color: #8c8c8c;
 }
 
@@ -1666,6 +1665,15 @@ body.is-resizing {
 .answer-tool svg {
   width: 15px;
   height: 15px;
+}
+
+/* The prompt's copy action uses the answer toolbar's control, aligned with the
+ *  edge of the bubble it copies. It stays in flow below the bubble and is
+ *  always visible, so it never covers the text, never shifts it, and needs no
+ *  hover to be reachable by keyboard or touch. */
+.user-answer-tools {
+  justify-content: flex-end;
+  margin: 0 2px 0 0;
 }
 
 .answer-tool-meta {
@@ -1836,7 +1844,7 @@ body.is-resizing {
   height: 28px;
   padding: 0 14px;
   border: 1px solid #dcdcdc;
-  border-radius: 999px;
+  border-radius: 12px;
   background: #fff;
   color: #191919;
   font-size: 12px;
@@ -1852,6 +1860,44 @@ body.is-resizing {
 
 .permission-details {
   display: none;
+}
+
+/* How long this question is waited for, stated under the resource. It takes a
+   full row of the wrapping body so it never sits beside the eyebrow. */
+.permission-wait {
+  flex: 1 0 100%;
+  margin: 6px 0 0;
+  color: #8c8c8c;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+/* A question nobody answered in time (#1765). The card stays — dropping it
+   would leave the transcript silent about a decision that was asked for — but
+   it stops looking like something to act on: the amber that means "waiting on
+   you" becomes a neutral grey, because nothing is waiting any more. */
+.permission-card-expired {
+  background: #fafafa;
+  border-color: #ececec;
+  box-shadow: none;
+}
+
+.permission-card-expired .permission-eyebrow {
+  color: #8c8c8c;
+}
+
+.permission-card-expired h4 {
+  color: #6b6b6b;
+}
+
+.permission-actions button:disabled {
+  border-color: #ececec;
+  color: #b3b3b3;
+  cursor: default;
+}
+
+.permission-actions button:disabled:hover {
+  background: #fff;
 }
 
 /* ── composer ───────────────────────────────────────────────────────────── */
@@ -1927,7 +1973,7 @@ body.is-resizing {
   height: 28px;
   display: grid;
   place-items: center;
-  border-radius: 50%;
+  border-radius: 8px;
   color: #4d4d4d;
 }
 
@@ -1970,7 +2016,7 @@ body.is-resizing {
   align-items: center;
   gap: 4px;
   padding: 0 6px;
-  border-radius: 6px;
+  border-radius: 12px;
   background: transparent;
   color: #4d4d4d;
   font-size: 13px;
@@ -2052,6 +2098,177 @@ body.is-resizing {
   background: #0f63d8;
 }
 
+/* The send key while a run is going: the act is queueing, so the key says so
+   in words — and the disc must widen to fit them. The icon rules above pin
+   the key to a 32 px square; the queue state relaxes that into a pill so the
+   label ("Add to queue" / 加入队列) stays inside the key instead of drawing
+   over the Stop button beside it. */
+.send-button-icon.is-queue {
+  flex: 0 1 auto;
+  width: auto;
+  min-width: 32px;
+  padding: 0 12px;
+  border-radius: 999px;
+}
+
+.send-queue-label {
+  display: inline-block;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+/* ── the queue's seat (W3, the WorkBuddy shape) ──────────────────────────── */
+
+/* While anything is queued, the composer moves inside one soft gray card that
+   also lists the queued rows above the input — the reader's presses of the
+   queue key and the turns waiting on them share a frame, always in reach under
+   the live turn's answer. The gray is furniture: quieter than any card, with
+   enough room around the composer to read as the composer's own margin. */
+.queue-card-frame {
+  width: 816px;
+  max-width: calc(100% - 48px);
+  margin: 10px auto 24px;
+  padding: 14px 14px 12px;
+  border-radius: 20px;
+  background: var(--surface-quiet);
+}
+
+/* The empty seat (F15): the wrapper element is the same node whether the
+   queue has rows or not, so the composer is never remounted mid-sentence.
+   Bare, the seat is layout-transparent — it owns the page margins so the
+   composer's own do not double up, and the composer keeps the 816px box it
+   always had. */
+.composer-seat {
+  flex: 0 0 auto;
+  margin: 10px auto 24px;
+  width: 816px;
+  max-width: calc(100% - 48px);
+}
+
+.composer-seat .composer {
+  width: auto;
+  max-width: none;
+  min-height: 130px;
+  margin: 0;
+}
+
+/* The composer seated in the card keeps its own box — the white input the
+   reference nests in the gray — but fills the card's content width, and the
+   halo that lifted it off the page would read as a second edge inside the
+   gray, so the card is the margin now. */
+.queue-card-frame .composer {
+  width: auto;
+  max-width: none;
+  margin: 8px 0 0;
+  box-shadow: none;
+}
+
+/* One row per queued press: the grip, the sentence as it was sent (wrapping,
+   not clipped — the row is the only place the full text lives), and the row's
+   own keys on the right. */
+.queue-card {
+  margin: 0;
+  padding: 0;
+}
+
+.queue-card ul {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.queue-card li {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-height: 40px;
+  padding: 8px 10px;
+  border-radius: var(--radius-m);
+}
+
+/* The row being dragged steps back a shade so the live-reordering list reads
+   as moving, and the pointer's grab is the only cursor on the row while it
+   holds it. */
+.queue-card li.queued-run-dragging {
+  background: rgba(25, 25, 25, 0.04);
+  cursor: grabbing;
+}
+
+.queue-card li[draggable="true"] {
+  cursor: grab;
+}
+
+/* The six-dot handle: fixed width so rows without one (a read-only queue) keep
+   their text column aligned. */
+.queued-run-grip {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 22px;
+  margin-top: 2px;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: grab;
+  /* The token's own ink (5.1:1 on the quiet seat, over the 3:1 non-text
+     floor the bare #9aa0a9 missed) — and the only place the color lives:
+     the glyph takes currentColor, so the CSS and the SVG cannot drift. */
+  color: var(--text-hint);
+}
+
+.queued-run-grip:active {
+  cursor: grabbing;
+}
+
+.queued-run-prompt {
+  flex: 1;
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 22px;
+  word-break: break-word;
+}
+
+/* The pencil and the bin, the reference's own keys: 26px apart, a faint wash
+   on hover, the icon gray the reference draws them in. The bin is not the
+   destructive red the transcript's delete keys wear — leaving the queue
+   before the turn starts is an ordinary edit, not a loss. */
+.queued-run-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 1px;
+}
+
+.queued-run-actions button {
+  display: grid;
+  width: 26px;
+  height: 26px;
+  place-items: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #878c95;
+  cursor: pointer;
+}
+
+.queued-run-actions button:hover {
+  background: rgba(25, 25, 25, 0.05);
+  color: var(--text-secondary);
+}
+
+.queued-run-actions button:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+
 .composer-file-input {
   display: none;
 }
@@ -2129,7 +2346,7 @@ body.is-resizing {
   flex: 0 0 auto;
   min-height: 48px;
   padding: 0 16px;
-  border-radius: 10px;
+  border-radius: 12px;
   color: #191919;
   font-size: 15px;
   text-align: left;
@@ -2265,7 +2482,7 @@ body.is-resizing {
   width: 100%;
   min-height: 40px;
   padding: 7px 10px;
-  border-radius: 8px;
+  border-radius: 12px;
   color: #191919;
   font-size: 14px;
   text-align: left;
@@ -2716,6 +2933,96 @@ body.is-resizing {
    and this is the one rule that decides whether the column is there. */
 .app-shell.workspace-hidden .workspace-panel {
   display: none;
+}
+
+/* ── full-screen panel ──────────────────────────────────────────────────── */
+
+/* Where the conversation column starts, measured from the window's left
+   edge: the rail, its gutter, and the task column while it stands beside the
+   conversation. The 6px is `.main-area`'s own left margin, PANEL_SHELL_GUTTER
+   in `app/panel-width.ts`. */
+.app-shell {
+  --panel-fullscreen-inset: calc(var(--d-rail, 64px) + 6px);
+}
+
+.app-shell:not(.sidebar-hidden) {
+  --panel-fullscreen-inset: calc(var(--d-rail, 64px) + 6px + var(--d-sidebar, 296px));
+}
+
+/* Full screen is the same panel, stretched from the conversation column's left
+   edge to the window's right edge, which is where the panel already ends. Its
+   place in the shell's row is unchanged: the negative margin gives back
+   exactly what the width took, so the conversation column keeps its width
+   under the panel and is not laid out again when the panel returns. Nothing
+   in the panel is mounted again, so the document keeps its scroll offset. */
+.workspace-panel.is-fullscreen {
+  width: calc(100vw - var(--panel-fullscreen-inset));
+  flex-basis: auto;
+  margin-left: calc(var(--panel-width, 720px) + 6px - 100vw + var(--panel-fullscreen-inset));
+  /* Above the conversation column, below every dialog: one opened from the
+     document still paints over the panel. */
+  z-index: 380;
+}
+
+/* Neither edge separates two columns any more, so neither handle has a width
+   to change. */
+.workspace-panel.is-fullscreen > .workspace-splitter,
+.workspace-panel.is-fullscreen .panel-splitter {
+  display: none;
+}
+
+/* Full screen is for the document: the list gives it the column. The split
+   itself is kept, and the list is back where it was when the panel returns. */
+.workspace-panel.is-fullscreen .panel-list {
+  display: none;
+}
+
+/* A line of prose keeps a reading measure in the wider panel, the same 70ch
+   the plain-text page reads at (`.tab-content-source.is-prose`), centred in
+   the document. Tables and code keep the whole width. The measure is
+   resolved once, at the body text's size, and inherited as a length: each
+   block would otherwise resolve `ch` against its own font, and a heading set
+   larger would start to the left of the paragraphs. */
+@property --doc-measure {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
+}
+
+.workspace-panel.is-fullscreen .doc-body .text {
+  --doc-measure: 70ch;
+}
+
+.workspace-panel.is-fullscreen .doc-body .text :is(h1, h2, h3, h4, h5, h6, p, ul, ol, blockquote) {
+  max-width: var(--doc-measure);
+  margin-right: auto;
+  margin-left: auto;
+}
+
+.workspace-panel.is-fullscreen .tab-content-source.is-prose {
+  margin-right: auto;
+  margin-left: auto;
+}
+
+/* A PDF, a table or a workbook fills the height as well as the width. Each
+   one scrolls inside a box bounded by the document area, which is also what
+   keeps a table's header in view while its rows scroll. */
+.workspace-panel.is-fullscreen .doc-body:has(.pdf-view, .data-view) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.workspace-panel.is-fullscreen .doc-body:has(.pdf-view, .data-view) > .artifact-canvas,
+.workspace-panel.is-fullscreen :is(.pdf-view, .data-view) {
+  flex: 1;
+  min-height: 0;
+}
+
+.workspace-panel.is-fullscreen :is(.pdf-view iframe, .data-scroll) {
+  flex: 1;
+  height: auto;
+  min-height: 0;
 }
 
 .workspace-splitter {
@@ -3781,7 +4088,7 @@ body.is-resizing {
   height: 28px;
   display: grid;
   place-items: center;
-  border-radius: 6px;
+  border-radius: 8px;
   color: #4d4d4d;
 }
 
@@ -3810,7 +4117,7 @@ body.is-resizing {
   align-items: center;
   justify-content: center;
   padding: 0 14px;
-  border-radius: 999px;
+  border-radius: 12px;
   border: 1px solid #dcdcdc;
   background: #fff;
   color: #191919;
@@ -4339,7 +4646,7 @@ body.is-resizing {
 .primary-button {
   height: 32px;
   padding: 0 14px;
-  border-radius: 999px;
+  border-radius: 12px;
   border: 1px solid #dcdcdc;
   background: #fff;
   color: #191919;
@@ -4419,7 +4726,7 @@ body.is-resizing {
   flex: 0 0 auto;
   place-items: center;
   margin-top: -2px;
-  border-radius: 6px;
+  border-radius: 8px;
   color: #777;
   font-size: 18px;
 }
@@ -4975,23 +5282,57 @@ body.is-resizing {
   font-weight: 500;
 }
 
+/* The row clips its model name, not its verdict: at 320 px the pass line plus
+ * the caveat clause is wider than the row, and an ellipsis on the whole line
+ * hid exactly the clause added for the reader who never hovers (#1635). */
 .model-row-main small {
-  display: block;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 6px;
+  row-gap: 2px;
   margin-top: 3px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   color: #777;
   font-size: 12.5px;
 }
 
-.model-row-probe {
-  color: #8c8c8c;
+.model-row-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
+
+/* The row's probe verdict carries the same two states as the model form's
+   banner: a pass and a failure used to be the same grey, so the row never said
+   which one it was (#1635). Same palette as `.test-result.is-ok` / `.is-fail`,
+   no new colour. */
 .model-row-probe .model-row-probe-note {
-  color: #8c8c8c;
+  color: inherit;
   font-style: normal;
-  opacity: 0.85;
+  opacity: 0.9;
+}
+
+/* The verdict gets the row's second line to itself: sharing the first line with
+ * the model name clipped the very clause this row exists to show (#1635). It is
+ * still one ellipsised line of its own, so a long failure sentence keeps its
+ * `title` as the complete copy. */
+.model-row-probe {
+  flex: 1 0 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.model-row-probe.is-ok {
+  color: #1a8a5a;
+  white-space: normal;
+}
+
+.model-row-probe.is-fail {
+  color: #c23b3b;
 }
 
 .model-row-actions {
@@ -5097,7 +5438,7 @@ body.is-resizing {
 /* In a row whose title already names the field, as 界面语言 does. The trigger
    takes the width its longest choice needs and no more, so it sits at the right
    edge of the row instead of stretching the card. */
-.list-select.is-bare { flex: 0 0 200px; }
+.list-select.is-bare { flex: 0 0 200px; min-width: 0; grid-template-columns: minmax(0, 1fr); }
 
 .list-select-trigger {
   display: flex;
@@ -5132,6 +5473,10 @@ body.is-resizing {
 }
 
 .list-select-value {
+  /* Without this a flex child refuses to shrink below its content, so a longer
+   * label (the English 研究模板 names) widened the trigger past its 200px box
+   * instead of ellipsizing inside it. */
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -5817,7 +6162,16 @@ body.is-resizing {
 
 /* An archived Session says so where the reader is about to type, not only on the
    会话管理 page they may have left. */
-.session-archived-banner { margin:0; padding:8px 16px; border-top:1px solid var(--border); background:rgba(127,127,127,0.08); color:var(--muted); font-size:12px; line-height:18px; }
+.session-archived-banner { display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin:0; padding:8px 16px; border-top:1px solid var(--border); background:rgba(127,127,127,0.08); color:var(--muted); font-size:12px; line-height:18px; }
+/* The sentence keeps the row and the two actions sit together at its end; on a
+   narrow window the actions wrap under the sentence rather than squeezing it. */
+.session-archived-banner > [role="status"] { flex:1 1 auto; min-width:0; }
+.session-archived-actions { display:flex; gap:8px; margin-left:auto; }
+/* The welcome page stacks its content in a centred column, so the row is a flex
+   item there and would otherwise be sized to its own text: a centred strip whose
+   border and background stop mid-column and whose actions are not at the row's
+   end (#1689 review). It takes the composer's width instead. */
+.landing-inner > .session-archived-banner { align-self: stretch; }
 
 /* The title row: 科研会话, then the two controls that belong to the column — the
    搜索 magnifier and the collapse toggle. Eight pixels keeps them a pair rather
@@ -5832,7 +6186,7 @@ body.is-resizing {
   height: 24px;
   padding: 0;
   border: 0;
-  border-radius: 6px;
+  border-radius: 8px;
   background: none;
   color: var(--muted);
   cursor: pointer;
@@ -5872,7 +6226,7 @@ body.is-resizing {
   height: 24px;
   padding: 0;
   border: 0;
-  border-radius: 6px;
+  border-radius: 8px;
   background: none;
   color: var(--muted);
   font-size: 16px;
@@ -5922,6 +6276,32 @@ body.is-resizing {
 /* Why a Session is in the list, on its own row: a long Project name above it
    must not be able to hide the matching line. */
 .search-hit-snippet { display: block; color: var(--text); font-size: 11px; line-height: 16px; }
+/* A name hit whose body could not be searched: muted, because it explains an
+   absence rather than showing what matched. */
+.search-hit-note { display: block; color: var(--muted); font-size: 11px; line-height: 16px; }
+/* A truncated list says how much is on screen out of the total the route
+   counted, and offers the page after it. */
+.search-panel-more {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px 2px;
+}
+.search-panel-more-count { color: var(--muted); font-size: 11px; line-height: 16px; }
+.search-panel-more-button {
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-strong);
+  font: inherit;
+  font-size: 12px;
+  line-height: 16px;
+  cursor: pointer;
+}
+.search-panel-more-button:hover:not(:disabled) { background: rgba(127, 127, 127, 0.10); }
+.search-panel-more-button:disabled { cursor: default; opacity: .45; }
 /* The footer is the dialog's only filter: 全部 groups the hits, a kind shows
    only itself. */
 .search-panel-foot { display: flex; gap: 4px; padding: 8px 10px; border-top: 1px solid var(--border); }
@@ -5943,6 +6323,6 @@ body.is-resizing {
    column of results can be told apart before any of them is read. */
 .search-hit-icon { flex: none; color: var(--muted); }
 .search-hit-text { min-width: 0; }
-.search-hit-label, .search-hit-detail, .search-hit-snippet { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.search-hit-label, .search-hit-detail, .search-hit-snippet, .search-hit-note { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .panel-icon-button { border-radius: var(--radius-s); }

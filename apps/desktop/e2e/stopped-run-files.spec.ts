@@ -266,9 +266,9 @@ test("a cancelled run lists the files it left behind and publishes one on reques
   await expect(notice).toContainText("已发布为产物");
   expect(publishes).toEqual([{ path: "stats.csv", runId: RUN }]);
   // The frame shows all three states the issue asks for: the stopped run's
-  // block, the row the reader published, and the turn's 产物 strip.
-  const strip = page.locator(".turn-artifacts");
-  await expect(strip).toContainText("本轮产物");
+  // block, the row the reader published, and the turn's 产物 cards. The cards
+  // have no heading, so the strip is found by its section's name.
+  const strip = page.getByRole("region", { name: "本轮产物", exact: true });
   await expect(strip).toContainText("stats.csv");
   await strip.scrollIntoViewIfNeeded();
   await capture(page, "stopped-run-files-zh-after");
@@ -306,8 +306,7 @@ test("a cancelled run lists the files it left behind and publishes one on reques
   await expect(english).toContainText("Imported");
   await page.getByRole("button", { name: "Publish stats.csv as an artifact" }).click();
   await expect(english).toContainText("Published as artifact");
-  const englishStrip = page.locator(".turn-artifacts");
-  await expect(englishStrip).toContainText("Produced this turn");
+  const englishStrip = page.getByRole("region", { name: "Produced this turn", exact: true });
   await expect(englishStrip).toContainText("stats.csv");
   await englishStrip.scrollIntoViewIfNeeded();
   await capture(page, "stopped-run-files-en-after");

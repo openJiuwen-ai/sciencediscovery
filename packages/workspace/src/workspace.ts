@@ -158,7 +158,8 @@ function shellExecutionModelView(execution: Pick<AgentShellExecution,
       ...(result.stderr !== undefined ? { stderr: result.stderr } : {}),
       ...(result.diagnostic ? { diagnostic: {
         code: result.diagnostic.code,
-        command: result.diagnostic.command,
+        ...(result.diagnostic.command !== undefined ? { command: result.diagnostic.command } : {}),
+        ...(result.diagnostic.path !== undefined ? { path: result.diagnostic.path } : {}),
         instruction: result.diagnostic.instruction,
       } } : {}),
       ...(result.createdFiles !== undefined ? { createdFiles: result.createdFiles } : {}),
@@ -263,14 +264,18 @@ function skillReviewDraftView(draft: SkillReviewDraftSummary): SkillReviewDraftS
   };
 }
 
-type SubagentContractStopReason = "loop_capped" | "token_capped" | "turn_capped";
+/** Why a delegated child stopped. The union lists only values something can
+ *  produce: `loop_capped` and `token_capped` were declared here but no path ever
+ *  assigned them, so a consumer could not tell "did not happen" from "not
+ *  implemented" (#1893). */
 type SubagentStopReason =
   | "cancelled"
   | "completed"
   | "failed"
   | "result_validation_failed"
   | "timed_out"
-  | SubagentContractStopReason;
+  | "turn_capped"
+  | "wall_clock_capped";
 
 function subagentTokenUsage(usage: Subagent["usage"]): {
   input_tokens: number;
@@ -285,19 +290,28 @@ function subagentTokenUsage(usage: Subagent["usage"]): {
   };
 }
 
-function subagentStopReason(subagent: Subagent): SubagentStopReason {
-  if (subagent.resultValidation?.status === "failed") return "result_validation_failed";
-  if (subagent.status === "timed_out" && /maxTurns=/i.test(subagent.error ?? "")) return "turn_capped";
-  if (subagent.status === "timed_out") return "timed_out";
-  if (subagent.status === "cancelled") return "cancelled";
-  if (subagent.status === "failed") return "failed";
-  return "completed";
+/** The bound the engine actually enforced, which is what a ceiling-adjacent
+ *  stop has to be compared against (#1106). */
+function subagentTurnBudgetSpent(subagent: Subagent): boolean {
+  const budget = subagent.effectiveMaxTurns ?? subagent.maxTurns;
+  return budget !== undefined && subagent.turnCount >= budget;
 }
 
-function contractStopReason(stopReason: SubagentStopReason): SubagentContractStopReason | undefined {
-  return stopReason === "turn_capped" || stopReason === "token_capped" || stopReason === "loop_capped"
-    ? stopReason
-    : undefined;
+function subagentStopReason(subagent: Subagent): SubagentStopReason {
+  if (subagent.resultValidation?.status === "failed") return "result_validation_failed";
+  if (subagent.status === "cancelled") return "cancelled";
+  if (subagent.status === "failed") return "failed";
+  if (subagent.status === "timed_out") {
+    // The status says a clock stopped the child; the reason says which one. This
+    // used to be sniffed out of `/maxTurns=/` in the error string, so a
+    // wall-clock expiry reported the same token as its own status and the
+    // difference lived only in prose (#1893).
+    return subagentTurnBudgetSpent(subagent) ? "turn_capped" : "wall_clock_capped";
+  }
+  // A child that spent its whole turn budget still reports `completed` upstream.
+  // The record has to say it ended on the ceiling rather than after finishing
+  // its work, otherwise 9/9 and 6/14 read the same (#1893).
+  return subagentTurnBudgetSpent(subagent) ? "turn_capped" : "completed";
 }
 
 /**
@@ -343,7 +357,7 @@ async function summarizeSubagentResult(subagent: Subagent, saveSubagentResult?: 
    *  look like it had finished inside its budget (#1106). */
   subagent_turn_budget?: { configured: number; effective: number };
   subagent_status: Subagent["status"];
-  subagent_stop_reason?: SubagentContractStopReason;
+  subagent_stop_reason: SubagentStopReason;
   subagent_token_usage?: {
     input_tokens: number;
     output_tokens: number;
@@ -364,7 +378,6 @@ async function summarizeSubagentResult(subagent: Subagent, saveSubagentResult?: 
     try { resultRef = (await saveSubagentResult?.(fullFinalText))?.ref; } catch { resultRef = undefined; }
   }
   const stopReason = subagentStopReason(subagent);
-  const subagentContractStopReason = contractStopReason(stopReason);
   const tokenUsage = subagentTokenUsage(subagent.usage);
   const modelName = subagent.model?.model ?? subagent.model?.name;
   return {
@@ -399,7 +412,10 @@ async function summarizeSubagentResult(subagent: Subagent, saveSubagentResult?: 
       ? { subagent_turn_budget: { configured: subagent.maxTurns, effective: subagent.effectiveMaxTurns ?? subagent.maxTurns } }
       : {}),
     subagent_status: subagent.status,
-    ...(subagentContractStopReason ? { subagent_stop_reason: subagentContractStopReason } : {}),
+    // Every stop carries its reason, not only the three the old contract listed:
+    // a consumer that only reads `subagent_stop_reason` used to see it on 5 of
+    // 19 children (#1893).
+    subagent_stop_reason: stopReason,
     ...(tokenUsage ? { subagent_token_usage: tokenUsage } : {}),
     turnCount: subagent.turnCount,
     ...(subagent.usage ? { usage: subagent.usage } : {}),
