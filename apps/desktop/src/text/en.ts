@@ -440,6 +440,11 @@ export const EN: Text = {
     trimmedRow: (messages: number | undefined, pruned: number | undefined) =>
       ["Older history changed", messages === undefined ? "" : `${messages} messages dropped`, pruned === undefined ? "" : `${pruned} tool results pruned`].filter(Boolean).join(" · "),
     uncomparedRow: "The previous request's input could not be read, so this request was not compared.",
+    duration: "Duration",
+    actualDuration: "Actual duration",
+    equalWidth: "Equal width",
+    timelineAria: "Trajectory timeline",
+    laneMain: "Main Agent",
     subCalls: "Subcalls",
     expandSubagent: (count: number) => `▸ ${count} records`,
     collapseSubagent: "▾ Collapse",

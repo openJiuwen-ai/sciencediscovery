@@ -89,6 +89,11 @@ test("the trajectory board opens from the header, reads a request and returns to
   await expect(inspector).toContainText("completed");
   await expect(inspector).toContainText("核对完成");
 
+  // The overview strip draws the recorded records; a block selects its row.
+  await expect(board.locator(".trajectory-timeline")).toBeVisible();
+  await board.locator(".trajectory-timeline-block").first().click();
+  await expect(inspector).toBeVisible();
+
   // The first Esc closes the inspector; the second returns to the chat.
   await page.keyboard.press("Escape");
   await expect(inspector).toHaveCount(0);
