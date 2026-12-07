@@ -17,7 +17,7 @@ test("Hyperbot search chooses the saved key, deployment key, or enabled free pro
   const token = "test-hyperbot-search-gateway";
   const calls: Array<{ provider: WebSearchProvider; keyed: boolean }> = [];
   let key: string | undefined;
-  const settings = { ...DEFAULT_WEB_SETTINGS, providers: [], freeSearchEngines: { bing: true, duckduckgo: true, "brave-html": true } };
+  const settings = { ...DEFAULT_WEB_SETTINGS, providers: [], freeSearchEngines: { bing: true, duckduckgo: true, "brave-html": true, keenable: false } };
   const server = createServer((request, response) => {
     void handleHyperbotSearchGateway(request, response, new URL(request.url!, "http://localhost"), token, {
       getWebSettings: () => settings,
@@ -43,7 +43,8 @@ test("Hyperbot search chooses the saved key, deployment key, or enabled free pro
     assert.deepEqual(calls, []);
 
     r = await request();
-    assert.equal((await r.json()).results[0].title, "bing");
+    const payload = await r.json() as { results: Array<{ title: string }> };
+    assert.equal(payload.results[0].title, "bing");
     assert.deepEqual(calls.splice(0), [{ provider: "duckduckgo", keyed: false }, { provider: "bing", keyed: false }]);
 
     r = await request(token, true);

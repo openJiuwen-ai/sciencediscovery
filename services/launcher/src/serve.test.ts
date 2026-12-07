@@ -69,7 +69,7 @@ describe("serve topology", () => {
   test("bundles a loopback memory service with shared credentials in both executors", () => {
     for (const jiuwenswarm of [false, true]) {
       const context = contextFor({ manifest: { ...manifest, memoryGraph: { sitePackages: "memory-graph/site-packages" } } });
-      context.settings.jiuwenswarm = jiuwenswarm;
+      context.settings.executor = jiuwenswarm ? "jiuwenswarm" : "native";
       const [, api, memory] = planServices(context);
       assert.equal(memory?.command, "/cache/payload/abc/python/bin/python3");
       assert.deepEqual(memory?.args, ["-m", "sciencediscovery_memory_graph.server"]);

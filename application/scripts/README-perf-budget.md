@@ -24,7 +24,7 @@ node scripts/perf-gate.mjs <log> --json
 node scripts/perf-gate.mjs <log> --fail-on-regression   # 发布跑或两连击时用
 node scripts/perf-gate.mjs <log> --hang-only             # CI 机器无本机基线时
 
-# 单测（36 项，fixture 钉死 2026-11-24 真机实数）
+# 单测（37 项，fixture 钉死 2026-11-24 真机实数）
 node --experimental-strip-types --no-warnings --test test/perf-budget.test.ts
 ```
 
