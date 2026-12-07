@@ -37,7 +37,7 @@ import {
   type ScienceFlowRuntimeCheckRunner,
 } from "./runtime-check.js";
 import { ScienceFlowRuntimeCheckRepository } from "./runtime-check-repository.js";
-import type { ScienceFlowExecutionPlanStore } from "./execution-plan-repository.js";
+import type { ScienceFlowExecutionPlanStore, ScienceFlowStoredExecutionPlan } from "./execution-plan-repository.js";
 import type {
   ScienceFlowExecutionProfile,
   ScienceFlowExecutionSettings,
@@ -93,7 +93,7 @@ function checks(status: ScienceFlowPlanCheckStatus = "passed"): readonly {
 
 function plan(
   overrides: { readonly declaredRevision?: string; readonly profileId?: string } = {},
-) {
+): ScienceFlowStoredExecutionPlan {
   return {
     plan: {
       schemaVersion: SCIENCE_FLOW_EXECUTION_PLAN_DTO_VERSION,
@@ -534,6 +534,7 @@ test("RT-SVC-12 overlapping checks get distinct generations and the newer fact w
       order === "older-first"
         ? [runner.calls[0], runner.calls[1]]
         : [runner.calls[1], runner.calls[0]];
+    assert.ok(first && second, `${order}: both checks reached the Runner`);
     first.answer(order === "older-first" ? undefined : blockedAnswer());
     const firstResult = await (order === "older-first" ? older : newer);
     second.answer(order === "older-first" ? blockedAnswer() : undefined);
@@ -574,12 +575,14 @@ test("RT-SVC-13 a newer check that fails leaves the older evidence as history", 
   const newer = test.service.check(IDENTITY, PLAN_ID);
   assert.equal(allocated(test), 2);
   // The newer request fails outright, so it records no fact at all.
-  runner.calls[1].fail();
+  const [olderCall, newerCall] = runner.calls;
+  assert.ok(olderCall && newerCall, "both checks reached the Runner");
+  newerCall.fail();
   assert.deepEqual(await newer, { status: "unavailable" });
   assert.equal(test.store.latest(IDENTITY.projectId, IDENTITY.sessionId, PLAN_ID), undefined);
   // The older request still lands. Generation 1 is older than the issued 2, but
   // no newer fact exists, so it is stored as the latest valid history.
-  runner.calls[0].answer();
+  olderCall.answer();
   const olderResult = await older;
   if (olderResult.status !== "ok") assert.fail(`expected ok, got ${olderResult.status}`);
   assert.equal(olderResult.check.generation, 1);

@@ -23,6 +23,7 @@ import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import type {
+  ResearchInputBundleManifest,
   ScienceFlowInputBundlePublication,
   ScienceFlowInputBundleRequest,
   ScienceFlowPreparedInputFileDto,
@@ -141,7 +142,7 @@ function bundleDigestFor(
     }
     existing.roles.push(file.role);
   }
-  const manifest = {
+  const manifest: ResearchInputBundleManifest = {
     schemaVersion: SCIENCE_FLOW_INPUT_BUNDLE_VERSION,
     contractDigest,
     files: [...merged.entries()]

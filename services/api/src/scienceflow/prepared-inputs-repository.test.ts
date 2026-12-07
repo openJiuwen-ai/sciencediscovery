@@ -28,6 +28,7 @@ import {
   SCIENCE_FLOW_INPUT_FILE_ROLES,
   SCIENCE_FLOW_PREPARED_INPUTS_DTO_VERSION,
   type ScienceFlowPreparedInputFileDto,
+  type ResearchInputBundleManifest,
   type ScienceFlowPreparedInputsDto,
 } from "@sciencediscovery/schema";
 
@@ -105,7 +106,7 @@ function bundleDigestFor(
     }
     existing.roles.push(file.role);
   }
-  const manifest = {
+  const manifest: ResearchInputBundleManifest = {
     schemaVersion: SCIENCE_FLOW_INPUT_BUNDLE_VERSION,
     contractDigest,
     files: [...merged.entries()]

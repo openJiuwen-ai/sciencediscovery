@@ -154,6 +154,7 @@ test("RT-REPO-04 an older check that finishes late never replaces a newer blocke
     checks: SCIENCE_FLOW_RUNTIME_CHECK_CODES.map((code) => ({
       code,
       status: code === "source_root" ? ("failed" as const) : ("passed" as const),
+      description: `${code} observed`,
     })),
   })));
   assert.equal(newer.saved, true);
