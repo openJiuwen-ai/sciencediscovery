@@ -1542,11 +1542,11 @@ test("win uninstall checker: -PathsFrom sweeps the smoke's throwaway pair; the c
 
 // --- the static guard itself is now a shipped tool (ps1-static-guard.mjs):
 // the win scripts cannot execute on macOS, so structural hazards (unbalanced
-// quotes, .NET -f braces inside node source, BOM-unsafe JSON writes) must
-// be caught HERE. Pin the guard passes on all four win scripts — and that
-// the guard actually CATCHES each hazard class (a guard that never fires
-// is green tape). -----------------------------------------------------
-test("ps1 static guard: clean on the four win scripts, and fires on each hazard class", () => {
+// quotes, .NET -f braces inside node source, BOM-unsafe writes, non-ASCII in
+// a BOM-less file, a clobbered $LASTEXITCODE) must be caught HERE. Pin the
+// guard passes on all four win scripts — and that the guard actually CATCHES
+// each hazard class (a guard that never fires is green tape). ---------------
+test("ps1 static guard: clean on every win script, and fires on each hazard class", () => {
   const guard = join(here, "scripts", "ps1-static-guard.mjs");
   const winScripts = [
     "perf-smoke-win.ps1",
@@ -1565,6 +1565,12 @@ test("ps1 static guard: clean on the four win scripts, and fires on each hazard 
     { name: "BOM-unsafe json write", body: "Set-Content -Path x.json -Encoding utf8\n" },
     { name: "-f braces in node source", body: "node -e (\"console.log({0})\" -f 1)\n" },
     { name: "node -p double print", body: "node -p \"console.log(1)\"\n" },
+    // rule 3 covers the WRITE VERB, not the filename: a .log written this way
+    // is worse than a .json because the gate's session splitter is ^-anchored
+    // and drops the first line, reporting "no perf sessions" (exit 2) for a
+    // healthy build. Measured on this machine before the fix.
+    { name: "BOM-unsafe log write (Set-Content)", body: "Set-Content -Path smoke-shell.log -Value $d -Encoding utf8\n" },
+    { name: "BOM-unsafe log write (Out-File)", body: "$o | Out-File -FilePath $p -Encoding utf8\n" },
     // run 47843509654 (perf-uninstall-check-win): a bare "$name:" inside
     // a double-quoted string is a scope/drive qualifier to PowerShell and
     // a hard ParseError — the D7 step never ran at all
@@ -1599,6 +1605,42 @@ test("ps1 static guard: clean on the four win scripts, and fires on each hazard 
     const okParam = join(dir, "ok-param.ps1");
     writeFileSync(okParam, "param(\n  [string]$A = \"\",\n  [string]$B = \"\"\n  # comment before close\n)\nWrite-Host hi\n");
     assert.equal(spawnSync(process.execPath, [guard, okParam], { encoding: "utf8" }).status, 0, "legal param list must pass rule 8");
+
+    // rule 3's NEGATIVE cases — the shapes that must NOT be flagged, because
+    // a rule that fires on the correct form is worse than no rule (it would
+    // push authors back onto Set-Content). Add-Content does not write a BOM
+    // on PS 5.1 (measured: first bytes stay 32 30 32 36), and WriteAllText +
+    // UTF8Encoding($false) is the prescribed replacement.
+    const clean = [
+      { name: "add-content append", body: "Add-Content -Path $p -Value $delta\n" },
+      { name: "writealltext no bom", body: "[System.IO.File]::WriteAllText($p, $y, $script:utf8NoBom)\n" },
+      { name: "set-content without encoding", body: "Set-Content -Path $p -Value $y\n" },
+      { name: "utf8nobom (ps7)", body: "Set-Content -Path $p -Value $y -Encoding utf8NoBOM\n" },
+      // rule 9's NEGATIVE cases — the prescribed $LASTEXITCODE shapes. A guard
+      // that flagged these would push authors away from the correct form. Both
+      // of these are real lines in the shipped scripts (Tee-Run, and the
+      // real-chat script's gate step); the first version of rule 9 used a
+      // multi-line back-scan and flagged the second one as a defect.
+      { name: "pipeline then read (next line)", body: "$out = & $Block 2>&1 | Out-String\n$rc = $LASTEXITCODE\n" },
+      { name: "tee-object then read", body: "& node $Gate $JudgeLog 2>&1 | Tee-Object -FilePath $log\n$rc = $LASTEXITCODE\n" },
+    ];
+    for (const c of clean) {
+      const p = join(dir, "clean-" + c.name.replace(/\W+/g, "-") + ".ps1");
+      writeFileSync(p, c.body);
+      const res = spawnSync(process.execPath, [guard, p], { encoding: "utf8" });
+      assert.equal(res.status, 0, `"${c.name}" must NOT fire the guard: ${res.stderr}`);
+    }
+
+    // rule 9 POSITIVE case: a native call interposed between the pipeline and
+    // the read. Measured on PS 5.1: this reads the SECOND command's code, so a
+    // gate that exits 8 is recorded as 0 and the chain continues past a failure.
+    // One line on purpose — the single-line form is the one a back-scan cannot
+    // confuse with a correct previous step.
+    const clobber = join(dir, "hazard-lastexitcode-clobbered.ps1");
+    writeFileSync(clobber, '$out = & $Block 2>&1 | Out-String; & node -e "process.exit(0)"; $rc = $LASTEXITCODE\n');
+    const clobberRes = spawnSync(process.execPath, [guard, clobber], { encoding: "utf8" });
+    assert.notEqual(clobberRes.status, 0, "an interposed native call before the $LASTEXITCODE read must fire the guard");
+    assert.match(clobberRes.stderr, /LASTEXITCODE/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
