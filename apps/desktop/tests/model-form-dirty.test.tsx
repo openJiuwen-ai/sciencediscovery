@@ -201,9 +201,11 @@ test("closing an edited form asks first, and 继续编辑 keeps every field", as
     assert.equal(String(keepLabel?.children.join("")), TEXT.settings.model.discardKeep, "the button itself says 继续编辑");
     assert.notEqual(String(keepLabel?.children.join("")), TEXT.menu.cancel, "and not the generic 取消");
 
-    const keep = view.root.findAllByType("button").find((node) => node.props["aria-label"] === TEXT.settings.model.discardKeep);
-    assert.ok(keep, "the question offers 继续编辑");
-    await act(async () => keep!.props.onClick());
+    // The way out is the footer button, by its own words: the × keeps the one
+    // shared close name every dialog uses (`TEXT.dialog.close`), which is what
+    // `dialogs.test.tsx` guards.
+    assert.ok(keepLabel, "the question offers 继续编辑");
+    await act(async () => keepLabel!.props.onClick());
     assert.equal(discardQuestion(view), undefined, "the question goes away");
     assert.equal(secretField(view).props["value"], "sk-live-123", "and the key is still in the field");
     assert.deepEqual(closed, [], "the form is still open");
@@ -239,7 +241,10 @@ test("the × on the modal asks too: Escape and the backdrop leave by the same do
   const view = await mountSettings((next) => closed.push(next));
   try {
     await act(async () => secretField(view).props["onChange"]({ target: { value: "sk-live-123" } }));
-    const close = view.root.findAllByType("button").find((node) => node.props["aria-label"] === TEXT.settings.close);
+    // The modal's own × is labelled `TEXT.dialog.close` (main renamed it from
+    // `TEXT.settings.close` when it named the two footers), so the lookup
+    // follows the label the modal actually renders.
+    const close = view.root.findAllByType("button").find((node) => node.props["aria-label"] === TEXT.dialog.close);
     assert.ok(close, "the modal offers its ×");
     await act(async () => close!.props.onClick());
     assert.ok(discardQuestion(view), "the × asks before it throws the edit away");
