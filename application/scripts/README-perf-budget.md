@@ -168,7 +168,35 @@ node scripts/first-chat-timeline.mjs <judge-shell.log 或 shell.log>
 # ③ 两台机器的账本对比（只比恒等式，不比绝对毫秒）
 node scripts/reconcile-report.mjs <参考日志> <用户日志>
 #   绝对毫秒差异是机器差异，不是缺陷；residual 0 是否双方都成立才是判定
+
+# ④ 人自己装完跑过之后：直接读他自己的日志，出报告
+node scripts/real-install-report.mjs
+#   自动探测 ~/Library/Application Support/{ScienceDiscovery,sd-shell}/logs/api.log
+#   与 ~/Library/Logs/{ScienceDiscovery,sd-shell}/shell.log（两个名字都探，取在长的）
+#   输出 release/real-install/<时间戳>/report.html
+#   --json 给机器读 / --no-html 只要终端 / --budget real|first|warm
+#   退出码 0=全部在判定线内 / 1=有项越线 / 2=找不到日志
 ```
+
+**①②③ 都是造一个世界再测，④ 是读已经发生的世界**：前三个脚本挂 DMG 到临时目录、
+铺全新 dataDir、用 curl 驱动对话——它们回答“这个 build 行不行”，回答得很好。
+但它们结构上答不了另一个问题：**用户那台机器上到底发生了什么**。真实安装有持久
+dataDir（重启后短路跳过解包）、有首次解包 1.0G、有人在 UI 里挑模型，这些在临时世界里
+都不存在。而把临时世界的数字当成真实世界的，正是两条预算线一开始就标错的原因。`real-install-report.mjs` 不注入任何探针，只读产品自己写的两份日志。
+
+**为什么需要独立的 `real` 预算表**：`first`/`warm` 两档是 CI 用 mock（往返 3ms）
+标定的，其中两条对真实模型结构性失效——
+
+- `skills-import` 800ms：二次启动实测 1382ms → 2ms。它是一次性暂存成本，
+  持久化 dataDir 上只发生一次。每跑一次真机就报一次 REG，久了会盖住真回归。
+- `first-byte` 3000ms：这一段**包含模型首字延迟**。实测 3077ms 里 3017ms 是
+  模型 TTFT，应用侧约 60ms。mock 基线对真实 provider 不成立。
+
+所以 `perf-budget.json` 多了一档 `real`，只放两种场景下含义相同的组件
+（`skills-import` 取**冷启动**值 1400ms、`first-byte` 取 3500ms、`recording-done`、
+`first-chat-e2e` 取实测 7000ms），启动链仍走 `first`/`warm`。`first`/`warm`
+一个数都没动——CI 语义不变，44 项预算测试仍全绿。
+
 
 **两种口径为什么必须都支持**：`event=sd-perf` 由 api 的可操作日志写出，
 只有 API 端配置了日志器才有（CI 冒烟有）。打包版直接跑时 api.log 可能
