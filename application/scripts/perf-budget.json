@@ -156,6 +156,33 @@
         "hangMs": 180000,
         "baselineMs": 12000
       }
+    },
+    "real": {
+      "skills-import": {
+        "hangMs": 30000,
+        "baselineMs": 1400
+      },
+      "first-byte": {
+        "hangMs": 120000,
+        "baselineMs": 3500
+      },
+      "recording-done": {
+        "hangMs": 30000,
+        "baselineMs": 1000
+      },
+      "first-chat-e2e": {
+        "hangMs": 180000,
+        "baselineMs": 7000
+      }
+    }
+  },
+  "realScenario": {
+    "note": "Baselines for the REAL-MODEL / REAL-INSTALL scenario, measured 2026-12-07 on macOS 27.2.1 arm64 by installing the v0.4.0 DMG and talking to a live provider (DeepSeek-V4-Pro and Flash). Kept in a SEPARATE table from first/warm on purpose: the first/warm tables are CI budgets measured with a loopback mock whose round trip is ~3ms, and two of their lines are structurally wrong for a live provider -- skills-import 800ms assumes a persistent dataDir (measured 1382ms on the genuine first run, then 2ms on the next one, because the import is a one-time staging cost), and first-byte 3000ms assumes a 3ms model (it contains the model's whole time-to-first-token, measured 3017ms of a 3077ms segment, leaving ~60ms of app work). Judging a real run against the mock lines reported a skills-import regression on every single run and would eventually hide a real one behind that noise. Only components that mean the same thing in both scenarios appear here: skills-import is the cold staging cost a real install actually pays once, first-byte is dominated by the provider, and the rest are app-side and scenario-independent. The shell-domain boot components are deliberately absent -- they are already covered by the first/warm tables and the real-install script reads them from those.",
+    "components": {
+      "skills-import": "One-time staging of the run's skills into JiuwenSwarm. Measured 1382ms on the first chat after a fresh install (17 packages, 620KB) and 2ms on the next chat -- the adapter is idempotent, so this line only fires on a cold dataDir. Baseline is the COLD value because that is what a real user's first chat pays; a warm run comes in near 0 and passes trivially.",
+      "first-byte": "first-byte-enter -> first-byte-done, which CONTAINS the model's time-to-first-token. Measured 3077ms with a 3017ms provider TTFT (Flash) and 2662ms on the second chat (Pro). The 3000ms mock line cannot apply to a live provider, so this table carries a 3500ms line instead. Treat an overrun here as a provider signal first and an app signal only after subtracting timeToFirstByteMs.",
+      "recording-done": "Post-stream recording. Same meaning with a real model as with the mock (12-14ms measured), so the design value stands.",
+      "first-chat-e2e": "The whole window, run-enqueue enter -> the run terminal mark. Measured 9191ms on the first chat after install and 6689ms on the second, both with residual 0 in the disjoint partition. The 12000ms design line happens to hold, but only because the model was fast; a slower provider would cross it while the app did nothing wrong, so this table carries the measured 7000ms line and keeps the same 180000ms hang ceiling."
     }
   }
 }
