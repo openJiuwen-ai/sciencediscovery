@@ -26,7 +26,7 @@
 #   - the same judge: perf-gate.mjs over the folded shell+api log
 #
 # WHAT DIFFERS
-#   - the model is registered from env.txt instead of a spawned mock
+#   - the model is registered from model.config instead of a spawned mock
 #   - no 60s warmup settle: that wait exists so the MOCK's warmup probe
 #     finishes. With a real model it just adds 60s of unrelated time.
 #   - a model-only timing probe runs BEFORE the chat, so a bad key or a
@@ -34,8 +34,13 @@
 #     of surfacing later as a mysterious segment value.
 #
 # Usage:
-#   bash application/scripts/perf-real-first-chat.sh [--dmg <path>] [--env <file>]
-#   Defaults: env file = <repo>/env.txt, DMG = newest in application/release/
+#   SD_MODEL_KEY=sk-... SD_MODEL_NAME=<id> SD_MODEL_BASE_URL=https://host/v1 \
+#     bash application/scripts/perf-real-first-chat.sh [--dmg <path>] [--env <file>]
+#
+#   Credentials come from the environment first, so a key never has to exist on
+#   disk. Optional fallbacks: --env <file>, then application/scripts/model.config.local
+#   (git-ignored), then application/scripts/model.config.
+#   DMG default: newest in application/release/.
 #
 # Exit code: 0 measured and judged, 1 gate said hang, 2 usage/fixture problem.
 set -uo pipefail
@@ -50,25 +55,79 @@ say() { printf '[real-chat] %s\n' "$*"; }
 
 # --- argv ------------------------------------------------------------------------
 DMG=""
-ENV_FILE="$REPO_ROOT/env.txt"
+ENV_FILE=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --dmg) DMG="${2:-}"; shift 2 ;;
     --env) ENV_FILE="${2:-}"; shift 2 ;;
-    -h|--help) sed -n '2,40p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,45p' "$0"; exit 0 ;;
     *) die "unknown argument $1" ;;
   esac
 done
 
-[ -f "$ENV_FILE" ] || die "no env file at $ENV_FILE (copy the template and fill in SD_MODEL_KEY)"
-# shellcheck disable=SC1090
-set -a; . "$ENV_FILE"; set +a
+# --- credential resolution, in precedence order -----------------------------------
+# 1. SD_MODEL_* already in the environment (exported, or a one-shot `SD_MODEL_KEY=... bash ...`).
+# 2. --env <file>.
+# 3. application/scripts/model.config.local, then model.config — both optional now.
+#
+# Reading the environment first is the point: it lets a key be supplied per-run
+# without ever existing on disk in the worktree, which is the simplest thing that
+# both works and cannot be committed by accident.
+#
+# The file load is a LINE PARSER, not `. file`. Sourcing ran the file as shell,
+# so a key containing a backtick or `$(...)` was executed as a command — a provider
+# key is arbitrary text and had no business being evaluated. Only bare KEY=value
+# lines are honoured; comments and blanks are skipped, and quotes are stripped.
+load_config() {
+  local file="$1" line key val
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in ''|'#'*) continue ;; esac
+    case "$line" in *=*) ;; *) continue ;; esac
+    key="${line%%=*}"
+    val="${line#*=}"
+    # Trim surrounding whitespace on the key; strip one layer of matching quotes.
+    key="$(printf '%s' "$key" | tr -d '[:space:]')"
+    case "$key" in SD_MODEL_*) ;; *) continue ;; esac
+    val="${val#"${val%%[![:space:]]*}"}"
+    val="${val%"${val##*[![:space:]]}"}"
+    case "$val" in
+      \"*\") val="${val#\"}"; val="${val%\"}" ;;
+      \'*\') val="${val#\'}"; val="${val%\'}" ;;
+    esac
+    # Environment wins: only fill in what is still unset or empty.
+    eval "current=\${$key:-}"
+    [ -n "$current" ] || export "$key=$val"
+  done < "$file"
+}
 
-[ -n "${SD_MODEL_KEY:-}" ] || die "SD_MODEL_KEY is empty in $ENV_FILE"
-[ -n "${SD_MODEL_NAME:-}" ] || die "SD_MODEL_NAME is empty in $ENV_FILE"
-SD_MODEL_BASE_URL="${SD_MODEL_BASE_URL:-https://api.deepseek.com}"
+if [ -z "${SD_MODEL_KEY:-}" ] || [ -z "${SD_MODEL_NAME:-}" ] || [ -z "${SD_MODEL_BASE_URL:-}" ]; then
+  if [ -n "$ENV_FILE" ]; then
+    [ -f "$ENV_FILE" ] || die "--env file not found: $ENV_FILE"
+    load_config "$ENV_FILE"
+  else
+    for cand in "$SCRIPT_DIR/model.config.local" "$SCRIPT_DIR/model.config"; do
+      [ -f "$cand" ] || continue
+      load_config "$cand"
+      break
+    done
+  fi
+fi
+
 SD_MODEL_PROTOCOL="${SD_MODEL_PROTOCOL:-openai-chat-completions}"
 SD_PERF_MACHINE="${SD_PERF_MACHINE:-local-mac-real-model}"
+
+if [ -z "${SD_MODEL_KEY:-}" ] || [ -z "${SD_MODEL_NAME:-}" ] || [ -z "${SD_MODEL_BASE_URL:-}" ]; then
+  missing=""
+  [ -n "${SD_MODEL_KEY:-}" ]      || missing="$missing SD_MODEL_KEY"
+  [ -n "${SD_MODEL_NAME:-}" ]     || missing="$missing SD_MODEL_NAME"
+  [ -n "${SD_MODEL_BASE_URL:-}" ] || missing="$missing SD_MODEL_BASE_URL"
+  die "missing model settings:$missing
+       Either export them, pass --env <file>, or fill them into
+       application/scripts/model.config.local (git-ignored).
+       Simplest one-shot form:
+         SD_MODEL_KEY=sk-... SD_MODEL_NAME=... SD_MODEL_BASE_URL=https://.../v1 \\
+           bash application/scripts/perf-real-first-chat.sh"
+fi
 
 # --- step 0: probe the credential before touching the app ------------------------
 # A wrong key or model name must fail HERE, in one line, with the provider's own
@@ -224,7 +283,6 @@ sys.stdout.write(os.path.realpath(sys.argv[1]))' "$DATA_DIR")"
 # Handling only one of them cost a real run: the throwaway dataDir was seeded
 # into ScienceDiscovery while the live tree was sd-shell, so the app used the
 # OLD state (pointing at the real data dir) and the throwaway never applied.
-SHELL_LOG_DIR="$LOGS_ROOT/ScienceDiscovery"
 for NAME in "${UD_NAMES[@]}"; do
   UD="$AS_DIR/$NAME"
   mkdir -p "$UD"
@@ -248,15 +306,45 @@ done
 say "wizard state seeded into ${UD_NAMES[*]}: dataDir=$DATA_DIR"
 
 mkdir -p "$DATA_DIR/logs" "$DATA_DIR/secrets"
-# Record offsets on BOTH log name candidates: whichever the app actually
-# appends to is the one whose delta we read (evidence, not a guess).
-SHELL_LOG="$SHELL_LOG_DIR/shell.log"
+# Record the pre-launch offset of EVERY log name candidate, then lock onto
+# whichever one the app actually appends to.
+#
+# This is not defensive coding: it was a live bug here. The packaged app writes
+# its log dir from its own package.json name, which for this build is `sd-shell`,
+# while this script had hard-coded `ScienceDiscovery`. The app then started
+# perfectly — `AGENT-READY elapsed=6869ms` and a healthy 4410 — but the wait was
+# reading an empty file that never grew, so it burned the full 180s and reported
+# "no AGENT-READY", turning a good run into a fixture fault. perf-smoke-mac.sh
+# already used the candidate-list shape for exactly this reason.
+SHELL_LOG_DIR=""
+SHELL_LOG=""
+SHELL_OFFSET=0
+LOG_CANDS=(); LOG_OFFS=()
+for NAME in "${UD_NAMES[@]}"; do
+  L="$LOGS_ROOT/$NAME/shell.log"
+  mkdir -p "$LOGS_ROOT/$NAME"
+  LOG_CANDS+=("$L")
+  if [ -f "$L" ]; then
+    LOG_OFFS+=("$(stat -f%z "$L")")
+  else
+    LOG_OFFS+=("0")
+  fi
+done
+say "log candidates: ${LOG_CANDS[*]} (offsets ${LOG_OFFS[*]}; judging only the appended delta)"
+
 API_LOG="$DATA_DIR/logs/api.log"
 : >> "$API_LOG"
-mkdir -p "$SHELL_LOG_DIR"
-SHELL_OFFSET=0
-[ -f "$SHELL_LOG" ] && SHELL_OFFSET=$(stat -f%z "$SHELL_LOG")
 API_OFFSET=$(stat -f%z "$API_LOG")
+
+# lock_shell_log <index> — pin the candidate that actually grew.
+lock_shell_log() {
+  SHELL_LOG="${LOG_CANDS[$1]}"
+  SHELL_OFFSET="${LOG_OFFS[$1]}"
+  SHELL_LOG_DIR="$(dirname "$SHELL_LOG")"
+}
+shell_delta() {
+  tail -c +"$((SHELL_OFFSET + 1))" "$SHELL_LOG" 2>/dev/null || true
+}
 
 # --- step 4: launch -----------------------------------------------------------------
 step "3. launching (180s budget for AGENT-READY)"
@@ -275,17 +363,46 @@ env -i \
 APP_PID=$!
 say "app pid $APP_PID"
 
+# Wait for AGENT-READY, locking the shell.log candidate as soon as one grows.
+# The lock happens on the FIRST candidate that shows new bytes, so a stale log
+# under the other name can never steal the read.
 ready=0
 for _ in $(seq 1 180); do
   kill -0 "$APP_PID" 2>/dev/null || break
-  if tail -c +"$((SHELL_OFFSET + 1))" "$SHELL_LOG" 2>/dev/null | grep -q 'AGENT-READY'; then
-    ready=1; break
-  fi
+  for i in "${!LOG_CANDS[@]}"; do
+    cand="${LOG_CANDS[$i]}"
+    [ -f "$cand" ] || continue
+    sz=$(stat -f%z "$cand" 2>/dev/null || echo 0)
+    [ "$sz" -gt "${LOG_OFFS[$i]}" ] || continue
+    if [ -z "$SHELL_LOG" ]; then
+      lock_shell_log "$i"
+      say "shell.log locked: $SHELL_LOG (offset ${SHELL_OFFSET})"
+    fi
+    [ "$SHELL_LOG" = "$cand" ] || continue
+    if shell_delta | grep -q 'AGENT-READY'; then
+      ready=1
+    fi
+    [ "$ready" = "1" ] && break
+  done
+  [ "$ready" = "1" ] && break
   sleep 1
 done
-[ "$ready" = "1" ] || die "no AGENT-READY within 180s — see $OUT_DIR/app-stdout.log and $SHELL_LOG"
 
-delta="$(tail -c +"$((SHELL_OFFSET + 1))" "$SHELL_LOG" 2>/dev/null || true)"
+if [ "$ready" != "1" ]; then
+  # Reach into the app's own stdout too: it carries the same [sd-shell] lines,
+  # so the failure message can state what the app last reported instead of only
+  # where to look. The distinction matters — "never started" and "started but
+  # the log we read was the wrong file" need different fixes.
+  last="$(grep -o 'AGENT-READY elapsed=[0-9]*ms' "$OUT_DIR/app-stdout.log" 2>/dev/null | tail -1)"
+  if [ -n "$last" ]; then
+    die "app reached $last (see app-stdout.log) but it never appeared in the shell.log delta
+       tried: ${LOG_CANDS[*]}
+       the app is writing its log somewhere these candidates miss"
+  fi
+  die "no AGENT-READY within 180s — see $OUT_DIR/app-stdout.log and ${LOG_CANDS[*]}"
+fi
+
+delta="$(shell_delta)"
 health_url="$(printf '%s\n' "$delta" | grep -o 'url=http://127.0.0.1:[0-9]*/api/health' | tail -1 | sed 's/^url=//')"
 [ -n "$health_url" ] || die "no HEALTH-200 line in the shell.log delta — cannot address the API"
 API_ORIGIN="${health_url%/api/health}"
@@ -370,7 +487,7 @@ say "run terminal status: $chat_verdict"
 step "6. folding logs and judging"
 JUDGE_LOG="$OUT_DIR/judge-shell.log"
 {
-  tail -c +"$((SHELL_OFFSET + 1))" "$SHELL_LOG" 2>/dev/null
+  shell_delta
   tail -c +"$((API_OFFSET + 1))" "$API_LOG" 2>/dev/null
 } > "$JUDGE_LOG"
 
