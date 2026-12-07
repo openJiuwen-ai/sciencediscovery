@@ -44,7 +44,7 @@ test("Hyperbot search chooses the saved key, deployment key, or enabled free pro
 
     r = await request();
     const payload = await r.json() as { results: Array<{ title: string }> };
-    assert.equal(payload.results[0].title, "bing");
+    assert.equal(payload.results[0]?.title, "bing");
     assert.deepEqual(calls.splice(0), [{ provider: "duckduckgo", keyed: false }, { provider: "bing", keyed: false }]);
 
     r = await request(token, true);
