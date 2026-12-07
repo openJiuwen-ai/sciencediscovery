@@ -2638,6 +2638,10 @@ export const EN: Text = {
     download: "Download",
     fullscreen: "Read full screen",
     exitFullscreen: "Exit full screen",
+    /** The three type sizes offered in full screen for Markdown and plain
+     *  text; the number is the size in CSS pixels. */
+    readerFont: "Text size",
+    readerFontSize: (size: number) => `Text size ${size} pixels`,
     version: "Version",
     searchArtifacts: "Search artifacts",
     searchFiles: "Search files",

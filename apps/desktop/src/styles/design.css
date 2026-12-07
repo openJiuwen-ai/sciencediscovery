@@ -2995,17 +2995,20 @@ body.is-resizing {
   initial-value: 0px;
 }
 
-.workspace-panel.is-fullscreen .doc-body .text {
+.workspace-panel.is-fullscreen .doc-body .text,
+.artifact-dialog.is-fullscreen .doc-body .text {
   --doc-measure: 70ch;
 }
 
-.workspace-panel.is-fullscreen .doc-body .text :is(h1, h2, h3, h4, h5, h6, p, ul, ol, blockquote) {
+.workspace-panel.is-fullscreen .doc-body .text :is(h1, h2, h3, h4, h5, h6, p, ul, ol, blockquote),
+.artifact-dialog.is-fullscreen .doc-body .text :is(h1, h2, h3, h4, h5, h6, p, ul, ol, blockquote) {
   max-width: var(--doc-measure);
   margin-right: auto;
   margin-left: auto;
 }
 
-.workspace-panel.is-fullscreen .tab-content-source.is-prose {
+.workspace-panel.is-fullscreen .tab-content-source.is-prose,
+.artifact-dialog.is-fullscreen .tab-content-source.is-prose {
   margin-right: auto;
   margin-left: auto;
 }
@@ -3013,22 +3016,59 @@ body.is-resizing {
 /* A PDF, a table or a workbook fills the height as well as the width. Each
    one scrolls inside a box bounded by the document area, which is also what
    keeps a table's header in view while its rows scroll. */
-.workspace-panel.is-fullscreen .doc-body:has(.pdf-view, .data-view) {
+.workspace-panel.is-fullscreen .doc-body:has(.pdf-view, .data-view),
+.artifact-dialog.is-fullscreen .doc-body:has(.pdf-view, .data-view) {
   display: flex;
   flex-direction: column;
   overflow: hidden;
 }
 
 .workspace-panel.is-fullscreen .doc-body:has(.pdf-view, .data-view) > .artifact-canvas,
-.workspace-panel.is-fullscreen :is(.pdf-view, .data-view) {
+.workspace-panel.is-fullscreen :is(.pdf-view, .data-view),
+.artifact-dialog.is-fullscreen .doc-body:has(.pdf-view, .data-view) > .artifact-canvas,
+.artifact-dialog.is-fullscreen :is(.pdf-view, .data-view) {
   flex: 1;
   min-height: 0;
 }
 
-.workspace-panel.is-fullscreen :is(.pdf-view iframe, .data-scroll) {
+.workspace-panel.is-fullscreen :is(.pdf-view iframe, .data-scroll),
+.artifact-dialog.is-fullscreen :is(.pdf-view iframe, .data-scroll) {
   flex: 1;
   height: auto;
   min-height: 0;
+}
+
+/* The reader's three type sizes. Small squares so the group sits beside the
+   document's other controls without pushing them aside; the chosen one keeps a
+   ring, which is the only state it has. */
+.reader-font {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 2px;
+}
+
+.reader-font-button {
+  min-width: 24px;
+  height: 22px;
+  padding: 0 4px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: #6b6b6b;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.reader-font-button:hover {
+  background: #e8e8e8;
+  color: #191919;
+}
+
+.reader-font-button.is-active {
+  border-color: currentColor;
+  color: var(--accent, #2563eb);
 }
 
 .workspace-splitter {
@@ -3684,9 +3724,13 @@ body.is-resizing {
   background: #dedede;
 }
 
+/* The body's type is the reading mode's to change; the defaults are what the
+   document has always been set at, so a reader who never touches the control
+   sees no difference. `--doc-line-height` is a length because the measure
+   below is resolved in the body's own type. */
 .doc-body .text {
-  font-size: 15px;
-  line-height: 26px;
+  font-size: var(--doc-font-size, 15px);
+  line-height: var(--doc-line-height, 26px);
 }
 
 .doc-body .text h1 {
@@ -3709,8 +3753,8 @@ body.is-resizing {
 
 .doc-body .text p,
 .doc-body .text li {
-  font-size: 15px;
-  line-height: 26px;
+  font-size: var(--doc-font-size, 15px);
+  line-height: var(--doc-line-height, 26px);
 }
 
 .doc-body .text table {
@@ -3760,7 +3804,7 @@ body.is-resizing {
   background: transparent;
   color: #333;
   font-family: var(--font-sans);
-  font-size: 14px;
+  font-size: var(--doc-font-size, 14px);
   line-height: 1.9;
 }
 
