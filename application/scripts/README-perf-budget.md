@@ -24,7 +24,7 @@ node scripts/perf-gate.mjs <log> --json
 node scripts/perf-gate.mjs <log> --fail-on-regression   # 发布跑或两连击时用
 node scripts/perf-gate.mjs <log> --hang-only             # CI 机器无本机基线时
 
-# 单测（36 项，fixture 钉死 2026-11-24 真机实数）
+# 单测（44 项，fixture 钉死 2026-11-24 真机实数）
 node --experimental-strip-types --no-warnings --test test/perf-budget.test.ts
 ```
 
@@ -81,12 +81,54 @@ shell.log ──parse-perf-timeline.mjs──▶ 事件流（按 module-load 切
   `no baseline for this machine`；从属归因照常。CI 首采基线（P3-2）
   落地后换回全量判定。
 
+### 首对话端到端与各段之和的对账
+
+首对话的 8 个 api 段（run-enqueue / run-schedule / agent-build /
+skills-list / skills-import / model-dispatch / first-byte /
+recording-done）**不是**端到端窗口的划分，直接相加是错的：
+
+- `agent-build` 是最外层包裹，`skills-list` 与 `skills-import` 在它的
+  try 块内；
+- `first-byte` 与 `model-dispatch` 共用同一个 `streamStarted` 起点
+  （`first-byte ⊇ model-dispatch`）；
+- `recording-done` 落在 `first-byte` 之后的尾段里。
+
+所以"八段相加 = 端到端"在任何实现下都不成立，差额不是测量误差而是
+重复计数与未打点间隙的混合。`parse-perf-timeline.mjs` 的
+`firstChatAccounting()` 用**互不重叠的划分表**替代求和：
+
+| 划分项 | 类型 | 含义 |
+| --- | --- | --- |
+| `run-enqueue` | 段 | 入队（引用解析 + 设置冻结 + run 行） |
+| `idle:enqueue->schedule` | 间隙 | 调度器拾取排队 run 前的等待 |
+| `run-schedule` | 段 | 从拾取到进入 executeAgentRun |
+| `idle:schedule->build` | 间隙 | executeAgentRun 入口到 execute() |
+| `agent-build` | 段 | 上下文/插件/工具表/技能/桥/网关构建 |
+| `idle:build->first-byte` | 间隙 | 构建完成到首个上游 delta |
+| `first-byte` | 段 | TTFT 代理（首字节） |
+| `tail:first-byte->run-end` | 段 | 首字节之后：剩余轮次 + 收尾 + 终态 |
+
+这 8 项两两不重叠、合起来恰好覆盖 `run-enqueue enter → run 终态`，
+所以 `sumMs === windowMs`，`residualMs === 0`——这是"对得上"的
+**可检验形式**，由单测钉死（residual 非 0 即红）。嵌套的四段
+（skills-list / skills-import / model-dispatch / recording-done）单列
+为 `nested`，只展示不参与求和——它们正是"不能相加"的原因。
+
+窗口终点是一次性标记 `first-chat-run-end`（`sdPerfApiMark`），不是
+事件对的一半：run 行由 run 生命周期写一次、自己没有再发 enter，所以
+它只能配窗口起点 `run-enqueue enter`。run 未达终态时该标记不存在，
+窗口判 hang（带缺失事件名），绝不拿残缺和当总数。
+
 ### 两层预算的数值出处
 
 `perf-budget.json` 的 hangMs（H1-H9）与 baselineMs（R1-R12）出自
 设计文档 §4a/§4b，基线采自 2026-11-24 签名 v0.4.0 包的真机三会话
 日志（首启 18.8s / 热启 8.5s & 8.2s 到 AGENT-READY）。热启基线是
 两会话均值；n=1~2 的项待 P3-2 发布跑补到 n≥5 冻结。
+
+`first-chat-e2e`（端到端窗口）另有一条预算行，同样是**设计值**：尚无
+真机端到端样本。它不取八段之和——八段嵌套不可加，而且任何一段重定
+预算都会让和自动漂移，与窗口脱节。
 
 ## 预算维护（改 perf-budget.json 前必读）
 

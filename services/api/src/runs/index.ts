@@ -186,7 +186,7 @@ import {
 } from "../artifact-dashboard.js";
 import { inferDomain, MemoryGraphClient, MemoryGraphSink, mgLog } from "@sciencediscovery/memory";
 import { runLog } from "../logging.js";
-import { sdPerfApi } from "../agent-run/sd-perf.js";
+import { sdPerfApi, sdPerfApiMark } from "../agent-run/sd-perf.js";
 import { createPromptManifest } from "../prompt-manifest.js";
 import type { SkillLibraryCatalog } from "../skill-library-catalog.js";
 import { createBuiltinMcpSourceRegistry } from "@sciencediscovery/mcp-sources";
@@ -4275,6 +4275,19 @@ export function scheduleSessionRuns(
           currentRun = finished;
           await publishRunEvent(store, sessionId, next.id, { run: finished, status, type: "run.status" });
           const durationMs = Math.max(0, Date.now() - Date.parse(startedAt));
+          // [SD-PERF] first-chat window close: the run reached a terminal
+          // state, so no further turn can extend this window. One marker per
+          // run (every terminal branch below shares this site), paired by the
+          // parser against run-enqueue's enter — the window's own start,
+          // emitted before the run row existed. durationMs is carried for
+          // line-level readability; the judged window is wall-clock from the
+          // enqueue enter, which also spans enqueue work and the scheduler
+          // hand-off that the run row's own startedAt already sits after.
+          // Emitted for every terminal status on purpose: a run that failed or
+          // was cancelled after a chat WOULD have shown a first-chat window in
+          // the product, and a missing marker there would read as a hang
+          // instead of the failure the run row already reports.
+          sdPerfApiMark("first-chat-run-end", durationMs);
           if (status === "completed") {
             runLog.info("run_completed", { durationMs, runId: next.id, sessionId });
           } else if (status === "blocked" || status === "interrupted") {

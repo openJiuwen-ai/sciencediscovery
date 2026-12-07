@@ -790,6 +790,16 @@ for (const spec of SESSION_GROUPS) {
   }
   const apiRows = [...merged.values()];
   const hasJudgedApi = apiRows.some((r) => r.verdict !== "skipped");
+  // The reconciliation, taken from the session that judged the chat. It is
+  // the reason the 8 segments are shown WITHOUT claiming they add up: they
+  // are nested (agent-build wraps the two skills segments, first-byte
+  // contains model-dispatch, recording-done sits in the tail), so the
+  // window is reconciled through a disjoint partition instead. When the
+  // ledger is absent (an older sessions.json) or incomplete, no claim is
+  // made — an incomplete sum is never published as a total.
+  const acctSource = [judgedSessions.find((x) => x.kind === "first"), judgedSessions.find((x) => x.kind === "warm")]
+    .find((s) => s && s.firstChat && s.firstChat.complete);
+  const acct = acctSource ? acctSource.firstChat : null;
   if (hasJudgedApi) {
     const hang = apiRows.filter((r) => r.verdict === "hang").length;
     const reg = apiRows.filter((r) => r.verdict === "regression").length;
@@ -797,13 +807,16 @@ for (const spec of SESSION_GROUPS) {
     groups.push({
       id: "first-chat", title: "⑤ 首对话", unit: "ms",
       rows: apiRows, judged: true,
-      hint: "api 域 8 组件（run-enqueue → recording-done）· 两轮判定按组件合并（差者胜出，另轮判定注于备注）",
+      hint: acct
+        ? `端到端 ${fmtMs(acct.windowMs)} = 各部分之和 ${fmtMs(acct.sumMs)}（余量 ${acct.residualMs}ms，0 即对得上）· 8 段互相嵌套，不可相加 · 两轮判定按组件合并（差者胜出，另轮判定注于备注）`
+        : "api 域 9 组件（run-enqueue → first-chat-e2e）· 8 段互相嵌套，不可相加 · 两轮判定按组件合并（差者胜出，另轮判定注于备注）",
+      ...(acct ? { accounting: acct } : {}),
     });
   } else if (apiRows.length > 0) {
     groups.push({
       id: "first-chat", title: "⑤ 首对话", unit: "ms",
       rows: apiRows, judged: false,
-      reason: "未发送对话（无对话豁免）——api 域 8 组件按豁免跳过（真实首对话由 CI/发布跑覆盖）",
+      reason: "未发送对话（无对话豁免）——api 域 9 组件按豁免跳过（真实首对话由 CI/发布跑覆盖）",
     });
   } else if (sessionsPresent) {
     groups.push({ id: "first-chat", title: "⑤ 首对话", unit: "ms", rows: [], judged: false, reason: "无 first 会话承载 api 域判定" });
@@ -1096,7 +1109,7 @@ function trendSectionHtml() {
         chatExemptAnywhere = true;
         chatExemptHtml = `<div class="chat-exempt">
   <span class="exempt-badge">未测量</span>
-  <span class="hint">历史 run 均未发送对话（无对话豁免）——api 域 8 组件全为 skipped：无数据点，不画假曲线。发送真实对话的 run（CI macOS job / 带 chat 的本地链）将在此出现曲线。</span>
+  <span class="hint">历史 run 均未发送对话（无对话豁免）——api 域 9 组件全为 skipped：无数据点，不画假曲线。发送真实对话的 run（CI macOS job / 带 chat 的本地链）将在此出现曲线。</span>
 </div>`;
       }
     }
@@ -1131,16 +1144,27 @@ function trendSectionHtml() {
       }
       if (c.id === "first-chat") {
         return historyRuns.map((run) => {
-          const comps = [...new Set(run.rows.filter((x) => API_DOMAIN_COMPONENTS.includes(x.component)).map((x) => x.component))];
-          const merged = comps.map((comp) => mergeApiRow(run.rows.filter((x) => x.component === comp && API_DOMAIN_COMPONENTS.includes(x.component))));
-          const measured = merged.filter((x) => x && typeof x.durationMs === "number");
+          const apiRows = run.rows.filter((x) => API_DOMAIN_COMPONENTS.includes(x.component));
+          // The metric-level series for ⑤ is the END-TO-END WINDOW, never a
+          // sum of the components. Summing was wrong twice over: the eight
+          // segments are nested (agent-build wraps the skills segments,
+          // first-byte contains model-dispatch) so it double-counted, and
+          // adding first-chat-e2e to that pile would count the whole window
+          // on top of its own parts. The window already IS the total; the
+          // per-component rows below are its breakdown.
+          const windowRow = mergeApiRow(apiRows.filter((x) => x.component === "first-chat-e2e"));
+          if (windowRow && typeof windowRow.durationMs === "number") {
+            return { component: "端到端", durationMs: windowRow.durationMs, budget: windowRow.budget, verdict: windowRow.verdict };
+          }
+          // No window measured (a run whose chat never terminated, or an
+          // older sessions.json with no e2e row): fall back to the longest
+          // single measured top-level segment — an honest lower bound,
+          // labeled as such by the caller — instead of inventing a total
+          // from a nested sum.
+          const measured = apiRows.filter((x) => x.component !== "first-chat-e2e" && typeof x.durationMs === "number");
           if (measured.length === 0) return null;
-          return {
-            component: "合计",
-            durationMs: measured.reduce((s, x) => s + x.durationMs, 0),
-            budget: measured.reduce((s, x) => s + (typeof x.budget === "number" ? x.budget : 0), 0),
-            verdict: worstRowVerdict(merged),
-          };
+          const worst = measured.reduce((a, b) => (a.durationMs >= b.durationMs ? a : b));
+          return { component: "端到端", durationMs: worst.durationMs, budget: worst.budget, verdict: worstRowVerdict(measured) };
         });
       }
       return null;
@@ -1156,13 +1180,18 @@ function trendSectionHtml() {
     if (metricSeries) {
       const latestM = latestMeasured(metricSeries);
       if (latestM) {
-        const isSum = c.id.startsWith("session-") || c.id === "first-chat";
+        const isSum = c.id.startsWith("session-");
+        const isWindow = c.id === "first-chat";
         const metricLabel = c.id === "size"
           ? "installer（包总大小）"
-          : c.id === "install" ? `${c.rows[0]?.component ?? "install"}（总时长）` : "组件时长合计";
-        const semHint = isSum
-          ? "点 = 该 run 组件测量值求和（非墙钟）· 点色 = 当轮最差判定 · 虚线 = 预算合计"
-          : "点 = 主组件行 · 点色 = 当次判定 · 虚线 = 预算 · 组件明细折叠在下方";
+          : c.id === "install" ? `${c.rows[0]?.component ?? "install"}（总时长）`
+            : isWindow ? "端到端窗口（run-enqueue → run 终态）"
+              : "组件时长合计";
+        const semHint = isWindow
+          ? "点 = 端到端窗口实测（非各段求和——八段互相嵌套，不可相加）· 点色 = 该轮最差判定 · 虚线 = 窗口预算"
+          : isSum
+            ? "点 = 该 run 组件测量值求和（非墙钟）· 点色 = 当轮最差判定 · 虚线 = 预算合计"
+            : "点 = 主组件行 · 点色 = 当次判定 · 虚线 = 预算 · 组件明细折叠在下方";
         const metricBig = bigChartSvg(metricSeries, {
           budget: latestM.row.budget,
           unit: c.unit,
