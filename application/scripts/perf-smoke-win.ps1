@@ -395,9 +395,13 @@ try {
           if ($line -match '"status":"(completed|failed|cancelled|interrupted)"' -or $line -match "run\.(completed|failed|cancelled|interrupted)") { break }
         }
       }
-      $sb.ToString() | Set-Content -Path $sseLog -Encoding utf8
+      # F71: BOM-less like the judged log. This file is read with -match only,
+      # so a BOM would not change the verdict - but it ships as evidence, and
+      # an EF BB BF prefix in a captured artifact is the same defect as the one
+      # the judged log had. One writer shape for every file this script emits.
+      [System.IO.File]::WriteAllText($sseLog, $sb.ToString(), $script:utf8NoBom)
     } catch {
-      "SSE error: $($_.Exception.Message)" | Set-Content -Path $sseLog -Encoding utf8
+      [System.IO.File]::WriteAllText($sseLog, "SSE error: $($_.Exception.Message)", $script:utf8NoBom)
     } finally {
       $cts.Dispose()
       $client.Dispose()
@@ -506,7 +510,16 @@ try {
 
   # --- extract the delta and judge --------------------------------------------------
   $deltaMain = Get-LogDelta $LogPath $LogOffset
-  if ($deltaMain) { Set-Content -Path $JudgeLog -Value $deltaMain -Encoding utf8 }
+  # F71: the judged log MUST be written BOM-less. This is the one file the gate
+  # parses, and Set-Content -Encoding utf8 prepends EF BB BF on PS 5.1 - which
+  # makes the FIRST line ("[perf] module-load") fail the parser's ^-anchored
+  # ISO timestamp, drop that event, and leave splitSessions with no session
+  # start at all. Measured: same content, BOM copy -> "perf-gate: no perf
+  # sessions found", exit 2 (a USAGE error, so it reports "the tool is broken"
+  # instead of "the build is slow"). WriteAllText + UTF8Encoding($false) is the
+  # only BOM-less form available on PS 5.1 (-Encoding utf8NoBOM is PS 7+).
+  # Appends below stay Add-Content: it does not write a BOM either.
+  if ($deltaMain) { [System.IO.File]::WriteAllText($JudgeLog, $deltaMain, $script:utf8NoBom) }
   if (-not (Test-Path $JudgeLog) -or -not (Get-Content -Raw $JudgeLog -ErrorAction SilentlyContinue)) {
     Die "app produced no log delta at $LogPath (see $stdoutLog)" 6
   }
