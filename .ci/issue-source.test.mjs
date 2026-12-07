@@ -32,8 +32,8 @@ function scriptBlock(text) {
 
 const script = scriptBlock(workflow);
 
-function issue({ association = 'NONE', type = 'User', labels = [], number = 42, login = 'reporter' } = {}) {
-  return { number, user: { login, type }, author_association: association, labels };
+function issue({ association = 'NONE', type = 'User', labels = [], body = '', number = 42, login = 'reporter' } = {}) {
+  return { number, user: { login, type }, author_association: association, labels, body };
 }
 
 /** Run the workflow script against one payload, recording every label write. */
@@ -69,19 +69,19 @@ for (const association of ['OWNER', 'MEMBER', 'COLLABORATOR']) {
 }
 
 for (const association of ['NONE', 'CONTRIBUTOR', 'FIRST_TIME_CONTRIBUTOR']) {
-  test(`an issue opened by ${association} is labelled user_feedback`, async () => {
+  test(`an issue opened by ${association} receives source:user-feedback, channel:github, and needs-triage`, async () => {
     assert.deepEqual(await run(issue({ association })), [
       {
         owner: 'openJiuwen-ai',
         repo: 'sciencediscovery',
         issue_number: 42,
-        labels: ['user_feedback'],
+        labels: ['source:user-feedback', 'channel:github', 'needs-triage'],
       },
     ]);
   });
 }
 
-test('a bot issue without a feedback marker is labelled bot', async () => {
+test('a bot issue without a feedback or relay marker is labelled bot', async () => {
   const calls = await run(issue({ type: 'Bot', labels: [{ name: 'bug' }] }));
   assert.deepEqual(names(calls[0].labels), ['bot']);
 });
@@ -91,12 +91,41 @@ test('a triage classification alone does not make a bot issue feedback', async (
   assert.deepEqual(names(calls[0].labels), ['bot']);
 });
 
-for (const marker of ['source:in-app', 'needs-triage']) {
-  test(`a relay bot issue carrying ${marker} is labelled user_feedback`, async () => {
-    const calls = await run(issue({ type: 'Bot', labels: [{ name: marker }] }));
-    assert.deepEqual(names(calls[0].labels), ['user_feedback']);
-  });
-}
+test('an autonomous nightly bot issue is labelled bot', async () => {
+  const calls = await run(issue({ type: 'Bot', labels: [{ name: 'source:nightly' }] }));
+  assert.deepEqual(names(calls[0].labels), ['bot']);
+});
+
+test('a relay bot issue carrying source:in-app receives source:user-feedback, channel:in-app, and needs-triage', async () => {
+  const calls = await run(issue({ type: 'Bot', labels: [{ name: 'source:in-app' }] }));
+  assert.deepEqual(names(calls[0].labels), ['source:user-feedback', 'channel:in-app', 'needs-triage']);
+});
+
+test('a relay bot issue carrying needs-triage receives channel:bot-relay instead of bot', async () => {
+  const calls = await run(issue({ type: 'Bot', labels: [{ name: 'needs-triage' }] }));
+  assert.deepEqual(names(calls[0].labels), ['channel:bot-relay']);
+});
+
+test('a bot-relayed human RFC carrying dept-bot-write marker receives channel:bot-relay instead of bot', async () => {
+  const calls = await run(
+    issue({
+      type: 'Bot',
+      labels: [],
+      body: '## 背景\n...\n<!-- dept-bot-write:1ba5ae6d4e686a1bfc4fd505 -->',
+    }),
+  );
+  assert.deepEqual(names(calls[0].labels), ['channel:bot-relay']);
+});
+
+test('a bot-relayed issue already carrying channel:feishu receives no duplicate channel or bot label', async () => {
+  const calls = await run(
+    issue({
+      type: 'Bot',
+      labels: [{ name: 'channel:feishu' }, { name: 'source:user-feedback' }],
+    }),
+  );
+  assert.deepEqual(calls, []);
+});
 
 test('the workflow runs on opened issues with issues: write', () => {
   assert.match(workflow, /on:\n  issues:\n    types: \[opened\]/);
