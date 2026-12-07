@@ -19,7 +19,7 @@
 # Exit codes: 0 clean, 1 residue, 2 usage error.
 param(
   [string]$InstallDir = "",
-  [string]$PathsFrom = "",
+  [string]$PathsFrom = ""
   # SD_INSTALL_DIR_RESIDUE env is the preferred hand-off: passing the dir
   # via argv puts it in THIS script's own command line, and S6.1 sweeps
   # command lines containing the path - the checker would match itself

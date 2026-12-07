@@ -1565,6 +1565,14 @@ test("ps1 static guard: clean on the four win scripts, and fires on each hazard 
     { name: "BOM-unsafe json write", body: "Set-Content -Path x.json -Encoding utf8\n" },
     { name: "-f braces in node source", body: "node -e (\"console.log({0})\" -f 1)\n" },
     { name: "node -p double print", body: "node -p \"console.log(1)\"\n" },
+    // run 47843509654 (perf-uninstall-check-win): a bare "$name:" inside
+    // a double-quoted string is a scope/drive qualifier to PowerShell and
+    // a hard ParseError — the D7 step never ran at all
+    { name: "bare dollar-colon in dq", body: "Write-Host \"cannot parse $PathsFrom: bad\"\n" },
+    // same run, same file: a comma after the last param() entry (with a
+    // comment block between the comma and the closing paren) is a
+    // ParseError too
+    { name: "trailing comma in param", body: "param(\n  [string]$A = \"\",\n  [string]$B = \"\",\n  # comment\n)\nWrite-Host hi\n" },
   ];
   const dir = tmp();
   try {
@@ -1581,6 +1589,16 @@ test("ps1 static guard: clean on the four win scripts, and fires on each hazard 
     const badBlock = join(dir, "bad-block.ps1");
     writeFileSync(badBlock, "if ($true) {\n  Write-Host hi\n");
     assert.notEqual(spawnSync(process.execPath, [guard, badBlock], { encoding: "utf8" }).status, 0);
+    // rule 7 false-positive guards: the three legal neighbours of a
+    // colon inside a double-quoted string must NOT fire
+    const okColon = join(dir, "ok-colon.ps1");
+    writeFileSync(okColon, "Write-Host \"a ${b}: c $env:TEMP port $p:8080\"\n");
+    assert.equal(spawnSync(process.execPath, [guard, okColon], { encoding: "utf8" }).status, 0, "legal colon forms must pass rule 7");
+    // rule 8 false-positive guard: a param list without a trailing comma
+    // (comment inside, comma between entries only) must NOT fire
+    const okParam = join(dir, "ok-param.ps1");
+    writeFileSync(okParam, "param(\n  [string]$A = \"\",\n  [string]$B = \"\"\n  # comment before close\n)\nWrite-Host hi\n");
+    assert.equal(spawnSync(process.execPath, [guard, okParam], { encoding: "utf8" }).status, 0, "legal param list must pass rule 8");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
