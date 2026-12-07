@@ -31,7 +31,7 @@ import type { ApiClient } from "../../api/client.js";
 import { ApiRequestError } from "../../api/client.js";
 import { controlIdeaResearch, getIdeaResearch, subscribeIdeaResearchEvents } from "../../api/idea-tree.js";
 import { TEXT } from "../../text.js";
-import { claimsEscape, enterDialog, isTopDialog, leaveDialog } from "../dialog-escape.js";
+import { useTopmostEscapeWhileOpen } from "../use-dialog-escape.js";
 import { IdeaNodeDetail, IdeaTreeView } from "./IdeaTree.js";
 import { ideaResearchPhaseLabel } from "./IdeaResearchLabels.js";
 
@@ -104,22 +104,13 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
   useEffect(() => {
     if (unavailable) setFullscreen(false);
   }, [unavailable]);
-  useEffect(() => {
-    // react-test-renderer renders without a document; the mode itself is
-    // covered there, the key binding is not.
-    if (!fullscreen || typeof document === "undefined") return undefined;
-    const token = enterDialog();
-    const onKey = (event: KeyboardEvent) => {
-      if (!isTopDialog(token) || !claimsEscape(event)) return;
-      event.preventDefault();
-      setFullscreen(false);
-    };
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("keydown", onKey);
-      leaveDialog(token);
-    };
-  }, [fullscreen]);
+  /** Escape leaves the mode, and only while this column is the top layer. The
+   *  shared hook takes the dialog token when the mode opens and gives it back
+   *  when it closes, so a menu opened over the full screen answers the key first
+   *  and this one keeps it only on top (#1645). The callback is stable because
+   *  the hook re-binds its listener when it changes. */
+  const leaveFullscreen = useCallback(() => setFullscreen(false), []);
+  useTopmostEscapeWhileOpen(leaveFullscreen, fullscreen);
   const live = useRef<AbortController | undefined>(undefined);
   /** Held in a ref so reporting a view cannot change the identity of the reads
    *  and effects below: a caller that passes an inline lambda must not make the

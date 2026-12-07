@@ -1,4 +1,4 @@
-﻿/**
+/**
  * E2E-META
  * Purpose: The Idea Tree task panel's full-screen toggle fills the window with the
  *   panel at every width the issue names, survives narrowing below the shell's
