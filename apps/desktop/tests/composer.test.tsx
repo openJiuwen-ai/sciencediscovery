@@ -20,6 +20,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import type { Attachment } from "../src/app/attachments.js";
+import type { ComposerDraft } from "../src/app/draft-store.js";
 import { setLanguage, TEXT } from "../src/text.js";
 import { EN } from "../src/text/en.js";
 import { Composer, ExpertFlyout, ModelMenu, PermissionFlyout, SessionSettingsMenu } from "../src/views/Composer.js";
@@ -739,6 +740,86 @@ test("a design's flags can be taken back without losing the sentence", async () 
     assert.equal(view.root.findAllByType("span").some((node) => node.props.className === "composer-command"), true);
     await act(async () => { view.update(element(undefined)); });
     assert.equal(view.root.findAllByType("span").some((node) => node.props.className === "composer-command"), false);
+  } finally {
+    await act(async () => { view.unmount(); });
+  }
+});
+
+test("a page restored with a sentence starts from it, token and parameters included", async () => {
+  const direction = { baseline: '{"ratio": 9}', editable: ["ratio"] };
+  const reports: ComposerDraft[] = [];
+  const sent: { command?: string; content: string; direction?: unknown }[] = [];
+  let view;
+  await act(async () => {
+    view = create(composerElement({
+      initialDraft: { command: "/evolve-design --algorithm puct", direction, text: "让压缩比更高" },
+      onDraftChange: (draft) => reports.push(draft),
+      onSend: (content, command, carried) => { sent.push({ command, content, direction: carried }); },
+    }));
+  });
+  try {
+    // The first frame already holds the sentence and the token: the shell read
+    // them from the page's saved draft, not from a seed that would arrive later.
+    assert.equal(view.root.findByProps({ id: "composer-textarea" }).props.value, "让压缩比更高");
+    assert.equal(
+      view.root.findAllByType("span").some((node) => node.props.className === "composer-command"),
+      true,
+    );
+    // A restored token has no seed behind it, so the mount must not take it
+    // away as an empty-seed cleanup would.
+    assert.deepEqual(reports.at(-1), {
+      command: "/evolve-design --algorithm puct",
+      direction,
+      text: "让压缩比更高",
+    });
+
+    const send = view.root.findByProps({ "aria-label": "发送" });
+    await act(async () => { (send.props.onClick as () => void)(); });
+    assert.deepEqual(sent, [{
+      command: "/evolve-design --algorithm puct",
+      content: "让压缩比更高",
+      direction,
+    }]);
+    // The sentence was sent, so the field (and the report behind it) is empty.
+    assert.equal(view.root.findByProps({ id: "composer-textarea" }).props.value, "");
+    assert.deepEqual(reports.at(-1), { text: "" });
+  } finally {
+    await act(async () => { view.unmount(); });
+  }
+});
+
+test("the composer reports the sentence itself, not only whether it has one", async () => {
+  const reports: ComposerDraft[] = [];
+  let view;
+  await act(async () => {
+    view = create(composerElement({ onDraftChange: (draft) => reports.push(draft) }));
+  });
+  try {
+    const area = view.root.findByProps({ id: "composer-textarea" });
+    await act(async () => {
+      (area.props.onChange as (event: { target: { value: string } }) => void)({
+        target: { value: "切换页面后还要看到这句话" },
+      });
+    });
+    assert.deepEqual(reports.at(-1), { text: "切换页面后还要看到这句话" });
+  } finally {
+    await act(async () => { view.unmount(); });
+  }
+});
+
+test("a restored sentence is not replaced by a seed that only fills empty fields", async () => {
+  const refused: { origin?: string; text: string }[] = [];
+  let view;
+  await act(async () => {
+    view = create(composerElement({
+      initialDraft: { text: "我自己写的" },
+      onSeedRefused: (seed) => refused.push({ origin: seed.origin, text: seed.text }),
+      seededCommand: { nonce: 1, onlyIfEmpty: true, owner: "s1", text: "队列召回的一句" },
+    }));
+  });
+  try {
+    assert.equal(view.root.findByProps({ id: "composer-textarea" }).props.value, "我自己写的");
+    assert.deepEqual(refused, [{ origin: undefined, text: "队列召回的一句" }]);
   } finally {
     await act(async () => { view.unmount(); });
   }
