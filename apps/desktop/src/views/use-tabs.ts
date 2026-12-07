@@ -65,8 +65,11 @@ export function tabListKeyDown<T extends string>(
   if (values.length === 0) return;
   const index = values.indexOf(value);
   let next: T | undefined;
-  if (event.key === "ArrowRight") next = values[(index + 1) % values.length];
-  else if (event.key === "ArrowLeft") next = values[(index - 1 + values.length) % values.length];
+  // With no tab selected in this list (`index === -1`, which happens when the
+  // selected id belongs to another panel group) an arrow starts from the ends
+  // rather than from a neighbour of an index that does not exist (#1855 review).
+  if (event.key === "ArrowRight") next = index === -1 ? values[0] : values[(index + 1) % values.length];
+  else if (event.key === "ArrowLeft") next = index === -1 ? values[values.length - 1] : values[(index - 1 + values.length) % values.length];
   else if (event.key === "Home") next = values[0];
   else if (event.key === "End") next = values[values.length - 1];
   if (next === undefined) return;
@@ -80,7 +83,9 @@ export function tabListKeyDown<T extends string>(
 
 export interface Tabs {
   panelProps: (panelValue?: string) => {
-    "aria-labelledby": string;
+    /** Absent when no rendered tab names this panel: an `aria-labelledby`
+     *  pointing at an id that is not in the document is worse than none. */
+    "aria-labelledby"?: string;
     id: string;
     role: "tabpanel";
     tabIndex: 0;
@@ -99,9 +104,17 @@ export interface Tabs {
 }
 
 export function tabsProps<T extends string>(spec: TabsSpec<T>): Tabs {
+  // The selected value can be missing from this list: the workspace panel keeps
+  // one active tab id across two groups, and a group switch or a close can leave
+  // it naming a tab the new list does not render. The first tab then takes the
+  // Tab stop, so the tablist is never unreachable, while every tab stays
+  // unselected because nothing is.
+  const focusable = spec.values.indexOf(spec.value) === -1 ? spec.values[0] : spec.value;
   return {
     panelProps: (panelValue: string = spec.value) => ({
-      "aria-labelledby": tabElementId(spec.idBase, panelValue),
+      ...((spec.values as readonly string[]).indexOf(panelValue) === -1
+        ? {}
+        : { "aria-labelledby": tabElementId(spec.idBase, panelValue) }),
       id: spec.sharedPanelId ?? tabPanelId(spec.idBase, panelValue),
       role: "tabpanel" as const,
       tabIndex: 0 as const,
@@ -116,7 +129,7 @@ export function tabsProps<T extends string>(spec: TabsSpec<T>): Tabs {
       "aria-selected": tabValue === spec.value,
       id: tabElementId(spec.idBase, tabValue),
       role: "tab" as const,
-      tabIndex: (tabValue === spec.value ? 0 : -1) as 0 | -1,
+      tabIndex: (tabValue === focusable ? 0 : -1) as 0 | -1,
     }),
   };
 }

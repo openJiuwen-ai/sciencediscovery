@@ -77,6 +77,49 @@ test("only the selected tab is in the tab order, and the ids line up", () => {
   assert.equal(none.tabProps("a")["aria-controls"], undefined, "a row with no panel names none");
 });
 
+test("a selection that is not in the list leaves the first tab in the tab order", () => {
+  // The workspace panel keeps one active tab id across two groups. A group
+  // switch, or a close falling back to a neighbour, can leave it naming a tab
+  // this list does not render; the tablist must still be reachable, and nothing
+  // may claim to be selected (#1855 review).
+  const tabs = tabsProps({ idBase: "doc", onChange: () => {}, value: "file-1", values: ["artifact-1", "artifact-2"] as const });
+
+  assert.equal(tabs.tabProps("artifact-1").tabIndex, 0, "the first rendered tab is the Tab stop");
+  assert.equal(tabs.tabProps("artifact-2").tabIndex, -1, "and the rest stay out of the order");
+  assert.equal(tabs.tabProps("artifact-1")["aria-selected"], false, "nothing is selected, because the selection is elsewhere");
+  assert.equal(tabs.tabProps("artifact-2")["aria-selected"], false);
+  assert.equal(tabs.panelProps("file-1")["aria-labelledby"], undefined, "the panel does not name a tab that is not rendered");
+  assert.equal(tabs.panelProps("artifact-1")["aria-labelledby"], tabElementId("doc", "artifact-1"), "a rendered tab is still named");
+
+  // From no selection the arrows start at the ends, not at a neighbour of an
+  // index that does not exist.
+  const seen: string[] = [];
+  const spec = { idBase: "doc", onChange: (value: string) => seen.push(value), value: "file-1", values: ["artifact-1", "artifact-2"] as const };
+  let event = key("ArrowRight");
+  tabListKeyDown(spec, event);
+  assert.equal(seen.at(-1), "artifact-1", "ArrowRight starts at the first tab");
+  assert.equal(event.defaultPrevented, true, "and the tablist takes the key");
+  event = key("ArrowLeft");
+  tabListKeyDown(spec, event);
+  assert.equal(seen.at(-1), "artifact-2", "ArrowLeft starts at the last tab");
+});
+
+test("the MCP tabs' aria-controls resolves in the empty catalog", () => {
+  // An empty catalog used to render only a message, so every tab's
+  // aria-controls named an id that was not in the document. The panel element is
+  // rendered in both branches now; the id it carries is the one tabProps names.
+  const source = readFileSync(new URL("../src/views/settings/system/McpServers.tsx", import.meta.url), "utf8");
+  const emptyAt = source.indexOf("page.custom.length === 0 && page.builtins.length === 0");
+  assert.ok(emptyAt > 0, "the empty branch is still there");
+  const branch = source.slice(emptyAt, source.indexOf(") : (", emptyAt));
+  assert.match(branch, /categoryTabs\.panelProps\(category\)/, "the empty state renders the panel element the tabs point at");
+  assert.match(branch, /settings-empty/, "with the message inside it");
+
+  const tabs = tabsProps({ idBase: "mcp", onChange: () => {}, sharedPanelId: "mcp-server-list", value: "all", values: ["all", "mine", "official"] as const });
+  assert.equal(tabs.tabProps("mine")["aria-controls"], "mcp-server-list", "every tab names the shared panel");
+  assert.equal(tabs.panelProps("mine").id, "mcp-server-list", "which is the element the empty branch now renders");
+});
+
 test("the specialists' filter row answers the arrow keys and keeps one tab in the tab order", async () => {
   const moved: string[] = [];
   let view!: ReactTestRenderer;
