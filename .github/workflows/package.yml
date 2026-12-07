@@ -30,6 +30,15 @@ jobs:
   gate:
     name: Gate
     uses: ./.github/workflows/ci.yml
+    # ci.yml's windows-desktop/macos-desktop jobs declare job-level
+    # `actions: read` (T3.2 two-strike perf trend chain). A reusable
+    # workflow's job permissions cannot exceed what the caller grants,
+    # and the workflow-level `contents: read` above lacks it — every
+    # workflow_call into ci.yml failed startup on main since ef2db1a0d.
+    # Grant it here, job-scoped, so the called jobs can request it.
+    permissions:
+      actions: read
+      contents: read
     # Same contract as release.yml/nightly.yml: ci.yml reads the signing
     # secrets (SD_MAC_IDENTITY/P12/P12_PASS/P8/KEY_ID/ISSUER_ID) for the
     # macos-signed profile, and a reusable workflow only sees the secrets
