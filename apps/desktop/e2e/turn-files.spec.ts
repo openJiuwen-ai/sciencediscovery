@@ -186,10 +186,10 @@ test("a finished turn names the files it wrote, in the session workspace", async
   }));
   await page.route(`**/api/sessions/${SESSION}/runs/${DONE}/file-diff?*`, route => route.fulfill({
     body: JSON.stringify({
-      added: 3, before: true, deleted: 1, kind: "text", path: "gen_pillars.py",
+      added: 2, before: true, deleted: 2, kind: "text", path: "gen_pillars.py",
       hunks: [{
-        lines: [" import x", "-print('old')", "+print('new')", "+print('more')", `+print('${"x".repeat(200)}')`],
-        newLines: 4, newStart: 1, oldLines: 2, oldStart: 1,
+        lines: [" import x", `-print('${"x".repeat(200)}')`, "-print('old')", "+print('new')", "+print('more')"],
+        newLines: 3, newStart: 1, oldLines: 3, oldStart: 1,
       }],
     }),
     contentType: "application/json",
@@ -254,14 +254,32 @@ test("a finished turn names the files it wrote, in the session workspace", async
   await page.locator(".turn-files button.turn-file-row").filter({ hasText: "gen_pillars.py" }).click();
   const diff = page.locator(".file-diff");
   await expect(diff).toBeVisible();
-  await expect(diff).toContainText("@@ -1,2 +1,4 @@");
-  await expect(diff.locator(".file-diff-added")).toHaveText("+3");
-  await expect(diff.locator(".file-diff-deleted")).toHaveText("−1");
-  await expect(diff.locator(".file-diff-line.is-added")).toHaveCount(3);
-  await expect(diff.locator(".file-diff-line.is-deleted")).toHaveCount(1);
-  // A line wider than its column is reachable by scrolling, not clipped.
-  assert.ok(await diff.locator(".file-diff-columns").evaluate((node) => node.scrollWidth > node.clientWidth),
-    "the columns scroll horizontally for a long line");
+  await expect(diff).toContainText("@@ -1,3 +1,3 @@");
+  await expect(diff.locator(".file-diff-added")).toHaveText("+2");
+  await expect(diff.locator(".file-diff-deleted")).toHaveText("−2");
+  await expect(diff.locator(".file-diff-line.is-added")).toHaveCount(2);
+  await expect(diff.locator(".file-diff-line.is-deleted")).toHaveCount(2);
+  // A long line on the old side scrolls inside its column; both columns stay
+  // visible together at the start of the comparison.
+  const layout = await diff.evaluate((node) => {
+    const panel = node.closest(".workspace-panel");
+    const columns = [...node.querySelectorAll(".file-diff-column")];
+    const panelBox = panel === null ? null : panel.getBoundingClientRect();
+    return {
+      columns: columns.map((column) => ({
+        left: column.getBoundingClientRect().left,
+        scrollLeft: column.scrollLeft,
+        scrollWidth: column.scrollWidth,
+        width: column.getBoundingClientRect().width,
+      })),
+      panelRight: panelBox?.right ?? 0,
+    };
+  });
+  assert.equal(layout.columns.length, 2);
+  assert.ok(layout.columns.every((column) => column.width > 100), "both columns keep half the surface");
+  assert.ok(layout.columns.every((column) => column.left < layout.panelRight), "the right column is not pushed off the panel");
+  assert.ok(layout.columns.every((column) => column.scrollLeft === 0));
+  assert.ok(layout.columns.some((column) => column.scrollWidth > column.width), "the long line makes its column scroll");
 
   // A binary change has no lines to compare, and says so.
   await page.locator(".turn-files button.turn-file-head").filter({ hasText: "pillars-v2.svg" }).click();

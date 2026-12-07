@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import { useRef, type UIEvent } from "react";
+
 import type { FileDiffHunk, SessionFileDiff } from "../api/types.js";
 import { TEXT } from "../text.js";
 
@@ -109,10 +111,35 @@ function hunkHeader(hunk: FileDiffHunk): string {
  *  new on the right, with empty cells where one side has no line. */
 function SplitDiff({ hunks }: { hunks: readonly FileDiffHunk[] }) {
   const paired = hunks.map((hunk) => ({ header: hunkHeader(hunk), rows: pairedLines(hunk) }));
+  // Each column scrolls its own long lines; keeping the offsets in step is
+  // what lets the reader move down or across without losing the other side.
+  const columns = useRef<Record<"left" | "right", HTMLDivElement | null>>({ left: null, right: null });
+  const moving = useRef(false);
+  const follow = (side: "left" | "right") => (event: UIEvent<HTMLDivElement>): void => {
+    if (moving.current) return;
+    const peer = columns.current[side === "left" ? "right" : "left"];
+    if (peer === null) return;
+    const { scrollLeft, scrollTop } = event.currentTarget;
+    if (peer.scrollLeft === scrollLeft && peer.scrollTop === scrollTop) return;
+    moving.current = true;
+    peer.scrollLeft = scrollLeft;
+    peer.scrollTop = scrollTop;
+    requestAnimationFrame(() => {
+      moving.current = false;
+    });
+  };
   return (
     <div className="file-diff-columns">
       {(["left", "right"] as const).map((side) => (
-        <div className="file-diff-column" data-diff-side={side} key={side}>
+        <div
+          className="file-diff-column"
+          data-diff-side={side}
+          key={side}
+          onScroll={follow(side)}
+          ref={(element) => {
+            columns.current[side] = element;
+          }}
+        >
           {paired.map((hunk, position) => (
             <section className="file-diff-hunk" key={position}>
               <div className="file-diff-head">{hunk.header}</div>
