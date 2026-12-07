@@ -25,8 +25,9 @@ const { test } = createTest(import.meta.url, {
   tags: ["category:st", "os:linux", "arch:amd64", "arch:arm64", "sandbox:bubblewrap", "model:mock"],
 });
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -38,8 +39,22 @@ const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
 // driving a worktree whose environment was synced elsewhere. Resolve the
 // repository-relative default first and let an operator point at the one they
 // actually built.
-const python = process.env.SCIENCEDISCOVERY_EVOLVE_PYTHON?.trim()
-  || resolve(repoRoot, "services/evolve/.venv/bin/python");
+const pythonOverride = process.env.SCIENCEDISCOVERY_EVOLVE_PYTHON?.trim();
+const python = pythonOverride || resolve(repoRoot, "services/evolve/.venv/bin/python");
+
+/**
+ * The UT slice provisions the service venv beside its source; the ST slice
+ * only builds the repository. Prepare it when it is missing, unless an
+ * operator points at an environment of their own. Runs inside the test, so
+ * collection stays static.
+ */
+function ensurePython(): string {
+  if (!pythonOverride && !existsSync(python)) {
+    execFileSync("uv", ["sync", "--project", "services/evolve", "--locked", "--extra", "test", "--extra", "candidates"],
+      { cwd: repoRoot, stdio: "ignore" });
+  }
+  return python;
+}
 
 const baselinePath = "baseline.py";
 const baselineSource = "def solve(case):\n    return 0.4\n";
@@ -216,7 +231,7 @@ test("evolve run lifecycle: SSE, stop, resume and retry", { timeout: 300000 }, a
 
   try {
     // 1. Built API and the real sidecar, plus a loopback model.
-    const sidecar = await start(python,
+    const sidecar = await start(ensurePython(),
       ["-m", "uvicorn", "sciencediscovery_evolve.server:app", "--host", "127.0.0.1", "--port", "0"],
       {
         PYTHONPATH: resolve(repoRoot, "services/evolve/src"),
