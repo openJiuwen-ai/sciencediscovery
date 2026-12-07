@@ -12,20 +12,16 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Issue forms do not ask who is reporting, and GitHub has no issue filter for
-# organization or collaborator status, so internal work and external feedback
-# arrive in one unfiltered list. The author association GitHub already computes
-# separates them: OWNER, MEMBER and COLLABORATOR have access to the repository,
-# so their issues are left unlabelled for the team's own triage; everyone else,
-# including contributors whose pull requests landed, is external feedback and
-# is labelled `user_feedback` so a saved `label:user_feedback` view shows it.
-# A bot-authored issue is not automatically automation: the in-app relay files
-# on a user's behalf, so `source:in-app` and `needs-triage` keep those issues in
-# `user_feedback`; only a bot issue without a provenance marker gets `bot`. The
-# relay account is not a signal — the same login also files Nightly and release
-# runs — and `kind:*` is not one either: triage applies it after the issue
-# opened. Both labels must exist in the repository; adding a missing one fails
-# the run instead of silently leaving feedback unlabelled.
+# Classifies newly opened issues along orthogonal `source:*` and `channel:*`
+# dimensions (RFC #2059):
+#   - External GitHub humans  -> `source:user-feedback`, `channel:github`, `needs-triage`
+#   - In-app feedback relays  -> `source:user-feedback`, `channel:in-app`, `needs-triage`
+#   - Bot-relayed human posts -> `channel:bot-relay` (never mislabelled as `bot`)
+#   - Autonomous CI/nightly   -> `bot`
+#   - Internal collaborators  -> left unlabelled for team triage / templates
+#
+# All emitted labels must exist in `.github/labels.json` and on the repository;
+# `.ci/issue-source.test.mjs` executes the `script: |` block directly.
 
 name: Issue Source
 
@@ -44,35 +40,97 @@ jobs:
         with:
           script: |
             const issue = context.payload.issue;
-            const internal = ['OWNER', 'MEMBER', 'COLLABORATOR'];
+            const internal = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
+            const autonomousBotSources = new Set(['source:ci-gate', 'source:nightly']);
+            const relayBodyMarkers = ['<!-- dept-bot-write:', '<!-- bot-relay'];
+
+            const existing = new Set(
+              (issue.labels ?? [])
+                .map((label) => (typeof label === 'string' ? label : label?.name))
+                .filter((name) => typeof name === 'string' && name.length > 0),
+            );
+            const hasPrefix = (prefix, exclude = new Set()) => {
+              for (const name of existing) {
+                if (name.startsWith(prefix) && !exclude.has(name)) return true;
+              }
+              return false;
+            };
+
+            const body = typeof issue.body === 'string' ? issue.body : '';
             const isBot = issue.user.type === 'Bot';
+            const isInApp =
+              existing.has('source:in-app') ||
+              existing.has('channel:in-app') ||
+              body.includes('<!-- sd-feedback:');
 
-            // A provenance marker decides; the relay login cannot, because it
-            // also files Nightly and release issues. `kind:*` is applied later
-            // by triage and says nothing about who the report came from.
-            const relayed = (issue.labels ?? []).some((label) => {
-              const name = typeof label === 'string' ? label : label?.name;
-              return name === 'source:in-app' || name === 'needs-triage';
-            });
+            const candidate = [];
+            let reason = 'internal';
 
-            // Internal issues stay unlabelled: the team already triages them,
-            // and an unlabelled issue is the signal that one of us opened it.
-            if (!isBot && internal.includes(issue.author_association)) {
+            if (isInApp) {
+              reason = 'in-app-feedback';
+              if (!hasPrefix('source:', new Set(['source:in-app']))) {
+                candidate.push('source:user-feedback');
+              }
+              if (!hasPrefix('channel:')) {
+                candidate.push('channel:in-app');
+              }
+              if (!existing.has('needs-triage')) {
+                candidate.push('needs-triage');
+              }
+            } else if (isBot) {
+              const hasHumanSource = hasPrefix('source:', autonomousBotSources);
+              const isRelayed =
+                existing.has('needs-triage') ||
+                hasPrefix('channel:') ||
+                hasHumanSource ||
+                relayBodyMarkers.some((marker) => body.includes(marker));
+
+              if (isRelayed) {
+                reason = 'bot-relayed-human';
+                if (!hasPrefix('channel:')) {
+                  candidate.push('channel:bot-relay');
+                }
+              } else {
+                reason = 'autonomous-bot';
+                candidate.push('bot');
+              }
+            } else if (internal.has(issue.author_association)) {
+              reason = 'internal';
+            } else {
+              reason = 'external-github';
+              if (!hasPrefix('source:')) {
+                candidate.push('source:user-feedback');
+              }
+              if (!hasPrefix('channel:')) {
+                candidate.push('channel:github');
+              }
+              if (!existing.has('needs-triage')) {
+                candidate.push('needs-triage');
+              }
+            }
+
+            const labelsToAdd = [];
+            for (const label of candidate) {
+              if (!existing.has(label) && !labelsToAdd.includes(label)) {
+                labelsToAdd.push(label);
+              }
+            }
+
+            if (labelsToAdd.length === 0) {
               core.info(
                 `#${issue.number} by ${issue.user.login} ` +
-                  `(${issue.author_association}) -> internal, no label`,
+                  `(${issue.author_association}) -> ${reason}, no labels added`,
               );
               return;
             }
 
-            const label = isBot && !relayed ? 'bot' : 'user_feedback';
             await github.rest.issues.addLabels({
               owner: context.repo.owner,
               repo: context.repo.repo,
               issue_number: issue.number,
-              labels: [label],
+              labels: labelsToAdd,
             });
             core.info(
               `#${issue.number} by ${issue.user.login} ` +
-                `(${issue.author_association}) -> ${label}`,
+                `(${issue.author_association}) -> ${reason}: ${labelsToAdd.join(', ')}`,
             );
