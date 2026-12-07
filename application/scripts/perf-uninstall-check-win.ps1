@@ -47,11 +47,11 @@ if ($PathsFrom) {
   try {
     $pathsDoc = Get-Content -Raw $PathsFrom | ConvertFrom-Json
   } catch {
-    Die "cannot parse $PathsFrom: $($_.Exception.Message)"
+    Die "cannot parse ${PathsFrom}: $($_.Exception.Message)"
   }
   $AppCopy = if ($pathsDoc.appCopy) { [string]$pathsDoc.appCopy } else { "" }
   $DataDirRef = if ($pathsDoc.dataDir) { [string]$pathsDoc.dataDir } else { "" }
-  Write-Host "perf-uninstall-check-win: paths from $PathsFrom: appCopy=$AppCopy dataDir=$DataDirRef"
+  Write-Host "perf-uninstall-check-win: paths from ${PathsFrom}: appCopy=$AppCopy dataDir=$DataDirRef"
 }
 
 # Env-first resolution (F16): SD_INSTALL_DIR_RESIDUE keeps the install dir
