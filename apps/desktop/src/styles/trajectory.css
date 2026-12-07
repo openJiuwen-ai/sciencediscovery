@@ -114,9 +114,35 @@
   display: flex;
 }
 
-.trajectory-list {
+.trajectory-ledger {
   flex: 1 1 auto;
   min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Column titles for the ledger; outside the scroll container so the
+   windowed rows keep their own geometry. */
+.trajectory-columns {
+  flex: 0 0 30px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 56px 56px 56px 88px;
+  align-items: center;
+  gap: 12px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--border-soft);
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.trajectory-columns span:not(:first-child) {
+  text-align: right;
+}
+
+.trajectory-list {
+  flex: 1 1 auto;
+  min-height: 0;
   overflow: auto;
 }
 
@@ -137,7 +163,7 @@
 .trajectory-row {
   height: 30px;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 88px;
+  grid-template-columns: minmax(0, 1fr) 56px 56px 56px 88px;
   align-items: center;
   gap: 12px;
   padding: 0 16px;
@@ -246,6 +272,21 @@
 .trajectory-badge-retry {
   background: var(--insight-soft);
   color: var(--warning-strong);
+}
+
+.trajectory-tokens {
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.trajectory-status-row .trajectory-event {
+  grid-column: 1 / span 4;
+}
+
+.trajectory-tokens-empty {
+  grid-column: span 3;
 }
 
 .trajectory-time {

@@ -356,8 +356,11 @@ export const INBOX_PROJECT: ProjectRecord = {
 export function trajectoryFixture(sessionId: string) {
   const agentId = `main:${sessionId}`, childId = "subagent:child";
   const base = { agentId, contextId: "context:one", timestamp: CREATED_AT, turn: 1, runId: "run-1" };
-  const answer = { id: "entry-1", kind: "output", eventType: "model.completed", label: "model.completed", ...base };
-  const call = { id: "entry-2", kind: "tool", eventType: "tool.started", label: "run_shell", ...base };
+  const answer = {
+    id: "entry-1", kind: "output", eventType: "model.completed", label: "model.completed", ...base,
+    preview: "结构已读取，晶格为立方。", usage: { input: 9216, output: 184, reasoning: 180 },
+  };
+  const call = { id: "entry-2", kind: "tool", eventType: "tool.started", label: "run_shell", ...base, preview: 'run_shell {"command":"cat a.cif"}' };
   const result = { id: "entry-3", kind: "tool", eventType: "tool.completed", label: "run_shell", endTime: UPDATED_AT, ...base };
   const taskCall = { id: "entry-4", kind: "tool", eventType: "tool.started", label: "task", ...base, runId: "agent-run-1", requestExecutionId: "run-1" };
   const taskResult = { id: "entry-5", kind: "tool", eventType: "tool.completed", label: "task", endTime: UPDATED_AT, ...base, runId: "agent-run-1", requestExecutionId: "run-1" };

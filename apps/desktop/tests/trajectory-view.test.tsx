@@ -139,6 +139,14 @@ describe("trajectory board", () => {
       assert.ok(rows(view, "request").length === 1);
       assert.ok(rows(view, "tool").length === 1);
       assert.ok(rows(view, "tool-result").length === 1);
+      // Every ledger row shows the three token cells; an unreported one is a dash.
+      const reply = rows(view, "assistant")[0]!;
+      const replyCells = reply.findAll((node) => node.props?.className === "trajectory-tokens");
+      assert.equal(replyCells.length, 3);
+      assert.ok(replyCells.every((cell) => JSON.stringify(cell.children).includes("—")), "an unreported usage is a dash");
+      assert.equal(rows(view, "tool")[0]!.findAll((node) => node.props?.className === "trajectory-tokens").length, 0,
+        "a row that carries no request usage leaves the cells empty");
+      assert.equal(view.root.findAll((node) => node.props?.className === "trajectory-columns").length, 1, "the column titles are shown");
       assert.equal(rows(view, "tool-result")[0]!.props["data-indent"], undefined, "tool results align with their call");
     } finally {
       await act(async () => { view.unmount(); });

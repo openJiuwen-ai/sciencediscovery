@@ -26,6 +26,17 @@ export interface TrajectoryAgent {
   label: string;
   parentId?: string;
   parentRunId?: string;
+  /** Token usage a sub-agent reported, when its record carries it. */
+  usage?: TrajectoryUsage;
+}
+
+/** Token usage a model request reported; a field is absent when it was not. */
+export interface TrajectoryUsage {
+  input?: number;
+  output?: number;
+  reasoning?: number;
+  cacheRead?: number;
+  cacheWrite?: number;
 }
 
 /** One node on the trajectory. `timestamp` is null for a record whose time was
@@ -46,6 +57,9 @@ export interface TrajectoryEntry {
   requestExecutionId?: string;
   eventType?: string;
   status?: string;
+  /** First line of the record's content, at most 300 characters. */
+  preview?: string;
+  usage?: TrajectoryUsage;
 }
 
 /** The readable trajectory: the Agents, every timed node, and the records that

@@ -60,6 +60,17 @@ test("the trajectory board opens from the header, reads a request and returns to
   await expect(board).toContainText("请求 1");
   await expect(board).toContainText("读取结构文件");
   await expect(board).toContainText("run_shell");
+  // The reply's recorded usage fills the three token cells; a tool row shows dashes.
+  const columns = board.locator(".trajectory-columns");
+  await expect(columns).toContainText("输入");
+  await expect(columns).toContainText("输出");
+  await expect(columns).toContainText("思考");
+  const replyRow = board.locator(".trajectory-row[data-kind='assistant']");
+  await expect(replyRow.locator(".trajectory-tokens")).toHaveText(["9,216", "184", "180"]);
+  // A tool call carries no request usage, so its three cells stay empty.
+  await expect(board.locator(".trajectory-row[data-kind='tool']").first().locator(".trajectory-tokens:not(.trajectory-tokens-empty)")).toHaveCount(0);
+  await expect(board).toContainText("结构已读取，晶格为立方。");
+  await expect(board).toContainText('run_shell {"command":"cat a.cif"}');
   await expect(board.locator(".trajectory-row[data-kind='tool-result']").first()).not.toHaveAttribute("data-indent", "true");
   // The result starts at the same left edge as the call it belongs to.
   const call = await board.locator(".trajectory-row[data-kind='tool'] .trajectory-kind").first().boundingBox();

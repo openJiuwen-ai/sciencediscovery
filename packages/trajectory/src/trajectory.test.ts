@@ -461,3 +461,63 @@ test("requests keep trajectory, turn and attempt order and expose their recorded
     assert.equal(await view.modelInput("context:sha256:absent"), undefined);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
+
+test("the index carries each reply's preview and reported usage, and nothing when none was reported", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "trajectory-index-meta-"));
+  const store = new VersionStore(directory), agentId = "main:s";
+  try {
+    const stateRef = await store.putRecord("AgentStateSnapshot", { agentId, turn: 0 });
+    const modelContext = await store.putRecord("ModelContextSnapshot", { input: { systemPrompt: "rules", history: [] } });
+    const contextRef = await store.putRecord("ContextAssemblyRecord", { state: stateRef, modelContext, turn: 0 });
+    // A completed step: the first action is the model reply, the second a tool result.
+    const reply = await store.putRecord("ModelAction", {
+      modelContext, result: { assistantMessage: { role: "assistant", content: "The lattice is cubic." }, toolCalls: [], usage: { inputTokens: 21, outputTokens: 6, reasoningTokens: null } },
+    });
+    const quiet = await store.putRecord("ModelAction", {
+      modelContext, result: { assistantMessage: { role: "assistant", content: [{ type: "text", text: "No usage was reported." }] }, toolCalls: [] },
+    });
+    const call = await store.putRecord("ToolAction", { call: { id: "c1", name: "run_shell", args: { command: "ls" } }, result: { content: "a.txt" } });
+    const stepRef = await store.putRecord("TrajectoryStep", {
+      agentId, trajectoryId: "run-1", turn: 0, parent: null, revision: stateRef, before: stateRef, after: stateRef,
+      context: contextRef, modelContext, actions: [reply, call], childTrajectories: [], eventSegments: [],
+    });
+    const quietStep = await store.putRecord("TrajectoryStep", {
+      agentId, trajectoryId: "run-2", turn: 0, parent: null, revision: stateRef, before: stateRef, after: stateRef,
+      context: contextRef, modelContext, actions: [quiet], childTrajectories: [], eventSegments: [],
+    });
+    const refs = await RefStore.open(store);
+    await refs.commit(store, `agents/${encodeURIComponent(agentId)}/head`, null, stepRef);
+    await refs.commit(store, `agents/${encodeURIComponent(agentId)}/head`, stepRef, quietStep);
+    // A reply that only exists as a Run event: its payload is read for the index.
+    const eventReply = await store.putRecord("ModelAction", {
+      modelContext, result: { assistantMessage: { role: "assistant", content: "Streamed answer." }, toolCalls: [], usage: { inputTokens: 3, outputTokens: 2 } },
+    });
+    refs.close();
+
+    const view = await openSessionTrajectory(directory, {
+      sessionId: "s", agents: [{ id: agentId, label: "Main" }],
+      events: [{ id: "e1", agentId, runId: "session-run-1", createdAt: "2026-12-07T10:00:00Z", sequence: 1,
+        event: { type: "agent.record", name: "model.completed", payloadRef: eventReply, evidence: { agentId, agentRunId: "run-3", contextRef, recordedAt: "2026-12-07T10:00:00Z", turn: 0 } } }],
+    }, new AbortController().signal);
+    // Committed step actions carry no event timestamp, so they are indexed
+    // with the untimed records; the run event is timed.
+    const all = [...view.index.entries, ...(view.index.untimedEntries ?? [])];
+    const byId = new Map(all.map((entry) => [entry.id, entry]));
+    const committed = all.find((entry) => entry.id.startsWith("action:") && entry.eventType === "model.completed" && entry.usage?.input === 21);
+    assert.ok(committed, "the committed reply is in the index with its usage");
+    assert.equal(committed.preview, "The lattice is cubic.");
+    assert.deepEqual(committed.usage, { input: 21, output: 6 });
+
+    const streamed = byId.get("event:e1");
+    assert.equal(streamed?.preview, "Streamed answer.");
+    assert.deepEqual(streamed?.usage, { input: 3, output: 2 });
+
+    const unreported = all.find((entry) => entry.eventType === "model.completed" && entry.preview === "No usage was reported.");
+    assert.ok(unreported, "a reply that reported no usage still has its preview");
+    assert.equal(unreported.usage, undefined, "and no usage is invented for it");
+
+    const tool = all.find((entry) => entry.kind === "tool" && entry.id.startsWith("action:"));
+    assert.equal(tool?.preview, 'run_shell {"command":"ls"}');
+    assert.equal(tool?.usage, undefined, "a tool result carries no request usage");
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
