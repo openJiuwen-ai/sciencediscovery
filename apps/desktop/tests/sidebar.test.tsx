@@ -199,7 +199,10 @@ test("the section labels take a row title's size, not its weight, in the muted c
   assert.equal(size(label), size(rule(".side-project")));
   assert.equal(size(label), size(rule(".side-session")));
   assert.match(label, /font-weight: 400;/);
-  assert.match(label, /color: #777;/);
+  // The colour is the hint token, not a literal: the heading is one of the
+  // muted asides whose contrast hint-contrast.test.ts holds at WCAG AA.
+  assert.match(label, /color: var\(--text-hint\);/);
+  assert.doesNotMatch(label, /color: #[0-9a-f]{3,6};/i);
   // The `+` beside 项目 is the label's own size and weight, so it reads as a mark
   // on the heading rather than as a louder control beside it.
   const add = rule(".side-label-row .side-mini-button.is-add");
