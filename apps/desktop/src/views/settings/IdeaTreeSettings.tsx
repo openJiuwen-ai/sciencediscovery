@@ -296,7 +296,11 @@ export function IdeaTreeSettings({ client }: { client: ApiClient }) {
           </Group>
           <div className="settings-actions is-end">
             <button className="primary-button" disabled={status === "saving" || blocked} onClick={() => void save()} type="button">
-              {status === "saving" ? t.saving : t.save}
+              {/* Both labels are rendered so the button is as wide as the longer one.
+                  The row anchors the button's right edge, so a label that grows on
+                  save would move its left edge under the reader's pointer (#1907). */}
+              <span aria-hidden={status === "saving"} className="settings-action-label" data-visible={status !== "saving"}>{t.save}</span>
+              <span aria-hidden={status !== "saving"} className="settings-action-label" data-visible={status === "saving"}>{t.saving}</span>
             </button>
             {status === "saved" ? <small role="status">{t.saved}</small> : null}
             {status === "failed" ? <small role="alert">{failure ?? t.failed}</small> : null}
