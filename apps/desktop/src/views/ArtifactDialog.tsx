@@ -175,7 +175,7 @@ export function ArtifactDialog({
    *  before it closes the dialog, and the reader's place is kept by content. */
   const [fullscreen, setFullscreen] = useState(false);
   /** The reader's type size, shared with the right panel through the store. */
-  const [readerFont, setReaderFont] = useReaderFont();
+  const [readerFont, setReaderFont] = useReaderFont(fullscreen);
   const [attempt, setAttempt] = useState(0);
   /** The scrolling body. Each tab is a page of its own, so 溯源 opens at its
    *  first line even when the reader had read the preview a few screens down;

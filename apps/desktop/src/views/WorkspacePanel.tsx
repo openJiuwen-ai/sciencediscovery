@@ -555,11 +555,14 @@ export function WorkspacePanel({
    *  keeps its place in the shell's row, so the column keeps its width under
    *  it and nothing in the document is mounted again. */
   const [fullscreen, setFullscreen] = useState(false);
-  /** The reader's type size, written down for the next document too. */
-  const [readerFont, setReaderFont] = useReaderFont();
+  /** The reader's type size, written down for the next document too. Re-read
+   *  when the mode starts, so a size chosen in the dialog reaches this panel
+   *  without waiting for the app to restart. */
+  const [readerFont, setReaderFont] = useReaderFont(fullscreen);
   const [artifactQuery, setArtifactQuery] = useState("");
   const [fileQuery, setFileQuery] = useState("");
   const body = useRef<HTMLDivElement>(null);
+  const panelNode = useRef<HTMLElement>(null);
   const activeTab = useRef<HTMLDivElement>(null);
   /** The reader's place in the document when full screen starts or ends, put
    *  back once the panel has its other width. */
@@ -668,13 +671,23 @@ export function WorkspacePanel({
 // Escape leaves full screen the way the button does, and the reader's
   // shortcut enters or leaves it. Both are claimed only while this panel is the
   // surface a key press is meant for: a dialog opened over it holds the token,
-  // 设置 stands it down for the reason `escapeStandDown` states, and the token
+// 设置 stands it down for the reason `escapeStandDown` states, and the token
   // does not block the search shortcut, because the palette is meant to stand
   // the mode down rather than be refused (#1732 queue review).
+  //
+  // The shortcut also asks where the focus is. With the chat focused, the key
+  // is someone typing rather than reading, and claiming it there would fill the
+  // window with a panel they were not looking at; it is left unclaimed instead.
+  const shortcutReader = (): boolean => {
+    const focused = typeof document === "undefined" ? null : document.activeElement;
+    if (focused !== null && focused !== document.body && !panelNode.current?.contains(focused)) return false;
+    toggleFullscreen();
+    return true;
+  };
   useTopmostKeys(
     {
       onEscape: fullscreen ? toggleFullscreen : undefined,
-      onShortcut: toggleFullscreen,
+      onShortcut: shortcutReader,
     },
     open && documentsShown && !expanded && !escapeStandDown,
     false,
@@ -893,7 +906,7 @@ export function WorkspacePanel({
   );
 
   return (
-    <aside className={`workspace-panel${fullscreen ? " is-fullscreen" : ""}`} data-guide="panel">
+    <aside className={`workspace-panel${fullscreen ? " is-fullscreen" : ""}`} data-guide="panel" ref={panelNode}>
       <div
         aria-label={TEXT.workspace.resize}
         aria-orientation="vertical"

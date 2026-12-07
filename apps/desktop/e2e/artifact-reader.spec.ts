@@ -230,6 +230,29 @@ test("zh: a press inside a field is typed, not the reading shortcut", async ({ p
   await composer.click();
   await page.keyboard.press("Control+Shift+KeyF");
   await expect(panel).not.toHaveClass(/is-fullscreen/u);
+
+  // A non-field control in the conversation is focus too: the key belongs to
+  // whatever the reader is looking at, and that is not the panel here.
+  await page.locator(".rail-user").focus();
+  await page.keyboard.press("Control+Shift+KeyF");
+  await expect(panel).not.toHaveClass(/is-fullscreen/u);
+});
+
+test("zh: a size chosen in the dialog reaches the panel's reading mode", async ({ page }) => {
+  await installMockApi(page, artifactOptions());
+  await page.goto("/");
+  await openArtifactDialog(page);
+  const dialog = page.locator(".artifact-dialog");
+  await dialog.getByRole("button", { name: "全屏阅读" }).click();
+  await dialog.getByRole("button", { name: "正文字号 20 像素" }).click();
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".artifact-dialog")).toHaveCount(0);
+
+  const panel = page.locator(".workspace-panel");
+  await page.keyboard.press("Control+Shift+KeyF");
+  await expect(panel).toHaveClass(/is-fullscreen/u);
+  await expect(panel.getByRole("button", { name: "正文字号 20 像素" })).toHaveAttribute("aria-pressed", "true");
 });
 
 test("zh: the artifact dialog stretches over the window, and Escape leaves one layer at a time", async ({ page }) => {

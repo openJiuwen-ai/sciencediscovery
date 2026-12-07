@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { useState, type CSSProperties } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 
 import {
   READER_FONT_SIZES,
@@ -25,12 +25,18 @@ import { READER_FONT_STORAGE_KEY, writeStoredText } from "../state/storage.js";
 import { TEXT } from "../text.js";
 
 /** The reader's type size, and the setter that writes the choice down. Both
- *  hosts keep their own copy of the state; the store is what makes them agree
- *  the next time either of them mounts. */
-export function useReaderFont(): [ReaderFontSize, (size: ReaderFontSize) => void] {
+ *  hosts keep their own copy of the state, so the store is read again while
+ *  `sync` is on: a size chosen in the dialog reaches a panel that never
+ *  remounts the next time its reading mode starts. */
+export function useReaderFont(sync = false): [ReaderFontSize, (size: ReaderFontSize) => void] {
   const [size, setSize] = useState<ReaderFontSize>(() => storedReaderFontSize(
     typeof localStorage === "undefined" ? undefined : localStorage,
   ));
+  useEffect(() => {
+    if (sync) {
+      setSize(storedReaderFontSize(typeof localStorage === "undefined" ? undefined : localStorage));
+    }
+  }, [sync]);
   const choose = (next: ReaderFontSize): void => {
     setSize(normalizeReaderFontSize(next));
     if (typeof localStorage !== "undefined") {
