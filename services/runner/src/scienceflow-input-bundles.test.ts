@@ -26,6 +26,7 @@ import {
   type ScienceFlowInputBundleEntry,
   type ScienceFlowInputBundleRequest,
   type ScienceFlowInputFileRole,
+  type ResearchInputBundleManifest,
 } from "@sciencediscovery/schema";
 
 import {
@@ -90,7 +91,7 @@ function bundle(
     left.path < right.path ? -1 : left.path > right.path ? 1 : 0,
   );
   const files = sorted.map(({ content: _content, ...file }) => file);
-  const manifest = {
+  const manifest: ResearchInputBundleManifest = {
     schemaVersion: SCIENCE_FLOW_INPUT_BUNDLE_VERSION,
     contractDigest: CONTRACT_DIGEST,
     files,

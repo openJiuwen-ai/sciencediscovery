@@ -17,8 +17,7 @@
  * lease, against the same pinned source.
  *
  * These cases are gated on `SCIENCEFLOW_TEST_ENGINE_PYTHON`, an interpreter that
- * satisfies the engine's `requires-python` and can import { SCIENCEFLOW_ENGINE_MOUNT as RESEARCH_ENGINE_MOUNT } from "./scienceflow-engine-bridge.js";
-import its runtime package
+ * satisfies the engine's `requires-python` and can import its runtime package
  * set. When it is absent the cases skip with that reason rather than pretending
  * a substitute environment is the engine.
  *
@@ -30,6 +29,7 @@ import its runtime package
  * What they do not establish: a real managed start, a budget, or a gateway.
  */
 import { createTest } from "../../../test/support/tagged/compat.mjs";
+import { SCIENCEFLOW_ENGINE_MOUNT as RESEARCH_ENGINE_MOUNT } from "./scienceflow-engine-bridge.js";
 const { after, test } = createTest(import.meta.url, {
   tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64", "sandbox:bubblewrap"],
 });

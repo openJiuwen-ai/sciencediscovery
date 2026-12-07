@@ -13,6 +13,7 @@ import {
   SCIENCE_FLOW_INPUT_BUNDLE_VERSION,
   type ScienceFlowInputBundleEntry,
   type ScienceFlowInputBundleRequest,
+  type ResearchInputBundleManifest,
 } from "@sciencediscovery/schema";
 
 import {
@@ -104,7 +105,7 @@ function bundle(): ScienceFlowInputBundleRequest {
     entry("package/evaluate.py", ["evaluator"], "def score():\n  return 0\n"),
     entry("package/task.yaml", ["task_yaml"], "id: t\n"),
   ];
-  const manifest = {
+  const manifest: ResearchInputBundleManifest = {
     schemaVersion: SCIENCE_FLOW_INPUT_BUNDLE_VERSION,
     contractDigest: CONTRACT,
     files: entries.map(({ content: _content, ...file }) => file),

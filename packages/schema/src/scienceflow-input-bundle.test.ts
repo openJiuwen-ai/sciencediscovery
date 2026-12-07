@@ -29,6 +29,7 @@ import {
   type ScienceFlowInputBundleRequest,
   type ScienceFlowInputFileRole,
 } from "./scienceflow-input-bundle.js";
+import type { ResearchInputBundleManifest } from "./research-input-bundle.js";
 
 const CONTRACT_DIGEST = "a".repeat(64);
 
@@ -60,7 +61,7 @@ function bundle(
     entry("package/task.yaml", ["task_yaml"], "id: t\n"),
   ],
 ): ScienceFlowInputBundleRequest {
-  const manifest = {
+  const manifest: ResearchInputBundleManifest = {
     schemaVersion: SCIENCE_FLOW_INPUT_BUNDLE_VERSION,
     contractDigest: CONTRACT_DIGEST,
     files: entries.map(({ content: _content, ...file }) => file),
