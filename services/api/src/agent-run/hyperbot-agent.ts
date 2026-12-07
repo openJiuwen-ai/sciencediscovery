@@ -242,7 +242,11 @@ class HyperbotAgent implements NativeAgentHandle {
   private readonly receipts = new Map<string, { ok: boolean; content: string }>();
 
   constructor(private readonly config: HyperbotAgentConfig, private readonly options: NativeAgentOptions) {
-    this.enforcedMaxModelTurns = config.unlimitedModelTurns ? undefined : Math.min(options.maxModelTurns ?? 128, 1024);
+    // Main runs omit maxModelTurns; do not invent a 128 default. Honor an
+    // explicit budget when present, still clamped by the Hyperbot safety backstop.
+    this.enforcedMaxModelTurns = config.unlimitedModelTurns || options.maxModelTurns === undefined
+      ? undefined
+      : Math.min(options.maxModelTurns, 1024);
     this.deadlines = new RunDeadlines(options.runTimeoutMs ?? 0, options.runIdleTimeoutMs ?? 0, () => this.abort());
     if (config.mode === "gateway") this.trajectory = new ExternalAgentTrajectory(options, "hyperbot");
   }

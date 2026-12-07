@@ -172,6 +172,8 @@ test("projects native tool activity into ScienceDiscovery across stream rotation
       },
     }, { agentRunId: "run-1", requestExecutionId: "execution-1", purpose: "initial",
       history, prompt: "Report the sample.", runContract: "Use the supplied sample name." });
+    assert.equal(handle.enforcedMaxModelTurns, undefined,
+      "a main Hyperbot run has no invented model-turn ceiling");
     const result = await handle.execute();
     assert.deepEqual(cursors, ["0", "2"]);
     assert.equal(submitted?.modelRoute, "science-text");
@@ -498,4 +500,39 @@ test("Hyperbot is opt-in and protects the application token from cleartext non-l
     SCIENCE_AGENT_EXECUTOR: "hyperbot", SCIENCE_AGENT_HYPERBOT_URL: "http://host.example",
     SCIENCE_AGENT_HYPERBOT_TOKEN: token, SCIENCE_AGENT_HYPERBOT_MODEL_ROUTE: "science-text", SCIENCE_AGENT_HYPERBOT_MODEL: "fixture",
   }), /HTTPS or loopback/);
+});
+
+test("Hyperbot omits a model-turn budget unless the caller sets one", () => {
+  const unused = async () => { throw new Error("unused"); };
+  const baseOptions = {
+    config: { baseUrl: "https://model.example/v1", model: "fixture", dataDir: "/tmp" },
+    enabledConnectorIds: [] as string[],
+    sessionId: "session",
+    workspaceRoot: "/tmp",
+    executePython: unused,
+    executeShell: unused,
+  };
+  const factory = createHyperbotAgentFactory({
+    url: new URL("http://127.0.0.1:9/"),
+    token,
+    modelRoute: "science-text",
+    mode: "gateway",
+    gatewayToken: token,
+  });
+  assert.equal(factory(baseOptions).enforcedMaxModelTurns, undefined,
+    "main runs omit maxModelTurns and must not inherit a silent 128 default");
+  assert.equal(factory({ ...baseOptions, maxModelTurns: 40 }).enforcedMaxModelTurns, 40,
+    "an explicit budget is still enforced");
+  assert.equal(factory({ ...baseOptions, maxModelTurns: 4096 }).enforcedMaxModelTurns, 1024,
+    "the Hyperbot safety backstop still clamps an explicit budget");
+  const unlimited = createHyperbotAgentFactory({
+    url: new URL("http://127.0.0.1:9/"),
+    token,
+    modelRoute: "science-text",
+    mode: "gateway",
+    gatewayToken: token,
+    unlimitedModelTurns: true,
+  });
+  assert.equal(unlimited({ ...baseOptions, maxModelTurns: 40 }).enforcedMaxModelTurns, undefined,
+    "SCIENCE_AGENT_HYPERBOT_UNLIMITED_MODEL_TURNS still clears any budget");
 });
