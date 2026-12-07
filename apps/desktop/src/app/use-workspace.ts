@@ -1916,8 +1916,16 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         if (sessionRef.current !== target) return;
         setPendingMessage((current) => (current?.delivery?.runId === runId ? undefined : current));
         if (back.status === "queued") {
+          // Back by `queueOrder`, not by appending: the withdrawal never changed
+          // the run's place in the queue, so the row has to reappear where it
+          // stood. Appending would show it last while the scheduler still runs
+          // it in its original slot — the card and the execution order would
+          // disagree, and a reader who pressed ↑ on the first of two rows would
+          // see it return at the bottom.
           commitQueuedRuns((current) => (
-            current.some((entry) => entry.id === runId) ? current : [...current, back]
+            current.some((entry) => entry.id === runId)
+              ? current
+              : [...current, back].sort((left, right) => left.queueOrder - right.queueOrder)
           ));
         }
       } catch (reason) {

@@ -1070,6 +1070,37 @@ test("withdrawQueuedRunNow returns the message to the queue and says nothing", a
   close();
 });
 
+test("a withdrawal puts the row back where it stood, not at the bottom", async () => {
+  // `queueOrder` is the scheduler's order and neither the press nor the
+  // withdrawal touches it, so the row's place never changed. Appending the run
+  // on the way back would draw it last while the scheduler still runs it first —
+  // the card and the execution order would disagree, and a reader who pressed ↑
+  // on the first of two rows would watch it return at the bottom.
+  const first = queuedRun("q1", "the first question", 1);
+  const second = queuedRun("q2", "the second question", 2);
+  const backend = queueBackend({ runs: [first, second] });
+  const harness = mount(backend.client);
+  const close = await harness.open();
+
+  assert.deepEqual(harness.workspace.state.queuedRuns.map((run) => run.id), ["q1", "q2"], "both queued in order");
+
+  await act(async () => {
+    await harness.workspace.actions.sendQueuedRunNow("q1");
+  });
+  assert.deepEqual(harness.workspace.state.queuedRuns.map((run) => run.id), ["q2"], "the sent row leaves the card");
+
+  await act(async () => {
+    await harness.workspace.actions.withdrawQueuedRunNow("q1");
+  });
+
+  assert.deepEqual(
+    harness.workspace.state.queuedRuns.map((run) => run.id),
+    ["q1", "q2"],
+    "back at its own queueOrder, not appended after q2",
+  );
+  close();
+});
+
 test("a withdrawal the server refuses only drops the waiting line", async () => {
   // The message was handed over between the press and the 撤回. There is nothing
   // to take back, so the bubble goes — it was standing for a delivery that is no
