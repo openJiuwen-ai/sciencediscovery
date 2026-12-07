@@ -189,6 +189,11 @@
           "identity": "git-skill-review-ref-conflict",
           "layer": "ut",
           "complexity": "C3"
+        },
+        {
+          "source": "services/api/src/idea-tree/idea-tree-st.test.ts",
+          "layer": "st",
+          "complexity": "C2"
         }
       ]
     },
@@ -302,6 +307,11 @@
           "source": "packages/research-package/src/stream-import.test.ts",
           "layer": "ut",
           "complexity": "C3"
+        },
+        {
+          "source": "services/api/src/research-package-st.test.ts",
+          "layer": "st",
+          "complexity": "C2"
         }
       ]
     },
