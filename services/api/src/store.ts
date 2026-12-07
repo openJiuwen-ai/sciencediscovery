@@ -19,7 +19,7 @@ import { filterEnabledMcpSources } from "@sciencediscovery/mcp-sources";
 import type { ConfigurationLiveActivation, ConfigurationSnapshot } from "./configuration/types.js";
 import { normalizeSpecialistRuntime } from "./specialist-runtime/config.js";
 import type { ConfigurationScope, ConfigurationValues as ScopedConfigurationValues } from "@sciencediscovery/schema";
-import { DEFAULT_MODEL_API_VARIANT, DEFAULT_MODEL_DISCOVERY, effectiveRunnerIds, isEvidenceSessionReadOnly, neverAutoApproves, normalizePermissionDescription, specialistCapabilityAccess } from "@sciencediscovery/schema";
+import { DEFAULT_MODEL_API_VARIANT, DEFAULT_MODEL_DISCOVERY, effectiveRunnerIds, isEvidenceSessionReadOnly, neverAutoApproves, normalizePermissionDescription, refusesMatchingGrant, specialistCapabilityAccess } from "@sciencediscovery/schema";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { ExecutionBlocks } from "@sciencediscovery/governance";
 import { createHash, randomUUID } from "node:crypto";
@@ -7101,6 +7101,32 @@ export class SessionStore {
     return structuredClone(authorization);
   }
 
+  /**
+   * The grant that lets this request skip its card, or undefined when it must
+   * be asked. A standing grant (session/conversation/project/global) wins over
+   * a one-use one. Never-auto-approve actions never take this path — see the
+   * caller, which is the single place that decides it.
+   */
+  private findPermissionGrantForRequest(
+    action: PermissionAction,
+    resource: string,
+    matcherResource: string,
+    session: { id: string; projectId: string },
+  ): PermissionGrant | undefined {
+    const matcher = (grant: PermissionGrant) => grant.action === action
+      && (grant.resource === matcherResource || grant.resource === resource)
+      && grant.state === "active";
+    const standing = this.catalog.permissionGrants.find((grant) => matcher(grant)
+      && grant.scope !== "once"
+      && (grant.scope === "global"
+        || (grant.scope === "project" && grant.projectId === session.projectId)
+        || ((grant.scope === "conversation" || grant.scope === "session") && grant.sessionId === session.id)));
+    return standing ?? this.catalog.permissionGrants.find((candidate) => matcher(candidate)
+      && candidate.scope === "once"
+      && candidate.sessionId === session.id
+      && (candidate.usesRemaining ?? 0) > 0);
+  }
+
   private createPermissionAuthorization(input: {
     action: PermissionAction;
     description?: PermissionDescription;
@@ -7189,7 +7215,13 @@ export class SessionStore {
     const resource = resourceValue.trim().slice(0, 500);
     const summary = action === "direct_code" ? summaryValue.trim() : summaryValue.trim().replace(/\s+/g, " ").slice(0, action === "sandbox_network" ? 6000 : 500);
     if (!resource || !summary) throw new Error("Permission resource and summary are required");
-    if (!context.executionId) {
+    if (!context.executionId && !refusesMatchingGrant(action)) {
+      // Reusing a card answered before the run started is for requests whose
+      // answer can be spent on the next call. A directory grant cannot: it is
+      // bound to the paths its card named and to a one-use ticket, so a second
+      // call would inherit an authorization for a path list nobody re-approved.
+      // The directory flow passes an executionId anyway; this is the belt to
+      // that brace, not the whole defence.
       const approvedPreflight = this.catalog.permissionRequests.findLast((request) =>
         request.sessionId === session.id
         && request.action === action
@@ -7223,20 +7255,14 @@ export class SessionStore {
       await this.appendPermissionAuthorizations([authorization]);
       return { allowed: true, authorization: structuredClone(authorization) };
     }
+    // A directory grant ignores every standing grant, including a one-use one.
+    // Each authorization is bound to the paths its card named, so a grant —
+    // from a stale client that still offered "allow matching", or from an
+    // older catalog — must not stand in for the user's decision now. Its
+    // one-use flow is the consent ticket, not a grant. `direct_code` keeps
+    // honouring its grants: that is the existing product behaviour.
     const matcherResource = permissionMatcherResource(action, resource);
-    const standing = this.catalog.permissionGrants.find((grant) => grant.action === action
-      && (grant.resource === matcherResource || grant.resource === resource)
-      && grant.state === "active"
-      && grant.scope !== "once"
-      && (grant.scope === "global"
-        || (grant.scope === "project" && grant.projectId === session.projectId)
-        || ((grant.scope === "conversation" || grant.scope === "session") && grant.sessionId === session.id)));
-    const grant = standing ?? this.catalog.permissionGrants.find((candidate) => candidate.action === action
-      && (candidate.resource === matcherResource || candidate.resource === resource)
-      && candidate.state === "active"
-      && candidate.scope === "once"
-      && candidate.sessionId === session.id
-      && (candidate.usesRemaining ?? 0) > 0);
+    const grant = refusesMatchingGrant(action) ? undefined : this.findPermissionGrantForRequest(action, resource, matcherResource, session);
     if (grant) {
       if (grant.scope === "once") {
         this.catalog.permissionGrants = this.catalog.permissionGrants.filter((candidate) => candidate.id !== grant.id);
@@ -7308,6 +7334,17 @@ export class SessionStore {
     const allowed = decision !== "deny";
     let grant: PermissionGrant | undefined;
     if (decision === "allow_matching") {
+      // A matching grant is a blanket approval. `directory` cannot have one:
+      // every directory authorization is bound to the exact paths in its card
+      // and to a one-use ticket, so a standing grant would answer "which
+      // paths" for requests the user never saw a card for. The UI hides the
+      // answer, but the HTTP endpoint accepts it from any client, so the
+      // refusal belongs here rather than in a renderer. `direct_code` keeps
+      // the button: pressing it is a real decision, and that is the existing
+      // product behaviour.
+      if (refusesMatchingGrant(request.action)) {
+        throw new Error(`A ${request.action} permission cannot be allowed for matching requests; use allow_once or deny`);
+      }
       grant = {
         action: request.action,
         createdAt: decidedAt,

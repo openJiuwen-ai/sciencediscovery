@@ -31,7 +31,9 @@ import {
   DENIED_DIRECTORY_MOUNT_ROOTS as SCHEMA_DENIED_DIRECTORY_MOUNT_ROOTS,
   DENIED_DIRECTORY_MOUNT_ROOT_ALIASES as SCHEMA_DENIED_DIRECTORY_MOUNT_ROOT_ALIASES,
   isDeniedDirectoryMountRoot,
+  containsDeniedDirectoryMountRoot,
   isReservedSandboxMountPath,
+  MAX_PATH,
   SANDBOX_SKILL_EXTENSIONS_ROOT,
   SANDBOX_SKILL_PACKAGES_ROOT,
   SKILL_EXTENSIONS_ENVIRONMENT_VARIABLE,
@@ -422,6 +424,25 @@ export function isServiceAccountHome(path: string): boolean {
 }
 
 /**
+ * Whether a canonicalized path *contains* the service account's home, the
+ * other direction of {@link isServiceAccountHome}. Mounting a parent of the
+ * home re-exposes the credential subtrees the home refusal exists to stop:
+ * `/home` binds `/home/<account>/.ssh` into the sandbox just as surely as
+ * `/home/<account>` does. The API never canonicalizes, so a symlink whose
+ * realpath is such a parent passes the consent gate while the card names a
+ * path that says nothing about the home tree.
+ */
+export function containsServiceAccountHome(path: string): boolean {
+  let home: string | undefined;
+  try {
+    home = userInfo().homedir;
+  } catch {
+    return false;
+  }
+  return typeof home === "string" && home !== "/" && isAbsolute(home) && path !== home && isUnder(home, path);
+}
+
+/**
  * Validate and canonicalize one host directory the epoch/request asks to bind
  * read-only into the sandbox. Fails closed on anything that does not exist,
  * is not a directory, escapes canonicalization, or names a sensitive root.
@@ -444,6 +465,17 @@ export async function validatedDirectoryMount(dataDir: string, mount: Permission
     throw new Error("Host directory mount requires an absolute path");
   }
   const mountPath = raw.replace(/\/+/g, "/").replace(/\/$/, "") || "/";
+  // The Runner is the final guard, so it enforces the same card limits the
+  // API enforces: a request that reaches the Runner without passing the
+  // consent gate must not get a mount the card could not have stated. MAX_PATH
+  // bounds the description's paths, and the character set bounds anything that
+  // would let a card read as a different sentence than the path granted.
+  if (mountPath.length > MAX_PATH) {
+    throw new Error(`Host directory mount path is longer than ${MAX_PATH} characters`);
+  }
+  if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u200e\u200f\u061c\u202a-\u202e\u2066-\u2069]/.test(mountPath)) {
+    throw new Error("Host directory mount path contains control characters");
+  }
   if (mountPath.split("/").some((segment) => segment === "." || segment === "..")) {
     // The API consent gate rejects these first with a visible reason; the
     // Runner re-validates anyway because it is the final guard before the
@@ -463,8 +495,17 @@ export async function validatedDirectoryMount(dataDir: string, mount: Permission
   if (isDeniedDirectoryMountRoot(real)) {
     throw new Error(`Host directory mount target is a sensitive root: ${real}`);
   }
+  if (containsDeniedDirectoryMountRoot(real)) {
+    // An ancestor of a denied tree re-exposes it even though the path itself
+    // is not on the list; the data-dir check next to this one rejects both
+    // directions for the same reason.
+    throw new Error(`Host directory mount target contains a sensitive root: ${real}`);
+  }
   if (isServiceAccountHome(real)) {
     throw new Error(`Host directory mount target is the service account's home tree: ${real}`);
+  }
+  if (containsServiceAccountHome(real)) {
+    throw new Error(`Host directory mount target contains the service account's home tree: ${real}`);
   }
   const dataRoot = await realpath(dataDir).catch(() => undefined);
   if (dataRoot && (real === dataRoot || real.startsWith(`${dataRoot}${sep}`) || dataRoot.startsWith(`${real}${sep}`))) {
@@ -1202,6 +1243,8 @@ export function buildSandboxLaunch(options: {
 
 interface NativeSandboxLaunchOptions {
   chdir: string;
+  /** Validated host directories granted through a D1 consent card (read-only). */
+  directoryBinds?: ValidatedDirectoryMount[];
   egress?: SandboxEgress;
   envProfile?: SessionEnvProfile;
   language: "python" | "r" | "shell";
@@ -1350,6 +1393,9 @@ async function buildSeatbeltLaunch(
       ...(options.skillRoots ? [options.skillRoots.packagesRoot] : []),
       ...options.readPaths,
     ],
+    ...(options.directoryBinds?.length
+      ? { directoryReadPaths: options.directoryBinds.map(({ mountPath }) => mountPath) }
+      : {}),
     // The Xcode shims keep a developer-directory cache that is only an
     // optimisation, but they report its refusal on stderr and a model reads
     // that line as the reason its command failed (#1799). It is granted by file
@@ -1476,10 +1522,12 @@ export async function prepareSandboxLaunch(
   if (executorSandboxKind(config) === "seatbelt") {
     // D1 read-only host directories join the Seatbelt read paths, keeping the
     // cross-platform contract: readable, never writable. Seatbelt has no
-    // separate mount point, so the readable path is the approved path itself.
+    // separate mount point, so the approved path itself has to be granted —
+    // and its canonical target too, or walking through a symlinked ancestor
+    // fails. buildSeatbeltProfile owns both spellings.
     return await buildSeatbeltLaunch(config, {
       ...options,
-      readPaths: [...options.environmentPaths, ...(options.directoryBinds?.map(({ mountPath }) => mountPath) ?? [])],
+      readPaths: options.environmentPaths,
     });
   }
   const launch = buildSandboxLaunch({

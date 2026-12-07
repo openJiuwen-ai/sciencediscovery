@@ -13,7 +13,8 @@
 // limitations under the License.
 
 import { createHash } from "node:crypto";
-import { epochDirectoryMounts, isDeniedDirectoryMountRoot, isReservedSandboxMountPath, MAX_PATH,
+import { containsDeniedDirectoryMountRoot, epochDirectoryMounts, isDeniedDirectoryMountRoot,
+  isReservedSandboxMountPath, MAX_PATH,
   type DirectoryAccessPermissionResult, type PermissionDirectoryMount, type PermissionEpoch,
   type PermissionAuthorizationSource } from "@sciencediscovery/schema";
 import type { AgentPermissionRuntime } from "@sciencediscovery/governance";
@@ -29,6 +30,23 @@ const RETRY = "No code was executed by this decision. Pass directory_authorizati
  */
 
 /**
+ * Characters that can change how a card reads without changing the string it
+ * grants. The card interpolates the path verbatim into one sentence, so any of
+ * these lets a model break out of that sentence: C0/DEL, the C1 block (which
+ * some terminals render as control sequences), the Unicode line and paragraph
+ * separators (U+2028/U+2029, which many renderers treat as a line break even
+ * though they are not \n), and the bidi overrides/isolates that can visually
+ * reorder the rest of the line. `\p{Cf}` would cover the bidi marks as a class,
+ * but it is listed out so the intent survives a regex-literate reader.
+ */
+const CARD_SPOOFING_CHARACTERS = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u200e\u200f\u061c\u202a-\u202e\u2066-\u2069]/;
+
+/** The reason a path cannot be shown on a card, or undefined when it can. */
+function cardSpoofingProblem(path: string): string | undefined {
+  return CARD_SPOOFING_CHARACTERS.test(path) ? "control characters in path" : undefined;
+}
+
+/**
  * Normalize one consent path. The API does not canonicalize with realpath —
  * the Runner re-validates everything before binding — but rejects early what
  * can never pass: non-absolute, relative segments, sensitive roots, and
@@ -39,10 +57,8 @@ const RETRY = "No code was executed by this decision. Pass directory_authorizati
 function normalizeConsentPath(raw: string): { path?: string; error?: string } {
   const value = raw.trim();
   if (!value) return { error: "empty path" };
-  // Control characters never name a real directory, and the card interpolates
-  // this string verbatim: a newline would let a model add what looks like a
-  // second approved path to the sentence the user is deciding on.
-  if (/[\x00-\x1f\x7f]/.test(value)) return { error: "control characters in path" };
+  const spoofing = cardSpoofingProblem(value);
+  if (spoofing) return { error: spoofing };
   if (!value.startsWith("/")) return { error: "not an absolute host path" };
   // Collapse duplicate separators and trailing slashes without resolving symlinks.
   const collapsed = value.replace(/\/+/g, "/").replace(/\/$/, "") || "/";
@@ -57,6 +73,12 @@ function normalizeConsentPath(raw: string): { path?: string; error?: string } {
   }
   if (isDeniedDirectoryMountRoot(collapsed)) {
     return { error: `sensitive root ${collapsed}` };
+  }
+  if (containsDeniedDirectoryMountRoot(collapsed)) {
+    // The other direction: a parent of a denied tree re-exposes it. The API
+    // does not canonicalize, so this catches only the literal ancestors; the
+    // Runner repeats the check on the realpath before binding.
+    return { error: `${collapsed} contains a sensitive root (authorize the specific data directory)` };
   }
   if (isReservedSandboxMountPath(collapsed)) {
     // The sandbox already owns these paths and everything under them; a card

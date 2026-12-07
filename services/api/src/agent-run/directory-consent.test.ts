@@ -117,13 +117,56 @@ test("rejects non-absolute, relative-segment, sensitive and broad roots before a
   assert.equal(f.requests.length, 1, "only the valid request opened a card");
 });
 
+test("rejects an ancestor of a sensitive root, not only a path inside one", async () => {
+  const f = fixture();
+  // The denied-root guard asks whether the path is inside a protected tree.
+  // A parent of one re-exposes it, and the consent gate does not canonicalize,
+  // so it catches the literal ancestors here and the Runner repeats the check
+  // on the realpath before binding. On Linux the denied roots sit directly
+  // under /, which is denied itself, so the observable literal ancestors are
+  // the macOS alias parents below; both are refused on any host because the
+  // alias list is not platform-gated.
+  for (const path of ["/System", "/private"]) {
+    const decision = await f.consent.request({ ...input, paths: [path] });
+    assert.equal(decision.state, "blocked", `${path} must be refused`);
+    assert.equal(decision.authorizationId, undefined);
+  }
+  // /private is itself on the alias list, so it reports the inside-it reason.
+  const alias = await f.consent.request({ ...input, paths: ["/private"] });
+  assert.equal(alias.blockedPaths?.[0]?.reason, "sensitive root /private");
+  // /System is not denied, only the volume under it: that is the ancestor case.
+  const ancestor = await f.consent.request({ ...input, paths: ["/System"] });
+  assert.match(ancestor.blockedPaths?.[0]?.reason ?? "", /contains a sensitive root/);
+  // A real data directory stays allowed: the check must not become a broad
+  // rejection of anything short.
+  const allowed = await f.consent.request({ ...input, paths: ["/data/reports"] });
+  assert.equal(allowed.state, "allowed");
+  assert.deepEqual(allowed.paths, ["/data/reports"]);
+  assert.equal(f.requests.length, 1, "only the data directory reached a card");
+});
+
 test("rejects control characters and over-long paths, which the card cannot state faithfully", async () => {
   const f = fixture();
   // The card interpolates the path verbatim into one sentence. A newline (or
   // any other control character) lets a model append what reads as a second
   // approved path, so the user would approve a sentence the ticket never asks
-  // for. Nothing here names a real directory either.
-  for (const path of ["/data/reports\nrm -rf /", "/data/rep\x00orts", "/data/rep\x7forts", "/data/rep\torts"]) {
+  // for. Nothing here names a real directory either. The non-ASCII entries are
+  // the ones a C0-only guard misses: U+2028/U+2029 break lines in many
+  // renderers without being \n, C1 has terminal semantics, and the bidi
+  // controls can visually reorder the rest of the line.
+  const spoofing = [
+    "/data/reports\nrm -rf /",
+    "/data/rep\x00orts",
+    "/data/rep\x7forts",
+    "/data/rep\torts",
+    "/data/re\u2028ports",
+    "/data/re\u2029ports",
+    "/data/re\u009bports",
+    "/data/re\u202eports",
+    "/data/re\u2066ports",
+    "/data/re\u2069ports",
+  ];
+  for (const path of spoofing) {
     const decision = await f.consent.request({ ...input, paths: [path] });
     assert.equal(decision.state, "blocked", `${JSON.stringify(path)} must be refused`);
     assert.equal(decision.blockedPaths?.[0]?.reason, "control characters in path");

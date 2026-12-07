@@ -67,6 +67,24 @@ export function isDeniedDirectoryMountRoot(path: string): boolean {
 }
 
 /**
+ * Whether a canonicalized host path *contains* a denied tree — the other
+ * direction of {@link isDeniedDirectoryMountRoot}. Mounting an ancestor of a
+ * protected root re-exposes everything under it: a consent for `/System`
+ * reaches `/System/Volumes/Data`, and a symlink whose realpath is the parent
+ * of a denied root binds that root's contents into the sandbox. The API does
+ * not canonicalize, so the card can name such a path without ever naming the
+ * protected tree the Runner would then bind.
+ *
+ * `/` is excluded: it is already denied itself, and treating it as an
+ * ancestor would make every path in the list match through it.
+ */
+export function containsDeniedDirectoryMountRoot(path: string): boolean {
+  if (path === "/") return false;
+  return [...DENIED_DIRECTORY_MOUNT_ROOTS, ...DENIED_DIRECTORY_MOUNT_ROOT_ALIASES]
+    .some((root) => root.startsWith(`${path}/`));
+}
+
+/**
  * Sandbox path roots the execution's launch already owns (/workspace is the
  * read-write workspace, /skills the mounted skill trees, /tmp the sandbox's
  * own tmpfs, ...). A directory bind at any of these — or anywhere under them —
@@ -149,6 +167,27 @@ export const NEVER_AUTO_APPROVE_ACTIONS: readonly PermissionAction[] = ["direct_
 /** True when the action must be answered by an explicit user decision. */
 export function neverAutoApproves(action: unknown): boolean {
   return typeof action === "string" && (NEVER_AUTO_APPROVE_ACTIONS as readonly string[]).includes(action);
+}
+
+/**
+ * Actions whose grant is per-request by construction, so not even an explicit
+ * "allow matching" answer may create a standing grant for them. A subset of
+ * {@link NEVER_AUTO_APPROVE_ACTIONS}: the difference matters because
+ * `direct_code` keeps that button — the user pressing it is a real decision
+ * about a scope the deployment lets them repeat, and the tests pin it.
+ *
+ * `directory` is the whole subset. Each grant is bound to the exact paths in
+ * its card and to a one-use ticket, so a standing grant would have to answer
+ * "which paths" for requests whose paths the user never saw; the promise the
+ * card makes is about those paths. It also keeps the invariant honest: every
+ * host-directory read has a card, and a matching grant is precisely the thing
+ * that would let a later read skip one.
+ */
+export const NO_MATCHING_GRANT_ACTIONS: readonly PermissionAction[] = ["directory"];
+
+/** True when the action may not be granted for matching requests. */
+export function refusesMatchingGrant(action: unknown): boolean {
+  return typeof action === "string" && (NO_MATCHING_GRANT_ACTIONS as readonly string[]).includes(action);
 }
 
 export type PermissionGrantScope = "once" | "conversation" | "project" | "global" | "session";

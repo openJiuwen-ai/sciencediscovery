@@ -18,18 +18,19 @@ import assert from "node:assert/strict";
 import { accessSync, constants, realpathSync } from "node:fs";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 
 import {
   assertSingleWorkspaceMount,
   buildSandboxLaunch,
+  containsServiceAccountHome,
   DENIED_DIRECTORY_MOUNT_ROOTS,
   DENIED_DIRECTORY_MOUNT_ROOT_ALIASES,
   directoryMountBindArguments,
   isServiceAccountHome,
   resolveDirectoryMounts,
 } from "./executor.js";
-import { DENIED_DIRECTORY_MOUNT_ROOTS as SCHEMA_ROOTS, DENIED_DIRECTORY_MOUNT_ROOT_ALIASES as SCHEMA_ALIASES, isDeniedDirectoryMountRoot, isReservedSandboxMountPath,
+import { containsDeniedDirectoryMountRoot, DENIED_DIRECTORY_MOUNT_ROOTS as SCHEMA_ROOTS, DENIED_DIRECTORY_MOUNT_ROOT_ALIASES as SCHEMA_ALIASES, isDeniedDirectoryMountRoot, isReservedSandboxMountPath,
   type PermissionDirectoryMount, type PermissionEpoch } from "@sciencediscovery/schema";
 
 /**
@@ -377,7 +378,21 @@ describe("directory mount validation (D1)", () => {
         () => resolveDirectoryMounts(dataDir, { ...base, directoryMounts: [{ path: `${dataDir}/../workspace` }] }),
         /relative segments/,
       );
-      // The data dir itself and a child of it are both refused: the workspace
+      // The Runner is the final guard, so it enforces the card limits too: a
+      // request that never went through the consent gate must not get a mount
+      // the card could not have stated. MAX_PATH bounds the description.
+      await assert.rejects(
+        () => resolveDirectoryMounts(dataDir, { ...base, directoryMounts: [{ path: `/${"a".repeat(1024)}` }] }),
+        new RegExp(`longer than 1024 characters`),
+      );
+      // And the characters that would let a card read as a different sentence.
+      for (const spoofing of [`${dataDir}/re\nports`, `${dataDir}/re\u2028ports`, `${dataDir}/re\u202eports`]) {
+        await assert.rejects(
+          () => resolveDirectoryMounts(dataDir, { ...base, directoryMounts: [{ path: spoofing }] }),
+          /control characters/,
+          `${JSON.stringify(spoofing)} must be refused by the final guard`,
+        );
+      }      // The data dir itself and a child of it are both refused: the workspace
       // mounts already cover the authorized trees, and a parent of it would
       // re-expose secrets.
       await assert.rejects(
@@ -397,6 +412,53 @@ describe("directory mount validation (D1)", () => {
         () => resolveDirectoryMounts(dataDir, { ...base, directoryMounts: many }),
         /At most 16 host directory mounts/,
       );
+    } finally {
+      await rm(dataDir, { force: true, recursive: true });
+    }
+  });
+
+  test("refuses a target that contains a protected tree, not only one inside it", async () => {
+    // The guards above ask whether the target is equal to or below a
+    // protected root. A mount whose realpath is an ANCESTOR of one re-exposes
+    // the whole tree — /home binds /home/<acct>/.ssh just as surely as
+    // /home/<acct> does — and the API never canonicalizes, so a symlink
+    // hiding that realpath passes the card. The data-dir check next to these
+    // guards already rejects both directions; these two did not.
+    const dataDir = await mkdtemp(join(scratchRoot(), "d1-ancestor-"));
+    try {
+      const base = { permissionEpoch: epoch([{ mode: "read-write", source: "workspace" }]) };
+      if (process.platform === "darwin") {
+        // /System is not itself denied, but /System/Volumes/Data is: a grant
+        // of the parent reaches the denied data volume. Only macOS has the
+        // path, so elsewhere the realpath refusal fires first and the message
+        // would be the missing-target one.
+        await assert.rejects(
+          () => resolveDirectoryMounts(dataDir, { ...base, directoryMounts: [{ path: "/System" }] }),
+          (error: unknown) => error instanceof Error && /contains a sensitive root/.test(error.message),
+          "/System contains /System/Volumes/Data, which the alias list denies",
+        );
+      }
+      // The predicates themselves, host-independently. A scratch parent with a
+      // symlinked child named after a denied root would need the realpath to
+      // land on the root, which cannot be created per-test; the ancestor
+      // relation is asserted directly instead.
+      // The predicate is host-independent: the alias list is not
+      // platform-gated, so /System contains /System/Volumes/Data everywhere,
+      // even where that volume does not exist (the realpath then fails first).
+      assert.equal(containsDeniedDirectoryMountRoot("/System"), true, "/System contains the data-volume alias");
+      assert.equal(containsDeniedDirectoryMountRoot("/etc"), false, "a denied root is refused by the inside-it guard");
+      assert.equal(containsDeniedDirectoryMountRoot("/"), false, "every denial is under /, so / would match everything");
+      assert.equal(containsDeniedDirectoryMountRoot("/data/reports"), false);
+      assert.equal(containsServiceAccountHome("/"), false);
+      const home = homedir();
+      if (process.platform !== "win32" && home && home !== "/" && isAbsolute(home)) {
+        // The home itself is the inside-it case, not this one. Its parent is
+        // the ancestor case — unless the home sits directly under / (root's
+        // /root), where the parent is / and the predicate declines.
+        assert.equal(containsServiceAccountHome(home), false, "the home itself is the inside-it case");
+        const parent = dirname(home);
+        if (parent !== "/") assert.equal(containsServiceAccountHome(parent), true, `${parent} contains ${home}`);
+      }
     } finally {
       await rm(dataDir, { force: true, recursive: true });
     }

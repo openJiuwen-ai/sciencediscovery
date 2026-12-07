@@ -60,17 +60,33 @@ that needs changing should be copied into the workspace first.
 ![Directory permission card (en)](../../images/directory-card-en.png)
 
 - Consent matches paths exactly: what is approved is the absolute path (or paths, in one declaration)
-  the user confirmed, never widened to a parent directory and never a wildcard. The sandbox binds
-  the directory **at the approved path** (even when the approved path is a host symlink, what is
-  mounted is its canonical target, at the path the user approved).
+  the user confirmed, never widened to a parent directory and never a wildcard. The sandbox makes
+  the directory readable **at the approved path** (even when the approved path is a host symlink:
+  what is mounted is its canonical target, at the path the user approved).
+  Linux binds the target at that path; macOS Seatbelt has no bind mount, so it grants the approved
+  path and its canonical target as two read paths, which keeps the same "readable at the approved
+  spelling" contract on both platforms.
 - Full access (`always_allow`) mode **never skips** the directory card: every read-only directory
-  grant must be confirmed by the user in the conversation.
+  grant must be confirmed by the user in the conversation. A directory card is also the one place
+  where "allow matching" is not offered at all — not in the card, not in the web/desktop answer
+  buttons, and not accepted by the decision API: every grant is bound to the paths its card named
+  and to a one-use token, so a standing grant would answer "which paths" for requests the user
+  never saw.
 - The token is one-use, valid only for that execution, Agent and Runner; a denial keeps the paths
   invisible, and the Agent reports the blocked read explicitly.
 - No read-write mount exists: writing to the host goes through the explicit `request_direct_execution`
   consent instead.
 - Persistent sessions (persistent kernels/shells) do not accept one-use directory tokens; directory
   consent applies to one-shot executions.
+- **Scope: the Runner service account's entire home tree (and any parent of it) is not grantable.**
+  That boundary is designed for a lab server, where the account holds SSH keys, cloud credentials and
+  Agent sockets, and one grant must never expose the whole home (including `.ssh`) to the sandbox.
+  The desktop app runs the Runner as the logged-in user, so `~/Documents`, `~/Desktop` and project
+  folders under the home are refused for the same reason. There is no home-subtree exception today
+  because deciding which subtrees to allow needs a credential blacklist (`.ssh`, `.aws`, `.gnupg`,
+  `~/Library/Keychains`, `.netrc`, ...) that would go stale, and one missing entry leaks a
+  credential. On a desktop, put the directory to grant on a data volume outside the home (for
+  example `/Volumes/...` or `/data/...`), or copy it into the workspace first.
 - Details (validation, denied roots and their subtrees, epoch snapshot semantics) live in
   [Sandbox execution](../developer-docs/sandbox-execution.md) 3.1.5.
 

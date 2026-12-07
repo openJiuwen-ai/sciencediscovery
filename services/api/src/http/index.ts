@@ -21,7 +21,7 @@ import { matchesManualModelDestination } from "./manual-model-destination.js";
 import { testProxyConnectivity } from "../proxy-connectivity.js";
 import { createResearchSnapshots, type ImportedPackageSource } from "../research-snapshots.js";
 import { assertResearchPackageExportCapacity, assertResearchPackageResponseExportCapacity, assertResearchPackageRestoreCapacity, assertResearchPackageUploadCapacity, measureResearchPackageCapacity, researchPackageBudgetRefusal, researchPackageUnpackBudget, restoreSizeOf, type PackageCapacity } from "../research-package-preflight.js";
-import { isEvidenceSessionReadOnly } from "@sciencediscovery/schema";
+import { isEvidenceSessionReadOnly, refusesMatchingGrant } from "@sciencediscovery/schema";
 import { handleExecutionReadiness } from "./execution-readiness.js";
 import { prepareSkillSandbox } from "../skill-sandbox.js";
 import { cancelGitSkillImportJob, getGitSkillImportJob, startGitSkillImportJob } from "../skill-import-jobs.js";
@@ -4152,6 +4152,14 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           return sendError(response, 400, "Invalid permission decision");
         }
         if (!existingRequest.sessionId) return sendError(response, 400, "Permission decisions require a Session");
+        // A matching grant is a blanket approval a directory card cannot
+        // honour: each directory authorization is bound to the exact paths in
+        // its card, and the endpoint accepts the answer from any client — an
+        // older app build still renders the button. Refused here so the caller
+        // gets a 400 it can act on rather than the store's 500-grade throw.
+        if (body.decision === "allow_matching" && refusesMatchingGrant(existingRequest.action)) {
+          return sendError(response, 400, `A ${existingRequest.action} permission cannot be allowed for matching requests; use allow_once or deny`);
+        }
         const outcome = await permissionDecisions.run(existingRequest.sessionId, async () => {
           const current = store.getPermissionRequest(permissionDecisionMatch[1]!);
           if (!current) return { kind: "not_found" as const };
