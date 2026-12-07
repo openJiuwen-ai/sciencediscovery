@@ -499,7 +499,12 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
             </div>
             <p className="mcp-bulk-hint">{TEXT.settings.system.mcp.bulkHint}</p>
             {page.custom.length === 0 && page.builtins.length === 0 ? (
-              <p className="settings-empty">{TEXT.settings.system.mcp.empty}</p>
+              // The panel element exists in the empty state as well: every tab
+              // names it with `aria-controls`, and an IDREF to nothing is what
+              // an empty catalog used to hand assistive tech (#1855 review).
+              <div {...categoryTabs.panelProps(category)} className="mcp-servers-grid">
+                <p className="settings-empty">{TEXT.settings.system.mcp.empty}</p>
+              </div>
             ) : (
               <div {...categoryTabs.panelProps(category)} className="mcp-servers-grid">
                 {!visibleServers.length && !visibleBuiltins.length ? <p className="settings-empty">{TEXT.settings.system.mcp.noMatches}</p> : null}
