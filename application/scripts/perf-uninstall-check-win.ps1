@@ -19,7 +19,7 @@
 # Exit codes: 0 clean, 1 residue, 2 usage error.
 param(
   [string]$InstallDir = "",
-  [string]$PathsFrom = "",
+  [string]$PathsFrom = ""
   # SD_INSTALL_DIR_RESIDUE env is the preferred hand-off: passing the dir
   # via argv puts it in THIS script's own command line, and S6.1 sweeps
   # command lines containing the path — the checker would match itself
@@ -47,11 +47,11 @@ if ($PathsFrom) {
   try {
     $pathsDoc = Get-Content -Raw $PathsFrom | ConvertFrom-Json
   } catch {
-    Die "cannot parse $PathsFrom: $($_.Exception.Message)"
+    Die "cannot parse ${PathsFrom}: $($_.Exception.Message)"
   }
   $AppCopy = if ($pathsDoc.appCopy) { [string]$pathsDoc.appCopy } else { "" }
   $DataDirRef = if ($pathsDoc.dataDir) { [string]$pathsDoc.dataDir } else { "" }
-  Write-Host "perf-uninstall-check-win: paths from $PathsFrom: appCopy=$AppCopy dataDir=$DataDirRef"
+  Write-Host "perf-uninstall-check-win: paths from ${PathsFrom}: appCopy=$AppCopy dataDir=$DataDirRef"
 }
 
 # Env-first resolution (F16): SD_INSTALL_DIR_RESIDUE keeps the install dir
