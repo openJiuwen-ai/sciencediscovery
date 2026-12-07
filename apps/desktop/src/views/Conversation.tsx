@@ -20,7 +20,11 @@ import type { useConfigurationRequests } from "../app/use-configuration-requests
 import { useLanguage } from "../app/use-language.js";
 import { configurationRequestActions, decideLegacyConnectorConfiguration, type DesktopConfigurationRequest } from "../api/configuration.js";
 import { legacyConfigurationPresentation } from "../app/legacy-configuration.js";
-import { MAX_WORKSPACE_IMAGE_BYTES, type WorkspaceMedia } from "../app/workspace-media.js";
+import {
+  MAX_WORKSPACE_IMAGE_BYTES,
+  workspaceFileFingerprint,
+  type WorkspaceMedia,
+} from "../app/workspace-media.js";
 import { LegacyConnectorConfigurationCard } from "./LegacyConnectorConfigurationCard.js";
 import { cancelRun, readWorkspaceFile, type DocumentBytes } from "../api/sessions.js";
 import { ApiRequestError } from "../api/client.js";
@@ -555,44 +559,45 @@ export function Conversation({
     () => turnFilesByRun(executionRuns ?? NO_EXECUTIONS, outputs ?? NO_OUTPUTS, lineage, workspaceFiles),
     [executionRuns, lineage, outputs, workspaceFiles],
   );
-  /** A signature of the listing's paths, not of its contents: a settle refresh
-   *  re-parses the listing, so every size and timestamp changes, while the
-   *  prose only needs to know which paths exist. Tying the reader's identity to
-   *  this signature is what stops every image in the transcript from being read
-   *  again after each run. */
-  const workspacePathKey = useMemo(
-    () => workspaceFiles.map((file) => file.path).sort().join("\n"),
-    [workspaceFiles],
-  );
-  /** Reads already made in this Session, so a remount or a panel refresh does
-   *  not fetch the same bytes twice; cleared when the Session changes. */
+  /** What each listed file's bytes were when the listing was read: its size and
+   *  modification time. A rewrite changes the fingerprint; a settle that leaves
+   *  the file alone does not, so the prose is not re-read after every run. */
+  const workspaceFingerprints = useMemo(() => {
+    const byPath = new Map<string, string>();
+    for (const file of workspaceFiles) byPath.set(file.path, workspaceFileFingerprint(file));
+    return byPath;
+  }, [workspaceFiles]);
+  /** Reads already made in this Session, keyed by path and fingerprint, so a
+   *  remount or a panel refresh does not fetch the same bytes twice and a
+   *  rewritten file does not keep showing its first read. Cleared when the
+   *  Session changes. */
   const workspaceReads = useRef<{ sessionId?: string; reads: Map<string, Promise<DocumentBytes>> }>({ reads: new Map() });
   /** What an answer's prose can read and open: the Session's workspace files,
    *  read with its authenticated client and opened in the panel. The object
-   *  keeps its identity until the set of paths changes, so Markdown bodies are
-   *  not re-rendered on every keystroke or settle. */
+   *  keeps its identity until a path or a file's fingerprint changes, so
+   *  Markdown bodies are not re-rendered on every keystroke or settle. */
   const workspaceMedia = useMemo<WorkspaceMedia | undefined>(() => {
     const sessionId = detail?.id;
     if (sessionId === undefined || onOpenWorkspaceFile === undefined) return undefined;
-    const paths = new Set(workspacePathKey === "" ? [] : workspacePathKey.split("\n"));
     const cache = workspaceReads.current;
     if (cache.sessionId !== sessionId) {
       cache.sessionId = sessionId;
       cache.reads.clear();
     }
     return {
-      has: (path) => paths.has(path),
+      has: (path) => workspaceFingerprints.has(path),
       open: (path) => onOpenWorkspaceFile(path),
       read: (path) => {
-        const hit = cache.reads.get(path);
+        const key = `${path}\u0000${workspaceFingerprints.get(path) ?? ""}`;
+        const hit = cache.reads.get(key);
         if (hit !== undefined) return hit;
         const read = readWorkspaceFile(client, sessionId, path, MAX_WORKSPACE_IMAGE_BYTES);
-        cache.reads.set(path, read);
-        void read.catch(() => cache.reads.delete(path));
+        cache.reads.set(key, read);
+        void read.catch(() => cache.reads.delete(key));
         return read;
       },
     };
-  }, [client, detail?.id, onOpenWorkspaceFile, workspacePathKey]);
+  }, [client, detail?.id, onOpenWorkspaceFile, workspaceFingerprints]);
   const referenceClick = useMemo(
     () => onReferenceClick === undefined
       ? undefined
