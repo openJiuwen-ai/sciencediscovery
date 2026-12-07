@@ -1332,7 +1332,17 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ${{ needs.policy.outputs.profile == 'package' && format('package-windows-x64-{0}', github.sha) || 'windows-desktop-installer' }}
-          path: application/release/ScienceDiscovery-*-win-x64-setup.exe
+          # The update feed rides with the installer: electron-updater fetches
+          # latest.yml first, and without it checkForUpdates() rejects before
+          # any version is compared — the client shows nothing at all (#1873).
+          # The .blockmap is what makes the download differential instead of a
+          # full 524 MiB pull. package-sd-windows.sh gates their presence
+          # before this step runs; listing them here is what actually puts
+          # them in the release (#1873).
+          path: |
+            application/release/ScienceDiscovery-*-win-x64-setup.exe
+            application/release/ScienceDiscovery-*-win-x64-setup.exe.blockmap
+            application/release/latest.yml
           if-no-files-found: error
           retention-days: 7
 

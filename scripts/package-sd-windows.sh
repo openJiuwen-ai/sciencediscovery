@@ -393,6 +393,55 @@ EOF
 }
 
 # --------------------------------------------------------------------------
+# gate_update_feed —— Windows 侧的发布资产门禁（对齐 build-mac.sh 的 5f）
+#
+# macOS 从 #1217 起就在 5f 里硬校验 update feed：缺 latest-mac.yml、缺
+# .zip.blockmap、yml 版本对不上、yml 没列出本次 zip，任何一条都直接 die。
+# Windows 侧此前没有对应门禁，于是 44d09cd6 把 CI 的上传路径从「整个
+# release/ 目录」收窄为「只传 setup.exe」时，这个退化没有任何东西拦得住：
+# electron-updater 在客户端拉 latest.yml 会 404，checkForUpdates() 被 reject，
+# updater.ts 只写一行 log（"update check failed"），卡片永远不出现 —— 用户
+# 侧表现为「自动升级不存在」，且不弹任何错误。#1873 报的就是这个。
+#
+# 门禁与 mac 保持同一形状，包括 blockmap 的命名契约：
+# electron-builder 26.x 给 NSIS 产的是 <carrier>.exe.blockmap（追加），而
+# electron-updater 的 Provider.getBlockMapFiles() 请求 `${installerUrl}.blockmap`。
+# 所以只有 <carrier>.exe.blockmap 是可取的；同名旧命名的残留必须判失败。
+gate_update_feed() {
+  local carrier="$1"
+  local dir; dir="$(dirname "$carrier")"
+  local name; name="$(basename "$carrier")"
+  local yml="$dir/latest.yml"
+
+  [[ -f "$yml" ]] || die "update feed: 缺 latest.yml（NSIS target 没写更新信息 —— electron-builder.yml 的 publish 段还在吗？）"
+
+  local blockmap="$carrier.blockmap"
+  [[ -f "$blockmap" ]] || die "update feed: 缺 $name.blockmap（差分下载数据没有写出来；重跑 electron-builder 的 NSIS target 再回来）"
+
+  # F11：feed 必须描述本次构建。过期 yml 会把错版本推给所有用户。
+  local yml_version; yml_version="$(sed -n 's/^version: *//p' "$yml" | head -1)"
+  local exe_version; exe_version="$(printf '%s' "$name" | sed -n 's/^ScienceDiscovery-\(.*\)-win-x64-setup\.exe$/\1/p')"
+  [[ -n "$exe_version" ]] || die "update feed: 无法从 '$name' 解出版本号（artifactName 模板变了？）"
+  [[ "$yml_version" = "$exe_version" ]] \
+    || die "update feed: latest.yml 版本 '$yml_version' != 本次构建 $exe_version —— 过期更新信息"
+
+  # yml 必须点名本次的 carrier，否则客户端会去下一个装不存在的文件。
+  grep -q "url: $name" "$yml" \
+    || die "update feed: latest.yml 没有列出本次安装包 '$name' —— 过期更新信息"
+
+  echo ""
+  echo "=== release asset manifest（Windows，跟 mac 一样人工上传） ==="
+  printf '  %-52s %12s bytes\n' "$name" "$(stat -c %s "$carrier" 2>/dev/null || stat -f %z "$carrier")"
+  printf '  %-52s %12s bytes\n' "$name.blockmap" "$(stat -c %s "$blockmap" 2>/dev/null || stat -f %z "$blockmap")"
+  printf '  %-52s %12s bytes\n' "latest.yml" "$(stat -c %s "$yml" 2>/dev/null || stat -f %z "$yml")"
+  echo "======================================================================="
+  echo "三件套必须一起上传到同一个 GitHub Release；只传 exe 等于没有自动升级："
+  echo "  gh release upload v<version> \\"
+  echo "    '$name' '$name.blockmap' 'latest.yml' --clobber"
+  echo "(更新源由 electron-builder.yml 的 publish 段冻结 —— D4 §5 iron rule)"
+}
+
+# --------------------------------------------------------------------------
 # dist —— shell 打包 + payload 组装 + NSIS 安装包
 do_dist() {
   local fp; fp="$(head_fp)"
@@ -412,6 +461,7 @@ do_dist() {
   local exe2=""
   exe2=$(ls -1 "$WIN_DESKTOP"/release/ScienceDiscovery-*-win-x64-setup.exe 2>/dev/null | head -1) || true
   [[ -n "$exe2" ]] || die "未找到安装包产物"
+  gate_update_feed "$exe2"
   log "出包完成: $exe2 ($(du -h "$exe2" | cut -f1))"
   mark_done dist "$fp"
 }

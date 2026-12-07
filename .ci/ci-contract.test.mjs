@@ -460,12 +460,36 @@ test("Windows distribution gate builds the native Electron installer", async () 
     "the shared installer entry point must build only (#1187)");
   const installer = artifactUploads(job).find((upload) => upload.artifact.includes("windows-desktop-installer"));
   assert.ok(installer, "Windows installer artifact was not found");
-  assert.deepEqual(installer.paths, ["application/release/ScienceDiscovery-*-win-x64-setup.exe"]);
+  // The update feed must ship with the installer. electron-updater reads
+  // latest.yml before anything else, so a release carrying only the .exe is
+  // one where checkForUpdates() rejects and the client silently shows no
+  // update at all (#1873). Pinned as a list, not a substring, so dropping the
+  // feed back to exe-only fails here instead of shipping an unusable release.
+  assert.deepEqual(installer.paths, [
+    "application/release/ScienceDiscovery-*-win-x64-setup.exe",
+    "application/release/ScienceDiscovery-*-win-x64-setup.exe.blockmap",
+    "application/release/latest.yml",
+  ]);
   assert.equal(installer.condition, undefined, "upload must run only when all preceding steps succeed");
   assert.match(job, /Get-ChildItem -Path 'application\/release\/ScienceDiscovery-\*-win-x64-setup\.exe' -File/);
   assert.match(job, /if \(\$installers\.Count -ne 1\) \{\s+throw/);
   assert.match(job, /if \(\$installers\[0\]\.Length -le 0\) \{\s+throw/);
   assert.equal(installer.missing, "error");
+
+  // The packaging script gates the same three assets before CI ever uploads
+  // them; without its own check the Windows side had no equivalent of
+  // build-mac.sh's 5f, which is how the exe-only contract above came to look
+  // correct in the first place (#1873).
+  assert.match(packagingScript, /gate_update_feed "\$exe2"/,
+    "the Windows packaging entry point must gate the update feed before reporting success");
+  assert.match(packagingScript, /\[\[ -f "\$yml" \]\] \|\| die "update feed: 缺 latest\.yml/,
+    "a missing latest.yml must fail the packaging run, not just the upload");
+  assert.match(packagingScript, /\[\[ -f "\$blockmap" \]\] \|\| die "update feed: 缺 \$name\.blockmap/,
+    "a missing blockmap must fail the packaging run");
+  assert.match(packagingScript, /\[\[ "\$yml_version" = "\$exe_version" \]\]/,
+    "a stale yml must fail the packaging run");
+  assert.match(packagingScript, /grep -q "url: \$name" "\$yml"/,
+    "a yml that does not name this build's carrier must fail the packaging run");
 
   const diagnostics = artifactUploads(job).find((upload) => upload.artifact.includes("windows-desktop-diagnostics-"));
   assert.ok(diagnostics, "Windows packaging diagnostics artifact was not found");
