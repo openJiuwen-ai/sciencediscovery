@@ -16,6 +16,7 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import { resolveModelClientPolicy } from "@sciencediscovery/model";
 import type { AgentEvent, AgentHistoryMessage } from "@sciencediscovery/orchestration";
+import { lookupModelCatalog } from "@sciencediscovery/schema";
 
 import { formatRunContract, modelEndpointFor, type NativeAgentHandle, type NativeAgentOptions } from "../native-agent/index.js";
 import { ExternalAgentTrajectory } from "./external-agent-trajectory.js";
@@ -342,7 +343,13 @@ class HyperbotAgent implements NativeAgentHandle {
     const replay = readHistory(priorHistory);
     const history = this.config.mode === "gateway" ? hostedHistory(replay) : replay;
     const modelPolicy = resolveModelClientPolicy();
-    const contextWindow = this.options.config.contextWindow ?? 131_072;
+    // Prefer the run's resolved facts, then the installed catalog (so a
+    // packaged build that finally ships models-dev.json still wins even if a
+    // caller forgot to copy contextWindow onto AgentConfig), and only then the
+    // historical 131072 hard fallback that produced nativeWindowTokens=114688.
+    const contextWindow = this.options.config.contextWindow
+      ?? lookupModelCatalog(this.options.config.model)?.contextWindow
+      ?? 131_072;
     if (this.config.mode === "gateway") {
       modelPolicy.maxTokens = Math.min(modelPolicy.maxTokens, Math.max(1, Math.floor(contextWindow / 4)));
     }

@@ -57,6 +57,7 @@ export const BUILTIN_SPECIALISTS: readonly Specialist[] = Object.freeze([
       + "Use the literature-searcher skill to retrieve verified academic source lists and produce deduplicated literature packages with coverage notes.\n"
       + "Search sources only. Do not read full papers deeply, extract evidence, evaluate results, coordinate other agents, or write final reports.\n"
       + "Use only the governed literature MCP tools mounted for this Specialist. Do not run retrieval scripts or call literature APIs directly.\n"
+      + "Keep the conversation small: first build a title/year/identifier shortlist, write candidates to the output directory, then fetch abstracts only for a small keeper set. Do not leave full MCP search pages in the transcript.\n"
       + "Document search queries and coverage limitations, and deliver outputs that evidence-extractor can consume.",
     name: "literature-searcher",
     updatedAt: "1970-01-01T00:00:00.000Z",

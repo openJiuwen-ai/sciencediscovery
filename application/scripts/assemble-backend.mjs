@@ -571,6 +571,38 @@ for (const { src, dest } of copySet) {
   await mkdir(dirname(dest), { recursive: true });
   await cp(src, dest, { recursive: true, force: true });
 }
+// Model catalog snapshot (same contract as binary-release/build-payload.sh).
+// Without this file a packaged desktop start logs model_catalog_unavailable and
+// Hyperbot falls back to contextWindow=131072 (nativeWindowTokens≈114688), which
+// is far below DeepSeek Flash's real ~1M window and ends literature runs with
+// agent_context_unfit. Prefer a live download; fall back to the checked-in
+// fixture envelope so offline local assembles still ship a usable catalog.
+{
+  const catalogDest = join(backendOut, "resources", "model-catalog", "models-dev.json");
+  const catalogFixture = join(repo, "test", "fixtures", "model-catalog.json");
+  const catalogSource = process.env.SCIENCE_AGENT_MODEL_CATALOG_SOURCE?.trim();
+  await mkdir(dirname(catalogDest), { recursive: true });
+  let staged = false;
+  try {
+    const args = [join(repo, "scripts", "fetch-model-catalog.mjs"), "--output", catalogDest];
+    if (catalogSource) args.push("--source", catalogSource);
+    say("Downloading the model catalog snapshot...");
+    execFileSync(process.execPath, args, { cwd: repo, stdio: "inherit" });
+    staged = existsSync(catalogDest) && lstatSync(catalogDest).isFile() && lstatSync(catalogDest).size > 0;
+  } catch (error) {
+    say(`model catalog download failed (${error instanceof Error ? error.message : String(error)})`);
+  }
+  if (!staged) {
+    if (!existsSync(catalogFixture)) {
+      fail("The model catalog snapshot is missing from the payload and no fixture is available");
+    }
+    say("Shipping the checked-in model catalog fixture envelope instead");
+    await copyFile(catalogFixture, catalogDest);
+    staged = existsSync(catalogDest) && lstatSync(catalogDest).isFile() && lstatSync(catalogDest).size > 0;
+  }
+  if (!staged) fail("The model catalog snapshot is missing from the payload");
+  say(`model catalog staged at ${relative(out, catalogDest)}`);
+}
 // If a prepared SEA directory was staged under services/runner/dist, remove
 // that duplicate after copying it to the node_modules layout above.
 await rm(join(backendOut, "services", "runner", "dist", "sea"), { recursive: true, force: true });

@@ -123,6 +123,14 @@ function endpointHost(value: string | undefined): string | undefined {
   return (credentials === -1 ? authority : authority.slice(credentials + 1)).toLowerCase() || undefined;
 }
 
+/** Short or legacy ids that should resolve to a canonical catalog key.
+ *  Applied after mapping so a profile saved as `deepseek-flash` still finds
+ *  the vendor window for `deepseek-v4-flash` when the catalog is installed. */
+export const MODEL_CATALOG_ALIASES: Readonly<Record<string, readonly string[]>> = {
+  "deepseek-v4-flash": ["deepseek-flash"],
+  "deepseek-v4-pro": ["deepseek-pro"],
+};
+
 export const MODELS_DEV_PROVIDER_MAPPINGS: readonly ModelsDevProviderMapping[] = [
   // --- The vendors that build the models. Listed first so first-publish-wins
   // means the model's own maker describes it. ---
@@ -356,15 +364,19 @@ export function mapModelsDevCatalog(
 
   return [...drafts.values()]
     .sort((left, right) => left.key.localeCompare(right.key))
-    .map((draft) => ({
-      ...(draft.apiVariant ? { apiVariant: draft.apiVariant } : {}),
-      ...(draft.contextWindow !== undefined ? { contextWindow: draft.contextWindow } : {}),
-      key: draft.key,
-      label: draft.label,
-      ...(draft.maxOutputTokens !== undefined ? { maxOutputTokens: draft.maxOutputTokens } : {}),
-      ...(Object.keys(draft.pricing).length ? { pricing: draft.pricing } : {}),
-      source: draft.source,
-      ...(draft.thinking ? { thinking: draft.thinking } : {}),
-      ...(draft.vision !== undefined ? { vision: draft.vision } : {}),
-    }));
+    .map((draft) => {
+      const aliases = MODEL_CATALOG_ALIASES[draft.key];
+      return {
+        ...(aliases?.length ? { aliases } : {}),
+        ...(draft.apiVariant ? { apiVariant: draft.apiVariant } : {}),
+        ...(draft.contextWindow !== undefined ? { contextWindow: draft.contextWindow } : {}),
+        key: draft.key,
+        label: draft.label,
+        ...(draft.maxOutputTokens !== undefined ? { maxOutputTokens: draft.maxOutputTokens } : {}),
+        ...(Object.keys(draft.pricing).length ? { pricing: draft.pricing } : {}),
+        source: draft.source,
+        ...(draft.thinking ? { thinking: draft.thinking } : {}),
+        ...(draft.vision !== undefined ? { vision: draft.vision } : {}),
+      };
+    });
 }

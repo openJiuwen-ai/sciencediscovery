@@ -20,6 +20,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { createMainAgentProfile, type AgentEvent } from "@sciencediscovery/orchestration";
+import { setModelCatalogSnapshot } from "@sciencediscovery/schema";
 
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 import { configuredAgentExecutor, createAgentRun } from "./create-agent-run.js";
@@ -385,6 +386,96 @@ test("Hyperbot reports the final model output limit even when the worker only re
     terminal = false;
     await assert.rejects(run("recovered"), { message: "Hyperbot execution ended with execution_failed" });
   } finally {
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("Hyperbot uses the installed catalog window when AgentConfig omits contextWindow", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "sd-hyperbot-catalog-window-"));
+  const workspaceRoot = join(dataDir, "workspace");
+  await mkdir(workspaceRoot);
+  const gatewayToken = "science-hyperbot-model-fixture-token";
+  let base: URL;
+  let externalId: string;
+  let state = "queued";
+  const execution = () => ({
+    externalId,
+    run: { id: "host-run", state, output: state === "succeeded" ? "Catalog window accepted." : null },
+  });
+  setModelCatalogSnapshot({
+    fetchedAt: "2026-12-07T00:00:00.000Z",
+    origin: "bundled",
+    records: [{
+      aliases: ["deepseek-flash"],
+      contextWindow: 1_000_000,
+      key: "deepseek-v4-flash",
+      label: "DeepSeek V4 Flash",
+      source: { retrievedAt: "2026-12-07T00:00:00.000Z", url: "https://example.test/catalog" },
+    }],
+    sourceUrl: "https://example.test/catalog",
+  });
+  const server = createServer((request, response) => {
+    void (async () => {
+      const url = new URL(request.url ?? "/", base);
+      if (await handleHyperbotModelGateway(request, response, url)) return;
+      if (url.pathname === "/provider/chat/completions") {
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "Catalog window accepted." } }] })}\n\n`);
+        response.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\n`);
+        response.end("data: [DONE]\n\n");
+      } else if (url.pathname === "/v1/host-executions") {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(chunk);
+        const submission = JSON.parse(Buffer.concat(chunks).toString());
+        ({ externalId } = submission);
+        // 1_000_000 - DEFAULT_MODEL_MAX_TOKENS(16_384)
+        assert.equal(submission.context.windowTokens, 983_616);
+        const modelRequest = await fetch(new URL(`/internal/hyperbot-model/${externalId}/v1/chat/completions`, base), {
+          method: "POST",
+          headers: { authorization: `Bearer ${gatewayToken}`, "content-type": "application/json" },
+          body: JSON.stringify({
+            model: "deepseek-flash",
+            messages: [{ role: "user", content: "List two tea polyphenol papers." }],
+            stream: true,
+          }),
+          signal: AbortSignal.timeout(6000),
+        });
+        assert.equal(modelRequest.status, 200);
+        await modelRequest.text();
+        state = "succeeded";
+        response.writeHead(202).end(JSON.stringify(execution()));
+      } else if (url.pathname.endsWith("/events")) {
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.end(`id: 1\ndata: ${JSON.stringify({
+          id: 1, runId: "host-run", attempt: 0, type: "run.state_changed", state,
+        })}\n\n`);
+      } else {
+        response.end(JSON.stringify(execution()));
+      }
+    })().catch((error: unknown) => {
+      if (!response.headersSent) response.writeHead(500);
+      response.end(String(error));
+    });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  base = new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`);
+  try {
+    const unused = async () => { throw new Error("local tools were invoked"); };
+    const handle = createHyperbotAgentFactory({
+      url: base, token, modelRoute: "science-gateway", mode: "gateway", gatewayToken,
+    })({
+      // Omit contextWindow on purpose: catalog must supply Flash's 1M window.
+      config: { baseUrl: new URL("provider", base).href, model: "deepseek-flash", dataDir },
+      enabledConnectorIds: [], sessionId: "session", workspaceRoot, runTimeoutMs: 8000,
+      versioning: { agentId: "main", trajectoryId: "trajectory", requestExecutionId: "execution" },
+      executePython: unused, executeShell: unused,
+    });
+    const result = await handle.execute("List two tea polyphenol papers.");
+    assert.equal(result.finalMessages.at(-1)?.role, "assistant");
+  } finally {
+    setModelCatalogSnapshot(undefined);
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     await rm(dataDir, { recursive: true, force: true });
   }
