@@ -696,8 +696,11 @@ test("a typed design command on a host with no sandbox detours through the confi
   // is carried over rather than sent to an agent that would design a run the
   // server then refuses.
   // The landing page is remounted when the boot finishes opening the session,
-  // which clears a draft typed before that; wait for the reads to settle.
+  // which clears a draft typed before that; wait for the read that names the
+  // Session, not only for the network to go quiet — the resume is what changes
+  // the composer's key.
   await page.waitForLoadState("networkidle");
+  await expect(page.locator(".task-head-title")).toHaveText("晶体结构分析");
   await page.locator("#composer-textarea").fill("/evolve-design --algorithm openevolve 让压缩比更高");
   await page.locator("#composer-textarea").press("Enter");
 

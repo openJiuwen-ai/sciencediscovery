@@ -27,6 +27,7 @@ import type {
 } from "../api/types.js";
 import { REVIEWER_LEVELS } from "../api/reviewer.js";
 import { clipboardImageFiles, type Attachment } from "../app/attachments.js";
+import type { ComposerDraft } from "../app/draft-store.js";
 import { commitsOnEnter } from "../app/ime-enter.js";
 import type { LandingCategory, LandingSeed } from "../app/landing.js";
 import { skillChoices, skillDraft, skillMark, slashQuery } from "../app/slash.js";
@@ -179,9 +180,11 @@ interface Props {
    *  while a send prepares an account session; `false` means the send was
    *  dropped and the draft stays. */
   onSend: (content: string, command?: string, direction?: EvolveDirectionInput) => boolean | void | Promise<boolean | void>;
-  /** Reports whether the input holds text, so a draft restored from another
-   *  surface never replaces what the reader typed here. */
-  onDraftChange?: (hasText: boolean) => void;
+  /** Reports the whole draft, not only whether the field has text: the shell
+   *  keeps it under this surface's key, so leaving the page and coming back
+   *  restores the sentence (and the command token) the reader was holding.
+   *  `hasText` is still derived by the shell from `text`. */
+  onDraftChange?: (draft: ComposerDraft) => void;
   /** A seed the composer refused (an `onlyIfEmpty` seed that found the field
    *  holding text) never landed — the shell that sent it owns the sentence it
    *  carried, so it is told, and the restore path (not a silent drop) is the
@@ -206,6 +209,12 @@ interface Props {
   /** A design command a setup dialog placed here, drawn as a token before the
    *  input. Distinct from `seed`: the token is sent with the draft. */
   seededCommand?: SeededCommand;
+  /** What this page was holding when it was last left. Read only when the
+   *  composer mounts: the surface is keyed the same way, so a switch from one
+   *  Session (or draft page) to another mounts a composer that starts from the
+   *  sentence saved there. Later edits are reported through `onDraftChange`,
+   *  not fed back into this prop. */
+  initialDraft?: ComposerDraft;
   /** The surface this composer draws, named the way the shell names the page it
    *  is on. A seed whose `owner` is another surface belongs to the composer
    *  that surface draws, not to this one (#1434). Required rather than derived
@@ -1033,6 +1042,7 @@ export function Composer({
   jwBlocked,
   readOnlyReason,
   client,
+  initialDraft,
   landing = false,
   models,
   onApprovalMode,
@@ -1087,12 +1097,26 @@ export function Composer({
   const ownSeed = seededCommand !== undefined && seededCommand.owner === surfaceKey
     ? seededCommand
     : undefined;
-  const [text, setText] = useState(ownSeed?.text ?? "");
+  // A restored draft comes first: the page was holding a sentence before this
+  // mount, and a seed that only fills empty fields must see that sentence and
+  // refuse rather than replace it with its own. A deliberate seed still wins
+  // through the effect below, which runs after the first frame.
+  const [text, setText] = useState(initialDraft?.text ?? ownSeed?.text ?? "");
   /** The dialog's flags, kept apart from the sentence so the token cannot be
    *  edited into something the agent no longer understands. Seeded in the
    *  initial state as well as in the effect below, so a composer mounted with
    *  a token already in hand draws it on the first frame. */
-  const [command, setCommand] = useState<string | undefined>(ownSeed?.command);
+  const [command, setCommand] = useState<string | undefined>(initialDraft?.command ?? ownSeed?.command);
+  /** The parameters the token carries. Kept beside it rather than read from
+   *  `ownSeed` at submit time: a restored draft has flags that belong to the
+   *  sentence, and the seed that put them there may already be gone. */
+  const [direction, setDirection] = useState<EvolveDirectionInput | undefined>(
+    initialDraft?.direction ?? ownSeed?.direction,
+  );
+  /** The command the last applied seed owned. When the shell drops that seed,
+   *  the token goes with it — but a token restored from `initialDraft` has no
+   *  seed to drop, so the first mount must not clear it. */
+  const seedCommand = useRef<string | undefined>(ownSeed?.command);
   /** True while a send awaits the account session. The draft stays in the
    *  field, so a slow refresh cannot look like a press that was dropped. */
   const [sending, setSending] = useState(false);
@@ -1104,10 +1128,22 @@ export function Composer({
   const latestText = useRef(text);
   useEffect(() => {
     latestText.current = text;
-    onDraftChange?.(text.trim() !== "");
-  }, [text, onDraftChange]);
+    onDraftChange?.({
+      text,
+      ...(command === undefined ? {} : { command }),
+      ...(command === undefined || direction === undefined ? {} : { direction }),
+    });
+  }, [command, direction, onDraftChange, text]);
   const [menu, setMenu] = useState<Menu>();
   const area = useRef<HTMLTextAreaElement>(null);
+  // A restored sentence should read as "where I left off": the caret goes to
+  // its end, without pulling focus back from the project picker the reader used
+  // to come here.
+  useEffect(() => {
+    const node = area.current;
+    if (node === null || node.value === "") return;
+    node.setSelectionRange(node.value.length, node.value.length);
+  }, []);
   const picker = useRef<HTMLInputElement>(null);
   /** The input row and the command token inside it, measured together: the
    *  token sits on the first line only and the field is indented by its width,
@@ -1282,7 +1318,14 @@ export function Composer({
   // ignored above: nothing was drawn for it here and nothing is taken away.
   useEffect(() => {
     if (ownSeed === undefined) {
-      setCommand(undefined);
+      // Only a token this seed put there is this effect's to take away. A
+      // command restored with the page's draft has no seed behind it, and the
+      // first mount (where nothing was seeded) must leave it alone.
+      if (seedCommand.current !== undefined) {
+        seedCommand.current = undefined;
+        setCommand(undefined);
+        setDirection(undefined);
+      }
       return;
     }
     const node = area.current;
@@ -1310,7 +1353,9 @@ export function Composer({
       onSeedRefused?.({ command: ownSeed.command, origin: ownSeed.origin, text: ownSeed.text });
       return;
     }
+    seedCommand.current = ownSeed.command;
     setCommand(ownSeed.command);
+    setDirection(ownSeed.direction);
     setText(ownSeed.text);
     if (!node) return;
     return focusAtEnd(node);
@@ -1339,6 +1384,7 @@ export function Composer({
     }
     setText("");
     setCommand(undefined);
+    setDirection(undefined);
   };
 
   const submit = () => {
@@ -1346,13 +1392,14 @@ export function Composer({
     // The token and the sentence are one message; the parameters the dialog
     // confirmed belong to that token, so they leave with it and with nothing
     // else.
-    void sendDraft(text, command, command === undefined ? undefined : ownSeed?.direction);
+    void sendDraft(text, command, command === undefined ? undefined : direction);
   };
 
   /** Drop the dialog's flags and keep the sentence: the reader changed their
    *  mind about the search, not about what they were going to say. */
   const clearCommand = () => {
     setCommand(undefined);
+    setDirection(undefined);
     onClearCommand?.();
   };
 
