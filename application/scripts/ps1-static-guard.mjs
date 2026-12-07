@@ -70,10 +70,11 @@ for (const f of files) {
     }
   });
 
-  // 5. node -p with console.log (undefined pollution)
+  // 5. node -p with console.log (undefined pollution). -e is the
+  //    intended form (its stdout IS the value); only -p double-prints.
   rawLines.forEach((l, idx) => {
     const code = stripComment(l);
-    if (/node\s+-(e|p)\b/.test(code) && /console\.log/.test(code)) {
+    if (/node\s+-p\b/.test(code) && /console\.log/.test(code)) {
       fails.push(`${f} L${idx + 1}: node -p + console.log double-print`);
     }
   });
