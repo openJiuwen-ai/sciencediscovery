@@ -364,6 +364,12 @@ export const EN: Text = {
     searchSessions: "Sessions",
     searchArtifacts: "Artifacts",
     searchEmpty: (query: string) => `Nothing matches "${query}". Search matches names, titles and messages inside a session.`,
+    /** Why a name hit has no matching line when its body could not be read: the
+     *  words follow block A's verdict, so they say which gate refused it. */
+    searchUnsearchable: (reason: "binary" | "not_text" | "too_large") =>
+      reason === "binary" ? "Content not searchable (binary file)"
+        : reason === "too_large" ? "Content not searchable (over 2 MB)"
+          : "Content not searchable (not a text file)",
     searchFailed: "Search failed. Try again.",
     searchShown: (shown: number, total: number) => `Showing ${shown} of ${total}`,
     searchMore: "Load more",

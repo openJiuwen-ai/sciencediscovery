@@ -394,6 +394,11 @@ export interface WorkspaceFileProvenance {
 
 export type WorkbenchSearchResultKind = "artifact" | "project" | "session";
 
+/** Why an artifact's body was not searched, in the words the searchability
+ *  predicate uses: `binary` — its type is not text; `not_text` — neither the type
+ *  nor the extension says it is; `too_large` — text, but over the ceiling. */
+export type ArtifactContentUnsearchableReason = "binary" | "not_text" | "too_large";
+
 export interface WorkbenchSearchResult {
   /** A one-line English description; the fields below carry its parts for a client that shows them in its own language. */
   detail: string;
@@ -412,6 +417,13 @@ export interface WorkbenchSearchResult {
    *  reader is most likely to remember writing. Both clients render it under the
    *  label; `detail` alone is their Project line. */
   snippet?: string;
+  /** For an artifact found by its **name** when the query could not read its
+   *  body: why. Set only when the body is genuinely unsearchable, so a client
+   *  can say "content not searchable (binary file)" rather than leave the reader
+   *  wondering why a row that matched has no matching line. Absent when the body
+   *  was searched, when it is searchable text and the name is what matched, and
+   *  on every row that is not an artifact. */
+  contentUnsearchable?: ArtifactContentUnsearchableReason;
   archived?: boolean;
   origin?: ArtifactOrigin;
   /** When this row last changed, so a client can order a group newest first:

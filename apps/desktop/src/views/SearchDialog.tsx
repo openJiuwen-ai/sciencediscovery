@@ -249,6 +249,9 @@ export function SearchDialog({
                       {searchSnippet(result) === undefined ? null : (
                         <span className="search-hit-snippet">{searchSnippet(result)}</span>
                       )}
+                      {result.contentUnsearchable === undefined ? null : (
+                        <span className="search-hit-note">{TEXT.sidebar.searchUnsearchable(result.contentUnsearchable)}</span>
+                      )}
                     </span>
                   </button>
                 ))}
