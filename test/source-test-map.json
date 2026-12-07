@@ -2232,6 +2232,11 @@
           "source": "apps/desktop/tests/idea-tree-panel.test.tsx",
           "layer": "ut",
           "complexity": "C2"
+        },
+        {
+          "source": "apps/desktop/e2e/idea-tree-fullscreen.spec.ts",
+          "layer": "ui-st",
+          "complexity": "C3"
         }
       ]
     },
