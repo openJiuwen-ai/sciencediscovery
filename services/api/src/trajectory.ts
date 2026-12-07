@@ -5,6 +5,7 @@ import {
 } from "@sciencediscovery/trajectory/server";
 import {
   alignModelInput, object, redact,
+  subagentUsageOf,
   type TrajectoryAgent, type TrajectoryDetail, type TrajectoryInputRequest, type TrajectoryInputRows,
 } from "@sciencediscovery/trajectory";
 import type { SessionStore } from "./store.js";
@@ -220,6 +221,8 @@ export async function sessionTrajectory(
   const mainId = `main:${sessionId}`, children = store.listSubagents(sessionId);
   const agents: TrajectoryAgent[] = [{ id: mainId, label: "Main Agent" }, ...children.map(child => ({
     id: `subagent:${child.id}`, label: child.input.description || child.id, parentId: mainId, parentRunId: child.parentTurnId,
+    // The child's own usage record, when it reported one; never summed or estimated.
+    ...(child.usage === undefined ? {} : { usage: subagentUsageOf({ usage: child.usage }) }),
   }))];
   const events: RecordedEvent[] = [];
   /** Records actually read per Run, so a caller can count without a second pass. */

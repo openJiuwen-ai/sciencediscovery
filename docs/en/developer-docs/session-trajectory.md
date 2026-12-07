@@ -132,7 +132,7 @@ Supplementation changes no source JSONL or CAS data.
 
 | Endpoint | Returns |
 | --- | --- |
-| `GET /api/sessions/:id/trajectory` | Agent list, event entries, untimed records, real-time and integrity notices; `historicalEntries` remains a compatibility alias |
+| `GET /api/sessions/:id/trajectory` | Agent list, event entries, untimed records, real-time and integrity notices; `historicalEntries` remains a compatibility alias. An entry may carry an optional `preview` (first line of its content, at most 300 characters) and `usage` (the token usage a model request reported), and a sub-agent an optional `usage`; both are absent when nothing was recorded |
 | `GET /api/sessions/:id/trajectory/detail?id=…` | A Session node with its context, state, and assembly evidence |
 | `GET /api/sessions/:id/trajectory/input-rows?ids=…` | New input rows for up to 40 requests (IDs taken from a recorded `contextId`): user messages, injected context with its source, compaction/trim markers, and system-prompt or tool-catalog changes; at most 100 rows and 300 characters of preview per request, plus that request's message and tool-definition counts |
 | `GET /api/sessions/:id/trajectory/export` | NDJSON download |

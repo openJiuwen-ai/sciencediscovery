@@ -480,6 +480,10 @@ export const ZH = {
       task: "任务",
       result: "结果",
       records: "记录数",
+      event: "事件",
+      input: "输入",
+      output: "输出",
+      thinking: "思考",
     },
     contextSource: {
       durable: (channel: string) => `持久状态 · ${channel}`,

@@ -3,12 +3,20 @@
 
 /** Browser-safe contracts; the host owns authentication and Session authorization. */
 export type TrajectoryKind = "state" | "input" | "output" | "thinking" | "tool" | "mcp" | "lifecycle";
-export interface TrajectoryAgent { id: string; label: string; parentId?: string; parentRunId?: string }
+export interface TrajectoryAgent {
+  id: string; label: string; parentId?: string; parentRunId?: string;
+  /** Token usage a sub-agent reported, when its record carries it. */
+  usage?: { input?: number; output?: number; reasoning?: number; cacheRead?: number; cacheWrite?: number };
+}
 export interface TrajectoryEntry {
   id: string; agentId: string; kind: TrajectoryKind; label: string;
   timestamp: string | null; endTime?: string; contextId?: string; runId?: string; turn?: number;
   sequence?: number; streamId?: string; requestExecutionId?: string;
   eventType?: string; status?: string;
+  /** First line of the record's content, at most 300 characters; absent when the record has none. */
+  preview?: string;
+  /** Token usage a model request reported; absent when the record reported none. */
+  usage?: { input?: number; output?: number; reasoning?: number; cacheRead?: number; cacheWrite?: number };
 }
 export interface TrajectoryIndex {
   schemaVersion: 1; sessionId: string; capturedAt: string;
@@ -31,6 +39,7 @@ export interface TrajectoryPort {
   detail(sessionId: string, id: string, signal: AbortSignal): Promise<TrajectoryDetail>;
   export(sessionId: string, signal: AbortSignal): Promise<Blob>;
 }
+export * from "./index-meta.js";
 export * from "./input-rows.js";
 
 export function object(value: unknown): Record<string, unknown> {

@@ -478,6 +478,10 @@ export const EN: Text = {
       task: "Task",
       result: "Result",
       records: "Records",
+      event: "Event",
+      input: "Input",
+      output: "Output",
+      thinking: "Think",
     },
     contextSource: {
       durable: (channel: string) => `Durable state · ${channel}`,

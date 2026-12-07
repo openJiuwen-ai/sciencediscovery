@@ -242,6 +242,34 @@ describe("trajectory ledger", () => {
     assert.equal(ledger.turns[0]!.rows[0]!.requestId, "context:sub");
   });
 
+  it("carries a reply's preview and reported usage onto its row, and a sub-agent's usage onto its delegation", () => {
+    const ledger = buildLedger(index([
+      entry("reply", { kind: "output", eventType: "model.completed", contextId: "context:one", turn: 1, timestamp: at(1),
+        preview: "The lattice is cubic.", usage: { input: 21, output: 6 } }),
+      entry("quiet", { kind: "output", eventType: "model.completed", contextId: "context:one", turn: 1, timestamp: at(2) }),
+      entry("shell", { kind: "tool", eventType: "tool.started", label: "run_shell", contextId: "context:one", turn: 1, timestamp: at(3),
+        preview: 'run_shell {"command":"ls"}' }),
+      // The delegation call records the Session run id the child was created from.
+      entry("task", { kind: "tool", eventType: "tool.started", label: "task", contextId: "context:one", turn: 1, timestamp: at(4),
+        runId: "agent-run-1", requestExecutionId: "run-1", preview: 'task {"description":"核查结构"}' }),
+    ], [
+      main,
+      { id: "subagent:child", label: "核查结构", parentId: "main:s", parentRunId: "run-1", usage: { input: 400, output: 50 } },
+    ]), { requests: [request("context:one", 1, { rows: [] })] });
+
+    const rows = ledger.turns[0]!.rows;
+    const replies = rows.filter((row) => row.kind === "assistant");
+    assert.equal(replies.length, 2);
+    const [reply, quiet] = [replies[0]!, replies[1]!];
+    assert.equal(reply.preview, "The lattice is cubic.");
+    assert.deepEqual(reply.usage, { input: 21, output: 6 });
+    assert.equal(quiet?.usage, undefined, "no usage is invented for a reply that reported none");
+    assert.equal(rows.find((row) => row.kind === "tool" && row.text === "run_shell")?.preview, 'run_shell {"command":"ls"}');
+    assert.deepEqual(ledger.subagents[0]!.usage, { input: 400, output: 50 });
+    assert.deepEqual(rows.find((row) => row.subagentId === "subagent:child")?.subagentUsage, { input: 400, output: 50 },
+      "the delegation row carries the sub-agent's usage for its inspector");
+  });
+
   it("reports an empty ledger for an empty index", () => {
     const ledger = buildLedger(index([]), undefined);
     assert.deepEqual(ledger, {

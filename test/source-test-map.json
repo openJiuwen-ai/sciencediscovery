@@ -1486,6 +1486,18 @@
       ]
     },
     {
+      "source": "packages/trajectory/src/index-meta.ts",
+      "risk": "P2",
+      "owner": "trajectory",
+      "tests": [
+        {
+          "source": "packages/trajectory/src/index-meta.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "packages/trajectory/src/input-rows.ts",
       "risk": "P2",
       "owner": "trajectory",

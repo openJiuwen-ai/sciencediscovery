@@ -89,8 +89,15 @@ function rowText(row: LedgerRow): string {
   if (row.kind === "subagent-group") return TEXT.trajectoryView.subagentTitle(row.text);
   if (row.kind === "context" && row.source === undefined && row.toolCount !== undefined) return TEXT.trajectoryView.toolsRow(row.toolCount);
   if (row.kind === "context" && row.source !== undefined) return sourceLabel(row.source);
+  // A reply's preview is what the model wrote; a tool row's is its name and arguments.
+  if (row.preview !== undefined && row.preview !== "") return row.preview;
   if (row.kind === "assistant" && (row.text === "model.completed" || row.text === "Model result")) return "";
   return row.text;
+}
+
+/** A token count, or the dash the table uses for an unreported one. */
+function tokens(value: number | undefined): string {
+  return value === undefined ? TEXT.trajectoryView.timeUnknown : value.toLocaleString(TEXT.languageTag);
 }
 
 function sourceLabel(source: string): string {
@@ -522,6 +529,16 @@ export function Trajectory({ client, sessionId, title, onClose }: Props) {
       ) : null}
 
       <div className="trajectory-split">
+        <div className="trajectory-ledger">
+        {ledger !== undefined && ledger.entryCount > 0 ? (
+          <div className="trajectory-columns" aria-hidden="true">
+            <span>{TEXT.trajectoryView.inspector.event}</span>
+            <span>{TEXT.trajectoryView.inspector.input}</span>
+            <span>{TEXT.trajectoryView.inspector.output}</span>
+            <span>{TEXT.trajectoryView.inspector.thinking}</span>
+            <span />
+          </div>
+        ) : null}
         <div
           className="trajectory-list"
           onScroll={(event) => {
@@ -584,7 +601,7 @@ export function Trajectory({ client, sessionId, title, onClose }: Props) {
                 if (item.type === "sub-earlier") {
                   const sub = subLedgers.get(item.subagentId ?? "");
                   return (
-                    <div className="trajectory-row trajectory-sub-row" data-subagent={item.subagentId} key={item.key}>
+                    <div className="trajectory-row trajectory-sub-row trajectory-status-row" data-subagent={item.subagentId} key={item.key}>
                       <span className="trajectory-event">
                         <button
                           className="trajectory-button"
@@ -601,7 +618,7 @@ export function Trajectory({ client, sessionId, title, onClose }: Props) {
                 }
                 if (item.type === "sub-state") {
                   return (
-                    <div className="trajectory-row trajectory-sub-row" data-subagent={item.subagentId} key={item.key}>
+                    <div className="trajectory-row trajectory-sub-row trajectory-status-row" data-subagent={item.subagentId} key={item.key}>
                       <span className="trajectory-event">
                         <span className="trajectory-kind" data-kind="context">{TEXT.trajectoryView.inspector.subagent}</span>
                         <span className="trajectory-text">
@@ -659,6 +676,17 @@ export function Trajectory({ client, sessionId, title, onClose }: Props) {
                         </button>
                       ) : null}
                     </span>
+                    {/* Only a model reply carries request usage. Other rows keep
+                        the three cells empty so the reported numbers stand out. */}
+                    {row.kind === "assistant" ? (
+                      <>
+                        <span className="trajectory-tokens">{tokens(row.usage?.input)}</span>
+                        <span className="trajectory-tokens">{tokens(row.usage?.output)}</span>
+                        <span className="trajectory-tokens">{tokens(row.usage?.reasoning)}</span>
+                      </>
+                    ) : (
+                      <span className="trajectory-tokens trajectory-tokens-empty" aria-hidden="true" />
+                    )}
                     <span className="trajectory-time" title={row.time ?? undefined}>{span(row) ?? clock(row.time)}</span>
                   </div>
                 );
@@ -666,6 +694,7 @@ export function Trajectory({ client, sessionId, title, onClose }: Props) {
               <div style={{ height: Math.max(0, items.length - end) * ROW_HEIGHT }} aria-hidden="true" />
             </div>
           )}
+        </div>
         </div>
 
         {selected !== undefined ? (
@@ -706,6 +735,13 @@ export function Trajectory({ client, sessionId, title, onClose }: Props) {
                     <>
                       <div><dt>{TEXT.trajectoryView.inspector.subagent}</dt><dd>{selected.subagentLabel ?? selected.subagentId}</dd></div>
                       <div><dt>{TEXT.trajectoryView.inspector.records}</dt><dd>{selected.subagentCount ?? 0}</dd></div>
+                      {selected.subagentUsage !== undefined ? (
+                        <>
+                          <div><dt>{TEXT.trajectoryView.inspector.input}</dt><dd>{tokens(selected.subagentUsage.input)}</dd></div>
+                          <div><dt>{TEXT.trajectoryView.inspector.output}</dt><dd>{tokens(selected.subagentUsage.output)}</dd></div>
+                          <div><dt>{TEXT.trajectoryView.inspector.thinking}</dt><dd>{tokens(selected.subagentUsage.reasoning)}</dd></div>
+                        </>
+                      ) : null}
                       {taskDetail !== undefined ? (
                         <>
                           <div><dt>{TEXT.trajectoryView.inspector.task}</dt><dd>{String(taskArgs(detail).description ?? "—")}</dd></div>
