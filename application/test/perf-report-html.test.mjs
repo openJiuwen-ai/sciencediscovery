@@ -1411,10 +1411,28 @@ test("win smoke: perf-smoke-win.ps1 keeps the mac smoke's rails and chat chain (
   // the move left behind, so a regression in the reader would stay green
   // (review P2 on this head). Pin the real source, and keep one assertion
   // that the .ps1 actually invokes it at both call sites.
+  //
+  // chat 5, the drain bound: the END-TO-END window budget, not a sum of the
+  // eight segment budgets. The old assertion pinned the sum, which was the
+  // wrong arithmetic — the segments are nested (agent-build wraps the two
+  // skills segments, first-byte contains model-dispatch, recording-done sits
+  // in the tail), so summing them counted the same milliseconds more than
+  // once and bounded nothing the product actually spends. Both facts are
+  // true at once after F71b: the reader keeps the segment list for the
+  // callers that still want it, and the .ps1 asks it the WINDOW question.
+  // Pin both, and pin that the sum shape cannot bound the drain again.
   const reader = readFileSync(join(here, "scripts", "read-perf-budget.cjs"), "utf8");
   assert.ok(
     /"run-enqueue",\s*"run-schedule",\s*"agent-build",\s*"skills-list",\s*"skills-import",\s*"model-dispatch",\s*"first-byte",\s*"recording-done"/.test(reader),
-    "chat 5: the eight api components' budgets sum bounds the drain (F39) — pinned in read-perf-budget.cjs, where the list now lives",
+    "chat 5: the eight api components' list still lives in read-perf-budget.cjs (the F71b move)",
+  );
+  assert.ok(
+    /read-perf-budget\.cjs/.test(ps1) && /first-chat-bound/.test(ps1),
+    "chat 5: the drain is bounded by the end-to-end window budget (F39), read through the F71b reader",
+  );
+  assert.ok(
+    !/"chat-bound"\s*\$budgetPath/.test(ps1),
+    "chat 5: the eight-segment sum must not bound the drain — it double-counts",
   );
   assert.ok(/CancellationTokenSource/.test(ps1), "chat 5: PS 5.1 HttpClient.Timeout does not cut a stalled stream — the CTS is the real bound");
   // bot round-20 F54/F55/F56: the budget file path rides ARGV, not the JS
@@ -1438,7 +1456,7 @@ test("win smoke: perf-smoke-win.ps1 keeps the mac smoke's rails and chat chain (
   const readerCalls = [...ps1.matchAll(/& node \$budgetReader "([^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(
     readerCalls.sort(),
-    ["chat-bound", "warmup-done"],
+    ["first-chat-bound", "warmup-done"],
     `chat 5: the smoke reads the budget through read-perf-budget.cjs at both sites (found: ${readerCalls.join(", ") || "none"})`,
   );
   assert.ok(ps1.includes("WARN: cannot read the warmup budget"), "warmup: a broken read falls to the 20s floor with a WARN — the floor exists for a broken number, not a broken read (F55)");
@@ -2059,8 +2077,12 @@ test("F62: the README's stated domain count matches the domains in the budget", 
     shell: ["shell-boot", "shell-ui", "warmup-done"],
     stack: ["unpack", "runner-ready", "memory-graph-ready", "evolve-ready", "api-ready"],
     jw: ["jw-ready", "agent-ready"],
+    // first-chat-e2e is the end-to-end window the eight segments sit
+    // inside — same api domain, and it must be listed here or the orphan
+    // check below reads it as an ungrouped component.
     api: ["run-enqueue", "run-schedule", "agent-build", "skills-list",
-      "skills-import", "model-dispatch", "first-byte", "recording-done"],
+      "skills-import", "model-dispatch", "first-byte", "recording-done",
+      "first-chat-e2e"],
   };
   const all = new Set();
   for (const sess of Object.values(budget.sessions || {})) {
@@ -2351,5 +2373,116 @@ test("F66: with more than six runs the x labels get room to rotate", () => {
     }
   } finally {
     rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+// --- the first-chat end-to-end window in the report -------------------------
+// The user-facing claim is "the end-to-end time and the component times add
+// up". The report is where a reader checks it, so the window row and the
+// reconciliation have to be visible there — and the metric-level curve must
+// show the WINDOW, never a sum of the nested segments.
+
+const SESSIONS_E2E = {
+  // A real ISO generatedAt: the report labels history ticks from it, and a
+  // placeholder string leaves the axis clockless (the curve still renders,
+  // but this fixture is used by a trend test that needs two dated points).
+  machine: "ci-test", generatedAt: "2026-12-01T12:00:00.000Z", toleranceRatio: 1.4,
+  sessions: [{
+    kind: "first",
+    rows: [
+      { component: "run-enqueue", durationMs: 100, verdict: "ok", budget: 10000, sessionKind: "first" },
+      { component: "agent-build", durationMs: 1500, verdict: "ok", budget: 30000, sessionKind: "first" },
+      { component: "first-byte", durationMs: 3000, verdict: "ok", budget: 120000, sessionKind: "first" },
+      { component: "first-chat-e2e", durationMs: 12000, verdict: "ok", budget: 180000, sessionKind: "first" },
+    ],
+    summary: { hang: 0, regression: 0, ok: 4, blocked: 0, skipped: 0 },
+    firstChat: {
+      windowMs: 12000, sumMs: 12000, residualMs: 0, complete: true, missing: [],
+      parts: [
+        { key: "run-enqueue", kind: "segment", ms: 100 },
+        { key: "idle:enqueue->schedule", kind: "gap", ms: 100 },
+        { key: "agent-build", kind: "segment", ms: 1500 },
+        { key: "first-byte", kind: "segment", ms: 3000 },
+        { key: "tail:first-byte->run-end", kind: "segment", ms: 7300 },
+      ],
+      nested: [{ key: "skills-list", inside: "agent-build", ms: 500 }],
+    },
+  }],
+  exitCode: 0,
+};
+
+test("⑤ renders the end-to-end window row and the reconciliation residual", () => {
+  const dir = tmp();
+  try {
+    writeFileSync(join(dir, "sessions.json"), JSON.stringify(SESSIONS_E2E));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "report.html"), "utf8");
+    assert.ok(html.includes("first-chat-e2e"), "the window must be a visible row, not a hidden artifact");
+    // the reconciliation reads as an equality with a zero residual — that is
+    // the literal claim "the end-to-end time and the parts add up".
+    assert.match(html, /端到端 12\.0s = 各部分之和 12\.0s/, "the hint states the reconciliation");
+    assert.match(html, /余量 0ms/, "and the residual, which is what makes it checkable");
+    // and it must NOT claim the segments simply add up — they are nested.
+    assert.ok(html.includes("8 段互相嵌套，不可相加"), "the nesting caveat travels with the numbers");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("⑤'s metric curve shows the window, never a sum of nested segments", () => {
+  // The metric-level curve only renders once the history carries more than
+  // one run (a single point is not a trend), so this uses the two-run
+  // fixture shape the other trend tests use.
+  const { parent, dir } = trendFixture();
+  try {
+    const older = join(parent, "20261201-110000");
+    mkdirSync(older, { recursive: true });
+    // The two runs must NOT be byte-identical: the report dedupes the current
+    // run against a chain entry carrying the same row signature (a trend
+    // entry that already IS this run), which would collapse the history to a
+    // single point and skip the curve entirely.
+    const olderDoc = JSON.parse(JSON.stringify(SESSIONS_E2E));
+    olderDoc.sessions[0].rows = olderDoc.sessions[0].rows.map((r) =>
+      r.component === "first-chat-e2e" ? { ...r, durationMs: 11000 } : r);
+    olderDoc.sessions[0].firstChat = { ...olderDoc.sessions[0].firstChat, windowMs: 11000, sumMs: 11000 };
+    writeFileSync(join(older, "sessions.json"), JSON.stringify(olderDoc));
+    writeFileSync(join(dir, "sessions.json"), JSON.stringify(SESSIONS_E2E));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "report.html"), "utf8");
+    // The label names the window. A "组件时长合计" label here would mean the
+    // curve summed the parts — which double-counts (100+1500+3000+12000).
+    assert.ok(html.includes("端到端窗口"), "the metric curve is labeled as the window");
+    assert.match(html, /非各段求和/, "and says outright that it is not a sum of segments");
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+test("an incomplete ledger makes no reconciliation claim", () => {
+  // A run whose chat never terminated has no window. The report must not
+  // print an equality it cannot back — no residual line at all, and the row
+  // itself carries the hang the verdict layer gave it.
+  const dir = tmp();
+  try {
+    const broken = JSON.parse(JSON.stringify(SESSIONS_E2E));
+    broken.sessions[0].firstChat = {
+      windowMs: null, sumMs: null, residualMs: null, complete: false,
+      missing: ["window: first-chat-run-end-mark not in log"], parts: [], nested: [],
+    };
+    broken.sessions[0].rows = broken.sessions[0].rows.map((r) =>
+      r.component === "first-chat-e2e"
+        ? { ...r, durationMs: null, verdict: "hang", missing: "to event first-chat-run-end-mark (api) not in log" }
+        : r);
+    broken.sessions[0].summary = { hang: 1, regression: 0, ok: 3, blocked: 0, skipped: 0 };
+    writeFileSync(join(dir, "sessions.json"), JSON.stringify(broken));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "report.html"), "utf8");
+    assert.ok(!/各部分之和/.test(html), "no equality is printed when the ledger is incomplete");
+    assert.ok(html.includes("first-chat-run-end-mark"), "the missing event is named instead");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

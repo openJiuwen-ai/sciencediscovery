@@ -582,15 +582,22 @@ send_first_chat() {
   #    segments regardless of how long the model stream stays open; the
   #    mock closes it immediately).
   # F39: the wait, the curl cut, and the drain all read ONE number — the
-  # sum of the eight api hang budgets the gate judges ⑤ by (325 s on the
-  # current table). The old shape summed only two of the eight (150 s)
-  # while curl cut at 120 s, so a chat within every per-component line
-  # (e.g. dispatch 55 s + first byte 110 s) had its terminal status outside
-  # the window the smoke watched — the mandatory-chat rail reported "the
-  # run stalled" and red a healthy build.
+  # end-to-end first-chat window budget the gate judges ⑤ by. The wait must
+  # be at least as long as the window the gate holds the run to: cutting
+  # earlier would kill a run the gate would have judged on time, and the
+  # missing terminal mark would then read as a harness stall.
+  #
+  # This used to SUM the eight segment hang budgets (325 s). That arithmetic
+  # was wrong in the same way the old "components do not add up" reading
+  # was: the segments are nested (agent-build wraps skills-list and
+  # skills-import, first-byte contains model-dispatch, recording-done sits
+  # in the tail), so summing them counts the same milliseconds several
+  # times and produces a number that is not a duration of anything. The
+  # window budget is the coherent bound — it is the total the gate actually
+  # enforces (see parse-perf-timeline.mjs firstChatAccounting).
   local chat_budget_ms chat_budget_s chat_rounds
-  chat_budget_ms="$(node -p "const b=require('$SCRIPT_DIR/../scripts/perf-budget.json').sessions.first; const api=['run-enqueue','run-schedule','agent-build','skills-list','skills-import','model-dispatch','first-byte','recording-done']; api.reduce((s,c)=>s+((b[c]||{}).hangMs||0),0) || 325000" 2>/dev/null || printf 325000)"
-  case "$chat_budget_ms" in (*[!0-9]*|"") chat_budget_ms=325000;; esac
+  chat_budget_ms="$(node -p "const b=require('$SCRIPT_DIR/../scripts/perf-budget.json').sessions.first; ((b['first-chat-e2e']||{}).hangMs) || 180000" 2>/dev/null || printf 180000)"
+  case "$chat_budget_ms" in (*[!0-9]*|"") chat_budget_ms=180000;; esac
   chat_budget_s=$(( chat_budget_ms / 1000 ))
   chat_rounds=$(( chat_budget_ms / 2000 ))
   step "first chat: session=$session_id model=$model_id mock=127.0.0.1:$MOCK_PORT (budget ${chat_budget_s}s)"

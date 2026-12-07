@@ -52,7 +52,7 @@
 import { readFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parsePerfTimeline, splitSessions } from "./lib/parse-perf-timeline.mjs";
+import { parsePerfTimeline, splitSessions, firstChatAccounting } from "./lib/parse-perf-timeline.mjs";
 import { judgeSession, exitCode, BUDGETS, TOLERANCE_RATIO } from "./lib/perf-verdict.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -87,7 +87,17 @@ const sessions = splitSessions(parsePerfTimeline(logText));
 if (sessions.length === 0) {
   failUsage(`no perf sessions found in ${logPath} (no [perf] module-load line?)`);
 }
-const judged = sessions.map((s) => judgeSession(s, undefined, { hangOnly }));
+const judged = sessions.map((s, i) => ({
+  ...judgeSession(s, undefined, { hangOnly }),
+  // The first-chat accounting travels with its session: it is the checkable
+  // form of "end-to-end equals the parts" (a disjoint partition, residual
+  // 0). Emitted only when the session saw a chat — a launch-only session
+  // has no window to account for, and a fabricated all-null ledger would
+  // read as a measurement that failed instead of one that never applied.
+  ...(s.some((e) => e.domain === "api" && e.event === "run-enqueue-enter")
+    ? { firstChat: firstChatAccounting(s) }
+    : {}),
+}));
 const code = exitCode(judged);
 const escalated =
   failOnRegression && judged.some((j) => j.summary.regression > 0) ? 1 : code;
@@ -133,6 +143,24 @@ if (jsonOut) {
       else if (r.verdict === "regression") console.log(`  REG ${line}`);
       else if (r.verdict === "blocked") console.log(`  BLK ${line}  <- blocked by ${r.blockedBy}`);
       else console.log(`  HANG ${line}${r.missing ? `  <- ${r.missing}` : ""}`);
+    }
+    // The reconciliation, printed where a human reads the numbers: the
+    // window, its disjoint parts, and the residual. A non-zero residual
+    // means the partition table no longer describes the chain — worth
+    // seeing in the log rather than discovering in a report discrepancy.
+    if (j.firstChat) {
+      const a = j.firstChat;
+      if (a.complete) {
+        console.log(`      first-chat window: ${a.windowMs}ms = parts ${a.sumMs}ms (residual ${a.residualMs}ms)`);
+        for (const p of a.parts) {
+          console.log(`        ${p.kind === "gap" ? "gap " : "seg "} ${p.key.padEnd(28)} ${String(p.ms).padStart(8)}ms`);
+        }
+        for (const n of a.nested) {
+          console.log(`        nest ${n.key.padEnd(28)} ${String(n.ms).padStart(8)}ms  (inside ${n.inside})`);
+        }
+      } else {
+        console.log(`      first-chat window: INCOMPLETE — ${a.missing.join("; ")}`);
+      }
     }
   }
   if (escalated === 1 && code === 0) {
