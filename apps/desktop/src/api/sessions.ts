@@ -339,9 +339,12 @@ export async function readWorkspaceFile(
   // A response may omit `content-length` (chunked or proxied). The bound is
   // enforced on the bytes as they arrive, so such a file is never read whole
   // into memory before the size is known.
-  if (maxBytes === undefined || response.body === null) {
+  if (maxBytes === undefined) {
     return { bytes: new Uint8Array(await response.arrayBuffer()), mediaType };
   }
+  // A body-less response carries no payload; the bound is met trivially rather
+  // than falling back to a read that the limit would not see.
+  if (response.body === null) return { bytes: new Uint8Array(0), mediaType };
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
