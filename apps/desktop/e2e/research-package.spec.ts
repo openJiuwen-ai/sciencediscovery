@@ -315,7 +315,8 @@ test("session menu exports research with two scope cards", async ({ page }, info
 });
 
 test("the import action defaults to no project and allows an existing project", async ({ page }, info) => {
-  const mock = await installMockApi(page, { sessions: [makeSession({ messages })] });
+  const mock = await installMockApi(page, { sessions: [makeSession({ messages }),
+    makeSession({ id: "session-2", title: "晶格对比", updatedAt: "2026-10-01T08:00:00.000Z" })] });
   const targets: string[] = [];
   await page.route("**/research-package/**", async route => {
     const path = new URL(route.request().url()).pathname;
@@ -383,6 +384,26 @@ test("the import action defaults to no project and allows an existing project", 
       await expect(page.locator(".conversation")).toContainText("下文结论");
     });
   }
+  await test.step("the copies are separate rows and the source Session is untouched", async () => {
+    // #2090 P03 (mock half): the import adds a Session where it was asked to and
+    // leaves every other Session exactly as it was. The API half is another PR's.
+    await expect(page.locator(".side-session-name", { hasText: "恢复的研究" })).toHaveCount(2);
+    await expect(page.locator(".side-session-name", { hasText: "晶格对比" })).toHaveCount(1);
+    await expect(page.locator(".side-session-name", { hasText: "晶体结构分析" })).toHaveCount(1);
+
+    // The source still opens with its own conversation, not the copy's.
+    await page.locator(".side-session-name", { hasText: "晶体结构分析" }).click();
+    await expect(page.locator(".task-head-title")).toHaveText("晶体结构分析");
+    await expect(page.locator(".conversation")).toContainText("下文结论");
+    await expect(page.locator("#composer-textarea")).toBeVisible();
+
+    // The sibling was never part of the import: opening it shows no read-only
+    // notice and no imported evidence strip.
+    await page.locator(".side-session-name", { hasText: "晶格对比" }).click();
+    await expect(page.locator(".task-head-title")).toHaveText("晶格对比");
+    await expect(page.locator(".research-package-notice")).toHaveCount(0);
+  });
+
   expect(targets).toEqual(["inbox-1", "project-1"]);
   await info.attach("journey-report", { body: "Sidebar import, independent create action, no-project default and optional project assignment verified; import opens the read-only snapshot with visible success feedback and the explicit continue action creates the writable research copy.", contentType: "text/plain" });
 });
