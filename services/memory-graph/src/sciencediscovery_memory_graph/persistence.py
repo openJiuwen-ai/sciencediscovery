@@ -396,6 +396,99 @@ def upsert_execution(
         raise
 
 
+def upsert_artifact_version(
+    *,
+    artifact_id: str,
+    version: int,
+    session_id: str,
+    project_id: str | None = None,
+    path: str | None = None,
+    logical_name: str | None = None,
+    media_type: str | None = None,
+    content_hash: str | None = None,
+    turn_id: str | None = None,
+    execution_id: str | None = None,
+) -> bool:
+    """Re-create one Artifact version node from its authoritative store record.
+
+    The Node store's Artifact catalog is the source of truth; the graph is a
+    rebuildable index over it. ``upsert_execution`` writes this node when an
+    execution produces the version, but that mirror is fire-and-forget and
+    skips every version with no execution run (uploads, MCP downloads, reader
+    publishes), and a package import or a local/Neo4j backend switch can leave
+    the catalog ahead of the graph. Without a repair path a citation of an
+    existing version 422s forever ("not found"), because ``list_artifacts`` /
+    ``read_artifact`` read the catalog and keep returning the same value.
+
+    MERGE on the composite ``(artifact_id, version)`` is idempotent and mirrors
+    the execution path's node shape. ``session_id`` is the version's *owning*
+    Session (``ScientificArtifactVersion.sessionId``), not the declaring one:
+    a report in another Session of the same project cites this node, and the
+    chip's card reads it back from the owner. ``reconciled_from_store`` marks a
+    node rebuilt this way so provenance readers can tell it from an execution
+    mirror. Returns False when the graph is unreachable.
+    """
+    driver = handle()
+    if not driver.is_reachable():
+        log.warning("upsert_artifact_version skipped: graph unreachable (artifact=%s v%s)",
+                    artifact_id, version)
+        return False
+    try:
+        with driver.session() as session:
+            session.run(
+                """
+                MERGE (a:Artifact {artifact_id: $artifact_id, version: $version})
+                  ON CREATE SET a.session_id   = $session_id,
+                                a.project_id   = $project_id,
+                                a.path         = $path,
+                                a.logical_name = $logical_name,
+                                a.media_type   = $media_type,
+                                a.content_hash = $content_hash,
+                                a.turn_id      = $turn_id,
+                                a.created_at   = datetime(),
+                                a.reconciled_from_store = true
+                  ON MATCH  SET a.project_id   = coalesce($project_id, a.project_id),
+                                a.path         = coalesce($path, a.path),
+                                a.logical_name = coalesce($logical_name, a.logical_name),
+                                a.media_type   = coalesce($media_type, a.media_type),
+                                a.content_hash = coalesce($content_hash, a.content_hash),
+                                a.turn_id      = coalesce($turn_id, a.turn_id),
+                                a.session_id   = coalesce(a.session_id, $session_id)
+                """,
+                artifact_id=artifact_id,
+                version=version,
+                session_id=session_id,
+                project_id=project_id,
+                path=path,
+                logical_name=logical_name,
+                media_type=media_type,
+                content_hash=content_hash,
+                turn_id=turn_id,
+            ).consume()
+            # Best-effort producer edge: the execution mirror may still have
+            # written the Code node even when it lost the Artifact write. A
+            # missing Code matches nothing, so the node stays without a
+            # producer instead of failing the repair.
+            if execution_id:
+                session.run(
+                    """
+                    MATCH (c:Code {code_id: $code_id})
+                    MATCH (a:Artifact {artifact_id: $artifact_id, version: $version})
+                    MERGE (c)-[:produces]->(a)
+                    """,
+                    code_id=execution_id,
+                    artifact_id=artifact_id,
+                    version=version,
+                ).consume()
+        log.info("upsert_artifact_version done: artifact=%s v%s session=%s",
+                 artifact_id, version, session_id)
+        return True
+    except Exception as exc:
+        log.exception("upsert_artifact_version failed: artifact=%s v%s: %s",
+                      artifact_id, version, exc)
+        raise
+
+
 def _upsert_execution_child(
     *,
     driver: Any,

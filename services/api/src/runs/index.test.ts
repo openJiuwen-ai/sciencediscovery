@@ -19,7 +19,7 @@ import { mkdir, rm } from "node:fs/promises";
 import { resolve } from "node:path";
 
 
-import type { PermissionRequest, RunStreamEvent, SessionRun } from "@sciencediscovery/schema";
+import type { PermissionRequest, RunStreamEvent, ScientificArtifact, ScientificArtifactVersion, SessionRun } from "@sciencediscovery/schema";
 
 import { installApiTestModelCatalog } from "../model-catalog.fixture.js";
 import { SessionStore } from "../store.js";
@@ -35,6 +35,7 @@ import {
   firstUserAuthoredMessage,
   resolveSpecialistCapabilities,
   hasConversation,
+  resolveArtifactCitations,
   skillAuthoringCommandPrompt,
   splitArtifactVersionSuffix,
 } from "./index.js";
@@ -127,6 +128,108 @@ test("a path-only declaration forwards force_new_version to the recorder", () =>
     artifactDeclarationBindingOptions({ toolCallId: "call-1", forceNewArtifact: true }, "run-1"),
     { forceNewArtifact: true },
   );
+});
+
+function artifactFixture(overrides: Partial<ScientificArtifact> = {}): ScientificArtifact {
+  return {
+    createdAt: "2026-12-01T00:00:00Z",
+    createdInSessionId: "sess-owner",
+    createdInSessionTitle: "Owner",
+    currentVersion: 4,
+    id: "art-cross",
+    kind: "figure",
+    logicalName: "figure.svg",
+    name: "figure.svg",
+    origin: "llm_declared",
+    projectId: "proj-1",
+    sessionId: "sess-owner",
+    updatedAt: "2026-12-02T00:00:00Z",
+    ...overrides,
+  };
+}
+
+function versionFixture(version: number, overrides: Partial<ScientificArtifactVersion> = {}): ScientificArtifactVersion {
+  return {
+    artifactId: "art-cross",
+    content: { hash: `hash-${version}`, size: 10 },
+    createdAt: `2026-12-0${version}T00:00:00Z`,
+    executionRunIds: [`exec-${version}`],
+    id: `version-${version}`,
+    inputArtifactVersionIds: [],
+    mediaType: "image/svg+xml",
+    projectId: "proj-1",
+    sessionId: version === 1 ? "sess-owner" : "sess-owner",
+    sourcePath: `figures/figure-v${version}.svg`,
+    turnId: `turn-${version}`,
+    version,
+    ...overrides,
+  };
+}
+
+function citationStore(artifacts: ScientificArtifact[], versions: ScientificArtifactVersion[]) {
+  return {
+    getProjectArtifact: (projectId: string, artifactId: string) =>
+      artifacts.find((candidate) => candidate.projectId === projectId && candidate.id === artifactId),
+    listProjectArtifactVersions: (projectId: string, artifactId: string) =>
+      versions.filter((candidate) => candidate.projectId === projectId && candidate.artifactId === artifactId),
+  };
+}
+
+test("resolveArtifactCitations pins a cross-Session cite to the latest version and carries its catalog record", () => {
+  const artifact = artifactFixture();
+  const versions = [versionFixture(1), versionFixture(4, {
+    content: { hash: "hash-4", size: 20 },
+    sessionId: "sess-owner",
+  })];
+  const resolved = resolveArtifactCitations(citationStore([artifact], versions), "proj-1", {
+    artifact1: "art-cross",
+  });
+  assert.ok(!("error" in resolved));
+  assert.deepEqual(resolved.aliases, { artifact1: "art-cross" });
+  assert.deepEqual(resolved.versions, { artifact1: 4 });
+  // The record travels with the claim so the sidecar can rebuild a missing
+  // Artifact node; the owning Session (not the declaring one) rides along.
+  assert.deepEqual(resolved.metadata.artifact1, {
+    artifactId: "art-cross",
+    version: 4,
+    sessionId: "sess-owner",
+    projectId: "proj-1",
+    path: "figures/figure-v4.svg",
+    logicalName: "figure.svg",
+    mediaType: "image/svg+xml",
+    contentHash: "hash-4",
+    turnId: "turn-4",
+    executionRunId: "exec-4",
+  });
+});
+
+test("resolveArtifactCitations honors an explicit #vN and falls back to the artifact name for a missing sourcePath", () => {
+  const artifact = artifactFixture();
+  const versions = [versionFixture(1, { sourcePath: undefined }), versionFixture(4)];
+  const resolved = resolveArtifactCitations(citationStore([artifact], versions), "proj-1", {
+    artifact1: "art-cross#v1",
+  });
+  assert.ok(!("error" in resolved));
+  assert.deepEqual(resolved.versions, { artifact1: 1 });
+  assert.equal(resolved.metadata.artifact1!.path, "figure.svg");
+});
+
+test("resolveArtifactCitations reports a catalog miss as artifact_version_not_found before the sidecar runs", () => {
+  const resolved = resolveArtifactCitations(citationStore([], []), "proj-1", {
+    artifact1: "art-absent",
+  });
+  assert.ok("error" in resolved);
+  assert.equal(resolved.error.code, "artifact_version_not_found");
+  assert.match(resolved.error.message, /not in this Project/);
+});
+
+test("resolveArtifactCitations refuses a deleted artifact", () => {
+  const artifact = artifactFixture({ deletedAt: "2026-12-06T00:00:00Z" });
+  const resolved = resolveArtifactCitations(citationStore([artifact], [versionFixture(1)]), "proj-1", {
+    artifact1: "art-cross",
+  });
+  assert.ok("error" in resolved);
+  assert.equal(resolved.error.code, "artifact_version_not_found");
 });
 
 test("Skill authoring slash commands expand into guarded Agent workflows", () => {

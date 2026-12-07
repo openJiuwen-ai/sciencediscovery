@@ -27,6 +27,7 @@
 import { Buffer } from "node:buffer";
 
 import type {
+  ArtifactVersionMirror,
   ComposerReferenceKind,
   DeclareChipEntry,
   DeclareClaimInput,
@@ -49,6 +50,7 @@ import type {
 } from "@sciencediscovery/schema";
 
 export type {
+  ArtifactVersionMirror,
   DeclareChipEntry,
   DeclareClaimInput,
   DeclareClaimOk,
@@ -1243,6 +1245,30 @@ export class MemoryGraphClient {
         // The Node-side declare callback fills this from the store; the LLM
         // never sees versions. Absent → sidecar falls back to latest.
         ...(input.citesArtifactVersions ? { cites_artifact_versions: input.citesArtifactVersions } : {}),
+        // The same versions' authoritative catalog records. The sidecar repairs
+        // a missing Artifact node from these before writing the supports edge:
+        // the graph mirror can lag or miss a version entirely (fire-and-forget
+        // failure, no execution run, package import, backend switch), while
+        // list_artifacts/read_artifact keep reading the catalog. Keys align with
+        // cites_artifact_aliases.
+        ...(input.citesArtifactMetadata
+          ? {
+              cites_artifact_metadata: Object.fromEntries(
+                Object.entries(input.citesArtifactMetadata).map(([alias, ref]) => [alias, {
+                  artifact_id: ref.artifactId,
+                  version: ref.version,
+                  session_id: ref.sessionId,
+                  ...(ref.projectId ? { project_id: ref.projectId } : {}),
+                  ...(ref.path ? { path: ref.path } : {}),
+                  ...(ref.logicalName ? { logical_name: ref.logicalName } : {}),
+                  ...(ref.mediaType ? { media_type: ref.mediaType } : {}),
+                  ...(ref.contentHash ? { content_hash: ref.contentHash } : {}),
+                  ...(ref.turnId ? { turn_id: ref.turnId } : {}),
+                  ...(ref.executionRunId ? { execution_id: ref.executionRunId } : {}),
+                }]),
+              ),
+            }
+          : {}),
         // sourcefile cites: alias → file_id for uploaded non-PDF data files
         // that directly support the claim (SourceFile -[:supports]-> Claim).
         // No version companion (SourceFile has no version). Absent → no
@@ -1281,6 +1307,26 @@ export class MemoryGraphClient {
       artifact_version: artifactVersion,
       claim_ids: claimIds,
       session_id: sessionId,
+    });
+  }
+
+  /** Rebuild one Artifact version node from its authoritative catalog record.
+   *  Idempotent (the sidecar MERGEs on the composite key). The compensating
+   *  mirror for versions the execution mirror never wrote (no run) or lost
+   *  (fire-and-forget failure). Citation repairs travel inline with the claim
+   *  instead of through this call, so a citation never races the repair. */
+  async reconcileArtifactVersion(ref: ArtifactVersionMirror): Promise<void> {
+    await this.post("/observe/artifact-version", {
+      artifact_id: ref.artifactId,
+      version: ref.version,
+      session_id: ref.sessionId,
+      ...(ref.projectId ? { project_id: ref.projectId } : {}),
+      ...(ref.path ? { path: ref.path } : {}),
+      ...(ref.logicalName ? { logical_name: ref.logicalName } : {}),
+      ...(ref.mediaType ? { media_type: ref.mediaType } : {}),
+      ...(ref.contentHash ? { content_hash: ref.contentHash } : {}),
+      ...(ref.turnId ? { turn_id: ref.turnId } : {}),
+      ...(ref.executionRunId ? { execution_id: ref.executionRunId } : {}),
     });
   }
 
@@ -1527,6 +1573,8 @@ export interface ObserveSearchProgressPayload {
 export class MemoryGraphSink {
   private readonly client: MemoryGraphClient | null;
   private readonly isEnabled: () => boolean;
+  /** Backoff between mirror retries; overridable so tests do not sleep. */
+  private readonly retryDelaysMs: readonly number[];
   /** Per-search event buffers; see `observeSearchProgress`. */
   private readonly searchBuffers = new Map<string, {
     records: unknown[];
@@ -1535,9 +1583,10 @@ export class MemoryGraphSink {
     timer?: NodeJS.Timeout;
   }>();
 
-  constructor(client: MemoryGraphClient | null, enabled: () => boolean) {
+  constructor(client: MemoryGraphClient | null, enabled: () => boolean, options: { retryDelaysMs?: readonly number[] } = {}) {
     this.client = client;
     this.isEnabled = enabled;
+    this.retryDelaysMs = options.retryDelaysMs ?? [250, 1000];
   }
 
   /** Live toggle state, read from the store on each call so flipping the
@@ -1548,6 +1597,33 @@ export class MemoryGraphSink {
     return this.isEnabled();
   }
 
+  /** Run one fire-and-forget mirror, retrying a bounded number of times.
+   *
+   * A transient sidecar failure used to drop the write for good. The Artifact
+   * node it would have written is exactly what a later `declare_claim` looks
+   * for, so the user-visible symptom was a citation that failed forever.
+   * Only transport/5xx failures retry: `MemoryGraphClient.post` reports those
+   * as ``failed: <status>``, while a 4xx payload error cannot heal. Never
+   * throws into the caller. */
+  private mirrorWithRetry(description: string, run: () => Promise<void>): void {
+    const attempt = (index: number): void => {
+      void run()
+        .then(() => undefined)
+        .catch((error: unknown) => {
+          const message = error instanceof Error ? error.message : String(error);
+          const delay = this.retryDelaysMs[index];
+          if (delay !== undefined && !/\bfailed: 4\d\d\b/.test(message)) {
+            mgLog.warn("%s (attempt %d), retrying in %dms: %s",
+              description, index + 1, delay, message);
+            setTimeout(() => attempt(index + 1), delay);
+            return;
+          }
+          mgLog.warn("%s: %s", description, message);
+        });
+    };
+    attempt(0);
+  }
+
   /** Never throws into the caller. Errors are swallowed and logged. */
   observeExecution(payload: ObserveExecutionPayload): void {
     if (!this.isEnabled() || !this.client) {
@@ -1556,14 +1632,26 @@ export class MemoryGraphSink {
     }
     mgLog.info("execution finished, mirroring to memory graph: execution=%s session=%s",
       payload.executionId, payload.sessionId);
-    void this.client
-      .observeExecution(payload)
-      .then(() => undefined)
-      .catch((error: unknown) => {
-        mgLog.warn("mirror failed: execution=%s session=%s, error %s",
-          payload.executionId, payload.sessionId,
-          error instanceof Error ? error.message : String(error));
-      });
+    this.mirrorWithRetry(
+      `mirror failed: execution=${payload.executionId} session=${payload.sessionId}`,
+      () => this.client!.observeExecution(payload),
+    );
+  }
+
+  /** Rebuild one Artifact version node from its catalog record. Never throws;
+   *  a disabled/unreachable graph leaves the write to the citation path, which
+   *  carries the same record inline. */
+  reconcileArtifactVersion(ref: ArtifactVersionMirror): void {
+    if (!this.isEnabled() || !this.client) {
+      mgLog.debug("mirror skipped: memory graph not enabled (artifact=%s v%s)", ref.artifactId, ref.version);
+      return;
+    }
+    mgLog.info("artifact version registered, reconciling memory graph node: artifact=%s v%s session=%s",
+      ref.artifactId, ref.version, ref.sessionId);
+    this.mirrorWithRetry(
+      `artifact version mirror failed: artifact=${ref.artifactId} v${ref.version}`,
+      () => this.client!.reconcileArtifactVersion(ref),
+    );
   }
 
   /** Mirror a tool call into one ToolCall + its products (unified path).
