@@ -127,7 +127,17 @@ export function createDirectoryConsent(options: {
       return { state: "blocked", paths: [], blockedPaths,
         instruction: `Host directory access remains blocked: ${blockedPaths.map((entry) => `${entry.path} (${entry.reason})`).join("; ")}. Declare exact absolute data directories, not sensitive or broad roots.` };
     }
-    const purpose = input.purpose.trim().replace(/\s+/g, " ");
+    // `purpose` and `runnerId` are interpolated into the card's sentence too,
+    // so they need the same guard as the paths: a line separator here lets a
+    // model append a sentence that reads as part of the approved scope, and a
+    // bidi override reorders the scope around a clean path. The check runs on
+    // the raw values, before the whitespace collapse below, because `\s`
+    // matches U+2028/U+2029: folding them into spaces would silently accept a
+    // separator rather than refuse a purpose the card cannot state faithfully.
+    const rawPurpose = (input.purpose ?? "").trim();
+    if (CARD_SPOOFING_CHARACTERS.test(rawPurpose)) throw new Error("Directory purpose must not contain control characters");
+    if (CARD_SPOOFING_CHARACTERS.test(runnerId)) throw new Error("Runner id must not contain control characters");
+    const purpose = rawPurpose.replace(/\s+/g, " ");
     if (!purpose || purpose.length > 100) throw new Error("Directory purpose must be 1–100 characters");
     const resource = "sandbox-directory:" + createHash("sha256").update(JSON.stringify({ session: options.sessionId,
       agent: options.agentId, run: options.executionId, root: options.rootRunId, runnerId, paths })).digest("hex");

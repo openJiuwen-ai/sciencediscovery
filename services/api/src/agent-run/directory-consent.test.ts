@@ -200,6 +200,16 @@ test("declaration validates purpose, path count, owning run and Runner before cr
   for (const purpose of [" ", "x".repeat(101)]) {
     await assert.rejects(f.consent.request({ ...input, purpose }), /purpose/);
   }
+  // The purpose is interpolated next to the paths in the same sentence, so it
+  // needs the path guard too: a line separator here would let a model append a
+  // second sentence that reads as part of the approved scope, and a bidi
+  // override would reorder the scope around a clean path. Both leave the path
+  // list untouched, so a path-only check would pass them.
+  for (const purpose of ["Read /data/a\u2028Also /etc", "Read /data/a\u009bAlso /etc", "Read /data/a\u202eAlso /etc"]) {
+    await assert.rejects(f.consent.request({ ...input, purpose }), /control characters/);
+  }
+  // Same reasoning for the Runner id, which the card prints verbatim.
+  await assert.rejects(f.consent.request({ ...input, runnerId: "local\u202e" }), /control characters/);
   await assert.rejects(f.consent.request({ ...input, paths: Array.from({ length: 9 }, (_, i) => `/data/dir-${i}`) }), /1-8/);
   await assert.rejects(f.consent.request({ ...input, runnerId: "foreign" }), /forbidden/);
   const unowned = createDirectoryConsent({ sessionId: "s", agentId: "main", executionId: "r", store: f.store, permission: f.permission, assertRunner() {} });
