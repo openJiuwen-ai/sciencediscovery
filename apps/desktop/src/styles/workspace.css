@@ -1244,14 +1244,18 @@ button.tree-filecount:hover { color: var(--primary-strong); }
 .file-diff-columns {
   display: grid;
   flex: 1 1 auto;
-  /* Each column is at least as wide as its longest line, and the two scroll
-     together as one surface: a long line is reachable rather than clipped. */
-  grid-template-columns: minmax(max-content, 1fr) minmax(max-content, 1fr);
+  /* Both tracks stay half of the surface; a long line scrolls inside its own
+     column (the scroll positions are kept in step), so the two sides are
+     always visible together. */
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   min-height: 0;
-  overflow: auto;
 }
 
-.file-diff-column { min-width: 0; }
+.file-diff-column {
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior: none;
+}
 .file-diff-column + .file-diff-column { border-left: 1px solid var(--border-soft); }
 
 .file-diff-line {
