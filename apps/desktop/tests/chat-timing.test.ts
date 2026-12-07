@@ -140,20 +140,26 @@ test("run events record the run's own phases and the first of each kind of model
   timeRunEvent(timing, event({ content: "", type: "assistant.snapshot" }));
   timeRunEvent(timing, event({ delta: "你", type: "assistant.delta" }));
   timeRunEvent(timing, event({ delta: "好", type: "assistant.delta" }));
+  timeRunEvent(timing, event({ responseId: "response-1", turn: 1, type: "assistant.response.settled" }));
   timeRunEvent(timing, event({ message: { content: "你好" }, type: "run.completed" }));
   // A replay delivers the queueing again; it must not add a second line.
   timeRunEvent(timing, event({ run: { id: "r1" }, type: "run.queued" }));
+  // A turn broken by tool calls settles more than one response. Each is
+  // recorded, because the last of them is where the reply ends.
+  timeRunEvent(timing, event({ responseId: "response-2", turn: 2, type: "assistant.response.settled" }));
   assert.deepEqual(h.lines.map((line) => [line.phase, line.runId]), [
     ["run.queued", "r1"],
     ["run.started", "r1"],
     ["first_thinking", "r1"],
     ["first_text", "r1"],
+    ["reply_end", "r1"],
     ["run.completed", "r1"],
+    ["reply_end", "r1"],
   ]);
   // The two arrivals that put text on screen each asked for their frame.
   timing.committed();
   h.flushFrame();
-  assert.deepEqual(phases(h.lines).slice(5), ["first_text_paint", "completed_paint"]);
+  assert.deepEqual(phases(h.lines).slice(7), ["first_text_paint", "completed_paint"]);
 });
 
 test("timing is off until the stored switch is set", () => {

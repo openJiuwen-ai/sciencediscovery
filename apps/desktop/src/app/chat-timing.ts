@@ -200,6 +200,12 @@ export function timeRunEvent(timing: ChatTiming, event: RunStreamEvent | null): 
       timing.once(event.type);
       timing.paint("completed_paint");
       break;
+    case "assistant.response.settled":
+      // The service sends a response's last text ahead of this event, so the
+      // response is complete on the wire when it arrives. A turn interrupted
+      // by tool calls has several responses; the last of them ends the reply.
+      timing.mark("reply_end");
+      break;
     case "assistant.thinking.delta":
     case "assistant.thinking.snapshot":
       // A snapshot replaces the text so far; an empty one shows nothing yet.

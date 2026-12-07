@@ -250,8 +250,11 @@ localStorage.setItem("sciencediscovery-desktop:chat-timing", "1")
 | `run.queued`、`run.started`、`run.completed` | 与同名事件一起到达；服务端日志里对应的结束阶段叫 `completed` |
 | `first_thinking`、`first_text` | 第一段思考、第一段正文到达 |
 | `first_text_paint`、`completed_paint` | 承载上述正文的那次提交之后的下一帧，也就是它第一次上屏的时刻 |
+| `reply_end` | 一段模型回答的最后一片正文到达，与 `assistant.response.settled` 同时。被工具调用打断的回合有多段回答，每段各记一条，最后一条就是完整回复到达的时刻，早于 `run.completed` |
 | `stream_end` | 服务端关闭了响应 |
 | `settled` | 回合结束后重新读取会话、运行列表和面板完成 |
+
+所以「完整回复到达」的时刻取该回合最后一条 `reply_end`，正文在其后的一帧内上屏；`run.completed` 及其后的阶段发生在回复已经完整之后。
 
 流异常结束时记为 `failed`，随后照常重新读取并记到 `settled`；离开会话而中止的流记为 `aborted`，此后不再有记录。窗口隐藏时浏览器不绘制，两个 `*_paint` 阶段要等窗口重新可见才会出现。
 

@@ -261,8 +261,11 @@ Once on, every message sent writes one `[chat.timing] {...}` line to the console
 | `run.queued`, `run.started`, `run.completed` | With the events of the same names; the matching final phase in the service's log is called `completed` |
 | `first_thinking`, `first_text` | The first thinking and the first body text arrive |
 | `first_text_paint`, `completed_paint` | The first frame after the commit that carries that text — the moment it first reaches the screen |
+| `reply_end` | The last of a model response's text has arrived, together with `assistant.response.settled`. A turn interrupted by tool calls has several responses, each with its own record; the last of them is when the complete reply has arrived, ahead of `run.completed` |
 | `stream_end` | The service closed the response |
 | `settled` | The re-read of the conversation, the run list and the panel after the turn has ended |
+
+So the moment the complete reply has arrived is the turn's last `reply_end`; the text is on screen within a frame of it. `run.completed` and the phases after it happen once the reply is already complete.
 
 A stream that ends in an error is recorded as `failed`, and the conversation is still re-read through to `settled`. A stream aborted by leaving the Session is recorded as `aborted`, with nothing after it. A hidden window paints nothing, so the two `*_paint` phases wait until it is visible again.
 

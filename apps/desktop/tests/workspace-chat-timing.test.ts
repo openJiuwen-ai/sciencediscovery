@@ -64,8 +64,9 @@ const TURN = [
   'id: 2\ndata: {"type":"run.started","runId":"r1","model":{"name":"m"},"settings":{}}\n\n',
   'id: 3\ndata: {"type":"assistant.delta","delta":"你"}\n\n',
   'id: 4\ndata: {"type":"assistant.delta","delta":"好"}\n\n',
-  'id: 5\ndata: {"type":"run.completed","message":{"id":"a1","role":"assistant","content":"你好"}}\n\n',
-  'id: 6\ndata: {"type":"run.status","status":"completed","run":{"id":"r1","status":"completed"}}\n\n',
+  'id: 5\ndata: {"type":"assistant.response.settled","responseId":"response-1","turn":1}\n\n',
+  'id: 6\ndata: {"type":"run.completed","message":{"id":"a1","role":"assistant","content":"你好"}}\n\n',
+  'id: 7\ndata: {"type":"run.status","status":"completed","run":{"id":"r1","status":"completed"}}\n\n',
 ];
 
 /**
@@ -208,6 +209,7 @@ test("a turn records each phase from the send to the settled transcript", async 
       "run.queued",
       "run.started",
       "first_text",
+      "reply_end",
       "run.completed",
       "stream_end",
       "settled",
