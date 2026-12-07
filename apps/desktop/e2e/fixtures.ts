@@ -165,6 +165,10 @@ export interface MockOptions {
    *  on. The transcript is rebuilt from these alone — the stored messages stay
    *  as they were listed. */
   runsBySession?: Record<string, ReplayRecord[]>;
+  /** Frames of a Session's trajectory index, one per read, the last repeating.
+   *  A spec uses this to watch the board pick up records while a run is live;
+   *  a Session with no entry answers the one static fixture. */
+  trajectoryFramesBySession?: Record<string, unknown[]>;
   /** The catalog behind `GET .../subagents`, keyed by Session id. It is the only
    *  place a replayed child's steps live, so a spec that opens one needs both
    *  the snapshot in the run's log and the row here. */
@@ -517,6 +521,9 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
   // `release`. Everything else answers immediately.
   let released = false;
   let failOnceUsed = false;
+  // How many times each Session's trajectory index has been read, so a spec
+  // can hand out one frame per read and watch a live board grow.
+  const trajectoryReads = new Map<string, number>();
   let resolveHeld: () => void = () => {};
   const held = new Promise<void>((resolve) => {
     resolveHeld = resolve;
@@ -1010,6 +1017,12 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
       if (trajectoryIndex && method === "GET") {
         const session = state.sessions.find((entry) => entry.id === trajectoryIndex[1]);
         if (!session) return json(route, 404, { error: "Session not found" });
+        const frames = options.trajectoryFramesBySession?.[session.id];
+        if (frames !== undefined && frames.length > 0) {
+          const read = trajectoryReads.get(session.id) ?? 0;
+          trajectoryReads.set(session.id, read + 1);
+          return json(route, 200, frames[Math.min(read, frames.length - 1)]);
+        }
         return json(route, 200, trajectoryFixture(session.id).index);
       }
       const trajectoryDetail = /^\/api\/sessions\/([^/]+)\/trajectory\/detail$/.exec(path);

@@ -410,12 +410,23 @@ export function Trajectory({ client, sessionId, title, onClose, running = false,
     }
   }, [client, index, inputs, sessionId]);
 
+  // The interval owns one controller for the life of the run. `poll` changes
+  // identity whenever a tick lands new state, so depending on it here would
+  // rebuild the timer and abort the detail read the previous tick started;
+  // the ref keeps the latest closure without touching the controller.
+  const pollRef = useRef(poll);
+  useEffect(() => { pollRef.current = poll; }, [poll]);
+
   useEffect(() => {
     if (!running) return;
     const controller = new AbortController();
-    const timer = setInterval(() => { void poll(controller.signal); }, pollMs);
+    const timer = setInterval(() => {
+      // A hidden window costs nothing to skip; it asks again when shown.
+      if (typeof document !== "undefined" && document.hidden) return;
+      void pollRef.current(controller.signal);
+    }, pollMs);
     return () => { controller.abort(); clearInterval(timer); };
-  }, [poll, pollMs, running]);
+  }, [pollMs, running]);
 
   useEffect(() => { selectedRef.current = selected; }, [selected]);
   // A live read lands its records at the end; only a reader already there is
@@ -426,7 +437,8 @@ export function Trajectory({ client, sessionId, title, onClose, running = false,
     if (element !== null && following.current) element.scrollTop = element.scrollHeight;
   }, [liveTick]);
 
-  const loadEarlierSubagent = useCallback(async (id: string) => {    const state = subLedgers.get(id);
+  const loadEarlierSubagent = useCallback(async (id: string) => {
+    const state = subLedgers.get(id);
     if (state?.ledger === undefined || state.loading === true || index === undefined) return;
     const loaded = new Set((state.inputs?.requests ?? [])
       .filter((request) => request.missing !== true)

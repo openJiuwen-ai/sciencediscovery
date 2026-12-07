@@ -550,7 +550,10 @@ describe("trajectory board", () => {
       entry: toolEntry, value: { result }, context: { input: {}, blocks: [], assembly: {}, state: {} },
     });
     const liveIndex = { ...index, entries: index.entries.map((entry) => entry.id === "entry-t1" ? toolEntry : entry) };
-    const stub = new StubClient().reply(liveIndex).reply(inputs).reply(detail("partial")).reply(liveIndex).reply(detail("still running"));
+    // The refreshed detail lands after a render, as a real request does, so a
+    // controller torn down by this tick would abort it and the test would fail.
+    const delayed = new Promise((resolve) => setTimeout(() => resolve(detail("still running")), 20));
+    const stub = new StubClient().reply(liveIndex).reply(inputs).reply(detail("partial")).reply(liveIndex).reply(delayed);
     const host = keyboardHost();
     let view!: ReactTestRenderer;
     await act(async () => {

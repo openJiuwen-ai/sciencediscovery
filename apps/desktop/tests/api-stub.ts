@@ -53,6 +53,20 @@ export class StubClient {
     this.calls.push({ init, path });
     const next = this.responses.shift();
     if (next instanceof Error) return Promise.reject(next);
+    // A queued promise can be delayed past a render; like a real request, it
+    // then fails when the caller's signal is aborted in the meantime.
+    if (next instanceof Promise) {
+      return new Promise<T>((resolve, reject) => {
+        const signal = init.signal;
+        const abort = (): void => reject(new DOMException("Aborted", "AbortError"));
+        if (signal?.aborted === true) { abort(); return; }
+        signal?.addEventListener("abort", abort, { once: true });
+        void Promise.resolve(next).then(
+          (value) => { signal?.removeEventListener("abort", abort); resolve(value as T); },
+          (reason) => { signal?.removeEventListener("abort", abort); reject(reason as Error); },
+        );
+      });
+    }
     return Promise.resolve(next as T);
   };
 
