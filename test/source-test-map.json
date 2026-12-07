@@ -199,6 +199,11 @@
           "source": "services/api/src/mcp/transport-fault-st.test.ts",
           "layer": "st",
           "complexity": "C2"
+        },
+        {
+          "source": "services/api/src/mcp/recovery-ledger-st.test.ts",
+          "layer": "st",
+          "complexity": "C2"
         }]
     },
     {
