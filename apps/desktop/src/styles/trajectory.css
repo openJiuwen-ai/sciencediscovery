@@ -429,6 +429,103 @@
   color: var(--discovery-strong);
 }
 
+/* The overview strip above the ledger: one lane per Agent, real-time blocks. */
+.trajectory-timeline {
+  flex: 0 0 auto;
+  padding: 6px 16px 4px;
+  border-bottom: 1px solid var(--border-soft);
+  background: var(--surface-subtle);
+  user-select: none;
+}
+
+.trajectory-timeline-lanes {
+  position: relative;
+}
+
+.trajectory-timeline-lane {
+  position: relative;
+  height: 22px;
+}
+
+.trajectory-timeline-label {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 64px;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 22px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.trajectory-timeline-track {
+  position: absolute;
+  left: 64px;
+  right: 0;
+  top: 0;
+  bottom: 0;
+  border-left: 1px solid var(--border);
+  cursor: crosshair;
+}
+
+.trajectory-timeline-block {
+  position: absolute;
+  top: 4px;
+  height: 14px;
+  min-width: 2px;
+  border: 1px solid var(--primary-border-soft);
+  border-radius: 3px;
+  background: var(--primary-soft);
+  cursor: pointer;
+}
+
+.trajectory-timeline-block[data-kind="tool"],
+.trajectory-timeline-block[data-kind="tool-result"] {
+  border-color: var(--insight-strong);
+  background: var(--insight-soft);
+}
+
+.trajectory-timeline-block[data-kind="mcp"] {
+  border-color: var(--discovery-strong);
+  background: var(--discovery-soft);
+}
+
+.trajectory-timeline-block[data-selected="true"] {
+  z-index: 1;
+  box-shadow: 0 0 0 1.5px var(--primary);
+}
+
+.trajectory-timeline-selection {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: var(--primary-tint);
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+.trajectory-timeline-tooltip {
+  position: absolute;
+  z-index: 6;
+  margin-top: -4px;
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 11px;
+  white-space: nowrap;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.12);
+  pointer-events: none;
+  transform: translate(-50%, -100%);
+}
+
+.trajectory-row[data-timeline-focus="outside"] {
+  opacity: 0.35;
+}
+
 /* The 对话 / 轨迹 switch in the session header. */
 .view-toggle {
   display: inline-flex;

@@ -1,0 +1,223 @@
+// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+import { useEffect, useMemo, useRef, useState } from "react";
+
+import {
+  clampDomain, domainOf, downsampleBlocks, isZoomed, layoutLane, panDomain, selectionRange,
+  timeAt, zoomDomain, type TimeBlock, type TimeDomain,
+} from "../app/trajectory-time-scale.js";
+import { TEXT } from "../text.js";
+
+interface Lane {
+  id: string;
+  label: string;
+}
+
+interface Props {
+  blocks: readonly TimeBlock[];
+  lanes: readonly Lane[];
+  selectedRowKey?: string;
+  selection?: TimeDomain;
+  actualDuration: boolean;
+  onSelect(rowKey: string): void;
+  onSelectionChange(range: TimeDomain | undefined): void;
+}
+
+const LABEL_WIDTH = 64;
+const LANE_HEIGHT = 22;
+const DRAG_THRESHOLD = 3;
+const HOVER_DELAY = 500;
+
+function clock(milliseconds: number): string {
+  return new Date(milliseconds).toLocaleTimeString(TEXT.languageTag, {
+    hour: "2-digit", minute: "2-digit", second: "2-digit",
+  });
+}
+
+function duration(milliseconds: number): string {
+  return milliseconds >= 1000 ? `${(milliseconds / 1000).toFixed(1)} s` : `${Math.round(milliseconds)} ms`;
+}
+
+/**
+ * The overview strip above the ledger: one lane per Agent, real-time blocks,
+ * drag to filter, wheel to zoom, right-click to clear, right-drag to pan.
+ * Interaction state lives here; every calculation is in the pure module.
+ */
+export function TrajectoryTimeline({
+  blocks, lanes, selectedRowKey, selection, actualDuration, onSelect, onSelectionChange,
+}: Props) {
+  const full = useMemo(() => domainOf(blocks), [blocks]);
+  const [domain, setDomain] = useState<TimeDomain | undefined>(full);
+  const [width, setWidth] = useState(600);
+  const [drag, setDrag] = useState<{ from: number; to: number } | undefined>();
+  const [tooltip, setTooltip] = useState<{ x: number; y: number; text: string } | undefined>();
+  const container = useRef<HTMLDivElement>(null);
+  const dragStart = useRef<{ x: number; domain: TimeDomain } | undefined>(undefined);
+  const panStart = useRef<{ x: number; domain: TimeDomain } | undefined>(undefined);
+  const moved = useRef(false);
+  const hoverTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const trackWidth = Math.max(80, width - LABEL_WIDTH);
+
+  useEffect(() => {
+    if (full === undefined) { setDomain(undefined); return; }
+    setDomain((current) => current === undefined ? full : clampDomain(current, full));
+  }, [full]);
+
+  useEffect(() => {
+    const element = container.current;
+    if (element === null) return;
+    if (typeof ResizeObserver === "undefined") {
+      setWidth(element.clientWidth || 600);
+      return;
+    }
+    const observer = new ResizeObserver(() => setWidth(element.clientWidth || 600));
+    observer.observe(element);
+    setWidth(element.clientWidth || 600);
+    return () => observer.disconnect();
+  }, []);
+
+  const pixelOf = (clientX: number): number => {
+    const element = container.current;
+    if (element === null || typeof element.getBoundingClientRect !== "function") return 0;
+    return clientX - element.getBoundingClientRect().left - LABEL_WIDTH;
+  };
+  const xOf = (time: number): number => {
+    if (domain === undefined) return 0;
+    const span = Math.max(1, domain.end - domain.start);
+    return ((time - domain.start) / span) * trackWidth;
+  };
+
+  const laneViews = useMemo(() => lanes.map((lane) => {
+    const laneBlocks = blocks.filter((block) => block.lane === lane.id);
+    if (domain === undefined) return { lane, placed: [] };
+    const prepared = actualDuration
+      ? downsampleBlocks(laneBlocks, xOf, 2)
+      : laneBlocks;
+    return { lane, placed: layoutLane(prepared, trackWidth, actualDuration ? "time" : "equal", domain) };
+  }), [actualDuration, blocks, domain, lanes, trackWidth]);
+
+  if (full === undefined || lanes.length === 0 || domain === undefined) return null;
+
+  const endDrag = (clientX: number): void => {
+    const start = dragStart.current;
+    dragStart.current = undefined;
+    setDrag(undefined);
+    if (start === undefined || !moved.current || !actualDuration) return;
+    const from = Math.min(start.x, pixelOf(clientX)), to = Math.max(start.x, pixelOf(clientX));
+    if (to - from < DRAG_THRESHOLD) return;
+    onSelectionChange(selectionRange(from, to, start.domain, trackWidth));
+  };
+
+  return (
+    <section className="trajectory-timeline" aria-label={TEXT.trajectoryView.timelineAria} ref={container}>
+      <div
+        className="trajectory-timeline-lanes"
+        onContextMenu={(event) => {
+          event.preventDefault();
+          if (panStart.current === undefined && !moved.current) onSelectionChange(undefined);
+        }}
+        onPointerDown={(event) => {
+          if (event.button === 2) {
+            if (domain !== undefined && isZoomed(domain, full)) panStart.current = { x: pixelOf(event.clientX), domain };
+            return;
+          }
+          if (event.button !== 0) return;
+          moved.current = false;
+          dragStart.current = { x: pixelOf(event.clientX), domain };
+        }}
+        onPointerMove={(event) => {
+          if (panStart.current !== undefined && domain !== undefined) {
+            const delta = -(pixelOf(event.clientX) - panStart.current.x) / trackWidth * (panStart.current.domain.end - panStart.current.domain.start);
+            setDomain(panDomain(panStart.current.domain, full, delta));
+            moved.current = true;
+            return;
+          }
+          const start = dragStart.current;
+          if (start === undefined || !actualDuration) return;
+          const from = Math.min(start.x, pixelOf(event.clientX)), to = Math.max(start.x, pixelOf(event.clientX));
+          if (to - from >= DRAG_THRESHOLD) { moved.current = true; setDrag({ from, to }); }
+        }}
+        onPointerUp={(event) => {
+          if (panStart.current !== undefined) { panStart.current = undefined; return; }
+          endDrag(event.clientX);
+        }}
+        onPointerLeave={() => {
+          dragStart.current = undefined;
+          panStart.current = undefined;
+          setDrag(undefined);
+          if (hoverTimer.current !== undefined) clearTimeout(hoverTimer.current);
+          setTooltip(undefined);
+        }}
+        onWheel={(event) => {
+          if (domain === undefined) return;
+          event.preventDefault();
+          const anchor = timeAt(pixelOf(event.clientX), domain, trackWidth);
+          const factor = event.deltaY > 0 ? 1.25 : 0.8;
+          setDomain(zoomDomain(domain, full, factor, anchor));
+        }}
+      >
+        {laneViews.map(({ lane, placed }, laneIndex) => (
+          <div className="trajectory-timeline-lane" key={lane.id}>
+            <span className="trajectory-timeline-label" title={lane.label}>{lane.label}</span>
+            <div className="trajectory-timeline-track">
+              {placed.map(({ block, x, width: blockWidth }) => (
+                <div
+                  className="trajectory-timeline-block"
+                  data-kind={block.kind}
+                  data-row-key={block.rowKey}
+                  data-selected={block.rowKey === selectedRowKey || undefined}
+                  key={block.key}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    if (!moved.current) onSelect(block.rowKey);
+                  }}
+                  onPointerEnter={() => {
+                    hoverTimer.current = setTimeout(() => setTooltip({
+                      x, y: laneIndex * LANE_HEIGHT,
+                      text: `${clock(block.start)} – ${clock(block.end)} · ${duration(Math.max(0, block.end - block.start))}`,
+                    }), HOVER_DELAY);
+                  }}
+                  onPointerLeave={() => {
+                    if (hoverTimer.current !== undefined) clearTimeout(hoverTimer.current);
+                    setTooltip(undefined);
+                  }}
+                  style={{ left: x, width: blockWidth }}
+                  title={block.label}
+                />
+              ))}
+              {selection === undefined ? null : (
+                <div
+                  className="trajectory-timeline-selection"
+                  style={{ left: xOf(selection.start), width: Math.max(1, xOf(selection.end) - xOf(selection.start)) }}
+                />
+              )}
+              {drag === undefined ? null : (
+                <div
+                  className="trajectory-timeline-selection"
+                  style={{ left: drag.from, width: Math.max(1, drag.to - drag.from) }}
+                />
+              )}
+            </div>
+          </div>
+        ))}
+        {tooltip === undefined ? null : (
+          <div className="trajectory-timeline-tooltip" style={{ left: tooltip.x + LABEL_WIDTH, top: tooltip.y }}>
+            {tooltip.text}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}

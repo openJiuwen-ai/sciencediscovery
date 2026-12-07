@@ -442,6 +442,11 @@ export const ZH = {
     trimmedRow: (messages: number | undefined, pruned: number | undefined) =>
       ["较早的历史记录已变化", messages === undefined ? "" : `移出 ${messages} 条消息`, pruned === undefined ? "" : `裁剪 ${pruned} 条工具结果`].filter(Boolean).join(" · "),
     uncomparedRow: "上一条请求的输入无法读取，本请求未做比较。",
+    duration: "时长",
+    actualDuration: "实际时长",
+    equalWidth: "等宽",
+    timelineAria: "轨迹时间轴",
+    laneMain: "主 Agent",
     subCalls: "子调用",
     expandSubagent: (count: number) => `▸ ${count} 条`,
     collapseSubagent: "▾ 收起",
