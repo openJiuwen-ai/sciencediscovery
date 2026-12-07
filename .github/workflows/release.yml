@@ -236,4 +236,3 @@ jobs:
             cat release/SHA256SUMS
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-
