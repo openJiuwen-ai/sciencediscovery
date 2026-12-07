@@ -115,13 +115,17 @@ export function layoutLane(
     }));
   }
   const span = Math.max(MIN_DOMAIN_MS, domain.end - domain.start);
-  return ordered.map((block) => {
-    const start = Math.max(domain.start, Math.min(block.start, domain.end));
-    const end = Math.max(start, Math.min(block.end, domain.end));
-    const x = ((start - domain.start) / span) * width;
-    const endX = ((end - domain.start) / span) * width;
-    return { block, x, width: Math.max(1, endX - x) };
-  });
+  return ordered
+    // Off-screen records must not pile up at the edges after a zoom; only the
+    // visible part of a block is laid out.
+    .filter((block) => block.end >= domain.start && block.start <= domain.end)
+    .map((block) => {
+      const start = Math.max(domain.start, Math.min(block.start, domain.end));
+      const end = Math.max(start, Math.min(block.end, domain.end));
+      const x = ((start - domain.start) / span) * width;
+      const endX = ((end - domain.start) / span) * width;
+      return { block, x, width: Math.max(1, endX - x) };
+    });
 }
 
 /**
