@@ -76,7 +76,7 @@ export interface EvolveCreateDialogProps {
   /** Re-read the runtime when the form opens. The dialog is handed the state
    *  the app read earlier; a sidecar that died since then would otherwise
    *  still show 就绪, hide the "runtime cannot run the search" banner and let
-   *  开始设计 spend a design turn on a runtime that cannot execute it. One
+   *  填入输入框 spend a design turn on a runtime that cannot execute it. One
    *  cheap read on open; while the form stays open the hook's own slow poll
    *  keeps it current. */
   onRefreshStatus?: () => Promise<void>;
@@ -157,7 +157,7 @@ export function EvolveCreateDialog({
   // Opening the form is the moment readiness decides a purchase: re-read it
   // rather than trust a state the app may have read minutes ago. Cheap and
   // once per open — a dead sidecar turns into the banner below and a disabled
-  // 开始设计 before the user has typed anything.
+  // 填入输入框 before the user has typed anything.
   useEffect(() => {
     void onRefreshStatus?.();
   }, [onRefreshStatus]);
