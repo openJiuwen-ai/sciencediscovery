@@ -65,7 +65,9 @@ test("signed neutral HTTP submission consumes one plain file and publishes a man
   let execution: ManagedExecution | undefined;
   const deadline = Date.now() + 10_000;
   while (Date.now() < deadline) {
-    execution = await (await read()).json();
+    // The route answers the documented ManagedExecution projection; the test
+    // asserts its fields below, so narrow the parsed body to that contract.
+    execution = await (await read()).json() as ManagedExecution;
     if (execution?.state === "completed" || execution?.state === "failed") break;
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
