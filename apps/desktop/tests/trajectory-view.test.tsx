@@ -81,6 +81,15 @@ function buttonWith(renderer: ReactTestRenderer, label: string) {
   return renderer.root.findAll((node) => node.type === "button" && JSON.stringify(node.children).includes(label));
 }
 
+function searchInput(renderer: ReactTestRenderer) {
+  return renderer.root.findAll((node) => node.type === "input")[0]!;
+}
+
+async function type(renderer: ReactTestRenderer, value: string): Promise<void> {
+  await act(async () => { searchInput(renderer).props.onChange({ currentTarget: { value } }); });
+  await settle();
+}
+
 async function settle(): Promise<void> {
   await act(async () => {});
   await act(async () => {});
@@ -288,4 +297,130 @@ describe("trajectory board", () => {
     host.restore();
   }
 });
+
+  it("filters the ledger by what a row says and opens the fold that hides a hit", async () => {
+    const stub = client();
+    const host = keyboardHost();
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" title="Demo" />);
+    });
+    try {
+      await settle();
+      // Fold the turn first: a hit inside it must still become visible.
+      await act(async () => { view.root.findAll((node) => node.props?.className === "trajectory-turn")[0]!.props.onClick(); });
+      assert.equal(rows(view, "tool").length, 0);
+      assert.equal(markup(view).includes(TEXT.trajectoryView.turn(1)), true, "the folded turn keeps its header");
+
+      await type(view, "bash");
+      assert.equal(rows(view, "tool").length, 1, "the tool call matches by its recorded label");
+      assert.equal(rows(view, "tool-result").length, 1);
+      assert.equal(rows(view, "request").length, 0, "rows the query does not name stay out");
+      assert.equal(markup(view).includes("careful scientist"), false, "the header filters with the rest");
+
+      await type(view, "question one");
+      assert.equal(rows(view, "request").length, 0, "an input row matches by its text");
+      assert.ok(markup(view).includes("question one"));
+
+      await type(view, "nothing matches this");
+      assert.match(markup(view), new RegExp(TEXT.trajectoryView.searchEmpty));
+
+      await type(view, "");
+      assert.equal(rows(view, "tool").length, 0, "clearing restores the fold the user set");
+    } finally {
+      await act(async () => { view.unmount(); });
+      host.restore();
+    }
+  });
+
+  it("folds every turn and every call from the toolbar", async () => {
+    const stub = client();
+    const host = keyboardHost();
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" title="Demo" />);
+    });
+    try {
+      await settle();
+      await act(async () => { buttonWith(view, TEXT.trajectoryView.turns)[0]!.props.onClick(); });
+      assert.equal(rows(view, "assistant").length, 0);
+      assert.equal(markup(view).includes(TEXT.trajectoryView.turn(1)), true);
+      assert.equal(buttonWith(view, TEXT.trajectoryView.turns)[0]!.props["aria-pressed"], true);
+
+      await act(async () => { buttonWith(view, TEXT.trajectoryView.turns)[0]!.props.onClick(); });
+      assert.equal(rows(view, "assistant").length, 1);
+
+      await act(async () => { buttonWith(view, TEXT.trajectoryView.calls)[0]!.props.onClick(); });
+      assert.equal(rows(view, "tool").length, 0, "the call fold hides tool calls");
+      assert.equal(rows(view, "tool-result").length, 0);
+      assert.equal(rows(view, "assistant").length, 1, "the reply that made them stays");
+
+      await act(async () => { buttonWith(view, TEXT.trajectoryView.calls)[0]!.props.onClick(); });
+      assert.equal(rows(view, "tool").length, 1);
+      assert.equal(rows(view, "tool-result").length, 1);
+    } finally {
+      await act(async () => { view.unmount(); });
+      host.restore();
+    }
+  });
+
+  it("opens a sub-agent when the search hit is inside it, and keeps its delegation row under the call fold", async () => {
+    const call = {
+      id: "task-call", agentId: "main:s", kind: "tool", eventType: "tool.started", label: "task",
+      timestamp: "2026-12-04T10:00:01.000Z", turn: 1, contextId: "context:one", runId: "agent-run-1", requestExecutionId: "run-1",
+    };
+    const result = {
+      id: "task-result", agentId: "main:s", kind: "tool", eventType: "tool.completed", label: "task",
+      timestamp: "2026-12-04T10:00:06.000Z", turn: 1, contextId: "context:one", runId: "agent-run-1", requestExecutionId: "run-1",
+    };
+    const childTool = {
+      id: "child-tool", agentId: "subagent:child", kind: "tool", eventType: "tool.started",
+      label: "read_file", timestamp: "2026-12-04T10:00:03.000Z", turn: 1, contextId: "context:sub", runId: "run-1",
+    };
+    const subIndex = {
+      schemaVersion: 1, sessionId: "s", capturedAt: "2026-12-04T10:05:00.000Z",
+      agents: [
+        { id: "main:s", label: "Main" },
+        { id: "subagent:child", label: "核查结构", parentId: "main:s", parentRunId: "run-1" },
+      ],
+      entries: [call, result, childTool],
+      warnings: [],
+    };
+    const subInputs = {
+      schemaVersion: 1, sessionId: "s",
+      requests: [{ id: "context:one", agentId: "main:s", turn: 1, first: true, systemPrompt: "rules", toolCount: 1, messageCount: 1, rows: [] }],
+    };
+    const childInputs = {
+      schemaVersion: 1, sessionId: "s",
+      requests: [{
+        id: "context:sub", agentId: "subagent:child", turn: 1, first: true, systemPrompt: "child rules", toolCount: 1, messageCount: 1,
+        rows: [{ kind: "user", text: "核查这个结构", position: 0 }],
+      }],
+    };
+    const stub = new StubClient().reply(subIndex).reply(subInputs).reply(childInputs);
+    const host = keyboardHost();
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" title="Demo" />);
+    });
+    try {
+      await settle();
+      assert.equal(markup(view).includes(TEXT.trajectoryView.subagentTitle("核查结构")), false);
+
+      await type(view, "read_file");
+      assert.equal(stub.calls.length, 3, "the matching sub-agent's rows are loaded");
+      assert.match(markup(view), new RegExp(TEXT.trajectoryView.subagentTitle("核查结构")));
+      assert.match(markup(view), /read_file/);
+      assert.equal(view.root.findAll((node) => node.props?.className === "trajectory-expand").length, 1);
+
+      await type(view, "");
+      await act(async () => { buttonWith(view, TEXT.trajectoryView.calls)[0]!.props.onClick(); });
+      assert.equal(rows(view, "tool").length, 1, "the delegation row keeps its own control");
+      assert.equal(rows(view, "tool-result").length, 0, "its result folds with the call");
+      assert.equal(view.root.findAll((node) => node.props?.className === "trajectory-expand").length, 1);
+    } finally {
+      await act(async () => { view.unmount(); });
+      host.restore();
+    }
+  });
 });
