@@ -296,3 +296,101 @@ test("a click on the overlay closes 搜索, and the magnifier keeps the focus", 
   await expect(dialog).toBeHidden();
   await expect(magnifier).toBeFocused();
 });
+
+/** One artifact and its newest version, in the shape the API answers with. */
+function output(artifactId: string, version: number, over: { name?: string; title?: string } = {}) {
+  const name = over.name ?? `${artifactId}.md`;
+  return {
+    artifact: {
+      createdAt: "2026-10-01T08:00:00.000Z",
+      createdInSessionId: "session-1",
+      createdInSessionTitle: "晶体结构分析",
+      id: artifactId,
+      kind: "document",
+      logicalName: name,
+      name,
+      origin: "run",
+      projectId: "project-1",
+      sessionId: "session-1",
+      title: over.title ?? artifactId,
+      updatedAt: "2026-10-01T09:30:00.000Z",
+    },
+    version: {
+      artifactId,
+      content: { hash: `sha256:${artifactId}` },
+      createdAt: "2026-10-01T09:30:00.000Z",
+      executionRunIds: [],
+      id: `${artifactId}-v${version}`,
+      inputArtifactVersionIds: [],
+      mediaType: "text/markdown",
+      projectId: "project-1",
+      sessionId: "session-1",
+      sourcePath: `reports/${name}`,
+      version,
+    },
+  };
+}
+
+test("a term that only lives in an artifact body is found with its line, and opens the document", async ({ page }) => {
+  // H (#1687): the answer only carries what the route promises — a name, a line
+  // and, for a body that could not be read, the reason. Everything the reader
+  // sees below the name and every step after the click is the page's work, which
+  // is why this goes through the real component rather than a static render.
+  const mock = await installMockApi(page, {
+    artifactContents: { "artifact-1-v1": "first line\nmembrane pressure rose 8%\n" },
+    artifactsBySession: { "session-1": [output("artifact-1", 1, { name: "运行记录.md", title: "运行记录" })] },
+    projects: [DEFAULT_PROJECT],
+    search: {
+      results: [
+        {
+          detail: "晶体结构分析 · run",
+          id: "artifact:artifact-1",
+          kind: "artifact",
+          label: "运行记录.md",
+          projectId: "project-1",
+          projectName: "晶体材料研究",
+          sessionId: "session-1",
+          sessionTitle: "晶体结构分析",
+          snippet: "membrane pressure rose 8%",
+          updatedAt: "2026-01-02T00:00:00.000Z",
+        },
+        {
+          detail: "晶体结构分析 · run",
+          id: "artifact:artifact-2",
+          kind: "artifact",
+          label: "membrane-pressure.pdf",
+          projectId: "project-1",
+          projectName: "晶体材料研究",
+          sessionId: "session-1",
+          sessionTitle: "晶体结构分析",
+          contentUnsearchable: "binary",
+          updatedAt: "2026-01-01T00:00:00.000Z",
+        },
+      ],
+      total: 2,
+    },
+    sessions: [makeSession({ id: "session-1", title: "晶体结构分析" })],
+  });
+  await page.goto("/");
+
+  await page.locator(".side-head .side-head-button").click();
+  await page.locator(".search-panel-input").fill("membrane");
+
+  // The body hit shows the line it matched, under its own name.
+  const row = page.locator(".search-hit").filter({ hasText: "运行记录.md" });
+  await expect(row.locator(".search-hit-snippet")).toHaveText("membrane pressure rose 8%");
+
+  // The name hit says why it has no line, in the words block A's reason carries.
+  const binary = page.locator(".search-hit").filter({ hasText: "membrane-pressure.pdf" });
+  await expect(binary.locator(".search-hit-note")).toHaveText("内容不可检索（二进制文件）");
+
+  // Clicking the content hit opens its Session and then the document itself:
+  // the hit is an entry point, not a filtered list.
+  await row.click();
+  await expect(page.locator(".search-panel")).toBeHidden();
+  // The document opens in the workspace panel, as a tab on its own name — the
+  // same place any other artifact opens, not a dialog of its own.
+  await expect(page.locator(".doc-body")).toContainText("membrane pressure rose 8%");
+  expect(mock.calls.some((call) => call.method === "GET" && call.path === "/api/sessions/session-1/artifact-versions/artifact-1-v1/content"))
+    .toBe(true);
+});
