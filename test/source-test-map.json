@@ -189,6 +189,11 @@
           "identity": "git-skill-review-ref-conflict",
           "layer": "ut",
           "complexity": "C3"
+        },
+        {
+          "source": "services/api/src/idea-tree/idea-tree-st.test.ts",
+          "layer": "st",
+          "complexity": "C2"
         }
       ]
     },
@@ -201,6 +206,18 @@
           "source": "test/swarm-specialist-mcp-mocked.spec.ts",
           "layer": "e2e",
           "complexity": "C3"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/workbench/index.ts",
+      "risk": "P2",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/workbench/index.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
         }
       ]
     },
@@ -290,6 +307,11 @@
           "source": "packages/research-package/src/stream-import.test.ts",
           "layer": "ut",
           "complexity": "C3"
+        },
+        {
+          "source": "services/api/src/research-package-st.test.ts",
+          "layer": "st",
+          "complexity": "C2"
         }
       ]
     },
