@@ -499,3 +499,99 @@ describe("the directory's search box", () => {
     }
   });
 });
+
+describe("the heading's explanation", () => {
+  // The explanation is bound in the capture phase on `document` so Escape hides
+  // it instead of closing the surface behind it (#1914 review, 2026-12-07). The
+  // unit layer has no DOM, so both `window` (the surface's own Escape) and
+  // `document` (the explanation's) are stubbed for these cases.
+  const previousWindow = (globalThis as { window?: unknown }).window;
+  const previousDocument = (globalThis as { document?: unknown }).document;
+  const windowListeners = new Map<string, Set<(event: never) => void>>();
+  const captureListeners = new Map<string, Set<(event: never) => void>>();
+  before(() => {
+    (globalThis as { window?: unknown }).window = {
+      addEventListener(type: string, fn: (event: never) => void) {
+        const set = windowListeners.get(type) ?? new Set();
+        set.add(fn);
+        windowListeners.set(type, set);
+      },
+      removeEventListener(type: string, fn: (event: never) => void) {
+        windowListeners.get(type)?.delete(fn);
+      },
+    };
+    (globalThis as { document?: unknown }).document = {
+      addEventListener(type: string, fn: (event: never) => void, capture?: boolean) {
+        if (!capture) return;
+        const set = captureListeners.get(type) ?? new Set();
+        set.add(fn);
+        captureListeners.set(type, set);
+      },
+      removeEventListener(type: string, fn: (event: never) => void, capture?: boolean) {
+        if (!capture) return;
+        captureListeners.get(type)?.delete(fn);
+      },
+    };
+  });
+  after(() => {
+    windowListeners.clear();
+    captureListeners.clear();
+    (globalThis as { window?: unknown }).window = previousWindow;
+    (globalThis as { document?: unknown }).document = previousDocument;
+  });
+
+  const mountDialog = async (onClose: () => void) => {
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(
+        <SystemSettingsDialog
+          actions={actions}
+          client={client}
+          group="memory"
+          onClose={onClose}
+          onGroupChange={noop as never}
+          onShowGuide={noop}
+          signedIn
+          state={state()}
+        />,
+      );
+    });
+    return view;
+  };
+  const popover = (view: ReactTestRenderer) =>
+    view.root.findAll((node) => node.props["className"] === "settings-heading-help-popover")[0];
+
+  it("Escape dismisses the explanation instead of closing the surface", async () => {
+    let closes = 0;
+    const view = await mountDialog(() => { closes += 1; });
+    try {
+      const trigger = view.root.findByProps({ className: "settings-heading-help-trigger" });
+      assert.equal(trigger.props["aria-expanded"], false, "the explanation starts closed");
+      await act(async () => trigger.props.onClick());
+      assert.ok(popover(view), "the press did not show the explanation");
+
+      // A browser runs the capture listeners on `document` before the bubble
+      // ones on `window`: the model delivers the key in that order and skips
+      // the latter when a handler stopped it, which is what the surface relies
+      // on to stay open.
+      const press = async () => {
+        const event = { key: "Escape", defaultPrevented: false, stopPropagation() { (this as unknown as { stopped?: boolean }).stopped = true; }, preventDefault() {} };
+        await act(async () => {
+          for (const fn of [...(captureListeners.get("keydown") ?? [])]) fn(event as never);
+          if (!(event as unknown as { stopped?: boolean }).stopped) {
+            for (const fn of [...(windowListeners.get("keydown") ?? [])]) fn(event as never);
+          }
+        });
+      };
+
+      await press();
+      assert.equal(popover(view), undefined, "Escape left the explanation open");
+      assert.equal(closes, 0, "Escape closed the settings surface behind the explanation");
+
+      await press();
+      assert.equal(closes, 1, "with nothing left to dismiss, Escape closes the surface");
+    } finally {
+      await act(async () => view.unmount());
+    }
+  });
+});

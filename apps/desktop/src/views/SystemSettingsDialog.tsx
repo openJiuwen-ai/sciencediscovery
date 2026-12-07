@@ -130,7 +130,6 @@ export function SystemSettingsDialog({
   useEffect(() => setHelpOpen(false), [group]);
   useEffect(() => {
     if (!helpOpen) return;
-    const close = (event: KeyboardEvent) => { if (event.key === "Escape") setHelpOpen(false); };
     /** A circled "!" reads like a tooltip, so a reader will not guess Escape:
      *  a pointer press anywhere outside the help block dismisses it too, and the
      *  trigger itself toggles (#1914 review). */
@@ -139,12 +138,25 @@ export function SystemSettingsDialog({
       if (target?.closest?.(".settings-heading-help, .settings-heading-help-popover")) return;
       setHelpOpen(false);
     };
-    window.addEventListener("keydown", close);
     window.addEventListener("pointerdown", dismiss);
-    return () => {
-      window.removeEventListener("keydown", close);
-      window.removeEventListener("pointerdown", dismiss);
+    return () => window.removeEventListener("pointerdown", dismiss);
+  }, [helpOpen]);
+  // Escape belongs to the open explanation, not to the surface behind it. The
+  // surface closes itself from a bubble-phase window listener registered at
+  // mount, so this one listens in the capture phase and stops the key before
+  // the surface sees it — the contract the row hint already has
+  // (`settings/rows.tsx`, `HintAffordance`). Without it a reader who presses
+  // Escape to dismiss the explanation loses the page they were reading
+  // (#1914 review, 2026-12-07).
+  useEffect(() => {
+    if (!helpOpen || typeof document === "undefined") return;
+    const close = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.stopPropagation();
+      setHelpOpen(false);
     };
+    document.addEventListener("keydown", close, true);
+    return () => document.removeEventListener("keydown", close, true);
   }, [helpOpen]);
   const [addingModel, setAddingModel] = useState(false);
   /** The query in the directory's own search box (#1814). The tree is 16 pages
