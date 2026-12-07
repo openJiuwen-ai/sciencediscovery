@@ -321,7 +321,30 @@
 .settings-group-detail .settings-card .settings-row .row-control { align-items: center; }
 
 .settings-group-detail .settings-actions { display: flex; gap: 8px; margin-bottom: 10px; }
-.settings-group-detail .settings-actions.is-end { justify-content: flex-end; }
+/* A right-packed row anchors its right edge, so anything that joins it — the
+   confirmation, a longer saving label, a 503 sentence — moves the button left by
+   the newcomer's width and leaves it there until the next edit (#1907). The
+   message gets a column of its own instead: the button keeps the right column, so
+   its left edge does not move, and a long failure ellipsizes rather than wrapping
+   the row and growing its height. */
+.settings-group-detail .settings-actions.is-end {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+}
+.settings-group-detail .settings-actions.is-end > small {
+  grid-column: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Both labels sit in one grid cell, so the button is as wide as the longer one and
+   保存 → 保存中… cannot move its left edge either. */
+.settings-group-detail .settings-actions.is-end > button { grid-column: 2; display: inline-grid; }
+.settings-group-detail .settings-actions.is-end > button > .settings-action-label { grid-area: 1 / 1; }
+.settings-group-detail .settings-actions.is-end > button > .settings-action-label[data-visible="false"] { visibility: hidden; }
 
 .row-inline-control {
   display: flex;
