@@ -32,6 +32,13 @@ function oneFile(body: string, headers: Record<string, string>): Parameters<type
   } as never;
 }
 
+/** A client whose one streamed file has no body at all. */
+function emptyFile(headers: Record<string, string>): Parameters<typeof sessions.readWorkspaceFile>[0] {
+  return {
+    fetchStream: async () => new Response(null, { headers }),
+  } as never;
+}
+
 /** A client whose file arrives in chunks, with no declared length. */
 function chunkedFile(chunks: readonly string[], headers: Record<string, string>): Parameters<typeof sessions.readWorkspaceFile>[0] {
   return {
@@ -206,6 +213,13 @@ describe("workspace files and artifacts", () => {
       sessions.readWorkspaceFile(oversized, "s1", "big.png", 5),
       (reason: unknown) => reason instanceof ApiRequestError && reason.code === "FILE_TOO_LARGE",
     );
+  });
+
+  it("reads a bounded response with no body as empty bytes", async () => {
+    const empty = emptyFile({ "content-type": "image/png" });
+    const file = await sessions.readWorkspaceFile(empty, "s1", "empty.png", 5);
+    assert.equal(file.bytes.byteLength, 0);
+    assert.equal(file.mediaType, "image/png");
   });
 
   it("reads a chunked file that stays within the bound", async () => {
