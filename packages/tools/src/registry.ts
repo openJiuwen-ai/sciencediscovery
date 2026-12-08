@@ -540,9 +540,14 @@ export class ToolRegistry<TMessage extends RuntimeMessage> implements ToolDispat
         message: `Invalid tool arguments: ${call.argsParseError}`.slice(0, 1_000) } };
       content = JSON.stringify(details);
       isError = true;
-    } else if (call.name === TOOL_SEARCH_NAME && availableDeferred) {
+    } else if (call.name === TOOL_SEARCH_NAME) {
+      // tool_search is synthetic (not in this.tools). Host bridges may expose it
+      // even when the current run has no deferred catalog — e.g. after prompt-named
+      // tools were made eager so a minimal registry has nothing left to hide.
+      // An empty catalog is still a successful search, not Unknown tool.
+      const deferred = availableDeferred ?? { catalog: new DeferredToolCatalog([]), promoted: new Set<string>() };
       const visibleNames = new Set([...this.visibleSpecs().map(tool => tool.name), ...this.executorVisibleNames]);
-      const result = runToolSearchDetailed(availableDeferred, typeof call.args.query === "string" ? call.args.query : "", visibleNames);
+      const result = runToolSearchDetailed(deferred, typeof call.args.query === "string" ? call.args.query : "", visibleNames);
       content = result.content;
       details = result.details;
       isError = false;

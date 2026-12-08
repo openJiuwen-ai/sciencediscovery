@@ -871,6 +871,25 @@ test("a cut names an omitted content-addressed reference instead of dropping it"
   assert.ok(typeof sanitized.__omittedKeys === "number");
 });
 
+test("tool_search succeeds when the run has no deferred catalog", async () => {
+  // After prompt-named tools stayed eager, a minimal registry can have nothing
+  // deferred. Host bridges still expose tool_search; calling it must not read
+  // as Unknown tool, and select: must recognise already-visible names.
+  const echo = {
+    name: "echo", label: "Echo", description: "Echo", parameters: Type.Object({}),
+    async execute() { return { content: [{ type: "text" as const, text: "ok" }] }; },
+  };
+  const registry = new ToolRegistry([echo], { createResultMessage: resultMessage });
+  const signal = new AbortController().signal;
+  assert.equal(registry.visibleSpecs().some((tool) => tool.name === "tool_search"), false);
+  const miss = await registry.execute({ id: "miss", name: "tool_search", args: { query: "select:missing" } }, signal);
+  assert.equal(miss.isError, false, miss.content);
+  assert.match(miss.content, /No tools found|already visible/i);
+  const visible = await registry.execute({ id: "vis", name: "tool_search", args: { query: "select:echo" } }, signal);
+  assert.equal(visible.isError, false, visible.content);
+  assert.match(visible.content, /alreadyVisibleToolNames|"echo"/);
+});
+
 test("executor-owned discovery is isolated per registry and never grants a local execution handler", async () => {
   const a = new ToolRegistry([], { createResultMessage: resultMessage });
   const b = new ToolRegistry([], { createResultMessage: resultMessage });
