@@ -206,9 +206,13 @@ test("a real run completes while its automatic Quick review lands afterwards", {
         }, { message: "the automatic Quick audit should complete", timeout: 180_000 }).toBe("completed");
         expect(task!.reviewIds?.length ?? 0, "a completed audit should produce a review record").toBeGreaterThan(0);
 
+        // Follow the task's own links instead of pairing by array position:
+        // a second Quick task (a re-declared report) makes "newest review"
+        // a different record than "first completed task".
         const review = (await readReviews(page, fixture!.session.id))
-          .filter((entry) => entry.reviewLevel === "quick" && entry.status === "completed").at(-1);
-        expect(review, "the completed audit should expose a Quick review record").toBeDefined();
+          .find((entry) => task!.reviewIds?.includes(entry.id));
+        expect(review, "the completed audit should expose the review it lists").toBeDefined();
+        expect(review!.reviewLevel, "the linked record should be the Quick review the task ran").toBe("quick");
         expect(review!.toolCallId).toBe(task!.toolCallId);
 
         const card = await expandCard(page.getByTestId("review-card").last());
