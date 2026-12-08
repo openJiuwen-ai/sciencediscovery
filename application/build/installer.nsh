@@ -695,26 +695,6 @@ FunctionEnd
       FileWrite $9 "[$3-$2-$1 $5:$6:$7] warmup api-files: bg-start$\r$\n"
       nsExec::ExecToLog 'cmd /c start /b "" cmd /c "powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "$PLUGINSDIR\install_file_warmup.ps1" "$INSTDIR\resources\backend" < nul > nul 2>&1"'
       Pop $R0
-
-      ; --- [W39-L3/L4] probe 5: install-time frozen-verify (the stamp write) ---
-      ; The first launch's frozen-verify full pass is a pure RE-hash of what
-      ; extraction just wrote (the manifest IS the build-time truth); on win32
-      ; the stamp rides the install tree (bootstrap.frozenVerifyStampPath,
-      ; W39-L3), so hashing HERE benefits every data dir this install ever
-      ; sees, and the r21 field box's 1928ms first-launch tax dies. Probe 5 is
-      ; also the L4 completion gate's signal: its inflight marker + stamp is
-      ; what the shell's bounded wait looks for (W39-5). Detached with the
-      ; innermost redirection (W34R), fail-open, exit code diagnostics-only —
-      ; same discipline as probes 1-4. Ships in the win32 payload only:
-      ; darwin keeps the data-dir stamp (codesign seal, W22) and runs no
-      ; probes in this block.
-      ${If} ${FileExists} "$INSTDIR\resources\frozen-verify-probe.cjs"
-      ${AndIf} ${FileExists} "$INSTDIR\resources\frozen-manifest.json"
-        ${GetTime} "" "L" $1 $2 $3 $4 $5 $6 $7
-        FileWrite $9 "[$3-$2-$1 $5:$6:$7] warmup frozen-verify: bg-start$\r$\n"
-        nsExec::ExecToLog 'cmd /c start /b "" cmd /c "set ELECTRON_RUN_AS_NODE=1&& "$INSTDIR\ScienceDiscovery.exe" "$INSTDIR\resources\frozen-verify-probe.cjs" "$INSTDIR\resources" < nul > nul 2>&1"'
-        Pop $R0
-      ${EndIf}
     ${EndIf}
 
     FileClose $9

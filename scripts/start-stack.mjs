@@ -29,7 +29,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import {
   absoluteFromRepository, apiHeapBudgetMb, findHostPython, findOnPath, isMac, isWindows,
-  loadDotEnv, portAvailability, portOccupant, probeTcp, spawnService, killTree, venvPython, waitHealthy,
+  loadDotEnv, portAvailability, portOccupant, spawnService, killTree, venvPython, waitHealthy,
 } from "./lib/stack-platform.mjs";
 import { cmdStart as jwStart, isUp as jwIsUp, jwConfig, jwEnv, readInstancePorts, stopDetachedSync as jwStopSync } from "./jiuwenswarm.mjs";
 
@@ -731,41 +731,6 @@ try {
     process.env.SCIENCE_AGENT_ADAPTER_URL ??= `http://127.0.0.1:${publicPort}`;
   }
 
-  // [W39-L2] Peer-stagger gate: on a fresh first launch the jw app cold-start
-  // (frozen Python + Defender first-scan) and the memory-graph/evolve
-  // cold-starts all compete with the control API's own boot for CPU/IO —
-  // the r21 field account had the api's entry0→listen stretch to 5.6s where
-  // an idle machine does it in 0.26s (W36: pure sibling competition; the api's
-  // own code is sub-second). The gate defers those spawns until the API has
-  // actually bound its port, keeping the boot window exclusive to the api.
-  // The port is the api's bind surface (probeTcp, not an HTTP health gate):
-  // the point is "the api's own boot is done", not "everything is healthy".
-  // Bounded at 60s and fail-open: a gate that never passes must not cost
-  // functionality, only the stagger (the pre-W39 behavior is what we return
-  // to). Uses legacyPort (the port the api child binds — 4410 with jw,
-  // publicPort without).
-  const apiBindPort = useJiuwenswarm ? legacyPort : publicPort;
-  let apiBindGatePromise = null;
-  function waitApiBoundGate() {
-    apiBindGatePromise ??= (async () => {
-      const gateStart = Date.now();
-      const deadline = gateStart + 60_000;
-      for (;;) {
-        if (await probeTcp("127.0.0.1", apiBindPort, 1000)) {
-          perf("peer-stagger-gate-pass", `wait=${Date.now() - gateStart}ms`);
-          return;
-        }
-        if (Date.now() >= deadline) {
-          say("WARNING: [W39-L2] the api port did not answer within 60s; starting the deferred peers anyway (fail-open).");
-          perf("peer-stagger-gate-failopen", `wait=${Date.now() - gateStart}ms`);
-          return;
-        }
-        await delay(500);
-      }
-    })();
-    return apiBindGatePromise;
-  }
-
   // Sidecars: memory-graph and evolve run in the background. The control API
   // does not need them to answer /api/health, so don't block the API on them.
   // A sidecar this stack is NOT starting emits an explicit *-skipped perf
@@ -775,11 +740,7 @@ try {
   const sidecarPromises = [];
   if (startsMemoryGraph) {
     sidecarPromises.push((async () => {
-      // [W39-L2] Defer the spawn until the api has bound its port: the
-      // memory-graph cold-start (frozen exe + Defender) is exactly one of
-      // the r21 fresh-boot competitors of the api's own boot window.
       say("Starting the memory-graph service...");
-      await waitApiBoundGate();
       perf("memory-graph-spawn");
       const memoryGraphChild = spawnService(memoryGraphPython, ["-m", "sciencediscovery_memory_graph.server"], {
         env: {
@@ -819,9 +780,7 @@ try {
   }
   if (evolvePython) {
     sidecarPromises.push((async () => {
-      // [W39-L2] Same peer-stagger gate as memory-graph above.
       say("Starting the evolve service...");
-      await waitApiBoundGate();
       perf("evolve-spawn");
       children.push(spawnService(evolvePython, ["-m", "sciencediscovery_evolve.server"], {
         env: {
@@ -875,13 +834,7 @@ try {
           if (!await jwIsUp(cfg)) {
             say("JiuwenSwarm is not running; starting it in the background (node scripts/jiuwenswarm.mjs start)...");
             perf("jw-bg-start-enter");
-            // [W39-L2] waitBeforeAppSpawn: the jw pre-phase (init + ports +
-            // verify) still runs immediately — the adapter deferred-start
-            // poll below needs the .env ports it writes — but the app spawn
-            // (frozen Python cold-start, the heaviest fresh-boot competitor)
-            // parks behind the api-bind gate. The IS-UP probe loop resumes
-            // after the gate exactly as before.
-            await jwStart(cfg, { waitBeforeAppSpawn: waitApiBoundGate });
+            await jwStart(cfg);
             jwRunning = true; // W20: cleanup() must stop the detached group
             perf("jw-bg-start-settled");
           }
@@ -927,8 +880,7 @@ try {
         const gatewayPort = Number(new URL(process.env.JIUWENSWARM_GATEWAY_URL ?? "ws://127.0.0.1:0/").port || 0);
         if (!gatewayPort || !await jwIsUp(cfg)) {
           say("JiuwenSwarm is not running; starting it (node scripts/jiuwenswarm.mjs start)...");
-          // [W39-L2] same api-bind gate as the lazy branch above.
-          await jwStart(cfg, { waitBeforeAppSpawn: waitApiBoundGate });
+          await jwStart(cfg);
           jwRunning = true; // W20: cleanup() must stop the detached group
           // PAB-6: a bare await here let one flaky jwEnv() read (half-written
           // instance file right after start, transient fs error) reject the

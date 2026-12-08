@@ -585,7 +585,7 @@ export async function cmdSetup(cfg = jwConfig()) {
   process.stderr.write("Done. Start it with: node scripts/jiuwenswarm.mjs start\n");
 }
 
-export async function cmdStart(cfg = jwConfig(), opts = {}) {
+export async function cmdStart(cfg = jwConfig()) {
   const startedAt = Date.now();
   await diag(cfg, `──── start begin: instance=${cfg.instance} pid=${process.pid}`);
   await diag(cfg, `config: root=${cfg.root} src=${cfg.src} dataDir=${cfg.dataDir} log=${cfg.logFile} home=${cfg.home ?? "(unset)"}`);
@@ -665,20 +665,6 @@ export async function cmdStart(cfg = jwConfig(), opts = {}) {
     // cmdSetup mkdir).
     await mkdir(cfg.root, { recursive: true });
     await perfMark(cfg, "rootdir-mkdir", startedAt);
-    // [W39-L2] Peer-stagger hook: the cold-start of the jw app (frozen Python,
-    // Defender first-scan, workspace IO) competes with the control API's own
-    // boot on a fresh first launch — r21 field account had the api's
-    // entry0→listen stretch to 5.6s where an idle machine does it in 0.26s
-    // (W36). The pre-phase above (init + applyConfig + ports + verify) must
-    // still run FIRST: the adapter needs the instance .env ports, and init
-    // is what writes them. This hook lets the caller park the app spawn until
-    // the API has bound its port, then resume. No hook → zero behavior change.
-    if (typeof opts?.waitBeforeAppSpawn === "function") {
-      const gateStarted = Date.now();
-      await perfMark(cfg, "app-spawn-gate-enter", startedAt);
-      await opts.waitBeforeAppSpawn();
-      await perfMark(cfg, "app-spawn-gate-exit", startedAt, `wait=${Date.now() - gateStarted}ms`);
-    }
     const bootstrapPath = join(repositoryRoot, "services", "adapter", "src", "sciencediscovery_adapter");
     const startEntry = jwEntry(cfg, "jiuwenswarm-start");
     const spawnStarted = Date.now();

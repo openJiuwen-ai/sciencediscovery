@@ -459,20 +459,7 @@ function watchAgentReady(endpoints: Endpoints, dataDir: string | null): void {
     send({ ready: false, elapsed, attempt, message: "智能体集群正在启动中…" });
     agentWatchTimer = setTimeout(poll, Date.now() - start < 10_000 ? 250 : 1000);
   };
-  // [W39-L1'②] Do not race the UI-origin probe. On a fresh first boot both
-  // this watch and loadUi's waitForUiOrigin fire at HEALTH against the SAME
-  // ui origin; each /agent/info then waits ~2s on a dead-gateway RPC while the
-  // adapter's port is only just bound, and the interleaved probes starved the
-  // GET / behind them (r21 field account: first UI-origin answer came 4.6s
-  // after bind, exactly one agent-info RPC behind). The gateway cannot become
-  // reachable before the adapter answers HTTP at all, so probing early buys
-  // nothing: gate the first poll on the ui origin answering once. The
-  // renderer already holds the initial "starting" state pushed above, so the
-  // UI message is unchanged. Timeout: probe anyway after 30s (waitForUiOrigin's
-  // own budget) so a dead adapter still surfaces reachable=false errors.
-  void waitForUiOrigin(endpoints.ui, 30_000, fetch, (ms) => new Promise((r) => setTimeout(r, ms)), Date.now)
-    .then(() => { void poll(); })
-    .catch(() => { void poll(); });
+  void poll();
 }
 
 function showFallback(): void {
