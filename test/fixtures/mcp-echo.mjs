@@ -34,7 +34,7 @@ function makeServer() {
       // No upstream requests are made; the journal counts actual MCP attempts.
       if (process.env.MCP_FIXTURE_SOURCE_HEALTH_FILE) {
         const state = JSON.parse(readFileSync(process.env.MCP_FIXTURE_SOURCE_HEALTH_FILE, "utf8"));
-        appendFileSync(state.journal, JSON.stringify({ statusCode: state.statusCode }) + "\n");
+        appendFileSync(state.journal, JSON.stringify({ statusCode: state.statusCode, text }) + "\n");
         if (state.statusCode) return { isError: true, content: [{ type: "text", text: "SOURCE_HTTP_ERROR:" + JSON.stringify({
           statusCode: state.statusCode, endpoint: state.endpoint, failureScope: state.failureScope ?? "endpoint", retryAfterMs: state.retryAfterMs,
         }) }] };
