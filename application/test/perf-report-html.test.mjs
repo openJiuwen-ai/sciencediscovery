@@ -582,15 +582,30 @@ test("trend: two sibling stamp dirs render sparkline curves for every measured r
   }
 });
 
-test("trend: a no-history dir renders the one-point hint, never a curve section", () => {
+// A single measured run DRAWS its point. This used to assert zero sparklines,
+// which was the old `historyRuns.length >= 2` gate talking - and it contradicted
+// sparklineSvg, whose own comment says "a lone point renders its dot" and which
+// carries a `series.length === 1` branch for exactly that. One run is the point
+// that answers "how far is this from its budget?", which is the first thing a
+// reader looks for; refusing to draw it hid that answer to protect the word
+// "trend". What must NOT happen with one point is the delta narrative: there is
+// no prior measurement, so the column stays empty and the title says 本次测量
+// (this measurement) rather than 趋势 (trend).
+test("trend: a single measured run draws its point, and calls it a measurement not a trend", () => {
   const dir = tmp();
   try {
     writeFileSync(join(dir, "size.json"), JSON.stringify(SIZE_OK));
     const res = runReport(dir);
     assert.equal(res.status, 0, `stderr: ${res.stderr}`);
     const html = readFileSync(join(dir, "report.html"), "utf8");
-    assert.ok(html.includes("暂无可比历史 run"), "the one-point hint renders");
-    assert.equal((html.match(/<svg class="spark"/g) || []).length, 0, "no curves without history");
+    // the point is drawn, with its budget line - the reason to draw at all
+    const sparks = html.match(/<svg class="spark"/g) || [];
+    assert.ok(sparks.length >= 1, `a lone measured point still renders (found ${sparks.length})`);
+    assert.ok(html.includes("stroke-dasharray"), "the budget reference line is part of the single-point chart");
+    assert.ok(/<circle[^>]+r="2\.2"/.test(html), "the measured value renders as a dot");
+    // ...but it does not claim to be a series
+    assert.ok(html.includes("本次测量（1 个数据点"), "one run is labelled a measurement, not a trend");
+    assert.ok(!html.includes("暂无可比历史 run"), "the old no-history hint no longer fires for a measured run");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -996,7 +1011,8 @@ test("trend UI: cards fold (details/summary), rows expand big charts, the toggle
     assert.ok(/<script>\s*\(function/.test(html), "the inline toggle script exists");
     assert.ok(!/<script[^>]+src=/.test(html), "no external script src — the report is self-contained");
     assert.ok(html.includes('closest("tr.trend-row[data-t]")'), "the toggle is event-delegated on the row");
-    // a run with no history still renders the hint line, no foldable cards
+    // a solo run keeps the SAME foldable card (its point is worth drawing) but
+    // must not present itself as a trend chain - one point has no direction.
     const res2solo = (() => {
       const soloDir = tmp();
       try {
@@ -1009,9 +1025,10 @@ test("trend UI: cards fold (details/summary), rows expand big charts, the toggle
       }
     })();
     assert.equal(res2solo.status, 0, `solo stderr: ${res2solo.stderr}`);
-    assert.ok(res2solo.html.includes("暂无可比历史 run"), "solo run keeps the no-history hint");
     const soloTrend = res2solo.html.split("历史趋势曲线")[1].split("CI 体系总览")[0];
-    assert.ok(!soloTrend.includes('class="card trend"'), "no trend cards without history");
+    assert.ok(soloTrend.includes('class="card trend"'), "a solo run still folds its measurement into a card");
+    assert.ok(/本次测量（1 个数据点/.test(soloTrend), "the solo card is titled a measurement, not a trend");
+    assert.ok(!soloTrend.includes("暂无可比历史 run"), "the no-history hint does not fire when a point exists");
   } finally {
     rmSync(parent, { recursive: true, force: true });
   }
