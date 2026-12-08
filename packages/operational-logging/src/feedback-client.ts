@@ -23,6 +23,8 @@ import {
   FEEDBACK_MAX_BYTES,
   FEEDBACK_STATUS_PATH,
   FEEDBACK_STATUS_TIMEOUT_MS,
+  deriveFeedbackExcerpt,
+  deriveFeedbackExcerptAfterTitle,
   isValidReceipt,
   parseFeedbackStatus,
   type FeedbackKind,
@@ -44,6 +46,17 @@ export interface FeedbackDraft {
   includeDiagnostics: boolean;
 }
 
+export interface BuildFeedbackRecordOptions {
+  receipt: string;
+  kind: FeedbackKind;
+  title: string;
+  body: string;
+  submittedAt: string;
+  /** False when the title came from the caller (an error diagnostic), not from
+   *  the description; only a derived title is stripped from the excerpt. */
+  titleFromBody?: boolean;
+}
+
 export interface FeedbackRecord {
   receipt: string;
   kind: FeedbackKind;
@@ -53,6 +66,25 @@ export interface FeedbackRecord {
   excerpt?: string;
   submittedAt: string;
   status: "submitted";
+}
+
+/**
+ * The record written after a successful submission. Keeping "derive the
+ * excerpt, strip a derived title, drop an empty one" here gives the two
+ * dialogs one implementation and one test surface (#1752).
+ */
+export function buildFeedbackRecord(options: BuildFeedbackRecordOptions): FeedbackRecord {
+  const excerpt = options.titleFromBody === false
+    ? deriveFeedbackExcerpt(options.body)
+    : deriveFeedbackExcerptAfterTitle(options.body, options.title);
+  return {
+    receipt: options.receipt,
+    kind: options.kind,
+    title: options.title,
+    ...(excerpt ? { excerpt } : {}),
+    submittedAt: options.submittedAt,
+    status: "submitted",
+  };
 }
 
 /** Narrower-than-`Storage` surface, matching the browser-storage conventions. */
