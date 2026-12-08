@@ -2525,6 +2525,7 @@ export const ZH = {
           fetchNativeDefault: "Jina（默认）",
           fetchCost: "使用 DeepSeek 抓取会产生费用。",
           fetchNativeHint: "选择付费服务商抓取前，请先配置对应 API Key；DeepSeek 还需启用上方开关。",
+          fetchUnavailable: "当前读取服务缺少可用密钥或未启用；请先在上方配置，或改用其他读取服务。",
           cacheHeading: "抓取与缓存",
           cacheHint: "缓存过期后才会重新请求；0 表示不缓存。",
           searchCache: "搜索缓存（秒）",

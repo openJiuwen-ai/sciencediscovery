@@ -49,6 +49,8 @@ const ENGINE_LABELS: Record<FreeSearchEngine | PaidSearchProvider, string> = {
 
 /** Fetch is a single provider, not an aggregation. */
 const NATIVE_FETCH_PROVIDERS: readonly WebFetchProvider[] = ["jina", "tavily", "exa", "deepseek"];
+/** Readers that only work once a credential (and, for DeepSeek, the switch) is there. */
+const keyedFetchProvider = (provider: WebFetchProvider): provider is Extract<WebFetchProvider, WebKeyProvider> => provider !== "jina";
 
 export function WebSearchSettings({ client, onConfirm }: {
   client: ApiClient; onConfirm: (request: ConfirmRequest) => void;
@@ -71,14 +73,18 @@ export function WebSearchSettings({ client, onConfirm }: {
     const disabled = write.busy || loaded.loading;
     const hasKey = (provider: WebKeyProvider) =>
       settings.providers.some(item => item.provider === provider && item.hasApiKey);
+    /** A removed key cannot stay the reader: the fetch falls back to the keyless default. */
+    const releasesReader = (provider: WebKeyProvider) =>
+      (provider === "tavily" || provider === "exa" || provider === "deepseek") && settings.fetchProvider === provider;
     /** Removing DeepSeek's key also releases the switch and the reader that depended on it. */
     const removalPatch = (provider: WebKeyProvider): UpdateWebSettingsRequest => {
-      if (provider !== "deepseek") return { providerApiKeys: { [provider]: null } };
+      const reader = releasesReader(provider) ? { fetchProvider: "jina" as const } : {};
+      if (provider !== "deepseek") return { providerApiKeys: { [provider]: null }, ...reader };
       return {
         providerApiKeys: { deepseek: null },
         deepseekEnabled: false,
         paidSearchProviders: settings.paidSearchProviders.filter(id => id !== "deepseek"),
-        ...(settings.fetchProvider === "deepseek" ? { fetchProvider: "jina" as const } : {}),
+        ...reader,
       };
     };
     /** Saving a DeepSeek key enables search on the JiuwenSwarm backend; the native matrix keeps its own switch. */
@@ -197,6 +203,10 @@ export function WebSearchSettings({ client, onConfirm }: {
       </>;
     }
 
+    /** A paid reader needs its key; DeepSeek also needs the master switch above. */
+    const fetchAvailable = (provider: WebFetchProvider) => !keyedFetchProvider(provider)
+      || (hasKey(provider) && (provider !== "deepseek" || settings.deepseekEnabled));
+    const storedFetchAvailable = fetchAvailable(settings.fetchProvider);
     return <>
       <Group heading={text.free}>
         <p className="settings-note">{text.freeHint}</p>
@@ -210,14 +220,21 @@ export function WebSearchSettings({ client, onConfirm }: {
         {PAID_SEARCH_ORDER.map(provider => nativePaidRow(provider))}
         <Row title={text.deepseekEnable} hint={text.deepseekEnableHint}>
           <Switch label={text.deepseekEnable} value={settings.deepseekEnabled} disabled={disabled}
-            onChange={enabled => void save({ deepseekEnabled: enabled })} />
+            onChange={enabled => void save({
+              deepseekEnabled: enabled,
+              // The reader cannot outlive the switch it reads through.
+              ...(!enabled && settings.fetchProvider === "deepseek" ? { fetchProvider: "jina" as const } : {}),
+            })} />
         </Row>
       </Group>
       <Group heading={text.fetchHeading}>
-        <Row title={text.fetchProvider} hint={settings.fetchProvider === "deepseek" ? text.fetchCost : undefined}>
+        <Row hintVisible={!storedFetchAvailable} title={text.fetchProvider}
+          hint={storedFetchAvailable
+            ? settings.fetchProvider === "deepseek" ? text.fetchCost : undefined
+            : text.fetchUnavailable}>
           <Select label={text.fetchProvider} value={settings.fetchProvider} disabled={disabled}
             options={NATIVE_FETCH_PROVIDERS.map(id => ({
-              value: id, label: id === "jina" ? text.fetchNativeDefault : KEY_LABELS[id],
+              value: id, label: id === "jina" ? text.fetchNativeDefault : KEY_LABELS[id], disabled: !fetchAvailable(id),
             }))}
             onChange={value => void save({ fetchProvider: value as WebFetchProvider })} />
         </Row>

@@ -77,7 +77,7 @@ function nativeWeb(overrides: Partial<WebSettingsDetails> = {}): WebSettingsDeta
   searchCacheTtlSeconds: 789, fetchCacheTtlSeconds: 456,
   freeSearchEngines: { bing: true, duckduckgo: true, "brave-html": true, keenable: true },
   paidSearchProviders: ["tavily", "deepseek"], proxyPolicy: "inherit",
-  providers: [{ provider: "jina", hasApiKey: true }, { provider: "tavily", hasApiKey: true }, { provider: "deepseek", hasApiKey: true }],
+  providers: [{ provider: "jina", hasApiKey: true }, { provider: "tavily", hasApiKey: true }, { provider: "exa", hasApiKey: true }, { provider: "deepseek", hasApiKey: true }],
   ...overrides,
 }; }
 const setup: ScientificEnvironmentSetup = {
@@ -278,6 +278,102 @@ test("the DeepSeek master switch and every fetch choice are separate writes", as
       await act(async () => { handler(view.root.findByProps({ "aria-label": text.fetchProvider }), "onChange", { target: { value } }); });
       assert.deepEqual(writes(client).at(-1)?.body, { fetchProvider: value });
     }
+  } finally { await close(view); }
+});
+
+test("the fetch reader choices stay disabled until a key (and the DeepSeek switch) allows them", async () => {
+  const text = TEXT.settings.system.migrated.web;
+  const settings = nativeWeb({
+    deepseekEnabled: false,
+    providers: [{ provider: "jina", hasApiKey: true }, { provider: "tavily", hasApiKey: true }],
+  });
+  const client = nativeClient(settings);
+  const view = await mount(<WebSearchSettings client={client} onConfirm={noConfirm} />);
+  const readerOptions = () => Object.fromEntries(view.root.findByProps({ "aria-label": text.fetchProvider })
+    .findAllByType("option").map(option => [option.props.value, option.props.disabled === true]));
+  try {
+    assert.deepEqual(readerOptions(), { jina: false, tavily: false, exa: true, deepseek: true },
+      "a keyless paid reader cannot be chosen");
+    for (const provider of ["Exa", "DeepSeek"]) {
+      await act(async () => { handler(view.root.findByProps({ "aria-label": `${provider} · ${text.configure}` }), "onClick"); });
+      await act(async () => { handler(view.root.findByProps({ "aria-label": text.key }), "onChange", { target: { value: `key-${provider}` } }); });
+      await act(async () => { await handler(view.root.findByType("form"), "onSubmit", { preventDefault() {} }); });
+    }
+    assert.deepEqual(readerOptions(), { jina: false, tavily: false, exa: false, deepseek: true },
+      "a saved DeepSeek key does not make the reader legal while the switch is off");
+    await act(async () => { handler(view.root.findByProps({ "aria-label": text.deepseekEnable, role: "switch" }), "onClick"); });
+    assert.deepEqual(readerOptions(), { jina: false, tavily: false, exa: false, deepseek: false });
+  } finally { await close(view); }
+});
+
+test("a stored reader that lost its key or switch is shown as unavailable", async () => {
+  const text = TEXT.settings.system.migrated.web;
+  for (const settings of [
+    nativeWeb({ fetchProvider: "exa", providers: [{ provider: "jina", hasApiKey: true }] }),
+    nativeWeb({ fetchProvider: "deepseek", deepseekEnabled: false }),
+  ]) {
+    const view = await mount(<WebSearchSettings client={nativeClient(settings)} onConfirm={noConfirm} />);
+    try {
+      assert.ok(markup(view).includes(text.fetchUnavailable), "the page must explain why the saved reader cannot run");
+      assert.equal(view.root.findByProps({ "aria-label": text.fetchProvider }).props.value, settings.fetchProvider);
+    } finally { await close(view); }
+  }
+});
+
+test("turning the DeepSeek switch off releases a DeepSeek reader in the same write", async () => {
+  const text = TEXT.settings.system.migrated.web;
+  const settings = nativeWeb({ deepseekEnabled: true, fetchProvider: "deepseek" });
+  const client = nativeClient(settings);
+  const view = await mount(<WebSearchSettings client={client} onConfirm={noConfirm} />);
+  try {
+    await act(async () => { handler(view.root.findByProps({ "aria-label": text.deepseekEnable, role: "switch" }), "onClick"); });
+    assert.deepEqual(writes(client).at(-1)?.body, { deepseekEnabled: false, fetchProvider: "jina" });
+  } finally { await close(view); }
+});
+
+test("removing the active paid reader's key falls back to Jina", async () => {
+  const common = TEXT.settings.system.migrated.common;
+  for (const [provider, name] of [["tavily", "Tavily"], ["exa", "Exa"]] as const) {
+    const settings = nativeWeb({ fetchProvider: provider });
+    const client = nativeClient(settings); let confirmation: ConfirmRequest | undefined;
+    const view = await mount(<WebSearchSettings client={client} onConfirm={request => { confirmation = request; }} />);
+    try {
+      await act(async () => { handler(view.root.findByProps({ "aria-label": `${name} · ${common.remove}` }), "onClick"); });
+      await act(async () => { await confirmation?.onAccept(); });
+      assert.deepEqual(writes(client).at(-1)?.body, { providerApiKeys: { [provider]: null }, fetchProvider: "jina" }, provider);
+      assert.equal(settings.fetchProvider, "jina");
+    } finally { await close(view); }
+  }
+});
+
+test("a run through every group leaves the fields independent and the reader legal", async () => {
+  const text = TEXT.settings.system.migrated.web;
+  const settings = nativeWeb({ paidSearchProviders: ["tavily", "deepseek"] });
+  const client = nativeClient(settings);
+  const view = await mount(<WebSearchSettings client={client} onConfirm={noConfirm} />);
+  const commitCache = async (label: string, value: string) => {
+    await act(async () => { handler(view.root.findByProps({ "aria-label": label }), "onChange", { target: { value } }); });
+    await act(async () => { handler(view.root.findByProps({ "aria-label": label }), "onBlur"); });
+  };
+  try {
+    for (const engine of ["Keenable", "Bing"]) {
+      await act(async () => { handler(view.root.findByProps({ "aria-label": engine, role: "switch" }), "onClick"); });
+    }
+    await act(async () => { handler(view.root.findByProps({ "aria-label": "Exa", role: "switch" }), "onClick"); });
+    await act(async () => { handler(view.root.findByProps({ "aria-label": text.fetchProvider }), "onChange", { target: { value: "exa" } }); });
+    await commitCache(text.searchCache, "120");
+    await commitCache(text.fetchCache, "240");
+    await act(async () => { handler(view.root.findByProps({ "aria-label": text.deepseekEnable, role: "switch" }), "onClick"); });
+    await act(async () => { handler(view.root.findByProps({ "aria-label": text.fetchProvider }), "onChange", { target: { value: "deepseek" } }); });
+    await act(async () => { handler(view.root.findByProps({ "aria-label": text.deepseekEnable, role: "switch" }), "onClick"); });
+
+    assert.deepEqual(settings.freeSearchEngines, { bing: false, duckduckgo: true, "brave-html": true, keenable: false });
+    assert.deepEqual(settings.paidSearchProviders, ["tavily", "exa", "deepseek"]);
+    assert.equal(settings.deepseekEnabled, false, "the switch is off after the last press");
+    assert.equal(settings.fetchProvider, "jina", "turning DeepSeek off released its reader");
+    assert.equal(settings.searchCacheTtlSeconds, 120);
+    assert.equal(settings.fetchCacheTtlSeconds, 240);
+    assert.equal(writes(client).length, 9, "each control wrote exactly once");
   } finally { await close(view); }
 });
 

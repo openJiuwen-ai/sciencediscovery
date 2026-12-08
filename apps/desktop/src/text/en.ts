@@ -2489,6 +2489,7 @@ export const EN: Text = {
           fetchNativeDefault: "Jina (default)",
           fetchCost: "Fetching with DeepSeek incurs charges.",
           fetchNativeHint: "Configure the matching API key before fetching with a paid provider; DeepSeek also needs the switch above.",
+          fetchUnavailable: "The saved reader has no usable key or is not enabled; configure it above or choose another reader.",
           cacheHeading: "Fetch and cache",
           cacheHint: "Cached results are reused until they expire; 0 disables caching.",
           searchCache: "Search cache (seconds)",
