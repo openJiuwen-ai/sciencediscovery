@@ -925,16 +925,6 @@ export const EN: Text = {
       `${count} earlier ${count === 1 ? "event" : "events"} could not be replayed; the recoverable part is below.`,
     unknownEvents: (count: number) =>
       `Skipped ${count} ${count === 1 ? "event" : "events"} this version does not recognise.`,
-    /** One `model.input` measurement for the run fold / trajectory strip. */
-    modelInput: (parts: {
-      agentId: string;
-      toolsSchema: string;
-      systemPrompt: string;
-      visibleTools: number;
-      deferredTools: number;
-      skills: number;
-    }) =>
-      `Model input${parts.agentId === "main" ? "" : ` (${parts.agentId})`}: tools schema ${parts.toolsSchema} · system prompt ${parts.systemPrompt} · visible tools ${parts.visibleTools} · deferred ${parts.deferredTools} · skills ${parts.skills}`,
     /** Full access auto-approved a sandbox egress request without showing a
      *  card; the transcript still has to say what was opened. */
     sandboxNetworkAuthorized: ({ hosts, purpose, runner }: { hosts: string; purpose: string; runner: string }) =>

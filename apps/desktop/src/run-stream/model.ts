@@ -237,7 +237,7 @@ export interface RunStreamState {
   /** True once a terminal `run.status` arrived, or the stream ended. */
   terminal: boolean;
   turns: AssistantTurn[];
-  /** Model-input measurements (`model.input`), oldest first — drawn in the run fold. */
+  /** Model-input measurements (`model.input`), oldest first — folded so they are not unknown; not rendered in the transcript. */
   modelInputs: ModelInputObservation[];
   /** Events this version does not render, counted rather than swallowed. */
   unknownEvents: number;

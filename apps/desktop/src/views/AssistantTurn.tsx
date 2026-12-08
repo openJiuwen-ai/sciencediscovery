@@ -776,27 +776,6 @@ function useRunClock(active: boolean): number {
  * name, and the time beside it has to stay readable either way.
  */
 
-/** Readable strips for each persisted `model.input` measurement. */
-function ModelInputStrips({ run }: { run: RunStreamState }) {
-  if (run.modelInputs.length === 0) return null;
-  return (
-    <>
-      {run.modelInputs.map((entry, index) => (
-        <div className="status-strip model-input-note" key={`${entry.metrics.requestId}:${index}`} role="status">
-          {TEXT.conversation.modelInput({
-            agentId: entry.agentId,
-            toolsSchema: formatBytes(entry.metrics.toolsSchemaBytes),
-            systemPrompt: formatBytes(entry.metrics.systemPromptBytes),
-            visibleTools: entry.metrics.visibleToolCount,
-            deferredTools: entry.metrics.deferredToolCount,
-            skills: entry.metrics.selectedSkillCount,
-          })}
-        </div>
-      ))}
-    </>
-  );
-}
-
 function RunFoldSummary({ run }: { run: RunStreamState }) {
   const label = foldLabel(run, useRunClock(!run.terminal));
   return (
@@ -1004,7 +983,6 @@ export const AssistantTurns = memo(function AssistantTurns({
       <>
         {continued}
         {stalled}
-        <ModelInputStrips run={run} />
         <RunStatusLine aboveFiles={written} onPublishArtifact={onPublishArtifact} onRetry={onRetry} retryBlockedReason={retryBlockedReason} run={run} />
         <RunDuration run={run} />
         {!live && usage ? <div className="answer-tools">{usage}</div> : null}
@@ -1059,7 +1037,6 @@ export const AssistantTurns = memo(function AssistantTurns({
           ) : null}
           {continued}
           {stalled}
-          <ModelInputStrips run={run} />
           {shown === undefined ? null : (
             <AnswerBlock
               actions={!live}

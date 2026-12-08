@@ -941,16 +941,6 @@ export const ZH = {
     autoContinuedStalled: "自动继续一次后仍未产出结果",
     droppedEvents: (count: number) => `有 ${count} 条更早的事件未能重放，以下是可恢复的部分。`,
     unknownEvents: (count: number) => `有 ${count} 个本版本不认识的事件被跳过。`,
-    /** 一轮 `model.input` 计量，画在运行折叠轨迹里。 */
-    modelInput: (parts: {
-      agentId: string;
-      toolsSchema: string;
-      systemPrompt: string;
-      visibleTools: number;
-      deferredTools: number;
-      skills: number;
-    }) =>
-      `模型入参${parts.agentId === "main" ? "" : `（${parts.agentId}）`}：工具 schema ${parts.toolsSchema} · 系统提示 ${parts.systemPrompt} · 可见工具 ${parts.visibleTools} · 延迟工具 ${parts.deferredTools} · 技能 ${parts.skills}`,
     sandboxNetworkAuthorized: ({ hosts, purpose, runner }: { hosts: string; purpose: string; runner: string }) =>
       `完全访问已自动批准本次执行的沙箱网络访问（${runner}）：${hosts}。用途：${purpose}。范围：仅本次执行。`,
     /** 运行中发来的、读不出来的更新：运行本身继续了，但这一轮可能缺一段。
