@@ -395,6 +395,7 @@ export async function fetchFeedbackStatus(
       const status = parseFeedbackStatus(body);
       return status ? { ok: true, status } : { ok: false, failure: "http" };
     }
+    if (response.status === 400) return { ok: false, failure: "invalid" };
     if (response.status === 404) return { ok: false, failure: "no_record" };
     if (response.status === 429) return { ok: false, failure: "rate_limited" };
     return { ok: false, failure: "http" };

@@ -245,6 +245,7 @@ test("a status response is accepted only with a valid receipt, state and timesta
   assert.equal(parseFeedbackStatus({ ...valid, receipt: "FB-1234-5678" }), undefined);
   assert.equal(parseFeedbackStatus({ ...valid, status: "done" }), undefined);
   assert.equal(parseFeedbackStatus({ ...valid, updatedAt: "" }), undefined);
+  assert.equal(parseFeedbackStatus({ ...valid, updatedAt: "not a date" }), undefined);
   assert.equal(parseFeedbackStatus({ ...valid, result: "x".repeat(501) }), undefined);
   assert.equal(parseFeedbackStatus(null), undefined);
 });

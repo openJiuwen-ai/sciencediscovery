@@ -123,7 +123,7 @@ export function parseFeedbackStatus(value: unknown): FeedbackStatusResponse | un
   const record = value as Partial<FeedbackStatusResponse>;
   if (typeof record.receipt !== "string" || !isValidReceipt(record.receipt)) return undefined;
   if (!isFeedbackStatus(record.status)) return undefined;
-  if (typeof record.updatedAt !== "string" || record.updatedAt.length === 0) return undefined;
+  if (typeof record.updatedAt !== "string" || Number.isNaN(Date.parse(record.updatedAt))) return undefined;
   if (record.result !== undefined) {
     if (typeof record.result !== "string" || record.result.length > FEEDBACK_STATUS_MAX_RESULT) return undefined;
   }

@@ -88,7 +88,9 @@ export async function getIssue(
 
 const GITHUB_API = "https://api.github.com";
 
-/** Title prefix carries the receipt so P2 status lookup can find the issue by code. */
+/** The receipt in the title is a maintainer-facing identifier: support can find
+ *  the report by code, and an export keeps the link. The status route resolves
+ *  the issue through the `receipt:<code>` KV mapping, not through this title. */
 export function issueTitle(receipt: string, title: string): string {
   return `[${receipt}] ${title}`;
 }
