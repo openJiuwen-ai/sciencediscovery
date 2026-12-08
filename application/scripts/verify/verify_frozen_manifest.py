@@ -38,9 +38,9 @@ def _locate_onedir() -> Path | None:
     env_dir = os.environ.get("SD_FROZEN_DIST")
     if env_dir:
         p = Path(env_dir)
-        if _launcher(p).is_file():
+        if (p / "sd-jw.exe").is_file():
             return p
-        if (p / "sd-jw" / _launcher_name()).is_file():
+        if (p / "sd-jw" / "sd-jw.exe").is_file():
             return p / "sd-jw"
 
     here = Path(__file__).resolve()
@@ -48,30 +48,11 @@ def _locate_onedir() -> Path | None:
     bases.append(Path.cwd())
     for base in bases:
         for name in ("sd-jw", "sd-services"):
+            exe_name = "sd-jw.exe" if name == "sd-jw" else "sd-services.exe"
             cand = base / name
-            if (cand / _launcher_name(name)).is_file():
+            if (cand / exe_name).is_file():
                 return cand
     return None
-
-
-def _launcher_name(name: str = "sd-jw") -> str:
-    """[PR #1806 review] The onedir launcher is platform-spelled: `.exe`
-    on win32, the bare Mach-O name on darwin (build-mac.sh's 3d gate
-    asserts that shape). Probe both spellings so the audit finds the
-    onedir on either family."""
-    import sys
-
-    return f"{name}.exe" if sys.platform == "win32" else name
-
-
-def _launcher(onedir_parent: Path, name: str = "sd-jw") -> Path:
-    """The launcher path inside a dist root, either spelling (the probe
-    may run on a host of one family over a payload of the other)."""
-    for spelling in (f"{name}.exe", name):
-        cand = onedir_parent / spelling
-        if cand.is_file():
-            return cand
-    return onedir_parent / f"{name}.exe"
 
 
 def run() -> str | None:
@@ -109,7 +90,7 @@ def run() -> str | None:
         return "SKIP-PYINSTALLER-ABSENT: manifest member audit needs the build venv"
     from PyInstaller.archive.readers import CArchiveReader
 
-    exe = _launcher(onedir)
+    exe = onedir / "sd-jw.exe"
     arch = CArchiveReader(str(exe))
     pyz_entry = next((k for k in arch.toc if k.endswith("PYZ.pyz")), None)
     assert pyz_entry, "no PYZ.pyz inside the exe CArchive"
