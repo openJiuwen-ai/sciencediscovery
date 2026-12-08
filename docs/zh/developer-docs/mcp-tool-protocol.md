@@ -61,7 +61,7 @@ MCP 只产生 Record、Citation、ArtifactCandidate、Warning 和结构化数据
 
 ### 3.1 失败契约
 
-失败调用始终保留 `isError: true`，不会进入成功结果标准化或缓存。内置服务器在 `structuredContent` 中返回 `ok: false`、`version: 1`、`kind`（`http` 或 `transport`）、`failureKind`、`records: []` 和 `untrusted: true`。可选事实包括 `statusCode`、仅含 origin 的 `endpoint`、`failureScope`、`retryAfterMs`、`exception`、`phase`，以及仅超时携带的 `budgetS`。调用账本提供权威的 `sourceId`、`toolId`；`attempts[].failure` 保留类型化原因，原始响应 CAS 对象保留已脱敏的内容块和结构化载荷。
+失败调用始终保留 `isError: true`，不会进入成功结果标准化或缓存。内置服务器在 `structuredContent` 中返回 `ok: false`、`version: 1`、`kind`（`http` 或 `transport`）、`failureKind`、`records: []` 和 `untrusted: true`。可选事实包括 `statusCode`、仅含 origin 的 `endpoint`、`method`、`failureScope`、`retryAfterMs`、`exception`、`phase`，以及仅超时携带的 `budgetS`。调用账本提供权威的 `sourceId`、`toolId`；`attempts[].failure` 保留类型化原因，原始响应 CAS 对象保留已脱敏的内容块和结构化载荷。
 
 分类、重试等待、HTTP 归因和错误码均优先读取结构化事实。没有结构化 envelope 时，才依次回退到旧 marker 和文本分类。传输故障不会生成 HTTP `upstream`；Agent 仍能读取错误文本。
 
