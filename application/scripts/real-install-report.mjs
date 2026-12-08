@@ -1671,15 +1671,6 @@ function main() {
   // tolerance`. It used to be excluded from `failures`, so the HTML said
   // 超出判定线 while the command exited 0 and the text summary said
   // `verdict: pass`: an operator or a script trusting the exit code read a
-  // failing report as a pass. Computed through the same helper the card uses
-  // (fed the same install facts `data.install` will carry), so the two can
-  // never disagree.
-  // ①'s verdict counts too. The report renders the size card and colours the
-  // banner from all six groups, so a DMG over its line is a failing report —
-  // and the usage text promises `0 = every judged row is ok or within
-  // tolerance`. It used to be excluded from `failures`, so the HTML said
-  // 超出判定线 while the command exited 0 and the text summary said
-  // `verdict: pass`: an operator or a script trusting the exit code read a
   // failing report as a pass. Computed through the same helper the card uses,
   // off the same install facts `data.install` will carry, so the two can never
   // disagree.

@@ -29,7 +29,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -696,4 +696,109 @@ test("① falls back to `budget` for a row recorded before the named fields exis
   const legacy = { component: "installer", durationMs: 555.4, verdict: "ok", budget: 830, sessionKind: "size" };
   assert.equal(judgeAt(900, legacy).verdict, "hang", "budget still reads as the hang line");
   assert.equal(judgeAt(700, legacy).verdict, "ok", "and with no regression line, under hang is ok");
+});
+
+// --- F6's other half: ① reaches the EXIT CODE, not only the card -----------
+//
+// The five cases above pin which line ① compares against. They do not pin that
+// the answer is acted on: `failures` was `launchFailures + chatFailures`, so a
+// DMG over its line coloured the card and the banner red while the process
+// exited 0 and the text said `verdict: pass`. A script trusting the exit code
+// read a failing report as a pass. These run the real CLI, because the defect
+// was in main()'s arithmetic and not in any helper a unit test could call.
+
+/** A $HOME laid out the way `installFacts()` looks for a downloaded DMG. */
+function homeWithDmg(mb) {
+  const home = mkdtempSync(join(tmpdir(), "sd-real-home-"));
+  mkdirSync(join(home, "Downloads"), { recursive: true });
+  // A sparse file: `statSync().size` is what the report reads, so the bytes
+  // never have to be written. One file of the exact size avoids a 900MB write
+  // in the suite.
+  const dmg = join(home, "Downloads", "ScienceDiscovery-0.5.0-arm64.dmg");
+  writeFileSync(dmg, "");
+  truncateSync(dmg, Math.round(mb * 1024 ** 2));
+  return home;
+}
+
+/** An automation chain whose newest size row is the mac installer's real one. */
+function sizeChain(hist) {
+  const dir = join(hist, "perf-local", "20261201-110000");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "size.json"), JSON.stringify({
+    machine: "local-macos-ref", generatedAt: "2026-12-01T03:00:00.000Z", kind: "size",
+    rows: [{
+      component: "installer", durationMs: 555.4, verdict: "ok", budget: 830,
+      baselineMB: 554, regressionMB: 776, hangMB: 830, sessionKind: "size",
+    }],
+  }));
+}
+
+test("F6: a DMG over the hang line fails the run, with no launch or chat overrun", (t) => {
+  const hist = mkdtempSync(join(tmpdir(), "sd-real-hist-"));
+  const home = homeWithDmg(900); // over 830
+  t.after(() => { rmSync(hist, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }); });
+  sizeChain(hist);
+  const f = fixture({ api: chatLog(), shell: launchLog() });
+  t.after(() => cleanup(f));
+
+  const r = spawnSync(process.execPath, [
+    SCRIPT, "--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--history-root", hist, "--json",
+  ], { encoding: "utf8", env: { ...process.env, HOME: home } });
+
+  assert.equal(r.status, 1, "① over its line is a failing report; exit 0 is the bug this pins");
+  const data = JSON.parse(r.stdout);
+  assert.ok(data.install.dmgSizeBytes > 0, "the fixture DMG must be the one discovered");
+  assert.equal(data.failures.size, 1, "① is counted in failures, and named separately");
+  assert.equal(data.failures.launches, 0, "and it is the ONLY failure — no launch overran");
+  assert.equal(data.failures.chats, 0, "and no chat overran");
+  assert.equal(data.verdict, "fail", "the text/JSON verdict agrees with the exit code");
+});
+
+test("F6: the card and the exit code cannot disagree about ①", (t) => {
+  // The defect was exactly this disagreement: the HTML banner said 超出判定线
+  // while the process exited 0. Rendering is where the banner is decided, so
+  // the two are asserted ON THE SAME RUN rather than trusting that one implies
+  // the other.
+  const hist = mkdtempSync(join(tmpdir(), "sd-real-hist-"));
+  const home = homeWithDmg(900);
+  t.after(() => { rmSync(hist, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }); });
+  sizeChain(hist);
+  const f = fixture({ api: chatLog(), shell: launchLog() });
+  t.after(() => cleanup(f));
+
+  const out = join(f.root, "r.html");
+  const r = spawnSync(process.execPath, [
+    SCRIPT, "--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--history-root", hist, "--out", out,
+  ], { encoding: "utf8", env: { ...process.env, HOME: home } });
+
+  assert.equal(r.status, 1, "the run that renders a red ① must exit non-zero");
+  const html = readFileSync(out, "utf8");
+  assert.match(html, /超标/, "and the card says so in the same run");
+});
+
+test("F6: a regression-sized DMG also fails, and a DMG under the line still passes", (t) => {
+  const hist = mkdtempSync(join(tmpdir(), "sd-real-hist-"));
+  const home = homeWithDmg(800); // over 776, under 830
+  t.after(() => { rmSync(hist, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }); });
+  sizeChain(hist);
+  const f = fixture({ api: chatLog(), shell: launchLog() });
+  t.after(() => cleanup(f));
+
+  const over = spawnSync(process.execPath, [
+    SCRIPT, "--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--history-root", hist, "--json",
+  ], { encoding: "utf8", env: { ...process.env, HOME: home } });
+  assert.equal(over.status, 1, "a regression-sized DMG is a failing report too");
+  assert.equal(JSON.parse(over.stdout).failures.size, 1);
+
+  // The same run with the DMG under the regression line must pass — otherwise
+  // the previous assertion would be satisfied by failing everything.
+  const under = homeWithDmg(700); // over the old formula's 593, under the real 776
+  t.after(() => rmSync(under, { recursive: true, force: true }));
+  const ok = spawnSync(process.execPath, [
+    SCRIPT, "--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--history-root", hist, "--json",
+  ], { encoding: "utf8", env: { ...process.env, HOME: under } });
+  assert.equal(ok.status, 0, "700MB is under the gate's 776 line, so nothing failed");
+  const okData = JSON.parse(ok.stdout);
+  assert.equal(okData.failures.size, 0);
+  assert.equal(okData.verdict, "pass");
 });
