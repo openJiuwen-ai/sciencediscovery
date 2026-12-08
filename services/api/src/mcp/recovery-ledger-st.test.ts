@@ -33,6 +33,8 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
+import { toolGraphSpec } from "@sciencediscovery/schema";
+
 import { createApiServer, closeApiServer } from "../http/index.js";
 import type { ServerConfig } from "../bootstrap/config.js";
 
@@ -278,3 +280,41 @@ test("M06 (pinned baseline, #2116): records are not counted, and the empty case 
   }
 });
 
+test("M07: an unregistered custom tool keeps its records, and the mirror decides nothing", async (context) => {
+  const f = await fixture(context);
+  const serverId = await registered(f);
+  f.fault.setRecordCount(3);
+  const result = await f.inspect(serverId, f.project.firstSession.id);
+  assert.equal(result.body.ok, true);
+
+  // The graph registry is keyed `mcp__<source>__<tool>`. A custom server's id
+  // is `custom-<12 hex>`, so this tool cannot be registered — absence is the
+  // documented answer ("not in the table = does not enter the graph"), not an
+  // error and not an empty result.
+  const key = `mcp__${serverId}__fault_tool`;
+  assert.equal(toolGraphSpec(key), undefined, "a custom tool is unregistered by construction");
+  assert.equal(toolGraphSpec("mcp__pdb__search_structures")?.product, "db_record",
+    "while a registered tool in the same table still names the product it mirrors");
+
+  // What the reader gets does not depend on that answer. The raw answer keeps
+  // the three records, the normalized payload carries them in `data`, and the
+  // normalized record list stays empty — an unregistered source mirrors nothing
+  // and, crucially, that empty list is not the same thing as an empty answer.
+  const raw = result.body.raw as { structuredContent?: { records?: unknown[] } } | undefined;
+  assert.equal(raw?.structuredContent?.records?.length, 3, "the raw answer keeps its three records");
+  const normalized = result.body.result as {
+    data?: { structuredContent?: { records?: unknown[] } };
+    records?: unknown[];
+  };
+  assert.equal(normalized.data?.structuredContent?.records?.length, 3, "the payload passes through in `data`");
+  assert.deepEqual(normalized.records, [], "and no records are normalized, because nothing may mirror them");
+
+  const record = await f.ledger(f.project.firstSession.id, result.body.invocationId);
+  assert.equal(record.status, "succeeded");
+  // #2116 pins `resultCount` at 0 for every payload. This case pins the other
+  // half of the contract: the payload is retained (normalized + raw), so the 0
+  // is a counting gap and never evidence that the tool returned nothing.
+  assert.equal(record.resultCount, 0, "pinned by #2116: the ledger count ignores records");
+  assert.ok(record.normalizedResult?.hash && record.normalizedResult.size > 0, "the normalized result is retained");
+  assert.ok(record.rawResponse?.hash && record.rawResponse.size > 0, "and so is the raw answer");
+});
