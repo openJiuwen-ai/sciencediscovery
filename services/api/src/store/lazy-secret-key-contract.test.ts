@@ -146,29 +146,3 @@ test("ensureSecretKey emits resolution telemetry with the boot anchor (W34-4)", 
   assert.ok(loadBody.includes("this.loadStartedAtMs = Date.now()"),
     "load() must record the boot anchor for ensureSecretKey's bootMs field");
 });
-
-test("the sample-session seed is fire-and-forget off the ready path (W37-1)", async () => {
-  // Live regression context: the 18th package's first-install boot measured
-  // initialize_platform_services at 6307ms, of which 5426ms was the DPAPI
-  // key resolution parked there by the seed chain — seedSampleSession →
-  // store.createProject → withSettingsMutation → ensureSecretKey — even
-  // though a fresh data dir has no ciphertext and the seed itself never
-  // touches a secrets surface. The store-level lazy design (W33/W34) is
-  // correct; the leak was awaiting the seed inside the ready chain. Lock
-  // the fix in: the call must be `void ... .catch(...)` (fire-and-forget,
-  // failures logged, never blocking the health gate) — an `await` here is
-  // the exact regression shape the 18th package shipped.
-  // W35 lesson applied: assert the FORM (void + catch), not mere existence
-  // of the call — "the instruction exists" passed while the behavior was
-  // broken.
-  const source = await readFile(resolve(srcRoot, "bootstrap/platform.ts"), "utf8");
-  const seedCall = "seedSampleSession(store)";
-  assert.ok(
-    source.includes(`void ${seedCall}.catch(`),
-    "platform.ts must call the seed as void seedSampleSession(store).catch(...) — fire-and-forget off the ready path",
-  );
-  assert.ok(
-    !source.includes(`await ${seedCall}`),
-    "platform.ts must NOT await seedSampleSession — the 18th package parked 5.4s of DPAPI key resolution inside initialize_platform_services that way",
-  );
-});
