@@ -387,3 +387,40 @@ test("a replayed refusal keeps the decision's own word", async () => {
     }
   }
 });
+
+/** An automatic allow takes no decision, so it must not discard a refusal the
+ *  reader made (#1599 review). In the store this path is a standing grant,
+ *  `always_allow`, or an approved preflight — none of them asks anybody. */
+test("an automatic allow does not forget a refusal the reader made", async () => {
+  let asked = 0;
+  let emitted = 0;
+  const runtime = createAgentPermissionRuntime(epoch("epoch-1"), {
+    emitRequired: () => { emitted += 1; },
+    readAuthorization: (id) => authorization(id),
+    readEpoch: () => epoch("epoch-1"),
+    requestPermission: async (action) => {
+      asked += 1;
+      if (action === "connector") return { allowed: true, authorization: authorization("authorization-connector") };
+      return { allowed: false, request: request("permission-" + asked) };
+    },
+    waitForDecision: async (pending) => ({ ...pending, state: "denied" }),
+  });
+
+  await assert.rejects(
+    () => runtime.requirePrivilege({ action: "code", resource: "workspace-code", summary: "Run code" }),
+    /denied/i,
+  );
+  assert.equal(asked, 1);
+  assert.equal(emitted, 1);
+
+  // No card, no epoch rotation, no reader decision: just a standing grant.
+  await runtime.requirePrivilege({ action: "connector", resource: "arxiv:search", summary: "Search arXiv" });
+  assert.equal(asked, 2, "the auto-allowed capability does not ask");
+
+  await assert.rejects(
+    () => runtime.requirePrivilege({ action: "code", resource: "workspace-code", summary: "Run code" }),
+    /rest of this turn/,
+  );
+  assert.equal(asked, 2, "the automatic allow must not re-ask the refused capability");
+  assert.equal(emitted, 1, "and must not raise a second card");
+});
