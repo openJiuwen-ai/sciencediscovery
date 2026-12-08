@@ -211,20 +211,29 @@ export function withdrawQueuedRunDelivery(client: ApiClient, sessionId: string, 
 
 /**
  * True for a run that belongs in the queue card: it is still waiting for its
- * turn and has NOT been pressed ↑.
+ * turn, has NOT been pressed ↑, and has not been handed over yet.
  *
- * `status === "queued"` is not the same question. A run pressed ↑ keeps its
- * `queued` status until the running answer actually takes it in at its next
- * turn boundary — the request is only recorded, the delivery has not happened.
- * Asking about `status` alone therefore puts that run back in the card on every
- * refresh, so the reader sees one message twice: the bubble standing in the
- * conversation, and the row in the card it was just lifted out of. The card
- * draws what has not asked to be sent, and nothing else; `sendNowRequestedAt`
- * is exactly the difference, and it is the same field the server clears when
- * the delivery lands or the request is withdrawn.
+ * `status === "queued"` is not the same question, and neither is the mark on
+ * its own. A run waits in two different states, and the card must draw the row
+ * in neither of them:
+ *
+ * - Pressed, not yet taken in. The press only records the request; the run
+ *   keeps `queued` until the running answer reaches its next turn boundary. A
+ *   filter that asks about the status alone puts the row back under the bubble
+ *   standing for it on every refresh.
+ * - Taken in, not yet started. The server writes the message, clears the
+ *   request mark and names the message it wrote (`userMessageId`) — but it
+ *   leaves `status: "queued"`, because the run itself has not begun. So this
+ *   state looks exactly like a run nobody has touched: queued, unmarked. Asking
+ *   about the mark alone put the row back the moment the delivery landed, which
+ *   is the press apparently doing nothing.
+ *
+ * `userMessageId` is the second half of the answer: a run that has already
+ * written its message is no longer waiting for a slot, whatever its status
+ * says. Together the two fields describe the whole of "still in the card".
  */
 export function isAwaitingQueueSlot(run: SessionRun): boolean {
-  return run.status === "queued" && run.sendNowRequestedAt === undefined;
+  return run.status === "queued" && run.sendNowRequestedAt === undefined && run.userMessageId === undefined;
 }
 
 /**

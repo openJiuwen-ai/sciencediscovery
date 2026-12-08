@@ -4064,6 +4064,74 @@ test("running sessions accept queued runs and start them after the active run co
   assert.equal(namedFrame?.run?.userMessageId, queuedMessage.id, "the frame names the persisted question");
 });
 
+test("a pressed queued run does not write its question a second time when it starts", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `pressed-run-message-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => removeTestRoot(tempRoot));
+  // The first answer is held at the model boundary, which is the state the
+  // press exists for: a queued row the reader wants handed over while the
+  // answer above it is still going.
+  const modelServer = await startTextModel(context, true);
+  const { origin } = await startTestApi(context, tempRoot);
+  const model = await createTestModel(origin, { baseUrl: modelServer.baseUrl });
+  const project = await jsonRequest<Project>(`${origin}/api/projects`, {
+    body: JSON.stringify({ name: "Pressed project" }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  const session = await jsonRequest<Session>(`${origin}/api/projects/${project.body.id}/sessions`, {
+    body: JSON.stringify({ modelId: model.id, title: "Pressed session" }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  const json = { ...authorization, "content-type": "application/json" };
+
+  const running = await jsonRequest<SessionRun>(`${origin}/api/sessions/${session.body.id}/runs`, {
+    body: JSON.stringify({ content: "Hold the first answer." }),
+    headers: json,
+    method: "POST",
+  });
+  assert.equal(running.response.status, 201);
+  await waitForRunStatus(origin, session.body.id, running.body.id, "running");
+
+  const pressed = await jsonRequest<SessionRun>(`${origin}/api/sessions/${session.body.id}/runs`, {
+    body: JSON.stringify({ content: "Deliver this one now." }),
+    headers: json,
+    method: "POST",
+  });
+  assert.equal(pressed.body.status, "queued");
+  const delivery = await jsonRequest<SessionRun>(`${origin}/api/sessions/${session.body.id}/runs/${pressed.body.id}/deliver`, {
+    headers: json,
+    method: "POST",
+  });
+  assert.equal(delivery.response.status, 200);
+  assert.ok(delivery.body.sendNowRequestedAt, "the press is recorded on the run");
+
+  // The running answer's collector writes the message and names it, and the
+  // status stays `queued` — the run has not started, and that status is how the
+  // scheduler finds the run it is meant to execute. The press mark is spent.
+  const delivered = await waitUntil(
+    () => jsonRequest<SessionRun[]>(`${origin}/api/sessions/${session.body.id}/runs`, { headers: authorization }),
+    ({ body }) => body.find((run) => run.id === pressed.body.id)?.userMessageId !== undefined,
+    { description: "the pressed run's message to be written and named", describe: ({ body }) => JSON.stringify(body) },
+  );
+  const handedOver = delivered.body.find((run) => run.id === pressed.body.id)!;
+  assert.equal(handedOver.status, "queued", "written is not started: the scheduler still owns the run");
+  assert.equal(handedOver.sendNowRequestedAt, undefined, "the press is spent once the message exists");
+
+  modelServer.release();
+  await waitForRunStatus(origin, session.body.id, running.body.id, "completed");
+  await waitForRunStatus(origin, session.body.id, pressed.body.id, "completed");
+
+  // The message the collector wrote IS this run's question. Starting the run
+  // must reuse it rather than append its own copy: a second write would put the
+  // same sentence in the transcript twice and hand the model its prompt again.
+  const detail = await jsonRequest<SessionDetail>(`${origin}/api/sessions/${session.body.id}`, { headers: authorization });
+  const asked = detail.body.messages.filter((message) => message.role === "user" && message.content === "Deliver this one now.");
+  assert.equal(asked.length, 1, "one press, one question in the transcript");
+  assert.equal(asked[0]?.id, handedOver.userMessageId, "the one question is the message the delivery named");
+});
+
 test("completed runs persist the assistant message identity used by hydrated timeline deduplication", { tags: ["swarm:required"] }, async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `completed-run-message-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });

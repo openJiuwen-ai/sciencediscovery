@@ -2184,6 +2184,7 @@ export function App({ initialToken }: Props) {
                   outputs={state.outputs}
                   executionRuns={state.executionRuns}
                   pending={state.pendingMessage}
+                  pendingDeliveries={state.pendingDeliveries}
                   onWithdrawDelivery={sessionReadOnly(state.detail) === undefined ? actions.withdrawQueuedRunNow : undefined}
                   reviews={state.reviews}
                   reviewerActive={reviewerActive}

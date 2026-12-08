@@ -1237,13 +1237,26 @@ async function executeAgentRun(
   const quotaSettings = checkpointExecutionSettings?.quotas ?? store.getQuotaSettings();
   // A turn the runtime woke on its own has no user-authored body, so it is
   // recorded as a wake notice rather than as something the researcher typed.
+  //
+  // A queued run the reader pressed ↑ on has already had its message written:
+  // the running answer's collector (`collectPendingDeliveries`) appends it at
+  // the boundary and names it on the run (`userMessageId`), because the model
+  // has to read the message in the turn it was handed over for. That write is
+  // the message. Writing this run's own again here would put one sentence in
+  // the transcript twice — the same question above the answer that already
+  // answered it — and hand the model its own prompt a second time. The record
+  // is read back rather than reconstructed so the id, the timestamp and the
+  // references stay the ones the transcript already shows.
+  const alreadyWritten = persistedRun?.userMessageId !== undefined
+    ? (await store.readMessages(sessionId)).find((message) => message.id === persistedRun.userMessageId)
+    : undefined;
   const userMessage = configurationResume
     ? { id: persistedRun!.userMessageId!, role: "user" as const, content: "", createdAt: new Date().toISOString(),
       kind: "configuration_notice" as const, runtimeNotice: deliveredNotice }
-    : await store.appendMessage(sessionId, "user", visibleContent, undefined,
+    : alreadyWritten ?? (await store.appendMessage(sessionId, "user", visibleContent, undefined,
       composerReferences, body.annotationIds, configurationContinuation ? "configuration_notice"
         : deliveredNotice && !visibleContent ? "wake_notice" : "message",
-      undefined, deliveredNotice);
+      undefined, deliveredNotice));
   if (!configurationResume && persistedRun) {
     // The queue hand-off drew the question as a leading row from the run's
     // own `prompt` (W4), and the desktop drops that row exactly when the

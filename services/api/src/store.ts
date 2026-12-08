@@ -7976,8 +7976,11 @@ export class SessionStore {
    *
    *  `queueOrder` is left exactly as it was — the remaining rows keep their
    *  values, so nothing about the queue's order shifts under the reader. The
-   *  run moves to `running` at the same time, which is what tells both the
-   *  scheduler and the card that its message is no longer waiting. */
+   *  status is left alone too, and it has to be: the run has not started yet,
+   *  so `queued` is still the truth, and the scheduler finds the run it is
+   *  meant to execute by exactly that status. What says the message is no
+   *  longer waiting is `userMessageId`, not a status change — the card draws
+   *  what is waiting, which is neither marked nor written. */
   async markSessionRunDelivered(sessionId: string, runId: string, userMessageId: string): Promise<SessionRun> {
     if (!this.getSession(sessionId)) throw new SessionStoreHttpError("Session not found", 404);
     return await this.mutateArray<SessionRun, SessionRun>(this.sessionRunsPath(sessionId), (runs) => {

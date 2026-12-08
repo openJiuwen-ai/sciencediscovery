@@ -31,7 +31,7 @@ import { cancelRun, readWorkspaceFile, type DocumentBytes } from "../api/session
 import { ApiRequestError } from "../api/client.js";
 
 import { evolveCommandDisplayText } from "../evolve/command.js";
-import type { PendingMessage } from "../app/use-workspace.js";
+import type { PendingDelivery, PendingMessage } from "../app/use-workspace.js";
 import type { ToolDetail } from "../app/tool-io.js";
 import type { ApiClient } from "../api/client.js";
 import type {
@@ -121,6 +121,10 @@ interface Props {
    *  upload are drawn above the question they were sent with. */
   workspaceFiles: readonly WorkspaceFile[];
   pending?: PendingMessage;
+  /** The rows pressed ↑ whose message has not reached the model yet. A list:
+   *  several presses can wait on the same answer. Distinct from `pending`,
+   *  which is the one ordinary send — see `PendingDelivery`. */
+  pendingDeliveries?: readonly PendingDelivery[];
   /** Every review of this session's report-shaped versions. The card at a
    *  checkpoint reads its own share of this list by `toolCallId`. */
   reviews?: readonly ArtifactReviewRun[];
@@ -475,6 +479,7 @@ export function Conversation({
   onOpenWorkspaceFile,
   onOpenWorkspaceFileDiff,
   pending,
+  pendingDeliveries = [],
   reviews = [],
   reviewerActive,
   onReview,
@@ -968,7 +973,7 @@ export function Conversation({
         {/* An ordinary send is the question the answer below is replying to:
             it stays where it was typed, above the answer. Only a message
             pressed ↑ moves down — see the row after the answer. */}
-        {pending !== undefined && pending.delivery === undefined ? (
+        {pending !== undefined ? (
           <UserRow content={pending.content} files={uploads.trailing} />
         ) : null}
         {/* A queued turn begins before its question is a message: the hand-off
@@ -1003,24 +1008,28 @@ export function Conversation({
             sessionId={detail?.id}
           />
         ) : null}
-        {/* A message pressed ↑ while an answer is streaming, drawn after that
-            answer. It is waiting for that answer's next turn boundary, so it
-            belongs at the foot of what is on screen: above the answer it would
-            read as the question that answer is replying to, and the reader
-            would see their sentence jump down the moment it is taken in. Below
-            it, the hand-off is invisible — only the waiting line under the
-            bubble goes. An ordinary send never reaches this row: it is drawn
-            above the answer, as the question it is. */}
-        {pending !== undefined && pending.delivery !== undefined ? (
+        {/* The rows pressed ↑ while an answer is streaming, drawn after that
+            answer. Each is waiting for that answer's next turn boundary, so
+            they belong at the foot of what is on screen: above the answer they
+            would read as the question it is replying to, and the reader would
+            see their sentence jump down the moment it is taken in. Below it,
+            the hand-off is invisible — only the waiting line under the bubble
+            goes. An ordinary send never reaches these rows: it is drawn above
+            the answer, as the question it is.
+            Every pressed row keeps its own bubble, in the order the presses
+            were made: pressing a second row does not cancel the first, and both
+            wait on the same answer. */}
+        {pendingDeliveries.map((entry) => (
           <UserRow
-            content={pending.content}
+            content={entry.content}
             files={uploads.trailing}
+            key={entry.runId}
             onWithdraw={onWithdrawDelivery === undefined
               ? undefined
-              : () => onWithdrawDelivery(pending.delivery!.runId)}
-            waiting={pending.delivery.waiting === true}
+              : () => onWithdrawDelivery(entry.runId)}
+            waiting={entry.waiting === true}
           />
-        ) : null}
+        ))}
         {presentation.visibleRequests.map(renderConfiguration)}
         {legacyPresentation.visibleRequests.map(renderLegacyConfiguration)}
         {configuration.loading && !configuration.requests.length && !configuration.legacyRequests.length ? <div className="status-strip">{TEXT.boot.checking}</div> : null}

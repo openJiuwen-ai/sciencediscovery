@@ -6773,5 +6773,12 @@ test("a delivered run keeps its queue order and names the message it became", as
   assert.equal(delivered.sendNowRequestedAt, undefined, "the request is spent");
   assert.equal(delivered.userMessageId, "message-7", "the message the bubble became is named");
   assert.equal(delivered.queueOrder, run.queueOrder, "and the row's order is exactly as it was");
+  // The status does NOT move here, and must not: the run has not started, and
+  // `queued` is how the scheduler finds the run it is meant to execute. The
+  // message is no longer waiting because it is named, which is what both the
+  // card and the start-up write read. Anything that "delivers" a run by
+  // starting it instead would leave the message unwritten and the model
+  // without the question it was handed.
+  assert.equal(delivered.status, "queued", "the run is delivered, not started");
   assert.deepEqual(await store.listSessionRunsAwaitingDelivery(session.id), [], "nothing is left waiting");
 });

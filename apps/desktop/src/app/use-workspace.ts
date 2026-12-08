@@ -169,16 +169,27 @@ export interface ConfirmRequest {
  *  the question while it is still streaming. */
 export interface PendingMessage {
   content: string;
-  /** A queued run the reader pressed "send now" on. It is drawn like any other
-   *  question but carries the line underneath saying the moment has not come
-   *  yet; clearing `delivery.runId` drops that line, which is the only thing
-   *  that changes when the message finally reaches the model. */
-  delivery?: {
-    /** The queued run this echo stands for: what a withdrawal names. */
-    runId: string;
-    /** True while the system is still looking for a moment to hand it over. */
-    waiting: boolean;
-  };
+}
+
+/** A queued row the reader pressed "send now" on, echoed until the running
+ *  answer takes it in.
+ *
+ *  These are kept apart from `PendingMessage` and they are a list, because the
+ *  two kinds of echo live by different rules. An ordinary send is one message
+ *  whose own turn will persist it, so its echo belongs to that turn's settle
+ *  and dies with it. A press belongs to a *different* run — the one already
+ *  streaming — and is resolved by that run's delivery frame, not by any settle;
+ *  and several presses can be waiting at once, since each is made while the
+ *  answer above it is still going. Putting them in one slot meant a press
+ *  deleted the question being answered; one list for both meant a settle could
+ *  not tell which entry was its own. */
+export interface PendingDelivery {
+  /** The queued run this echo stands for: what a withdrawal names. */
+  runId: string;
+  /** The reader's words, as the queued row showed them. */
+  content: string;
+  /** True while the system is still looking for a moment to hand it over. */
+  waiting: boolean;
 }
 
 export type { PreviewSlot, TabState } from "./preview-tabs.js";
@@ -222,6 +233,9 @@ export interface WorkspaceState {
   executionRuns: ExecutionRun[];
   panelFiles: WorkspaceFile[];
   pendingMessage?: PendingMessage;
+  /** Every row pressed ↑ whose message has not reached the model yet, in the
+   *  order the presses were made. A list because several can wait at once. */
+  pendingDeliveries: PendingDelivery[];
   /** What the model form needs to build a provider: the server's presets
    *  (which carry the protocol and variant) and the saved providers (which it
    *  updates instead of duplicating). */
@@ -570,6 +584,17 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   const configurationRetryTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const followedConfigurationRuns = useRef(new Set<string>());
   const [pendingMessage, setPendingMessage] = useState<PendingMessage>();
+  /** The pressed rows on screen, in press order. Not part of `pendingMessage`:
+   *  see `PendingDelivery` for why the two cannot share a slot, and why this is
+   *  a list where that is one message. */
+  const [pendingDeliveries, setPendingDeliveries] = useState<PendingDelivery[]>([]);
+  const pendingDeliveriesRef = useRef<PendingDelivery[]>([]);
+  /** One funnel for the presses, like `commitQueuedRuns`: several async paths
+   *  arrive from outside a render, and the ref is what a callback reads. */
+  const commitPendingDeliveries = useCallback((next: (current: PendingDelivery[]) => PendingDelivery[]) => {
+    pendingDeliveriesRef.current = next(pendingDeliveriesRef.current);
+    setPendingDeliveries(pendingDeliveriesRef.current);
+  }, []);
   const [replays, setReplays] = useState<RunReplay[]>([]);
   const [outputs, setOutputs] = useState<SessionArtifactOutput[]>([]);
   const [panelFiles, setPanelFiles] = useState<WorkspaceFile[]>([]);
@@ -1868,23 +1893,29 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       // The bubble is drawn from this, and the row leaves the queue with it:
       // the two writes are one fact — this message moved from the queue into
       // the conversation — and splitting them would show it in both places.
-      setPendingMessage({ content: run.prompt, delivery: { runId, waiting: true } });
+      // Appended, not set: an ordinary send already on screen is still a
+      // message waiting to exist, and a press on a different row must not
+      // delete the question its answer is still working on.
+      commitPendingDeliveries((current) => current.some((entry) => entry.runId === runId)
+        ? current
+        : [...current, { content: run.prompt, runId, waiting: true }]);
       commitQueuedRuns((current) => current.filter((entry) => entry.id !== runId));
       try {
         const sent = await deliverQueuedRun(client, target, runId);
         if (sessionRef.current !== target) return;
         // Anything but `queued` means the scheduler owns it now: the message is
-        // in the conversation for real, so the waiting line has nothing left to
-        // explain and the bubble simply stays.
+        // in the conversation for real, drawn by the run's own stream, so the
+        // bubble that stood in for it goes rather than lingering beside it as a
+        // duplicate. There is nothing left to withdraw either — same fact.
         if (sent.status !== "queued") {
-          setPendingMessage((current) => (current?.delivery?.runId === runId ? undefined : current));
+          commitPendingDeliveries((current) => current.filter((entry) => entry.runId !== runId));
         }
       } catch (reason) {
         report(reason);
         if (sessionRef.current !== target) return;
         // The press did not land: the bubble was standing for a message the
         // server never took, so it goes, and the row comes back where it was.
-        setPendingMessage((current) => (current?.delivery?.runId === runId ? undefined : current));
+        commitPendingDeliveries((current) => current.filter((entry) => entry.runId !== runId));
         try {
           const runs = await listRuns(client, target);
           if (sessionRef.current === target) {
@@ -1895,7 +1926,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         }
       }
     },
-    [client, commitQueuedRuns, report],
+    [client, commitPendingDeliveries, commitQueuedRuns, report],
   );
 
   /**
@@ -1915,8 +1946,13 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       try {
         const back = await withdrawQueuedRunDelivery(client, target, runId);
         if (sessionRef.current !== target) return;
-        setPendingMessage((current) => (current?.delivery?.runId === runId ? undefined : current));
-        if (back.status === "queued") {
+        commitPendingDeliveries((current) => current.filter((entry) => entry.runId !== runId));
+        // Asked of the same predicate the card is drawn from, not of the status:
+        // a run that was taken in between the press and the 撤回 answers
+        // `queued` too (it has not started yet), and putting it back would draw
+        // the row the server just declined to hand back — under a bubble that
+        // has also just gone.
+        if (isAwaitingQueueSlot(back)) {
           // Back by `queueOrder`, not by appending: the withdrawal never changed
           // the run's place in the queue, so the row has to reappear where it
           // stood. Appending would show it last while the scheduler still runs
@@ -1934,10 +1970,10 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         // The withdrawal was refused because the message already reached the
         // model: there is nothing left to take back, so the waiting line goes
         // and the bubble stays as a delivered message.
-        setPendingMessage((current) => (current?.delivery?.runId === runId ? undefined : current));
+        commitPendingDeliveries((current) => current.filter((entry) => entry.runId !== runId));
       }
     },
-    [client, commitQueuedRuns, report],
+    [client, commitPendingDeliveries, commitQueuedRuns, report],
   );
 
   /** The queue card's drag handoff: write the new order, take the server's
@@ -2054,11 +2090,16 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       } catch (reason) {
         if (!isAuthFailure(reason) && sessionRef.current === target) report(reason);
       }
-      // Only the pending message this settle was started for may be cleared.
-      // One sent since then is not in `fresh` — that read predates its
-      // persistence — so clearing it would drop a message the user can see is
-      // already on its way. A newer settle clears its own.
-      if (newest() && sessionRef.current === target && sendEpoch.current === epoch) setPendingMessage(undefined);
+      // Only the echo this settle was started for may be cleared — the ordinary
+      // send whose own answer has now been persisted. One sent since then is not
+      // in `fresh` (that read predates its persistence), so clearing it would
+      // drop a message the user can see is already on its way; a newer settle
+      // clears its own. The pressed rows are never this settle's to clear: their
+      // message belongs to the answer that took it in, and they leave on their
+      // own run's delivery frame.
+      if (newest() && sessionRef.current === target && sendEpoch.current === epoch) {
+        setPendingMessage(undefined);
+      }
       // The list and the panel are shared by every Session; a stale settle's
       // refresh is still a refresh, so it stays unconditional. The Reviewer is
       // read here too: a checkpoint is written by the run that just ended, and
@@ -2197,7 +2238,9 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         configurationRefreshEpoch.current += 1;
         // Shown from the press, before the Session exists: the composer clears
         // its box on submit, and a message that disappears for the length of a
-        // create request reads as a press that was dropped.
+        // create request reads as a press that was dropped. Appended for the
+        // same reason the press above appends: one slot would let a later press
+        // delete this question.
         setPendingMessage({ content: text });
       }
       // A Session created for this message starts empty: the sentence is on its
@@ -2356,6 +2399,10 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     setRunning(false);
     setDetail(undefined);
     setPendingMessage(undefined);
+    // Leaving a Session takes its pressed-row echoes too: they stand for
+    // messages that only exist as drawings here, and none of them belongs to
+    // whatever opens next.
+    commitPendingDeliveries(() => []);
     // Any batch still being read belongs to the session being left behind. What
     // it rebuilt stays in `replaysBySession`, so coming back needs no re-read.
     replayEpoch.current += 1;
@@ -3653,6 +3700,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     outputs,
     executionRuns,
     panelFiles,
+    pendingDeliveries,
     pendingMessage,
     presets,
     projects,
