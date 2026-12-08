@@ -167,7 +167,9 @@ export function IdeaTreeOverrideDialog({
     let cancelled = false;
     // Only the latest probe decides the state: if this effect runs again after
     // an unavailable read, a ready answer must clear the alert rather than leave
-    // it beside a freshly loaded form.
+    // it beside a freshly loaded form. The same last-write-wins rule covers a
+    // `failed` message from an earlier read: `markUnavailable` drops it, so the
+    // service alert is the only one describing the current state.
     setUnavailable(false);
     // A read that cannot fill the form must also drop whatever the previous
     // read left behind: a stale draft beside the alert would still be writable,
@@ -193,6 +195,10 @@ export function IdeaTreeOverrideDialog({
     Promise.all([
       getIdeaTreeSettings(client),
       sessionId === undefined ? Promise.resolve(undefined) : getSessionSettings(client, sessionId),
+      // Readiness is deliberately fail-closed: a 401, a network blip and a 5xx
+      // are indistinguishable from a stopped sidecar here, so every failure
+      // removes the form and the alert means "cannot confirm the service is
+      // ready", not "the sidecar is definitely down".
       getEvolveStatus(client).catch(() => undefined),
     ])
       .then(([value, session, evolve]: [IdeaTreeSettingsDetails, RuntimeSettingsDetails | undefined, EvolveStatus | undefined]) => {
@@ -252,6 +258,9 @@ export function IdeaTreeOverrideDialog({
     // the reader's and may leave; the settings row's seed still may not.
     if (unavailable) {
       if (seedsCommand) return;
+      // The queued command leaves on the deployment defaults: confirming here
+      // means "go", not "the values above are applied", because there was
+      // nothing to apply. The settings row's seed is refused for that reason.
       if (!closed.current) onConfirm?.();
       return;
     }
