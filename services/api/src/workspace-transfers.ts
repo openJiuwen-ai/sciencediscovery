@@ -2,7 +2,7 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { committedWorkspaceSnapshot, publishWorkspaceFile, streamSnapshotFile, workspaceSnapshotFiles, VersionStore, type AgentStateRef } from "@sciencediscovery/cas";
+import { committedWorkspaceSnapshot, isExternalWorkspaceRoot, publishWorkspaceFile, streamSnapshotFile, workspaceSnapshotFiles, VersionStore, type AgentStateRef } from "@sciencediscovery/cas";
 import type { RunnerClient } from "@sciencediscovery/executor";
 import type { ExecutionOwner, WorkspaceTransfer, WorkspaceTransferInput } from "@sciencediscovery/schema";
 
@@ -88,6 +88,9 @@ export class WorkspaceTransfers {
       let entries: Array<{ path: string; size: number; sha256: string; executable: number }>;
       let read: (path: string) => Promise<AsyncIterable<Uint8Array>>;
       if ("root" in source) {
+        if (await isExternalWorkspaceRoot(this.versions.dataDir, source.root)) {
+          throw new Error("Workspace transfer from an external workspace folder is not available: the folder is not versioned. Copy the files directly or use a managed Project.");
+        }
         const tree = access.sourceSnapshot ?? await committedWorkspaceSnapshot(this.versions, source.root);
         job.sourceSnapshotId = tree.digest;
         const manifest = await workspaceSnapshotFiles(this.versions, tree, job.files.map((file) => file.sourcePath));

@@ -225,6 +225,34 @@ test("a catalog written before external workspaces upgrades every old Project to
   assert.notEqual(upgraded.workspaceKind, "external", "an old record is never guessed to be external");
 });
 
+test("a missing external folder does not keep the catalog from loading", async (context) => {
+  const dataDir = await mkdtemp(join(tmpdir(), "store-external-missing-"));
+  context.after(() => rm(dataDir, { recursive: true, force: true }));
+  const outside = await externalFolder(context);
+  const store = new SessionStore(dataDir);
+  await store.load();
+  const project = await store.createProject("External", {}, undefined, undefined, undefined, outside);
+  store.close();
+  await rm(outside, { recursive: true, force: true });
+
+  // Deleting, renaming or unmounting the chosen folder is a normal user action.
+  // The registry sync at load is best-effort, so the catalog still opens and the
+  // Project reaches the "Choose the folder again" path instead of a boot 503.
+  const reopened = new SessionStore(dataDir);
+  context.after(() => reopened.close());
+  await reopened.load();
+  const loaded = reopened.getProject(project.id)!;
+  assert.equal(loaded.workspaceKind, "external");
+  assert.equal(loaded.externalRoot, project.externalRoot);
+  const status = await reopened.projectWorkspaceStatus(project.id);
+  assert.equal(status.exists, false);
+  assert.match(status.reason ?? "", /no longer exists|no longer resolves/i);
+  await assert.rejects(
+    reopened.createSession(project.id, "Two", {}, {}, { allowUnconfiguredModel: true }),
+    /no longer exists.*Choose the folder again/i,
+  );
+});
+
 test("re-pointing is refused while a run is bound, and for a folder another Project uses", async (context) => {
   const { store } = await fixture(context);
   const outside = await externalFolder(context);

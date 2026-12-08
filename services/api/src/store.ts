@@ -1326,9 +1326,12 @@ export class SessionStore {
     });
     // Keep the cross-process registry in step with the catalog: workspace
     // versioning and coordination read it without opening the catalog.
+    // A missing, renamed or unmounted folder is a normal user action: it must
+    // not keep the catalog from loading. The registry is a best-effort cache for
+    // versioning/coordination; status and execution re-check the live folder.
     await Promise.all(projects
       .filter((project) => project.workspaceKind === "external" && project.externalRoot)
-      .map((project) => markExternalWorkspaceRoot(this.dataDir, project.externalRoot!)));
+      .map((project) => markExternalWorkspaceRoot(this.dataDir, project.externalRoot!).catch(() => undefined)));
     const migratedHierarchicalSettings = saved.globalSettings === undefined
       || JSON.stringify(globalSettings) !== JSON.stringify(saved.globalSettings)
       || JSON.stringify(projects) !== JSON.stringify(saved.projects ?? [])

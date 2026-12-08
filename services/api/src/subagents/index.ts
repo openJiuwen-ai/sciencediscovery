@@ -19,7 +19,7 @@ import type { Subagent, SubagentBrief, SubagentInput, WorkspaceFile, WorkspaceFi
 
 import { validateSubagentOutputValue } from "../subagent-brief.js";
 import { SessionStore } from "../store.js";
-import { committedWorkspaceSnapshot, workspaceSnapshotFiles, VersionStore, withWorkspaceMutation } from "@sciencediscovery/cas";
+import { committedWorkspaceSnapshot, isExternalWorkspaceRoot, workspaceSnapshotFiles, VersionStore, withWorkspaceMutation } from "@sciencediscovery/cas";
 
 /** Session-workspace prefix holding each subagent's private handoff scratch space. */
 export const SUBAGENT_PRIVATE_WORKSPACE_PREFIX = "subagents/";
@@ -104,6 +104,9 @@ export async function prepareSubagentHandoff(store: SessionStore, sessionId: str
   const childRoot = store.agentWorkspacePath(sessionId, subagentId);
   const workspaceId = store.workspaceIdentity(sessionId, `subagent:${subagentId}`).id;
   const versions = new VersionStore(store.dataDir);
+  if (await isExternalWorkspaceRoot(store.dataDir, workspaceRoot)) {
+    throw new Error("Subagent handoff is not available for a Project whose workspace is a local folder: the folder is not versioned, so input files cannot be captured. Use a managed Project or pass the files explicitly.");
+  }
   const sourceSnapshot = await committedWorkspaceSnapshot(versions, workspaceRoot);
   const sourceFiles = await workspaceSnapshotFiles(versions, sourceSnapshot);
   // The observation carries the file's own mtime, like every other registration
