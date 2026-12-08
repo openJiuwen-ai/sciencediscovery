@@ -92,6 +92,11 @@ test("a host command's class is the program and its declared subcommands (#2136)
   assert.equal(directCommandClass("git -C repo commit -m x"), "direct-class:git -C repo commit -m x");
   // A flag that changes what the command destroys pins the line to itself.
   assert.notEqual(directCommandClass("git push --force origin other"), directCommandClass("git push origin feat"));
+  assert.notEqual(directCommandClass("git push -f origin other"), directCommandClass("git push origin feat"),
+    "the short form of --force is the same hazard");
+  assert.notEqual(directCommandClass("git push --force-with-lease=main origin other"), directCommandClass("git push origin feat"),
+    "the --flag=value spelling is the same hazard");
+  assert.notEqual(directCommandClass("git branch -D feat"), directCommandClass("git branch feat"));
   assert.notEqual(directCommandClass("git reset --hard"), directCommandClass("git reset"));
   assert.notEqual(directCommandClass("docker run --privileged -v /:/host ubuntu"), directCommandClass("docker run ubuntu"));
   assert.notEqual(directCommandClass("kubectl delete pods --all"), directCommandClass("kubectl delete pods api-0"));
