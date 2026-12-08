@@ -3132,9 +3132,11 @@ test("gateway keeps detailed tools deferred and exposes planning immediately, pr
 
 test("core tools are visible immediately, unknown SDK tools require discovery, and promotion is run scoped", async () => {
   const workspaceCore = ["update_plan", "list_artifacts", "read_artifact", "declare_artifact"];
-  const deferred = ["task", "get_file_provenance", "materialize_artifact",
+  const deferred = ["get_file_provenance", "materialize_artifact",
     "workspace_transfer", "artifact_download", "mcp_readiness", "mcp_recovered_call", "check_runner", "wait_for_runner",
-    "read_skill", "read_skill_resource", "create_skill", "read_tool_output"];
+    "read_skill", "read_skill_resource", "create_skill"];
+  // The system prompt names these two, so they must never sit behind discovery.
+  const eagerNamed = ["task", "read_tool_output"];
   const nativeDeferred = ["write_memory", "edit_memory", "future_sdk_tool"];
   const core = ["free_search", "paid_search", "fetch_webpage", "skill_tool",
     "todo_create", "todo_modify", "todo_list", "todo_get", "memory_search", "memory_get", "read_memory"];
@@ -3196,11 +3198,12 @@ test("core tools are visible immediately, unknown SDK tools require discovery, a
         if (future) assert.deepEqual(future, { name: "future_sdk_tool", description: fixture.description, parameters: fixture.parameters });
         return { assistantMessage: { role: "assistant", content: "hello" }, toolCalls: [] };
       } });
-    for (let i = 0; i < 2; i++) await factory(options({ extraTools: [...workspaceCore, ...deferred.filter(name => name !== "read_tool_output")].map(name => ({ ...fixture, name })) })).execute("hello");
+    // read_tool_output is built in; task is injected as a fixture like the rest.
+    for (let i = 0; i < 2; i++) await factory(options({ extraTools: [...workspaceCore, "task", ...deferred].map(name => ({ ...fixture, name })) })).execute("hello");
     assert.equal(seen.length, 3);
     for (const index of [0, 2]) {
       for (const name of [...deferred, ...nativeDeferred]) assert.ok(!seen[index]?.includes(name), name);
-      for (const name of [...core, ...workspaceCore, "tool_search", "read_file", "list_files"]) assert.ok(seen[index]?.includes(name), name);
+      for (const name of [...core, ...workspaceCore, ...eagerNamed, "tool_search", "read_file", "list_files"]) assert.ok(seen[index]?.includes(name), name);
     }
     for (const name of [...deferred, ...nativeDeferred]) assert.ok(seen[1]?.includes(name), name);
   } finally { await adapter.close(); }

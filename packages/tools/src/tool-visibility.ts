@@ -12,14 +12,19 @@
  *
  * A tool that flags `deferred: true` on its own definition stays deferred as
  * well. New tools default to eager unless listed or matched by a prefix.
+ *
+ * A tool the system prompt names explicitly must stay eager. Deferring `task`
+ * or `read_tool_output` while the prompt says "use the task tool" teaches the
+ * model to call an unoffered name, pay a rejection, and retry — which costs
+ * more than the schema bytes it saved. Deferral is for capabilities the model
+ * cannot know about on its own.
  */
 export const DEFERRED_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
-  // Delegation, skills and tool-output reading
-  "task",
+  // Skills stay behind discovery: a run loads the ones it needs, and the rest
+  // would only spend first-turn schema bytes.
   "read_skill",
   "read_skill_resource",
   "create_skill",
-  "read_tool_output",
   // Execution control and consent: discovered when an execution needs them
   "request_sandbox_network",
   "request_direct_execution",

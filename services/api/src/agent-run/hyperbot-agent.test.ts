@@ -215,24 +215,34 @@ test("Hyperbot rejects a deferred tool before it is offered, then runs it", asyn
   const dataDir = await mkdtemp(join(tmpdir(), "sd-model-visible-"));
   const visible = new Set<string>();
   const unused = async () => { throw new Error("this test only assembles tools"); };
+  // Nothing in the minimal catalog is deferred any more, so the probe carries
+  // its own `deferred` flag instead of borrowing a real tool's policy entry.
+  const probe = {
+    deferred: true,
+    description: "Probe a deferred capability.",
+    execute: async () => ({ content: [{ type: "text" as const, text: "probe ran" }] }),
+    label: "Deferred probe",
+    name: "probe_deferred",
+    parameters: { type: "object", properties: {} },
+  };
   try {
     const tools = await prepareHyperbotTools({
       config: { baseUrl: "https://model.example/v1", model: "fixture", dataDir },
       enabledConnectorIds: [], sessionId: "visible", workspaceRoot: dataDir,
-      executeShell: unused, executePython: unused,
+      executeShell: unused, executePython: unused, extraTools: [probe],
     }, new AbortController().signal, () => {}, undefined, undefined, (name) => visible.has(name));
     try {
-      assert.ok(tools.catalog.some(tool => tool.name === "read_tool_output" && tool.discover === true));
+      assert.ok(tools.catalog.some(tool => tool.name === "probe_deferred" && tool.discover === true));
       assert.ok(tools.catalog.some(tool => tool.name === "list_files" && tool.discover === undefined));
       const eager = await tools.execute({ callId: "e1", modelToolCallId: "e1", name: "list_files", parameters: {} });
       assert.equal(eager.ok, true);
-      const blocked = await tools.execute({ callId: "b1", modelToolCallId: "b1", name: "read_tool_output", parameters: { ref: "unknown" } });
+      const blocked = await tools.execute({ callId: "b1", modelToolCallId: "b1", name: "probe_deferred", parameters: {} });
       assert.equal(blocked.ok, false);
       assert.match(blocked.content, /tool_search/);
-      visible.add("read_tool_output");
-      const allowed = await tools.execute({ callId: "a1", modelToolCallId: "a1", name: "read_tool_output", parameters: { ref: "unknown" } });
-      // The gate is open: an unknown ref fails as a tool result, not as a deferred tool.
-      assert.doesNotMatch(allowed.content, /deferred and has not been promoted/);
+      visible.add("probe_deferred");
+      const allowed = await tools.execute({ callId: "a1", modelToolCallId: "a1", name: "probe_deferred", parameters: {} });
+      assert.equal(allowed.ok, true);
+      assert.equal(allowed.content, "probe ran");
     } finally {
       await tools.dispose();
     }
@@ -244,23 +254,44 @@ test("Hyperbot rejects a deferred tool before it is offered, then runs it", asyn
 test("Hyperbot rejects a deferred tool the model never saw, attaching the schema so the retry runs", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "sd-schema-disclosure-"));
   const unused = async () => { throw new Error("this test only assembles tools"); };
+  const probe = {
+    deferred: true,
+    description: "Probe a deferred capability.",
+    execute: async () => ({ content: [{ type: "text" as const, text: "probe ran" }] }),
+    label: "Deferred probe",
+    name: "probe_deferred",
+    parameters: { type: "object", properties: { value: { type: "string" } } },
+  };
+  const emitted: AgentEvent[] = [];
   try {
     const tools = await prepareHyperbotTools({
       config: { baseUrl: "https://model.example/v1", model: "fixture", dataDir },
       enabledConnectorIds: [], sessionId: "disclosure", workspaceRoot: dataDir,
-      executeShell: unused, executePython: unused,
-    }, new AbortController().signal, () => {}, undefined, undefined, () => false);
+      executeShell: unused, executePython: unused, extraTools: [probe],
+    }, new AbortController().signal, (event) => emitted.push(event), undefined, undefined, () => false);
     try {
-      const rejected = await tools.execute({ callId: "d1", modelToolCallId: "d1", name: "read_tool_output", parameters: { ref: "unknown" } });
+      const rejected = await tools.execute({ callId: "d1", modelToolCallId: "d1", name: "probe_deferred", parameters: { value: "x" } });
       assert.equal(rejected.ok, false);
       assert.match(rejected.content, /deferred and had not been promoted/);
       assert.match(rejected.content, /schema is included below/);
       // The rejection carries the parameter schema a search would have returned.
       assert.match(rejected.content, /"parameters":\{/);
-      assert.match(rejected.content, /"charLimit":\{/);
+      assert.match(rejected.content, /"value":\{/);
+      // The disclosure is a run-stream fact, not only a detail on the failed call.
+      const disclosures = emitted.filter(event => event.type === "tool_schema_disclosed") as Array<{
+        schemaBytes: number; toolCallId: string; toolName: string;
+      }>;
+      assert.equal(disclosures.length, 1);
+      assert.equal(disclosures[0]!.toolCallId, "d1");
+      assert.equal(disclosures[0]!.toolName, "probe_deferred");
+      assert.ok(disclosures[0]!.schemaBytes > 0);
+      assert.deepEqual([...tools.disclosedNames()], ["probe_deferred"]);
       // That disclosure is the offer the gate needs: the same call now runs.
-      const retried = await tools.execute({ callId: "d2", modelToolCallId: "d2", name: "read_tool_output", parameters: { ref: "unknown" } });
-      assert.doesNotMatch(retried.content, /deferred and had not been promoted/);
+      const retried = await tools.execute({ callId: "d2", modelToolCallId: "d2", name: "probe_deferred", parameters: { value: "x" } });
+      assert.equal(retried.ok, true);
+      assert.equal(retried.content, "probe ran");
+      // Disclosing again would spend the same bytes twice.
+      assert.equal(emitted.filter(event => event.type === "tool_schema_disclosed").length, 1);
     } finally {
       await tools.dispose();
     }
@@ -517,7 +548,8 @@ test("projects native tool replies when the model gateway and tool status arrive
     for (const input of inputs) {
       if (input.type !== "model_input") continue;
       assert.equal(input.metrics.visibleToolCount, 1);
-      assert.equal(input.metrics.deferredToolCount, 1, "the registry's hidden read_tool_output stays counted");
+      assert.equal(input.metrics.deferredToolCount, 0, "read_tool_output is eager now, so nothing stays hidden");
+      assert.equal(input.metrics.disclosedToolCount, 0, "this run never disclosed a schema");
       assert.ok(input.metrics.toolsSchemaBytes > 0);
       assert.ok(input.metrics.systemPromptBytes > 0);
       assert.equal(input.metrics.selectedSkillCount, 0);
