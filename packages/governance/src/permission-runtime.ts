@@ -130,11 +130,12 @@ export function createAgentPermissionRuntime(
         ...(description ? { description } : {}), ...(executionId ? { executionId } : {}), ...(toolCallId ? { toolCallId } : {}),
       });
       if (check.allowed) {
-        // A grant replaces every refusal of the turn, whether it covered this
-        // capability already or was just recorded (the just-granted path below).
-        refused.clear();
-        const currentEpoch = bindings.readEpoch();
-        if (currentEpoch) epoch = currentEpoch;
+        // No reader decision happened on this path: `allowed` here is a standing
+        // grant, `always_allow`, or an approved preflight (#1599 review). Clearing
+        // the refusals would forget a decision the reader did make, and absorbing
+        // the epoch would hide the rotation a later real grant produces. Leave
+        // both alone: the comparison at the top of the next call is the grant
+        // signal.
         return check.authorization;
       }
 
