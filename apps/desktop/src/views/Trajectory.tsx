@@ -54,7 +54,7 @@ type DetailTab = "overview" | "raw" | "system" | "tools" | "content" | "preview"
 
 interface FlatItem {
   key: string;
-  type: "header" | "turn" | "row" | "subagent-title" | "sub-row" | "sub-state" | "sub-earlier";
+  type: "header" | "turn" | "row" | "gap" | "subagent-title" | "sub-row" | "sub-state" | "sub-earlier";
   row?: LedgerRow;
   turn?: LedgerTurn;
   subagentId?: string;
@@ -65,6 +65,8 @@ interface FlatItem {
   error?: string;
   /** The earlier-page row says why it is offered while a query is active. */
   reason?: "search";
+  /** The gap row's count of requests that are not loaded. */
+  count?: number;
 }
 
 const ROW_HEIGHT = 30;
@@ -480,6 +482,22 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
     .map((request) => request.id)), [inputs]);
   const earlier = useMemo(() => (ledger === undefined ? undefined
     : earlierRequestWindow(ledger.requestIds, loadedIds)), [ledger, loadedIds]);
+  // Where the loaded tail begins, and how many requests between the pinned
+  // first request and that tail are missing. The gap row sits just above the
+  // turn that holds the tail, so it is not mistaken for lost history.
+  const gap = useMemo(() => {
+    if (ledger === undefined) return undefined;
+    const ids = ledger.requestIds;
+    let tail = ids.length;
+    while (tail > 0 && loadedIds.has(ids[tail - 1]!)) tail -= 1;
+    const missing = ids.slice(1, tail).filter((id) => !loadedIds.has(id));
+    if (missing.length === 0) return undefined;
+    const firstTurn = ledger.turns.findIndex((turn) => turn.rows.some((row) => row.requestId === ids[0]));
+    const tailTurn = tail < ids.length
+      ? ledger.turns.findIndex((turn) => turn.rows.some((row) => row.requestId === ids[tail])) : -1;
+    if (firstTurn < 0 || tailTurn <= firstTurn) return undefined;
+    return { count: missing.length, beforeTurn: tailTurn };
+  }, [ledger, loadedIds]);
 
   const loadEarlier = useCallback(async () => {
     if (ledger === undefined || earlier === undefined || loadingEarlier) return;
@@ -801,7 +819,10 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
     for (const row of ledger.headerRows) {
       if (rowShown(row)) flat.push({ key: row.key, type: "header", row });
     }
-    for (const turn of ledger.turns) {
+    for (const [turnIndex, turn] of ledger.turns.entries()) {
+      if (gap !== undefined && turnIndex === gap.beforeTurn) {
+        flat.push({ key: `gap:${gap.beforeTurn}`, type: "gap", count: gap.count });
+      }
       // A search ignores the folded turn: its hits must be visible.
       if (!searching && collapsed.has(turn.turn)) {
         flat.push({ key: `turn:${turn.turn ?? "none"}`, type: "turn", turn });
@@ -854,7 +875,7 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
       }
     }
     return flat;
-  }, [autoOpened, callsCollapsed, collapsed, expanded, ledger, matchRow, searching, subLedgers]);
+  }, [autoOpened, callsCollapsed, collapsed, expanded, gap, ledger, matchRow, searching, subLedgers]);
 
   // Filtering or folding shortens the list; keep the scroll position inside it.
   useEffect(() => {
@@ -1141,7 +1162,7 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
             <span>{TEXT.trajectoryView.inspector.input}</span>
             <span>{TEXT.trajectoryView.inspector.output}</span>
             <span>{TEXT.trajectoryView.inspector.thinking}</span>
-            <span />
+            <span>{TEXT.trajectoryView.inspector.time}</span>
           </div>
         ) : null}
         <div
@@ -1173,6 +1194,18 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
             <div className="trajectory-inner">
               <div style={{ height: start * ROW_HEIGHT }} aria-hidden="true" />
               {items.slice(start, end).map((item) => {
+                if (item.type === "gap") {
+                  return (
+                    <div className="trajectory-row trajectory-status-row trajectory-gap" key={item.key}>
+                      <span className="trajectory-event">
+                        <span className="trajectory-text">{TEXT.trajectoryView.gapRows(item.count ?? 0)}</span>
+                        <button className="trajectory-button" disabled={loadingEarlier} onClick={() => void loadEarlier()} type="button">
+                          {loadingEarlier ? TEXT.trajectoryView.loadingEarlier : TEXT.trajectoryView.loadEarlier}
+                        </button>
+                      </span>
+                    </div>
+                  );
+                }
                 if (item.type === "turn") {
                   return (
                     <div

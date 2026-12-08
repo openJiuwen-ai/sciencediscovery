@@ -173,6 +173,9 @@ describe("trajectory board", () => {
       assert.equal(rows(view, "tool")[0]!.findAll((node) => node.props?.className === "trajectory-tokens").length, 0,
         "a row that carries no request usage leaves the cells empty");
       assert.equal(view.root.findAll((node) => node.props?.className === "trajectory-columns").length, 1, "the column titles are shown");
+      assert.match(painted, new RegExp(TEXT.trajectoryView.inspector.time), "the time column is labelled");
+      assert.equal(buttonWith(view, TEXT.trajectoryView.duration)[0]!.props["aria-pressed"], true,
+        "actual duration is the default; the 2 px floor keeps blocks visible");
       // The dot opens the request's own inspector, with the metadata the row used to carry.
       await openRequest(view);
       assert.equal(stub.calls.length, 3, "the dot reads the request's recorded detail");
@@ -1004,6 +1007,41 @@ describe("trajectory board", () => {
       await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.content)[0]!.props.onClick(); });
       assert.match(markup(view), /run it/);
       assert.equal(markup(view).includes("A message arrived"), false);
+    } finally {
+      await act(async () => { view.unmount(); });
+      host.restore();
+    }
+  });
+
+  it("marks the requests that sit between the first page and the loaded tail", async () => {
+    const entries = Array.from({ length: 25 }, (_, index) => ({
+      id: `entry-${index}`, agentId: "main:s", kind: "output", eventType: "model.completed",
+      label: "model.completed", timestamp: new Date(Date.UTC(2026, 11, 4, 10, 0, index)).toISOString(),
+      turn: index + 1, contextId: `context:${index}`,
+    }));
+    const requests = Array.from({ length: 25 }, (_, index) => ({
+      id: `context:${index}`, agentId: "main:s", turn: index + 1, rows: [{ kind: "user", text: `q${index}`, position: 0 }],
+    }));
+    const stub = new StubClient()
+      .reply({ schemaVersion: 1, sessionId: "s", capturedAt: "2026-12-04T11:00:00.000Z",
+        agents: [{ id: "main:s", label: "Main" }], entries, warnings: [] })
+      .reply({ schemaVersion: 1, sessionId: "s", requests: [requests[0]!, ...requests.slice(5)] })
+      .reply({ schemaVersion: 1, sessionId: "s", requests: requests.slice(1, 5) });
+    const host = keyboardHost();
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" />);
+    });
+    try {
+      await settle();
+      assert.match(markup(view), new RegExp(TEXT.trajectoryView.gapRows(4)));
+      const gapRow = view.root.findAll((node) => node.props?.className === "trajectory-row trajectory-status-row trajectory-gap")[0];
+      assert.ok(gapRow, "the gap row stands above the tail's turn");
+      const load = gapRow.findAll((node) => node.type === "button")[0]!;
+      await act(async () => { load.props.onClick(); });
+      await settle();
+      assert.equal(markup(view).includes(TEXT.trajectoryView.gapRows(4)), false, "loading the page closes the gap");
+      assert.equal(stub.calls.length, 3);
     } finally {
       await act(async () => { view.unmount(); });
       host.restore();
