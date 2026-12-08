@@ -965,6 +965,22 @@ export function Conversation({
             sessionId={detail?.id}
           />
         ))}
+        {/* An ordinary send is the question the answer below is replying to:
+            it stays where it was typed, above the answer. Only a message
+            pressed ↑ moves down — see the row after the answer. */}
+        {pending !== undefined && pending.delivery === undefined ? (
+          <UserRow content={pending.content} files={uploads.trailing} />
+        ) : null}
+        {/* A queued turn begins before its question is a message: the hand-off
+            replays the run's own `run.queued` snapshot, which carries the
+            sentence as it was sent, and the answer that follows starts
+            streaming under a transcript that does not show it (W4). The row
+            drawn here is that sentence — the reader's own words, up before the
+            agent has said anything. The server's persisted row takes over the
+            moment it exists (`userMessageId` names it): the leading row is
+            dropped rather than doubled, and a run whose message was already
+            written never draws one at all. */}
+        {liveRun && leadingQuestion !== undefined ? <UserRow content={leadingQuestion} /> : null}
         {liveRun ? (
           <AssistantTurns
             usage={usageFor(visibleRun.runId)}
@@ -987,33 +1003,24 @@ export function Conversation({
             sessionId={detail?.id}
           />
         ) : null}
-        {/* The reader's own turn, drawn after the answer it is not yet part of.
-            A message pressed ↑ while an answer is streaming is waiting for that
-            answer's next turn boundary, so it belongs at the foot of what is on
-            screen: above the answer it would read as the question that answer
-            is replying to, and the reader would see their sentence jump down
-            the moment it is taken in. Below it, the hand-off is invisible —
-            only the waiting line under the bubble goes. */}
-        {pending ? (
+        {/* A message pressed ↑ while an answer is streaming, drawn after that
+            answer. It is waiting for that answer's next turn boundary, so it
+            belongs at the foot of what is on screen: above the answer it would
+            read as the question that answer is replying to, and the reader
+            would see their sentence jump down the moment it is taken in. Below
+            it, the hand-off is invisible — only the waiting line under the
+            bubble goes. An ordinary send never reaches this row: it is drawn
+            above the answer, as the question it is. */}
+        {pending !== undefined && pending.delivery !== undefined ? (
           <UserRow
             content={pending.content}
             files={uploads.trailing}
-            onWithdraw={pending.delivery === undefined || onWithdrawDelivery === undefined
+            onWithdraw={onWithdrawDelivery === undefined
               ? undefined
               : () => onWithdrawDelivery(pending.delivery!.runId)}
-            waiting={pending.delivery?.waiting === true}
+            waiting={pending.delivery.waiting === true}
           />
         ) : null}
-        {/* A queued turn begins before its question is a message: the hand-off
-            replays the run's own `run.queued` snapshot, which carries the
-            sentence as it was sent, and the answer that follows starts
-            streaming under a transcript that does not show it (W4). The row
-            drawn here is that sentence — the reader's own words, up before the
-            agent has said anything. The server's persisted row takes over the
-            moment it exists (`userMessageId` names it): the leading row is
-            dropped rather than doubled, and a run whose message was already
-            written never draws one at all. */}
-        {liveRun && leadingQuestion !== undefined ? <UserRow content={leadingQuestion} /> : null}
         {presentation.visibleRequests.map(renderConfiguration)}
         {legacyPresentation.visibleRequests.map(renderLegacyConfiguration)}
         {configuration.loading && !configuration.requests.length && !configuration.legacyRequests.length ? <div className="status-strip">{TEXT.boot.checking}</div> : null}

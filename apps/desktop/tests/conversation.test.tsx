@@ -907,14 +907,9 @@ test("the queued turn's own persisted row still hides its leading row", () => {
   assert.equal(markup.match(/NEW-SENTENCE/gu)?.length, 1, "the persisted question drew exactly once");
 });
 
-test("a message waiting for the turn boundary is drawn below the answer it is waiting on", () => {
-  // The bubble belongs at the foot of the screen, not above the answer. A
-  // message pressed ↑ joins the answer that is streaming at that answer's next
-  // turn boundary — so while it waits it is the last thing in the transcript.
-  // Drawn above the answer it would read as the question that answer is
-  // replying to, and the reader's own sentence would jump down the screen the
-  // moment it was finally taken in.
-  const streaming: RunStreamState = {
+/** A run that is streaming right now: one turn in, still thinking. */
+function streaming(): RunStreamState {
+  return {
     ...emptyRunStream(),
     modelName: "m",
     prompt: "THE-EARLIER-QUESTION",
@@ -930,19 +925,58 @@ test("a message waiting for the turn boundary is drawn below the answer it is wa
       turn: 1,
     }],
   };
+}
+
+/** Where each needle sits in the markup, in the order they were asked for. */
+function order(markup: string, needles: string[]): number[] {
+  return needles.map((needle) => {
+    const at = markup.indexOf(needle);
+    assert.notEqual(at, -1, `${needle} is missing from the transcript`);
+    return at;
+  });
+}
+
+test("an ordinary send stays above the answer it is the question for", () => {
+  // Two sends look alike in the transcript and mean different things. An
+  // ordinary send IS the question the answer below is replying to, so it stays
+  // where it was typed. Moving it down would leave the answer sitting above the
+  // question it answered — the reader would read the reply first.
+  const markup = render({
+    detail: detail([message("earlier", "user", "THE-EARLIER-QUESTION")]),
+    pending: { content: "TYPED-SENTENCE" },
+    run: streaming(),
+  });
+  const positions = order(markup, ["THE-EARLIER-QUESTION", "TYPED-SENTENCE", "THINKING-NOW"]);
+  assert.deepEqual([...positions].sort((left, right) => left - right), positions, "the send is above the answer");
+});
+
+test("a message waiting for the turn boundary is drawn below the answer it is waiting on", () => {
+  // A message pressed ↑ joins the answer that is already streaming, at that
+  // answer's next turn boundary — so while it waits it is the last thing in the
+  // transcript. Drawn above the answer it would read as the question that
+  // answer is replying to, and the reader's own sentence would jump down the
+  // screen the moment it was finally taken in.
   const markup = render({
     detail: detail([message("earlier", "user", "THE-EARLIER-QUESTION")]),
     pending: { content: "WAITING-SENTENCE", delivery: { runId: "run-queued", waiting: true } },
-    run: streaming,
+    run: streaming(),
   });
-  const positions = ["THE-EARLIER-QUESTION", "THINKING-NOW", "WAITING-SENTENCE"]
-    .map((needle) => {
-      const at = markup.indexOf(needle);
-      assert.notEqual(at, -1, `${needle} is missing from the transcript`);
-      return at;
-    });
+  const positions = order(markup, ["THE-EARLIER-QUESTION", "THINKING-NOW", "WAITING-SENTENCE"]);
   assert.deepEqual([...positions].sort((left, right) => left - right), positions, "the waiting bubble is the last row");
   assert.match(markup, /user-waiting/, "and it still carries its waiting line");
+});
+
+test("a waiting message that has been handed over drops its waiting line", () => {
+  // The moment the answer takes the message in, the line under the bubble goes
+  // and the row becomes an ordinary turn at the foot of the transcript. Only
+  // the line changes: the bubble does not move, so the hand-off is invisible.
+  const markup = render({
+    detail: detail([message("earlier", "user", "THE-EARLIER-QUESTION")]),
+    pending: { content: "HANDED-SENTENCE", delivery: { runId: "run-queued", waiting: false } },
+    run: streaming(),
+  });
+  assert.match(markup, /HANDED-SENTENCE/);
+  assert.doesNotMatch(markup, /user-waiting/, "the waiting line is gone once the message is in");
 });
 
 test("an evolve command's row keeps the design flags and drops only --allow-direct", () => {  const sent = evolveCommand("puct", "提升薄膜通量并保持选择性", "auto", true);
