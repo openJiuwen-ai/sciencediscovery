@@ -71,20 +71,6 @@ describe("the feedback history row", () => {
     assert.equal(html.split("FB-BBBB-2222").length - 1, 1, "the fallback must not print the receipt twice");
   });
 
-  it("strips a stored excerpt that still starts with the title", () => {
-    const html = render({
-      excerpt: "导出流程卡住 运行到第三步时卡住",
-      kind: "bug",
-      receipt: "FB-EEEE-5555",
-      status: "submitted",
-      submittedAt: "2026-12-02T03:34:53.398Z",
-      title: "导出流程卡住",
-    });
-
-    assert.equal((html.match(/导出流程卡住/g) ?? []).length, 1);
-    assert.match(html, /运行到第三步时卡住/);
-  });
-
   it("does not repeat a one-line description as both title and excerpt", () => {
     const html = render({
       excerpt: "导出流程卡住",

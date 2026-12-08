@@ -21,8 +21,6 @@ import {
   FEEDBACK_MIN_BODY,
   buildFeedbackPayload,
   classifyContact,
-  deriveFeedbackExcerpt,
-  deriveFeedbackExcerptAfterTitle,
   deriveFeedbackTitle,
   detectFeedbackPii,
   redactFeedbackText,
@@ -36,6 +34,7 @@ import { submitFeedback, type FeedbackFailure } from "./api/feedback.js";
 import { FeedbackHistoryRow } from "./FeedbackHistoryRow.js";
 import { FEEDBACK_IMAGE_ACCEPT, prepareFeedbackImages, type ImagePrepareError } from "./feedback-images.js";
 import {
+  buildFeedbackRecord,
   clearFeedbackDraft,
   loadFeedbackDraft,
   loadFeedbackHistory,
@@ -274,19 +273,14 @@ export function FeedbackDialog() {
       });
       const outcome = await submitFeedback(payload);
       if (outcome.ok) {
-        // When the title is the first line of the description, strip it from
-        // the excerpt; otherwise a multi-line report repeats its opening line.
-        const excerpt = seed?.title === undefined
-          ? deriveFeedbackExcerptAfterTitle(redactedBody, payload.title)
-          : deriveFeedbackExcerpt(redactedBody);
-        saveFeedbackRecord(storage(), {
+        saveFeedbackRecord(storage(), buildFeedbackRecord({
           receipt: outcome.receipt,
           kind,
           title: payload.title,
-          excerpt: excerpt || undefined,
+          body: redactedBody,
           submittedAt: outcome.createdAt,
-          status: "submitted",
-        });
+          titleFromBody: seed?.title === undefined,
+        }));
         clearFeedbackDraft(storage());
         setHistory(loadFeedbackHistory(storage()));
         setImages([]);

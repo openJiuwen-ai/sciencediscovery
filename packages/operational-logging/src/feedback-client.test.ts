@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-import { createFeedbackOpenHook, createFeedbackStore, fetchFeedbackStatus } from "./feedback-client.js";
+import { buildFeedbackRecord, createFeedbackOpenHook, createFeedbackStore, fetchFeedbackStatus } from "./feedback-client.js";
 
 const { test } = createTest(import.meta.url, {
   tags: ["category:ut", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"],
@@ -59,6 +59,41 @@ test("feedback history keeps the excerpt and still loads records written before 
   assert.equal(history.length, 2);
   assert.equal(history[0]?.excerpt, undefined);
   assert.equal(history[1]?.title, undefined);
+});
+
+test("a submitted record keeps the description without repeating its derived title", () => {
+  const derived = buildFeedbackRecord({
+    receipt: "FB-AAAA-2345",
+    kind: "bug",
+    title: "导出流程卡住",
+    body: "导出流程卡住\n\n运行到第三步时卡住",
+    submittedAt: "2026-12-02T03:34:53.398Z",
+    titleFromBody: true,
+  });
+  assert.equal(derived.title, "导出流程卡住");
+  assert.equal(derived.excerpt, "运行到第三步时卡住");
+
+  // A seeded title did not come from the body, so nothing is stripped.
+  const seeded = buildFeedbackRecord({
+    receipt: "FB-AAAA-2345",
+    kind: "bug",
+    title: "Connection refused",
+    body: "导出流程卡住\n\n运行到第三步时卡住",
+    submittedAt: "2026-12-02T03:34:53.398Z",
+    titleFromBody: false,
+  });
+  assert.equal(seeded.excerpt, "导出流程卡住 运行到第三步时卡住");
+
+  // A one-line description identical to the title stores no excerpt at all.
+  const same = buildFeedbackRecord({
+    receipt: "FB-AAAA-2345",
+    kind: "bug",
+    title: "导出流程卡住",
+    body: "导出流程卡住",
+    submittedAt: "2026-12-02T03:34:53.398Z",
+    titleFromBody: true,
+  });
+  assert.equal(same.excerpt, undefined);
 });
 
 test("feedback open hook delivers the latest seed and unsubscribes cleanly", () => {
