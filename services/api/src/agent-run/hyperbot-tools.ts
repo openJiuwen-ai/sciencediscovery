@@ -48,7 +48,19 @@ export async function prepareHyperbotTools(
     // SD's host read_skill / read_skill_resource under the same names makes
     // ToolRegistry throw "Duplicate scoped tool" and would steal native calls.
     const hostedSkillTools = new Set(["read_skill", "read_skill_resource"]);
-    const catalog = registry.catalogSpecs().filter((tool) => !hostedSkillTools.has(tool.name));
+    // Drop SD <available_skills> and built-in specialist prose from
+    // protectedInstructions: Hyperbot stages Skills for native read_skill /
+    // search_skills, and task.specialistId is the canonical specialist index.
+    const catalog = registry.catalogSpecs().filter((tool) => !hostedSkillTools.has(tool.name)).map((tool) => {
+      if (tool.name !== "task" || typeof tool.description !== "string") return tool;
+      // Keep specialistId's parameter description as the single specialist list;
+      // strip the duplicate "Available specialists: …" block from the tool prose.
+      const description = tool.description.replace(
+        /\s*Choose specialistId by semantic match against specialist descriptions\. Set specialistId so the specialist's instructions, skills, and connectors are applied\. Available specialists: [\s\S]*$/,
+        " Choose specialistId from the specialistId parameter; that field lists each specialist's description, skills, and connectors.",
+      );
+      return description === tool.description ? tool : { ...tool, description };
+    });
     // A tool the model was never offered must not run. Keeping it unpromoted lets
     // the registry answer with its standard discovery guidance instead.
     const deferredNames = new Set(catalog.filter((spec) => spec.discover).map((spec) => spec.name));
@@ -67,11 +79,12 @@ export async function prepareHyperbotTools(
       ], scope: options.sessionId, signal,
     });
     const names = new Set(catalog.map(({ name }) => name));
-    // Keep selected-skill progressive disclosure in the prompt even though the
-    // host catalog no longer exposes SD read_skill (Hyperbot native owns it).
     const { systemPrompt: workspacePrompt } = composeSystemPrompt(
-      { ...options, runContract: undefined, disclosedToolNames: eagerNames },
-      names, options.skills ?? [], promptSections);
+      { ...options, runContract: undefined, specialists: undefined, disclosedToolNames: eagerNames },
+      names,
+      [],
+      promptSections,
+    );
     const skillPrompt = workspacePrompt
       .replace(/\bread_skill\(skillId\)/g, "read_skill with name=<skill name>")
       .replace(/\bread_skill_resource\b/g, "read_skill again with the same name and a resource path");
@@ -81,7 +94,6 @@ export async function prepareHyperbotTools(
       nativeSearch && "Use Hyperbot's web_search for public web searches. A routine lookup belongs in the main conversation. Delegate only when the request actually needs independent research or parallel work. If results could refer to different people or entities, summarize the ambiguity or ask for a distinguishing detail.",
       nativePageReader && "Use fetch_webpage for public page text. When a page is unavailable, try another public source or report the gap.",
       "Use Hyperbot's read_skill with the skill `name` to load staged Skill instructions. When the Skill lists attached resources, call read_skill again with the same name and that `path`. Do not call a host read_skill or read_skill_resource tool.",
-      "Bot memory is Hyperbot-native: search_bot_memory recalls saved notes across conversations; propose_bot_memory / revise_bot_memory write private notes that require owner approval. Automatic memory capture may also record durable preferences after a run.",
       "Use read_tool_result only when a response explicitly supplies a result_id and a non-null next_offset. Copy the result_id and pass next_offset as offset.",
       "Keep later turns cache-friendly: prefer paged reads (offset/limit, read_tool_result, execution_logs cursor) over dumping whole files or full stdout into chat; write large working data to workspace files and return paths/summaries; do not re-read the same artifact or report for verification when a short excerpt or checksum already confirms it.",
       names.has("task")

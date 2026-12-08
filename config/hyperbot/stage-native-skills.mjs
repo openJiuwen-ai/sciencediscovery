@@ -1,7 +1,7 @@
 // Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
 // Licensed under the Apache License, Version 2.0 (the "License");
 
-import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -79,7 +79,11 @@ function splitUtf8(text, maxBytes, maxParts) {
  */
 export async function stageNativeSkills({ skillsRoot, cacheDir, grants, omit = NATIVE_SKILL_OMIT, limit = NATIVE_SKILL_LIMIT }) {
   if (!grants?.length) throw new Error("Native Skills require at least one Bot/user grant");
-  const names = (await readdir(skillsRoot, { withFileTypes: true }))
+  // Hyperbot's skill catalog rejects any file URL whose path is not already
+  // realpath'd ("Indirect skill path"). On macOS /tmp and /var are symlinks, so
+  // resolve both roots before emitting file:// URLs for SKILL.md and splits.
+  const resolvedSkillsRoot = await realpath(skillsRoot);
+  const names = (await readdir(resolvedSkillsRoot, { withFileTypes: true }))
     .filter((entry) => entry.isDirectory() && validName.test(entry.name) && !omit.includes(entry.name))
     .map((entry) => entry.name)
     .sort((a, b) => a.localeCompare(b));
@@ -87,9 +91,10 @@ export async function stageNativeSkills({ skillsRoot, cacheDir, grants, omit = N
     throw new Error(`Native Skills staging found ${names.length} skills after omit; refusing more than ${limit} (raise limit if intentional)`);
   }
   await mkdir(cacheDir, { recursive: true, mode: 0o700 });
+  const resolvedCacheDir = await realpath(cacheDir);
   const documents = [];
   for (const name of names) {
-    const source = join(skillsRoot, name, "SKILL.md");
+    const source = join(resolvedSkillsRoot, name, "SKILL.md");
     const text = await readFile(source, "utf8");
     const bytes = Buffer.byteLength(text, "utf8");
     if (bytes <= NATIVE_SKILL_MAX_BYTES) {
@@ -98,7 +103,7 @@ export async function stageNativeSkills({ skillsRoot, cacheDir, grants, omit = N
     }
     const { body, description } = parseFrontmatter(text);
     const parts = splitUtf8(body, NATIVE_SKILL_RESOURCE_MAX_BYTES, NATIVE_SKILL_RESOURCE_LIMIT);
-    const skillDir = join(cacheDir, name);
+    const skillDir = join(resolvedCacheDir, name);
     const references = join(skillDir, "references");
     await mkdir(references, { recursive: true, mode: 0o700 });
     const resources = [];

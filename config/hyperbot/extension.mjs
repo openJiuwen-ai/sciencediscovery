@@ -1,7 +1,7 @@
 // Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
 // Licensed under the Apache License, Version 2.0 (the "License");
 
-import { mkdtemp, readFile, access } from "node:fs/promises";
+import { mkdtemp, readFile, access, realpath } from "node:fs/promises";
 import { constants } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -85,9 +85,9 @@ const webSearch = deepSeekSearchPlugin({
 });
 
 const configDir = dirname(fileURLToPath(import.meta.url));
-const skillsRoot = process.env.SCIENCE_AGENT_HYPERBOT_SKILLS_ROOT?.trim()
-  || resolve(configDir, "../../skills");
-const cacheDir = await mkdtemp(join(tmpdir(), "sd-hb-native-skills-"));
+const skillsRoot = await realpath(process.env.SCIENCE_AGENT_HYPERBOT_SKILLS_ROOT?.trim()
+  || resolve(configDir, "../../skills"));
+const cacheDir = await realpath(await mkdtemp(join(tmpdir(), "sd-hb-native-skills-")));
 // Service-principal runs carry applicationId on the tool scope; omitting it
 // makes nativeSkillsPlugin treat every grant as non-matching.
 const nativeSkills = nativeSkillsPlugin(await stageNativeSkills({

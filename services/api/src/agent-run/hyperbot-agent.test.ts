@@ -28,9 +28,26 @@ import { configuredAgentExecutor, createAgentRun } from "./create-agent-run.js";
 import { createHyperbotAgentFactory, hyperbotConfigFromEnv } from "./hyperbot-agent.js";
 import { handleHyperbotModelGateway } from "./hyperbot-model-gateway.js";
 import { describeWithRules, prepareHyperbotTools } from "./hyperbot-tools.js";
+import { composeSystemPrompt } from "../native-agent/index.js";
 
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "arch:amd64", "arch:arm64"] });
 const token = "science-hyperbot-fixture-token";
+
+test("native composeSystemPrompt still embeds the SD skill catalog", () => {
+  const composed = composeSystemPrompt(
+    { config: { baseUrl: "https://model.example/v1", model: "fixture", dataDir: "/tmp" }, sessionId: "native", workspaceRoot: "/tmp" } as never,
+    new Set(["read_skill"]),
+    [{
+      id: "labels", version: "1", revision: 1, description: "Native catalog fixture", content: "body",
+      hash: "c".repeat(64), packagePath: "$SCIENCEDISCOVERY_SKILLS_DIR/labels", resources: [],
+      readResource: () => { throw new Error("unused"); },
+    }],
+  );
+  assert.match(composed.systemPrompt, /<available_skills>/);
+  assert.match(composed.systemPrompt, /package_path/);
+  assert.match(composed.systemPrompt, /Native catalog fixture/);
+});
+
 
 test("Hyperbot uses its enabled native webpage reader in place of the host reader", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "sd-web-tools-"));
@@ -119,8 +136,11 @@ test("Hyperbot host catalog drops SD read_skill so native Skills own the name", 
       assert.doesNotMatch(tools.systemPrompt, /load each .* before starting/i);
       assert.ok(!tools.systemPrompt.includes(instructions));
       assert.match(tools.systemPrompt, /Use Hyperbot's read_skill with the skill `name`/);
-      assert.match(tools.systemPrompt, /search_bot_memory/);
-      assert.match(tools.systemPrompt, /propose_bot_memory/);
+      // Host executions cannot offer bot-memory tools (no conversationId); do not advertise them.
+      assert.doesNotMatch(tools.systemPrompt, /search_bot_memory|propose_bot_memory|revise_bot_memory/);
+      // SD skill catalog must not be injected into Hyperbot protectedInstructions.
+      assert.doesNotMatch(tools.systemPrompt, /<available_skills>|package_path|package_hash/);
+      assert.doesNotMatch(tools.systemPrompt, /Built-in research specialists available for delegation/);
       await assert.rejects(
         () => tools.execute({ callId: "read1", modelToolCallId: "read1", name: "read_skill", parameters: { skillId: "labels" } }),
         /outside the execution catalog/,
@@ -155,6 +175,50 @@ test("Hyperbot runs a deferred tool only after a model request offered it", asyn
       const allowed = await tools.execute({ callId: "a1", modelToolCallId: "a1", name: "read_tool_output", parameters: { ref: "unknown" } });
       // The gate is open: an unknown ref fails as a tool result, not as a deferred tool.
       assert.doesNotMatch(allowed.content, /deferred and has not been promoted/);
+    } finally {
+      await tools.dispose();
+    }
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("Hyperbot prompt drops SD skill catalog and specialist prose while keeping task.specialistId", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "sd-hb-dedupe-"));
+  const unused = async () => { throw new Error("this test only assembles tools"); };
+  const skillDescription = "Convert labels for Hyperbot prompt-dedupe fixtures.";
+  const specialistDescription = "Literature retrieval agent for Hyperbot prompt-dedupe fixtures.";
+  try {
+    const tools = await prepareHyperbotTools({
+      config: { baseUrl: "https://model.example/v1", model: "fixture", dataDir },
+      enabledConnectorIds: [], sessionId: "dedupe", workspaceRoot: dataDir,
+      executeShell: unused, executePython: unused,
+      runSubagent: async () => { throw new Error("subagent unused"); },
+      skills: [{
+        id: "labels", version: "2", revision: 2, description: skillDescription, content: "unused",
+        hash: "a".repeat(64), packagePath: "$SCIENCEDISCOVERY_SKILLS_DIR/labels", resources: [],
+        readResource: () => { throw new Error("unused"); },
+      }],
+      specialists: [{
+        builtIn: true, id: "builtin-literature-searcher", name: "literature-searcher",
+        description: specialistDescription, enabledSkillIds: ["literature-searcher"], connectorIds: ["pubmed"],
+      }],
+    }, new AbortController().signal, () => {});
+    try {
+      assert.doesNotMatch(tools.systemPrompt, /<available_skills>|package_path|package_hash/);
+      assert.doesNotMatch(tools.systemPrompt, /Built-in research specialists available for delegation/);
+      assert.ok(!tools.systemPrompt.includes(skillDescription));
+      assert.ok(!tools.systemPrompt.includes(specialistDescription));
+      assert.match(tools.systemPrompt, /Use Hyperbot's read_skill with the skill `name`/);
+      assert.doesNotMatch(tools.systemPrompt, /search_bot_memory|propose_bot_memory|revise_bot_memory/);
+      const task = tools.catalog.find((tool) => tool.name === "task");
+      assert.ok(task, "task tool should be present when runSubagent is configured");
+      // Tool prose must not re-list specialists; specialistId is the single index.
+      assert.doesNotMatch(task.description, /Available specialists:/);
+      const specialistId = (task.parameters as { properties?: { specialistId?: { description?: string } } })
+        ?.properties?.specialistId;
+      assert.match(String(specialistId?.description ?? ""), /Available specialists:/);
+      assert.match(String(specialistId?.description ?? ""), /literature-searcher|builtin-literature-searcher/);
     } finally {
       await tools.dispose();
     }
