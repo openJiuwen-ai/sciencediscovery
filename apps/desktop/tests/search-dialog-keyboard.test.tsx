@@ -125,6 +125,7 @@ const noop = () => {};
 
 /** The tree a modal search sits in: a panel inside an overlay inside a page. */
 async function mount(over: {
+  error?: string;
   onPick?: (result: WorkbenchSearchResult) => void;
   query?: string;
   results?: WorkbenchSearchResponse;
@@ -153,6 +154,7 @@ async function mount(over: {
   await act(async () => {
     view = create(
       <SearchDialog
+        error={over.error}
         kind="all"
         onClose={noop}
         onKind={noop}
@@ -486,6 +488,14 @@ test("the field points at the highlighted hit instead of moving the focus into t
     // One listbox, one id per option.
     const listbox = stage.view.root.findAll((node) => node.props["role"] === "listbox");
     assert.equal(listbox.length, 1, "one list");
+    // A listbox owns only option and group children: each kind is one labelled
+    // group, and no other wrapper sits between them and the listbox.
+    const groups = listbox[0]!.children.filter((child) => typeof child !== "string");
+    assert.equal(groups.length, 2, "one group per kind");
+    for (const group of groups) {
+      assert.equal(group.props["role"], "group", "a kind is a group");
+      assert.ok(String(group.props["aria-label"] ?? "").length > 0, "and the group has a name");
+    }
     const options = stage.view.root.findAll((node) => node.props["role"] === "option");
     assert.equal(options.length, 2);
     const ids = new Set(options.map((node) => node.props["id"]));
@@ -498,7 +508,7 @@ test("the field points at the highlighted hit instead of moving the focus into t
 test("no list means no listbox: an empty answer, a failure or an untouched field", async () => {
   for (const state of [
     { label: "empty answer", query: "nothing", results: { hasMore: false, limit: 20, offset: 0, results: [], total: 0 } },
-    { label: "failure", error: "boom" },
+    { label: "failure", error: "boom", query: "晶体", results: TWO_HITS },
     { label: "untouched field", query: "" },
   ]) {
     const stage = await mount(state as never);
@@ -515,5 +525,30 @@ test("no list means no listbox: an empty answer, a failure or an untouched field
     } finally {
       await act(async () => stage.view.unmount());
     }
+  }
+});
+
+test("an error with retained results removes the list and the active descendant", async () => {
+  const stage = await mount({ error: "boom", query: "晶体", results: TWO_HITS });
+  try {
+    const field = () => stage.view.root.findByProps({ className: "search-panel-input" }).props;
+    assert.equal(field()["aria-expanded"], false, "the error note replaces the list");
+    assert.equal(field()["aria-controls"], undefined);
+    assert.equal(
+      stage.view.root.findAll((node) => node.props["role"] === "listbox").length,
+      0,
+      "no listbox is drawn beside the error",
+    );
+    // The rows are still retained in `results`; walking the keyboard must not
+    // point at one of them now that they are not rendered.
+    await pressKey(stage.view, "ArrowDown");
+    assert.equal(field()["aria-activedescendant"], undefined, "nothing is named while the note is shown");
+    assert.equal(
+      stage.view.root.findAll((node) => node.props["className"] === "search-hit").length,
+      0,
+      "and no row is drawn",
+    );
+  } finally {
+    await act(async () => stage.view.unmount());
   }
 });
