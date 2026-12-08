@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-import { createFeedbackOpenHook, createFeedbackStore } from "./feedback-client.js";
+import { createFeedbackOpenHook, createFeedbackStore, fetchFeedbackStatus } from "./feedback-client.js";
 
 const { test } = createTest(import.meta.url, {
   tags: ["category:ut", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"],
@@ -46,4 +46,47 @@ test("feedback open hook delivers the latest seed and unsubscribes cleanly", () 
   unsubscribe();
   hook.openFeedback({ title: "ignored" });
   assert.deepEqual(received, [seed]);
+});
+
+test("status lookup sends both halves of the key and parses the answer", async () => {
+  const calls: string[] = [];
+  const fetchImpl = (async (input: string | URL | Request) => {
+    calls.push(String(input));
+    return new Response(JSON.stringify({
+      receipt: "FB-AAAA-2345",
+      status: "resolved",
+      result: "已在最新版本修复。",
+      updatedAt: "2026-11-03T10:00:00Z",
+    }), { status: 200 });
+  }) as typeof fetch;
+
+  const result = await fetchFeedbackStatus("FB-AAAA-2345", "inst-1", { fetchImpl });
+  assert.equal(result.ok, true);
+  assert.equal(result.ok && result.status.status, "resolved");
+  assert.ok(calls[0]?.includes("/api/feedback/status?"));
+  assert.ok(calls[0]?.includes("receipt=FB-AAAA-2345"));
+  assert.ok(calls[0]?.includes("installId=inst-1"));
+});
+
+test("status lookup keeps no-record apart from a failed request", async () => {
+  const respond = (status: number) => (async () => new Response("{}", { status })) as typeof fetch;
+
+  const missing = await fetchFeedbackStatus("FB-AAAA-2345", "inst-1", { fetchImpl: respond(404) });
+  assert.deepEqual(missing, { ok: false, failure: "no_record" });
+  const limited = await fetchFeedbackStatus("FB-AAAA-2345", "inst-1", { fetchImpl: respond(429) });
+  assert.deepEqual(limited, { ok: false, failure: "rate_limited" });
+  const broken = await fetchFeedbackStatus("FB-AAAA-2345", "inst-1", { fetchImpl: respond(502) });
+  assert.deepEqual(broken, { ok: false, failure: "http" });
+  const offline = await fetchFeedbackStatus("FB-AAAA-2345", "inst-1", {
+    fetchImpl: (async () => { throw new Error("offline"); }) as typeof fetch,
+  });
+  assert.deepEqual(offline, { ok: false, failure: "network" });
+});
+
+test("status lookup rejects a malformed key before making a request", async () => {
+  let called = false;
+  const fetchImpl = (async () => { called = true; return new Response("{}", { status: 200 }); }) as typeof fetch;
+  assert.deepEqual(await fetchFeedbackStatus("FB-1234-5678", "inst-1", { fetchImpl }), { ok: false, failure: "invalid" });
+  assert.deepEqual(await fetchFeedbackStatus("FB-AAAA-2345", "", { fetchImpl }), { ok: false, failure: "invalid" });
+  assert.equal(called, false);
 });

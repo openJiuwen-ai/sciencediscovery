@@ -47,6 +47,8 @@
 | `IP_HOURLY_LIMIT` | 文本（正整数） | 否 | 同一 IP 每小时最多提交次数，缺省 `10` |
 | `DAILY_ISSUE_LIMIT` | 文本（正整数） | 是 | 所有来源每日最多创建 issue 数（总护栏），例如 `200` |
 | `DEDUP_TTL_SECONDS` | 文本（正整数，≥60） | 否 | 去重记录保留秒数（KV 要求 ≥60），缺省 `604800`（7 天） |
+| `RECEIPT_TTL_SECONDS` | 文本（正整数，≥60） | 否 | 回执→issue 映射保留秒数，缺省 `7776000`（90 天）；去重记录过期后，状态查询仍靠它 |
+| `STATUS_IP_HOURLY_LIMIT` | 文本（正整数） | 否 | 同一 IP 每小时状态查询次数，缺省 `60` |
 | `ALLOWED_ORIGINS` | 文本 | 否 | 追加放行的 Origin，逗号分隔；本地 5173/5174/4310 已内置 |
 | `GITHUB_TOKEN` | Secret | 是 | 上面的 fine-grained PAT，**只能**放 Secret |
 
@@ -201,3 +203,35 @@ http://127.0.0.1:5174   http://localhost:5174
 | 503 + `{"error":"unavailable"}` | 每日 issue 配额耗尽 | `DAILY_ISSUE_LIMIT` 已达上限 |
 | 413 | 体积超限 | 请求体超过 `FEEDBACK_MAX_BYTES`（24 MiB）；单图 ≤2 MB 由共享校验拦截 |
 | 400 | 字段校验失败 | `body` 需 ≥10 字符，`title` ≤120，`kind` 合法，图片 MIME/Base64 合法等 |
+
+---
+
+## 处理进展查询（`GET /api/feedback/status`）
+
+提交成功后 Worker 会在 KV 写入 `receipt:<回执码>` → `{ issueNumber, installIdHash, createdAt }`，保留 `RECEIPT_TTL_SECONDS`（缺省 90 天）。客户端查询时同时带上回执码与本机 `installId`；两者匹配才返回状态，否则一律 404，不区分“不存在”和“不是你的”。
+
+```text
+GET /api/feedback/status?receipt=FB-XXXX-XXXX&installId=<本机 id>
+200 { receipt, status, result?, updatedAt }
+400 invalid_receipt / 404 no_record / 429 rate_limited / 502 upstream_failed
+```
+
+`status` 取值与工单标签的对应关系：
+
+| 私有仓 issue 的标签/状态 | 返回值 |
+| --- | --- |
+| `feedback:resolved` | `resolved` |
+| `feedback:declined` | `declined` |
+| `feedback:in-progress` | `in-progress` |
+| open，无上述标签 | `received` |
+| closed，无上述标签 | `closed`（只表示已关闭，不等于已完成） |
+
+**对外处理结果**只从 issue body 里这一段读取，且上限 500 字；正文、评论、截图、联系方式永远不会出现在响应里：
+
+```text
+<!-- sd-feedback:public-result:start -->
+已修复，请更新到最新版本后重试。
+<!-- sd-feedback:public-result:end -->
+```
+
+维护者在私有仓维护 `feedback:in-progress` / `feedback:resolved` / `feedback:declined` 三个标签即可；标签不存在时 Worker 不报错，按表回退。隐私边界：回执码 40 bit 可被转发，所以查询必须匹配 `installId`，并按 `STATUS_IP_HOURLY_LIMIT` 限流；不要把工单正文复制进结果块。
