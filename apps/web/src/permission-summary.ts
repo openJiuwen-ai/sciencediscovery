@@ -90,12 +90,12 @@ function renderers(zh: boolean): PermissionDescriptionRenderers {
       ? `直接在主机上执行：Runner ${runnerId}，目标 ${target}，账号 ${account}，工作区 ${workspaceRoot}，目录 ${cwd || "."}`
         + `${subagentId ? `，子代理 ${subagentId}` : ""}。不会隔离文件系统、进程或网络，主机凭据可能可被访问；`
         + `沙箱网络模式与域名白名单对它不生效，沙箱里刚被拒绝的主机仍可能经此通道访问；`
-        + `主机上的影响无法全部追踪或回滚。「允许同类操作」覆盖本会话内同一类命令（有子命令的工具取程序加子命令，其余就是这条命令本身），且只对同一个 Runner、账号、工作区和目录生效，直到在设置中撤销；串联或经包装执行的行只按原样覆盖。没有固定有效期。`
+        + `主机上的影响无法全部追踪或回滚。「允许同类操作」覆盖本会话内同一类命令（程序加该 CLI 声明的子命令，例如 gh issue edit、git commit；未声明子命令的程序只按整条命令），且只对同一个 Runner、目标、账号、工作区和目录生效，直到在设置中撤销；子命令未取全就遇到 flag、串联或经包装执行的行只按原样覆盖。没有固定有效期。`
         + `批准不会执行命令。命令：\n${command}`
       : `DIRECT HOST EXECUTION: Runner ${runnerId}, ${target}, account ${account}, workspace ${workspaceRoot}, cwd ${cwd || "."}`
         + `${subagentId ? `, subagent ${subagentId}` : ""}. No sandbox filesystem, process or network isolation; host credentials may be accessible.`
         + ` The sandbox network mode and domain allowlist do not apply here, so a host just denied in the sandbox may still be reached through this channel.`
-        + ` Host effects cannot all be tracked or rolled back. Allow similar covers this kind of command — the program plus its subcommand for a tool that has one, otherwise this exact line — for the rest of this Session on the same Runner, account, workspace and cwd, until it is revoked in settings; a chained or wrapped line is covered only as itself. There is no fixed TTL.`
+        + ` Host effects cannot all be tracked or rolled back. Allow similar covers this kind of command — the program plus the subcommands its CLI declares (for example gh issue edit, git commit), or this exact line for a program with no declared subcommand — for the rest of this Session on the same Runner, target, account, workspace and cwd, until it is revoked in settings; a flag before the subcommand is complete, a chained line or a wrapped line is covered only as itself. There is no fixed TTL.`
         + ` Approval does not execute. Command:\n${command}`,
     "specialist-runtime": ({ runtime, workspaceRoot }) => zh
       ? `在 API 主机上直接运行 ${runtime}（${workspaceRoot}）。这会移除本任务的外层沙箱；平台工具仍各自需要授权。`

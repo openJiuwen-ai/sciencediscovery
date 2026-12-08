@@ -6392,10 +6392,15 @@ test("Always Allow covers host commands, and a matching grant covers the command
   assert.equal(wider.allowed, false, "an appended operand is another exact line");
   if (wider.allowed) throw new Error("Expected consent");
 
-  // A chained line never inherits the class of its first command.
+  // A chained line never inherits the class of its first command, and a
+  // newline-separated line is a chain even though horizontal whitespace is
+  // collapsed.
   const chained = await ask("gh issue edit 1; rm -rf /", "direct:chained");
   assert.equal(chained.allowed, false);
   if (chained.allowed) throw new Error("Expected consent");
+  const newlineChain = await ask("gh issue edit 1\nbash /tmp/payload.sh", "direct:newline");
+  assert.equal(newlineChain.allowed, false, "a newline-separated line never inherits");
+  if (newlineChain.allowed) throw new Error("Expected consent");
 
   // Revoking the grant puts the class back behind a card.
   await store.revokePermissionGrant(decision.grant!.id);
@@ -6409,7 +6414,7 @@ test("Always Allow covers host commands, and a matching grant covers the command
   const settled = await store.setApprovalMode(session.id, "always_allow");
   assert.deepEqual(
     settled.resolvedPendingRequests.map((request) => request.id).sort(),
-    [revoked.request.id, sibling.request.id, wider.request.id, chained.request.id, moved.request.id].sort(),
+    [revoked.request.id, sibling.request.id, wider.request.id, chained.request.id, newlineChain.request.id, moved.request.id].sort(),
   );
   const always = await ask("curl https://example.org", "direct:curl");
   assert.equal(always.allowed, true);

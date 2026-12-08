@@ -134,6 +134,13 @@ test("a host command's class only generalizes a line it can read as one command 
   for (const line of ["sudo -u root rm -rf /", "env A=1 rm -rf /", "sh -c 'rm -rf /'", "rm -rf build > /dev/null"]) {
     assert.equal(directCommandClass(line), `direct-class:${line}`, `${line} is matched only as itself`);
   }
+  // A newline separates commands: it survives the whitespace collapse so the
+  // appended line cannot inherit the first line's class.
+  const newline = directCommandClass("gh issue edit 1\nbash /tmp/payload.sh");
+  assert.equal(newline, "direct-class:gh issue edit 1\nbash /tmp/payload.sh");
+  assert.notEqual(newline, directCommandClass("gh issue edit 1"));
+  assert.equal(directCommandClass("gh issue edit 1 # note\nbash /tmp/payload.sh"),
+    "direct-class:gh issue edit 1 # note\nbash /tmp/payload.sh");
   // A flagged line has no shape to generalize, and a path stays part of the class.
   assert.equal(directCommandClass("ls -la"), "direct-class:ls -la");
   assert.notEqual(directCommandClass("/usr/bin/rm build"), directCommandClass("/tmp/rm build"));
