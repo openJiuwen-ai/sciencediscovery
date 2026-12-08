@@ -57,6 +57,14 @@ body:
         If multiple versions are involved, please inform us of all corresponding version numbers to facilitate our reproduction of the issue.
     validations:
       required: true
+  - type: input
+    id: completion_time
+    attributes:
+      label: Target Completion Date (完成时间)
+      description: Optional. Specify an expected or target completion date in YYYY-MM-DD format, or leave blank to let automation populate the default SLA once a priority:* label is applied (priority:P0 = +1d, priority:P1 = +2d, priority:P2 = +3d).
+      placeholder: "YYYY-MM-DD (e.g., 2026-12-31)"
+    validations:
+      required: false
   - type: markdown
     attributes:
       value: >

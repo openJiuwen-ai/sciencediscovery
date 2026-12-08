@@ -10,6 +10,12 @@
     "rfcTriageDimensions": ["area", "channel"],
     "botTriageDimensions": ["priority", "area", "source", "channel"],
     "clearOnTriageComplete": ["needs-triage"],
+    "completionDateSlaDays": {
+      "priority:P0": 1,
+      "priority:P1": 2,
+      "priority:P2": 3
+    },
+    "completionDateSkipTypes": ["rfc"],
     "humanOnlyLabels": [
       "bot-develop",
       "bot:ignore",

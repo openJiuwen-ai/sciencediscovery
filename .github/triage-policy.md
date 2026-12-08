@@ -26,6 +26,10 @@ This policy defines how maintainers and triage bots assign `priority:P0..P2`, `a
 
 Every triaged `bug`, `regression`, `performance`, or `feature` issue gets **exactly one** `priority:*` label. No level quotas apply.
 
+Default target completion date SLA (counted from `created_at`, UTC+8, machine-readable in `.github/labels.json` → `triagePolicy.completionDateSlaDays`):
+`priority:P0` = **+1 day**, `priority:P1` = **+2 days**, `priority:P2` = **+3 days**.
+When an issue has no `Target Completion Date (完成时间)` yet (missing, blank, or `_No response_`), `.github/workflows/issue-completion-date.yml` performs a one-shot default fill once a `priority:*` label is present and never rewrites an existing date on subsequent label changes (`rfc` issues are skipped).
+
 ### `priority:P0` — Release Gate / Core Workflow Blocker / Security Invariant
 Fix immediately. Assign `priority:P0` when **any** of the following holds on a default or primary path with no reliable workaround:
 
