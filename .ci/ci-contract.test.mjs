@@ -778,23 +778,37 @@ function yamlStepRunBlock(source, stepName) {
 
 // PowerShell comments hide an install just as JS comments do: `<# ... #>`
 // blocks and `#` to end of line outside a quote. Stripping them before matching
-// keeps a commented-out step body from satisfying the contract.
+// keeps a commented-out step body from satisfying the contract. A here-string
+// (`@" … "@`, `@' … '@`) is data for the command that consumes it, so its body
+// is dropped as a whole: an install written inside one runs nothing.
 function withoutPowerShellComment(source) {
-  return source.replace(/<#[\s\S]*?#>/g, "").split(/\r?\n/).map(line => {
-    let code = "";
+  const code = [];
+  let hereString = null;
+  for (const line of source.replace(/<#[\s\S]*?#>/g, "").split(/\r?\n/)) {
+    const open = /^\s*@(["'])\s*$/.exec(line);
+    if (hereString === null && open !== null) {
+      hereString = open[1];
+      continue;
+    }
+    if (hereString !== null) {
+      if (line.trim() === `${hereString}@`) hereString = null;
+      continue;
+    }
+    let kept = "";
     let quote = null;
     for (const char of line) {
       if (quote !== null) {
-        code += char;
+        kept += char;
         if (char === quote) quote = null;
         continue;
       }
       if (char === "#") break;
       if (char === "'" || char === '"') quote = char;
-      code += char;
+      kept += char;
     }
-    return code;
-  }).join("\n");
+    code.push(kept);
+  }
+  return code.join("\n");
 }
 
 // Resolve `$want = '6.20.0'`-style literals in execution order before reading
@@ -858,8 +872,20 @@ test("the ci.yml freeze step holds a real pinned install, not a comment or a str
     "a commented-out install line must not count");
   assert.deepEqual(powerShellInstallSpecs(`<#\n${body.join("\n")}\n#>`), [],
     "a block-commented install must not count");
-  assert.deepEqual(powerShellInstallSpecs(`Write-Host 'uv pip install "pyinstaller==$want"'\n${body.join("\n")}`),
-    [...freezeToolPins], "an install quoted inside another statement must not count");
+  assert.deepEqual(powerShellInstallSpecs(`Write-Host 'uv pip install "pyinstaller==$want" "pyinstaller-hooks-contrib==$hooksWant"'`), [],
+    "an install quoted inside another statement must not count");
+  // A here-string is a string: the pins are defined above it, so an install
+  // wrapped in one would otherwise resolve and hide a step that installs
+  // nothing — the slow path this guard exists for.
+  const hereString = ['@"', body.at(-1), '"@'];
+  assert.deepEqual(powerShellInstallSpecs([...body.slice(0, 2), ...hereString].join("\n")), [],
+    "an install wrapped in an expandable here-string must not count");
+  assert.deepEqual(ciWindowsFreezeInstallSpecs(step([...body.slice(0, 2), ...hereString])), [],
+    "a here-string in the ci.yml step is not a provisioning path");
+  assert.deepEqual(powerShellInstallSpecs([...body.slice(0, 2), "@'", body.at(-1), "'@"].join("\n")), [],
+    "an install wrapped in a literal here-string must not count");
+  assert.deepEqual(powerShellInstallSpecs([...body.slice(0, 2), ...hereString, body.at(-1)].join("\n")), [...freezeToolPins],
+    "a here-string beside the real install leaves exactly the two pinned specs");
   assert.deepEqual(powerShellInstallSpecs('uv pip install --python $python "pyinstaller==$want"'),
     ["pyinstaller==$want"], "a pin that no literal assignment defines must not resolve to a version");
 });
