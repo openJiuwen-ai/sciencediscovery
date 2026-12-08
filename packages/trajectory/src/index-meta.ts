@@ -82,9 +82,10 @@ export function toolOutputText(value: unknown): string {
   const source = record(value);
   const trace = record(source.call ?? source.trace);
   const details = record(trace.details);
+  const result = record(source.result);
   return contentText(source.output) || contentText(trace.output) || contentText(details.stdout)
-    || contentText(source.chunk) || contentText(source.content)
-    || contentText(record(source.result).content) || contentText(source.result);
+    || contentText(result.content) || contentText(source.result)
+    || contentText(source.chunk) || contentText(source.content);
 }
 
 /** A sub-agent's recorded usage, in the index's field names. */

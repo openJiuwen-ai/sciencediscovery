@@ -168,23 +168,24 @@ function historyMessages(input: ModelInputLike | undefined): HistoryMessage[] {
   });
 }
 
-const USER_WRAPPER = /^你收到一条消息：\s*([\s\S]*)$/u;
-
 /**
  * A user message's own words. The native backend wraps the prompt in an
  * envelope whose payload names the text under `content`; without unwrapping,
- * every user row would show the envelope's first line instead.
+ * every user row would show the envelope's first line instead. The wrapper's
+ * wording is not relied on: any message whose tail parses as a JSON object
+ * with a string `content` is an envelope, so a changed sentence or locale
+ * still unwraps.
  */
 function userText(message: Record<string, unknown>): string {
   const raw = messageText(message).trim();
-  const wrapped = USER_WRAPPER.exec(raw);
-  if (wrapped === null) return raw;
-  const body = (wrapped[1] ?? "").trim();
-  try {
-    const parsed = record(JSON.parse(body) as unknown);
-    if (typeof parsed.content === "string" && parsed.content.trim() !== "") return parsed.content;
-  } catch { /* not an envelope payload: keep the body */ }
-  return body;
+  const start = raw.indexOf("{");
+  if (start >= 0) {
+    try {
+      const parsed = record(JSON.parse(raw.slice(start)) as unknown);
+      if (typeof parsed.content === "string" && parsed.content.trim() !== "") return parsed.content;
+    } catch { /* not an envelope payload */ }
+  }
+  return raw;
 }
 
 /** An injected reminder is session context, not something the user wrote. */
