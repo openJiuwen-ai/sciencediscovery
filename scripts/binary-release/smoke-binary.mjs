@@ -255,17 +255,47 @@ export async function smokeBinary(options) {
         if (exists) throw new Error(`Hyperbot payload contains ${name}.`);
       }
       await access(join(extractDirectory, "app", "config", "hyperbot", "profile.json"));
-      // The binary smoke checks local services. Hyperbot model/tool requests
-      // are exercised separately by the Hyperbot journey.
+      const bundledHome = manifest.hyperbot?.home
+        ? join(extractDirectory, manifest.hyperbot.home)
+        : join(extractDirectory, "hyperbot");
+      const bundledRuntime = await access(join(bundledHome, "bin", "node")).then(() => true, (error) => {
+        if (error.code !== "ENOENT") throw error;
+        return false;
+      });
       Object.assign(context.env, {
         SCIENCE_AGENT_AUTH_TOKEN: randomBytes(32).toString("hex"),
-        SCIENCE_AGENT_HYPERBOT_URL: "http://127.0.0.1:1",
-        SCIENCE_AGENT_HYPERBOT_TOKEN: randomBytes(32).toString("hex"),
-        SCIENCE_AGENT_HYPERBOT_GATEWAY_TOKEN: randomBytes(32).toString("hex"),
-        SCIENCE_AGENT_HYPERBOT_MODEL_ROUTE: "science-smoke",
       });
       delete context.env.SCIENCE_AGENT_EXECUTOR;
-      process.stdout.write("PASS Hyperbot payload: profile included, JiuwenSwarm and adapter absent\n");
+      if (bundledRuntime) {
+        for (const relative of [
+          "bin/node",
+          "server/dist/headless.js",
+          "worker/worker.py",
+          "worker/site-packages",
+          "scripts/hyperbot-identity.mjs",
+          "revision",
+        ]) {
+          await access(join(bundledHome, relative));
+        }
+        if (!manifest.hyperbot?.home) {
+          throw new Error("Hyperbot payload embeds the runtime but omits manifest.hyperbot.home.");
+        }
+        // Let serve start the embedded runtime; do not inject a stub URL.
+        delete context.env.SCIENCE_AGENT_HYPERBOT_URL;
+        delete context.env.SCIENCE_AGENT_HYPERBOT_TOKEN;
+        delete context.env.SCIENCE_AGENT_HYPERBOT_GATEWAY_TOKEN;
+        delete context.env.SCIENCE_AGENT_HYPERBOT_MODEL_ROUTE;
+        process.stdout.write("PASS Hyperbot payload: bundled runtime present, JiuwenSwarm and adapter absent\n");
+      } else {
+        // Legacy profile-only payloads still need an external Hyperbot stub.
+        Object.assign(context.env, {
+          SCIENCE_AGENT_HYPERBOT_URL: "http://127.0.0.1:1",
+          SCIENCE_AGENT_HYPERBOT_TOKEN: randomBytes(32).toString("hex"),
+          SCIENCE_AGENT_HYPERBOT_GATEWAY_TOKEN: randomBytes(32).toString("hex"),
+          SCIENCE_AGENT_HYPERBOT_MODEL_ROUTE: "science-smoke",
+        });
+        process.stdout.write("PASS Hyperbot payload: profile included (external headless), JiuwenSwarm and adapter absent\n");
+      }
     }
     const extractLine = firstMatchingLine(extract.output, /Unpacked the runtime payload into/)
       ?? "payload manifest extracted";

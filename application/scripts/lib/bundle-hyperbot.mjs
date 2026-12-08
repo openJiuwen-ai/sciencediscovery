@@ -20,7 +20,22 @@ const NODE_DISTRIBUTIONS = new Map([
     target: "win-x64", archiveExtension: "zip", executable: "node.exe",
     sha256: "f9683a19877e12a9b167305c8db71040d812876359de21f0d2e97c3f321f80c3",
   }],
+  ["linux-x64", {
+    target: "linux-x64", archiveExtension: "tar.xz", executable: "bin/node",
+    sha256: "cc2f601cee82d9a5a233302fe307abc600727035fd7d2c3a3571755989e95008",
+  }],
+  ["linux-arm64", {
+    target: "linux-arm64", archiveExtension: "tar.xz", executable: "bin/node",
+    sha256: "fef00bb4d36e1c50104a9775a10359beee98f162b4104dd12472c75065c6a143",
+  }],
 ]);
+
+/** Map a Linux binary-release arch label onto the Node distribution key. */
+export function linuxHyperbotPlatform(architecture) {
+  if (architecture === "x86_64" || architecture === "amd64" || architecture === "x64") return "linux-x64";
+  if (architecture === "aarch64" || architecture === "arm64") return "linux-arm64";
+  throw new Error(`Unsupported Linux Hyperbot architecture: ${architecture}`);
+}
 
 function run(command, args, options = {}) {
   execFileSync(command, args, { stdio: "inherit", ...options });
@@ -103,7 +118,9 @@ async function prepareRuntime(stage, python, distribution) {
 export async function bundleDesktopHyperbot({ platform, destination, cache, python }) {
   const distribution = NODE_DISTRIBUTIONS.get(platform);
   if (!distribution || platform !== `${process.platform}-${process.arch}`) {
-    throw new Error(`The bundled Hyperbot runtime requires a native Windows x64 or macOS ARM64 build (target: ${platform})`);
+    throw new Error(
+      `The bundled Hyperbot runtime requires a native Windows x64, macOS ARM64, or Linux (x64/arm64) build (target: ${platform})`,
+    );
   }
   const pythonVersion = execFileSync(python, ["-c", "import platform; print(platform.python_version())"], { encoding: "utf8" }).trim();
   // The integration can change the deployed dependencies while keeping the same Hyperbot revision.

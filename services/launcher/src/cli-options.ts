@@ -89,7 +89,7 @@ serve options:
   --no-scientific-envs     Do not provision the managed scientific environments
   --no-jiuwenswarm         Run agent turns on the ScienceDiscovery native loop
   --jiuwenswarm            Use the embedded JiuwenSwarm runtime
-  --hyperbot               Use the configured external Hyperbot headless service
+  --hyperbot               Use Hyperbot (bundled runtime when the package embeds it)
 
 run options:
   input (positional)       Problem text, or a JSON object for full input

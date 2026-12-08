@@ -32,6 +32,7 @@ import { startEvolveControl, type EvolveControl } from "./evolve-runtime.js";
 import { runBootstrap } from "./bootstrap.js";
 import { planMemoryGraph, startMemoryGraph } from "./memory-graph.js";
 import { adapterServiceDefinition, ensureInstance, jiuwenswarmServiceDefinition, waitForGateway } from "./jiuwenswarm.js";
+import { bundledHyperbotAvailable, startBundledHyperbot, type BundledHyperbotHandle } from "./hyperbot.js";
 import type { PayloadManifest } from "./payload-manifest.js";
 import { runPreflight } from "./preflight.js";
 import { Supervisor, type ServiceDefinition } from "./supervisor.js";
@@ -304,6 +305,7 @@ export async function serve(context: ServeContext, log: (message: string) => voi
   }
 
   let evolveControl: EvolveControl | undefined;
+  let hyperbotControl: BundledHyperbotHandle | undefined;
   const evolveAbort = new AbortController();
   const services = planServices({ ...context, credentials });
 
@@ -316,7 +318,11 @@ export async function serve(context: ServeContext, log: (message: string) => voi
     stopping = true;
     evolveAbort.abort();
     log(`\nReceived ${signal}; stopping the ScienceDiscovery stack...`);
-    void supervisor.stop().then(() => Promise.all([memorySupervisor.stop(), runnerSupervisor.stop()]));
+    void supervisor.stop().then(() => Promise.all([
+      memorySupervisor.stop(),
+      runnerSupervisor.stop(),
+      hyperbotControl?.stop() ?? Promise.resolve(),
+    ]));
   };
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);
@@ -327,6 +333,34 @@ export async function serve(context: ServeContext, log: (message: string) => voi
       evolveControl = await startEvolveControl({ dataDir: settings.dataDir, payloadRoot: context.payloadRoot,
         manifest, env: context.baseEnv, log, signal: evolveAbort.signal });
       Object.assign(apiService!.env, evolveControl.env);
+    }
+
+    // Start an embedded Hyperbot headless when the payload ships one and the
+    // operator has not already pointed at an external service. Soft-fail so a
+    // broken bundle still opens the Hyperbot connection guide (#2173).
+    const executor = selectedExecutor(settings, manifest);
+    if (
+      executor === "hyperbot"
+      && !context.baseEnv.SCIENCE_AGENT_HYPERBOT_URL?.trim()
+      && await bundledHyperbotAvailable(context.payloadRoot, manifest)
+    ) {
+      log("Starting the bundled Hyperbot service...");
+      try {
+        hyperbotControl = await startBundledHyperbot({
+          payloadRoot: context.payloadRoot,
+          manifest,
+          dataDir: settings.dataDir,
+          python: payloadPath(context.payloadRoot, manifest.python.path),
+          publicPort: settings.port,
+          log,
+        });
+        Object.assign(apiService!.env, hyperbotControl.env);
+        Object.assign(context.baseEnv, hyperbotControl.env);
+      } catch (error) {
+        log(`WARNING: the bundled Hyperbot service could not start (${error instanceof Error ? error.message : String(error)}); `
+          + "continuing so the Hyperbot connection guide can open.");
+        hyperbotControl = undefined;
+      }
     }
     try {
       await runnerSupervisor.start([runnerService!]);
@@ -401,6 +435,7 @@ export async function serve(context: ServeContext, log: (message: string) => voi
     await supervisor.stop();
     await memorySupervisor.stop();
     await runnerSupervisor.stop();
+    await hyperbotControl?.stop();
     await evolveControl?.close();
     process.off("SIGINT", shutdown);
     process.off("SIGTERM", shutdown);

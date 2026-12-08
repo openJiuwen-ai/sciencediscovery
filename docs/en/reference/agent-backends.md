@@ -12,13 +12,13 @@ The adapter bridges runs to JiuwenSwarm and proxies remaining HTTP routes to the
 
 ## Use the Hyperbot backend
 
-### Windows x64 and macOS ARM64 installers
+### Windows x64, macOS ARM64, and Linux Hyperbot packages
 
-Install the Windows Hyperbot installer or macOS Hyperbot DMG, then open ScienceDiscovery. It starts the bundled Hyperbot headless service and Python Worker automatically. On first launch, it provisions a dedicated Bot and stores its binding under `hyperbot/` in the selected data directory. Later launches reuse that state. Quitting ScienceDiscovery stops the services it started. Configure your model in **System settings → Model registry**.
+Install the Windows Hyperbot installer, the macOS Hyperbot DMG, or the Linux `ScienceDiscovery-…-hyperbot-linux-{x86_64|aarch64}` binary, then start ScienceDiscovery (`serve` on Linux). It starts the bundled Hyperbot headless service and Python Worker automatically. On first launch, it provisions a dedicated Bot and stores its binding under `hyperbot/` in the selected data directory. Later launches reuse that state. Quitting ScienceDiscovery (or Ctrl-C on Linux `serve`) stops the services it started. Configure your model in **System settings → Model registry**.
 
-### Source and Linux
+### Source builds
 
-These deployments connect to a separately installed Hyperbot headless service. ScienceDiscovery owns sessions, approvals, Runner, research workflows, and artifacts. Hyperbot runs the model and tool loop.
+Source deployments connect to a separately installed Hyperbot headless service unless you already point them at a packaged Hyperbot home. ScienceDiscovery owns sessions, approvals, Runner, research workflows, and artifacts. Hyperbot runs the model and tool loop.
 
 ### 1. Install and provision Hyperbot
 
@@ -85,9 +85,9 @@ SD_PACKAGE_BACKEND=hyperbot bash application/scripts/build-mac-from-scratch.sh
 SD_PACKAGE_BACKEND=hyperbot bash scripts/package-sd-windows.sh all
 ```
 
-The Windows x64 installer and macOS ARM64 DMG ship Hyperbot Headless, Node.js, the Python Worker, and its dependencies. Use `SD_PACKAGE_BACKEND=jiuwenswarm` or the GitHub Actions input `package-backend: jiuwenswarm` to build a JiuwenSwarm installer.
+Windows x64 installers, macOS ARM64 DMGs, and Linux Hyperbot binaries all ship Hyperbot Headless, Node.js, the Python Worker, and its dependencies inside the package. `serve` on Linux starts that runtime the same way the desktop installers do. Build each Linux architecture on a native runner (`--arch x86_64` or `--arch aarch64`); cross-arch Hyperbot bundling is not supported because the bundler must execute the target Node. Use `SD_PACKAGE_BACKEND=jiuwenswarm` or the GitHub Actions input `package-backend: jiuwenswarm` to build a JiuwenSwarm package that does not embed Hyperbot.
 
-On Linux, use `./ScienceDiscovery-…-hyperbot-linux-aarch64 extract --to ./sd-payload` and point `HYPERBOT_PROFILE` to `app/config/hyperbot/profile.json` in the extracted payload. Serve the app with `./ScienceDiscovery-…-hyperbot-linux-aarch64 serve --env-file /path/to/sd-hyperbot.env`. You can also copy the entire `config/hyperbot/` directory from the matching ScienceDiscovery checkout to the Hyperbot host.
+To inspect a Linux Hyperbot payload: `./ScienceDiscovery-…-hyperbot-linux-aarch64 extract --to ./sd-payload` and look under `hyperbot/` (runtime) and `app/config/hyperbot/` (profile). Optional: `node application/scripts/verify-packaged-hyperbot.mjs ./sd-payload`. Operators who still want an external Hyperbot can set `SCIENCE_AGENT_HYPERBOT_URL` (and related vars) to skip the bundled service.
 
 ### Other configuration and tests
 

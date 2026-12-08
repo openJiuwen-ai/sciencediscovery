@@ -71,6 +71,11 @@ export interface PayloadManifest {
    * these are directories to put on PYTHONPATH, not executables.
    */
   jiuwenswarm?: { tag: string; sitePackages: string; adapterSitePackages: string };
+  /**
+   * Present when the packaging script embedded a full Hyperbot headless runtime
+   * (Linux binary Hyperbot builds; mirrors Windows/macOS desktop installers).
+   */
+  hyperbot?: { home: string; profile?: string; identityScript?: string };
   /** Optional for compatibility with older payloads; embedded sidecar dependencies. */
   memoryGraph?: { sitePackages: string };
 }
@@ -112,6 +117,14 @@ export function parsePayloadManifest(raw: string, source: string): PayloadManife
   }
   if (manifest.agentBackend === "hyperbot" && manifest.jiuwenswarm) {
     throw new Error(`${source} includes JiuwenSwarm in a Hyperbot payload.`);
+  }
+  if (manifest.hyperbot) {
+    if (typeof manifest.hyperbot.home !== "string" || !manifest.hyperbot.home) {
+      throw new Error(`${source} is missing the hyperbot home path.`);
+    }
+    if (manifest.agentBackend !== "hyperbot") {
+      throw new Error(`${source} embeds Hyperbot without agentBackend=hyperbot.`);
+    }
   }
   if (manifest.memoryGraph && (typeof manifest.memoryGraph.sitePackages !== "string" || !manifest.memoryGraph.sitePackages)) {
     throw new Error(`${source} is missing the memoryGraph sitePackages path.`);

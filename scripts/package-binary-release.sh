@@ -56,9 +56,11 @@ Options:
                                installing bubblewrap over using this.
   -h, --help                   Show this help
 
-Both architectures build from either an x86_64 or an aarch64 host: the Node and
-CPython runtimes are downloaded from pinned manifests and the gateway's Python
-dependencies are resolved as target-platform wheels.
+For JiuwenSwarm, both architectures build from either an x86_64 or an aarch64
+host: the Node and CPython runtimes are downloaded from pinned manifests and
+the gateway's Python dependencies are resolved as target-platform wheels.
+Hyperbot packages additionally embed a full Hyperbot runtime and must build on
+the target architecture (CI uses a native runner per matrix entry).
 EOF
 }
 
@@ -81,6 +83,17 @@ case "$architecture" in
   arm64|aarch64) architectures=(aarch64) ;;
   *) echo "Unsupported architecture: $architecture" >&2; exit 2 ;;
 esac
+
+# Hyperbot embedding runs the target Node during the build, so each arch must
+# be produced on a native host. `--arch all` therefore collapses to the host.
+if [[ "$backend" == hyperbot && "$architecture" == all ]]; then
+  case "$(uname -m)" in
+    amd64|x86_64) architectures=(x86_64) ;;
+    aarch64|arm64) architectures=(aarch64) ;;
+    *) echo "Unsupported host architecture for Hyperbot packaging: $(uname -m)" >&2; exit 2 ;;
+  esac
+  echo "Hyperbot packaging builds only the native architecture (${architectures[0]}); use a matching runner for the other arch." >&2
+fi
 
 case "$backend" in
   jiuwenswarm) suffix="" ;;
@@ -182,8 +195,9 @@ rm -rf -- "$output_dir"/.work-* "$output_dir/.shared" "$output_dir/.downloads"
   if [[ "$backend" == jiuwenswarm ]]; then
     contents+=+jiuwenswarm+adapter
   else
-    contents+=+hyperbot-profile
-    echo "external-agent-service=hyperbot-headless"
+    # Full Hyperbot headless runtime (Node, server deploy, Python Worker), matching
+    # the Windows/macOS Hyperbot installers — not an external-service stub.
+    contents+=+hyperbot-profile+hyperbot-runtime
   fi
   echo "contents=$contents"
   echo "excluded=neo4j,uv,gateway-python-deps"

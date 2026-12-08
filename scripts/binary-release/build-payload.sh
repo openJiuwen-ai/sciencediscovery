@@ -41,7 +41,9 @@
 # gateway's deps get).
 # Docker is never involved: every architecture-specific piece is downloaded
 # from a pinned manifest, so both architectures build on any x86_64 or
-# aarch64 host.
+# aarch64 host for the JiuwenSwarm path. The Hyperbot path additionally embeds
+# a full Hyperbot headless runtime and must run on the target architecture
+# (CI builds each matrix entry on a native runner).
 set -euo pipefail
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -368,6 +370,27 @@ chmod 0755 "$output/provisioner/micromamba"
 cp -a "$shared_dir/app" "$output/app"
 if [[ "$backend" == hyperbot ]]; then
   cp -a config/hyperbot "$output/app/config/"
+  # Hyperbot headless must be built on the target architecture: the bundler
+  # runs the target Node to install and deploy the server workspace.
+  host_machine="$(uname -m)"
+  case "$host_machine" in
+    amd64|x86_64) host_architecture=x86_64 ;;
+    aarch64|arm64) host_architecture=aarch64 ;;
+    *) echo "Unsupported host architecture for Hyperbot bundling: $host_machine" >&2; exit 1 ;;
+  esac
+  if [[ "$architecture" != "$host_architecture" ]]; then
+    echo "Hyperbot runtime must be bundled on the target architecture ($architecture); this host is $host_architecture." >&2
+    exit 1
+  fi
+  # Keep the cache outside the artifact directory so CI uploads stay clean.
+  hyperbot_cache="$repository_root/dist/.hyperbot-cache"
+  mkdir -p "$hyperbot_cache"
+  echo "Bundling the Hyperbot headless runtime for linux-$runtime_architecture..." >&2
+  node "$script_dir/bundle-payload-hyperbot.mjs" \
+    --arch "$architecture" \
+    --destination "$output/hyperbot" \
+    --cache "$hyperbot_cache" \
+    --python "$output/python/bin/python3"
 fi
 prune_escaping_symlinks "$output/app"
 prune_pnpm_build_metadata "$output/app"
@@ -521,6 +544,14 @@ if [[ "$backend" == jiuwenswarm ]]; then
     "tag": "$jiuwenswarm_tag",
     "sitePackages": "jiuwenswarm/site-packages",
     "adapterSitePackages": "adapter/site-packages"
+  },
+EOF
+elif [[ "$backend" == hyperbot ]]; then
+  cat >>"$output/manifest.json" <<EOF
+  "hyperbot": {
+    "home": "hyperbot",
+    "profile": "app/config/hyperbot/profile.json",
+    "identityScript": "hyperbot/scripts/hyperbot-identity.mjs"
   },
 EOF
 fi

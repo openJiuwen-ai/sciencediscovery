@@ -12,13 +12,13 @@ adapter 把运行请求转给 JiuwenSwarm，其余 HTTP 路由代理到 API。Pr
 
 ## 使用 Hyperbot 后端
 
-### Windows x64 和 macOS ARM64 安装包
+### Windows x64、macOS ARM64 与 Linux Hyperbot 安装包
 
-使用对应的安装包安装后，打开 ScienceDiscovery。应用会自动启动随包提供的 Hyperbot headless 和 Python Worker，首次启动会在所选数据目录的 `hyperbot/` 下创建专用 Bot 及绑定。之后启动会复用该数据。退出 ScienceDiscovery 会关闭本次启动的服务。模型在「系统设置 → 模型注册表」配置，正常使用无需设置 Hyperbot 环境变量。
+安装 Windows Hyperbot 安装包、macOS Hyperbot DMG，或 Linux 的 `ScienceDiscovery-…-hyperbot-linux-{x86_64|aarch64}` 二进制后启动 ScienceDiscovery（Linux 上执行 `serve`）。应用会自动启动随包提供的 Hyperbot headless 和 Python Worker；首次启动会在所选数据目录的 `hyperbot/` 下创建专用 Bot 及绑定，之后启动复用该数据。退出应用（Linux 上对 `serve` 按 Ctrl-C）会关闭本次启动的服务。模型在「系统设置 → 模型注册表」配置，正常使用无需设置 Hyperbot 环境变量。
 
-### 源码和 Linux
+### 源码构建
 
-这些方式连接独立部署的 Hyperbot headless 服务。ScienceDiscovery 提供会话、审批、Runner 和科研工作流，Hyperbot 负责模型和工具调用循环。
+源码方式默认连接独立部署的 Hyperbot headless（除非已指向某个打包好的 Hyperbot 目录）。ScienceDiscovery 提供会话、审批、Runner 和科研工作流，Hyperbot 负责模型和工具调用循环。
 
 ### 1. 安装并初始化 Hyperbot
 
@@ -85,9 +85,9 @@ SD_PACKAGE_BACKEND=hyperbot bash application/scripts/build-mac-from-scratch.sh
 SD_PACKAGE_BACKEND=hyperbot bash scripts/package-sd-windows.sh all
 ```
 
-Hyperbot 版使用 Hyperbot 执行器。Windows x64 安装包和 macOS ARM64 DMG 均内置 Hyperbot Headless、Node.js、Python Worker 及其依赖。也可以通过 `SD_PACKAGE_BACKEND=jiuwenswarm` 或 GitHub Actions 的 `package-backend: jiuwenswarm` 构建 JiuwenSwarm 版。
+Hyperbot 版使用 Hyperbot 执行器。Windows x64 安装包、macOS ARM64 DMG 与 Linux Hyperbot 二进制都会把 Hyperbot Headless、Node.js、Python Worker 及其依赖打进包内；Linux 上的 `serve` 与桌面安装包一样自动拉起该运行时。Linux 需在目标架构的原生机器上打包（`--arch x86_64` 或 `--arch aarch64`），不能跨架构捆绑 Hyperbot（打包过程要执行目标 Node）。仍可用 `SD_PACKAGE_BACKEND=jiuwenswarm` 或 GitHub Actions 的 `package-backend: jiuwenswarm` 构建不含 Hyperbot 的 JiuwenSwarm 版。
 
-Linux 包可用 `./ScienceDiscovery-…-hyperbot-linux-aarch64 extract --to ./sd-payload` 解包，再把 `HYPERBOT_PROFILE` 指向 `app/config/hyperbot/profile.json`，并用 `./ScienceDiscovery-…-hyperbot-linux-aarch64 serve --env-file /path/to/sd-hyperbot.env` 启动 SD。也可把兼容版本源码树中的 `config/hyperbot/` 整目录复制到 Hyperbot 主机。
+检查 Linux Hyperbot 包内容：`./ScienceDiscovery-…-hyperbot-linux-aarch64 extract --to ./sd-payload`，运行时在 `hyperbot/`，profile 在 `app/config/hyperbot/`。可选校验：`node application/scripts/verify-packaged-hyperbot.mjs ./sd-payload`。若仍要接外部 Hyperbot，设置 `SCIENCE_AGENT_HYPERBOT_URL`（及相关变量）即可跳过随包服务。
 
 ### 其他配置和测试
 
