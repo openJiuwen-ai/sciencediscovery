@@ -173,3 +173,22 @@ test("status lookup rejects a malformed key before making a request", async () =
   assert.deepEqual(await fetchFeedbackStatus("FB-AAAA-2345", "", { fetchImpl }), { ok: false, failure: "invalid" });
   assert.equal(called, false);
 });
+
+test("updateFeedbackRecord patches one record without moving or duplicating it", () => {
+  const store = createFeedbackStore("test-feedback");
+  const local = storage();
+  store.saveFeedbackRecord(local, { receipt: "FB-AAAA-1111", kind: "bug", title: "Old", submittedAt: "1", status: "submitted" });
+  store.saveFeedbackRecord(local, { receipt: "FB-BBBB-2222", kind: "bug", title: "New", submittedAt: "2", status: "submitted" });
+
+  const updated = store.updateFeedbackRecord(local, "FB-AAAA-1111", {
+    status: "resolved",
+    result: "已修复",
+    statusCheckedAt: "2026-12-08T10:00:00Z",
+  });
+  assert.equal(updated.length, 2);
+  assert.equal(updated[0]?.receipt, "FB-BBBB-2222");
+  assert.equal(updated[1]?.receipt, "FB-AAAA-1111");
+  assert.equal(updated[1]?.status, "resolved");
+  assert.equal(updated[1]?.result, "已修复");
+  assert.equal(store.loadFeedbackHistory(local)[1]?.status, "resolved");
+});

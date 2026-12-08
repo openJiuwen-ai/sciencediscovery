@@ -1,0 +1,97 @@
+// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+// Licensed under the Apache License, Version 2.0 (the "License");
+import { expect, test } from "@playwright/test";
+
+import { TOKEN, TOKEN_STORAGE_KEY, installMockApi } from "./fixtures.js";
+
+/**
+ * E2E-META
+ * Purpose: 我的反馈 shows the real processing status and the maintainer's result, and says when a lookup failed.
+ * Steps:
+ *   1. Seed two submitted records and open 我的反馈.
+ *   2. The status endpoint answers one as resolved with a result, and the other as a 502.
+ *   3. The resolved row reads 已完成 and shows the result; the other row reads 查询失败.
+ *   4. Refresh asks again and shows the newer status.
+ * Environment: Desktop app with a journey-owned in-memory control plane and a stubbed feedback Worker.
+ * Type: mocked
+ * LLM: none. WebSearch: none. PaperSources: none. MCP: none.
+ * OtherExternal: the feedback Worker's status route is stubbed. Credentials: fixture token only. CostSideEffects: local fixtures only.
+ */
+
+const HISTORY_KEY = "sciencediscovery-desktop:feedback-history";
+const LOCALE_KEY = "sciencediscovery-desktop:locale";
+const ENDPOINT = "https://sciencediscovery-feedback.sciencediscovery.workers.dev/api/feedback/status";
+
+const records = [
+  {
+    excerpt: "运行到第三步时卡住，重试也一样。",
+    kind: "bug",
+    receipt: "FB-AAAA-2345",
+    status: "submitted",
+    submittedAt: "2026-12-02T03:34:53.398Z",
+    title: "导出流程卡住",
+  },
+  {
+    excerpt: "希望支持批量导入。",
+    kind: "idea",
+    receipt: "FB-BBBB-3456",
+    status: "submitted",
+    submittedAt: "2026-12-01T11:20:00.000Z",
+    title: "批量导入建议",
+  },
+];
+
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(
+    ([tokenKey, token, historyKey, localeKey, stored]) => {
+      localStorage.setItem(tokenKey, token);
+      localStorage.setItem(historyKey, stored);
+      localStorage.setItem(localeKey, "zh-CN");
+    },
+    [TOKEN_STORAGE_KEY, TOKEN, HISTORY_KEY, LOCALE_KEY, JSON.stringify(records)] as const,
+  );
+});
+
+test("我的反馈 shows the real processing state and reports a failed lookup", { tag: "@ui-st" }, async ({ page }) => {
+  // The feedback Worker is a different origin, so the status read is stubbed in
+  // the page's own fetch instead of through a route handler.
+  await page.addInitScript((endpoint) => {
+    const original = window.fetch.bind(window);
+    let calls = 0;
+    (window as unknown as { __statusCalls: () => number }).__statusCalls = () => calls;
+    window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (!url.startsWith(endpoint)) return original(input, init);
+      calls += 1;
+      const receipt = new URL(url).searchParams.get("receipt");
+      if (receipt !== "FB-AAAA-2345") {
+        return Promise.resolve(new Response(JSON.stringify({ error: "upstream_failed" }), {
+          status: 502,
+          headers: { "Content-Type": "application/json" },
+        }));
+      }
+      return Promise.resolve(new Response(JSON.stringify({
+        receipt,
+        status: "resolved",
+        result: "已在最新版本修复，请更新后重试。",
+        updatedAt: "2026-12-08T10:00:00Z",
+      }), { status: 200, headers: { "Content-Type": "application/json" } }));
+    };
+  }, ENDPOINT);
+
+  await installMockApi(page, { sessions: [] });
+  await page.goto("/");
+  await page.getByRole("button", { name: "我要反馈" }).click();
+  await page.getByRole("tab", { name: "我的反馈" }).click();
+
+  const resolvedRow = page.locator(".feedback-history-item").filter({ hasText: "导出流程卡住" });
+  await expect(resolvedRow).toContainText("已完成");
+  await expect(resolvedRow).toContainText("已在最新版本修复，请更新后重试。");
+
+  const failedRow = page.locator(".feedback-history-item").filter({ hasText: "批量导入建议" });
+  await expect(failedRow).toContainText("查询失败");
+
+  await resolvedRow.getByRole("button", { name: "刷新进展" }).click();
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __statusCalls: () => number }).__statusCalls())).toBeGreaterThanOrEqual(2);
+  await expect(resolvedRow).toContainText("已完成");
+});

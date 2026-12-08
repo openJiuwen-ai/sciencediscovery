@@ -220,6 +220,21 @@
   overflow: hidden;
 }
 .feedback-history-copy small { color: var(--muted); font-size: 11px; }
+.feedback-history-status { color: var(--text-secondary); }
+.feedback-history-result { margin: 0; color: var(--text-secondary); font-size: 11px; line-height: 1.4; }
+.feedback-history-result span { color: var(--text-faint); margin-right: 4px; }
+.feedback-refresh {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius-s);
+  color: var(--text-faint);
+  font-size: 14px;
+}
+.feedback-refresh:hover:not(:disabled) { background: var(--surface-hover); color: var(--text-strong); }
+.feedback-refresh:disabled { opacity: .5; cursor: default; }
 /* Scoped: shell.css owns the shared .icon-button, and redefining it here
    resized every icon button in the app. */
 .feedback-delete {
