@@ -46,6 +46,15 @@
 #   SD_SMOKE_NO_CHAT=1    skip the chat (launch-only; (5) = no-chat exemption)
 #   SD_SMOKE_SKIP_LOCK=1  bypass the single-instance preflight (mock runs)
 #   SD_SMOKE_LOG_OUT=path also copy the judged delta to <path>
+#   SD_SMOKE_DATA_DIR=dir reuse a WARM data dir instead of the throwaway one.
+#                         Off by default so CI keeps the first-run shape. The
+#                         first launch on a fresh dir pays the JiuwenSwarm
+#                         instance cold init (minutes on a cold machine) -
+#                         provisioning cost, not the startup path the budgets
+#                         judge, and it makes every run a cold run. Point this
+#                         at a warmed dir to measure the steady-state path.
+#                         Cleanup still removes only the throwaway smoke dir,
+#                         never this one.
 #
 # Usage:
 #   powershell -NoProfile -ExecutionPolicy Bypass -File perf-smoke-win.ps1 [-ExePath <ScienceDiscovery.exe>] [-GateArgs <string[]>]

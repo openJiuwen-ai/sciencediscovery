@@ -888,9 +888,11 @@ const cardsHtml = cards.map(cardSection).join("\n");
 // --- trend section (the curves) ---------------------------------------------------
 // one card per metric, one row per component: sparkline (x = run, y = ms,
 // budget dashed) + the latest value + delta-vs-previous-run. ⑥ is skipped
-// (a residue sweep is pass/fail — there is no duration to curve). With no
-// history (only the current run), one hint line renders instead: the
-// curves are for SEEING the wobble, and one point is not a wobble.
+// (a residue sweep is pass/fail — there is no duration to curve).
+// hasRealHistory is >= 1, not >= 2: a single run still draws its point and
+// its budget line, titled 本次测量 rather than 趋势 because one point has no
+// direction to describe. Only a metric with NO drawable measurement at all
+// falls through to the hint line below.
 function trendRowFor(runs, comp, sessionKind) {
   // rows aligned to the run chain, null where that run lacks the point
   const series = runs.map((run) => {
@@ -1002,7 +1004,7 @@ function trendSectionHtml() {
         color: c.unit === "MB" ? "#8b5cf6" : "#0ea5e9",
         runLabels: historyRuns.map((h) => h.label),
         runTitles: historyRuns.map((h) => h.title || h.label),
-        label: `${c.title} · ${r.component} 跨 ${historyRuns.length} 个 run 的趋势（虚线为预算）`,
+        label: `${c.title} · ${r.component} ${historyRuns.length === 1 ? "本次测量（1 个数据点，虚线为预算）" : `跨 ${historyRuns.length} 个 run 的趋势（虚线为预算）`}`,
       });
       const val = c.unit === "MB" ? fmtMB(latest?.row.durationMs) : fmtMs(latest?.row.durationMs);
       const prev = latest ? prevMeasured(series, latest.idx) : null;
@@ -1167,7 +1169,7 @@ function trendSectionHtml() {
           color: c.unit === "MB" ? "#8b5cf6" : "#0ea5e9",
           runLabels: historyRuns.map((h) => h.label),
           runTitles: historyRuns.map((h) => h.title || h.label),
-          label: `${c.title} · 指标曲线 ${metricLabel}，跨 ${historyRuns.length} 个 run`,
+          label: `${c.title} · 指标曲线 ${metricLabel}，${historyRuns.length === 1 ? "本次测量（1 个数据点）" : `跨 ${historyRuns.length} 个 run`}`,
         });
         if (metricBig) {
           metricCurveHtml = `<div class="metric-curve">
