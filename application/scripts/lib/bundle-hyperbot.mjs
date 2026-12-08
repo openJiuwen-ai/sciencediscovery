@@ -79,7 +79,8 @@ async function prepareRuntime(stage, python, distribution) {
   for (const name of await readdir(workerSource)) {
     if (name.endsWith(".py") || name === "requirements.txt") await copyFile(join(workerSource, name), join(worker, name));
   }
-  const packages = join(worker, "site-packages");
+  // Leave room for __pycache__ paths under the Windows installer root.
+  const packages = join(worker, windows ? "lib" : "site-packages");
   run("uv", ["pip", "install", "--python", python, "--target", packages, "-r", join(worker, "requirements.txt")]);
   // The headless launcher imports Python modules directly. Console wrappers
   // would retain the build interpreter's absolute path in their shebang.
@@ -105,7 +106,8 @@ export async function bundleDesktopHyperbot({ platform, destination, cache, pyth
     throw new Error(`The bundled Hyperbot runtime requires a native Windows x64 or macOS ARM64 build (target: ${platform})`);
   }
   const pythonVersion = execFileSync(python, ["-c", "import platform; print(platform.python_version())"], { encoding: "utf8" }).trim();
-  const cached = join(cache, `hoisted-${platform}-node${NODE_VERSION}-py${pythonVersion}-${HYPERBOT_REVISION}`);
+  const layout = platform === "win32-x64" ? "hoisted-short" : "hoisted";
+  const cached = join(cache, `${layout}-${platform}-node${NODE_VERSION}-py${pythonVersion}-${HYPERBOT_REVISION}`);
   if (!existsSync(join(cached, "revision"))) {
     await mkdir(cache, { recursive: true });
     const stage = await mkdtemp(join(cache, "build-"));
