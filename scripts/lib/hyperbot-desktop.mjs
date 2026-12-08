@@ -38,7 +38,7 @@ export async function startBundledHyperbot({ home, repositoryRoot, directory, py
       HYPERBOT_WORKER_TOKEN: undefined,
       HYPERBOT_PORT: "0",
       HYPERBOT_WORKER_PORT: "0",
-      PYTHONPATH: join(home, "worker", "site-packages"),
+      PYTHONPATH: join(home, "worker", process.platform === "win32" ? "lib" : "site-packages"),
       PYTHONNOUSERSITE: "1",
       PYTHONDONTWRITEBYTECODE: "1",
       SCIENCE_HYPERBOT_BINDING_FILE: bindingFile,

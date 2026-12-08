@@ -1267,7 +1267,7 @@ const requiredFiles = [
     join(backendOut, "hyperbot", "bin", dialect.family === "win32" ? "node.exe" : "node"),
     join(backendOut, "hyperbot", "server", "dist", "headless.js"),
     join(backendOut, "hyperbot", "worker", "worker.py"),
-    join(backendOut, "hyperbot", "worker", "site-packages", "openjiuwen"),
+    join(backendOut, "hyperbot", "worker", dialect.family === "win32" ? "lib" : "site-packages", "openjiuwen"),
   ] : []),
   join(out, "backend", "services", "api", "dist", "server.js"),
   join(out, "backend", "services", "runner", "dist", "server.js"),
