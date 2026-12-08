@@ -1144,6 +1144,30 @@ jobs:
           UV_PROJECT_ENVIRONMENT: ${{ github.workspace }}\.sciencediscovery-data\envs\sd-services
         run: uv sync --locked --extra candidates
 
+      # assemble-backend.mjs §5.5b runs PyInstaller from THIS environment to
+      # build the frozen sd-services onedir, but uv.lock has no PyInstaller
+      # entry (the root workspace is virtual), so the sync above never installs
+      # it. The local packaging script installs it in its `data` stage; this job
+      # provisions the environment itself and starts the script at `dist`, so
+      # that stage never runs here. Without this step the build failed at §5.5b
+      # with "No module named PyInstaller" whenever the packaging cache was
+      # rebuilt (package.yml run 48034708234). Same pinned pair as the script's
+      # `data` stage and as the macOS provisioning (#2156). Probe first so a
+      # restored cache that already has it is left alone.
+      - name: Install the freeze build tool into the shared Python environment
+        shell: pwsh
+        run: |
+          $python = Join-Path $env:GITHUB_WORKSPACE '.sciencediscovery-data\envs\sd-services\Scripts\python.exe'
+          & $python -c 'import PyInstaller' 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host 'PyInstaller already present in the sd-services environment'
+          } else {
+            uv pip install --python $python pyinstaller==6.20.0 pyinstaller-hooks-contrib==2026.4
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          & $python -m PyInstaller --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       # The custom-script per-call deadline is a Windows-shaped defect: no
       # SIGALRM, `direct` execution, and a daemon thread whose wait timeout is
       # not a stop (#1437). No PR gate runs Python on Windows, so the focused
