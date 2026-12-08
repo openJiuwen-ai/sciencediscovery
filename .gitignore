@@ -103,3 +103,12 @@ data-*/
 
 # one-click packaging stamps/logs (scripts/package-sd-windows.sh)
 /.package-stamps/
+
+# CI checks out the pinned ThinkFlowLab/hyperbot backend into the workspace root
+# (actions/checkout path: hyperbot) and provisions its deployment under
+# .ci-runtime-e2e/ (L2 mocked) and .ci-runtime-full*-e2e/. Generated, never
+# committed; must not make the isolated-retry clean-checkout gate report BLOCKED.
+/hyperbot/
+/.ci-runtime-e2e/
+/.ci-runtime-full-e2e/
+/.ci-runtime-full-real-e2e/

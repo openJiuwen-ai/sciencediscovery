@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -153,6 +153,27 @@ test('generated real E2E runtime files do not block isolated retry', () => {
   withCheckout((fixture, logPath) => {
     mkdirSync(join(fixture, '.ci-runtime', 'real-e2e'), { recursive: true });
     writeFileSync(join(fixture, '.ci-runtime', 'real-e2e', 'marker'), 'generated\n');
+
+    assert.equal(ensureCleanCheckout(fixture, logPath), true);
+  });
+});
+
+test('Hyperbot CI checkout and L2 deployment home do not block isolated retry', () => {
+  // Release/daily Real E2E and L2 mocked Hyperbot jobs check out the pin at
+  // path: hyperbot and symlink server/packages under .ci-runtime-e2e/. Without
+  // ignoring them, ensureCleanCheckout reports ?? hyperbot/ and blocks every
+  // isolated retry (openJiuwen-ai/sciencediscovery#2124).
+  withCheckout((fixture, logPath) => {
+    const hyperbot = join(fixture, 'hyperbot');
+    mkdirSync(join(hyperbot, 'apps', 'server'), { recursive: true });
+    mkdirSync(join(hyperbot, 'packages'), { recursive: true });
+    writeFileSync(join(hyperbot, 'apps', 'server', 'package.json'), '{}\n');
+    execFileSync('git', ['init', '--quiet', hyperbot]);
+
+    const home = join(fixture, '.ci-runtime-e2e', 'hyperbot-home');
+    mkdirSync(home, { recursive: true });
+    symlinkSync(join(hyperbot, 'apps', 'server'), join(home, 'server'));
+    symlinkSync(join(hyperbot, 'packages'), join(home, 'packages'));
 
     assert.equal(ensureCleanCheckout(fixture, logPath), true);
   });
