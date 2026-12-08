@@ -101,6 +101,17 @@ test('a relay bot issue carrying source:in-app receives source:user-feedback, ch
   assert.deepEqual(names(calls[0].labels), ['source:user-feedback', 'channel:in-app', 'needs-triage']);
 });
 
+test('a relay bot issue carrying the sd-feedback body marker receives source:user-feedback, channel:in-app, and needs-triage', async () => {
+  const calls = await run(
+    issue({
+      type: 'Bot',
+      labels: [{ name: 'kind:bug' }],
+      body: '<!-- sd-feedback:v1 -->\n\n### 用户描述\n...',
+    }),
+  );
+  assert.deepEqual(names(calls[0].labels), ['source:user-feedback', 'channel:in-app', 'needs-triage']);
+});
+
 test('a relay bot issue carrying needs-triage receives channel:bot-relay instead of bot', async () => {
   const calls = await run(issue({ type: 'Bot', labels: [{ name: 'needs-triage' }] }));
   assert.deepEqual(names(calls[0].labels), ['channel:bot-relay']);

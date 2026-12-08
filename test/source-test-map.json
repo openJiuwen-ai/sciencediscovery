@@ -194,8 +194,12 @@
           "source": "services/api/src/idea-tree/idea-tree-st.test.ts",
           "layer": "st",
           "complexity": "C2"
-        }
-      ]
+        },
+        {
+          "source": "services/api/src/mcp/transport-fault-st.test.ts",
+          "layer": "st",
+          "complexity": "C2"
+        }]
     },
     {
       "source": "services/api/src/trajectory.ts",
@@ -4961,6 +4965,23 @@
           "source": "apps/desktop/tests/archived-session-banner.test.tsx",
           "layer": "ut",
           "complexity": "C1"
+        }
+      ]
+    },
+    {
+      "source": "apps/web/src/auth/rejected-credential.ts",
+      "risk": "P1",
+      "owner": "web",
+      "tests": [
+        {
+          "source": "apps/web/tests/CreditsCredentialRecovery.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "apps/web/tests/CreditsSessionRecovery.test.tsx",
+          "layer": "ut",
+          "complexity": "C3"
         }
       ]
     },

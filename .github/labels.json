@@ -58,15 +58,7 @@
       "name": "priority:P2",
       "color": "fbca04",
       "dimension": "priority",
-      "description": "Standard defect or UX friction with workaround",
-      "appliedBy": "triage-bot-or-maintainer",
-      "scope": "issue"
-    },
-    {
-      "name": "priority:P3",
-      "color": "e99695",
-      "dimension": "priority",
-      "description": "Minor polish or nice-to-have",
+      "description": "Standard defect, UX friction with workaround, minor polish, or nice-to-have",
       "appliedBy": "triage-bot-or-maintainer",
       "scope": "issue"
     },
@@ -653,7 +645,8 @@
     { "from": "bug/P1", "action": "migrate", "to": ["priority:P1"], "retire": true, "phase": 2, "note": "Unify bug priority into cross-type priority:P1" },
     { "from": "priority/major", "action": "migrate", "to": ["priority:P1"], "retire": true, "phase": 2, "note": "Fold non-bug major priority into priority:P1" },
     { "from": "bug/P2", "action": "migrate", "to": ["priority:P2"], "retire": true, "phase": 2, "note": "Unify bug priority into cross-type priority:P2" },
-    { "from": "bug/P3", "action": "migrate", "to": ["priority:P3"], "retire": true, "phase": 2, "note": "Unify bug priority into cross-type priority:P3" },
+    { "from": "bug/P3", "action": "migrate", "to": ["priority:P2"], "retire": true, "phase": 2, "note": "Collapse bug/P3 into lowest priority tier priority:P2" },
+    { "from": "priority:P3", "action": "migrate", "to": ["priority:P2"], "retire": true, "phase": 2, "note": "Collapse P3 into lowest priority tier priority:P2" },
     { "from": "priority/unspecified", "action": "retire", "to": [], "retire": true, "phase": 2, "note": "Remove; rely on needs-triage for untriaged issues" },
 
     { "from": "enhancement", "action": "merge", "to": ["feature"], "retire": true, "phase": 2, "note": "Eliminate feature vs enhancement split" },
@@ -665,7 +658,7 @@
     { "from": "conflicted", "action": "merge", "to": ["merge-conflict"], "retire": true, "phase": 2, "note": "Eliminate conflicted vs merge-conflict duplicate" },
     { "from": "user_feedback", "action": "migrate", "to": ["source:user-feedback"], "retire": true, "phase": 2, "note": "Migrate after issue-source.yml switches to source:user-feedback" },
 
-    { "from": "source:in-app", "action": "freeze-phase1", "to": ["source:user-feedback", "channel:in-app"], "retire": false, "phase": 3, "note": "Hardcoded in packages/feedback-worker/src/github.ts; keep label until worker updates" },
+    { "from": "source:in-app", "action": "freeze-phase1", "to": ["source:user-feedback", "channel:in-app"], "retire": false, "phase": 3, "note": "Keep frozen until the deployed Cloudflare feedback-worker stops sending source:in-app to avoid 422" },
     { "from": "kind:bug", "action": "freeze-phase1", "to": ["bug"], "retire": false, "phase": 3, "note": "Hardcoded in packages/feedback-worker/src/github.ts; keep label to avoid 422" },
     { "from": "kind:idea", "action": "freeze-phase1", "to": ["feature"], "retire": false, "phase": 3, "note": "Hardcoded in packages/feedback-worker/src/github.ts; keep label to avoid 422" },
     { "from": "kind:other", "action": "freeze-phase1", "to": [], "retire": false, "phase": 3, "note": "Hardcoded in packages/feedback-worker/src/github.ts; keep label to avoid 422" },

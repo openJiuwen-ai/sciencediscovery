@@ -572,6 +572,31 @@ export async function cmdSetup(cfg = jwConfig()) {
         ...(process.env.SCIENCE_AGENT_PYPI_INDEX ? { UV_DEFAULT_INDEX: process.env.SCIENCE_AGENT_PYPI_INDEX } : {}),
       },
     });
+    // [W39] assemble-backend's freeze build runs PyInstaller FROM THIS venv
+    // ("Build contract: PyInstaller runs from the staged tree's OWN venv
+    // python"), but PyInstaller lives in the jw pyproject's `dev` extra —
+    // which --no-default-groups just excluded. The Node twin of the bash
+    // fix (27bc07a): install the build tool exactly as the jw uv.lock pins
+    // BOTH halves (pyinstaller 6.20.0 + hooks-contrib 2026.4 — the assemble
+    // preflight compares the staged venv against that lock; a >= range or
+    // an unpinned dependency resolves to a newer release and fails the
+    // preflight); the dev group stays out. The import check makes the
+    // install self-healing for venvs staged before this fix (the uv cache
+    // can hand back a pre-W39 venv): a stale slim venv heals here instead
+    // of dying at assemble with "No module named PyInstaller" (run
+    // 47995254953, the mac CI path that drives this .mjs twin).
+    const venvPy = venvPython(venvDir(cfg));
+    const probe = spawnSync(venvPy, ["-c", "import PyInstaller"], { stdio: "ignore", windowsHide: true });
+    if (probe.status !== 0) {
+      process.stderr.write("JiuwenSwarm: installing the freeze build tool (pyinstaller 6.20.0, hooks-contrib 2026.4)...\n");
+      await run("uv", ["pip", "install", "--python", venvPy, "pyinstaller==6.20.0", "pyinstaller-hooks-contrib==2026.4"], {
+        cwd: cfg.src,
+        env: {
+          UV_HTTP_TIMEOUT: process.env.UV_HTTP_TIMEOUT ?? "300",
+          ...(process.env.SCIENCE_AGENT_PYPI_INDEX ? { UV_DEFAULT_INDEX: process.env.SCIENCE_AGENT_PYPI_INDEX } : {}),
+        },
+      });
+    }
   }
   await mkdir(cfg.dataDir, { recursive: true });
   if (!existsSync(instanceWorkspace(cfg))) {

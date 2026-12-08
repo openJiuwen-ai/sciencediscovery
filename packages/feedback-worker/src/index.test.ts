@@ -152,7 +152,6 @@ test("a successful submission creates a GitHub issue and returns a receipt", asy
   assert.ok(sent.title.startsWith(`[${body.receipt}]`));
   assert.ok(sent.body.includes("<!-- sd-feedback:v1 -->"));
   assert.ok(sent.labels.includes("kind:bug"));
-  assert.ok(sent.labels.includes("source:in-app"));
   assert.ok(sent.labels.includes("needs-triage"));
 });
 
