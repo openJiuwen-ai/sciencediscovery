@@ -245,7 +245,11 @@ test("a leftover backup from a hard kill is restored on the next start", async (
 // `jwRunning` is set, and both start paths used to set it after `await
 // jwStart(...)` returned — so a rejected start left the group alive holding
 // 20000/20001 and the shell's one-shot auto-restart raced a live supervisor.
-// These cases reject `cmdStart` and assert the stop path still runs.
+// These cases reject `cmdStart` and assert the stop path still runs. They pin
+// the launcher's stop CALL, not the kill: the stub records that
+// stopDetachedSync ran, while whether the real --stop reaches a group that died
+// before writing its instance record still needs one live-fire run on the
+// runner that produced #1673.
 test("a rejected JiuwenSwarm start still stops the detached group (sidecar path)", async () => {
   const { bin, env, marker, root } = await createJiuwenswarmFixture();
   try {

@@ -1623,6 +1623,10 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: perf-smoke-diagnostics-${{ github.sha }}
+          # processes-ps.txt is the full process table: `ps` runs without -E,
+          # so environment variables (where tokens live) are not captured —
+          # only a secret passed as a command-line argument would appear. Do
+          # not add such a call while this artifact stays public for 14 days.
           path: |
             perf-smoke-diagnostics/startup-diagnostics.log
             perf-smoke-diagnostics/jiuwenswarm-sciencediscovery.log
