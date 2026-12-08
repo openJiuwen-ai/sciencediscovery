@@ -18,8 +18,6 @@ export declare class CustomMcpServers {
     private deletionJournal;
     private readonly checks;
     private key?;
-    /** [W33-1 regression fix] Set once the OAuth vault key has been resolved; guards the lazy path below. */
-    private oauthReady;
     private queue;
     private readonly path;
     private backgroundRefresh;
@@ -36,17 +34,6 @@ export declare class CustomMcpServers {
     applyCatalog(catalog: McpCatalog): void;
     private cleanError;
     list(): CustomMcpServerDetails[];
-    /**
-     * [W33-1 regression fix] The lazy-key load() returns early on a fresh data
-     * dir (no custom-mcp-servers.enc) without ever calling oauth.load(), so the
-     * OAuth vault had no key and its first persist() threw "MCP OAuth storage is
-     * not initialized". Every OAuth mutation in practice follows a server
-     * mutation (save/remove/import/delete all serialize through mutate()), so
-     * resolving the key here on first write — the same "first use" moment the
-     * comment above already pays for — initializes the vault with zero extra
-     * boot cost (the W31-① memo dedupes the unwrap).
-     */
-    private ensureOauthReady;
     private mutate;
     /** Queue discovery separately from mutations; one failed refresh cannot stop later work. */
     private scheduleRefresh;
