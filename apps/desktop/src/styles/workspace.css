@@ -1248,13 +1248,15 @@ button.tree-filecount:hover { color: var(--primary-strong); }
 }
 
 /* One row spans both columns, so a wrapped line on one side keeps its place
-   opposite the other side instead of pushing the rows apart. */
-.file-diff-hunk {
+   opposite the other side instead of pushing the rows apart. Scoped to the
+   side-by-side container: the single-sided view reuses `.file-diff-hunk` and
+   must keep one line per row. */
+.file-diff-columns .file-diff-hunk {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
-.file-diff-head { grid-column: 1 / -1; }
-.file-diff-row { display: contents; }
+.file-diff-columns .file-diff-head { grid-column: 1 / -1; }
+.file-diff-columns .file-diff-row { display: contents; }
 
 .file-diff-cell {
   display: grid;
