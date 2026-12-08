@@ -35,7 +35,7 @@ import type {
   WorkspaceFile,
 } from "../api/types.js";
 import { subagentTask } from "../run-stream/subagent.js";
-import { TEXT } from "../text.js";
+import { formatRelativeTime, TEXT } from "../text.js";
 import { tabsProps } from "./use-tabs.js";
 import { DocumentPreview } from "./DocumentPreview.js";
 import { SubagentDetail } from "./SubagentDetail.js";
@@ -141,16 +141,6 @@ export function formatWorkspaceSize(bytes: number): string {
   const print = (value: number): number => Number(value.toFixed(1));
   const { unit, value } = sizeInUnit(bytes, print, WORKSPACE_SIZE_UNITS.length);
   return unit === 0 ? `${Math.round(value)} B` : `${value.toFixed(1)} ${WORKSPACE_SIZE_UNITS[unit]}`;
-}
-
-function formatTime(iso: string): string {
-  const time = Date.parse(iso);
-  if (Number.isNaN(time)) return "";
-  const minutes = Math.round((Date.now() - time) / 60000);
-  if (minutes < 1) return TEXT.workspace.justNow;
-  if (minutes < 60) return TEXT.workspace.minutesAgo(minutes);
-  if (minutes < 60 * 24) return TEXT.workspace.hoursAgo(Math.round(minutes / 60));
-  return new Date(time).toLocaleDateString(TEXT.languageTag);
 }
 
 /** Who produced a version, as the version menu states it: the open Session says
@@ -344,7 +334,7 @@ function TreeLevel({ actions, activePath, node }: {
           className={`panel-list-row${file.path === activePath ? " is-active" : ""}`}
           key={file.path}
           onClick={() => void actions.openFile(file)}
-          title={`${file.path} · ${formatWorkspaceSize(file.size)} · ${formatTime(file.modifiedAt)}`}
+          title={`${file.path} · ${formatWorkspaceSize(file.size)} · ${formatRelativeTime(file.modifiedAt)}`}
           type="button"
         >
           <svg aria-hidden="true" fill="none" height="15" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6" viewBox="0 0 24 24" width="15">

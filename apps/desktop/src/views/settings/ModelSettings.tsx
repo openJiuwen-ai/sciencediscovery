@@ -21,6 +21,7 @@ import {
   type CredentialRecoveryOutcome,
 } from "../../auth/rejected-credential.js";
 import {
+  clearModelTestResult,
   deleteModel,
   listProviderModels,
   testModel,
@@ -29,11 +30,17 @@ import {
 import type { ModelProfile, ModelProvider, ProviderModelList } from "../../api/types.js";
 import { useLoaded } from "../../app/use-loaded.js";
 import type { WorkspaceActions, WorkspaceState } from "../../app/use-workspace.js";
-import { formatStamp, TEXT } from "../../text.js";
+import { formatRelativeTime, formatStamp, TEXT } from "../../text.js";
 import { ConfirmDialog } from "../ConfirmDialog.js";
 import { ModelForm } from "../ModelForm.js";
 import { effectiveModelTimeoutMs, modelTimeoutChange, modelTimeoutSeconds, parseModelTimeoutSeconds } from "../model-timeout.js";
 import { modelTestFailure, modelTestFailureLine } from "../model-test-failure.js";
+import {
+  modelTestDestinationChanged,
+  modelTestDiagnostics,
+  modelTestProtocolLine,
+  modelTestRecordLine,
+} from "../model-test-record.js";
 import { providerName } from "../provider-name.js";
 import { ListSelect, type ListChoice } from "./ListSelect.js";
 import { Tag } from "./rows.js";
@@ -96,7 +103,11 @@ export function ModelSettings({ actions, adding, client, onAddingChange, onRejec
     }
   }, [adding]);
   const [probing, setProbing] = useState<string>();
-  const [probe, setProbe] = useState<Record<string, { ok: boolean; text: string }>>({});
+  /** The result this visit just produced, shown before the refreshed catalog
+   *  comes back. The stored `lastConnectivityTest` is the durable copy. */
+  const [probe, setProbe] = useState<Record<string, { ok: boolean; text: string; testedAt?: string }>>({});
+  /** The row whose diagnosis was just copied, for the button's 已复制 state. */
+  const [copiedId, setCopiedId] = useState<string>();
   /** Which row is open, and the name being typed into it. */
   const [openId, setOpenId] = useState<string>();
   const [draft, setDraft] = useState("");
@@ -244,10 +255,17 @@ export function ModelSettings({ actions, adding, client, onAddingChange, onRejec
       const result = await testModel(client, profile.id, false, editedLimitMs);
       setProbe((current) => ({
         ...current,
-        [profile.id]: result.ok
-          ? { ok: true, text: TEXT.settings.model.testOk(result.latencyMs) }
-          : { ok: false, text: TEXT.settings.model.testFailed(modelTestFailureLine(modelTestFailure(result))) },
+        [profile.id]: {
+          ok: result.ok,
+          testedAt: result.testedAt,
+          text: result.ok
+            ? TEXT.settings.model.testOk(result.latencyMs)
+            : TEXT.settings.model.testFailed(modelTestFailureLine(modelTestFailure(result))),
+        },
       }));
+      // The service stored the same result before answering; re-reading the
+      // catalog is what makes leaving the page lose nothing.
+      await actions.refreshCatalog().catch(() => undefined);
     } catch (reason) {
       // The probe threw instead of answering, so no category came back: the line
       // stays the generic one and the thrown sentence follows it as the detail.
@@ -265,6 +283,38 @@ export function ModelSettings({ actions, adding, client, onAddingChange, onRejec
       }));
     } finally {
       setProbing(undefined);
+    }
+  };
+
+  /** Paste a stored result as plain text, for a chat or an issue. */
+  const copyDiagnostics = async (profile: ModelProfile) => {
+    const record = profile.lastConnectivityTest;
+    if (!record) return;
+    try {
+      await navigator.clipboard.writeText(modelTestDiagnostics(record, profile));
+      setCopiedId(profile.id);
+      window.setTimeout(() => setCopiedId((current) => (current === profile.id ? undefined : current)), 2_000);
+    } catch {
+      setRowFailure({ id: profile.id, message: TEXT.settings.model.copyFailed });
+    }
+  };
+
+  /** Forget the stored result without running another probe. */
+  const dismissResult = async (profile: ModelProfile) => {
+    setRowFailure(undefined);
+    try {
+      await clearModelTestResult(client, profile.id);
+      setProbe((current) => {
+        const next = { ...current };
+        delete next[profile.id];
+        return next;
+      });
+      await actions.refreshCatalog();
+    } catch (reason) {
+      setRowFailure({
+        id: profile.id,
+        message: reason instanceof Error ? reason.message : TEXT.settings.model.dismissFailed,
+      });
     }
   };
 
@@ -289,7 +339,15 @@ export function ModelSettings({ actions, adding, client, onAddingChange, onRejec
             const open = openId === profile.id && !unavailable;
             // Extracted so JSX narrowing survives: repeated indexed access
             // (`probe[profile.id]`) does not narrow under noUncheckedIndexedAccess.
-            const probeResult = probe[profile.id];
+            // A result from this visit wins over the stored one; the stored one
+            // is what makes the row survive leaving and reopening the page.
+            const stored = profile.lastConnectivityTest;
+            const probeResult = probe[profile.id] ?? (stored === undefined ? undefined : {
+              ok: stored.ok,
+              testedAt: stored.testedAt,
+              text: modelTestRecordLine(stored),
+            });
+            const relative = probeResult?.testedAt === undefined ? "" : formatRelativeTime(probeResult.testedAt);
             return (
               <article
                 className={`model-row${open ? " is-open" : ""}${unavailable ? " is-unavailable" : ""}`}
@@ -322,6 +380,12 @@ export function ModelSettings({ actions, adding, client, onAddingChange, onRejec
                         className={`model-row-probe ${probeResult.ok ? "is-ok" : "is-fail"}`}
                         title={probeResult.ok ? TEXT.settings.model.testOkNotice : probeResult.text}
                       >
+                        {/* The age leads, not trails: a failure sentence is long
+                          * enough to reach the ellipsis, and "when" is the half
+                          * of 「上次测试」 that would be cut first. */}
+                        {relative === "" ? null : (
+                          <em className="model-row-probe-note">{`${relative} · `}</em>
+                        )}
                         {probeResult.text}
                         {/* One clause, not two sentences (#1635): the pass keeps a
                           visible limit on what it proves, because a title is not
@@ -454,6 +518,52 @@ export function ModelSettings({ actions, adding, client, onAddingChange, onRejec
                     </label>
                     <small className="field-help">{TEXT.settings.model.timeoutHint}</small>
                     {timeoutFailure ? <small className="row-note is-error">{timeoutFailure}</small> : null}
+                    {stored ? (
+                      <div className="model-test-record">
+                        <div className="model-test-record-title">
+                          <strong>{TEXT.settings.model.lastTest}</strong>
+                          <span className={stored.ok ? "is-ok" : "is-fail"}>
+                            {stored.ok ? TEXT.settings.model.lastTestPassed : TEXT.settings.model.lastTestFailed}
+                          </span>
+                          <small>{formatStamp(stored.testedAt)}</small>
+                        </div>
+                        <small className="model-test-record-line">{modelTestRecordLine(stored)}</small>
+                        <small>
+                          {`${stored.category} · ${stored.latencyMs} ms · ${TEXT.settings.model.lastTestLimit(Math.round(stored.timeoutMs / 1000))}`}
+                          {stored.providerStatus === undefined ? "" : ` · ${TEXT.settings.model.lastTestProviderStatus(stored.providerStatus)}`}
+                        </small>
+                        <small>
+                          {`${stored.destination.baseUrl} · ${stored.destination.apiProtocol}`}
+                          {stored.destination.apiVariant === undefined ? "" : ` / ${stored.destination.apiVariant}`}
+                        </small>
+                        {stored.protocols?.length ? (
+                          <ul className="model-test-record-matrix">
+                            {stored.protocols.map((protocol) => (
+                              <li key={protocol.apiProtocol}>{modelTestProtocolLine(protocol)}</li>
+                            ))}
+                          </ul>
+                        ) : null}
+                        {modelTestDestinationChanged(stored, profile) ? (
+                          <small className="row-note is-error">{TEXT.settings.model.lastTestDestinationChanged}</small>
+                        ) : null}
+                        <div className="model-row-detail-actions">
+                          <button
+                            className="secondary-button"
+                            onClick={() => void copyDiagnostics(profile)}
+                            type="button"
+                          >
+                            {copiedId === profile.id ? TEXT.settings.model.copied : TEXT.settings.model.copyDiagnostics}
+                          </button>
+                          <button
+                            className="secondary-button"
+                            onClick={() => void dismissResult(profile)}
+                            type="button"
+                          >
+                            {TEXT.settings.model.dismissResult}
+                          </button>
+                        </div>
+                      </div>
+                    ) : null}
                   </div>
                 ) : null}
                 {rowFailure?.id === profile.id ? (

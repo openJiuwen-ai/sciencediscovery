@@ -399,7 +399,7 @@ import {
 import { syncScientificEnvironmentCatalog } from "../scientific-environment-catalog.js";
 import { NotificationDispatcher } from "../notification-dispatch.js";
 import { manageRunnerEnvironment, runnerWorkspaceBindings, runnerTarget } from "../runner-management.js";
-import { ModelConnectivityTestCoordinator, draftModelVariant, resolveModelConnectivityTimeoutMs, testModelConnectivity } from "../model-connectivity.js";
+import { ModelConnectivityTestCoordinator, draftModelVariant, resolveModelConnectivityTimeoutMs, resolvedConnectivityEndpoint, testModelConnectivity } from "../model-connectivity.js";
 import { modelDestination } from "../configuration/model-destination.js";
 import { configurationConnectorReadinessReason } from "../configuration/connector-directory.js";
 import { configurationFramework } from "../configuration/framework.js";
@@ -3460,10 +3460,15 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         const frozenDestination = modelDestination(profile).endpointTarget;
         const destinationMatches = matchesManualModelDestination(profile, consent.expectedDestination);
         if (consent.expectedDestination !== undefined && !destinationMatches) return sendError(response, 409, "The model destination or revision changed. Reopen the model settings before testing again.");
-        const tested = await modelConnectivityTests.run(`${modelId}:${profile.updatedAt}:${consent.compatibility === true}`, () => testModelConnectivity({
+        const timeoutMs = resolveModelConnectivityTimeoutMs({ requestMs: consent.connectivityTimeoutMs, profileMs: profile.connectivityTimeoutMs });
+        // The limit is part of the identity of the run: the result names the
+        // limit it was measured under, so two overlapping tests with different
+        // limits must not share one probe and then store their own deadline
+        // beside it. Requests with the same limit still coalesce.
+        const tested = await modelConnectivityTests.run(`${modelId}:${profile.updatedAt}:${consent.compatibility === true}:${timeoutMs}`, () => testModelConnectivity({
           compatibility: consent.compatibility === true,
           allowMissingToken: store.modelAllowsMissingToken(profile),
-          timeoutMs: resolveModelConnectivityTimeoutMs({ requestMs: consent.connectivityTimeoutMs, profileMs: profile.connectivityTimeoutMs }),
+          timeoutMs,
 
           apiToken: store.getModelApiToken(modelId),
           profile,
@@ -3473,7 +3478,31 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           },
           resolveProxy: () => resolveProxyForUrl(store.resolveProxy(profile.proxyPolicy), profile.baseUrl),
         }));
+        // Keep success and failure alike, and write before answering: a returned
+        // result that was never stored is the state the row would later
+        // contradict. If the catalog write itself fails, the probe is already
+        // paid for and is still the answer the reader waited for: warn and
+        // return it, because the record is diagnostic and the next test
+        // rewrites it.
+        try {
+          await store.recordModelConnectivityTest(modelId, {
+            ...tested,
+            destination: { ...resolvedConnectivityEndpoint(profile), baseUrl: profile.baseUrl },
+            timeoutMs,
+          });
+        } catch (error) {
+          apiLog.warn("model_connectivity_record_failed", { errorMessage: shortErrorMessage(error), modelId });
+        }
         sendJson(response, 200, tested);
+        return;
+      }
+
+      const modelTestResultMatch = url.pathname.match(/^\/api\/models\/([^/]+)\/test-result$/);
+      if (modelTestResultMatch && request.method === "DELETE") {
+        const modelId = decodePathParam(modelTestResultMatch[1]!, "modelId");
+        if (!store.getModel(modelId)) return sendError(response, 404, "Model not found");
+        await store.clearModelConnectivityTest(modelId);
+        sendJson(response, 200, { cleared: true });
         return;
       }
 

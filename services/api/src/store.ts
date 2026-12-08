@@ -91,6 +91,7 @@ import type {
   MemoryGraphSettingsDetails,
   McpInvocation,
   ModelApiProtocol,
+  ModelConnectivityTestRecord,
   ModelFactOverrides,
   ModelUsageAnalyticsFilters,
   ModelUsageAnalyticsSummary,
@@ -255,6 +256,7 @@ import {
   encryptSecretValue,
   modelSecretKey,
   normalizeApiToken,
+  normalizeModelConnectivityTestRecord,
   normalizeModelConnectivityTimeoutMs,
   normalizeModelFactOverrides,
   validateLiveModel,
@@ -1202,20 +1204,26 @@ export class SessionStore {
         const legacy = model as ModelProfile & { builtin?: boolean; demoMode?: boolean };
         return legacy.id !== "builtin-demo" && legacy.demoMode !== true && legacy.model !== "deterministic-demo";
       })
-      .map((model) => ({
-        ...validateLiveModel(model),
-        createdAt: model.createdAt,
-        hasApiToken: modelIdsWithSecrets.has(model.id)
-          || (typeof model.providerId === "string" && providerHasToken.get(model.providerId) === true),
-        id: model.id,
-        // A profile whose provider disappeared keeps working standalone: its
-        // connection fields were always stored on the profile itself.
-        ...(typeof model.providerId === "string" && providerIds.has(model.providerId)
-          ? { providerId: model.providerId }
-          : {}),
-        proxyPolicy: normalizeSavedProxyPolicy(model.proxyPolicy),
-        updatedAt: model.updatedAt,
-      }));
+      .map((model) => {
+        const lastConnectivityTest = normalizeModelConnectivityTestRecord(model.lastConnectivityTest);
+        return {
+          ...validateLiveModel(model),
+          createdAt: model.createdAt,
+          hasApiToken: modelIdsWithSecrets.has(model.id)
+            || (typeof model.providerId === "string" && providerHasToken.get(model.providerId) === true),
+          id: model.id,
+          // `validateLiveModel` is the save whitelist, so diagnostic state it
+          // does not own has to be carried over explicitly or a restart loses it.
+          ...(lastConnectivityTest !== undefined ? { lastConnectivityTest } : {}),
+          // A profile whose provider disappeared keeps working standalone: its
+          // connection fields were always stored on the profile itself.
+          ...(typeof model.providerId === "string" && providerIds.has(model.providerId)
+            ? { providerId: model.providerId }
+            : {}),
+          proxyPolicy: normalizeSavedProxyPolicy(model.proxyPolicy),
+          updatedAt: model.updatedAt,
+        };
+      });
 
     // Profiles that predate the provider registry own their connection fields
     // and used to be edited through a separate "standalone" surface. Group
@@ -2833,9 +2841,12 @@ export class SessionStore {
     const version = (value: unknown) => createHash("sha256").update(canonicalConfiguration(value)).digest("hex");
     // Ciphertext generations, never plaintext token hashes, invalidate old approvals.
     const secretRows = this.getConfigurationDatabase().prepare("SELECT model_id,encrypted_token FROM model_secrets ORDER BY model_id").all();
+    // A probe result is diagnostic state, not a configuration change: recording
+    // one must not invalidate an approval the reader is about to give.
+    const modelsForVersion = this.catalog.models.map(({ lastConnectivityTest: _result, ...profile }) => profile);
     const resourceVersions = {
       settings: version([this.catalog.globalSettings, project.settingsOverrides, session.settingsOverrides]),
-      models: version([this.catalog.models, this.catalog.providers]), credentials: version(secretRows),
+      models: version([modelsForVersion, this.catalog.providers]), credentials: version(secretRows),
       connectors: version([...this.connectorIds].sort()), connectorCatalog: this.configurationConnectorRevisionSource?.() ?? "not_attached",
       policies: version([this.catalog.mcpProxyPolicies, this.catalog.proxyDefaultPolicy, this.catalog.proxyServers, this.catalog.proxyNoProxy]),
       autoConfigurationPolicy: version(session.autoApplyLowRiskConfiguration === true),
@@ -4351,6 +4362,30 @@ export class SessionStore {
     }
     await this.saveCatalog();
     return profile;
+  }
+
+  /**
+   * Keep the last connectivity probe on the profile.
+   *
+   * Deliberately not an `updateModel` call: that path bumps `updatedAt`, and
+   * the settings page that just ran the probe still holds that revision — the
+   * next click would answer 409 "the destination changed". A probe result is
+   * diagnostic state, not a connection edit, so the revision stays put. The
+   * write still goes through `saveCatalog`, so its rollback snapshot covers it.
+   */
+  async recordModelConnectivityTest(modelId: string, record: ModelConnectivityTestRecord): Promise<void> {
+    await this.saveCatalog(() => {
+      const profile = this.getModel(modelId);
+      if (profile) profile.lastConnectivityTest = structuredClone(record);
+    });
+  }
+
+  /** Forget the last probe without running another one (「忽略这次结果」). */
+  async clearModelConnectivityTest(modelId: string): Promise<void> {
+    await this.saveCatalog(() => {
+      const profile = this.getModel(modelId);
+      if (profile) delete profile.lastConnectivityTest;
+    });
   }
 
   async deleteModel(modelId: string, replacementModelId?: string | null): Promise<void> {
