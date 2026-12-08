@@ -196,3 +196,53 @@ test("one Session's active-run priority is blocked > running > queued", () => {
     { id: "queued", status: "queued" },
   );
 });
+
+test("a terminal run reveals the queued run behind it in the active-run index", async (context) => {
+  const dataDir = resolve(process.cwd(), ".tmp", `active-run-index-${Date.now()}-${process.pid}`);
+  await mkdir(dataDir, { recursive: true });
+  const now = "2026-01-01T00:00:00.000Z";
+  const project = { createdAt: now, id: "project-index", name: "Index project", updatedAt: now };
+  const session = {
+    approvalMode: "always_allow" as const,
+    createdAt: now,
+    id: "session-index",
+    projectId: project.id,
+    title: "Index session",
+    updatedAt: now,
+  };
+  await writeFile(
+    resolve(dataDir, "catalog.json"),
+    `${JSON.stringify({ projects: [project], sessions: [session] }, null, 2)}\n`,
+    "utf8",
+  );
+  context.after(() => rm(dataDir, { force: true, recursive: true }));
+
+  const store = new SessionStore(dataDir);
+  await store.load();
+  const settingsSnapshot = store.resolveRuntimeSettings(session.id).effective;
+  const addRun = async (prompt: string) => await store.createSessionRun({ prompt, sessionId: session.id, settingsSnapshot });
+  const selected = async () => (await store.listActiveSessionRuns([session.id])).get(session.id);
+
+  const running = await addRun("running");
+  await store.updateSessionRunStatus(session.id, running.id, "running", { startedAt: now });
+  // A second message waits behind the executing turn.
+  const queued = await addRun("queued");
+  assert.deepEqual(await selected(), { id: running.id, status: "running" });
+
+  const blocked = await addRun("blocked");
+  await store.updateSessionRunStatus(session.id, blocked.id, "blocked", {
+    blockedReason: { kind: "permission", requestId: "request-1" },
+  });
+  assert.deepEqual(await selected(), { id: blocked.id, status: "blocked" }, "blocked outranks the others");
+
+  await store.updateSessionRunStatus(session.id, blocked.id, "completed", { finishedAt: now });
+  assert.deepEqual(await selected(), { id: running.id, status: "running" }, "the running turn is still there");
+
+  // The regression: finishing the indexed run must expose the queued run, not
+  // empty the Session's entry until the next list read.
+  await store.updateSessionRunStatus(session.id, running.id, "completed", { finishedAt: now });
+  assert.deepEqual(await selected(), { id: queued.id, status: "queued" }, "the queued run behind the finished turn was lost");
+
+  await store.updateSessionRunStatus(session.id, queued.id, "running", { startedAt: now });
+  assert.deepEqual(await selected(), { id: queued.id, status: "running" });
+});
