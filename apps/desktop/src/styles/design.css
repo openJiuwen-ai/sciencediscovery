@@ -6500,3 +6500,37 @@ body.is-resizing-sidebar .sidebar-splitter::after {
 .search-hit-icon { flex: none; color: var(--muted); }
 .search-hit-text { min-width: 0; }
 .search-hit-label, .search-hit-detail, .search-hit-snippet, .search-hit-note { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* #1599: the repeated-ask count sits inside the question, and the refusals the
+   turn already made are one folded line rather than a card with dead buttons. */
+.permission-count {
+  color: #8a8a8a;
+  font-weight: 500;
+}
+
+.permission-refused {
+  margin: 10px 0 0;
+  padding: 10px 14px;
+  border: 1px solid #ececec;
+  border-radius: 12px;
+  background: #fafafa;
+  color: #4d4d4d;
+  font-size: 12px;
+}
+
+.permission-refused > summary {
+  cursor: pointer;
+  font-weight: 500;
+}
+
+.permission-refused-list {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  line-height: 1.7;
+}
+
+.permission-refused-list code {
+  display: block;
+  color: #8a8a8a;
+  font-size: 11px;
+}

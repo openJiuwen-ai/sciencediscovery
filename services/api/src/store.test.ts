@@ -4758,7 +4758,11 @@ test("SessionStore gates privileged actions with Session-scoped matching grants 
   const sameKeyPending = await store.requestPermission(first.id, "code", "workspace-code", "Run shell code");
   assert.equal(sameKeyPending.allowed, false);
   if (sameKeyPending.allowed) throw new Error("Expected an independent pending request");
-  assert.notEqual(sameKeyPending.request.id, pending.request.id, "concurrent actions are reviewed independently");
+  // Two asks for one capability are two records, and each is decided on its own.
+  // A refusal still stays in force for the rest of the turn; that is the governance
+  // runtime’s rule (#1599, packages/governance/src/permission-runtime.ts), not
+  // this store rewriting the request it was not asked about.
+  assert.notEqual(sameKeyPending.request.id, pending.request.id);
   const differentKeyPending = await store.requestPermission(first.id, "connector", "pubmed", "Query PubMed");
   assert.equal(differentKeyPending.allowed, false);
   if (differentKeyPending.allowed) throw new Error("Expected an independent connector request");
@@ -4803,7 +4807,7 @@ test("SessionStore gates privileged actions with Session-scoped matching grants 
   assert.equal(relatedLookup.allowed, true, "matching grants use connector and tool identity, not one accession");
 });
 
-test("SessionStore allow-once leaves matching pending siblings independently decidable", async (context) => {
+test("an allow-once decision covers only the request it was made for", async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `catalog-once-siblings-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });
   context.after(() => rm(tempRoot, { force: true, recursive: true }));
@@ -4859,7 +4863,7 @@ test("SessionStore allow-once leaves matching pending siblings independently dec
   assert.equal(decision.resolvedRequests.length, 1);
   assert.equal(decision.request.state, "allowed");
   const stillPending = store.getPermissionRequest(sibling.request.id);
-  assert.equal(stillPending?.state, "pending", "Once must not change a live sibling request");
+  assert.equal(stillPending?.state, "pending", "Allow once answers one ask, not the sibling asking the same capability");
   assert.equal(stillPending?.decidedAt, undefined);
   assert.equal(stillPending?.permissionAuthorizationId, undefined);
   const siblingDecision = await store.decidePermissionRequest(sibling.request.id, "allow_once");
@@ -4869,6 +4873,22 @@ test("SessionStore allow-once leaves matching pending siblings independently dec
   assert.equal(store.listPermissionGrants().length, 0);
   assert.equal(store.getPermissionRequest(differentKey.request.id)?.state, "pending");
   assert.equal(store.getPermissionRequest(differentSession.request.id)?.state, "pending");
+  // Refusing is recorded here as this request's own answer, and the record it
+  // leaves is a `user_deny` authorization, not a grant: nothing becomes reusable
+  // by saying no. The part that reads as "for the rest of the turn" is not this
+  // layer's — `packages/governance/src/permission-runtime.ts` refuses later asks
+  // for the same capability without emitting another request, and
+  // `permission-runtime.test.ts` pins that. This case pins what a refusal does to
+  // the store: one record, no sibling rewritten, no grant.
+  const refused = await store.requestPermission(session.id, "code", "workspace-code", "Write the notes file");
+  if (refused.allowed) throw new Error("Expected a pending request to refuse");
+  const refusal = await store.decidePermissionRequest(refused.request.id, "deny");
+  assert.equal(refusal.request.state, "denied");
+  assert.equal(refusal.request.decision, "denied");
+  assert.equal(refusal.authorization.source, "user_deny");
+  assert.equal(refusal.grant, undefined);
+  assert.equal(refusal.authorizations.length, 1, "a refusal authorizes only the ask it answers");
+  assert.equal(store.listPermissionGrants().length, 0, "a refusal creates no grant");
 });
 
 test("SessionStore always-allow bypasses permission cards without leaving reusable grants", async (context) => {
