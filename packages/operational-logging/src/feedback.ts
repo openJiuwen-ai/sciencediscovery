@@ -286,9 +286,13 @@ export function deriveFeedbackExcerptAfterTitle(
 ): string {
   const flattened = redactFeedbackText(body).replace(/\s+/g, " ").trim();
   const boundary = flattened.charAt(title.length);
+  // The derived title may be the first line truncated at the title cap, so the
+  // character after it is still inside that line. Strip in that case too; the
+  // boundary rule exists for a seeded title the body merely starts with.
+  const derivedTitle = deriveFeedbackTitle(flattened);
   const startsWithTitle = title.length > 0
     && flattened.startsWith(title)
-    && (boundary === "" || /^[\s:：·,，.。;；\-]$/u.test(boundary));
+    && (title === derivedTitle || boundary === "" || /^[\s:：·,，.。;；\-]$/u.test(boundary));
   const rest = startsWithTitle ? flattened.slice(title.length) : flattened;
   const cleaned = rest.replace(/^[\s:：·,，.。;；\-]+/u, "").trim();
   if (cleaned.length <= max) return cleaned;

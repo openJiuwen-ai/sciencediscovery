@@ -135,8 +135,17 @@ test("the after-title excerpt does not repeat the derived title", () => {
   assert.equal(
     deriveFeedbackExcerptAfterTitle("导出流程卡住后继续运行", "导出流程卡住"),
     "导出流程卡住后继续运行",
-    "a title that is only a word prefix must not lose the rest of that word",
+    "a seeded title that is only a word prefix must not lose the rest of that word",
   );
+
+  // The derived title is the first line truncated at the title cap; the
+  // character after it is inside the same line, and it still has to strip.
+  const longLine = `导出流程卡住${"很长的描述".repeat(30)}`;
+  const longTitle = deriveFeedbackTitle(longLine);
+  assert.equal(longTitle.length, FEEDBACK_MAX_TITLE);
+  const longExcerpt = deriveFeedbackExcerptAfterTitle(longLine, longTitle);
+  assert.ok(!longExcerpt.startsWith(longTitle));
+  assert.equal(longExcerpt.length, longLine.length - longTitle.length);
 });
 
 test("payload builder redacts, trims, caps and drops omitted diagnostics", () => {
