@@ -621,6 +621,45 @@ export async function emitWorkspaceChanges(options: {
  * explicit version the LLM intended survives rather than falling back to latest).
  * A bare UUID with no suffix returns ``version: undefined``.
  */
+
+export interface RunChipBuffer {
+  pushChipReference: (turnId: string, reference: ComposerReference) => void;
+  pushClaimId: (turnId: string, claimId: string) => void;
+  drain: (turnId?: string) => { references: ComposerReference[]; claimIds: string[] };
+}
+
+/** The per-run accumulator of chips and claim ids that a report version drains. */
+export function createRunChipBuffer(): RunChipBuffer {
+  const chipMapBuffer: Array<{ turnId: string; reference: ComposerReference }> = [];
+  const claimIds: Array<{ turnId: string; claimId: string }> = [];
+  const referenceKey = (reference: ComposerReference): string =>
+    `${reference.id}#${reference.version ?? ""}#${reference.label}`;
+  const pushChipReference = (turnId: string, reference: ComposerReference): void => {
+    const key = `${turnId}#${referenceKey(reference)}`;
+    if (chipMapBuffer.some((entry) => `${entry.turnId}#${referenceKey(entry.reference)}` === key)) return;
+    chipMapBuffer.push({ turnId, reference });
+  };
+  const pushClaimId = (turnId: string, claimId: string): void => {
+    const key = `${turnId}#${claimId}`;
+    if (claimIds.some((entry) => `${entry.turnId}#${entry.claimId}` === key)) return;
+    claimIds.push({ turnId, claimId });
+  };
+  const drain = (turnId?: string): { references: ComposerReference[]; claimIds: string[] } => {
+    const drainAll = turnId === undefined;
+    const matching = (entry: { turnId: string }): boolean => drainAll || entry.turnId === turnId;
+    const references = chipMapBuffer.filter(matching).map((entry) => entry.reference);
+    const drainedClaimIds = claimIds.filter(matching).map((entry) => entry.claimId);
+    const keepRefs = chipMapBuffer.filter((entry) => !matching(entry));
+    const keepClaims = claimIds.filter((entry) => !matching(entry));
+    chipMapBuffer.length = 0;
+    chipMapBuffer.push(...keepRefs);
+    claimIds.length = 0;
+    claimIds.push(...keepClaims);
+    return { references, claimIds: drainedClaimIds };
+  };
+  return { drain, pushChipReference, pushClaimId };
+}
+
 export function splitArtifactVersionSuffix(raw: string): { id: string; version: number | undefined } {
   const match = /^(.*)#v(\d+)$/i.exec(raw);
   if (match) {
@@ -1325,10 +1364,9 @@ async function executeAgentRun(
   // entries whose turnId matches the declaring context, so a subagent's claims
   // are not absorbed by a report the leader declares (and vice versa). Deduped
   // by (id, version, label) so a claim cited N times does not push N copies.
-  const chipMapBuffer: Array<{ turnId: string; reference: ComposerReference }> = [];
-  const claimIds: Array<{ turnId: string; claimId: string }> = [];
-  const referenceKey = (reference: ComposerReference): string =>
-    `${reference.id}#${reference.version ?? ""}#${reference.label}`;
+  const chipBuffer = createRunChipBuffer();
+  const pushChipReference = chipBuffer.pushChipReference;
+  const pushClaimId = chipBuffer.pushClaimId;
   /** A chip_map entry as the report version stores it. The owning Session
    *  travels with it so the citation card reads a node created in another
    *  Session where it actually lives. */
@@ -1339,41 +1377,10 @@ async function executeAgentRun(
     ...(entry.sessionId === undefined ? {} : { sessionId: entry.sessionId }),
     ...(entry.version === undefined ? {} : { version: entry.version }),
   });
-  const pushChipReference = (turnId: string, reference: ComposerReference): void => {
-    // Dedup within the buffer: the same alias→node from multiple declare_claim
-    // calls in one context should land once on the report, not N times.
-    const key = `${turnId}#${referenceKey(reference)}`;
-    if (chipMapBuffer.some((entry) => `${entry.turnId}#${referenceKey(entry.reference)}` === key)) return;
-    chipMapBuffer.push({ turnId, reference });
-  };
-  const pushClaimId = (turnId: string, claimId: string): void => {
-    const key = `${turnId}#${claimId}`;
-    if (claimIds.some((entry) => `${entry.turnId}#${entry.claimId}` === key)) return;
-    claimIds.push({ turnId, claimId });
-  };
   // Per-run drain closure: returns + clears only the entries tagged with this
   // turnId, leaving other execution contexts buffered for a later report in
-  // that context. Without a turnId (legacy callers / non-contextual drain),
-  // drain everything to preserve prior behavior. Passed per-call into
-  // declareWorkspaceArtifact so concurrent runs in one process never overwrite
-  // each other's accumulator (the prior singleton instance field was stomped
-  // by whichever run called setReferencesProvider last).
-  const drainReferences = (turnId?: string): { references: ComposerReference[]; claimIds: string[] } => {
-    const drainAll = turnId === undefined;
-    const matching = (entry: { turnId: string }): boolean => drainAll || entry.turnId === turnId;
-    const references = chipMapBuffer.filter(matching).map((entry) => entry.reference);
-    const claimIdsDrained = claimIds.filter(matching).map((entry) => entry.claimId);
-    // Keep only the entries that did NOT match; rebuild so the index access is
-    // well-typed under noUncheckedIndexedAccess (splice-by-index widens to
-    // ``T | undefined``).
-    const keepRefs = chipMapBuffer.filter((entry) => !matching(entry));
-    const keepClaims = claimIds.filter((entry) => !matching(entry));
-    chipMapBuffer.length = 0;
-    chipMapBuffer.push(...keepRefs);
-    claimIds.length = 0;
-    claimIds.push(...keepClaims);
-    return { references, claimIds: claimIdsDrained };
-  };
+  // that context. Without a turnId, drain everything to preserve prior behavior.
+  const drainReferences = chipBuffer.drain;
   let assistantText = "";
   let turnTruncated = false;
   let workspaceSnapshot = new Map<string, string>();

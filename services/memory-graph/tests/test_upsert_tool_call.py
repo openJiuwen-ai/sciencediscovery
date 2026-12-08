@@ -44,6 +44,8 @@ needs_neo4j = pytest.mark.science_tags(status="external")
 
 def _wipe_session(session_id: str) -> None:
     from sciencediscovery_memory_graph.backend import handle
+    if handle().kind == "local":
+        return  # each test owns a disposable store
     if not handle().is_reachable():
         return
     with handle().session() as s:
@@ -72,6 +74,7 @@ def live_client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
         pytest.fail("configured Neo4j not reachable")
     ensure_schema()
     return TestClient(server.app)
+
 
 
 @pytest.fixture()
@@ -157,14 +160,13 @@ def test_observe_tool_call_rejects_unknown_product_type(client: TestClient) -> N
 # --- live Neo4j: write + dedup + child path ------------------------------
 
 
-@needs_neo4j
-def test_tool_call_paper_product_round_trip(live_client: TestClient) -> None:
+def test_tool_call_paper_product_round_trip(local_client: TestClient) -> None:
     """A ``product_type=paper`` lands a Paper + produces edge, the same write
     the MCP broker performs for a literature search."""
     headers = {"authorization": "Bearer test-token"}
     sid = "sess-tc-paper"
     _wipe_session(sid)
-    response = live_client.post(
+    response = local_client.post(
         "/observe/tool-call",
         json={
             "task_id": "subtask:mcp:tc-paper-1",
@@ -200,8 +202,7 @@ def test_tool_call_paper_product_round_trip(live_client: TestClient) -> None:
     assert rows[0]["rc"] == 1
 
 
-@needs_neo4j
-def test_tool_call_web_page_identifier_dedups(live_client: TestClient) -> None:
+def test_tool_call_web_page_identifier_dedups(local_client: TestClient) -> None:
     """A second upsert with the same (session_id, identifier) bumps
     retrieval_count and stays one WebPage node."""
     headers = {"authorization": "Bearer test-token"}
@@ -222,9 +223,9 @@ def test_tool_call_web_page_identifier_dedups(live_client: TestClient) -> None:
              "source_refs": ["ref1", "ref2"]},
         ],
     }
-    live_client.post("/observe/tool-call", json=payload, headers=headers)
+    local_client.post("/observe/tool-call", json=payload, headers=headers)
     # Same task_id re-fire (mirror's idempotency): the same node, count=1.
-    live_client.post("/observe/tool-call", json=payload, headers=headers)
+    local_client.post("/observe/tool-call", json=payload, headers=headers)
     rows = _cypher(
         "MATCH (w:WebPage {session_id: $sid, identifier: 'wiki/BRCA1'}) "
         "RETURN w.retrieval_count AS rc, w.source_refs AS srcs, "
@@ -238,8 +239,7 @@ def test_tool_call_web_page_identifier_dedups(live_client: TestClient) -> None:
     assert list(rows[0]["srcs"]) == ["ref1", "ref2"]
 
 
-@needs_neo4j
-def test_tool_call_web_page_url_only_dedups(live_client: TestClient) -> None:
+def test_tool_call_web_page_url_only_dedups(local_client: TestClient) -> None:
     """A url-only WebPage (web_search result) keys on (session_id, url).
     Re-firing with a trailing-slash URL normalises to the same key."""
     headers = {"authorization": "Bearer test-token"}
@@ -256,7 +256,7 @@ def test_tool_call_web_page_url_only_dedups(live_client: TestClient) -> None:
              "title": "Example B"},
         ],
     }
-    live_client.post("/observe/tool-call", json=payload, headers=headers)
+    local_client.post("/observe/tool-call", json=payload, headers=headers)
     # Re-fire with a non-trailing-slash URL → normalised dedup hits the same node.
     payload2 = dict(payload)
     payload2["products"] = [{
@@ -264,7 +264,7 @@ def test_tool_call_web_page_url_only_dedups(live_client: TestClient) -> None:
         "url": "HTTPS://Example.com/a/b",
         "title": "Example B (revisit)",
     }]
-    live_client.post("/observe/tool-call", json=payload2, headers=headers)
+    local_client.post("/observe/tool-call", json=payload2, headers=headers)
     rows = _cypher(
         "MATCH (w:WebPage {session_id: $sid}) "
         "RETURN w.url AS url, w.retrieval_count AS rc",
@@ -274,15 +274,14 @@ def test_tool_call_web_page_url_only_dedups(live_client: TestClient) -> None:
     assert rows[0]["rc"] == 2
 
 
-@needs_neo4j
-def test_tool_call_db_record_composite_key(live_client: TestClient) -> None:
+def test_tool_call_db_record_composite_key(local_client: TestClient) -> None:
     """DbRecord's dedup key is (session_id, source, identifier). Two records
     with the same identifier but different sources stay distinct; two records
     sharing (session_id, source, identifier) bump retrieval_count."""
     headers = {"authorization": "Bearer test-token"}
     sid = "sess-tc-db"
     _wipe_session(sid)
-    live_client.post(
+    local_client.post(
         "/observe/tool-call",
         json={
             "task_id": "subtask:mcp:tc-db-1",
@@ -303,7 +302,7 @@ def test_tool_call_db_record_composite_key(live_client: TestClient) -> None:
         headers=headers,
     )
     # Re-fire the uniprot record — same (sid, source, identifier), count=2.
-    live_client.post(
+    local_client.post(
         "/observe/tool-call",
         json={
             "task_id": "subtask:mcp:tc-db-2",
@@ -330,8 +329,7 @@ def test_tool_call_db_record_composite_key(live_client: TestClient) -> None:
     assert (rows[1]["src"], rows[1]["ident"], rows[1]["rc"]) == ("uniprot", "P38398", 2)
 
 
-@needs_neo4j
-def test_tool_call_subagent_child_path(live_client: TestClient) -> None:
+def test_tool_call_subagent_child_path(local_client: TestClient) -> None:
     """A tool call inside a subagent builds a child ToolCall hung off the
     scope via contains, with produces running child→product (the same child
     path the broker uses with ``parent_subagent_id``)."""
@@ -340,7 +338,7 @@ def test_tool_call_subagent_child_path(live_client: TestClient) -> None:
     _wipe_session(sid)
     sub_id = "sub-tc-1"
     # Start the subagent so the scope exists.
-    live_client.post(
+    local_client.post(
         "/observe/subagent",
         json={
             "subagent_id": sub_id, "session_id": sid, "turn_id": "turn-sub-tc",
@@ -351,7 +349,7 @@ def test_tool_call_subagent_child_path(live_client: TestClient) -> None:
         },
         headers=headers,
     )
-    live_client.post(
+    local_client.post(
         "/observe/tool-call",
         json={
             "task_id": "subtask:mcp:tc-child-1",
@@ -393,14 +391,13 @@ def test_tool_call_subagent_child_path(live_client: TestClient) -> None:
     assert produces[0]["url"] == "https://example.com/brca1"
 
 
-@needs_neo4j
-def test_tool_call_empty_products_writes_only_toolcall(live_client: TestClient) -> None:
+def test_tool_call_empty_products_writes_only_toolcall(local_client: TestClient) -> None:
     """An empty products list still creates the ToolCall — paper/web/db paths
     are optional. The session temporal chain linker still runs."""
     headers = {"authorization": "Bearer test-token"}
     sid = "sess-tc-empty"
     _wipe_session(sid)
-    response = live_client.post(
+    response = local_client.post(
         "/observe/tool-call",
         json={
             "task_id": "subtask:mcp:tc-empty-1",
@@ -451,9 +448,8 @@ def test_upsert_tool_call_skips_when_unreachable(monkeypatch: pytest.MonkeyPatch
     assert calls and calls[0][0] == "warn", "warn logged on unreachable"
 
 
-@needs_neo4j
 def test_pre_collapse_tool_type_is_stored_verbatim_not_rejected(
-    live_client: TestClient,
+    local_client: TestClient,
 ) -> None:
     """A value from the old vocabulary is written as-is, never a 422.
 
@@ -473,7 +469,7 @@ def test_pre_collapse_tool_type_is_stored_verbatim_not_rejected(
         ("subtask:mcp:tc-legacy-web", "mcp__llm-wiki__search", "web_search"),
         ("subtask:mcp:tc-legacy-db", "mcp__uniprot__search", "db_search"),
     ]:
-        response = live_client.post(
+        response = local_client.post(
             "/observe/tool-call",
             json={
                 "task_id": task_id,

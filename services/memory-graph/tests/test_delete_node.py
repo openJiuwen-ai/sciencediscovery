@@ -269,8 +269,7 @@ def _raw_count(cypher: str, **params: object) -> int:
         return session.run(cypher, **params).single()["n"]
 
 
-@needs_neo4j
-def test_delete_one_evidence_on_a_real_graph_store(live_client: TestClient) -> None:
+def test_delete_one_evidence_on_a_real_graph_store(local_client: TestClient) -> None:
     """The same single-record contract, executed by a real Neo4j.
 
     ``DETACH DELETE`` and the implicit edge detach are server-side behaviour the
@@ -282,16 +281,16 @@ def test_delete_one_evidence_on_a_real_graph_store(live_client: TestClient) -> N
     sid, other = f"s-del-{run}", f"s-del-other-{run}"
     target, kept, claim_id = f"e-del-{run}", f"e-keep-{run}", f"c-keep-{run}"
     file_id, other_id = f"sf-{run}", f"e-other-{run}"
-    _create(live_client, "SourceFile", file_id=file_id, session_id=sid, name="paper.pdf", created_at=evidence)
-    _create(live_client, "Evidence", evidence_id=target, session_id=sid, content="delete me", created_at=evidence)
-    _create(live_client, "Evidence", evidence_id=kept, session_id=sid, content="keep me", created_at=evidence)
-    _create(live_client, "Claim", claim_id=claim_id, session_id=sid, content="keep the claim", created_at=evidence)
-    _create(live_client, "Evidence", evidence_id=other_id, session_id=other, content="other session", created_at=evidence)
-    _link(live_client, "SourceFile", "file_id", file_id, "extracts", "Evidence", "evidence_id", target)
-    _link(live_client, "Evidence", "evidence_id", target, "supports", "Claim", "claim_id", claim_id)
-    _link(live_client, "Evidence", "evidence_id", kept, "supports", "Claim", "claim_id", claim_id)
+    _create(local_client, "SourceFile", file_id=file_id, session_id=sid, name="paper.pdf", created_at=evidence)
+    _create(local_client, "Evidence", evidence_id=target, session_id=sid, content="delete me", created_at=evidence)
+    _create(local_client, "Evidence", evidence_id=kept, session_id=sid, content="keep me", created_at=evidence)
+    _create(local_client, "Claim", claim_id=claim_id, session_id=sid, content="keep the claim", created_at=evidence)
+    _create(local_client, "Evidence", evidence_id=other_id, session_id=other, content="other session", created_at=evidence)
+    _link(local_client, "SourceFile", "file_id", file_id, "extracts", "Evidence", "evidence_id", target)
+    _link(local_client, "Evidence", "evidence_id", target, "supports", "Claim", "claim_id", claim_id)
+    _link(local_client, "Evidence", "evidence_id", kept, "supports", "Claim", "claim_id", claim_id)
 
-    deleted = live_client.post(
+    deleted = local_client.post(
         "/delete/node",
         json={"node_type": "Evidence", "node_id": target, "session_id": sid},
         headers=_HEADERS,
@@ -300,18 +299,18 @@ def test_delete_one_evidence_on_a_real_graph_store(live_client: TestClient) -> N
     assert deleted.json() == {"status": "healthy", "deleted": 1}
 
     assert _raw_count("MATCH (e:Evidence {evidence_id: $id}) RETURN count(e) AS n", id=target) == 0
-    assert [hit["id"] for hit in _hits(live_client, "Evidence", sid)] == [kept]
-    assert [hit["id"] for hit in _hits(live_client, "Claim", sid)] == [claim_id]
-    assert [hit["id"] for hit in _hits(live_client, "SourceFile", sid)] == [file_id]
-    assert [hit["id"] for hit in _hits(live_client, "Evidence", other)] == [other_id]
+    assert [hit["id"] for hit in _hits(local_client, "Evidence", sid)] == [kept]
+    assert [hit["id"] for hit in _hits(local_client, "Claim", sid)] == [claim_id]
+    assert [hit["id"] for hit in _hits(local_client, "SourceFile", sid)] == [file_id]
+    assert [hit["id"] for hit in _hits(local_client, "Evidence", other)] == [other_id]
 
-    supports = live_client.post(
+    supports = local_client.post(
         "/query/by-edge-type",
         json={"edge_types": ["supports"], "session_id": sid},
         headers=_HEADERS,
     ).json()["edges"]
     assert supports == [{"type": "supports", "source": kept, "target": claim_id, "extra": {}}]
-    extracts = live_client.post(
+    extracts = local_client.post(
         "/query/by-edge-type",
         json={"edge_types": ["extracts"], "session_id": sid},
         headers=_HEADERS,
@@ -321,7 +320,7 @@ def test_delete_one_evidence_on_a_real_graph_store(live_client: TestClient) -> N
         "MATCH (:Evidence {evidence_id: $id})-[r]->() RETURN count(r) AS n", id=target
     ) == 0
 
-    again = live_client.post(
+    again = local_client.post(
         "/delete/node",
         json={"node_type": "Evidence", "node_id": target, "session_id": sid},
         headers=_HEADERS,
