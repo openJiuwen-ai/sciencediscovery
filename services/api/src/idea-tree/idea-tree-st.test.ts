@@ -239,17 +239,35 @@ test("I05: start, pause, continue and end move through the public API, and a ref
   const ended = await research(ok, sessionId, "end", { researchId });
   assert.equal(ended.research.status, "stopped", "end reaches a terminal state");
 
-  // A create the engine refuses is a visible failure, and the retry after the
-  // engine accepts succeeds.
+  // A create the engine refuses is a visible failure with the engine's own
+  // status, and the retry after the engine accepts succeeds.
   stub.failNext(409, "A research is already running in this Session");
   const refused = await call(`/api/sessions/${sessionId}/idea-tree/research`, {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ operation: "create", content: "/idea-tree 重复" }),
   });
-  assert.equal(refused.status, 400, "the refusal is surfaced");
+  assert.equal(refused.status, 409, "the engine's 409 reaches the client instead of a flat 400");
+  assert.equal(refused.body.code, undefined, "a refusal that carries no numbers adds no code");
   assert.match(String(refused.body.message ?? refused.body.error ?? ""), /already running/);
   const retried = await research(ok, sessionId, "create", { content: "/idea-tree 重复" });
   assert.equal(retried.research.status, "running", "the retry after the refusal is accepted");
+
+  // The spent-round refusal is the one whose numbers the panel cannot derive
+  // from the message alone: the route answers the engine's own 409 with a stable
+  // code and {round, maxRounds}, taken from the state the refusal was decided on.
+  const spentId = retried.research.id as string;
+  stub.views.set(spentId, {
+    research: { id: spentId, status: "interrupted", round: 3, batch: [], tokens: 0, settings: { maxRounds: 3 } },
+  });
+  stub.failNext(409, "Research has spent its round budget (3 of 3 rounds) with no pending batch; start a new research");
+  const spent = await call(`/api/sessions/${sessionId}/idea-tree/research`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ operation: "continue", researchId: spentId }),
+  });
+  assert.equal(spent.status, 409, "the spent-round refusal keeps the engine's status");
+  assert.equal(spent.body.code, "IDEA_RESEARCH_ROUND_BUDGET_SPENT", "a client can switch on the refusal");
+  assert.deepEqual(spent.body.details, { round: 3, maxRounds: 3 }, "the numbers the panel explains survive the route");
+  assert.match(String(spent.body.error ?? ""), /spent its round budget/, "the engine's own sentence is preserved");
 });
 
 test("I05: a research whose budget is spent cannot be resumed", async (context) => {
@@ -268,7 +286,7 @@ test("I05: a research whose budget is spent cannot be resumed", async (context) 
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ operation: "continue", researchId }),
   });
-  assert.equal(refused.status, 400);
+  assert.equal(refused.status, 400, "an API-side guard is a validation error, not an engine refusal");
   assert.match(String(refused.body.message ?? refused.body.error ?? ""), /exhausted its token budget/);
   assert.equal(stub.commands.length - before, 1, "only the read that found the spent budget was sent; nothing was resumed");
   assert.equal(stub.commands.at(-1)!.operation, "get");

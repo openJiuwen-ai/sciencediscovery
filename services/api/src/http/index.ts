@@ -277,6 +277,7 @@ import {
 } from "../store/ssh-config.js";
 import { ideaTreeSkillDeletionReferences } from "../idea-tree/deletion-impact.js";
 import { resolveExecutorCapability } from "../idea-tree/executor-capability.js";
+import { CommandRefused } from "../idea-tree/research.js";
 import { resolveEnvironmentInstallRequest } from "../environment-sources.js";
 import {
   inferMediaType,
@@ -5028,7 +5029,29 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           }
           sendJson(response, 200, result);
         }
-        catch (error) { sendError(response, 400, error instanceof Error ? error.message : String(error)); }
+        catch (error) {
+          // A refusal the engine answered keeps its own 4xx status. Flattening every
+          // failure to 400 made the spent-round refusal indistinguishable from the
+          // route's validation errors, so it also carries a stable code and the
+          // numbers the client needs to explain it.
+          if (error instanceof CommandRefused) {
+            // The sidecar's 401/403 is about the API's internal credential, not the
+            // reader's session: forwarding it as 401 would make the desktop clear
+            // the user's token and sign them out. Keep the engine's other 4xx.
+            if (error.status === 401 || error.status === 403) {
+              sendError(response, 502, "The Evolve service rejected the API's internal credentials; check the Evolve internal token configuration.");
+              return;
+            }
+            const { maxRounds, round } = error.details ?? {};
+            if (typeof maxRounds === "number" && typeof round === "number") {
+              sendError(response, error.status, error.message, "IDEA_RESEARCH_ROUND_BUDGET_SPENT", { maxRounds, round });
+            } else {
+              sendError(response, error.status, error.message);
+            }
+            return;
+          }
+          sendError(response, 400, error instanceof Error ? error.message : String(error));
+        }
         return;
       }
       const ideaTreeGraphMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/idea-tree\/graph$/);

@@ -275,6 +275,91 @@ test("a user pause still offers 继续", async () => {
   panel.unmount();
 });
 
+test("a spent round budget hides 继续 and keeps the ideate failure localized", async () => {
+  const failure = "ideate: invalid model result after one correction: empty or truncated model output; stage cannot continue";
+  for (const status of ["paused", "interrupted"]) {
+    const api = fakeClient({ status, researchPatch: { round: 3, reason: failure } });
+    const panel = await renderPanel(api);
+    assert.equal(
+      panel.root.findAll((node) => node.type === "button" && JSON.stringify(node.props.children).includes(t.resume)).length,
+      0,
+      `${status} at round 3/3 has no action the engine would refuse`,
+    );
+    const summaries = panel.root.findAll((node) => node.type === "p" && node.props.className === "idea-panel-reason");
+    assert.equal(summaries.length, 2, `${status} shows both the budget and the stage explanation`);
+    assert.ok(JSON.stringify(summaries[0]!.children).includes(t.roundBudgetSpent(3, 3)), `${status} explains the spent round budget`);
+    assert.match(JSON.stringify(summaries[1]!.children), /构想阶段没有产出可用假设/, `${status} localizes the preserved ideate reason`);
+    const details = panel.root.findAll((node) => node.type === "p" && node.props.className === "idea-panel-reason-detail");
+    assert.equal(details.length, 1, `${status} keeps the engine sentence as secondary detail`);
+    assert.equal(JSON.stringify(details[0]!.children), JSON.stringify([failure]));
+    panel.unmount();
+  }
+});
+
+test("a known reason other than the engine refusal stays localized at the boundary", async () => {
+  const api = fakeClient({ status: "paused", researchPatch: { round: 3, reason: "Paused by user" } });
+  const panel = await renderPanel(api);
+  const summaries = panel.root.findAll((node) => node.type === "p" && node.props.className === "idea-panel-reason");
+  assert.equal(
+    panel.root.findAll((node) => node.type === "button" && JSON.stringify(node.props.children).includes(t.resume)).length,
+    0,
+    "the spent boundary still hides 继续",
+  );
+  assert.ok(JSON.stringify(summaries[0]!.children).includes(t.roundBudgetSpent(3, 3)), "the budget is explained");
+  assert.match(JSON.stringify(summaries[1]!.children), /用户已暂停/, "the preserved pause reason is localized, not dropped");
+  panel.unmount();
+});
+
+test("a spent boundary does not print an unrecognized engine reason", async () => {
+  const refusal = "Research has spent its round budget (3 of 3 rounds) with no pending batch; start a new research";
+  const api = fakeClient({ status: "interrupted", researchPatch: { round: 3, reason: refusal } });
+  const panel = await renderPanel(api);
+  const text = JSON.stringify(panel.toJSON());
+  assert.ok(text.includes(t.roundBudgetSpent(3, 3)), "the boundary still explains the budget");
+  assert.equal(text.includes(refusal), false, "the engine's English refusal is not echoed at the boundary");
+  panel.unmount();
+});
+
+test("a spent-round refusal from the API is localized on the error bar", async () => {
+  const refusal = "Research has spent its round budget (3 of 3 rounds) with no pending batch; start a new research";
+  const api = recordingClient({
+    control: () => new ApiRequestError(refusal, 409, "IDEA_RESEARCH_ROUND_BUDGET_SPENT", { maxRounds: 3, round: 3 }),
+    readView: () => view("interrupted", "提升膜通量", { round: 2, reason: null }),
+  });
+  const panel = await renderPanel(api);
+  await act(async () => { buttonWith(panel, t.resume).props.onClick(); });
+  await act(async () => { await flush(); });
+
+  const text = JSON.stringify(panel.toJSON());
+  assert.ok(text.includes(t.roundBudgetSpent(3, 3)), "the backstop refusal uses the same localized copy");
+  assert.equal(text.includes(refusal), false, "the raw English refusal is not shown");
+  panel.unmount();
+});
+
+test("a research with rounds left or a pending batch still offers 继续", async () => {
+  for (const patch of [{ round: 2, batch: [] }, { round: 3, batch: ["node-1"] }] as const) {
+    const api = fakeClient({ status: "interrupted", researchPatch: { ...patch } });
+    const panel = await renderPanel(api);
+    assert.ok(buttonWith(panel, t.resume), `${patch.round} rounds and ${patch.batch.length} pending still has work to resume`);
+    panel.unmount();
+  }
+});
+
+test("an ideate failure is summarized in Chinese and keeps the engine sentence as detail", async () => {
+  const failure = "ideate: invalid model result after one correction: empty or truncated model output; stage cannot continue";
+  const api = fakeClient({ status: "interrupted", researchPatch: { round: 2, reason: failure } });
+  const panel = await renderPanel(api);
+  const summaries = panel.root.findAll((node) => node.type === "p" && node.props.className === "idea-panel-reason");
+  assert.equal(summaries.length, 1);
+  const summary = JSON.stringify(summaries[0]!.children);
+  assert.match(summary, /构想阶段没有产出可用假设/, "the interrupted card leads with localized copy");
+  assert.equal(summary.includes(failure), false, "the raw English sentence is not the primary explanation");
+  const details = panel.root.findAll((node) => node.type === "p" && node.props.className === "idea-panel-reason-detail");
+  assert.equal(details.length, 1, "the engine's sentence stays available as secondary detail");
+  assert.equal(JSON.stringify(details[0]!.children), JSON.stringify([failure]));
+  panel.unmount();
+});
+
 test("a dropped stream refetches and reconnects instead of keeping a stale frame", async () => {
   let attempts = 0;
   const calls: string[] = [];
