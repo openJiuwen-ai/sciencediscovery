@@ -307,14 +307,8 @@ const FROZEN_SERVICES_EXE = (() => {
   if (process.env.SD_SD_SERVICES_FREEZE === "0") return "";
   const explicit = process.env.SCIENCE_AGENT_SD_SERVICES_EXE?.trim();
   if (explicit && existsSync(resolve(explicit))) return resolve(explicit);
-  // Same dual-spelling probe on the dev rail. (The first cut of this change
-  // declared launcherSpellings inside the packaged branch above and
-  // referenced it here — a block-scoped ReferenceError that killed the
-  // dev launcher at module load on non-packaged hosts; CI caught it as a
-  // 60s double-timeout on the start-stack fixture tests, local os:linux
-  // skips hid it. Declared at the IIFE's top scope now.)
   const devSpellings = [
-    ...["sd-services.exe", "sd-services"].map((s) => join(dataDir, "frozen", "sd-services", "sd-services", s)),
+    ...launcherSpellings.map((s) => join(dataDir, "frozen", "sd-services", "sd-services", s)),
     resolve(repositoryRoot, ".tmp-freeze-dist", "sd-services", "sd-services.exe"),
   ];
   for (const cand of devSpellings) {
