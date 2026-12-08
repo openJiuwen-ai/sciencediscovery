@@ -594,7 +594,8 @@ export class ToolRegistry<TMessage extends RuntimeMessage> implements ToolDispat
       const guarded = await this.options.outputGuard.applyDetailed(call.name, content, selfBounded, retainedContent);
       content = guarded.content;
       outputRecord = guarded.record;
-      if (outputRecord) this.promoteTools(["read_tool_output"]);
+      // read_tool_output is eager, so a retained record needs no promotion here:
+      // the model already has the tool and only lacked the ref the notice adds.
     } else if (retainedContent !== undefined) {
       content = retainedOutputNotice(content);
     }
