@@ -18,17 +18,13 @@ import { fileURLToPath } from "node:url";
 // [W33-0] Boot timeline anchor for the api Node process. ESM hoists and
 // resolves every import below before any statement here runs, so the only
 // way to timestamp "before the heavy module graph loads" is to make the
-// timestamp itself the FIRST statement of the FIRST module ESM evaluates —
-// which is this file, the process entry. Printing before `./http/index.js`
-// (the heavy graph) is even fetched brackets the 13th package's ~5.2s dark
-// segment between the stack's spawn of this process and `service_started`
-// into (spawn→entry0: node + graph load) vs (entry0→service_started: boot
-// logic). The line must stay ABOVE every other import: a module-level
-// console.log placed under the imports still runs before they resolve.
-// Purely observational — no behavior, no failure path. (Lives in the entry
-// module rather than its own file so the changed-path inventory does not
-// gain a source with no test mapping.)
-console.log(`[boot-timeline] entry0 ${new Date().toISOString()}`);
+// timestamp itself the FIRST import: this side-effect module stamps
+// process.env + console the moment ESM starts resolving, before
+// `./http/index.js` (the heavy graph) is even fetched. The 13th package's
+// install logs left a ~5.2s dark segment between the stack's spawn of this
+// process and `service_started`; entry0 + service_started brackets it into
+// (spawn→entry0: node + graph load) vs (entry0→service_started: boot logic).
+import "./boot-timeline-entry.js";
 
 import { shortErrorMessage } from "@sciencediscovery/operational-logging";
 import { closeApiServer, startApiServer } from "./http/index.js";
