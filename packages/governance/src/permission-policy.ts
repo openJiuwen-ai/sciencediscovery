@@ -78,8 +78,8 @@ const COMPOUND_LINE = /[;&|<>`$()'"\n]/;
  * the key as before.
  */
 const DANGEROUS_FLAGS = new Set([
-  "-A", "--all", "--force", "--force-if-includes", "--force-with-lease", "--hard",
-  "--mirror", "--no-verify", "--privileged",
+  "-A", "-D", "-f", "--all", "--force", "--force-if-includes", "--force-with-lease",
+  "--hard", "--mirror", "--no-verify", "--privileged",
 ]);
 
 /**
@@ -163,7 +163,9 @@ export function directCommandClass(command: string, scope?: DirectHostScope): st
     if (!program || program.includes("=")) return exact;
     if (COMPOUND_LINE.test(line) || WRAPPER_PROGRAMS.has(name)) return exact;
     // A flag that changes what the command destroys pins the line to itself.
-    if (tokens.some((token) => DANGEROUS_FLAGS.has(token))) return exact;
+    // The short form (`-f`, `-D`) and the `--flag=value` form are the same
+    // hazard, so the test is on the name before `=`.
+    if (tokens.some((token) => DANGEROUS_FLAGS.has(token.split("=")[0] ?? token))) return exact;
     // A program without a declared subcommand only matches its own line.
     if (depth === 0) return exact;
     const words: string[] = [];
