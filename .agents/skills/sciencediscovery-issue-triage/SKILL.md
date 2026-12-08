@@ -1,6 +1,6 @@
 ---
 name: sciencediscovery-issue-triage
-description: Triage open unassigned issues on openJiuwen-ai/sciencediscovery by applying priority:P0..P3, area:*, source:*, and channel:* labels per .github/triage-policy.md and .github/labels.json, while strictly protecting human-only gates such as bot-develop.
+description: Triage open unassigned issues on openJiuwen-ai/sciencediscovery by applying priority:P0..P2, area:*, source:*, and channel:* labels per .github/triage-policy.md and .github/labels.json, while strictly protecting human-only gates such as bot-develop.
 ---
 
 # ScienceDiscovery Issue Triage
@@ -12,7 +12,7 @@ Use this skill when triaging open, unassigned issues on `openJiuwen-ai/sciencedi
 Read these repository files before making any triage decision:
 
 1. [`.github/labels.json`](../../../.github/labels.json) — canonical label catalog and machine-readable `triagePolicy`.
-2. [`.github/triage-policy.md`](../../../.github/triage-policy.md) — `priority:P0..P3` rubric, edge-case rules, `area:*` path mapping, and `source:*` × `channel:*` evidence rules.
+2. [`.github/triage-policy.md`](../../../.github/triage-policy.md) — `priority:P0..P2` rubric, edge-case rules, `area:*` path mapping, and `source:*` × `channel:*` evidence rules.
 3. [`config.json`](./config.json) — skill execution scope and safety defaults.
 
 ## Non-Negotiable Guardrails

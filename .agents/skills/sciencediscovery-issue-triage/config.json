@@ -11,7 +11,7 @@
     "rfcAllowedDimensions": ["area", "channel"]
   },
   "priorityPolicy": {
-    "labels": ["priority:P0", "priority:P1", "priority:P2", "priority:P3"],
+    "labels": ["priority:P0", "priority:P1", "priority:P2"],
     "targetCount": 1,
     "defaultWhenNoImpactEvidence": "priority:P2",
     "preserveExistingPriority": true

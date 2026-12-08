@@ -6,7 +6,7 @@ Single source of truth: [`.github/labels.json`](./labels.json) (RFC: [openJiuwen
 
 | Dimension | Labels | Semantics & Ownership |
 | --- | --- | --- |
-| **Priority** (1 per issue) | `priority:P0`, `priority:P1`, `priority:P2`, `priority:P3` | Cross-type severity applied by maintainers or triage bots (`P0` = blocks release gate, core research workflow, or security invariant). |
+| **Priority** (1 per issue) | `priority:P0`, `priority:P1`, `priority:P2` | Cross-type severity applied by maintainers or triage bots (`P0` = blocks release gate, core research workflow, or security invariant). |
 | **Type** (1 per issue) | `bug`, `feature`, `rfc`, `documentation`, `performance`, `regression`, `question`, `dependencies`, `UI` (PR gate) | Applied by issue templates or maintainers. `UI` remains a PR human-review gate separate from `area:*`. |
 | **Triage / Lifecycle** | `needs-triage`, `needs info`, `confirmed`, `ready`, `duplicate`, `invalid`, `wontfix`, `good first issue`, `help wanted` | `needs-triage` is applied automatically to external/in-app issues and cleared once triage completes. |
 | **Source** (how found) | `source:user-feedback`, `source:manual-test`, `source:ci-gate`, `source:nightly`, `source:goal` | Separates real researcher pain from CI flakes and internal validation; triage bots fill from evidence and leave unknown empty. |
@@ -19,13 +19,13 @@ Single source of truth: [`.github/labels.json`](./labels.json) (RFC: [openJiuwen
 
 ## Bot Triage & Label Governance Policy
 
-Full priority rubric (`priority:P0` – `priority:P3`), edge-case rules, and `area:*` path mapping: [`.github/triage-policy.md`](./triage-policy.md).
+Full priority rubric (`priority:P0` – `priority:P2`), edge-case rules, and `area:*` path mapping: [`.github/triage-policy.md`](./triage-policy.md).
 
 Aligned with DigitalMate's triage guardrails and adapted to ScienceDiscovery (machine-readable in `triagePolicy` inside [`.github/labels.json`](./labels.json)):
 
 1. **Human-only gates (bots must never auto-apply)**: `bot-develop`, `bot:ignore`, `confirmed`, `ready`, `duplicate` (suggest only; never auto-close), `invalid`, `wontfix`, `good first issue`, `help wanted`, `release/*`.
 2. **Never overwrite human labels**: Triage bots only fill missing dimensions on unassigned issues. If an existing human label looks wrong, comment with evidence instead of overwriting it.
-3. **Bot-allowed triage dimensions**: On unassigned issues of type `bug`, `regression`, `performance`, or `feature`, triage bots may apply `priority:P0..P3`, `area:*`, `source:*`, and `channel:*` based on evidence (leaving `source:*`/`channel:*` empty when evidence is missing rather than guessing), and remove `needs-triage` once triaged.
+3. **Bot-allowed triage dimensions**: On unassigned issues of type `bug`, `regression`, `performance`, or `feature`, triage bots may apply `priority:P0..P2`, `area:*`, `source:*`, and `channel:*` based on evidence (leaving `source:*`/`channel:*` empty when evidence is missing rather than guessing), and remove `needs-triage` once triaged.
 4. **RFC handling**: For `rfc` issues, triage bots may only fill `area:*` and `channel:*` — never assign dev priority or trigger auto-development.
 
 ## Hard Automation Contracts
@@ -36,10 +36,11 @@ Aligned with DigitalMate's triage guardrails and adapted to ScienceDiscovery (ma
 4. **`.github/ISSUE_TEMPLATE/`**: `001-bug-report.yml` (`bug`), `002-feature-request.yml` (`feature`), `003-rfc.yml` (`rfc`).
 5. **External CI / dev bots**: Consume `bot-*`, `ci-*`, `merged`, `sync-managed`, `UI`, and PR-only `needs-human`.
 
-## `old -> new` Migration Summary (57 Legacy Labels)
+## `old -> new` Migration Summary (58 Legacy Labels)
 
 | Legacy Label | Action | Target | Phase |
 | --- | --- | --- | --- |
+| `priority:P3` | Migrate & retire | `priority:P2` | Phase 2 |
 | `priority/major` | Migrate & retire | `priority:P1` | Phase 2 |
 | `priority/unspecified` | Retire | *(remove; rely on `needs-triage`)* | Phase 2 |
 | `enhancement` | Merge & retire | `feature` | Phase 2 |

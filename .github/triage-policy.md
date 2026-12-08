@@ -3,7 +3,7 @@
 Machine-readable label catalog & constraints: [`.github/labels.json`](./labels.json)
 Label overview & migration runbook: [`.github/LABELS.md`](./LABELS.md)
 
-This policy defines how maintainers and triage bots assign `priority:P0..P3`, `area:*`, `source:*`, and `channel:*` on `openJiuwen-ai/sciencediscovery`.
+This policy defines how maintainers and triage bots assign `priority:P0..P2`, `area:*`, `source:*`, and `channel:*` on `openJiuwen-ai/sciencediscovery`.
 
 ---
 
@@ -16,13 +16,13 @@ This policy defines how maintainers and triage bots assign `priority:P0..P3`, `a
    - `bot:ignore` (manual pause switch)
    - `confirmed`, `ready`, `duplicate` (suggest only; never auto-close), `invalid`, `wontfix`, `good first issue`, `help wanted`, `release/*`
 4. **Type-scoped triage**:
-   - `bug`, `regression`, `performance`, `feature`: assign `priority:P0..P3` + `area:*` + evidenced `source:*`/`channel:*`, then clear `needs-triage` once complete.
+   - `bug`, `regression`, `performance`, `feature`: assign `priority:P0..P2` + `area:*` + evidenced `source:*`/`channel:*`, then clear `needs-triage` once complete.
    - `rfc`: assign `area:*` and evidenced `channel:*` only — **never** force a dev `priority:*` or auto-dispatch.
    - `documentation`, `question`, `dependencies`: fill `area:*` / `source:*` / `channel:*` when evidenced; only assign `priority:*` when user impact or release blockage is explicit.
 
 ---
 
-## 2. Priority Rubric (`priority:P0` – `priority:P3`)
+## 2. Priority Rubric (`priority:P0` – `priority:P2`)
 
 Every triaged `bug`, `regression`, `performance`, or `feature` issue gets **exactly one** `priority:*` label. No level quotas apply.
 
@@ -50,18 +50,13 @@ Fix with high priority in the current cycle. Assign `priority:P1` when:
 - **Confirmed `regression`** from a previous working release that impacts a real workflow (escalate to `priority:P0` if it completely blocks the primary path).
 - **Release-pillar `feature` / `source:goal`** directly required by an active release milestone.
 
-### `priority:P2` — Standard Defect, Moderate UX Friction, or Regular Feature
-Schedule in normal backlog order. Assign `priority:P2` when:
+### `priority:P2` — Standard Defect, UX Friction, Regular Feature, or Minor Polish
+Schedule in normal backlog order or batch opportunistically. Assign `priority:P2` when:
 
 - A functional defect occurs only under specific edge conditions or secondary flows, and has a low-friction workaround (no app restart or re-login required).
 - Moderate UI/UX friction that does not block completing the research task (e.g., side panel opens empty by default, modal dialog fails to restore keyboard focus on close, non-blocking layout overlap).
 - Standard `feature` request with clear user value that does not block an active release gate.
-
-### `priority:P3` — Minor Polish / Nice-to-Have
-Low priority; batch opportunistically. Assign `priority:P3` when:
-
-- Minor visual, copy, i18n, or consistency polish with no impact on correctness or task completion (e.g., native `<select>` styling mismatch, inconsistent toggle button wording, untranslated English label in Chinese UI, inactive settings page on a non-default backend).
-- Nice-to-have ergonomics or long-tail cleanup.
+- Minor visual, copy, i18n, or consistency polish with no impact on correctness or task completion (e.g., native `<select>` styling mismatch, inconsistent toggle button wording, untranslated English label in Chinese UI, inactive settings page on a non-default backend), or nice-to-have ergonomics / long-tail cleanup.
 
 ---
 
