@@ -723,11 +723,12 @@ export function artifactNameKey(name: string): string {
 
 export class SessionStore {
   private readonly researchRestoration = new AsyncLocalStorage<string>();
-  /** One active run per Session, maintained as runs are written. The project
-   *  listing reads this map instead of opening one session-runs file per row;
-   *  the map is built once when the store loads and every run mutation keeps it
-   *  current. */
-  private activeRunIndex = new Map<string, SessionActiveRun>();
+  /** Every unfinished run per Session, maintained as runs are written. The
+   *  project listing selects one of them without opening a session-runs file per
+   *  row; the map is built once when the store loads and every run mutation
+   *  keeps it current. Several runs per Session are possible: a turn that is
+   *  executing can have more messages queued behind it. */
+  private activeRunIndex = new Map<string, Map<string, SessionActiveRun["status"]>>();
   private activeRunIndexReady = false;
 
   /** Only the server's restoration service holds this capability. */
@@ -3992,7 +3993,7 @@ export class SessionStore {
     if (!record) return this.ensureConnectorContinuationRun(input); // historical protocol only
     if (!record.view.runId || !configurationDecisionReady(record)) return undefined;
     const runId = record.view.runId;
-    return this.mutateArray<SessionRun, SessionRun>(this.sessionRunsPath(input.sessionId), runs => {
+    const resumed = await this.mutateArray<SessionRun, SessionRun>(this.sessionRunsPath(input.sessionId), runs => {
       const current = nativeConfigurationChoiceRecord(this, input.sessionId, input.requestId);
       const source = runs.find(run => run.id === runId);
       if (!current || !configurationDecisionReady(current) || current.view.runId !== runId
@@ -4010,6 +4011,10 @@ export class SessionStore {
       source.configurationNoticeMessageId = `configuration:${input.requestId}`;
       return structuredClone(source);
     });
+    // This native path writes the run array directly, so it has to feed the
+    // index itself: blocked → queued is a live status change the sidebar reads.
+    this.indexActiveRun(input.sessionId, resumed);
+    return resumed;
   }
 
   /** The request ID gives the continuation a stable identity across retries and restarts. */
@@ -8219,16 +8224,21 @@ export class SessionStore {
       .toSorted((left, right) => left.queueOrder - right.queueOrder || left.createdAt.localeCompare(right.createdAt));
   }
 
-  /** Keep the active-run index in step with one run write. */
+  /** Keep the active-run index in step with one run write.
+   *
+   * Each Session keeps every unfinished run, not only the highest-priority one: a
+   * terminal event for that winner must reveal the queued run behind it, not
+   * erase the Session's indicator until the next list read. */
   private indexActiveRun(sessionId: string, run: Pick<SessionRun, "id" | "status">): void {
-    const existing = this.activeRunIndex.get(sessionId);
+    const runs = this.activeRunIndex.get(sessionId) ?? new Map<string, SessionActiveRun["status"]>();
     if (run.status !== "blocked" && run.status !== "running" && run.status !== "queued") {
-      if (existing?.id === run.id) this.activeRunIndex.delete(sessionId);
+      runs.delete(run.id);
+      if (runs.size === 0) this.activeRunIndex.delete(sessionId);
+      else this.activeRunIndex.set(sessionId, runs);
       return;
     }
-    if (existing !== undefined && existing.id !== run.id
-      && ACTIVE_SESSION_RUN_PRIORITY[existing.status] > ACTIVE_SESSION_RUN_PRIORITY[run.status]) return;
-    this.activeRunIndex.set(sessionId, { id: run.id, status: run.status });
+    runs.set(run.id, run.status);
+    this.activeRunIndex.set(sessionId, runs);
   }
 
   /** Build the active-run index once, from every Session's runs file.
@@ -8238,13 +8248,18 @@ export class SessionStore {
    * opening N files on every refresh; `indexActiveRun` keeps the result true as
    * runs are created, change status, or are deleted. */
   private async rebuildActiveRunIndex(): Promise<void> {
-    const index = new Map<string, SessionActiveRun>();
+    const index = new Map<string, Map<string, SessionActiveRun["status"]>>();
     for (const session of this.catalog.sessions) {
       // One unreadable run history must not keep the whole service from
       // starting; that Session simply shows no indicator until it is repaired.
       const runs = await this.readArray<SessionRun>(this.sessionRunsPath(session.id)).catch(() => [] as SessionRun[]);
-      const selected = selectSessionActiveRun(runs);
-      if (selected !== undefined) index.set(session.id, selected);
+      const active = new Map<string, SessionActiveRun["status"]>();
+      for (const run of runs) {
+        if (run.status === "blocked" || run.status === "running" || run.status === "queued") {
+          active.set(run.id, run.status);
+        }
+      }
+      if (active.size > 0) index.set(session.id, active);
     }
     this.activeRunIndex = index;
     this.activeRunIndexReady = true;
@@ -8255,16 +8270,24 @@ export class SessionStore {
    *
    * A map lookup per row, not a run read: the index is built once at load and
    * maintained by every run mutation. A Session can hold a running turn with
-   * more messages queued behind it; it contributes only its highest-priority
-   * run (`blocked > running > queued`), matching the one indicator its row can
-   * draw.
+   * more messages queued behind it; the stored runs are reduced here to the
+   * highest-priority one (`blocked > running > queued`), matching the one
+   * indicator its row can draw.
    */
   async listActiveSessionRuns(sessionIds: readonly string[]): Promise<Map<string, SessionActiveRun>> {
     if (!this.activeRunIndexReady) await this.rebuildActiveRunIndex();
     const active = new Map<string, SessionActiveRun>();
     for (const sessionId of sessionIds) {
-      const run = this.activeRunIndex.get(sessionId);
-      if (run !== undefined) active.set(sessionId, run);
+      const runs = this.activeRunIndex.get(sessionId);
+      if (runs === undefined) continue;
+      let selected: SessionActiveRun | undefined;
+      for (const [runId, status] of runs) {
+        if (selected === undefined
+          || ACTIVE_SESSION_RUN_PRIORITY[status] > ACTIVE_SESSION_RUN_PRIORITY[selected.status]) {
+          selected = { id: runId, status };
+        }
+      }
+      if (selected !== undefined) active.set(sessionId, selected);
     }
     return active;
   }
