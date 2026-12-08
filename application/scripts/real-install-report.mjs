@@ -691,8 +691,13 @@ function renderText(data) {
   out.push("");
   out.push(`verdict: ${data.verdict}`);
   if (data.verdict !== "pass") {
+    // All three streams are named, including 安装包. The total already counted
+    // the size verdict, so omitting it from the breakdown printed a total that
+    // its own parts did not add up to — "1 row(s) over their line (启动 0, 对话
+    // 0)" — and sent the reader looking for a launch or chat that overran.
     out.push(`  ${data.failures.total} row(s) over their line`
-      + ` (启动 ${data.failures.launches}, 对话 ${data.failures.chats})`);
+      + ` (启动 ${data.failures.launches}, 对话 ${data.failures.chats}`
+      + `, 安装包 ${data.failures.size ?? 0})`);
   }
   out.push("");
   return out.join("\n");
@@ -1179,23 +1184,49 @@ function cardTableHtml(rows) {
 // ---------------------------------------------------------------------------
 // the six metric cards' rows, from the live reading
 
-function sizeRows(data, automation) {
+export function sizeRows(data, automation) {
+  // Newest wins, matching sizeVerdict(): the chain is ascending, so walking it
+  // backwards reads the entry that is the table of record. This used to take
+  // the FIRST match — the oldest run — so a budget that had since been
+  // re-baselined was judged against a table nobody uses any more.
   const budgetFor = (component) => {
-    for (const run of automation) {
-      const row = (run.size?.rows || []).find((r) => r.component === component);
+    for (let i = automation.length - 1; i >= 0; i -= 1) {
+      const row = (automation[i].size?.rows || []).find((r) => r.component === component);
       if (row && typeof row.budget === "number") return row.budget;
     }
     return null;
   };
-  const dmgMB = data.install?.dmgSizeBytes ? Math.round((data.install.dmgSizeBytes / 1024 ** 2) * 10) / 10 : null;
-  const installerBudget = budgetFor("installer");
+  // The installer row comes from sizeVerdict(), not from budgetFor().
+  //
+  // sizeVerdict() is what main() counts into `failures`, so building this row
+  // any other way let the card and the exit code disagree — which is exactly
+  // the defect this pair of commits exists to remove. It was still there after
+  // the first pass: sizeVerdict() read the named lines while this row compared
+  // against the raw `budget` field (the HANG line on an ok row), so an 800MB
+  // DMG sat in the band where one said regression and the other said 通过.
+  const v = sizeVerdict(data, automation);
+  // The 预算 column carries the HANG line (the hard-fail line, as the size gate
+  // itself does). A verdict of 通过 judged against the regression line would
+  // otherwise read as "800MB / 830MB / 通过", which looks like the wrong answer
+  // until the reader knows the 830 is not the line being compared against. The
+  // note says which line the badge came from.
+  const judgedAgainst = v.verdict === "hang" ? "超标线" : v.verdict === "ok" || v.verdict === "regression" ? "回归线" : "无预算";
+  const installerNote = v.verdict === "missing" || v.verdict === "not-judged"
+    ? (v.note ?? "无从判定")
+    : `DMG：${(data.install?.dmgPath ?? "").split("/").pop() || "—"}`
+      + (v.regressionLine !== null ? `；回归线 ${v.regressionLine}MB` : "")
+      + `；判定依据 ${judgedAgainst}`;
   const rows = [{
     component: "installer",
-    value: dmgMB,
+    value: v.v,
     unit: "MB",
-    budget: installerBudget,
-    verdict: dmgMB === null ? "missing" : installerBudget === null ? "not-judged" : dmgMB > installerBudget ? "hang" : "ok",
-    note: data.install?.dmgPath ? `DMG：${data.install.dmgPath.split("/").pop()}` : "下载目录里没有 DMG",
+    budget: v.budget,
+    // Both lines are carried so the row can say which one it judged against;
+    // `budget` alone is the hang line and reads as "ok" until the DMG is 830MB.
+    baseline: v.baseline,
+    regressionLine: v.regressionLine,
+    verdict: v.verdict,
+    note: installerNote,
   }];
   // The pieces are kept (the user asked for the volume collection to stay):
   // they are the only breakdown of what the 552MB DMG unpacks into, and a
