@@ -31,7 +31,7 @@
 - 一份 **fine-grained PAT**，仅授权该仓库：
   - `Issues → Read and write`（创建 issue）
   - `Contents → Read and write`（把截图写入 `feedback-images/`）
-- 该仓库已建好以下 issue 标签：`source:in-app`、`kind:bug`、`kind:idea`、`kind:other`、`needs-triage`，以及联系方式会用到的 `contact:email`、`contact:github`。创建 issue 时一并附带标签，**缺任何一个 GitHub 都会返回 422**；Worker 遇到 422 会自动去掉标签重试一次，反馈不会丢，但 issue 会缺标签、需要人工补。仓库 Settings → Labels 里逐个新建即可。
+- 该仓库已建好以下 issue 标签：`kind:bug`、`kind:idea`、`kind:other`、`needs-triage`，以及联系方式会用到的 `contact:email`、`contact:github`。创建 issue 时一并附带标签，**缺任何一个 GitHub 都会返回 422**；Worker 遇到 422 会自动去掉标签重试一次，反馈不会丢，但 issue 会缺标签、需要人工补。仓库 Settings → Labels 里逐个新建即可。
 
 ### 所有可配置项都在 Cloudflare 控制台
 

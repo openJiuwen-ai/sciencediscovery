@@ -96,8 +96,14 @@ test('an autonomous nightly bot issue is labelled bot', async () => {
   assert.deepEqual(names(calls[0].labels), ['bot']);
 });
 
-test('a relay bot issue carrying source:in-app receives source:user-feedback, channel:in-app, and needs-triage', async () => {
-  const calls = await run(issue({ type: 'Bot', labels: [{ name: 'source:in-app' }] }));
+test('a relay bot issue carrying the sd-feedback body marker receives source:user-feedback, channel:in-app, and needs-triage', async () => {
+  const calls = await run(
+    issue({
+      type: 'Bot',
+      labels: [{ name: 'kind:bug' }],
+      body: '<!-- sd-feedback:v1 -->\n\n### 用户描述\n...',
+    }),
+  );
   assert.deepEqual(names(calls[0].labels), ['source:user-feedback', 'channel:in-app', 'needs-triage']);
 });
 

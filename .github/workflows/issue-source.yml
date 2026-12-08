@@ -59,7 +59,6 @@ jobs:
             const body = typeof issue.body === 'string' ? issue.body : '';
             const isBot = issue.user.type === 'Bot';
             const isInApp =
-              existing.has('source:in-app') ||
               existing.has('channel:in-app') ||
               body.includes('<!-- sd-feedback:');
 
@@ -68,7 +67,7 @@ jobs:
 
             if (isInApp) {
               reason = 'in-app-feedback';
-              if (!hasPrefix('source:', new Set(['source:in-app']))) {
+              if (!hasPrefix('source:')) {
                 candidate.push('source:user-feedback');
               }
               if (!hasPrefix('channel:')) {
