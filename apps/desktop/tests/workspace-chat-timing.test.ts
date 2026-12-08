@@ -144,6 +144,7 @@ function browser(stored: string | null) {
  *  hook returns a new object every render, so one render's copy goes stale. */
 async function mount(client: ApiClient) {
   let handle: ReturnType<typeof useWorkspace> | undefined;
+  let unmount = () => {};
 
   function Harness(props: { client: ApiClient }) {
     handle = useWorkspace(props.client, () => {});
@@ -151,13 +152,14 @@ async function mount(client: ApiClient) {
   }
 
   await act(async () => {
-    create(createElement(Harness, { client }));
+    const tree = create(createElement(Harness, { client }));
+    unmount = () => tree.unmount();
   });
   assert.ok(handle !== undefined);
-  return () => {
+  return Object.assign(() => {
     assert.ok(handle !== undefined);
     return handle;
-  };
+  }, { unmount });
 }
 
 /** Send one message into the open Session and let the whole turn finish. */
@@ -258,6 +260,62 @@ test("nothing is written while the switch is unset", async () => {
     assert.equal(workspace().state.running, false);
     assert.equal(workspace().state.pendingMessage, undefined);
     assert.deepEqual(records(page.lines), []);
+  } finally {
+    page.restore();
+  }
+});
+
+test("leaving the session discards paint records queued for its old reply", async () => {
+  const page = browser("1");
+  try {
+    const backend = fakeBackend();
+    const workspace = await mount(backend.client);
+    await openSession(workspace, backend);
+    await sendTurn(workspace, backend);
+    assert.ok(page.frames.length > 0);
+    await act(async () => { workspace().actions.startDraft(); });
+    assert.equal(workspace().state.sessionId, undefined);
+    await act(async () => {
+      for (const frame of page.frames.splice(0)) frame();
+    });
+    assert.deepEqual(records(page.lines).filter(line => line.phase.endsWith("_paint")), []);
+  } finally {
+    page.restore();
+  }
+});
+
+test("a new send supersedes the previous turn's pending paint records", async () => {
+  const page = browser("1");
+  try {
+    const backend = fakeBackend();
+    const workspace = await mount(backend.client);
+    await openSession(workspace, backend);
+    await sendTurn(workspace, backend);
+    await sendTurn(workspace, backend);
+    const latest = records(page.lines).findLast(line => line.phase === "send")?.seq;
+    await act(async () => {
+      for (const frame of page.frames.splice(0)) frame();
+    });
+    const painted = records(page.lines).filter(line => line.phase.endsWith("_paint"));
+    assert.deepEqual(painted.map(line => line.phase), ["first_text_paint", "completed_paint"]);
+    assert.ok(painted.every(line => line.seq === latest));
+  } finally {
+    page.restore();
+  }
+});
+
+test("unmounting discards pending paint records", async () => {
+  const page = browser("1");
+  try {
+    const backend = fakeBackend();
+    const workspace = await mount(backend.client);
+    await openSession(workspace, backend);
+    await sendTurn(workspace, backend);
+    await act(async () => { workspace.unmount(); });
+    await act(async () => {
+      for (const frame of page.frames.splice(0)) frame();
+    });
+    assert.deepEqual(records(page.lines).filter(line => line.phase.endsWith("_paint")), []);
   } finally {
     page.restore();
   }

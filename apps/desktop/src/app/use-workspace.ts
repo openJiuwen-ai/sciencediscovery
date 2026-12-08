@@ -570,6 +570,10 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   useLayoutEffect(() => {
     timingRef.current?.committed();
   }, [run]);
+  useEffect(() => () => {
+    timingRef.current?.dispose();
+    timingRef.current = undefined;
+  }, []);
   const pendingConfigurationRefresh = useRef<DesktopConfigurationRequest | undefined>(undefined);
   const configurationRefreshEpoch = useRef(0);
   const configurationRetryTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -2267,6 +2271,9 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
 
   // ── session lifecycle ────────────────────────────────────────────────────
   const clearSession = useCallback(() => {
+    if (abortRef.current) timingRef.current?.mark("aborted");
+    timingRef.current?.dispose();
+    timingRef.current = undefined;
     clearTimeout(configurationRetryTimer.current);
     configurationRetryTimer.current = undefined;
     pendingConfigurationRefresh.current = undefined;

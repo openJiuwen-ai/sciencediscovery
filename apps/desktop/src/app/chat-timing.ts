@@ -58,15 +58,14 @@ export interface ChatTimingLine {
   [field: string]: unknown;
 }
 
-/** The timing of one turn. Every method tolerates being called again: a phase
- *  is recorded as many times as `mark` names it, and no more than once by
- *  `once` and `paint`. */
+/** The timing of one turn. `mark` records every call; `once` records each
+ *  identity once, and `paint` records each phase once. Disposal is idempotent. */
 export interface ChatTiming {
   /** Record a phase now. A `runId` or `sessionId` given here is repeated on
    *  the turn's later records. */
   mark(phase: string, fields?: Record<string, unknown>): void;
-  /** `mark`, but only the first time the turn names the phase. */
-  once(phase: string, fields?: Record<string, unknown>): void;
+  /** `mark` once per key (the phase by default); a response id can distinguish model turns. */
+  once(phase: string, fields?: Record<string, unknown>, key?: string): void;
   /**
    * Record a phase in the first frame after the DOM change that shows it has
    * been committed — once `committed` has reported that commit.
@@ -82,6 +81,8 @@ export interface ChatTiming {
    * carries the text is not known in advance.
    */
   committed(): void;
+  /** Stop recording and discard pending frames when this turn leaves the view. */
+  dispose(): void;
 }
 
 export interface ChatTimingOptions {
@@ -89,8 +90,8 @@ export interface ChatTimingOptions {
   enabled?: boolean;
   /** A monotonic clock, in milliseconds. */
   now?: () => number;
-  /** Runs a callback in the next animation frame, before that frame is painted. */
-  frame?: (callback: () => void) => void;
+  /** Runs before the next frame is painted; optionally returns a cancellation callback. */
+  frame?: (callback: () => void) => void | (() => void);
   emit?: (line: ChatTimingLine) => void;
 }
 
@@ -105,12 +106,15 @@ function switchedOn(): boolean {
   return readStoredFlag(localStorage, CHAT_TIMING_STORAGE_KEY);
 }
 
-function nextFrame(callback: () => void): void {
+function nextFrame(callback: () => void): void | (() => void) {
   // No animation frames means nothing is painted either — a hidden window, or
   // a host without a display. The phase is then left unrecorded rather than
   // timed as if it had been painted at once.
   const frame = globalThis.requestAnimationFrame;
-  if (typeof frame === "function") frame(() => callback());
+  if (typeof frame === "function") {
+    const id = frame(() => callback());
+    return () => globalThis.cancelAnimationFrame?.(id);
+  }
 }
 
 function writeLine(line: ChatTimingLine): void {
@@ -133,8 +137,11 @@ export function startChatTiming(options: ChatTimingOptions = {}): ChatTiming | u
   let waitingForCommit: string[] = [];
   let waitingForFrame: string[] = [];
   let framePending = false;
+  let disposed = false;
+  let cancelFrame: void | (() => void);
 
   const record = (phase: string, fields?: Record<string, unknown>): void => {
+    if (disposed) return;
     const time = now();
     if (typeof fields?.runId === "string") known.runId = fields.runId;
     if (typeof fields?.sessionId === "string") known.sessionId = fields.sessionId;
@@ -152,26 +159,36 @@ export function startChatTiming(options: ChatTimingOptions = {}): ChatTiming | u
 
   return {
     mark: record,
-    once(phase, fields) {
-      if (named.has(phase)) return;
-      named.add(phase);
+    once(phase, fields, key = phase) {
+      if (disposed || named.has(key)) return;
+      named.add(key);
       record(phase, fields);
     },
     paint(phase) {
-      if (named.has(phase)) return;
+      if (disposed || named.has(phase)) return;
       named.add(phase);
       waitingForCommit.push(phase);
     },
     committed() {
-      if (waitingForCommit.length === 0) return;
+      if (disposed || waitingForCommit.length === 0) return;
       waitingForFrame.push(...waitingForCommit);
       waitingForCommit = [];
       if (framePending) return;
       framePending = true;
-      frame(() => {
+      cancelFrame = frame(() => {
         framePending = false;
+        cancelFrame = undefined;
+        if (disposed) return;
         for (const phase of waitingForFrame.splice(0)) record(phase);
       });
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      waitingForCommit = [];
+      waitingForFrame = [];
+      cancelFrame?.();
+      cancelFrame = undefined;
     },
   };
 }
@@ -204,7 +221,8 @@ export function timeRunEvent(timing: ChatTiming, event: RunStreamEvent | null): 
       // The service sends a response's last text ahead of this event, so the
       // response is complete on the wire when it arrives. A turn interrupted
       // by tool calls has several responses; the last of them ends the reply.
-      timing.mark("reply_end");
+      timing.once("reply_end", { responseId: event.responseId, turn: event.turn },
+        JSON.stringify([event.type, event.responseId, event.turn]));
       break;
     case "assistant.thinking.delta":
     case "assistant.thinking.snapshot":

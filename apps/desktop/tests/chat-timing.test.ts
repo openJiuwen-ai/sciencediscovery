@@ -180,3 +180,58 @@ test("timing is off until the stored switch is set", () => {
     else delete (globalThis as { localStorage?: unknown }).localStorage;
   }
 });
+
+for (const committed of [false, true]) {
+  test(`disposing a turn discards ${committed ? "scheduled" : "uncommitted"} paint records`, () => {
+    const h = harness();
+    const timing = h.start();
+    timing.paint("first_text_paint");
+    if (committed) timing.committed();
+    timing.dispose();
+    timing.committed();
+    h.flushFrame();
+    timing.mark("late_event");
+    timing.once("run.completed");
+    timing.paint("completed_paint");
+    timing.committed();
+    assert.deepEqual(h.lines, []);
+    assert.equal(h.framesWaiting(), 0);
+  });
+}
+
+test("disposing cancels a pending frame once without affecting another turn", () => {
+  let cancelled = 0;
+  const timing = startChatTiming({ enabled: true, frame: () => () => { cancelled += 1; } });
+  assert.ok(timing);
+  timing.paint("first_text_paint");
+  timing.committed();
+  timing.dispose();
+  timing.dispose();
+  assert.equal(cancelled, 1);
+
+  const h = harness();
+  const active = h.start();
+  active.paint("first_text_paint");
+  active.committed();
+  h.flushFrame();
+  assert.deepEqual(phases(h.lines), ["first_text_paint"]);
+});
+
+test("reply end is recorded once per response, including out-of-order duplicates", () => {
+  const h = harness();
+  const timing = h.start();
+  const first = event({ type: "assistant.response.settled", responseId: "one", turn: 1 });
+  const second = event({ type: "assistant.response.settled", responseId: "two", turn: 2 });
+  h.advance(100);
+  timeRunEvent(timing, first);
+  h.advance(200);
+  timeRunEvent(timing, second);
+  h.advance(500);
+  timeRunEvent(timing, first);
+  timeRunEvent(timing, second);
+  assert.deepEqual(h.lines.map(({ phase, responseId, turn, sincePressMs }) =>
+    [phase, responseId, turn, sincePressMs]), [
+    ["reply_end", "one", 1, 100],
+    ["reply_end", "two", 2, 300],
+  ]);
+});
