@@ -45,7 +45,7 @@ import { payloadCompileEnv, pycBudgetVerdict, regionsBelowRatio, PYC_MIN_RATIO }
 import { stagedPatchTag, patchVerifyCommand, patchVerifyFailureDetail } from "./lib/patch-consistency.mjs";
 import { parseAssemblePlatform, assembleDialect, finderAnchorLevel, sitePackagesDepth } from "./lib/assemble-platform.mjs";
 
-import { bundleMacHyperbot } from "./lib/bundle-hyperbot.mjs";
+import { bundleDesktopHyperbot } from "./lib/bundle-hyperbot.mjs";
 
 const shellRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -78,15 +78,12 @@ if (platformError) fail(platformError);
 const dialect = assembleDialect(assemblePlatform);
 say(`platform = ${assemblePlatform} (${dialect.family})`);
 
-const agentBackend = process.env.SD_PACKAGE_BACKEND || "jiuwenswarm";
+const agentBackend = process.env.SD_PACKAGE_BACKEND || "hyperbot";
 if (agentBackend !== "jiuwenswarm" && agentBackend !== "hyperbot") {
   fail("SD_PACKAGE_BACKEND must be jiuwenswarm or hyperbot");
 }
 const includeSwarm = agentBackend === "jiuwenswarm";
-// Bundled Hyperbot Worker+server is macOS-only (bundle-hyperbot.mjs). Linux and
-// Windows Hyperbot packages still stage config/hyperbot for an external
-// headless service; they deliberately omit the JW runtime.
-const includeHyperbot = agentBackend === "hyperbot" && dialect.family === "darwin";
+const includeHyperbot = agentBackend === "hyperbot";
 const sidecars = ["gateway", "memory-graph", "evolve", ...(includeSwarm ? ["adapter"] : [])];
 
 // SIZEOPT W2: the five Python sidecars share one venv (uv workspace,
@@ -1072,7 +1069,8 @@ const compileAll = (pythonExe, target, exclude) =>
 const basePythonExe = join(out, "python", ...dialect.bundledBasePythonPath.split("/"));
 if (includeHyperbot) {
   say("bundling the Hyperbot headless service and Python Worker");
-  await bundleMacHyperbot({
+  await bundleDesktopHyperbot({
+    platform: assemblePlatform,
     destination: join(backendOut, "hyperbot"),
     cache: join(shellRoot, "build", ".hyperbot-cache"),
     python: basePythonExe,
@@ -1266,7 +1264,7 @@ const requiredFiles = [
     join(jwPayload, ".venv", dialect.venvBin, dialect.family === "darwin" ? "jiuwenswarm-start" : "jiuwenswarm-start.exe"),
   ] : [join(backendOut, "config", "hyperbot", "profile.json")]),
   ...(includeHyperbot ? [
-    join(backendOut, "hyperbot", "bin", "node"),
+    join(backendOut, "hyperbot", "bin", dialect.family === "win32" ? "node.exe" : "node"),
     join(backendOut, "hyperbot", "server", "dist", "headless.js"),
     join(backendOut, "hyperbot", "worker", "worker.py"),
     join(backendOut, "hyperbot", "worker", "site-packages", "openjiuwen"),

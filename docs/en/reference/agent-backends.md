@@ -12,11 +12,11 @@ The adapter bridges runs to JiuwenSwarm and proxies remaining HTTP routes to the
 
 ## Use the Hyperbot backend
 
-### macOS ARM64 installer
+### Windows x64 and macOS ARM64 installers
 
-Install the Hyperbot DMG and open ScienceDiscovery from Applications. It starts the bundled Hyperbot headless service and Python Worker automatically. On first launch, it provisions a dedicated Bot and stores its binding under `hyperbot/` in the selected data directory. Later launches reuse that state. Quitting ScienceDiscovery stops the services it started. Configure your model in **System settings → Model registry**.
+Install the Windows Hyperbot installer or macOS Hyperbot DMG, then open ScienceDiscovery. It starts the bundled Hyperbot headless service and Python Worker automatically. On first launch, it provisions a dedicated Bot and stores its binding under `hyperbot/` in the selected data directory. Later launches reuse that state. Quitting ScienceDiscovery stops the services it started. Configure your model in **System settings → Model registry**.
 
-### Source, Linux, and Windows
+### Source and Linux
 
 These deployments connect to a separately installed Hyperbot headless service. ScienceDiscovery owns sessions, approvals, Runner, research workflows, and artifacts. Hyperbot runs the model and tool loop.
 
@@ -73,9 +73,9 @@ SD_PACKAGE_BACKEND=hyperbot bash application/scripts/build-mac-from-scratch.sh
 SD_PACKAGE_BACKEND=hyperbot bash scripts/package-sd-windows.sh all
 ```
 
-The Hyperbot package defaults to the Hyperbot executor and excludes the JiuwenSwarm runtime, its Python adapter, and its patches. The macOS ARM64 build prepares the Hyperbot runtime and Worker dependencies at build time and ships them with the DMG. Regular packages continue to default to JiuwenSwarm.
+The Windows x64 installer and macOS ARM64 DMG ship Hyperbot Headless, Node.js, the Python Worker, and its dependencies. Use `SD_PACKAGE_BACKEND=jiuwenswarm` or the GitHub Actions input `package-backend: jiuwenswarm` to build a JiuwenSwarm installer.
 
-On Linux, use `./ScienceDiscovery-…-hyperbot-linux-aarch64 extract --to ./sd-payload` and point `HYPERBOT_PROFILE` to `app/config/hyperbot/profile.json` in the extracted payload. Serve the app with `./ScienceDiscovery-…-hyperbot-linux-aarch64 serve --env-file /path/to/sd-hyperbot.env`. The Windows installer puts the profile at `backend/config/hyperbot/profile.json` in the application resources directory. Start the separate Hyperbot service first, then run the installed application from the terminal with the SD environment variables. You can also copy the entire `config/hyperbot/` directory from the matching ScienceDiscovery checkout to the Hyperbot host.
+On Linux, use `./ScienceDiscovery-…-hyperbot-linux-aarch64 extract --to ./sd-payload` and point `HYPERBOT_PROFILE` to `app/config/hyperbot/profile.json` in the extracted payload. Serve the app with `./ScienceDiscovery-…-hyperbot-linux-aarch64 serve --env-file /path/to/sd-hyperbot.env`. You can also copy the entire `config/hyperbot/` directory from the matching ScienceDiscovery checkout to the Hyperbot host.
 
 ### Other configuration and tests
 

@@ -109,7 +109,7 @@ for arg in "$@"; do
   esac
 done
 
-SD_PACKAGE_BACKEND="${SD_PACKAGE_BACKEND:-jiuwenswarm}"
+SD_PACKAGE_BACKEND="${SD_PACKAGE_BACKEND:-hyperbot}"
 case "$SD_PACKAGE_BACKEND" in
   jiuwenswarm|hyperbot) export SD_PACKAGE_BACKEND ;;
   *) die "SD_PACKAGE_BACKEND must be jiuwenswarm or hyperbot" ;;

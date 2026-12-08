@@ -12,11 +12,11 @@ adapter 把运行请求转给 JiuwenSwarm，其余 HTTP 路由代理到 API。Pr
 
 ## 使用 Hyperbot 后端
 
-### macOS ARM64 安装包
+### Windows x64 和 macOS ARM64 安装包
 
-安装 Hyperbot 版 DMG 后，从「应用程序」打开 ScienceDiscovery。应用会自动启动随包提供的 Hyperbot headless 和 Python Worker，首次启动会在所选数据目录的 `hyperbot/` 下创建专用 Bot 及绑定。之后启动会复用该数据。退出 ScienceDiscovery 会关闭本次启动的服务。模型在「系统设置 → 模型注册表」配置，正常使用无需设置 Hyperbot 环境变量。
+使用对应的安装包安装后，打开 ScienceDiscovery。应用会自动启动随包提供的 Hyperbot headless 和 Python Worker，首次启动会在所选数据目录的 `hyperbot/` 下创建专用 Bot 及绑定。之后启动会复用该数据。退出 ScienceDiscovery 会关闭本次启动的服务。模型在「系统设置 → 模型注册表」配置，正常使用无需设置 Hyperbot 环境变量。
 
-### 源码、Linux 和 Windows
+### 源码和 Linux
 
 这些方式连接独立部署的 Hyperbot headless 服务。ScienceDiscovery 提供会话、审批、Runner 和科研工作流，Hyperbot 负责模型和工具调用循环。
 
@@ -73,9 +73,9 @@ SD_PACKAGE_BACKEND=hyperbot bash application/scripts/build-mac-from-scratch.sh
 SD_PACKAGE_BACKEND=hyperbot bash scripts/package-sd-windows.sh all
 ```
 
-Hyperbot 版使用 Hyperbot 执行器，移除了 JiuwenSwarm 的运行时、专用 Python adapter 和补丁。macOS ARM64 构建时会准备 Hyperbot 运行时和 Worker 依赖，随 DMG 一起分发。常规打包仍默认选 JiuwenSwarm。
+Hyperbot 版使用 Hyperbot 执行器。Windows x64 安装包和 macOS ARM64 DMG 均内置 Hyperbot Headless、Node.js、Python Worker 及其依赖。也可以通过 `SD_PACKAGE_BACKEND=jiuwenswarm` 或 GitHub Actions 的 `package-backend: jiuwenswarm` 构建 JiuwenSwarm 版。
 
-Linux 包可先用 `./ScienceDiscovery-…-hyperbot-linux-aarch64 extract --to ./sd-payload` 解包，再把 Hyperbot 的 `HYPERBOT_PROFILE` 指向解包目录下 `app/config/hyperbot/profile.json`，并用 `./ScienceDiscovery-…-hyperbot-linux-aarch64 serve --env-file /path/to/sd-hyperbot.env` 启动。Windows 安装包的 profile 位于应用资源目录下的 `backend/config/hyperbot/profile.json`。先启动独立 Hyperbot，再从带 SD 环境变量的终端运行应用。也可把兼容版本源码树中的 `config/hyperbot/` 整目录复制到 Hyperbot 主机。
+Linux 包可用 `./ScienceDiscovery-…-hyperbot-linux-aarch64 extract --to ./sd-payload` 解包，再把 `HYPERBOT_PROFILE` 指向 `app/config/hyperbot/profile.json`，并用 `./ScienceDiscovery-…-hyperbot-linux-aarch64 serve --env-file /path/to/sd-hyperbot.env` 启动 SD。也可把兼容版本源码树中的 `config/hyperbot/` 整目录复制到 Hyperbot 主机。
 
 ### 其他配置和测试
 
