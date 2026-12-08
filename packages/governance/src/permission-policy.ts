@@ -72,10 +72,10 @@ const COMPOUND_LINE = /[;&|<>`$()'"\n]/;
 /**
  * Flags that change what a command destroys rather than which target it touches.
  * A line carrying one is its own class, so approving a benign shape never
- * authorizes its force, privileged or delete-everything variant: `git push
- * --force` does not ride on `git push origin feat`, and `git reset --hard` does
- * not ride on `git reset`. An ordinary flag (`-m`, `--amend`, `-n`) stays out of
- * the key as before.
+ * authorizes its force, privileged or delete-everything variant: `docker run
+ * --privileged …` does not ride on `docker run ubuntu`, and `kubectl delete pods
+ * --all` does not ride on `kubectl delete pods api-0`. An ordinary flag (`-n`,
+ * `--title`) stays out of the key as before.
  */
 const DANGEROUS_FLAGS = new Set([
   "-A", "-D", "-f", "--all", "--force", "--force-if-includes", "--force-with-lease",
@@ -84,7 +84,7 @@ const DANGEROUS_FLAGS = new Set([
 
 /**
  * How many tokens after the program name its subcommand path is: `gh issue
- * edit` is `gh` plus two, `git commit` is `git` plus one. A program that does
+ * edit` is `gh` plus two, `docker run` is `docker` plus one. A program that does
  * not declare one here is not generalized: only its exact line may match it.
  */
 const SUBCOMMAND_DEPTH: Record<string, number> = {
@@ -104,8 +104,9 @@ const SUBCOMMAND_DEPTH: Record<string, number> = {
  * answer could not even re-match itself in a later run and the button promised
  * something it could not do (#2136). A grant now names a declared operation of
  * the tool: `gh issue edit 1` and `gh issue edit 2` share `gh issue edit`,
- * `git commit -m x` and `git commit --amend` share `git commit`, while
- * `gh issue close 2` is its own class.
+ * `docker run ubuntu` and `docker run alpine` share `docker run`, while
+ * `gh issue close 2` is its own class. `git` declares no depth, so every `git`
+ * line is its own class.
  *
  * The depth is the tool's own, not "the first two words": `gh` and `kubectl`
  * declare two tokens (`issue edit`, `get pods`), the other listed programs one.

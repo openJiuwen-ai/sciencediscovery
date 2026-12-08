@@ -84,8 +84,6 @@ test("a host command's class is the program and its declared subcommands (#2136)
   assert.notEqual(directCommandClass("gh issue view 1"), directCommandClass("gh pr view 1"));
   assert.equal(directCommandClass("gh --repo x issue edit 1"), "direct-class:gh --repo x issue edit 1",
     "a flag before the subcommand is complete keeps the line whole");
-  // git declares one token, so the verb is the class and its operands and
-  // flags stay out; a flag before the verb keeps the line whole.
   // git is not declared: every git line is its own class, because its
   // destructive power sits in flags, separators and later operands.
   assert.notEqual(directCommandClass("git commit -m x"), directCommandClass("git commit --amend"));
@@ -97,6 +95,9 @@ test("a host command's class is the program and its declared subcommands (#2136)
   assert.equal(directCommandClass("git push origin feat"), "direct-class:git push origin feat");
   assert.equal(directCommandClass("git -C repo commit -m x"), "direct-class:git -C repo commit -m x");
   // A flag that changes what the command destroys pins the line to itself.
+  // The git pairs below are exact-line cases now (git declares no depth); the
+  // blocklist itself is exercised on a program that still declares depth.
+  assert.notEqual(directCommandClass("docker run --privileged -v /:/host ubuntu"), directCommandClass("docker run ubuntu"));
   assert.notEqual(directCommandClass("git push --force origin other"), directCommandClass("git push origin feat"));
   assert.notEqual(directCommandClass("git push -f origin other"), directCommandClass("git push origin feat"),
     "the short form of --force is the same hazard");
