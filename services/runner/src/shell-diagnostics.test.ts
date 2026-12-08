@@ -3,7 +3,7 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "os:windows", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
-import { shellFailureDiagnostic, stripShimCacheWarnings } from "./shell-diagnostics.js";
+import { shellFailureDiagnostic, createShimWarningStreamFilter, stripShimCacheWarnings } from "./shell-diagnostics.js";
 
 const AVAILABLE = "Use an available command instead of retrying unchanged: python3 and cksum are on the sandbox PATH";
 const DIRECT = "Use an available command or a Python equivalent instead of retrying the same command unchanged";
@@ -91,6 +91,51 @@ test("the replace form of the failure is recognized too", () => {
     "git: error: couldn't replace cache file '/var/folders/qk/x/T/xcrun_db' with newly written file '/var/folders/qk/x/T/xcrun_db-zzz' (errno=Operation not permitted)\n";
   assert.equal(stripShimCacheWarnings(stderr), "");
   assert.equal(shellFailureDiagnostic(1, stderr, "seatbelt")?.code, "SANDBOX_XCRUN_CACHE_DENIED");
+});
+
+// `run_python` and `run_r` reach the same shims as `run_shell`, but only the
+// shell path used to call the strip (#2058). These cases pin the shared filter
+// the streamed log and the result now both use, whatever execution kind
+// produced the bytes.
+test("a streamed stderr loses the shim warnings even when they straddle chunks", () => {
+  const filter = createShimWarningStreamFilter();
+  const warning = "python3: error: couldn't create cache file '/var/folders/qk/x/T/xcrun_db-abc' (errno=Operation not permitted)\n";
+  // Split inside the path, where a per-chunk regex would match neither half.
+  const cut = warning.indexOf("/xcrun_db") + 4;
+  assert.equal(filter.write("stderr", warning.slice(0, cut)), "", "a partial line is held back, not emitted");
+  assert.equal(filter.write("stderr", warning.slice(cut)), "");
+  assert.equal(filter.flush(), "");
+});
+
+test("the streamed filter keeps the program's own stderr lines verbatim", () => {
+  const filter = createShimWarningStreamFilter();
+  const warning = "python3: error: couldn't create cache file '/var/folders/qk/x/T/xcrun_db-abc' (errno=Operation not permitted)\n";
+  const emitted = filter.write("stderr", `${warning}Traceback (most recent call last):\n  File "x.py", line 1\n`);
+  assert.equal(emitted, 'Traceback (most recent call last):\n  File "x.py", line 1\n',
+    "whole lines pass through, and nothing is trimmed or collapsed");
+  assert.equal(filter.write("stderr", "ValueError: boom\n"), "ValueError: boom\n");
+  assert.equal(filter.flush(), "");
+});
+
+test("a trailing partial line is released by flush, and only then", () => {
+  const filter = createShimWarningStreamFilter();
+  assert.equal(filter.write("stderr", "half a line"), "");
+  assert.equal(filter.flush(), "half a line");
+  assert.equal(filter.flush(), "", "flush is idempotent");
+});
+
+test("stdout is never filtered: the warning shape only appears on stderr", () => {
+  const filter = createShimWarningStreamFilter();
+  const line = "couldn't create cache file '/var/folders/qk/x/T/xcrun_db-abc' (errno=Operation not permitted)\n";
+  assert.equal(filter.write("stdout", line), line);
+});
+
+test("a near-miss cache line survives the streamed filter too", () => {
+  // Same rule as the whole-string strip: only the shim's own `xcrun_db` cache
+  // is dropped, so another tool's cache complaint keeps its stderr.
+  const filter = createShimWarningStreamFilter();
+  const nearMiss = "mytool: error: couldn't create cache file '/tmp/other-db' (errno=Operation not permitted)\n";
+  assert.equal(filter.write("stderr", nearMiss), nearMiss);
 });
 
 test("a sandbox write denial outside the shim cache names the path and the way out", () => {

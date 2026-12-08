@@ -202,7 +202,7 @@ test("run_shell selects the latest environment by ID and preserves its execution
   assert.equal(executedToolCallId, "tool-call");
   const modelText = result.content[0]?.type === "text" ? result.content[0].text : "";
   assert.deepEqual(JSON.parse(modelText.split("\nstdout:\n", 1)[0]!), {
-    executionId: "execution", state: "completed", exitCode: 0,
+    executionId: "execution", state: "completed", outcome: "succeeded", exitCode: 0,
     createdFiles: [], modifiedFiles: [],
   });
   assert.match(modelText, /\nstdout:\nok\nstderr:\n$/);
@@ -2659,6 +2659,9 @@ test("run_shell exposes a compact model result without execution internals or en
   assert.deepEqual(modelResult, {
     executionId: "execution-visible",
     state: "failed",
+    // The mock keeps the pre-#2058 `state: "failed"` shape for a command that
+    // exited 127; the outcome is derived from the exit code the same way.
+    outcome: "command-failed",
     exitCode: 127,
     stdout: "shell-test:\nbash\n",
     stderr: "head: command not found\n",
@@ -2671,6 +2674,7 @@ test("run_shell exposes a compact model result without execution internals or en
       blockedHosts: [{ host: "blocked.example:443", reason: "not approved" }],
       instruction: "Request the complete host set before a new execution",
     },
+    instruction: "The command ran to completion and exited non-zero. That is the command's own result, not an execution failure: read exitCode, stdout and stderr before deciding what to do next, and do not retry the same command unchanged.",
   });
   assert.deepEqual(response.details, {
     ...modelResult, id: "execution-visible", agentId: "agent-internal", runnerId: "runner-internal",
@@ -2883,6 +2887,48 @@ test("Shell progress observation failures and aborts preserve execution semantic
   const withoutObserver = await tool.execute("plain", { command: "search" });
   assert.equal(withoutObserver.isError, false);
   assert.equal(logs, 1, "ordinary calls do not read live logs");
+});
+
+test("a command's own non-zero exit is reported as a result, not as a tool error", async () => {
+  // #2058: `find` returning 1 for an unreadable directory used to arrive as
+  // `isError: true` with an empty stderr, which reads exactly like a sandbox
+  // that never started. The exit code now travels as the command's verdict.
+  const failed = {
+    id: "exit-1", state: "completed", outcome: "command-failed",
+    result: { exitCode: 1, stdout: "", stderr: "" },
+  } as unknown as import("@sciencediscovery/schema").AgentShellExecution;
+  const tools = createWorkspaceTools(process.cwd(), {
+    enabledConnectorIds: [], executePython: async () => { throw new Error("unused"); },
+    executeShell: async () => { throw new Error("unused"); },
+    shellExecutions: {
+      start: async () => failed, wait: async () => failed,
+      logs: async () => ({ chunks: [], nextCursor: 0, retentionTruncated: false, truncated: false }),
+      get: async () => failed, list: () => [failed], cancel: async () => failed,
+    },
+  });
+  const result = await tools.find((tool) => tool.name === "run_shell")!.execute("exit-1", { command: "find . -iname '*.csv'" });
+  assert.equal(result.isError, false, "the runner did its job; only the command said no");
+  assert.equal((result.details as { exitCode?: number }).exitCode, 1, "the exit code is still reported truthfully");
+  assert.equal((result.details as { outcome?: string }).outcome, "command-failed");
+  assert.match(JSON.stringify(result.content), /not an execution failure/);
+});
+
+test("an execution that never produced a result is still a tool error", async () => {
+  const broken = {
+    id: "no-result", state: "failed", outcome: "infrastructure-failed", error: "sandbox setup failed",
+  } as unknown as import("@sciencediscovery/schema").AgentShellExecution;
+  const tools = createWorkspaceTools(process.cwd(), {
+    enabledConnectorIds: [], executePython: async () => { throw new Error("unused"); },
+    executeShell: async () => { throw new Error("unused"); },
+    shellExecutions: {
+      start: async () => broken, wait: async () => broken,
+      logs: async () => ({ chunks: [], nextCursor: 0, retentionTruncated: false, truncated: false }),
+      get: async () => broken, list: () => [broken], cancel: async () => broken,
+    },
+  });
+  const result = await tools.find((tool) => tool.name === "run_shell")!.execute("no-result", { command: "find . -iname '*.csv'" });
+  assert.equal(result.isError, true, "nothing ran to completion, so this is a failure");
+  assert.equal((result.details as { outcome?: string }).outcome, "infrastructure-failed");
 });
 
 test("run_shell foreground wait preserves the full wait_ms budget across a clock tick before the first wait", async () => {

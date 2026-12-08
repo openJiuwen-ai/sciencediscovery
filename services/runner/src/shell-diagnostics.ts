@@ -19,6 +19,10 @@ import type { SandboxKind, ShellExecutionDiagnostic } from "@sciencediscovery/sc
 const SHIM_CACHE_WARNING =
   /^[^\r\n]*couldn't (?:create|replace|open) cache file '[^']*\/xcrun_db[^']*'[^\r\n]*Operation not permitted[^\r\n]*$/gmu;
 
+/** The same shape, matched against one already-complete line. */
+const SHIM_WARNING_LINE =
+  /^[^\r\n]*couldn't (?:create|replace|open) cache file '[^']*\/xcrun_db[^']*'[^\r\n]*Operation not permitted[^\r\n]*$/u;
+
 /** Drop the shim cache warnings; every other stderr line is left untouched. */
 export function stripShimCacheWarnings(stderr: string): string {
   const withoutWarnings = stderr.replace(SHIM_CACHE_WARNING, "");
@@ -28,6 +32,47 @@ export function stripShimCacheWarnings(stderr: string): string {
   // stderr that was nothing but warnings as empty.
   const collapsed = withoutWarnings.replace(/\n{2,}/gu, "\n").replace(/^\n+|\n+$/gu, "");
   return collapsed.length === 0 ? "" : `${collapsed}\n`;
+}
+
+/** A line longer than this is passed through instead of being held back: no
+ *  warning is this long, and an endless line must not grow without bound. */
+const MAX_PARTIAL_LINE = 8_192;
+
+/**
+ * The same filter for a *streamed* stderr, which arrives in arbitrary byte
+ * splits: a warning can straddle two chunks, so a per-chunk regex would miss it
+ * and leave a fragment in `execution_logs`. Each line is decided only once it is
+ * complete, and the trailing partial line is held back until `flush()`.
+ *
+ * Unlike `stripShimCacheWarnings` this never trims or collapses, because the
+ * pieces are reassembled into one stream and whitespace between them is real.
+ */
+export function createShimWarningStreamFilter(): {
+  write(stream: "stdout" | "stderr", text: string): string;
+  flush(): string;
+} {
+  let pending = "";
+  return {
+    write(stream, text) {
+      if (stream !== "stderr") return text;
+      pending += text;
+      const lastNewline = pending.lastIndexOf("\n");
+      if (lastNewline < 0) {
+        if (pending.length < MAX_PARTIAL_LINE) return "";
+        const oversized = pending;
+        pending = "";
+        return SHIM_WARNING_LINE.test(oversized) ? "" : oversized;
+      }
+      const ready = pending.slice(0, lastNewline + 1);
+      pending = pending.slice(lastNewline + 1);
+      return ready.split("\n").filter((line) => !SHIM_WARNING_LINE.test(line)).join("\n");
+    },
+    flush() {
+      const rest = pending;
+      pending = "";
+      return rest.length === 0 || SHIM_WARNING_LINE.test(rest) ? "" : rest;
+    },
+  };
 }
 
 /**
