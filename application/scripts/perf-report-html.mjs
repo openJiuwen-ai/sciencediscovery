@@ -634,7 +634,21 @@ const historyRuns = (() => {
   }
   return runs;
 })();
-const hasRealHistory = historyRuns.length >= 2;
+// A single measured run is still worth DRAWING - it is the one point that says
+// how far this measurement sits from its budget, which is the first question a
+// reader has. This was `>= 2`, chosen when the section was read as "trend"
+// only, and it contradicted sparklineSvg below: that function carries an
+// explicit `series.length === 1` x-coordinate branch and a comment saying "a
+// lone point renders its dot", so the drawing code supported one point all
+// along and the gate above it made that path unreachable.
+//
+// What a single point must NOT do is pretend to be a trend: with one run there
+// is no prior measurement, so `prevMeasured()` returns null and the 环比 column
+// stays empty (it is already written that way). The section title says
+// 本次测量 (this measurement) instead of 趋势 (trend) so the axis is not read
+// as a series that happens to be short. Two or more runs keep the old wording
+// and the old behaviour.
+const hasRealHistory = historyRuns.length >= 1;
 // F19/F24: the cards and the headline are built from SIX metric GROUPS, each
 // tracked as judged / not-run (with reason). The old shape counted only
 // hang/regression into the banner, so a missing sessions.json (skip-smoke,
@@ -874,9 +888,11 @@ const cardsHtml = cards.map(cardSection).join("\n");
 // --- trend section (the curves) ---------------------------------------------------
 // one card per metric, one row per component: sparkline (x = run, y = ms,
 // budget dashed) + the latest value + delta-vs-previous-run. ⑥ is skipped
-// (a residue sweep is pass/fail — there is no duration to curve). With no
-// history (only the current run), one hint line renders instead: the
-// curves are for SEEING the wobble, and one point is not a wobble.
+// (a residue sweep is pass/fail — there is no duration to curve).
+// hasRealHistory is >= 1, not >= 2: a single run still draws its point and
+// its budget line, titled 本次测量 rather than 趋势 because one point has no
+// direction to describe. Only a metric with NO drawable measurement at all
+// falls through to the hint line below.
 function trendRowFor(runs, comp, sessionKind) {
   // rows aligned to the run chain, null where that run lacks the point
   const series = runs.map((run) => {
@@ -906,12 +922,22 @@ function trendSectionHtml() {
     const filteredNote = machineFiltered > 0
       ? `（已过滤 ${machineFiltered} 个其他机器的 run：跨机器时长不可比——见卡头机器标注；--machine-filter=off 可关闭）`
       : "";
-    return `<p class="hint" style="margin:4px 0 12px">历史趋势：暂无可比历史 run（本次为第一个数据点，再次运行后此处将出现曲线）${filteredNote}。</p>`;
+    // Reachable only when there is no measurement at all to draw (this run's
+    // own rows were missing or unreadable) - a single measured run now renders
+    // its point, so the old wording ("本次为第一个数据点") would describe a card
+    // that is no longer hidden.
+    return `<p class="hint" style="margin:4px 0 12px">历史趋势：没有可绘制的测量点（本次 run 未产出门禁行）${filteredNote}。</p>`;
   }
   const labels = historyRuns.map((r) => esc(r.label));
-  const headerLabel = labels.length > 8
-    ? `趋势（${labels.length} 个 run，左起最早 → 右最新：${esc(labels[0])} … ${labels[labels.length - 1]}）`
-    : `趋势（左起最早 → 右最新：${labels.join(" → ")}）`;
+  // One run is a measurement, not a trend. Same cards, same points, honest
+  // word: with a single point there is no "left to right" direction to state,
+  // so the arrow narrative would describe an axis that does not exist yet.
+  const isSinglePoint = labels.length === 1;
+  const headerLabel = isSinglePoint
+    ? `本次测量（1 个数据点：${labels[0]}；再次运行后此处将变为趋势曲线）`
+    : labels.length > 8
+      ? `趋势（${labels.length} 个 run，左起最早 → 右最新：${esc(labels[0])} … ${esc(labels[labels.length - 1])}）`
+      : `趋势（左起最早 → 右最新：${labels.join(" → ")}）`;
   // machine split note: the chain is THIS machine's runs only — the other
   // machine's runs (the win box next to this mac, or vice versa) were
   // filtered out, and the report says so instead of silently narrowing.
@@ -978,7 +1004,7 @@ function trendSectionHtml() {
         color: c.unit === "MB" ? "#8b5cf6" : "#0ea5e9",
         runLabels: historyRuns.map((h) => h.label),
         runTitles: historyRuns.map((h) => h.title || h.label),
-        label: `${c.title} · ${r.component} 跨 ${historyRuns.length} 个 run 的趋势（虚线为预算）`,
+        label: `${c.title} · ${r.component} ${historyRuns.length === 1 ? "本次测量（1 个数据点，虚线为预算）" : `跨 ${historyRuns.length} 个 run 的趋势（虚线为预算）`}`,
       });
       const val = c.unit === "MB" ? fmtMB(latest?.row.durationMs) : fmtMs(latest?.row.durationMs);
       const prev = latest ? prevMeasured(series, latest.idx) : null;
@@ -1143,7 +1169,7 @@ function trendSectionHtml() {
           color: c.unit === "MB" ? "#8b5cf6" : "#0ea5e9",
           runLabels: historyRuns.map((h) => h.label),
           runTitles: historyRuns.map((h) => h.title || h.label),
-          label: `${c.title} · 指标曲线 ${metricLabel}，跨 ${historyRuns.length} 个 run`,
+          label: `${c.title} · 指标曲线 ${metricLabel}，${historyRuns.length === 1 ? "本次测量（1 个数据点）" : `跨 ${historyRuns.length} 个 run`}`,
         });
         if (metricBig) {
           metricCurveHtml = `<div class="metric-curve">

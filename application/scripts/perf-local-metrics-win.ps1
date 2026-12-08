@@ -40,9 +40,13 @@
 #   SD_PERF_MACHINE     machine tag written into every D3 JSON (see above)
 #   SD_INSTALL_BUDGET    hang budget ms for the install gate (default 300000)
 #   SD_SMOKE_TIMEOUT_MS / SD_SMOKE_KEEP / SD_SMOKE_SKIP_LOCK / SD_SMOKE_NO_CHAT
+#   SD_SMOKE_DATA_DIR
 #                       forwarded to perf-smoke-win.ps1 (see its header;
 #                       SKIP_LOCK is for mock runs ONLY). The smoke needs
 #                       node on PATH (mock + gate are node CLIs).
+#                       DATA_DIR reuses a warm data dir instead of the
+#                       throwaway one - a local steady-state measurement
+#                       knob, off by default so CI keeps the first-run shape.
 #   SD_SMOKE_LOG_OUT    (set by the chain) the judged delta the report tees
 
 param(
@@ -59,6 +63,14 @@ function Die([string]$Message) {
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $AppRoot = Split-Path -Parent $ScriptDir
 $ReleaseDir = Join-Path $AppRoot "release"
+
+# PS 5.1 compat: every log this chain captures is written BOM-less via this
+# encoder. Set-Content / Out-File -Encoding utf8 would prepend EF BB BF, and
+# a BOM in a judged log makes the FIRST line fail any ^-anchored parser (the
+# perf gate's session split drops the module-load event and reports "no perf
+# sessions found" - a usage error about a healthy build). -Encoding
+# utf8NoBOM is PS 7+ only, so UTF8Encoding($false) is the portability floor.
+$script:utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
 # --- installer discovery ---------------------------------------------------------
 if (-not $Installer) {
@@ -96,20 +108,34 @@ function Note-Rc([string]$Name, [int]$Rc) {
 }
 function Tee-Run([string]$LogPath, [scriptblock]$Block) {
   # run the block, capture ALL output to the log, return the exit code.
-  # PS 5.1: `$LASTEXITCODE` must be read IMMEDIATELY after the native call
-  # - piping the call itself (`& $Block | Out-String`) drops it, because
-  # the pipeline runs Out-String between the native exit and the read.
+  #
+  # $LASTEXITCODE after a pipeline: measured on PS 5.1.26100.9818, piping a
+  # native call into Out-String does NOT clear it - `& node -e "exit 3" | Out-String`
+  # still leaves $LASTEXITCODE = 3, whether or not the pipeline's output is
+  # assigned. This comment used to claim the opposite ("piping the call itself
+  # drops it"), which was wrong; kept here as a correction so the next reader
+  # does not go looking for a transfer bug that does not exist.
+  #
+  # What DOES clobber it: running any OTHER native command before the read -
+  # `& $Block | Out-String; & node -e "exit 0"; $LASTEXITCODE` reports 0, the
+  # second command's code. That is the real constraint this function relies on:
+  # the block's LAST native command must be the gate itself (it is - every
+  # caller ends on node/perf-*.mjs or the .ps1 gate), and nothing native may be
+  # inserted between the pipeline and the read below. Insert one and the chain
+  # silently records the wrong gate's verdict.
   $savedEap = $ErrorActionPreference
   $ErrorActionPreference = "Continue"
   try {
     $outText = & $Block 2>&1 | Out-String
   } finally {
-    # read while it is still fresh (Out-String already ran; the code is
-    # from the LAST native command inside the block - the gate itself)
+    # read immediately after the pipeline; see the constraint above
     $rc = $LASTEXITCODE
     $ErrorActionPreference = $savedEap
   }
-  $outText | Out-File -FilePath $LogPath -Encoding utf8
+  # BOM-less on purpose: PS 5.1's `Out-File -Encoding utf8` prepends EF BB BF,
+  # and these are the capture logs a human (and the report's evidence panels)
+  # read back. -Encoding utf8NoBOM is PS 7+ only, so this is the PS 5.1 form.
+  [System.IO.File]::WriteAllText($LogPath, $outText, $script:utf8NoBom)
   $outText | Write-Host
   return $rc
 }
