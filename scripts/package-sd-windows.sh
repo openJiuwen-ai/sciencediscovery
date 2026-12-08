@@ -57,6 +57,11 @@
 #      下载会 fetch failed —— 预检会提前警告；救援法：把任一旧 checkout 的
 #      .tmp/runner-sea-build/.downloads/*.tar.xz 复制到本仓库同路径（文件名与
 #      manifest 一致，SHA256 自动校验，即跳过下载）。
+#   8. 仓库目录不能太深。Windows 文件路径上限 260 字符；dist 阶段 PyInstaller 要把
+#      jw 包里最深的文件复制到 application\build\... 下，仓库目录超过 45 字符左右
+#      （精确值由预检按实测数据算出）就会在跑完 40 分钟后以 FileNotFoundError 失败。
+#      预检会提前拦截并提示；解法是把仓库放到短目录（如 D:\sdpkg）。
+#      git 的 core.longpaths 对此无效（它只管 git 检出，不管 Python 写文件）。
 #
 # 版本号备忘：产物名 = artifactName 模板（electron-builder.yml），其中 ${version} 直接
 # 展开 application/package.json 的 version（含 rc 连字符形式，如 0.5.0-rc1）。
@@ -154,9 +159,36 @@ do_check() {
   # 合并视图读取（system -> global -> local 继承）；只查 --global 会把
   # system 层已开启的机器误判为未开启
   if [[ "$(git -C "$REPO" config core.longpaths 2>/dev/null || true)" == "true" ]]; then
-    pass "core.longpaths" "true"
+    pass "core.longpaths" "true（仅管 git 检出；Python/PyInstaller 写文件不受它保护，见下一项）"
   else
     bad "core.longpaths" "未开启（git config --global core.longpaths true）"
+  fi
+
+  # 构建期路径长度：Windows 对文件路径有 260 字符上限（可用 259）。dist 阶段
+  # PyInstaller 要把 jw 包里最深的文件复制到
+  #   <仓库>\application\build\resources\backend\jw\frozen\sd-jw\sd-jw\<包内相对路径>
+  # 包内相对路径实测最长 155 字符，前缀 57 字符，所以仓库目录超过 45 字符必然失败
+  # （报 FileNotFoundError，但源文件其实存在）。失败发生在 dist 阶段——跑完 40 分钟
+  # 才暴露，且 PyInstaller 的真实报错会被 jw 的日志挤出截断窗口（见 assemble
+  # 5.5）。这里提前到预检，5 秒内给出明确提示。
+  # 注意：git 的 core.longpaths 对这一步无效，PyInstaller 走的是 Python 的 open()。
+  # 上限不在这里写死：由 application/scripts/lib/freeze-build-guards.mjs 用实测的
+  # 前缀与最深相对路径算出（jw 包变深时只改那一处），测试也钉住了这几个数字。
+  # 例外：Windows 长路径支持已开启时（注册表 LongPathsEnabled=1）Python 不受 260
+  # 限制，此时只提示不拦截。
+  local repo_len="${#REPO_WIN}" repo_max long_paths=0
+  repo_max="$(node --input-type=module -e "import { maxCheckoutRootLength } from '$(cygpath -m "$REPO")/application/scripts/lib/freeze-build-guards.mjs'; process.stdout.write(String(maxCheckoutRootLength()))" 2>/dev/null || echo 45)"
+  if command -v reg.exe >/dev/null 2>&1; then
+    local reg_out
+    reg_out=$(reg.exe query "HKLM\SYSTEM\CurrentControlSet\Control\FileSystem" //v LongPathsEnabled 2>/dev/null | tr -d '\r' | grep -i "LongPathsEnabled" || true)
+    [[ "$reg_out" =~ 0x1 ]] && long_paths=1
+  fi
+  if (( repo_len <= repo_max )); then
+    pass "仓库路径长度" "${repo_len} 字符（上限 ${repo_max}，当前余量 $((repo_max - repo_len))）"
+  elif (( long_paths )); then
+    pass "仓库路径长度" "${repo_len} 字符，超过常规上限 ${repo_max}，但系统已开启长路径支持"
+  else
+    bad "仓库路径长度" "${repo_len} 字符，超过上限 ${repo_max} —— dist 阶段 PyInstaller 复制文件会失败。请把仓库放到更短的目录（如 D:\\sdpkg），或开启 Windows 长路径支持（注册表 LongPathsEnabled=1）后重试"
   fi
   # dist 仅消费已构建的 Runner SEA，application 的 dist 命令会检查它们。
   if [[ "$START_AT" != "dist" ]]; then
