@@ -1443,6 +1443,16 @@ test("win smoke: perf-smoke-win.ps1 keeps the mac smoke's rails and chat chain (
   assert.ok(mac.includes("sd-mock-model.mjs") && ps1.includes("sd-mock-model.mjs"), "parity: both use the same one-file mock");
   assert.ok(mac.includes("perf-gate.mjs") && ps1.includes("perf-gate.mjs"), "parity: both judge through the same gate");
   assert.ok(mac.includes("warmup-done") && ps1.includes("warmup-done"), "parity: both settle by the warmup-done budget (F14)");
+
+  // Windows Hyperbot packages have no bundled Hyperbot — the smoke must start
+  // sd-mock-hyperbot and inject SCIENCE_AGENT_HYPERBOT_* before launch, and
+  // must preserve first-chat-sse.log on Die (Package 48001338203 lost it).
+  assert.ok(ps1.includes("sd-mock-hyperbot.mjs"), "win hyperbot: smoke starts sd-mock-hyperbot.mjs for external headless");
+  assert.ok(/Start-HyperbotFixture/.test(ps1), "win hyperbot: Start-HyperbotFixture before app launch");
+  assert.ok(ps1.includes("SCIENCE_AGENT_HYPERBOT_URL"), "win hyperbot: injects SCIENCE_AGENT_HYPERBOT_URL into the app process");
+  assert.ok(ps1.includes("SCIENCE_AGENT_HYPERBOT_MODEL"), "win hyperbot: fixed-route MODEL matches the smoke mock model id");
+  assert.ok(/Preserve-Evidence/.test(ps1) && ps1.includes("first-chat-sse.log"), "win evidence: Preserve-Evidence copies first-chat-sse.log out of the throwaway dir");
+  assert.ok(/try \{ Preserve-Evidence \} catch/.test(ps1), "win evidence: Die calls Preserve-Evidence before exit");
 });
 
 // --- round 2 settles too (F57). The warm session emits its own AGENT-READY
@@ -1809,7 +1819,9 @@ test("F62: the README's stated test count matches the suite it names", () => {
     { encoding: "utf8", env: childEnv },
   );
   assert.equal(res.status, 0, `the suite the README names must pass\nstderr: ${res.stderr}`);
-  const total = res.stdout.match(/^# tests (\d+)$/m);
+  // Node's test runner used to print `# tests N`; recent versions print
+  // `ℹ tests N` instead. Accept either so F62 does not red on runner chrome.
+  const total = res.stdout.match(/^(?:#|ℹ) tests (\d+)$/m);
   assert.ok(total, "the runner printed a test total");
   assert.equal(stated, Number(total[1]), `F62: README says ${stated} 项, suite has ${total[1]}`);
 });
