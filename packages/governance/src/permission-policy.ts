@@ -70,6 +70,19 @@ const WRAPPER_PROGRAMS = new Set([
 const COMPOUND_LINE = /[;&|<>`$()'"\n]/;
 
 /**
+ * Flags that change what a command destroys rather than which target it touches.
+ * A line carrying one is its own class, so approving a benign shape never
+ * authorizes its force, privileged or delete-everything variant: `git push
+ * --force` does not ride on `git push origin feat`, and `git reset --hard` does
+ * not ride on `git reset`. An ordinary flag (`-m`, `--amend`, `-n`) stays out of
+ * the key as before.
+ */
+const DANGEROUS_FLAGS = new Set([
+  "-A", "--all", "--force", "--force-if-includes", "--force-with-lease", "--hard",
+  "--mirror", "--no-verify", "--privileged",
+]);
+
+/**
  * How many tokens after the program name its subcommand path is: `gh issue
  * edit` is `gh` plus two, `git commit` is `git` plus one. A program that does
  * not declare one here is not generalized: only its exact line may match it.
@@ -149,6 +162,8 @@ export function directCommandClass(command: string, scope?: DirectHostScope): st
   const base = ((): string => {
     if (!program || program.includes("=")) return exact;
     if (COMPOUND_LINE.test(line) || WRAPPER_PROGRAMS.has(name)) return exact;
+    // A flag that changes what the command destroys pins the line to itself.
+    if (tokens.some((token) => DANGEROUS_FLAGS.has(token))) return exact;
     // A program without a declared subcommand only matches its own line.
     if (depth === 0) return exact;
     const words: string[] = [];
