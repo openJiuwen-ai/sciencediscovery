@@ -104,6 +104,15 @@ function startStreamStub(): Promise<void> {
   });
 }
 
+/** The fold exposes the timestamp of the progress frame it last folded, so the
+ *  spec can pause the fake clock exactly 45 s after it. `fastForward` leaves the
+ *  clock running, which let a loaded host render 46 s against a 45 s assertion. */
+async function progressAtOf(page: Page): Promise<number> {
+  const fold = page.locator(".run-fold");
+  await expect(fold).toHaveAttribute("data-progress-at", /^\d+$/u);
+  return Number(await fold.getAttribute("data-progress-at"));
+}
+
 function liveStream(sessionId: string): LiveStream {
   const stream = streams.get(sessionId);
   if (!stream) throw new Error(`no live stream for ${sessionId}`);
@@ -111,9 +120,10 @@ function liveStream(sessionId: string): LiveStream {
 }
 
 /** The POST reaches the proxy and the stub asynchronously; wait for its
- *  connection rather than racing the click. */
+ *  connection rather than racing the click. The bound is generous: on a loaded
+ *  host the request and the Vite proxy can take several seconds. */
 async function waitForLiveStream(sessionId: string): Promise<LiveStream> {
-  for (let attempt = 0; attempt < 200; attempt += 1) {
+  for (let attempt = 0; attempt < 800; attempt += 1) {
     const stream = streams.get(sessionId);
     if (stream) return stream;
     await new Promise((resolve) => setTimeout(resolve, 25));
@@ -234,6 +244,7 @@ for (const item of CASES) {
     });
     await page.setViewportSize({ width: 1440, height: 900 });
 
+    let progressAt = 0;
     const run = runRecord(session.id, prompt);
     await journey.step("发送请求并进入运行中", "运行开始后，折叠行以服务端发布的第一轮作为阶段，而不是停在固定的“正在规划下一步”。", async () => {
       await openSession(page, item.title);
@@ -267,16 +278,23 @@ for (const item of CASES) {
     });
 
     await journey.step("长时间没有进展时显示真实预算", "45 秒没有新进展后，状态行说明已静默时长、服务端空闲上限和剩余量，而非编造百分比。", async () => {
-      await page.clock.fastForward(45_000);
+      // The plan event in the previous step stamped a newer progress time.
+      progressAt = await progressAtOf(page);
+      await page.clock.pauseAt(new Date(progressAt + 45_000));
       const note = page.locator(".run-progress-note");
       await expect(note).toHaveAttribute("role", "status");
       await expect(note).toContainText(item.quiet);
       await expect(note).toContainText(item.remaining);
+      // Playwright disables animations for the screenshot, which needs a
+      // running frame clock; resume only after the exact assertions.
+      await page.clock.resume();
       await screenshot(page, testInfo, `02-slow-${item.locale}.png`);
     });
 
     await journey.step("超过服务端上限时明确提示可能已停止", "超过 240 秒空闲上限后，状态行改成“可能已停止”，且没有声称收到了超时通知。", async () => {
-      await page.clock.fastForward(IDLE_BUDGET_MS);
+      // Jump the date past the bound; the running interval renders it. A 240 s
+      // pauseAt would replay every one-second interval in between.
+      await page.clock.setSystemTime(new Date(progressAt + 45_000 + IDLE_BUDGET_MS));
       const note = page.locator(".run-progress-note");
       await expect(note).toHaveAttribute("data-overdue", "true");
       await expect(note).toContainText(item.overdue);
@@ -505,10 +523,12 @@ test("a replayed running tool waits for live progress before showing the budget"
   // clock: the note is measured from the fold's timestamp, so advancing twice
   // in one tick is a race the product does not have.
   await expect(page.locator(".run-fold")).toHaveAttribute("data-progress-live", "true");
-  await page.clock.fastForward(45_000);
+  const progressAt = await progressAtOf(page);
+  await page.clock.pauseAt(new Date(progressAt + 45_000));
   const note = page.locator(".run-progress-note");
   await expect(note).toContainText("已 45 秒没有新进展");
   await expect(note).not.toHaveAttribute("data-overdue", "true");
+  await page.clock.resume();
   await screenshot(page, testInfo, "08-reopen-running-tool-live-progress.png");
   stream.end();
 });
