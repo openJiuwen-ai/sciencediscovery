@@ -40,9 +40,13 @@
 #   SD_PERF_MACHINE     machine tag written into every D3 JSON (see above)
 #   SD_INSTALL_BUDGET    hang budget ms for the install gate (default 300000)
 #   SD_SMOKE_TIMEOUT_MS / SD_SMOKE_KEEP / SD_SMOKE_SKIP_LOCK / SD_SMOKE_NO_CHAT
+#   SD_SMOKE_DATA_DIR
 #                       forwarded to perf-smoke-win.ps1 (see its header;
 #                       SKIP_LOCK is for mock runs ONLY). The smoke needs
 #                       node on PATH (mock + gate are node CLIs).
+#                       DATA_DIR reuses a warm data dir instead of the
+#                       throwaway one - a local steady-state measurement
+#                       knob, off by default so CI keeps the first-run shape.
 #   SD_SMOKE_LOG_OUT    (set by the chain) the judged delta the report tees
 
 param(

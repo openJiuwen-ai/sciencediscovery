@@ -1403,7 +1403,19 @@ test("win smoke: perf-smoke-win.ps1 keeps the mac smoke's rails and chat chain (
   assert.ok(/openai-chat-completions/.test(ps1), "chat 4: the wire family the API requires (variant names rejected)");
   assert.ok(/effective\.modelId/.test(ps1) && /-ne \$model\.id/.test(ps1), "chat 4: settings PUT round-trip verification (F34 fixture-fault guard)");
   assert.ok(/"status":"\(completed\|failed\|cancelled\|interrupted\)"/.test(ps1), "chat 5: F40 terminal set matches the schema's own RunStatus values");
-  assert.ok(/run-enqueue","run-schedule","agent-build","skills-list","skills-import","model-dispatch","first-byte","recording-done/.test(ps1), "chat 5: the eight api components' budgets sum bounds the drain (F39)");
+  // F71b: the budget reader moved out of an inline `node -e` into
+  // scripts/read-perf-budget.cjs, because PS 5.1 strips the single quotes
+  // before the native call and node then parses the remains as ESM. The
+  // segment list and the argv-path rule now live in THAT file — asserting
+  // them against perf-smoke-win.ps1 would keep passing on the comment text
+  // the move left behind, so a regression in the reader would stay green
+  // (review P2 on this head). Pin the real source, and keep one assertion
+  // that the .ps1 actually invokes it at both call sites.
+  const reader = readFileSync(join(here, "scripts", "read-perf-budget.cjs"), "utf8");
+  assert.ok(
+    /"run-enqueue",\s*"run-schedule",\s*"agent-build",\s*"skills-list",\s*"skills-import",\s*"model-dispatch",\s*"first-byte",\s*"recording-done"/.test(reader),
+    "chat 5: the eight api components' budgets sum bounds the drain (F39) — pinned in read-perf-budget.cjs, where the list now lives",
+  );
   assert.ok(/CancellationTokenSource/.test(ps1), "chat 5: PS 5.1 HttpClient.Timeout does not cut a stalled stream — the CTS is the real bound");
   // bot round-20 F54/F55/F56: the budget file path rides ARGV, not the JS
   // source — in PowerShell "\\\\" is a TWO-character literal (an embedded
@@ -1414,10 +1426,21 @@ test("win smoke: perf-smoke-win.ps1 keeps the mac smoke's rails and chat chain (
   // stalled stream at ~90 hours, not 325 s. An unreadable budget fails
   // LOUDLY — a silent 325 fallback would quietly shorten the F14-class
   // settle windows the mac twin derives from the same file.
-  assert.ok(ps1.includes("require(process.argv[1])"), "chat 5: the budget path rides argv — an embedded Windows path throws on \\U \\p \\t escapes (F55)");
+  assert.ok(
+    reader.includes("process.argv") && /readFileSync\(budgetPath/.test(reader),
+    "chat 5: the budget path rides argv — an embedded Windows path throws on \\U \\p \\t escapes (F55); pinned in the reader",
+  );
   assert.ok(!ps1.includes('Replace("\\\\", "/")'), "chat 5: the two-character \"\\\\\" Replace is gone — it never matched a single backslash (F55)");
   assert.ok(ps1.includes("$budgetS = [int]($budgetMsVal / 1000)"), "chat 5: the ms sum divides to seconds exactly once — FromSeconds wants seconds, a raw ms bounds ~90 h (F54)");
   assert.ok(ps1.includes("refusing the fallback"), "chat 5: an unreadable budget fails loudly — no silent 325 fallback (F54/F55)");
+  // ... and the .ps1 must still reach the reader, at BOTH sites: the
+  // chat drain bound and the warmup settle window.
+  const readerCalls = [...ps1.matchAll(/& node \$budgetReader "([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(
+    readerCalls.sort(),
+    ["chat-bound", "warmup-done"],
+    `chat 5: the smoke reads the budget through read-perf-budget.cjs at both sites (found: ${readerCalls.join(", ") || "none"})`,
+  );
   assert.ok(ps1.includes("WARN: cannot read the warmup budget"), "warmup: a broken read falls to the 20s floor with a WARN — the floor exists for a broken number, not a broken read (F55)");
   // F56: an empty mock log must reach the graceful failure, not an
   // ArgumentNullException from [regex]::Match($null, …)
@@ -1446,6 +1469,18 @@ test("win smoke: perf-smoke-win.ps1 keeps the mac smoke's rails and chat chain (
 
   // evidence hand-offs the chain consumes
   assert.ok(/SD_SMOKE_LOG_OUT/.test(ps1), "SD_SMOKE_LOG_OUT: the judged delta copy the chain tees");
+  // SD_SMOKE_DATA_DIR changes the MEASUREMENT PREMISE (warm vs fresh data
+  // dir), so it must be documented where a reader looks for the switches,
+  // and the chain's own header must mention it too — review P3: the switch
+  // shipped in code and was absent from both headers.
+  assert.ok(
+    /SD_SMOKE_DATA_DIR/.test(ps1) && /SD_SMOKE_DATA_DIR[\s\S]{0,400}?warm/i.test(ps1),
+    "SD_SMOKE_DATA_DIR: documented in the smoke's Environment header, not only in the code",
+  );
+  assert.ok(
+    /SD_SMOKE_DATA_DIR/.test(readFileSync(join(here, "scripts", "perf-local-metrics-win.ps1"), "utf8")),
+    "SD_SMOKE_DATA_DIR: named in the one-click chain's Environment header too",
+  );
   assert.ok(/smoke-paths\.json/.test(ps1) && /appCopy/.test(ps1) && /dataDir/.test(ps1), "smoke-paths.json: {appCopy, dataDir} hand-off for the residue check (D7)");
   assert.ok(/SD_PERF_JSON_DIR/.test(ps1), "SD_PERF_JSON_DIR: sessions.json lands for the report");
 
@@ -1493,7 +1528,16 @@ test("smoke rounds: both rounds settle for the warmup pair before killing the ap
 
   // the window derives from the judged budget in both, not a literal
   assert.ok(/sessions\.warm\['warmup-done'\]\.hangMs/.test(mac), "mac: the window is the budget's own warmup-done hangMs");
-  assert.ok(/sessions\.warm/.test(ps1) && /warmup-done/.test(ps1), "win: the window is the budget's own warmup-done hangMs");
+  // win: the read itself lives in read-perf-budget.cjs (F71b); `sessions.warm`
+  // survives in the .ps1 only inside the settle-warmup comments, so asserting
+  // it there would pin prose, not the read (review P2). Pin the reader's
+  // warmup-done branch, and that the .ps1 asks for that mode.
+  const readerWarm = readFileSync(join(here, "scripts", "read-perf-budget.cjs"), "utf8");
+  assert.ok(
+    /sessions\.warm/.test(readerWarm) && /warmup-done/.test(readerWarm),
+    "win: the window is the budget's own warmup-done hangMs — pinned in read-perf-budget.cjs",
+  );
+  assert.ok(ps1.includes('"warmup-done"'), "win: Settle-Warmup asks the reader for the warmup-done budget");
   // and the settle precedes the kill: waiting AFTER the kill would be pointless
   for (const [name, src, callRe, killRe] of [
     ["mac", mac, /settle_warmup\s+"round 2"/, /kill_app_tree\s+"\$APP_PID"/],
@@ -1506,6 +1550,86 @@ test("smoke rounds: both rounds settle for the warmup pair before killing the ap
     assert.ok(callIdx > 0 && killIdx > 0, `${name}: round-2 settle and the kill both exist`);
     assert.ok(killIdx > 0 && callIdx + killIdx > callIdx, `${name}: the round-2 settle runs before the kill`);
   }
+});
+
+// --- F71b: read-perf-budget.cjs is the executable replacement for the
+// inline `node -e` the PS 5.1 argument parser used to mangle. The static
+// pins above prove its SOURCE carries the right segment list and takes the
+// path from argv; this one proves it BEHAVES — that the number the smoke
+// hands `FromSeconds` is the budget's own sum, so a changed segment, a
+// dropped component or a mode typo fails here instead of silently rebounding
+// the drain window on a Windows machine we cannot run. (review P2 on this
+// head: the contract had moved out of the .ps1 while the assertions stayed
+// behind, so nothing exercised the reader at all.)
+test("read-perf-budget.cjs: the modes the smoke asks for return the budget's own numbers (F71b)", () => {
+  const scriptsDir = join(here, "scripts");
+  const readerPath = join(scriptsDir, "read-perf-budget.cjs");
+  const budgetPath = join(scriptsDir, "perf-budget.json");
+  const run = (...args) =>
+    spawnSync(process.execPath, [readerPath, ...args], { encoding: "utf8" });
+
+  // the budget this repo ships, read straight from the file — the expected
+  // values are DERIVED, not literals, so a recalibrated budget does not
+  // fail the test while a reader regression still does.
+  const budget = JSON.parse(readFileSync(budgetPath, "utf8"));
+  const SEGMENTS = [
+    "run-enqueue", "run-schedule", "agent-build", "skills-list",
+    "skills-import", "model-dispatch", "first-byte", "recording-done",
+  ];
+  const expectedChatBound = SEGMENTS.reduce(
+    (sum, c) => sum + (((budget.sessions.first || {})[c] || {}).hangMs || 0),
+    0,
+  );
+  const expectedWarmup =
+    ((budget.sessions.warm || {})["warmup-done"] || {}).hangMs || 0;
+
+  // chat-bound = the eight api components' hangMs, summed. This is the value
+  // the smoke divides to seconds ONCE and hands to FromSeconds as the drain
+  // bound (F54: a raw ms value bounds a stalled stream at ~90 hours).
+  const chat = run("chat-bound", budgetPath);
+  assert.equal(chat.status, 0, `chat-bound exits 0 (stderr: ${chat.stderr.trim()})`);
+  assert.equal(
+    chat.stdout.trim(),
+    String(expectedChatBound),
+    "chat-bound is the sum of the eight api components' hangMs",
+  );
+
+  // warmup-done = the warm session's settle window
+  const warmup = run("warmup-done", budgetPath);
+  assert.equal(warmup.status, 0, `warmup-done exits 0 (stderr: ${warmup.stderr.trim()})`);
+  assert.equal(
+    warmup.stdout.trim(),
+    String(expectedWarmup),
+    "warmup-done is the warm session's warmup-done hangMs",
+  );
+
+  // first-chat-bound is ABSENT on a budget predating issue #2131's window
+  // marker — it must read 0 (the caller decides what that implies), never
+  // crash and never invent a bound.
+  const firstChat = run("first-chat-bound", budgetPath);
+  assert.equal(firstChat.status, 0, `first-chat-bound exits 0 on an absent key (stderr: ${firstChat.stderr.trim()})`);
+  assert.equal(
+    firstChat.stdout.trim(),
+    String((((budget.sessions.first || {})["first-chat-e2e"] || {}).hangMs) || 0),
+    "first-chat-bound reads the window budget, absent -> 0",
+  );
+
+  // a mode typo must be LOUD: exit 2, not a silent 0 that would zero the
+  // bound and let a stalled stream pass.
+  const bogus = run("no-such-mode", budgetPath);
+  assert.equal(bogus.status, 2, "an unknown mode exits 2 — a silent 0 would zero the bound");
+  assert.match(bogus.stderr, /unknown mode/, "the unknown-mode failure names the problem");
+
+  // an unreadable budget is a usage error too — the smoke turns this into
+  // its loud "refusing the fallback", so the reader must not swallow it.
+  const missing = run("chat-bound", join(scriptsDir, "no-such-budget.json"));
+  assert.equal(missing.status, 2, "an unreadable budget exits 2 (the smoke's loud failure)");
+  assert.match(missing.stderr, /cannot read/, "the unreadable-budget failure names the path");
+
+  // no args at all is the usage line, also exit 2
+  const noArgs = spawnSync(process.execPath, [readerPath], { encoding: "utf8" });
+  assert.equal(noArgs.status, 2, "no arguments exits 2 with the usage line");
+  assert.match(noArgs.stderr, /usage:/, "the usage line says how to call it");
 });
 
 // --- F58: the throwaway .app copy must NOT inherit com.apple.quarantine.
@@ -1640,6 +1764,19 @@ test("ps1 static guard: clean on every win script, and fires on each hazard clas
       // multi-line back-scan and flagged the second one as a defect.
       { name: "pipeline then read (next line)", body: "$out = & $Block 2>&1 | Out-String\n$rc = $LASTEXITCODE\n" },
       { name: "tee-object then read", body: "& node $Gate $JudgeLog 2>&1 | Tee-Object -FilePath $log\n$rc = $LASTEXITCODE\n" },
+      // rule 9's widening must stay anchored at COMMAND POSITION. An
+      // unanchored `.exe` / `python` token matched inside quoted data and
+      // flagged these two correct lines — recorded here because a guard that
+      // fires on the prescribed shape is worse than no guard (the same defect
+      // rule 9's first version had).
+      {
+        name: "a .exe inside a quoted string is data, not a call",
+        body: '$out = & $Block 2>&1 | Out-String; $note = "see setup.exe for details"; $rc = $LASTEXITCODE\n',
+      },
+      {
+        name: "the word python in a later message",
+        body: '$out = & $Block 2>&1 | Out-String\n$rc = $LASTEXITCODE\nWrite-Host "python 3.11 is required"\n',
+      },
     ];
     for (const c of clean) {
       const p = join(dir, "clean-" + c.name.replace(/\W+/g, "-") + ".ps1");
@@ -1648,16 +1785,31 @@ test("ps1 static guard: clean on every win script, and fires on each hazard clas
       assert.equal(res.status, 0, `"${c.name}" must NOT fire the guard: ${res.stderr}`);
     }
 
-    // rule 9 POSITIVE case: a native call interposed between the pipeline and
+    // rule 9 POSITIVE cases: a native call interposed between the pipeline and
     // the read. Measured on PS 5.1: this reads the SECOND command's code, so a
     // gate that exits 8 is recorded as 0 and the chain continues past a failure.
     // One line on purpose — the single-line form is the one a back-scan cannot
     // confuse with a correct previous step.
-    const clobber = join(dir, "hazard-lastexitcode-clobbered.ps1");
-    writeFileSync(clobber, '$out = & $Block 2>&1 | Out-String; & node -e "process.exit(0)"; $rc = $LASTEXITCODE\n');
-    const clobberRes = spawnSync(process.execPath, [guard, clobber], { encoding: "utf8" });
-    assert.notEqual(clobberRes.status, 0, "an interposed native call before the $LASTEXITCODE read must fire the guard");
-    assert.match(clobberRes.stderr, /LASTEXITCODE/);
+    //
+    // The `cmd /c` and `taskkill` rows are the review-P3 case: the first
+    // version of this rule only knew the `&`-invoked hosts and the bare
+    // `node -e` form, so the shape these scripts actually use for a kill —
+    // `cmd /c "taskkill /PID … /T /F"`, four call sites in perf-smoke-win.ps1 —
+    // slipped through. Both were verified to clobber the captured code and
+    // both reported OK before the widening.
+    const clobbers = [
+      { name: "ampersand node -e", body: '$out = & $Block 2>&1 | Out-String; & node -e "process.exit(0)"; $rc = $LASTEXITCODE\n' },
+      { name: "bare cmd /c", body: '$out = & $Block 2>&1 | Out-String; cmd /c "exit 3"; $rc = $LASTEXITCODE\n' },
+      { name: "bare taskkill", body: '$out = & $Block 2>&1 | Out-String; taskkill /PID 1 /F; $rc = $LASTEXITCODE\n' },
+      { name: "ampersand git", body: '$out = & $Block 2>&1 | Out-String; & git status; $rc = $LASTEXITCODE\n' },
+    ];
+    for (const c of clobbers) {
+      const p = join(dir, "hazard-lastexitcode-" + c.name.replace(/\W+/g, "-") + ".ps1");
+      writeFileSync(p, c.body);
+      const res = spawnSync(process.execPath, [guard, p], { encoding: "utf8" });
+      assert.notEqual(res.status, 0, `"${c.name}" interposed before the $LASTEXITCODE read must fire the guard`);
+      assert.match(res.stderr, /LASTEXITCODE/, `"${c.name}" failure names the hazard`);
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
