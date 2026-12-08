@@ -425,9 +425,21 @@ export function trajectoryFixture(sessionId: string) {
     details: {
       "entry-1": {
         entry: answer,
-        value: { result: "已读取" },
+        value: { assistantMessage: { anthropic_content: [{ type: "text", text: "已读取" }] } },
         context: {
-          input: { systemPrompt: "你是科研助手。", history: [{ role: "user", content: "读取结构文件" }], tools: [] },
+          input: {
+            systemPrompt: "你是科研助手。",
+            history: [{ role: "user", content: "读取结构文件" }],
+            tools: [{ name: "run_shell", description: "Run a shell command." }],
+          },
+          blocks: [], assembly: {}, state: {},
+        },
+      },
+      "entry-2": {
+        entry: call,
+        value: { trace: { id: "call-1", name: "run_shell", args: { command: "cat a.cif" }, output: "lattice" } },
+        context: {
+          input: { systemPrompt: "", history: [], tools: [{ name: "run_shell", description: "Run a shell command." }] },
           blocks: [], assembly: {}, state: {},
         },
       },
