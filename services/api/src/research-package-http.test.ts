@@ -1650,3 +1650,54 @@ test("the same content referenced twice is counted once in the download estimate
     `shared content: estimate ${preview.downloadBytes} vs download ${download.byteLength}`);
 });
 
+test("a tampered archive is refused, leaves the project untouched, and a corrected package still imports (P06)", async (context) => {
+  const { rawRequest, project } = await fixture(context, true);
+  const target = await project();
+  const path = `/api/projects/${target.id}/research-package/import?sessionId=${target.firstSession.id}`;
+  const sessionsBefore = (await (await rawRequest(`/api/projects/${target.id}/sessions`)).json() as unknown[]).length;
+
+  const good = evidencePackage();
+  const tampered = Buffer.from(good);
+  tampered[tampered.length - 20] ^= 0xff;
+  const refused = await rawRequest(path, { method: "POST", body: tampered });
+  assert.ok(refused.status >= 400 && refused.status < 500, `a tampered archive is refused, got ${refused.status}`);
+  assert.equal((await (await rawRequest(`/api/projects/${target.id}/sessions`)).json() as unknown[]).length, sessionsBefore,
+    "the refusal leaves the project's Sessions untouched");
+  assert.deepEqual(await (await rawRequest(`/api/projects/${target.id}/artifacts`)).json(), [],
+    "and leaves no Artifact behind");
+
+  const accepted = await rawRequest(path, { method: "POST", body: good });
+  assert.equal(accepted.status, 201, "the corrected package imports once the destination is valid again");
+});
+
+test("a selection that references one payload twice imports it once and invents no trajectory (P02)", async (context) => {
+  // The "no trajectory" row: this session carries messages and files but no
+  // trajectory, and one payload is referenced by two workspace rows. The receipt
+  // has to count the payload once, declare nothing lost, and the restored session
+  // must not grow a trajectory it never had.
+  const { request, project } = await fixture(context);
+  const target = await project();
+  const payload = Buffer.from("value\n1\n");
+  const digest = sha256(payload);
+  const bytes = createResearchPackage({
+    source: { projectId: "source-project", title: "duplicate content" },
+    records: { sessions: [{ session: { id: "source-one", title: "重复内容" },
+      messages: [{ id: "m1", role: "user", content: "你好" }],
+      workspace: [{ path: "a.csv", objectPath: digest, size: payload.length },
+        { path: "b.csv", objectPath: digest, size: payload.length }] }] },
+    objects: [{ path: `objects/${digest}`, bytes: payload }],
+  }).bytes;
+  const response = await request(`/api/projects/${target.id}/research-package/import?sessionId=${target.firstSession.id}`, {
+    method: "POST", body: Buffer.from(bytes),
+  });
+  assert.equal(response.status, 201);
+  const receipt = await response.json() as { importedObjectCount: number; omissions: string[] };
+  assert.equal(receipt.importedObjectCount, 1, "one payload is one content object");
+  // The one documented omission this package legitimately carries is the absent
+  // scientific-memory snapshot; none of the rows own evidence may be reported lost.
+  assert.deepEqual(receipt.omissions.filter((item) => !/scientific memory/u.test(item)), [],
+    `nothing was lost, so nothing may be reported lost: ${JSON.stringify(receipt.omissions)}`);
+  const detail = await (await request(`/api/sessions/${target.firstSession.id}`)).json() as { messages: unknown[]; trajectory?: unknown };
+  assert.equal(detail.messages.length, 1, "the message came across");
+  assert.equal(detail.trajectory, undefined, "no trajectory was invented");
+});
