@@ -243,6 +243,10 @@ try {
     $delta = Get-LogDelta $LogPath $LogOffset
     if ($delta -match "AGENT-READY") { $state = "ready"; break }
     if ($script:AppProc.HasExited) { $state = "exited"; break }
+    # The shell stays up on its error page when the backend stack dies, so
+    # HasExited never trips; the shell's own "backend stack exited early" line
+    # is the evidence. Stop waiting and let the gate judge the log.
+    if ($delta -match "backend stack exited early") { $state = "stack-exited"; break }
     Start-Sleep -Seconds 2
   }
 
@@ -499,6 +503,10 @@ try {
     "exited" {
       Step "app exited during the smoke window — judging whatever it logged"
     }
+    "stack-exited" {
+      Step "backend stack exited early — no AGENT-READY can follow; judging the log now instead of waiting out ${timeoutMs}ms"
+      Kill-AppTree $script:AppProc
+    }
     default {
       Step "no AGENT-READY within ${timeoutMs}ms — judging the log (a hang the gate should name)"
       Kill-AppTree $script:AppProc
@@ -544,6 +552,7 @@ try {
       $d2 = Get-LogDelta $LogPath $LogOffset
       if ($d2 -match "AGENT-READY") { $r2State = "ready"; break }
       if ($script:AppProc.HasExited) { $r2State = "exited"; break }
+      if ($d2 -match "backend stack exited early") { $r2State = "stack-exited"; break }
       Start-Sleep -Seconds 2
     }
     switch ($r2State) {
@@ -556,6 +565,7 @@ try {
         Step "round 2: AGENT-READY seen — terminating"
       }
       "exited" { Step "round 2: app exited early — the delta still reaches the gate" }
+      "stack-exited" { Step "round 2: backend stack exited early — the delta still reaches the gate" }
       default { Step "round 2: no AGENT-READY within ${timeoutMs}ms — judging the log" }
     }
     Kill-AppTree $script:AppProc

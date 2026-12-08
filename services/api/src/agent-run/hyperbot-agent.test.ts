@@ -495,7 +495,11 @@ test("Hyperbot is opt-in and protects the application token from cleartext non-l
   assert.equal(configuredAgentExecutor({ SCIENCE_AGENT_EXECUTOR: "jiuwenswarm", SCIENCE_AGENT_ADAPTER_URL: "http://127.0.0.1" }).name, "jiuwenswarm");
   assert.throws(() => configuredAgentExecutor({ SCIENCE_AGENT_EXECUTOR: "hyperbot-typo" }), /SCIENCE_AGENT_EXECUTOR/);
   assert.equal(hyperbotConfigFromEnv({ SCIENCE_AGENT_EXECUTOR: "jiuwenswarm" }), undefined);
-  assert.throws(() => hyperbotConfigFromEnv({ SCIENCE_AGENT_EXECUTOR: "hyperbot" }), /Hyperbot needs/);
+  // Selected but unconfigured: no connection settings is not a startup error.
+  assert.equal(hyperbotConfigFromEnv({ SCIENCE_AGENT_EXECUTOR: "hyperbot" }), undefined);
+  const unconfigured = configuredAgentExecutor({ SCIENCE_AGENT_EXECUTOR: "hyperbot" });
+  assert.equal(unconfigured.name, "hyperbot");
+  assert.throws(() => unconfigured.factory({} as never), /Hyperbot needs/);
   assert.throws(() => hyperbotConfigFromEnv({
     SCIENCE_AGENT_EXECUTOR: "hyperbot", SCIENCE_AGENT_HYPERBOT_URL: "http://host.example",
     SCIENCE_AGENT_HYPERBOT_TOKEN: token, SCIENCE_AGENT_HYPERBOT_MODEL_ROUTE: "science-text", SCIENCE_AGENT_HYPERBOT_MODEL: "fixture",

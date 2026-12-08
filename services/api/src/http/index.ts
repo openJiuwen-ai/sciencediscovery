@@ -676,6 +676,9 @@ class StartupUnavailableError extends Error {
 export function createApiServer(config = loadServerConfig(), dependencies: ApiServerDependencies = {}): Server {
   const agentExecutor = configuredAgentExecutor().name;
   const hyperbot = agentExecutor === "hyperbot" ? hyperbotConfigFromEnv() : undefined;
+  // Hyperbot selected but its connection settings are absent: the service still
+  // starts (health 200, so the shell reaches AGENT-READY); runs fail later.
+  const hyperbotUnconfigured = agentExecutor === "hyperbot" && !hyperbot;
   // The bundled Skill packages are read once from this root. Tests point it at
   // a temporary tree so a malformed built-in can be reproduced without editing
   // the checkout; production keeps the checkout it is running from.
@@ -1211,8 +1214,8 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
   store.setSkillSelectionAvailable(!jiuwenSwarm || jiuwenSwarm.skillSelection === "desktop");
   // The Web implementation can be the product's own even when JiuwenSwarm runs the loop. The Web pages read
   // `webBackend`; `backend` stays the executor signal that skills, specialists and the UI language follow.
-  const webBackends = hyperbot
-    ? { backend: "hyperbot" as const, webBackend: "hyperbot" as const, hyperbotSearchGateway: hyperbot.mode === "gateway" }
+  const webBackends = hyperbot || hyperbotUnconfigured
+    ? { backend: "hyperbot" as const, webBackend: "hyperbot" as const, hyperbotSearchGateway: hyperbot?.mode === "gateway" }
     : webSettingsBackends(jiuwenSwarm);
   // The UI's language as JiuwenSwarm's; remembered so that each page load does not rewrite JiuwenSwarm's config.
   let jiuwenSwarmLanguage: "en" | "zh" | undefined;
@@ -1463,6 +1466,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         const sandboxNetworkSettings = store.getSandboxNetworkSettings();
         sendJson(response, 200, {
           agentExecutor,
+          ...(hyperbotUnconfigured ? { hyperbotConfigured: false } : {}),
           // [About] The packaged shell's build identity, when it injected one.
           // Omitted entirely otherwise — a browser-started stack has no
           // payload to describe, and an empty object would claim otherwise.
