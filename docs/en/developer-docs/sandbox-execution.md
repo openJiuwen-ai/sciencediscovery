@@ -308,14 +308,20 @@ Bare `python3` only searches the minimal PATH; on macOS it may select the system
 stub or fail instead of using the intended installation. Changing the interpreter
 changes the command and requires matching direct-execution consent.
 
-Sandbox Always Allow and JiuwenSwarm's normal tool authorization cannot grant this
-permission. Allow matching covers only the exact command, target instance,
-account, workspace/cwd, Session, Agent and run. There is no fixed TTL. Grants can
-be revoked through the existing permission controls; they cannot authorize a
-later run or a child Agent. Each returned authorization is consumed before
-submission, including unsuccessful submissions. Run completion/cancellation
-invalidates unused consent. A Runner restart changes its target instance identity
-and requires new consent. Direct execution uses the existing OS account without elevation.
+Always Allow authorizes host execution like any other action, and switching to it
+settles a host request that is already waiting. Allow matching keeps a
+Session-scoped grant on the command's class: for a tool whose second token is a
+documented subcommand, the program and its subcommand, so `gh issue edit …` and
+`gh issue close …` share `gh issue`; every other line is its own class, so
+`rm -rf build` does not cover `rm -rf build /etc`, and a flagged line such as
+`git push --force …` does not ride on `git push …`. A line that chains commands,
+redirects, substitutes or quotes, or runs under a wrapper (`sudo`, `env`,
+`sh -c`), is matched only as itself. The grant covers later runs and child Agents
+of the Session until it is revoked through the existing permission controls, and
+there is no fixed TTL. Each returned authorization is consumed before submission,
+including unsuccessful submissions. Run completion/cancellation invalidates
+unused consent. A Runner restart changes its target instance identity and
+requires new consent. Direct execution uses the existing OS account without elevation.
 
 The normal Execution ID, logs, cancellation, timeout, workspace publication and
 artifact provenance remain available. Execution records identify `sandbox: none`,

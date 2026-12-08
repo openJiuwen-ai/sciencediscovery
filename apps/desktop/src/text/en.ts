@@ -51,7 +51,7 @@ const PERMISSION_DESCRIPTIONS: PermissionDescriptionRenderers = {
     `DIRECT HOST EXECUTION: Runner ${runnerId}, ${target}, account ${account}, workspace ${workspaceRoot}, cwd ${cwd || "."}`
     + `${subagentId ? `, subagent ${subagentId}` : ""}. No sandbox filesystem, process or network isolation; host credentials may be accessible.`
     + ` The sandbox network mode and domain allowlist do not apply here, so a host just denied in the sandbox may still be reached through this channel.`
-    + ` Host effects cannot all be tracked or rolled back. Matching consent covers only this exact command and scope during this Agent run, with no fixed TTL.`
+    + ` Host effects cannot all be tracked or rolled back. Allow similar covers this kind of command — the program plus its subcommand for a tool that has one, otherwise this exact line — for the rest of this Session until it is revoked in settings; a chained or wrapped line is covered only as itself. There is no fixed TTL.`
     + ` Approval does not execute. Command:\n${command}`,
   "specialist-runtime": ({ runtime, workspaceRoot }) =>
     `Run ${runtime} directly on the API host in ${workspaceRoot}. This removes the outer sandbox for this task; platform tools retain their own permissions.`,
@@ -593,7 +593,7 @@ export const EN: Text = {
      *  loses their in-memory state; it settles a waiting approval only when the
      *  new policy covers it. Allow once is the safe path for a run that only
      *  needs the current request released. */
-    permissionRunningHint: "Still running: the change affects later tool calls and stops this session's kernels and shell sessions (their in-memory state is lost; an executing tool finishes first, then the switch takes effect); only approvals the new policy covers are settled, direct-on-machine requests still ask separately; to release only this request, use Allow once.",
+    permissionRunningHint: "Still running: the change affects later tool calls and stops this session's kernels and shell sessions (their in-memory state is lost; an executing tool finishes first, then the switch takes effect); only approvals the new policy covers are settled; to release only this request, use Allow once.",
     attachHint: (limit?: string) => limit === undefined
       ? "Files go into this session's workspace, where the agent can read them. You can also drag files onto the window."
       : `Files go into this session's workspace, where the agent can read them. A single file may be up to ${limit}. You can also drag files onto the window.`,

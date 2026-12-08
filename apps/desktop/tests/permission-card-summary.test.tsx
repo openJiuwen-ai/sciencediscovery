@@ -68,7 +68,7 @@ test("a direct-host request keeps its command and warning in Chinese", () => {
   }, "DIRECT HOST EXECUTION: Runner local, machine:instance, account user:1000:1000"));
   assert.match(html, /直接在主机上执行/);
   assert.match(html, /不会隔离文件系统、进程或网络/);
-  assert.match(html, /同类授权只覆盖本次 Agent 运行中的这条命令和这个范围/);
+  assert.match(html, /「允许同类操作」覆盖本会话内同一类命令/);
   assert.match(html, /账号 user:1000:1000/);
   // The command is the most consequential line of the card: its newline must
   // survive rendering, which needs the pre-wrap the summary used to lack.

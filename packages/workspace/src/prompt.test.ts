@@ -331,7 +331,8 @@ test("system prompt preserves MCP importance and separate direct execution conse
   assert.match(prompt, /even while the sandbox is ready/);
   assert.match(prompt, /Chat text alone is not consent/);
   assert.match(prompt, /Only a NEW run_direct_shell call with the returned scope can submit that operation/);
-  assert.match(prompt, /Direct consent never inherits sandbox Always Allow/);
+  assert.match(prompt, /Always Allow authorizes a direct host command like any other action/);
+  assert.match(prompt, /covers later runs and child Agents of the same Session until revoked/);
 });
 
 test("network consent guidance prevents alternating single-host retries without accumulating grants", () => {
