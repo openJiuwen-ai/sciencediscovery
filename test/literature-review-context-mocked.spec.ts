@@ -24,13 +24,12 @@ for (const id of ["LR-08", "LR-12"]) {
  * CostSideEffects: Temporary project/model removed in finally; LR-08 can take several minutes, run serially.
  */
 test(`${id} ${id === "LR-08" ? "actual Swarm compression retains recoverable evidence" : "single-line output supports bounded search, character ranges and duplicate-read advice"}`,
-  { tag: ["@mocked","@category:e2e","@os:linux","@arch:amd64","@model:mock","@sandbox:bubblewrap","@fixture:research"] }, async ({ page, journey }, info) => {
+  { tag: ["@mocked","@category:e2e","@os:linux","@arch:amd64","@model:mock","@sandbox:bubblewrap","@fixture:research"],
+    // LR-08 exercises JiuwenSwarm context-engine compaction. Its Swarm-only
+    // fixture is a required capability, so the Hyperbot plan omits it instead
+    // of scheduling a case that can only be skipped.
+    ...(id === "LR-08" ? { annotation: { type: "capability", description: "swarm-task" } } : {}) }, async ({ page, journey }, info) => {
   requireTaskDelegation("BLOCKED: requires backend task delegation with platform tools");
-  // LR-08 exercises JiuwenSwarm context-engine compaction. Hyperbot research
-  // fixture does not rewrite that config; skip rather than hard-block the shard.
-  if (id === "LR-08" && process.env.CI_E2E_BACKEND === "hyperbot") {
-    info.skip(true, "LR-08 requires JiuwenSwarm context-engine compaction fixture");
-  }
   expect(id === "LR-08" && process.env.E2E_SWARM_COMPACTION !== "1", "BLOCKED: requires isolated Swarm context-engine configuration; do not alter a live research instance").toBe(false);
   test.setTimeout(id === "LR-08" ? 600_000 : 180_000);
   journey.scenario({ goal: id, preconditions: ["real Swarm", "real output store", "local fixture model"] });

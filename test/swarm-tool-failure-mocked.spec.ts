@@ -28,7 +28,7 @@ const expectedError = fault === "disconnect" ? /read|connection|transport|unknow
  * Credentials: E2E_API_TOKEN only; model uses a local fixture token.
  * CostSideEffects: No paid calls; temporary project/model removed in finally.
  */
-test(`${fault === "disconnect" ? "LR-07 " : ""}Swarm ${fault} child failure is visible after recovery`, { tag: ["@mocked","@category:e2e","@os:linux","@arch:amd64","@model:mock","@sandbox:bubblewrap","@fixture:research"] }, async ({ browser, page, journey }, info) => {
+test(`${fault === "disconnect" ? "LR-07 " : ""}Swarm ${fault} child failure is visible after recovery`, { tag: ["@mocked","@category:e2e","@os:linux","@arch:amd64","@model:mock","@sandbox:bubblewrap","@fixture:research"], annotation: { type: "capability", description: "swarm-task" } }, async ({ browser, page, journey }, info) => {
   requireTaskDelegation("Requires isolated stack with platform task delegation");
   // Transport injection rides the Jiuwen Swarm→platform MCP bridge proxy.
   expect(transportFault && process.env.CI_E2E_BACKEND !== "hyperbot" && process.env.E2E_MCP_FAULT_PROXY !== "1", "Requires isolated loopback MCP fault proxy").toBe(false);

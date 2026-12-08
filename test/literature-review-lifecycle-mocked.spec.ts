@@ -108,7 +108,7 @@ for (const { id, reverseDispatch } of cases.flatMap(id =>
  * Credentials: E2E_API_TOKEN; fixture model token only.
  * CostSideEffects: Temporary project and model; global concurrency quota restored in finally. No paid requests.
  */
-test(`${id} ${reverseDispatch ? "reversed dispatch: " : ""}${names[id]}`, { tag: ["@mocked","@category:e2e","@os:linux","@arch:amd64","@model:mock","@sandbox:bubblewrap","@fixture:research"] }, async ({ page, journey }, info) => {
+test(`${id} ${reverseDispatch ? "reversed dispatch: " : ""}${names[id]}`, { tag: ["@mocked","@category:e2e","@os:linux","@arch:amd64","@model:mock","@sandbox:bubblewrap","@fixture:research"], annotation: { type: "capability", description: "swarm-task" } }, async ({ page, journey }, info) => {
   requireExclusiveTaskStack("BLOCKED: needs an exclusive task-delegation stack; this case temporarily changes global quota settings");
   test.setTimeout(180_000);
   journey.scenario({ goal: names[id], preconditions: ["exclusive Swarm stack", "local scripted model", "no external sources"] });
