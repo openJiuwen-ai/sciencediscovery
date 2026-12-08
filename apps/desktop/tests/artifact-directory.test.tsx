@@ -121,6 +121,8 @@ interface Backend {
   artifactOutputs: SessionArtifactOutput[];
   calls: Array<{ method?: string | undefined; path: string }>;
   client: ApiClient;
+  /** Faults a test can inject mid-run, the way a transient server failure does. */
+  faults: { failArtifacts: boolean; failVersionsFor: Set<string>; emptyVersionsFor: Set<string> };
 }
 
 function backend(options: { attributed?: boolean; failUploadVersions?: boolean } = {}): Backend {
@@ -130,6 +132,12 @@ function backend(options: { attributed?: boolean; failUploadVersions?: boolean }
     ["upload-1", [uploadVersion(1), uploadVersion(2)]],
     ["report-1", [runVersion()]],
   ]);
+  const faults: Backend["faults"] = {
+    emptyVersionsFor: new Set<string>(),
+    failArtifacts: false,
+    failVersionsFor: new Set<string>(),
+  };
+  if (options.failUploadVersions === true) faults.failVersionsFor.add("upload-1");
   const artifactOutputs = options.attributed === false
     ? []
     : [{ artifact: runArtifact(), version: runVersion() }];
@@ -164,12 +172,13 @@ function backend(options: { attributed?: boolean; failUploadVersions?: boolean }
       const versionMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/artifacts\/([^/]+)\/versions$/);
       if (versionMatch) {
         const artifactId = decodeURIComponent(versionMatch[2]!);
-        if (options.failUploadVersions === true && artifactId === "upload-1") {
-          throw new Error("versions unavailable");
-        }
-        return versions.get(artifactId) ?? [];
+        if (faults.failVersionsFor.has(artifactId)) throw new Error("versions unavailable");
+        return faults.emptyVersionsFor.has(artifactId) ? [] : versions.get(artifactId) ?? [];
       }
-      if (url.pathname.endsWith("/artifacts")) return artifacts;
+      if (url.pathname.endsWith("/artifacts")) {
+        if (faults.failArtifacts) throw new Error("directory unavailable");
+        return artifacts;
+      }
       if (/^\/api\/sessions\/[^/]+$/.test(url.pathname)) return session;
       if (url.pathname.endsWith("/runs")) return [];
       if (url.pathname === "/api/models") return [];
@@ -182,7 +191,7 @@ function backend(options: { attributed?: boolean; failUploadVersions?: boolean }
       return [];
     },
   } as unknown as ApiClient;
-  return { artifactOutputs, calls, client };
+  return { artifactOutputs, calls, client, faults };
 }
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -297,5 +306,96 @@ test("the citation dialog resolves an uploaded id from the artifact directory", 
     if (view !== undefined) await act(async () => { view!.unmount(); });
     if (previousDocument === undefined) delete globals.document;
     else globals.document = previousDocument;
+  }
+});
+
+test("a partial directory read keeps an already-listed upload through a refresh", async () => {
+  // F1 on the c38b203ac round: `refreshPanel` treated a fulfilled directory read
+  // as complete even when one Artifact's versions request failed, so a
+  // transient 500 removed the upload from 产物 — the exact #1659 symptom. The
+  // cache has to keep the rows for the Artifacts whose read failed.
+  const api = backend();
+  const view = await mountWorkspace(api.client);
+  try {
+    await act(async () => { await view.handle.actions.openSession("a"); });
+    await flush();
+    assert.deepEqual([...new Set(view.handle.state.outputs.map((output) => output.artifact.id))].sort(),
+      ["report-1", "upload-1"], "the upload is listed after the successful first read");
+
+    // Only the upload's versions route starts failing; /artifact-outputs still
+    // answers. A refresh — here the one a published file triggers — must not
+    // drop the upload just because its re-read failed.
+    api.faults.failVersionsFor.add("upload-1");
+    api.calls.length = 0;
+    await act(async () => { await view.handle.actions.publishWorkspaceArtifact("report.md", "run-1"); });
+    await flush();
+
+    assert.ok(api.calls.some((call) => call.path.endsWith("/artifacts/upload-1/versions")),
+      "the refresh re-read the failing Artifact's versions");
+    assert.ok(api.calls.some((call) => call.path.endsWith("/artifact-outputs")),
+      "the refresh also re-read the turn-attributed list");
+    const listed = view.handle.state.outputs;
+    assert.deepEqual([...new Set(listed.map((output) => output.artifact.id))].sort(),
+      ["report-1", "upload-1"], "the failed re-read keeps the upload in 产物");
+    assert.deepEqual(
+      listed.filter((output) => output.artifact.id === "upload-1").map((output) => output.version.id).sort(),
+      ["upload-v1", "upload-v2"],
+      "its cached versions are kept, not treated as deleted",
+    );
+  } finally {
+    await view.close();
+  }
+});
+
+async function mountDialog(
+  api: Backend,
+  reference: ComposerReference,
+): Promise<{ markup: () => string; close: () => Promise<void> }> {
+  const previousDocument = globals.document;
+  globals.document = { addEventListener() {}, removeEventListener() {} };
+  let view: ReactTestRenderer | undefined;
+  await act(async () => {
+    view = create(<ArtifactDialog client={api.client} onClose={() => {}} reference={reference} sessionId="a" />);
+  });
+  await flush();
+  assert.ok(view, "the dialog mounted");
+  return {
+    close: async () => {
+      if (view !== undefined) await act(async () => { view!.unmount(); });
+      if (previousDocument === undefined) delete globals.document;
+      else globals.document = previousDocument;
+    },
+    markup: () => JSON.stringify(view!.toJSON()),
+  };
+}
+
+test("the dialog falls back to artifact-outputs when the version list is empty", async () => {
+  const api = backend();
+  api.faults.emptyVersionsFor.add("report-1");
+  const dialog = await mountDialog(api, { id: "report-1", kind: "artifact", label: "report.md" });
+  try {
+    const markup = dialog.markup();
+    assert.ok(markup.includes("Report"), "the turn output is named");
+    assert.ok(markup.includes("report-v1"), "the version the output names is listed");
+    assert.ok(!markup.includes(TEXT.memory.artifactMissing), "the output is not reported as missing");
+  } finally {
+    await dialog.close();
+  }
+});
+
+test("the dialog still opens a turn output when the directory read fails", async () => {
+  // The dialog rendered normal turn outputs before the directory existed, so a
+  // failed /artifacts must not turn that into an error; artifact-outputs stays
+  // the fallback and the pinned-version rule is unchanged.
+  const api = backend();
+  api.faults.failArtifacts = true;
+  const dialog = await mountDialog(api, { id: "report-1", kind: "artifact", label: "report.md" });
+  try {
+    const markup = dialog.markup();
+    assert.ok(markup.includes("Report"), "the turn output is still named");
+    assert.ok(!markup.includes(TEXT.memory.artifactMissing), "a directory failure is not 'missing'");
+    assert.ok(!markup.includes(TEXT.memory.openArtifactFailed), "the directory failure is tolerated, not shown");
+  } finally {
+    await dialog.close();
   }
 });

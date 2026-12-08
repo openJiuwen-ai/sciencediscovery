@@ -165,6 +165,11 @@ export interface MockOptions {
   /** Hold the upload answer for this long, so a spec can exercise a gesture
    *  that arrives while another batch is still on the wire. */
   uploadDelayMs?: number;
+  /** Model what the service does when a file is uploaded: register it as a
+   *  `user_upload` Artifact with no `turnId` (so it is absent from
+   *  `artifact-outputs`) and give it one version. Off by default, because most
+   *  specs upload only to check the card and the workspace tree. */
+  uploadsRegisterArtifacts?: boolean;
   /** The runs each Session already took, keyed by Session id. A Session with no
    *  entry has taken none, which is the fresh workspace every other spec opens
    *  on. The transcript is rebuilt from these alone — the stored messages stay
@@ -338,6 +343,11 @@ export interface MockState {
   uploadRejects: string[];
   /** How long the upload route holds its answer. See `MockOptions.uploadDelayMs`. */
   uploadDelayMs: number;
+  /** Artifacts the upload route registered, keyed by Session id, plus their
+   *  versions keyed `<session id>|<artifact id>`. Empty unless
+   *  `MockOptions.uploadsRegisterArtifacts` asked for the service's behavior. */
+  uploadedArtifacts: Record<string, JsonRecord[]>;
+  uploadedVersions: Record<string, JsonRecord[]>;
 }
 
 export interface Mock {
@@ -518,6 +528,8 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
     jiuwenSwarmSkills: structuredClone(options.jiuwenSwarmSkills ?? []),
     specialists: [...(options.specialists ?? [])],
     uploadRejects: [...(options.uploadRejects ?? [])],
+    uploadedArtifacts: {},
+    uploadedVersions: {},
     // What a fresh data directory reports: the shipped defaults.
     uploadDelayMs: options.uploadDelayMs ?? 0,
     timeouts: {
@@ -1274,7 +1286,8 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
 
       const artifacts = /^\/api\/sessions\/([^/]+)\/artifacts$/.exec(path);
       if (artifacts && method === "GET") {
-        return json(route, 200, options.sessionArtifacts?.[artifacts[1]!] ?? []);
+        const registered = state.uploadedArtifacts[artifacts[1]!] ?? [];
+        return json(route, 200, [...(options.sessionArtifacts?.[artifacts[1]!] ?? []), ...registered]);
       }
 
       const outputs = /^\/api\/sessions\/([^/]+)\/artifact-outputs$/.exec(path);
@@ -1356,7 +1369,9 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
 
       const versions = /^\/api\/sessions\/([^/]+)\/artifacts\/([^/]+)\/versions$/.exec(path);
       if (versions && method === "GET") {
-        return json(route, 200, options.artifactVersions?.[`${versions[1]}|${versions[2]}`] ?? []);
+        return json(route, 200, state.uploadedVersions[`${versions[1]}|${versions[2]}`]
+          ?? options.artifactVersions?.[`${versions[1]}|${versions[2]}`]
+          ?? []);
       }
 
       const provenance = /^\/api\/sessions\/([^/]+)\/artifact-versions\/([^/]+)\/provenance$/.exec(path);
@@ -1401,6 +1416,46 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
           }
           const file = { modifiedAt: CREATED_AT, path: name, size: 16 };
           state.files.push(file);
+          if (options.uploadsRegisterArtifacts === true) {
+            // The service registers the upload as an Artifact when it lands. It
+            // has no turn, so `/artifacts` is the only list that holds it —
+            // which is exactly what Issue #1659 is about.
+            const sessionId = upload[1]!;
+            const registered = state.uploadedArtifacts[sessionId]
+              ?? (state.uploadedArtifacts[sessionId] = []);
+            const artifactId = `uploaded-artifact-${registered.length + 1}`;
+            const stamp = newUpdatedAt();
+            const projectId = state.sessions.find((session) => session.id === sessionId)?.projectId
+              ?? DEFAULT_PROJECT.id;
+            const artifact: JsonRecord = {
+              createdAt: stamp,
+              createdInSessionId: sessionId,
+              currentVersion: 1,
+              id: artifactId,
+              kind: name.toLowerCase().endsWith(".csv") ? "dataset" : "file",
+              logicalName: name,
+              name,
+              origin: "user_upload",
+              projectId,
+              sessionId,
+              updatedAt: stamp,
+            };
+            const version: JsonRecord = {
+              artifactId,
+              content: { hash: `sha256:${artifactId}`, size: file.size },
+              createdAt: stamp,
+              executionRunIds: [],
+              id: `${artifactId}-v1`,
+              inputArtifactVersionIds: [],
+              mediaType: name.toLowerCase().endsWith(".csv") ? "text/csv" : "application/octet-stream",
+              projectId,
+              sessionId,
+              sourcePath: name,
+              version: 1,
+            };
+            registered.push(artifact);
+            state.uploadedVersions[`${sessionId}|${artifactId}`] = [version];
+          }
           return { originalName: name, path: name, status: "stored" as const };
         });
         return json(route, 200, { errors, uploaded });

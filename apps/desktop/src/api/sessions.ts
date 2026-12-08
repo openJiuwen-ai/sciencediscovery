@@ -219,6 +219,20 @@ export function listArtifactOutputs(
 }
 
 /**
+ * The Session's Artifact directory, and the Artifacts whose versions could not
+ * be read this time.
+ *
+ * `outputs` holds every version of the Artifacts that answered. A caller that
+ * already listed the Session must not treat a `failedArtifactIds` entry as
+ * deleted: a transient versions failure says nothing about whether the
+ * Artifact is still there.
+ */
+export interface SessionArtifactDirectory {
+  failedArtifactIds: string[];
+  outputs: SessionArtifactOutput[];
+}
+
+/**
  * The Session's Artifact directory: every Artifact the Session created or
  * produced, paired with each of its versions.
  *
@@ -227,23 +241,28 @@ export function listArtifactOutputs(
  * the workspace and in `/artifacts` and still never appeared in the panel.
  * This reads the directory itself (`/artifacts` plus the versions route) at the
  * layer that draws the list, leaving the turn route's meaning untouched. One
- * artifact's failed versions read leaves that artifact out rather than
- * discarding the versions the other reads returned.
+ * artifact's failed versions read leaves that artifact out and reports its id
+ * rather than discarding the versions the other reads returned.
  */
 export async function listSessionArtifactDirectory(
   client: ApiClient,
   sessionId: string,
-): Promise<SessionArtifactOutput[]> {
+): Promise<SessionArtifactDirectory> {
   const artifacts = await listArtifacts(client, sessionId);
   const versions = await Promise.allSettled(
     artifacts.map((artifact) => listArtifactVersions(client, sessionId, artifact.id)),
   );
-  return artifacts.flatMap((artifact, index) => {
+  const outputs: SessionArtifactOutput[] = [];
+  const failedArtifactIds: string[] = [];
+  artifacts.forEach((artifact, index) => {
     const read = versions[index];
-    return read?.status === "fulfilled"
-      ? read.value.map((version) => ({ artifact, version }))
-      : [];
+    if (read?.status === "fulfilled") {
+      outputs.push(...read.value.map((version) => ({ artifact, version })));
+    } else {
+      failedArtifactIds.push(artifact.id);
+    }
   });
+  return { failedArtifactIds, outputs };
 }
 
 /**
@@ -253,22 +272,30 @@ export async function listSessionArtifactDirectory(
  * `artifact-outputs` row, and its version picker needs the whole version list.
  * `artifact-outputs` is still read as a fallback so a Session whose version
  * list predates the route keeps the version it already listed.
+ *
+ * The two directory reads are independent: a failed `/artifacts` must not take
+ * the dialog down for a turn output `artifact-outputs` still lists, because the
+ * dialog rendered that output before the directory existed. If both fail the
+ * read is a failure, not a missing Artifact, and stays one.
  */
 export async function readArtifactRecord(
   client: ApiClient,
   sessionId: string,
   artifactId: string,
 ): Promise<{ artifact: ScientificArtifact; versions: ScientificArtifactVersion[] } | undefined> {
-  const [artifacts, outputs] = await Promise.all([
+  const [artifacts, outputs] = await Promise.allSettled([
     listArtifacts(client, sessionId),
     listArtifactOutputs(client, sessionId),
   ]);
-  const artifact = artifacts.find((candidate) => candidate.id === artifactId)
-    ?? outputs.find((candidate) => candidate.artifact.id === artifactId)?.artifact;
+  if (artifacts.status === "rejected" && outputs.status === "rejected") throw artifacts.reason;
+  const directory = artifacts.status === "fulfilled" ? artifacts.value : [];
+  const attributed = outputs.status === "fulfilled" ? outputs.value : [];
+  const artifact = directory.find((candidate) => candidate.id === artifactId)
+    ?? attributed.find((candidate) => candidate.artifact.id === artifactId)?.artifact;
   if (artifact === undefined) return undefined;
   const versions = await listArtifactVersions(client, sessionId, artifactId);
   if (versions.length > 0) return { artifact, versions };
-  const fallback = outputs
+  const fallback = attributed
     .filter((candidate) => candidate.artifact.id === artifactId)
     .map((candidate) => candidate.version);
   return fallback.length > 0 ? { artifact, versions: fallback } : undefined;
