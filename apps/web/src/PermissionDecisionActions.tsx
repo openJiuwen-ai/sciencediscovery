@@ -34,6 +34,13 @@ export function permissionMatchingKey(request: PermissionRequest): string {
  * A sandbox-network grant covers only the listed hosts, on the requesting
  * Runner, until the owning agent run ends. "Allow same type" reads as blanket
  * network access, so that one action names the hosts it actually grants.
+ *
+ * A directory grant is never auto-approved (the store excludes the action the
+ * way it excludes `direct_code`), so "allow matching" cannot promise anything
+ * beyond "allow once" — there is no later card it could skip. Offering it next
+ * to the card's own "本次批准不修改任何全局设置" sentence would show a button
+ * this consent flow cannot honour, so the directory card keeps the two answers
+ * that exist, the same way the read-write option is ruled out in.
  */
 export function PermissionDecisionActions({
   action,
@@ -49,6 +56,7 @@ export function PermissionDecisionActions({
   const { t } = useLocale();
   const helpId = useId();
   const sandboxNetwork = action === "sandbox_network";
+  const directory = action === "directory";
   const prefixParts = action === "connector" || action === "artifact_download" ? 2 : action === "remote_job" ? 3 : 0;
   const matchingHelp = sandboxNetwork ? t("permissions.allowSandboxNetworkHostsHelp")
     : action === "code" && resource === "workspace-code" ? t("permissions.allowWorkspaceCodeHelp")
@@ -60,13 +68,13 @@ export function PermissionDecisionActions({
       <p>{t("permissions.waiting")}</p>
       <dl>
         <div><dt>{t("permissions.allowOnce")}</dt><dd id={`${helpId}-once`}>{t("permissions.allowOnceHelp")}</dd></div>
-        <div><dt>{sandboxNetwork ? t("permissions.allowSandboxNetworkHosts") : t("permissions.allowMatching")}</dt><dd id={`${helpId}-matching`}>{matchingHelp}</dd></div>
+        {directory ? null : <div><dt>{sandboxNetwork ? t("permissions.allowSandboxNetworkHosts") : t("permissions.allowMatching")}</dt><dd id={`${helpId}-matching`}>{matchingHelp}</dd></div>}
         <div><dt>{t("permissions.deny")}</dt><dd id={`${helpId}-deny`}>{t("permissions.denyHelp")}</dd></div>
       </dl>
     </div>
     <div className="plan-actions permission-decision-actions">
       <button className="secondary-button" aria-describedby={`${helpId}-once`} disabled={busy} onClick={() => onDecision("allow_once")} type="button">{t("permissions.allowOnce")}</button>
-      <button className="secondary-button" aria-describedby={`${helpId}-matching`} disabled={busy} onClick={() => onDecision("allow_matching")} title={sandboxNetwork ? t("permissions.allowSandboxNetworkHostsHint") : undefined} type="button">{sandboxNetwork ? t("permissions.allowSandboxNetworkHosts") : t("permissions.allowMatching")}</button>
+      {directory ? null : <button className="secondary-button" aria-describedby={`${helpId}-matching`} disabled={busy} onClick={() => onDecision("allow_matching")} title={sandboxNetwork ? t("permissions.allowSandboxNetworkHostsHint") : undefined} type="button">{sandboxNetwork ? t("permissions.allowSandboxNetworkHosts") : t("permissions.allowMatching")}</button>}
       <button className="danger-button" aria-describedby={`${helpId}-deny`} disabled={busy} onClick={() => onDecision("deny")} type="button">{t("permissions.deny")}</button>
     </div>
   </>;

@@ -37,6 +37,24 @@ function networkRequest(): PermissionRequest {
     summary: "Sandbox network on local for this Agent run: eutils.ncbi.nlm.nih.gov:443. Purpose: Retrieve requested PubMed records." };
 }
 
+function directoryRequest(): PermissionRequest {
+  return { action: "directory", createdAt: "2026-12-03T00:00:00.000Z", id: "request-directory",
+    projectId: "project-1", resource: `sandbox-directory:${"b".repeat(64)}`, sessionId: "session-1", state: "pending",
+    summary: "Mount host directories read-only into the sandbox on local for this Agent run: /data/reports. Purpose: Read the report the user named." };
+}
+
+test("a directory card offers only the two answers the consent flow can honour", () => {
+  // The store never auto-approves a directory action, so there is no later
+  // card "allow matching" could skip: offering it next to the card's own
+  // "no global setting changes" sentence would promise what cannot happen.
+  const html = renderToStaticMarkup(createElement(PermissionCards, {
+    expandedCards: {}, onDecision: async () => undefined, onToggleCard: noopToggle, requests: [directoryRequest()],
+  }));
+  assert.match(html, />Allow once<\/button>/);
+  assert.match(html, />Deny<\/button>/);
+  assert.doesNotMatch(html, /Allow same type|Allow this kind/);
+});
+
 test("allow-matching UI groups the same permission resources as the backend", () => {
   const request = {
     action: "artifact_download" as const,

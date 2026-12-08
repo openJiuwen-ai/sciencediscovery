@@ -58,6 +58,10 @@ const PERMISSION_DESCRIPTIONS: PermissionDescriptionRenderers = {
     `本次 Agent 运行请求 ${runnerId} 上的沙箱网络访问：${hosts.join("、")}。用途：${purpose}。`
     + `批准只会把这些主机临时加入使用该授权的那一次执行的允许域名，不改动设置里的白名单；在本次 Agent 运行内继续允许相同主机时，相同请求不再询问。`
     + `拒绝只拒绝沙箱内的这条通道：设置里的白名单不变，主机直执行也不受沙箱网络策略约束。`,
+  directory: ({ paths, purpose, runnerId }) =>
+    `本次 Agent 运行请求把以下宿主机目录以只读方式挂载进 ${runnerId} 上的沙箱：${paths.join("、")}。用途：${purpose}。`
+    + `批准只对使用该授权的那一次执行生效：沙箱内可读取、不可写入（写入会失败），本次批准不修改任何全局设置。`
+    + `拒绝则保持现状：这些路径在沙箱内不可见。`,
   environment: ({ environmentId, language, manager, name, operation, runnerId }) => {
     const runner = runnerId ? `（Runner ${runnerId}）` : "";
     switch (operation) {

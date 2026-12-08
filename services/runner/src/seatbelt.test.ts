@@ -4,7 +4,7 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64", "sandbox:bubblewrap"] });
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir } from "node:fs/promises";
+import { mkdtemp, mkdir, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -235,4 +235,42 @@ test("Seatbelt pwd shim stays quiet outside the workspace root", async () => {
   const script = `${seatbeltPwdShim(root)}cd / && pwd`;
   const result = spawnSync("/bin/bash", ["--noprofile", "--norc", "-c", script], { cwd: root, encoding: "utf8" });
   assert.equal(result.stdout, "/\n");
+});
+
+test("a granted host directory is readable at its approved path, symlink or not", async () => {
+  // bwrap binds the realpath AT the approved path, so the sandbox sees the
+  // exact spelling the card used. Seatbelt has no bind, only path grants, so
+  // the approved path and its canonical target both have to be granted: the
+  // literal entry is what makes the link itself walkable, and the canonical
+  // entry is what makes the resolved tree readable. Without the literal one
+  // the documented contract ("the sandbox sees the directory at the approved
+  // path") fails for every symlinked approval.
+  const root = await canonicalPath(await mkdtemp(join(tmpdir(), "seatbelt-d1-")));
+  const real = join(root, "real-data");
+  const approved = join(root, "approved-link");
+  const workspace = join(root, "workspace");
+  await Promise.all([mkdir(real), mkdir(workspace)]);
+  await symlink(real, approved);
+
+  const profile = await buildSeatbeltProfile({
+    directoryReadPaths: [approved],
+    readPaths: [workspace],
+    writePaths: [workspace],
+  });
+  assert.ok(profile.includes(`(subpath "${approved}")`), "the approved path itself must be readable");
+  assert.ok(profile.includes(`(subpath "${real}")`), "the canonical target must be readable");
+  // The grant is read-only by construction: neither spelling is writable.
+  const writeRules = profile.split("allow file-write*")[1] ?? "";
+  assert.ok(!writeRules.includes(approved), "a host directory must never be writable");
+  assert.ok(!writeRules.includes(real), "a host directory must never be writable");
+});
+
+test("a granted directory whose two spellings coincide is emitted once", async () => {
+  // When the approved path is already canonical the two spellings are the same
+  // string; the profile must not carry the same subpath twice.
+  const root = await canonicalPath(await mkdtemp(join(tmpdir(), "seatbelt-d1-plain-")));
+  const data = join(root, "reports");
+  await mkdir(data);
+  const profile = await buildSeatbeltProfile({ directoryReadPaths: [data], readPaths: [], writePaths: [] });
+  assert.equal(profile.split(`(subpath "${data}")`).length - 1, 1);
 });

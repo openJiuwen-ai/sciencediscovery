@@ -4873,6 +4873,133 @@ test("SessionStore always-allow bypasses permission cards without leaving reusab
   assert.equal(manual.allowed, false, "always-allow authorizations must not leak into ask mode");
 });
 
+test("SessionStore never auto-approves a host-directory grant, even under always-allow", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `catalog-directory-card-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => rm(tempRoot, { force: true, recursive: true }));
+  const store = new SessionStore(tempRoot);
+  await store.load();
+  const model = await store.createModel({
+    apiToken: "directory-card-test-token",
+    baseUrl: "https://models.example.test/v1",
+    model: "science-model",
+    name: "Directory card test model",
+  });
+  const project = await store.createProject("Directory cards", { modelId: model.id, reviewModelId: model.id });
+  const session = await store.createSession(project.id, "Directory session", {}, { approvalMode: "always_allow" });
+  // A directory action exposes host data to a model-driven caller, so it
+  // belongs with direct_code: a card is always required.
+  const decision = await store.requestPermission(
+    session.id, "directory", "sandbox-directory:abc", "Read-only host directories on local for this Agent run",
+  );
+  assert.equal(decision.allowed, false, "directory must not be auto-approved under always_allow");
+  assert.equal(store.listPermissionAuthorizations(session.id).length, 0, "no silent authorization record either");
+});
+
+test("a matching grant cannot stand in for a never-auto-approve card", async (context) => {
+  // The third way to authorize without a card: a standing grant. The UI hides
+  // "allow matching" for these actions, but the HTTP endpoint accepted it from
+  // any client, and a stale app build still renders the button — so a grant
+  // minted once could auto-allow every later request of that action. The
+  // store refuses to create one and refuses to honour one.
+  const tempRoot = resolve(process.cwd(), ".tmp", `catalog-matching-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => rm(tempRoot, { force: true, recursive: true }));
+  const store = new SessionStore(tempRoot);
+  await store.load();
+  const project = await store.createProject("Matching");
+  const session = await store.createSession(project.id, "Matching", {}, {}, { allowUnconfiguredModel: true });
+  const directory = await store.requestPermission(
+    session.id, "directory", "sandbox-directory:abc", "Read-only host directories on local for this Agent run",
+  );
+  if (directory.allowed) throw new Error("Expected a pending directory card");
+  // The blanket answer is refused outright rather than silently downgraded:
+  // recording allow_once would log a decision the user never made.
+  await assert.rejects(
+    store.decidePermissionRequest(directory.request.id, "allow_matching"),
+    /cannot be allowed for matching requests/,
+  );
+  assert.equal(store.getPermissionRequest(directory.request.id)?.state, "pending", "the card is still waiting");
+  assert.equal(store.listPermissionGrants().filter((grant) => grant.action === "directory").length, 0,
+    "no directory grant was created");
+  // A one-use answer still works, which is the only card answer it can honour.
+  const decided = await store.decidePermissionRequest(directory.request.id, "allow_once");
+  assert.equal(decided.request.state, "allowed");
+  // The answered card is not reused for a later request. Every directory grant
+  // is per-request, so a preflight answer cannot stand in for the next one even
+  // though an ordinary action would inherit it here.
+  const again = await store.requestPermission(
+    session.id, "directory", "sandbox-directory:abc", "Read-only host directories on local for this Agent run",
+  );
+  assert.equal(again.allowed, false, "an answered directory card must not be reused");
+  // Nor does a grant that an older build managed to write into the catalog.
+  // Planted directly because the store now refuses to create one, which is the
+  // other half of the same guarantee.
+  const grantsBefore = store.listPermissionGrants().length;
+  (store as unknown as { catalog: { permissionGrants: Array<Record<string, unknown>> } })
+    .catalog.permissionGrants.push({
+      action: "directory",
+      createdAt: new Date().toISOString(),
+      id: randomUUID(),
+      resource: "sandbox-directory:abc",
+      scope: "session",
+      sessionId: session.id,
+      state: "active",
+    });
+  assert.equal(store.listPermissionGrants().length, grantsBefore + 1);
+  const next = await store.requestPermission(
+    session.id, "directory", "sandbox-directory:abc", "Read-only host directories on local for this Agent run",
+  );
+  assert.equal(next.allowed, false, "a standing directory grant must not skip the card");
+  // direct_code keeps its matching button: that is existing product behaviour
+  // and a real user decision, not the blanket grant a directory card cannot
+  // honour. Pinned here so narrowing the directory rule does not quietly take
+  // the direct-host answer away from every other card.
+  const direct = await store.requestPermission(session.id, "direct_code", "direct:scope-a", "Host command", { executionId: "run" });
+  if (direct.allowed) throw new Error("Expected a pending direct_code card");
+  const matching = await store.decidePermissionRequest(direct.request.id, "allow_matching");
+  assert.equal(matching.request.state, "allowed");
+  assert.equal(matching.grant?.action, "direct_code", "direct_code still mints a matching grant");
+});
+
+test("switching to always-allow leaves a pending host-directory card for the user", async (context) => {
+  // The mode switch is the second of the three card-less paths: flipping to
+  // Full access settles every pending request, and a directory grant that was
+  // waiting must survive it — otherwise the model gets a read authorization
+  // the user never answered a card for, under a control documented as safe.
+  const tempRoot = resolve(process.cwd(), ".tmp", `catalog-directory-mode-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => rm(tempRoot, { force: true, recursive: true }));
+  const store = new SessionStore(tempRoot);
+  await store.load();
+  const model = await store.createModel({
+    apiToken: "directory-mode-test-token",
+    baseUrl: "https://models.example.test/v1",
+    model: "science-model",
+    name: "Directory mode test model",
+  });
+  const project = await store.createProject("Directory mode", { modelId: model.id, reviewModelId: model.id });
+  const session = await store.createSession(project.id, "Directory mode session");
+  const directory = await store.requestPermission(
+    session.id, "directory", "sandbox-directory:abc", "Read-only host directories on local for this Agent run",
+  );
+  const code = await store.requestPermission(
+    session.id, "code", "workspace-code", "Run code", { executionId: "execution-code" },
+  );
+  if (directory.allowed || code.allowed) throw new Error("Expected pending permission requests");
+
+  const changed = await store.setApprovalMode(session.id, "always_allow");
+  // Only the ordinary action was settled by the mode change.
+  assert.equal(changed.resolvedPendingRequests.length, 1);
+  assert.equal(changed.resolvedPendingRequests[0]?.action, "code");
+  const stillPending = store.listPermissionRequests(session.id).filter((request) => request.action === "directory");
+  assert.equal(stillPending.length, 1);
+  assert.equal(stillPending[0]?.state, "pending", "the directory card must still be waiting for the user");
+  assert.equal(store.listPermissionAuthorizations(session.id)
+    .filter((authorization) => authorization.action === "directory").length, 0,
+    "no directory authorization may be minted by a mode switch");
+});
+
 test("SessionStore resolves every pending action when always-allow is enabled and cancels orphaned executions", async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `catalog-mode-switch-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });

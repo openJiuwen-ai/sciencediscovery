@@ -59,6 +59,10 @@ const PERMISSION_DESCRIPTIONS: PermissionDescriptionRenderers = {
     `Sandbox network on ${runnerId} for this Agent run: ${hosts.join(", ")}. Purpose: ${purpose}.`
     + ` Approval adds these hosts to the allowed domains of the single execution that uses that authorization, without editing the configured allowlist; allowing the same hosts again later in this Agent run stops the card from reappearing.`
     + ` Deny blocks only this sandbox channel: the configured allowlist is unchanged, and direct host execution is not subject to the sandbox network policy.`,
+  directory: ({ paths, purpose, runnerId }) =>
+    `Mount host directories read-only into the sandbox on ${runnerId} for this Agent run: ${paths.join(", ")}. Purpose: ${purpose}.`
+    + ` Approval applies only to the single execution that uses this authorization: readable inside the sandbox, never writable (writes fail), and no global setting changes.`
+    + ` Deny keeps the status quo: these paths stay invisible to the sandbox.`,
   environment: ({ environmentId, language, manager, name, operation, runnerId }) => {
     const runner = runnerId ? ` on Runner ${runnerId}` : "";
     switch (operation) {

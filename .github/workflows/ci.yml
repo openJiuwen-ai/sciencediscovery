@@ -289,6 +289,24 @@ jobs:
           bwrap --ro-bind / / --dev /dev true
           bwrap --version
 
+      # The D1 host-directory mount tests need one writable directory whose
+      # realpath passes every guard they assert against: outside the denied
+      # roots (/etc, /var, ...), outside the sandbox-reserved subtrees
+      # (/tmp, /workspace, ...) and outside the service account's home (the
+      # checkout lives under $HOME on hosted runners). /srv/sd-test-mounts
+      # satisfies all three and is the documented convention a developer
+      # machine provisions too (CONTRIBUTING and the suite's own fallback
+      # probe it first); pre-provisioned containers are root and skip the
+      # sudo. The UT job's environment change is deliberate: a hosted
+      # runner keeps both its checkout and its tmpdir inside guard trees,
+      # so without this root the positive cases could only pass by accident.
+      - name: Provision the host-mount test root
+        run: |
+          ROOT=/srv/sd-test-mounts
+          mkdir -p "$ROOT" 2>/dev/null || sudo mkdir -p "$ROOT"
+          chown "$(id -un):$(id -gn)" "$ROOT" 2>/dev/null || sudo chown "$(id -un):$(id -gn)" "$ROOT"
+          touch "$ROOT/.writable" && rm "$ROOT/.writable"
+
       # UT tests that declare `swarm:required` run their agent turns on
       # JiuwenSwarm: the shared runner starts it through
       # scripts/with-jiuwenswarm.sh, which installs the pinned release when
@@ -319,6 +337,7 @@ jobs:
         env:
           CI_RESULTS_DIR: ${{ github.workspace }}/.ci-results
           CI_RUNTIME_DIR: ${{ runner.temp }}/ci-runtime
+          SD_TEST_MOUNT_ROOT: /srv/sd-test-mounts
         run: pnpm ci:ut -- --profile ${{ needs.policy.outputs.profile }} ${{ !inputs['skip-coverage'] && '--coverage' || '' }}
 
       - name: Verify release plan stability
