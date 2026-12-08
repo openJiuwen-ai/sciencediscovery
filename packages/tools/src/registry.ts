@@ -26,7 +26,6 @@ import {
   TOOL_SEARCH_SPEC,
   type DeferredToolState,
 } from "./deferred-tools.js";
-import { isHyperbotCatalogDeferred } from "./hyperbot-catalog.js";
 import { ToolLoopGuard } from "./loop-guard.js";
 import { isRemoteContentTool, neutralizeUntrustedTags } from "./sanitize.js";
 import { retiredToolGuidance } from "./retired-tools.js";
@@ -461,23 +460,18 @@ export class ToolRegistry<TMessage extends RuntimeMessage> implements ToolDispat
 
   /**
    * Host-tool specs for a trusted executor (Hyperbot). Every available tool is
-   * submitted; only deferred / rare tools set discover:true so Hyperbot keeps
-   * everyday execution and file tools eager on the first turn.
+   * submitted; the registry's deferred state decides which ones carry
+   * discover:true, so the same policy drives both executors.
    */
   catalogSpecs(): Array<ToolSpec & { discover?: true }> {
+    const hidden = hiddenDeferredNames(this.availableDeferredState());
     return this.availableTools().map((tool) => {
       const { name, description, parameters } = tool;
       return {
         name, description, parameters,
-        ...(isHyperbotCatalogDeferred(tool) ? { discover: true as const } : {}),
+        ...(hidden.has(name) ? { discover: true as const } : {}),
       };
     });
-  }
-
-  /** A trusted executor exposed this catalog entry before requesting execution. */
-  promoteDiscovered(name: string): void {
-    const state = this.availableDeferredState();
-    if (state?.catalog.names.has(name)) state.promoted.add(name);
   }
 
   executionMode(call: RuntimeToolCall): ToolExecutionMode {

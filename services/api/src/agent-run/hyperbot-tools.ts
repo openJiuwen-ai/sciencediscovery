@@ -3,6 +3,7 @@
 
 import { DurableContextStore } from "@sciencediscovery/context";
 import type { AgentEvent, AgentHistoryMessage } from "@sciencediscovery/orchestration";
+import { isDeferredToolName } from "@sciencediscovery/tools";
 
 import { composeSystemPrompt, formatRunContract, createToolRegistry, startPluginScope, type NativeAgentOptions } from "../native-agent/index.js";
 import { stateProvider, type ExternalAgentTrajectory } from "./external-agent-trajectory.js";
@@ -22,6 +23,7 @@ export async function prepareHyperbotTools(
     const registry = createToolRegistry({
       ...options, webSearch: undefined, ...(nativePageReader && { webFetch: undefined }),
     }, plugins, durable, {
+      deferTool: isDeferredToolName,
       onProgress: (call, chunk) => emit({ type: "tool_execution_progress", toolCallId: call.id, toolName: call.name, chunk }),
     });
     const catalog = registry.catalogSpecs();
@@ -57,7 +59,7 @@ export async function prepareHyperbotTools(
       async execute(call: { callId: string; modelToolCallId: string; name: string; parameters: Record<string, unknown> }) {
         signal.throwIfAborted();
         if (!names.has(call.name)) throw new Error("Hyperbot requested a tool outside the execution catalog");
-        registry.promoteDiscovered(call.name);
+        registry.promoteTools([call.name]);
         emit({ type: "tool_execution_start", toolCallId: call.callId, toolName: call.name, args: call.parameters });
         const result = await registry.execute({ id: call.callId, name: call.name, args: call.parameters }, signal);
         if (trajectory) {

@@ -47,10 +47,10 @@ test("Hyperbot uses its enabled native webpage reader in place of the host reade
       try {
         assert.ok(tools.catalog.length > 0);
         const byName = Object.fromEntries(tools.catalog.map(tool => [tool.name, tool.discover]));
-        for (const name of ["run_shell", "check_runner", "wait_for_runner", "list_files", "read_file", "task"]) {
+        for (const name of ["run_shell", "list_files", "read_file"]) {
           if (name in byName) assert.equal(byName[name], undefined, `${name} should be first-turn eager`);
         }
-        for (const name of ["run_npu_job", "paper_extract_pdf", "timer_create", "create_skill"]) {
+        for (const name of ["run_npu_job", "paper_extract_pdf", "timer_create", "create_skill", "task", "check_runner", "wait_for_runner"]) {
           if (name in byName) assert.equal(byName[name], true, `${name} should stay behind tool_search`);
         }
         assert.ok(tools.catalog.some(tool => tool.discover !== true), "everyday tools omit discover");

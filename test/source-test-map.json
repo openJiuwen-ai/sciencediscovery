@@ -5099,6 +5099,18 @@
           "complexity": "C1"
         }
       ]
+    },
+    {
+      "source": "packages/tools/src/tool-visibility.ts",
+      "risk": "P2",
+      "owner": "tools",
+      "tests": [
+        {
+          "source": "packages/tools/src/tool-visibility.test.ts",
+          "layer": "ut",
+          "complexity": "C1"
+        }
+      ]
     }
   ]
 }

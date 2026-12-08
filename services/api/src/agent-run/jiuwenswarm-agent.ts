@@ -20,7 +20,7 @@ import type { AddressInfo } from "node:net";
 import type { AgentEvent } from "@sciencediscovery/orchestration";
 import type { WebBackend } from "@sciencediscovery/schema";
 import { isFatalToolError, RUN_FAILURE_CODES, type RunFailureCode } from "@sciencediscovery/schema";
-import { TOOL_SEARCH_NAME, TOOL_SEARCH_SPEC, requiredArgumentsOf, type AgentTool } from "@sciencediscovery/tools";
+import { isDeferredToolName, TOOL_SEARCH_NAME, TOOL_SEARCH_SPEC, requiredArgumentsOf, type AgentTool } from "@sciencediscovery/tools";
 
 import { DurableContextStore } from "@sciencediscovery/context";
 
@@ -463,7 +463,7 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
       },
     } : runtimeOptions;
     const registry = createToolRegistry(registryOptions, plugins, durable, {
-      deferTool: isDeferredWorkspaceTool,
+      deferTool: isDeferredToolName,
       onProgress: (call, chunk) => this.emit({ type: "tool_execution_progress", toolCallId: call.id, toolName: call.name, chunk }),
       ...(trajectory.enabled ? { recordResult: (input) => trajectory.observe(input as never) } : {}),
     });
@@ -1407,16 +1407,6 @@ export function jiuwenSwarmSessionKey(options: Pick<NativeAgentOptions, "session
   const agentId = options.versioning?.agentId ?? "main";
   if (agentId.startsWith("main")) return options.sessionId;
   return `${options.sessionId}--${agentId.replace(/[^A-Za-z0-9_-]+/g, "-")}`;
-}
-
-/** Capabilities that are discovered before their full schemas are sent to the model. */
-function isDeferredWorkspaceTool(name: string): boolean {
-  return /^(?:environment_|timer_|execution_|paper_|get_evolve_|create_evolve_|stop_evolve_|create_idea_|get_idea_|propose_skill_|publish_skill_|configure_specialist_)/.test(name)
-    || ["task", "query_graph", "declare_claim", "declare_evidence", "request_sandbox_network", "request_direct_execution", "run_direct_shell",
-      "read_skill", "read_skill_resource", "create_skill", "read_tool_output",
-      "get_file_provenance", "materialize_artifact", "workspace_transfer", "artifact_download",
-      "mcp_readiness", "mcp_recovered_call", "check_runner", "wait_for_runner",
-    ].includes(name);
 }
 
 // All other SDK tools, including future additions, require discovery. Session

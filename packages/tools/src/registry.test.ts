@@ -10,6 +10,7 @@ import { Type } from "typebox";
 
 import { ToolOutputGuard } from "./bounded-output.js";
 import { ToolLoopGuard } from "./loop-guard.js";
+import { isDeferredTool } from "./tool-visibility.js";
 import { redactToolDetails, sanitizeToolDetails, ToolRegistry } from "./registry.js";
 import { createToolOutputTools, ToolOutputStore } from "./tool-output-store.js";
 
@@ -29,14 +30,15 @@ test("executor discovery receives the entire tool catalog", () => {
     deferred: index % 2 === 0, async execute() { return { content: [], details: {} }; },
   }));
   const registry = new ToolRegistry(tools, { createResultMessage: resultMessage });
-  registry.promoteDiscovered(tools[0]!.name);
   assert.deepEqual(registry.catalogSpecs().map(({ name, discover }) => [name, discover]),
     tools.map(({ name, deferred }) => [name, deferred ? true : undefined]));
+  registry.promoteTools([tools[0]!.name]);
+  assert.equal(registry.catalogSpecs().find((spec) => spec.name === tools[0]!.name)?.discover, undefined);
   assert.equal(registry.promptSections("executor").length, 0);
   assert.ok(registry.visibleSpecs().some(tool => tool.name === "tool_search"));
 });
 
-test("Hyperbot catalogSpecs defers only deferred and rare tools", () => {
+test("catalogSpecs defers the shared policy and statically deferred tools", () => {
   const tools = [
     { name: "run_shell", label: "run", description: "run", parameters: Type.Object({}), async execute() { return { content: [], details: {} }; } },
     { name: "wait_for_runner", label: "wait", description: "wait", parameters: Type.Object({}), async execute() { return { content: [], details: {} }; } },
@@ -48,17 +50,19 @@ test("Hyperbot catalogSpecs defers only deferred and rare tools", () => {
     { name: "create_skill", label: "skill", description: "skill", parameters: Type.Object({}), deferred: true, async execute() { return { content: [], details: {} }; } },
     { name: "mcp__biomed__search", label: "mcp", description: "mcp", parameters: Type.Object({}), deferred: true, async execute() { return { content: [], details: {} }; } },
   ];
-  const registry = new ToolRegistry(tools, { createResultMessage: resultMessage });
+  // createToolRegistry applies the policy through its deferTool hook.
+  const registry = new ToolRegistry(tools.map((tool) => isDeferredTool(tool) ? { ...tool, deferred: true } : tool),
+    { createResultMessage: resultMessage });
   const byName = Object.fromEntries(registry.catalogSpecs().map((spec) => [spec.name, spec.discover]));
   assert.equal(byName.run_shell, undefined);
-  assert.equal(byName.wait_for_runner, undefined);
+  assert.equal(byName.wait_for_runner, true);
   assert.equal(byName.read_file, undefined);
-  assert.equal(byName.task, undefined);
+  assert.equal(byName.task, true);
   assert.equal(byName.update_plan, undefined);
   assert.equal(byName.run_npu_job, true);
   assert.equal(byName.timer_create, true);
   assert.equal(byName.create_skill, true);
-  assert.equal(byName.mcp__biomed__search, undefined);
+  assert.equal(byName.mcp__biomed__search, true);
 });
 
 test("state commits are awaited and fail closed while observers remain isolated", async () => {
