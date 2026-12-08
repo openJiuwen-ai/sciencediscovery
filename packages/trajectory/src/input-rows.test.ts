@@ -133,3 +133,9 @@ test("a wrapped native prompt previews the user's words, and an injected reminde
     { kind: "user", text: "帮我创建一个python文件输出hello world", position: 1 },
   ]);
 });
+
+test("the envelope is recognised by its payload, not by the sentence above it", () => {
+  const renamed = user('A message arrived:\n{"source": "tui", "content": "run it", "type": "user input"}');
+  const aligned = alignModelInput(input([]), input([renamed]));
+  assert.deepEqual(aligned.rows, [{ kind: "user", text: "run it", position: 0 }]);
+});
