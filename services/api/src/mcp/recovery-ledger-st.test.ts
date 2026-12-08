@@ -264,7 +264,7 @@ test("M05: a timed-out endpoint recovers once a probe answers again", async (con
   assert.ok(f.fault.state.calls >= 2, "the server saw both calls, so the recovery was a real call");
 });
 
-test("M06 (pinned baseline, #2116): records are not counted, and the empty case is the same", async (context) => {
+test("M06: records are counted, and the empty case is zero", async (context) => {
   const f = await fixture(context);
   const serverId = await registered(f);
   for (const count of [0, 1, 3]) {
@@ -273,10 +273,10 @@ test("M06 (pinned baseline, #2116): records are not counted, and the empty case 
     assert.equal(result.body.ok, true, `${count}: the call succeeds`);
     const record = await f.ledger(f.project.firstSession.id, result.body.invocationId);
     assert.equal(record.status, "succeeded");
-    // #2116: today the ledger count stays 0 for every payload, so a non-empty
-    // answer is indistinguishable from an empty one.
-    assert.equal(record.resultCount, 0,
-      `${count}: pinned — the count stays 0 even when the server returned ${count} record(s)`);
+    // #2116 is fixed on this base: the ledger counts the records the custom
+    // server returned, so a non-empty answer is no longer indistinguishable
+    // from an empty one.
+    assert.equal(record.resultCount, count, `${count}: the ledger counts what came back`);
   }
 });
 
@@ -296,10 +296,10 @@ test("M07: an unregistered custom tool keeps its records, and the mirror decides
   assert.equal(toolGraphSpec("mcp__pdb__search_structures")?.product, "db_record",
     "while a registered tool in the same table still names the product it mirrors");
 
-  // What the reader gets does not depend on that answer. The raw answer keeps
-  // the three records, the normalized payload carries them in `data`, and the
-  // normalized record list stays empty — an unregistered source mirrors nothing
-  // and, crucially, that empty list is not the same thing as an empty answer.
+  // What the reader gets does not depend on that answer: the raw answer keeps
+  // the three records, the normalized payload carries them in `data`, the
+  // normalized list holds them, and the ledger counts them — all while the
+  // registry still says this tool does not enter the graph.
   const raw = result.body.raw as { structuredContent?: { records?: unknown[] } } | undefined;
   assert.equal(raw?.structuredContent?.records?.length, 3, "the raw answer keeps its three records");
   const normalized = result.body.result as {
@@ -307,14 +307,14 @@ test("M07: an unregistered custom tool keeps its records, and the mirror decides
     records?: unknown[];
   };
   assert.equal(normalized.data?.structuredContent?.records?.length, 3, "the payload passes through in `data`");
-  assert.deepEqual(normalized.records, [], "and no records are normalized, because nothing may mirror them");
+  assert.equal(normalized.records?.length, 3, "and the three records are normalized for the reader");
 
   const record = await f.ledger(f.project.firstSession.id, result.body.invocationId);
   assert.equal(record.status, "succeeded");
-  // #2116 pins `resultCount` at 0 for every payload. This case pins the other
-  // half of the contract: the payload is retained (normalized + raw), so the 0
-  // is a counting gap and never evidence that the tool returned nothing.
-  assert.equal(record.resultCount, 0, "pinned by #2116: the ledger count ignores records");
+  // Cold counting is independent of mirror eligibility: the ledger counts the
+  // three records even though the tool may not mirror them, and the payload is
+  // retained on both sides.
+  assert.equal(record.resultCount, 3, "the ledger counts the records it received");
   assert.ok(record.normalizedResult?.hash && record.normalizedResult.size > 0, "the normalized result is retained");
   assert.ok(record.rawResponse?.hash && record.rawResponse.size > 0, "and so is the raw answer");
 });
