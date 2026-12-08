@@ -95,7 +95,7 @@ export function WebSearchSettings({ client, onConfirm }: {
           onAccept: async () => { await save({
             providerApiKeys: { [provider]: null },
             // Fetching must not be left on a provider that no longer has a key.
-            ...(provider === "deepseek" && settings.fetchProvider === "deepseek" ? { fetchProvider: "jina" as const } : {}),
+            ...(settings.fetchProvider === provider ? { fetchProvider: "jina" as const } : {}),
           }); },
         })}>{common.remove}</button> : null}
     </>;
@@ -133,6 +133,11 @@ export function WebSearchSettings({ client, onConfirm }: {
     const nativeKeyRow = (provider: WebKeyProvider) => <Row key={provider} title={KEY_LABELS[provider]}>
       <div className="row-inline-control">{credentialButton(provider)}</div>
     </Row>;
+    // DeepSeek is a paid opt-in as well as a fetcher: a fetch source chosen before the switch was turned
+    // off is no longer on offer, and rendering it anyway would leave the select with no matching option.
+    const nativeFetchProvider = settings.fetchProvider === "deepseek" && !settings.deepseekEnabled
+      ? "jina" as const : settings.fetchProvider;
+    const nativeFetchProviders = NATIVE_FETCH_PROVIDERS.filter(id => id !== "deepseek" || settings.deepseekEnabled);
     if (native) return <>
       <Group heading={text.free}>
         <p className="settings-note">{text.freeHint}</p>
@@ -155,9 +160,9 @@ export function WebSearchSettings({ client, onConfirm }: {
         </Row>
       </Group>
       <Group heading={text.fetchHeading}>
-        <Row title={text.fetchProvider} hint={settings.fetchProvider === "deepseek" ? text.fetchCost : undefined}>
-          <Select label={text.fetchProvider} value={settings.fetchProvider} disabled={disabled}
-            options={NATIVE_FETCH_PROVIDERS.map(id => ({
+        <Row title={text.fetchProvider} hint={nativeFetchProvider === "deepseek" ? text.fetchCost : undefined}>
+          <Select label={text.fetchProvider} value={nativeFetchProvider} disabled={disabled}
+            options={nativeFetchProviders.map(id => ({
               value: id, label: id === "jina" ? text.fetchNativeDefault : KEY_LABELS[id],
             }))}
             onChange={value => void save({ fetchProvider: value as WebFetchProvider })} />

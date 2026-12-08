@@ -254,7 +254,8 @@ test("a native Web backend renders the full native web search configuration", as
     assert.ok(view.root.findByProps({ "aria-label": text.deepseekEnable, role: "switch" }));
     const fetch = view.root.findByProps({ "aria-label": text.fetchProvider });
     assert.equal(fetch.props.value, "jina");
-    assert.deepEqual(fetch.findAllByType("option").map(node => node.props.value), ["jina", "tavily", "exa", "deepseek"]);
+    assert.deepEqual(fetch.findAllByType("option").map(node => node.props.value), ["jina", "tavily", "exa"],
+      "DeepSeek is offered only while its opt-in is on, and this fixture keeps it off");
     assert.equal(view.root.findByProps({ "aria-label": text.searchCache }).props.value, "789");
     assert.equal(view.root.findByProps({ "aria-label": text.fetchCache }).props.value, "456");
     for (const name of ["Jina", "Tavily", "Exa", "Brave", "DeepSeek"]) {
@@ -301,6 +302,68 @@ test("native web settings changes are written through PUT /api/web/settings", as
     assert.equal(client.calls.some(call => call.method !== "GET" && call.path !== "/api/web/settings"), false,
       "this page owns no /api/proxy/settings write");
   } finally { await close(view); }
+});
+
+test("removing a native fetch provider's key also falls back to Jina in the same write", async () => {
+  const text = TEXT.settings.system.migrated.web;
+  const common = TEXT.settings.system.migrated.common;
+  for (const provider of ["tavily", "exa", "jina"] as const) {
+    const base = nativeWeb();
+    if (!base.providers.some(item => item.provider === provider)) base.providers.push({ provider, hasApiKey: true });
+    const settings = { ...base, fetchProvider: provider };
+    const client = nativeClient(settings);
+    const label = `${provider.charAt(0).toUpperCase()}${provider.slice(1)} · ${common.remove}`;
+    let confirmation: ConfirmRequest | undefined;
+    const view = await mount(<WebSearchSettings client={client} onConfirm={request => { confirmation = request; }} />);
+    try {
+      await act(async () => { handler(view.root.findByProps({ "aria-label": label }), "onClick"); });
+      assert.ok(confirmation); await act(async () => { await confirmation?.onAccept(); });
+      assert.equal(writes(client).length, 1, `removing the ${provider} key must write once`);
+      assert.deepEqual(writes(client)[0]?.body, { providerApiKeys: { [provider]: null }, fetchProvider: "jina" },
+        `removing the ${provider} key while it fetches must reset fetching in the same write`);
+      assert.equal(settings.fetchProvider, "jina", `the ${provider} key is gone, so fetching must not stay on it`);
+      assert.equal(view.root.findByProps({ "aria-label": text.fetchProvider }).props.value, "jina");
+    } finally { await close(view); }
+  }
+});
+
+test("removing a key that is not the fetch source leaves fetching alone", async () => {
+  const common = TEXT.settings.system.migrated.common;
+  const settings = { ...nativeWeb(), fetchProvider: "exa" as const };
+  const client = nativeClient(settings);
+  let confirmation: ConfirmRequest | undefined;
+  const view = await mount(<WebSearchSettings client={client} onConfirm={request => { confirmation = request; }} />);
+  try {
+    await act(async () => { handler(view.root.findByProps({ "aria-label": `Tavily · ${common.remove}` }), "onClick"); });
+    assert.ok(confirmation); await act(async () => { await confirmation?.onAccept(); });
+    assert.deepEqual(writes(client)[0]?.body, { providerApiKeys: { tavily: null } });
+    assert.equal(settings.fetchProvider, "exa", "removing another key must not move the fetch source");
+  } finally { await close(view); }
+});
+
+test("the native fetch source offers DeepSeek only while its opt-in is on", async () => {
+  const text = TEXT.settings.system.migrated.web;
+  const options = (view: ReactTestRenderer) =>
+    view.root.findByProps({ "aria-label": text.fetchProvider }).findAllByType("option").map(node => node.props.value);
+  const offClient = nativeClient(nativeWeb());
+  const offView = await mount(<WebSearchSettings client={offClient} onConfirm={noConfirm} />);
+  try {
+    assert.deepEqual(options(offView), ["jina", "tavily", "exa"], "the opt-in is off in this fixture");
+  } finally { await close(offView); }
+  const stale = { ...nativeWeb(), fetchProvider: "deepseek" as const };
+  const staleClient = nativeClient(stale);
+  const staleView = await mount(<WebSearchSettings client={staleClient} onConfirm={noConfirm} />);
+  try {
+    assert.deepEqual(options(staleView), ["jina", "tavily", "exa"]);
+    assert.equal(staleView.root.findByProps({ "aria-label": text.fetchProvider }).props.value, "jina",
+      "a stored DeepSeek fetch source must not render a select without a matching option");
+    assert.equal(writes(staleClient).length, 0, "rendering the page must not rewrite the stored value");
+  } finally { await close(staleView); }
+  const onClient = nativeClient({ ...nativeWeb(), deepseekEnabled: true });
+  const onView = await mount(<WebSearchSettings client={onClient} onConfirm={noConfirm} />);
+  try {
+    assert.deepEqual(options(onView), ["jina", "tavily", "exa", "deepseek"]);
+  } finally { await close(onView); }
 });
 
 test("native DeepSeek opt-out never leaves fetching pointed at an unusable provider", async () => {
