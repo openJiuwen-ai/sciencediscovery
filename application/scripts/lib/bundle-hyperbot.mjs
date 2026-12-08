@@ -58,7 +58,12 @@ async function prepareRuntime(stage, python, distribution) {
     "https://github.com/ThinkFlowLab/hyperbot.git", HYPERBOT_REVISION]);
   run("git", ["-C", source, "checkout", "--quiet", "--detach", HYPERBOT_REVISION]);
   const env = { CI: "true", PATH: `${bin}${delimiter}${process.env.PATH ?? ""}` };
-  await runPnpm(["install", "--frozen-lockfile", "--ignore-scripts"], source, env);
+  // SD's Hyperbot profile loads nativeSkillsPlugin; ship @hyperbot/skills with the server deploy.
+  const serverPackage = join(source, "apps", "server", "package.json");
+  const serverManifest = JSON.parse(await readFile(serverPackage, "utf8"));
+  serverManifest.dependencies = { ...serverManifest.dependencies, "@hyperbot/skills": "workspace:*" };
+  await writeFile(serverPackage, `${JSON.stringify(serverManifest, null, 2)}\n`);
+  await runPnpm(["install", "--no-frozen-lockfile", "--ignore-scripts"], source, env);
   await runPnpm(["build"], source, env);
   const server = join(bundle, "server");
   // A locked, hoisted deploy uses physical package directories. Windows

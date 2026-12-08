@@ -22,9 +22,14 @@ adapter 把运行请求转给 JiuwenSwarm，其余 HTTP 路由代理到 API。Pr
 
 ### 1. 安装并初始化 Hyperbot
 
-准备支持执行级模型网关、host-submitted tool catalog 和原生网页读取的 Hyperbot headless 构建。可从 [Hyperbot 提交 `bd3d667`](https://github.com/ThinkFlowLab/hyperbot/tree/bd3d667f5f29cac8ded27a73d50d336aba105217) 构建，部署中须包含 `@hyperbot/web-search`。按照 [headless 安装指南](https://github.com/ThinkFlowLab/hyperbot/blob/bd3d667f5f29cac8ded27a73d50d336aba105217/docs/operations.md#installed-headless-server) 配置 Node 24、Python 3.12、Worker 依赖、`HYPERBOT_HOME`、管理员令牌、数据库路径和默认模型。
+准备支持执行级模型网关、host-submitted tool catalog、原生网页读取、Bot 记忆与 Agent Core Skills 的 Hyperbot headless 构建。可从 [Hyperbot 提交 `bd3d667`](https://github.com/ThinkFlowLab/hyperbot/tree/bd3d667f5f29cac8ded27a73d50d336aba105217) 构建，部署中须包含 `@hyperbot/web-search` 与 `@hyperbot/skills`（ScienceDiscovery 的 macOS Hyperbot 打包会把 Skills 包打进 server deploy）。按照 [headless 安装指南](https://github.com/ThinkFlowLab/hyperbot/blob/bd3d667f5f29cac8ded27a73d50d336aba105217/docs/operations.md#installed-headless-server) 配置 Node 24、Python 3.12、Worker 依赖、`HYPERBOT_HOME`、管理员令牌、数据库路径和默认模型。
 
-首次启动使用 `HYPERBOT_PROFILE=minimal`。按照 [trusted-host provisioning 示例](https://github.com/ThinkFlowLab/hyperbot/tree/bd3d667f5f29cac8ded27a73d50d336aba105217/examples/trusted-host) 创建应用、服务主体及专用 Bot。示例会生成 `binding.json`（含 `appId`、`userId` 和 `botId`）以及应用令牌文件 `token`。需要原生搜索和网页读取时，将 `web_search` 和 `fetch_webpage` 加到这个 Bot 的工具列表。停止临时实例，再用同一数据库和下文配置启动。
+首次启动使用 `HYPERBOT_PROFILE=minimal`。按照 [trusted-host provisioning 示例](https://github.com/ThinkFlowLab/hyperbot/tree/bd3d667f5f29cac8ded27a73d50d336aba105217/examples/trusted-host) 创建应用、服务主体及专用 Bot。示例会生成 `binding.json`（含 `appId`、`userId` 和 `botId`）以及应用令牌文件 `token`。将 `web_search`、`fetch_webpage`、`propose_bot_memory` 与 `revise_bot_memory` 加到这个 Bot 的工具列表（ScienceDiscovery 桌面开通脚本会一并打开 memory capture）。`search_bot_memory` 是 scoped 工具，无需 Bot tool grant。停止临时实例，再用同一数据库和 ScienceDiscovery 的 `config/hyperbot/profile.json` 启动；该 profile 保持 `bot-memory` 开启，并通过 `@hyperbot/skills` 加载原生 Skills。
+
+#### Hyperbot 原生记忆 / Skills 与产品工具
+
+- **记忆。** Hyperbot 后端以 Bot memory（`propose_bot_memory` / `revise_bot_memory` / `search_bot_memory`，以及自动抽取与召回）为准。propose/revise 仍需 Hyperbot owner 审批；ScienceDiscovery 尚未接好该审批 UI，无头/CI 更适合用 `remember:`、capture 或预置笔记验证记忆。
+- **Skills。** profile 通过 Hyperbot `nativeSkillsPlugin` 暂存捆绑 Skills（`read_skill` 使用 `name` / 可选 `path`）。超大 Skill 会拆成 `references/part-NN.md`；为遵守 16 个 Skill 上限会省略 `skill-creator`。Hyperbot 主机目录会**去掉**产品侧 `read_skill` / `read_skill_resource`，避免与原生工具重名导致运行期 Duplicate scoped tool。非 Hyperbot 执行器仍使用产品 Skill 工具。
 
 ### 2. 配置两个服务
 

@@ -68,7 +68,7 @@ test("Hyperbot uses its enabled native webpage reader in place of the host reade
   } finally { await rm(dataDir, { recursive: true, force: true }); }
 });
 
-test("Hyperbot reads the mounted skill revision and its referenced document through the execution catalog", async () => {
+test("Hyperbot host catalog drops SD read_skill so native Skills own the name", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "sd-skill-read-"));
   const content = "A label field is UTF-8. ".repeat(450) + "End of format.";
   const resource = { path: "format.md", kind: "reference" as const, size: Buffer.byteLength(content), hash: "b".repeat(64) };
@@ -89,14 +89,17 @@ test("Hyperbot reads the mounted skill revision and its referenced document thro
     }, new AbortController().signal, () => {});
     try {
       assert.ok(!tools.catalog.some(tool => tool.name === "task"));
+      assert.equal(tools.catalog.some(tool => tool.name === "read_skill"), false);
+      assert.equal(tools.catalog.some(tool => tool.name === "read_skill_resource"), false);
       assert.doesNotMatch(tools.systemPrompt, /load each .* before starting/i);
       assert.ok(!tools.systemPrompt.includes(instructions));
-      const read = await tools.execute({ callId: "read1", modelToolCallId: "read1", name: "read_skill", parameters: { skillId: "labels" } });
-      assert.equal(read.ok, true);
-      assert.ok(read.content.includes(instructions));
-      const file = await tools.execute({ callId: "read2", modelToolCallId: "read2", name: "read_skill_resource", parameters: { skillId: "labels", path: resource.path } });
-      assert.equal(file.ok, true);
-      assert.equal(file.content, content);
+      assert.match(tools.systemPrompt, /Use Hyperbot's read_skill with the skill `name`/);
+      assert.match(tools.systemPrompt, /search_bot_memory/);
+      assert.match(tools.systemPrompt, /propose_bot_memory/);
+      await assert.rejects(
+        () => tools.execute({ callId: "read1", modelToolCallId: "read1", name: "read_skill", parameters: { skillId: "labels" } }),
+        /outside the execution catalog/,
+      );
     } finally {
       await tools.dispose();
     }
