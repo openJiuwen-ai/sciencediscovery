@@ -55,17 +55,6 @@ export function cleanLabel(value: string, fallback: string): string {
 }
 
 /**
- * Programs whose second token is a documented subcommand. For those the
- * subcommand names the operation, so it is the part the class keeps and the
- * operands that follow it may vary. The list is short on purpose: add a program
- * only after checking that its second token really is a verb and that its later
- * operands are identifiers rather than the target the user approved. `git` is
- * deliberately absent — `git config --global …` and `git push --force …` change
- * what the same verb can do, so it keeps every operand like any other program.
- */
-const SUBCOMMAND_PROGRAMS = new Set(["gh", "jj", "svn"]);
-
-/**
  * A wrapper decides what actually runs. Without resolving it, a class built from
  * the wrapper's own tokens would cover everything it is given.
  */
@@ -133,13 +122,21 @@ export function directCommandClass(command: string, scope?: DirectHostScope): st
   const base = ((): string => {
     if (!program || program.includes("=")) return exact;
     if (COMPOUND_LINE.test(line) || WRAPPER_PROGRAMS.has(name)) return exact;
-    // A flag is part of what the command does, so it pins the line to itself.
-    if (tokens.some((token) => token.startsWith("-"))) return exact;
-    const subcommand = tokens[1];
-    if (SUBCOMMAND_PROGRAMS.has(name) && subcommand !== undefined) {
-      return `direct-class:${program} ${subcommand}`;
+    // The subcommand path: the two leading words, stopping at the first flag.
+    // `gh issue edit 1` and `gh issue edit 2` share `gh issue edit`, while
+    // `gh issue close 2` is its own class. `git commit -m x` and
+    // `git commit --amend` stop at the flag and share `git commit`.
+    const words: string[] = [];
+    for (const token of tokens.slice(1)) {
+      if (token.startsWith("-")) break;
+      words.push(token);
+      if (words.length === 2) break;
     }
-    return exact;
+    if (words.length === 2) return `direct-class:${program} ${words[0]} ${words[1]}`;
+    if (words.length === 1) return `direct-class:${program} ${words[0]}`;
+    // No subcommand: the program and the first operand it is given.
+    const operand = tokens.slice(1).find((token) => !token.startsWith("-"));
+    return operand === undefined ? exact : `direct-class:${program} ${operand}`;
   })();
   return scope ? `${base}@${directHostScopeKey(scope)}` : base;
 }

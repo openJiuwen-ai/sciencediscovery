@@ -71,18 +71,22 @@ test("cleanLabel supplies a fallback and bounds oversized reasons", () => {
   assert.equal(cleanLabel("x".repeat(200), "fallback").length, 120);
 });
 
-test("a host command's class keeps the operands that decide the target (#2136)", () => {
-  // Subcommand tools share a class across their operands.
-  assert.equal(directCommandClass("gh issue edit 2136"), "direct-class:gh issue");
-  assert.equal(directCommandClass("gh issue close 99"), "direct-class:gh issue");
+test("a host command's class is the program and its subcommand (#2136)", () => {
+  // The subcommand names the operation; its operands do not.
+  assert.equal(directCommandClass("gh issue edit 2136"), "direct-class:gh issue edit");
+  assert.equal(directCommandClass("gh issue edit 999"), "direct-class:gh issue edit");
+  assert.notEqual(directCommandClass("gh issue close 99"), directCommandClass("gh issue edit 2136"),
+    "a sibling subcommand is a different class and asks on its own");
   assert.notEqual(directCommandClass("gh issue view 1"), directCommandClass("gh pr view 1"));
-  // Everything else is its own class: a later operand may be the target, and a
-  // flag changes what the same verb does.
-  assert.equal(directCommandClass("rm -rf build"), "direct-class:rm -rf build");
-  assert.notEqual(directCommandClass("rm -rf build /etc"), directCommandClass("rm -rf build"));
+  // A flag ends the subcommand path; flags themselves are not part of the key.
+  assert.equal(directCommandClass("git commit -m x"), "direct-class:git commit");
+  assert.equal(directCommandClass("git commit --amend"), "direct-class:git commit");
+  // No subcommand: the program and its first operand, and later operands are
+  // not part of the key.
+  assert.equal(directCommandClass("rm -rf build"), "direct-class:rm build");
+  assert.equal(directCommandClass("rm -rf build /etc"), "direct-class:rm build");
   assert.notEqual(directCommandClass("chmod 777 /etc/shadow"), directCommandClass("chmod 777 notes.txt"));
   assert.notEqual(directCommandClass("dd if=/dev/zero of=/dev/sda"), directCommandClass("dd if=/dev/zero of=/dev/sdb"));
-  assert.notEqual(directCommandClass("git push --force origin main"), directCommandClass("git push origin main"));
   // Whitespace is not identity: the same line in a later run is the same class.
   assert.equal(directCommandClass("  rm   -rf  build "), directCommandClass("rm -rf build"));
 });
@@ -90,9 +94,10 @@ test("a host command's class keeps the operands that decide the target (#2136)",
 test("a host command's class carries the host it runs on (#2136)", () => {
   const scope = { account: "user:1000:1000", cwd: "", runnerId: "local", target: "machine:instance", workspaceRoot: "/workspace" };
   const granted = directCommandClass("gh issue edit 1", scope);
-  assert.equal(directCommandClass("gh issue close 2", scope), granted, "same class on the same host: one grant");
-  assert.match(granted, /^direct-class:gh issue@[0-9a-f]{16}$/);
-  assert.equal(directCommandClass("gh issue edit 1"), "direct-class:gh issue",
+  assert.equal(directCommandClass("gh issue edit 2", scope), granted, "the same subcommand on the same host: one grant");
+  assert.notEqual(directCommandClass("gh issue close 2", scope), granted, "a sibling subcommand is a different class");
+  assert.match(granted, /^direct-class:gh issue edit@[0-9a-f]{16}$/);
+  assert.equal(directCommandClass("gh issue edit 1"), "direct-class:gh issue edit",
     "without a scope the class names the operation only");
   for (const moved of [
     { ...scope, runnerId: "build-01" },
@@ -117,5 +122,5 @@ test("a host command's class only generalizes a line it can read as one command 
   // A flagged line has no shape to generalize, and a path stays part of the class.
   assert.equal(directCommandClass("ls -la"), "direct-class:ls -la");
   assert.notEqual(directCommandClass("/usr/bin/rm build"), directCommandClass("/tmp/rm build"));
-  assert.equal(directCommandClass("  gh   issue   edit 1  "), "direct-class:gh issue");
+  assert.equal(directCommandClass("  gh   issue   edit 1  "), "direct-class:gh issue edit");
 });

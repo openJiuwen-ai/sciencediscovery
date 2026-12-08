@@ -6362,12 +6362,15 @@ test("Always Allow covers host commands, and a matching grant covers the command
   assert.equal(first.allowed, false);
   if (first.allowed) throw new Error("Expected consent");
   const decision = await store.decidePermissionRequest(first.request.id, "allow_matching");
-  assert.match(decision.grant?.resource ?? "", /^direct-class:gh issue@[0-9a-f]{16}$/,
+  assert.match(decision.grant?.resource ?? "", /^direct-class:gh issue edit@[0-9a-f]{16}$/,
     "the grant covers the command class on the host it was made for, not the exact string #2136 rejected");
 
-  // A different line of the same class runs without a second card; a different
-  // program, or the same words on another Runner or workspace, still asks.
-  assert.equal((await ask("gh issue close 99", "direct:close")).allowed, true);
+  // The same subcommand runs without a second card; a sibling subcommand, a
+  // different program, or the same words on another Runner or workspace asks.
+  assert.equal((await ask("gh issue edit 2", "direct:edit-2")).allowed, true);
+  const sibling = await ask("gh issue close 99", "direct:close");
+  assert.equal(sibling.allowed, false, "gh issue close is its own class, not gh issue edit");
+  if (sibling.allowed) throw new Error("Expected consent");
   const moved = await ask("gh issue edit 2136", "direct:moved", {
     account: "root:0:0", runnerId: "build-01", target: "machine:builder-07", workspaceRoot: "/srv/other",
   });
@@ -6398,7 +6401,7 @@ test("Always Allow covers host commands, and a matching grant covers the command
   if (other.allowed) throw new Error("Expected consent");
   assert.deepEqual(
     settled.resolvedPendingRequests.map((request) => request.id).sort(),
-    [other.request.id, revoked.request.id, wider.request.id, chained.request.id, moved.request.id].sort(),
+    [other.request.id, revoked.request.id, sibling.request.id, wider.request.id, chained.request.id, moved.request.id].sort(),
   );
   const always = await ask("curl https://example.org", "direct:curl");
   assert.equal(always.allowed, true);
