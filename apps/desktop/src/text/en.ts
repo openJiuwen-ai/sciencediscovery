@@ -395,6 +395,12 @@ export const EN: Text = {
     collapseSidebar: "Collapse sidebar",
     expandSidebar: "Show sidebar",
     renameHint: "Double-click to rename",
+    /** A Session row's own unfinished run; the server already picked one. */
+    runStatus: {
+      blocked: "Waiting for approval",
+      queued: "Queued",
+      running: "Running",
+    },
   },
 
   sessionBar: {
@@ -3317,7 +3323,7 @@ export const EN: Text = {
     archivedBackToSessions: "Back to session management",
     archivedComposer: "An archived session cannot send messages. Restore it to continue.",
     draftNotSent: "The message was not sent: the conversation changed, and the text already in the composer was left untouched.",
-    archiveBlockedByRun: "This session is running. Wait for it to finish before archiving or restoring.",
+    archiveBlockedByRun: "This session still has an unfinished run (running, waiting for approval, or queued). Wait for it to finish or stop before archiving or restoring.",
     archiveTearsDownKernel: "Archiving stops the scientific kernels it is running, and memory not yet on disk does not come back with it.",
     deleteProjectWarning: (name: string) =>
       `Deleting the project "${name}" also removes its sessions, their workspaces and their artifacts, and cannot be undone.`,

@@ -352,7 +352,7 @@ describe("the running Session", () => {
     const markup = render({
       activeSessionId: "s1",
       recent: [session("s1", "正在分析晶体结构")],
-      running: true,
+      sessionRuns: { s1: { id: "r1", status: "running" } },
     });
 
     assert.ok(markup.includes("side-spinner"));

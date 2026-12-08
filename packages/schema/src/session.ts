@@ -115,8 +115,23 @@ export function isEvidenceSessionReadOnly(session: Pick<Session, "researchSnapsh
   return Boolean(snapshot && (snapshot.role === "imported_snapshot" || snapshot.state !== "ready"));
 }
 
+/**
+ * The one unfinished run a Session row shows in the sidebar.
+ *
+ * A Session can hold several active runs (a running turn plus messages queued
+ * behind it). The list route picks one by `blocked > running > queued`, so the
+ * row never stacks more than one indicator. Terminal runs are never included:
+ * the field is what the row draws, not a run history.
+ */
+export interface SessionActiveRun {
+  id: string;
+  status: Extract<SessionRunStatus, "blocked" | "queued" | "running">;
+}
+
 export interface Session {
   researchSnapshot?: ResearchSnapshot;
+  /** The highest-priority unfinished run, for the sidebar's own row. */
+  activeRun?: SessionActiveRun;
   /** Server-owned branch boundary; points to the immediate source, never a live link. */
   conversationBranch?: {
     sourceSessionId: string;

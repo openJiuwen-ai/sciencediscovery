@@ -3958,7 +3958,14 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         if (state !== "active" && state !== "archived" && state !== "all") {
           return sendError(response, 400, "Session state must be active, archived, or all");
         }
-        sendJson(response, 200, store.listSessions(projectSessions[1]!, state as SessionListState));
+        const sessions = store.listSessions(projectSessions[1]!, state as SessionListState);
+        // One join for the whole page: a per-row run read here would turn every
+        // sidebar refresh into an N+1 against session-runs.
+        const activeRuns = await store.listActiveSessionRuns(sessions.map((session) => session.id));
+        sendJson(response, 200, sessions.map((session) => {
+          const activeRun = activeRuns.get(session.id);
+          return activeRun === undefined ? session : { ...session, activeRun };
+        }));
         return;
       }
       if (projectSessions && request.method === "POST") {
@@ -4943,7 +4950,11 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         if (!Number.isFinite(after) || after < 0) return sendError(response, 400, "after must be a non-negative number");
         const wantsSse = /\btext\/event-stream\b/.test(request.headers.accept ?? "");
         if (wantsSse) {
-          await streamStoredRunEvents(response, store, sessionId, runId, Math.floor(after), true);
+          // `statusOnly` keeps the sidebar's background watchers from replaying
+          // a long turn just to learn its terminal state, without adding a new
+          // events endpoint or subscription channel.
+          const statusOnly = url.searchParams.get("statusOnly") === "1";
+          await streamStoredRunEvents(response, store, sessionId, runId, Math.floor(after), true, statusOnly);
         } else {
           if (!await store.getSessionRun(sessionId, runId)) return sendError(response, 404, "Run not found");
           sendJson(response, 200, await store.listSessionRunEvents(sessionId, runId, Math.floor(after)));
